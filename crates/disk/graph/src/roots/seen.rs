@@ -3,14 +3,13 @@
 
 use std::collections::BTreeMap;
 
-use crate::partitions::memory::{PAGE, SharedMemory};
+use crate::partitions::memory::{Marks, PAGE, SharedMemory};
 use crate::partitions::sheet::Sheet;
 
-/// The memories of partitions as a tree over them last saw them: a copy of each
-/// one's memory, which shares the pages of the graph it was taken from,
-/// to tell the pages that changed since.
+/// The memories of partitions as a tree over them last saw them: each
+/// one's marks, to tell the pages that changed since.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Seen(BTreeMap<Sheet, SharedMemory>);
+pub(crate) struct Seen(BTreeMap<Sheet, Marks>);
 
 impl Seen {
     /// How many pages `now` has, `sheet` as it is now, and `None`
@@ -25,10 +24,10 @@ impl Seen {
         mut page: impl FnMut(u32, &[u8; PAGE]),
     ) -> Option<u32> {
         let now = now?;
-        let empty = SharedMemory::default();
+        let empty = Marks::default();
         let then = self.0.get(&sheet).unwrap_or(&empty);
         let count = u32::try_from(now.pages()).ok()?;
-        for index in now.unshared(then) {
+        for index in now.since(then) {
             if let (Ok(number), Some(bytes)) = (u32::try_from(index), now.page(index)) {
                 page(number, bytes);
             }
@@ -39,7 +38,7 @@ impl Seen {
     /// Sees `sheet` as `now`, or not at all for `None`.
     pub(crate) fn catch_up(&mut self, sheet: Sheet, now: Option<&SharedMemory>) {
         match now {
-            Some(memory) => drop(self.0.insert(sheet, memory.clone())),
+            Some(memory) => drop(self.0.insert(sheet, memory.marks())),
             None => drop(self.0.remove(&sheet)),
         }
     }

@@ -13,7 +13,7 @@ use oleaph_consensus::Transaction;
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{
     Allowance, AppName, Config, Curb, Destinations, Editions, Grants, KvStateOn, Limits, Medium,
-    Revision, Searchable, Spent, WriteBatch, Writers,
+    Pauses, Revision, Searchable, Spent, WriteBatch, Writers,
 };
 use oleaph_wal::{Protection, Signer};
 
@@ -481,6 +481,12 @@ impl Registry {
         self.apps.spent(space)
     }
 
+    /// What nobody may ask each app of `space` for a while that has any such,
+    /// by name.
+    pub fn pauses(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, &Pauses)> {
+        self.apps.pauses(space)
+    }
+
     /// What each app of `space` with limits may spend, by name.
     pub fn limits(&self, space: SpaceId) -> impl Iterator<Item = (&AppName, Limits)> {
         self.apps.limits(space)
@@ -508,6 +514,16 @@ impl Registry {
     #[must_use]
     pub fn placement(&self, id: ShardId) -> Option<&Placement> {
         self.placements.get(&id)
+    }
+
+    /// The replicas of each shard of the spaces that `chosen` picks.
+    pub fn replicas(&self, chosen: impl Fn(&Space) -> bool) -> BTreeMap<ShardId, BTreeSet<NodeId>> {
+        self.spaces()
+            .filter(|(_, space)| chosen(space))
+            .filter_map(|(_, space)| self.map(space.id()))
+            .flat_map(|map| map.iter().map(Shard::id).collect::<Vec<_>>())
+            .filter_map(|shard| Some((shard, self.placement(shard)?.replicas().clone())))
+            .collect()
     }
 
     /// Every placement, by id.
@@ -839,6 +855,9 @@ mod tests {
         assert_eq!(registry.next(), ShardId::new(2), "the next id");
         let first = registry.placement(ShardId::FIRST).unwrap();
         assert!(first.replicas().is_empty(), "no replicas known");
+        let alone = BTreeMap::from([(ShardId::FIRST, BTreeSet::new())]);
+        assert_eq!(registry.replicas(|_| true), alone);
+        assert_eq!(registry.replicas(|_| false), BTreeMap::new());
         assert_eq!(registry.placement(ShardId::new(2)), None, "nothing else");
     }
 
@@ -1026,13 +1045,13 @@ mod tests {
         );
         let mixed_wire = |pairs: &[Mix]| {
             let mut listed = wire(&[("ledger", 3), ("payments", 4)]);
-            let at = listed.len().saturating_sub(102);
+            let at = listed.len().saturating_sub(106);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(pairs.len()).unwrap().to_le_bytes());
             for pair in pairs {
                 pair.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 98]);
+            listed.extend_from_slice(&[0; 102]);
             let mut rest = Reader::new(&listed);
             let decoded = Registry::decode(&mut rest)?;
             rest.finish().map(|()| decoded)
@@ -1105,14 +1124,14 @@ mod tests {
 
         let kept_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(98);
+            let at = listed.len().saturating_sub(102);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 interval.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 94]);
+            listed.extend_from_slice(&[0; 98]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(kept_wire(&[1, 2]).is_ok(), "in order");
@@ -1189,14 +1208,14 @@ mod tests {
 
         let signed_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(94);
+            let at = listed.len().saturating_sub(98);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 listed.push(1);
             }
-            listed.extend_from_slice(&[0; 90]);
+            listed.extend_from_slice(&[0; 94]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(signed_wire(&[1, 2]).is_ok(), "in order");
@@ -1328,7 +1347,7 @@ mod tests {
         // area or spent anything or stands in for another, no app ever changed,
         // no node serves Redis clients, none runs a judge, none keeps pieces,
         // nor ever did, and none is away.
-        out.extend_from_slice(&[0; 102]);
+        out.extend_from_slice(&[0; 106]);
         out
     }
 

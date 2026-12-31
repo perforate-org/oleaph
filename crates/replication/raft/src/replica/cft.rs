@@ -15,7 +15,7 @@
 //! leader's snapshot.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use oleaph_aside::aside;
@@ -28,11 +28,13 @@ use oleaph_consensus::{
     Accepted, Duty, FastId, FastPath, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
 };
 use oleaph_crypto::VerifyingKey;
+use oleaph_graph::Swap;
 use oleaph_metrics::{Exposition, Histogram, Label};
 use oleaph_shard::{
     Admission, Applied, Halves, Reading, Shard, ShardId, ShardState, ShardStateOn, Split,
 };
 use oleaph_storage::{AnyMedium, Command, Deadline, Restrata, Room, Span, Spans, WriteBatch};
+use oleaph_turns::Whose;
 use oleaph_wal::{Integrity, Keyring, Protection};
 
 use super::load::{Busy, Load};
@@ -81,7 +83,7 @@ impl<T> Reach<T> {
 }
 
 /// What a replica's machine gives for an order.
-type Output = Result<Applied>;
+type Output = Applied;
 
 /// One node's replica of one shard, on `oleaph-cft`.
 #[derive(Debug)]
@@ -342,7 +344,7 @@ impl<C: Config> Replica<C> {
             Some(Outcome::Appended(at)) => at.index(),
             Some(Outcome::Applied(index, applied)) => {
                 self.commits.record(started.elapsed());
-                let _version = version(applied?)?;
+                let _version = version(applied)?;
                 index
             }
             other => return Err(self.failed(other.as_ref())),
@@ -543,7 +545,7 @@ impl<C: Config> Replica<C> {
             Some(Outcome::Applied(index, applied)) => {
                 self.commits.record(started.elapsed());
                 self.caught_up().await;
-                Ok((index, applied?))
+                Ok((index, applied))
             }
             other => Err(self.failed(other.as_ref())),
         }
@@ -628,6 +630,18 @@ impl<C: Config> Replica<C> {
             self.handle.renew();
         }
         Ok(restrata)
+    }
+
+    /// Lets go from memory of pages of this replica's graph that were not
+    /// looked at since the last call, until they take no more than `room`
+    /// bytes: they go to `swap`, and come back when they are looked at.
+    /// Entries apply between steps. It blocks while it writes them.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be written: they stay then.
+    pub fn shed_graph(&self, swap: &Arc<Swap>, room: u64) -> Result<()> {
+        self.machine.shed_graph(swap, room)
     }
 
     /// Makes this replica sync its log as `flush` says from now on: after
@@ -927,6 +941,14 @@ impl<C: Config> Replica<C> {
         self.handle.dropped()
     }
 
+    /// What broke it, if it stopped by itself: its disk failed, say, or
+    /// its log holds what this release cannot read. It serves the shard
+    /// no more until its node starts again.
+    #[must_use]
+    pub fn broke(&self) -> Option<String> {
+        self.handle.broke()
+    }
+
     /// Whether the members had left it out as it opened.
     pub(crate) const fn left(&self) -> Left {
         self.left
@@ -1145,9 +1167,11 @@ impl<C: Config> Replicated for Replica<C> {
     }
 
     /// Runs `read` on a copy of the state, if the keys are in memory alone,
-    /// and on a thread of its own, if the replica has threads.
+    /// and on a thread of its own, if the replica has threads, which those who
+    /// ask take turns at.
     async fn read_apart<R: Send + 'static>(
         &self,
+        whose: Whose,
         read: impl FnOnce(Reading<'_, AnyMedium>) -> R + Send + 'static,
     ) -> oleaph_consensus::Result<R> {
         self.readable().await?;
@@ -1155,7 +1179,7 @@ impl<C: Config> Replicated for Replica<C> {
         let work = move || read(Reading::from(&copy).copied());
         match C::DRIVE {
             Drive::Runtime => Ok(work()),
-            Drive::Threads => aside(work)
+            Drive::Threads => aside(whose, work)
                 .await
                 .map_err(|stopped| Error::Stopped(stopped.into()).into()),
         }
@@ -1230,7 +1254,7 @@ impl<C: Config> FastPath for Replica<C> {
         }
         let ticket = self.at_a_stamp(None, |moment| Ok(self.handle.settle(fast(moment)?)))?;
         let accepted = match ticket.await {
-            Some(Outcome::Applied(_, applied)) => Accepted::Applied(data(applied?)?),
+            Some(Outcome::Applied(_, applied)) => Accepted::Applied(data(applied)?),
             other => return Err(self.failed(other.as_ref()).into()),
         };
         self.caught_up().await;
@@ -1306,6 +1330,7 @@ impl Effect {
             | Command::Script(_)
             | Command::Call(_)
             | Command::Outcalled(_)
+            | Command::Mailed(_)
             | Command::Graph(_)
             | Command::Tick => Self::Writes,
             // A command this does not know may lock keys too.

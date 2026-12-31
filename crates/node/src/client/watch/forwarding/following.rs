@@ -8,28 +8,32 @@ use std::path::Path;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_consensus::NodeId;
-use oleaph_logs::{Entry, Place};
+use oleaph_logs::{Entry, Place, Position};
 use oleaph_otlp::{Call, Origin};
 use oleaph_wal::disk;
 
 use crate::args::looking::Source;
-use crate::client::watch::question::News;
+use crate::client::watch::question::{News, named};
 
 /// What the name of a file begins with that is not whole yet.
-const TEMP_PREFIX: &str = ".place-";
+const TEMP_PREFIX: &str = ".position-";
 
 /// How many calls are known by what tells them from others: a node may tell of
 /// one so many later than the first that ran it.
 const KNOWN: usize = 200_000;
 
-/// How far the sources of a node were read.
-type Places = BTreeMap<Source, Place>;
+/// How far the sources of a [`Shelf`] were read.
+type Positions = BTreeMap<Source, Position>;
+
+/// What a node keeps of where the apps of the space run, or ran before the
+/// space moved: how far one was there says nothing of where it is now.
+pub(super) type Shelf = (NodeId, Place);
 
 /// Someone who reads all that a space logs on, node by node.
 #[derive(Debug)]
 pub(super) struct Following {
     space: String,
-    nodes: BTreeMap<NodeId, Places>,
+    shelves: BTreeMap<Shelf, Positions>,
     known: Known,
 }
 
@@ -46,33 +50,33 @@ impl Following {
     /// One who goes on with the logs of `space` from where the file at `path`
     /// says, or from their start if there is none.
     pub(super) fn from(space: String, path: &Path) -> io::Result<Self> {
-        let nodes = match fs::read(path) {
+        let shelves = match fs::read(path) {
             Err(error) if error.kind() == ErrorKind::NotFound => BTreeMap::new(),
             read => decode(&read?)
                 .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?,
         };
         Ok(Self {
             space,
-            nodes,
+            shelves,
             known: Known::new(KNOWN),
         })
     }
 
     /// How far it is, for [`keep`].
     pub(super) fn written(&self) -> io::Result<Vec<u8>> {
-        encode(&self.nodes)
+        encode(&self.shelves)
     }
 
-    /// How far each source was read on `node`.
-    pub(super) fn places(&self, node: NodeId) -> Places {
-        self.nodes.get(&node).cloned().unwrap_or_default()
+    /// How far each source was read `there`.
+    pub(super) fn positions(&self, there: &Shelf) -> Positions {
+        self.shelves.get(there).cloned().unwrap_or_default()
     }
 
-    /// Takes in the `news` of `node`, and goes on from where they end.
-    pub(super) fn take(&mut self, node: NodeId, news: News) -> New {
-        let mut new = New::default();
+    /// Takes in the `news` from `there`, and goes on from where they end.
+    pub(super) fn take(&mut self, there: &Shelf, news: News) -> New {
+        let (node, mut new) = (there.0, New::default());
         for (source, later) in news {
-            let (found, place) = later.into_parts();
+            let (found, position) = later.into_parts();
             new.lost = new.lost.saturating_add(found.dropped());
             let named = source.to_string();
             let origin = Origin::new((self.space.clone(), named.clone()), node.to_string());
@@ -82,7 +86,11 @@ impl Following {
                 Some(Call::new(origin.clone(), uid, entry))
             });
             new.calls.extend(calls);
-            let _before = self.nodes.entry(node).or_default().insert(source, place);
+            let _before = self
+                .shelves
+                .entry(there.clone())
+                .or_default()
+                .insert(source, position);
         }
         new
     }
@@ -93,17 +101,18 @@ pub(super) fn keep(written: &[u8], dir: &Path, path: &Path) -> io::Result<()> {
     disk::replace(dir, path, TEMP_PREFIX, |file| file.write_all(written))
 }
 
-/// `count u32`, then for each node `id u64 | count u32` and for each source
-/// `bytes(source) | place`, then the hash of all that.
-fn encode(nodes: &BTreeMap<NodeId, Places>) -> io::Result<Vec<u8>> {
+/// `count u32`, then for each shelf `id u64 | bytes(place) | count u32` and for each source
+/// `bytes(source) | position`, then the hash of all that.
+fn encode(shelves: &BTreeMap<Shelf, Positions>) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
-    put_count(&mut out, nodes.len())?;
-    for (node, places) in nodes {
+    put_count(&mut out, shelves.len())?;
+    for ((node, place), positions) in shelves {
         out.extend_from_slice(&node.get().to_le_bytes());
-        put_count(&mut out, places.len())?;
-        for (source, place) in places {
+        put_bytes(&mut out, place.to_string().as_bytes())?;
+        put_count(&mut out, positions.len())?;
+        for (source, position) in positions {
             put_bytes(&mut out, source.to_string().as_bytes())?;
-            place.encode(&mut out);
+            position.encode(&mut out);
         }
     }
     let hash = blake3::hash(&out);
@@ -112,7 +121,7 @@ fn encode(nodes: &BTreeMap<NodeId, Places>) -> io::Result<Vec<u8>> {
 }
 
 /// Reads what [`encode`] wrote.
-fn decode(bytes: &[u8]) -> Result<BTreeMap<NodeId, Places>, DecodeError> {
+fn decode(bytes: &[u8]) -> Result<BTreeMap<Shelf, Positions>, DecodeError> {
     let (bytes, hash) = bytes
         .split_last_chunk::<{ blake3::OUT_LEN }>()
         .ok_or(DecodeError::Invalid)?;
@@ -120,19 +129,18 @@ fn decode(bytes: &[u8]) -> Result<BTreeMap<NodeId, Places>, DecodeError> {
         return Err(DecodeError::Invalid);
     }
     let mut reader = Reader::new(bytes);
-    let mut nodes = BTreeMap::new();
+    let mut shelves = BTreeMap::new();
     for _ in 0..reader.read::<u32>()? {
-        let node = NodeId::new(reader.read()?);
-        let mut places = Places::new();
+        let there = (NodeId::new(reader.read()?), named(&mut reader)?);
+        let mut positions = Positions::new();
         for _ in 0..reader.read::<u32>()? {
-            let name = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
-            let source = name.parse().map_err(|_| DecodeError::Invalid)?;
-            let _none = places.insert(source, Place::decode(&mut reader)?);
+            let source = named(&mut reader)?;
+            let _none = positions.insert(source, Position::decode(&mut reader)?);
         }
-        let _none = nodes.insert(node, places);
+        let _none = shelves.insert(there, positions);
     }
     reader.finish()?;
-    Ok(nodes)
+    Ok(shelves)
 }
 
 /// What tells a call from the others.
@@ -160,19 +168,24 @@ impl Known {
     /// What tells `entry`, of a space and the source that logged it, from the
     /// others, unless another node than `node` told of it before.
     fn uid(&mut self, node: NodeId, of: (&str, &str), entry: &Entry) -> Option<String> {
-        let mut before = 0_u64;
-        // A node that ran two calls alike tells of both.
-        let uid = loop {
+        let mut fresh = None;
+        // A node that ran two calls alike tells of both. It told of no more
+        // than are known.
+        for before in 0..=self.most {
             let uid = uid(of, entry, before);
             match self.nodes.get_mut(&uid) {
-                Some(nodes) if nodes.contains(&node) => before = before.checked_add(1)?,
+                Some(nodes) if nodes.contains(&node) => {}
                 Some(nodes) => {
                     let _new = nodes.insert(node);
                     return None;
                 }
-                None => break uid,
+                None => {
+                    fresh = Some(uid);
+                    break;
+                }
             }
-        };
+        }
+        let uid = fresh?;
         let _none = self.nodes.insert(uid, BTreeSet::from([node]));
         self.order.push_back(uid);
         if self.order.len() > self.most
@@ -186,7 +199,7 @@ impl Known {
 }
 
 /// What tells `entry`, with so many alike `before` it, from the others.
-fn uid((space, source): (&str, &str), entry: &Entry, before: u64) -> Uid {
+fn uid((space, source): (&str, &str), entry: &Entry, before: usize) -> Uid {
     let mut hasher = blake3::Hasher::new_derive_key("oleaph 2026-12 a call that was logged");
     let said = entry.to_string();
     let parts = [
@@ -194,7 +207,7 @@ fn uid((space, source): (&str, &str), entry: &Entry, before: u64) -> Uid {
         source.as_bytes(),
         said.as_bytes(),
         &entry.at().millis().to_le_bytes(),
-        &before.to_le_bytes(),
+        &u64::try_from(before).unwrap_or(u64::MAX).to_le_bytes(),
     ];
     for part in parts {
         let length = u64::try_from(part.len()).unwrap_or(u64::MAX);
@@ -209,9 +222,9 @@ fn uid((space, source): (&str, &str), entry: &Entry, before: u64) -> Uid {
 pub(super) mod tests {
     use oleaph_codec::{Reader, put_count};
     use oleaph_consensus::NodeId;
-    use oleaph_logs::{Entry, Later, Lines, Moment, Outcome, Place, Trigger, Work};
+    use oleaph_logs::{Entry, Later, Lines, Moment, Outcome, Place, Position, Trigger, Work};
 
-    use super::{Following, Known, New, decode, encode, keep};
+    use super::{Following, Known, New, Shelf, decode, encode, keep};
     use crate::client::watch::question::News;
 
     fn entry(millis: u64) -> Entry {
@@ -220,17 +233,17 @@ pub(super) mod tests {
         Entry::new(at, work, Outcome::Answered(200), Lines::NONE)
     }
 
-    fn place(begun: u8) -> Place {
+    fn position(begun: u8) -> Position {
         let mut bytes = [0; 20];
         bytes[0] = begun;
-        Place::decode(&mut Reader::new(&bytes)).unwrap()
+        Position::decode(&mut Reader::new(&bytes)).unwrap()
     }
 
     /// What a node tells of the calls of `source` that began at `millis`, up
-    /// to the place `end`, and of so many that were `lost`.
+    /// to the position `end`, and of so many that were `lost`.
     pub(in super::super) fn news(source: &str, millis: &[u64], (end, lost): (u8, u64)) -> News {
         let mut bytes = Vec::new();
-        place(end).encode(&mut bytes);
+        position(end).encode(&mut bytes);
         // What `Found` writes: how many were passed over, then the entries.
         bytes.extend(lost.to_le_bytes());
         put_count(&mut bytes, millis.len()).unwrap();
@@ -241,29 +254,38 @@ pub(super) mod tests {
         vec![(source.parse().unwrap(), later)]
     }
 
+    /// What the node `id` keeps of the space 7.
+    pub(in super::super) fn shelf(id: u64) -> Shelf {
+        (NodeId::new(id), Place::Space(7))
+    }
+
     #[test]
     fn it_goes_on_from_where_it_was() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mine");
         let open = || Following::from("games".to_owned(), &path);
         let mut following = open().unwrap();
-        let (one, two) = (NodeId::new(1), NodeId::new(2));
-        assert!(following.places(one).is_empty());
+        let (one, two) = (shelf(1), shelf(2));
+        assert!(following.positions(&one).is_empty());
         let count = |new: &New| new.calls.len();
         assert_eq!(
-            count(&following.take(one, news("shop", &[1, 2], (3, 0)))),
+            count(&following.take(&one, news("shop", &[1, 2], (3, 0)))),
             2
         );
         assert_eq!(
-            count(&following.take(two, news("@database", &[], (4, 0)))),
+            count(&following.take(&two, news("@database", &[], (4, 0)))),
             0
         );
         keep(&following.written().unwrap(), dir.path(), &path).unwrap();
         let again = open().unwrap();
-        for node in [one, two, NodeId::new(3)] {
-            assert_eq!(again.places(node), following.places(node));
+        // The space moved to a shard that others are in too.
+        let prefix = [7].into();
+        let moved = (one.0, Place::Area { shard: 1, prefix });
+        assert!(again.positions(&moved).is_empty());
+        for shelf in [&one, &two, &moved] {
+            assert_eq!(again.positions(shelf), following.positions(shelf));
         }
-        assert_eq!(again.places(one)[&"shop".parse().unwrap()], place(3));
+        assert_eq!(again.positions(&one)[&"shop".parse().unwrap()], position(3));
 
         let kept = std::fs::read(&path).unwrap();
         for at in [0, kept.len() - 1] {
@@ -274,7 +296,10 @@ pub(super) mod tests {
         }
         assert!(Following::from("games".to_owned(), dir.path()).is_err());
         assert!(decode(&[]).is_err());
-        assert_eq!(decode(&encode(&following.nodes).unwrap()).unwrap().len(), 2);
+        assert_eq!(
+            decode(&encode(&following.shelves).unwrap()).unwrap().len(),
+            2
+        );
     }
 
     #[test]
@@ -283,7 +308,7 @@ pub(super) mod tests {
         let path = dir.path().join("mine");
         let mut following = Following::from("games".to_owned(), &path).unwrap();
         let mut count = |node, source: &str, millis: &[u64]| {
-            let new = following.take(NodeId::new(node), news(source, millis, (1, 0)));
+            let new = following.take(&shelf(node), news(source, millis, (1, 0)));
             new.calls.len()
         };
         assert_eq!(count(1, "shop", &[5, 5, 6]), 3, "a node may run two alike");

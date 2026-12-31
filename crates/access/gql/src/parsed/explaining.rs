@@ -10,7 +10,7 @@ use crate::parsed::Unfit;
 #[derive(Debug)]
 pub struct Explaining {
     of: Whom,
-    query: Option<Text>,
+    query: Option<Box<Text>>,
 }
 
 impl Explaining {
@@ -23,8 +23,8 @@ impl Explaining {
     /// The query whose nodes and edges it is about; `None` where that is the whole
     /// graph.
     #[must_use]
-    pub const fn query(&self) -> Option<&Text> {
-        self.query.as_ref()
+    pub fn query(&self) -> Option<&Text> {
+        self.query.as_deref()
     }
 }
 
@@ -37,7 +37,7 @@ pub(super) fn explaining(text: &str) -> Option<Result<Explaining, Unfit>> {
     let query = asked.query.and_then(|at| text.get(at.start..at.end));
     Some(Ok(Explaining {
         of: whom(&asked.subject),
-        query: query.map(Text::gql),
+        query: query.map(|query| Box::new(Text::gql(query))),
     }))
 }
 

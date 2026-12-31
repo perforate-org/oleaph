@@ -194,6 +194,14 @@ target = "docs/apps.md#limits"
 quote = "One that burns more than it has stops, and none of its writes apply."
 
 [[spec]]
+target = "docs/apps.md#limits"
+quote = "How deep they are is counted, not left to the stack of the machine, so a call goes as deep on every node, whatever its processor."
+
+[[spec]]
+target = "docs/apps.md#limits"
+quote = "One that goes too deep stops, as one out of fuel does."
+
+[[spec]]
 target = "docs/apps.md#call-an-app-over-http"
 quote = "`key` is a prefix of the keys that the call may touch"
 
@@ -403,6 +411,14 @@ quote = "A request may take 128 KiB with its headers, and a response 1 MiB."
 reason = "Only trials that are run by hand sent some of this size."
 
 [[spec]]
+target = "docs/apps.md#ask-a-daemon"
+quote = "For any other the handler gets `refused`."
+
+[[spec]]
+target = "docs/apps.md#ask-a-daemon"
+quote = "It gets `unknown` when no machine that runs the daemon reported back, up to an hour after the time was over"
+
+[[spec]]
 target = "docs/apps.md#set-an-app-up-once"
 quote = "It runs when a space installs the app for the first time, before the first call."
 
@@ -557,3 +573,23 @@ quote = "When none is left, the next message closes the connection with the code
 [[spec]]
 target = "docs/apps.md#limit-how-much-fuel-each-may-burn"
 quote = "What it burns to draw one again counts for whoever asked when it was due."
+
+[[spec]]
+target = "docs/apps.md#pause-an-app"
+quote = "Whoever asks for it is answered `503 Service Unavailable`, with `retry-after`, and the app does not run for it."
+
+[[spec]]
+target = "docs/apps.md#pause-an-app"
+quote = "A pause ends by itself."
+
+[[spec]]
+target = "docs/apps.md#pause-an-app"
+quote = "What the app does by itself goes on:** its timers, what it called out for, and what other apps ask of it."
+
+[[spec]]
+target = "docs/apps.md#pause-an-app"
+quote = "With one more, the one that would end first ends."
+
+[[spec]]
+target = "docs/apps.md#pause-an-app"
+quote = "The app's history tells who paused it, and when"

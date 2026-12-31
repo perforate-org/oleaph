@@ -1,15 +1,19 @@
 //! What a request is answered: the procedure's reply, or why there is
 //! none.
 
+use std::time::{Duration, SystemTime};
+
 use http_body_util::Full;
 use hyper::body::Bytes;
-use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue};
+use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER};
 use hyper::{Method, Response, StatusCode};
 use oleaph_client::{Answered, Error, Hit};
 use oleaph_edge::Unread;
 use oleaph_logs::RequestId;
 use oleaph_query::{Broken, Fault, Unanswered};
-use oleaph_storage::{Abort, Barred, CDN_CACHE_CONTROL, DRAWN_BY, Header, Interpreted, KEPT_WHILE};
+use oleaph_storage::{
+    Abort, Barred, CDN_CACHE_CONTROL, DRAWN_BY, Deadline, Header, Interpreted, KEPT_WHILE,
+};
 use oleaph_web::Unasked;
 
 use crate::Door;
@@ -18,6 +22,9 @@ use crate::signed::Forged;
 /// The header that tells whoever asked the number of their request, by which
 /// what the app logged of it is found.
 pub const REQUEST: HeaderName = HeaderName::from_static("oleaph-request");
+
+/// The type of an answer in words.
+const WORDS: &str = "text/plain; charset=utf-8";
 
 /// What a call came to, and the number of the request it was made for.
 type Called = (Option<RequestId>, Result<Interpreted, Error>);
@@ -41,6 +48,8 @@ enum Body {
     Found(serde_json::Value),
     /// Why there is no reply, for a person to read.
     Why(String),
+    /// The same, and in how many seconds it is worth asking again.
+    Later(String, u64),
     /// What an app's HTTP handler responded: its headers, and its body.
     Visited(Vec<Header>, Bytes),
     /// An object, or what describes it: the headers the server chose, and
@@ -94,9 +103,18 @@ impl Answer {
             Ok(Interpreted::Replied(reply)) => Self::reply(StatusCode::OK, reply),
             Ok(Interpreted::Failed(reply)) => Self::reply(StatusCode::UNPROCESSABLE_ENTITY, reply),
             Ok(other) => Self::reply(StatusCode::INTERNAL_SERVER_ERROR, other.into_bytes()),
-            Err(error) => Self::why(status(&error), error.to_string()),
+            Err(error) => Self::unrun(&error),
         };
         answer.numbered(request)
+    }
+
+    /// The answer to a request for what the database could not do, for
+    /// `error`.
+    fn unrun(error: &Error) -> Self {
+        if let Error::Refused(Abort::Paused(until)) = error {
+            return Self::paused(until.since(Deadline::of(SystemTime::now())));
+        }
+        Self::why(status(error), error.to_string())
     }
 
     /// The answer to the request of a number, for which a call of an app's
@@ -114,7 +132,11 @@ impl Answer {
                 headers.retain(|(name, _)| !name.eq_ignore_ascii_case(REQUEST.as_str()));
                 Body::Visited(headers, body)
             }
-            body @ (Body::Reply(_) | Body::Found(_) | Body::Why(_) | Body::Object(..)) => body,
+            body @ (Body::Reply(_)
+            | Body::Found(_)
+            | Body::Why(_)
+            | Body::Later(..)
+            | Body::Object(..)) => body,
         };
         Self {
             status: self.status,
@@ -151,7 +173,7 @@ impl Answer {
                 Self::reply(StatusCode::INTERNAL_SERVER_ERROR, reason)
             }
             Ok(other) => Self::reply(StatusCode::INTERNAL_SERVER_ERROR, other.into_bytes()),
-            Err(error) => Self::why(status(&error), error.to_string()),
+            Err(error) => Self::unrun(&error),
         }
     }
 
@@ -202,9 +224,11 @@ impl Answer {
                 );
                 Ok((self.status, headers, body))
             }
-            body @ (Body::Reply(_) | Body::Found(_) | Body::Why(_) | Body::Object(..)) => {
-                Err(Self { body, ..self })
-            }
+            body @ (Body::Reply(_)
+            | Body::Found(_)
+            | Body::Why(_)
+            | Body::Later(..)
+            | Body::Object(..)) => Err(Self { body, ..self }),
         }
     }
 
@@ -245,7 +269,7 @@ impl Answer {
                 body: Body::Found(value),
                 request: None,
             },
-            Err(error) => Self::why(status(&error), error.to_string()),
+            Err(error) => Self::unrun(&error),
         }
     }
 
@@ -370,12 +394,29 @@ impl Answer {
     }
 
     /// The answer to a request for what whoever sent it asked for as often as
-    /// the app lets them, until so many `seconds` from now.
-    pub(crate) fn too_often(seconds: u64) -> Self {
-        Self::why(
-            StatusCode::TOO_MANY_REQUESTS,
-            format!("asked too often: ask again in {seconds} s"),
-        )
+    /// the app lets them, until `again` from now.
+    pub(crate) fn too_often(again: Duration) -> Self {
+        Self::later(StatusCode::TOO_MANY_REQUESTS, "asked too often", again)
+    }
+
+    /// The answer to a request for what nobody may ask the app for, until
+    /// `again` from now.
+    pub(crate) fn paused(again: Duration) -> Self {
+        let why = "the app is paused for this";
+        Self::later(StatusCode::SERVICE_UNAVAILABLE, why, again)
+    }
+
+    /// The answer of `status` to a request that comes to nothing, as `why`
+    /// says, until `again` from now.
+    fn later(status: StatusCode, why: &str, again: Duration) -> Self {
+        // Whole seconds, after which it is let through for sure.
+        let part = u64::from(again.subsec_nanos() > 0);
+        let seconds = again.as_secs().saturating_add(part);
+        Self {
+            status,
+            body: Body::Later(format!("{why}: ask again in {seconds} s"), seconds),
+            request: None,
+        }
     }
 
     /// The answer to a request to an app of which nobody knows how often it
@@ -406,10 +447,15 @@ impl Answer {
 
     /// The response that carries all of it but the number of its request.
     fn response(self) -> Response<Full<Bytes>> {
+        let mut again = None;
         let (kind, body) = match self.body {
             Body::Reply(reply) => ("application/octet-stream", reply),
             Body::Found(found) => ("application/json", found.to_string().into_bytes()),
-            Body::Why(why) => ("text/plain; charset=utf-8", why.into_bytes()),
+            Body::Why(why) => (WORDS, why.into_bytes()),
+            Body::Later(why, seconds) => {
+                again = Some(seconds);
+                (WORDS, why.into_bytes())
+            }
             Body::Visited(headers, body) => return responded(self.status, headers, body),
             Body::Object(headers, body) => return headed(self.status, headers, body),
         };
@@ -418,6 +464,9 @@ impl Answer {
         let _none = response
             .headers_mut()
             .insert(CONTENT_TYPE, HeaderValue::from_static(kind));
+        if let Some(seconds) = again {
+            let _unset = response.headers_mut().insert(RETRY_AFTER, seconds.into());
+        }
         response
     }
 
@@ -429,7 +478,7 @@ impl Answer {
             }
             Body::Visited(_, bytes) => String::from_utf8_lossy(&bytes).into_owned(),
             Body::Found(found) => found.to_string(),
-            Body::Why(why) => why,
+            Body::Why(why) | Body::Later(why, _) => why,
         };
         (self.status, body)
     }
@@ -565,7 +614,7 @@ const fn refused(abort: &Abort) -> StatusCode {
         Abort::Exhausted | Abort::Crowded | Abort::Overposted | Abort::Barred(Barred::Spent) => {
             StatusCode::TOO_MANY_REQUESTS
         }
-        Abort::Starting => StatusCode::SERVICE_UNAVAILABLE,
+        Abort::Starting | Abort::Paused(_) => StatusCode::SERVICE_UNAVAILABLE,
         Abort::Expired => StatusCode::UNAUTHORIZED,
         Abort::Conflict { .. }
         | Abort::Locked { .. }
@@ -581,10 +630,10 @@ const fn refused(abort: &Abort) -> StatusCode {
 #[cfg(test)]
 mod tests {
     use hyper::StatusCode;
-    use hyper::header::CONTENT_TYPE;
+    use hyper::header::{CONTENT_TYPE, RETRY_AFTER};
     use oleaph_client::{Answered, Error, Hit};
     use oleaph_shard::SpaceId;
-    use oleaph_storage::{Abort, Barred, Interpreted};
+    use oleaph_storage::{Abort, Barred, Deadline, Interpreted};
 
     use super::{Answer, Body};
 
@@ -708,5 +757,19 @@ mod tests {
             assert_eq!(answer.status, status, "{why}");
             assert_eq!(answer.body, Body::Why(why));
         }
+    }
+
+    /// The shards refuse it too, where the node does not know of it yet.
+    #[test]
+    fn what_a_shard_says_is_paused_tells_when_to_ask_again() {
+        let again = |until: u64| {
+            let error = Error::Refused(Abort::Paused(Deadline::from_millis(until)));
+            let response = Answer::visited((None, Err(error))).into_response();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let seconds = response.headers()[RETRY_AFTER].to_str().unwrap();
+            seconds.parse::<u64>().unwrap()
+        };
+        assert_eq!(again(0), 0, "it has ended since");
+        assert!(again(u64::MAX) > 1 << 33);
     }
 }

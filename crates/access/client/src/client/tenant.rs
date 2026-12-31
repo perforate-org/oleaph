@@ -88,6 +88,45 @@ impl Told {
     }
 }
 
+/// The spaces a client routes to that a shard holds, by the ids it knows them
+/// by.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Occupants {
+    /// The space whose shard it is.
+    whole: Option<SpaceId>,
+    /// Those that share it, by where in it each is.
+    areas: BTreeMap<Prefix, SpaceId>,
+}
+
+impl Occupants {
+    /// `space` alone, whose shard it is.
+    #[must_use]
+    pub const fn whole(space: SpaceId) -> Self {
+        Self {
+            whole: Some(space),
+            areas: BTreeMap::new(),
+        }
+    }
+
+    /// The same, and `space`, which has `area` of the shard, or all of it.
+    #[must_use]
+    pub fn and(mut self, area: Option<Prefix>, space: SpaceId) -> Self {
+        match area {
+            None => self.whole = Some(space),
+            Some(area) => {
+                let _other = self.areas.insert(area, space);
+            }
+        }
+        self
+    }
+
+    /// The space that has `area` of the shard, or all of it.
+    #[must_use]
+    pub fn of(&self, area: Option<&Prefix>) -> Option<SpaceId> {
+        area.map_or(self.whole, |area| self.areas.get(area).copied())
+    }
+}
+
 /// Where each space that shares a shard is, by the shard this client
 /// routes it by, which no one else knows.
 #[derive(Debug, Default)]
@@ -141,14 +180,12 @@ impl Homes {
     ) -> Option<ShardMap> {
         let last = known.and_then(|id| maps.get(&id));
         let last = last.and_then(|map| Some((map, self.of(map.iter().next()?.id())?)));
-        // The registries count up from zero, so the ids they give are far
-        // from these.
         let housed = u32::try_from(self.held.len()).ok()?;
         let id = match last {
             Some((map, held)) if held == home => return Some(map.clone()),
             Some((map, held)) if held.holds_the_same_as(home) => map.space(),
             Some(_) | None => {
-                let id = SpaceId::new(u32::MAX.checked_sub(housed)?);
+                let id = SpaceId::private(housed)?;
                 (!maps.contains_key(&id)).then_some(id)?
             }
         };
@@ -180,6 +217,16 @@ impl Home {
     /// shard or on another.
     fn holds_the_same_as(self, other: Self) -> bool {
         self.tenant == other.tenant
+    }
+
+    /// The shard that holds the space, and its number there.
+    pub(super) const fn place(self) -> (ShardId, Tenant) {
+        (self.shard, self.tenant)
+    }
+
+    /// The part of that shard that is the space's.
+    pub(super) fn area(self) -> Prefix {
+        self.tenant.prefix()
     }
 
     /// The shard that holds the space, with others.
@@ -365,6 +412,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Deliver(..)
         | Call::Grounded(..)
         | Call::Listed(..)
+        | Call::Mails(..)
         | Call::Successions(_)
         | Call::Reshaped
         | Call::Search(_)

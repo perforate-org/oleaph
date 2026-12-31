@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 
 use super::{Access, Clues, Reads, labeled, start};
 use crate::catalog::Catalog;
-use crate::plan::expr::{Expr, Function, Labels};
+use crate::plan::expr::{Expr, Function};
 use crate::plan::{Along, Hop, Landing, Listed, Reach, Score, Slot, Step, Untold, Worded};
 
 /// `steps`, with a [`Step::Seek`] for each [`Step::Scan`] of which only the
@@ -90,14 +90,6 @@ fn within(
             }
             out.extend(found(slot, listed, access));
         } else if let Step::Hop(hop) = step {
-            if let Some((at, slot, listed)) = scanned(&out)
-                && goes_anywhere(&hop, slot, listed)
-            {
-                out.truncate(at);
-                out.extend(anywhere(hop, slot, listed));
-                held = then;
-                continue;
-            }
             let to = if let (Landing::Fill(slot), Reach::One) = (hop.to, &hop.reach) {
                 clues.id(slot).map(|id| (slot, id))
             } else {
@@ -118,44 +110,6 @@ fn within(
     out
 }
 
-/// Where the last of `steps` look at all vertices that are listed, whether or
-/// not they say again what label those carry.
-fn scanned(steps: &[Step]) -> Option<(usize, Slot, Listed)> {
-    let (steps, told) = match steps {
-        [before @ .., Step::Filter(told)] => (before, told.as_slice()),
-        all => (all, [].as_slice()),
-    };
-    let [before @ .., Step::Scan(slot, listed)] = steps else {
-        return None;
-    };
-    let said = listed.label().map(|label| Labels::Is(Some(label), None));
-    let is_told = |fact: &Expr| {
-        matches!(fact, Expr::Labeled(of, labels)
-            if **of == Expr::Bound(*slot) && Some(labels) == said.as_ref())
-    };
-    told.iter()
-        .all(is_told)
-        .then_some((before.len(), *slot, *listed))
-}
-
-/// Whether `hop` looks for the shortest walks to every vertex in `slot`, which
-/// are all those that are `listed`.
-fn goes_anywhere(hop: &Hop, slot: Slot, listed: Listed) -> bool {
-    matches!(hop.reach, Reach::Shortest(..))
-        && hop.to == Landing::Meet(slot)
-        && hop.from != slot
-        && listed != Listed::None
-}
-
-/// `hop` to whatever vertices it leads to, of which those stay that are
-/// `listed`: a look at every vertex, only to ask whether it leads there, is
-/// spared.
-fn anywhere(hop: Hop, slot: Slot, listed: Listed) -> impl Iterator<Item = Step> {
-    let to = Landing::Fill(slot);
-    let labeled = listed.label().map(|label| labeled(slot, label));
-    std::iter::once(Step::Hop(Hop { to, ..hop })).chain(labeled)
-}
-
 /// What is true of each row that is left after `steps`, and then after
 /// `after`, as it was before them.
 pub(super) fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
@@ -167,6 +121,7 @@ pub(super) fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
             Step::Scan(..)
             | Step::Census(..)
             | Step::Hop(_)
+            | Step::Search(_)
             | Step::Tally(..)
             | Step::Near(..)
             | Step::Page(..)
@@ -174,6 +129,7 @@ pub(super) fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
             | Step::Score(_)
             | Step::Unnest { .. }
             | Step::DistinctEdges(_)
+            | Step::DistinctNodes(..)
             | Step::Draw(..)
             | Step::Pair { .. } => {}
             // Past these it is another row, or may be there whatever comes.

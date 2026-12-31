@@ -10,7 +10,9 @@ use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 use oleaph_data::{Format, Formats};
 use oleaph_logs::{Entry, Lines, Outcome, RequestId};
 use oleaph_rates::Rules;
+use oleaph_turns::Whose;
 
+use self::keeping::given_by;
 use crate::across::Deadline;
 use crate::command::body::{Access, Card, Digest, Release};
 use crate::command::call::{Call, Duty, Language};
@@ -18,7 +20,6 @@ use crate::command::install::{Allowance, Bodies, Exceeds, Fuel, Heap, Measure, S
 use crate::command::outcall::Response;
 use crate::command::outcall::inbound::Incoming;
 use crate::command::outcall::journal::{self, Noting};
-use crate::command::outcall::keeping::given_by;
 use crate::command::script::asked::Asked;
 use crate::command::script::graphing::{Graphing, Graphless};
 use crate::command::script::library::Library;
@@ -30,6 +31,7 @@ use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{Spans, Window};
 
+pub(crate) mod keeping;
 pub(crate) mod leaving;
 pub(crate) mod log;
 
@@ -53,8 +55,9 @@ pub enum Awaited {
     /// Its shard, which applies nothing meanwhile.
     ByShard,
     /// Its caller alone: it runs on a copy of the shard's state, or away from
-    /// its shards.
-    ByCaller,
+    /// its shards. Those who ask for more than runs at once take turns, by whose
+    /// it is.
+    ByCaller(Whose),
 }
 
 impl<'body> Body<'body> {
@@ -233,25 +236,25 @@ impl Kept {
         }
     }
 
-    /// The same, for a call that its caller alone waits for.
+    /// The same, for a call that is `whose`, and that its caller alone waits for.
     #[must_use]
-    pub fn aside(self) -> Self {
+    pub fn aside(self, whose: Whose) -> Self {
         Self {
-            awaited: Awaited::ByCaller,
+            awaited: Awaited::ByCaller(whose),
             ..self
         }
     }
 
-    /// The same, for a call of `access` that its caller alone waits for and
+    /// The same, for a call of `access` that is `whose`, that its caller alone waits for and
     /// that goes through no log when it only reads: it may then burn
     /// [`Allowance::read_fuel`].
     #[must_use]
-    pub fn answering(self, access: Access) -> Self {
+    pub fn answering(self, access: Access, whose: Whose) -> Self {
         let allowance = match access {
             Access::Read => self.allowance.of_read(),
             Access::Write => self.allowance,
         };
-        Self { allowance, ..self }.aside()
+        Self { allowance, ..self }.aside(whose)
     }
 
     /// The same, for a call that its caller alone waits for: one that only
@@ -398,10 +401,8 @@ impl Kept {
         let mut declared = Declared::new(call, here.clone(), holding);
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
         let mut session = self.open(Session::new(now, keys), graph, call.access());
-        // The logs of a node tell apps apart by their space's own number and
-        // their name, which an area's share with others.
-        let named = call.app_name().filter(|_app| call.place().is_none());
-        let logging = named.and_then(|_app| Logging::begun(digest, now));
+        let logging = call.app_name();
+        let logging = logging.and_then(|_app| Logging::begun(digest, now));
         let running = self.body_of(digest, &script);
         let came = Came::of(call, (language, running), &mut session);
         let burned = session.burned();

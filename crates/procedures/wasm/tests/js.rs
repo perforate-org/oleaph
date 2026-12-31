@@ -23,8 +23,8 @@ use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Command, Config,
     Deadline, Digest, Face, Header, Hit, Incoming, Install, Interpreted, KEPT_WHILE, Kept, KvState,
-    Language, Level, LogEntry, Method, Noted, OutcallId, Outcalled, Outcome, Response, Said,
-    Scribe, Searched, Seek, Seeking, SpaceId, Sure as _, Version, WriteBatch, group,
+    Language, Level, LogEntry, Method, Noted, OutcallId, Outcalled, Outcome, Place, Response, Said,
+    Scribe, Searched, Seek, Seeking, Sure as _, Version, WriteBatch, group,
 };
 use oleaph_wasm::{Limits, Wasm};
 
@@ -751,7 +751,25 @@ fn a_procedure_that_throws_fails_with_what_it_threw() {
 struct Forgetful;
 
 impl Scribe for Forgetful {
-    fn log(&self, _space: SpaceId, _app: &AppName, _entry: LogEntry) {}
+    fn log(&self, _place: Place, _app: &AppName, _entry: LogEntry) {}
+}
+
+/// The engine counts too, and throws before it is stopped.
+#[test]
+fn a_js_function_that_goes_too_deep_throws() {
+    let mut state = installed();
+    let ways = [
+        ("plain", 50_000),
+        ("mapped", 20_000),
+        ("sorted", 150),
+        ("written", 150),
+    ];
+    for (at, (way, least)) in (2_u64..).zip(ways) {
+        let (status, said) = get(&mut state, at, &format!("/deep/{way}"));
+        let (deep, why) = said.split_once(' ').unwrap();
+        assert_eq!((status, why), (200, "too much recursion"), "{way}");
+        assert!(deep.parse::<u32>().unwrap() > least, "{way}: {deep}");
+    }
 }
 
 #[test]

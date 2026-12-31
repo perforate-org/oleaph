@@ -321,7 +321,7 @@
 //! | 429 | the app burned the fuel its space gives it for the day |
 //! | 500 | the shard failed |
 //! | 401 | the request names its caller, but its signature does not check out, or it expired ([`Signer`]) |
-//! | 503 | no leader answered: the call did not apply |
+//! | 503 | no leader answered: the call did not apply; or nobody may ask the app for this for a while |
 //! | 504 | no leader answered once it was sent: the call may or may not have applied |
 //! | 507 | the app stores more than its space lets it, and the call writes |
 
@@ -376,7 +376,7 @@ use crate::socket::Opening;
 pub use answer::REQUEST;
 pub use answer::{EARLIER, PACKED, POINTER};
 pub use asked::{Hosting, LISTED, Names, NotHosting};
-pub use calls::{Inside, Sender, Unmade, inside_host, is_public};
+pub use calls::{Allowed, Inside, Sender, Unmade, inside_host, is_public};
 pub use oleaph_web::PERSON;
 pub use pages::{Viewed, Views};
 pub use signed::{Forged, Signer, Witness, caller};
@@ -701,7 +701,9 @@ async fn answered<A: Apps>(
     let from = Asker::of(&parts.extensions).network();
     if let (Some(visit), Some((space, faced))) = (&visit, &met) {
         let come = visit.wish(*space, &parts.method, from);
-        if let Err(refusal) = kept.rates.come(come, faced.limits()) {
+        let let_in = come.pause(faced.pauses(), Deadline::of(apps.now()));
+        let let_in = let_in.and_then(|()| kept.rates.come(come, faced.limits()));
+        if let Err(refusal) = let_in {
             return Ok(refusal.into_response());
         }
     }
@@ -734,7 +736,7 @@ async fn answered<A: Apps>(
             };
             (Some(visit), Some((space, faced)), greeting, tab)
         }
-        (visit, met) => (visit, met, None, Tab::default()),
+        (visit, met) => (visit, met, None, Tab::of(from)),
     };
     let handled = met
         .filter(|(_, faced)| faced.face() == Face::Handler)

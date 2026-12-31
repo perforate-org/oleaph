@@ -31,7 +31,10 @@ const OF_ARRAYS: Class = class(10000, "array_ops", 397, 2277);
 /// The one of texts.
 const OF_TEXTS: Class = class(3126, "text_ops", 1994, 25);
 
-/// All of them but those two.
+/// The one of addresses, by which networks are sorted as well.
+const OF_ADDRESSES: Class = class(10015, "inet_ops", 1974, 869);
+
+/// All of them but those.
 const CLASSES: [Class; 18] = [
     class(10003, "bool_ops", 424, 16),
     class(10006, "bytea_ops", 428, 17),
@@ -64,6 +67,9 @@ pub(super) fn of(kind: Kind) -> Oid {
     if kind.scalar() == Scalar::Jsonb {
         return OF_DOCUMENTS.id;
     }
+    if matches!(kind.scalar(), Scalar::Inet | Scalar::Cidr) {
+        return OF_ADDRESSES.id;
+    }
     let mut classes = CLASSES.iter();
     let own = classes.find(|class| class.of.1 == kind.oid());
     own.unwrap_or(&OF_TEXTS).id
@@ -72,7 +78,7 @@ pub(super) fn of(kind: Kind) -> Oid {
 /// The rows of `pg_opclass`: each is what an index has that says nothing.
 pub(crate) fn rows(owner: Oid) -> Sheet {
     let classes = CLASSES.into_iter();
-    let classes = classes.chain([OF_ARRAYS, OF_TEXTS, OF_DOCUMENTS]);
+    let classes = classes.chain([OF_ADDRESSES, OF_ARRAYS, OF_TEXTS, OF_DOCUMENTS]);
     let row = |class: Class| -> [(&'static str, Value); 9] {
         [
             ("oid", class.id.cell()),

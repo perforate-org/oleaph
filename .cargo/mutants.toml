@@ -15,6 +15,8 @@ exclude_re = [
     # only whether it is declared judged: not knowing and knowing it is
     # not searchable both mean a search not judged.
     "replace Shards::searchable -> Option<Searchable> with Some\\(Default::default\\(\\)\\)",
+    # One that knows of no pauses says none, which is the default.
+    "replace Shards::paused -> Pauses with Default::default\\(\\)",
     # A component that says no cards says an empty list: Vec::new() and
     # vec![] are the same empty list.
     "replace Interpret::catalog -> Result<Vec<Card>, String> with Ok\\(vec!\\[\\]\\)",
@@ -54,6 +56,9 @@ exclude_re = [
     # what a daemon is refused by there.
     "disk/wal/src/at/windows.rs",
     "node/src/client/daemon.rs",
+    # In place of a page's place in a file where there are no files: of a type
+    # that has no value, so nothing calls it.
+    "disk/graph/src/partitions/memory/nowhere.rs",
     # Built where there is no Linux alone: how much memory such a machine has.
     "node/src/charter/memory/elsewhere.rs",
     # Where a simulated member keeps its keys, by the number of its node, is
@@ -413,6 +418,10 @@ exclude_re = [
     # A search by halves that goes on where there is nothing left between never
     # ends: a timeout, not a failure.
     "strata/tally.rs.*replace < with <= in Layers<'a>::reaching",
+    # So does one for the first number that a condition holds of.
+    "catalog/columns.rs.*replace < with <= in first_of",
+    # Vertices are sifted alike where nothing rules any out: only slower.
+    "run/batch.rs.*replace match guard !bounds.is_empty\\(\\) with true in .*::scanned",
     # A node whose other edges are not for whoever asks to remove is thinned of
     # none of them forever: a timeout, not a failure.
     "replace match guard thinned.is_none\\(\\) with false in Queries",

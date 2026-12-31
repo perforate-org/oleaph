@@ -54,12 +54,26 @@ RETURN p, path_length(p)
   `->*`, a path follows the direction of the edges.
 - No path is no row. A node is zero edges away from itself with `*`.
 - `SHORTEST 3` finds the three shortest paths to each node, and `SHORTEST 2 GROUP` all paths of
-  the two shortest lengths. They try every path up to the length you allow, so they need an upper
-  bound such as `{1,6}`, and a small one: people who know 100 others each have a million paths of
-  three edges.
-- Edges count alike. There are no weights yet, and a condition on the edges of the path, as
-  `[e:KNOWS WHERE e.since > 2020]`, is not supported.
+  the two shortest lengths. Neither needs an upper bound.
+- A path may take an edge again, as when it leads back to where it began. `ANY SHORTEST TRAIL`
+  finds one that takes each edge once.
+- Edges count alike. There are no weights yet. A condition on the edges, as
+  `[e:KNOWS WHERE e.since > 2020]`, holds for every edge of the path.
 - Name both ends where you can. Oleaph then searches from both, and reads far fewer nodes.
+
+Several edges after the prefix are one path, and it is the whole of it that counts. In which
+cities does someone live whom Alice knows, and who is the nearest of them to her?
+
+```text
+MATCH ANY SHORTEST (a:Person {name: 'Alice'})-[:KNOWS]->+(b:Person)-[:LIVES]->(c:City)
+RETURN c.name, b.name
+```
+
+- Each city is one row: paths are compared with those between the same two ends, here Alice and
+  the city. Of two people in one city, the nearer to Alice is told.
+- A condition on what lies between, as `(b:Person WHERE b.age > 30)`, is part of the pattern: the
+  shortest path that meets it is found. A `WHERE` after the pattern drops paths once they are
+  chosen.
 
 ## Making two nodes one
 

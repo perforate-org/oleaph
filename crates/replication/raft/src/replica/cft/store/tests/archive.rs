@@ -747,6 +747,26 @@ fn an_archive_keeps_what_the_moments_to_be_kept_need() {
     });
 }
 
+//= docs/install.md#which-versions-go-together
+//# A node refuses a directory, a backup or an archive that another version
+//# wrote, unless the two go together in this way.
+#[test]
+fn an_archive_of_another_release_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let archive = Archive::new(root.path().join("archive"));
+    archive.check().unwrap();
+    archive.claim().unwrap();
+    archive.check().unwrap();
+    let (other, unnamed) = (root.path().join("other"), root.path().join("unnamed"));
+    std::fs::create_dir_all(other.join("release/7.7.0")).unwrap();
+    std::fs::create_dir_all(unnamed.join("log")).unwrap();
+    for foreign in [other, unnamed].map(Archive::new) {
+        for told in [foreign.check(), foreign.claim()] {
+            assert!(matches!(told, Err(Broken::Release(_))), "{told:?}");
+        }
+    }
+}
+
 #[test]
 fn a_damaged_archive_is_refused() {
     SimRuntime::with_seed(13).block_on(async {

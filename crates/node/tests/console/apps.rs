@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 
 use oleaph_crypto::Principal;
-use oleaph_logs::{Limits, Logs, Owner, Query, Trigger};
+use oleaph_logs::{Limits, Logs, Owner, Place, Query, Trigger};
 use oleaph_storage::{Digest, Edition, Level, SpaceId};
 
 #[path = "apps/committee.rs"]
@@ -15,8 +15,8 @@ mod disuse;
 mod limited;
 
 use super::{
-    ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, http_get, key_of, once, principal_of,
-    split_ledger,
+    ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, http_get, key_of, once, own_addr,
+    principal_of, split_ledger,
 };
 
 #[path = "apps/calls.rs"]
@@ -36,7 +36,7 @@ mod searching;
 
 pub(super) use self::committee::{committee_of_one, committee_with, on_ledger};
 pub(super) use self::deploying::{answers, built};
-pub(super) use self::migrations::unchanged;
+pub(super) use self::migrations::{unchanged, waits_of};
 
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
 /// `set-get` sets the key its prefix names and reads it back.
@@ -885,7 +885,7 @@ fn an_operator_reads_why_an_app_failed_and_how_long_its_pages_took() {
     // What it printed is on the disk of the node, with what was asked.
     let logs = dir.path().join("logs").join("apps");
     let logs = Logs::open(logs, Limits::default()).unwrap();
-    let site = Owner::new(SpaceId::DEFAULT.get().into(), "site").unwrap();
+    let site = Owner::new(Place::Space(SpaceId::DEFAULT.get().into()), "site").unwrap();
     let found = logs.find(&site, &Query::last(10)).unwrap();
     // A request that came before the node knew that the app answers HTTP
     // called a procedure without a name, which failed too.
@@ -1230,7 +1230,7 @@ fn a_node_answers_the_queries_of_a_space_it_is_told_to() {
 
 /// Opens a `WebSocket` to `target` at `addr`: the connection, once the
 /// node said that it opened.
-fn websocket(addr: &str, target: &str) -> std::net::TcpStream {
+pub(super) fn websocket(addr: &str, target: &str) -> std::net::TcpStream {
     websocket_with(addr, target, "")
 }
 
@@ -1256,7 +1256,7 @@ fn websocket_with(addr: &str, target: &str, headers: &str) -> std::net::TcpStrea
 }
 
 /// The next message of text on `stream`, of less than 64 KiB.
-fn heard(stream: &mut std::net::TcpStream) -> String {
+pub(super) fn heard(stream: &mut std::net::TcpStream) -> String {
     let mut head = [0; 2];
     stream.read_exact(&mut head).unwrap();
     let [kind, length] = head;
@@ -1375,11 +1375,7 @@ fn what_an_app_on_a_bft_space_publishes_reaches_the_websockets_of_every_node() {
     let peer = format!("1={listen},{transport}");
     let gate_dir = tempfile::tempdir().unwrap();
     let gate_key = key_of(gate_dir.path());
-    let gate_listen = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string();
+    let gate_listen = own_addr();
     let args = [
         "--id",
         "2",
@@ -1451,11 +1447,7 @@ pub(super) fn registered_committee_with(
     more: &[&str],
 ) -> (Console, String, [String; 2]) {
     let (dir, client_dir) = keeps;
-    let listen = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string();
+    let listen = own_addr();
     let member = alone(dir, 40, &listen);
     let seat = alone(dir, 90, &listen);
     let controller = principal_of(client_dir);

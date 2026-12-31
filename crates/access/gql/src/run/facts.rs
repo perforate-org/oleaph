@@ -18,12 +18,12 @@ use std::sync::Arc;
 use futures_util::future::try_join;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use leaph_gql::Value;
-use leaph_gql::ast::Expr;
+use leaph_gql::ast::{CmpOp, Expr as Said};
 use leaph_gql::postgres::CatalogFunction;
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{
-    Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors,
-    PropertiesOf,
+    Bounds, Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident,
+    Neighbors, PropertiesOf,
 };
 
 use self::afar::Afar;
@@ -50,7 +50,7 @@ use crate::catalog::system::{Lore, Untold, names};
 use crate::catalog::table::alteration::Moving;
 use crate::catalog::table::reference::Reference;
 use crate::catalog::table::reference::timing::Timed;
-use crate::catalog::table::rules::{self, Breach, Doubt};
+use crate::catalog::table::rules::{self, Breach, Doubt, Why};
 use crate::catalog::table::{Orphan, Rows, Table, Tables};
 use crate::plan::given::Given;
 use crate::plan::{Along, Hop, Taken};
@@ -137,6 +137,8 @@ struct Touched {
     owners: BTreeSet<Owner>,
     /// The vertices that it took a label off that edges may be there for.
     stripped: BTreeSet<GlobalVertexId>,
+    /// A table whose rows a query says and that it took a row from.
+    robbed: Option<NodeLabel>,
 }
 
 impl Facts {
@@ -162,6 +164,15 @@ impl Facts {
     /// What other parts of the graph told of theirs.
     pub(super) fn afar(&self) -> &Afar {
         &self.afar
+    }
+
+    /// Where the columns for `property` have what compares as `compared` says.
+    pub(super) fn bounds(
+        &self,
+        property: PropertyId,
+        compared: &[(CmpOp, Value)],
+    ) -> impl Iterator<Item = Bounds> {
+        self.properties.bounds(property, compared)
     }
 
     /// The value of the query's parameter `name`.
@@ -464,6 +475,9 @@ impl Facts {
     /// Nothing, unless what was written since [`Self::added`] was last asked does
     /// not keep to the columns of its tables.
     pub(super) fn keep(&self) -> Result<(), Breach> {
+        if let Some(robbed) = self.touched.robbed {
+            return Err(Breach::new(Rows::Nodes(robbed), Why::Kept));
+        }
         let mut shifts = self.shifts();
         shifts.try_for_each(|(before, after)| rules::check(&self.tables, before, after))
     }
@@ -606,7 +620,7 @@ impl Facts {
 
     /// What a row of the table of `rows` has under `property` that says nothing
     /// of it, if that is the same each time.
-    pub(super) fn preset(&self, rows: Rows, property: PropertyId) -> Option<&Expr> {
+    pub(super) fn preset(&self, rows: Rows, property: PropertyId) -> Option<&Said> {
         self.tables.get(rows)?.column(property)?.preset()
     }
 
@@ -711,7 +725,9 @@ impl Facts {
         self.touch(Owner::Node(vertex));
         let now: BTreeSet<_> = labels.iter().copied().collect();
         if let Some(before) = self.labels.insert(vertex, labels) {
-            let mut lost = before.iter().filter(|label| !now.contains(label));
+            let is_lost = |label: &&NodeLabel| !now.contains(label);
+            self.rob(before.iter().copied().filter(|label| is_lost(&label)));
+            let mut lost = before.iter().filter(is_lost);
             if lost.any(|label| self.tables.anchored(&[*label]).next().is_some()) {
                 let _new = self.touched.stripped.insert(vertex);
             }
@@ -732,9 +748,21 @@ impl Facts {
         }
     }
 
+    /// Notes that something does not carry `labels` any more.
+    fn rob(&mut self, labels: impl IntoIterator<Item = NodeLabel>) {
+        let is_of_query = |label: &NodeLabel| {
+            let table = self.tables.get(Rows::Nodes(*label));
+            table.is_some_and(|table| table.openness().is_of_query())
+        };
+        let robbed = labels.into_iter().find(is_of_query);
+        self.touched.robbed = self.touched.robbed.or(robbed);
+    }
+
     /// `vertex` is gone.
     pub(super) fn remove_vertex(&mut self, vertex: GlobalVertexId) {
         self.begin(vertex);
+        let labels = self.labels(vertex).map(<[_]>::to_vec);
+        self.rob(labels.unwrap_or_default());
         self.changed.remove_vertex(vertex);
     }
 

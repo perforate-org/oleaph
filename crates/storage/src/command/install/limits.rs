@@ -1,10 +1,18 @@
 //! What a space lets an app spend: the bytes its area may store and the fuel
-//! its calls may burn in a day, and what curbs one that spent more.
+//! its calls may burn in a day, and what curbs one that spent more. And how it
+//! is asked: what nobody may ask it for a while, and how many nodes answer.
 
 use std::fmt;
 use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader};
+
+mod pauses;
+mod reads;
+
+pub use pauses::{BadPauses, Pause, Pauses, Pausing};
+pub(crate) use reads::Readings;
+pub use reads::{BadReads, Reads};
 
 /// What a space lets an app spend, on all its shards together: the
 /// bytes its area may store, and the fuel its calls may burn in a day,

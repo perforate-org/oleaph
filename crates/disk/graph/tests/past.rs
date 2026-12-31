@@ -10,9 +10,9 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
-    AnyProperty, Applied, Ask, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends,
-    Failure, Fans, Finding, GlobalVertexId, GraphRead, Incident, Neighbors, NodeLabels, Partitions,
-    Past, PropertiesOf, PropertyOf, PropertyType, PropertyValue, Refusal, Roster, Vgp,
+    AnyProperty, Applied, Ask, Bounds, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected,
+    Ends, Failure, Fans, Finding, GlobalVertexId, GraphRead, Incident, Neighbors, NodeLabels,
+    Partitions, Past, PropertiesOf, PropertyOf, PropertyType, PropertyValue, Refusal, Roster, Vgp,
 };
 use oleaph_pages as _;
 use proptest::prelude::*;
@@ -175,6 +175,12 @@ impl Shard {
             listed.extend(page);
         }
         listed
+    }
+
+    /// The vertices that carry `label` as of `version`, sifted by `bounds`.
+    fn sifted_at(&self, version: u64, label: NodeLabel, bounds: &[Bounds]) -> Vec<GlobalVertexId> {
+        let seen = (version, |made| made <= version);
+        self.past.sifted(&self.graph, (label, bounds), seen)
     }
 
     /// How many vertices carry `label` as of `version`.
@@ -575,6 +581,27 @@ proptest! {
                 let counted: usize = counted.into_iter().sum();
                 prop_assert_eq!(counted, listed.len(), "{:?} at {}", label, version);
                 prop_assert_eq!(listed, there(label), "{:?} at {}", label, version);
+            }
+            let [one, two] = [1_u32, 2].map(|value| PropertyValue::of(&value).unwrap());
+            for bounds in [Bounds::new(AGE, one, two), Bounds::new(AGE, two, one)] {
+                let label = NodeLabel::new(0);
+                let mut sifted = shard.sifted_at(version, label, &[bounds]);
+                sifted.extend(right.sifted_at(version, label, &[bounds]));
+                let all = there(Some(label));
+                prop_assert!(sifted.is_sorted_by(|before, after| before < after), "each once");
+                prop_assert!(sifted.iter().all(|vertex| all.contains(vertex)));
+                for (vertex, (_, [age, _], _)) in has.iter().filter(|(of, _)| all.contains(of)) {
+                    let is_out = |value: PropertyValue| {
+                        let value = value.bytes();
+                        bounds == Bounds::new(AGE, two, one) || value < one.bytes() || two.bytes() < value
+                    };
+                    let is_ruled_out = age.unwrap().is_some_and(is_out);
+                    let is_listed = sifted.contains(vertex);
+                    // As nothing was done since, it is known to be out.
+                    let is_now = version == shard.version;
+                    let is_right = if is_listed { !(is_ruled_out && is_now) } else { is_ruled_out };
+                    prop_assert!(is_right);
+                }
             }
             // By label and direction, as one hop reads them, and then by
             // vertex, with reads of other kinds between.

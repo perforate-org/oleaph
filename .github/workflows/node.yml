@@ -42,7 +42,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: node-*
           path: archives
@@ -55,7 +55,7 @@ jobs:
             case "$archive" in "oleaph-$version-"*) ;; *) echo "$archive is not of $version" >&2; exit 1 ;; esac
           done
           sha256sum -- * > SHA256SUMS
-      - uses: actions/attest@v4
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: archives/*.tar.gz
       - name: Draft it

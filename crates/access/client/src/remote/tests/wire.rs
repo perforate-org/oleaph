@@ -14,6 +14,7 @@ use oleaph_storage::{
     Abort, Command, Deadline, Digest, Edition, Editions, End, KvState, Limit, Order, Outcome,
     ParcelDigest, Prefix, Scout, Shown, Span, Stamp, Unsettled, Version, Window, WriteBatch,
 };
+use oleaph_turns::Sender;
 use proptest::prelude::*;
 
 #[cfg(feature = "bft")]
@@ -140,6 +141,14 @@ fn deliver() -> impl Strategy<Value = Call> {
     })
 }
 
+fn mails() -> impl Strategy<Value = Call> {
+    let place = proptest::option::of(any::<(u64, u32)>());
+    ("[a-z0-9._-]{1,20}", place).prop_map(|(daemon, after)| {
+        let id = |(at, index)| oleaph_storage::OutcallId::new(Version::new(at), index);
+        Call::Mails(daemon.parse().unwrap(), after.map(id))
+    })
+}
+
 fn txn() -> impl Strategy<Value = Call> {
     let progress = prop_oneof![
         Just(Progress::Prepared),
@@ -150,9 +159,15 @@ fn txn() -> impl Strategy<Value = Call> {
         .prop_map(|(id, progress)| Call::Txn(oleaph_storage::TxnId::new(id), progress))
 }
 
+/// Where a call is asked for from.
+fn sender() -> impl Strategy<Value = Option<Sender>> {
+    proptest::option::of(any::<u64>().prop_map(Sender::new))
+}
+
 fn query() -> impl Strategy<Value = Call> {
-    (any::<(u64, u64)>(), any::<String>()).prop_map(|((at, now), arg)| {
+    (any::<(u64, u64)>(), any::<String>(), sender()).prop_map(|((at, now), arg, from)| {
         let call = crate::fixture::call("get", &[&arg]).with_access(oleaph_storage::Access::Read);
+        let call = call.sent_from(from);
         let now = Deadline::from_millis(now);
         Call::Query(Box::new(Query::new(Version::new(at), now, call).unwrap()))
     })
@@ -175,8 +190,9 @@ fn scout() -> impl Strategy<Value = Scout> {
 }
 
 fn rehearse() -> impl Strategy<Value = Call> {
-    (any::<(u64, u64)>(), any::<String>(), scout()).prop_map(|((at, now), arg, read)| {
-        let call = crate::fixture::call("get", &[&arg]);
+    let asked = (any::<(u64, u64)>(), any::<String>(), sender(), scout());
+    asked.prop_map(|((at, now), arg, from, read)| {
+        let call = crate::fixture::call("get", &[&arg]).sent_from(from);
         let when = (Version::new(at), Deadline::from_millis(now));
         Call::Rehearse(Box::new(Rehearse::new(when, call, read).unwrap()))
     })
@@ -247,11 +263,12 @@ fn window() -> impl Strategy<Value = Window> {
     })
 }
 
-/// A call for proofs of as many windows as it may name.
+/// A call for proofs of as many windows as it may name, or of mails.
 fn listing() -> impl Strategy<Value = Call> {
-    (0..=super::super::MAX_WINDOWS, any::<u64>()).prop_map(|(count, since)| {
+    let windows = (0..=super::super::MAX_WINDOWS, any::<u64>()).prop_map(|(count, since)| {
         Call::Listed(vec![Span::FULL.into(); count], Deadline::from_millis(since))
-    })
+    });
+    prop_oneof![windows, mails()]
 }
 
 fn watching() -> impl Strategy<Value = Call> {
@@ -448,9 +465,15 @@ fn faced() -> impl Strategy<Value = crate::Faced> {
     let sizes = (1..=32_u16, 1..=32_u16);
     (face, sizes, limits, reads).prop_map(|(face, (request, response), limits, reads)| {
         let bodies = oleaph_storage::Bodies::new(request, response).unwrap();
-        crate::Faced::new(face, bodies)
+        let pauses = if response > 16 {
+            "none"
+        } else {
+            "POST+/a@7,/*@8"
+        };
+        let faced = crate::Faced::new(face, bodies)
             .limited(limits)
-            .read_by(reads)
+            .read_by(reads);
+        faced.paused(pauses.parse().unwrap())
     })
 }
 
@@ -619,6 +642,22 @@ fn what_became_of_a_step_of_an_import_reads_back() {
         Err(oleaph_codec::DecodeError::Tag(99)),
         "an unknown reason"
     );
+}
+
+/// It goes to the node that runs the call, and not into the shard's log.
+#[test]
+fn where_a_call_is_asked_for_from_goes_with_it_but_is_not_written() {
+    let call = crate::fixture::call("get", &["k"]);
+    let sent = call.clone().sent_from(Some(Sender::new(7)));
+    let asked = Request::Shard(ShardId::new(1), Call::Propose(Command::Call(sent.clone())));
+    let read = Request::decode(&asked.encode().unwrap());
+    assert_eq!(read.as_ref(), Ok(&asked));
+    assert_ne!(
+        asked,
+        Request::Shard(ShardId::new(1), Call::Propose(Command::Call(call.clone())))
+    );
+    let written = |command: Command| command.encode().unwrap().payload().to_vec();
+    assert_eq!(written(Command::Call(sent)), written(Command::Call(call)));
 }
 
 #[test]

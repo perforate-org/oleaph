@@ -5,15 +5,40 @@ use std::ops::Bound::{self, Unbounded};
 
 use oleaph_shard::Applied;
 use oleaph_storage::{
-    AppName, Call, Command, Deadline, FieldedState, Install, OutcallId, Outcalled, WriteBatch,
+    Abort, AppName, Call, Command, Deadline, FieldedState, Install, OutcallId, Outcalled, Outcome,
+    Replied, Unanswered, WriteBatch,
 };
 
-use super::{Ledger, Received};
+use super::Ledger;
 use crate::rejection::{Fault, Undone};
 use crate::replica::imports::moment;
 use crate::replica::rules::apps::{self, Runs, Spent};
 use crate::replica::rules::shared::timetable::{Appointment, Fires, again};
 use crate::replica::rules::shared::{Quota, Tenant};
+
+/// What came of a message an app here is sent.
+pub(super) enum Received {
+    /// The call that delivers it ran, or cannot.
+    Ran(Applied),
+    /// It reaches other shards too: members are to run it across them.
+    Apart,
+}
+
+impl Received {
+    /// The call that delivers it cannot run, for `abort`.
+    pub(super) const fn refused(abort: Abort) -> Self {
+        Self::Ran(Applied::Data(Outcome::Aborted(abort)))
+    }
+
+    /// Whether the call that delivers it ran, and reached keys that are not
+    /// here.
+    pub(super) const fn is_beyond(&self) -> bool {
+        matches!(
+            self,
+            Self::Ran(Applied::Data(Outcome::Aborted(Abort::Ungraphed)))
+        )
+    }
+}
 
 impl Runs for Ledger {
     fn carry_out(&mut self, command: Command) -> Result<Applied, Undone<Spent>> {
@@ -110,8 +135,12 @@ impl Fires for Ledger {
         self.record(batch)
     }
 
-    fn call(&mut self, tenant: Tenant, call: Command) -> Result<(), Fault> {
-        let _came_to: Option<Applied> = self.write(call)?;
-        self.count_burned(tenant)
+    fn call(&mut self, tenant: Tenant, call: Command) -> Result<Replied, Fault> {
+        let applied = self.write(call)?;
+        self.count_burned(tenant)?;
+        // No transaction prepares keys of a space that shares a shard, so
+        // nothing is in the way of a delivery that would pass.
+        let reply = applied.and_then(apps::replied);
+        Ok(reply.unwrap_or(Err(Unanswered::Refused)))
     }
 }

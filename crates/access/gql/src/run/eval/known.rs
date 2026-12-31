@@ -121,14 +121,31 @@ impl<'run, G: Graph> Known<'run, G> {
         conditions: &[Expr],
         rows: Cow<'_, [Row]>,
     ) -> Result<Vec<Row>, Broken<G::Error>> {
-        let are_so = self
-            .settle(|sight| {
-                rows.iter()
-                    .map(|row| sight.all(conditions, row))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .await?;
+        let are_so = self.each_is(conditions, &rows).await?;
         Ok(kept(rows, are_so))
+    }
+
+    /// Whether each of `conditions` is true for each of `rows`.
+    pub(in crate::run) async fn each_is(
+        &mut self,
+        conditions: &[Expr],
+        rows: &[Row],
+    ) -> Result<Vec<bool>, Broken<G::Error>> {
+        let are_so = self.settle(|sight| {
+            let rows = rows.iter();
+            rows.map(|row| sight.all(conditions, row)).collect()
+        });
+        are_so.await
+    }
+
+    /// What each of `exprs` is for each of `rows`.
+    pub(in crate::run) async fn values(
+        &mut self,
+        exprs: &[Expr],
+        rows: &[Row],
+    ) -> Result<Vec<Vec<Value>>, Broken<G::Error>> {
+        let values = self.settle(|sight| rows.iter().map(|row| sight.each(exprs, row)).collect());
+        values.await
     }
 }
 

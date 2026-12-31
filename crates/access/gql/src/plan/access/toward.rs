@@ -125,7 +125,9 @@ mod tests {
 
     use super::soonest;
     use crate::plan::expr::Expr;
-    use crate::plan::{Along, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken, Walks};
+    use crate::plan::{
+        Along, Chosen, Hop, Landing, Listed, Once, Reach, Slot, Step, Taken, Told, Walks,
+    };
 
     /// The place `at`.
     fn slot(at: usize) -> Slot {
@@ -158,14 +160,17 @@ mod tests {
     fn what_a_hop_leads_toward_is_looked_up_before_all_that_do_not_tell_of_it() {
         let scan = |at| Step::Scan(slot(at), Listed::Every);
         let one = |from, to| hop(from, to, Reach::One);
-        let many = Reach::Many(Walks {
+        let many = Reach::Many(Box::new(Walks {
             least: 1,
             most: Some(2),
-            edges: Repeats::Kept,
+            once: Once::Nothing,
+            chosen: Chosen::All,
+            asked: Vec::new(),
+            told: Told::Each,
             near: None,
             far: None,
             walk: None,
-        });
+        }));
         let hops = [scan(8), scan(0), one(0, 1), one(1, 2)];
         assert_eq!(soonest(&hops, reading(9)), 2, "nothing tells of it");
         assert_eq!(soonest(&hops, reading(1)), 3, "the first hop finds it");

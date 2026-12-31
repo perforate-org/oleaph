@@ -5,13 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::time::{Duration, SystemTime};
 
-use oleaph_client::Client;
+use oleaph_client::{Client, Reach};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_join::resolve;
-use oleaph_logs::{Moment, Query};
+use oleaph_logs::{Moment, Place, Query};
 use oleaph_meta::SpaceName;
 use oleaph_net::{Quic, Wall};
 use oleaph_shard::SpaceId;
+use oleaph_storage::place_of;
 use tokio::io::{AsyncWriteExt as _, stderr, stdout};
 
 use super::asking::Asking;
@@ -48,7 +49,7 @@ pub async fn show(looking: &Looking) -> Result<(), NodeError> {
         return Err(Unrecorded::Uncontrolled(name.clone()).into());
     }
     let of = Of::Named(name.clone(), looking.source().clone());
-    let lookout = Lookout::new(Asking::new(quic, nodes), (space, of));
+    let lookout = Lookout::new(Asking::new(quic, nodes), (place(&client, space), of));
     let began = now();
     let mut gathered = lookout.gather(looking.wanted().query(began)).await;
     if gathered.is_barred() {
@@ -84,7 +85,8 @@ pub(crate) async fn look(
 ) -> String {
     let (space, name) = named;
     let of = Of::Named(name, source.clone());
-    let lookout = Lookout::new(Asking::of(quic, client, space), (space, of));
+    let asking = Asking::of(quic, client, space);
+    let lookout = Lookout::new(asking, (place(client, space), of));
     let mut gathered = lookout.gather(wanted.query(now())).await;
     gathered.keep_last(wanted.most());
     written(&gathered, source)
@@ -122,10 +124,24 @@ pub(crate) async fn gathered(
     (space, source): (SpaceId, Option<Source>),
     wanted: &Wanted,
 ) -> Gathered {
-    let lookout = Lookout::new(Asking::new(quic, nodes), (space, Of::Any(source)));
+    let of = (whole(space), Of::Any(source));
+    let lookout = Lookout::new(Asking::new(quic, nodes), of);
     let mut gathered = lookout.gather(wanted.query(now())).await;
     gathered.keep_last(wanted.most());
     gathered
+}
+
+/// Where the apps of `space` run, by the id `client` knows it by.
+pub(super) fn place(client: &Client<impl Reach, Wall>, space: SpaceId) -> Place {
+    client.home(space).map_or_else(
+        || whole(space),
+        |(shard, tenant)| place_of(shard.get(), &tenant.prefix()),
+    )
+}
+
+/// Where the apps of `space` run, which has shards of its own.
+fn whole(space: SpaceId) -> Place {
+    Place::Space(space.get().into())
 }
 
 /// Shows what was `gathered`, and what is missing from it that was not `told`
@@ -158,10 +174,10 @@ struct Lookout {
 }
 
 impl Lookout {
-    fn new(asking: Asking, (space, of): (SpaceId, Of)) -> Self {
+    fn new(asking: Asking, (place, of): (Place, Of)) -> Self {
         Self {
             asking,
-            question: Question::new(space, of, Query::last(0)),
+            question: Question::new(place, of, Query::last(0)),
         }
     }
 

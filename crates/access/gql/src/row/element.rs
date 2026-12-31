@@ -138,20 +138,6 @@ impl Walk {
         }
     }
 
-    /// The walk from `start` along `edges`, each of which goes on from where
-    /// the one before led.
-    pub(crate) fn through(start: GlobalVertexId, edges: Vec<Edge>) -> Self {
-        let mut end = start;
-        let hops = edges.into_iter().map(|edge| {
-            end = edge.across(end);
-            (edge, end)
-        });
-        Self {
-            start,
-            hops: hops.collect(),
-        }
-    }
-
     /// This walk and then `edge`.
     pub(crate) fn along(&self, edge: Edge) -> Self {
         let mut hops = self.hops.clone();
@@ -162,17 +148,23 @@ impl Walk {
         }
     }
 
+    /// This walk and then `edge`, if that is at its end.
+    pub(crate) fn then(mut self, edge: Edge) -> Option<Self> {
+        let end = self.end();
+        if ![edge.from, edge.to].contains(&end) {
+            return None;
+        }
+        self.hops.push((edge, edge.across(end)));
+        Some(self)
+    }
+
     /// The walk of every edge left in `reader`, each of which must go on
     /// from where the one before led.
     fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut walk = Self::at(read_vertex(reader)?);
         while reader.remaining() > 0 {
             let edge = read_edge(reader)?;
-            let end = walk.end();
-            if ![edge.from, edge.to].contains(&end) {
-                return Err(DecodeError::Invalid);
-            }
-            walk.hops.push((edge, edge.across(end)));
+            walk = walk.then(edge).ok_or(DecodeError::Invalid)?;
         }
         Ok(walk)
     }

@@ -1,11 +1,12 @@
-//! Which versions each app of a crash fault tolerant space was given, when,
-//! and by whom.
+//! Which versions each app of a crash fault tolerant space was given, and what
+//! nobody could ask it for a while, when, and by whom.
 //!
 //! ```text
 //! history/<space u32 BE><app>/<number u64 BE>  the entry, as text
 //! ```
 //!
-//! An entry is there for each change of the versions that an app keeps, from
+//! An entry is there for each change of the versions that an app keeps, or of
+//! its [`pauses`], from
 //! the transaction that makes it. The newest [`KEPT`] of an app stay, and all
 //! go when the app is uninstalled.
 
@@ -22,6 +23,8 @@ use oleaph_storage::{AppName, Edition, KvStateOn, Medium};
 
 use super::controllers::Installer;
 use crate::{Result, Unread};
+
+pub(crate) mod pauses;
 
 /// What the key of an entry begins with.
 const HISTORY: &[u8] = b"history/";
@@ -122,11 +125,13 @@ pub(crate) fn read(txn: &mut impl Transaction, space: SpaceId, app: &AppName) ->
     Ok(History::new(entries?))
 }
 
-/// Takes the history of `app` off the records of `space`.
+/// Takes the history of `app` off the records of `space`, and what nobody may
+/// ask it for a while.
 pub(super) fn forget(txn: &mut impl Transaction, space: SpaceId, app: &AppName) -> Result<()> {
     for (key, _) in held(txn, space, app)? {
         txn.delete(key);
     }
+    pauses::forget(txn, (space, app));
     Ok(())
 }
 

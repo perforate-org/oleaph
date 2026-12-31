@@ -5,6 +5,7 @@ use oleaph_codec::{Order, Reader};
 use oleaph_data::{Format, Formats, marked, unmarked};
 use oleaph_graph::{Change, Found, GraphRead, Vgp};
 use oleaph_logs::RequestId;
+use oleaph_turns::Whose;
 use proptest::prelude::*;
 
 use super::{
@@ -20,8 +21,9 @@ use crate::command::body::{Card, Digest};
 use crate::command::call::{Call, Callee, Duty, Language};
 use crate::command::install::{Allowance, Sizes};
 use crate::command::outcall::inbound::Incoming;
+use crate::command::outcall::mail::Mail;
 use crate::command::outcall::message::Message;
-use crate::command::outcall::{Outcall, Recipient, Response};
+use crate::command::outcall::{Method, Outcall, Recipient, Request, Response};
 use crate::command::script::asked::{Asked, Published, Said};
 use crate::command::script::graphing::Graphless;
 use crate::command::script::library::{Library, Registered, Writes};
@@ -92,6 +94,15 @@ fn asked(call: &Call, session: &mut Calling<'_, '_>, words: &[&[u8]]) -> bool {
             return true;
         }
         [b"after", prefix] => (Recipient::Later(Deadline::ZERO), prefix),
+        [b"fetch", prefix] => {
+            let request = Request::new(Method::Get, "https://web.test/", 1);
+            (Recipient::Web(request), prefix)
+        }
+        [b"mail", prefix] => {
+            let request = Request::new(Method::Post, "", 1);
+            let mail = Mail::new("bot".parse().unwrap(), request);
+            (Recipient::Daemon(mail), prefix)
+        }
         [b"tell", prefix] => {
             let app = call.app_name().unwrap().clone();
             let message = Message::new(app, b"told", Vec::new(), Vec::new());
@@ -173,12 +184,23 @@ impl Interpret for Lines {
                 reply.extend(format!("{} {:?}", body.fuel(), body.awaited()).into_bytes());
                 continue;
             }
-            if line == b"later" && call.args().len() > 1 {
+            // What it is to be told of, and does the rest once it is.
+            let awaited = match line {
+                b"later" => Some(Recipient::Later(Deadline::ZERO)),
+                b"mail" => {
+                    let request = Request::new(Method::Get, "/", 4);
+                    Some(Recipient::Daemon(Mail::new(
+                        "bot".parse().unwrap(),
+                        request,
+                    )))
+                }
+                _ => None,
+            };
+            if awaited.is_some() && call.args().len() > 1 {
                 continue;
             }
-            if line == b"later" {
-                let timer = Recipient::Later(Deadline::ZERO);
-                session.call_out(Outcall::to(timer, b"rang"));
+            if let Some(to) = awaited {
+                session.call_out(Outcall::to(to, b"rang"));
                 break;
             }
             // Every key of the app's area.
@@ -798,7 +820,7 @@ fn a_run_tells_the_body_it_keeps() {
     interpreting();
     let kept = |call: Call| {
         let state = KvState::default();
-        let with = state.resolve(&call).unwrap().unwrap();
+        let with = state.resolve(&call, state.now()).unwrap().unwrap();
         let ran = with.run(&call, Deadline::ZERO, &mut &state);
         let ran = ran.unwrap_or_else(|never| match never {}).unwrap();
         ran.keeps().map(<[u8]>::to_vec)
@@ -1139,9 +1161,20 @@ fn what_a_call_is_given_goes_by_its_access_and_by_who_waits_for_it() {
         String::from_utf8(reply).unwrap()
     };
     let by_shard = |kept, _| kept;
-    let by_caller = |kept: Kept, _| kept.aside();
+    let by_caller = |kept: Kept, _| kept.aside(Whose::of("shop"));
+    let answering = |kept: Kept, access| kept.answering(access, Whose::of("shop"));
     assert_eq!(given(Access::Read, by_shard), "1000000000 ByShard");
-    assert_eq!(given(Access::Read, by_caller), "1000000000 ByCaller");
-    assert_eq!(given(Access::Read, Kept::answering), "5000000000 ByCaller");
-    assert_eq!(given(Access::Write, Kept::answering), "1000000000 ByCaller");
+    let whose = format!("{:?}", super::Awaited::ByCaller(Whose::of("shop")));
+    assert_eq!(
+        given(Access::Read, by_caller),
+        format!("1000000000 {whose}")
+    );
+    assert_eq!(
+        given(Access::Read, answering),
+        format!("5000000000 {whose}")
+    );
+    assert_eq!(
+        given(Access::Write, answering),
+        format!("1000000000 {whose}")
+    );
 }

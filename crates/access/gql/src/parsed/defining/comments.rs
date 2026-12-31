@@ -2,7 +2,7 @@
 
 use leaph_sql::schema::{Comment, Commented};
 
-use super::{TableChange, Unmade, name, refused, ruling};
+use super::{TableChange, Unmade, name, refreshed, refused, ruling};
 use crate::catalog::Catalog;
 use crate::catalog::name::PUBLIC;
 use crate::catalog::table::comment::Subject;
@@ -54,6 +54,7 @@ pub(super) fn found(of: &Commented, catalog: &Catalog) -> Result<Subject, Unmade
             let called = catalog.view(&view).map(|(called, _)| called.clone());
             Subject::View(called.ok_or(Undeclared::NoView(view))?)
         }
+        Commented::MaterializedView(view) => Subject::Table(refreshed::called(view, catalog)?),
         Commented::Type(of) => {
             let of = name(of)?;
             let called = catalog.enumerated(&of).map(|(called, _)| called.clone());
@@ -67,7 +68,7 @@ pub(super) fn found(of: &Commented, catalog: &Catalog) -> Result<Subject, Unmade
             let called = catalog.schema(&schema).cloned();
             Subject::Schema(called.ok_or(Undeclared::NoSchema(schema))?)
         }
-        _ => return Err(refused("something of this kind").into()),
+        Commented::Domain(_) | _ => return Err(refused("something of this kind").into()),
     })
 }
 

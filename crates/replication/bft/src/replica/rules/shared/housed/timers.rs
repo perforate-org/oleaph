@@ -94,6 +94,79 @@ fn the_shard_wakes_for_the_first_timer_of_any_space() {
     assert_eq!((fired(&ledger, SHOP), next(&ledger)), (3, None));
 }
 
+/// Has the shop of `SHOP` send `hear` of `app` a message, and says what its
+/// handler wrote down of what came of it once a height passed.
+fn noted(ledger: &mut Ledger, app: &str) -> Vec<u8> {
+    done(ledger, vec![called(SHOP, "tell", app)]);
+    empty(ledger, 1);
+    assert_eq!((set(ledger, SHOP), next(ledger)), (0, None), "delivered");
+    kept_by(ledger, SHOP, b"said").unwrap()
+}
+
+//= docs/shared-shards.md#run-apps
+//# An app may send messages to the other apps of its space, and is told what they replied.
+#[test]
+fn an_app_hears_what_another_of_its_space_replied() {
+    let mut ledger = shops();
+    let said = noted(&mut ledger, "shop");
+    assert!(
+        said.starts_with(b"ctx") && said.ends_with(b"heard"),
+        "{said:?}"
+    );
+    assert_eq!((fired(&ledger, SHOP), fired(&ledger, GAME)), (1, 0), "once");
+    empty(&mut ledger, 2);
+    assert_eq!(fired(&ledger, SHOP), 1);
+}
+
+#[test]
+fn an_app_is_told_that_its_space_has_no_such_app() {
+    let mut ledger = both();
+    let elsewhere = Install::App {
+        app: "bank".parse().unwrap(),
+        body: b"one".to_vec(),
+    };
+    let elsewhere = within(GAME, elsewhere);
+    done(&mut ledger, vec![install(SHOP, b"one"), elsewhere]);
+    let said = noted(&mut ledger, "bank");
+    assert!(
+        said.starts_with(b"ctx") && !said.ends_with(b"heard"),
+        "{said:?}"
+    );
+}
+
+//= docs/shared-shards.md#run-apps
+//# A message waits like a timer, for an hour at most, and costs what the two calls do that it makes.
+#[test]
+fn a_message_costs_what_the_two_calls_it_makes_do() {
+    let burns = |told: &str| {
+        let mut ledger = shops();
+        let before = tenancy_units(&ledger);
+        let _said = noted(&mut ledger, told);
+        tenancy_units(&ledger) - before
+    };
+    let less = burns("shop");
+    let more = burns(&format!("shop {}", 3 * UNIT));
+    assert_eq!(more, less + 3);
+}
+
+/// The same ledger tells whose app published what, and one more message of a
+/// call costs its space alone.
+//= docs/shared-shards.md#run-apps
+//# A message costs 3 units, and 10 more for each KiB of it.
+#[test]
+fn what_an_app_of_a_space_publishes_is_told_as_the_space_s_and_costs_it() {
+    let burns = |messages: &str| {
+        let mut ledger = shops();
+        let before = tenancy_units(&ledger);
+        done(&mut ledger, vec![called(SHOP, "post", messages)]);
+        let posted = ledger.take_posted();
+        assert!(posted.iter().all(|one| one.area() == Some(&SHOP.prefix())));
+        (posted.len(), tenancy_units(&ledger) - before)
+    };
+    let ((none, idle), (two, busy)) = (burns("0"), burns("2"));
+    assert_eq!((none, two, busy), (0, 2, idle + 6));
+}
+
 #[test]
 fn timers_due_at_one_moment_all_fire() {
     let mut ledger = shops();

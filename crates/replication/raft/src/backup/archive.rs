@@ -15,6 +15,8 @@
 //! <archive>/held/<space>-<digest>    a chunk that shards of a space
 //!                                        name, which lies beside them
 //! <archive>/gone/<space>-<digest>    since when none does
+//! <archive>/release/<release>        a release that wrote to it, see
+//!                                    oleaph_release
 //! ```
 //!
 //! Numbers in names are 16 hexadecimal digits, so that names sort as they
@@ -59,6 +61,7 @@ use std::time::Duration;
 use oleaph_cft::{Index, Term, Trailed};
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{Duty, Replicated as _};
+use oleaph_release::{self as release, Foreign};
 use oleaph_shard::{ShardId, ShardState};
 use oleaph_storage::Deadline;
 use oleaph_vault::{Directory, Vault};
@@ -124,6 +127,9 @@ pub enum Broken {
     /// entries, or was restored. Archive to a new directory.
     #[error("the archive holds another log of {0}: archive to a new directory")]
     Foreign(ShardId),
+    /// Another release wrote it.
+    #[error(transparent)]
+    Release(#[from] Foreign),
     /// It does not cover the moment asked for.
     #[error(transparent)]
     Unplayable(#[from] Unplayable),
@@ -184,6 +190,30 @@ impl Archive {
                 error.into()
             }
         })
+    }
+
+    /// Has it be this release's. To be asked by whatever writes to it or
+    /// removes from it, before it does, each time: someone may have cleared it
+    /// since the last.
+    ///
+    /// # Errors
+    ///
+    /// [`Broken::Release`] when it is another's, or cannot be reached.
+    pub fn claim(&self) -> Result<()> {
+        let files = self.vault();
+        Ok(release::claim(files, || release::is_used(files))?)
+    }
+
+    /// Checks that this release reads it, or that it holds nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Archive::claim`].
+    pub fn check(&self) -> Result<()> {
+        match release::check(self.vault()) {
+            Err(Foreign::Unnamed(_)) if !release::is_used(self.vault())? => Ok(()),
+            checked => Ok(checked?),
+        }
     }
 
     /// Whether nothing was ever sent to it.

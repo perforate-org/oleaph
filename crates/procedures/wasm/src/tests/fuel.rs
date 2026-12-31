@@ -135,3 +135,23 @@ fn a_handler_burns_what_it_writes_too() {
     let (short, _) = shard.call(&call, burned.checked_sub(1).unwrap());
     assert_eq!(short, Interpreted::Failed(OUT.to_vec()));
 }
+
+//= docs/apps.md#limits
+//# One that goes too deep stops, as one out of fuel does.
+#[test]
+fn a_call_that_goes_too_deep_stops_and_writes_nothing() {
+    let mut shard = Shard::running(GUEST);
+    let mut deep = |depth: &str| {
+        let call = shard.asks("deep", vec![depth.into()]);
+        shard.call(&call, Fuel::DEFAULT.get())
+    };
+    let (reached, _) = deep("10000");
+    assert!(matches!(reached, Interpreted::Replied(_)), "{reached:?}");
+    let (stopped, burned) = deep("1000000");
+    let why = b"ERR the procedure called too deep".to_vec();
+    assert_eq!(stopped, Interpreted::Failed(why));
+    assert_eq!(deep("1000000").1, burned, "each time as deep");
+    let take = shard.asks("take", Vec::new());
+    let (left, _) = shard.call(&take, Fuel::DEFAULT.get());
+    assert_eq!(left, reached, "what the first wrote");
+}

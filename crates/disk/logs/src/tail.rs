@@ -13,7 +13,7 @@ use crate::{Entry, Found};
 
 /// How far one read the logs of an owner on a node.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Place {
+pub struct Position {
     /// When the file was begun that it is in.
     begun: u64,
     /// Where the next block begins there.
@@ -22,7 +22,7 @@ pub struct Place {
     read: u32,
 }
 
-impl Place {
+impl Position {
     /// Before anything that is there.
     pub const START: Self = Self {
         begun: 0,
@@ -31,14 +31,14 @@ impl Place {
     };
 
     /// Appends `begun u64 | at u64 | read u32` to `out`, for
-    /// [`Place::decode`].
+    /// [`Position::decode`].
     pub fn encode(self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.begun.to_le_bytes());
         out.extend_from_slice(&self.at.to_le_bytes());
         out.extend_from_slice(&self.read.to_le_bytes());
     }
 
-    /// Reads what [`Place::encode`] wrote off the front of `reader`.
+    /// Reads what [`Position::encode`] wrote off the front of `reader`.
     ///
     /// # Errors
     ///
@@ -52,52 +52,52 @@ impl Place {
     }
 }
 
-/// What was written after a [`Place`].
+/// What was written after a [`Position`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Later {
     found: Found,
-    place: Place,
+    position: Position,
 }
 
 impl Later {
-    /// What was `found`, up to `place`.
+    /// What was `found`, up to `position`.
     #[must_use]
-    pub const fn new(found: Found, place: Place) -> Self {
-        Self { found, place }
+    pub const fn new(found: Found, position: Position) -> Self {
+        Self { found, position }
     }
 
     /// What it was, and where it ends.
     #[must_use]
-    pub fn into_parts(self) -> (Found, Place) {
-        (self.found, self.place)
+    pub fn into_parts(self) -> (Found, Position) {
+        (self.found, self.position)
     }
 
     /// Goes on over `block`, which has `entries`, as far as they fit into the
     /// bytes that are `left`: it breaks off before one that does not.
     fn take(&mut self, block: &Placed, entries: Vec<Entry>, left: &mut u64) -> ControlFlow<()> {
-        let read = usize::try_from(self.place.read).unwrap_or(usize::MAX);
+        let read = usize::try_from(self.position.read).unwrap_or(usize::MAX);
         for entry in entries.into_iter().skip(read) {
             if entry.size() > *left && !self.found.entries().is_empty() {
                 return ControlFlow::Break(());
             }
             *left = left.saturating_sub(entry.size());
             self.found.push(entry);
-            self.place.read = self.place.read.saturating_add(1);
+            self.position.read = self.position.read.saturating_add(1);
         }
         self.found.lose(block.summary().dropped());
-        self.place.at = block.end();
-        self.place.read = 0;
+        self.position.at = block.end();
+        self.position.read = 0;
         ControlFlow::Continue(())
     }
 
-    /// Appends the [`Place`] and what was found to `out`, for
+    /// Appends the [`Position`] and what was found to `out`, for
     /// [`Later::decode`].
     ///
     /// # Errors
     ///
     /// When there is too much to encode.
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        self.place.encode(out);
+        self.position.encode(out);
         self.found.encode(out)
     }
 
@@ -107,31 +107,31 @@ impl Later {
     ///
     /// When it wrote something else.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let place = Place::decode(reader)?;
-        Found::decode(reader).map(|found| Self { found, place })
+        let position = Position::decode(reader)?;
+        Found::decode(reader).map(|found| Self { found, position })
     }
 }
 
-/// What lies in `folder` after `place`: about `bytes` of it at most, but one
+/// What lies in `folder` after `position`: about `bytes` of it at most, but one
 /// entry at least, if there is one.
-pub(crate) fn after(folder: &Path, place: Place, bytes: u64) -> io::Result<Later> {
-    let mut later = Later::new(Found::default(), place);
+pub(crate) fn after(folder: &Path, position: Position, bytes: u64) -> io::Result<Later> {
+    let mut later = Later::new(Found::default(), position);
     let mut left = bytes;
     // A file that is there with a later one is whole: they are listed first.
     let mut files: Vec<_> = files(folder)?.into_iter().collect();
-    files.retain(|(name, _)| name.begun() >= place.begun);
+    files.retain(|(name, _)| name.begun() >= position.begun);
     files.sort_unstable_by_key(|(name, _)| name.begun());
     for (name, path) in files {
-        if name.begun() > later.place.begun {
-            later.place = Place {
+        if name.begun() > later.position.begun {
+            later.position = Position {
                 begun: name.begun(),
-                ..Place::START
+                ..Position::START
             };
         }
         // It may have been removed since, as too old.
         let Some(file) = opened(&path)? else { continue };
         let mut file = BufReader::new(file);
-        for block in blocks_from(&mut file, later.place.at)? {
+        for block in blocks_from(&mut file, later.position.at)? {
             let entries = block.entries(&mut file)?;
             if later.take(&block, entries, &mut left).is_break() {
                 return Ok(later);
@@ -157,17 +157,17 @@ mod tests {
 
     use oleaph_codec::Reader;
 
-    use super::{Later, Place, after, files, opened};
+    use super::{Later, Position, after, files, opened};
     use crate::block::Filling;
     use crate::entry::tests::said;
     use crate::files::Shelves;
     use crate::limits::tests::SMALL;
-    use crate::{Level, Limits, Moment, Owner};
+    use crate::{Level, Limits, Moment, Owner, Place};
 
     const HOUR: u64 = 3_600_000;
 
     fn owner() -> Owner {
-        Owner::new(1, "shop").unwrap()
+        Owner::new(Place::Space(1), "shop").unwrap()
     }
 
     /// Writes a block of calls that began at `millis`, before which one was
@@ -183,18 +183,18 @@ mod tests {
         shelves.append(&owner(), (at, now), &block).unwrap();
     }
 
-    fn read(dir: &Path, from: Place, bytes: u64) -> (Vec<u64>, u64, Place) {
+    fn read(dir: &Path, from: Position, bytes: u64) -> (Vec<u64>, u64, Position) {
         let later = after(&owner().folder(dir), from, bytes).unwrap();
-        let (found, place) = later.into_parts();
+        let (found, position) = later.into_parts();
         let entries = found.entries().iter();
         let millis = entries.map(|entry| entry.at().millis()).collect();
-        (millis, found.dropped(), place)
+        (millis, found.dropped(), position)
     }
 
     /// Someone who reads on, so many bytes at once.
     struct Reading {
         bytes: u64,
-        place: Place,
+        position: Position,
         all: Vec<u64>,
         lost: u64,
     }
@@ -210,12 +210,12 @@ mod tests {
 
         /// Reads once, and tells whether there was more.
         fn once(&mut self, dir: &Path) -> bool {
-            let (millis, dropped, next) = read(dir, self.place, self.bytes);
+            let (millis, dropped, next) = read(dir, self.position, self.bytes);
             assert!(self.bytes > 0 || millis.len() < 2, "one at once");
             self.lost = self.lost.saturating_add(dropped);
-            let more = next != self.place;
+            let more = next != self.position;
             assert!(more || millis.is_empty());
-            self.place = next;
+            self.position = next;
             self.all.extend(millis);
             more
         }
@@ -231,7 +231,7 @@ mod tests {
             write(&mut shelves, 4, &[4]);
             let mut reading = Reading {
                 bytes,
-                place: Place::START,
+                position: Position::START,
                 all: Vec::new(),
                 lost: 0,
             };
@@ -260,7 +260,7 @@ mod tests {
         write(&mut shelves, 3, &[1, 2, 3]);
         let two = said(1, &[(Level::Info, "x")]).size() * 2;
         for (bytes, expected) in [(two - 1, vec![1]), (two, vec![1, 2])] {
-            assert_eq!(read(dir.path(), Place::START, bytes).0, expected);
+            assert_eq!(read(dir.path(), Position::START, bytes).0, expected);
         }
     }
 
@@ -279,21 +279,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut shelves = Shelves::open(dir.path().to_owned(), Limits::default()).unwrap();
         write(&mut shelves, 1, &[1]);
-        let (_, _, place) = read(dir.path(), Place::START, 1000);
+        let (_, _, position) = read(dir.path(), Position::START, 1000);
         write(&mut shelves, 1, &[2]);
         let path = files(&owner().folder(dir.path())).unwrap();
         let path = path.into_values().next().unwrap();
         let whole = fs::read(&path).unwrap();
         fs::write(&path, &whole[..whole.len() - 1]).unwrap();
-        assert_eq!(read(dir.path(), place, 1000), (vec![], 0, place));
+        assert_eq!(read(dir.path(), position, 1000), (vec![], 0, position));
         let last = &whole[whole.len() - 1..];
         let mut file = OpenOptions::new().append(true).open(&path).unwrap();
         file.write_all(last).unwrap();
-        assert_eq!(read(dir.path(), place, 1000).0, [2]);
+        assert_eq!(read(dir.path(), position, 1000).0, [2]);
         fs::write(&path, &whole[..whole.len() - 1]).unwrap();
         let mut next = Shelves::open(dir.path().to_owned(), Limits::default()).unwrap();
         write(&mut next, 1, &[3]);
-        assert_eq!(read(dir.path(), place, 1000).0, [3]);
+        assert_eq!(read(dir.path(), position, 1000).0, [3]);
     }
 
     #[test]
@@ -301,21 +301,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut shelves = Shelves::open(dir.path().to_owned(), Limits::default()).unwrap();
         write(&mut shelves, 1, &[1]);
-        let (_, _, place) = read(dir.path(), Place::START, 1000);
+        let (_, _, position) = read(dir.path(), Position::START, 1000);
         shelves.forget(&owner()).unwrap();
-        assert_eq!(read(dir.path(), place, 1000), (vec![], 0, place));
+        assert_eq!(read(dir.path(), position, 1000), (vec![], 0, position));
         write(&mut shelves, 2, &[2]);
-        assert_eq!(read(dir.path(), place, 1000).0, [2]);
+        assert_eq!(read(dir.path(), position, 1000).0, [2]);
     }
 
     #[test]
-    fn a_place_and_what_was_later_read_as_they_were_written() {
-        let place = Place {
+    fn a_position_and_what_was_later_read_as_they_were_written() {
+        let position = Position {
             begun: 1,
             at: 2,
             read: 3,
         };
-        let later = Later::new(vec![said(5, &[])].into(), place);
+        let later = Later::new(vec![said(5, &[])].into(), position);
         let mut out = Vec::new();
         later.encode(&mut out).unwrap();
         let mut reader = Reader::new(&out);

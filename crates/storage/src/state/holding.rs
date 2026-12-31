@@ -14,6 +14,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use oleaph_codec::Order;
+use oleaph_crypto::Principal;
 use oleaph_data::Format;
 use oleaph_graph::Touched;
 use oleaph_logs::Entry as LogEntry;
@@ -33,10 +34,12 @@ use crate::command::body::{Digest, Release};
 use crate::command::call::{Call, Duty};
 use crate::command::install::{Allowance, Config, Grants, Reads, Writers};
 use crate::command::install::{
-    Curb, DaemonName, Daemons, Destinations, Editions, Install, Revision, Searchable,
+    Curb, DaemonName, Daemons, Destinations, Editions, Install, Pauses, Revision, Searchable,
 };
+use crate::command::kept::area::asks::Asks;
 use crate::command::kept::area::receipts::Receipts;
-use crate::command::kept::area::timers::{Timer, Timers};
+use crate::command::kept::area::requests::Inquiry;
+use crate::command::kept::area::timers::Timer;
 use crate::command::kept::area::{Installed, guarded};
 use crate::command::kept::modules::Modules;
 use crate::command::kept::rewriting::Rewriting;
@@ -46,6 +49,7 @@ use crate::command::kept::shadow::{Shadowing, Trying};
 use crate::command::kept::usage::Spent;
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
+use crate::command::outcall::mail::{Mail, MailId, Mailed};
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::asked::Published;
@@ -55,7 +59,7 @@ use crate::command::txn::{KeyRange, KvOp, WriteBatch, is_ordered};
 use crate::group;
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted, Outcome};
-use crate::span::{Prefix, Span, Spans};
+use crate::span::{End, Prefix, Span, Spans};
 use crate::version::Version;
 
 /// Whether a call may run, as [`KvStateOn::unmet`] says.
@@ -268,6 +272,7 @@ impl<M> KvStateOn<M> {
             | Command::Call(_)
             | Command::Install(_)
             | Command::Outcalled(_)
+            | Command::Mailed(_)
             | Command::Graph(_)
             | Command::Hand(_)
             | Command::Tick => return false,
@@ -388,6 +393,17 @@ impl<M> KvStateOn<M> {
         self.procedures.curbs()
     }
 
+    /// What nobody may ask each app for a while, for those with any such here.
+    pub fn pauses(&self) -> impl Iterator<Item = (&AppName, &Pauses)> {
+        self.procedures.pauses()
+    }
+
+    /// What nobody may ask `app` for a while.
+    #[must_use]
+    pub fn pauses_of(&self, app: &AppName) -> Pauses {
+        self.procedures.pauses_of(app)
+    }
+
     /// How many nodes answer the calls of `app` here that only read.
     #[must_use]
     pub fn reads(&self, app: &AppName) -> Reads {
@@ -489,12 +505,13 @@ impl<M: Medium> KvStateOn<M> {
     /// # Errors
     ///
     /// When the medium fails. The inner error is [`Abort::Uninstalled`] when
-    /// it calls an app not installed here, and [`Abort::Misdigested`] when it
+    /// it calls an app not installed here, [`Abort::Paused`] when nobody may
+    /// ask that of the app at `now`, and [`Abort::Misdigested`] when it
     /// calls an app and carries a body.
-    pub fn resolve(&self, call: &Call) -> Result<Result<Kept, Abort>, M::Error> {
+    pub fn resolve(&self, call: &Call, now: Deadline) -> Result<Result<Kept, Abort>, M::Error> {
         Ok(match call.place() {
-            Some(area) => self.installed(area)?.into_procedures().resolve(call),
-            None => self.procedures.resolve(call),
+            Some(area) => self.installed(area)?.into_procedures().resolve(call, now),
+            None => self.procedures.resolve(call, now),
         })
     }
 
@@ -576,19 +593,7 @@ impl<M: Medium> KvStateOn<M> {
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
         if let Install::Within { area, install } = install {
-            let change = |state: &mut Self| {
-                let ended = state.change_apps(version, *install, graph, noted)?;
-                Ok((ended, state.procedures.record()))
-            };
-            let (ended, record) = self.amid(&area, change)?;
-            return match (ended, record) {
-                (aborted @ Outcome::Aborted(_), _) => Ok(aborted),
-                (_, Err(_)) => Ok(Outcome::Aborted(Abort::Full)),
-                (_, Ok(record)) => {
-                    let batch = WriteBatch::new().put(Installed::key(&area), record);
-                    self.write(version, batch, noted)
-                }
-            };
+            return self.change_within(version, (&area, *install), graph, noted);
         }
         if let Install::Erasure(app) = install {
             return self.erase(version, app, noted);
@@ -616,6 +621,43 @@ impl<M: Medium> KvStateOn<M> {
             self.procedures.write_in(&app, format);
         }
         Ok(ended)
+    }
+
+    /// Makes the change `install` says to the apps of `area`, as
+    /// [`Self::change_apps`] does, and keeps the record of them in its keys.
+    ///
+    /// An area says there too which of them are to go on with their data. A
+    /// step that something is in the way of changes nothing but the moment of
+    /// the next.
+    fn change_within(
+        &mut self,
+        version: Version,
+        (area, install): (&Prefix, Install),
+        graph: &mut (dyn Graphing + Send),
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error> {
+        let (ended, record, begun) = self.amid(area, |state| {
+            let mut waiting = state.procedures.going_on();
+            if let Install::Rewriting(app) = &install {
+                // Its moment came: that is said no more.
+                let _was = waiting.remove(app);
+            }
+            let ended = state.change_apps(version, install, graph, noted)?;
+            let mut going_on = state.procedures.going_on();
+            going_on.retain(|app| !waiting.contains(app));
+            Ok((ended, state.procedures.record(), going_on))
+        })?;
+        let Ok(record) = record else {
+            return Ok(Outcome::Aborted(Abort::Full));
+        };
+        if begun.is_empty() && matches!(ended, Outcome::Aborted(_)) {
+            return Ok(ended);
+        }
+        let next = self.clock.now().next();
+        let batch = begun.iter().fold(WriteBatch::new(), |batch, app| {
+            Asks::of(area).go_on(batch, (app, next))
+        });
+        self.write(version, batch.put(Installed::key(area), record), noted)
     }
 
     /// Makes the change `install` says, as [`Self::change_apps`] does.
@@ -717,12 +759,12 @@ impl<M: Medium> KvStateOn<M> {
             }
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         }
-        let kept = match self.procedures.resolve(call) {
+        let now = self.clock.now();
+        let kept = match self.procedures.resolve(call, now) {
             Ok(resolved) => resolved,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         let mut holding = &*self;
-        let now = self.clock.now();
         let known = match tried {
             Some(tried) => tried.come_to((call, now), &kept, (&mut holding, graph.keys()))?,
             None => None,
@@ -809,7 +851,7 @@ impl<M: Medium> KvStateOn<M> {
     /// `writes`, of `call`, which replied `reply`, with what else the shard
     /// notes among its keys: up to which format an app did now what each change
     /// does once, if it `did`, and of one of an area that it took a message, and
-    /// the timers it set at a version.
+    /// the timers it set, and the messages and requests it sent, at a version.
     fn noting(
         &self,
         writes: WriteBatch,
@@ -828,10 +870,14 @@ impl<M: Medium> KvStateOn<M> {
             Some((receipts, delivery)) => receipts.note(writes, (delivery, reply)),
             None => Ok(writes),
         };
-        match (taken, self.procedures.timers()) {
-            (Ok(noted), Some(set)) => {
+        match (taken, self.procedures.asks()) {
+            (Ok(noted), Some(asks)) => {
                 let is_held = |key: &[u8]| Ok(self.latest().get(key)?.is_some());
-                set.note(noted, timers, is_held)
+                let (at, asked) = timers;
+                if !self.has_room(asks, &asked)? {
+                    return Ok(Err(Abort::Overposted));
+                }
+                asks.note(noted, ((at, self.clock.now()), asked), is_held)
             }
             (taken, _) => Ok(taken),
         }
@@ -844,13 +890,65 @@ impl<M: Medium> KvStateOn<M> {
     ///
     /// When the medium fails.
     pub fn timers(&self, area: &Prefix, most: usize) -> Result<Vec<Timer>, M::Error> {
-        let (first, end) = Timers::of(area).span();
+        let asks = Asks::of(area);
+        let mut timers = Vec::new();
+        for span in asks.timers() {
+            timers.extend(self.first_of(span, most, |entry| asks.timer(entry))?);
+        }
+        timers.sort_by_key(Timer::due);
+        timers.truncate(most);
+        Ok(timers)
+    }
+
+    /// The first `most` requests to the web that the apps of `area` await
+    /// answers to, in the order they were asked for.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn requests(&self, area: &Prefix, most: usize) -> Result<Vec<Inquiry>, M::Error> {
+        let asks = Asks::of(area);
+        self.first_of(asks.requests(), most, |entry| asks.request(entry))
+    }
+
+    /// The one of those that `key`, one of the shard's, is of.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn request(&self, area: &Prefix, key: &[u8]) -> Result<Option<Inquiry>, M::Error> {
+        let held = self.get(key)?;
+        Ok(held.and_then(|value| Asks::of(area).request((key, &value))))
+    }
+
+    /// The first `most` that `read` makes of what the keys in a span hold.
+    fn first_of<T>(
+        &self,
+        (first, end): (Vec<u8>, End),
+        most: usize,
+        read: impl Fn((&[u8], &[u8])) -> Option<T>,
+    ) -> Result<Vec<T>, M::Error> {
         let held = self.range(Bound::Included(&first), end.bound());
-        let timers = held.filter_map(|entry| {
-            let read = entry.map(|(key, value)| Timer::read(area, (&key, &value)));
+        let found = held.filter_map(|entry| {
+            let read = entry.map(|(key, value)| read((&key, &value)));
             read.transpose()
         });
-        timers.take(most).collect()
+        found.take(most).collect()
+    }
+
+    /// Whether the area of `asks` may await answers to what `asked` has the web
+    /// asked, beside what it does.
+    fn has_room(&self, asks: Asks<'_>, asked: &[Sent]) -> Result<bool, M::Error> {
+        let web = asked
+            .iter()
+            .filter(|sent| sent.outcall().request().is_some());
+        let more = web.count();
+        // One that asks for nothing need not be looked up.
+        if more == 0 {
+            return Ok(true);
+        }
+        let awaited = self.first_of(asks.requests(), Asks::MOST, |entry| asks.request(entry))?;
+        Ok(awaited.len().saturating_add(more) <= Asks::MOST)
     }
 
     /// What is in the way of `call`, which only read, `ran` so, and `touched`
@@ -924,7 +1022,8 @@ impl<M: Medium> KvStateOn<M> {
             return Ok(outcome);
         }
         let app = ahead.call().app_name().cloned();
-        let mut founded = ahead.run(self.clock.now(), |call| self.procedures.resolve(call));
+        let now = self.clock.now();
+        let mut founded = ahead.run(now, |call| self.procedures.resolve(call, now));
         let burned = founded.burned();
         noted(Noted::Burned(burned));
         let logged = founded.take_logged();
@@ -978,14 +1077,14 @@ impl<M: Medium> KvStateOn<M> {
             Ok(None) => return self.write(version, WriteBatch::new(), noted),
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
-        let Some(call) = turn.call() else {
+        let Some(call) = turn.call(&self.procedures) else {
             turn.done(&mut self.procedures, 0);
             return self.write(version, WriteBatch::new(), noted);
         };
         let (failed, burned) = self.have(&call, version, graph, noted)?;
         match failed {
             None => {
-                match turn.missed(&self.latest(), &call)? {
+                match turn.missed(&self.latest(), &self.procedures)? {
                     None => turn.done(&mut self.procedures, burned),
                     Some(stopped) => self.procedures.faltered(app, 1, stopped),
                 }
@@ -1037,6 +1136,37 @@ impl<M: Medium> KvStateOn<M> {
     /// asked, or what came of it.
     pub fn asked_daemons(&self) -> impl Iterator<Item = &DaemonName> {
         self.procedures.daemons()
+    }
+
+    /// The outcall that is the mail `id`, if the shard awaits an answer to
+    /// it, and the mail.
+    #[must_use]
+    pub fn posted(&self, id: MailId) -> Option<(OutcallId, &Mail)> {
+        self.procedures.posted(id)
+    }
+
+    /// Whom a daemon signs as that `mail` is for, if the space lets it in.
+    #[must_use]
+    pub fn addressee(&self, mail: &Mail) -> Option<Principal> {
+        mail.addressee(self.outsiders())
+    }
+
+    /// The outcall `id`, if it is a mail, as it is shown to its daemon: a
+    /// [`Dispatch`](crate::Dispatch) as it encodes.
+    #[must_use]
+    pub fn dispatched(&self, id: OutcallId) -> Option<Vec<u8>> {
+        let sent = self.awaited(id)?;
+        sent.outcall().mail()?.shown(Call::handling(sent).home())
+    }
+
+    /// `mailed`, for the outcall that awaits it.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Unawaited`] when none does.
+    pub fn mailed(&self, mailed: Mailed) -> Result<Outcalled, Abort> {
+        let (id, mail) = self.posted(mailed.id()).ok_or(Abort::Unawaited)?;
+        Ok(mailed.outcalled(id, mail))
     }
 
     /// The outcall `id`, if the shard awaits an answer to it.

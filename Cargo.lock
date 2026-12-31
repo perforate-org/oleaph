@@ -1025,6 +1025,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cty"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b365fabc795046672053e29c954733ec3b05e4be654ab130fe8f1f94d7051f35"
+
+[[package]]
 name = "curve25519-dalek"
 version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2323,7 +2329,7 @@ dependencies = [
 [[package]]
 name = "lara-graph"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/lara?rev=b0862d3467f42426513c3da49bbe4fccd56eded5#b0862d3467f42426513c3da49bbe4fccd56eded5"
+source = "git+https://github.com/perforate-org/lara?rev=23f3da8844d208343362e34ddf9fd0518b231067#23f3da8844d208343362e34ddf9fd0518b231067"
 dependencies = [
  "vstd",
 ]
@@ -2337,12 +2343,12 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 [[package]]
 name = "leaph-decimal"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=3d972a94efda69d55310690aab4717cae0a5bc7d#3d972a94efda69d55310690aab4717cae0a5bc7d"
+source = "git+https://github.com/perforate-org/leaph?rev=b13adeff82ddb4056994d9eaf2a042e0b49f19e1#b13adeff82ddb4056994d9eaf2a042e0b49f19e1"
 
 [[package]]
 name = "leaph-gql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=3d972a94efda69d55310690aab4717cae0a5bc7d#3d972a94efda69d55310690aab4717cae0a5bc7d"
+source = "git+https://github.com/perforate-org/leaph?rev=b13adeff82ddb4056994d9eaf2a042e0b49f19e1#b13adeff82ddb4056994d9eaf2a042e0b49f19e1"
 dependencies = [
  "ethnum",
  "half",
@@ -2359,13 +2365,14 @@ dependencies = [
 [[package]]
 name = "leaph-gql-eval"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=3d972a94efda69d55310690aab4717cae0a5bc7d#3d972a94efda69d55310690aab4717cae0a5bc7d"
+source = "git+https://github.com/perforate-org/leaph?rev=b13adeff82ddb4056994d9eaf2a042e0b49f19e1#b13adeff82ddb4056994d9eaf2a042e0b49f19e1"
 dependencies = [
  "base64 0.23.1",
  "half",
  "jiff",
  "leaph-decimal",
  "leaph-gql",
+ "leaph-tsearch",
  "regex-lite",
  "sha2 0.11.2",
 ]
@@ -2373,12 +2380,12 @@ dependencies = [
 [[package]]
 name = "leaph-gql-keywords"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=3d972a94efda69d55310690aab4717cae0a5bc7d#3d972a94efda69d55310690aab4717cae0a5bc7d"
+source = "git+https://github.com/perforate-org/leaph?rev=b13adeff82ddb4056994d9eaf2a042e0b49f19e1#b13adeff82ddb4056994d9eaf2a042e0b49f19e1"
 
 [[package]]
 name = "leaph-gql-macros"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=3d972a94efda69d55310690aab4717cae0a5bc7d#3d972a94efda69d55310690aab4717cae0a5bc7d"
+source = "git+https://github.com/perforate-org/leaph?rev=b13adeff82ddb4056994d9eaf2a042e0b49f19e1#b13adeff82ddb4056994d9eaf2a042e0b49f19e1"
 dependencies = [
  "leaph-gql-keywords",
  "proc-macro2",
@@ -2389,7 +2396,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-planner"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=3d972a94efda69d55310690aab4717cae0a5bc7d#3d972a94efda69d55310690aab4717cae0a5bc7d"
+source = "git+https://github.com/perforate-org/leaph?rev=b13adeff82ddb4056994d9eaf2a042e0b49f19e1#b13adeff82ddb4056994d9eaf2a042e0b49f19e1"
 dependencies = [
  "leaph-gql",
  "rapidhash",
@@ -2398,12 +2405,13 @@ dependencies = [
 [[package]]
 name = "leaph-gql-value"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=3d972a94efda69d55310690aab4717cae0a5bc7d#3d972a94efda69d55310690aab4717cae0a5bc7d"
+source = "git+https://github.com/perforate-org/leaph?rev=b13adeff82ddb4056994d9eaf2a042e0b49f19e1#b13adeff82ddb4056994d9eaf2a042e0b49f19e1"
 dependencies = [
  "ethnum",
  "half",
  "jiff",
  "leaph-decimal",
+ "leaph-tsearch",
  "num-bigint 0.5.1",
  "num-traits",
  "thiserror",
@@ -2412,11 +2420,19 @@ dependencies = [
 [[package]]
 name = "leaph-sql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=3d972a94efda69d55310690aab4717cae0a5bc7d#3d972a94efda69d55310690aab4717cae0a5bc7d"
+source = "git+https://github.com/perforate-org/leaph?rev=b13adeff82ddb4056994d9eaf2a042e0b49f19e1#b13adeff82ddb4056994d9eaf2a042e0b49f19e1"
 dependencies = [
  "leaph-decimal",
  "leaph-gql",
  "leaph-gql-planner",
+ "thiserror",
+]
+
+[[package]]
+name = "leaph-tsearch"
+version = "0.0.1"
+source = "git+https://github.com/perforate-org/leaph?rev=b13adeff82ddb4056994d9eaf2a042e0b49f19e1#b13adeff82ddb4056994d9eaf2a042e0b49f19e1"
+dependencies = [
  "thiserror",
 ]
 
@@ -2642,6 +2658,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
 dependencies = [
  "cc",
+ "cty",
 ]
 
 [[package]]
@@ -3120,6 +3137,7 @@ dependencies = [
 name = "oleaph-aside"
 version = "0.0.1"
 dependencies = [
+ "oleaph-turns",
  "thiserror",
  "tokio",
 ]
@@ -3148,12 +3166,14 @@ dependencies = [
  "oleaph-field",
  "oleaph-graph",
  "oleaph-hands",
+ "oleaph-idle",
  "oleaph-itf",
  "oleaph-jobs",
  "oleaph-rollout",
  "oleaph-shard",
  "oleaph-shares",
  "oleaph-storage",
+ "oleaph-turns",
  "oleaph-wal",
  "oleaph-web",
  "parking_lot",
@@ -3171,6 +3191,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-idle",
  "oleaph-itf",
  "oleaph-wal",
  "proptest",
@@ -3229,6 +3250,7 @@ dependencies = [
  "oleaph-rollout",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-turns",
  "oleaph-web",
  "parking_lot",
  "proptest",
@@ -3280,6 +3302,7 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-turns",
  "proptest",
  "thiserror",
  "verus_builtin_macros",
@@ -3520,6 +3543,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -3538,6 +3562,7 @@ version = "0.0.1"
 dependencies = [
  "blake3",
  "bytes",
+ "crc32c",
  "criterion",
  "lara-graph",
  "leb128fmt",
@@ -3545,6 +3570,8 @@ dependencies = [
  "oleaph-cow",
  "oleaph-crypto",
  "oleaph-pages",
+ "oleaph-wal",
+ "parking_lot",
  "proptest",
  "serde_json",
  "tempfile",
@@ -3592,6 +3619,7 @@ dependencies = [
  "oleaph-rates",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-turns",
  "oleaph-web",
  "parking_lot",
  "serde",
@@ -3603,6 +3631,14 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "oleaph-idle"
+version = "0.0.1"
+dependencies = [
+ "libmimalloc-sys",
+ "mimalloc",
 ]
 
 [[package]]
@@ -3731,6 +3767,7 @@ dependencies = [
  "lenticel-core",
  "lenticel-http",
  "oleaph-client",
+ "oleaph-codec",
  "oleaph-crypto",
  "oleaph-http",
  "oleaph-lua",
@@ -3866,12 +3903,15 @@ dependencies = [
  "oleaph-doors",
  "oleaph-gql",
  "oleaph-graph",
+ "oleaph-idle",
  "oleaph-meta",
  "oleaph-net",
  "oleaph-raft",
+ "oleaph-release",
  "oleaph-shard",
  "oleaph-shares",
  "oleaph-storage",
+ "oleaph-turns",
  "oleaph-wal",
  "oleaph-web",
  "openraft-rt-tokio",
@@ -3925,6 +3965,7 @@ dependencies = [
  "oleaph-follow",
  "oleaph-graph",
  "oleaph-http",
+ "oleaph-idle",
  "oleaph-index",
  "oleaph-infer",
  "oleaph-jobs",
@@ -3945,6 +3986,7 @@ dependencies = [
  "oleaph-publish",
  "oleaph-query",
  "oleaph-raft",
+ "oleaph-release",
  "oleaph-resp",
  "oleaph-rollout",
  "oleaph-route",
@@ -3954,6 +3996,7 @@ dependencies = [
  "oleaph-statements",
  "oleaph-storage",
  "oleaph-tls",
+ "oleaph-turns",
  "oleaph-vault",
  "oleaph-wal",
  "oleaph-wasm",
@@ -4071,7 +4114,9 @@ dependencies = [
  "oleaph-data",
  "oleaph-doors",
  "oleaph-gql",
+ "oleaph-graph",
  "oleaph-logs",
+ "oleaph-meta",
  "oleaph-query",
  "oleaph-raft",
  "oleaph-shard",
@@ -4202,8 +4247,10 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-graph",
  "oleaph-metrics",
+ "oleaph-release",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-turns",
  "oleaph-vault",
  "oleaph-wal",
  "openraft-rt",
@@ -4221,6 +4268,15 @@ name = "oleaph-rates"
 version = "0.0.1"
 dependencies = [
  "proptest",
+]
+
+[[package]]
+name = "oleaph-release"
+version = "0.0.1"
+dependencies = [
+ "oleaph-vault",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
@@ -4408,6 +4464,7 @@ dependencies = [
  "oleaph-pages",
  "oleaph-rates",
  "oleaph-tree",
+ "oleaph-turns",
  "oleaph-wal",
  "parking_lot",
  "proptest",
@@ -4459,6 +4516,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-turns"
+version = "0.0.1"
+dependencies = [
+ "oleaph-shares",
+ "parking_lot",
+ "proptest",
+]
+
+[[package]]
 name = "oleaph-vault"
 version = "0.0.1"
 dependencies = [
@@ -4502,6 +4568,7 @@ dependencies = [
  "oleaph-rates",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-turns",
  "rand 0.10.4",
  "rayon",
  "serde_json",

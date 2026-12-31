@@ -12,6 +12,7 @@
 //! 0x03                                        those that ended there
 //! 0x04                                        those that leave it
 //! 0x05, 0x06                                  when their timers are due
+//! 0x07                                        those that wait for the web
 //! ```
 //!
 //! The number is as long for every tenant, so the keys of one lie next to
@@ -250,6 +251,7 @@ impl Tenant {
             | Command::Decide(_)
             | Command::Collect(_)
             | Command::Outcalled(_)
+            | Command::Mailed(_)
             | Command::Graph(_)
             | Command::Hand(_)
             | Command::Tick

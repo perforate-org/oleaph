@@ -73,7 +73,12 @@ ael.Component("shares") {
 
 ael.Component("allowance") {
     title = "Memory that shards share"
-    statement = "How much of a node's memory the keys of all its shards take together, and which shard lets some go to disk first."
+    statement = "How much of a node's memory the keys and graphs of all its shards take together, and which shard lets some go to disk first."
+}
+
+ael.Component("idle") {
+    title = "What a thread does before it waits"
+    statement = "Has a thread let go of memory that others freed in the pages the allocator gave it, before it waits for more to do."
 }
 
 ael.Component("cow") {
@@ -89,6 +94,11 @@ ael.Component("changes") {
 ael.Component("aside") {
     title = "Threads for long reads"
     statement = "Does work that takes long, such as running an app's call that only reads, off the threads a node answers on."
+}
+
+ael.Component("turns") {
+    title = "Whose turn it is"
+    statement = "Lets those who ask for more than a node does at once take turns: by app, then by where a request comes from, each by the time that what it asked for took. Nobody is refused, and whoever has much under way leaves some of the room to others."
 }
 
 ael.Component("coding") {
@@ -137,6 +147,12 @@ ael.Component("vault") {
     parent = ref.component("disk")
     title = "Files elsewhere"
     statement = "Whole files at a place that whoever needs them reaches, each put whole or not at all: a directory here, or what else is a `Vault`."
+}
+
+ael.Component("release") {
+    parent = ref.component("disk")
+    title = "Releases"
+    statement = "Which releases go together: the one rule by which nodes talk to each other, and read what another wrote. Files name the release they are of."
 }
 
 # --- State and replication --------------------------------------------------
@@ -494,8 +510,8 @@ impl.Bind(ref.component("crypto")) {
         impl.label("algorithm-name", purpose="The name that starts the text form of a key."),
     ]
 }
-impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/host/metrics/**")] }
-impl.Bind(ref.component("otlp")) { owns = [impl.glob("crates/host/otlp/**")] }
+impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/host/telemetry/metrics/**")] }
+impl.Bind(ref.component("otlp")) { owns = [impl.glob("crates/host/telemetry/otlp/**")] }
 impl.Bind(ref.component("doors")) { owns = [impl.glob("crates/host/doors/**")] }
 impl.Bind(ref.component("acme")) { owns = [impl.glob("crates/host/acme/**")] }
 impl.Bind(ref.component("tls")) { owns = [impl.glob("crates/host/tls/**")] }
@@ -503,12 +519,15 @@ impl.Bind(ref.component("edge")) { owns = [impl.glob("crates/host/edge/**")] }
 impl.Bind(ref.component("hands")) { owns = [impl.glob("crates/host/hands/**")] }
 impl.Bind(ref.component("rates")) { owns = [impl.glob("crates/procedures/rates/**")] }
 impl.Bind(ref.component("shares")) { owns = [impl.glob("crates/host/shares/**")] }
-impl.Bind(ref.component("allowance")) { owns = [impl.glob("crates/host/allowance/**")] }
+impl.Bind(ref.component("allowance")) { owns = [impl.glob("crates/host/allowance/src/**")] }
+impl.Bind(ref.component("idle")) { owns = [impl.glob("crates/host/allowance/idle/**")] }
 impl.Bind(ref.component("cow")) { owns = [impl.glob("crates/host/cow/**")] }
 impl.Bind(ref.component("aside")) { owns = [impl.glob("crates/host/aside/**")] }
+impl.Bind(ref.component("turns")) { owns = [impl.glob("crates/host/turns/**")] }
 impl.Bind(ref.component("coding")) { owns = [impl.glob("crates/host/coding/**")] }
 impl.Bind(ref.component("seal")) { owns = [impl.glob("crates/disk/seal/**")] }
 impl.Bind(ref.component("vault")) { owns = [impl.glob("crates/disk/vault/**")] }
+impl.Bind(ref.component("release")) { owns = [impl.glob("crates/disk/release/**")] }
 impl.Bind(ref.component("wal")) { owns = [impl.glob("crates/disk/wal/**")] }
 impl.Bind(ref.component("pages")) { owns = [impl.glob("crates/disk/pages/**")] }
 impl.Bind(ref.component("tree")) { owns = [impl.glob("crates/disk/tree/**")] }

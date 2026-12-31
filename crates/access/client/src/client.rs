@@ -13,6 +13,8 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+#[cfg(feature = "bft")]
+use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_meta::keepers::Layouts;
 use oleaph_meta::{Assurance, Durability, Gateway, JudgeNode, Mix, Registry, Space, SpaceName};
@@ -20,7 +22,7 @@ use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 #[cfg(feature = "bft")]
 use oleaph_storage::Version;
 use oleaph_storage::{
-    Abort, Allowance, AppName, Deadline, Editions, Outcome, Searchable, Settling, TxnId,
+    Abort, Allowance, AppName, Deadline, Editions, Outcome, Pauses, Searchable, Settling, TxnId,
 };
 use parking_lot::Mutex;
 
@@ -29,7 +31,7 @@ use self::agree::Tally;
 #[cfg(feature = "bft")]
 use self::anchor::{Anchor, Checks, Following};
 #[cfg(feature = "bft")]
-use self::batch::{Batching, Joined, Taken, Turn, yielded};
+use self::batch::{Batching, Joined, Turn, yielded};
 use self::fast::Fasts;
 #[cfg(feature = "bft")]
 use self::hand::{Absent, Budget, Hearing, Keepers, Usual, Write, hand_on, settle};
@@ -56,14 +58,14 @@ use crate::signed::{STATUS_PAUSE, Signer, moment};
 use crate::terms::claim;
 #[cfg(feature = "bft")]
 use oleaph_bft::{
-    Addressee, Certified, Listed, Onward, Succession, Vouched, Vouchers, dag::Weight,
+    Addressee, Certified, Listed, Onward, Succession, Tenant, Vouched, Vouchers, dag::Weight,
 };
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
 use oleaph_meta::tenants::Naming;
 #[cfg(feature = "bft")]
-use oleaph_storage::{MessageId, Window};
+use oleaph_storage::{DaemonName, Dispatch, MessageId, OutcallId, Window};
 
 #[cfg(feature = "bft")]
 mod agree;
@@ -85,7 +87,7 @@ mod signs;
 #[cfg(feature = "bft")]
 mod tenant;
 #[cfg(feature = "bft")]
-pub use self::tenant::{Lodging, Unopened, Unresolved};
+pub use self::tenant::{Lodging, Occupants, Unopened, Unresolved};
 
 /// How many nodes a client tries before it gives up on a call.
 const ROUTE_TRIES: usize = 30;
@@ -122,9 +124,10 @@ pub struct Client<R, T> {
     /// and as whom.
     #[cfg(feature = "bft")]
     signs: Signs,
-    /// How many writes it handed to Byzantine fault tolerant committees:
-    /// each goes to the members from the next one on, so that every
-    /// member carries writes in its blocks, not the first ones alone.
+    /// How many writes it handed to Byzantine fault tolerant committees, or
+    /// asked them for mails: each goes to the members from the next one on,
+    /// so that every member carries writes in its blocks, not the first ones
+    /// alone.
     #[cfg(feature = "bft")]
     turns: AtomicUsize,
     /// How often it may still hand a write that did not settle to one
@@ -167,6 +170,8 @@ struct Known {
     /// The digest of the version of each app installed, and what a
     /// call may use, by space.
     apps: BTreeMap<SpaceId, (BTreeMap<AppName, Editions>, Allowance)>,
+    /// What nobody may ask the apps there for a while.
+    pauses: BTreeMap<(SpaceId, AppName), Pauses>,
     peers: BTreeMap<NodeId, Peer>,
     /// The node that last answered for each shard.
     leaders: BTreeMap<ShardId, NodeId>,
@@ -221,8 +226,12 @@ impl Known {
     /// The [keepers](Known::keepers) of every shard of `space`.
     fn keepers_of(&self, space: SpaceId) -> BTreeMap<NodeId, Peer> {
         let shards = self.maps.get(&space).into_iter().flat_map(ShardMap::iter);
+        #[cfg(feature = "bft")]
+        let on = |shard| self.homes.of(shard).map_or(shard, Home::shard);
+        #[cfg(not(feature = "bft"))]
+        let on = |shard| shard;
         shards
-            .filter_map(|shard| self.keepers(shard.id()))
+            .filter_map(|shard| self.keepers(on(shard.id())))
             .flat_map(BTreeMap::clone)
             .collect()
     }
@@ -313,17 +322,23 @@ impl Known {
         Some(id)
     }
 
-    /// The Byzantine fault tolerant shards mapped: the space of each,
-    /// and its committee.
+    /// The Byzantine fault tolerant shards mapped, those that many spaces
+    /// share too: the spaces of each, and its committee.
     #[cfg(feature = "bft")]
-    fn committees(&self) -> BTreeMap<ShardId, (SpaceId, BTreeSet<NodeId>)> {
-        let shards = self.maps.values().flat_map(ShardMap::iter);
-        shards
-            .filter_map(|shard| {
-                let committee = self.anchors.get(&shard.id())?.committee();
-                Some((shard.id(), (shard.space(), committee)))
-            })
-            .collect()
+    fn committees(&self) -> BTreeMap<ShardId, (Occupants, BTreeSet<NodeId>)> {
+        let mut committees = BTreeMap::new();
+        for shard in self.maps.values().flat_map(ShardMap::iter) {
+            let home = self.homes.of(shard.id());
+            let id = home.map_or_else(|| shard.id(), Home::shard);
+            let Some(anchor) = self.anchors.get(&id) else {
+                continue;
+            };
+            let (occupants, _) = committees
+                .entry(id)
+                .or_insert_with(|| (Occupants::default(), anchor.committee()));
+            *occupants = std::mem::take(occupants).and(home.map(Home::area), shard.space());
+        }
+        committees
     }
 
     /// The names of the spaces a charter or the global meta shard
@@ -364,6 +379,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 mixes: BTreeSet::new(),
                 maps: BTreeMap::from([(SpaceId::DEFAULT, ShardMap::new())]),
                 apps: BTreeMap::new(),
+                pauses: BTreeMap::new(),
                 peers: entry,
                 leaders: BTreeMap::new(),
                 claimed: BTreeSet::new(),
@@ -569,6 +585,16 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[must_use]
     pub fn keepers(&self, space: SpaceId) -> BTreeMap<NodeId, Peer> {
         self.known.lock().keepers_of(space)
+    }
+
+    /// The shard that holds `space` with others, and its number there;
+    /// `None` when it has shards of its own.
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub fn home(&self, space: SpaceId) -> Option<(ShardId, Tenant)> {
+        let known = self.known.lock();
+        let own = known.maps.get(&space)?.iter().next()?.id();
+        known.homes.of(own).map(Home::place)
     }
 
     /// Asks one node after another where the shards are and which
@@ -915,11 +941,12 @@ impl<R: Reach, T: Time> Client<R, T> {
         None
     }
 
-    /// The Byzantine fault tolerant shards this client routes to: the
-    /// space of each, and the committee it believes keeps it.
+    /// The Byzantine fault tolerant shards this client routes to, those
+    /// that many spaces share too: the spaces of each that it routes to, and
+    /// the committee it believes keeps it.
     #[cfg(feature = "bft")]
     #[must_use]
-    pub fn committees(&self) -> BTreeMap<ShardId, (SpaceId, BTreeSet<NodeId>)> {
+    pub fn committees(&self) -> BTreeMap<ShardId, (Occupants, BTreeSet<NodeId>)> {
         self.known.lock().committees()
     }
 
@@ -988,20 +1015,64 @@ impl<R: Reach, T: Time> Client<R, T> {
     pub async fn listed(
         &self,
         registry: ShardId,
-        members: impl IntoIterator<Item = NodeId>,
+        members: impl IntoIterator<Item = NodeId> + Send,
         (windows, since): (Vec<Window>, Deadline),
-        takes: impl Fn(&Listed) -> bool,
+        takes: impl Fn(&Listed) -> bool + Send + Sync,
     ) -> Option<Listed> {
         let request = Request::Shard(registry, Call::Listed(windows, since));
-        for (id, peer) in members.into_iter().filter_map(|id| self.reached(id)) {
-            let Some(Reply::Listed(bytes)) = self.ask_member(id, peer, &request).await else {
+        let reached = members.into_iter().filter_map(|id| self.reached(id));
+        let reached: Vec<_> = reached.collect();
+        self.first_told(reached, &request, |reply| {
+            let Reply::Listed(bytes) = reply else {
+                return None;
+            };
+            Listed::decode(&bytes).ok().filter(|listed| takes(listed))
+        })
+        .await
+    }
+
+    /// The first mails that the apps of the Byzantine fault tolerant shard
+    /// `shard` sent `daemon` past `after`, or of all, and await answers to,
+    /// as its committee vouches: none when there is none after a moment.
+    ///
+    /// It asks one member more than may be faulty at once, others in turn: so
+    /// one that keeps a mail to itself holds none up.
+    #[cfg(feature = "bft")]
+    pub async fn mails(
+        &self,
+        shard: ShardId,
+        daemon: &DaemonName,
+        after: Option<OutcallId>,
+    ) -> Vec<(OutcallId, Dispatch)> {
+        let Some(anchor) = self.sitting(shard).await else {
+            return Vec::new();
+        };
+        let committee = anchor.vouchers().committee();
+        let members: Vec<_> = committee.members().collect();
+        let turn = self.turns.fetch_add(1, Ordering::Relaxed);
+        let turn = turn.checked_rem(members.len()).unwrap_or(0);
+        let request = Request::Shard(shard, Call::Mails(daemon.clone(), after));
+        let ask = |(id, peer)| self.ask_noting(id, peer, &request);
+        let mut asked: FuturesUnordered<_> = members
+            .iter()
+            .cycle()
+            .skip(turn)
+            .take(members.len())
+            .filter_map(|id| self.keeper(shard, *id))
+            .take(Weight::OneHonest.of(committee.tolerance()))
+            .map(ask)
+            .collect();
+        while let Some(reply) = asked.next().await {
+            let Some(certified) = reply.ok().and_then(proved::shown) else {
                 continue;
             };
-            if let Some(listed) = Listed::decode(&bytes).ok().filter(|listed| takes(listed)) {
-                return Some(listed);
+            let vouched = self.vouched(shard, &certified, Weight::OneHonest).await;
+            let mails = vouched.and_then(|vouched| vouched.mails(daemon, after).ok());
+            if let Some(mails) = mails.filter(|mails| !mails.is_empty()) {
+                return mails;
             }
         }
-        None
+        Vec::new()
     }
 
     /// Has `registry`, whose state `vouchers` vouch for, apply `command`, the bytes of
@@ -1034,23 +1105,20 @@ impl<R: Reach, T: Time> Client<R, T> {
         peers: &BTreeMap<NodeId, Peer>,
     ) -> Vec<Succession> {
         let request = Request::Shard(shard, Call::Successions(vouchers.epoch().get()));
-        for id in vouchers.committee().members() {
-            let known = || self.reached(id).map(|(_, peer)| peer);
-            let Some(peer) = peers.get(&id).cloned().or_else(known) else {
-                continue;
+        let members = vouchers.committee().members().filter_map(|id| {
+            let told = peers.get(&id).map(|peer| (id, peer.clone()));
+            told.or_else(|| self.reached(id))
+        });
+        self.first_told(members, &request, |reply| {
+            let Reply::Successions(bytes) = reply else {
+                return None;
             };
-            let Some(Reply::Successions(bytes)) = self.ask_member(id, peer, &request).await else {
-                continue;
-            };
-            let Ok(successions) = Onward::decode(&bytes).map(Onward::into_successions) else {
-                continue;
-            };
+            let successions = Onward::decode(&bytes).ok()?.into_successions();
             let chained = Succession::chain(vouchers, &successions).is_ok();
-            if chained && !successions.is_empty() {
-                return successions;
-            }
-        }
-        Vec::new()
+            (chained && !successions.is_empty()).then_some(successions)
+        })
+        .await
+        .unwrap_or_default()
     }
 
     /// The splits of `shard`, which `standing` says where it stands, the
@@ -1066,17 +1134,15 @@ impl<R: Reach, T: Time> Client<R, T> {
         standing: &Standing,
     ) -> Vec<(oleaph_bft::Reshaping, oleaph_bft::Signatures)> {
         let request = Request::Shard(shard, Call::Reshaped);
-        for (id, peer) in standing.peers() {
-            let Some(Reply::Reshaped(bytes)) = self.ask_member(*id, peer.clone(), &request).await
-            else {
-                continue;
+        self.first_told(standing.peers().clone(), &request, |reply| {
+            let Reply::Reshaped(bytes) = reply else {
+                return None;
             };
             let told = proved::reshaped(&bytes, shard, standing.vouchers());
-            if let Some(reshaped) = told.filter(|reshaped| !reshaped.is_empty()) {
-                return reshaped;
-            }
-        }
-        Vec::new()
+            told.filter(|reshaped| !reshaped.is_empty())
+        })
+        .await
+        .unwrap_or_default()
     }
 
     /// A proof of where `shard`, which `standing` says where it stands,
@@ -1091,19 +1157,12 @@ impl<R: Reach, T: Time> Client<R, T> {
         id: TxnId,
     ) -> Option<Certified> {
         let request = Request::Shard(shard, Call::Txn(id, Progress::Any));
-        for (member, peer) in standing.peers() {
-            let told = self.ask_member(*member, peer.clone(), &request).await;
-            let Some(Reply::Certified(bytes)) = told else {
-                continue;
-            };
-            let proof = proved::decode(&bytes).filter(|proof| {
+        self.first_told(standing.peers().clone(), &request, |reply| {
+            proved::shown(reply).filter(|proof| {
                 proof.claimed() == shard && proof.open(standing.vouchers(), Weight::Quorum).is_ok()
-            });
-            if proof.is_some() {
-                return proof;
-            }
-        }
-        None
+            })
+        })
+        .await
     }
 
     /// Routes each space by `registry` from now on, once it holds
@@ -1133,8 +1192,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             .filter_map(|(_, space)| registry.map(space.id()))
             .flat_map(|map| map.iter().map(Shard::id).collect::<Vec<_>>())
             .collect();
-        known.placed = replicas(&registry, |space| space.assurance() == Assurance::Cft);
-        known.fast = replicas(&registry, |space| {
+        known.placed = registry.replicas(|space| space.assurance() == Assurance::Cft);
+        known.fast = registry.replicas(|space| {
             space.assurance() == Assurance::Cft
                 && registry.durability(space.id()) == Durability::Fast
         });
@@ -1149,6 +1208,12 @@ impl<R: Reach, T: Time> Client<R, T> {
                 (id, (apps, registry.allowance(id)))
             })
             .collect();
+        let spaces = registry.spaces().map(|(_, space)| space.id());
+        let pauses = spaces.flat_map(|id| {
+            let of_apps = registry.pauses(id);
+            of_apps.map(move |(app, pauses)| ((id, app.clone()), pauses.clone()))
+        });
+        known.pauses = pauses.collect();
         for (_, space) in heard {
             if let Some(map) = registry.map(space.id()) {
                 drop(known.maps.insert(space.id(), map));
@@ -1359,7 +1424,11 @@ impl<R: Reach, T: Time> Client<R, T> {
         // write however this one ends: `lead` gives it back when dropped.
         let (mine, lead) = match self.batching.join(shard, command, self.time.now()) {
             Joined::Lead(mine, lead) => (mine, lead),
-            Joined::First(turn, taken) => match self.patient(shard, turn, taken).await? {
+            Joined::First(turn, taken) => match self
+                .batching
+                .patient(&self.time, shard, (turn, taken))
+                .await?
+            {
                 Turn::Lead(mine, lead) => (mine, lead),
                 Turn::Told(reply) => return reply,
             },
@@ -1438,26 +1507,6 @@ impl<R: Reach, T: Time> Client<R, T> {
         };
         let write = Write::new(shard, &submit, &asks, turn, tally.wanted(&submit));
         settle((self, &self.time), committee, write, hearing).await
-    }
-
-    /// Waits for the `turn` of the first write to wait for `shard` since
-    /// `taken`, and has those waiting go with it once it waited for
-    /// [`PATIENCE`](batch::PATIENCE).
-    #[cfg(feature = "bft")]
-    async fn patient(
-        &self,
-        shard: ShardId,
-        turn: futures_channel::oneshot::Receiver<Turn>,
-        taken: Taken,
-    ) -> Option<Turn> {
-        let paused = std::pin::pin!(self.time.pause(batch::PATIENCE));
-        match futures_util::future::select(turn, paused).await {
-            futures_util::future::Either::Left((turn, _paused)) => turn.ok(),
-            futures_util::future::Either::Right(((), turn)) => {
-                self.batching.waited(shard, taken);
-                turn.await.ok()
-            }
-        }
     }
 
     /// The committee of the Byzantine fault tolerant shard `shard`, if
@@ -1600,6 +1649,24 @@ impl<R: Reach, T: Time> Client<R, T> {
         self.ask_once(id, peer, request).await.ok()
     }
 
+    /// Makes `request` on one of `members` after another, until one gives a
+    /// reply in which `checks` finds what was asked for.
+    #[cfg(feature = "bft")]
+    async fn first_told<Told>(
+        &self,
+        members: impl IntoIterator<Item = (NodeId, Peer)>,
+        request: &Request,
+        checks: impl Fn(Reply) -> Option<Told>,
+    ) -> Option<Told> {
+        for (id, peer) in members {
+            let told = self.ask_member(id, peer, request).await.and_then(&checks);
+            if told.is_some() {
+                return told;
+            }
+        }
+        None
+    }
+
     /// As [`Client::ask_once`], and notes whether the member answered.
     #[cfg(feature = "bft")]
     async fn ask_noting(&self, id: NodeId, peer: Peer, request: &Request) -> Result<Reply, Missed> {
@@ -1664,22 +1731,12 @@ enum Chance {
     Last,
 }
 
-/// The replicas of each shard of the spaces in `registry` that
-/// `chosen` picks.
-fn replicas(
-    registry: &Registry,
-    chosen: impl Fn(&Space) -> bool,
-) -> BTreeMap<ShardId, BTreeSet<NodeId>> {
-    registry
-        .spaces()
-        .filter(|(_, space)| chosen(space))
-        .filter_map(|(_, space)| registry.map(space.id()))
-        .flat_map(|map| map.iter().map(Shard::id).collect::<Vec<_>>())
-        .filter_map(|shard| Some((shard, registry.placement(shard)?.replicas().clone())))
-        .collect()
-}
-
 impl<R: Reach, T: Time> Shards for Client<R, T> {
+    #[cfg(feature = "bft")]
+    fn known_as(&self, shard: ShardId) -> ShardId {
+        self.housed(shard).map_or(shard, |(home, _)| home.shard())
+    }
+
     fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
         let known = self.known.lock();
         Some(known.maps.get(&space)?.locate(key).id())
@@ -1873,6 +1930,11 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
             .and_then(|(apps, allowance)| Some((apps.get(app)?.clone(), *allowance)));
         drop(known);
         installed
+    }
+
+    fn paused(&self, space: SpaceId, app: &AppName) -> Pauses {
+        let pauses = self.known.lock().pauses.get(&(space, app.clone())).cloned();
+        pauses.unwrap_or_default()
     }
 
     fn searchable(&self, space: SpaceId) -> Option<Searchable> {

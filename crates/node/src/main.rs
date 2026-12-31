@@ -24,7 +24,12 @@ const LINGER: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
     let mut runtime = runtime::Builder::new_multi_thread();
-    let outcome = match runtime.enable_all().thread_keep_alive(LINGER).build() {
+    let outcome = match runtime
+        .enable_all()
+        .thread_keep_alive(LINGER)
+        .on_thread_park(oleaph_idle::tidy)
+        .build()
+    {
         Ok(runtime) => runtime.block_on(asked()),
         Err(error) => Err(error.to_string()),
     };
@@ -52,7 +57,7 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
             format!("{key}\n{}", key.principal())
         }
         Invocation::OperatorSign(path, statement) => oleaph_node::operator_sign(&path, &statement)?,
-        Invocation::Archive(place) => oleaph_node::charter::restore::covered(place.open()?)?,
+        Invocation::Archive(place) => oleaph_node::charter::restore::covered(place.read()?)?,
         Invocation::Seal(path) => args::archival::key::add(&path)?,
         Invocation::Recovery(making) => making.make()?,
         Invocation::Recover(recovering) => recovering.recover()?,

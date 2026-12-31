@@ -14,13 +14,16 @@ categories.workspace = true
 blake3.workspace = true
 futures-util.workspace = true
 oleaph-aside.workspace = true
+oleaph-turns.workspace = true
 oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
 oleaph-cft.workspace = true
 oleaph-crypto.workspace = true
+oleaph-graph = { workspace = true, features = ["replica"] }
 oleaph-metrics.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+oleaph-release.workspace = true
 oleaph-vault.workspace = true
 oleaph-wal.workspace = true
 openraft-rt.workspace = true
@@ -29,7 +32,6 @@ tempfile.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-oleaph-graph = { workspace = true, features = ["replica"] }
 openraft-rt-sim.workspace = true
 openraft-rt-tokio.workspace = true
 proptest.workspace = true

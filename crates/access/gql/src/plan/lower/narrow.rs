@@ -16,9 +16,10 @@ use leaph_gql::ast::AggregateFunc;
 
 use crate::catalog::Catalog;
 use crate::catalog::index::End;
-use crate::plan::early::{mentions, reads};
+use crate::plan::early::mentions;
+use crate::plan::expr::reads;
 use crate::plan::expr::{Expr, Fold};
-use crate::plan::told::Said;
+use crate::plan::lower::tables::Said;
 use crate::plan::{Along, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken};
 
 /// `steps`, with a [`Step::Alike`] before each that makes many rows of one
@@ -241,6 +242,7 @@ const fn is_widening(step: &Step) -> bool {
             | Step::Lookup(..)
             | Step::Worded(_)
             | Step::Hop(_)
+            | Step::Search(_)
             | Step::Along(..)
             | Step::Near(..)
             | Step::Unnest { .. }
@@ -306,7 +308,8 @@ mod tests {
     use crate::catalog::table::tests::done;
     use crate::plan::expr::{Expr, Fold};
     use crate::plan::{
-        Along, Branch, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken, Walks,
+        Along, Branch, Chosen, Hop, Landing, Listed, Once, Reach, Repeats, Slot, Step, Taken, Told,
+        Walks,
     };
 
     /// As [`super::narrow`], of a graph without tables.
@@ -343,14 +346,17 @@ mod tests {
     }
 
     fn many() -> Reach {
-        Reach::Many(Walks {
+        Reach::Many(Box::new(Walks {
             least: 1,
             most: Some(2),
-            edges: Repeats::Kept,
+            once: Once::Nothing,
+            chosen: Chosen::All,
+            asked: Vec::new(),
+            told: Told::Each,
             near: None,
             far: None,
             walk: None,
-        })
+        }))
     }
 
     fn project(of: &[usize], repeats: Repeats) -> Step {

@@ -171,6 +171,7 @@ mod tests {
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};
     use std::net::TcpListener;
     use std::sync::Arc;
+    use std::sync::mpsc::{Receiver, channel};
     use std::thread;
     use std::time::Duration;
 
@@ -205,27 +206,28 @@ mod tests {
     }
 
     /// A collector that gives `answers`, each to one request, and the bodies
-    /// that it was sent.
-    fn collector(answers: Vec<&'static str>) -> (Outlet, thread::JoinHandle<Vec<Vec<u8>>>) {
+    /// that it was sent, each before it is answered.
+    fn collector(answers: Vec<&'static str>) -> (Outlet, Receiver<Vec<u8>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1/logs", listener.local_addr().unwrap());
-        let serving = thread::spawn(move || {
-            let answered = answers.into_iter().map(|answer| {
+        let (says, bodies) = channel();
+        // Nobody waits for it: it may be asked less often than it answers.
+        let _serving = thread::spawn(move || {
+            for answer in answers {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut body = vec![0; length(&mut reader)];
                 reader.read_exact(&mut body).unwrap();
+                says.send(body).unwrap();
                 let head = "HTTP/1.1 ";
                 let tail = "\r\nconnection: close\r\ncontent-length: 0\r\n\r\n";
                 stream
                     .write_all([head, answer, tail].concat().as_bytes())
                     .unwrap();
-                body
-            });
-            answered.collect::<Vec<Vec<u8>>>()
+            }
         });
         let collector = Collector::new(&url, Headers::default()).unwrap();
-        (Outlet::Collector(Arc::new(collector)), serving)
+        (Outlet::Collector(Arc::new(collector)), bodies)
     }
 
     //= docs/apps.md#send-the-logs-elsewhere
@@ -234,21 +236,21 @@ mod tests {
     async fn a_call_that_is_refused_holds_up_no_other() {
         // To all, the first, the others, the second, and the third.
         let answers = ["413 X", "200 OK", "400 X", "400 X", "200 OK"];
-        let (outlet, serving) = collector(answers.to_vec());
+        let (outlet, bodies) = collector(answers.to_vec());
         let all = calls(&["/a", "/b", "/c"]);
         let mut batch = Batch::new(all.clone());
         let told = batch.send(&outlet, "games").await.unwrap();
         assert_eq!(told.len(), 1, "{told:?}");
         assert_eq!(batch.done(), 3);
-        let bodies = serving.join().unwrap();
+        let sent_there: Vec<_> = bodies.try_iter().collect();
         let sent = |calls: &[Call]| zipped(&request(calls).unwrap()).unwrap();
         let parts = [0..3, 0..1, 1..3, 1..2, 2..3];
-        assert_eq!(bodies, parts.map(|part| sent(&all[part])));
+        assert_eq!(sent_there, parts.map(|part| sent(&all[part])));
     }
 
     #[tokio::test]
     async fn what_is_not_taken_yet_is_left() {
-        let (outlet, serving) = collector(vec!["401 X", "200 OK"]);
+        let (outlet, bodies) = collector(vec!["401 X", "200 OK"]);
         let mut batch = Batch::new(calls(&["/a"]));
         let Err(Trouble { why, after: None }) = batch.send(&outlet, "games").await else {
             panic!("it is no customer");
@@ -257,7 +259,7 @@ mod tests {
         assert_eq!(batch.done(), 0);
         assert_eq!(batch.send(&outlet, "games").await, Ok(Vec::new()));
         assert_eq!(batch.done(), 1);
-        assert_eq!(serving.join().unwrap().len(), 2);
+        assert_eq!(bodies.try_iter().count(), 2);
     }
 
     //= docs/apps.md#send-the-logs-elsewhere

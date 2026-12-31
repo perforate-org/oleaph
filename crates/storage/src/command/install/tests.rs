@@ -1,3 +1,4 @@
+use crate::across::Deadline;
 use crate::command::body::{Access, Digest};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::Format;
@@ -5,8 +6,8 @@ use proptest::prelude::*;
 
 use super::{
     AppName, BadCurb, BadFuel, BadWriters, Bodies, Curb, Debut, Editions, Fuel, Grant, Grants,
-    Heap, Install, Limits, Lineup, Listed, Manifest, Packed, ReadFuel, Reads, Revision, Searchable,
-    Sizes, Start, Steer, Writers,
+    Heap, Install, Limits, Lineup, Listed, Manifest, Packed, Pause, Pauses, Pausing, ReadFuel,
+    Reads, Revision, Searchable, Sizes, Start, Steer, Writers,
 };
 
 fn names() -> impl Strategy<Value = AppName> {
@@ -127,8 +128,27 @@ fn installs() -> impl Strategy<Value = Install> {
             digest: Digest::new(digest),
         }),
         publishing(),
+        (names(), pausings()).prop_map(|(app, pausing)| Install::Pause { app, pausing }),
         (names(), steers()).prop_map(|(app, steer)| Install::Steer { app, steer }),
     ]
+}
+
+/// What changes of what nobody may ask an app.
+fn pausings() -> impl Strategy<Value = Pausing> {
+    let asked = prop_oneof![Just("/*"), Just("POST /login"), Just("/posts/:any")];
+    let until = any::<u32>().prop_map(|millis| Deadline::from_millis(millis.into()));
+    (asked, until, 0..3).prop_map(|(asked, until, how)| {
+        let asked = asked.parse().unwrap();
+        let mut pauses = Pauses::NONE;
+        match how {
+            0 => Pausing::Lift(asked),
+            1 => Pausing::Also(Pause::new(asked, until)),
+            _ => {
+                pauses.change(Pausing::Also(Pause::new(asked, until)));
+                Pausing::Only(pauses)
+            }
+        }
+    })
 }
 
 /// What an app may reach outside its area.

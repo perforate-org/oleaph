@@ -61,14 +61,14 @@ pub(super) fn rows(table: &str, schema: &Schema, roles: &Roles) -> Option<Sheet>
         "pg_index" => relations
             .filter_map(|relation| match relation.shape() {
                 Shape::Index(index) => Some(index.row(relation.id())),
-                Shape::Table(..) | Shape::View(_) | Shape::Sequence(_) => None,
+                Shape::Table(..) | Shape::View(_) | Shape::Kept(..) | Shape::Sequence(_) => None,
             })
             .collect(),
         "pg_sequence" => sequences(schema, |id, sequence| Some(sequence.row(id))),
         "pg_namespace" => namespaces(schema.homes()),
         "pg_depend" => depend(schema),
         "pg_rewrite" => {
-            let shown = views(relations);
+            let shown = relations.filter_map(|relation| Some((relation, relation.view()?)));
             shown
                 .map(|(relation, view)| view.rule(relation.id()))
                 .collect()
@@ -136,7 +136,7 @@ pub(super) fn views<'s>(
 ) -> impl Iterator<Item = (&'s Relation, &'s View)> {
     relations.filter_map(|relation| match relation.shape() {
         Shape::View(view) => Some((relation, view)),
-        Shape::Table(..) | Shape::Index(_) | Shape::Sequence(_) => None,
+        Shape::Table(..) | Shape::Kept(..) | Shape::Index(_) | Shape::Sequence(_) => None,
     })
 }
 
@@ -149,7 +149,7 @@ fn depend(schema: &Schema) -> Sheet {
             let row = sequence.dependency(relation.id(), classes);
             row.into_iter().collect()
         }
-        Shape::View(view) => view.needs(relation.id()),
+        Shape::View(view) | Shape::Kept(_, _, view, _) => view.needs(relation.id()),
         Shape::Table(..) => fillings(relation, schema),
         Shape::Index(_) => Vec::new(),
     });
@@ -189,7 +189,7 @@ fn sequences<const COLUMNS: usize>(
     let relations = schema.declared().iter();
     let rows = relations.filter_map(|relation| match relation.shape() {
         Shape::Sequence(sequence) => row(relation.id(), sequence),
-        Shape::Table(..) | Shape::View(_) | Shape::Index(_) => None,
+        Shape::Table(..) | Shape::View(_) | Shape::Kept(..) | Shape::Index(_) => None,
     });
     rows.collect()
 }
@@ -250,9 +250,7 @@ impl Told {
 
     /// The type of the rows of a table, and that of arrays of them.
     fn of_rows(relation: &Relation) -> Option<[Self; 2]> {
-        let Shape::Table(row, rows) = *relation.shape() else {
-            return None;
-        };
+        let (row, rows) = relation.types()?;
         if row == Oid::NONE {
             return None;
         }

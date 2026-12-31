@@ -15,12 +15,13 @@ if runs mutants; then
   quint test "${backend[@]}" --main b4 "$spec"
 
   mutants=(
-    "no record of what arrived|s/if \(isKnown\(known, mail.number\)\) all/if (false) all/"
+    "no record of what arrived|s/if \(isKnown\(known, mail.number\)\) box/if (false) box/"
     "only the highest number of a line|s/number <= known.floor or known.beyond.contains\(number\)/number <= known.beyond.union(Set(known.floor)).fold(0, (most, n) => if (n > most) n else most)/"
     "bringing a mail before the last arrived|s/unheard.forall\(other => mail.id <= other.id\)/true/"
     "one line for both halves|s/lines.set\(1, lineCount\)/lines.set(1, lines.get(0))/"
     "handing back what the app was told|s/if \(outbox.get\(shard\).contains\(mail\)\) all/if (true) all/"
     "forgetting before the app was told|s/not\(outbox.get\(holder.get\(mail.key\)\).contains\(mail\)\)/true/"
+    "a runner that takes an outbox for the last word|s/not\(outbox.get\(holder.get\(mail.key\)\).contains\(mail\)\)/shown.exists(those => not(those.contains(mail)))/"
     "a split that leaves the mails behind|s/filter\(mail => Upper.contains\(mail.key\)\)/filter(_ => false)/"
   )
   check_mutants "$spec" b4
@@ -30,7 +31,7 @@ if runs simulate; then
   simulate "$spec" b4
 
   # Witnesses: each state worth checking is reached at random.
-  for witness in handedBack outOfOrder newLine; do
+  for witness in handedBack outOfOrder newLine fetched; do
     step "simulation of b4 reaches: not $witness"
     if quint run "${backend[@]}" --main b4 --invariant "$witness" \
       --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then

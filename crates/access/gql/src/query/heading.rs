@@ -50,6 +50,7 @@ fn ahead(steps: &[Step], row: &mut Row) -> Option<GlobalVertexId> {
             | Step::Lookup(..)
             | Step::Worded(_)
             | Step::Hop(_)
+            | Step::Search(_)
             | Step::Tally(..)
             | Step::Along(..)
             | Step::Near(..)
@@ -58,6 +59,7 @@ fn ahead(steps: &[Step], row: &mut Row) -> Option<GlobalVertexId> {
             | Step::Filter(_)
             | Step::Score(_)
             | Step::DistinctEdges(_)
+            | Step::DistinctNodes(..)
             | Step::Fold { .. }
             | Step::Alike { .. }
             | Step::Window(_)

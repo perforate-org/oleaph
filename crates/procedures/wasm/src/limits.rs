@@ -4,6 +4,7 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use oleaph_storage::Heap;
+use oleaph_turns::{Gate, Room};
 use wasmtime::{Config, Enabled, InstanceAllocationStrategy, PoolingAllocationConfig};
 
 /// How many calls may run at once, and how much memory they may hold
@@ -15,9 +16,30 @@ pub struct Limits {
     instances: NonZeroU32,
 }
 
-/// A procedure's guest stack, and the host's fiber that runs it.
-const WASM_STACK: usize = 524_288; // 512 KiB
-const FIBER_STACK: usize = 1_048_576; // 1 MiB
+/// What the functions under way in a component may weigh together, as
+/// `components::depth` counts them, in
+/// slots: a mebibyte, at the eight bytes that a slot takes of the stack in
+/// most functions.
+pub(crate) const MOST: u32 = 131_072;
+
+/// What a function may weigh and go uncounted, if it calls no other.
+pub(crate) const LIGHT: u32 = 1024;
+
+/// The most bytes of the machine's stack that a slot stands for, however a
+/// function is written. Of the JavaScript engine's 12,000 functions half take
+/// 8 bytes or less for each, and none takes more than 40.
+const SLOT: usize = 256;
+
+/// The stack that holds all of it, and what the host's own code between two
+/// functions takes.
+#[expect(
+    clippy::as_conversions,
+    reason = "`usize::try_from` is not const, and no machine this runs on has fewer than 32 bits"
+)]
+const WASM_STACK: usize = (MOST as usize + LIGHT as usize) * SLOT;
+const FIBER_STACK: usize = WASM_STACK + (512 << 10);
+/// What of a stack stays in memory for the next call: more than most use.
+const STACK_RESIDENT: usize = 32_768; // 32 KiB
 
 /// Which pages of a finished instance's memory are written back in place for
 /// the next one, rather than given to the kernel and taken from it again, a
@@ -68,7 +90,8 @@ impl Limits {
 
     /// What [`Limits::default`] gives a machine of `processors`.
     fn on(processors: usize) -> Self {
-        let calls = processors.max(LEAST_CALLS);
+        let calls = processors.saturating_mul(CALLS_FOR_TWO).div_ceil(2);
+        let calls = calls.max(LEAST_CALLS);
         let instances = u32::try_from(calls.max(LEAST_INSTANCES)).unwrap_or(u32::MAX);
         Self::new(
             calls.saturating_mul(Heap::DEFAULT.bytes()),
@@ -80,13 +103,11 @@ impl Limits {
     /// quarters, so that a shard, which applies nothing while it waits for a
     /// call, finds room at once, even for one of [`Heap::MOST`] in the memory
     /// of [`Limits::default`].
-    pub(crate) fn for_callers(self) -> Self {
-        let instances = self.instances.get();
-        let rest = instances.saturating_sub(instances.div_ceil(4));
-        Self {
-            memory: self.memory.saturating_sub(self.memory.div_ceil(4)),
-            instances: NonZeroU32::new(rest).unwrap_or(NonZeroU32::MIN),
-        }
+    pub(crate) fn for_callers(self) -> Gate {
+        let instances = usize::try_from(self.instances.get()).unwrap_or(usize::MAX);
+        let rest = instances.saturating_sub(instances.div_ceil(4)).max(1);
+        let memory = self.memory.saturating_sub(self.memory.div_ceil(4));
+        Gate::new(Room::new(rest, memory))
     }
 
     /// The bytes the calls that run at once may hold together.
@@ -112,9 +133,11 @@ impl Limits {
         let _pooled = pool
             .total_component_instances(components)
             .total_core_instances(components.saturating_mul(CORE_PER_COMPONENT))
+            .max_core_instances_per_component(CORE_IN_ONE)
             .total_memories(components.saturating_mul(MEMORIES_PER_COMPONENT))
             .total_tables(components.saturating_mul(TABLES_PER_COMPONENT))
             .total_stacks(components)
+            .async_stack_keep_resident(STACK_RESIDENT)
             .max_memory_size(most)
             .linear_memory_keep_resident(Resetting::here().resident(most))
             .table_keep_resident(TABLES_RESIDENT)
@@ -126,12 +149,19 @@ impl Limits {
             .relaxed_simd_deterministic(true)
             .max_wasm_stack(WASM_STACK)
             .async_stack_size(FIBER_STACK)
+            // What a call that went deep used is given back.
+            .async_stack_zeroing(true)
             .memory_reservation(u64::try_from(most).unwrap_or(u64::MAX))
             .allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
         config
     }
 }
 
+/// The calls of [`Heap::DEFAULT`] that run at once for every two processors.
+/// Of those, three quarters are for calls that only their callers wait for, and
+/// whoever has the most of these leaves two fifths to others: what is left for
+/// one alone still keeps all processors at work.
+const CALLS_FOR_TWO: usize = 5;
 /// The calls of [`Heap::DEFAULT`] that run at once on any machine.
 const LEAST_CALLS: usize = 16;
 /// The calls that run at once on any machine, however little each may hold.
@@ -145,14 +175,16 @@ const COMPONENTS_PER_CALL: u32 = 2;
 /// instances (the module and its adapters' shims), one memory and a few
 /// tables.
 const CORE_PER_COMPONENT: u32 = 8;
+/// The most core instances that a single one may hold, of all that is left:
+/// one that holds more does not run.
+pub(crate) const CORE_IN_ONE: u32 = 64;
 const MEMORIES_PER_COMPONENT: u32 = 2;
 const TABLES_PER_COMPONENT: u32 = 4;
 
 impl Default for Limits {
     /// 64 calls at once, in 2 GiB of memory: sixteen that may each hold
     /// [`Heap::DEFAULT`]. A call holds a processor for as long as it runs,
-    /// so a machine of more processors than that gives each such a call's
-    /// memory.
+    /// so a machine of more than six processors runs more: five for every two.
     fn default() -> Self {
         let processors = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
         Self::on(processors)
@@ -168,10 +200,17 @@ mod tests {
     };
     use wasmtime::{Engine, Instance, Module, Store};
 
-    use super::{Heap, Limits, Resetting};
+    use super::{FIBER_STACK, Heap, LIGHT, Limits, MOST, Resetting, SLOT, WASM_STACK};
 
     /// A page of a machine's memory.
     const PAGE: usize = 4096;
+
+    #[test]
+    fn a_stack_holds_the_deepest_call_a_light_function_and_the_hosts_code() {
+        let after = |slots: u32| usize::try_from(slots).unwrap() * SLOT;
+        assert_eq!(WASM_STACK - after(MOST), after(LIGHT));
+        assert_eq!(FIBER_STACK - WASM_STACK, 524_288);
+    }
 
     #[test]
     fn a_memory_is_written_back_as_far_as_that_costs_less() {
@@ -210,8 +249,10 @@ mod tests {
             (limits.memory(), limits.instances().get())
         };
         assert_eq!(on(4), (2 << 30, 64), "2 GiB");
-        assert_eq!(on(16), (2 << 30, 64), "as many as fit it");
-        assert_eq!(on(96), (12 << 30, 96), "128 MiB each");
+        assert_eq!(on(6), (2 << 30, 64), "as many as fit it");
+        assert_eq!(on(7), (18 << 27, 64), "128 MiB each");
+        assert_eq!(on(16), (5 << 30, 64));
+        assert_eq!(on(96), (30 << 30, 240));
     }
 
     #[test]

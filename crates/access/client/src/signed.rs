@@ -401,15 +401,16 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
             .collect(),
         ),
         Call::Certified(call) => certified(replica, &call).await,
-        Call::Txn(..) | Call::Deliver(..) => certified(replica, &call).await,
+        Call::Txn(..) | Call::Deliver(..) | Call::Mails(..) => certified(replica, &call).await,
         Call::Listed(windows, since) => listed(replica, &windows, since).await,
         Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
         Call::Reshaped => reshaped(replica),
         Call::Grounded(command, proofs) => decide(replica, *command, &proofs).await,
         Call::Rollout(app) => Reply::Rollout(replica.rollout(&app).map(Box::new)),
-        apps @ (Call::Query(_) | Call::Within(..) | Call::Parting(_)) => {
-            told_of(replica, apps).await
-        }
+        apps @ (Call::Query(_)
+        | Call::Within(..)
+        | Call::Parting(_)
+        | Call::Propose(Command::Call(_) | Command::Script(_))) => told_of(replica, apps).await,
         Call::Publish(asked) => publishing::answer(replica, asked).await,
         other @ (Call::Begin
         | Call::AsOf(_)
@@ -504,7 +505,8 @@ async fn listed<H: Host>(replica: &Replica<H>, windows: &[Window], since: Deadli
 /// It proves a [`Call::Txn`] once its committee vouches for a state that
 /// shows the transaction as far as the call asks: until then it waits, as
 /// long as the caller lets it ([`patience`]). So it does with what the
-/// messages of a [`Call::Deliver`] came to ([`brought`]).
+/// messages of a [`Call::Deliver`] came to ([`brought`]), and with a
+/// [`Call::Mails`], once there is one.
 async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
     let Some(claim) = claim(call) else {
         return Reply::Uncertified;
@@ -521,6 +523,9 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
             Ok(brought) => brought,
             Err(Astray(held)) => return Reply::Misrouted(held),
         }
+    } else if let Call::Mails(daemon, after) = call {
+        let shows = |shown: &Certified| shown.claims_mails(daemon, *after);
+        replica.certify_once(&claim, weight, shows).await
     } else {
         replica.certify(&claim, weight)
     };
@@ -669,8 +674,11 @@ fn patience(call: &Call) -> Option<(Duration, Reply)> {
     } else {
         call
     };
-    matches!(asked, Call::Txn(..) | Call::Deliver(..) | Call::Listed(..))
-        .then_some((WATCH, Reply::Uncertified))
+    let waits = matches!(
+        asked,
+        Call::Txn(..) | Call::Deliver(..) | Call::Listed(..) | Call::Mails(..)
+    );
+    waits.then_some((WATCH, Reply::Uncertified))
 }
 
 /// The call that waits for what each of `asks`, each a [`Call::Status`],

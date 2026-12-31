@@ -20,8 +20,8 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Backed, Command, Digest, FieldedState, Install, Installed, Lifetime, Limit, Order, Packed,
-    Prefix, Span, Version, Window, WriteBatch,
+    AppName, Backed, Command, Digest, FieldedState, Install, Installed, Lifetime, Limit, Order,
+    Packed, Prefix, Span, Version, Window, WriteBatch,
 };
 
 use super::super::makeup::Makeup;
@@ -184,7 +184,8 @@ impl Residence {
 
     /// What the shard knows of whose it is: nothing before the first of it
     /// came.
-    pub(crate) fn whose(&self) -> Option<&Tenancy> {
+    #[must_use]
+    pub fn whose(&self) -> Option<&Tenancy> {
         match self {
             Self::Here { .. } | Self::Leaving(..) => self.there(),
             Self::Given(_, tenancy) => Some(tenancy),
@@ -203,6 +204,23 @@ impl Residence {
             .map(|record| Self::from_bytes(&record))
             .transpose()
             .map_err(|_| Disallowed::new(format_args!("the record of {tenant} is garbled")).into())
+    }
+
+    /// The apps that `tenant` has installed, if `kv` says that it is there;
+    /// `None` when it is not, or on its way from or to another shard.
+    ///
+    /// # Errors
+    ///
+    /// As [`Residence::of`].
+    pub fn apps(
+        kv: &FieldedState,
+        tenant: Tenant,
+    ) -> Result<Option<BTreeSet<AppName>>, Undone<Disallowed>> {
+        if Self::tenancy(kv, tenant)?.is_none() {
+            return Ok(None);
+        }
+        let installed = kv.installed(&tenant.prefix()).faulty()?;
+        Ok(Some(installed.apps().map(|(app, _)| app.clone()).collect()))
     }
 
     /// What `kv` keeps of `tenant` if it is there; `None` when it is not, or
@@ -616,7 +634,7 @@ mod tests {
     use oleaph_codec::Reader;
     use oleaph_crypto::Principal;
     use oleaph_shard::ShardId;
-    use oleaph_storage::{Command, FieldedState, Version, WriteBatch};
+    use oleaph_storage::{Command, FieldedState, Install, Version, WriteBatch};
     use proptest::prelude::*;
 
     use super::{Awaited, Came, Leaving, Move, Residence, Tenancy, Tenant, expect};
@@ -695,6 +713,27 @@ mod tests {
             assert_eq!(Residence::kept(&record, BY), Some(tenancy.clone()));
             assert_eq!(Residence::kept(&record, again), None);
         }
+    }
+
+    #[test]
+    fn a_shard_knows_the_apps_of_the_spaces_that_are_there() {
+        let mut kv = FieldedState::default();
+        for (tenant, app) in [(SHOP, "till"), (GAME, "chess")] {
+            let app = app.parse().unwrap();
+            let body = b"body".to_vec();
+            let install = Command::Install(Install::App { app, body });
+            let version = Version::new(kv.version().get().strict_add(1));
+            let _installed = kv.apply(version, install.under(&tenant.prefix()).unwrap());
+        }
+        let tenancy = Tenancy::new([]);
+        let apps = |held: &FieldedState| Residence::apps(held, SHOP).unwrap();
+        assert_eq!(apps(&kv), None, "none is there");
+        let here = Residence::opened(tenancy.clone());
+        apply(&mut kv, here.put(SHOP, WriteBatch::new()).unwrap());
+        assert_eq!(apps(&kv), Some(["till".parse().unwrap()].into()));
+        let given = Residence::Given(BY, tenancy);
+        apply(&mut kv, given.put(SHOP, WriteBatch::new()).unwrap());
+        assert_eq!(apps(&kv), None, "another shard has it");
     }
 
     #[test]

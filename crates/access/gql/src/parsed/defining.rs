@@ -8,6 +8,7 @@ mod emptying;
 mod keys;
 pub(crate) mod likened;
 mod references;
+pub(crate) mod refreshed;
 pub(crate) mod renames;
 mod sequences;
 pub(crate) mod types;
@@ -26,6 +27,7 @@ use self::derived::Derived;
 use self::keys::Keys;
 use self::likened::Likened;
 use self::references::Referring;
+use self::refreshed::Refill;
 use self::renames::Renaming;
 use self::types::Relabelling;
 use super::Unfit;
@@ -115,6 +117,10 @@ pub enum TableChange {
     Uncount(Name, Dependents, Otherwise),
     /// There is to be a view of this name, and one that is there does that.
     Show(Name, Box<Virtual>, Instead),
+    /// The query is what fills it from here on, and it takes what that says.
+    Fill(Rows, Box<Virtual>, Openness),
+    /// It is to have no rows before its query is asked again.
+    Blank(Rows),
     /// There is to be no view of this name any more.
     Unshow(Name, Dependents, Otherwise),
     /// There is to be an enumerated type of this name, with these labels.
@@ -177,7 +183,7 @@ impl TableChange {
     pub fn goes_first(&self, why: &Undeclared, catalog: &Catalog) -> bool {
         match (self, why) {
             (Self::Unshow(gone, ..), Undeclared::Viewed(name)) => gone.is_same(name),
-            (Self::Drop(gone, ..), Undeclared::Needed(name)) => {
+            (Self::Drop(gone, ..), Undeclared::Needed(name) | Undeclared::Viewed(name)) => {
                 catalog.rows_called(name) == Some(*gone)
             }
             (Self::Drop(gone, ..), Undeclared::Numbering(name)) => catalog.is_counting(*gone, name),
@@ -207,6 +213,8 @@ impl TableChange {
             | Self::Own(..)
             | Self::Restart(..)
             | Self::Show(..)
+            | Self::Fill(..)
+            | Self::Blank(_)
             | Self::Enumerate(..)
             | Self::Relabel(_)
             | Self::Rename(_)
@@ -315,12 +323,18 @@ impl Definition {
     #[must_use]
     pub fn pace(&self) -> Pace {
         let is_whole = |change: &Altered| {
-            let Altered::AlterColumn(column) = change else {
-                return false;
+            let column = match change {
+                Altered::AlterColumn(column) => column,
+                Altered::DropColumn(drop) => {
+                    return dependents(drop.dependents()) == Dependents::Go;
+                }
+                _ => return false,
             };
             let said = column.said();
             matches!(said, ColumnChange::Type(_) | ColumnChange::Restart(_))
         };
+        // A table that goes with it may have to lose its rows first.
+        let is_alone = |needing| dependents(needing) == Dependents::Hold;
         match &self.0 {
             SchemaChange::AlterTable(alter) => match alter.changes() {
                 [change] if !is_whole(change) => Pace::Staged,
@@ -328,7 +342,7 @@ impl Definition {
             },
             // All of them go, or none.
             SchemaChange::DropTable(drop) | SchemaChange::DropIndex(drop)
-                if drop.names().len() == 1 =>
+                if drop.names().len() == 1 && is_alone(drop.dependents()) =>
             {
                 Pace::Staged
             }
@@ -340,6 +354,9 @@ impl Definition {
             | SchemaChange::DropSequence(_)
             | SchemaChange::CreateView(_)
             | SchemaChange::DropView(_)
+            | SchemaChange::FillTable(_)
+            | SchemaChange::RefreshView(_)
+            | SchemaChange::DropMaterializedView(_)
             | SchemaChange::CreateType(_)
             | SchemaChange::AlterType(_)
             | SchemaChange::DropType(_)
@@ -361,12 +378,24 @@ impl Definition {
             | SchemaChange::DropIndex(drop)
             | SchemaChange::DropSequence(drop)
             | SchemaChange::DropView(drop)
+            | SchemaChange::DropMaterializedView(drop)
             | SchemaChange::DropType(drop)
             | SchemaChange::DropSchema(drop) => drop.names().len(),
             _ => 1,
         };
         let whole = &self.0;
         (0..count).map(move |place| Piece { whole, place })
+    }
+
+    /// How it asks again what fills a table of `catalog`: `None` when it does not, or not
+    /// a table that is there.
+    #[must_use]
+    pub fn refill(&self, catalog: &Catalog) -> Option<Refill> {
+        if let SchemaChange::RefreshView(refresh) = &self.0 {
+            Refill::of(refresh, catalog)
+        } else {
+            None
+        }
     }
 
     /// Those of its changes that are to go together, by the numbers of `catalog`: what a `DROP`
@@ -438,10 +467,14 @@ impl Piece<'_> {
             SchemaChange::DropTable(drop) => {
                 let table = self.named(drop)?;
                 let otherwise = missing(drop.missing());
-                let rows = catalog.rows_called(&table);
-                Ok(rows.map_or_else(
-                    || TableChange::Astray(Undeclared::Missing(table), otherwise),
-                    |rows| TableChange::Drop(rows, dependents(drop.dependents()), otherwise),
+                let Some(rows) = catalog.rows_called(&table) else {
+                    return Ok(TableChange::Astray(Undeclared::Missing(table), otherwise));
+                };
+                is_changed_by_hand(rows, catalog)?;
+                Ok(TableChange::Drop(
+                    rows,
+                    dependents(drop.dependents()),
+                    otherwise,
                 ))
             }
             SchemaChange::CreateIndex(create) => {
@@ -467,6 +500,13 @@ impl Piece<'_> {
             }
             SchemaChange::CreateView(create) => views::made(create, catalog),
             SchemaChange::DropView(drop) => Ok(views::dropped(self.named(drop)?, drop)),
+            SchemaChange::FillTable(fill) if let Some(view) = fill.view() => {
+                refreshed::made((fill, view), catalog)
+            }
+            SchemaChange::RefreshView(refresh) => refreshed::blank(refresh, catalog),
+            SchemaChange::DropMaterializedView(drop) => {
+                refreshed::dropped(&self.named(drop)?, drop, catalog)
+            }
             SchemaChange::CreateType(create) => types::made(create),
             SchemaChange::AlterType(alter) => types::altered(alter, catalog),
             SchemaChange::DropType(drop) => Ok(types::dropped(self.named(drop)?, drop)),
@@ -496,6 +536,9 @@ impl Piece<'_> {
             SchemaChange::FillTable(_) | SchemaChange::LikeTable(_) => {
                 Err(refused("a table like something else at once").into())
             }
+            SchemaChange::CreateDomain(_)
+            | SchemaChange::AlterDomain(_)
+            | SchemaChange::DropDomain(_) => Err(refused("a domain").into()),
             _ => Err(refused("this change of a table").into()),
         }
     }
@@ -521,6 +564,7 @@ fn altered(
             missing(alter.missing()),
         ));
     };
+    is_changed_by_hand(rows, catalog)?;
     match change {
         Altered::AddColumn(add) => {
             let column = column::declared(&of, add.column(), catalog)?;
@@ -606,6 +650,15 @@ fn altered(
         }
         _ => Err(refused("this change of a table").into()),
     }
+}
+
+/// Nothing, unless a query alone says what the table of `rows` is.
+fn is_changed_by_hand(rows: Rows, catalog: &Catalog) -> Result<(), Undeclared> {
+    let table = catalog.table(rows);
+    if table.is_some_and(|table| table.openness().is_of_query()) {
+        return Err(Undeclared::Queried(catalog.called(rows)));
+    }
+    Ok(())
 }
 
 fn refused(what: &str) -> Refused {
@@ -710,7 +763,11 @@ const fn existing(existing: OnExisting) -> Otherwise {
 fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Unmade> {
     let unnamed = || refused("a table whose name has no number");
     let label = name(table.name())?;
-    let node = |text| catalog.node_label(&name(text)?).ok_or_else(unnamed);
+    let node = |text| -> Result<_, Unmade> {
+        let end = catalog.node_label(&name(text)?).ok_or_else(unnamed)?;
+        is_changed_by_hand(Rows::Nodes(end), catalog)?;
+        Ok(end)
+    };
     let columns = table.columns().iter();
     let columns = columns.map(|written| column::declared(&label, written, catalog));
     let columns = columns.collect::<Result<Vec<_>, _>>()?;
@@ -754,7 +811,7 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Unmade
     let declared = Table::new(columns, more.keys).opened(openness);
     let declared = declared.requiring(more.conditions);
     let _layout = declared.layout().map_err(|why| refused(&why.to_string()))?;
-    let pairs = pairs.collect::<Result<_, Refused>>()?;
+    let pairs = pairs.collect::<Result<_, Unmade>>()?;
     Ok((rows, declared.between(pairs, orphan)))
 }
 

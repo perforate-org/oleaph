@@ -27,6 +27,7 @@ oleaph-graph.workspace = true
 oleaph-objects.workspace = true
 oleaph-rates.workspace = true
 oleaph-storage.workspace = true
+oleaph-turns.workspace = true
 rand.workspace = true
 rayon.workspace = true
 thiserror.workspace = true

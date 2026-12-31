@@ -79,7 +79,75 @@ quote = "A timer counts as stored until it fires, and firing it costs what a cal
 
 [[spec]]
 target = "docs/shared-shards.md#run-apps"
+quote = "An app may send messages to the other apps of its space, and is told what they replied."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A message waits like a timer, for an hour at most, and costs what the two calls do that it makes."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "What an app publishes reaches the WebSockets of its own space that listen, at every node, and goes on to after the space moved."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A message costs 3 units, and 10 more for each KiB of it."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
 quote = "One that comes due while the space has no units left, holds as much as it may, or has not been paid for waits until it may run."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft` spaces, and nobody else does but the operator of a node, at its console."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A node keeps up to 64 MiB for all the apps of such a space together, and at most 64 KiB a second."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "sends the logs of such a space on too."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "[Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "The shard's members rewrite the data of an app that changed its format bit by bit, and each step costs what a call does."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A space that moves meanwhile goes on where it was."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "An app may call out over HTTP, and gets the response that `f + 1` members agree on."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "An address inside a private network is refused even if you list it"
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "so is a port below 1024 other than 80 and 443"
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A space may wait for 64 at a time"
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "The app is told `TimedOut` after a minute."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "Each answer that a member gets costs 5 units, and 1 more for each KiB of it."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A request carries the same `Idempotency-Key` wherever its space moves."
 
 [[spec]]
 target = "docs/shared-shards.md#tag-the-names"

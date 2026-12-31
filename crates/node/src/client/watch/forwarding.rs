@@ -15,7 +15,6 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use oleaph_client::Client;
-use oleaph_consensus::NodeId;
 use oleaph_join::resolve;
 use oleaph_meta::SpaceName;
 use oleaph_net::{Quic, Wall};
@@ -25,9 +24,10 @@ use oleaph_wal::disk;
 use tokio::io::{AsyncWriteExt as _, stderr};
 use tokio::time::Instant;
 
-use self::following::{Following, keep};
+use self::following::{Following, Shelf, keep};
 use self::sending::{Batch, Trouble};
 use super::asking::{Asking, Silence, Untold};
+use super::logs::place;
 use super::question::{Inquiry, News, Tailing};
 use crate::NodeError;
 use crate::args::keeping::forwarding::{Destination, Forwarding, Lasting, Outlet};
@@ -94,20 +94,21 @@ struct Cluster {
 
 impl Cluster {
     /// What each node logged after what `following` has.
-    async fn news(&self, following: &Following) -> Vec<(NodeId, Told)> {
+    async fn news(&self, following: &Following) -> Vec<(Shelf, Told)> {
         // Nodes come and go. Those it knows are asked if none tells it more.
         let _learned = self.client.learn().await;
         let (space, name) = &self.space;
         let asking = Asking::of(self.quic.clone(), &self.client, *space);
+        // The space may have moved since they were asked last.
+        let place = place(&self.client, *space);
         let inquiry = |node| {
-            let of = (*space, Some(name.clone()));
-            Inquiry::Tail(Tailing::new(
-                of,
-                self.sources.clone(),
-                following.places(node),
-            ))
+            let positions = following.positions(&(node, place.clone()));
+            let of = (place.clone(), Some(name.clone()));
+            Inquiry::Tail(Tailing::new(of, self.sources.clone(), positions))
         };
-        asking.ask_each(inquiry).await
+        let told = asking.ask_each(inquiry).await.into_iter();
+        told.map(|(node, told)| ((node, place.clone()), told))
+            .collect()
     }
 }
 
@@ -258,12 +259,12 @@ impl Forwarder {
     /// Takes in what each node told, `all` of it, and says what is amiss that
     /// was not before. If each says that this client does not control the
     /// space, there is nothing.
-    fn hear(&mut self, all: Vec<(NodeId, Told)>) -> Option<(Read, Vec<String>)> {
+    fn hear(&mut self, all: Vec<(Shelf, Told)>) -> Option<(Read, Vec<String>)> {
         let (mut silence, mut news) = (Silence::default(), Vec::new());
-        for (node, told) in all {
+        for (there, told) in all {
             match told {
-                Ok(told) => news.push((node, told)),
-                Err(untold) => silence.add(node, untold),
+                Ok(told) => news.push((there, told)),
+                Err(untold) => silence.add(there.0, untold),
             }
         }
         if news.is_empty() && silence.is_barred() {
@@ -277,10 +278,11 @@ impl Forwarder {
             return Some((Read::None, lines));
         }
         let _since = self.since.get_or_insert_with(Instant::now);
-        for (node, told) in news {
-            let new = self.following.take(node, told);
+        for (there, told) in news {
+            let new = self.following.take(&there, told);
             self.waiting.extend(new.calls);
             if new.lost > 0 {
+                let node = there.0;
                 lines.push(format!("{node} kept no logs of {} calls", new.lost));
             }
         }
@@ -338,10 +340,9 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use oleaph_consensus::NodeId;
     use tokio::time::Instant;
 
-    use super::following::tests::news;
+    use super::following::tests::{news, shelf};
     use super::{Ended, Forwarder, MUCH, Read, Untold};
     use crate::args::keeping::forwarding::tests::opened;
 
@@ -376,31 +377,35 @@ mod tests {
     async fn what_is_amiss_is_told_of_once() {
         let dir = tempfile::tempdir().unwrap();
         let mut forwarder = forwarder(dir.path(), "otlp+http://host/v1/logs");
-        let [one, two] = [1, 2].map(NodeId::new);
+        let two = || shelf(2);
+        let one = || shelf(1);
         let silent = || Err(Untold::Silent("timed out".to_owned()));
         let barred = || Err(Untold::Barred);
         let said = || vec!["n1 did not answer: timed out".to_owned()];
         let none = Some((Read::None, Vec::new()));
-        assert_eq!(forwarder.hear(vec![(one, barred()), (two, barred())]), None);
         assert_eq!(
-            forwarder.hear(vec![(one, silent())]),
+            forwarder.hear(vec![(one(), barred()), (two(), barred())]),
+            None
+        );
+        assert_eq!(
+            forwarder.hear(vec![(one(), silent())]),
             Some((Read::None, said()))
         );
-        assert_eq!(forwarder.hear(vec![(one, silent())]), none);
-        assert_eq!(forwarder.hear(vec![(one, Ok(Vec::new()))]), none);
+        assert_eq!(forwarder.hear(vec![(one(), silent())]), none);
+        assert_eq!(forwarder.hear(vec![(one(), Ok(Vec::new()))]), none);
         assert!(forwarder.since.is_none(), "there was nothing");
         // One that knows better is enough.
         let new = Ok(news("shop", &[1, 2], (1, 0)));
         let some = |line: &str| Some((Read::Some, vec![line.to_owned()]));
         assert_eq!(
-            forwarder.hear(vec![(one, barred()), (two, new)]),
+            forwarder.hear(vec![(one(), barred()), (two(), new)]),
             some("n1 tells this client nothing of the space")
         );
         assert_eq!(forwarder.waiting.len(), 2);
         assert!(forwarder.since.is_some());
         let lost = Ok(news("shop", &[], (2, 3)));
         assert_eq!(
-            forwarder.hear(vec![(one, lost)]),
+            forwarder.hear(vec![(one(), lost)]),
             some("n1 kept no logs of 3 calls")
         );
     }
@@ -412,10 +417,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let began = Instant::now();
         let later = |seconds| began + Duration::from_secs(seconds);
-        let node = NodeId::new(1);
         let hears = |forwarder: &mut Forwarder, millis: &[u64]| {
             let new = Ok(news("shop", millis, (1, 0)));
-            assert!(forwarder.hear(vec![(node, new)]).is_some());
+            assert!(forwarder.hear(vec![(shelf(1), new)]).is_some());
         };
         let mut service = forwarder(dir.path(), "otlp+http://host/v1/logs");
         assert!(!service.is_due(later(999)), "there is nothing");

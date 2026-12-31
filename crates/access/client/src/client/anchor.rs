@@ -342,7 +342,7 @@ mod tests {
     use crate::proved::FRESHNESS;
     use crate::remote::{Call, Reply, Request};
     use crate::shards::reach::Reach;
-    use crate::{Client, Shards as _, Time};
+    use crate::{Client, Occupants, Shards as _, Time};
 
     /// The global meta shard of the tests.
     const GLOBAL: ShardId = ShardId::new(80);
@@ -481,6 +481,7 @@ mod tests {
                 | Call::Deliver(..)
                 | Call::Grounded(..)
                 | Call::Listed(..)
+                | Call::Mails(..)
                 | Call::Parcel { .. }
                 | Call::Digests(_)
                 | Call::Accept { .. }
@@ -1035,7 +1036,10 @@ mod tests {
         let split_client = split_since();
         let ledger = SpaceId::new(5);
         let committee: BTreeSet<_> = (11..=14).map(NodeId::new).collect();
-        let kept = |shard| (ShardId::new(shard), (ledger, committee.clone()));
+        let kept = |shard| {
+            let ledger = Occupants::whole(ledger);
+            (ShardId::new(shard), (ledger, committee.clone()))
+        };
         assert_eq!(split_client.committees(), [kept(90)].into(), "before");
         assert_eq!(split_client.learn_committees().now_or_never(), Some(()));
         assert_eq!(split_client.committees(), [kept(90), kept(91)].into());
@@ -1051,7 +1055,10 @@ mod tests {
         let client = client.anchored(&name("ledger"), (ledger, GLOBAL), charter());
         assert_eq!(client.learn_committees().now_or_never(), Some(()));
         let newer = (2..=5).map(NodeId::new).collect();
-        assert_eq!(client.committees(), [(GLOBAL, (ledger, newer))].into());
+        assert_eq!(
+            client.committees(),
+            [(GLOBAL, (Occupants::whole(ledger), newer))].into()
+        );
         let seated = change(1, &[2, 3, 4, 5]).peers().clone();
         assert_eq!(
             client.keepers(ledger),

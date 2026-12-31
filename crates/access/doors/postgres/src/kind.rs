@@ -86,6 +86,8 @@ pub(crate) fn declared(scalar: Scalar) -> ValueType {
             scale: None,
         },
         Scalar::Uuid => ValueType::Uuid,
+        Scalar::Inet => ValueType::Inet,
+        Scalar::Cidr => ValueType::Cidr,
         Scalar::Text | Scalar::Varchar | Scalar::Char | Scalar::Letter | Scalar::Name => {
             ValueType::String {
                 min_length: None,
@@ -159,6 +161,8 @@ fn written(value: &Value) -> Scalar {
         Value::Float64(_) => Scalar::Float8,
         Value::Text(_) => Scalar::Text,
         Value::Uuid(_) => Scalar::Uuid,
+        Value::Inet(_) => Scalar::Inet,
+        Value::Cidr(_) => Scalar::Cidr,
         Value::Json(_) => Scalar::Jsonb,
         Value::Date(_) => Scalar::Date,
         Value::Time(_) | Value::LocalTime(_) => Scalar::Time,

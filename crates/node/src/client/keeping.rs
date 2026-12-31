@@ -73,7 +73,7 @@ pub async fn keeper(rounds: &Rounds) -> Result<String, NodeError> {
         }
         Copied::Archive(place, name) => {
             let archiving = Archiving::new(name.clone(), places);
-            let archive = place.open()?;
+            let archive = place.read()?;
             turn(Archivist { archiving, archive }, rounds.pace()).await
         }
     }

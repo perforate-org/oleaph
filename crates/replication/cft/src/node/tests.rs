@@ -163,6 +163,13 @@ impl Record {
             entered: Arc::default(),
         }
     }
+
+    fn note(&self, index: Index, command: &[u8]) {
+        let entry = (index, command.to_vec());
+        self.applied.lock().unwrap().push(entry);
+        self.at.store(index.get(), Ordering::SeqCst);
+        self.grew.notify_all();
+    }
 }
 
 impl Machine for Record {
@@ -175,14 +182,13 @@ impl Machine for Record {
         self.entered.lock().unwrap().push(term);
     }
 
-    fn apply(&mut self, index: Index, command: &[u8]) {
-        self.applied.lock().unwrap().push((index, command.to_vec()));
-        self.at.store(index.get(), Ordering::SeqCst);
-        self.grew.notify_all();
+    fn apply(&mut self, index: Index, command: &[u8]) -> io::Result<()> {
+        self.note(index, command);
+        Ok(())
     }
 
-    fn apply_fast(&mut self, index: Index, fast: &Fast) {
-        self.apply(index, fast.command());
+    fn apply_fast(&mut self, index: Index, fast: &Fast) -> io::Result<()> {
+        self.apply(index, fast.command())
     }
 
     fn proposed_here(&mut self) {
@@ -713,6 +719,7 @@ fn a_stopped_replica_takes_no_more_work() {
         first_commit(&handle, b"first");
         stop(lone);
         assert_eq!(handle.propose(b"late".to_vec()).wait(), None, "refused");
+        assert_eq!(handle.broke(), None, "it was told to stop");
     }
     // Not even a replica that would refuse it as no leader answers.
     let (lone, _dir) = lone(2000, Record::default());
@@ -731,8 +738,14 @@ fn handles_name_themselves() {
     );
 }
 
-/// Panics on the command `boom`, once it noted that it did.
+/// Panics on the command `boom`, once it noted that it did, and fails to
+/// apply `unread`.
 struct Fragile(Arc<AtomicBool>, Option<mpsc::Sender<()>>);
+
+/// Panics, as a machine with a bug does.
+fn breaks() {
+    panic!("the machine breaks");
+}
 
 impl Machine for Fragile {
     type Output = ();
@@ -740,18 +753,22 @@ impl Machine for Fragile {
     type Stage = Vec<Vec<u8>>;
     type Imaging = Ready<Vec<Vec<u8>>>;
 
-    fn apply(&mut self, _index: Index, command: &[u8]) {
+    fn apply(&mut self, _index: Index, command: &[u8]) -> io::Result<()> {
+        if command == b"unread" {
+            return Err(io::Error::other("cannot read it"));
+        }
         if command == b"boom" {
             self.0.store(true, Ordering::SeqCst);
             if let Some(told) = &self.1 {
                 let _heard = told.send(());
             }
-            panic!("the machine breaks");
+            breaks();
         }
+        Ok(())
     }
 
-    fn apply_fast(&mut self, index: Index, fast: &Fast) {
-        self.apply(index, fast.command());
+    fn apply_fast(&mut self, index: Index, fast: &Fast) -> io::Result<()> {
+        self.apply(index, fast.command())
     }
 
     fn withhold(&mut self, _index: Index, _id: FastId) {}
@@ -796,6 +813,29 @@ fn a_machine_that_panics_stops_the_replica() {
         matches!(lone.stop(), Err(Stopped::Panicked)),
         "and stopping it says why"
     );
+}
+
+//= docs/cluster.md#what-happened-to-the-nodes
+//# A replica of a `cft` shard stops by itself when it cannot do what the others do
+#[test]
+fn a_machine_that_cannot_apply_an_entry_stops_the_replica_before_it() {
+    let plainly: fn(&Handle) -> _ = |handle| handle.propose(b"unread".to_vec());
+    let settled: fn(&Handle) -> _ = |handle| {
+        let id = FastId::new(1, 1);
+        handle.settle(Fast::new(id, [b"k".to_vec()], b"unread".to_vec()))
+    };
+    for propose in [plainly, settled] {
+        let (lone, _dir) = lone(10, Fragile(Arc::default(), None));
+        let handle = lone.handle();
+        first_commit(&handle, b"first");
+        assert_eq!(propose(&handle).settle(), None, "no word of an outcome");
+        let late = handle.propose(b"late".to_vec());
+        assert_eq!(late.wait(), None, "nothing after it");
+        let why = "the machine failed: cannot read it";
+        assert_eq!(handle.broke().as_deref(), Some(why));
+        let stopped = lone.stop();
+        assert!(matches!(stopped, Err(Stopped::Machine(_))), "{stopped:?}");
+    }
 }
 
 #[test]
@@ -1152,7 +1192,7 @@ fn a_change_ends_unknown_once_who_proposed_it_follows_and_is_to_leave() {
 #[test]
 fn a_driver_applies_through_the_commit_and_no_further() {
     let mut driver = bare_driver();
-    driver.apply(Index::new(1));
+    driver.apply(Index::new(1)).unwrap();
     assert_eq!(driver.applied, Index::new(1));
 }
 
@@ -1425,7 +1465,9 @@ fn leaders_image() -> crate::image::Held<Vec<Vec<u8>>> {
     );
     let mut leader = Record::default();
     for n in 1..=5 {
-        leader.apply(Index::new(n), &[u8::try_from(n).unwrap()]);
+        leader
+            .apply(Index::new(n), &[u8::try_from(n).unwrap()])
+            .unwrap();
     }
     crate::image::Held::name(base, leader.image(Index::new(5)).unwrap()).unwrap()
 }

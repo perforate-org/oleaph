@@ -1,13 +1,14 @@
 //! What a query computes of one row, and of a group of them.
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    AggregateFunc, BinaryOp, CmpOp, ListQuantifier, StringPredicateKind, TrimSpec, TruthValue,
-    UnaryOp, ValueType,
+    AggregateFunc, BinaryOp, CmpOp, ListQuantifier, NormalForm, StringPredicateKind, TrimSpec,
+    TruthValue, UnaryOp, ValueType,
 };
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
@@ -130,6 +131,18 @@ pub(crate) enum Function {
     ByteLength,
     /// `CARDINALITY`.
     Cardinality,
+    /// `TRIM` of a list, of so many of its last entries.
+    Shorten,
+    /// `list[index]`.
+    Entry,
+    /// `list[from..to]`.
+    Slice,
+    /// `NORMALIZE`.
+    Normalize(NormalForm),
+    /// `IS NORMALIZED`.
+    IsNormalized(NormalForm),
+    /// `PATH`: the walk that its elements make up.
+    Walk,
     /// `PATH_LENGTH`.
     PathLength,
     /// `ELEMENTS`.
@@ -279,6 +292,16 @@ pub(crate) struct Fold {
     pub filter: Option<Expr>,
     /// The keys that they go in the order of, where that matters.
     pub order: Vec<(Expr, Order)>,
+}
+
+/// Adds each place that `expr` reads or fills to `places`.
+pub(crate) fn reads(expr: &mut Expr, places: &mut BTreeSet<Slot>) {
+    if let Expr::Bound(slot) | Expr::Let(slot, _) | Expr::Each(_, slot, _) = expr {
+        let _is_new = places.insert(*slot);
+    }
+    for child in expr.children() {
+        reads(child, places);
+    }
 }
 
 #[cfg(test)]

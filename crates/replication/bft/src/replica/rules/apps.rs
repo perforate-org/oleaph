@@ -12,14 +12,14 @@ use oleaph_crypto::{Callers, Principal};
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Digest, Editions, FieldedState, Install, Installed,
-    KvOp, Lacked, LogEntry, MessageId, OutcallId, Outcalled, Packed, Prefix, Published, Request,
-    Unhanded, Way, WriteBatch,
+    KvOp, Lacked, LogEntry, MessageId, OutcallId, Outcalled, Outcome, Packed, Prefix, Published,
+    Request, Unhanded, Version, Way, WriteBatch,
 };
 
 use super::Disallowed;
 use super::calls::Burned;
 use super::makeup::Makeup;
-use super::shared::{Remade, Tenant};
+use super::shared::{Remade, Tenant, timetable};
 use crate::committee::Committee;
 use crate::rejection::{Faulty as _, Undone};
 use crate::replica::imports::moment;
@@ -28,7 +28,7 @@ use crate::replica::terms::Terms;
 use crate::view::{Height, Time};
 
 use self::answers::Answers;
-pub use self::answers::Turn;
+pub use self::answers::{Question, Turn};
 pub(crate) use self::answers::{given, statement};
 use self::bodies::Bodies;
 use self::errands::Errands;
@@ -38,6 +38,7 @@ pub use self::handlers::{Due, Handler};
 pub use self::letters::Letter;
 use self::letters::Letters;
 pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, Unbrought, replied};
+pub(crate) use self::posts::Logged;
 pub use self::posts::Posted;
 use self::posts::{Logs, Posts};
 pub(crate) use self::sitting::Sitting;
@@ -233,10 +234,19 @@ impl Apps {
         self.letters.contents()
     }
 
-    /// Adds the message `published` that `app` published at `height`, the
-    /// one applied now.
-    pub(crate) fn publish(&mut self, height: Height, app: &AppName, published: &Published) {
-        self.posts.add(height, app, published);
+    /// Adds the message `published` that `app`, one of `area` if that is a
+    /// space's, published at `height`, the one applied now, and counts it as
+    /// fuel that the space burned.
+    pub(crate) fn publish(
+        &mut self,
+        height: Height,
+        (area, app): (Option<&Prefix>, &AppName),
+        published: &Published,
+    ) {
+        if let Some(area) = area {
+            self.burned.publish(area, published.size());
+        }
+        self.posts.add(height, (area, app), published);
     }
 
     /// What they published at the height applied last, unless it was
@@ -245,13 +255,14 @@ impl Apps {
         self.posts.take()
     }
 
-    /// Adds `entry`, which `app` logged at the height applied now.
-    pub(crate) fn log(&mut self, app: &AppName, entry: &LogEntry) {
+    /// Adds `entry`, which `app`, one of `area` if that is a space's, logged
+    /// at the height applied now.
+    pub(crate) fn log(&mut self, app: (Option<&Prefix>, &AppName), entry: &LogEntry) {
         self.logs.add(app, entry);
     }
 
     /// What they logged at the height applied last, unless it was taken.
-    pub(crate) fn take_logged(&mut self) -> Vec<(AppName, LogEntry)> {
+    pub(crate) fn take_logged(&mut self) -> Vec<Logged> {
         self.logs.take()
     }
 
@@ -298,16 +309,36 @@ impl Apps {
         self.burned.is_half()
     }
 
-    /// What the members of `committee` can do at `now` of what they asked
-    /// for, on `state`.
+    /// What came of a mail, if `command` brings that and an outcall awaits
+    /// it.
+    pub(crate) fn of_mail(kv: &FieldedState, command: &Command) -> Option<Outcalled> {
+        let Command::Mailed(mailed) = command else {
+            return None;
+        };
+        kv.mailed(mailed.clone()).ok()
+    }
+
+    /// What a daemon is told that brought what came of the mail of `id`, once
+    /// that was handed over: its app has it, or it is to try again.
+    pub(crate) fn mailed(&self, kv: &FieldedState, id: OutcallId) -> Outcome {
+        let has_answer = self.handlers.until(Due::Answer(id)).is_some();
+        if kv.awaited(id).is_some() && !has_answer {
+            Outcome::Aborted(Abort::Crowded)
+        } else {
+            Outcome::Committed(kv.version())
+        }
+    }
+
+    /// What the members of `committee` can do of what they asked for, on
+    /// `state`, at the version the height began at and its moment.
     pub(crate) fn errands(
         &self,
         state: (&Shard, &Terms, &FieldedState),
         committee: &Committee,
-        now: Deadline,
+        height: (Version, Deadline),
     ) -> Errands {
-        let due = errands::due(state, (&self.answers, &self.handlers, committee), now);
-        due.clearing(self.publishing.leaving(now))
+        let due = errands::due(state, (&self.answers, &self.handlers, committee), height);
+        due.clearing(self.publishing.leaving(height.1))
     }
 
     /// The first moment there is something in [`Apps::errands`], or that
@@ -320,7 +351,9 @@ impl Apps {
         let asked = errands::next(state, (&self.answers, &self.handlers, committee));
         let rolls = self.rollouts.due(committee);
         let leaves = self.publishing.leaves();
-        asked.into_iter().chain(rolls).chain(leaves).min()
+        let lands = self.answers.landing(committee);
+        let others = [rolls, leaves, lands];
+        asked.into_iter().chain(others.into_iter().flatten()).min()
     }
 
     /// As [`letters::letters`], but for those whose reply came.
@@ -335,17 +368,29 @@ impl Apps {
     }
 
     /// The requests to the web the member `sitting` is to send for them, and
-    /// when.
+    /// for those of the spaces that share the shard, and when.
     pub(crate) fn requests(
         &self,
         kv: &FieldedState,
         sitting: Sitting<'_>,
-    ) -> Vec<(OutcallId, Request, Turn)> {
-        answers::requests(kv)
-            .filter(|(id, _)| self.handlers.until(Due::Answer(*id)).is_none())
-            .filter_map(|(id, request)| {
-                let turn = self.answers.turn(id, sitting)?;
-                Some((id, request, turn))
+    ) -> Vec<(Question, Request, Turn)> {
+        let own = answers::requests(kv);
+        let own = own.filter(|(id, _)| self.handlers.until(Due::Answer(*id)).is_none());
+        let own = own.map(|(id, request)| (Question::of_shard(id), request));
+        // One that cannot read its keys stops at the next height.
+        let asking = timetable::asking(kv).unwrap_or_default();
+        let theirs = asking.into_iter().flat_map(|tenant| {
+            let asked = kv.requests(&tenant.prefix(), usize::MAX);
+            asked.unwrap_or_default()
+        });
+        let theirs = theirs.filter_map(|inquiry| {
+            let request = inquiry.request()?.clone();
+            Some((Question::of_space(&inquiry), request))
+        });
+        own.chain(theirs)
+            .filter_map(|(question, request)| {
+                let turn = self.answers.turn(&question, sitting)?;
+                Some((question, request, turn))
             })
             .collect()
     }
@@ -608,7 +653,17 @@ impl Apps {
         self.publishing.forget(stand_in);
     }
 
-    /// As [`Answers::take`].
+    /// As [`Answers::land`].
+    pub(crate) fn land(
+        &mut self,
+        kv: &FieldedState,
+        committee: &Committee,
+        now: Deadline,
+    ) -> Vec<WriteBatch> {
+        self.answers.land(kv, committee, now)
+    }
+
+    /// As [`Answers::take`], and counts it for the space it is for.
     ///
     /// # Errors
     ///
@@ -618,8 +673,12 @@ impl Apps {
         on: (&FieldedState, Deadline),
         member: NodeId,
         answer: &[u8],
-    ) -> Result<(), Disallowed> {
-        self.answers.take(on, member, answer)
+    ) -> Result<Option<Tenant>, Disallowed> {
+        let tenant = self.answers.take(on, member, answer)?;
+        if let Some(tenant) = tenant {
+            self.burned.answer(&tenant.prefix(), answer.len());
+        }
+        Ok(tenant)
     }
 
     /// Writes them as [`Bodies::cut`], [`Rollouts::encode`],

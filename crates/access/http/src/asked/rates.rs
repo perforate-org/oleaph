@@ -10,13 +10,13 @@ use std::time::{Duration, Instant};
 
 use http_body_util::Full;
 use hyper::body::Bytes;
-use hyper::header::RETRY_AFTER;
 use hyper::{Method, Response};
 use oleaph_crypto::Principal;
 use oleaph_doors::{Allowance, Budgets, Moment, Network, Pace, Spent};
 use oleaph_rates::{Each, Most, Rule, Rules};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{AppName, Interpreted, Metered};
+use oleaph_storage::{AppName, Deadline, Interpreted, Metered, Pauses};
+use oleaph_turns::Sender;
 use parking_lot::Mutex;
 
 use crate::answer::Answer;
@@ -42,22 +42,19 @@ pub(crate) enum Refusal {
     Often(Spent),
     /// Nobody knows how often they may.
     Unreadable,
+    /// Nobody may ask for this for so long.
+    Paused(Duration),
 }
 
 impl Refusal {
     /// The response that says so, and when to ask again.
     pub(crate) fn into_response(self) -> Response<Full<Bytes>> {
-        let spent = match self {
-            Self::Often(spent) => spent,
-            Self::Unreadable => return Answer::unlimited().into_response(),
+        let answer = match self {
+            Self::Often(spent) => Answer::too_often(spent.again()),
+            Self::Unreadable => Answer::unlimited(),
+            Self::Paused(again) => Answer::paused(again),
         };
-        // Whole seconds, after which it is let through for sure.
-        let again = spent.again();
-        let part = u64::from(again.subsec_nanos() > 0);
-        let seconds = again.as_secs().saturating_add(part);
-        let mut response = Answer::too_often(seconds).into_response();
-        let _none = response.headers_mut().insert(RETRY_AFTER, seconds.into());
-        response
+        answer.into_response()
     }
 }
 
@@ -101,6 +98,18 @@ impl<'request> Wish<'request> {
             target,
             from,
         }
+    }
+
+    /// Looks whether it is for something that nobody may ask the app for at
+    /// `now`, as `pauses` say. Each replica of the app's shards does as well:
+    /// here it costs less.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Paused`], when it is.
+    pub(crate) fn pause(self, pauses: &Pauses, now: Deadline) -> Result<(), Refusal> {
+        let until = pauses.until((self.method.as_str(), self.target), now);
+        until.map_or(Ok(()), |until| Err(Refusal::Paused(until.since(now))))
     }
 }
 
@@ -152,13 +161,17 @@ impl Rates {
             .filter_map(|rule| Some((rule.clone(), whom(rule)?)))
             .collect();
         let (space, app) = wish.app;
-        Ok(Tab((!payers.is_empty()).then(|| {
+        let open = (!payers.is_empty()).then(|| {
             Arc::new(Open {
                 rates: Arc::clone(self),
                 app: (space, app.clone()),
                 payers,
             })
-        })))
+        });
+        Ok(Tab {
+            open,
+            ..Tab::of(wish.from)
+        })
     }
 
     /// Counts `wish` as each of the `limits` on it says, for `whom` it says.
@@ -184,10 +197,15 @@ impl Rates {
     }
 }
 
-/// Who pays for the fuel that answering a request burns, as limits of the app
-/// say: nobody, where it has none for fuel.
+/// Whom the calls that answer a request are put down to.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Tab(Option<Arc<Open>>);
+pub(crate) struct Tab {
+    /// Who pays for the fuel that they burn, as limits of the app say: nobody,
+    /// where it has none for fuel.
+    open: Option<Arc<Open>>,
+    /// Where it comes from, if that is known.
+    from: Option<Sender>,
+}
 
 #[derive(Debug)]
 struct Open {
@@ -197,10 +215,23 @@ struct Open {
 }
 
 impl Tab {
+    /// That of a request from `from`, for which nobody pays.
+    pub(crate) fn of(from: Option<Network>) -> Self {
+        Self {
+            open: None,
+            from: from.map(Sender::at),
+        }
+    }
+
+    /// Where the request comes from, if that is known.
+    pub(crate) const fn sender(&self) -> Option<Sender> {
+        self.from
+    }
+
     /// What `ran`, a call of the app, came to. What it burned is put on the
     /// tab.
     pub(crate) fn put(&self, ran: Metered) -> Interpreted {
-        if let Some(open) = &self.0 {
+        if let Some(open) = &self.open {
             let (now, burned) = (open.rates.began.elapsed(), ran.burned());
             open.rates.counted.lock().owe(open, burned, now);
         }
@@ -213,7 +244,7 @@ impl Tab {
     ///
     /// [`Refusal`], when they do not.
     pub(crate) fn left(&self) -> Result<(), Refusal> {
-        let Some(open) = &self.0 else {
+        let Some(open) = &self.open else {
             return Ok(());
         };
         let (space, app) = &open.app;
@@ -477,7 +508,8 @@ mod tests {
         let limits = Rules::read("5 60000 address /login\n1fuel 60000 address /a");
         let wish = wish(&app, Some(network(0)));
         let tab = rates.known(wish, (&limits, &limits), None).unwrap();
-        assert!(tab.0.is_none());
+        assert!(tab.open.is_none());
+        assert!(tab.sender().is_some(), "known all the same");
         burn(&tab, u64::MAX);
         assert!(tab.left().is_ok());
     }

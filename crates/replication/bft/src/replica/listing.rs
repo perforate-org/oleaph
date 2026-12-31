@@ -466,8 +466,8 @@ mod tests {
     use crate::rejection::Rejection;
     use crate::replica::Parted;
     use crate::replica::certified::Certified;
-    use crate::replica::feeds::Feeds;
     use crate::replica::rules::Disallowed;
+    use crate::replica::terms::Feeds;
     use crate::replica::terms::{Granted, Peers, Setting, Terms};
     use crate::replica::{Ledger, Settled};
     use crate::view::{Epoch as Term, Time};

@@ -40,6 +40,14 @@ pub fn modifier(declared: &ValueType) -> i32 {
     said(declared).unwrap_or(UNSAID)
 }
 
+/// What SQL calls the type of values that are of `known`, with all that says of how long or
+/// precise they are; `None` when that says too little. One whose values are texts among
+/// some is text.
+#[must_use]
+pub fn written(known: &Type) -> Option<String> {
+    Kind::of_type(known).map(Kind::full)
+}
+
 /// The same, if it says.
 #[expect(
     clippy::wildcard_enum_match_arm,
@@ -346,6 +354,7 @@ impl From<ColumnType> for Kind {
             ColumnType::Instant => Scalar::TimestampTz,
             ColumnType::Interval => Scalar::Interval,
             ColumnType::Bytes => Scalar::Bytes,
+            ColumnType::Address => Scalar::Inet,
         };
         Self::one(one)
     }

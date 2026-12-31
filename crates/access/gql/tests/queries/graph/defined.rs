@@ -1,6 +1,7 @@
 //! Tables of a graph held in memory, one step after another as whoever
 //! keeps a graph on shards takes them.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use oleaph_gql::{
@@ -11,7 +12,7 @@ use oleaph_gql::{
     numbered_edges, unenumerated,
 };
 
-use super::edited::{changed, learn, now};
+use super::edited::{changed, edit, learn, now};
 use super::{Failed, Held};
 
 /// When a table is changed, and by whom.
@@ -45,6 +46,33 @@ pub(super) fn define(held: &mut Held, text: &str) -> Result<(), Failed> {
     Ok(())
 }
 
+/// Asks again what fills the table that the SQL `text` says: how many statements that
+/// took. It is not to fail once it began.
+pub(super) fn refresh(held: &mut Held, text: &str) -> Result<usize, Failed> {
+    let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(text)) else {
+        return Err(Failed::Undefined);
+    };
+    let refill = Definition::of(&defining, &held.catalog)
+        .map_err(Unfit::from)?
+        .refill(&held.catalog);
+    let refill = refill.ok_or(Failed::Undefined)?;
+    held.catalog = refill.begun(&held.catalog)?;
+    let begun = held.catalog.clone();
+    let (answers, _) = edit(held, &refill.queries(&begun), &BTreeMap::new())?;
+    let steps = refill.steps([answers[0].rows(), answers[1].rows()], &begun);
+    for (step, given) in &steps {
+        let _done = edit(held, std::slice::from_ref(step), given)?;
+    }
+    // Nobody else saw the name of the query.
+    let asked = held
+        .catalog
+        .views()
+        .find(|(name, _)| name.as_str().starts_with("refreshed"));
+    let asked = asked.unwrap().0.clone();
+    held.catalog = refill.done(&held.catalog.unshow(&asked)?)?;
+    Ok(steps.len())
+}
+
 /// Makes `change`, and what is in its way go if it says so or if that is
 /// `together` with it.
 fn one(held: &mut Held, change: &TableChange, together: &[TableChange]) -> Result<(), Failed> {
@@ -68,7 +96,8 @@ fn one(held: &mut Held, change: &TableChange, together: &[TableChange]) -> Resul
                 held.catalog = held.catalog.unnumber(&name);
             }
             (Err(Failed::Undeclared(Undeclared::Viewed(name))), Dependents::Go) => {
-                held.catalog = held.catalog.unshown(&name);
+                let gone = TableChange::Unshow(name, Dependents::Go, Otherwise::Holds);
+                one(held, &gone, &[])?;
             }
             (Err(Failed::Undeclared(Undeclared::Typed(_, of, _))), Dependents::Go) => {
                 let column = held
@@ -130,7 +159,7 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
             (next, Otherwise::Fails)
         }
         // Rows are changed with the names, which only a site does.
-        TableChange::Rename(_) | TableChange::Empty(..) => {
+        TableChange::Rename(_) | TableChange::Empty(..) | TableChange::Blank(_) => {
             (Err(Failed::Undefined), Otherwise::Fails)
         }
         // It keeps no numbers.
@@ -145,6 +174,10 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
         TableChange::Show(name, view, instead) => {
             let next = turn(held, |catalog| catalog.show(name, view, *instead));
             (next, Otherwise::Fails)
+        }
+        TableChange::Fill(rows, view, openness) => {
+            let next = |catalog: &Catalog| catalog.fill(*rows, view)?.open(*rows, *openness);
+            (turn(held, next), Otherwise::Fails)
         }
         TableChange::Unshow(name, _, otherwise) => {
             (turn(held, |catalog| catalog.unshow(name)), *otherwise)

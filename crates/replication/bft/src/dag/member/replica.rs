@@ -19,15 +19,17 @@ use oleaph_consensus::{
     Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey, VerifyingKey};
+use oleaph_graph::Swap;
 use oleaph_hands::Patience;
 use oleaph_jobs::{Issuer, PublisherId, ServiceKey};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Applied, Ceiling, Reading, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    AppName, Call, Command, Deadline, Destinations, Digest, Draft, Fielded, Finished, KeyValue,
-    Lacked, MessageId, OutcallId, Outcalled, Outcome, Packed, PagedError, Prefix, Request, Span,
-    Version, Window, log,
+    AppName, Call, Command, Deadline, Destinations, Digest, Draft, Fetched, Fielded, Finished,
+    KeyValue, Lacked, MessageId, OutcallId, Outcome, Packed, PagedError, Prefix, Request, Span,
+    Version, Window,
 };
+use oleaph_turns::Whose;
 use parking_lot::{Mutex, MutexGuard, RwLock};
 
 use self::desk::Desk;
@@ -54,8 +56,8 @@ use crate::order::{SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Rejection, Undone};
 use crate::replica::{
     Amendment, AmendmentCertificate, Carried, Certified, Claim, DRIFT, Disallowed, Grounds,
-    Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Posted, Receipt, Report, Settled, Terms,
-    Turn, Unbrought, Unlisted, given, moment as clocked, statement,
+    Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Posted, Question, Receipt, Report, Settled,
+    Terms, Turn, Unbrought, Unlisted, given, moment as clocked, statement,
 };
 use crate::replica::{Delivered, Delivery, Enrolled, Pass, Sighting};
 use crate::view::Pace;
@@ -118,13 +120,15 @@ pub trait Host: Send + Sync {
     }
 
     /// Does `work`, which may take long, where it holds up nothing else the
-    /// node does, if there is such a place.
+    /// node does, if there is such a place. Where there is more than it does at
+    /// once, they take turns by whose each is.
     ///
     /// # Errors
     ///
     /// When the node shuts down first.
     fn aside<T: Send + 'static>(
         &self,
+        _whose: Whose,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> impl Future<Output = Result<T>> + Send {
         ready(Ok(work()))
@@ -606,6 +610,24 @@ impl<H: Host> Replica<H> {
         self.holding.height()
     }
 
+    /// How many bytes of its shard's graph it holds in memory.
+    #[must_use]
+    pub fn graph_in_memory(&self) -> u64 {
+        self.holding.graph_in_memory()
+    }
+
+    /// Lets go from memory of pages of its shard's graph that were not looked
+    /// at since the last call, until they take no more than `room` bytes:
+    /// they go to `swap`, and come back once they are looked at. Heights
+    /// apply between steps. It blocks while it writes them.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be written: they stay then.
+    pub fn shed_graph(&self, swap: &Arc<Swap>, room: u64) -> io::Result<()> {
+        self.holding.shed_graph(swap, room)
+    }
+
     /// This replica's consent to `change`, which ends the epoch it
     /// follows: one of the endorsements a [`ChangeCertificate`] needs.
     ///
@@ -735,7 +757,7 @@ impl<H: Host> Replica<H> {
     /// member is to send, and when: what comes back it gives the shard
     /// with [`Replica::answer`].
     #[must_use]
-    pub fn requests(&self) -> Vec<(OutcallId, Request, Turn)> {
+    pub fn requests(&self) -> Vec<(Question, Request, Turn)> {
         self.holding.requests(&self.silent())
     }
 
@@ -824,22 +846,23 @@ impl<H: Host> Replica<H> {
         }
     }
 
-    /// The places the shard's apps may call.
+    /// The places that the app which asked `question` may call: none if they
+    /// cannot be read.
     #[must_use]
-    pub fn destinations(&self) -> Destinations {
-        self.holding.read(|state| state.kv().destinations().clone())
+    pub fn destinations(&self, question: &Question) -> Destinations {
+        self.holding.read(|state| question.destinations(state.kv()))
     }
 
-    /// Gives the shard `outcalled`, what came back to this member for a
-    /// request of an app, and waits until a height holds it. Once one
+    /// Gives the shard `fetched`, what came back to this member for the
+    /// request of `question`, and waits until a height holds it. Once one
     /// member more than may be faulty gave the same, the app is handed it.
     ///
     /// # Errors
     ///
     /// When this node sits in no committee, no app awaits the answer, or
     /// as [`Replica::offer`].
-    pub async fn answer(&self, outcalled: &Outcalled) -> Result<()> {
-        let answer = given(outcalled);
+    pub async fn answer(&self, question: &Question, fetched: Fetched) -> Result<()> {
+        let answer = given(question, fetched);
         let signed = self.countersign(|domain| statement(&answer, domain));
         let (node, signature) = signed.map_err(refused)?;
         let by = Endorsement::new(node, signature);
@@ -1651,8 +1674,8 @@ impl<H: Host> Replica<H> {
             for each in settling.posted() {
                 self.host.post(space, each);
             }
-            for (app, entry) in settling.logged() {
-                log(space, shard.id().get(), app, entry.clone());
+            for logged in settling.logged() {
+                logged.keep(shard);
             }
         }
     }
@@ -1742,11 +1765,12 @@ impl<H: Host> Replicated for Replica<H> {
     /// Runs `read` on a copy of the state, where the host has such work done.
     async fn read_apart<R: Send + 'static>(
         &self,
+        whose: Whose,
         read: impl FnOnce(Reading<'_, Fielded>) -> R + Send + 'static,
     ) -> Result<R> {
         let copy = self.holding.copy();
         self.host
-            .aside(move || read(Reading::from(&copy).copied()))
+            .aside(whose, move || read(Reading::from(&copy).copied()))
             .await
     }
 

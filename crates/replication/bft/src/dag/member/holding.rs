@@ -10,13 +10,13 @@ use std::sync::Arc;
 
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Chain;
+use oleaph_graph::Swap;
 use oleaph_hands::Patience;
 use oleaph_jobs::{Issuer, ServiceKey};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Ceiling, FieldedShard, Reading, Shard, ShardId};
 use oleaph_storage::{
-    AppName, Call, Deadline, Digest, Fielded, Lacked, MessageId, OutcallId, Packed, Prefix,
-    Request, Span,
+    AppName, Call, Deadline, Digest, Fielded, Lacked, MessageId, Packed, Prefix, Request, Span,
 };
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 
@@ -30,8 +30,8 @@ use crate::dag::sync::Taken;
 use crate::order::{Asked, IngressId};
 use crate::rejection::{Fault, Undone};
 use crate::replica::{
-    Claim, Delivery, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Report,
-    Sitting, Terms, Turn, Unbrought, Unlisted, moment,
+    Claim, Delivery, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Question,
+    Report, Sitting, Terms, Turn, Unbrought, Unlisted, moment,
 };
 use crate::view::Time;
 
@@ -119,6 +119,22 @@ impl Holding {
     pub(super) fn gather(&self) -> io::Result<()> {
         let runner = self.runner.try_write();
         runner.map_or(Ok(()), |mut runner| runner.gather())
+    }
+
+    /// How many bytes of the ledger's graph are in memory.
+    pub(super) fn graph_in_memory(&self) -> u64 {
+        self.ledger().state().graph_in_memory()
+    }
+
+    /// Lets pages of the ledger's graph go to `swap`, down to `room` bytes, as
+    /// [`ShardStateOn::shed_graph`](oleaph_shard::ShardStateOn::shed_graph)
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be written: they stay then.
+    pub(super) fn shed_graph(&self, swap: &Arc<Swap>, room: u64) -> io::Result<()> {
+        FieldedShard::shed_graph(|| self.runner.write(), (swap, room))
     }
 
     /// Goes on in the epoch of `config`, as [`Runner::enter`] does.
@@ -291,7 +307,7 @@ impl Holding {
     }
 
     /// The requests to the web the member is to send for the shard's apps.
-    pub(super) fn requests(&self, silent: &BTreeSet<NodeId>) -> Vec<(OutcallId, Request, Turn)> {
+    pub(super) fn requests(&self, silent: &BTreeSet<NodeId>) -> Vec<(Question, Request, Turn)> {
         self.at_seat(silent, Ledger::requests)
     }
 

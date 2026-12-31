@@ -12,6 +12,7 @@ use std::{fmt, iter};
 
 use leaph_gql::Value;
 use leaph_gql::ast::SetOp;
+use leaph_gql_planner::plan::PathEnds;
 
 use self::wording::Wording;
 use crate::catalog::Catalog;
@@ -21,10 +22,12 @@ use crate::parsed::{Parsed, Unfit};
 use crate::plan::change::{Apart, Change, Merge, Met};
 use crate::plan::expr::{Expr, Fold};
 use crate::plan::lower::Purpose;
+use crate::plan::searched::Search;
 use crate::plan::window::Window;
 use crate::plan::{
     Along, Around, Aside, Beside, Branch, Chosen, Fixpoint, Hop, Landing, Leading, Listed, Lookup,
-    Plan, Reach, Repeats, Score, Sets, Slot, Step, SystemQuery, Taken, Unmatched, Walks, Worded,
+    Once, Plan, Reach, Repeats, Score, Sets, Slot, Step, SystemQuery, Taken, Unmatched, Walks,
+    Worded,
 };
 
 /// What stands for the rows that a change beside a query came to.
@@ -261,6 +264,7 @@ impl Telltale<'_> {
                 return from;
             }
             Step::Hop(hop) => Self::beside(from, self.hop("Edge Scan", hop)),
+            Step::Search(search) => Self::beside(from, self.searched(search)),
             Step::Tally(hop, times) => {
                 let scan = self.hop("Edge Count Scan", hop);
                 self.0.hold(*times, "count(*)".to_owned());
@@ -289,10 +293,10 @@ impl Telltale<'_> {
                 let number = number.map(|(slot, _)| slot);
                 Self::beside(from, self.unnest(list, (*entry, number)))
             }
-            Step::DistinctEdges(edges) => {
-                let edges: Vec<_> = edges.iter().map(|slot| self.0.slot(*slot)).collect();
-                let from = from.unwrap_or_else(nothing);
-                from.filtered(format!("ALL_DIFFERENT({})", edges.join(", ")))
+            Step::DistinctEdges(edges) => self.apart(from, "ALL_DIFFERENT", edges.iter()),
+            Step::DistinctNodes(start, edges, ends) => {
+                let mode = path_mode(Once::Vertices(*ends));
+                self.apart(from, mode, iter::once(start).chain(edges))
             }
             Step::Optional(branch) => self.each(from, &branch.steps, Unmatched::Kept),
             Step::Pair { left, right, .. } => {
@@ -337,6 +341,18 @@ impl Telltale<'_> {
             Step::Change(change) => return self.change(from, change),
             Step::Merge(branch, merge) => self.merge(from, branch, merge),
         })
+    }
+
+    /// Those rows of `from` in which `what` is so of the elements in `slots`.
+    fn apart<'s>(
+        &self,
+        from: Option<Explained>,
+        what: &str,
+        slots: impl Iterator<Item = &'s Slot>,
+    ) -> Explained {
+        let slots: Vec<_> = slots.map(|slot| self.0.slot(*slot)).collect();
+        let from = from.unwrap_or_else(nothing);
+        from.filtered(format!("{what}({})", slots.join(", ")))
     }
 
     /// As many rows of `from` as the first of these says, after as many as the
@@ -593,23 +609,73 @@ impl Telltale<'_> {
             }
             Landing::Meet(slot) => scan.tell("Joined To", self.0.slot(slot)),
         };
-        let Some(walks) = hop.reach.walks() else {
-            return scan;
+        match &hop.reach {
+            Reach::One => scan,
+            Reach::Many(walks) => self.walks(scan, walks, &row),
+        }
+    }
+
+    /// `scan`, of the `chosen` of the paths that come `once` to some things.
+    fn chosen(mut scan: Explained, once: Once, chosen: Chosen) -> Explained {
+        if once != Once::Nothing {
+            scan = scan.tell("Path Mode", path_mode(once).to_owned());
+        }
+        let shortest = match chosen {
+            Chosen::All => return scan,
+            Chosen::Paths(1) => "one".to_owned(),
+            Chosen::Lengths(1) => "all".to_owned(),
+            Chosen::Paths(paths) => format!("{paths} paths"),
+            Chosen::Lengths(lengths) => format!("{lengths} lengths"),
         };
+        scan.tell("Shortest", shortest)
+    }
+
+    /// What `search` does: a scan of the edges of each part, if it has several.
+    fn searched(&mut self, search: &Search) -> Explained {
+        let parts = search.parts().iter().map(|part| {
+            let scan = self.hop("Edge Scan", &part.hop);
+            let conditions = part.conditions.iter().map(|one| self.0.expr(one));
+            let conditions: Vec<_> = conditions.collect();
+            if conditions.is_empty() {
+                scan
+            } else {
+                scan.tell("Filter", conditions.join(" AND "))
+            }
+        });
+        let mut parts: Vec<_> = parts.collect();
+        if let Some(walk) = search.walk() {
+            self.0.hold(walk, "path".to_owned());
+        }
+        let only = parts.pop_if(|_| search.parts().len() == 1);
+        let scan = only.unwrap_or_else(|| Explained::over("Path Scan", parts));
+        Self::chosen(scan, search.once(), search.chosen())
+    }
+
+    /// `scan`, of `walks` along edges that go by `row`.
+    fn walks(&mut self, scan: Explained, walks: &Walks, row: &str) -> Explained {
         if let Some(slot) = walks.walk {
             self.0.hold(slot, format!("{row}.path"));
         }
-        let Walks { least, most, .. } = walks;
-        let most = most.map(|most| most.to_string()).unwrap_or_default();
-        let scan = scan.tell("Edges", format!("{least}..{most}"));
-        let shortest = match hop.reach {
-            Reach::One | Reach::Many(_) => return scan,
-            Reach::Shortest(_, Chosen::One) => "one".to_owned(),
-            Reach::Shortest(_, Chosen::All) => "all".to_owned(),
-            Reach::Shortest(_, Chosen::First(paths)) => format!("{paths} paths"),
-            Reach::Shortest(_, Chosen::Lengths(lengths)) => format!("{lengths} lengths"),
-        };
-        scan.tell("Shortest", shortest)
+        let most = walks.most.map(|most| most.to_string()).unwrap_or_default();
+        let scan = scan.tell("Edges", format!("{}..{most}", walks.least));
+        let scan = Self::chosen(scan, walks.once, walks.chosen);
+        let held = self.0.held();
+        let mut conditions = Vec::new();
+        for asked in &walks.asked {
+            let near = asked.near.map(|slot| (slot, "near"));
+            let far = asked.far.map(|slot| (slot, "far"));
+            for (slot, end) in near.into_iter().chain(far) {
+                self.0.hold(slot, format!("{row}.{end}"));
+            }
+            self.0.hold(asked.edge, row.to_owned());
+            conditions.extend(asked.conditions.iter().map(|one| self.0.expr(one)));
+        }
+        self.0.hold_again(held);
+        if conditions.is_empty() {
+            scan
+        } else {
+            scan.tell("Edge Filter", conditions.join(" AND "))
+        }
     }
 
     /// The first few rows of what comes of `from`, as `leading` has it.
@@ -840,4 +906,14 @@ fn join_type(unmatched: Unmatched) -> String {
 /// What a query does that finds nothing.
 fn nothing() -> Explained {
     Explained::over("Result", None)
+}
+
+/// What GQL calls a path that comes to nothing twice but as `once` lets it.
+const fn path_mode(once: Once) -> &'static str {
+    match once {
+        Once::Nothing => "WALK",
+        Once::Edges => "TRAIL",
+        Once::Vertices(PathEnds::Apart) => "ACYCLIC",
+        Once::Vertices(PathEnds::MayMeet) => "SIMPLE",
+    }
 }

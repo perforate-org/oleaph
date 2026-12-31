@@ -57,10 +57,11 @@ use oleaph_meta::{Left, Registry};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Access, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock,
-    MAX_PARTS, MessageId, Outcome, Parcel, ParcelDigest, Prefix, Prepare, Readiness, Shown, Span,
-    Stage, TxnId, Unsettled, Version, Window, WriteBatch,
+    Abort, Access, AppName, Command, DaemonName, Deadline, Digest, Editions, End, Fate, Hit,
+    KeyValue, Lock, MessageId, OutcallId, Outcome, Parcel, ParcelDigest, Prefix, Prepare,
+    Readiness, Shown, Span, Stage, TxnId, Unsettled, Version, Window, WriteBatch,
 };
+use oleaph_turns::Sender;
 
 mod answering;
 mod as_of;
@@ -75,8 +76,6 @@ mod search;
 
 pub use self::answering::parting::{Parted, Parting};
 pub use self::answering::publishing::{Noted, Publishing};
-#[cfg(feature = "bft")]
-pub(crate) use self::answering::query;
 #[cfg(not(feature = "bft"))]
 use self::answering::query;
 pub(crate) use self::answering::query::is_told;
@@ -84,6 +83,9 @@ pub use self::answering::query::{Faced, Query};
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub use self::answering::status::Status;
 pub use self::answering::{answer, answer_indexed};
+use self::answering::{mails, shown};
+#[cfg(feature = "bft")]
+pub(crate) use self::answering::{propose, query};
 pub(crate) use self::as_of::Reached;
 pub use self::as_of::{AsOf, Look, Sight, Walk, Walked};
 pub use self::chunk::sample::{Leaf, Proof};
@@ -152,6 +154,7 @@ const WORDS: u8 = 43;
 const ROLLOUT: u8 = 44;
 const WITHIN: u8 = 45;
 const PUBLISH: u8 = 46;
+const MAILS: u8 = 47;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -404,6 +407,11 @@ pub enum Call {
     /// The committee is to have said so at this moment or later: a member
     /// of one that rests, as no one writes to its shard, has it say so anew.
     Listed(Vec<Window>, Deadline),
+    /// The first mails that the apps of a Byzantine fault tolerant shard sent
+    /// a daemon past an outcall, or of all, and await answers to: a
+    /// [`Reply::Certified`] of them. The member waits a moment for one to
+    /// come.
+    Mails(DaemonName, Option<OutcallId>),
     /// How each epoch after the one named succeeded the one before, as a
     /// member of a Byzantine fault tolerant shard knows: a
     /// [`Reply::Successions`]. A client that believes the committee of
@@ -802,6 +810,7 @@ impl Call {
             | Self::Deliver(..)
             | Self::Grounded(..)
             | Self::Listed(..)
+            | Self::Mails(..)
             | Self::Successions(_)
             | Self::Reshaped { .. }
             | Self::Parcel { .. }
@@ -902,6 +911,7 @@ impl Call {
             Self::Propose(command) => {
                 let encoded = command.clone().encode().map_err(io::Error::other)?;
                 put_tagged(out, PROPOSE, encoded.payload())?;
+                put_sender(out, asked_from(command));
             }
             Self::Submit(order) => put_tagged(out, SUBMIT, order)?,
             Self::Status { ingress, expiry } => put_ingress(out, STATUS, ingress, *expiry),
@@ -915,9 +925,10 @@ impl Call {
                 out.extend_from_slice(&id.get().to_le_bytes());
                 out.push(progress.tag());
             }
-            Self::Deliver(ids, proof) => put_delivery(out, ids, proof)?,
-            Self::Grounded(command, proofs) => put_grounded(out, command, proofs)?,
+            Self::Deliver(ids, proof) => shown::put_delivered(out, ids, proof)?,
+            Self::Grounded(command, proofs) => shown::put_grounded(out, command, proofs)?,
             Self::Listed(windows, since) => put_listed(out, windows, *since)?,
+            Self::Mails(daemon, after) => mails::put(out, daemon, *after)?,
             Self::Successions(epoch) => {
                 out.push(SUCCEED);
                 out.extend_from_slice(&epoch.to_le_bytes());
@@ -964,6 +975,7 @@ impl Call {
             | Self::Certified(_)
             | Self::Grounded(..)
             | Self::Listed(..)
+            | Self::Mails(..)
             | Self::Successions(_)
             | Self::Reshaped
             | Self::Parcel { .. }
@@ -1055,7 +1067,11 @@ impl Call {
                 at: Version::new(reader.read()?),
                 window: Window::decode(reader)?,
             }),
-            PROPOSE => Ok(Self::Propose(Command::decode(reader.bytes()?)?)),
+            PROPOSE => {
+                let command = Command::decode(reader.bytes()?)?;
+                let from = read_sender(reader)?;
+                Ok(Self::Propose(sent(command, from)))
+            }
             SUBMIT => Ok(Self::Submit(reader.bytes()?.to_vec())),
             STATUS => Ok(Self::Status {
                 ingress: reader.read()?,
@@ -1063,14 +1079,11 @@ impl Call {
             }),
             WATCH => read_watch(reader),
             TXN => read_txn(reader),
-            DELIVER => {
-                let count: u32 = reader.read()?;
-                let ids = (0..count).map(|_| Ok(MessageId::new(reader.read()?)));
-                let ids = ids.collect::<Result<_, DecodeError>>()?;
-                Ok(Self::Deliver(ids, reader.bytes()?.to_vec()))
-            }
-            GROUNDED => read_grounded(reader),
+            DELIVER => shown::read_delivered(reader).map(|(ids, proof)| Self::Deliver(ids, proof)),
+            GROUNDED => shown::read_grounded(reader)
+                .map(|(command, proofs)| Self::Grounded(Box::new(command), proofs)),
             LIST => read_listed(reader),
+            MAILS => mails::read(reader).map(|(daemon, after)| Self::Mails(daemon, after)),
             SUCCEED => Ok(Self::Successions(reader.read()?)),
             PARCEL => Ok(Self::Parcel {
                 at: Version::new(reader.read()?),
@@ -1413,13 +1426,43 @@ fn put_listed(out: &mut Vec<u8>, windows: &[Window], since: Deadline) -> io::Res
     windows.iter().try_for_each(|window| window.encode(out))
 }
 
-/// Appends [`Call::Grounded`] of `command` and `proofs`.
-fn put_grounded(out: &mut Vec<u8>, command: &Command, proofs: &[Vec<u8>]) -> io::Result<()> {
-    out.push(GROUNDED);
-    let encoded = command.clone().encode().map_err(io::Error::other)?;
-    put_bytes(out, encoded.payload())?;
-    put_count(out, proofs.len())?;
-    proofs.iter().try_for_each(|proof| put_bytes(out, proof))
+/// Appends where a call was asked for `from`, which is no part of the command
+/// that the call is, for [`read_sender`].
+fn put_sender(out: &mut Vec<u8>, from: Option<Sender>) {
+    match from {
+        None => out.push(0),
+        Some(from) => {
+            out.push(1);
+            out.extend_from_slice(&from.get().to_le_bytes());
+        }
+    }
+}
+
+/// Where `command` was asked for from, if it is a call and that is known.
+fn asked_from(command: &Command) -> Option<Sender> {
+    if let Command::Call(call) = command {
+        call.sender()
+    } else {
+        None
+    }
+}
+
+/// `command`, asked for from `from` if it is a call.
+fn sent(command: Command, from: Option<Sender>) -> Command {
+    if let Command::Call(call) = command {
+        Command::Call(call.sent_from(from))
+    } else {
+        command
+    }
+}
+
+/// Reads what [`put_sender`] wrote.
+fn read_sender(reader: &mut Reader<'_>) -> Result<Option<Sender>, DecodeError> {
+    match reader.read::<u8>()? {
+        0 => Ok(None),
+        1 => Ok(Some(Sender::new(reader.read()?))),
+        other => Err(DecodeError::Tag(other)),
+    }
 }
 
 /// Appends [`Reply::Fate`] of `fate`.
@@ -1449,18 +1492,6 @@ fn put_digests(out: &mut Vec<u8>, digests: &[ParcelDigest]) -> io::Result<()> {
         out.extend_from_slice(digest.as_bytes());
     }
     Ok(())
-}
-
-/// A [`Call::Grounded`], after its tag.
-fn read_grounded(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
-    let command = Command::decode(reader.bytes()?)?;
-    let count = reader.read::<u32>()?;
-    if usize::try_from(count).map_or(true, |count| count > MAX_PARTS) {
-        return Err(DecodeError::Invalid);
-    }
-    let proofs = (0..count).map(|_| Ok(reader.bytes()?.to_vec()));
-    let proofs = proofs.collect::<Result<_, DecodeError>>()?;
-    Ok(Call::Grounded(Box::new(command), proofs))
 }
 
 /// A [`Call::LatestSlice`], after its tag.
@@ -1557,17 +1588,6 @@ fn put_accept(
         out.extend_from_slice(&seq.to_le_bytes());
     }
     Ok(())
-}
-
-/// Writes a [`Call::Deliver`]: the messages asked about, then `proof` of who
-/// asks.
-fn put_delivery(out: &mut Vec<u8>, ids: &BTreeSet<MessageId>, proof: &[u8]) -> io::Result<()> {
-    out.push(DELIVER);
-    put_count(out, ids.len())?;
-    for id in ids {
-        out.extend_from_slice(id.bytes());
-    }
-    put_bytes(out, proof)
 }
 
 /// Writes `tag`, then the write `id` on the fast path: its gateway and

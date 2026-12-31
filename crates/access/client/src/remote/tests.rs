@@ -1,4 +1,6 @@
 use oleaph_storage::Sure as _;
+use oleaph_turns::Sender;
+use oleaph_turns::Whose;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
@@ -184,6 +186,7 @@ impl Replicated for Fake {
 
     async fn read_apart<R: Send + 'static>(
         &self,
+        _whose: Whose,
         read: impl FnOnce(oleaph_shard::Reading<'_, oleaph_storage::Memory>) -> R + Send + 'static,
     ) -> oleaph_consensus::Result<R> {
         self.leads()?;
@@ -1066,15 +1069,22 @@ fn replied(reply: Reply) -> String {
 
 #[test]
 fn a_call_that_only_reads_burns_more_where_only_its_caller_waits() {
-    use oleaph_storage::Access;
+    use oleaph_storage::{Access, Awaited};
     let replica = Fake::whole(Route::Here);
     let runs = |access| script_call("runs", &[]).with_access(access);
     let kept = runs(Access::Read).with_body(b"runs".to_vec());
     let asked = |call| replied(ask(&replica, Call::Propose(Command::Call(call))));
     assert_eq!(asked(kept), "1000000000 ByShard", "through the log");
     let logged = applied(&replica);
-    assert_eq!(asked(runs(Access::Read)), "5000000000 ByCaller");
-    assert_eq!(asked(runs(Access::Write)), "1000000000 ByCaller", "a try");
+    let from = Some(Sender::new(7));
+    let sent = |access| asked(runs(access).sent_from(from));
+    let whose = Awaited::ByCaller(runs(Access::Read).sent_from(from).whose(0));
+    assert_eq!(sent(Access::Read), format!("5000000000 {whose:?}"));
+    assert_eq!(
+        sent(Access::Write),
+        format!("1000000000 {whose:?}"),
+        "a try"
+    );
     assert_eq!(applied(&replica), logged, "neither writes");
     let on_the_state = replica.read(|state| {
         let call = runs(Access::Read);
@@ -1151,7 +1161,8 @@ fn a_query_burns_what_a_call_that_only_reads_may() {
     let replica = with_app(Fake::whole(Route::Here), b"shop");
     let at = applied(&replica);
     let given = queried(&replica, at, NOW, ("given", &[]));
-    assert_eq!(replied(given), "5000000000 ByCaller");
+    let given = replied(given);
+    assert!(given.starts_with("5000000000 ByCaller"), "{given}");
 }
 
 /// `replica`, with the app installed, whose body is `body`.
@@ -1328,6 +1339,15 @@ fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
         Reply::Face(digest, met),
         "and how many nodes answer its reads"
     );
+    let pause = Install::Pause {
+        app: crate::fixture::shop(),
+        pausing: "paused:/login@9".parse().unwrap(),
+    };
+    let _paused = handler.apply(Command::Install(pause));
+    let paused = Faced::new(Face::Handler, Bodies::DEFAULT)
+        .read_by(Reads::OneNode)
+        .paused("/login@9".parse().unwrap());
+    assert_eq!(faced(&handler), Reply::Face(digest, paused));
 }
 
 #[test]
@@ -1343,6 +1363,39 @@ fn a_replica_tells_which_versions_of_an_app_it_keeps() {
             oleaph_meta::Left::Nothing
         )
     );
+}
+
+#[test]
+fn a_replica_tells_what_an_app_of_a_space_has_left_to_rewrite() {
+    use oleaph_meta::Left;
+    use oleaph_storage::Install;
+
+    // The process knows how to run apps from here on.
+    let _known = crate::fixture::call("get", &[]);
+    let area = oleaph_storage::Prefix::new("t/");
+    let app = crate::fixture::shop;
+    let within = |install| Command::Install(install).under(&area).unwrap();
+    let replica = Fake::whole(Route::Here);
+    let first = Install::App {
+        app: app(),
+        body: b"procedures".to_vec(),
+    };
+    let _installed = replica.apply(within(first));
+    let asked = || {
+        let told = super::answering::query::editions(&replica, Some(&area), app());
+        let Reply::Editions(_, left) = told.now_or_never().unwrap() else {
+            panic!("no versions");
+        };
+        left
+    };
+    assert_eq!(asked(), Left::Nothing);
+    let anew = Install::Leaving {
+        app: app(),
+        body: crate::fixture::ANEW.to_vec(),
+        format: oleaph_data::Format::FIRST,
+    };
+    let _anew = replica.apply(within(anew));
+    assert_eq!(asked(), Left::Some);
 }
 
 #[test]
@@ -1416,6 +1469,7 @@ fn only_a_read_or_a_status_is_certified() {
             Vec::new(),
         ),
         Call::Certified(Box::new(Call::Begin)),
+        Call::Mails("bot".parse().unwrap(), None),
         Call::Propose(Command::Kv(WriteBatch::new().put("k", "v"))),
         Call::Latest(vec![b"j".to_vec(), b"k".to_vec()]),
     ] {
@@ -1448,6 +1502,10 @@ fn a_crash_fault_tolerant_shard_takes_a_grounded_command_alone() {
     let message = oleaph_storage::MessageId::new([1; 20]);
     assert!(matches!(
         ask(&replica, Call::Deliver([message].into(), Vec::new())),
+        Reply::Failed(_)
+    ));
+    assert!(matches!(
+        ask(&replica, Call::Mails("bot".parse().unwrap(), None)),
         Reply::Failed(_)
     ));
 }

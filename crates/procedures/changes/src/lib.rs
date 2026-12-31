@@ -9,10 +9,10 @@ use std::str::FromStr;
 use oleaph_crypto::Principal;
 use oleaph_jobs::{Origin, PublisherId};
 use oleaph_rollout::{SHADOW, Tally};
-use oleaph_storage::{Edition, Share};
+use oleaph_storage::{Edition, Pausing, Share};
 
 /// What an entry says was done with its version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Change {
     /// It was put, and runs from then on.
@@ -31,6 +31,8 @@ pub enum Change {
     Held,
     /// It goes on to more people, after it was held.
     Resumed,
+    /// It ran while what nobody may ask the app changed so.
+    Pausing(Pausing),
 }
 
 /// Who changed the versions of an app.
@@ -66,7 +68,8 @@ pub enum Verdict {
 /// One change of an app's versions.
 ///
 /// Its text form is a line: when, in seconds since 1970, `live`, `tried`,
-/// `switched`, `stopped`, `held`, `resumed`, `shadow` or a share such as `5%`, the version,
+/// `switched`, `stopped`, `held`, `resumed`, `shadow`, a share such as `5%` or
+/// a [`Pausing`], the version,
 /// and `operator`, `controller <principal>`, `publisher <number>` and where
 /// the version [came from](Origin), `rollout` and a [`Tally`], or `committee`
 /// and `onward`, `failing` or `elsewhere`.
@@ -87,7 +90,7 @@ pub struct BadEntry;
 impl Entry {
     /// That `by` made `change` with `version` at `at`, in seconds since 1970.
     #[must_use]
-    pub const fn new(at: u64, (change, version): (Change, Edition), by: Author) -> Self {
+    pub fn new(at: u64, (change, version): (Change, Edition), by: Author) -> Self {
         Self {
             at,
             change,
@@ -105,8 +108,8 @@ impl Entry {
 
     /// What was done with the version.
     #[must_use]
-    pub const fn change(&self) -> Change {
-        self.change
+    pub const fn change(&self) -> &Change {
+        &self.change
     }
 
     /// The version.
@@ -148,6 +151,7 @@ impl fmt::Display for Change {
             Self::Stopped => STOPPED,
             Self::Held => HELD,
             Self::Resumed => RESUMED,
+            Self::Pausing(pausing) => return pausing.fmt(f),
         })
     }
 }
@@ -164,7 +168,10 @@ impl FromStr for Change {
             HELD => Ok(Self::Held),
             RESUMED => Ok(Self::Resumed),
             SHADOW => Ok(Self::Shared(Share::NOBODY)),
-            share => share.parse().map(Self::Shared).map_err(|_| BadEntry),
+            other => {
+                let shared = other.parse().map(Self::Shared);
+                shared.or_else(|_| other.parse().map(Self::Pausing).map_err(|_| BadEntry))
+            }
         }
     }
 }

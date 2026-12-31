@@ -29,6 +29,7 @@ fn entries() -> impl Strategy<Value = Entry> {
         Just(Change::Stopped),
         Just(Change::Held),
         Just(Change::Resumed),
+        Just("pauses:/a@7".parse().unwrap()),
         (1_u16..=10_000).prop_map(|share| {
             let share = Share::decode(&mut Reader::new(&share.to_le_bytes()));
             Change::Shared(share.unwrap())
@@ -61,6 +62,8 @@ fn an_entry_is_a_line() {
         ("2.5%", "operator"),
         ("100%", "operator"),
         ("stopped", "operator"),
+        ("paused:POST+/login@7", "operator"),
+        ("unpaused:/*", "operator"),
         ("50%", "committee onward"),
         ("stopped", "committee failing"),
         ("stopped", "committee elsewhere"),

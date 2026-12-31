@@ -12,11 +12,12 @@ use std::sync::Arc;
 use oleaph_changes::Author;
 use oleaph_crypto::{Chain, Principal, Trust};
 
+use oleaph_graph::Roots;
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, Footprint, KvState, Lacked,
-    LogEntry, MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Prefix, Request,
-    SpaceId, Span, Tried, Version, WriteBatch,
+    MessageId, Noted, Notes as _, Outcalled, Outcome, Packed, Prefix, Request, SpaceId, Span,
+    Tried, Version, WriteBatch,
 };
 
 use oleaph_crypto::merkle::Digest;
@@ -27,12 +28,13 @@ use oleaph_storage::{
 
 pub(crate) use self::course::Course;
 use self::group::{Becomes, Group, Tries};
-pub(crate) use self::haul::{Haul, Load, Owns, Placed, Spool, Spooled};
+pub(crate) use self::haul::{Haul, Load, Owns, Paged, Placed, Spool, Spooled};
 pub use self::parted::Parted;
 use self::parted::issued;
 use self::rehearsal::Upkeep;
 pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
+use self::runs::Received;
 pub use self::settled::Settled;
 pub use self::slack::{KeysIn, Slack};
 use super::annals::Annals;
@@ -42,8 +44,8 @@ use super::listing::{self, Directing, Directory, Listed, Unlisted};
 use super::pieces::{Grain, Piece};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
-    Apps, Brought, Handler, Incoming, Letter, Posted, Putting, Rollouts, Shown, Sitting, Turn,
-    Unbrought,
+    Apps, Brought, Handler, Incoming, Letter, Logged, Posted, Putting, Question, Rollouts, Shown,
+    Sitting, Turn, Unbrought,
 };
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
@@ -52,9 +54,9 @@ use super::rules::shared::{Grown, Quota, Tenant};
 use super::rules::spaces::Spaces;
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
-use super::states::{Keeps, Snapshot, Stored, decode, leading, undecodable};
+use super::states::{Drawn, Keeps, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{Taking, Terms};
-use crate::checkpoint::{self, Framed, Height, Interval, Milestone};
+use crate::checkpoint::{Framed, Height, Interval, Milestone};
 use crate::committee::{Committee, Vouchers};
 use crate::order::callers::Callers;
 use crate::order::{Asked, Docket, Forgery, Gist, Illegible, Ingress, IngressId, Order, Passing};
@@ -220,7 +222,7 @@ impl Ledger {
     pub fn born(parted: Parted) -> Result<Self, Fault> {
         let (state, apps, terms) = parted.into_parts();
         let nothing = (&Receipts::new(), &Imports::default());
-        let tree = StateTree::planted(&state, nothing, apps.all_came_to())?;
+        let tree = StateTree::planted((&state, Roots::default()), nothing, apps.all_came_to())?;
         Ok(Self {
             course: Course::PARTED,
             apps,
@@ -376,10 +378,10 @@ impl Ledger {
     ///
     /// When the kept state does not decode, or a key cannot be read.
     pub(crate) fn resume(self, stored: Stored) -> io::Result<Self> {
-        let ((state, receipts, imports, apps, terms, _annals, callers), kept, held) =
+        let ((state, receipts, imports, apps, terms, _annals, callers), graph, [kept, held]) =
             stored.decode().map_err(undecodable)?;
         Ok(Self {
-            tree: StateTree::planted(&state, (&receipts, &imports), apps.all_came_to())
+            tree: StateTree::planted((&state, graph), (&receipts, &imports), apps.all_came_to())
                 .map_err(Fault::from)?,
             state,
             receipts,
@@ -456,6 +458,7 @@ impl Ledger {
         dockets: impl IntoIterator<Item = &'a Docket>,
         vouchers: &Vouchers,
     ) -> Result<Vec<Settled>, Fault> {
+        let began = self.state.kv().version();
         self.height = self.height.next().unwrap_or(self.height);
         self.kept = self.keeping.take().unwrap_or(self.kept);
         let touched = &mut self.touched;
@@ -479,7 +482,7 @@ impl Ledger {
         self.roll(vouchers.committee())?;
         // Before the commands, so that they leave it fuel; and after, for
         // what they asked for or answered.
-        self.run_errands(vouchers.committee())?;
+        self.run_errands(vouchers.committee(), began)?;
         if self.commands.quota().is_some() {
             timetable::fire(self, moment(self.receipts.now()))?;
         }
@@ -490,9 +493,13 @@ impl Ledger {
             .map(|docket| self.settle(docket, time, vouchers))
             .collect::<Result<_, _>>()?;
         self.write_gathered()?;
+        let now = moment(self.receipts.now());
+        for landed in self.apps.land(self.state.kv(), vouchers.committee(), now) {
+            self.record(landed)?;
+        }
         self.record_used()?;
         let settled = self.group.settle(becoming);
-        self.run_errands(vouchers.committee())?;
+        self.run_errands(vouchers.committee(), began)?;
         self.taken = None;
         self.tries = Tries::default();
         self.forget_owed()?;
@@ -571,14 +578,14 @@ impl Ledger {
     }
 
     /// Does what the shard's apps asked for, as far as `committee` can
-    /// now.
-    fn run_errands(&mut self, committee: &Committee) -> Result<(), Fault> {
+    /// now, in a height that `began` at this version.
+    fn run_errands(&mut self, committee: &Committee, began: Version) -> Result<(), Fault> {
         let now = moment(self.receipts.now());
         for settled in self.apps.settle(self.state.kv(), now) {
             self.touched.taken(settled, self.apps.came_to(settled));
         }
         let state = (self.state.shard(), &self.terms, self.state.kv());
-        let errands = self.apps.errands(state, committee, now);
+        let errands = self.apps.errands(state, committee, (began, now));
         errands.run(self)
     }
 
@@ -632,6 +639,21 @@ impl Ledger {
         }
     }
 
+    /// What a daemon is told that brought `outcalled`, what came of a mail:
+    /// its app has it now, or it is to try again. `None` when the shard used
+    /// every version there is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::advance`].
+    fn tell_mailed(&mut self, outcalled: Outcalled) -> Result<Option<Outcome>, Fault> {
+        let id = outcalled.id();
+        if self.tell(outcalled)?.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(self.apps.mailed(self.state.kv(), id)))
+    }
+
     /// Whether its members run calls of its apps across shards, which take
     /// each other's word for nothing.
     fn proves(&self) -> bool {
@@ -647,24 +669,19 @@ impl Ledger {
     ///
     /// As [`Ledger::advance`].
     fn receive(&mut self, call: &Call) -> Result<Option<Received>, Fault> {
-        let refused = |abort| Some(Received::Ran(Applied::Data(Outcome::Aborted(abort))));
         if !call.fits(self.state.shard().keys()) {
-            let unmade = self.state.kv().resolve(call)?.err();
+            let kv = self.state.kv();
+            let unmade = kv.resolve(call, kv.now())?.err();
             let unmade = unmade.or_else(|| (!self.proves()).then_some(Abort::Ungraphed));
-            return Ok(unmade.map_or(Some(Received::Apart), refused));
+            return Ok(Some(unmade.map_or(Received::Apart, Received::refused)));
         }
-        let applied = self.write(Command::Call(call.clone()))?;
-        let is_apart = |came: &Applied| {
-            let beyond = Applied::Data(Outcome::Aborted(Abort::Ungraphed));
-            *came == beyond && self.proves()
-        };
-        Ok(applied.map(|applied| {
-            if is_apart(&applied) {
-                Received::Apart
-            } else {
-                Received::Ran(applied)
-            }
-        }))
+        let received = self.write(Command::Call(call.clone()))?.map(Received::Ran);
+        let beyond = received.as_ref().is_some_and(Received::is_beyond);
+        Ok(if beyond && self.proves() {
+            Some(Received::Apart)
+        } else {
+            received
+        })
     }
 
     /// What the shard's apps published at the height it applied last, in
@@ -675,7 +692,7 @@ impl Ledger {
 
     /// What the shard's apps logged at the height it applied last, in order,
     /// unless it was taken: the member's node keeps it.
-    pub(crate) fn take_logged(&mut self) -> Vec<(AppName, LogEntry)> {
+    pub(crate) fn take_logged(&mut self) -> Vec<Logged> {
         self.apps.take_logged()
     }
 
@@ -725,7 +742,7 @@ impl Ledger {
 
     /// The requests to the web the member `sitting` is to send for the
     /// shard's apps, and when.
-    pub(crate) fn requests(&self, sitting: Sitting<'_>) -> Vec<(OutcallId, Request, Turn)> {
+    pub(crate) fn requests(&self, sitting: Sitting<'_>) -> Vec<(Question, Request, Turn)> {
         self.apps.requests(self.state.kv(), sitting)
     }
 
@@ -768,13 +785,18 @@ impl Ledger {
             &self.callers,
         );
         let mut pieces = leading(own, start, self.kept)?;
-        for chunk in checkpoint::cut(&self.state) {
-            pieces.push(Piece::fresh(chunk?));
-        }
+        pieces.push(Piece::fresh(self.state.head()?));
         self.grow()?;
-        let snapshot = Snapshot::of(self.height, pieces, self.keeps()?)?;
+        let drawn = self.draw();
+        let snapshot = Snapshot::of(self.height, pieces, drawn, self.keeps()?)?;
         self.keeping = Some(snapshot.milestone());
         Ok(snapshot)
+    }
+
+    /// Its graph as it is now, to be kept: its tree is up to date.
+    fn draw(&mut self) -> Drawn {
+        let graph = self.state.graph();
+        Drawn::of(graph, self.tree.printed(graph))
     }
 
     /// Its keys as they are now, to be kept.
@@ -825,6 +847,13 @@ impl Ledger {
         };
         let held = self.state.kv().footprint()?;
         Ok(self.state.changed().bytes() > slack.of(held.bytes()))
+    }
+
+    /// Its state, to let pages of its graph go from memory: a height that ran
+    /// ahead on a copy, which has them there yet, runs again.
+    pub(crate) const fn paging(&mut self) -> &mut FieldedShard {
+        self.upkeep.count();
+        &mut self.state
     }
 
     /// Goes by the files `gathered` for the keys they took, unless the shard
@@ -888,8 +917,10 @@ impl Ledger {
             self.keeping_in != KeysIn::Memory || self.owes(mending.changed(), mending.waiting())
         };
         let (keys, mut tree) = haul.given(keys, (&self.tree, self), is_due)?;
+        let own = self.state.graph();
+        let (graph, roots) = haul.graph(|list| self.tree.renewal(own, list))?;
         let ((shard, receipts, imports, apps, terms, _annals, callers), kept) =
-            decode(haul.framed(), keys).map_err(undecodable)?;
+            decode(haul.framed(), keys, graph).map_err(undecodable)?;
         let held = (&receipts, &imports);
         // The tree has the keys by now.
         let mut touched = Touched::default();
@@ -901,7 +932,8 @@ impl Ledger {
         for (id, content) in apps.all_came_to() {
             touched.taken(id, Some(content));
         }
-        tree.leap(touched, &shard, held).map_err(Fault::from)?;
+        tree.leap(touched, (&shard, roots), held)
+            .map_err(Fault::from)?;
         self.tree = tree;
         self.kept = kept;
         self.keeping = Some(state);
@@ -915,7 +947,8 @@ impl Ledger {
         self.course = self.course.taken();
         let chunks = Framed::read(haul.framed()).map_err(undecodable)?.chunks();
         let pieces: Vec<_> = chunks.map(|chunk| Piece::fresh(chunk.to_vec())).collect();
-        Snapshot::of(height, pieces, self.keeps()?)
+        let drawn = self.draw();
+        Snapshot::of(height, pieces, drawn, self.keeps()?)
     }
 
     /// The state it kept at its height, if a checkpoint fell there.
@@ -1041,12 +1074,19 @@ impl Ledger {
             &self.callers,
         );
         let framed = super::states::encode(parts, start, self.kept).unwrap();
+        let graph = self.state.graph();
+        let list = Roots::of(graph).chunks(graph).into_iter();
+        let pages = list.map(|listed| {
+            let chunk = graph.chunk_from(listed.from()).unwrap();
+            (listed, Spooled::Here(chunk))
+        });
+        let pages = pages.collect();
         let leaves = super::states::leaves(&self.state);
         let keys =
             oleaph_crypto::merkle::Twig::over(&leaves, Fielded::named).map(|twig| twig.hash());
         let keys = keys.unwrap_or_else(|| oleaph_crypto::merkle::Twig::root(&[]).unwrap());
         let all = Load::taken(leaves, &mut Spool::default());
-        Haul::new(framed, keys, all.into_iter().collect())
+        Haul::new((framed, pages), keys, all.into_iter().collect())
     }
 
     /// What the attested root says of the shard besides its keys and
@@ -1219,7 +1259,11 @@ impl Ledger {
             Order::Answer(answer, by) => {
                 self.write_gathered()?;
                 let on = (self.state.kv(), vouchers, self.receipts.now());
-                brought::answered(&mut self.apps, (answer, by), on)
+                let (answered, tenant) = brought::answered(&mut self.apps, (answer, by), on);
+                if let Some(tenant) = tenant {
+                    self.count_burned(tenant)?;
+                }
+                answered
             }
             Order::Report(report, by) => {
                 self.write_gathered()?;
@@ -1489,6 +1533,7 @@ impl Ledger {
                 return Ok(Settled::Disallowed(disallowed));
             }
         };
+        let mailed = Apps::of_mail(self.state.kv(), &whole);
         let held_back = self
             .unheard(&whole)
             .or_else(|| self.apps.holds_back(&whole));
@@ -1504,6 +1549,11 @@ impl Ledger {
         }
         let applied = if let Some(abort) = held_back {
             Applied::Data(Outcome::Aborted(abort))
+        } else if let Some(mailed) = mailed {
+            let Some(outcome) = self.tell_mailed(mailed)? else {
+                return Ok(Settled::Exhausted);
+            };
+            Applied::Data(outcome)
         } else if let Some(applied) = self.write_tried(whole, tried)? {
             applied
         } else {
@@ -1526,7 +1576,11 @@ impl Ledger {
     /// Counts what the apps of `tenant` burned as a command ran.
     fn count_burned(&mut self, tenant: Tenant) -> Result<(), Fault> {
         let fuel = self.apps.take_owed(&tenant.prefix());
-        self.spaces.burn(self.state.kv(), (tenant, fuel))
+        let Some(quota) = self.commands.quota().filter(|_| fuel != 0) else {
+            return Ok(());
+        };
+        let on = (self.state.kv(), moment(self.receipts.now()));
+        self.spaces.burn(on, quota, (tenant, fuel))
     }
 
     /// Goes by what the apps of `tenant` are, or the shard's own.
@@ -1556,19 +1610,7 @@ impl Ledger {
             Ok(shown) => shown,
             Err(disallowed) => return Ok(Settled::Disallowed(disallowed)),
         };
-        let mut first = None;
-        let mut took = None;
-        for each in shown {
-            let settled = self.bring(each)?;
-            let kept = if settled == Settled::Carried {
-                &mut took
-            } else {
-                &mut first
-            };
-            let _first = kept.get_or_insert(settled);
-        }
-        let nothing = || Settled::Disallowed(Disallowed::new("it shows nothing"));
-        Ok(took.or(first).unwrap_or_else(nothing))
+        Settled::of_shown(shown.into_iter().map(|each| self.bring(each)))
     }
 
     /// What becomes of what a proof from another shard has `shown`.
@@ -1820,8 +1862,10 @@ impl Ledger {
             self.state
                 .apply_tried((next, now), (command, tried), |change| match change {
                     Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
-                    Noted::Published(app, published) => apps.publish(*height, app, published),
-                    Noted::Logged(app, entry) => apps.log(app, entry),
+                    Noted::Published(app, published) => {
+                        apps.publish(*height, (area.as_ref(), app), published);
+                    }
+                    Noted::Logged(app, entry) => apps.log((area.as_ref(), app), entry),
                     Noted::Took(..) => spaces.note(change),
                     Noted::Key(..)
                     | Noted::Txn(_)
@@ -1922,14 +1966,6 @@ impl Ledger {
         let at = self.imports.asked()?;
         self.shard().keys().split_at(at).is_some().then_some(at)
     }
-}
-
-/// What came of a message an app here is sent.
-enum Received {
-    /// The call that delivers it ran, or cannot.
-    Ran(Applied),
-    /// It reaches other shards too: members are to run it across them.
-    Apart,
 }
 
 /// About how many bytes `waiting` keys that are in memory, `changed`, take

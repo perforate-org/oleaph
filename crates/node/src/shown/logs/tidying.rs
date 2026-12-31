@@ -7,13 +7,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_bft::Residence;
 use oleaph_consensus::Replicated as _;
-use oleaph_logs::{Logs, Owner};
+use oleaph_logs::{Logs, Owner, Place};
 use oleaph_net::{Inbox, Replicas};
 use oleaph_shard::Shard;
-use oleaph_storage::KvStateOn;
+use oleaph_storage::{AppName, FieldedState, KvStateOn};
 use tokio::task::JoinSet;
 
+use super::tenant_in;
 use crate::chores::balance::fare::{SCARCE, lacks};
 use crate::complaints::complain;
 
@@ -22,9 +24,9 @@ const EVERY: Duration = Duration::from_secs(600);
 /// How often the disk is looked at.
 const ROOM: Duration = Duration::from_secs(10);
 
-/// What each space has that logs, by the replicas of its shards here: a space
-/// with none here is not among them.
-type Installed = BTreeMap<u64, BTreeSet<Owner>>;
+/// What logs in each place, by the replicas of its shards here: a space with
+/// none here is not among them, nor one that shares a shard and left it.
+type Installed = BTreeMap<Place, BTreeSet<Owner>>;
 
 /// Sees to `logs`, those of the node that holds the replicas that `inbox`
 /// reaches, and `committees`, until they close or what this gives is dropped.
@@ -36,7 +38,13 @@ pub(crate) fn tidy(logs: &Arc<Logs>, inbox: Inbox, committees: Replicas) -> Join
         let mut absent = BTreeSet::new();
         loop {
             let _now = rounds.tick().await;
-            let installed = installed(&inbox, &committees).await;
+            let Some(owners) = logs.upgrade().map(|logs| logs.owners()) else {
+                return;
+            };
+            // One that is not listed is looked for on the next round.
+            let owners = owners.unwrap_or_default();
+            let places = owners.iter().filter_map(Owner::place).cloned().collect();
+            let installed = installed(&inbox, (&committees, places)).await;
             let Some(logs) = logs.upgrade() else { return };
             // What a round leaves undone the next does.
             let done = round(&logs, &installed, &mut absent);
@@ -80,7 +88,7 @@ pub(crate) fn make_room(logs: &Arc<Logs>, dir: PathBuf) -> JoinSet<()> {
 /// of an app yet. Those that are absent now are the next round's.
 fn round(logs: &Logs, installed: &Installed, absent: &mut BTreeSet<Owner>) -> io::Result<()> {
     let gone = logs.owners()?.into_iter().filter(|owner| {
-        let apps = owner.space().and_then(|space| installed.get(&space));
+        let apps = owner.place().and_then(|place| installed.get(place));
         apps.is_some_and(|apps| !apps.contains(owner))
     });
     let gone: BTreeSet<Owner> = gone.collect();
@@ -89,37 +97,62 @@ fn round(logs: &Logs, installed: &Installed, absent: &mut BTreeSet<Owner>) -> io
     long.into_iter().try_for_each(|owner| logs.forget(owner))
 }
 
-/// The apps that the replicas of the node run.
-async fn installed(inbox: &Inbox, committees: &Replicas) -> Installed {
+/// The apps that the replicas of the node run: in the shards they hold, and of
+/// those that spaces share, in `places` alone.
+async fn installed(inbox: &Inbox, (committees, places): (&Replicas, BTreeSet<Place>)) -> Installed {
     let mut installed = Installed::new();
     for replica in inbox.replicas() {
         if replica.is_initialized() {
-            replica.read_local(|state| add(&mut installed, state.shard(), state.kv()));
+            let own = replica.read_local(|state| own(state.shard(), state.kv()));
+            merge(&mut installed, own);
         }
     }
     for replica in committees.all().into_values() {
-        let read = replica.read(|state| {
-            let mut own = Installed::new();
-            add(&mut own, state.shard(), state.kv());
-            own
-        });
+        let places = places.clone();
+        let read = replica.read(move |state| known(state.shard(), state.kv(), &places));
         // A replica that stopped tells nothing.
-        for (space, apps) in read.await.unwrap_or_default() {
-            installed.entry(space).or_default().extend(apps);
-        }
+        merge(&mut installed, read.await.unwrap_or_default());
     }
     installed
 }
 
-/// Adds the apps of the shard `shard`, whose keys are `kv`, to `installed`, and
-/// the database, which every space has.
-fn add<M>(installed: &mut Installed, shard: &Shard, kv: &KvStateOn<M>) {
-    let space = shard.space().get().into();
-    let apps = kv.apps();
-    let apps = apps.filter_map(|(app, _)| Owner::new(space, app.as_str()));
-    let of_space = installed.entry(space).or_default();
-    of_space.extend(apps);
-    let _database = of_space.insert(Owner::database(space));
+/// The apps that a replica of `shard` of a committee knows of, whose keys are
+/// `kv`: its own, and those in the `places` that are of the shard.
+fn known(shard: &Shard, kv: &FieldedState, places: &BTreeSet<Place>) -> Installed {
+    let on = shard.id().get();
+    let areas = places
+        .iter()
+        .filter(|place| matches!(place, Place::Area { shard: of, .. } if *of == on));
+    let housed = areas.filter_map(|place| Some((place.clone(), housed(kv, place)?)));
+    own(shard, kv).into_iter().chain(housed).collect()
+}
+
+/// Adds `more` to `installed`.
+fn merge(installed: &mut Installed, more: Installed) {
+    for (place, apps) in more {
+        installed.entry(place).or_default().extend(apps);
+    }
+}
+
+/// The apps of the space of `shard`, whose keys are `kv`.
+fn own<M>(shard: &Shard, kv: &KvStateOn<M>) -> Installed {
+    let place = Place::Space(shard.space().get().into());
+    let apps = owners(&place, kv.apps().map(|(app, _)| app));
+    Installed::from([(place, apps)])
+}
+
+/// The apps of the space whose place in the shard that holds `kv` is `place`,
+/// if it is there.
+fn housed(kv: &FieldedState, place: &Place) -> Option<BTreeSet<Owner>> {
+    let apps = Residence::apps(kv, tenant_in(place)?).ok()??;
+    Some(owners(place, apps.iter()))
+}
+
+/// Those that `apps` are in `place`, and the database, which every space has.
+fn owners<'app>(place: &Place, apps: impl Iterator<Item = &'app AppName>) -> BTreeSet<Owner> {
+    apps.filter_map(|app| Owner::new(place.clone(), app.as_str()))
+        .chain([Owner::database(place.clone())])
+        .collect()
 }
 
 #[cfg(test)]
@@ -128,14 +161,18 @@ mod tests {
     use std::sync::Arc;
 
     use oleaph_crypto::NodeSecret;
-    use oleaph_logs::{Entry, Limits, Logs, Moment, Outcome, Owner, Trigger, Work};
+    use oleaph_logs::{Entry, Limits, Logs, Moment, Outcome, Owner, Place, Trigger, Work};
     use oleaph_net::{Endpoint, Replicas, Store};
     use oleaph_raft::{Member, NodeId, Settings};
 
-    use super::{Installed, installed, make_room, round, tidy};
+    use oleaph_bft::{Tenancy, Tenant};
+    use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
+    use oleaph_storage::{Command, End, FieldedState, Install, Span, Version, WriteBatch};
+
+    use super::{Installed, installed, known, make_room, round, tidy};
 
     fn owner(space: u64, app: &str) -> Owner {
-        Owner::new(space, app).unwrap()
+        Owner::new(Place::Space(space), app).unwrap()
     }
 
     #[test]
@@ -155,8 +192,8 @@ mod tests {
             assert_eq!(found.entries().len(), 1, "{owner:?}");
         }
         // No shard of the other space is here, whose apps nobody knows.
-        let without = Installed::from([(1, BTreeSet::from([owner(1, "shop")]))]);
-        let with = Installed::from([(1, all.iter().take(2).cloned().collect())]);
+        let without = Installed::from([(Place::Space(1), BTreeSet::from([owner(1, "shop")]))]);
+        let with = Installed::from([(Place::Space(1), all.iter().take(2).cloned().collect())]);
         let mut absent = BTreeSet::new();
         for installed in [&without, &with, &without] {
             round(&logs, installed, &mut absent).unwrap();
@@ -165,6 +202,49 @@ mod tests {
         round(&logs, &without, &mut absent).unwrap();
         assert_eq!(logs.owners().unwrap(), all[1..]);
         assert!(absent.is_empty());
+    }
+
+    /// The logs of a space that left are those of the shard it was on.
+    #[test]
+    fn a_shard_knows_the_apps_of_the_spaces_that_share_it() {
+        let [here, gone] = [7, 8].map(Tenant::new);
+        let mut kv = FieldedState::default();
+        let mut apply = |command| {
+            let version = Version::new(kv.version().get().strict_add(1));
+            let _outcome = kv.apply(version, command);
+        };
+        for tenant in [here, gone] {
+            let app = "shop".parse().unwrap();
+            let install = Install::App {
+                app,
+                body: b"body".to_vec(),
+            };
+            apply(Command::Install(install).under(&tenant.prefix()).unwrap());
+        }
+        // One that has been here since it was opened.
+        let mut record = [[1].as_slice(), &[0; 8]].concat();
+        Tenancy::new([]).encode(&mut record).unwrap();
+        apply(Command::Kv(WriteBatch::new().put(here.record(), record)));
+
+        let span = Span::new("", End::Unbounded).unwrap();
+        let shard = Shard::new(SpaceId::DEFAULT, ShardId::new(90), span, Epoch::ZERO);
+        let place = |on, tenant: Tenant| oleaph_storage::place_of(on, &tenant.prefix());
+        let places = [
+            place(90, here),
+            place(90, gone),
+            place(91, here),
+            Place::Space(5),
+        ];
+        let known = known(&shard, &kv, &places.clone().into());
+        let own = Place::Space(SpaceId::DEFAULT.get().into());
+        let [there, ..] = places;
+        let shop = Owner::new(there.clone(), "shop").unwrap();
+        let [database, theirs] = [&own, &there].map(|at| Owner::database(at.clone()));
+        let expected = [
+            (own, BTreeSet::from([database])),
+            (there, BTreeSet::from([shop, theirs])),
+        ];
+        assert_eq!(known, Installed::from(expected));
     }
 
     #[tokio::test]
@@ -177,12 +257,12 @@ mod tests {
         let settings = Settings::default();
         let store = Store::open(located, dir.path(), settings, endpoint.transport()).unwrap();
         let committees = Replicas::default();
-        let none = installed(&store.inbox(), &committees).await;
+        let none = installed(&store.inbox(), (&committees, BTreeSet::new())).await;
         assert_eq!(none, Installed::new(), "no space is here");
         store.found([(NodeId::new(1), peer)]).unwrap();
-        let known = installed(&store.inbox(), &committees).await;
+        let known = installed(&store.inbox(), (&committees, BTreeSet::new())).await;
         let apps: Vec<_> = known.into_values().collect();
-        let database = BTreeSet::from([Owner::database(0)]);
+        let database = BTreeSet::from([Owner::database(Place::Space(0))]);
         assert_eq!(apps, [database], "the space of its first shard");
 
         let logs = Logs::open(dir.path().join("logs"), Limits::default()).unwrap();

@@ -8,11 +8,12 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::Unread;
+use crate::{LONGEST, Unread};
 
-/// Which requests a rule is about.
+/// Which requests something is about: those for a path of an app, after a
+/// method if only that one counts.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct Asked {
+pub struct Asked {
     /// Any, if it names none.
     method: Option<Box<str>>,
     path: Box<[Part]>,
@@ -38,7 +39,8 @@ enum Beyond {
 
 impl Asked {
     /// Whether it is about what `target` asks for.
-    pub(crate) fn has(&self, target: &Target) -> bool {
+    #[must_use]
+    pub fn has(&self, target: &Target) -> bool {
         let method = self.method.as_deref();
         method.is_none_or(|method| target.is_by(method))
             && target.paths().any(|path| self.leads_to(path))
@@ -60,7 +62,8 @@ impl FromStr for Asked {
     type Err = Unread;
 
     /// Reads a path, after a method if there is one. A part of the path that
-    /// begins with `:` is any, and a last one of `*` is any that follow.
+    /// begins with `:` is any, and a last one of `*` is any that follow. One
+    /// that shows as more than 1 KiB does not read.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let (method, path) = match text.split_once(' ') {
             Some((method, path)) => (Some(method), path),
@@ -88,12 +91,16 @@ impl FromStr for Asked {
                 Part::Named(plain(part))
             }
         });
-        Ok(Self {
+        let asked = Self {
             // An app answers HEAD as it does GET, by the same code.
             method: method.map(|method| canonical(method).into()),
             path: parts.collect(),
             beyond,
-        })
+        };
+        if asked.to_string().len() > LONGEST {
+            return Err(Unread);
+        }
+        Ok(asked)
     }
 }
 
@@ -129,7 +136,7 @@ fn canonical(method: &str) -> &str {
 
 /// What a request asks for.
 #[derive(Debug)]
-pub(crate) struct Target {
+pub struct Target {
     method: Box<str>,
     /// The parts of its path as they are written.
     written: Vec<Box<[u8]>>,
@@ -139,7 +146,8 @@ pub(crate) struct Target {
 
 impl Target {
     /// That of a request of `method` for `target`, a path and a query.
-    pub(crate) fn of(method: &str, target: &str) -> Self {
+    #[must_use]
+    pub fn of(method: &str, target: &str) -> Self {
         let path = target.split_once('?').map_or(target, |(path, _)| path);
         let parts = path.split(['/', '\\']).filter(|part| !part.is_empty());
         let written: Vec<_> = parts.map(plain).collect();

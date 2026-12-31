@@ -138,8 +138,30 @@ vertices and edges, which a view has none of. Rows cannot be changed through a v
   permissions that the tables ask for. To whoever may not see one of the tables or columns that it
   reads, the view itself is not there.
 
-`CREATE OR REPLACE VIEW` keeps the columns that there are and may add more after them. Materialized
-and temporary views are not supported.
+`CREATE OR REPLACE VIEW` keeps the columns that there are and may add more after them.
+Temporary views are not supported.
+
+### Materialized views
+
+```sql
+CREATE MATERIALIZED VIEW ages AS SELECT age, count(*) AS people FROM person GROUP BY age;
+CREATE INDEX ON ages (people);
+REFRESH MATERIALIZED VIEW ages;
+DROP MATERIALIZED VIEW ages;
+```
+
+A materialized view keeps the rows that its query had when it was asked last: when the view was made,
+or by the last `REFRESH`. It is read as a table is, in SQL and in GQL, goes by its own indexes, and
+has permissions of its own. Only `REFRESH` changes its rows.
+
+- **`REFRESH` writes what differs.** The query is asked whole, and then only the rows go that it does
+  not say any more, and those come that are new. It is one transaction: whoever reads the view
+  meanwhile sees it as it was, so `CONCURRENTLY` makes no difference and needs no unique index.
+- **`WITH NO DATA` leaves it empty.** It cannot be read before the next `REFRESH`.
+- **What it reads stays.** A table, a column or a type that its query needs cannot be dropped, unless
+  the statement says `CASCADE`, which drops the view.
+
+It is not refreshed by itself.
 
 ## Schemas
 
@@ -170,7 +192,9 @@ show it to those who may see what it is on.
 `met_at TIMESTAMP STORAGE INLINE` keeps a column in the edge itself. Walking the edge from either
 end then reads the value without another lookup, and it takes less space. Types of fixed width
 qualify (numbers, booleans, dates and times), up to 8 bytes for each edge table. On a node table,
-`STORAGE INLINE` packs the values of a column side by side, which speeds up aggregates over it.
+`STORAGE INLINE` packs the values of a column side by side, which speeds up aggregates over it. It also
+speeds up conditions that compare the column with a value and have no index, such as
+`WHERE n.age >= 30 AND n.age < 40`, as long as the whole graph is on one shard.
 
 A `TIMESTAMP` takes 8 bytes between the years 1677 and 2262. Values outside are kept apart, as are
 those of a second edge that has the same ends and the same value.

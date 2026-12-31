@@ -17,11 +17,13 @@ use oleaph_consensus::{
     Duty, Error, NodeId, Peer, Replicated as _, Result, Route, Transaction as _,
 };
 use oleaph_crypto::{Principal, SigningKey};
+use oleaph_graph::Swap;
 use oleaph_shard::{Ceiling, Shard, ShardId, ShardState, Source, Split};
 use oleaph_storage::{
     Abort, Barred, Collect, Command as Write, Deadline, Digest, End, Install, KvState, Lacked,
     Outcome, Packed, SpaceId, Span, Version, WriteBatch,
 };
+use oleaph_turns::Whose;
 use oleaph_wal::Options;
 use parking_lot::Mutex;
 use tempfile::TempDir;
@@ -459,7 +461,7 @@ fn a_client_learns_what_became_of_the_command_it_gave_once_a_height_ran_it() {
         for node in 1..=4 {
             let replica = cluster.replica(node);
             assert_eq!(cluster.read(node, "a"), Some(b"1".to_vec()), "{node}");
-            let apart = replica.read_apart(|state| {
+            let apart = replica.read_apart(Whose::of(1), |state| {
                 let value = state.kv().get(b"a").unwrap().map(|value| value.to_vec());
                 (state.source(), value)
             });
@@ -1436,12 +1438,14 @@ fn the_committee_makes_the_change_its_members_signed() {
 fn members_that_were_answered_alike_hand_the_app_the_answer() {
     use crate::replica::Turn;
     use crate::replica::fixture::{controlled, install, shop};
-    use oleaph_storage::{Call, Destinations, Outcalled, Response};
+    use oleaph_storage::{Call, Destinations, Install, Response};
 
     let cluster = Cluster::shaped((controlled, |config| config));
     assert!(cluster.replica(1).requests().is_empty(), "nothing asked");
     let call = Call::app(shop(), b"fetch".to_vec(), Vec::new(), Vec::new());
-    for (nonce, command) in [(1, install()), (2, Write::Call(call))] {
+    let places: Destinations = "example.com".parse().unwrap();
+    let allowed = Write::Install(Install::Destinations(places.clone()));
+    for (nonce, command) in [(1, install()), (2, allowed), (3, Write::Call(call))] {
         let bytes = command.encode().unwrap().payload().to_vec();
         let signed = SignedIngress::sign(&caller(), &whom(), ingress(EXPIRY, nonce, bytes));
         let ran = cluster.finish(cluster.replica(1).offer(signed)).unwrap();
@@ -1449,28 +1453,30 @@ fn members_that_were_answered_alike_hand_the_app_the_answer() {
         cluster.carry();
     }
     let replica = cluster.replica(1);
-    assert_eq!(replica.destinations(), Destinations::NONE);
     assert_eq!(replica.errand(), None, "it waits for the web");
     let turns: Vec<Turn> = (1..=4)
         .map(|node| cluster.replica(node).requests().first().unwrap().2)
         .collect();
     let first = turns.iter().filter(|turn| **turn == Turn::Now).count();
     assert_eq!(first, 2, "{turns:?}");
-    let id = replica.requests().first().unwrap().0;
-    let answer = Outcalled::new(id, Ok(Response::new(200, Vec::new(), b"42".to_vec())));
+    let asked = replica.requests().remove(0).0;
+    assert_eq!(replica.destinations(&asked), places);
+    let answer = || Ok(Response::new(200, Vec::new(), b"42".to_vec()));
     assert_eq!(cluster.read(1, "app/shop/count"), None);
-    cluster.finish(replica.answer(&answer)).unwrap();
+    cluster.finish(replica.answer(&asked, answer())).unwrap();
     assert!(replica.requests().is_empty(), "it answered");
     assert!(replica.errand().is_some(), "the others may come so long");
     assert_eq!(cluster.read(2, "app/shop/count"), None, "one alone");
-    cluster.finish(cluster.replica(2).answer(&answer)).unwrap();
+    cluster
+        .finish(cluster.replica(2).answer(&asked, answer()))
+        .unwrap();
     cluster.carry();
     for node in 1..=4 {
         let counted = cluster.read(node, "app/shop/count");
         assert_eq!(counted.as_deref(), Some(&b"."[..]), "{node}");
         assert!(cluster.replica(node).requests().is_empty(), "{node}");
     }
-    let late = cluster.finish(cluster.replica(3).answer(&answer));
+    let late = cluster.finish(cluster.replica(3).answer(&asked, answer()));
     assert!(late.unwrap_err().to_string().contains("awaits"));
 }
 
@@ -1909,6 +1915,40 @@ fn a_shard_that_rests_lets_keys_go_from_its_nodes_memory() {
     replica.beat();
     assert!(is_filed());
     assert_eq!(replica.height(), height, "it still rests");
+}
+
+/// The others hold theirs in memory whole meanwhile, and nobody can tell.
+#[test]
+fn a_replica_lets_go_of_its_graph_and_goes_on_as_the_others_do() {
+    let add = |nonce, vgp| {
+        let vgp = oleaph_graph::Vgp::new(vgp);
+        let labels = Vec::new();
+        let command = Write::Graph(oleaph_graph::Change::AddNode { vgp, labels }).encode();
+        let command = command.unwrap().payload().to_vec();
+        SignedIngress::sign(&caller(), &whom(), ingress(EXPIRY, nonce, command))
+    };
+    let cluster = Cluster::new();
+    for nonce in 1..=3 {
+        cluster.run(1, add(nonce, u32::from(nonce)));
+    }
+    let replica = cluster.replica(1);
+    let before = replica.graph_in_memory();
+    assert!(before > 0, "it holds a graph");
+    let dir = tempfile::tempdir().unwrap();
+    let swap = Arc::new(Swap::new(dir.path()).unwrap());
+    replica.shed_graph(&swap, before).unwrap();
+    assert_eq!(replica.graph_in_memory(), before, "it has room");
+    // What was looked at stays once.
+    for _ in 0..2 {
+        replica.shed_graph(&swap, 0).unwrap();
+    }
+    let after = replica.graph_in_memory();
+    assert!(after < before, "{after} of {before}");
+    let held = |node| cluster.replica(node).holding.copy();
+    assert_eq!(held(1), held(2), "it reads as it did");
+    replica.shed_graph(&swap, 0).unwrap();
+    cluster.run(1, add(4, 2));
+    assert_eq!(held(1), held(2), "and goes on");
 }
 
 //= docs/bft.md#read-and-write

@@ -39,12 +39,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all --check
@@ -54,7 +54,7 @@ jobs:
       - name: The crates that can leave BFT out, without it, as a Raft-only build uses them
         run: cargo clippy -p oleaph-net -p oleaph-client -p oleaph-meta --locked
       - run: cargo doc --workspace --no-deps --locked
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-machete
       - name: Unused dependencies
@@ -72,16 +72,16 @@ jobs:
     # Without a cache it takes about twice as long as with one.
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: dev
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
       - name: Run them, in the merge queue
@@ -90,7 +90,7 @@ jobs:
       - if: github.event_name != 'merge_group'
         run: cargo nextest archive --workspace --locked --archive-file "$RUNNER_TEMP/tests.tar.zst"
       - if: github.event_name != 'merge_group'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests
           path: ${{ runner.temp }}/tests.tar.zst
@@ -111,13 +111,13 @@ jobs:
       matrix:
         part: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tests
           path: ${{ runner.temp }}
@@ -134,21 +134,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: |
           rustup toolchain install
           rustup target add wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: release
           save-if: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: wasm-tools
       - name: The data layout's types and tests
@@ -179,18 +179,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: |
           rustup toolchain install
           rustup target add wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: dev
           save-if: false
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest,wasm-tools
       - name: Build the app and the engine it carries
@@ -208,16 +208,16 @@ jobs:
       run:
         working-directory: crates/access/napi
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: dev
           save-if: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Check the console's web app, and make it for the node to carry
@@ -279,7 +279,7 @@ jobs:
         working-directory: crates/host/console/web
         run: npm run test:browser
       # The canvas signs with ML-DSA, which Node 22 has none of.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: The canvas, with its nodes broken while a crowd paints
@@ -304,12 +304,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install && rustup component add rust-analyzer rust-src
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo install --locked deslop-please
@@ -322,7 +322,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned toolchain
@@ -358,7 +358,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -393,13 +393,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - id: duvet
         run: echo "version=$(cat .duvet/version)" >> "$GITHUB_OUTPUT"
       - id: cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.duvet
           key: duvet-${{ runner.os }}-${{ steps.duvet.outputs.version }}
@@ -422,10 +422,10 @@ jobs:
       run:
         working-directory: site
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - run: npm ci --no-audit --no-fund
@@ -438,7 +438,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Kani builds every package it is given apart, and that took more than
@@ -451,7 +451,7 @@ jobs:
             | tr '\n' ' ')"
           test -n "$packages"
           echo "packages=$packages" | tee -a "$GITHUB_OUTPUT"
-      - uses: model-checking/kani-github-action@v1
+      - uses: model-checking/kani-github-action@69d357bade1eb7b32bc3fc3d5c3d173c5bfa5237 # v1
         with:
           args: ${{ steps.proofs.outputs.packages }}
 
@@ -471,16 +471,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: release
           save-if: false
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
       - run: cargo nextest archive -p oleaph-sim --release --locked --archive-file "$RUNNER_TEMP/simulations.tar.zst"
@@ -488,7 +488,7 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_LTO: "off"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: simulations
           path: ${{ runner.temp }}/simulations.tar.zst
@@ -519,13 +519,13 @@ jobs:
           - { name: "Byzantine simulation, 200 seeds (0/2)", seeds: 200, shard: 0/2, tests: "binary(sim) & test(/^byzantine::/)" }
           - { name: "Byzantine simulation, 200 seeds (1/2)", seeds: 200, shard: 1/2, tests: "binary(sim) & test(/^byzantine::/)" }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-nextest
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: simulations
           path: ${{ runner.temp }}
@@ -544,12 +544,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: release
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -558,7 +558,7 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_LTO: "off"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: outside/go.mod
           cache-dependency-path: outside/go.sum
@@ -591,32 +591,51 @@ jobs:
             sudo find "$RUNNER_TEMP/$run" -maxdepth 1 \( -name '*.json' -o -name '*.log' \) -printf "$run/%f\\0" |
               sudo tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/seen/$run.tar.gz" --null -T - || true
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: outside
           path: ${{ runner.temp }}/seen
           retention-days: 7
 
+  # A commit under a made-up address can show a stranger as a contributor.
+  authors:
+    name: authors of the commits
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Checked out is the merge of the pull request into its base.
+      - run: .github/authors.sh HEAD^1 HEAD^2 "$FROM"
+        env:
+          FROM: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'own' || 'fork' }}
+
+  signed-off:
+    name: sign-off of outside commits
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/signed-off.yml
+
   # Which of the slower workflows a pull request's change concerns: each
   # runs from here, so that `all checks` waits for it, and the merge queue
-  # takes no pull request before they pass.
+  # takes no pull request before they pass. Mutation testing does not: it
+  # follows the merge (after-merge.yml).
   changes:
     name: what the change concerns
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      # The shards to test the change's mutants in, as a JSON list.
-      mutants: ${{ steps.mutants.outputs.shards }}
-      # The parts to run its crates' own tests in, likewise.
-      crates: ${{ steps.mutants.outputs.crates }}
       verus: ${{ steps.paths.outputs.verus }}
       specs: ${{ steps.paths.outputs.specs }}
       lean: ${{ steps.paths.outputs.lean }}
       lattices: ${{ steps.paths.outputs.lattices }}
+      licenses: ${{ steps.paths.outputs.licenses }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -628,8 +647,6 @@ jobs:
           # Whether a changed path matches the extended regular expression.
           any() { grep -qE "$1" <<< "$changed" && echo true || echo false; }
           {
-            # Mutants come from Rust code.
-            echo "rust=$(any '\.rs$')"
             # The crates with proofs, the proofs' setup, the dependencies.
             echo "verus=$(any '^crates/(codec|consensus|crypto|storage)/|^verus/|^Cargo\.lock$|^\.github/workflows/verus\.yml$')"
             echo "specs=$(any '^specs/|^\.github/workflows/quint-verify\.yml$')"
@@ -637,35 +654,9 @@ jobs:
             echo "lean=$(any '^lean/|^specs/dag/|^\.github/workflows/lean\.yml$')"
             # What checks signatures, and with which crates.
             echo "lattices=$(any '^crates/crypto/|^vendor/|^Cargo\.lock$|^\.github/workflows/ci\.yml$')"
+            # What the released programs and packages link, and may link.
+            echo "licenses=$(any '(^|/)Cargo\.(lock|toml)$|(^|/)about\.(toml|hbs)$|^\.github/workflows/ci\.yml$')"
           } >> "$GITHUB_OUTPUT"
-      - if: steps.paths.outputs.rust == 'true'
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-mutants
-      # Each shard builds the tree unmutated before its first mutant, which
-      # takes as long as some thirty mutants do: a shard for every thirty, and
-      # ten at most, not ten for a handful.
-      - id: mutants
-        env:
-          BASE_REF: ${{ github.base_ref }}
-          RUST: ${{ steps.paths.outputs.rust }}
-        run: |
-          count=0
-          crates=0
-          if [ "$RUST" = true ]; then
-            git diff "origin/$BASE_REF..." > "$RUNNER_TEMP/pr.diff"
-            cargo mutants --workspace --list --json --in-diff "$RUNNER_TEMP/pr.diff" > "$RUNNER_TEMP/mutants.json"
-            # It lists nothing at all, not an empty list, where the diff has
-            # no Rust source.
-            count="$(jq -s 'map(length) | add // 0' "$RUNNER_TEMP/mutants.json")"
-            crates="$(jq -s 'map(.[].package) | unique | length' "$RUNNER_TEMP/mutants.json")"
-          fi
-          shards="$(jq -nc --argjson count "$count" '[range([($count / 30 | ceil), 10] | min)]')"
-          echo "$count mutants, in shards $shards"
-          echo "shards=$shards" >> "$GITHUB_OUTPUT"
-          parts="$(jq -nc --argjson count "$crates" '[range([($count / 10 | ceil), 4] | min)]')"
-          echo "$crates crates, in parts $parts"
-          echo "crates=$parts" >> "$GITHUB_OUTPUT"
 
   # Members run on different processors, for which the crates that check
   # signatures have different code: each has to give the same verdicts.
@@ -686,7 +677,7 @@ jobs:
       # What libcrux's build scripts read.
       LIBCRUX_DISABLE_SIMD256: ${{ matrix.without-avx2 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: The vendored crates are the published ones with their patches
@@ -698,14 +689,29 @@ jobs:
           LATTICE_ROUNDS: 3000
         run: cargo test -p oleaph-crypto --test lattices --locked
 
-  mutants:
-    name: mutants
+  # A dependency under a license that is not accepted fails here, on the pull
+  # request that brings it, and not when a release is made.
+  licenses:
+    name: licenses of what a release links
     needs: changes
-    if: needs.changes.outputs.mutants != '[]'
-    uses: ./.github/workflows/mutants.yml
-    with:
-      shards: ${{ needs.changes.outputs.mutants }}
-      crates: ${{ needs.changes.outputs.crates }}
+    if: needs.changes.outputs.licenses == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
+        with:
+          tool: cargo-about@0.9.3
+      - name: The node
+        run: cargo about generate --fail --locked -c crates/node/about.toml -m crates/node/Cargo.toml about.hbs -o node.txt
+      - name: The client for Node
+        run: cargo about generate --fail --locked -m crates/access/napi/Cargo.toml about.hbs -o napi.txt
+      - name: The client for Python
+        run: cargo about generate --fail --locked -m crates/access/python/Cargo.toml about.hbs -o python.txt
 
   verus:
     name: verus
@@ -766,6 +772,8 @@ jobs:
     if: always()
     needs:
       - lint
+      - authors
+      - signed-off
       - test-build
       - test
       - js
@@ -783,7 +791,7 @@ jobs:
       - outside
       - changes
       - lattices
-      - mutants
+      - licenses
       - verus
       - lean
       - quint-verify

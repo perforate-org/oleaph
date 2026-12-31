@@ -2,15 +2,17 @@
 //! client.
 
 use std::ops::Bound;
+use std::sync::Arc;
 
 use futures_util::FutureExt as _;
-use oleaph_bft::{Disallowed, Ledger};
+use oleaph_bft::{Disallowed, Ledger, Tenant};
 use oleaph_consensus::{Duty, FastPath, Members, NodeId, Reads, Replicated, Route, Transaction};
 use oleaph_shard::{Reading, Shard, SpaceId};
 use oleaph_storage::{
     Abort, Access, AppName, Barred, Command, Deadline, Digest, Fielded, Install, Interpreted,
     KeyValue, Lacked, Outcome, Packed, Prefix, Shown, Version,
 };
+use oleaph_turns::Whose;
 
 use super::{
     EAST, Noon, Roads, SHOP, Town, WEST, client, guest, name, opens, ready, shares, steward,
@@ -99,6 +101,7 @@ impl Replicated for Member {
 
     async fn read_apart<R: Send + 'static>(
         &self,
+        _whose: Whose,
         read: impl FnOnce(Reading<'_, Fielded>) -> R + Send + 'static,
     ) -> oleaph_consensus::Result<R> {
         Ok(read(self.0.reading().copied()))
@@ -109,7 +112,10 @@ impl Replicated for Member {
     }
 
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<Outcome> {
-        panic!("a client signs what it writes: {command:?}")
+        let is_of_a_space = Tenant::of(&command).is_some();
+        assert!(is_of_a_space, "a client signs what it writes: {command:?}");
+        // The shard says so of one that is not there.
+        Ok(Outcome::Aborted(UNALLOWED))
     }
 }
 
@@ -265,6 +271,32 @@ fn a_space_takes_its_apps_along_as_it_moves() {
 }
 
 #[test]
+fn a_member_runs_nothing_on_what_a_space_that_moved_left_there() {
+    let town = Town::new();
+    shares(&town, WEST);
+    let ann = guest(&town, 1);
+    let shop = opens(&ann, "shop").unwrap();
+    installs(&ann, shop, b"counts").unwrap();
+    let _added = adds(&ann, shop, "1").unwrap();
+    let runs = |shard| {
+        let call = oleaph_storage::Call::app(counter(), b"tell".to_vec(), Vec::new(), Vec::new());
+        let area = Tenant::new(1).prefix();
+        let placed = Command::Call(call).under(&area).unwrap();
+        told(&town.as_it_is(shard), Call::Propose(placed))
+    };
+    let tells = |shard| matches!(runs(shard), Reply::Applied(Outcome::Called { .. }));
+    let barred = Reply::Applied(Outcome::Aborted(UNALLOWED));
+    assert!(tells(EAST), "{:?}", runs(EAST));
+
+    let moved = ready(steward(&town).lodging().rehouse(&name("shop"), WEST));
+    assert_eq!(moved, Ok(()));
+    assert_eq!(runs(EAST), barred, "it is another's by now");
+    assert!(tells(WEST), "{:?}", runs(WEST));
+    super::run_errands(&town);
+    assert_eq!(runs(EAST), barred, "nor once nothing is left");
+}
+
+#[test]
 fn an_app_installed_while_its_space_moves_goes_along() {
     let town = Town::new();
     shares(&town, WEST);
@@ -288,6 +320,39 @@ fn an_app_installed_while_its_space_moves_goes_along() {
 }
 
 #[test]
+fn an_owner_goes_back_to_a_version_of_an_app_of_a_space() {
+    let town = Town::new();
+    let ann = guest(&town, 1);
+    let shop = opens(&ann, "shop").unwrap();
+    for body in [b"counts".as_slice(), b"recounts"] {
+        installs(&ann, shop, body).unwrap();
+    }
+    let digest = Digest::component(b"counts");
+    let controller = Controller::new(&ann);
+    assert_eq!(ready(controller.approve(shop, counter(), digest)), Ok(()));
+    let kept = ready(controller.versions(shop, &counter())).unwrap();
+    assert_eq!(kept.live(), digest);
+}
+
+#[test]
+fn an_owner_is_told_which_shard_has_an_app_of_a_space() {
+    let town = Town::new();
+    shares(&town, WEST);
+    let ann = Arc::new(guest(&town, 1));
+    let shop = opens(&ann, "shop").unwrap();
+    installs(&ann, shop, b"counts").unwrap();
+    let holds = || {
+        let kept = ready(Controller::new(&ann).kept(shop, &counter())).unwrap();
+        let shards = kept.into_iter().map(|(shard, _, _)| shard);
+        shards.collect::<Vec<_>>()
+    };
+    assert_eq!(holds(), [EAST]);
+    let moved = ready(steward(&town).lodging().rehouse(&name("shop"), WEST));
+    assert_eq!(moved, Ok(()));
+    assert_eq!(holds(), [WEST]);
+}
+
+#[test]
 fn a_member_tells_of_no_app_of_a_space_that_is_not_there() {
     let town = Town::new();
     let ann = client(&town, 1);
@@ -299,7 +364,7 @@ fn a_member_tells_of_no_app_of_a_space_that_is_not_there() {
         told(&ledger, Call::Within(area, Box::new(asked)))
     };
     assert!(matches!(face(SHOP.prefix()), Reply::Face(..)));
-    let absent = face(oleaph_bft::Tenant::new(9).prefix());
+    let absent = face(Tenant::new(9).prefix());
     assert_eq!(absent, Reply::Refused(UNALLOWED));
     let whole = face(Prefix::new(b""));
     assert_eq!(whole, Reply::Refused(UNALLOWED), "of no space");

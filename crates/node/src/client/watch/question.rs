@@ -6,7 +6,7 @@ use std::io;
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
-use oleaph_logs::{Found, Later, Moment, Place, Query};
+use oleaph_logs::{Found, Later, Moment, Place, Position, Query};
 use oleaph_meta::SpaceName;
 use oleaph_shard::SpaceId;
 use oleaph_statements::{Statement, Summary};
@@ -124,11 +124,15 @@ fn encode((space, name): (SpaceId, Option<&SpaceName>), millis: u64) -> io::Resu
 fn decode(reader: &mut Reader<'_>) -> Result<(SpaceId, Option<SpaceName>, u64), DecodeError> {
     let space = SpaceId::new(reader.read()?);
     let millis = reader.read()?;
-    let name = match reader.bytes()? {
-        [] => None,
-        name => Some(spelled(name)?),
-    };
-    Ok((space, name, millis))
+    Ok((space, called(reader)?, millis))
+}
+
+/// Reads the name of a space, if there is one, off the front of `reader`.
+fn called(reader: &mut Reader<'_>) -> Result<Option<SpaceName>, DecodeError> {
+    match reader.bytes()? {
+        [] => Ok(None),
+        name => spelled(name).map(Some),
+    }
 }
 
 /// For how long the values of what a space is asked are to be noted.
@@ -167,74 +171,83 @@ impl Revealing {
 /// How far whoever asks for all that a space logs has read it on a node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tailing {
-    /// The space, and its name as that of a [`Counting`].
-    of: (SpaceId, Option<SpaceName>),
+    /// Where the apps of the space run, and its name as that of a
+    /// [`Counting`].
+    of: (Place, Option<SpaceName>),
     /// What logged it: everything there if none is named.
     sources: BTreeSet<Source>,
     /// Where each source is read on from: from its start, if it is not there.
-    places: BTreeMap<Source, Place>,
+    positions: BTreeMap<Source, Position>,
 }
 
 impl Tailing {
-    /// What `sources` of a space logged after `places`. A client has to
+    /// What `sources` of a space logged after `positions`. A client has to
     /// control the space, and tell its name.
     #[must_use]
     pub const fn new(
-        of: (SpaceId, Option<SpaceName>),
+        of: (Place, Option<SpaceName>),
         sources: BTreeSet<Source>,
-        places: BTreeMap<Source, Place>,
+        positions: BTreeMap<Source, Position>,
     ) -> Self {
         Self {
             of,
             sources,
-            places,
+            positions,
         }
     }
 
-    /// The space, and its name if told.
-    pub(crate) const fn space(&self) -> (SpaceId, Option<&SpaceName>) {
-        (self.of.0, self.of.1.as_ref())
+    /// Where the apps of the space run, and its name if told.
+    pub(crate) const fn place(&self) -> (&Place, Option<&SpaceName>) {
+        (&self.of.0, self.of.1.as_ref())
     }
 
     /// Where `source` is read on from, if it is asked for. Nobody but a node
     /// may ask for the logs of one, and none asks like this.
-    pub(crate) fn from(&self, source: &Source) -> Option<Place> {
+    pub(crate) fn from(&self, source: &Source) -> Option<Position> {
         let asked = self.sources.is_empty() || self.sources.contains(source);
-        let place = || self.places.get(source).copied().unwrap_or(Place::START);
-        (asked && *source != Source::Node).then(place)
+        let position = || {
+            self.positions
+                .get(source)
+                .copied()
+                .unwrap_or(Position::START)
+        };
+        (asked && *source != Source::Node).then(position)
     }
 
-    /// The space as [`encode`] writes it, a count and each source, a count and
-    /// each place after its source.
+    /// `bytes(place) | bytes(name)`, which is empty when there is none, a count
+    /// and each source, a count and each position after its source.
     fn encode(&self) -> io::Result<Vec<u8>> {
-        let mut out = encode(self.space(), 0)?;
+        let (place, name) = self.place();
+        let mut out = Vec::new();
+        put_bytes(&mut out, place.to_string().as_bytes())?;
+        put_bytes(&mut out, name.map_or("", SpaceName::as_str).as_bytes())?;
         put_count(&mut out, self.sources.len())?;
         for source in &self.sources {
             put_bytes(&mut out, source.to_string().as_bytes())?;
         }
-        put_count(&mut out, self.places.len())?;
-        for (source, place) in &self.places {
+        put_count(&mut out, self.positions.len())?;
+        for (source, position) in &self.positions {
             put_bytes(&mut out, source.to_string().as_bytes())?;
-            place.encode(&mut out);
+            position.encode(&mut out);
         }
         Ok(out)
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let (space, name, _) = decode(reader)?;
+        let of = (named(reader)?, called(reader)?);
         let sources = (0..reader.read::<u32>()?).map(|_| named(reader));
         let sources = sources.collect::<Result<_, DecodeError>>()?;
-        let places =
-            (0..reader.read::<u32>()?).map(|_| Ok((named(reader)?, Place::decode(reader)?)));
-        let places = places.collect::<Result<_, DecodeError>>()?;
-        Ok(Self::new((space, name), sources, places))
+        let positions =
+            (0..reader.read::<u32>()?).map(|_| Ok((named(reader)?, Position::decode(reader)?)));
+        let positions = positions.collect::<Result<_, DecodeError>>()?;
+        Ok(Self::new(of, sources, positions))
     }
 }
 
-/// Which logs of a space are asked for.
+/// Which of the logs kept in a place are asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
-    space: SpaceId,
+    place: Place,
     of: Of,
     query: Query,
 }
@@ -256,10 +269,10 @@ const NAMED: u8 = 1;
 const ONE: u8 = 2;
 
 impl Question {
-    /// What `query` asks for of the logs `of` `space`.
+    /// What `query` asks for of the logs `of` what logs in `place`.
     #[must_use]
-    pub const fn new(space: SpaceId, of: Of, query: Query) -> Self {
-        Self { space, of, query }
+    pub const fn new(place: Place, of: Of, query: Query) -> Self {
+        Self { place, of, query }
     }
 
     /// The same of them, but what `query` asks for.
@@ -271,15 +284,16 @@ impl Question {
         }
     }
 
-    /// The space, whose logs they are, and what is asked for of them.
-    pub(crate) fn into_parts(self) -> (SpaceId, Of, Query) {
-        (self.space, self.of, self.query)
+    /// The place, whose logs they are, and what is asked for of them.
+    pub(crate) fn into_parts(self) -> (Place, Of, Query) {
+        (self.place, self.of, self.query)
     }
 
-    /// `space u32`, then `0`, `1 | bytes(name) | bytes(source)` or
+    /// `bytes(place)`, then `0`, `1 | bytes(name) | bytes(source)` or
     /// `2 | bytes(source)`, then the query.
     fn encode(&self) -> io::Result<Vec<u8>> {
-        let mut out = self.space.get().to_le_bytes().to_vec();
+        let mut out = Vec::new();
+        put_bytes(&mut out, self.place.to_string().as_bytes())?;
         match &self.of {
             Of::Any(None) => out.push(ANY),
             Of::Any(Some(source)) => {
@@ -298,7 +312,7 @@ impl Question {
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
-            space: SpaceId::new(reader.read()?),
+            place: named(reader)?,
             of: match reader.read()? {
                 ANY => Of::Any(None),
                 ONE => Of::Any(Some(named(reader)?)),
@@ -311,7 +325,7 @@ impl Question {
 }
 
 /// Reads a length-prefixed name off the front of `reader`.
-fn named<N: std::str::FromStr>(reader: &mut Reader<'_>) -> Result<N, DecodeError> {
+pub(super) fn named<N: std::str::FromStr>(reader: &mut Reader<'_>) -> Result<N, DecodeError> {
     spelled(reader.bytes()?)
 }
 
@@ -421,7 +435,7 @@ impl<P: Part> Told<P> {
 mod tests {
     use std::time::Duration;
 
-    use oleaph_logs::{Found, Later, Moment, Place, Query};
+    use oleaph_logs::{Found, Later, Moment, Place, Position, Query};
     use oleaph_shard::SpaceId;
 
     use super::{Counting, Inquiry, Logged, Of, Question, Revealing, Source, Tailing, Told};
@@ -430,14 +444,21 @@ mod tests {
         Of::Named("games".parse().unwrap(), "shop".parse().unwrap())
     }
 
+    fn games() -> Place {
+        Place::Area {
+            shard: 90,
+            prefix: [0, 0, 0, 0, 0, 0, 0, 7].into(),
+        }
+    }
+
     fn question(of: Of) -> Question {
-        Question::new(SpaceId::new(7), of, Query::last(3))
+        Question::new(games(), of, Query::last(3))
     }
 
     #[test]
     fn a_question_reads_as_it_was_written() {
         let more = question(shop()).asking(Query::last(4));
-        assert_eq!(more.into_parts(), (SpaceId::new(7), shop(), Query::last(4)));
+        assert_eq!(more.into_parts(), (games(), shop(), Query::last(4)));
         let counting = |name| {
             let space = (SpaceId::new(7), name);
             Inquiry::Statements(Counting::new(space, Moment::from_millis(5)))
@@ -447,10 +468,10 @@ mod tests {
             Inquiry::Values(Revealing::new(space, Duration::from_secs(5)))
         };
         let tailing = |sources: &[&str]| {
-            let space = (SpaceId::new(7), Some("games".parse().unwrap()));
+            let space = (games(), Some("games".parse().unwrap()));
             let sources = sources.iter().map(|name| name.parse().unwrap());
-            let places = [("shop".parse().unwrap(), Place::START)];
-            Inquiry::Tail(Tailing::new(space, sources.collect(), places.into()))
+            let positions = [("shop".parse().unwrap(), Position::START)];
+            Inquiry::Tail(Tailing::new(space, sources.collect(), positions.into()))
         };
         for asked in [
             Inquiry::Logs(question(Of::Any(Some("shop".parse().unwrap())))),
@@ -471,9 +492,9 @@ mod tests {
             }
             assert!(Inquiry::decode(&[bytes, vec![0]].concat()).is_err());
         }
-        // The first tag is that of the inquiry, and the second follows the id
-        // of the space.
-        for (tag, none) in [(0, 4), (5, 3)] {
+        // The first tag is that of the inquiry, and the second follows the place
+        // and its length.
+        for (tag, none) in [(0, 4), (games().to_string().len() + 5, 3)] {
             let asked = Inquiry::Logs(question(Of::Any(None)));
             let mut unknown = asked.encode().unwrap();
             unknown[tag] = none;
@@ -485,22 +506,18 @@ mod tests {
     fn a_source_is_read_on_from_where_it_was() {
         let mut bytes = [0; 20];
         bytes[0] = 9;
-        let place = Place::decode(&mut oleaph_codec::Reader::new(&bytes)).unwrap();
+        let position = Position::decode(&mut oleaph_codec::Reader::new(&bytes)).unwrap();
         let shop: Source = "shop".parse().unwrap();
         let of = |sources: &[&Source]| {
             let sources = sources.iter().map(|source| (*source).clone()).collect();
-            Tailing::new(
-                (SpaceId::new(7), None),
-                sources,
-                [(shop.clone(), place)].into(),
-            )
+            Tailing::new((games(), None), sources, [(shop.clone(), position)].into())
         };
-        assert_eq!(of(&[]).from(&shop), Some(place));
-        assert_eq!(of(&[]).from(&Source::Database), Some(Place::START));
+        assert_eq!(of(&[]).from(&shop), Some(position));
+        assert_eq!(of(&[]).from(&Source::Database), Some(Position::START));
         assert_eq!(of(&[&shop]).from(&Source::Database), None);
         assert_eq!(of(&[]).from(&Source::Node), None);
         assert_eq!(of(&[&Source::Node]).from(&Source::Node), None);
-        let told = Told::Found(vec![(shop, Later::new(Found::default(), place))]);
+        let told = Told::Found(vec![(shop, Later::new(Found::default(), position))]);
         assert_eq!(Told::decode(&told.encode().unwrap()), Ok(told));
     }
 

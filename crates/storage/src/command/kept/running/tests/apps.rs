@@ -10,17 +10,19 @@ use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::app::AppName;
 use crate::command::body::{Access, Digest, Writing};
+use crate::command::call::Caller;
 use crate::command::call::{Call, Target};
 use crate::command::install::{DaemonName, Install, Writers};
-use crate::command::outcall::caller::Caller;
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::daemon::{DaemonCall, DaemonTurn};
+use crate::command::outcall::mail::{MailId, Mailed};
 use crate::command::outcall::message::{Delivery, Message, MessageId};
-use crate::command::outcall::{Outcall, Recipient, Sent};
+use crate::command::outcall::{Outcall, Outcalled, Recipient, Response, Sent, Unanswered};
 use crate::command::script::{Lives, Op, Script, When};
 use crate::command::txn::{ReadSet, Transaction, WriteBatch};
 use crate::group;
 use crate::outcome::{Abort, Interpreted, Outcome};
+use crate::span::{End, SpaceId, Span, Spans};
 use crate::state::{KvState, Memory};
 use crate::version::Version;
 use crate::{Editions, Lineup, Listed, Modules, Revision};
@@ -221,7 +223,9 @@ fn a_call_of_an_app_carries_who_made_it() {
     let message = Message::new(shop(), b"p", Vec::new(), Vec::new());
     let sent = Sent::new(shop(), Outcall::to(Recipient::App(message), b"h"));
     assert_eq!(Call::delivered(&sent), None, "not yet kept");
-    let sent = sent.stamped(b"home", (Version::new(1), 0), Deadline::ZERO);
+    let sent = sent.stamped((b"home", (Version::new(1), 0), Deadline::ZERO), |to| {
+        panic!("no mail to {to}")
+    });
     assert_eq!(
         Call::delivered(&sent).map(|call| call.caller()),
         Some(Caller::Shard),
@@ -554,9 +558,8 @@ fn a_part_an_app_wrote_across_shards_prepares_as_the_apps_own() {
 fn an_answer_awaits_the_transaction_that_holds_its_handlers_keys() {
     use crate::Decision;
     use crate::across::{Primary, TxnId};
-    use crate::command::outcall::{OutcallId, Outcalled, Response};
+    use crate::command::outcall::OutcallId;
     use crate::command::two_phase::Decide;
-    use crate::span::SpaceId;
 
     interpreting();
     let mut state = KvState::default();
@@ -596,6 +599,54 @@ fn an_answer_awaits_the_transaction_that_holds_its_handlers_keys() {
         state.get(&in_shop(b"n")).unwrap().as_deref(),
         Some(b"v".as_slice())
     );
+}
+
+#[test]
+fn what_came_of_a_mail_is_handed_on_once_by_the_number_of_the_mail() {
+    interpreting();
+    let mut state = KvState::default();
+    let _installed = install(&mut state, 1, version("mail\nset n v"));
+    assert_eq!(apply(&mut state, 2, of_shop()), called(2, ""));
+    let (id, sent) = state.outbox().next().unwrap();
+    let mail = sent.outcall().mail().unwrap();
+    let (number, home) = (mail.posted().unwrap().id(), Call::handling(sent).home());
+    assert_eq!(state.posted(number), Some((id, mail)));
+    let told = |which| Mailed::new(which, home.clone(), Ok(answer(b"long")));
+    assert_eq!(told(number).id(), number);
+    assert_eq!(
+        state.mailed(told(number)),
+        Ok(Outcalled::new(id, Ok(answer(b"long"))))
+    );
+    let longer = Mailed::new(number, home.clone(), Ok(answer(b"too long")));
+    assert_eq!(
+        state.mailed(longer),
+        Ok(Outcalled::new(id, Err(Unanswered::TooLarge))),
+        "than its app takes"
+    );
+
+    let unawaited = Outcome::Aborted(Abort::Unawaited);
+    let another = MailId::from([1; MailId::LEN]);
+    assert_eq!(
+        command(&mut state, 3, Command::Mailed(told(another))),
+        unawaited
+    );
+    assert_eq!(state.outbox().count(), 1, "awaited still");
+    let told = Command::Mailed(told(number));
+    assert_eq!(command(&mut state, 4, told.clone()), called(4, ""));
+    assert_eq!(state.outbox().count(), 0, "taken");
+    assert_eq!(
+        state.get(&in_shop(b"n")).unwrap().as_deref(),
+        Some(b"v".as_slice())
+    );
+    assert_eq!(command(&mut state, 5, told.clone()), unawaited, "once");
+    let here = |start: &[u8]| Spans::from(Span::new(start.to_vec(), End::Unbounded).unwrap());
+    assert!(told.fits(SpaceId::DEFAULT, &here(&home)));
+    assert!(!told.fits(SpaceId::DEFAULT, &here(b"b")), "another shard's");
+}
+
+/// An answer of `body`.
+fn answer(body: &[u8]) -> Response {
+    Response::new(200, Vec::new(), body.to_vec())
 }
 
 #[test]
@@ -764,4 +815,24 @@ fn an_app_is_prepared_as_it_installs_and_once() {
         .filter(|&&prepared| prepared == digest)
         .count();
     assert_eq!(times, 1, "a body the process has is prepared no more");
+}
+
+#[test]
+fn a_shard_refuses_a_call_of_what_is_paused_and_tells_what_is() {
+    interpreting();
+    let mut state = KvState::default();
+    let _installed = install(&mut state, 1, version("paused"));
+    assert_eq!(state.pauses().count(), 0);
+    let until = Deadline::from_millis(1 << 40);
+    let pausing = format!("paused:POST+/p@{}", until.millis());
+    let pause = Install::Pause {
+        app: shop(),
+        pausing: pausing.parse().unwrap(),
+    };
+    let _paused = install(&mut state, 2, pause);
+    let refused = command(&mut state, 3, Command::Call(of_shop()));
+    assert_eq!(refused, Outcome::Aborted(Abort::Paused(until)));
+    let pauses = state.pauses_of(&shop());
+    assert_eq!(pauses.at(Deadline::ZERO).count(), 1);
+    assert_eq!(state.pauses().collect::<Vec<_>>(), [(&shop(), &pauses)]);
 }

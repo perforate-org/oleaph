@@ -138,7 +138,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::time::Duration;
 
-    use oleaph_consensus::NodeId;
+    use oleaph_consensus::{NodeId, Role};
     use oleaph_logs::Level;
     use oleaph_shard::ShardId;
     use oleaph_storage::Span;
@@ -174,6 +174,14 @@ mod tests {
     }
 
     #[test]
+    fn a_replica_leads_or_goes_by_the_leader_that_it_knows() {
+        let two = Some(NodeId::new(2));
+        assert_eq!(Part::played(Role::Leader, 4, two), Part::Leads(4));
+        assert_eq!(Part::played(Role::Follower, 4, two), Part::Follows(two));
+        assert_eq!(Part::played(Role::Learner, 4, None), Part::Follows(None));
+    }
+
+    #[test]
     fn a_node_tells_of_the_lead_that_it_takes_and_loses() {
         let two = Some(NodeId::new(2));
         let parts = [
@@ -200,17 +208,17 @@ mod tests {
 
     #[test]
     fn a_node_tells_of_the_shards_it_holds_and_of_their_members() {
-        let leads = Part::Leads(1);
+        let leads = || Part::Leads(1);
         let seats = [(1, Seat::Voter), (2, Seat::Voter), (4, Seat::Learner)];
         let seats = seats.map(|(id, seat)| (NodeId::new(id), seat));
-        let learning = Held::new(leads, seats.into(), vec![Span::FULL]);
+        let learning = Held::new(leads(), seats.into(), vec![Span::FULL]);
         let voters = [1, 4].map(|id| (NodeId::new(id), Seat::Voter));
-        let split = Held::new(leads, voters.into(), Vec::new());
+        let split = Held::new(leads(), voters.into(), Vec::new());
         let sights = [
             Sight::default(),
-            holding(held(leads, &[1, 2])),
+            holding(held(leads(), &[1, 2])),
             holding(learning),
-            holding(held(leads, &[1, 4])),
+            holding(held(leads(), &[1, 4])),
             holding(split),
             Sight::default(),
         ];
@@ -274,6 +282,26 @@ mod tests {
         let behind = noted((0..12).map(|_| sits(Pace::Behind))).concat();
         let said = "the replica of s3 is behind its committee";
         assert_eq!(behind, [(Level::Warn, said.to_owned())]);
+    }
+
+    //= docs/cluster.md#what-happened-to-the-nodes
+    //# a replica of a `cft` shard that stopped by itself
+    #[test]
+    fn a_replica_that_broke_is_told_of_at_once_with_what_broke_it() {
+        let parts = [
+            Part::Leads(1),
+            Part::Broken("the disk failed".to_owned()),
+            Part::Broken("the disk failed".to_owned()),
+            Part::Follows(Some(NodeId::new(2))),
+        ];
+        let told = noted(parts.map(|part| holding(held(part, &[1, 2, 3]))));
+        let mut broke = info("no longer leads s3");
+        broke.push((
+            Level::Error,
+            "the replica of s3 stopped: the disk failed".to_owned(),
+        ));
+        let again = info("the replica of s3 runs again, after 2.0s");
+        assert_eq!(told, [Vec::new(), broke, Vec::new(), again]);
     }
 
     //= docs/cluster.md#what-happened-to-the-nodes

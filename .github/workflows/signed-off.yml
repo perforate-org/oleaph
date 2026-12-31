@@ -1,0 +1,35 @@
+name: signed off
+
+# Whether the commits of a pull request from a fork are signed off, as
+# CONTRIBUTING.md asks. Ours need none. The organization's other repositories
+# call this workflow too, from a `pull_request` run.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: commits are signed off
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: pull
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: perforate-org/oleaph
+          ref: main
+          path: oleaph
+          sparse-checkout: .github
+          persist-credentials: false
+      # What is checked out merges the pull request into its base branch as it
+      # is now, so what the branch took in from there does not count.
+      - working-directory: pull
+        run: ../oleaph/.github/signed-off.sh HEAD^1 HEAD^2

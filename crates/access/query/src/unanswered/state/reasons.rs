@@ -3,6 +3,7 @@
 use super::State;
 use crate::{Broken, Error as Uncataloged, Fault, Unanswered, Ungranted};
 use leaph_gql_eval::aggregate::AggregateError;
+use leaph_gql_eval::postgres::NotSearched;
 use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::window::WindowError;
 use leaph_gql_planner::PlannerError;
@@ -72,7 +73,10 @@ impl From<&Unfit> for State {
             Unfit::Refused(Refused::Given(_)) => Self::Generated,
             Unfit::Refused(Refused::NoSequence(_)) => Self::UndefinedTable,
             Unfit::Refused(Refused::Untimed(Untimed::Unknown(_))) => Self::NoSetting,
-            Unfit::Refused(Refused::Untimed(Untimed::Fixed(_))) => Self::WrongObject,
+            Unfit::Refused(Refused::Untimed(Untimed::Fixed(_)) | Refused::Kept(_)) => {
+                Self::WrongObject
+            }
+            Unfit::Refused(Refused::Blank(_)) => Self::Unset,
             Unfit::Refused(Refused::Unsupported(_) | Refused::Unlearned(_)) => Self::Unsupported,
             Unfit::Untold(why) => Self::from(why),
             // Those that go by themselves came where they may not.
@@ -281,6 +285,7 @@ impl From<Why> for State {
             Why::Value(_, why) => Self::from(why),
             Why::Undeclared(_) => Self::UndefinedColumn,
             Why::Fixed(_) => Self::Generated,
+            Why::Kept => Self::WrongObject,
             Why::Ends | Why::Leaving | Why::Unmatched(_) | Why::Named(_) => Self::ForeignKey,
             Why::Unmet(_) => Self::Check,
             Why::Unlabelled(_) => Self::Unreadable,
@@ -303,6 +308,21 @@ impl From<ExprEvaluationError> for State {
             ExprEvaluationError::InvalidValue
             | ExprEvaluationError::IncomparableValues
             | ExprEvaluationError::UnsupportedNumericConversion => Self::Mistyped,
+            ExprEvaluationError::OutsideDomain => Self::Check,
+            ExprEvaluationError::NullInDomain => Self::NullValue,
+            ExprEvaluationError::Search(why) => Self::from(why),
+        }
+    }
+}
+
+impl From<NotSearched> for State {
+    fn from(why: NotSearched) -> Self {
+        match why {
+            NotSearched::Vector | NotSearched::Query => Self::Syntax,
+            NotSearched::Configuration => Self::NoSetting,
+            NotSearched::TooLong => Self::TooLarge,
+            NotSearched::Word => Self::NoValue,
+            NotSearched::Letter | NotSearched::Weights | NotSearched::Option => Self::BadSetting,
         }
     }
 }
@@ -323,6 +343,7 @@ mod tests {
     use super::State;
     use crate::{Broken, Error as Uncataloged, Fault, Unanswered};
     use leaph_gql_eval::aggregate::AggregateError;
+    use leaph_gql_eval::postgres::NotSearched;
     use leaph_gql_eval::scalar::ExprEvaluationError as Wrong;
     use leaph_gql_eval::window::WindowError;
     use leaph_gql_planner::PlannerError;
@@ -370,6 +391,21 @@ mod tests {
             (Failure::TooLarge, State::TooLarge),
             (Failure::Unanswered, State::Unavailable),
         ]);
+    }
+
+    #[test]
+    fn what_no_value_comes_of_is_told_by_its_reason() {
+        for (why, state) in [
+            (Wrong::OutsideDomain, State::Check),
+            (Wrong::NullInDomain, State::NullValue),
+            (Wrong::Search(NotSearched::Vector), State::Syntax),
+            (Wrong::Search(NotSearched::Configuration), State::NoSetting),
+            (Wrong::Search(NotSearched::TooLong), State::TooLarge),
+            (Wrong::Search(NotSearched::Word), State::NoValue),
+            (Wrong::Search(NotSearched::Letter), State::BadSetting),
+        ] {
+            assert_eq!(State::from(why), state, "{why:?}");
+        }
     }
 
     #[test]
@@ -479,6 +515,8 @@ mod tests {
             (Undeclared::IndexExists(name()), State::DuplicateTable),
             (Undeclared::NoView(name()), State::UndefinedTable),
             (Undeclared::Viewed(name()), State::Depended),
+            (Undeclared::NoQuery(name()), State::WrongObject),
+            (Undeclared::Queried(name()), State::WrongObject),
             (Undeclared::Reshaped(name()), State::InvalidTable),
             (Undeclared::Endless(name()), State::Recursion),
         ]);
@@ -559,6 +597,7 @@ mod tests {
             (Why::Null(property), State::NullValue),
             (Why::Undeclared(property), State::UndefinedColumn),
             (Why::Fixed(property), State::Generated),
+            (Why::Kept, State::WrongObject),
             (Why::Ends, State::ForeignKey),
             (Why::Leaving, State::ForeignKey),
             (Why::Unmet(0), State::Check),

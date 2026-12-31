@@ -12,15 +12,18 @@ use oleaph_storage::{
     KvStateOn, Lock, LogEntry, Medium, Outcome, ParcelDigest, Script, Searched, Sought, Span,
     Spans, Stamp, Unreadable, Version, Window,
 };
+use oleaph_turns::Whose;
 
 use self::writers::Writers;
 use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds, failed, locked};
 
 pub(super) mod as_of;
+pub(super) mod mails;
 pub(super) mod parting;
 pub(crate) mod publishing;
 pub(crate) mod query;
 pub(super) mod rehearse;
+pub(super) mod shown;
 pub(super) mod status;
 mod writers;
 
@@ -130,6 +133,7 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         | Call::Txn(..)
         | Call::Deliver(..)
         | Call::Listed(..)
+        | Call::Mails(..)
         | Call::Successions(_)
         | Call::Reshaped => {
             Reply::Failed("only a Byzantine fault tolerant shard proves its state".to_owned())
@@ -199,7 +203,7 @@ async fn digested(replica: &impl Replicated, span: &Span) -> Reply {
 }
 
 /// What `replica` did with `command`.
-async fn propose(replica: &impl Replicated, command: Command) -> Reply {
+pub(crate) async fn propose(replica: &impl Replicated, command: Command) -> Reply {
     match replica.propose(command).await {
         Ok(outcome) => Reply::Applied(outcome),
         Err(error) => failed(error),
@@ -274,8 +278,9 @@ async fn called(replica: &impl Replicated, index: Searched, call: oleaph_storage
         return propose(replica, Command::Call(call)).await;
     }
     let moment = replica.moment();
+    let whose = call.whose(replica.shard().space().get());
     let read = replica
-        .read_apart(move |state| {
+        .read_apart(whose, move |state| {
             let held = state.shard().keys();
             let fits = call.fits(held);
             unwritten_call(state, index, &state.kv().opened(&call, held), moment)
@@ -308,7 +313,10 @@ fn answering<M>(
     call: &oleaph_storage::Call,
 ) -> Kept {
     let kept = match state.source() {
-        Source::Copy => kept.answering(call.access()),
+        Source::Copy => {
+            let whose = call.whose(state.shard().space().get());
+            kept.answering(call.access(), whose)
+        }
         Source::State | _ => kept,
     };
     kept.searching(index)
@@ -317,8 +325,8 @@ fn answering<M>(
 /// Logs `logged`, what `call` leaves when `state` answers it.
 fn logs<M>(state: Reading<'_, M>, call: &oleaph_storage::Call, logged: Option<LogEntry>) {
     if let (Some(app), Some(entry)) = (call.app_name(), logged) {
-        let shard = state.shard();
-        oleaph_storage::log(shard.space(), shard.id().get(), app, entry);
+        let on = (state.shard().space(), state.shard().id().get());
+        oleaph_storage::log(on, (call.place(), app), entry);
     }
 }
 
@@ -335,13 +343,14 @@ pub(super) fn unwritten_call<M: Medium>(
     if kv.is_locked() && call.access() == Access::Write {
         return Ok(None);
     }
-    let kept = match kv.resolve(call)? {
+    let moment = moment.max(kv.now());
+    let kept = match kv.resolve(call, moment)? {
         Ok(resolved) => answering(state, index, resolved, call),
         Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
     };
     let mut holding = kv;
     Ok(
-        match kept.run_beside(call, moment.max(kv.now()), (&mut holding, &mut sketch))? {
+        match kept.run_beside(call, moment, (&mut holding, &mut sketch))? {
             Ok(ran) => {
                 if let Some(abort) = kv.contends(call, &ran, sketch.touched()) {
                     return Ok(Some(Outcome::Aborted(abort)));
@@ -557,13 +566,13 @@ async fn held<R: Replicated, T: Send>(
 
 /// As [`held`], of a read that may take long ([`Replicated::read_apart`]).
 async fn held_apart<R: Replicated, T: Send>(
-    replica: &R,
+    (replica, whose): (&R, Whose),
     holds: impl FnOnce(&Spans) -> bool + Send + 'static,
     reply: impl FnOnce(T) -> Reply + Send + 'static,
     read: impl FnOnce(Reading<'_, R::Medium>) -> Unread<T, R> + Send + 'static,
 ) -> Reply {
     let read = replica
-        .read_apart(|state| found(state, holds, reply, read))
+        .read_apart(whose, |state| found(state, holds, reply, read))
         .await;
     told(read)
 }

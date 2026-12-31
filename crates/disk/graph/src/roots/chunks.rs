@@ -25,6 +25,74 @@ fn digest(from: Mark, subtree: Digest) -> Digest {
     Digest::new(blake3::derive_key(CHUNK, &told))
 }
 
+/// The hash of each page of a chunk, to tell which of them another has not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prints {
+    from: Mark,
+    leaves: Vec<Digest>,
+}
+
+impl Prints {
+    /// Those of the pages `chunk` holds: `None` for one that does not read.
+    #[must_use]
+    pub fn of(chunk: &[u8]) -> Option<Self> {
+        Pages::read(chunk).ok().map(|pages| Self::over(&pages))
+    }
+
+    /// As [`Self::of`], of a chunk that was read.
+    fn over(pages: &Pages<'_>) -> Self {
+        let leaves = pages.each().map(|(page, bytes)| Dense::leaf(page, bytes));
+        Self {
+            from: pages.from(),
+            leaves: leaves.collect(),
+        }
+    }
+
+    /// Those of the chunk that begins `from`, of the memory whose tree is
+    /// `tree`.
+    pub(super) fn within(from: Mark, tree: &Dense) -> Self {
+        let first = usize::try_from(from.page()).unwrap_or(usize::MAX);
+        let leaves = tree.leaves().iter().skip(first).take(1 << HEIGHT);
+        Self {
+            from,
+            leaves: leaves.copied().collect(),
+        }
+    }
+
+    /// Where the chunk begins.
+    #[must_use]
+    pub const fn from(&self) -> Mark {
+        self.from
+    }
+
+    /// The name of the chunk, as [`Listed::name`] tells it: `None` for one of
+    /// no pages, or of more than a chunk has.
+    #[must_use]
+    pub fn name(&self) -> Option<Digest> {
+        let subtree = Dense::subtree(HEIGHT, self.leaves.iter().copied());
+        subtree.map(|subtree| digest(self.from, subtree))
+    }
+
+    /// How many pages the chunk has.
+    #[must_use]
+    pub const fn count(&self) -> usize {
+        self.leaves.len()
+    }
+
+    /// How many of the pages are not those of `base`.
+    #[must_use]
+    pub fn apart(&self, base: &Self) -> usize {
+        self.places(base).count()
+    }
+
+    /// The pages that are not those of `base`, by their place in the chunk.
+    pub(super) fn places(&self, base: &Self) -> impl Iterator<Item = u32> {
+        let places = (0_u32..).zip(&self.leaves).zip(0_usize..);
+        let apart = places.filter(|((_, leaf), at)| base.leaves.get(*at) != Some(leaf));
+        apart.map(|((place, _), _)| place)
+    }
+}
+
 /// A chunk of a graph's pages, by what it is to hold: whoever knows this
 /// knows from it whether a chunk is the one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,25 +144,36 @@ impl Listed {
         self.keeping
     }
 
+    /// What names the pages it is to hold, and where: whatever else their
+    /// memory has.
+    #[must_use]
+    pub const fn name(&self) -> Digest {
+        self.digest
+    }
+
+    /// The name of what `chunk` holds, as [`Self::name`] tells it: `None` for
+    /// one that does not read.
+    #[must_use]
+    pub fn named(chunk: &[u8]) -> Option<Digest> {
+        Prints::of(chunk).and_then(|prints| prints.name())
+    }
+
     /// Whether `other` holds the same pages, though its memory may have
     /// others besides.
     pub(super) fn alike(&self, other: &Self) -> bool {
         (self.from, self.digest) == (other.from, other.digest)
     }
 
-    /// Whether `chunk` is this one.
+    /// Whether `chunk` holds the pages it is to hold. How many pages their
+    /// memory has the chunk may tell otherwise: it did when it was cut.
     #[must_use]
     pub fn is(&self, chunk: &[u8]) -> bool {
-        Pages::read(chunk).is_ok_and(|pages| self.is_of(&pages))
+        Self::named(chunk) == Some(self.digest)
     }
 
     /// As [`Self::is`], of a chunk that was read.
     pub(super) fn is_of(&self, pages: &Pages<'_>) -> bool {
-        let leaves = pages.each().map(|(page, bytes)| Dense::leaf(page, bytes));
-        pages.from() == self.from
-            && pages.of() == self.pages
-            && Dense::subtree(HEIGHT, leaves)
-                .is_some_and(|subtree| digest(self.from, subtree) == self.digest)
+        Prints::over(pages).name() == Some(self.digest)
     }
 
     /// Appends `vgp u32 | layer u8 | page u32 | pages u32 | keeping u8 | digest [32]`,
@@ -216,12 +295,11 @@ mod tests {
         let chunk = graph.chunk_after(None).unwrap().0;
         let listed = Roots::of(&graph).chunks(&graph)[0];
         assert!(listed.is(&chunk));
-        // Its partition, which of its memories, how many pages that has, and what is on them.
+        // Its partition, which of its memories, and what is on its pages.
         for (at, byte) in [
             (0, 4),
             (4, 9),
             (8, 1),
-            (10, 9),
             (21, chunk[21] ^ 1),
             (9_000, chunk[9_000] ^ 1),
         ] {
@@ -229,6 +307,10 @@ mod tests {
             forged[at] = byte;
             assert!(!listed.is(&forged), "at {at}");
         }
+        // How many pages its memory has now, it need not tell.
+        let mut grown = chunk.clone();
+        grown[10] = 9;
+        assert!(listed.is(&grown), "cut when it had others");
         // Fewer pages than it is cut into, and those from another on.
         let mut short = chunk.clone();
         short[17..21].copy_from_slice(&1_u32.to_le_bytes());

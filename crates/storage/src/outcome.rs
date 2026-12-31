@@ -19,6 +19,7 @@
 //!         | 28 graph graph-refusal
 //!         | 29 unhanded unhanded | 30 crowded | 32 ungraphed
 //!         | 35 barred barred | 37 starting | 38 unstarted bytes(reason)
+//!         | 43 paused deadline
 //! stale   = 1 written bytes(key) version | 2 unreadable unreadable
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
@@ -119,6 +120,8 @@ const OUTDATED: u8 = 40;
 const PARTING: u8 = 42;
 /// The tag of [`Abort::Overposted`].
 const OVERPOSTED: u8 = 41;
+/// The tag of [`Abort::Paused`].
+const PAUSED: u8 = 43;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -337,26 +340,26 @@ pub enum Answer {
 pub enum Failure {
     /// [`Op::Add`](crate::Op::Add) found a value that is not an integer in
     /// decimal.
-    #[error("{0:?} does not hold an integer")]
+    #[error("`{}` does not hold an integer", .0.escape_ascii())]
     NotInteger(Vec<u8>),
     /// [`Op::Add`](crate::Op::Add) would pass the bounds of an `i64`, or
     /// [`Op::Append`](crate::Op::Append) those of a length.
-    #[error("{0:?} would overflow")]
+    #[error("`{}` would overflow", .0.escape_ascii())]
     Overflow(Vec<u8>),
     /// [`Op::Add`](crate::Op::Add) would leave the sum outside the
     /// [`Bounds`](crate::Bounds) it keeps it in: a balance that is not
     /// enough to spend from.
-    #[error("{0:?} would leave its bounds")]
+    #[error("`{}` would leave its bounds", .0.escape_ascii())]
     OutOfBounds(Vec<u8>),
     /// [`Op::Refuse`](crate::Op::Refuse) found the key holding a value:
     /// what the script meant to make is already there as something else,
     /// as a Redis string where a hash was to be.
-    #[error("{0:?} holds a value already")]
+    #[error("`{}` holds a value already", .0.escape_ascii())]
     Taken(Vec<u8>),
     /// [`Op::Score`](crate::Op::Score) found a member that holds no
     /// score, or would leave one that is not a number: infinities of
     /// opposite signs added.
-    #[error("{0:?} holds no score, or would hold one that is not a number")]
+    #[error("`{}` holds no score, or would hold one that is not a number", .0.escape_ascii())]
     NotANumber(Vec<u8>),
 }
 
@@ -366,7 +369,7 @@ pub enum Failure {
 pub enum Abort {
     /// A command after the read version wrote a key the transaction read.
     /// Running it again, at a newer version, may succeed.
-    #[error("{key:?} changed at {version}, after the transaction read it")]
+    #[error("`{}` changed at {version}, after the transaction read it", .key.escape_ascii())]
     Conflict {
         /// The key.
         key: Vec<u8>,
@@ -376,7 +379,7 @@ pub enum Abort {
     /// A transaction across shards that is prepared but not decided yet
     /// holds `key`: it may write it, or it read it. Running again once the
     /// transaction `by` is decided at `primary` may succeed.
-    #[error("{key:?} is locked by {by}, prepared but not decided yet")]
+    #[error("`{}` is locked by {by}, prepared but not decided yet", .key.escape_ascii())]
     Locked {
         /// The key.
         key: Vec<u8>,
@@ -434,7 +437,7 @@ pub enum Abort {
     /// others while the transaction still saw it: so such a part is not
     /// prepared. Running it again fails the same way while the value has
     /// a deadline.
-    #[error("{0:?} expires, and a transaction across shards cannot hold it")]
+    #[error("`{}` expires, and a transaction across shards cannot hold it", .0.escape_ascii())]
     Expiring(Vec<u8>),
     /// A write on the fast path that its gateway gave up on, or that the
     /// shard's leader dropped, having never appended it: the shard never
@@ -458,7 +461,7 @@ pub enum Abort {
     /// declares: it wrote nothing. Running it again fails the same way.
     ///
     /// [`Command::Call`]: crate::Command::Call
-    #[error("the script touched {0:?}, of no name it declares")]
+    #[error("the script touched `{}`, of no name it declares", .0.escape_ascii())]
     Undeclared(Vec<u8>),
     /// The shard's replica runs no scripts of another language: its
     /// process was given no [`Interpret`](crate::Interpret).
@@ -569,6 +572,10 @@ pub enum Abort {
     /// Making it again soon may succeed.
     #[error("the app is not set up yet: try again soon")]
     Starting,
+    /// The operator or a controller of the space paused what the call asks of
+    /// the app until this moment, unless they lift it before: nothing ran.
+    #[error("the app is paused for this: try again later")]
+    Paused(Deadline),
     /// The setup of an app that was to be installed failed, for this reason:
     /// it wrote nothing, and the app is not installed.
     #[error("the app's setup failed: {}", String::from_utf8_lossy(.0))]
@@ -590,10 +597,11 @@ pub enum Abort {
          could run again after it. If that is meant, install it with `leaving {0}`"
     )]
     Parting(Format),
-    /// The shard keeps as much that its apps ask of daemons as it may, and
-    /// the call asked for more: it wrote nothing. Making it again once
-    /// daemons did some of that may succeed.
-    #[error("the shard keeps as much that its apps ask of daemons as it may")]
+    /// The shard keeps as much that its apps ask of daemons, or those of a
+    /// space that shares it of the web, as it may, and the call asked for more:
+    /// it wrote nothing. Making it again once some of that is answered may
+    /// succeed.
+    #[error("the shard keeps as much that its apps ask of others as it may")]
     Overposted,
     /// The shard's graph refused what a transaction across shards does to
     /// it: a vertex is not there, or an edge to remove is not
@@ -619,7 +627,7 @@ pub enum Abort {
 pub enum Stale {
     /// A command after the read version wrote `key`, or its value expired
     /// since.
-    #[error("{key:?} changed at {version}")]
+    #[error("`{}` changed at {version}", .key.escape_ascii())]
     Written {
         /// The key.
         key: Vec<u8>,
@@ -703,6 +711,7 @@ impl Abort {
             | Self::Skewed(_)
             | Self::Crowded
             | Self::Starting
+            | Self::Paused(_)
             | Self::Unstarted(_)
             | Self::Overcalled
             | Self::Overposted
@@ -754,6 +763,10 @@ impl Abort {
             Self::Skewed(id) => put_txn(out, SKEWED, *id),
             Self::Crowded => out.push(CROWDED),
             Self::Starting => out.push(STARTING),
+            Self::Paused(until) => {
+                out.push(PAUSED);
+                until.encode(out);
+            }
             Self::Unstarted(reason) => put_told(out, UNSTARTED, reason)?,
             Self::Outdated(format) => put_format(out, OUTDATED, *format),
             Self::Overcalled => out.push(OVERCALLED),
@@ -841,6 +854,7 @@ impl Abort {
             SKEWED => Self::Skewed(TxnId::decode(reader)?),
             CROWDED => Self::Crowded,
             STARTING => Self::Starting,
+            PAUSED => Self::Paused(Deadline::decode(reader)?),
             UNSTARTED => Self::Unstarted(reader.bytes()?.to_vec()),
             OUTDATED => Self::Outdated(Format::new(reader.read()?)),
             OVERCALLED => Self::Overcalled,
@@ -1222,6 +1236,20 @@ mod tests {
         assert_eq!(ran.into_reply(), Interpreted::Replied(b"ok".to_vec()));
     }
 
+    #[test]
+    fn an_error_names_its_key_as_text() {
+        let taken = Failure::Taken(b"users\0\x01alice".to_vec());
+        assert_eq!(
+            taken.to_string(),
+            r"`users\x00\x01alice` holds a value already"
+        );
+        let stale = Stale::Written {
+            key: b"a".to_vec(),
+            version: Version::new(7),
+        };
+        assert_eq!(stale.to_string(), "`a` changed at v7");
+    }
+
     fn abort() -> impl Strategy<Value = Abort> {
         let key = proptest::collection::vec(any::<u8>(), 0..8);
         let version = any::<u64>().prop_map(Version::new);
@@ -1297,6 +1325,7 @@ mod tests {
             Just(Abort::Exhausted),
             Just(Abort::Crowded),
             Just(Abort::Starting),
+            any::<u64>().prop_map(|until| Abort::Paused(Deadline::from_nanos(until))),
             proptest::collection::vec(any::<u8>(), 0..9).prop_map(Abort::Unstarted),
             any::<u32>().prop_map(|number| Abort::Outdated(Format::new(number))),
             Just(Abort::Overcalled),

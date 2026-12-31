@@ -520,7 +520,7 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use oleaph_logs::{Entry, Level, Limits, Line, Logs, Owner, Query};
+    use oleaph_logs::{Entry, Level, Limits, Line, Logs, Owner, Place, Query};
 
     use super::{MOST, Statements};
     use crate::{Ended, Language, Noted, Summary, Times};
@@ -694,7 +694,7 @@ mod tests {
         statements.reveal(1, Duration::ZERO, "me");
         fail(1, "c");
         let noted = |space| {
-            let found = logs.find(&Owner::database(space), &Query::last(99));
+            let found = logs.find(&Owner::database(Place::Space(space)), &Query::last(99));
             let found = found.unwrap();
             let entries = found.entries().iter();
             let told = entries.map(|entry| {
@@ -725,7 +725,9 @@ mod tests {
         let logs = Arc::new(logs);
         let statements = Statements::open(dir.path(), &logs).unwrap();
         statements.turned_away(1, [192, 0, 2, 1].into(), "why");
-        let found = logs.find(&Owner::database(1), &Query::last(2)).unwrap();
+        let found = logs
+            .find(&Owner::database(Place::Space(1)), &Query::last(2))
+            .unwrap();
         let asked = found.entries().iter().map(|entry| entry.work().asked());
         assert_eq!(asked.collect::<Vec<_>>(), ["192.0.2.1"]);
     }
@@ -751,7 +753,9 @@ mod tests {
         other.began = other.began.checked_sub(second).unwrap();
         other.again();
         other.end(Ended::Answered(1));
-        let found = logs.find(&Owner::database(1), &Query::last(99)).unwrap();
+        let found = logs
+            .find(&Owner::database(Place::Space(1)), &Query::last(99))
+            .unwrap();
         let efforts: Vec<_> = found.entries().iter().map(Entry::effort).collect();
         let [Some(effort), None] = efforts[..] else {
             panic!("{efforts:?}");
@@ -770,7 +774,10 @@ mod tests {
         let logs = Logs::open(dir.path().join("logs"), Limits::default()).unwrap();
         let logs = Arc::new(logs);
         let statements = Statements::open(dir.path(), &logs).unwrap();
-        let noted = || logs.find(&Owner::database(1), &Query::last(99)).unwrap();
+        let noted = || {
+            logs.find(&Owner::database(Place::Space(1)), &Query::last(99))
+                .unwrap()
+        };
         for waited in [Duration::from_millis(500), Duration::from_secs(1)] {
             assert_eq!(noted().entries(), []);
             let mut one = statements.begin(1, (Language::Sql, "SELECT a"));
@@ -784,7 +791,7 @@ mod tests {
             .flat_map(|entry| entry.lines().iter());
         let lines: Vec<_> = lines.map(|line| (line.level(), line.text())).collect();
         assert_eq!(lines, [(Level::Warn, "waited for a lock")]);
-        assert_eq!(asked(&statements, 1, (0, u64::from(u32::MAX))), []);
+        assert_eq!(asked(&statements, 1, (0, 1_000_000)), []);
     }
 
     #[test]
@@ -794,7 +801,9 @@ mod tests {
         let logs = Arc::new(logs);
         let statements = Statements::noting(Noted::Every, dir.path(), &logs).unwrap();
         select(&statements, 1, 1);
-        let found = logs.find(&Owner::database(1), &Query::last(99)).unwrap();
+        let found = logs
+            .find(&Owner::database(Place::Space(1)), &Query::last(99))
+            .unwrap();
         assert_eq!(found.entries().len(), 1);
     }
 
@@ -819,7 +828,9 @@ mod tests {
         }
         statements.count(1, (Language::Redis, "lpush"), &times);
         let noted = || {
-            let found = logs.find(&Owner::database(1), &Query::last(99)).unwrap();
+            let found = logs
+                .find(&Owner::database(Place::Space(1)), &Query::last(99))
+                .unwrap();
             let entries = found.entries().iter().map(ToString::to_string);
             let one = |said: String| {
                 let (said, more) = said.split_once(" request ").unwrap();

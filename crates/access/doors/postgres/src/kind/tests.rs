@@ -2,6 +2,7 @@ use std::slice;
 
 use leaph_gql::ast::Keyword;
 use leaph_gql::value::json::Json;
+use leaph_gql::value::network::Network;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{Catalog, Parsed, Text};
 
@@ -75,6 +76,8 @@ fn each_type_goes_by_its_number() {
             | Scalar::TimeTz
             | Scalar::Numeric
             | Scalar::Uuid
+            | Scalar::Inet
+            | Scalar::Cidr
             | Scalar::Jsonb) => Kind::One(itself),
         };
         let declared = declared(scalar);
@@ -139,6 +142,7 @@ fn lists_of_one_type_are_arrays() {
 
 #[test]
 fn each_value_is_written_as_the_type_nearest_to_it() {
+    let network = Network::new([10, 0, 0, 0].into(), 8).unwrap();
     for (value, scalar) in [
         (Value::Bool(true), Scalar::Bool),
         (Value::Bytes(Vec::new()), Scalar::Bytes),
@@ -160,6 +164,8 @@ fn each_value_is_written_as_the_type_nearest_to_it() {
         (Value::ZonedDateTime(1, 0, 0), Scalar::TimestampTz),
         (Value::Duration(1, 0), Scalar::Interval),
         (Value::Record(Vec::new()), Scalar::Json),
+        (Value::Inet(network), Scalar::Inet),
+        (Value::Cidr(network), Scalar::Cidr),
     ] {
         assert_eq!(written(&value), scalar, "{value:?}");
     }

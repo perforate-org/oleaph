@@ -23,8 +23,8 @@ use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::{beside, partitions};
 use oleaph_storage::{
-    Abort, Allowance, AppName, Deadline, Editions, End, Outcome, Searchable, Settling, Span, TxnId,
-    Unsettled, Version,
+    Abort, Allowance, AppName, Deadline, Editions, End, Outcome, Pauses, Searchable, Settling,
+    Span, TxnId, Unsettled, Version,
 };
 
 use self::untold::Untold;
@@ -91,6 +91,13 @@ pub trait Shards: Sync {
             shards.retain(|shard| shard.space() == space);
             (!shards.is_empty()).then_some(shards)
         }
+    }
+
+    /// The shard that others know by its own id, of the one that this client
+    /// routes by `shard`: it is another where the client gave a space of a
+    /// shared shard an id that no one else knows.
+    fn known_as(&self, shard: ShardId) -> ShardId {
+        shard
     }
 
     /// Makes `call` on the leader of `shard`, following the leaders that
@@ -180,6 +187,12 @@ pub trait Shards: Sync {
         None
     }
 
+    /// What nobody may ask `app` of `space` for a while, as far as this client
+    /// knows.
+    fn paused(&self, _space: SpaceId, _app: &AppName) -> Pauses {
+        Pauses::NONE
+    }
+
     /// The shards this client has yet to tell of the transactions it
     /// committed: `None` when it tells them before it goes on.
     fn untold(&self) -> Option<&Untold> {
@@ -228,6 +241,10 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
 
     fn refresh_of(&self, space: SpaceId) -> impl Future<Output = Option<Vec<Shard>>> + Send {
         S::refresh_of(self, space)
+    }
+
+    fn known_as(&self, shard: ShardId) -> ShardId {
+        S::known_as(self, shard)
     }
 
     fn call(&self, shard: ShardId, call: Call) -> impl Future<Output = Option<Reply>> + Send {
@@ -288,6 +305,10 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
 
     fn installed(&self, space: SpaceId, app: &AppName) -> Option<(Editions, Allowance)> {
         S::installed(self, space, app)
+    }
+
+    fn paused(&self, space: SpaceId, app: &AppName) -> Pauses {
+        S::paused(self, space, app)
     }
 
     fn judge(&self, judging: &Judging) -> impl Future<Output = Option<Vec<Placed>>> + Send {

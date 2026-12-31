@@ -28,15 +28,15 @@ use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Hit,
     Interpreted, KeyValue, KvOp, Metered, Order, Outcome, Parcel, Reads, Script, Shown, Span,
-    Stamp, Version, Window, WriteBatch,
+    Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
-use self::fast::Sent;
+use self::fast::{Finishing, Sent};
 pub use self::held::{Audited, Seats, Stake};
-pub use self::moment::Moment;
+use self::outcome::{called, committed, graphed, ran};
 use self::removing::{Heard, Removing};
-pub use self::snapshot::Snapshot;
+pub use self::snapshot::{Moment, Snapshot};
 pub use self::watched::Watched;
 use crate::across::glance::glance;
 use crate::across::resolve::clear;
@@ -48,7 +48,7 @@ use crate::remote::{
 };
 use crate::shards::pauses::pauses;
 use crate::shards::untold::Changed;
-use crate::shards::{Ended, Error, Shards, Witnesses};
+use crate::shards::{Error, Shards};
 
 /// What a change does to its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -820,22 +820,16 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             && let Some(shard) = self.one_shard(space, batch.ops().iter().map(KvOp::key))?
             && let Some(write) = self.shards.fast(shard)
         {
-            // Given up on unless it ends otherwise, as when the caller
-            // drops it.
-            let mut finishing = Finishing {
-                shards: self.shards,
-                write,
-                end: Ended::GaveUp,
-            };
-            let sent = fast::send(self.shards, shard, &finishing.write, &batch).await;
-            match self.settle((shard, &finishing.write), &batch, sent).await {
+            let finishing = Finishing::new(self.shards, shard, write);
+            let sent = finishing.send(&batch).await;
+            match self.settle((shard, &finishing), &batch, sent).await {
                 // It changed nothing, and the shard never holds its keys
                 // again: it may go as any write now. Whether the shard
                 // took the writes it names as given up on is not told.
                 Ok(Settled::Elsewhere) => {}
                 Err(Error::Uncertain) => return Err(Error::Uncertain),
                 settled => {
-                    finishing.end = Ended::Applied;
+                    finishing.applied();
                     return settled.map(drop);
                 }
             }
@@ -843,11 +837,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self.write(space, batch).await.map(drop)
     }
 
-    /// Settles `write` of `batch` on `shard`, which came to `sent`: asks
+    /// Settles `write` on `shard`, which came to `sent`: asks
     /// its leader again, with the same id, until it applied.
     async fn settle(
         self,
-        (shard, write): (ShardId, &Witnesses),
+        (shard, write): (ShardId, &Finishing<'_, S>),
         batch: &WriteBatch,
         mut sent: Sent,
     ) -> Result<Settled, Error> {
@@ -875,7 +869,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             if pauses_first == Pause::First {
                 self.shards.pause(pause).await;
             }
-            sent = fast::settle(self.shards, shard, write, batch).await;
+            sent = write.settle(batch).await;
         }
     }
 
@@ -1090,6 +1084,33 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 let edge = change.intent().ok_or(Error::Scattered)?;
                 let made = self.change_edges(space, &edge.into()).await?;
                 return Ok(made.map(|()| edge).into());
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// Hands `mailed` to the shard of `space` that awaits it, unless none
+    /// does any more: an app's handler is run on it.
+    ///
+    /// # Errors
+    ///
+    /// When the shard may not have taken it, or cannot now.
+    pub async fn hand_back(
+        self,
+        space: SpaceId,
+        mailed: &oleaph_storage::Mailed,
+    ) -> Result<(), Error> {
+        let mut pauses = pauses();
+        loop {
+            let shard = self.locate(space, mailed.home())?;
+            let command = Command::Mailed(mailed.clone());
+            let error = match self.propose(shard, command, Ok).await {
+                Ok(Ok(_) | Err(Abort::Unawaited)) => return Ok(()),
+                Ok(Err(abort)) => self.refused(shard, abort).await?,
+                Err(error) => misrouted(error)?,
             };
             let Some(pause) = pauses.next() else {
                 return Err(error);
@@ -1443,6 +1464,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let body = oleaph_storage::module(release.digest());
             Ok(oleaph_storage::Kept::installed(body, allowance, release))
         };
+        let barred = self.shards.paused(space, app);
+        if let Some(until) = call.paused(&barred, self.shards.now()) {
+            return Err(Error::Refused(Abort::Paused(until)));
+        }
         let mut settling = self.shards.settling(None);
         let mut pauses = pauses();
         loop {
@@ -1726,14 +1751,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         if write.given_up() == &GivenUp::default() {
             return Ok(());
         }
-        let mut finishing = Finishing {
-            shards: self.shards,
-            write,
-            end: Ended::GaveUp,
-        };
-        match fast::settle(self.shards, shard, &finishing.write, &WriteBatch::new()).await {
+        let finishing = Finishing::new(self.shards, shard, write);
+        match finishing.settle(&WriteBatch::new()).await {
             Sent::Done | Sent::Applied(Outcome::Committed(_)) => {
-                finishing.end = Ended::Applied;
+                finishing.applied();
                 Ok(())
             }
             Sent::Applied(_) | Sent::Misrouted(_) | Sent::Unsure => Err(Error::Unanswered),
@@ -1831,41 +1852,6 @@ async fn stage<S: Shards>(
     Ok(())
 }
 
-/// The version a write batch or transaction applied at.
-fn committed(outcome: Outcome) -> Result<Version, Outcome> {
-    match outcome {
-        Outcome::Committed(version) => Ok(version),
-        other @ (Outcome::Prepared(_) | Outcome::Aborted(_) | Outcome::Ran { .. } | _) => {
-            Err(other)
-        }
-    }
-}
-
-/// What a call came to, and when.
-fn called(outcome: Outcome) -> Result<(Metered, Stamp), Outcome> {
-    match outcome {
-        Outcome::Called { at, reply, burned } => Ok((Metered::new(reply, burned), at)),
-        other @ (Outcome::Committed(_) | Outcome::Aborted(_) | _) => Err(other),
-    }
-}
-
-/// What the graph answered a change.
-fn graphed(outcome: Outcome) -> Result<GraphAnswer, Outcome> {
-    match outcome {
-        Outcome::Graphed { answer, .. } => Ok(answer),
-        other @ (Outcome::Committed(_) | Outcome::Aborted(_) | _) => Err(other),
-    }
-}
-
-fn ran(outcome: Outcome) -> Result<Vec<Answer>, Outcome> {
-    match outcome {
-        Outcome::Ran { answers, .. } => Ok(answers),
-        other @ (Outcome::Committed(_) | Outcome::Prepared(_) | Outcome::Aborted(_) | _) => {
-            Err(other)
-        }
-    }
-}
-
 /// Where a key was read, at which version, and the value it held.
 type Read = ((ShardId, Version), Option<Vec<u8>>);
 
@@ -1873,20 +1859,6 @@ type Read = ((ShardId, Version), Option<Vec<u8>>);
 /// shard, whose replicas keep no callers waiting, waits before it looks
 /// again.
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
-
-/// A write on the fast path under way, which tells the shards how it
-/// ended once it is dropped.
-struct Finishing<'a, S: Shards> {
-    shards: &'a S,
-    write: Witnesses,
-    end: Ended,
-}
-
-impl<S: Shards> Drop for Finishing<'_, S> {
-    fn drop(&mut self) {
-        self.shards.finished(&self.write, self.end);
-    }
-}
 
 /// What became of a write on the fast path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1989,10 +1961,9 @@ mod basis;
 mod fast;
 mod held;
 pub(crate) mod installs;
-mod moment;
+mod outcome;
 mod removing;
 mod snapshot;
-mod swept;
 #[cfg(test)]
 mod tests;
 mod watched;

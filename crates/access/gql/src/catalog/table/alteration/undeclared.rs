@@ -88,6 +88,12 @@ pub enum Undeclared {
     /// That view reads what is to go or to be of another type.
     #[error("the view {0} needs that")]
     Viewed(Name),
+    /// It is no table whose rows a query says.
+    #[error("\"{0}\" is not a materialized view")]
+    NoQuery(Name),
+    /// It is one, and what was to be done is done to other tables alone.
+    #[error("\"{0}\" is not a table")]
+    Queried(Name),
     /// The view that is to take the place of one lacks some of its columns, or has
     /// them in other places, by other names or of other types.
     #[error("the view {0} is to keep the columns that it has, and may have more after them")]
