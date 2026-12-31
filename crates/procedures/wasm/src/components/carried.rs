@@ -9,13 +9,12 @@
 //! the engine sees what the call sees, burns the call's fuel, and is the same
 //! on every replica, as the rest of the app is.
 
-use wasmparser::BinaryReader;
 use wasmtime::StoreContextMut;
 use wasmtime::component::{
     Component, ComponentExportIndex, ComponentType, InstancePre, Lift, Linker, Lower,
 };
 
-use super::sections::sections;
+use super::sections::{named, sections};
 use crate::host::{Host, Hosting};
 use crate::web::Visitor;
 
@@ -27,13 +26,7 @@ const QUERY: &str = "query";
 
 /// The engine the app `body` carries, if it does.
 pub(crate) fn carried(body: &[u8]) -> Option<&[u8]> {
-    let mut sections = sections(body)?.into_iter();
-    sections.find_map(|section| {
-        let mut held = BinaryReader::new(section.custom()?, 0);
-        let named = held.read_string().ok()? == SECTION;
-        let rest = held.bytes_remaining();
-        named.then(|| held.read_bytes(rest).ok()).flatten()
-    })
+    named(&sections(body)?, SECTION)
 }
 
 /// What kind of failure left a query without an answer, by the names of the

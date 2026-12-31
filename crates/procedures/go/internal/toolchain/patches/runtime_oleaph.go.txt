@@ -1,0 +1,67 @@
+//go:build wasip1
+
+package runtime
+
+import "unsafe"
+
+// oleaphReseed has what is random from here on follow the seed of the call. An app is kept as it was
+// once it was built, its random state too.
+//
+//go:linkname oleaphReseed
+func oleaphReseed() {
+	oleaphBuilding = false
+	var seed [32]byte
+	if readRandom(seed[:]) != len(seed) {
+		throw("oleaphReseed: no seed")
+	}
+	lock(&globalRand.lock)
+	globalRand.state.Init(seed)
+	unlock(&globalRand.lock)
+	for mp := allm; mp != nil; mp = mp.alllink {
+		mrandinit(mp)
+	}
+}
+
+// oleaphBuilding says that there is no call yet: the app is being built.
+var oleaphBuilding = true
+
+//go:linkname oleaphIsBuilding
+func oleaphIsBuilding() bool { return oleaphBuilding }
+
+// oleaphSlept is how far waits moved the clock of this call.
+var oleaphSlept int64
+
+//go:wasmimport wasi:random/insecure-seed@0.2.8 insecure-seed
+//go:noescape
+func oleaphInsecureSeed(to *[2]uint64)
+
+// oleaphSeed fills r from the seed of the call. It leaves wasi:random/random to crypto/rand, which the
+// build watches.
+func oleaphSeed(r []byte) int {
+	var seed [2]uint64
+	oleaphInsecureSeed(&seed)
+	for i := range r {
+		// What takes it expands it by ChaCha8.
+		r[i] = byte(seed[i/8%2] >> (i % 8 * 8))
+		if i >= 16 {
+			r[i] = ^r[i]
+		}
+	}
+	return len(r)
+}
+
+// oleaphTypes is where the linker has put the app's own types that reflection finds by name, apart from
+// those of the standard library: from, and up to. It is no variable of zeroes, so that it has data.
+var oleaphTypes = [2]uintptr{1, 1}
+
+func oleaphTypelinks(md *moduledata) []*_type {
+	var own []*_type
+	at, end := md.types+oleaphTypes[0], md.types+oleaphTypes[1]
+	for at < end {
+		at = alignUp(at, unsafe.Sizeof(at))
+		typ := (*_type)(unsafe.Pointer(at))
+		own = append(own, typ)
+		at += uintptr(typ.DescriptorSize())
+	}
+	return own
+}

@@ -1,0 +1,10 @@
+package oleaph:go@0.1.0;
+
+/// An Oleaph app written in Go: what the package `oleaph` calls, and the HTTP handler that answers the
+/// app's requests. `build.sh` puts the packages it names beside it.
+world app {
+  include wasi:cli/imports@0.2.8;
+  import wasi:http/outgoing-handler@0.2.8;
+  import oleaph:db/keys@0.1.0;
+  export wasi:http/incoming-handler@0.2.8;
+}

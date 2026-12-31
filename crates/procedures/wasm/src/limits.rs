@@ -140,6 +140,7 @@ impl Limits {
             .async_stack_keep_resident(STACK_RESIDENT)
             .max_memory_size(most)
             .linear_memory_keep_resident(Resetting::here().resident(most))
+            .table_elements(usize::try_from(TABLE_ROOM).unwrap_or(usize::MAX))
             .table_keep_resident(TABLES_RESIDENT)
             .pagemap_scan(Enabled::Auto);
         let mut config = Config::new();
@@ -180,6 +181,9 @@ const CORE_PER_COMPONENT: u32 = 8;
 pub(crate) const CORE_IN_ONE: u32 = 64;
 const MEMORIES_PER_COMPONENT: u32 = 2;
 const TABLES_PER_COMPONENT: u32 = 4;
+/// The most functions that a table may hold. An app in Go has a slot for each
+/// of its functions, and large ones have more than 20,000.
+pub(crate) const TABLE_ROOM: u32 = 65_536;
 
 impl Default for Limits {
     /// 64 calls at once, in 2 GiB of memory: sixteen that may each hold
