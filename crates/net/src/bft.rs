@@ -101,11 +101,29 @@ pub trait Posts: Send + Sync + fmt::Debug {
     fn post(&self, notice: Notice, space: SpaceId, posted: &Posted);
 }
 
+/// Who takes the shards that splits of a node's replicas make.
+pub trait Births: Send + Sync + fmt::Debug {
+    /// Takes `birth`, for the node to start a replica of and to keep. A replica
+    /// calls it as it applies the height that made the split: it does not wait.
+    ///
+    /// Whoever takes it [tells](Parted::tell) once it is on disk, which the
+    /// replica may wait for.
+    fn take(&self, birth: Birth);
+}
+
+impl Births for mpsc::UnboundedSender<Birth> {
+    /// A node that stopped listening starts no replica of it now, and learns of
+    /// it again as the journal replays.
+    fn take(&self, birth: Birth) {
+        let _sent = self.send(birth);
+    }
+}
+
 /// Whom the replicas a node runs tell what their heights did.
 #[derive(Debug, Clone)]
 pub struct Tidings {
     /// Where they hand on the shards their splits made.
-    births: mpsc::UnboundedSender<Birth>,
+    births: Arc<dyn Births>,
     /// Who hands out what their apps publish, if anyone.
     posts: Option<Arc<dyn Posts>>,
 }
@@ -114,7 +132,7 @@ impl Tidings {
     /// The shards their splits make go to `births`, and what their apps
     /// publish to no one.
     #[must_use]
-    pub const fn new(births: mpsc::UnboundedSender<Birth>) -> Self {
+    pub fn new(births: Arc<dyn Births>) -> Self {
         Self {
             births,
             posts: None,
@@ -344,11 +362,9 @@ impl Host for Wire {
     }
 
     fn parting(&self) -> Parting {
-        let (shard, births) = (self.shard, self.tidings.births.clone());
+        let (shard, births) = (self.shard, Arc::clone(&self.tidings.births));
         Parting::new(move |parted| {
-            // A node that stopped listening starts no replica of it now, and
-            // learns of it again as the journal replays.
-            let _sent = births.send(Birth::new(shard, parted.clone()));
+            births.take(Birth::new(shard, parted.clone()));
         })
     }
 

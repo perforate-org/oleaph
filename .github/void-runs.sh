@@ -121,11 +121,18 @@ stop() {
 
 # Starts those of the cancelled runs $3 again that `stop` cancelled for the
 # pull request $1 with the head $2, which conflicts with nothing.
+#
+# Not where it was pushed to meanwhile: a run started again is the newest of its
+# group, and would cancel the one of the new head.
 resume() {
   local told id attempt
   told="$(told "$1")"
   while read -r id attempt; do
     if grep -qF "$(marker "$2" "$id" "$attempt")" <<< "$told"; then
+      if [ "$(gh api "$REPO/pulls/$1" --jq .head.sha)" != "$2" ]; then
+        echo "#$1 has a new head: leave $id"
+        return
+      fi
       echo "#$1 conflicts with nothing now: start $id again"
       gh api --silent -X POST "$REPO/actions/runs/$id/rerun"
     fi

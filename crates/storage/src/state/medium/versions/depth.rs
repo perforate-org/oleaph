@@ -2,7 +2,7 @@
 
 use crate::state::Version;
 
-/// How far back a reader of [`Keys`](super::Keys) needs the versions of a
+/// How far back a reader of [`Keys`](crate::state::Keys) needs the versions of a
 /// key.
 ///
 /// A medium may give it no more than that: one on disk then reads the

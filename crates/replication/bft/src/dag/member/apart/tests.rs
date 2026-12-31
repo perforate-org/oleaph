@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
+use std::thread;
 use std::time::Duration;
 
 use oleaph_consensus::NodeId;
@@ -11,7 +12,9 @@ use oleaph_storage::{Command as Write, WriteBatch};
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
-use super::{Ahead, Applier, Applying, Audience, CROWDED, Does, LATE, QUEUED, Telling, Until};
+use super::{
+    Ahead, Applier, Applying, Audience, CROWDED, Does, LATE, Nobody, QUEUED, Telling, Until,
+};
 use crate::checkpoint::{Height, Interval};
 use crate::dag::member::archive::Archive;
 use crate::dag::member::consents::Consents;
@@ -21,7 +24,7 @@ use crate::dag::{Base, BlockId, Config, Making, Round, Slot, Standing, Subdag};
 use crate::fixture::{change_to, ingress, key, order, vouchers};
 use crate::order::Order;
 use crate::replica::fixture::{TOLD, called, installed};
-use crate::replica::{Depot, Ledger, Parted, Settled};
+use crate::replica::{Annals, Birthmark, Births, Depot, Fate, Ledger, Parted, Settled, Terms};
 use crate::view::{Rank, Time};
 
 /// How long a test waits for a thread at most.
@@ -43,7 +46,9 @@ impl Applier {
 struct Told(Mutex<mpsc::Sender<(Height, Vec<u8>)>>);
 
 impl Audience for Told {
-    fn part(&self, _parted: &Parted) {}
+    fn part(&self, parted: &Parted) {
+        parted.tell(Fate::Kept);
+    }
 
     fn gather<'a>(&'a self, ran: &'a [Ran]) -> Telling<'a> {
         assert!(matches!(ran[0].settled(), Settled::Applied(_)));
@@ -66,20 +71,24 @@ struct Stand {
     loads: BTreeMap<u8, Load>,
 }
 
+/// A ledger that keeps a state every so many heights, and where it does.
+fn keeping(dir: &TempDir, every: u64) -> (Ledger, Depot) {
+    let depot = Depot::open(dir.path().join("states")).unwrap();
+    let ledger = Ledger::new(ShardState::default()).every(Interval::new(every.try_into().unwrap()));
+    (ledger.housed(&depot.keys()).unwrap(), depot)
+}
+
+/// Who runs the heights of `ledger`, whose states `depot` keeps.
+fn runner((ledger, depot): (Ledger, Depot)) -> Runner {
+    let config = Config::new(NodeId::new(1), key(1), vouchers());
+    let archive = Archive::new(depot, None);
+    Runner::new(ledger, archive, Consents::default(), config)
+}
+
 impl Stand {
     fn new(applying: Applying, every: u64) -> Self {
         let dir = TempDir::new().unwrap();
-        let depot = Depot::open(dir.path().join("states")).unwrap();
-        let ledger =
-            Ledger::new(ShardState::default()).every(Interval::new(every.try_into().unwrap()));
-        let ledger = ledger.housed(&depot.keys()).unwrap();
-        let config = Config::new(NodeId::new(1), key(1), vouchers());
-        let runner = Runner::new(
-            ledger,
-            Archive::new(depot, None),
-            Consents::default(),
-            config,
-        );
+        let runner = runner(keeping(&dir, every));
         let (sender, heard) = mpsc::channel();
         let audience = Arc::new(Told(Mutex::new(sender)));
         let when = (applying, NodeId::new(1));
@@ -300,7 +309,7 @@ fn a_height_that_cannot_be_applied_is_the_last() {
         Does::Asker(_) => false,
     };
     while !ended(&stand.applier) {
-        std::thread::yield_now();
+        thread::yield_now();
     }
     assert!(stand.hand().is_err());
 }
@@ -505,4 +514,52 @@ fn a_height_is_as_long_as_its_commands() {
     let load = Load::new(at, vec![vec![0; 300], vec![0; 42]]);
     assert_eq!(load.size(), 342);
     assert_eq!(Load::new(at, Vec::<Vec<u8>>::new()).size(), 0);
+}
+
+/// A simulation goes alike each time only if a member does not go on by how
+/// fast the disk is.
+#[test]
+fn a_member_told_to_wait_goes_on_once_the_state_before_is_on_disk() {
+    let dir = TempDir::new().unwrap();
+    let (mut ledger, mut depot) = keeping(&dir, 1);
+    let (mark, birth) = Birthmark::new();
+    let mut births = Births::default();
+    births.add(birth);
+    let state = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
+    depot.keep(state.after(births)).unwrap();
+    let holding = Holding::new(runner((ledger, depot)));
+    holding.wait();
+    let mut applier = Applier::new(
+        (Applying::AtOnce, NodeId::new(1)),
+        holding,
+        Arc::new(Nobody),
+    );
+    let (went_on, goes_on) = mpsc::channel();
+    let writes = thread::spawn(move || {
+        let was_early = goes_on.recv_timeout(Duration::from_millis(200)).is_ok();
+        mark.tell(Fate::Kept);
+        was_early
+    });
+    let due = Due::new(load_of(1), Naming::Latest);
+    applier
+        .hand(due.from(Some(Base::at(Height::new(1)))))
+        .unwrap();
+    assert!(applier.next(Until::Committed).unwrap().is_some());
+    // Nobody listens any more if it waited.
+    let _gone = went_on.send(());
+    assert!(!writes.join().unwrap(), "it went on before");
+}
+
+#[test]
+fn a_shard_that_nobody_starts_keeps_no_state_waiting() {
+    let shard = ShardState::default().into_medium();
+    let (handed, birth) = Parted::new(shard, Terms::first()).handed();
+    let mut births = Births::default();
+    births.add(birth);
+    Nobody.part(&handed);
+    let (told, tells) = mpsc::channel();
+    let waiting = thread::spawn(move || told.send(births.wait().is_ok()));
+    let waited = tells.recv_timeout(Duration::from_secs(20));
+    assert_eq!(waited, Ok(true));
+    waiting.join().unwrap().unwrap();
 }

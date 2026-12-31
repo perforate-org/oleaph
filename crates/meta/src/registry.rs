@@ -601,6 +601,33 @@ impl Registry {
         ShardMap::from_shards(space, shards)
     }
 
+    /// The same, where those of `known` that a node knows of its own shards go
+    /// before older records of them: a shard that split is found by its halves
+    /// before either is recorded. A space goes by them only if its shards
+    /// then hold every key of it exactly once.
+    #[must_use]
+    pub fn knowing(mut self, known: impl IntoIterator<Item = Placement>) -> Self {
+        let mut newer: BTreeMap<SpaceId, Vec<Placement>> = BTreeMap::new();
+        for placement in known {
+            let recorded = self.placements.get(&placement.id());
+            if recorded.is_none_or(|recorded| placement.supersedes(recorded)) {
+                let space = placement.shard().space();
+                newer.entry(space).or_default().push(placement);
+            }
+        }
+        for (space, placements) in newer {
+            let mut together = self.placements.clone();
+            together.extend(placements.into_iter().map(|one| (one.id(), one)));
+            let shards = together.values().map(|one| one.shard().clone());
+            if self.spaces.0.values().any(|one| one.id() == space)
+                && ShardMap::from_shards(space, shards).is_some()
+            {
+                self.placements = together;
+            }
+        }
+        self
+    }
+
     /// Writes the registry as `next u64 | count u32 | bytes(placement)*
     /// | count u32 (bytes(name) bytes(space))* | count u32 (low u32
     /// high u32)* | count u32 (space u32 durability)* | count u32
@@ -963,6 +990,30 @@ mod tests {
         let mut reader = Reader::new(&out);
         assert_eq!(Registry::decode(&mut reader), Ok(registry), "roundtrip");
         assert!(reader.finish().is_ok(), "nothing left");
+    }
+
+    #[test]
+    fn a_split_is_known_before_it_is_recorded() {
+        let registry = Registry::read(&KvState::default()).unwrap();
+        let halves = Shard::first()
+            .split(&Split::new("m", ShardId::new(2), Epoch::ZERO))
+            .unwrap();
+        let [left, right] = [halves.left(), halves.right()].map(placed);
+        let known = |placements: &[&Placement]| {
+            let placements = placements.iter().map(|one| (*one).clone());
+            registry.clone().knowing(placements)
+        };
+        let both = known(&[&left, &right]);
+        let map = both.map(SpaceId::DEFAULT).unwrap();
+        assert_eq!(map.locate(b"z").id(), ShardId::new(2));
+        assert_eq!(both.placement(ShardId::FIRST), Some(&left));
+
+        assert_eq!(known(&[&left]), registry, "one half leaves keys out");
+        assert_eq!(known(&[&right]), registry, "and so does the other");
+        let first = placed(&Shard::first());
+        assert_eq!(both.clone().knowing([first]), both, "it is older");
+        let nowhere = placed(&Shard::whole(SpaceId::new(7), ShardId::new(9)));
+        assert_eq!(known(&[&nowhere]), registry, "a space there is not");
     }
 
     #[test]

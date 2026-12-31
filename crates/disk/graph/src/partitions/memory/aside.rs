@@ -8,7 +8,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 #[cfg(feature = "replica")]
-use oleaph_wal::disk::drop_apart as free;
+use oleaph_wal::drop_apart as free;
 
 /// How many parts are freed where the list is dropped: a few hundred pages
 /// each, so well under a millisecond of them.

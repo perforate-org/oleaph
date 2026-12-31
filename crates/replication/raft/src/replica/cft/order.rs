@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! order = 0 | moment u64 | command   a client's command
-//!       | 1 | members | split        a split of the shard, and the
+//!       | 1 | moment u64 | members | split
+//!                                    a split of the shard, and the
 //!                                    members the new shard starts with
 //!       | 2 | node u64 | peer        where a member is reached
 //!       | 3 | moment u64             how far the leader may answer
@@ -32,8 +33,9 @@ pub(crate) enum Order {
     Command(Proposal),
     /// A split of the shard, a proposal of [`Proposal::split`], with the
     /// members the new shard starts with: those of the log the split is
-    /// in, as its leader appended it.
-    Split(Proposal, Members),
+    /// in, as its leader appended it. Its leader stamped it as it does a
+    /// command: it answered nothing at or past that moment before.
+    Split(Deadline, Proposal, Members),
     /// A member is reached at a peer. A leader orders it before the
     /// change that brings the member in, so every replica of the change
     /// can reach it.
@@ -61,11 +63,12 @@ impl Order {
                 out.push(COMMAND);
                 proposal.body().put(&mut out);
             }
-            Self::Split(proposal, members) => {
+            Self::Split(moment, proposal, members) => {
                 let Body::Split(..) = proposal.body() else {
                     return Err(mismatched());
                 };
                 out.push(SPLIT);
+                out.extend_from_slice(&moment.nanos().to_le_bytes());
                 members.encode(&mut out)?;
                 proposal.body().put(&mut out);
             }
@@ -104,8 +107,9 @@ pub(crate) enum Logged {
     /// A client's command for the keys, and the moment its leader stamped
     /// it with.
     Command(Deadline, Command),
-    /// A split of the shard, and the members the new shard starts with.
-    Split(Split, Members),
+    /// A split of the shard, the moment its leader stamped it with, and
+    /// the members the new shard starts with.
+    Split(Deadline, Split, Members),
     /// A member is reached at a peer.
     Meet(NodeId, Peer),
     /// The leader may answer reads up to a moment past the shard's clock.
@@ -127,8 +131,9 @@ impl Logged {
                 return Ok(Self::Command(moment, Command::decode(reader.rest())?));
             }
             SPLIT => {
+                let moment = Deadline::from_nanos(reader.read()?);
                 let members = Members::decode(&mut reader)?;
-                Self::Split(Split::decode(&mut reader)?, members)
+                Self::Split(moment, Split::decode(&mut reader)?, members)
             }
             MEET => {
                 let id = NodeId::new(reader.read()?);
@@ -194,8 +199,8 @@ mod tests {
                 Logged::Command(Deadline::from_millis(7), put()),
             ),
             (
-                Order::Split(split(), members()),
-                Logged::Split(at_m(), members()),
+                Order::Split(moment, split(), members()),
+                Logged::Split(moment, at_m(), members()),
             ),
             (Order::Meet(third, peer(3)), Logged::Meet(third, peer(3))),
             (Order::Pledge(moment), Logged::Pledge(moment)),
@@ -218,7 +223,8 @@ mod tests {
 
     #[test]
     fn a_proposal_goes_only_in_an_order_of_its_kind() {
-        for order in [Order::Command(split()), Order::Split(command(), members())] {
+        let stamped = Order::Split(Deadline::ZERO, command(), members());
+        for order in [Order::Command(split()), stamped] {
             let refused = order.encode().unwrap_err();
             assert_eq!(
                 refused.kind(),

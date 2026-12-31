@@ -6,11 +6,12 @@
 //! (`specs/settle/settle.qnt`): whoever lags takes the blocks after the one
 //! before until then.
 
+use std::collections::BTreeMap;
 use std::io;
 
 use crate::checkpoint::{ChunkHash, Height};
 use crate::dag::Message;
-use crate::replica::{Depot, Ledger, Snapshot, Whole};
+use crate::replica::{Birth, Births, Depot, Ledger, Snapshot, Whole};
 
 mod attesting;
 mod lending;
@@ -48,14 +49,26 @@ impl Offered {
     }
 }
 
+/// How many states a member that comes to a checkpoint leaves still to be
+/// written. A state takes as long as what changed, but for one that writes
+/// every key anew, or that waits for a shard split off, which take the longer
+/// the larger the shard is: the member is not to wait for one of those. What it
+/// goes by meanwhile it keeps in memory, so it cannot go on so for ever.
+const BEHIND: usize = 3;
+
 /// The states of its ledger a member keeps.
 #[derive(Debug)]
 pub(super) struct Archive {
     depot: Depot,
     /// The one of them the member settled on.
     offered: Option<Offered>,
-    /// What shows one to others that it did not settle on yet.
-    word: Option<Word>,
+    /// What shows those to others that it did not settle on yet.
+    words: BTreeMap<Height, Message>,
+    /// The shards split off that may not be on disk yet: a state after them
+    /// is only once they are.
+    births: Births,
+    /// How many states it leaves still to be written at a checkpoint.
+    behind: usize,
 }
 
 impl Archive {
@@ -66,8 +79,15 @@ impl Archive {
         Self {
             depot,
             offered,
-            word: None,
+            words: BTreeMap::new(),
+            births: Births::default(),
+            behind: BEHIND,
         }
+    }
+
+    /// Has it wait at each checkpoint until the states before are written.
+    pub(super) const fn wait(&mut self) {
+        self.behind = 0;
     }
 
     /// Where they are.
@@ -97,30 +117,34 @@ impl Archive {
         word: Option<Word>,
         ledger: &mut Ledger,
     ) -> io::Result<Option<Height>> {
-        self.word = word.or_else(|| self.word.take());
+        self.words.extend(word);
         self.settle_shown(ledger)
     }
 
-    /// Waits for the state that is being written, if one is, and settles on
-    /// the newest it has if it learned what shows that to others. Returns
-    /// the height that state was kept at.
+    /// Learns of the states that are written by now, waiting for them only while
+    /// too many are not, and settles on the newest it has if it learned what
+    /// shows that to others. Returns the height that state was kept at.
     ///
     /// # Errors
     ///
     /// When the state cannot be written, or as [`Archive::settle`].
     pub(super) fn saved(&mut self, ledger: &mut Ledger) -> io::Result<Option<Height>> {
-        if let Some(shelved) = self.depot.finish()? {
+        let mut settled = None;
+        while let Some(shelved) = self.depot.written(self.behind)? {
             ledger.shelved(&shelved);
             self.clear(ledger)?;
+            settled = self.settle_shown(ledger)?.or(settled);
         }
-        self.settle_shown(ledger)
+        Ok(self.settle_shown(ledger)?.or(settled))
     }
 
     fn settle_shown(&mut self, ledger: &mut Ledger) -> io::Result<Option<Height>> {
         let Some(height) = self.depot.unsettled() else {
             return Ok(None);
         };
-        let Some((_, shown)) = self.word.take_if(|(of, _)| *of == height) else {
+        // Those before are of no use anymore.
+        self.words = self.words.split_off(&height);
+        let Some(shown) = self.words.remove(&height) else {
             return Ok(None);
         };
         self.settle(shown, ledger)?;
@@ -132,10 +156,16 @@ impl Archive {
     /// # Errors
     ///
     /// When `shown` cannot be written, or a state before not deleted.
-    pub(super) fn settle(&mut self, shown: Message, ledger: &mut Ledger) -> io::Result<()> {
+    fn settle(&mut self, shown: Message, ledger: &mut Ledger) -> io::Result<()> {
         self.depot.settle(&written(&shown)?)?;
         self.offered = Offered::by(&self.depot, shown);
         self.clear(ledger)
+    }
+
+    /// Has each state from now on wait for `birth`, a shard just split off, and
+    /// keeps the files that goes by.
+    pub(super) fn bears(&mut self, birth: Birth) {
+        self.births.add(birth);
     }
 
     /// Keeps `snapshot`, the state of the ledger at a checkpoint, behind.
@@ -144,7 +174,7 @@ impl Archive {
     ///
     /// When it cannot start to be written.
     pub(super) fn keep(&mut self, snapshot: Snapshot) -> io::Result<()> {
-        self.depot.keep(snapshot)
+        self.depot.keep(snapshot.after(self.births.clone()))
     }
 
     /// Keeps `snapshot`, the state `ledger` is at, on disk once it returns,
@@ -152,7 +182,7 @@ impl Archive {
     ///
     /// # Errors
     ///
-    /// When it cannot be written.
+    /// When it cannot be written, or a shard split off is not on disk.
     pub(super) fn take(
         &mut self,
         snapshot: Snapshot,
@@ -160,8 +190,11 @@ impl Archive {
         ledger: &mut Ledger,
     ) -> io::Result<()> {
         let shown = shown.map(written).transpose()?;
-        let shelved = self.depot.take(snapshot, shown.as_deref())?;
-        ledger.shelved(&shelved);
+        let snapshot = snapshot.after(self.births.clone());
+        self.depot.take(snapshot, shown.as_deref())?;
+        while let Some(shelved) = self.depot.written(0)? {
+            ledger.shelved(&shelved);
+        }
         self.clear(ledger)
     }
 
@@ -183,9 +216,13 @@ impl Archive {
         Ok(())
     }
 
-    /// Lets go of the files that neither `ledger` nor a state needs anymore.
-    fn clear(&self, ledger: &mut Ledger) -> io::Result<()> {
-        ledger.clear(&self.depot.shelves())
+    /// Lets go of the files that neither `ledger` nor a state needs anymore:
+    /// of none while a shard split off may go by some.
+    fn clear(&mut self, ledger: &mut Ledger) -> io::Result<()> {
+        if !self.births.are_over() {
+            return Ok(());
+        }
+        ledger.clear(&self.depot.shelves()?)
     }
 }
 

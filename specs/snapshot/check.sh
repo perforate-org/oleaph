@@ -11,8 +11,10 @@ if runs mutants; then
   step "typecheck"
   quint typecheck "$spec"
 
-  step "scenarios of two"
-  quint test "${backend[@]}" --main two "$spec"
+  for instance in two halves; do
+    step "scenarios of $instance"
+    quint test "${backend[@]}" --main "$instance" "$spec"
+  done
 
   mutants=(
     "a closed clock past a prepared part|s/closed\(s: str\): int = \{\n    val held = shards.get\(s\)\n/closed(s: str): int = {\n    val held = { ...shards.get(s), prepared: Map() }\n/"
@@ -24,15 +26,16 @@ if runs mutants; then
     "a leader that forgets what it answered|s/int = later\(held.clock, held.answered \+ 1\)/int = held.clock/"
     "a command at the moment a leader answered|s/held.answered \+ 1\)/held.answered)/"
     "a leader that knows nothing of the one before|s/answered: held.ceiling \}/answered: 0 }/"
+    "a half that knows nothing of what was answered|s/clock: present\(from\), //"
     "a leader that answers past a prepared part|s/least, t\) =>\n      if \(held.prepared.get\(t\) < least\) held.prepared.get\(t\) else least\)\n    later/least, _) => least)\n    later/"
     "a restore that leaves the parts it finds prepared|s/settled.fold\(end.by, \(_, t\) => t\)/end.by/"
     "a restore cut at a commit's moment, whatever the clock|s/select\(a => a.then <= asked\)/select(a => a.at < asked)/"
   )
-  check_mutants "$spec" two
+  check_mutants "$spec" two halves
 fi
 
 if runs simulate; then
-  simulate "$spec" two
+  simulate "$spec" two halves
 
   # Witnesses: each state worth checking is reached at random.
   for witness in sawALateCommit sawThePast settledAPart answeredAhead; do
@@ -43,9 +46,18 @@ if runs simulate; then
       exit 1
     fi
   done
+
+  step "simulation of halves reaches: not startedBelowTheCeiling"
+  if quint run "${backend[@]}" --main halves --invariant startedBelowTheCeiling \
+    --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then
+    echo "no run reached it"
+    exit 1
+  fi
 fi
 
 if runs verify; then
-  step "model checking of two: safety in every run of $depth steps"
-  quint verify --main two --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
+  for instance in two halves; do
+    step "model checking of $instance: safety in every run of $depth steps"
+    quint verify --main "$instance" --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
+  done
 fi

@@ -109,7 +109,6 @@ pub use query::statement::{Hop, Misread, Missing, Statement, Way};
 pub use query::system::tell;
 pub use query::writer::{Ran, Writer};
 pub use query::{Found, Query};
-pub use run::Broken;
 pub use run::batch::Effort;
 pub use run::change::adapt::{Adapted, Part, adapt, ends_from};
 pub use run::change::fill::{fill, fill_edges, numbered_edges, places};
@@ -124,6 +123,7 @@ pub use run::graph::{
     Among, Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, Population,
     RecordOf, Scored, Scoring, Untellable,
 };
+pub use run::{Broken, apart};
 pub use spread::Parted;
 pub use spread::apart::Apart;
 pub use spread::carried::Carried;

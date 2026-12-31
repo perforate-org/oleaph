@@ -66,9 +66,9 @@ impl Kept {
             self.depot.wait();
         }
         if self.ledger.falls() {
-            if let Some(written) = self.depot.finish().unwrap() {
+            if let Some(written) = self.depot.written(0).unwrap() {
                 self.ledger.shelved(&written);
-                self.ledger.clear(&self.depot.shelves()).unwrap();
+                self.ledger.clear(&self.depot.shelves().unwrap()).unwrap();
             }
             let annals = Annals::default();
             let snapshot = self.ledger.checkpoint_from(&annals, b"").unwrap();
