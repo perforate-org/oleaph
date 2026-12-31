@@ -8,6 +8,8 @@ cd "$(dirname "$0")"
 spec=raft.qnt
 # Each takes minutes: CI gives it a job of its own (specs/parts.sh).
 own_jobs="mutants simulate"
+# The mutants take half an hour on a slow CI runner, which is all a job has.
+mutants_shards=3
 
 if runs mutants; then
   step "typecheck"
