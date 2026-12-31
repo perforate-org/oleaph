@@ -24,6 +24,7 @@ use oleaph_graph::{AnyProperty, Bounds, Change, EdgeIntent, EdgeValue, Ends, Glo
 
 use super::columns::{Cell, Columns, Fixed, Laying, decode_column, encode_column};
 use super::mark::Mark;
+use super::numbers::Form;
 
 /// How many bytes the number of an edge has at most.
 const WIDEST: u8 = 8;
@@ -356,6 +357,21 @@ pub enum Bond {
 }
 
 impl Bond {
+    /// The edge between `ends` that carries `value`, as its label says.
+    #[must_use]
+    pub fn of(ends: Ends, value: Option<EdgeValue>) -> Self {
+        let Some(value) = value else {
+            return Self::Bare(ends);
+        };
+        match Form::of(ends.label()) {
+            Some(Form::Numbered) => value.read().map_or(Self::Valued(ends, value), |number| {
+                Self::Numbered(Numbered { ends, number })
+            }),
+            Some(Form::Packed) if Self::carried(&value).is_some() => Self::Packed(ends, value),
+            _ => Self::Valued(ends, value),
+        }
+    }
+
     /// The number that an edge carries as `value`.
     pub(crate) fn carried(value: &EdgeValue) -> Option<u64> {
         let mut bytes = [0; 8];

@@ -52,7 +52,7 @@ use crate::command::body::{Access, Digest, Release, Writing};
 use crate::command::call::{Call, Duty, Language};
 use crate::command::install::{
     Allowance, Config, Curb, DaemonName, Daemons, Debut, Destinations, Editions, Grants, Install,
-    Pauses, Pausing, Readings, Reads, Revision, Searchable, Settings, Start, Writers,
+    Pauses, Pausing, Readings, Reads, Recording, Revision, Searchable, Settings, Start, Writers,
 };
 use crate::command::outcall::cause::{Cause, Once};
 use crate::command::outcall::heard::Heard;
@@ -505,6 +505,11 @@ impl Procedures {
         self.settings.searchable()
     }
 
+    /// Whether the shard's replicas keep what each write changed.
+    pub(crate) const fn recording(&self) -> Recording {
+        self.settings.recording()
+    }
+
     /// Who may write the shard's keys.
     pub(crate) const fn writers(&self) -> Writers {
         self.settings.writers()
@@ -736,6 +741,7 @@ impl Procedures {
             | Install::Destinations(_)
             | Install::Daemons(_)
             | Install::Searchable(_)
+            | Install::Recording(_)
             | Install::Grants { .. }
             | Install::Config { .. }
             | Install::Curb { .. }
@@ -838,7 +844,8 @@ impl Procedures {
             | Install::Bodies(_)
             | Install::Destinations(_)
             | Install::Daemons(_)
-            | Install::Searchable(_)) => self.settings.set(setting),
+            | Install::Searchable(_)
+            | Install::Recording(_)) => self.settings.set(setting),
         }
     }
 

@@ -81,5 +81,8 @@ func main() {
 		time.Sleep(time.Hour)
 		fmt.Fprint(w, before.UnixMilli(), " ", time.Since(before) >= time.Hour)
 	})
+	http.HandleFunc("POST /kept/{key}", keep)
+	http.HandleFunc("GET /kept/{key}", kept)
+	http.HandleFunc("GET /work", work)
 	oleaph.Serve(http.DefaultServeMux)
 }

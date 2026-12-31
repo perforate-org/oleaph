@@ -23,8 +23,8 @@ mod tracts;
 
 use crate::change::Change;
 use crate::change::intents::EdgeIntents;
-use crate::found::Fans;
-use crate::found::Finding;
+use crate::change::row::Row;
+use crate::found::{Fans, Finding, Found};
 use crate::id::{Ends, GlobalVertexId, Tract, Vgp};
 use crate::intent::{Act, Carried, EdgeIntent, Pick, Unfit};
 use crate::partitions::chunks::{Arriving, Assembly};
@@ -279,6 +279,19 @@ impl<M: Memory + Default + Clone> Partitions<M> {
     /// that is not a live node.
     pub fn apply(&mut self, change: &Change) -> Result<Applied, Error> {
         self.make(change).map(|effect| effect.applied())
+    }
+
+    /// All that it has at `vertex` but its edges: `None` when there is no such
+    /// vertex here.
+    #[must_use]
+    pub fn row(&self, vertex: GlobalVertexId) -> Option<Row> {
+        let Found::Labels(labels) = self.read(&GraphRead::Labels(vertex)).ok()? else {
+            return None;
+        };
+        let Found::Properties(values) = self.read(&GraphRead::Properties(vertex)).ok()? else {
+            return None;
+        };
+        Some(Row::new(vertex, labels, values))
     }
 
     /// Applies `change` as [`Self::apply`] does, and says what it did in

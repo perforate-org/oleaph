@@ -113,6 +113,8 @@
 //! searchable <name> text|reranked|judged|none
 //!                          have the space's replicas index the text of its values for search, or not (the default);
 //!                          `reranked` and `judged` also say how a search ranks unless it says so itself
+//! changes <name> kept|none  have the space's replicas keep what each write changes, for a day or 1 GiB on each, for
+//!                          `oleaph changes` to read, or not (the default)
 //! search <name> <query…>  the passages of the space that best match the query, as this node indexed them, or the
 //!                          shards' leaders did unless it holds them all
 //! gql <name> <statement…>  what the space's graph answers to the statement, in JSON: this is how an operator makes the
@@ -450,7 +452,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | protection <name> checksummed|signed|signed-ed25519 \
                     | install <name> <app> <file> | try <name> <app> <file> | config <name> <app> <file>|none | switch <name> <app> <version> | rollback <name> <app> | versions <name> <app> | uninstall <name> <app> | rollout <name> <app> [begin <version> [<plan>]|next|hold|resume|abort] | history <name> <app> | migrations <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none | pause <name> <app> [<METHOD>] [<path>] for <time> | unpause <name> <app> [<METHOD>] [<path>] | pauses <name> <app> \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
-                    | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | statements <name> [<option>…] | apps | logs <name> <app> [<option>…] | logs @node [<option>…] | errors <name> <app> | pages <name> <app> \
+                    | searchable <name> text|reranked|judged|none | changes <name> kept|none | search <name> <query…> | gql <name> <statement…> | statements <name> [<option>…] | apps | logs <name> <app> [<option>…] | logs @node [<option>…] | errors <name> <app> | pages <name> <app> \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | senders | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> | forfeit <shard> \
@@ -1578,6 +1580,14 @@ mod tests {
             ))
         );
         assert_eq!(Command::parse("searchable games yes"), None);
+        assert_eq!(
+            Command::parse("changes games kept"),
+            Some(changes(
+                "games".parse().unwrap(),
+                Installation::Recording(oleaph_storage::Recording::Changes)
+            ))
+        );
+        assert_eq!(Command::parse("changes games yes"), None);
         assert_eq!(
             Command::parse("search games green  tea"),
             Some(Command::Search(
