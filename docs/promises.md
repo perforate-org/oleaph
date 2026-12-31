@@ -588,6 +588,9 @@ below are covered so far.
 | `SCAN` and `KEYS` show only keys that were written through Redis. | Test: [`keys_written_other_ways_are_no_redis_keys`](../crates/access/doors/resp/src/connection/tests.rs) |
 | If the sum would leave the bounds, nothing is written and the answer is nil. | Test: [`an_add_within_bounds_spends_only_what_is_there`](../crates/access/doors/resp/src/connection/tests.rs) |
 | Inside `MULTI`, a sum out of bounds fails the whole `EXEC`. | Test: [`an_add_out_of_bounds_fails_the_whole_transaction`](../crates/access/doors/resp/src/connection/tests.rs) |
+| Whenever a key that it read may hold another value, it is sent `invalidate` with the name of the key. | Model: [`wrongIsTold`](../specs/live/mind.qnt); Test: [`a_redis_client_hears_once_that_what_it_read_changed`](../crates/node/tests/console/doors/redis.rs) |
+| It hears so once, until it reads the key again. | Test: [`whoever_read_a_key_hears_once_that_it_changed`](../crates/access/doors/resp/src/connection/tests/tracking.rs) |
+| the end of its lifetime | Test: [`a_key_that_runs_out_is_told_of`](../crates/access/doors/resp/src/connection/tests/tracking.rs) |
 | For a key that another node leads it answers `MOVED <slot> <addr>` | Test: [`a_key_of_another_gateway_s_slot_is_moved`](../crates/access/doors/resp/src/connection/tests/cluster.rs); Test: [`a_gateway_sends_a_client_to_the_slot_s_leader`](../crates/access/doors/resp/src/keyspace/cluster/tests.rs) |
 | If the leader serves no Redis, the node that was asked passes the command on. | Test: [`slots_without_a_leader_with_a_gateway_are_the_gateway_s_own`](../crates/access/doors/resp/src/keyspace/cluster/tests.rs) |
 

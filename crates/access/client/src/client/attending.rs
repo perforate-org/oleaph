@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 use super::agree::{self, Asks};
 use super::anchor::Anchor;
 use super::tenant::{Home, Lodges, Lodging, Sight};
-use crate::remote::{Call, Findings, Live, Reply, Request, What};
+use crate::remote::{Call, Findings, Live, Reply, Request, Sight as Seen, Told, What};
 use crate::shards::Shards;
 use crate::shards::limits::{CALL_TIMEOUT, whole};
 use crate::shards::time::Time;
@@ -43,6 +43,10 @@ pub(super) trait Seats: Asks + Lodges + Sync {
     /// The version that `shard` is known to have reached, a shard of a committee:
     /// what a member tells may be older.
     fn floor(&self, shard: ShardId) -> Version;
+
+    /// Notes that `shard` reached `at`: what is read of it from now on is of
+    /// that at least.
+    fn raise(&self, shard: ShardId, at: Version);
 
     /// The shard `own` as a space is routed by it that shares its shard, and
     /// where that is; `None` when it is no such shard.
@@ -177,10 +181,34 @@ async fn attended(
     };
     let committee = seated(client, shard).await?;
     let attended = each_chance(client, committee, (shard, asked), read).await?;
-    if let Attended::Unwatched(reply) = &attended {
-        client.learns(shard, reply).await;
+    match &attended {
+        Attended::Unwatched(reply) => client.learns(shard, reply).await,
+        // One of them is honest: what it watches changed no later than that.
+        Attended::By(told) => {
+            if let Some(at) = told.first().and_then(|(_, told)| minded(told)) {
+                client.raise(shard, at);
+            }
+        }
     }
     Some(attended)
+}
+
+/// The version from which on `told` tells of the changes of what somebody
+/// minds.
+fn minded(told: &Told) -> Option<Version> {
+    let What::Kept(kept) = told.what() else {
+        return None;
+    };
+    let Findings::Sights(sights) = &kept.findings else {
+        return None;
+    };
+    let versions = sights.iter().filter_map(|sight| {
+        let Seen::Minded(at) = sight else {
+            return None;
+        };
+        Some(*at)
+    });
+    versions.max()
 }
 
 /// What the replica `id` alone says that `live` comes to on `shard`, if it

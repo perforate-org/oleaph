@@ -858,6 +858,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
             }
             Look::Value(key) | Look::Start(key) => self.direct.locate(self.space, key),
             Look::Sweep(window) => self.direct.locate(self.space, window.span().start()),
+            Look::Mind(mind) => self.direct.locate(self.space, mind.span().start()),
             Look::Rows(_) | Look::Walk(_) | Look::Common(_) | Look::Query(_) => Err(unfit()),
         }
     }

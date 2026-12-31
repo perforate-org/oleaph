@@ -42,6 +42,7 @@ use oleaph_doors::listening::Relay;
 use oleaph_edge::Entrance;
 use oleaph_http::{Channels, Door, Handed, Live, Views};
 use oleaph_join::resolve;
+use oleaph_live::Tidings;
 use oleaph_logs::RequestId;
 use oleaph_meta::Gateway as Served;
 use oleaph_meta::{Assurance, SpaceName};
@@ -257,12 +258,13 @@ pub async fn redis(gateway: &Gateway) -> Result<(), NodeError> {
     let mut out = tokio::io::stdout();
     out.write_all(ready.as_bytes()).await?;
     out.flush().await?;
-    serve(
-        listener,
-        Arc::new(Databases::new(OneSpace::new(client, space))),
-        Arc::default(),
-    )
-    .await;
+    let client = Arc::new(client);
+    let tidings = Arc::new(Tidings::new(Arc::clone(&client))?);
+    let keys = OneSpace::new(client, space).told_by(Arc::clone(&tidings));
+    tokio::select! {
+        () = serve(listener, Arc::new(Databases::new(keys)), Arc::default()) => {}
+        () = tidings.listen() => {}
+    }
     Ok(())
 }
 
@@ -936,8 +938,10 @@ async fn inside(
     let topology = clustering
         .as_ref()
         .map(|clustering| Arc::new(Topology::new(clustering.look(&client, space))));
+    let tidings = Arc::new(Tidings::new(Arc::clone(&client))?);
     let of = |id| {
         let keys = OneSpace::new(Arc::clone(&client), id);
+        let keys = keys.told_by(Arc::clone(&tidings));
         keys.counted(Arc::clone(&statements))
     };
     let keys = of(space);
@@ -963,6 +967,7 @@ async fn inside(
     tokio::select! {
         () = serve(listener, Arc::new(databases), server) => {}
         () = look => {}
+        () = tidings.listen() => {}
     }
     Ok(())
 }

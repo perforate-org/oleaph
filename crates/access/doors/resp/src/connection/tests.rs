@@ -51,6 +51,7 @@ mod hash;
 mod list;
 mod select;
 mod sorted;
+mod tracking;
 mod unsorted;
 
 #[test]

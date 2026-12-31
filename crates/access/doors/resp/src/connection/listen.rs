@@ -23,6 +23,16 @@ impl Listens {
         self.channels.len().saturating_add(self.patterns.len())
     }
 
+    /// Can hear from now on: where.
+    pub(super) fn open(&mut self) -> &Inbox<Said> {
+        &self.heard.get_or_insert_with(Ears::new).0
+    }
+
+    /// Where it hears, if it can.
+    pub(super) fn inbox(&self) -> Option<&Inbox<Said>> {
+        self.heard.as_ref().map(|(inbox, _)| inbox)
+    }
+
     /// Listens on `names`, as connection `id` of `hub`: a reply for each,
     /// with how many it then listens on.
     pub(super) fn subscribe(
@@ -31,7 +41,7 @@ impl Listens {
         listened: Listened,
         names: Vec<Vec<u8>>,
     ) -> Reply {
-        let inbox = self.heard.get_or_insert_with(Ears::new).0.clone();
+        let inbox = self.open().clone();
         let mut replies = Vec::with_capacity(names.len());
         for name in names {
             let held = match listened {
@@ -131,6 +141,10 @@ fn pushed(heard: Heard<Said>) -> Option<Reply> {
             Reply::Bulk(pattern.to_vec()),
             Reply::Bulk(channel.to_vec()),
             Reply::Bulk(message.to_vec()),
+        ])),
+        Heard::Message(Said::Stale(name)) => Some(Reply::Push(vec![
+            Reply::text("invalidate"),
+            Reply::Array(vec![Reply::Bulk(name.to_vec())]),
         ])),
         Heard::Cut => None,
     }

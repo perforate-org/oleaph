@@ -347,6 +347,7 @@ fn a_value_that_expired_costs_its_space_nothing_more() {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let (mut gateway, addr) = redis(&args, "shop");
     talk(&addr, "SET lasts v\r\n", "+OK\r\n");
+    crate::redis::hears_at_once(&addr);
     let held = || {
         let (told, balance) = lodge(&["balance", "shop"]);
         assert!(told, "{balance}");

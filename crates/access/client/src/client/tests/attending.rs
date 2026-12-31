@@ -3,12 +3,14 @@
 use std::collections::BTreeSet;
 
 use oleaph_consensus::NodeId;
-use oleaph_storage::{Abort, Barred, Deadline, Outcome, Version};
+use oleaph_storage::{Abort, Barred, Deadline, End, Outcome, Span, Version};
 use oleaph_watches::{Heard, Holder, Number, Placed, Reign};
 
 use super::{Node, Nodes, Stopped, committee, ledger, node, ready};
 use crate::client::Client;
-use crate::remote::{Applied, Changes, Findings, Heed, Kept, Live, Read, Reply, Told, What};
+use crate::remote::{
+    Applied, AsOf, Changes, Findings, Heed, Kept, Live, Look, Mind, Read, Reply, Sight, Told, What,
+};
 use crate::shards::Shards as _;
 use crate::shards::voices::{Attended, Trusting, Voice};
 
@@ -116,6 +118,27 @@ fn a_node_that_is_believed_alone_tells_of_changes_alone() {
     );
     let unable = committee(&[(2, Node::says(Reply::NoReplica))]).beside(NodeId::new(2));
     assert_eq!(attended(&unable, Trusting::Beside), None);
+}
+
+#[test]
+fn nothing_older_is_read_than_what_is_minded() {
+    let minded = |id: u8| {
+        let sights = vec![Sight::Minded(Version::new(7))];
+        let kept = Kept::new(Placed::Watching, None, Findings::Sights(sights));
+        let told = Told::new(Reign::new(id.into()), What::Kept(kept));
+        (id, Node::says(Reply::Told(Box::new(told))))
+    };
+    let client = committee(&[1, 2, 3, 4].map(minded));
+    let span = Span::new("a", End::Before("b".into())).unwrap();
+    let looks = vec![Look::Mind(Mind::new(span, Vec::new()))];
+    let read = Read::Looks(AsOf::new(Deadline::ZERO, looks));
+    let live = Live::read(Holder::new(7), Number::new(1), read);
+    let shard = ledger().id();
+    assert_eq!(client.provers.lock().floor(shard), Version::new(0));
+    let nobody = BTreeSet::new();
+    let told = ready(client.attend(shard, live, Trusting::Shard(&nobody))).flatten();
+    assert!(matches!(told, Some(Attended::By(_))), "{told:?}");
+    assert_eq!(client.provers.lock().floor(shard), Version::new(7));
 }
 
 /// What the member 1, which knows the shard as of `version`, is taken to have told

@@ -2,6 +2,7 @@
 //! and how often its questions run for that.
 
 mod once;
+mod tidings;
 
 use std::pin::pin;
 use std::sync::Arc;

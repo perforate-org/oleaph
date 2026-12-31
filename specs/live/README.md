@@ -17,6 +17,11 @@ On a `bft` shard, any member may lie, so no leader is believed alone. The node t
 A page that a node [keeps](../pages/README.md) while nothing that it read changes is asked for again
 each time somebody comes to see it. [`once.qnt`](once.qnt) is a model of that question.
 
+A Redis client that [keeps copies](../../docs/redis.md#copies-that-a-client-keeps) of what it read
+is told once when one may be wrong. [`mind.qnt`](mind.qnt) is a model of that. The node's part is
+[`tidings`](../../crates/access/client/live/src/tidings.rs) and the door's is
+[`tracking`](../../crates/access/doors/resp/src/connection/tracking.rs).
+
 ## What it checks
 
 | Invariant | Meaning |
@@ -39,6 +44,12 @@ And of `once.qnt`:
 | Invariant | Meaning |
 | --- | --- |
 | `current` | a page that is shown lacks nothing that was answered before its visitor came |
+
+And of `mind.qnt`:
+
+| Invariant | Meaning |
+| --- | --- |
+| `wrongIsTold` | whoever keeps a wrong copy is told, or the node is still to learn of the change |
 
 ## Rules behind this
 
@@ -70,4 +81,5 @@ And of `once.qnt`:
 
 There are two shards, three keys, four transactions and two queries. A query reads other keys
 depending on what the first ones hold. `once.qnt` has two shards, two keys, four transactions, one
-page and one visitor at a time.
+page and one visitor at a time. `mind.qnt` has one key, two clients and one change of leader. A key
+that expires there is one that is written.

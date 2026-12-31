@@ -204,11 +204,16 @@ impl<R: Reach, T: Time> Seats for Client<R, T> {
     }
 
     async fn learns(&self, shard: ShardId, reply: &Reply) {
-        self.heard(shard, reply).await;
+        self.provers.lock().saw(shard, reply);
+        self.heard(reply).await;
     }
 
     fn floor(&self, shard: ShardId) -> Version {
         self.provers.lock().floor(shard)
+    }
+
+    fn raise(&self, shard: ShardId, at: Version) {
+        self.provers.lock().reach(shard, at);
     }
 
     fn lodged(&self, own: ShardId) -> Option<(Shard, Home, Sight)> {

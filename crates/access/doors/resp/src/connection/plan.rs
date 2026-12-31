@@ -13,10 +13,10 @@ mod sorted;
 mod unsorted;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_shard::ShardId;
-use oleaph_storage::{Answer as Said, Deadline, Lifetime, Members, Op, WriteBatch};
+use oleaph_storage::{Answer as Said, Deadline, Lifetime, Members, Op, WriteBatch, group};
 
 pub(super) use self::hash::Fielded;
 use self::list::Listed;
@@ -282,6 +282,16 @@ impl Plan {
             How::Read(keys) => Box::new(keys.iter().map(Vec::as_slice)),
             How::Run(ops) => Box::new(ops.iter().map(Op::key)),
         }
+    }
+
+    /// The names of the Redis keys it reads, if it writes nothing.
+    pub(super) fn read_names(&self) -> BTreeSet<Vec<u8>> {
+        let only_reads = match &self.how {
+            How::Read(_) => true,
+            How::Run(ops) => ops.iter().all(Op::only_reads),
+        };
+        let keys = self.keys().filter(|_| only_reads);
+        keys.filter_map(|key| Some(group::split(key)?.0)).collect()
     }
 
     /// How many values or answers it takes.

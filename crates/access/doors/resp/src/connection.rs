@@ -14,6 +14,7 @@ mod listen;
 mod local;
 mod plan;
 mod settle;
+mod tracking;
 
 pub use self::local::Local;
 use futures_util::future::join_all;
@@ -27,9 +28,10 @@ use parking_lot::Mutex;
 use self::hub::Hub;
 use self::listen::Listens;
 use self::plan::{Alone, Plan, Read};
+use self::tracking::{Tracking, Tracks};
 use crate::command::{
     Ask, Blocking, Catalog, Channel, Combine, Command, Control, Eval, Gathered, List, Many, Multi,
-    Reading, Taking, Told, Whole,
+    Reading, Taking, Told, Tracked, Whole,
 };
 use crate::keyspace::Keyspace;
 use crate::part;
@@ -55,6 +57,8 @@ const MOST_ROW: usize = 256;
 struct Row {
     plans: Vec<Plan>,
     reads: Vec<Read>,
+    /// The names of what the client keeps of what they read.
+    kept: Vec<Vec<u8>>,
 }
 
 /// The version of Redis this server answers as, for clients that choose
@@ -70,6 +74,7 @@ const MOST_HEARD: usize = 64 << 10;
 pub struct Server {
     cursors: Cursors,
     hub: Hub,
+    tracking: Tracking,
     scripts: eval::Scripts,
     relay: Option<Arc<dyn Relay>>,
 }
@@ -113,8 +118,9 @@ impl Server {
     }
 
     /// Stops connection `id`, which listens on `listens`, listening on
-    /// anything.
+    /// anything, and being told of what it read.
     fn quiet(&self, listens: &mut Listens, id: u64) {
+        self.tracking.forget(id);
         listens.quiet(&self.hub, id);
     }
 
@@ -227,6 +233,8 @@ pub struct Connection<'server, K> {
     watched: Option<Watched>,
     /// The channels and patterns it listens on.
     listens: Listens,
+    /// Whether it is told of changes of what it reads.
+    tracks: Tracks,
 }
 
 /// The keyspaces `SELECT` chooses among: database 0, which every client
@@ -435,6 +443,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             queued: None,
             watched: None,
             listens: Listens::default(),
+            tracks: Tracks::Off,
         }
     }
 
@@ -516,6 +525,9 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             self.run_row(row, replies).await;
             let (reply, after) = self.in_multi(command).await;
             replies.push((reply, after));
+            if self.queued.is_none() {
+                self.tracks = self.tracks.after();
+            }
             return after;
         }
         let command = match self.heed(command) {
@@ -526,12 +538,21 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 return After::Open;
             }
         };
+        let tracks = self.tracks;
+        // What `CLIENT CACHING` said holds for a whole transaction, and
+        // `CLIENT` asks about it.
+        if !matches!(&command, Ok(command) if command.leaves_caching()) {
+            self.tracks = tracks.after();
+        }
         match command.map(Plan::of) {
             Ok(Ok(plan)) => {
-                self.take(plan, row, replies).await;
+                self.take(plan, tracks, row, replies).await;
                 After::Open
             }
             Ok(Err(Alone::Read(read))) => {
+                if tracks.has_next() {
+                    row.kept.extend(read.names().map(<[u8]>::to_vec));
+                }
                 row.reads.push(read);
                 After::Open
             }
@@ -542,6 +563,11 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             }
             Ok(Err(alone)) => {
                 self.run_row(row, replies).await;
+                if let Alone::Eval(eval) = &alone
+                    && tracks.has_next()
+                {
+                    self.keep(eval.keys().to_vec()).await;
+                }
                 let (reply, after) = self.alone(alone).await;
                 replies.push((reply, after));
                 after
@@ -551,7 +577,13 @@ impl<'server, K: Keyspace> Connection<'server, K> {
 
     /// Adds `plan` to `row`, once the reads before it ran, or refuses it
     /// once the row ran when its keys lie elsewhere.
-    async fn take(&self, plan: Plan, row: &mut Row, replies: &mut Vec<(Reply, After)>) {
+    async fn take(
+        &self,
+        plan: Plan,
+        tracks: Tracks,
+        row: &mut Row,
+        replies: &mut Vec<(Reply, After)>,
+    ) {
         if let Err(refusal) = self.routed(plan.keys()) {
             self.run_row(row, replies).await;
             replies.push((Reply::from(refusal), After::Open));
@@ -560,23 +592,35 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         if !row.reads.is_empty() {
             self.run_row(row, replies).await;
         }
-        self.queue(&mut row.plans, plan, replies).await;
+        let width: usize = row.plans.iter().map(Plan::width).sum();
+        if width.saturating_add(plan.width()) > MOST_ROW {
+            self.run_row(row, replies).await;
+        }
+        if tracks.has_next() {
+            row.kept.extend(plan.read_names());
+        }
+        row.plans.push(plan);
     }
 
-    /// Adds `plan` to `plans`, running them first if they would grow past
-    /// [`MOST_ROW`].
-    async fn queue(&self, plans: &mut Vec<Plan>, plan: Plan, replies: &mut Vec<(Reply, After)>) {
-        let width: usize = plans.iter().map(Plan::width).sum();
-        if width.saturating_add(plan.width()) > MOST_ROW {
-            self.run_plans(plans, replies).await;
+    /// Has the client told once any of `names`, which it is about to read
+    /// and keep, changes.
+    async fn keep(&self, names: Vec<Vec<u8>>) {
+        if let Some(inbox) = self.listens.inbox()
+            && !names.is_empty()
+        {
+            let place = (self.database, self.keyspace);
+            self.server
+                .tracking
+                .read((self.id, inbox), place, names)
+                .await;
         }
-        plans.push(plan);
     }
 
     /// Runs the commands of `row`, emptying it, and adds their replies to
     /// `replies`: its plans together, then its reads at once, at most
     /// [`MOST_ROW`] at a time.
     async fn run_row(&self, row: &mut Row, replies: &mut Vec<(Reply, After)>) {
+        self.keep(std::mem::take(&mut row.kept)).await;
         self.run_plans(&mut row.plans, replies).await;
         for reads in std::mem::take(&mut row.reads).chunks(MOST_ROW) {
             let answered = join_all(reads.iter().map(|read| self.read(read.clone()))).await;
@@ -773,6 +817,10 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         // everything as of one moment.
         if plans.is_empty() && watched.is_none() {
             return Reply::Array(Vec::new());
+        }
+        if self.tracks.has_next() {
+            let names = plans.iter().flat_map(Plan::read_names).collect();
+            self.keep(names).await;
         }
         let script = plans
             .iter()
@@ -979,7 +1027,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Control::Ping(Some(message)) | Control::Echo(message) => Reply::Bulk(message),
             Control::Hello { protocol, name } => {
                 if let Some(protocol) = protocol {
-                    self.protocol = protocol;
+                    self.speak(protocol);
                 }
                 if name.is_some() {
                     self.name = name;
@@ -989,6 +1037,20 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Control::Auth => Refusal::Password.into(),
             Control::Select(number) => self.select(number).map_or_else(Reply::from, |()| Reply::OK),
             Control::SetInfo | Control::Quit | Control::Routing => Reply::OK,
+            Control::Tracking(None) => {
+                self.untrack();
+                Reply::OK
+            }
+            Control::Tracking(Some(tracked)) => self.track(tracked).unwrap_or_else(Reply::from),
+            Control::Caching(caching) => match self.tracks.caching(caching) {
+                Ok(tracks) => {
+                    self.tracks = tracks;
+                    Reply::OK
+                }
+                Err(refusal) => refusal.into(),
+            },
+            Control::TrackingInfo => self.tracks.info(),
+            Control::Redirected => self.tracks.redirected(),
             Control::Time => {
                 let now = self.keyspace.time();
                 Reply::Array(vec![
@@ -997,6 +1059,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 ])
             }
             Control::Reset => {
+                self.untrack();
                 self.server.quiet(&mut self.listens, self.id);
                 if let Some(first) = self.selectable.get(0) {
                     self.keyspace = first;
@@ -1028,6 +1091,32 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 |cluster| cluster.answer(&asked),
             ),
         }
+    }
+
+    /// Tells the client from now on of changes of what it reads, as `tracked`
+    /// says.
+    fn track(&mut self, tracked: Tracked) -> Result<Reply, Refusal> {
+        if self.protocol == Protocol::Resp2 {
+            return Err(Refusal::TracksUntold);
+        }
+        self.tracks = self.tracks.on(tracked)?;
+        let _inbox = self.listens.open();
+        Ok(Reply::OK)
+    }
+
+    /// Speaks `protocol` from now on, which may have no way to tell the
+    /// client of changes.
+    fn speak(&mut self, protocol: Protocol) {
+        self.protocol = protocol;
+        if protocol == Protocol::Resp2 {
+            self.untrack();
+        }
+    }
+
+    /// Tells the client no more of changes of what it read.
+    fn untrack(&mut self) {
+        self.tracks = Tracks::Off;
+        self.server.tracking.forget(self.id);
     }
 
     /// Whether its gateway serves the keys as one Redis server or as a

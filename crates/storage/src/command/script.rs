@@ -476,7 +476,8 @@ impl Op {
     }
 
     /// Whether it changes nothing.
-    pub(crate) const fn only_reads(&self) -> bool {
+    #[must_use]
+    pub const fn only_reads(&self) -> bool {
         matches!(
             self,
             Self::Get { .. } | Self::Lifetime { .. } | Self::Refuse { .. }

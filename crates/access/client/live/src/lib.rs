@@ -17,6 +17,9 @@
 //! What a cache keeps of an answer is told of only as somebody asks for it
 //! again: the [`Rest`] of what was read once ([`Keeper::once`]) says whether it
 //! is still so.
+//!
+//! Whoever keeps copies of what they read by other ways has [`Tidings`] tell
+//! them once that one may be wrong, and reads it only after.
 
 mod answered;
 mod contests;
@@ -26,11 +29,14 @@ mod ears;
 mod listening;
 mod rest;
 mod session;
+mod tidings;
 
 pub use answered::{Found, Keeper, Source, Unfound};
+pub use ear::Hears;
 pub use listening::Listening;
 pub use rest::{Once, Rest};
 pub use session::{News, Session};
+pub use tidings::{Minded, Tidings};
 
 #[cfg(test)]
 mod tests;

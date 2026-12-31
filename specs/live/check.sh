@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The checks of live.qnt, answers that follow the data, of committee.qnt, the
-# same where a member may lie, and of once.qnt, whether what was read once is
-# still so. Run through specs/check.sh, which runs every
-# spec's checks.
+# same where a member may lie, of once.qnt, whether what was read once is still
+# so, and of mind.qnt, copies that are dropped once they may be wrong. Run
+# through specs/check.sh, which runs every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=../common.sh
@@ -56,6 +56,20 @@ if runs mutants; then
     "a watch that does not look at what applied before it|s/if \(past\) Tells else Watches/Watches/"
   )
   check_mutants once.qnt once
+
+  step "typecheck, scenarios: mind"
+  quint typecheck mind.qnt
+  quint test "${backend[@]}" --max-samples "$scenario_samples" --main mind mind.qnt
+
+  mutants=(
+    "a read before the key is watched|s/settled\.contains\(was\.waits\),/true,/"
+    "a read older than what was watched|s/floor' = later\(floor, answer\.at\)/floor' = floor/"
+    "a client that joins a watch and is not told|s/spot\.readers\.union\(Set\(c\)\)/(if (isNew) Set(c) else spot.readers)/"
+    "a push before the reply|s/      was\.waits == Nobody,\n//"
+    "another leader that is taken to watch|s/clients' = told,/clients' = clients,/"
+    "nobody told that nobody watches|s/(settled' = settled\.union\(Set\(id\)\),\n    clients' = )if \(spot\.id == id\) told else clients/\$1clients/"
+  )
+  check_mutants mind.qnt mind
 fi
 
 if runs simulate; then
@@ -96,6 +110,18 @@ if runs simulate; then
       exit 1
     fi
   done
+
+  step "simulation: safety of mind"
+  quint run "${backend[@]}" --main mind --invariant safety \
+    --max-samples "$samples" --max-steps "$steps" mind.qnt
+  for witness in neverWrong neverOld neverShared; do
+    step "simulation reaches: not $witness"
+    if quint run "${backend[@]}" --main mind --invariant "$witness" \
+      --max-samples "$samples" --max-steps "$steps" mind.qnt > /dev/null 2>&1; then
+      echo "no run reached it"
+      exit 1
+    fi
+  done
 fi
 
 if runs verify; then
@@ -105,4 +131,6 @@ if runs verify; then
   quint verify --main committee --invariant safety --max-steps "$depth" --verbosity 1 committee.qnt
   step "model checking: safety of once in every run of $depth steps"
   quint verify --main once --invariant safety --max-steps "$depth" --verbosity 1 once.qnt
+  step "model checking: safety of mind in every run of $depth steps"
+  quint verify --main mind --invariant safety --max-steps "$depth" --verbosity 1 mind.qnt
 fi

@@ -1542,15 +1542,15 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// afresh when it does not hold what the call touches.
     async fn call_held(&self, shard: ShardId, call: Call) -> Option<Reply> {
         let reply = self.call_keepers(shard, call).await?;
-        self.heard(shard, &reply).await;
+        #[cfg(feature = "bft")]
+        self.provers.lock().saw(shard, &reply);
+        self.heard(&reply).await;
         Some(reply)
     }
 
-    /// Goes by `reply` of `shard` from now on: it learns the shards afresh when
+    /// Goes by `reply` of a shard from now on: it learns the shards afresh when
     /// that does not hold what the call touches.
-    async fn heard(&self, shard: ShardId, reply: &Reply) {
-        #[cfg(feature = "bft")]
-        self.provers.lock().saw(shard, reply);
+    async fn heard(&self, reply: &Reply) {
         #[cfg(feature = "bft")]
         if let Reply::Misrouted(held) = reply
             && self.found_again(held.space()).await

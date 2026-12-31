@@ -77,9 +77,9 @@ impl Recent {
             return;
         };
         let oldest = *oldest.end();
-        let count = self
-            .changes
-            .partition_point(|(versions, _)| *versions.end() <= oldest);
+        let is_oldest = |(versions, _): &&(Versions, Touch)| *versions.end() <= oldest;
+        // They are few, and the first: a search among all would take longer.
+        let count = self.changes.iter().take_while(is_oldest).count();
         for (_, touch) in self.changes.drain(..count) {
             self.size = self.size.saturating_sub(touch.size());
         }

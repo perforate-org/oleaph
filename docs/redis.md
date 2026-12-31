@@ -47,6 +47,25 @@ have. If the sum would leave the bounds, nothing is written and the answer is ni
 `DECRBY stamina 10 MIN 0` spends only what is there, in one round trip, with neither `WATCH` nor
 Lua. Inside `MULTI`, a sum out of bounds fails the whole `EXEC`.
 
+## Copies that a client keeps
+
+A client that keeps copies of what it reads, as the client-side caching of redis-py, Jedis,
+node-redis and rueidis does, sends `CLIENT TRACKING ON` once it speaks RESP3. Whenever a key that it
+read may hold another value, it is sent `invalidate` with the name of the key. It hears so once,
+until it reads the key again.
+
+- It hears of every write to a part of the key, whoever makes it and through whichever node, and of
+  the end of its lifetime. It hears of its own writes too.
+- A copy can be wrong for as long as the message takes. On a healthy cluster that is some
+  milliseconds. When the leader of the shard fails, the message comes once the node learned of that.
+- When the connection closes, the client has to drop all of its copies, as with Redis.
+- `OPTIN` and `OPTOUT` work, with `CLIENT CACHING`. `BCAST`, `PREFIX`, `NOLOOP` and `REDIRECT` are
+  missing, and so is tracking in RESP2.
+- The first read of a key takes one more round trip to its shard. The reads of others share it.
+- A node tracks up to 262,144 keys. Past that it says of one of the others that it may have changed.
+- In a space that [shares its shard](shared-shards.md) with others, a client hears of each key right
+  after it read it, so its copies are of no use.
+
 ## Byzantine fault tolerant spaces
 
 The gateway signs its writes with its caller key. A `GET` is answered by one member of the committee

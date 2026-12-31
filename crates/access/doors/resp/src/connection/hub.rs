@@ -30,6 +30,8 @@ pub(super) enum Said {
         /// The message.
         message: Arc<[u8]>,
     },
+    /// A key that it read may hold another value.
+    Stale(Arc<[u8]>),
 }
 
 impl Message for Said {
@@ -44,6 +46,7 @@ impl Message for Said {
                 .len()
                 .saturating_add(channel.len())
                 .saturating_add(message.len()),
+            Self::Stale(name) => name.len(),
         }
     }
 }

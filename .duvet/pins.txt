@@ -54,6 +54,8 @@ eec32d1a76db973e crates/access/doors/resp/src/connection/tests.rs a_failing_comm
 b44ab966efce100f crates/access/doors/resp/src/connection/tests.rs keys_written_other_ways_are_no_redis_keys
 4bc0494bb753f079 crates/access/doors/resp/src/connection/tests/cluster.rs a_key_of_another_gateway_s_slot_is_moved
 f78e76b2c6ae8d8b crates/access/doors/resp/src/connection/tests/hash.rs a_key_holds_a_string_or_a_hash
+6c0573bb1fe8a410 crates/access/doors/resp/src/connection/tests/tracking.rs a_key_that_runs_out_is_told_of
+8878faf16a69b3c5 crates/access/doors/resp/src/connection/tests/tracking.rs whoever_read_a_key_hears_once_that_it_changed
 724cb0414e8cea32 crates/access/doors/resp/src/frame.rs a_request_past_the_limit_is_refused_before_it_arrives
 248a7e3e577539b7 crates/access/doors/resp/src/keyspace/cluster/tests.rs a_gateway_sends_a_client_to_the_slot_s_leader
 2e3f535bfcf697d4 crates/access/doors/resp/src/keyspace/cluster/tests.rs slots_without_a_leader_with_a_gateway_are_the_gateway_s_own
@@ -439,7 +441,7 @@ dc1a79b635abdf31 crates/node/src/shown/noticing.rs a_disk_that_fills_up_is_told_
 654dad8c5fc7830f crates/node/src/shown/noticing.rs a_replica_that_goes_astray_is_told_of_at_once
 aaeee2b5b309d1d9 crates/node/src/shown/noticing.rs what_passes_by_itself_is_not_told_and_what_lasts_is_told_once
 d94dfba57fc724e3 crates/node/src/shown/others.rs what_a_node_said_last_is_kept_once_it_is_silent
-bfa25d0f12c9d84c crates/node/tests/console.rs a_charter_makes_a_bft_space_clients_are_routed_to
+4105941c1f4ba5a0 crates/node/tests/console.rs a_charter_makes_a_bft_space_clients_are_routed_to
 ca006020a882f9e5 crates/node/tests/console.rs a_node_refuses_the_data_of_another_release
 1bfce36c13ab402d crates/node/tests/console.rs a_trusted_client_runs_a_transaction_across_shards
 299e56c6d341044d crates/node/tests/console.rs key_prints_the_same_key_every_time
@@ -474,6 +476,7 @@ be65104ff643ad7c crates/node/tests/console/doors/edge.rs what_nodes_share_is_sea
 4cef07dffe6c84c9 crates/node/tests/console/doors/engine.rs what_is_put_is_found_at_once_and_after_the_engine_starts_again
 7b81db9d79e1e88f crates/node/tests/console/doors/jobs.rs a_committee_shows_the_merge_requests_of_a_linked_repository
 d41dedbad7765807 crates/node/tests/console/doors/jobs.rs a_linked_repository_deploys_with_no_more_said
+a6b7aac6a2a9e57e crates/node/tests/console/doors/redis.rs a_redis_client_hears_once_that_what_it_read_changed
 c84aa051728a0dfe crates/node/tests/console/doors/redis.rs a_redis_client_selects_a_space_by_its_number
 9beab1b4595fc01a crates/node/tests/console/lasting.rs a_bft_space_comes_back_from_copies_of_its_archive
 885366ba6818d1cc crates/node/tests/console/lasting.rs a_cluster_comes_back_from_copies_of_its_archive
@@ -492,7 +495,7 @@ d524112fda51cd44 crates/node/tests/console/objects/pieces.rs the_members_of_a_co
 582e20e7b4776fea crates/node/tests/console/tenants.rs a_node_moves_the_spaces_off_a_shard_that_is_to_be_empty
 90a5674d57a9ff0e crates/node/tests/console/tenants.rs a_space_that_is_not_paid_for_is_read_and_not_written
 17bcdaae0707dd08 crates/node/tests/console/tenants.rs a_steward_moves_a_space_and_its_owner_finds_it
-e00e79cad9cae471 crates/node/tests/console/tenants.rs a_value_that_expired_costs_its_space_nothing_more
+fbaf24cedcf52b47 crates/node/tests/console/tenants.rs a_value_that_expired_costs_its_space_nothing_more
 e91a9c00ddc2a623 crates/node/tests/console/tenants.rs an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is
 9937f4d373589b67 crates/node/tests/console/tenants.rs shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one
 64947331c59fb89d crates/node/tests/console/tenants.rs spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs
@@ -716,6 +719,7 @@ ecc2e1eecfeb7f80 specs/keeping/keeping.qnt whole
 29ca16bf79aa4f9c specs/live/committee.qnt heldStands
 d151c8ad86c0bfaa specs/live/live.qnt noneMissed
 dc7676d2611fb8e6 specs/live/live.qnt shownIsTrue
+126d36ed4194c6c3 specs/live/mind.qnt wrongIsTold
 b517ce3715074a83 specs/live/once.qnt current
 1875d161b6cb4723 specs/locks/locks.qnt nonePast
 beda9cb175aefbb0 specs/locks/locks.qnt oneAtATime

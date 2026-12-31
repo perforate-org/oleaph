@@ -2,6 +2,7 @@
 //! or a member of its committee.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -23,22 +24,41 @@ const MOST_LOOKS: usize = 8;
 /// What was heard of a leader that never told anything.
 const NONE_HEARD: (Reign, Heard) = (Reign::new(0), Heard::new(0));
 
+/// Somebody who is told that something changed.
+pub trait Hears: fmt::Debug + Send + Sync {
+    /// What they mind may be another now. They are not to wait here.
+    fn changed(&self);
+}
+
+impl Hears for Notify {
+    fn changed(&self) {
+        self.notify_one();
+    }
+}
+
 /// Rings for whoever follows an answer.
 #[derive(Debug, Default)]
-pub(crate) struct Bell(Mutex<Vec<Weak<Notify>>>);
+pub(crate) struct Bell(Mutex<Vec<Weak<dyn Hears>>>);
 
 impl Bell {
+    /// One that rings for `hears`.
+    pub(crate) fn of(hears: Weak<dyn Hears>) -> Self {
+        Self(Mutex::new(vec![hears]))
+    }
+
     /// Rings `listener` too from now on, as long as there is one.
     pub(crate) fn add(&self, listener: &Arc<Notify>) {
         let mut listeners = self.0.lock();
         listeners.retain(|other| other.strong_count() > 0);
-        listeners.push(Arc::downgrade(listener));
+        let listener = Arc::downgrade(listener);
+        listeners.push(listener);
     }
 
     /// Wakes each listener, or has it not fall asleep.
     pub(crate) fn ring(&self) {
-        for listener in self.0.lock().iter().filter_map(Weak::upgrade) {
-            listener.notify_one();
+        let listeners: Vec<_> = self.0.lock().iter().filter_map(Weak::upgrade).collect();
+        for listener in listeners {
+            listener.changed();
         }
     }
 }

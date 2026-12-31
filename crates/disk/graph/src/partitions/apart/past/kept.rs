@@ -224,6 +224,8 @@ mod tests {
 
                 for until in [horizon, version.saturating_sub(9).max(horizon)] {
                     prop_assert_eq!(latest(&kept, until), listed(&list, until));
+                    let few = list.iter().filter(|(_, by, _)| *by > until);
+                    prop_assert_eq!(kept.newest_past(until).count(), few.count());
                     for (vertex, ..) in list.iter().take(9) {
                         let there = list.iter().filter(|(there, by, _)| there == vertex && *by > until);
                         let there = there.map(|(_, by, done)| (*by, *done));
