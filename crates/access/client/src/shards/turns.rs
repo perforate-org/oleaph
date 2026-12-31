@@ -3,9 +3,6 @@
 use std::collections::BTreeMap;
 
 use oleaph_consensus::NodeId;
-use oleaph_shard::ShardId;
-
-use crate::remote::Reply;
 
 /// How many turns a node that did not answer sits out, next to one that
 /// did: a node that is gone is waited for up to a second each time, and a
@@ -21,39 +18,6 @@ pub(crate) enum Passed {
     On(Option<NodeId>),
     /// The node did not answer.
     Over,
-}
-
-/// The node that last answered for each shard, or that another named as its
-/// leader since: the next call goes there first.
-#[derive(Debug, Default)]
-pub(crate) struct Leaders(BTreeMap<ShardId, NodeId>);
-
-impl Leaders {
-    /// Whom to ask of `shard` first, if anyone is known to lead it.
-    pub(crate) fn of(&self, shard: ShardId) -> Option<NodeId> {
-        self.0.get(&shard).copied()
-    }
-
-    /// `node` answered for `shard`.
-    pub(crate) fn answered(&mut self, shard: ShardId, node: NodeId) {
-        let _previous = self.0.insert(shard, node);
-    }
-
-    /// Learns from `reply`, about `shard`, who leads it, if it names one.
-    pub(crate) fn heard(&mut self, shard: ShardId, reply: Reply) -> Reply {
-        if let Reply::Discarded(Some(leader)) = reply {
-            self.answered(shard, leader);
-        }
-        reply
-    }
-
-    /// Forgets that `node` answered for `shard` last, as it did not answer
-    /// now: the next call on the shard would wait for it first.
-    pub(crate) fn forget(&mut self, shard: ShardId, node: NodeId) {
-        if self.of(shard) == Some(node) {
-            let _forgotten = self.0.remove(&shard);
-        }
-    }
 }
 
 /// How many turns each node had that one call asked so far.

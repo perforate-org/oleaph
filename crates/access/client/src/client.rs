@@ -46,12 +46,12 @@ use crate::proved::{self, Provers};
 use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request};
 #[cfg(feature = "bft")]
 use crate::remote::{MailPlace, Progress, Sought};
-use crate::shards::limits::{CALL_TIMEOUT, once, whole};
+use crate::shards::limits::{CALL_TIMEOUT, whole};
 use crate::shards::meets::Meets;
-use crate::shards::reach::{Missed, Reach, Unheard, mapped, mapped_patiently};
+use crate::shards::reach::{Missed, Reach, Unheard, answered, mapped, mapped_patiently};
 use crate::shards::silent::Silent;
 use crate::shards::time::Time;
-use crate::shards::turns::{Leaders, Passed, Turns};
+use crate::shards::turns::{Passed, Turns};
 use crate::shards::untold::Untold;
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
@@ -1718,15 +1718,7 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// Makes `request` on the member `id`, reached at `peer`: its reply,
     /// or why there is none.
     async fn ask_once(&self, id: NodeId, peer: Peer, request: &Request) -> Result<Reply, Missed> {
-        match self
-            .time
-            .within(once(request), self.reach.reach(id, &peer, request))
-            .await
-        {
-            Some(Ok(reply)) => Ok(reply),
-            Some(Err(_)) => Err(Missed::Unanswered),
-            None => Err(Missed::Late),
-        }
+        answered((&self.reach, &self.time), (id, &peer), request).await
     }
 
     /// Makes `request` on `id`, reached at `peer`: its answer for `shard`,
