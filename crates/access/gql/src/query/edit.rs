@@ -32,6 +32,7 @@ use crate::run::facts::claims::Claimed;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 use crate::run::{Broken, Run};
+use oleaph_shares::{Lease, Room};
 
 /// A query that may change the graph and can run.
 ///
@@ -165,6 +166,14 @@ impl<'q, G: Graph> Draft<'q, G> {
     pub fn resumed(graph: &'q G, written: Written) -> Self {
         Self {
             run: Run::resumed(graph, written.facts),
+        }
+    }
+
+    /// The same, which takes its memory of `room`.
+    #[must_use]
+    pub fn in_room(self, room: &Room) -> Self {
+        Self {
+            run: self.run.in_room(room),
         }
     }
 
@@ -303,6 +312,14 @@ impl<'q, G: Graph> Draft<'q, G> {
         refer::heed(self.run.known(), timed).await
     }
 
+    /// The memory that it takes, which stays taken until that is dropped: hold it
+    /// while what it [comes to](Self::conclude) is being changed.
+    pub fn staying(&mut self) -> Staying {
+        Staying {
+            _lease: self.run.known().facts_mut().staying(),
+        }
+    }
+
     /// What is to be changed by all the edits, which are over: rows name others
     /// that are there, as far as that could wait.
     ///
@@ -319,10 +336,17 @@ impl<'q, G: Graph> Draft<'q, G> {
     /// What the edits so far read and would change, to go on from later.
     #[must_use]
     pub fn into_written(self) -> Written {
-        Written {
-            facts: self.run.into_facts(),
-        }
+        let mut facts = self.run.into_facts();
+        facts.forget();
+        Written { facts }
     }
+}
+
+/// The memory that edits took.
+#[derive(Debug)]
+#[must_use]
+pub struct Staying {
+    _lease: Lease,
 }
 
 /// What edits read of a graph and would change of it, apart from the graph:

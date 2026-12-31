@@ -167,8 +167,11 @@ impl Told {
     /// it is nothing; `None` when that is for whoever takes them one by one to
     /// say.
     pub(super) fn columns(&self, facts: &Facts) -> Option<Vec<Option<Arc<Column>>>> {
-        let value =
-            |expr| move |sight: &Sight<'_>, row: &Row| sight.eval(expr, row).map(Held::from);
+        let value = |expr| {
+            move |sight: &Sight<'_>, row: &Row| {
+                Ok(sight.keeping(Held::from(sight.eval(expr, row)?))?)
+            }
+        };
         let mut columns = Vec::with_capacity(self.exprs.len());
         for expr in &self.exprs {
             columns.push(if let Expr::Bound(slot) = expr {

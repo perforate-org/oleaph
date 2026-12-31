@@ -18,8 +18,9 @@ use crate::plan::change::Leaving;
 use crate::plan::{Along, Taken};
 use crate::row::element::{Edge, Owner};
 use crate::run::eval::known::Known;
+use crate::run::facts::gathered::is_within_bounds;
 use crate::run::graph::Graph;
-use crate::run::{Broken, is_within_bounds, lookup};
+use crate::run::{Broken, lookup};
 
 /// Where that may be which has a label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

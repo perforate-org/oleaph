@@ -15,11 +15,11 @@ use crate::plan::Worded;
 use crate::plan::expr::{Expr, Order};
 use crate::row::Row;
 use crate::row::element::Element;
+use crate::run::Broken;
 use crate::run::eval::Sight;
 use crate::run::eval::known::Known;
 use crate::run::fault::Fault;
 use crate::run::graph::{Among, Graph, Population, Scoring};
-use crate::run::{Broken, within_bounds};
 
 /// How many times as many are asked for when more are wanted.
 const MORE: u32 = 4;
@@ -251,7 +251,7 @@ pub(in crate::run) async fn worded<G: Graph>(
         turns.collect::<Result<Vec<_>, _>>()
     });
     let mut turns = turns.await?;
-    let mut out = Vec::new();
+    let mut out = known.facts().gather();
     while !turns.is_empty() {
         let found = found(known, worded, &turns).await?;
         let next = known.settle(|sight| {
@@ -266,17 +266,16 @@ pub(in crate::run) async fn worded<G: Graph>(
                 again.extend(rest.map(|rest| Turn { row, words, rest }));
                 continue;
             }
-            out.extend(vertices.into_iter().map(|(vertex, score)| {
+            out.add(vertices.into_iter().map(|(vertex, score)| {
                 let vertex = (worded.vertex, Element::Node(vertex).into_value());
                 turn.row.with([vertex, (worded.score.slot, score)])
-            }));
+            }))?;
             if let (Some(best), Some(last)) = (&worded.best, out.last_mut()) {
                 let rest = rest.map_or(Value::Null, Rest::into_value);
                 last.put(best.rest, rest);
             }
-            out = within_bounds(out)?;
         }
         turns = again;
     }
-    Ok(out)
+    Ok(out.done())
 }

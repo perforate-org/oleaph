@@ -25,6 +25,7 @@ use leaph_gql::ast::{
 use leaph_gql::{GqlError, Value, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan, restated};
 use leaph_sql::{Effect, Lock, Recall, Set, Source, SqlError, Verb};
+use oleaph_shares::{Full, Lease, Room};
 
 use self::defining::Defining;
 use self::explaining::Explaining;
@@ -84,6 +85,15 @@ pub enum Unfit {
     /// who may write to ask, as [who sees what](Self::Granting) is to say.
     #[error("a text that explains access goes by itself, from one who may write")]
     Explaining(Explaining),
+    /// To read it takes more than there is memory for.
+    #[error("the query takes more memory than there is for it")]
+    Crowded,
+}
+
+impl From<Full> for Unfit {
+    fn from(_: Full) -> Self {
+        Self::Crowded
+    }
 }
 
 /// How many calls of functions of the system may be within one another.
@@ -97,7 +107,11 @@ static KEPT: Kept<Text, Parsed> = Kept::new();
 
 /// A query that parsed, whose names may mean anything yet.
 #[derive(Debug, Clone)]
-pub struct Parsed(Arc<Read>);
+pub struct Parsed {
+    read: Arc<Read>,
+    #[expect(dead_code, reason = "it counts for as long as it is there")]
+    lease: Option<Arc<Lease>>,
+}
 
 /// A text and what it comes to.
 #[derive(Debug)]
@@ -186,7 +200,30 @@ impl Parsed {
     ///
     /// [`Unfit`].
     pub fn of(text: &Text) -> Result<Self, Unfit> {
-        KEPT.by(text, || Ok(Self(Arc::new(Read::of(text.clone())?))))
+        KEPT.by(text, || Self::new(text))
+    }
+
+    /// The same, which takes of `room` what it [weighs](Text::weight) for as long as any
+    /// clone of it is there, unless it was asked for lately: those that are kept for
+    /// whoever asks for them next have a bound of their own.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`], and [`Unfit::Crowded`] before any of it is read.
+    pub fn in_room(text: &Text, room: &Room) -> Result<Self, Unfit> {
+        let mut lease = None;
+        let parsed = KEPT.by(text, || {
+            lease = Some(Arc::new(room.take(text.weight())?));
+            Self::new(text)
+        })?;
+        Ok(Self { lease, ..parsed })
+    }
+
+    fn new(text: &Text) -> Result<Self, Unfit> {
+        Ok(Self {
+            read: Arc::new(Read::of(text.clone())?),
+            lease: None,
+        })
     }
 
     /// The query that `text`, which is GQL, is.
@@ -211,20 +248,20 @@ impl Parsed {
     /// The text.
     #[must_use]
     pub fn text(&self) -> &Text {
-        &self.0.text
+        &self.read.text
     }
 
     /// Whether it changes the graph, so that it is an [`Edit`](crate::Edit)
     /// and no [`Query`](crate::Query).
     #[must_use]
     pub fn is_edit(&self) -> bool {
-        self.0.body.is_edit()
+        self.read.body.is_edit()
     }
 
     /// What kind of statement it is, in SQL.
     #[must_use]
     pub fn verb(&self) -> Option<Verb> {
-        match &self.0.body {
+        match &self.read.body {
             Body::Planned(..) | Body::Keyed(..) => None,
             Body::Sql(sql) => Some(sql.parsed.verb()),
         }
@@ -234,7 +271,7 @@ impl Parsed {
     /// whoever holds that to see to, once it is answered.
     #[must_use]
     pub fn sets(&self) -> &[Set] {
-        match &self.0.body {
+        match &self.read.body {
             Body::Planned(..) | Body::Keyed(..) => &[],
             Body::Sql(sql) => sql.parsed.sets(),
         }
@@ -244,7 +281,7 @@ impl Parsed {
     /// whoever asks holds: for that to see to before it asks.
     #[must_use]
     pub fn locks(&self) -> &[Lock] {
-        match &self.0.body {
+        match &self.read.body {
             Body::Planned(..) | Body::Keyed(..) => &[],
             Body::Sql(sql) => sql.parsed.locks(),
         }
@@ -254,7 +291,7 @@ impl Parsed {
     /// sequences gave to whoever asks: for that to give with its parameters.
     #[must_use]
     pub fn recalls(&self) -> &[Recall] {
-        match &self.0.body {
+        match &self.read.body {
             Body::Planned(..) | Body::Keyed(..) => &[],
             Body::Sql(sql) => sql.parsed.recalls(),
         }
@@ -263,20 +300,20 @@ impl Parsed {
     /// Whether it may ask what time it is, also by the default of a column or by
     /// a view.
     fn may_ask_the_time(&self) -> bool {
-        let may_be_view = match &self.0.body {
+        let may_be_view = match &self.read.body {
             Body::Planned(..) | Body::Keyed(..) => false,
             Body::Sql(sql) => sql.parsed.mentions().tables().next().is_some(),
         };
-        self.is_edit() || may_be_view || said::asks_the_time(self.0.text.as_str())
+        self.is_edit() || may_be_view || said::asks_the_time(self.read.text.as_str())
     }
 
     /// The tables and the views that it names, if it is SQL, and the enumerated
     /// types.
     pub(crate) fn mentioned(&self) -> [BTreeSet<Name>; 2] {
-        match &self.0.body {
+        match &self.read.body {
             Body::Planned(..) | Body::Keyed(..) => Default::default(),
             Body::Sql(sql) => {
-                let path = self.0.text.path();
+                let path = self.read.text.path();
                 [
                     views::sources(&sql.parsed, path),
                     views::types(&sql.parsed, path),
@@ -304,11 +341,11 @@ impl Parsed {
     /// Its plan by the names in `catalog`, if it asks the system beside what that
     /// declares: none for one that only asks the system.
     fn beside(&self, catalog: &Catalog) -> Option<Arc<tables::Planned>> {
-        let Body::Sql(sql) = &self.0.body else {
+        let Body::Sql(sql) = &self.read.body else {
             return None;
         };
         // One without a plan is told why where it is asked.
-        let planned = sql.planned(&self.0.text, catalog).ok()?;
+        let planned = sql.planned(&self.read.text, catalog).ok()?;
         matches!(planned.source, Source::Both(_)).then_some(planned)
     }
 
@@ -368,19 +405,19 @@ impl Parsed {
     ///
     /// [`Unfit`], for SQL that means nothing over the tables there are.
     pub fn shape(&self, catalog: &Catalog) -> Result<Shape, Unfit> {
-        match &self.0.body {
+        match &self.read.body {
             Body::Planned(..) | Body::Keyed(..) => Ok(Shape::default()),
-            Body::Sql(sql) => Ok(sql.shape(&self.0.text, catalog)?),
+            Body::Sql(sql) => Ok(sql.shape(&self.read.text, catalog)?),
         }
     }
 
     /// How it ends.
     pub(crate) fn ending(&self) -> Ending {
-        match &self.0.body {
+        match &self.read.body {
             Body::Planned(gql) => gql.ending,
             Body::Keyed(gql) => gql.ending,
             Body::Sql(sql) if sql.parsed.returns() => Ending::Result,
-            Body::Sql(_) if self.0.text.language() == Language::Counted => Ending::Counted,
+            Body::Sql(_) if self.read.text.language() == Language::Counted => Ending::Counted,
             Body::Sql(_) => Ending::Silent,
         }
     }
@@ -392,7 +429,7 @@ impl Parsed {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Arc<Prepared>, Unfit> {
         let fits = |plan: &Prepared| plan.fits(parameters);
-        if let Some(prepared) = self.0.prepared.find(catalog, fits) {
+        if let Some(prepared) = self.read.prepared.find(catalog, fits) {
             return Ok(prepared);
         }
         let answered = self.answered(Purpose::Read(self.ending()), catalog, parameters)?;
@@ -400,7 +437,7 @@ impl Parsed {
         let Lowered {
             known, sequences, ..
         } = &answered.0;
-        let names = match self.0.text.language() {
+        let names = match self.read.text.language() {
             Language::Gql if sequences.is_empty() => catalog.only_read(known),
             Language::Gql | Language::Sql | Language::Counted => {
                 catalog.only_tables(known, sequences, self.mentioned())
@@ -408,7 +445,7 @@ impl Parsed {
         };
         let prepared = Arc::new(Prepared::new(answered, Handed::new(names), parameters));
         if prepared.lasts() {
-            self.0.prepared.keep(catalog, &prepared);
+            self.read.prepared.keep(catalog, &prepared);
         }
         Ok(prepared)
     }
@@ -421,7 +458,7 @@ impl Parsed {
         catalog: &Catalog,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<(Lowered, Vec<ResultColumn>), Unfit> {
-        Ok(match &self.0.body {
+        Ok(match &self.read.body {
             Body::Planned(gql) => {
                 let lowered = lower::lower(&gql.plan, (purpose, Speech::Gql), catalog, parameters)?;
                 let scales = Scales::of(&gql.block, catalog, parameters);
@@ -436,7 +473,7 @@ impl Parsed {
                 (lowered, columns)
             }
             Body::Sql(sql) => {
-                let sql = sql.planned(&self.0.text, catalog)?;
+                let sql = sql.planned(&self.read.text, catalog)?;
                 let lowered = listed(&sql, purpose, catalog, parameters)?;
                 let scales = Scales::of(&sql.block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan).into_iter();
@@ -659,5 +696,36 @@ fn listed(
                 given,
             )))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_shares::Room;
+
+    use super::text::Text;
+    use super::{Parsed, Unfit};
+
+    #[test]
+    fn what_a_text_says_takes_memory_for_as_long_as_it_is_there() {
+        let text = Text::sql(format!("SELECT {}", vec!["17"; 500].join(", ")));
+        let weight = text.weight();
+        let little = Room::for_most(weight >> 1);
+        let refused = Parsed::in_room(&text, &little);
+        assert!(matches!(refused, Err(Unfit::Crowded)), "{refused:?}");
+        assert_eq!(little.taken(), 0);
+
+        let room = Room::for_most(weight);
+        let parsed = Parsed::in_room(&text, &room).unwrap();
+        assert!(room.taken() > weight >> 1);
+        let other = parsed.clone();
+        drop(parsed);
+        assert!(room.taken() > weight >> 1, "a clone is there");
+        drop(other);
+        assert_eq!(room.taken(), 0);
+
+        // It is kept since, which has a bound of its own.
+        let _parsed = Parsed::in_room(&text, &little).unwrap();
+        assert_eq!(little.taken(), 0);
     }
 }

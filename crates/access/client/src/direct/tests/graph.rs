@@ -873,7 +873,7 @@ fn a_snapshot_has_each_shard_find_the_vertices_that_have_an_edge() {
     let all = [crate::Snapshot::<Scripted>::roster(label)];
     let tied = snapshot.tied(&all).now_or_never().expect("ready");
     let (listed, rest) = tied.expect("listed");
-    let listed: Vec<_> = listed.into_iter().map(|(_, page)| page.len()).collect();
+    let listed: Vec<_> = listed.into_iter().map(|(_, found)| found.len()).collect();
     assert_eq!(
         (listed, rest.len()),
         (vec![FULL, 1], 1),
