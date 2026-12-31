@@ -828,6 +828,25 @@ fn keys_on_one_shard_are_read_in_one_call() {
 }
 
 #[test]
+fn a_shard_is_told_how_much_a_read_may_carry() {
+    let refused = |bytes| Reply::Refused(Abort::Failed(Failure::TooMuch(bytes)));
+    let shards = Scripted::new([refused(1000)]);
+    let keys = [b"a".to_vec(), b"b".to_vec()];
+    let read = Direct::new(&shards)
+        .within(Quota::of(500))
+        .get_all(SpaceId::DEFAULT, &keys)
+        .now_or_never()
+        .expect("ready");
+    let much = Error::Refused(Abort::Failed(Failure::TooMuch(1000)));
+    assert_eq!(read, Err(much), "its size and none of it");
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::Latest(keys.to_vec(), Quota::of(500))],
+        "one call"
+    );
+}
+
+#[test]
 fn keys_are_watched_at_the_version_their_leader_read_them_at() {
     let shards = Scripted::new([Reply::Values(Version::new(7), vec![None, None])]);
     let keys = [b"a".to_vec(), b"b".to_vec()];
