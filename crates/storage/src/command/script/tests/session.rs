@@ -15,7 +15,7 @@ use crate::command::script::quota::Quota;
 use crate::command::script::seek::Searched;
 use crate::command::script::{Bounds, Lives, Op, Script, Session, When};
 use crate::command::txn::{KvOp, WriteBatch};
-use crate::lifetime::Lifetime;
+use crate::lifetime::{Ends, Lifetime};
 use crate::outcome::{Abort, Answer, Failure};
 use crate::span::{End, Limit, Span, Spans, Window};
 
@@ -82,7 +82,7 @@ fn each_operation_sees_those_before_and_a_failure_ends_nothing() {
             KvOp::Put {
                 key: b"z".to_vec(),
                 value: b"x".to_vec(),
-                lifetime: Lifetime::Lasting,
+                ends: Ends::Never,
             },
         ],
         "the failed add wrote nothing"

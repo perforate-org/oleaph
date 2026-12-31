@@ -1,18 +1,21 @@
 //! Spaces that share a shard, opened and erased from the console.
 
-use std::net::TcpStream;
+use std::io::{BufRead as _, BufReader};
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
 use super::apps::{
-    GUEST, WEB_GUEST, edition_of, heard, http, http_signed, unchanged, waits_of, websocket,
+    GUEST, Running, WEB_GUEST, edition_of, files, heard, http, http_signed, sent_to, unchanged,
+    waits_of, websocket,
 };
 use super::archive::{rewind, shard_past, tells};
 use super::{
-    Console, alone, apart, awaited, client, key_of, once, own_addr, principal_of, redis, renewal,
-    talk,
+    ANSWER_TIMEOUT, Console, OLEAPH, alone, apart, awaited, client, key_of, once, own_addr,
+    principal_of, redis, renewal, talk,
 };
 
 /// The arguments `args` of a client with the keys in `who`, which is given
@@ -453,7 +456,7 @@ fn installs(who: &Path, charters: &[String], (name, app, file): (&str, &str, &st
 #[test]
 fn an_app_of_a_space_that_shares_a_shard_changes_its_data_and_goes_back() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let free = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = free.local_addr().unwrap().to_string();
     drop(free);
     let more = ["--http", addr.as_str()];
@@ -501,7 +504,7 @@ fn an_app_of_a_space_that_shares_a_shard_changes_its_data_and_goes_back() {
 #[test]
 fn the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged() {
     let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let free = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = free.local_addr().unwrap().to_string();
     drop(free);
     let more = ["--http", addr.as_str()];
@@ -604,11 +607,106 @@ fn the_owner_reads_what_an_app_logged_before_its_space_moved() {
 }
 
 //= docs/shared-shards.md#run-apps
+//# It
+//# goes on when the space moves, and sends what was logged before that and not sent by then.
+#[test]
+fn what_an_app_logged_is_sent_on_when_its_space_moves() {
+    let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let addr = free_door();
+    let more = ["--http", addr.as_str()];
+    let lines = ("steward OWN", "1000 1000");
+    let (mut console, charters, _args) = hosting(node.path(), &[], lines, &more);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    assert!(lodge(ann.path(), &charters, &["open", "shop"]).0, "opened");
+    installs(ann.path(), &charters, ("shop", "till", GUEST));
+    let say = |word: &str| {
+        let said = http(&addr, "POST", &format!("/shop/till/say?arg={word}"), "");
+        assert!(said.starts_with("HTTP/1.1 200 "), "{said}");
+    };
+    say("early-visitor");
+
+    // One goes on sending, and the other does so now and then.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let [seen, archive] = ["seen", "archive"].map(|name| ann.path().join(name));
+    let collector = format!(
+        "seen otlp+http://{}/v1/logs",
+        listener.local_addr().unwrap()
+    );
+    std::fs::write(&seen, collector).unwrap();
+    let kept = ann.path().join("kept");
+    std::fs::write(&archive, format!("archive {}", kept.display())).unwrap();
+    let args = joins(ann.path(), &charters, &["--space", "shop"]);
+    let sends = Command::new(OLEAPH)
+        .args(["forward", seen.to_str().unwrap()])
+        .args(&args)
+        .spawn();
+    let sends = Running(sends.unwrap());
+    let shows = Command::new(OLEAPH)
+        .args(["logs", "till", "--follow"])
+        .args(&args)
+        .stdout(Stdio::piped())
+        .spawn();
+    let mut shows = Running(shows.unwrap());
+    let printed = BufReader::new(shows.0.stdout.take().unwrap());
+    let (says, said) = mpsc::channel();
+    let _reading = thread::spawn(move || {
+        let mut told = printed.lines().map_while(Result::ok);
+        told.try_for_each(|line| says.send(line))
+    });
+    let is_shown = |word: &str| {
+        std::iter::from_fn(|| said.recv_timeout(ANSWER_TIMEOUT).ok())
+            .any(|line| line.contains(word))
+    };
+    assert!(is_shown("early-visitor"));
+    let is_sent = |word: &str| (0..5).any(|_| sent_to(&listener, "200 OK").1.contains(word));
+    assert!(is_sent("early-visitor"));
+    let archives = || {
+        let args = args.iter().map(String::as_str);
+        let args = [archive.to_str().unwrap(), "--once"]
+            .into_iter()
+            .chain(args);
+        let (is_done, told) = once("forward", &args.collect::<Vec<_>>());
+        assert!(is_done, "{told}");
+        files(&kept)
+    };
+    let sent = |word: &str| {
+        let there = archives();
+        let texts = there.iter().map(|(_, text)| text.matches(word).count());
+        texts.sum::<usize>()
+    };
+    let once_there = sent("early-visitor");
+    assert!(once_there > 0);
+
+    say("later-visitor");
+    let logs = node.path().join("logs/apps");
+    let is_noted = || {
+        let places = std::fs::read_dir(&logs).into_iter().flatten().flatten();
+        let mut places = places.map(|place| place.path().join("@whose"));
+        places.any(|whose| whose.exists())
+    };
+    assert!(console.rounds_within("errand", BRINGS, |_| is_noted()));
+    assert_eq!(console.ask("tenant 90 share 92", 1), "ok", "shared");
+    assert_eq!(console.ask("tenant 90 move 1 92", 1), "ok", "asked");
+    let is_moved = console.rounds_within("errand", BRINGS, |asked| {
+        asked.ask("tenants 90", 1).contains("shop s92 open")
+    });
+    assert!(is_moved);
+    say("last-visitor");
+    assert!(is_sent("last-visitor"), "it found where the space went");
+    assert!(is_shown("last-visitor"), "and so did this one");
+    for word in ["early-visitor", "later-visitor", "last-visitor"] {
+        assert_eq!(sent(word), once_there, "{word}");
+    }
+    drop((sends, shows));
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+//= docs/shared-shards.md#run-apps
 //# An address inside a private network is refused even if you list it
 #[test]
 fn an_app_of_a_space_that_shares_a_shard_does_not_call_the_node_s_own_network() {
     let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let free = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = free.local_addr().unwrap().to_string();
     drop(free);
     let more = ["--http", addr.as_str()];
@@ -617,7 +715,7 @@ fn an_app_of_a_space_that_shares_a_shard_does_not_call_the_node_s_own_network() 
     assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
     assert!(lodge(ann.path(), &charters, &["open", "shop"]).0, "opened");
     installs(ann.path(), &charters, ("shop", "till", GUEST));
-    let inside = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let inside = TcpListener::bind("127.0.0.1:0").unwrap();
     inside.set_nonblocking(true).unwrap();
     let place = inside.local_addr().unwrap().to_string();
     let args = joins(
@@ -721,7 +819,7 @@ fn an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is() {
 
 /// A free place of this host to listen at over TCP.
 pub(super) fn free_door() -> String {
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let free = TcpListener::bind("127.0.0.1:0").unwrap();
     free.local_addr().unwrap().to_string()
 }
 

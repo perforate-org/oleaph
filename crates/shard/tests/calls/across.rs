@@ -12,9 +12,9 @@ use oleaph_shard::{Applied, Reading, ShardId, Split};
 use oleaph_storage::group::{beside, holds_partition, partitions, roster};
 use oleaph_storage::{
     Abort, Access, Ahead, AppName, Call, Calling, Claim, Command, Deadline, Decide, Decision,
-    Delivery, Digest, Graphing as _, Interpreted, Kept, Memory, MessageId, Missing, Outcall,
-    Outcalled, Outcome, Primary, Recipient, Scout, Sure as _, TxnId, Unread, Version, WriteBatch,
-    run_apart,
+    Delivery, Digest, Graphing as _, Interpreted, Kept, Memory, MessageId, Missing, Moments,
+    Outcall, Outcalled, Outcome, Primary, Recipient, Scout, Sure as _, TxnId, Unread, Version,
+    WriteBatch, run_apart,
 };
 
 use super::{FOLLOWS, SPACE, Side, done, found, install, leaving, procedure};
@@ -208,7 +208,7 @@ impl Two {
     fn commit(&mut self, txn: u128) {
         for side in &mut self.sides {
             let primary = Primary::new(SPACE, Vec::new());
-            let commit = Decision::Commit(Deadline::from_millis(side.clock));
+            let commit = Decision::Commit(Moments::since(Deadline::from_millis(side.clock)));
             let decide = Decide::new(TxnId::new(txn), primary, EXPIRES, commit);
             let decided = side.apply(Command::Decide(decide));
             assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");
@@ -224,7 +224,7 @@ impl Two {
 fn is_prepared(outcomes: &[Outcome; 2]) -> bool {
     outcomes
         .iter()
-        .all(|outcome| matches!(outcome, Outcome::Prepared(_)))
+        .all(|outcome| matches!(outcome, Outcome::Prepared { .. }))
 }
 
 /// The call that moves the edge from `b` to `c` over to `a`, once it found
@@ -309,7 +309,7 @@ fn a_shard_refuses_a_part_that_read_another_graph() {
     lying.looked(leaving(d), Ok(found(vec![c])));
     let lie = two.claim(&call, lying);
     let [left, right] = two.prepare(1, &lie);
-    assert!(matches!(left, Outcome::Prepared(_)), "{left:?}");
+    assert!(matches!(left, Outcome::Prepared { .. }), "{left:?}");
     assert_eq!(right, redrawn, "a lie");
     let honest = two.claim(&call, read);
     let added = || Command::Graph(Change::AddEdge(Ends::new(b, FOLLOWS, a)));
@@ -327,7 +327,7 @@ fn a_shard_refuses_a_part_that_read_another_graph() {
     ));
     let [stale, fresh] = two.prepare(2, &honest);
     assert_eq!(stale, redrawn);
-    assert!(matches!(fresh, Outcome::Prepared(_)), "{fresh:?}");
+    assert!(matches!(fresh, Outcome::Prepared { .. }), "{fresh:?}");
 }
 
 /// What a vertex has of its own stays while a part that read it is not
@@ -574,7 +574,7 @@ fn a_call_reads_what_lies_beside_vertices_across_shards() {
     assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
     let [stale, fresh] = two.prepare(2, &claim);
     assert!(matches!(stale, Outcome::Aborted(_)), "{stale:?}");
-    assert!(matches!(fresh, Outcome::Prepared(_)), "{fresh:?}");
+    assert!(matches!(fresh, Outcome::Prepared { .. }), "{fresh:?}");
 }
 
 /// A call that adds a labeled vertex near `near`, which `from` leads to, and
@@ -663,7 +663,7 @@ fn a_vertex_of_a_call_that_aborts_is_none() {
     let prepared = two.prepare(1, &claim);
     assert!(is_prepared(&prepared), "{prepared:?}");
     let [kept, late] = two.prepare(2, &claim);
-    assert!(matches!(kept, Outcome::Prepared(_)), "{kept:?}");
+    assert!(matches!(kept, Outcome::Prepared { .. }), "{kept:?}");
     assert_eq!(late, Outcome::Aborted(Abort::Redrawn));
     let nodes = |of: &Two| {
         let graph = of.sides[1].state.graph().graph(added.vgp());

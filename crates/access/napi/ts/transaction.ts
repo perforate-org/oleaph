@@ -5,7 +5,7 @@ import { Writer } from "@oleaph/data/wire";
 
 import type * as native from "../native/binding.cjs";
 import { isConflict, Outrun, retried } from "./again.ts";
-import { Batch } from "./batch.ts";
+import { Batch, type PutOptions } from "./batch.ts";
 import type { Calls } from "./calls.ts";
 import type { OleaphError } from "./error.ts";
 import { returned } from "./error.ts";
@@ -80,10 +80,13 @@ export class Transaction {
     return [...entries(map, read)];
   }
 
-  /** Sets `key` of `map` to `value` when the transaction commits. */
-  put<K, V>(map: TypedMap<K, V>, key: K, value: V): void {
+  /**
+   * Sets `key` of `map` to `value` when the transaction commits. `expiresIn` of
+   * `options` counts from then.
+   */
+  put<K, V>(map: TypedMap<K, V>, key: K, value: V, options: PutOptions = {}): void {
     this.#check();
-    this.#writes.put(map, key, value);
+    this.#writes.put(map, key, value, options);
     this.#gets = undefined;
   }
 

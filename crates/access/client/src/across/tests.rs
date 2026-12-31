@@ -4,7 +4,7 @@ use futures_util::FutureExt as _;
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, AppName, Barred, Command, Deadline, Decide, Decision, Digest, End, KvOp, Lifetime,
+    Abort, AppName, Barred, Command, Deadline, Decide, Decision, Digest, End, Ends, KvOp, Moments,
     Outcome, Primary, Span, Stamp, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
@@ -15,12 +15,21 @@ use crate::direct::Direct;
 /// When every transaction here commits.
 const COMMITTED: Stamp = Stamp::new(Version::new(3), Deadline::from_millis(90));
 
-/// When shard `id` prepares its part of any transaction.
-fn prepared_on(id: ShardId) -> Stamp {
-    Stamp::new(
-        Version::new(2),
-        Deadline::from_millis(id.get().saturating_mul(10)),
-    )
+/// The moments any transaction may commit at, for its part on shard `id`: a
+/// value it reads on the first shard expires at 95, and one on the second at
+/// 98.
+fn moments_on(id: ShardId) -> Moments {
+    let expires = if id == ShardId::FIRST { 95 } else { 98 };
+    let prepared = Deadline::from_millis(id.get().saturating_mul(10));
+    Moments::past(prepared).until(Deadline::from_millis(expires))
+}
+
+/// What shard `id` answers a prepare.
+fn prepared_on(id: ShardId) -> Outcome {
+    Outcome::Prepared {
+        version: Version::new(2),
+        moments: moments_on(id),
+    }
 }
 use crate::remote::{Call, Progress, Reply};
 use crate::shards::{Error, Shards};
@@ -129,7 +138,7 @@ impl Shards for Two {
                 self.writers
                     .lock()
                     .push(by.map(|by| (by.app().clone(), by.release().digest())));
-                Reply::Applied(Outcome::Prepared(prepared_on(id)))
+                Reply::Applied(prepared_on(id))
             }
             Call::Get { at, .. } if at == Version::new(1) => Reply::Value(Some(b"old".to_vec())),
             Call::Txn(_, progress) => {
@@ -224,7 +233,7 @@ fn reads_see_the_shard_and_then_the_writes() {
     let put = KvOp::Put {
         key: b"a".to_vec(),
         value: b"1".to_vec(),
-        lifetime: Lifetime::Lasting,
+        ends: Ends::Never,
     };
     let delete = KvOp::Delete { key: b"z".to_vec() };
     let expected = [(ShardId::FIRST, vec![put]), (ShardId::new(2), vec![delete])];
@@ -332,11 +341,12 @@ fn every_shard_hears_a_commit() {
     let shards = Two::new(None);
     assert_eq!(put_a_and_z(&shards), Transacted::Committed(Version::new(3)));
     let decided = shards.decided.lock().clone();
-    let past = prepared_on(ShardId::new(2)).moment().next();
+    let first = Deadline::from_millis(20).next();
+    let all = Moments::since(first).until(Deadline::from_millis(95));
     assert_eq!(
         decided,
         [
-            (ShardId::FIRST, Decision::Commit(past)),
+            (ShardId::FIRST, Decision::Commit(all)),
             (ShardId::new(2), Decision::Committed(COMMITTED.moment())),
         ],
         "past the last part, then as the primary committed"
@@ -746,9 +756,7 @@ impl Shards for Spaces {
             },
             Call::Get { .. } => Reply::Value(None),
             Call::Latest(keys, _) => Reply::Values(Version::ZERO, vec![None; keys.len()]),
-            Call::Propose(Command::Prepare(_)) => {
-                Reply::Applied(Outcome::Prepared(prepared_on(shard)))
-            }
+            Call::Propose(Command::Prepare(_)) => Reply::Applied(prepared_on(shard)),
             Call::Propose(Command::Decide(decide)) => {
                 let told = (shard, decide.decision(), decide.primary().clone());
                 self.decided.lock().push(told);

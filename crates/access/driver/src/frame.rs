@@ -2,11 +2,12 @@
 //! `python/oleaph/_frame.py` are the other side of each function here.
 
 use std::io;
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_sdk::{Batch, Guarded, Map, Raw};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Bounds, KeyValue, Window, WriteBatch};
+use oleaph_storage::{Bounds, Ends, KeyValue, Window, WriteBatch};
 
 use crate::failure::Failure;
 
@@ -16,6 +17,11 @@ const DELETE: u8 = 1;
 const INSERT: u8 = 2;
 const ADD: u8 = 3;
 
+/// The tags of [`Stays`].
+const LASTING: u8 = 0;
+const EXPIRING: u8 = 1;
+const AS_BEFORE: u8 = 2;
+
 /// What says whether a value follows, or a failure.
 const NONE: u8 = 0;
 const HELD: u8 = 1;
@@ -24,13 +30,50 @@ const FAILED: u8 = 2;
 /// What a call is answered: the bytes it asked for, if there are any.
 pub type Answer = Result<Option<Vec<u8>>, Failure>;
 
+/// How long a value put stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stays {
+    /// It lasts.
+    Lasting,
+    /// So long from the moment it is written at.
+    Expiring(Duration),
+    /// As long as the value it replaces would have.
+    AsBefore,
+}
+
+impl Stays {
+    fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read()? {
+            LASTING => Ok(Self::Lasting),
+            EXPIRING => reader.read().map(Duration::from_millis).map(Self::Expiring),
+            AS_BEFORE => Ok(Self::AsBefore),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
 /// One write asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Act {
-    Put { key: Raw, value: Vec<u8> },
-    Delete { key: Raw },
-    Insert { key: Raw, value: Vec<u8> },
-    Add { key: Raw, by: i64, within: Bounds },
+    Put {
+        key: Raw,
+        value: Vec<u8>,
+        stays: Stays,
+    },
+    Delete {
+        key: Raw,
+    },
+    Insert {
+        key: Raw,
+        value: Vec<u8>,
+        /// How long it stays, unless it lasts.
+        expires_in: Option<Duration>,
+    },
+    Add {
+        key: Raw,
+        by: i64,
+        within: Bounds,
+    },
 }
 
 impl Act {
@@ -41,11 +84,17 @@ impl Act {
             PUT => Self::Put {
                 key,
                 value: reader.bytes()?.to_vec(),
+                stays: Stays::read(reader)?,
             },
             DELETE => Self::Delete { key },
             INSERT => Self::Insert {
                 key,
                 value: reader.bytes()?.to_vec(),
+                expires_in: match Stays::read(reader)? {
+                    Stays::Lasting => None,
+                    Stays::Expiring(length) => Some(length),
+                    Stays::AsBefore => return Err(DecodeError::Invalid),
+                },
             },
             ADD => {
                 let by = signed(reader)?;
@@ -105,7 +154,11 @@ pub(crate) fn writes(space: SpaceId, frame: &[u8]) -> Result<Writes, DecodeError
     let map = whole(space);
     let acts: Vec<Act> = acts(frame).collect::<Result<_, _>>()?;
     let plain = acts.iter().try_fold(Batch::new(), |batch, act| match act {
-        Act::Put { key, value } => Some(batch.put(&map, key, value)),
+        Act::Put { key, value, stays } => match *stays {
+            Stays::Lasting => Some(batch.put(&map, key, value)),
+            Stays::Expiring(length) => Some(batch.put_expiring(&map, key, value, length)),
+            Stays::AsBefore => None,
+        },
         Act::Delete { key } => Some(batch.remove(&map, key)),
         Act::Insert { .. } | Act::Add { .. } => None,
     });
@@ -119,7 +172,14 @@ pub(crate) fn writes(space: SpaceId, frame: &[u8]) -> Result<Writes, DecodeError
 /// When the frame does not read, or holds another write.
 pub(crate) fn plain(frame: &[u8]) -> Result<WriteBatch, DecodeError> {
     acts(frame).try_fold(WriteBatch::new(), |batch, act| match act? {
-        Act::Put { key, value } => Ok(batch.put(key.as_bytes(), value)),
+        Act::Put { key, value, stays } => {
+            let ends = match stays {
+                Stays::Lasting => Ends::Never,
+                Stays::Expiring(length) => Ends::After(length),
+                Stays::AsBefore => return Err(DecodeError::Invalid),
+            };
+            Ok(batch.put_for(key.as_bytes(), value, ends))
+        }
         Act::Delete { key } => Ok(batch.delete(key.as_bytes())),
         Act::Insert { .. } | Act::Add { .. } => Err(DecodeError::Invalid),
     })
@@ -141,9 +201,22 @@ fn together(space: SpaceId, acts: &[Act]) -> Guarded {
     let map = whole(space);
     let counters: Map<Raw, i64> = Map::whole(space);
     acts.iter().fold(Guarded::new(), |guarded, act| match act {
-        Act::Put { key, value } => guarded.put(&map, key, value),
+        Act::Put { key, value, stays } => match *stays {
+            Stays::Lasting => guarded.put(&map, key, value),
+            Stays::Expiring(length) => guarded.put_expiring(&map, key, value, length),
+            Stays::AsBefore => guarded.replace(&map, key, value),
+        },
         Act::Delete { key } => guarded.remove(&map, key),
-        Act::Insert { key, value } => guarded.insert(&map, key, value),
+        Act::Insert {
+            key,
+            value,
+            expires_in: None,
+        } => guarded.insert(&map, key, value),
+        Act::Insert {
+            key,
+            value,
+            expires_in: Some(length),
+        } => guarded.insert_expiring(&map, key, value, *length),
         Act::Add { key, by, within } => guarded.add_within(&counters, key, *by, *within),
     })
 }
@@ -249,17 +322,19 @@ pub(crate) fn keys(frame: &[u8]) -> Result<Vec<Raw>, DecodeError> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use oleaph_codec::{DecodeError, put_bytes};
     use oleaph_sdk::{Batch, Guarded, Map, Raw};
     use oleaph_shard::SpaceId;
-    use oleaph_storage::{Bounds, Span, Window, WriteBatch};
+    use oleaph_storage::{Bounds, Ends, Span, Window, WriteBatch};
     use proptest::collection::vec;
     use proptest::prelude::{Strategy, any, prop_oneof, proptest};
     use proptest::prop_assert_eq;
 
     use super::{
-        Act, Writes, acts, entries, guarded, keys, page, plain, put_answer, sums, values, whole,
-        window, writes,
+        Act, Stays, Writes, acts, entries, guarded, keys, page, plain, put_answer, sums, values,
+        whole, window, writes,
     };
     use crate::failure::{Code, Failure};
 
@@ -282,11 +357,21 @@ mod tests {
         out
     }
 
-    fn put(key: &[u8], value: &[u8]) -> Laid {
+    /// A put, with the bytes that say how long it stays.
+    fn put_for(key: &[u8], value: &[u8], (stays, tag): (Stays, &[u8])) -> Laid {
         let (key, laid) = (Raw::new(key), after_length(value));
-        let bytes = lay(0, &key, &laid);
+        let bytes = lay(0, &key, &[&laid, tag].concat());
         let value = value.to_vec();
-        (Act::Put { key, value }, bytes)
+        (Act::Put { key, value, stays }, bytes)
+    }
+
+    fn put(key: &[u8], value: &[u8]) -> Laid {
+        put_for(key, value, (Stays::Lasting, &[0]))
+    }
+
+    /// The bytes that say that a value lives for `millis`.
+    fn expiring(millis: u64) -> Vec<u8> {
+        [&[1][..], &millis.to_le_bytes()].concat()
     }
 
     fn delete(key: &[u8]) -> Laid {
@@ -295,11 +380,16 @@ mod tests {
         (Act::Delete { key }, bytes)
     }
 
-    fn insert(key: &[u8], value: &[u8]) -> Laid {
+    fn insert(key: &[u8], value: &[u8], millis: Option<u64>) -> Laid {
         let (key, laid) = (Raw::new(key), after_length(value));
-        let bytes = lay(2, &key, &laid);
-        let value = value.to_vec();
-        (Act::Insert { key, value }, bytes)
+        let says = millis.map_or_else(|| vec![0], expiring);
+        let bytes = lay(2, &key, &[laid, says].concat());
+        let act = Act::Insert {
+            key,
+            value: value.to_vec(),
+            expires_in: millis.map(Duration::from_millis),
+        };
+        (act, bytes)
     }
 
     fn add(key: &[u8], by: i64, [least, most]: [i64; 2]) -> Laid {
@@ -318,8 +408,14 @@ mod tests {
         let number = any::<i64>();
         prop_oneof![
             (some_bytes(), some_bytes()).prop_map(|(key, value)| put(&key, &value)),
+            (some_bytes(), any::<u64>()).prop_map(|(key, millis)| {
+                let stays = Stays::Expiring(Duration::from_millis(millis));
+                put_for(&key, b"v", (stays, &expiring(millis)))
+            }),
+            some_bytes().prop_map(|key| put_for(&key, b"v", (Stays::AsBefore, &[2]))),
             some_bytes().prop_map(|key| delete(&key)),
-            (some_bytes(), some_bytes()).prop_map(|(key, value)| insert(&key, &value)),
+            (some_bytes(), some_bytes(), any::<Option<u64>>())
+                .prop_map(|(key, value, millis)| insert(&key, &value, millis)),
             (some_bytes(), number, any::<[i64; 2]>()).prop_map(|(key, by, [a, b])| add(
                 &key,
                 by,
@@ -356,11 +452,14 @@ mod tests {
 
     #[test]
     fn puts_and_deletes_alone_may_lie_on_any_shards() {
-        let frame = [put(b"a", b"1").1, delete(b"b").1].concat();
+        let length = Duration::from_millis(9);
+        let brief = put_for(b"c", b"2", (Stays::Expiring(length), &expiring(9)));
+        let frame = [put(b"a", b"1").1, delete(b"b").1, brief.1].concat();
         let map = whole(HERE);
         let expected = Batch::new()
             .put(&map, &Raw::new("a"), &b"1".to_vec())
-            .remove(&map, &Raw::new("b"));
+            .remove(&map, &Raw::new("b"))
+            .put_expiring(&map, &Raw::new("c"), &b"2".to_vec(), length);
         let read = writes(HERE, &frame).unwrap();
         let expected = Writes::Plain(expected);
         assert_eq!(format!("{read:?}"), format!("{expected:?}"));
@@ -377,10 +476,27 @@ mod tests {
                 .remove(&map, &Raw::new("b"))
         };
         let within = Bounds::new(0, 9).unwrap();
+        let brief = Duration::from_millis(9);
+        let says = expiring(9);
+        let lives = (Stays::Expiring(brief), says.as_slice());
         for (laid, whole) in [
             (
-                insert(b"c", b"2").1,
+                insert(b"c", b"2", None).1,
                 expected().insert(&map, &key, &b"2".to_vec()),
+            ),
+            (
+                insert(b"c", b"2", Some(9)).1,
+                expected().insert_expiring(&map, &key, &b"2".to_vec(), brief),
+            ),
+            (
+                put_for(b"c", b"2", (Stays::AsBefore, &[2])).1,
+                expected().replace(&map, &key, &b"2".to_vec()),
+            ),
+            (
+                [put_for(b"c", b"2", lives).1, insert(b"d", b"3", None).1].concat(),
+                expected()
+                    .put_expiring(&map, &key, &b"2".to_vec(), brief)
+                    .insert(&map, &Raw::new("d"), &b"3".to_vec()),
             ),
             (
                 add(b"c", 4, [0, 9]).1,
@@ -409,11 +525,22 @@ mod tests {
         let unknown = guarded(HERE, &[9, 0, 0, 0, 0]).unwrap_err();
         assert_eq!(unknown, DecodeError::Tag(9), "no such write");
         assert!(writes(HERE, &[0, 1]).is_err(), "cut short");
-        let mut frame = [put(b"a", b"1").1, delete(b"b").1].concat();
+        let endless = [&insert(b"a", b"1", None).1[..11], &[2]].concat();
+        let replaces = guarded(HERE, &endless).unwrap_err();
+        assert_eq!(replaces, DecodeError::Invalid, "it replaces no value");
+        let brief = Duration::from_millis(9);
+        let expires = put_for(b"c", b"2", (Stays::Expiring(brief), &expiring(9)));
+        let frame = [put(b"a", b"1").1, delete(b"b").1, expires.1].concat();
         let written = WriteBatch::new().put("a", "1").delete("b");
+        let written = written.put_for("c", "2", Ends::After(brief));
         assert_eq!(plain(&frame), Ok(written), "a transaction's writes");
-        frame.extend(insert(b"c", b"2").1);
-        assert_eq!(plain(&frame), Err(DecodeError::Invalid), "it reads first");
+        for reads in [
+            insert(b"c", b"2", None),
+            put_for(b"c", b"2", (Stays::AsBefore, &[2])),
+        ] {
+            let frame = [frame.clone(), reads.1].concat();
+            assert_eq!(plain(&frame), Err(DecodeError::Invalid), "it reads first");
+        }
     }
 
     #[test]

@@ -9,8 +9,8 @@ use oleaph_codec::{Order, Reader};
 use oleaph_shard::{Epoch, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{
     Collect, Command, Deadline, Decide, Decided, Decision, Draft, End, KvState, Lifetime, Limit,
-    Prepare, Primary, Retention, SpaceId, Span, Stage, Stamp, Standing, TxnId, Unreadable, Version,
-    Window, WriteBatch,
+    Moments, Prepare, Primary, Retention, SpaceId, Span, Stage, Stamp, Standing, TxnId, Unreadable,
+    Version, Window, WriteBatch,
 };
 
 use super::known::Known;
@@ -779,7 +779,7 @@ fn a_proof_shows_how_far_a_transaction_came() {
         Stage::Prepared {
             outline,
             part: digest,
-            at: Deadline::from_nanos(3),
+            moments: Moments::past(Deadline::from_nanos(3)),
         },
     );
     assert_eq!(
@@ -812,7 +812,7 @@ fn a_proof_shows_how_far_a_transaction_came() {
         id,
         primary.clone(),
         deadline,
-        Decision::Commit(Deadline::ZERO),
+        Decision::Commit(Moments::since(Deadline::ZERO)),
     );
     let _decided = ledger.apply(
         &block(4, vec![ordered(Command::Decide(decide), 21)]),

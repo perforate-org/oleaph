@@ -8,8 +8,8 @@ use std::time::Duration;
 use oleaph_codec::Reader;
 use oleaph_shard::ShardState;
 use oleaph_storage::{
-    Command, Deadline, Decide, Decision, Draft, KvState, Prepare, Primary, Retention, SpaceId,
-    TxnId, Version,
+    Command, Deadline, Decide, Decision, Draft, KvState, Moments, Prepare, Primary, Retention,
+    SpaceId, TxnId, Version,
 };
 
 use super::{Table, keeping, put, unwritten};
@@ -464,7 +464,7 @@ fn ahead(at: Deadline) -> Vec<Vec<u8>> {
     let part = draft.into_part(SpaceId::DEFAULT);
     let (id, until) = (TxnId::new(1), Deadline::from_millis(60_000));
     let prepare = Prepare::alone(id, primary(), until, part).unwrap();
-    let decide = Decide::new(id, primary(), until, Decision::Commit(at));
+    let decide = Decide::new(id, primary(), until, Decision::Commit(Moments::since(at)));
     let commands = [Command::Prepare(prepare), Command::Decide(decide)];
     let orders = (7..).zip(commands).map(|(nonce, command)| {
         let bytes = command.encode().unwrap().payload().to_vec();

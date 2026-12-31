@@ -192,8 +192,7 @@ fn key_of(abort: &Abort) -> Option<&[u8]> {
         | Held::NotANumber(key),
     )
     | Abort::Conflict { key, .. }
-    | Abort::Locked { key, .. }
-    | Abort::Expiring(key) = abort
+    | Abort::Locked { key, .. } = abort
     {
         Some(key)
     } else {
@@ -395,7 +394,6 @@ mod tests {
             Abort::Failed(Held::Overflow(key.clone())),
             Abort::Failed(Held::OutOfBounds(key.clone())),
             Abort::Failed(Held::NotANumber(key.clone())),
-            Abort::Expiring(key.clone()),
         ] {
             let told = Failure::from(ClientError::Refused(abort)).message;
             assert!(told.contains(r#"("coins", "alice")"#), "{told}");

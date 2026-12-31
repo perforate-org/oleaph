@@ -151,7 +151,10 @@ fn a_call_across_shards_is_its_sender_s_or_no_one_s_too() {
     ] {
         let command = ahead(burning(1).by(caller.clone()));
         let ended = settled(&mut installed(), 1, vec![command]).remove(0);
-        let prepared = matches!(ended, Settled::Applied(Applied::Data(Outcome::Prepared(_))));
+        let prepared = matches!(
+            ended,
+            Settled::Applied(Applied::Data(Outcome::Prepared { .. }))
+        );
         assert_eq!(prepared, taken, "{caller:?}: {ended:?}");
         assert_eq!(matches!(ended, Settled::Disallowed(_)), !taken);
     }
@@ -187,7 +190,7 @@ fn a_signed_request_is_taken_once_across_shards_too() {
     assert!(
         matches!(
             prepared,
-            Settled::Applied(Applied::Data(Outcome::Prepared(_)))
+            Settled::Applied(Applied::Data(Outcome::Prepared { .. }))
         ),
         "{prepared:?}"
     );
@@ -455,7 +458,7 @@ fn a_daemon_calls_once_where_its_principal_is_let_in() {
     assert!(
         matches!(
             across,
-            Settled::Applied(Applied::Data(Outcome::Prepared(_)))
+            Settled::Applied(Applied::Data(Outcome::Prepared { .. }))
         ),
         "{across:?}"
     );

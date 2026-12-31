@@ -363,7 +363,7 @@ fn hold(pair: &Pair, name: &str) {
     let prepare = Prepare::new(id, primary.clone(), deadline, outline, part);
     let replica = pair.replica(ShardId::new(2));
     let prepared = replica.apply(Command::Prepare(prepare));
-    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    assert!(matches!(prepared, Outcome::Prepared { .. }), "{prepared:?}");
     let abort = Decide::new(id, primary, deadline, Decision::Abort);
     *pair.ending.lock() = Some((2, Command::Decide(abort)));
 }
