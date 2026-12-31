@@ -255,13 +255,7 @@ impl Watches {
 
     /// Stops watching what `holder` numbered `numbers`.
     pub fn leave(&self, holder: Holder, numbers: &[Number]) {
-        let mut inner = self.0.lock();
-        for number in numbers {
-            let held = inner.holders.get_mut(&holder);
-            if let Some(id) = held.and_then(|held| held.watches.remove(number)) {
-                let _watch = inner.take(id);
-            }
-        }
+        self.0.lock().leave(holder, numbers);
     }
 
     /// What `holder`, which heard `heard` of the words of `reign`, has not
@@ -287,10 +281,10 @@ impl Watches {
     /// is no one to tell.
     pub fn noting(&self, version: Version) -> Option<Noting<'_>> {
         let mut inner = self.0.lock();
-        if inner.holders.is_empty() {
+        if inner.is_unheard() {
             return None;
         }
-        inner.recent.begin(version);
+        inner.begin(version);
         Some(Noting {
             inner,
             version,
@@ -400,6 +394,37 @@ impl Inner {
         Placed::Watching
     }
 
+    /// As [`Watches::leave`].
+    fn leave(&mut self, holder: Holder, numbers: &[Number]) {
+        for number in numbers {
+            let held = self.holders.get_mut(&holder);
+            if let Some(id) = held.and_then(|held| held.watches.remove(number)) {
+                let _watch = self.take(id);
+            }
+        }
+    }
+
+    /// Whether there is no one to tell of a change.
+    fn is_unheard(&self) -> bool {
+        self.holders.is_empty()
+    }
+
+    /// Begins `version`, the newest.
+    fn begin(&mut self, version: Version) {
+        self.recent.begin(version);
+    }
+
+    /// Keeps that `version`, the newest, changed what `touch` tells, and adds
+    /// the watches that look at some of that to `changed`.
+    fn touch(&mut self, version: Version, touch: Touch, changed: &mut Vec<WatchId>) {
+        match &touch {
+            Touch::Key(key) => self.keys.at(key, changed),
+            Touch::Keys(keys) => self.keys.within(keys, changed),
+            Touch::Spots(spots) => self.spots.within(spots, changed),
+        }
+        self.recent.push(version, touch);
+    }
+
     /// Takes the watch `id` out, but for what its holder knows of it.
     fn take(&mut self, id: WatchId) -> Option<Watch> {
         let watch = self.watches.remove(&id)?;
@@ -420,6 +445,21 @@ impl Inner {
             held.words.push_back(Word::new(watch.number, moment));
             held.bell.notify_one();
         }
+    }
+}
+
+/// A replica that a node which keeps answers up to date may ask.
+pub trait Watched {
+    /// What this replica watches for such nodes; `None` when it cannot be
+    /// asked to: its word alone is not to be believed.
+    fn watches(&self) -> Option<Arc<Watches>> {
+        None
+    }
+}
+
+impl<T: Watched + ?Sized> Watched for Arc<T> {
+    fn watches(&self) -> Option<Arc<Watches>> {
+        T::watches(self)
     }
 }
 
@@ -452,23 +492,21 @@ impl Noting<'_> {
 
     /// Notes that it wrote `key`.
     pub fn key(&mut self, key: &[u8]) {
-        let key: Box<[u8]> = key.into();
-        self.inner.keys.at(&key, &mut self.changed);
-        self.inner.recent.push(self.version, Touch::Key(key));
+        self.touch(Touch::Key(key.into()));
     }
 
     /// Notes that any key of `span` may be another.
     pub fn span(&mut self, span: &Span) {
-        let keys = span.into();
-        self.inner.keys.within(&keys, &mut self.changed);
-        self.inner.recent.push(self.version, Touch::Keys(keys));
+        self.touch(Touch::Keys(span.into()));
     }
 
     /// Notes that it changed the graph at `spots`.
     pub fn spots(&mut self, spots: &Spots) {
-        let spots = spots.into();
-        self.inner.spots.within(&spots, &mut self.changed);
-        self.inner.recent.push(self.version, Touch::Spots(spots));
+        self.touch(Touch::Spots(spots.into()));
+    }
+
+    fn touch(&mut self, touch: Touch) {
+        self.inner.touch(self.version, touch, &mut self.changed);
     }
 
     /// Notes that it changed the graph at the spots `touched`, and is

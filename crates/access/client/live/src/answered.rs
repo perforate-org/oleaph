@@ -2,9 +2,12 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::io;
+use std::pin::pin;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use futures_util::future::{Either, select};
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use oleaph_client::Shards;
 use oleaph_storage::Deadline;
@@ -108,7 +111,8 @@ impl Default for Unfound {
 /// Keeps the answers of questions that somebody follows.
 #[derive(Debug)]
 pub struct Keeper<S, Q: Source<S>> {
-    ears: Ears<S>,
+    shards: S,
+    ears: Ears,
     source: Q,
     kept: Mutex<AllKept<Q::Ask, Q::Answer>>,
 }
@@ -117,24 +121,38 @@ pub struct Keeper<S, Q: Source<S>> {
 type AllKept<K, A> = HashMap<K, Weak<Kept<K, A>>>;
 
 impl<S: Shards, Q: Source<S>> Keeper<S, Q> {
-    /// Keeps those that `source` answers by what the shards hold that `ears`
-    /// hear from.
-    pub fn new(ears: Ears<S>, source: Q) -> Self {
-        Self {
-            ears,
+    /// Keeps those that `source` answers by what `shards` hold.
+    ///
+    /// # Errors
+    ///
+    /// When the system gives no random number to be known to the leaders by.
+    pub fn new(shards: S, source: Q) -> io::Result<Self> {
+        Ok(Self {
+            shards,
+            ears: Ears::new()?,
             source,
             kept: Mutex::default(),
+        })
+    }
+
+    /// Hears what changes, for as long as it is polled. Without it that is
+    /// heard only when somebody asks for a moment.
+    pub async fn listen(&self) {
+        self.ears.listen(&self.shards).await;
+    }
+
+    /// The time by the clock of the shards.
+    pub(crate) fn now(&self) -> Deadline {
+        self.shards.now()
+    }
+
+    /// Waits until `listener` is woken, or `length` passed.
+    pub(crate) async fn wait(&self, listener: &Notify, length: Duration) {
+        let woken = pin!(listener.notified());
+        let passed = pin!(self.shards.pause(length));
+        match select(woken, passed).await {
+            Either::Left(((), _)) | Either::Right(((), _)) => {}
         }
-    }
-
-    /// Hears what changes: see [`Ears::listen`].
-    pub const fn ears(&self) -> &Ears<S> {
-        &self.ears
-    }
-
-    /// What answers.
-    pub const fn source(&self) -> &Q {
-        &self.source
     }
 
     /// What is kept of `ask`, for `listener` to be woken once it changed.
@@ -188,7 +206,9 @@ impl<S: Shards, Q: Source<S>> Keeper<S, Q> {
                 Standing::Unheard => unheard.push(watch),
             }
         }
-        let hearing = unheard.iter().map(|watch| self.ears.hear(watch, moment));
+        let hearing = unheard
+            .iter()
+            .map(|watch| self.ears.hear(&self.shards, watch, moment));
         let mut hearing = hearing.collect::<FuturesUnordered<_>>();
         while hearing.next().await.is_some() {}
         unheard
@@ -204,7 +224,7 @@ impl<S: Shards, Q: Source<S>> Keeper<S, Q> {
         moment: Deadline,
         last: Option<&Run<Q::Answer>>,
     ) -> Arc<Run<Q::Answer>> {
-        let shards = self.ears.shards();
+        let shards = &self.shards;
         let mut moment = moment;
         if let Some(last) = last {
             let rest = last.rested.since(shards.now());
@@ -216,7 +236,7 @@ impl<S: Shards, Q: Source<S>> Keeper<S, Q> {
         let mut pause = FIRST_PAUSE;
         loop {
             let begun = shards.now();
-            let listening = Listening::new(&self.ears, moment, &kept.bell);
+            let listening = Listening::new((shards, &self.ears), moment, &kept.bell);
             let found = self.source.answer(&kept.ask, &listening).await;
             if let Ok(found) = found {
                 let took = (begun, shards.now());

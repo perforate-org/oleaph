@@ -98,6 +98,15 @@ impl Witness for Recorder {
     }
 }
 
+/// Where a question looked.
+#[derive(Debug)]
+pub(crate) enum Look<'reads, P> {
+    /// At one place.
+    At(&'reads P),
+    /// At several, one after another.
+    Along(Stretch<P>),
+}
+
 /// Places of one kind that a question looked at.
 #[derive(Debug, Clone)]
 pub(crate) struct Looked<P> {
@@ -182,18 +191,20 @@ impl<P: Place> Looked<P> {
         self.places.len().saturating_add(self.stretches.len())
     }
 
-    pub(crate) const fn places(&self) -> &BTreeSet<P> {
-        &self.places
+    /// All of it.
+    pub(crate) fn looks(&self) -> impl Iterator<Item = Look<'_, P>> {
+        let places = self.places.iter().map(Look::At);
+        places.chain(self.stretches().map(Look::Along))
     }
 
-    pub(crate) fn stretches(&self) -> impl Iterator<Item = Stretch<P>> {
+    fn stretches(&self) -> impl Iterator<Item = Stretch<P>> {
         self.stretches
             .iter()
             .map(|(start, end)| Stretch::new(start.clone(), end.clone()))
     }
 
     /// All of it as stretches.
-    pub(crate) fn each(&self) -> impl Iterator<Item = Stretch<P>> {
+    fn each(&self) -> impl Iterator<Item = Stretch<P>> {
         let places = self.places.iter().cloned().map(Stretch::of);
         places.chain(self.stretches())
     }

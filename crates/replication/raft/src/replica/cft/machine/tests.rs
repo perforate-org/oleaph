@@ -7,7 +7,7 @@ use std::sync::Arc;
 use oleaph_cft::{
     Image as _, Imaged, Imaging as _, Index, Machine as _, Members, Position, Stage as _, Term,
 };
-use oleaph_graph::{Change, Roster, Vgp};
+use oleaph_graph::{Change, Roster, Spot, Vgp};
 use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState, SpaceId, Split};
 use oleaph_storage::{
     Abort, Command, Deadline, End, Install, Lineup, Outcome, Revision, Span, Spans, Witness as _,
@@ -878,7 +878,11 @@ fn a_machine_tells_of_a_vertex_that_changes() {
     let reign = watches.hold(NODE, Deadline::ZERO);
     for (number, at) in [(1, 3), (2, 4)] {
         let recorder = Recorder::default();
-        recorder.spots(Roster::new(None, Vgp::new(at)..=Vgp::new(at), 9).spots());
+        recorder.spots(Spot::counted_by(&Roster::new(
+            None,
+            Vgp::new(at)..=Vgp::new(at),
+            9,
+        )));
         machine.read(|state| {
             let read = state.kv().version();
             let watch = (Number::new(number), recorder.recorded().reads);

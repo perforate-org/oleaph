@@ -25,6 +25,8 @@ mod calls;
 mod deploying;
 #[path = "apps/ledger.rs"]
 mod ledger;
+#[path = "apps/live.rs"]
+mod live;
 #[path = "apps/logs.rs"]
 mod logs;
 #[path = "apps/migrations.rs"]

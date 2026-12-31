@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use futures_util::future::{Either, join, select};
 use oleaph_client::{Direct, Shards, Snapshot};
-use oleaph_live::{Ears, Found, Keeper, Listening, News, Session, Source, Unfound};
+use oleaph_live::{Found, Keeper, Listening, News, Session, Source, Unfound};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::SpaceId;
 use oleaph_sim::{Cluster, Faults, Outcome, Rng, each_seed};
@@ -42,7 +42,7 @@ type Values = Vec<Option<Vec<u8>>>;
 
 /// Reads two keys, and two more that depend on what the first holds.
 struct Chosen {
-    ran: AtomicU64,
+    ran: Arc<AtomicU64>,
 }
 
 /// The keys that question `ask` reads, given what the first of them holds.
@@ -185,14 +185,14 @@ fn run(seed: u64) -> (usize, u64) {
         assert_eq!(split, Outcome::Acked, "split");
         cluster.settle().await.unwrap();
         let cluster = Arc::new(cluster);
-        let ears = Ears::new(Arc::clone(&cluster)).unwrap();
+        let ran = Arc::new(AtomicU64::new(0));
         let source = Chosen {
-            ran: AtomicU64::new(0),
+            ran: Arc::clone(&ran),
         };
-        let keeper = Arc::new(Keeper::new(ears, source));
+        let keeper = Arc::new(Keeper::new(Arc::clone(&cluster), source).unwrap());
         let last = AtomicU64::new(0);
         let told = {
-            let listening = pin!(keeper.ears().listen());
+            let listening = pin!(keeper.listen());
             let disturbing = async {
                 let end = disturb(&cluster, &mut rng).await;
                 last.store(end.nanos(), Ordering::Relaxed);
@@ -203,7 +203,7 @@ fn run(seed: u64) -> (usize, u64) {
                 Either::Right(_) => panic!("seed {seed}: nobody listens"),
             }
         };
-        (told, keeper.source().ran.load(Ordering::Relaxed))
+        (told, ran.load(Ordering::Relaxed))
     })
 }
 

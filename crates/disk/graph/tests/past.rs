@@ -12,7 +12,7 @@ use oleaph_crypto as _;
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends,
     Failure, Fans, Finding, Found, GlobalVertexId, GraphRead, Incident, Neighbors, NodeLabels,
-    Partitions, Past, PropertiesOf, PropertyOf, PropertyType, PropertyValue, Refusal, Roster,
+    Partitions, Past, PropertiesOf, PropertyOf, PropertyType, PropertyValue, Refusal, Roster, Spot,
     Spots, Vgp,
 };
 use oleaph_pages as _;
@@ -519,7 +519,7 @@ fn found_at(graph: &Partitions) -> Vec<(Spots, Seen)> {
         ]
     });
     let found = directed.chain(whole);
-    let found = found.map(|read| (read.spots().unwrap(), Ok(graph.read(&read).ok())));
+    let found = found.map(|read| (Spot::read_by(&read).unwrap(), Ok(graph.read(&read).ok())));
     let labels = [None, Some(0), Some(1), Some(2)];
     let rosters = labels.into_iter().flat_map(|label| {
         let label = label.map(NodeLabel::new);
@@ -528,7 +528,7 @@ fn found_at(graph: &Partitions) -> Vec<(Spots, Seen)> {
     let past = Past::since(0);
     let listed = rosters.map(|roster| {
         let listed = past.list(graph, &roster, (0, |_| true));
-        (roster.spots(), Err(listed))
+        (Spot::counted_by(&roster), Err(listed))
     });
     found.chain(listed).collect()
 }

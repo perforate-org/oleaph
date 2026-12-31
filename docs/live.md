@@ -7,7 +7,7 @@ changed.
 
 ## In a web page
 
-[`@oleaph/live`](../crates/access/live/js/README.md) follows answers over one WebSocket:
+[`@oleaph/live`](../crates/access/client/live/js/README.md) follows answers over one WebSocket:
 
 ```ts
 import { gql, live } from "@oleaph/live";

@@ -8,7 +8,7 @@ use oleaph_cow::Packed;
 
 use super::clock::Seen;
 use super::medium::leading;
-use super::witness::{Noted, Walked, Witness, read_to};
+use super::noted::{Walked, Witness, read_to};
 use super::{Depth, History, Keys, Memory};
 use crate::across::Deadline;
 use crate::command::txn::{KeyRange, is_ordered};
@@ -23,7 +23,7 @@ pub struct View<'a, M = Memory> {
     /// The newest version of the state, which `keys` hold none past.
     newest: Version,
     seen: Seen<'a>,
-    witness: Noted<'a>,
+    witness: Option<&'a dyn Witness>,
 }
 
 impl<M> Clone for View<'_, M> {

@@ -9,7 +9,7 @@ use std::ops::Bound;
 use oleaph_shard::{Reading, Shard};
 use oleaph_storage::{Command, Deadline, KeyValue, Medium, Outcome, Version};
 use oleaph_turns::Whose;
-use oleaph_watches::Watches;
+use oleaph_watches::Watched;
 
 use crate::error::Result;
 use crate::fast::FastPath;
@@ -137,7 +137,7 @@ impl Members {
 /// A replica of one shard, as the layers above consensus see it.
 ///
 /// Its writes in one round trip are its [`FastPath`].
-pub trait Replicated: FastPath + Send + Sync {
+pub trait Replicated: FastPath + Watched + Send + Sync {
     /// Where the replica keeps the shard's keys: what
     /// [`Replicated::read`] reads from.
     type Medium: Medium;
@@ -221,13 +221,6 @@ pub trait Replicated: FastPath + Send + Sync {
     /// [`Error::NotLeader`](crate::Error::NotLeader) when this replica
     /// does not lead.
     fn pledge(&self, moment: Deadline) -> impl Future<Output = Result<Deadline>> + Send;
-
-    /// What this replica watches for the nodes that keep answers up to date;
-    /// `None` when it cannot be asked to: its word alone is not to be
-    /// believed.
-    fn watches(&self) -> Option<Arc<Watches>> {
-        None
-    }
 
     /// Replicates `command` and applies it, and returns what applying it
     /// did. An abort is an [`Outcome::Aborted`], not an error: the
@@ -337,10 +330,6 @@ impl<T: Replicated + ?Sized> Replicated for Arc<T> {
         T::pledge(self, moment)
     }
 
-    fn watches(&self) -> Option<Arc<Watches>> {
-        T::watches(self)
-    }
-
     fn propose(&self, command: Command) -> impl Future<Output = Result<Outcome>> + Send {
         T::propose(self, command)
     }
@@ -348,6 +337,7 @@ impl<T: Replicated + ?Sized> Replicated for Arc<T> {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_watches::Watched;
     use std::collections::{BTreeMap, BTreeSet};
     use std::net::{Ipv4Addr, SocketAddr};
     use std::ops::Bound;
@@ -400,6 +390,8 @@ mod tests {
     }
 
     impl FastPath for Fixed {}
+
+    impl Watched for Fixed {}
 
     impl Replicated for Fixed {
         type Medium = Memory;

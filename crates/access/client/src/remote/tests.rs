@@ -7,7 +7,7 @@ use std::ops::Bound;
 use futures_util::FutureExt as _;
 use oleaph_consensus::{
     Accepted, Duty, FastId, FastPath, GivenUp, Members, NodeId, Reads, Replicated, Route,
-    Transaction, Wait, Witnessed,
+    Transaction, Wait, Watched, Witnessed,
 };
 use oleaph_graph::Partitions;
 use oleaph_shard::{Applied, Epoch, Manifest, Missing, Shard, ShardId, ShardState, SpaceId};
@@ -217,6 +217,8 @@ impl Replicated for Fake {
         }
     }
 }
+
+impl Watched for Fake {}
 
 impl FastPath for Fake {
     /// Appended in term 1 at index 9 among nodes 1 to 3, if it may

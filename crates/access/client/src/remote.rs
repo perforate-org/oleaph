@@ -74,7 +74,7 @@ mod places;
 mod procedure;
 mod search;
 
-pub use self::answering::live::{Changes, Heed, Kept, Live, MOST_LEFT, Read, Told, What};
+pub use self::answering::live::{Changes, Findings, Heed, Kept, Live, MOST_LEFT, Read, Told, What};
 pub use self::answering::parting::{Parted, Parting};
 pub use self::answering::publishing::{Noted, Publishing};
 #[cfg(feature = "bft")]
@@ -622,7 +622,7 @@ pub enum Reply {
     /// The answer to [`Call::Rollout`]: `None` when the app had none.
     Rollout(Option<Box<Rollout>>),
     /// The answer to [`Call::Live`].
-    Told(Told),
+    Told(Box<Told>),
     /// The answer to [`Call::Readiness`]: `None` when the node was not told
     /// to make the body ready.
     Readiness(Option<Readiness>),
@@ -1343,7 +1343,7 @@ impl Reply {
             SLICE => Self::Slice(Slice::decode(&mut reader)?),
             INDEXED => Self::Indexed(Indexed::decode(&mut reader)?),
             GRAPH => Self::Graph(oleaph_graph::found::decode(&mut reader)?),
-            THEN => Self::AsOf(as_of::read_found(&mut reader)?),
+            THEN => Self::AsOf(as_of::read_sights(&mut reader)?),
             MOVED => Self::Moved(Box::new(Moved::decode(&mut reader)?)),
             BESIDE => {
                 let (found, locks) = locked::read_beside(&mut reader)?;
@@ -1381,7 +1381,7 @@ impl Reply {
                 Box::new(Editions::decode(&mut reader)?),
                 Left::decode(&mut reader)?,
             ),
-            TOLD => Self::Told(Told::decode(&mut reader)?),
+            TOLD => Self::Told(Box::new(Told::decode(&mut reader)?)),
             ROLLED => Self::Rollout(query::read_rollout(&mut reader)?),
             FACED => {
                 let (digest, face) = query::read_face(&mut reader)?;

@@ -6,8 +6,9 @@
 //! read    = 1 as-of | 2 u64(moment) bytes(command)
 //! heed    = u64(reign) u64(heard) u64(past) u64(within, ms)
 //!           count u32 u64(number)*
-//! told    = u64(reign) (1 kept bytes(reply) | 2 heard)
+//! told    = u64(reign) (1 kept findings | 2 heard)
 //! kept    = (1 watching | 2 changed | 3 full) (0 | 1 u64(until))
+//! findings = 1 count u32 sight* | 2 outcome
 //! heard   = u64(heard) u64(quiet) count u32 (u64(number) u64(moment))*
 //! ```
 //!
@@ -20,13 +21,14 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
-use oleaph_storage::{Access, Command, Deadline, KvStateOn, Searched, Unsettled};
+use oleaph_storage::{Access, Command, Deadline, KvStateOn, Outcome, Searched, Unsettled};
 use oleaph_watches::{
     Heard, Holder, Number, Placed, Recorded, Recorder, Reign, Seen, Watches, Word, Words,
 };
 
 use super::{as_of, query};
-use crate::remote::{AS_OF, AsOf, LIVE, NONE, Reply, SOME, TOLD, failed, millis, put_count};
+use crate::remote::as_of::{put_sights, read_sights};
+use crate::remote::{AS_OF, AsOf, LIVE, NONE, Reply, SOME, Sight, TOLD, failed, millis, put_count};
 
 const READ: u8 = 1;
 const HEED: u8 = 2;
@@ -307,8 +309,56 @@ pub struct Kept {
     /// The first moment at which some of what it found is there no more
     /// though nothing changes, if there is one.
     pub until: Option<Deadline>,
-    /// What it found, as the read alone is answered.
-    pub reply: Box<Reply>,
+    /// What it found.
+    pub findings: Findings,
+}
+
+/// What a [`Read`] finds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Findings {
+    /// What each look finds, in order.
+    Sights(Vec<Sight>),
+    /// What came of the call of an app.
+    Outcome(Outcome),
+}
+
+impl Findings {
+    /// What `reply` says that the read alone found.
+    ///
+    /// # Errors
+    ///
+    /// `reply`, when it found nothing out.
+    fn of(reply: Reply) -> Result<Self, Reply> {
+        if let Reply::AsOf(sights) = reply {
+            Ok(Self::Sights(sights))
+        } else if let Reply::Applied(outcome) = reply {
+            Ok(Self::Outcome(outcome))
+        } else {
+            Err(reply)
+        }
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Sights(sights) => {
+                out.push(LOOKS);
+                put_sights(out, sights)
+            }
+            Self::Outcome(outcome) => {
+                out.push(APP);
+                outcome.encode(out).map_err(io::Error::other)
+            }
+        }
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            LOOKS => Ok(Self::Sights(read_sights(reader)?)),
+            APP => Ok(Self::Outcome(Outcome::decode(reader)?)),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
 }
 
 /// What changed of what is watched.
@@ -383,7 +433,7 @@ impl Told {
                         put_moment(out, until);
                     }
                 }
-                put_bytes(out, &kept.reply.encode()?)
+                kept.findings.encode(out)
             }
             What::Changes(changes) => {
                 out.push(HEED);
@@ -399,8 +449,7 @@ impl Told {
         }
     }
 
-    /// Reads what [`Self::encode`] wrote past its tag. What it holds is no
-    /// such reply itself.
+    /// Reads what [`Self::encode`] wrote past its tag.
     pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let reign = Reign::new(reader.read()?);
         let what = match reader.read::<u8>()? {
@@ -416,14 +465,10 @@ impl Told {
                     SOME => Some(Deadline::from_nanos(reader.read()?)),
                     other => return Err(DecodeError::Tag(other)),
                 };
-                let reply = reader.bytes()?;
-                if reply.first() == Some(&TOLD) {
-                    return Err(DecodeError::Invalid);
-                }
                 What::Kept(Kept {
                     placed,
                     until,
-                    reply: Box::new(Reply::decode(reply)?),
+                    findings: Findings::decode(reader)?,
                 })
             }
             HEED => {
@@ -471,9 +516,10 @@ async fn kept(
         // The node that asks checked who calls, as for any call of an app.
         Read::App(_, call) => query::lead(replica, index, (moment, *call), &recorder).await,
     };
-    if !matches!(reply, Reply::AsOf(_) | Reply::Applied(_)) {
-        return reply;
-    }
+    let findings = match Findings::of(reply) {
+        Ok(findings) => findings,
+        Err(reply) => return reply,
+    };
     let Recorded { reads, until, .. } = recorder.recorded();
     let placed = replica.read(|state| {
         // It told what was as of the moment, so nothing commits by then.
@@ -489,9 +535,9 @@ async fn kept(
             let kept = Kept {
                 placed,
                 until,
-                reply: Box::new(reply),
+                findings,
             };
-            Reply::Told(Told::new(reign, What::Kept(kept)))
+            Reply::Told(Box::new(Told::new(reign, What::Kept(kept))))
         }
         Err(error) => failed(error),
     }
@@ -519,5 +565,6 @@ async fn heeded(
         };
         Told::changes(watches.words(holder, heed.heard, replica.moment()), quiet)
     });
-    told.await.map_or_else(failed, Reply::Told)
+    told.await
+        .map_or_else(failed, |told| Reply::Told(Box::new(told)))
 }

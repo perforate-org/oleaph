@@ -18,7 +18,9 @@ mod stretch;
 mod watches;
 
 pub use reads::{Reads, Recorded, Recorder};
-pub use watches::{Heard, Holder, Noting, Number, Placed, Reign, Seen, Watches, Word, Words};
+pub use watches::{
+    Heard, Holder, Noting, Number, Placed, Reign, Seen, Watched, Watches, Word, Words,
+};
 
 #[cfg(test)]
 pub(crate) mod tests {

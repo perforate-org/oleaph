@@ -37,6 +37,7 @@
 //! ```
 
 mod ceiling;
+mod glance;
 mod id;
 mod joined;
 mod manifest;
@@ -50,6 +51,7 @@ mod weight;
 
 pub use ceiling::{BadCeiling, Ceiling};
 
+pub use glance::Glance;
 pub use id::{Epoch, ShardId, SpaceId};
 pub use joined::{Unjoined, settle};
 pub use manifest::{Cutting, Manifest, Missing};
@@ -58,7 +60,7 @@ pub use oleaph_storage::Uncut;
 pub use pass::{LookOn, ReapPass, Reapable};
 pub use reading::{Reading, Source};
 pub use shard::{Halves, Handover, Shard, Split};
-pub use sketch::{Glance, Look, Sketch};
+pub use sketch::{Look, Sketch};
 pub use state::{
     Admission, Applied, FieldedShard, Mark, Opened, ShardCheckpoint, ShardState, ShardStateOn,
     Taken, Unheld, Unopened, Unsplit,

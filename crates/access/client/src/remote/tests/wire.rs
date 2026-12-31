@@ -90,7 +90,7 @@ fn partition() -> impl Strategy<Value = u32> + Clone {
     0..1_u32 << 21
 }
 
-fn sight() -> impl Strategy<Value = Sight> {
+pub(super) fn sight() -> impl Strategy<Value = Sight> {
     prop_oneof![
         (partition(), any::<u32>()).prop_map(|(vgp, node)| Sight::Vertex(Ok(
             oleaph_graph::Found::Neighbors(vec![vertex(vgp, node)])

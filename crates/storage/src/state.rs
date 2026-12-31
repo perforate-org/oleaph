@@ -45,13 +45,12 @@ pub use self::medium::{
     Stratified, Sure, Swept, Unshown, Versions, Written,
 };
 use self::medium::{Due, Forgetting};
-pub use self::noted::Noted;
+pub use self::noted::{Noted, Witness};
 pub use self::parcel::Export;
 pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
 pub use self::transit::{Belongings, Moving, Tile};
 use self::transit::{Kept, Mover, Transit};
 pub use self::view::{Entry, View};
-pub use self::witness::Witness;
 
 mod chunks;
 mod clock;
@@ -64,7 +63,6 @@ mod parcel;
 mod standing;
 mod transit;
 mod view;
-mod witness;
 
 /// The most keys that one command erases of an app.
 const MOST_ERASED: usize = 1024;

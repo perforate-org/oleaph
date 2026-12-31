@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use oleaph_shard::ShardId;
-use oleaph_storage::{Access, Deadline, Delivery, MessageId};
+use oleaph_storage::{Access, Deadline, Delivery, MessageId, Outcome, Version};
 use oleaph_watches::{Heard, Holder, Number, Placed, Reign, Word};
 use proptest::prelude::*;
 
-use super::wire::{looking, reply};
+use super::wire::{looking, sight};
 use crate::fixture::call;
-use crate::remote::{Call, Changes, Heed, Kept, Live, Read, Reply, Request, Told, What};
+use crate::remote::{Call, Changes, Findings, Heed, Kept, Live, Read, Reply, Request, Told, What};
 
 fn moment() -> impl Strategy<Value = Deadline> {
     any::<u64>().prop_map(Deadline::from_nanos)
@@ -48,18 +48,26 @@ fn live() -> impl Strategy<Value = Live> {
     ]
 }
 
+fn findings() -> impl Strategy<Value = Findings> {
+    let sights = proptest::collection::vec(sight(), 0..4);
+    prop_oneof![
+        sights.prop_map(Findings::Sights),
+        any::<u64>().prop_map(|at| Findings::Outcome(Outcome::Committed(Version::new(at)))),
+    ]
+}
+
 fn told() -> impl Strategy<Value = Told> {
     let placed = [Placed::Watching, Placed::Changed, Placed::Full];
     let kept = (
         prop::sample::select(placed.to_vec()),
         prop::option::of(moment()),
-        reply(),
+        findings(),
     );
-    let kept = kept.prop_map(|(at, until, reply)| {
+    let kept = kept.prop_map(|(at, until, findings)| {
         What::Kept(Kept {
             placed: at,
             until,
-            reply: Box::new(reply),
+            findings,
         })
     });
     let word = (any::<u64>(), moment());
@@ -85,25 +93,9 @@ proptest! {
 
     #[test]
     fn what_a_leader_that_watches_tells_reads_back(told in told()) {
-        let reply = Reply::Told(told);
+        let reply = Reply::Told(Box::new(told));
         prop_assert_eq!(Reply::decode(&reply.encode().unwrap()).unwrap(), reply);
     }
-}
-
-#[test]
-fn a_reply_is_not_wrapped_twice() {
-    let kept = |reply| {
-        let kept = Kept {
-            placed: Placed::Full,
-            until: None,
-            reply: Box::new(reply),
-        };
-        Reply::Told(Told::new(Reign::new(1), What::Kept(kept)))
-    };
-    let once = kept(Reply::NoReplica).encode().unwrap();
-    assert!(Reply::decode(&once).is_ok());
-    let twice = kept(kept(Reply::NoReplica)).encode().unwrap();
-    assert!(Reply::decode(&twice).is_err());
 }
 
 #[test]

@@ -5,8 +5,7 @@ use std::net::TcpStream;
 
 use serde_json::{Value, json};
 
-use super::apps::{WEB_GUEST, heard, http, http_until, websocket_with};
-use super::{ANSWER_TIMEOUT, Console, ask_for};
+use super::{ANSWER_TIMEOUT, Console, WEB_GUEST, ask_for, heard, http, http_until, websocket_with};
 
 /// A node that lets anyone ask its space `default` queries, and its address.
 fn served(dir: &std::path::Path) -> (Console, String) {

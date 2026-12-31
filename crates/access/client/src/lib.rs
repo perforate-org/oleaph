@@ -52,13 +52,13 @@ pub use oleaph_storage::{Hit, MOST_HITS};
 pub use remote::json;
 pub use remote::{
     ASKED_PASSAGES, Answered, AsOf, Ask, Asking, Call, Changes, Chosen, Chunk, ChunkName, Depth,
-    Faced, Fit, Heed, Indexed, Indexing, JUDGE_PATIENCE, Judging, Kept, Known, Leaf, Live, Look,
-    MOST_CHUNK, MOST_JUDGED, MOST_LATEST, MOST_LEFT, MOST_PROCEDURES, MOST_RANKED, Moved, Moving,
-    NotAChunkName, NotAPart, Noted, Part, Parted, Parting, Piece, Place, Placed, Procedure,
-    Progress, Proof, Publishing, Quality, Query, Ranked, Ranking, Read, Rehearsal, Rehearse,
-    Rehearsed, Reply, Request, Routed, Search, Share, Sharing, Sight, Slice, Sliced, Slicing,
-    Sorted, Standing, Status, Swept, Told, UnknownQuality, Walk, Walked, What, Wording, answer,
-    answer_indexed,
+    Faced, Findings, Fit, Heed, Indexed, Indexing, JUDGE_PATIENCE, Judging, Kept, Known, Leaf,
+    Live, Look, MOST_CHUNK, MOST_JUDGED, MOST_LATEST, MOST_LEFT, MOST_PROCEDURES, MOST_RANKED,
+    Moved, Moving, NotAChunkName, NotAPart, Noted, Part, Parted, Parting, Piece, Place, Placed,
+    Procedure, Progress, Proof, Publishing, Quality, Query, Ranked, Ranking, Read, Rehearsal,
+    Rehearse, Rehearsed, Reply, Request, Routed, Search, Share, Sharing, Sight, Slice, Sliced,
+    Slicing, Sorted, Standing, Status, Swept, Told, UnknownQuality, Walk, Walked, What, Wording,
+    answer, answer_indexed,
 };
 pub use shards::reach::{Mismatch, Reach, Unheard};
 pub use shards::time::Time;

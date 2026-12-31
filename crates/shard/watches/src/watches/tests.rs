@@ -3,7 +3,7 @@ use std::ops::Bound;
 use std::time::Duration;
 
 use lara_graph::NodeId;
-use oleaph_graph::{GlobalVertexId, GraphRead, Vgp};
+use oleaph_graph::{GlobalVertexId, GraphRead, Spot, Vgp};
 use oleaph_storage::{Deadline, Span, Version};
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -205,17 +205,17 @@ fn a_change_of_the_graph_is_told() {
     let labels = |node| GraphRead::Labels(vertex(node));
     for node in [1, 2] {
         let mut reads = Reads::default();
-        reads.spots(&labels(node).spots().unwrap());
+        reads.spots(&Spot::read_by(&labels(node)).unwrap());
         let number = Number::new(node.into());
         let placed = watches.place((NODE, reign), (number, reads), &newest(0));
         assert_eq!(placed, Placed::Watching);
     }
     note(&watches, 1, |noting| {
-        noting.spots(&labels(2).spots().unwrap());
+        noting.spots(&Spot::read_by(&labels(2)).unwrap());
     });
     assert_eq!(heard(&watches, reign, 0), [(2, 1)]);
     let mut late = Reads::default();
-    late.spots(&labels(2).spots().unwrap());
+    late.spots(&Spot::read_by(&labels(2)).unwrap());
     let seen = Seen::new(Version::new(0), Version::new(0), |_| false);
     let placed = watches.place((NODE, reign), (Number::new(3), late), &seen);
     assert_eq!(placed, Placed::Changed);

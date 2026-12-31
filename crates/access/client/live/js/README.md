@@ -2,7 +2,7 @@
 
 Shows a web page the answers of Oleaph Apps, GQL and SQL again whenever they
 change. What can be followed, and what is promised of it, is in
-[Live answers](../../../../docs/live.md).
+[Live answers](../../../../../docs/live.md).
 
 ```ts
 import { gql, live, sql } from "@oleaph/live";
@@ -47,7 +47,7 @@ The server then takes no cookies.
 
 ## As somebody
 
-With a `Signer` of [`@oleaph/signer`](../../http/js/README.md), the app and the
+With a `Signer` of [`@oleaph/signer`](../../../http/js/README.md), the app and the
 database know who asks:
 
 ```ts

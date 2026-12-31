@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { SessionKey, Signer } from "../../../http/js/src/index.ts";
-import { Node } from "../../../http/js/test/node.ts";
+import { SessionKey, Signer } from "../../../../http/js/src/index.ts";
+import { Node } from "../../../../http/js/test/node.ts";
 import { Connection, type Followed } from "../src/index.ts";
 
 let node: Node;

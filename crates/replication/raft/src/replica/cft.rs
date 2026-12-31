@@ -26,7 +26,8 @@ use oleaph_cft::{
     Trail, Trailed,
 };
 use oleaph_consensus::{
-    Accepted, Duty, FastId, FastPath, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
+    Accepted, Duty, FastId, FastPath, GivenUp, Reads, Replicated, Role, Route, Wait, Watched,
+    Witnessed,
 };
 use oleaph_crypto::VerifyingKey;
 use oleaph_metrics::{Exposition, Histogram, Label};
@@ -1195,12 +1196,14 @@ impl<C: Config> Replicated for Replica<C> {
         Ok(moment)
     }
 
-    fn watches(&self) -> Option<Arc<Watches>> {
-        Some(self.machine.watches())
-    }
-
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<oleaph_storage::Outcome> {
         data(self.replicate(command).await?.1)
+    }
+}
+
+impl<C: Config> Watched for Replica<C> {
+    fn watches(&self) -> Option<Arc<Watches>> {
+        Some(self.machine.watches())
     }
 }
 

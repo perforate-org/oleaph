@@ -3,14 +3,14 @@
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_graph::{
     Common, Fans, Finding, GlobalVertexId, GraphRead, Neighbors, Partitions, Past, Refusal, Roster,
-    Spots, Step,
+    Spot, Spots, Step,
 };
 use oleaph_storage::{
     Deadline, Footprint, Keys, KvStateOn, Medium, Unsettled, Version, View, Witness,
 };
 
 use crate::shard::Shard;
-use crate::sketch::{Glance, Look, Sketch};
+use crate::sketch::{Look, Sketch};
 use crate::weight::{self, Weight};
 
 /// What a read reads of a shard's state.
@@ -152,12 +152,6 @@ impl<'s, M> Reading<'s, M> {
         Look::new((self.shard.keys(), self.graph), self.past, at)
     }
 
-    /// Its graph as of `moment`, for a call that only reads.
-    #[must_use]
-    pub const fn look_as_of(self, moment: Deadline) -> Glance<'s, M> {
-        Glance::new(self, moment)
-    }
-
     /// The bytes the shard takes, its keys and its graph.
     ///
     /// # Errors
@@ -210,7 +204,7 @@ impl<'s, M> Reading<'s, M> {
     where
         M: Keys,
     {
-        self.looked(read.spots());
+        self.looked(Spot::read_by(read));
         let view = self.graph_view(moment)?;
         let sees = |version| view.sees(Version::new(version));
         Ok(self.past.read(self.graph, read, &(view.at().get(), sees)))
@@ -230,7 +224,7 @@ impl<'s, M> Reading<'s, M> {
     where
         M: Keys,
     {
-        self.looked(reads.iter().filter_map(GraphRead::spots));
+        self.looked(reads.iter().filter_map(Spot::read_by));
         let view = self.graph_view(moment)?;
         let sees = |version| view.sees(Version::new(version));
         Ok(self
@@ -303,7 +297,7 @@ impl<'s, M> Reading<'s, M> {
         self.looked(
             vertices
                 .iter()
-                .filter_map(|vertex| GraphRead::Labels(*vertex).spots()),
+                .filter_map(|vertex| Spot::read_by(&GraphRead::Labels(*vertex))),
         );
         let view = self.graph_view(moment)?;
         let seen = (view.at().get(), |version| view.sees(Version::new(version)));
@@ -326,7 +320,7 @@ impl<'s, M> Reading<'s, M> {
         M: Keys,
     {
         let reads = common.reads().map(GraphRead::Neighbors);
-        self.looked(reads.iter().filter_map(GraphRead::spots));
+        self.looked(reads.iter().filter_map(Spot::read_by));
         let view = self.graph_view(moment)?;
         let seen = (view.at().get(), |version| view.sees(Version::new(version)));
         Ok(self.past.common(self.graph, common, &seen))
@@ -349,7 +343,7 @@ impl<'s, M> Reading<'s, M> {
         let view = self.graph_view(moment)?;
         let sees = |version| view.sees(Version::new(version));
         let listed = self.past.list(self.graph, roster, (view.at().get(), sees));
-        self.looked([roster.spots_to(&listed)]);
+        self.looked([Spot::listed_by(roster, &listed)]);
         Ok(listed)
     }
 
@@ -363,7 +357,7 @@ impl<'s, M> Reading<'s, M> {
     where
         M: Keys,
     {
-        self.looked([roster.spots()]);
+        self.looked([Spot::counted_by(roster)]);
         let view = self.graph_view(moment)?;
         let sees = |version| view.sees(Version::new(version));
         Ok(self.past.count(self.graph, roster, (view.at().get(), sees)))
@@ -388,7 +382,7 @@ fn along(vertices: &[GlobalVertexId], step: Step) -> impl Iterator<Item = Spots>
     let reads = vertices
         .iter()
         .map(move |vertex| Neighbors::along(*vertex, step));
-    reads.filter_map(|read| GraphRead::Neighbors(read).spots())
+    reads.filter_map(|read| Spot::read_by(&GraphRead::Neighbors(read)))
 }
 
 #[cfg(test)]

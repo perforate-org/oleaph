@@ -16,7 +16,7 @@ use oleaph_consensus::Replicated;
 use oleaph_meta::Left;
 use oleaph_rates::Rules;
 use oleaph_rollout::Rollout;
-use oleaph_shard::Reading;
+use oleaph_shard::{Glance, Reading};
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Editions,
     Face, Graphing, KvStateOn, Language, Medium, Outcome, Pauses, Prefix, Readiness, Reads,
@@ -362,7 +362,7 @@ async fn as_of(
             Err(unsettled) => return Ok(waiting(state, moment, unsettled)),
         };
         let opened = state.kv().opened(&call, held);
-        let seen = (view, state.look_as_of(moment));
+        let seen = (view, Glance::new(state, moment));
         ran((state, index), &opened, seen, moment).map(replied)
     });
     told(read.await)

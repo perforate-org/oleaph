@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_client::{AsOf, Call, Look, Read, Reply, Request, Shards, Sight, What};
+use oleaph_client::{AsOf, Call, Findings, Look, Read, Reply, Request, Shards, Sight, What};
 use oleaph_consensus::NodeId;
 use oleaph_graph::GraphRead;
 use oleaph_meta::Assurance;
@@ -27,7 +27,8 @@ use crate::ears::{Ears, Watch};
 /// whoever asked is to ask again after a while.
 #[derive(Debug)]
 pub struct Listening<'ears, S> {
-    ears: &'ears Ears<S>,
+    shards: &'ears S,
+    ears: &'ears Ears,
     moment: Deadline,
     bell: Arc<Bell>,
     noted: Mutex<Noted>,
@@ -61,9 +62,14 @@ pub(crate) enum Watched {
 }
 
 impl<'ears, S: Shards> Listening<'ears, S> {
-    /// Those that `ears` hear from, as of `moment`. A change rings `bell`.
-    pub(crate) fn new(ears: &'ears Ears<S>, moment: Deadline, bell: &Arc<Bell>) -> Self {
+    /// `shards`, which `ears` hear from, as of `moment`. A change rings `bell`.
+    pub(crate) fn new(
+        (shards, ears): (&'ears S, &'ears Ears),
+        moment: Deadline,
+        bell: &Arc<Bell>,
+    ) -> Self {
         Self {
+            shards,
             ears,
             moment,
             bell: Arc::clone(bell),
@@ -83,7 +89,7 @@ impl<'ears, S: Shards> Listening<'ears, S> {
 
     /// What `read` comes to on `shard`, which is watched from then on.
     async fn read(&self, shard: ShardId, read: Read) -> Option<Reply> {
-        let (watch, reply) = self.ears.read(shard, read, &self.bell).await;
+        let (watch, reply) = self.ears.read(self.shards, (shard, read), &self.bell).await;
         let reply = reply?;
         // One that found nothing out says why.
         let Reply::Told(told) = reply else {
@@ -107,7 +113,11 @@ impl<'ears, S: Shards> Listening<'ears, S> {
             }
             Placed::Full | _ => self.unwatched(),
         }
-        Some(*kept.reply)
+        Some(match kept.findings {
+            Findings::Sights(sights) => Reply::AsOf(sights),
+            Findings::Outcome(outcome) => Reply::Applied(outcome),
+            _ => Reply::Failed("the leader found something else".to_owned()),
+        })
     }
 
     /// What `looks` find on `shard`, or why they find nothing.
@@ -191,10 +201,10 @@ impl<S: Shards> Shards for Listening<'_, S> {
             };
             self.read(shard, read).await
         } else if tells_beside(&call) {
-            self.ears.shards().call(shard, call).await
+            self.shards.call(shard, call).await
         } else {
             self.unwatched();
-            self.ears.shards().call(shard, call).await
+            self.shards.call(shard, call).await
         }
     }
 
@@ -203,63 +213,63 @@ impl<S: Shards> Shards for Listening<'_, S> {
     }
 
     fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
-        self.ears.shards().locate(space, key)
+        self.shards.locate(space, key)
     }
 
     fn located(&self, space: SpaceId, key: &[u8]) -> Option<Shard> {
-        self.ears.shards().located(space, key)
+        self.shards.located(space, key)
     }
 
     fn assurance(&self, space: SpaceId) -> Option<Assurance> {
-        self.ears.shards().assurance(space)
+        self.shards.assurance(space)
     }
 
     fn refresh(&self) -> impl Future<Output = Vec<Shard>> + Send {
-        self.ears.shards().refresh()
+        self.shards.refresh()
     }
 
     fn refresh_of(&self, space: SpaceId) -> impl Future<Output = Option<Vec<Shard>>> + Send {
-        self.ears.shards().refresh_of(space)
+        self.shards.refresh_of(space)
     }
 
     fn pause(&self, length: Duration) -> impl Future<Output = ()> + Send {
-        self.ears.shards().pause(length)
+        self.shards.pause(length)
     }
 
     fn next_txn(&self) -> TxnId {
-        self.ears.shards().next_txn()
+        self.shards.next_txn()
     }
 
     fn holders(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
-        self.ears.shards().holders(shard)
+        self.shards.holders(shard)
     }
 
     async fn ask_one(&self, node: NodeId, request: Request) -> Option<Reply> {
         self.unwatched();
-        self.ears.shards().ask_one(node, request).await
+        self.shards.ask_one(node, request).await
     }
 
     fn layouts(&self) -> Arc<Layouts> {
-        self.ears.shards().layouts()
+        self.shards.layouts()
     }
 
     fn nodes(&self) -> BTreeSet<NodeId> {
-        self.ears.shards().nodes()
+        self.shards.nodes()
     }
 
     fn searchable(&self, space: SpaceId) -> Option<Searchable> {
-        self.ears.shards().searchable(space)
+        self.shards.searchable(space)
     }
 
     fn installed(&self, space: SpaceId, app: &AppName) -> Option<(Editions, Allowance)> {
-        self.ears.shards().installed(space, app)
+        self.shards.installed(space, app)
     }
 
     fn paused(&self, space: SpaceId, app: &AppName) -> Pauses {
-        self.ears.shards().paused(space, app)
+        self.shards.paused(space, app)
     }
 
     fn settling(&self, refused: Option<(Settling, &Abort)>) -> Settling {
-        self.ears.shards().settling(refused)
+        self.shards.settling(refused)
     }
 }

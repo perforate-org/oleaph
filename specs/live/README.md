@@ -7,8 +7,8 @@ leader of each shard _watches_ what was read there, and tells of the first write
 then reads again. Now and then a leader also says up to which moment nothing changed. A page is
 shown the answers of all its queries together, as of a moment at which each is known to stand.
 
-The leader's part is the crate [`watches`](../../crates/watches/src/lib.rs), and the node's is
-[`live`](../../crates/access/live/src/lib.rs). The model is [`live.qnt`](live.qnt).
+The leader's part is the crate [`watches`](../../crates/shard/watches/src/lib.rs), and the node's is
+[`live`](../../crates/access/client/live/src/lib.rs). The model is [`live.qnt`](live.qnt).
 
 ## What it checks
 

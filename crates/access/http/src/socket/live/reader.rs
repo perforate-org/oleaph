@@ -15,7 +15,7 @@ use hyper::body::Bytes;
 use hyper::header::{CACHE_CONTROL, RETRY_AFTER, SET_COOKIE, VARY};
 use oleaph_client::{Direct, Shards};
 use oleaph_doors::{Full, Load};
-use oleaph_live::{Ears, Found, Keeper, Listening, News, Session, Source, Unfound};
+use oleaph_live::{Found, Keeper, Listening, News, Session, Source, Unfound};
 use oleaph_query::{Known, Queries};
 use oleaph_storage::{Face, Reads};
 use serde::Serialize;
@@ -62,7 +62,7 @@ impl Live {
         let reader = Reader {
             known: Box::new(known),
         };
-        let keeper = Keeper::new(Ears::new(shards)?, reader);
+        let keeper = Keeper::new(shards, reader)?;
         Ok(Self(Arc::new(Keeping(Arc::new(keeper)))))
     }
 
@@ -97,7 +97,7 @@ struct Keeping<S: Shards + Send>(Arc<Keeper<S, Reader>>);
 
 impl<S: Shards + Send + 'static> Keeps for Keeping<S> {
     fn listen(&self) -> Later<'_, ()> {
-        Box::pin(self.0.ears().listen())
+        Box::pin(self.0.listen())
     }
 
     fn session(&self) -> Box<dyn Follows> {

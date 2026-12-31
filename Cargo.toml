@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/checks/*",
     "crates/access/*",
+    "crates/access/client/live",
     "crates/access/doors/postgres",
     "crates/access/doors/resp",
     "crates/access/doors/search",
@@ -21,8 +22,8 @@ members = [
     "crates/replication/*",
     "crates/search/*",
     "crates/shard",
+    "crates/shard/watches",
     "crates/storage",
-    "crates/watches",
     "specs/itf",
 ]
 # The JS SDK of Oleaph Apps is an npm package, not a crate, `doors` holds
@@ -54,7 +55,7 @@ oleaph-keeper = { path = "crates/replication/keeper" }
 oleaph-vault = { path = "crates/disk/vault" }
 oleaph-storage = { path = "crates/storage" }
 oleaph-shard = { path = "crates/shard" }
-oleaph-watches = { path = "crates/watches" }
+oleaph-watches = { path = "crates/shard/watches" }
 oleaph-consensus = { path = "crates/consensus" }
 oleaph-bft = { path = "crates/replication/bft" }
 oleaph-cft = { path = "crates/replication/cft" }
@@ -80,7 +81,7 @@ oleaph-jobs = { path = "crates/crypto/jobs" }
 oleaph-join = { path = "crates/access/join" }
 oleaph-mcp = { path = "crates/access/mcp" }
 oleaph-lenticel = { path = "crates/access/lenticel" }
-oleaph-live = { path = "crates/access/live" }
+oleaph-live = { path = "crates/access/client/live" }
 oleaph-sdk = { path = "crates/access/sdk" }
 oleaph-grants = { path = "crates/access/gql/grants" }
 oleaph-gql = { path = "crates/access/gql" }

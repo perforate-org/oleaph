@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::reads::Looked;
+use crate::reads::{Look, Looked};
 use crate::stretch::{Place, Stretch};
 
 use self::stretches::Stretches;
@@ -81,28 +81,36 @@ impl<P: Place> Default for Index<P> {
 impl<P: Place> Index<P> {
     /// Adds the watch `id`, which looks at `looked`.
     pub(crate) fn add(&mut self, id: WatchId, looked: &Looked<P>) {
-        for place in looked.places() {
-            if let Some(ids) = self.places.get_mut(place) {
-                ids.add(id);
-            } else {
-                let _none = self.places.insert(place.clone(), Ids::One(id));
+        for look in looked.looks() {
+            match look {
+                Look::At(place) => self.add_at(place, id),
+                Look::Along(stretch) => self.stretches.add(stretch, id),
             }
         }
-        for stretch in looked.stretches() {
-            self.stretches.add(stretch, id);
+    }
+
+    fn add_at(&mut self, place: &P, id: WatchId) {
+        if let Some(ids) = self.places.get_mut(place) {
+            ids.add(id);
+        } else {
+            let _none = self.places.insert(place.clone(), Ids::One(id));
         }
     }
 
     /// Removes it, which looked at `looked`.
     pub(crate) fn remove(&mut self, id: WatchId, looked: &Looked<P>) {
-        for place in looked.places() {
-            let ids = self.places.get_mut(place);
-            if ids.is_some_and(|ids| ids.remove(id) == Left::Nothing) {
-                let _gone = self.places.remove(place);
+        for look in looked.looks() {
+            match look {
+                Look::At(place) => self.remove_at(place, id),
+                Look::Along(stretch) => self.stretches.remove(&stretch, id),
             }
         }
-        for stretch in looked.stretches() {
-            self.stretches.remove(&stretch, id);
+    }
+
+    fn remove_at(&mut self, place: &P, id: WatchId) {
+        let ids = self.places.get_mut(place);
+        if ids.is_some_and(|ids| ids.remove(id) == Left::Nothing) {
+            let _gone = self.places.remove(place);
         }
     }
 

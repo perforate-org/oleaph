@@ -74,6 +74,43 @@ impl Spot {
         self.0.checked_add(1).map(Self)
     }
 
+    /// Where `read` looks: what it found stands until a change shows there.
+    /// `None` for one that looks at more than changes tell of.
+    #[must_use]
+    pub fn read_by(read: &GraphRead) -> Option<Spots> {
+        Some(match read {
+            GraphRead::Neighbors(of) | GraphRead::Edges(of) | GraphRead::Degree(of) => {
+                Self::at_edges(of.vertex(), Step::new(of.label(), of.direction()))
+            }
+            GraphRead::Between(ends) => {
+                let step = Step::new(ends.label(), Direction::Outgoing);
+                Self::at_edges(ends.from(), step)
+            }
+            GraphRead::Property(vertex, property) => Self::at_property(*vertex, property.id()),
+            GraphRead::Properties(vertex) => within(*vertex, Facet::properties()),
+            GraphRead::Labels(vertex) => Self::at_labels(*vertex),
+            GraphRead::Incident(vertex, _) => within(*vertex, Facet(EDGES)..=Facet::LAST),
+            GraphRead::Room(_) => return None,
+        })
+    }
+
+    /// Where `roster` looks, as [`Self::read_by`] says of a read.
+    #[must_use]
+    pub fn counted_by(roster: &Roster) -> Spots {
+        let vertices = roster.vertices();
+        let of = |vertex: &GlobalVertexId| Self::listed(roster.label(), *vertex);
+        of(vertices.start())..=of(vertices.end())
+    }
+
+    /// Where `roster` looked to list `page`: no further than its last, if that
+    /// is as many as it wants.
+    #[must_use]
+    pub fn listed_by(roster: &Roster, page: &[GlobalVertexId]) -> Spots {
+        let (start, end) = Self::counted_by(roster).into_inner();
+        let last = page.last().filter(|_| page.len() >= roster.most());
+        start..=last.map_or(end, |last| Self::listed(roster.label(), *last))
+    }
+
     fn of(vertex: GlobalVertexId, facet: Facet) -> Self {
         Self(u128::from(vertex.to_bits()) << 32 | u128::from(facet.0))
     }
@@ -117,38 +154,6 @@ const fn only(spot: Spot) -> Spots {
 
 fn within(vertex: GlobalVertexId, facets: RangeInclusive<Facet>) -> Spots {
     Spot::of(vertex, *facets.start())..=Spot::of(vertex, *facets.end())
-}
-
-/// Where `read` looks, as [`GraphRead::spots`] says.
-pub(crate) fn read(read: &GraphRead) -> Option<Spots> {
-    Some(match read {
-        GraphRead::Neighbors(of) | GraphRead::Edges(of) | GraphRead::Degree(of) => {
-            Spot::at_edges(of.vertex(), Step::new(of.label(), of.direction()))
-        }
-        GraphRead::Between(ends) => {
-            let step = Step::new(ends.label(), Direction::Outgoing);
-            Spot::at_edges(ends.from(), step)
-        }
-        GraphRead::Property(vertex, property) => Spot::at_property(*vertex, property.id()),
-        GraphRead::Properties(vertex) => within(*vertex, Facet::properties()),
-        GraphRead::Labels(vertex) => Spot::at_labels(*vertex),
-        GraphRead::Incident(vertex, _) => within(*vertex, Facet(EDGES)..=Facet::LAST),
-        GraphRead::Room(_) => return None,
-    })
-}
-
-/// Where `roster` looks, as [`Roster::spots`] says.
-pub(crate) fn roster(roster: &Roster) -> Spots {
-    let vertices = roster.vertices();
-    let of = |vertex: &GlobalVertexId| Spot::listed(roster.label(), *vertex);
-    of(vertices.start())..=of(vertices.end())
-}
-
-/// Where `of` looked to list `page`, as [`Roster::spots_to`] says.
-pub(crate) fn page(of: &Roster, page: &[GlobalVertexId]) -> Spots {
-    let (start, end) = roster(of).into_inner();
-    let last = page.last().filter(|_| page.len() >= of.most());
-    start..=last.map_or(end, |last| Spot::listed(of.label(), *last))
 }
 
 #[cfg(test)]
@@ -200,10 +205,10 @@ mod tests {
             (GraphRead::Incident(v, 1), vec![3, 4]),
             (GraphRead::Incident(w, 1), vec![7]),
         ] {
-            assert_eq!(seen(&read.spots().unwrap()), sees, "{read:?}");
+            assert_eq!(seen(&Spot::read_by(&read).unwrap()), sees, "{read:?}");
         }
-        assert_eq!(GraphRead::Room(Vgp::new(3)).spots(), None);
-        let roster = |label| Roster::new(label, Vgp::new(3)..=Vgp::new(3), 1).spots();
+        assert_eq!(Spot::read_by(&GraphRead::Room(Vgp::new(3))), None);
+        let roster = |label| Spot::counted_by(&Roster::new(label, Vgp::new(3)..=Vgp::new(3), 1));
         assert_eq!(seen(&roster(None)), [5]);
         assert_eq!(seen(&roster(Some(NodeLabel::new(0)))), [6]);
         assert_eq!(seen(&roster(Some(NodeLabel::new(1)))), [0_usize; 0]);
@@ -211,10 +216,14 @@ mod tests {
         let every = Roster::new(None, Vgp::new(3)..=Vgp::new(3), 1);
         let before = vertex(0);
         for (page, sees) in [(&[][..], vec![5]), (&[before], vec![]), (&[v], vec![5])] {
-            assert_eq!(seen(&every.spots_to(page)), sees, "{page:?}");
+            assert_eq!(seen(&Spot::listed_by(&every, page)), sees, "{page:?}");
         }
         let two = Roster::new(None, Vgp::new(3)..=Vgp::new(3), 2);
-        assert_eq!(seen(&two.spots_to(&[before])), [5], "it wants more");
+        assert_eq!(
+            seen(&Spot::listed_by(&two, &[before])),
+            [5],
+            "it wants more"
+        );
     }
 
     #[test]

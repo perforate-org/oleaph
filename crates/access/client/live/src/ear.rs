@@ -147,9 +147,11 @@ impl Ear {
         self.shard
     }
 
-    /// Whoever asks the leader for a moment waits for the others.
-    pub(crate) async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.asking.lock().await
+    /// Does `asks`, which asks the leader for a moment, once the others that do
+    /// are done.
+    pub(crate) async fn in_turn(&self, asks: impl Future<Output = ()>) {
+        let _turn = self.asking.lock().await;
+        asks.await;
     }
 
     /// Hears of `number` from now on, which is about to be read as of `made`;

@@ -5,7 +5,9 @@ use std::ops::Bound;
 
 use futures_util::FutureExt as _;
 use oleaph_bft::{Disallowed, Ledger};
-use oleaph_consensus::{Duty, FastPath, Members, NodeId, Reads, Replicated, Route, Transaction};
+use oleaph_consensus::{
+    Duty, FastPath, Members, NodeId, Reads, Replicated, Route, Transaction, Watched,
+};
 use oleaph_shard::{Reading, Shard, SpaceId};
 use oleaph_storage::{
     Abort, Access, AppName, Barred, Command, Deadline, Digest, Fielded, Install, Interpreted,
@@ -52,6 +54,8 @@ impl Transaction for Nothing {
 }
 
 impl FastPath for Member {}
+
+impl Watched for Member {}
 
 impl Replicated for Member {
     type Medium = Fielded;

@@ -128,7 +128,7 @@ impl<S: Shards + Send, Q: Source<S>, K: Clone + Ord + Send + Sync> Session<S, Q,
     /// not the last. Nothing is lost if it is dropped before it is done.
     pub async fn next(&mut self) -> News<K> {
         loop {
-            let now = self.keeper.ears().shards().now();
+            let now = self.keeper.now();
             let (moment, runs) = self.standing(self.moment(now)).await;
             let runs = self.follows.values_mut().zip(runs);
             let changed =
@@ -136,7 +136,7 @@ impl<S: Shards + Send, Q: Source<S>, K: Clone + Ord + Send + Sync> Session<S, Q,
             let changed: Vec<K> = changed.collect();
             // What leaders told by themselves is a little old already: it is
             // not waited for until they told of now.
-            let looked = self.keeper.ears().shards().now();
+            let looked = self.keeper.now();
             let is_due = looked.since(self.at) >= BEAT && moment > self.told;
             if !changed.is_empty() || is_due {
                 self.told = self.told.max(moment);
@@ -192,14 +192,13 @@ impl<S: Shards + Send, Q: Source<S>, K: Clone + Ord + Send + Sync> Session<S, Q,
     /// Waits until an answer may be another, or it is time to say that none
     /// is.
     async fn wait(&self) {
-        let ears = self.keeper.ears();
-        let now = ears.shards().now();
+        let now = self.keeper.now();
         let runs = self.follows.values();
         let runs = runs.filter_map(|followed| followed.told.as_ref());
         let end = runs.filter_map(|run| run.end()).min();
         let beat = BEAT.saturating_sub(now.since(self.at)).max(LATE);
         let length = end.map_or(beat, |end| end.since(now).min(beat));
-        ears.wait(&self.listener, length).await;
+        self.keeper.wait(&self.listener, length).await;
     }
 }
 
