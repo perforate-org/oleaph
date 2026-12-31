@@ -28,7 +28,7 @@ fn joins(who: &Path, charters: &[String], args: &[&str]) -> Vec<String> {
 }
 
 /// What `oleaph space` tells whoever has the keys in `who` of `args`.
-fn lodge(who: &Path, charters: &[String], args: &[&str]) -> (bool, String) {
+pub(super) fn lodge(who: &Path, charters: &[String], args: &[&str]) -> (bool, String) {
     let args = joins(who, charters, args);
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     once("space", &args)
@@ -87,7 +87,7 @@ fn chartering(dir: &Path, clients: &[String], lines: (&str, &str)) -> (Console, 
 
 /// The same, started with `more` arguments: all it was started with comes
 /// with it.
-fn hosting(
+pub(super) fn hosting(
     dir: &Path,
     clients: &[String],
     (rules, quota): (&str, &str),
@@ -556,6 +556,54 @@ fn the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged() {
 }
 
 //= docs/shared-shards.md#run-apps
+//# When the space moves, what
+//# its apps printed before stays on the nodes of the shard it was on, for 7 days, and `oleaph logs`
+//# shows that too.
+#[test]
+fn the_owner_reads_what_an_app_logged_before_its_space_moved() {
+    let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let addr = free_door();
+    let more = ["--http", addr.as_str()];
+    let lines = ("steward OWN", "1000 1000");
+    let (mut console, charters, _args) = hosting(node.path(), &[], lines, &more);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    assert!(lodge(ann.path(), &charters, &["open", "shop"]).0, "opened");
+    installs(ann.path(), &charters, ("shop", "till", GUEST));
+    let say = |word: &str| http(&addr, "POST", &format!("/shop/till/say?arg={word}"), "");
+    let early = say("early-visitor");
+    assert!(early.starts_with("HTTP/1.1 200 "), "{early}");
+    let kept = node.path().join("logs/apps");
+    let is_noted = || {
+        let places = std::fs::read_dir(&kept).into_iter().flatten().flatten();
+        let mut places = places.map(|place| place.path().join("@whose"));
+        places.any(|whose| whose.exists())
+    };
+    assert!(console.rounds_within("errand", BRINGS, |_| is_noted()));
+
+    assert_eq!(console.ask("tenant 90 share 92", 1), "ok", "shared");
+    assert_eq!(console.ask("tenant 90 move 1 92", 1), "ok", "asked");
+    let mut shown = String::new();
+    let is_moved = console.rounds_within("errand", BRINGS, |asked| {
+        shown = asked.ask("tenants 90", 1);
+        shown.contains("shop s92 open")
+    });
+    assert!(is_moved, "{shown}");
+    let late = say("late-visitor");
+    assert!(late.starts_with("HTTP/1.1 200 "), "{late}");
+    let looks = |who: &Path| {
+        let args = joins(who, &charters, &["--space", "shop"]);
+        let args = args.iter().map(String::as_str);
+        let args: Vec<_> = std::iter::once("till").chain(args).collect();
+        once("logs", &args)
+    };
+    let (has_looked, told) = looks(ann.path());
+    let [before, after] = ["early-visitor", "late-visitor"].map(|word| told.find(word));
+    assert!(has_looked && before.is_some() && before < after, "{told}");
+    assert!(!looks(bob.path()).0, "another's");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+//= docs/shared-shards.md#run-apps
 //# An address inside a private network is refused even if you list it
 #[test]
 fn an_app_of_a_space_that_shares_a_shard_does_not_call_the_node_s_own_network() {
@@ -672,7 +720,7 @@ fn an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is() {
 }
 
 /// A free place of this host to listen at over TCP.
-fn free_door() -> String {
+pub(super) fn free_door() -> String {
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     free.local_addr().unwrap().to_string()
 }

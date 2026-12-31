@@ -21,7 +21,7 @@ use oleaph_consensus::{
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey, VerifyingKey};
 use oleaph_graph::Swap;
 use oleaph_hands::Patience;
-use oleaph_jobs::{Issuer, PublisherId, ServiceKey};
+use oleaph_jobs::{Issuer, ServiceKey};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Applied, Ceiling, Reading, Shard, ShardId, SpaceId};
 use oleaph_storage::{
@@ -59,7 +59,9 @@ use crate::replica::{
     Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Posted, Question, Receipt, Report, Settled,
     Terms, Turn, Unbrought, Unlisted, given, moment as clocked, statement,
 };
-use crate::replica::{Delivered, Delivery, Enrolled, Pass, Sighting};
+use crate::replica::{
+    Arrival, Consignment, Delivered, Delivery, Owed, Pass, Publishers, Roster, Sighting, Tenant,
+};
 use crate::view::Pace;
 use crate::view::{Epoch, Time};
 
@@ -93,6 +95,10 @@ pub trait Host: Send + Sync {
     /// height, and again of those the heights hold that it applies
     /// anew when it starts again; of one a state it took is past, the
     /// node learns by [`Replica::issue_of`].
+    ///
+    /// The node [tells](crate::Parted::tell) once it has the shard on disk: until then
+    /// the replica keeps on disk what makes it again, and takes no state of
+    /// after the split for its own.
     ///
     /// It learns of the shard before anyone sees by the replica that the
     /// height ran. Whatever applies the height calls it, so it must not
@@ -876,15 +882,23 @@ impl<H: Host> Replica<H> {
     }
 
     /// The last version of each app that some people got before everybody
-    /// did, and how far it is.
+    /// did, and how far it is: of the shard's own apps, and of those of the
+    /// spaces that share it with a version on its way.
     #[must_use]
-    pub fn rollouts(&self) -> Vec<(AppName, Rollout)> {
+    pub fn rollouts(&self) -> Vec<(Option<Tenant>, AppName, Rollout)> {
         self.holding.rollouts()
     }
 
-    /// The last such version of `app`, if it had one.
-    #[must_use]
-    pub fn rollout(&self, app: &AppName) -> Option<Rollout> {
+    /// The last such version of `app`, of an area or of the shard's own, if it
+    /// had one.
+    ///
+    /// # Errors
+    ///
+    /// When the state cannot be read.
+    pub fn rollout(
+        &self,
+        app: (Option<&Prefix>, &AppName),
+    ) -> std::result::Result<Option<Rollout>, Undone<Disallowed>> {
         self.holding.rollout(app)
     }
 
@@ -1335,12 +1349,14 @@ impl<H: Host> Replica<H> {
         self.holding.vouches(call, self.host.now())
     }
 
-    /// The CI services whose jobs may put versions of the shard's apps. Each
+    /// The CI services whose jobs may put versions of the shard's apps, or of
+    /// those of the spaces that share it. Each
     /// member is to look at the keys that these list, and
     /// [tell](Self::saw) of them.
     #[must_use]
     pub fn issuers(&self) -> Vec<Issuer> {
-        self.holding.ledger().apps().publishing().issuers()
+        // One that cannot read its keys stops at the next height.
+        self.holding.issuers().unwrap_or_default()
     }
 
     /// How long ago this member said that it saw `key` of `issuer`, by the
@@ -1378,14 +1394,31 @@ impl<H: Host> Replica<H> {
     /// # Errors
     ///
     /// As [`Replica::offer`].
-    pub async fn deliver(&self, delivery: &Delivery) -> Result<Delivered> {
+    pub async fn deliver(&self, delivery: Delivery) -> Result<Delivered> {
+        self.hand_in(&Arrival::Own(delivery)).await
+    }
+
+    /// As [`Replica::deliver`], of a step for an app of `tenant`, a space that
+    /// shares the shard.
+    ///
+    /// # Errors
+    ///
+    /// As [`Replica::offer`].
+    pub async fn consign(&self, tenant: Tenant, step: Consignment) -> Result<Delivered> {
+        self.hand_in(&Arrival::Of(tenant, Box::new(step))).await
+    }
+
+    async fn hand_in(&self, arrival: &Arrival) -> Result<Delivered> {
         // Anyone may bring one: what the shard has no use for goes in no
         // block.
-        if let Err(why) = self.holding.awaits(delivery, self.host.now()) {
-            return Ok(Delivered::Refused(why));
+        match self.holding.awaits(arrival, self.host.now()) {
+            Ok(Owed::Something) => {}
+            Ok(Owed::Nothing) => return Ok(Delivered::Taken),
+            Err(Undone::Refused(why)) => return Ok(Delivered::Refused(why)),
+            Err(Undone::Fault(fault)) => return Err(Error::Failed(fault.into())),
         }
-        let delivery = delivery.encode().map_err(unwritten)?;
-        match self.submit(&Order::Deliver(delivery)).await? {
+        let arrival = arrival.encode().map_err(unwritten)?;
+        match self.submit(&Order::Deliver(arrival)).await? {
             Settled::Delivered => Ok(Delivered::Taken),
             Settled::Applied(applied) => Ok(Delivered::Applied(applied)),
             Settled::Disallowed(why) => Ok(Delivered::Refused(why)),
@@ -1404,13 +1437,23 @@ impl<H: Host> Replica<H> {
     /// Who may put versions of the shard's apps without a controller's key,
     /// by that state.
     #[must_use]
-    pub fn publishers(&self) -> BTreeMap<PublisherId, Enrolled> {
+    pub fn publishers(&self) -> Publishers {
         self.holding
             .ledger()
             .apps()
             .publishing()
             .publishers()
             .clone()
+    }
+
+    /// The same of the apps of the space of `area`, which shares the shard, and
+    /// how often the live version of each that one publishes changed.
+    ///
+    /// # Errors
+    ///
+    /// When the state cannot be read.
+    pub fn roster(&self, area: &Prefix) -> std::result::Result<Roster, Undone<Disallowed>> {
+        self.holding.roster(area)
     }
 
     /// How often the live version of `app` has changed, by that state: what a
@@ -1421,10 +1464,17 @@ impl<H: Host> Replica<H> {
         self.holding.ledger().apps().publishing().turn(app)
     }
 
-    /// The newest changes of the versions of `app`, by that state.
-    #[must_use]
-    pub fn history(&self, app: &AppName) -> History {
-        self.holding.ledger().apps().publishing().history(app)
+    /// The newest changes of the versions of `app`, of the space of an area that
+    /// shares the shard or of the shard's own, by that state.
+    ///
+    /// # Errors
+    ///
+    /// When the state cannot be read.
+    pub fn history(
+        &self,
+        app: (Option<&Prefix>, &AppName),
+    ) -> std::result::Result<History, Undone<Disallowed>> {
+        self.holding.history(app)
     }
 
     /// Which of `parts` the shard does not hold, each with one it holds to pack

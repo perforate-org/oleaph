@@ -170,7 +170,7 @@ fn no_writer_answers_an_outcall_by_a_call() {
     let outcall = Outcall::to(Recipient::Later(Deadline::ZERO), b"tells");
     let sent = Sent::new(shop(), outcall.with_prefixes(vec![Vec::new()]));
     let fired = Outcalled::fired(OutcallId::new(Version::new(1), 0));
-    let answers = Call::answering(&fired, sent);
+    let answers = Call::answering(&fired, &sent);
     for command in [Command::Call(answers.clone()), ahead(answers)] {
         let ended = settled(&mut installed(), 1, vec![command]).remove(0);
         let Settled::Disallowed(why) = ended else {

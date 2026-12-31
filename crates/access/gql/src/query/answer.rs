@@ -16,6 +16,8 @@ use crate::row::element::Element;
 use crate::row::{Row, put_value, read_value};
 use crate::run::Broken;
 use crate::run::eval::known::Known;
+use crate::run::facts::gathered::weight::Weigh;
+use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 use crate::run::graph::Notice;
 use crate::spread::shown::Shown;
@@ -255,11 +257,13 @@ pub(crate) async fn answer<G: Graph>(
     let (shown, is_strange) = known
         .settle(|sight| {
             let shown = Shown::new(sight, catalog);
-            let show = |row: &Row| -> Result<Vec<_>, _> {
+            let show = |row: &Row| -> Result<Vec<_>, Fault> {
                 let values = places
                     .iter()
                     .map(|(_, slot)| shown.value(&row.held(*slot).value()));
-                values.collect()
+                let values: Vec<_> = values.collect::<Result<_, _>>()?;
+                sight.making(Weigh::weigh_all(&values))?;
+                Ok(values)
             };
             let all: Vec<_> = rows.iter().map(show).collect::<Result<_, _>>()?;
             Ok((all, shown.is_strange()))

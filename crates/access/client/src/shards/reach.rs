@@ -38,6 +38,15 @@ pub trait Reach: Sync {
     ) -> impl Future<Output = io::Result<Reply>> + Send;
 }
 
+/// Why one member asked gave no reply.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Missed {
+    /// It could not be reached, or its connection broke.
+    Unanswered,
+    /// It did not answer in time.
+    Late,
+}
+
 /// Why a client and a node that is there cannot talk: trying again, or
 /// waiting, changes nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -100,7 +109,7 @@ impl Unheard {
 /// Why none did: what the first that cannot talk to the client says.
 pub(crate) async fn mapped(
     (reach, time): (&impl Reach, &impl Time),
-    peers: BTreeMap<NodeId, Peer>,
+    peers: impl IntoIterator<Item = (NodeId, Peer)>,
     patience: Duration,
 ) -> Result<(Registry, BTreeMap<NodeId, Peer>), Unheard> {
     let mut unheard = Unheard::Silent;

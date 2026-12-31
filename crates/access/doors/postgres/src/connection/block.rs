@@ -13,8 +13,10 @@ use std::time::Duration;
 
 use leaph_sql::{Access, Lock, LockAct, Next, Recall, Session, Term, Turn, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::{Answer, Asks, Explained, Memory, Sequence, Whose};
-use oleaph_query::{Denial, Path, Queries, Saved, Text, Timing, Transaction, Unanswered, Value};
+use oleaph_gql::{Answer, Asks, Explained, Memory, Sequence, Whose, apart};
+use oleaph_query::{
+    Denial, Path, Queries, Room, Saved, Text, Timing, Transaction, Unanswered, Value,
+};
 use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
 
@@ -160,6 +162,21 @@ impl<'a, S: Shards> Block<'a, S> {
         }
     }
 
+    /// The memory for one thing more that the connection does.
+    pub(super) fn room(&self) -> Room {
+        self.temporary.room()
+    }
+
+    /// The same, whose queries take their memory of what `room` does, and so do its
+    /// temporary tables.
+    pub(super) fn in_room(self, room: &Room) -> Self {
+        Self {
+            queries: self.queries.in_room(room.clone()),
+            temporary: Temporary::in_room(room.clone()),
+            ..self
+        }
+    }
+
     /// Whether the client is who is called `name`.
     pub(super) fn is_of(&self, name: &str) -> bool {
         self.session.is_of(name)
@@ -247,7 +264,10 @@ impl<'a, S: Shards> Block<'a, S> {
     pub(super) async fn may(&self, verb: Verb, text: Option<&Text>) -> Result<(), Refusal> {
         self.check()?;
         self.locks.check()?;
-        let looked = text.and_then(|text| self.temporary.look(text));
+        let looked = match text {
+            Some(text) => self.temporary.look(text)?,
+            None => None,
+        };
         if looked.is_some_and(|looked| looked.side() == Side::Own) {
             return self.may_aside(verb);
         }
@@ -297,10 +317,9 @@ impl<'a, S: Shards> Block<'a, S> {
     ) -> Result<Answer, Refusal> {
         self.check()?;
         self.locks.check()?;
-        let Some(looked) = self.temporary.look(text) else {
-            return self
-                .asked((verb, text, asks), parameters, (company, entry), settings)
-                .await;
+        let Some(looked) = self.temporary.look(text)? else {
+            let statement = (verb, text, asks);
+            return apart(|| self.asked(statement, parameters, (company, entry), settings)).await;
         };
         let mut aside = Aside::new(self, (company, entry), settings);
         let asked = aside.ask((verb, text, asks), &looked, parameters);
@@ -318,7 +337,7 @@ impl<'a, S: Shards> Block<'a, S> {
         let parameters = &*settings.placed(self.told((text, asks), parameters, settings));
         let queries = &self.queries;
         if self.open.is_none() && company == Company::Alone {
-            let asked = queries.ask(self.space, text.clone(), parameters);
+            let asked = apart(|| queries.ask(self.space, text.clone(), parameters));
             let answer = if verb == Verb::Select {
                 // It may change something on the way to its rows.
                 entry.unless_stopped(asked).await?
@@ -337,7 +356,7 @@ impl<'a, S: Shards> Block<'a, S> {
             .await?;
         match &mut open.work {
             Work::Changes(transaction) => {
-                let asked = transaction.ask(text.clone(), parameters);
+                let asked = apart(|| transaction.ask(text.clone(), parameters));
                 let answer = entry.unless_stopped(asked).await?;
                 // Whoever said `BEGIN` may go back to a savepoint and on from there,
                 // and so may `DO`.
@@ -350,7 +369,7 @@ impl<'a, S: Shards> Block<'a, S> {
             }
             Work::Reads(moment, _) if verb == Verb::Select => {
                 let at = (self.space, *moment);
-                let asked = queries.read_at(at, text.clone(), parameters);
+                let asked = apart(|| queries.read_at(at, text.clone(), parameters));
                 entry.unless_stopped(asked).await
             }
             work @ (Work::Reads(..) | Work::Nothing(_)) => Err(work.may_not(verb)),
@@ -413,7 +432,7 @@ impl<'a, S: Shards> Block<'a, S> {
         settings: &Settings,
     ) -> Result<Explained, Refusal> {
         self.check()?;
-        let Some(looked) = self.temporary.look(text) else {
+        let Some(looked) = self.temporary.look(text)? else {
             return self.explained((text, asks), parameters, settings).await;
         };
         let aside = Aside::new(self, (company, entry), settings);

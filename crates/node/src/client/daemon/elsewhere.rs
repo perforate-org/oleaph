@@ -3,14 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use oleaph_client::{Client, Direct, Error, Shards as _, Signer};
+use oleaph_client::{Client, Direct, Error, MailPlace, Shards as _, Signer};
 use oleaph_crypto::SigningKey;
 use oleaph_join::resolve;
 use oleaph_lenticel::{Abroad, DaemonName, Senders};
 use oleaph_meta::{Assurance, SpaceName};
 use oleaph_net::{Endpoint, Quic, Wall};
 use oleaph_shard::{ShardId, SpaceId};
-use oleaph_storage::{Dispatch, Mailed, OutcallId};
+use oleaph_storage::{Dispatch, Mailed};
 use tokio::io::AsyncWriteExt as _;
 use tokio::runtime::Handle;
 
@@ -123,7 +123,7 @@ impl Senders for Asking {
         its.map(|shard| shard.id()).collect()
     }
 
-    async fn mails(&self, shard: ShardId, after: Option<OutcallId>) -> Vec<(OutcallId, Dispatch)> {
+    async fn mails(&self, shard: ShardId, after: Option<MailPlace>) -> Vec<(MailPlace, Dispatch)> {
         self.client.mails(shard, &self.daemon, after).await
     }
 

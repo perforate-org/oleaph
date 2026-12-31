@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
+use oleaph_changes::History;
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Chain;
 use oleaph_graph::Swap;
@@ -30,8 +31,8 @@ use crate::dag::sync::Taken;
 use crate::order::{Asked, IngressId};
 use crate::rejection::{Fault, Undone};
 use crate::replica::{
-    Claim, Delivery, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Question,
-    Report, Sitting, Terms, Turn, Unbrought, Unlisted, moment,
+    Arrival, Claim, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Owed, Parted, Proof,
+    Question, Report, Roster, Sitting, Tenant, Terms, Turn, Unbrought, Unlisted, moment, timetable,
 };
 use crate::view::Time;
 
@@ -83,9 +84,7 @@ impl Holding {
             None => (By::Ledger, runner.pass(due.load())?),
         };
         ran(came.0, &runner);
-        let executed = runner.finish(due, came)?;
-        let each = executed.settling().ran().iter();
-        each.flat_map(|one| one.settled().parted()).for_each(part);
+        let executed = runner.finish(due, came, part)?;
         drop(runner);
         Ok(executed)
     }
@@ -119,6 +118,12 @@ impl Holding {
     pub(super) fn gather(&self) -> io::Result<()> {
         let runner = self.runner.try_write();
         runner.map_or(Ok(()), |mut runner| runner.gather())
+    }
+
+    /// Has it wait at each checkpoint for the states before, as
+    /// [`Archive::wait`](super::archive::Archive::wait) does.
+    pub(super) fn wait(&self) {
+        self.runner.write().wait();
     }
 
     /// How many bytes of the ledger's graph are in memory.
@@ -312,25 +317,41 @@ impl Holding {
     }
 
     /// The last version of each app that some people got before everybody
-    /// did.
-    pub(super) fn rollouts(&self) -> Vec<(AppName, Rollout)> {
-        self.ledger()
-            .rollouts()
-            .iter()
-            .map(|(app, rollout)| (app.clone(), rollout.clone()))
-            .collect()
+    /// did, and of the spaces that share the shard, those that are on the way.
+    pub(super) fn rollouts(&self) -> Vec<(Option<Tenant>, AppName, Rollout)> {
+        // One that cannot read its keys stops at the next height.
+        let theirs = self.ledger().shared().map(timetable::rolling);
+        let theirs = theirs.and_then(Result::ok).unwrap_or_default();
+        let spaces = std::iter::once(None).chain(theirs.into_iter().map(Some));
+        let had = spaces.filter_map(|space| {
+            let area = space.map(Tenant::prefix);
+            let had = self.ledger().rollouts(area.as_ref()).ok()?.into_owned();
+            Some((space, had))
+        });
+        had.flat_map(|(space, had)| {
+            let each = had.iter();
+            each.map(|(app, rollout)| (space, app.clone(), rollout.clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
     }
 
-    /// The last such version of `app`.
-    pub(super) fn rollout(&self, app: &AppName) -> Option<Rollout> {
-        self.ledger().rollouts().of(app).cloned()
+    /// The last such version of `app`, of an area or of the shard's own.
+    pub(super) fn rollout(
+        &self,
+        (area, app): (Option<&Prefix>, &AppName),
+    ) -> Result<Option<Rollout>, Undone<Disallowed>> {
+        Ok(self.ledger().rollouts(area)?.of(app).cloned())
     }
 
     /// Whether this member made `report`.
     pub(super) fn reported(&self, report: &Report) -> bool {
-        let runner = self.applied();
-        let rollouts = runner.ledger().rollouts();
-        rollouts.knows(runner.config().node(), report)
+        let node = self.applied().config().node();
+        let area = report.space().map(Tenant::prefix);
+        let ledger = self.ledger();
+        ledger
+            .rollouts(area.as_ref())
+            .is_ok_and(|rollouts| rollouts.knows(node, report))
     }
 
     /// Which of the messages `ids`, sent to apps of the shard, came to
@@ -345,14 +366,35 @@ impl Holding {
         self.ledger().takes(carried)
     }
 
-    /// Whether the shard would take `delivery` in a block made at `now`.
-    pub(super) fn awaits(&self, delivery: &Delivery, now: Time) -> Result<(), Disallowed> {
+    /// What the shard would have to do for `arrival` in a block made at `now`.
+    pub(super) fn awaits(&self, arrival: &Arrival, now: Time) -> Result<Owed, Undone<Disallowed>> {
         let runner = self.applied();
         let vouchers = runner.config().vouchers();
-        runner
-            .ledger()
-            .apps()
-            .awaits(delivery, (vouchers.committee(), now))
+        runner.ledger().awaits(arrival, (vouchers.committee(), now))
+    }
+
+    /// The CI services whose jobs may publish the shard's apps, or those of
+    /// the spaces that share it.
+    pub(super) fn issuers(&self) -> Result<Vec<Issuer>, Fault> {
+        let ledger = self.ledger();
+        let theirs = ledger.services()?;
+        Ok(ledger.apps().issuers(&theirs))
+    }
+
+    /// Who may put versions of the apps of the space of `area`, which shares
+    /// the shard.
+    pub(super) fn roster(&self, area: &Prefix) -> Result<Roster, Undone<Disallowed>> {
+        Roster::of(self.ledger().kv(), area)
+    }
+
+    /// The newest changes of the versions of `app`, of the space of an area or of
+    /// the shard's own.
+    pub(super) fn history(
+        &self,
+        (area, app): (Option<&Prefix>, &AppName),
+    ) -> Result<History, Undone<Disallowed>> {
+        let ledger = self.ledger();
+        ledger.apps().history(ledger.kv(), (area, app))
     }
 
     /// When the member last said that it saw `key` of `issuer`, if that still
@@ -360,11 +402,7 @@ impl Holding {
     pub(super) fn last_saw(&self, issuer: &Issuer, key: &ServiceKey) -> Option<Time> {
         let runner = self.applied();
         let node = runner.config().node();
-        runner
-            .ledger()
-            .apps()
-            .publishing()
-            .last_seen(node, issuer, key)
+        runner.ledger().apps().last_seen(node, issuer, key)
     }
 
     /// Checks at `now` that whoever `call` names as its caller signed the

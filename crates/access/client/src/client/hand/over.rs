@@ -15,6 +15,7 @@ use crate::client::Missed;
 use crate::client::agree::Asks;
 use crate::remote::{Reply, Request};
 use crate::shards::time::Time;
+use crate::signed::easing::{Easing, SHORT};
 use crate::signed::{STATUS_PAUSE, STATUS_POLLS, watch};
 
 /// What a write is handed in through.
@@ -129,21 +130,17 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
         // waits still hand it on: the client watches for what became of
         // it, as enough members agree once a height they apply settles it,
         // until it settled, or until it expired on every member's clock. A
-        // watch that ends unsettled sooner than a pause is not asked again
-        // before the pause is over. In some rounds the write is handed to
+        // watch that ends unsettled sooner than a pause is asked again soon at
+        // first, and then not before the pause is over. In some rounds the write is handed to
         // one more member too, in case the one that took it did not pass
         // it on, or none holds it.
+        let mut easing = Easing::default();
         for round in 0..STATUS_POLLS {
             if hearing.heard() {
                 break;
             }
-            let asked = self.time.now();
-            self.ask_round((&mut hearing, &mut held), round).await;
-            let took = self.time.now().since(asked);
-            let left = STATUS_PAUSE.checked_sub(took).filter(|_| !hearing.heard());
-            if let Some(left) = left {
-                self.time.pause(left).await;
-            }
+            self.round((&mut hearing, &mut held), round, &mut easing)
+                .await;
         }
         if hearing.heard() {
             self.through.budget().earn();
@@ -153,7 +150,33 @@ impl<C: Hands + Sync, T: Time> Handing<'_, C, T> {
         hearing.told()
     }
 
-    /// One round, the `round`-th, of asking after the write once it was
+    /// The `round`-th round: it asks again, after the next of the pauses of
+    /// `easing`, until a [`STATUS_PAUSE`] passed since it last asked or
+    /// `hearing` heard enough.
+    async fn round(
+        &self,
+        (hearing, held): (&mut Hearing, &mut Held),
+        round: u128,
+        easing: &mut Easing,
+    ) {
+        for _ in 0..=SHORT {
+            let asked = self.time.now();
+            self.ask_round((hearing, held), round).await;
+            let took = self.time.now().since(asked);
+            if hearing.heard() || took >= STATUS_PAUSE {
+                return;
+            }
+            let pause = easing.next();
+            if let Some(left) = pause.checked_sub(took) {
+                self.time.pause(left).await;
+            }
+            if pause == STATUS_PAUSE {
+                return;
+            }
+        }
+    }
+
+    /// One time, in the `round`-th round, of asking after the write once it was
     /// handed in: as many members as must agree, in the turn `round`
     /// after its own, watch for the ingresses that `hearing` lacks; in
     /// some rounds one more member is handed the write too, as `held` says

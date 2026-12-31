@@ -51,6 +51,8 @@ pub enum State {
     TooLarge,
     /// Written deeper than is followed.
     TooDeep,
+    /// More columns than a query may have.
+    TooManyColumns,
     /// A value of another type than is wanted.
     Mistyped,
     /// A text that says no value of its type.
@@ -189,6 +191,7 @@ impl State {
             Self::Unreferred => "42830 invalid_foreign_key",
             Self::TooLarge => "54000 program_limit_exceeded",
             Self::TooDeep => "54001 statement_too_complex",
+            Self::TooManyColumns => "54011 too_many_columns",
             Self::Mistyped => "42804 datatype_mismatch",
             Self::Unreadable => "22P02 invalid_text_representation",
             Self::UnreadableTime => "22007 invalid_datetime_format",

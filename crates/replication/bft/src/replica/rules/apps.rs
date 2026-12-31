@@ -3,25 +3,29 @@
 //! else may put some, what the members say the web answered them, and the
 //! fuel they burned and what they published at the height it applies.
 
+use std::borrow::Cow;
 use std::io;
+use std::mem;
 
-use oleaph_changes::Author;
+use oleaph_changes::{Author, History};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Callers, Principal};
+use oleaph_jobs::{Issuer, ServiceKey};
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Digest, Editions, FieldedState, Install, Installed,
     KvOp, Lacked, LogEntry, MessageId, OutcallId, Outcalled, Outcome, Packed, Prefix, Published,
-    Request, Unhanded, Version, Way, WriteBatch,
+    Request, Steer, Unhanded, Version, Way, WriteBatch,
 };
 
 use super::Disallowed;
 use super::calls::Burned;
 use super::makeup::Makeup;
-use super::shared::{Remade, Tenant, timetable};
+use super::roster::Roster;
+use super::shared::{Remade, Tenant, lasts, timetable};
 use crate::committee::Committee;
-use crate::rejection::{Faulty as _, Undone};
+use crate::rejection::{Fault, Faulty as _, Undone};
 use crate::replica::imports::moment;
 use crate::replica::pieces::Piece;
 use crate::replica::terms::Terms;
@@ -31,6 +35,7 @@ use self::answers::Answers;
 pub use self::answers::{Question, Turn};
 pub(crate) use self::answers::{given, statement};
 use self::bodies::Bodies;
+pub(crate) use self::bodies::Owed;
 use self::errands::Errands;
 pub(crate) use self::errands::{Runs, Spent};
 use self::handlers::Handlers;
@@ -42,11 +47,11 @@ pub(crate) use self::posts::Logged;
 pub use self::posts::Posted;
 use self::posts::{Logs, Posts};
 pub(crate) use self::sitting::Sitting;
-use self::versions::Act;
+use self::versions::{Act, Telling, history};
+pub(crate) use self::versions::{Arrival, Lineups, Publishing, Putting, Rollouts, housed};
 pub use self::versions::{
-    Commission, Delivered, Delivery, Enrolled, Finding, Pass, Report, Sighting,
+    Commission, Consignment, Delivered, Delivery, Finding, Pass, Report, Sighting, Step,
 };
-pub(crate) use self::versions::{Publishing, Putting, Rollouts};
 
 mod answers;
 mod bodies;
@@ -57,11 +62,21 @@ mod posts;
 mod sitting;
 mod versions;
 
+/// What a space that shares its shard is to keep once the command that is about
+/// to apply did, as its controller or the committee steered a new version of one
+/// of its apps.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Pending {
+    rollouts: Option<Rollouts>,
+    told: Vec<Telling>,
+}
+
 /// What a ledger keeps for its apps.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Apps {
     bodies: Bodies,
     rollouts: Rollouts,
+    pending: Pending,
     answers: Answers,
     letters: Letters,
     handlers: Handlers,
@@ -78,12 +93,19 @@ pub(crate) struct Arrivals {
     publishing: Publishing,
 }
 
+/// What has the apps of the space of `area` do `install`.
+fn within(area: Prefix, install: Install) -> Command {
+    let install = Box::new(install);
+    Command::Install(Install::Within { area, install })
+}
+
 impl Apps {
     /// None.
     pub(crate) fn new() -> Self {
         Self {
             bodies: Bodies::new(),
             rollouts: Rollouts::new(),
+            pending: Pending::default(),
             answers: Answers::new(),
             letters: Letters::new(),
             handlers: Handlers::new(),
@@ -120,15 +142,16 @@ impl Apps {
     }
 
     /// Starts a height at `now`, on `here` with the keys `kv`: drops what
-    /// nothing awaits any more, and gives the calls the height's fuel. Tells
+    /// nothing awaits any more, and gives the calls the height's fuel. Jobs of the
+    /// services `theirs` publish apps of the spaces that share the shard. Tells
     /// which messages it forgot what they came to.
     pub(crate) fn advance(
         &mut self,
         (here, kv): (&Shard, &FieldedState),
-        now: Time,
+        (now, theirs): (Time, &[Issuer]),
     ) -> Vec<MessageId> {
         self.bodies.advance(now);
-        self.publishing.advance(now);
+        self.publishing.advance(now, theirs);
         self.answers.clear_but(kv);
         self.handlers.clear_but((here, kv));
         self.burned = Burned::new();
@@ -399,7 +422,8 @@ impl Apps {
     /// signed, if it takes `callers`: what becomes of a version on its way is as
     /// [`Rollouts::steer`] says, and any other as [`Publishing::read`] and
     /// [`Bodies::read`]. To put a body together burns fuel, if a space that
-    /// shares the shard has it done.
+    /// shares the shard has it done, and who publishes its apps it keeps itself,
+    /// as [`Roster::enrolling`] says.
     ///
     /// # Errors
     ///
@@ -409,15 +433,23 @@ impl Apps {
         kv: &FieldedState,
         command: Command,
         (sender, callers, now): (Principal, Callers, Time),
-    ) -> Result<Command, Disallowed> {
+    ) -> Result<Command, Undone<Disallowed>> {
+        self.pending = Pending::default();
         let command = match command {
             Command::Install(Install::Within { area, install }) => {
-                self.burned.make(&area, self.bodies.weigh(&install)?);
-                Command::Install(Install::Within { area, install })
+                if let Install::Steer { app, steer } = *install {
+                    return self.steer_within(kv, (area, app, steer), (sender, now));
+                }
+                return match Roster::enrolling(kv, (&area, &install), callers)? {
+                    Some(enrolled) => Ok(Command::Kv(enrolled)),
+                    None => Ok(self.read_within((area, install), now)?),
+                };
             }
             Command::Install(Install::Steer { app, steer }) => {
                 let named = (app.clone(), steer);
-                let (steered, steps) = self.rollouts.steer(kv, named, moment(now))?;
+                let (steered, steps) =
+                    self.rollouts
+                        .steer(Lineups::OfShard(kv), named, moment(now))?;
                 let by = Author::Controller(sender);
                 self.publishing.tell((&app, steps), &by, now);
                 return Ok(Command::Install(steered));
@@ -425,6 +457,40 @@ impl Apps {
             Command::Install(install) => self.publishing.read(install, callers)?,
             other @ (Command::Tick | _) => other,
         };
+        Ok(self.bodies.read(command, now)?)
+    }
+
+    /// As [`Apps::read`], of what `steer` says of a version of `app`, of the space
+    /// of `area`, by `sender`.
+    fn steer_within(
+        &mut self,
+        kv: &FieldedState,
+        (area, app, steer): (Prefix, AppName, Steer),
+        (sender, now): (Principal, Time),
+    ) -> Result<Command, Undone<Disallowed>> {
+        let mut rollouts = housed::of(kv, &area)?;
+        let installed = kv.installed(&area).faulty()?;
+        let apps = Lineups::OfSpace(&installed);
+        let (steered, steps) = rollouts.steer(apps, (app.clone(), steer), moment(now))?;
+        let by = Author::Controller(sender);
+        let steps = steps.into_iter();
+        self.pending = Pending {
+            rollouts: Some(rollouts),
+            told: steps
+                .map(|step| Telling::new(&app, step, (by.clone(), now)))
+                .collect(),
+        };
+        Ok(within(area, steered))
+    }
+
+    /// As [`Apps::read`], of `install` for the apps of the space of an area.
+    fn read_within(
+        &mut self,
+        (area, install): (Prefix, Box<Install>),
+        now: Time,
+    ) -> Result<Command, Disallowed> {
+        self.burned.make(&area, self.bodies.weigh(&install)?);
+        let command = Command::Install(Install::Within { area, install });
         self.bodies.read(command, now)
     }
 
@@ -439,7 +505,8 @@ impl Apps {
         kv: &FieldedState,
         command: Command,
         by: (Principal, Callers, Time),
-    ) -> Result<Command, Disallowed> {
+    ) -> Result<Command, Undone<Disallowed>> {
+        self.pending = Pending::default();
         if let Command::Install(Install::Within { area, install }) = &command
             && let Install::Part(packed) = &**install
         {
@@ -449,9 +516,42 @@ impl Apps {
         self.read(kv, command, by)
     }
 
-    /// The last version of each app that some people got first.
-    pub(crate) const fn rollouts(&self) -> &Rollouts {
-        &self.rollouts
+    /// What `install` does to an app that its history tells of, by what `kv` keeps
+    /// before it is applied: `by` has it done at `now`.
+    ///
+    /// # Errors
+    ///
+    /// When `kv` cannot be read.
+    pub(crate) fn putting(
+        kv: &FieldedState,
+        install: &Install,
+        (by, now): (Author, Time),
+    ) -> Result<Option<Putting>, Fault> {
+        let Some(putting) = Putting::of(install, by, now) else {
+            return Ok(None);
+        };
+        Ok(Some(if let Install::Within { area, .. } = install {
+            putting.over(Lineups::OfSpace(&kv.installed(area)?))
+        } else {
+            putting.over(Lineups::OfShard(kv))
+        }))
+    }
+
+    /// The last version of each app of `area` that some people got first, or of
+    /// each of the shard's own.
+    ///
+    /// # Errors
+    ///
+    /// When `kv` cannot be read, or what it holds of those does not read.
+    pub(crate) fn rollouts(
+        &self,
+        kv: &FieldedState,
+        area: Option<&Prefix>,
+    ) -> Result<Cow<'_, Rollouts>, Undone<Disallowed>> {
+        Ok(match area {
+            None => Cow::Borrowed(&self.rollouts),
+            Some(area) => Cow::Owned(housed::of(kv, area)?),
+        })
     }
 
     /// As [`Rollouts::hear`].
@@ -459,8 +559,44 @@ impl Apps {
     /// # Errors
     ///
     /// As [`Rollouts::hear`].
-    pub(crate) fn reported(&mut self, member: NodeId, report: &[u8]) -> Result<(), Disallowed> {
+    pub(crate) fn reported(&mut self, member: NodeId, report: &Report) -> Result<(), Disallowed> {
         self.rollouts.hear(member, report)
+    }
+
+    /// The same of `report`, of an app of `tenant`, by the `committee` that the
+    /// member is of: what the shard applies for it at `now`, all that comes of
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// Why it does not count, as when the step is not over yet, or when `kv`
+    /// cannot be read. Nothing changed then.
+    pub(crate) fn reported_within(
+        &mut self,
+        kv: &FieldedState,
+        (tenant, member, report): (Tenant, NodeId, &Report),
+        (committee, now): (&Committee, Time),
+    ) -> Result<Vec<Command>, Undone<Disallowed>> {
+        self.pending = Pending::default();
+        lasts(kv, tenant)?;
+        let area = tenant.prefix();
+        let mut rollouts = housed::of(kv, &area)?;
+        let at = moment(now);
+        rollouts.hear_at((member, report), at)?;
+        let installed = kv.installed(&area).faulty()?;
+        let acts = rollouts.act(Lineups::OfSpace(&installed), committee, at);
+        let told = acts.iter().filter_map(|act| {
+            let (step, verdict) = act.step()?;
+            let by = (Author::Committee(verdict), now);
+            Some(Telling::new(act.app(), step, by))
+        });
+        self.pending = Pending {
+            told: told.collect(),
+            rollouts: Some(rollouts),
+        };
+        let installs = acts.into_iter().map(Act::into_install);
+        let installs = installs.map(|install| within(area.clone(), install));
+        Ok(installs.collect())
     }
 
     /// What the shard applies as [`Rollouts::act`] says, which it tells of.
@@ -470,7 +606,9 @@ impl Apps {
         committee: &Committee,
         now: Time,
     ) -> Vec<Install> {
-        let acts = self.rollouts.act(kv, committee, moment(now));
+        let acts = self
+            .rollouts
+            .act(Lineups::OfShard(kv), committee, moment(now));
         for act in &acts {
             if let Some((step, verdict)) = act.step() {
                 let by = Author::Committee(verdict);
@@ -504,6 +642,64 @@ impl Apps {
         by: (&Committee, Time),
     ) -> Result<Option<(Command, Option<Putting>)>, Disallowed> {
         self.publishing.deliver(&mut self.bodies, delivery, by)
+    }
+
+    /// What the shard applies for `consignment`, of `tenant`, on `kv` in a block
+    /// of a committee at a time: it is still to count for the space, and to be
+    /// [taken in](Self::take_in). `None` when there is nothing left to do.
+    ///
+    /// # Errors
+    ///
+    /// Why it is not taken, or when `kv` cannot be read.
+    pub(crate) fn consigned(
+        &self,
+        kv: &FieldedState,
+        (tenant, consignment): (Tenant, &Consignment),
+        (committee, now): (&Committee, Time),
+    ) -> Result<Option<(Command, Author)>, Undone<Disallowed>> {
+        let area = tenant.prefix();
+        let roster = Roster::of(kv, &area)?;
+        let installed = kv.installed(&area).faulty()?;
+        let on = (&roster, &installed);
+        let asked = consignment.installs(&self.publishing, on, (committee, now))?;
+        let (Some((install, by)), Some(manifest)) = (asked, consignment.manifest()) else {
+            return Ok(None);
+        };
+        Ok(match self.bodies.wants(&install, manifest, now)? {
+            Owed::Nothing => None,
+            Owed::Something => {
+                let install = Box::new(install);
+                Some((Command::Install(Install::Within { area, install }), by))
+            }
+        })
+    }
+
+    /// What the shard applies for `command`, which [`Apps::consigned`] made of
+    /// `consignment`, at `now`, as [`Apps::read`] says. The last part
+    /// that it lacked has it make the version ready.
+    ///
+    /// # Errors
+    ///
+    /// As [`Apps::read`].
+    pub(crate) fn take_in(
+        &mut self,
+        (command, consignment): (Command, &Consignment),
+        now: Time,
+    ) -> Result<Command, Disallowed> {
+        self.pending = Pending::default();
+        let Command::Install(Install::Within { area, install }) = command else {
+            return Ok(command);
+        };
+        let is_part = matches!(*install, Install::Part(_));
+        let read = self.read_within((area.clone(), install), now)?;
+        let whole = consignment
+            .manifest()
+            .filter(|manifest| is_part && self.bodies.lacked(manifest.parts(), None).is_empty());
+        let Some(manifest) = whole else {
+            return Ok(read);
+        };
+        let ready = Install::Preparation(manifest.clone());
+        self.read_within((area, Box::new(ready)), now)
     }
 
     /// What a version that a job brings changes, to [go
@@ -540,9 +736,41 @@ impl Apps {
         &mut self,
         member: NodeId,
         sighting: &[u8],
-        now: Time,
+        on: (Time, &[Issuer]),
     ) -> Result<(), Disallowed> {
-        self.publishing.saw(member, sighting, now)
+        self.publishing.saw(member, sighting, on)
+    }
+
+    /// The newest changes of the versions of `app`, of the space of an area by
+    /// `kv`, or of the shard's own.
+    ///
+    /// # Errors
+    ///
+    /// When `kv` cannot be read, or what it holds of them does not read.
+    pub(crate) fn history(
+        &self,
+        kv: &FieldedState,
+        (area, app): (Option<&Prefix>, &AppName),
+    ) -> Result<History, Undone<Disallowed>> {
+        let Some(area) = area else {
+            return Ok(self.publishing.history(app));
+        };
+        history::of(kv, area, app)
+    }
+
+    /// The CI services whose jobs may put versions of them, `theirs` among them.
+    pub(crate) fn issuers(&self, theirs: &[Issuer]) -> Vec<Issuer> {
+        self.publishing.issuers(theirs)
+    }
+
+    /// When `node` last said that it saw `key` of `issuer`, if that still counts.
+    pub(crate) fn last_seen(
+        &self,
+        node: NodeId,
+        issuer: &Issuer,
+        key: &ServiceKey,
+    ) -> Option<Time> {
+        self.publishing.last_seen(node, issuer, key)
     }
 
     /// What it keeps to let jobs put versions of them.
@@ -583,14 +811,16 @@ impl Apps {
     /// rollouts that `kv` ended, and counts the changes of the live versions,
     /// of which `putting` made the last.
     pub(crate) fn installed(&mut self, kv: &FieldedState, putting: Option<&Putting>) {
-        self.rollouts.installed(kv);
+        self.rollouts.installed(Lineups::OfShard(kv));
         let versions: Vec<_> = kv.apps().flat_map(|(_, kept)| kept.all()).collect();
         self.bodies.clear_but(None, &versions);
         self.publishing.installed(kv, putting);
     }
 
     /// The same, once what the apps of `tenant` are has changed: what writes
-    /// down what their bodies are made of now, and what those take. `None` when they are the same.
+    /// down what their bodies are made of now, who publishes them, how far their
+    /// new versions are and what is told of them, of which `putting` made the last,
+    /// and what the bodies take. Nothing of what is the same.
     ///
     /// # Errors
     ///
@@ -598,24 +828,41 @@ impl Apps {
     pub(crate) fn installed_in(
         &mut self,
         kv: &FieldedState,
-        tenant: Tenant,
-    ) -> Result<Option<(WriteBatch, Remade)>, Undone<Disallowed>> {
+        (tenant, putting): (Tenant, Option<&Putting>),
+    ) -> Result<(Vec<WriteBatch>, Option<Remade>), Undone<Disallowed>> {
         let area = tenant.prefix();
-        let versions: Vec<_> = kv.installed(&area).faulty()?.versions().collect();
-        let before = self.bodies.makeup(&area);
+        let installed = kv.installed(&area).faulty()?;
+        let mut batches: Vec<_> = Roster::following(kv, &area, &installed)?
+            .into_iter()
+            .collect();
+        let before = housed::of(kv, &area)?;
+        let apps = Lineups::OfSpace(&installed);
+        let pending = mem::take(&mut self.pending);
+        let mut rollouts = pending.rollouts.unwrap_or_else(|| before.clone());
+        rollouts.installed(apps);
+        if rollouts != before {
+            batches.push(housed::keeping(&rollouts, &area)?);
+        }
+        let told = pending.told.into_iter();
+        let told: Vec<_> = told
+            .chain(putting.and_then(|putting| putting.told(apps)))
+            .collect();
+        batches.extend(history::following(kv, &area, (&installed, &told)).faulty()?);
+        let versions: Vec<_> = installed.versions().collect();
+        let made_of = self.bodies.makeup(&area);
         self.bodies.clear_but(Some(&area), &versions);
         let after = self.bodies.makeup(&area);
-        if before == after {
-            return Ok(None);
+        if made_of == after {
+            return Ok((batches, None));
         }
         let key = Installed::made_of(&area);
-        let batch = if after.is_empty() {
+        batches.push(if after.is_empty() {
             WriteBatch::new().delete(key)
         } else {
             WriteBatch::new().put(key, after.to_bytes().map_err(Disallowed::new)?)
-        };
-        let bytes = (before.bytes(), after.bytes());
-        Ok(Some((batch, Remade::new(tenant, bytes))))
+        });
+        let bytes = (made_of.bytes(), after.bytes());
+        Ok((batches, Some(Remade::new(tenant, bytes))))
     }
 
     /// Goes by what `command`, which came with a proof, writes down of what the
@@ -711,6 +958,7 @@ impl Apps {
         Ok(Self {
             bodies: Bodies::decode(reader, chunks)?,
             rollouts: Rollouts::decode(reader)?,
+            pending: Pending::default(),
             answers: Answers::decode(reader, chunks)?,
             letters: Letters::decode(reader, chunks)?,
             handlers: Handlers::decode(reader, chunks)?,

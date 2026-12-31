@@ -1650,6 +1650,7 @@ mod lanes;
 mod leading;
 mod members;
 mod usage;
+mod walked;
 
 #[test]
 fn a_clear_removes_what_the_state_holds_of_its_members() {

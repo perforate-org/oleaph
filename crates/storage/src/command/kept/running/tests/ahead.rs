@@ -867,7 +867,7 @@ fn ringing() -> ([KvState; 2], Call) {
     assert!(matches!(asked, Outcome::Called { .. }), "{asked:?}");
     let sent = states[0].outbox().map(|(_, sent)| sent.clone());
     let sent = sent.collect::<Vec<_>>().remove(0);
-    (states, Call::answering(&Outcalled::fired(TIMER), sent))
+    (states, Call::answering(&Outcalled::fired(TIMER), &sent))
 }
 
 /// The claim that `handler` found neither key it writes.
@@ -971,8 +971,9 @@ fn causes_are_the_same_by_what_brought_them() {
     assert!(called(1).is_of(&called(1)));
     assert!(!called(1).is_of(&called(2)));
     assert!(!called(1).is_of(&answer(0)) && !answer(0).is_of(&called(1)));
-    assert!(answer(0).is_shards() && message(1, 5).is_shards());
-    assert!(!called(1).is_shards(), "a program makes it");
+    let taken = call().delivering(Delivery::new(MessageId::new([1; 20]), Deadline::MAX));
+    assert!(taken.is_by_shard() && !call().is_by_shard());
+    assert!(!of_bot(1).is_by_shard(), "a program makes it");
 }
 
 #[test]

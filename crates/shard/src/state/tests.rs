@@ -707,6 +707,32 @@ fn a_graph_reads_as_of_a_moment_while_its_replica_held_it() {
     assert_eq!(as_of(&right, 20, into), found(vec![low]), "the right");
 }
 
+#[test]
+fn a_state_kept_here_is_put_back_without_checking_its_graph_whole() {
+    let mut state = ShardState::default();
+    let (from, to) = (vertex(&mut state, 1, 1), vertex(&mut state, 2, 1));
+    let ends = Ends::new(from, EdgeLabel::new(1), to);
+    let applied = state.apply(Version::new(3), Command::Graph(Change::AddEdge(ends)));
+    assert!(matches!(applied.sure(), Applied::Data(_)));
+    let mut cut = chunks(&state);
+    let kept = |chunks: &[Vec<u8>]| ShardState::assemble_kept(chunks.iter().map(Vec::as_slice));
+    let foreign = |chunks: &[Vec<u8>]| ShardState::assemble(chunks.iter().map(Vec::as_slice));
+    assert_eq!(kept(&cut), Ok(state.clone()), "it is the same");
+    // Damage of its edges, which the checksum of what is kept would tell.
+    let lens: Vec<usize> = cut.iter().map(Vec::len).collect();
+    let mut bytes = lens
+        .iter()
+        .enumerate()
+        .flat_map(|(of, len)| (0..*len).step_by(13).map(move |at| (of, at)));
+    let told_apart = bytes.any(|(of, at)| {
+        cut[of][at] ^= 1;
+        let apart = foreign(&cut).is_err() && kept(&cut).is_ok();
+        cut[of][at] ^= 1;
+        apart
+    });
+    assert!(told_apart, "both check as much");
+}
+
 /// A handler that puts `1` at the key its request's body names, as
 /// the key is.
 struct Putting;

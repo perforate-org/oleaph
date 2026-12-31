@@ -16,7 +16,7 @@
 //!   parts as the primary decided them, as a [`Backup`] does. The invariant `restores` of the spec checks this.
 //! - **Splits.** A split is an entry of the shard it splits: applying it
 //!   makes the new shard too, whose own entries go on from there. A split
-//!   carries no moment, so it applies if the entries before it do.
+//!   moves no clock, so it applies if the entries before it do.
 //! - **Apps.** An entry that calls an app names it alone, and the shard's
 //!   state says which version it ran. So the bodies of the versions of that
 //!   time are to be had: see [`Rewind::reading_from`].
@@ -414,7 +414,7 @@ impl Track {
                 let _applied = self.command(to, index, (moment, command));
                 Ok(None)
             }
-            Logged::Split(split, _) => Ok(self.split(index, &split)),
+            Logged::Split(moment, split, _) => Ok(self.split((index, moment), &split)),
             Logged::Meet(..) => Ok(None),
             Logged::Pledge(moment) => {
                 self.pledge.raise(moment);
@@ -444,13 +444,14 @@ impl Track {
         )
     }
 
-    /// Splits the shard at `index` as `split` asks: the new shard, whose
-    /// log starts there, when it applies.
-    fn split(&mut self, index: Index, split: &Split) -> Option<Self> {
+    /// Splits the shard at `index`, an entry its leader stamped with
+    /// `moment`, as `split` asks: the new shard, whose log starts there, when
+    /// it applies.
+    fn split(&mut self, (index, moment): (Index, Deadline), split: &Split) -> Option<Self> {
         let (_, right) = self.state.split(split, Memory::default()).sure().ok()?;
         Some(Self::new(
             right,
-            (index, Gates::new(), self.pledge.inherited()),
+            (index, Gates::new(), self.pledge.parted(moment)),
         ))
     }
 }

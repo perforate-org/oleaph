@@ -264,6 +264,7 @@ impl Command {
                     install: Box::new(install),
                 }))
             }
+            Self::Mailed(mailed) => Some(Self::Mailed(mailed.under(area))),
             Self::Prepare(_)
             | Self::Whole(_)
             | Self::Ahead(_)
@@ -272,7 +273,6 @@ impl Command {
             | Self::Call(_)
             | Self::Install(_)
             | Self::Outcalled(_)
-            | Self::Mailed(_)
             | Self::Graph(_)
             | Self::Hand(_)
             | Self::Tick => None,
@@ -507,6 +507,12 @@ impl Command {
             command: self,
             payload,
         })
+    }
+
+    /// Whether `payload` begins as that of a [`Command::Mailed`] does.
+    #[must_use]
+    pub const fn says_mailed(payload: &[u8]) -> bool {
+        matches!(payload, [VERSION, KIND_MAILED, ..])
     }
 
     /// Decodes a payload written by [`Command::encode`].

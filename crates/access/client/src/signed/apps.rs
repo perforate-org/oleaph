@@ -95,11 +95,7 @@ async fn within<R: Houses>(replica: &R, area: &Prefix, asked: Call) -> Reply {
         let next = app.as_ref().map(|app| (Some(area), app));
         return Reply::Parted(Parted::Lacking(replica.lacked(next, &parts)));
     }
-    let at = match answer(replica, Call::Begin).await {
-        Reply::Begun { at, .. } => at,
-        other @ (Reply::Map { .. } | _) => return other,
-    };
-    if let Err(refused) = housed(replica, Some(area), at).await {
+    if let Err(refused) = there(replica, area).await {
         return refused;
     }
     match asked {
@@ -109,13 +105,29 @@ async fn within<R: Houses>(replica: &R, area: &Prefix, asked: Call) -> Reply {
     }
 }
 
+/// Whether the space whose area of the shard of `replica` is `area` is there.
+///
+/// # Errors
+///
+/// What whoever asks its apps is told instead.
+pub(super) async fn there<R: Replicated>(replica: &R, area: &Prefix) -> Result<(), Reply> {
+    match answer(replica, Call::Begin).await {
+        Reply::Begun { at, .. } => housed(replica, Some(area), at).await,
+        other @ (Reply::Map { .. } | _) => Err(other),
+    }
+}
+
 /// Whether the space whose area of the shard of `replica` is `area` was there
 /// as of version `at`, or none is asked of.
 ///
 /// # Errors
 ///
 /// What whoever asks its apps is told instead.
-async fn housed<R: Houses>(replica: &R, area: Option<&Prefix>, at: Version) -> Result<(), Reply> {
+async fn housed<R: Replicated>(
+    replica: &R,
+    area: Option<&Prefix>,
+    at: Version,
+) -> Result<(), Reply> {
     let Some(area) = area else {
         return Ok(());
     };

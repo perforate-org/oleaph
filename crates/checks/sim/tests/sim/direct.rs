@@ -496,7 +496,7 @@ async fn deliver(cluster: &Cluster, shard: ShardId, rng: &mut Rng, answers: Answ
                 continue;
             }
             let outcalled = Outcalled::replied(id, Ok(reply));
-            let handler = Call::answering(&outcalled, sent.clone());
+            let handler = Call::answering(&outcalled, &sent);
             // One that came to nothing runs again on a later round.
             let _ran = Direct::new(cluster)
                 .run_call(SpaceId::DEFAULT, &handler)

@@ -130,27 +130,25 @@ pub struct Replica<C: Config> {
 #[derive(Debug, Clone, Copy)]
 struct Committed;
 
-impl<C: Config> Replica<C> {
-    /// Opens `member`'s replica of `shard` on `ground`, as `settings` time
-    /// it, and starts it. It reaches the others as `reach` says.
+/// A replica read from its home, that nothing runs yet: reading it takes as
+/// long as its state is large, and any thread may.
+#[derive(Debug)]
+pub(crate) struct Loaded {
+    ground: Ground,
+    shard: ShardId,
+    journal: (Journal, oleaph_cft::Recovered),
+    machine: ShardMachine,
+    /// Whether the members had left it out.
+    left: Left,
+}
+
+impl Loaded {
+    /// Reads `member`'s replica of `shard` on `ground`.
     ///
     /// # Errors
     ///
-    /// When its journal or state is damaged, or its state holds less than
-    /// its journal's snapshot.
-    pub(crate) fn open<T: Transport>(
-        member: &Member,
-        shard: ShardId,
-        ground: &Ground,
-        settings: &Settings,
-        reach: Reach<T>,
-    ) -> Result<Self> {
-        let Reach {
-            transport,
-            directory,
-            me,
-        } = reach;
-        let id = member.id();
+    /// When its journal or state is damaged.
+    pub(crate) fn read(member: &Member, shard: ShardId, ground: Ground) -> Result<Self> {
         // The journal first: opening it makes the home.
         let mut options = oleaph_wal::Options::default();
         // Checksummed until its space asks for signatures (see
@@ -164,6 +162,47 @@ impl<C: Config> Replica<C> {
         }
         ground.home().enter()?;
         let machine = ShardMachine::open(ground.clone(), shard)?;
+        Ok(Self {
+            ground,
+            shard,
+            journal,
+            machine,
+            left,
+        })
+    }
+
+    /// Which shard it is of.
+    pub(crate) const fn shard(&self) -> ShardId {
+        self.shard
+    }
+}
+
+impl<C: Config> Replica<C> {
+    /// Starts the replica of `member` that was `loaded`, as `settings` time
+    /// it. It reaches the others as `reach` says.
+    ///
+    /// # Errors
+    ///
+    /// When its state holds less than its journal's snapshot.
+    pub(crate) fn start<T: Transport>(
+        member: &Member,
+        loaded: Loaded,
+        settings: &Settings,
+        reach: Reach<T>,
+    ) -> Result<Self> {
+        let Loaded {
+            ground,
+            shard,
+            journal,
+            machine,
+            left,
+        } = loaded;
+        let Reach {
+            transport,
+            directory,
+            me,
+        } = reach;
+        let id = member.id();
         // It applies the end of its log only once it hears that others hold
         // it too, whom it has to reach for that, and who may start again as
         // it does: it reads there who they are.
@@ -511,9 +550,15 @@ impl<C: Config> Replica<C> {
         // others, which vote at once: this one leads the split.
         let nursery = self.machine.nursery();
         nursery.stand(right);
-        let ordered = self
-            .order(&Order::Split(proposal, members), Effect::Reshapes)
-            .await;
+        let started = Instant::now();
+        let order = |moment| {
+            let order = Order::Split(moment, proposal, members).encode()?;
+            Ok(self.handle.fence(order))
+        };
+        let ordered = match self.at_a_stamp(None, order) {
+            Ok(ticket) => self.ordered(ticket, started).await,
+            Err(error) => Err(error),
+        };
         if !matches!(ordered, Ok((_, Applied::Split(_)))) {
             nursery.sit(right);
         }
@@ -527,15 +572,11 @@ impl<C: Config> Replica<C> {
         }
     }
 
-    /// Replicates `order`, which has `effect`, and waits until this
+    /// Replicates `order`, which reshapes nothing, and waits until this
     /// replica applied it, counting how long it took in its commits.
-    async fn order(&self, order: &Order, effect: Effect) -> Result<(Index, Applied)> {
+    async fn order(&self, order: &Order) -> Result<(Index, Applied)> {
         let started = Instant::now();
-        let encoded = order.encode()?;
-        let ticket = match effect {
-            Effect::Writes => self.handle.propose(encoded),
-            Effect::Reshapes => self.handle.fence(encoded),
-        };
+        let ticket = self.handle.propose(order.encode()?);
         self.synced();
         self.ordered(ticket, started).await
     }
@@ -806,7 +847,7 @@ impl<C: Config> Replica<C> {
     /// [`Error::NotLeader`] when this replica does not lead, and
     /// [`Error::Raft`] while another change is under way.
     pub async fn add_learner(&self, id: NodeId, peer: Peer) -> Result<u64> {
-        let (met, _) = self.order(&Order::Meet(id, peer), Effect::Writes).await?;
+        let (met, _) = self.order(&Order::Meet(id, peer)).await?;
         let settled = self.settled_members();
         if settled.is_some_and(|all| all.peer(id).is_some() && !all.votes(id)) {
             return Ok(met.get());

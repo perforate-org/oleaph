@@ -10,6 +10,7 @@ use oleaph_storage::{
 };
 
 use super::Ledger;
+use super::brought::Shares as _;
 use crate::rejection::{Fault, Undone};
 use crate::replica::imports::moment;
 use crate::replica::rules::apps::{self, Runs, Spent};
@@ -137,7 +138,7 @@ impl Fires for Ledger {
 
     fn call(&mut self, tenant: Tenant, call: Command) -> Result<Replied, Fault> {
         let applied = self.write(call)?;
-        self.count_burned(tenant)?;
+        self.burn(tenant)?;
         // No transaction prepares keys of a space that shares a shard, so
         // nothing is in the way of a delivery that would pass.
         let reply = applied.and_then(apps::replied);

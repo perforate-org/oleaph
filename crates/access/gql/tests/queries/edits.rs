@@ -745,24 +745,25 @@ fn an_edit_keeps_the_entries_of_the_nodes_it_changes() {
 }
 
 //= docs/queries.md#indexes
-//# A value without an order, such as NaN, cannot be written to an indexed
-//# property.
+//# An infinite number, and a value without an order, such as NaN, cannot be
+//# written to an indexed property.
 #[test]
 fn a_value_that_has_no_place_in_an_index_is_not_kept() {
-    let endless = Value::Float64(f64::INFINITY);
-    let endless = BTreeMap::from([("endless".to_owned(), endless)]);
     let twice = "INSERT (:Person {name: 'x'}), (:Person {name: 'x'})";
     let failed = indexed().edit(twice, &BTreeMap::new()).unwrap_err();
     assert!(
         matches!(failed, Failed::Broken(Broken::Fault(Fault::Taken(Some(_))))),
         "{failed}"
     );
-    let unordered = "INSERT (:Person {age: $endless})";
-    let unplaced = indexed().edit(unordered, &endless).unwrap_err();
-    assert!(
-        matches!(unplaced, Failed::Broken(Broken::Fault(Fault::Unordered))),
-        "{unplaced}"
-    );
+    for odd in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let given = BTreeMap::from([("odd".to_owned(), Value::Float64(odd))]);
+        let unplaced = indexed().edit("INSERT (:Person {age: $odd})", &given);
+        let unplaced = unplaced.unwrap_err();
+        assert!(
+            matches!(unplaced, Failed::Broken(Broken::Fault(Fault::Unordered))),
+            "{odd}: {unplaced}"
+        );
+    }
 }
 
 #[test]

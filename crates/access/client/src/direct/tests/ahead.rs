@@ -720,7 +720,7 @@ fn a_handler_runs_across_shards_once() {
             awaited.collect::<Vec<_>>()
         });
         let (id, sent) = outbox.now_or_never().unwrap().unwrap().remove(0);
-        let handler = oleaph_storage::Call::answering(&Outcalled::fired(id), sent);
+        let handler = oleaph_storage::Call::answering(&Outcalled::fired(id), &sent);
         pair.sent.lock().clear();
         assert_eq!(pair.run_call(&handler), Ok(replied("ok")), "{assurance:?}");
         assert_eq!(pair.prepared(), told, "{assurance:?}");

@@ -17,7 +17,7 @@ use oleaph_system::Labelled;
 use super::copying::Copying;
 use super::explain::{self, Explaining};
 use super::temporary::{Looked, Named, Shown, Side, Temporary};
-use super::weight::keep;
+use super::weight::{Statements, keep};
 use crate::frame::{Format, Formats};
 use crate::kind::{Kind, meant, precision};
 use crate::refusal::{Refusal, State};
@@ -193,16 +193,21 @@ impl<'b, 'a, S: Shards> Tables<'b, 'a, S> {
 
     /// What `text`, which reads as `parsed`, takes and gives over them.
     async fn shape_of(&self, text: &Text, parsed: &Parsed) -> Result<Shape, Refusal> {
-        let Some(looked) = self.temporary.look(text) else {
+        let Some(looked) = self.temporary.look(text)? else {
             return self.shape(parsed, Side::Shared).await;
         };
         let (text, _) = self.shown(text, &looked).await?;
-        self.shape(&Parsed::of(&text)?, looked.side()).await
+        self.shape(&self.parsed(&text)?, looked.side()).await
+    }
+
+    /// What `text` says.
+    fn parsed(&self, text: &Text) -> Result<Parsed, Unfit> {
+        Parsed::in_room(text, &self.temporary.room())
     }
 
     /// What the query `text` takes and gives.
     pub(super) async fn told(&self, text: &Text) -> Result<Shape, Refusal> {
-        self.shape_of(text, &Parsed::of(text)?).await
+        self.shape_of(text, &self.parsed(text)?).await
     }
 
     /// The columns of what the query `text` gives.
@@ -221,7 +226,7 @@ impl<'b, 'a, S: Shards> Tables<'b, 'a, S> {
             return Ok(None);
         }
         let query = self.read(format!("SELECT {}", types.join(", ")));
-        let shape = self.shape(&Parsed::of(&query)?, Side::Shared).await?;
+        let shape = self.shape(&self.parsed(&query)?, Side::Shared).await?;
         Ok(Some(Shown::new(0, &shape.columns)))
     }
 
@@ -245,7 +250,7 @@ impl<'b, 'a, S: Shards> Tables<'b, 'a, S> {
         let mut all = Vec::new();
         for (place, named) in looked.shown().enumerate() {
             let rows = self.read(format!("SELECT * FROM {}", named.spelt()));
-            let shape = self.shape(&Parsed::of(&rows)?, elsewhere).await?;
+            let shape = self.shape(&self.parsed(&rows)?, elsewhere).await?;
             let shown = Shown::new(place, &shape.columns);
             text = shown.beside(text, named);
             all.push((named, shown));
@@ -255,7 +260,7 @@ impl<'b, 'a, S: Shards> Tables<'b, 'a, S> {
 }
 
 impl Prepared {
-    /// The one statement in `text`, whose parameters are of the types
+    /// The one statement in `sent`, whose parameters are of the types
     /// numbered `told`, as far as the client says, over `tables`.
     ///
     /// # Errors
@@ -263,17 +268,17 @@ impl Prepared {
     /// When there are more, or it means nothing.
     pub(super) async fn of<S: Shards>(
         tables: Tables<'_, '_, S>,
-        text: &str,
+        sent: &str,
         told: &[u32],
     ) -> Result<Self, Refusal> {
-        let text = match leaph_sql::split(text)?.as_slice() {
-            [] => return Ok(Self::bare(Statement::Nothing)),
-            [text] => (*text).to_owned(),
-            _ => {
-                let said = "cannot insert multiple commands into a prepared statement";
-                return Err(Refusal::new(State::Syntax, said));
-            }
+        let mut statements = Statements::of(sent, &tables.temporary.room())?;
+        let Some(text) = statements.next() else {
+            return Ok(Self::bare(Statement::Nothing));
         };
+        if statements.next().is_some() {
+            let said = "cannot insert multiple commands into a prepared statement";
+            return Err(Refusal::new(State::Syntax, said));
+        }
         if let Some(session) = Session::of(&text)? {
             if let Session::Declare { name, held, query } = session {
                 let query = Self::data(&tables, tables.read(query), told).await?;
@@ -404,7 +409,7 @@ impl Prepared {
     ) -> Result<Self, Refusal> {
         let kinds = told.iter().map(|oid| Kind::of_oid(*oid));
         let text = text.typed(kinds.map(|kind| meant(kind?)));
-        let parsed = match Parsed::of(&text) {
+        let parsed = match tables.parsed(&text) {
             Err(Unfit::Defining(defining)) => {
                 return Self::defining(tables, (&defining, text), told).await;
             }
