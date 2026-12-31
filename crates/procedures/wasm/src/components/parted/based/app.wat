@@ -24,6 +24,8 @@
       local.get 0
       call $twice
       i32.add
+      (call_indirect (result i32) (i32.add (i32.const (; slot ;) 16) (i32.const 5)))
+      i32.add
       i32.const 1
       return_call $thrice)
     (func $deep (param i32) (result i32)

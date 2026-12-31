@@ -1,7 +1,7 @@
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
-use wasmparser::{Parser, Payload};
+use wasmparser::{ElementItems, Parser, Payload};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Module, Store};
 
@@ -105,6 +105,23 @@ fn exports(module: &[u8], name: &str) -> bool {
     })
 }
 
+/// How many functions `module` puts in a table as it starts.
+fn filled(module: &[u8]) -> u32 {
+    let filled = Parser::new(0).parse_all(module).map(|payload| {
+        let Payload::ElementSection(elements) = payload.unwrap() else {
+            return 0;
+        };
+        let counts = elements
+            .into_iter()
+            .map(|element| match element.unwrap().items {
+                ElementItems::Functions(functions) => functions.count(),
+                ElementItems::Expressions(..) => 0,
+            });
+        counts.sum()
+    });
+    filled.sum()
+}
+
 /// Whether the code of `parted` is the shared functions alone.
 fn is_based(parted: &Parted) -> bool {
     exports(parted.code(), "f2") && !exports(parted.code(), "run")
@@ -120,6 +137,7 @@ fn apps_that_share_functions_share_their_code_and_run_as_they_would_whole() {
         let parted = Parted::of(&whole).unwrap();
         assert!(is_based(&parted), "parted into a base and an app");
         assert!(!exports(parted.code(), "f3"), "of three functions");
+        assert_eq!(filled(parted.code()), 3, "it puts them in the table itself");
         let alone = run(&engine, &whole, None, &given);
         let alone: Vec<_> = alone.into_iter().map(Result::unwrap).collect();
         let shared = run(&engine, parted.component(), Some(&parted), &given);
@@ -202,6 +220,8 @@ fn an_app_that_the_base_could_not_serve_alike_has_all_of_its_code_shared() {
             functions,
             "(global (mut i32) (i32.add (i32.const 1) (i32.const 2)))",
         ),
+        // A function that takes what a type of the module says.
+        (functions, "(func (param (ref null $number)))"),
         // It does something as it starts, or throws.
         (functions, "(func $start) (start $start)"),
         (functions, "(tag)"),
