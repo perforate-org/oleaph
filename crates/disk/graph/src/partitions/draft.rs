@@ -33,6 +33,9 @@ pub struct Draft<'held> {
 pub struct Drafted {
     /// All of them as it left them, once it changed one.
     left: Option<Partitions>,
+    /// The vertices added whose numbers are to be kept, while it did nothing
+    /// else: that takes no copy.
+    kept: Vec<GlobalVertexId>,
     /// Those it changed, or was to.
     changed: BTreeSet<Vgp>,
     made: Vec<(Change, Effect)>,
@@ -87,6 +90,10 @@ impl<'held> Draft<'held> {
         promised: &[EdgeIntent],
         touched: &mut Touched,
     ) -> Result<Applied, Error> {
+        if !self.drafted.kept.is_empty() {
+            // Another goes after them.
+            let _kept = self.changing();
+        }
         let change = self.placed(change);
         self.drafted.changed.extend(self.vgps_of(&change));
         let left = self.changing();
@@ -106,7 +113,12 @@ impl<'held> Draft<'held> {
     pub fn reserve(&mut self, part: &EdgeIntents) -> Result<(), Error> {
         let added = part.additions().map(GlobalVertexId::vgp);
         self.drafted.changed.extend(added);
-        self.changing().reserve(part)
+        let is_first = self.drafted.left.is_none() && self.drafted.kept.is_empty();
+        if is_first && self.held.has_room_for(part) {
+            self.drafted.kept.extend(part.additions());
+            return Ok(());
+        }
+        self.changing().reserve(part.additions())
     }
 
     /// The partitions `change` would change, those the edges of a vertex it
@@ -147,7 +159,12 @@ impl<'held> Draft<'held> {
 
     /// As [`Self::now`], to change.
     fn changing(&mut self) -> &mut Partitions {
-        self.drafted.left.get_or_insert_with(|| self.held.clone())
+        let Drafted { left, kept, .. } = &mut self.drafted;
+        left.get_or_insert_with(|| {
+            let mut left = self.held.clone();
+            left.keep(std::mem::take(kept));
+            left
+        })
     }
 }
 
@@ -169,6 +186,7 @@ impl Drafted {
         if let Some(left) = self.left {
             held.go_on_as(left);
         }
+        held.keep(self.kept);
         self.made
     }
 }
@@ -407,6 +425,33 @@ mod tests {
             before.read(&neighbors(a)),
             "as it was"
         );
+    }
+
+    #[test]
+    fn a_draft_that_only_keeps_numbers_copies_nothing() {
+        let (held, _) = held();
+        let of = |vertex| EdgeIntents::NONE.adding(vertex);
+        let (next, after) = (vertex(2, 1), vertex(2, 2));
+        let mut draft = Draft::over(&held);
+        assert_eq!(draft.reserve(&of(next)), Ok(()));
+        assert!(draft.drafted.left.is_none(), "no copy");
+
+        let mut kept = held.clone();
+        let drafted = draft.into_drafted();
+        assert!(drafted.vgps().eq([Vgp::new(2)]));
+        assert!(drafted.adopt_into(&mut kept).is_empty());
+        assert_ne!(kept, held);
+        assert!(kept.fill(next).is_ok() && kept.fill(after).is_err());
+
+        let mut draft = Draft::over(&held);
+        assert_eq!(draft.reserve(&of(next)), Ok(()));
+        let mut touched = Touched::NONE;
+        let more = draft.make(node(2), &[], &mut touched);
+        assert_eq!(more, Ok(Applied::Added(after)), "after the one kept");
+        let mut kept = held.clone();
+        assert_eq!(draft.into_drafted().adopt_into(&mut kept).len(), 1);
+        assert!(kept.fill(next).is_ok(), "kept once");
+        assert!(kept.numbers(&of(vertex(2, 3))));
     }
 
     #[test]

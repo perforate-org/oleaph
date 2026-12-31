@@ -8,6 +8,8 @@ use lara_graph::low_level::{LowLevel, LowLevelMut};
 use lara_graph::memory::Memory;
 use lara_graph::{Graph, NodeLabel};
 
+use crate::change::Change;
+use crate::id::GlobalVertexId;
 use crate::partitions::removal::Lost;
 use crate::partitions::tract::names::Here;
 use crate::partitions::{Applied, Error, GHOST, Labeled, Removed};
@@ -27,6 +29,26 @@ pub(in crate::partitions) enum Own {
 }
 
 impl Own {
+    /// The change that `change` is to what a vertex has of its own, and the
+    /// vertex, if it is one.
+    pub(in crate::partitions) const fn of(change: &Change) -> Option<(GlobalVertexId, Self)> {
+        Some(match *change {
+            Change::SetProperty {
+                vertex,
+                property,
+                value,
+            } => (vertex, Self::Set(property, value)),
+            Change::RemoveProperty {
+                vertex,
+                property,
+                of,
+            } => (vertex, Self::Unset(property, of)),
+            Change::AddNodeLabel { vertex, label } => (vertex, Self::Label(label)),
+            Change::RemoveNodeLabel { vertex, label } => (vertex, Self::Unlabel(label)),
+            _ => return None,
+        })
+    }
+
     /// Makes it to the vertex `at` of `graph`.
     pub(super) fn make<M: Memory>(self, graph: &mut Graph<M>, at: Here) -> Result<Applied, Error> {
         match self {
@@ -135,7 +157,7 @@ pub(in crate::partitions) fn node_labels<M: Memory>(
 }
 
 /// `label`, unless it is the one ghosts carry.
-fn unreserved(label: NodeLabel) -> Result<NodeLabel, Error> {
+pub(super) fn unreserved(label: NodeLabel) -> Result<NodeLabel, Error> {
     if label == GHOST {
         Err(Error::ReservedLabel)
     } else {
