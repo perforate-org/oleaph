@@ -121,3 +121,42 @@ fn a_merge_that_began_before_leaves_what_a_staged_checkpoint_keeps() {
     let opened = Pages::open_at(dir.path(), at.into()).unwrap();
     assert_eq!(opened.read(PageId::new(1)).unwrap()[0], at);
 }
+
+#[test]
+fn a_fork_of_a_staged_space_stages_nothing_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let pages = staged(&dir.path().join("from"));
+    let into = Pages::open(&dir.path().join("into")).unwrap();
+    let mut fork = pages.fork(into).unwrap();
+    assert!(fork.settling().unwrap().is_none());
+    assert!(fork.freeze(Vec::new()).is_some(), "it checkpoints at once");
+}
+
+#[test]
+fn a_list_that_another_came_before_is_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = staged(dir.path());
+    let first = pages.settling().unwrap().unwrap();
+    let second = pages.settling().unwrap().unwrap();
+    pages.adopt(first).unwrap();
+    let told = pages.listed(second.write().unwrap());
+    assert!(matches!(told, Err(PagesError::Stale)));
+}
+
+/// The disk may hold the list of a checkpoint given up, whose files the next
+/// one's writing leaves behind.
+#[test]
+fn a_first_checkpoint_given_up_is_not_opened_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(dir.path()).unwrap();
+    pages.write(PageId::new(1)).unwrap()[0] = 1;
+    let written = pages.freeze(b"one".to_vec()).unwrap().write().unwrap();
+    let untold = pages.installing(Install::Checkpoint(written)).unwrap();
+    drop(untold.write().unwrap());
+    assert!(Pages::is_checkpointed_at(dir.path()));
+    pages.thaw();
+    drop(pages.freeze(b"two".to_vec()).unwrap().write().unwrap());
+    assert!(!Pages::is_checkpointed_at(dir.path()), "it names none");
+    drop(pages);
+    assert_eq!(Pages::open(dir.path()).unwrap().checkpoint(), None);
+}
