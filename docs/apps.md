@@ -1,9 +1,13 @@
 # Oleaph Apps
 
-An app is a Wasm component, written in [JavaScript](../crates/procedures/js/README.md) or in Rust
-with [`oleaph-procedure`](../crates/procedures/guest), that a space holds. Its procedures run
-inside the database, next to the data. A call that writes runs on every replica alike, as part of
-applying the write. [What an app keeps](app-data.md) shows the types it keeps its data in.
+An app is a Wasm component, written in [JavaScript](../crates/procedures/js/README.md), in
+[Go](../crates/procedures/go/README.md) or in Rust with
+[`oleaph-procedure`](../crates/procedures/guest), that a space holds. Its procedures run inside the
+database, next to the data. A call that writes runs on every replica alike, as part of applying the
+write. [What an app keeps](app-data.md) shows the types it keeps its data in.
+
+In Go, an app answers HTTP requests and keeps maps so far. What this page says of code is for
+JavaScript and Rust, and what it says of the console and `oleaph` for all three.
 
 ## Install an app
 
@@ -35,6 +39,9 @@ Apps built on the same engine, as all JavaScript apps are, share the parts that 
 kept once, and only the parts that the space does not have yet are sent, packed with Brotli.
 Where the version before has another part in the same place, the new one is packed over it, so that
 a version that changes little is little to send and to keep.
+
+Apps in Go share the standard library instead: a node compiles it once, and then only what is each
+app's own.
 
 ### Set an app up once
 

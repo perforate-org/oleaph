@@ -1,0 +1,26 @@
+package loader
+
+import (
+	"fmt"
+	"strings"
+)
+
+// OleaphEndBase says that all objects of the base are loaded.
+func (l *Loader) OleaphEndBase() { l.oleaphBase = uint32(len(l.objs)) }
+
+// oleaphKeeps says whether the symbol i stays as the base has it, though the object r has a larger one
+// that begins alike.
+func (l *Loader) oleaphKeeps(i Sym, r *oReader) bool {
+	return r.objidx >= l.oleaphBase && l.objSyms[i].objidx < l.oleaphBase
+}
+
+// OleaphKey is what i is known by in every app, if it may be of the base: what an object of the base
+// defines, or what the linker has made of a variable of the runtime.
+func (l *Loader) OleaphKey(i Sym) (string, bool) {
+	if l.IsExternal(i) {
+		name := l.SymName(i)
+		return name, strings.HasPrefix(name, "runtime.") && !strings.HasPrefix(name, "runtime.gc") && !strings.ContainsAny(name, " \n")
+	}
+	at := l.objSyms[i]
+	return fmt.Sprintf("%d.%d", at.objidx, at.s), at.objidx < l.oleaphBase
+}
