@@ -55,6 +55,7 @@ cp -R "$access/python/tests" tests
 cp -R "$access/data/tests" "$room/python/access/data/tests"
 cp -R "$access/../disk/graph/tests" "$room/python/disk/graph/tests"
 "$(command -v python3 || command -v python)" -m venv venv
-venv/$programs/python -m pip install --quiet --disable-pip-version-check pytest
+# What the tests use of their own. The client itself brings nothing along.
+venv/$programs/python -m pip install --quiet --disable-pip-version-check pytest "pydantic>=2.13"
 venv/$programs/python -m pip install --quiet --disable-pip-version-check --no-index --find-links "$packages" oleaph
 venv/$programs/python -m pytest -q
