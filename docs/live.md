@@ -85,6 +85,10 @@ To follow counts as one request for the [limits on requests](apps.md#limit-how-o
 Making an answer anew burns the [fuel](apps.md#limit-how-much-fuel-each-may-burn) of whoever follows
 it. When none is left, the answer waits until there is some.
 
+An answer that is costly to make is made anew less often: after it kept a core busy for 10 ms it rests
+for 90, and never for longer than a minute. When one change concerns many answers, each also rests
+for as long as they took together, which leaves about half of the node to all else.
+
 ## Without the package
 
 `/_live` is the server's own path at every origin. Open a WebSocket there and send a JSON object for
