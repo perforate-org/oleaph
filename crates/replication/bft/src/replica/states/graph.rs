@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{Listed, Mark, PAGE, Partitions, Prints, Renewal, Roots, patch, patched};
 
-use super::{CHUNKS, TEMP_PREFIX, name, patches_of, undecodable};
+use super::{CHUNKS, TEMP_PREFIX, lost, name, patches_of, undecodable};
 use crate::checkpoint::{ChunkHash, Height};
 use crate::wire::{put_count, read_count};
 
@@ -372,8 +372,7 @@ fn is_named(path: &Path, name: &ChunkHash, bytes: Vec<u8>) -> io::Result<Vec<u8>
     if name.names(&bytes) {
         return Ok(bytes);
     }
-    let said = format!("{}: not the chunk it names", path.display());
-    Err(io::Error::new(io::ErrorKind::InvalidData, said))
+    Err(lost::damaged(path, "a chunk is not the one of that name"))
 }
 
 /// Writes the graph `drawn` durably for the state at `height` in the directory

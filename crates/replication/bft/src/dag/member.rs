@@ -57,7 +57,7 @@ use crate::committee::{Change, Domain, Tenure, Vouchers};
 use crate::order::callers::Callers;
 use crate::order::{Addressee, Order};
 use crate::rejection::Rejection;
-use crate::replica::{Course as Checkpoints, Depot, Ledger, Posted, Settled, moment, start};
+use crate::replica::{Course as Checkpoints, Ledger, Posted, Settled, moment, start};
 use crate::vertex::Section;
 use crate::view::{Epoch, Time};
 
@@ -71,6 +71,7 @@ use self::eras::{Ahead, Eras, Tracks};
 pub use self::eras::{Course, OWN_TURNS, Track};
 pub use self::holding::Holding;
 pub use self::keyring::{Keyring, Voter};
+use self::opening::Opening;
 use self::posts::Posts;
 pub use self::replica::{Foreseen, Host, Parting, Replica, Txn};
 use self::runner::{Due, Leap, Load, Naming, Reached, Runner, Went};
@@ -83,6 +84,7 @@ mod consents;
 mod eras;
 mod holding;
 mod keyring;
+mod opening;
 mod posts;
 mod replica;
 mod runner;
@@ -383,6 +385,8 @@ pub struct Member {
     posts: Posts,
     /// The keys it votes with, now and next.
     keyring: Keyring,
+    /// What its disk lost before it started, if it did.
+    lost: Option<String>,
     /// How the epochs it sat in began.
     eras: Eras,
     /// How each member keeps up in the sub-DAGs of its epoch.
@@ -401,40 +405,29 @@ impl Member {
     /// # Errors
     ///
     /// As [`Journal::open`], or when the state it kept cannot be read, or
-    /// the keys cannot be written.
+    /// the keys cannot be written: but not when its disk lost some of that
+    /// ([`Member::lost`]).
     pub fn open(
         dir: impl Into<PathBuf>,
         options: Options,
-        voter: Voter,
+        mut voter: Voter,
         ledger: Ledger,
         beat: Duration,
     ) -> oleaph_wal::Result<Self> {
         let dir = dir.into();
         let founded = voter.domain();
         let eras = Eras::open(dir.join(ERAS))?;
-        let (journal, kept) = Journal::open(dir.join(BLOCKS), options)?;
-        // The epoch it sat in when it stopped is the one it sits in.
-        let (config, keyring) = voter.enter(kept.handover())?;
-        let mut depot = Depot::open(dir.join(STATES))?;
-        let found = depot.find(|framed, shown| reached(config.epoch(), framed, shown))?;
-        let mut kept = kept;
-        let mut shown = None;
-        let (ledger, consents) = match found {
-            Some(found) => {
-                if let Some((framed, shows)) = found.settled() {
-                    let base = begins(framed).filter(|base| base.epoch() == config.epoch());
-                    kept = match base {
-                        Some(base) => kept.reaching(base),
-                        None => kept,
-                    };
-                    shown = Some(Message::decode(shows).map_err(io::Error::other)?);
-                }
-                let newest = found.newest();
-                let consents = Consents::kept(newest.framed());
-                (ledger.resume(newest)?, consents)
-            }
-            None => (ledger.housed(&depot.keys())?, Consents::default()),
-        };
+        let Opening {
+            config,
+            journal,
+            kept,
+            depot,
+            ledger,
+            consents,
+            shown,
+            lost,
+        } = Opening::new(&dir, options, &mut voter, &ledger)?;
+        let keyring = voter.into_keyring();
         // The consensus learns of the ledger it starts again with: it
         // may commit no height again that would tell it.
         let said = Applied::new(ledger.height(), ledger.attested());
@@ -500,6 +493,7 @@ impl Member {
             staying: Staying::default(),
             posts: Posts::default(),
             keyring,
+            lost,
             eras,
             tracks: Tracks::default(),
             trail: None,
@@ -558,6 +552,13 @@ impl Member {
         let whole = self.lending.whole()?;
         let time = self.trail.as_ref()?.kept(whole.height())?;
         Some(Picture::new((whole.height(), time), whole.clone().parts()?))
+    }
+
+    /// What its disk lost before it started, if it did: it takes that from the
+    /// others, and votes again once the committee knows it by its next key.
+    #[must_use]
+    pub fn lost(&self) -> Option<&str> {
+        self.lost.as_deref()
     }
 
     /// The member.
@@ -1908,16 +1909,6 @@ fn begins(encoded: &[u8]) -> Option<Base> {
     let base = Base::decode(&mut reader).ok()?;
     reader.finish().ok()?;
     Some(base)
-}
-
-/// Whether a member that starts again in `epoch` had gone on to the state
-/// `framed` holds, which `shown` shows to others: not if that is of a later
-/// epoch, or the one that `epoch` ended with, which others handed it.
-fn reached(epoch: Epoch, framed: &[u8], shown: Option<&[u8]>) -> bool {
-    let is_later = begins(framed).is_some_and(|base| base.epoch() > epoch);
-    let shown = shown.and_then(|shown| Message::decode(shown).ok());
-    let is_next = matches!(shown, Some(Message::Succeeded(next)) if next.epoch() > epoch);
-    !is_later && !is_next
 }
 
 #[cfg(test)]

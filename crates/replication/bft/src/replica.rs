@@ -36,7 +36,7 @@ pub use self::rules::shared::{
 pub use self::rules::writers::{Admit, Writers};
 pub use self::rules::{Disallowed, Proofs, Reaps, Rules, Sight};
 pub(crate) use self::states::Snapshot;
-pub(crate) use self::states::{Chunks, Depot, Whole, annals, start};
+pub(crate) use self::states::{Chunks, Depot, Whole, annals, is_loss, start};
 pub use self::terms::{
     Amendment, AmendmentCertificate, Feed, Feeds, Grant, Granted, Heir, Peers, Setting, Terms,
 };
