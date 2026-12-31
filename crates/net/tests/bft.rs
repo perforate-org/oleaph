@@ -686,7 +686,7 @@ async fn proves() {
         }
     });
     assert!(
-        matches!(prepared, Reply::Applied(Outcome::Prepared(_))),
+        matches!(prepared, Reply::Applied(Outcome::Prepared { .. })),
         "{prepared:?}"
     );
     assert!(matches!(shown, Some(Stage::Prepared { .. })), "{shown:?}");

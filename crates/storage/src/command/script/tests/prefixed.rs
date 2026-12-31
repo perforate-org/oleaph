@@ -263,12 +263,11 @@ fn only_reads_and_writes_of_keys_move_into_an_area() {
 fn what_a_shard_answers_names_the_keys_of_the_area() {
     let version = Version::new(3);
     let stale = |key: Vec<u8>| Stale::Written { key, version };
-    let aborts: [fn(Vec<u8>) -> Abort; 6] = [
+    let aborts: [fn(Vec<u8>) -> Abort; 5] = [
         |key| Abort::Conflict {
             key,
             version: Version::ZERO,
         },
-        Abort::Expiring,
         Abort::Undeclared,
         |key| Abort::Failed(Failure::Taken(key)),
         |key| Abort::Failed(Failure::Overflow(key)),

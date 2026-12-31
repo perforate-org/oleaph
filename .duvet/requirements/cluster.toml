@@ -54,6 +54,38 @@ target = "docs/cluster.md#add-and-remove-nodes"
 quote = "The other nodes take its replicas over first, so every shard keeps three replicas throughout."
 
 [[spec]]
+target = "docs/cluster.md#when-a-node-or-a-disk-fails"
+quote = "clients go on to it without waiting for the node."
+
+[[spec]]
+target = "docs/cluster.md#when-a-node-or-a-disk-fails"
+quote = "The replicas on it stop, and the others go on."
+
+[[spec]]
+target = "docs/cluster.md#when-a-node-or-a-disk-fails"
+quote = "The node tries them again after a second, then less and less often, up to every 30 seconds."
+
+[[spec]]
+target = "docs/cluster.md#when-a-disk-loses-data"
+quote = "the replica takes what it lacks from the other nodes."
+
+[[spec]]
+target = "docs/cluster.md#when-a-disk-loses-data"
+quote = "no write that `sync` or `fast` answered is lost as long as the disks of a majority hold what they held."
+
+[[spec]]
+target = "docs/cluster.md#when-a-disk-loses-data"
+quote = "A state that did not read is kept in `shards/<n>/damaged` until the replica is whole."
+
+[[spec]]
+target = "docs/cluster.md#when-a-disk-loses-data"
+quote = "Once a majority runs again, the replica that holds the most leads."
+
+[[spec]]
+target = "docs/cluster.md#when-a-disk-loses-data"
+quote = "a replica that the others can still help refuses."
+
+[[spec]]
 target = "docs/cluster.md#where-replicas-are"
 quote = "Once it has not answered for 30 minutes, the other nodes copy its shards from the replicas that are left."
 

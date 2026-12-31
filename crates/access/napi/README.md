@@ -56,6 +56,7 @@ type User = { name: string; visits: number };
 
 const users = defineMap("users", t.text, t.json<User>());
 const scores = defineMap("scores", t.tuple(t.text, t.u32), t.i64);
+const sessions = defineMap("sessions", t.text, t.text);
 
 const cluster = await connect("oleaph://<id>@db.example:7000", { key: secrets.oleaph });
 const db = await cluster.space();
@@ -79,6 +80,9 @@ await db.update(users, "alice", (user) => user && { ...user, visits: user.visits
 
 await db.update(users, "alice", (user) => (user?.visits === 0 ? DELETE : user));
 
+// A value that is gone half an hour after it is written.
+await db.put(sessions, id, "alice", { expiresIn: 30 * 60_000 });
+
 // Several writes, all or none.
 await db.write(new Batch().delete(scores, ["alice", 1]).put(scores, ["alice", 2], 100n));
 
@@ -92,6 +96,13 @@ await db.transact(async (tx) => {
 
 cluster.close();
 ```
+
+`expiresIn`, in milliseconds, is an option of every `put` and `insert`, and of
+`update`. It counts by the clock of the database from the moment the value is
+written, which for a transaction is when it commits. A later `put` without it has
+the value last. An `update` without it, and an `add`, leave the value its end.
+In a Byzantine fault tolerant space that nobody writes to, it may be read for some
+seconds longer.
 
 `t.json<User>()` takes what it reads to be a `User`. Given a schema, it checks:
 

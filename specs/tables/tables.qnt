@@ -13,17 +13,20 @@
 /// table is settled once all of it was looked at and made to keep to it.
 ///
 /// Dropping one is the same the other way round: nothing gets the label from
-/// the mark on, and the table goes if one look finds nothing that has it. It
-/// stays otherwise, and goes `once` with its rows.
+/// the mark on, and once each partition has it the table goes, however many
+/// rows it has. The next one has another number, so that nobody comes upon them
+/// who goes by a catalog without the table. They are taken away one after
+/// another, by whoever finds in the catalog that some may be left, and that
+/// says no more of the number once none is.
 ///
 /// Unlike an index, a table that is gone may come again, and whoever began
 /// the first may still be at it. What they saw is of that one alone, so each
 /// remembers with which catalog theirs began.
 ///
-/// Where a table keeps columns with its edges (`STORAGE INLINE`), its label
-/// takes another number once it went, for nobody to take the edges of the next
-/// one apart as those of the first. Whoever looks by the old number finds
-/// nothing, and then reads the mark.
+/// Whoever looks for the rows of the next one by the old number finds none of
+/// them, and then reads the mark. That also is why a number that nothing goes
+/// by any more may be given again, when there is no other: who knows it as that
+/// of the first is told so by the mark.
 ///
 /// The columns that a table keeps with its vertices outlast it: a value lies
 /// in the column of its property from the first table that keeps one there, on
@@ -116,6 +119,10 @@ module tables {
   var is: str -> int
   /// The version by which each vertex that has the label got it.
   var gotBy: str -> int
+  /// The numbers of tables that went by which each vertex still goes.
+  var rests: str -> Set[int]
+  /// Those that the catalog says nothing of any more: none goes by them.
+  var clear: Set[int]
   /// Where each vertex has a value.
   var lies: str -> Set[str]
   /// What each client is at.
@@ -144,6 +151,22 @@ module tables {
   /// Whether the catalog has said the same since `version`.
   def isSince(version: int): bool =
     catalogs.indices().forall(n => n >= version implies catalogs[n] == phase)
+
+  /// The number of the label by `version`: each table that
+  /// goes takes its own with it.
+  def number(version: int): int =
+    catalogs.indices().filter(n => n > 0 and n <= version
+      and catalogs[n] == Absent and Set(Settled, Leaving).contains(catalogs[n - 1])).size()
+
+  /// What `v` is to whoever goes by `version`.
+  def seenBy(version: int, v: str): int =
+    if (number(version) == number(catalog)) is.get(v)
+    else if (rests.get(v).contains(number(version))) Kept
+    else Other
+
+  /// What each vertex still goes by once the table is gone.
+  val left = Vertices.mapBy(v =>
+    if (is.get(v) == Other) rests.get(v) else rests.get(v).union(Set(number(catalog))))
 
   /// Whether there is a column for the value by `version`.
   def hasColumn(version: int): bool =
@@ -174,6 +197,8 @@ module tables {
     open' = Vertices.filter(v => first.get(v) != Other).map(v => PartitionOf.get(v)),
     is' = first,
     gotBy' = Vertices.mapBy(_ => 0),
+    rests' = Vertices.mapBy(_ => Set()),
+    clear' = Set(),
     lies' = Vertices.mapBy(_ => Set(Record)),
     tasks' = Clients.mapBy(_ => Idle),
   }
@@ -192,6 +217,8 @@ module tables {
     open' = open,
     is' = is,
     gotBy' = gotBy,
+    rests' = rests,
+    clear' = clear,
     lies' = lies,
     tasks' = tasks,
   }
@@ -200,14 +227,19 @@ module tables {
   action write(c: str, v: str, turned: int): bool = {
     val p = PartitionOf.get(v)
     val by = known.get(c)
+    // One of an older table is none of the one that there is.
+    val isOfThis = number(by) == number(catalog)
     all {
       marks.get(p) <= by,
       open.contains(p) or by == catalog,
-      allows(catalogs[by], is.get(v), turned),
+      allows(catalogs[by], seenBy(by, v), turned),
       marks' = marks.set(p, by),
       open' = open.union(Set(p)),
-      is' = is.set(v, turned),
-      gotBy' = if (is.get(v) == Other) gotBy.set(v, by) else gotBy,
+      is' = if (isOfThis) is.set(v, turned) else is,
+      gotBy' = if (isOfThis and is.get(v) == Other) gotBy.set(v, by) else gotBy,
+      rests' = if (isOfThis or turned == Other) rests
+        else rests.set(v, rests.get(v).union(Set(number(by)))),
+      clear' = clear,
       lies' = lies.set(v, written(by, lies.get(v))),
       catalogs' = catalogs,
       known' = known,
@@ -225,6 +257,8 @@ module tables {
     open' = open,
     is' = is,
     gotBy' = gotBy,
+    rests' = rests,
+    clear' = clear,
     lies' = lies,
   }
 
@@ -238,20 +272,21 @@ module tables {
     known' = known,
     is' = is,
     gotBy' = gotBy,
+    rests' = rests,
+    clear' = clear,
     lies' = lies,
     tasks' = tasks,
   }
 
   /// `c` looks at a partition for what it is at, and finds nothing that is
-  /// in the way.
+  /// in the way. No row is, of a table that is to go.
   action look(c: str, p: int): bool = {
     val task = tasks.get(c)
     val here = Vertices.filter(v => PartitionOf.get(v) == p)
     all {
       task.begun > 0,
       marks.get(p) >= task.begun,
-      if (catalogs[task.begun] == Leaving) here.forall(v => is.get(v) == Other)
-        else here.forall(v => is.get(v) != Broken),
+      catalogs[task.begun] == Leaving or here.forall(v => is.get(v) != Broken),
       tasks' = tasks.set(c, task.with("seen", task.seen.union(Set(p)))),
       catalogs' = catalogs,
       known' = known,
@@ -259,6 +294,8 @@ module tables {
       open' = open,
       is' = is,
       gotBy' = gotBy,
+      rests' = rests,
+      clear' = clear,
       lies' = lies,
     }
   }
@@ -276,6 +313,8 @@ module tables {
       open' = open,
       is' = is.set(v, if (is.get(v) == Loose) Kept else is.get(v)),
       gotBy' = gotBy,
+      rests' = rests,
+      clear' = clear,
       lies' = if (is.get(v) == Loose) lies.set(v, written(known.get(c), lies.get(v)))
         else lies,
       tasks' = tasks.set(c, task.with("made", task.made.union(Set(v)))),
@@ -285,46 +324,51 @@ module tables {
   }
 
   /// `c` makes the next catalog from the one it knows, if that is the last.
-  action advance(c: str, said: int): bool = all {
-    known.get(c) == catalog,
-    catalog < Most,
-    or {
-      phase == Nameless and said == Absent,
-      phase == Absent and said == Declared,
-      and {
-        phase == Declared,
-        said == Settled,
-        isAt(c),
-        isAll(tasks.get(c).found, tasks.get(c).seen),
-        Vertices.filter(v => tasks.get(c).seen.contains(PartitionOf.get(v)))
-          .subseteq(tasks.get(c).made),
+  action advance(c: str, said: int): bool = {
+    val isGoing = phase == Leaving and said == Absent
+    all {
+      known.get(c) == catalog,
+      catalog < Most,
+      or {
+        phase == Nameless and said == Absent,
+        phase == Absent and said == Declared,
+        and {
+          phase == Declared,
+          said == Settled,
+          isAt(c),
+          isAll(tasks.get(c).found, tasks.get(c).seen),
+          Vertices.filter(v => tasks.get(c).seen.contains(PartitionOf.get(v)))
+            .subseteq(tasks.get(c).made),
+        },
+        // Something is not as declared, or the declaring is given up.
+        phase == Declared and said == Absent,
+        phase == Settled and said == Leaving,
+        // Something is in the way, such as an edge to one of its rows.
+        phase == Leaving and said == Settled,
+        and {
+          phase == Leaving,
+          said == Absent,
+          isAt(c),
+          isAll(tasks.get(c).found, tasks.get(c).seen),
+        },
       },
-      // Something is not as declared, or the declaring is given up.
-      phase == Declared and said == Absent,
-      phase == Settled and said == Leaving,
-      // Something has the label still.
-      phase == Leaving and said == Settled,
-      and {
-        phase == Leaving,
-        said == Absent,
-        isAt(c),
-        isAll(tasks.get(c).found, tasks.get(c).seen),
-      },
-    },
-    catalogs' = catalogs.append(said),
-    known' = known.set(c, catalog + 1),
-    tasks' = tasks.set(c, if (Set(Declared, Leaving).contains(said))
-      at(catalog + 1) else Idle),
-    marks' = marks,
-    open' = open,
-    is' = is,
-    gotBy' = gotBy,
-    lies' = lies,
+      catalogs' = catalogs.append(said),
+      known' = known.set(c, catalog + 1),
+      tasks' = tasks.set(c, if (Set(Declared, Leaving).contains(said))
+        at(catalog + 1) else Idle),
+      marks' = marks,
+      open' = open,
+      is' = if (isGoing) Vertices.mapBy(_ => Other) else is,
+      gotBy' = gotBy,
+      rests' = if (isGoing) left else rests,
+      clear' = clear,
+      lies' = lies,
+    }
   }
 
-  /// `c` commits a transaction that makes the label a table, or has the table
-  /// go and all of its rows: whoever changes something by an older catalog is refused from here on,
-  /// unless no older one has the name of the label.
+  /// `c` commits a transaction that makes the label a table, or has the table go:
+  /// whoever changes something by an older catalog is refused from here on, unless
+  /// no older one has the name of the label.
   action once(c: str, said: int): bool = {
     val coming = catalog + 1
     all {
@@ -345,10 +389,53 @@ module tables {
       is' = is.keys().mapBy(v => if (said == Absent) Other
         else if (is.get(v) == Loose) Kept else is.get(v)),
       gotBy' = gotBy,
+      rests' = if (said == Absent) left else rests,
+      clear' = clear,
       // Something keeps to it from now on only if it is a table, with a column.
       lies' = lies.keys().mapBy(v => if (is.get(v) == Loose) Set(Column) else lies.get(v)),
       tasks' = tasks.set(c, Idle),
     }
+  }
+
+  /// `c` takes away what is left of a table that is gone by the catalog it knows.
+  action takeAway(c: str, v: str, gone: int): bool = {
+    val p = PartitionOf.get(v)
+    val by = known.get(c)
+    all {
+      rests.get(v).contains(gone),
+      gone < number(by),
+      marks.get(p) <= by,
+      marks' = marks.set(p, by),
+      rests' = rests.set(v, rests.get(v).exclude(Set(gone))),
+      clear' = clear,
+      open' = open,
+      catalogs' = catalogs,
+      known' = known,
+      is' = is,
+      gotBy' = gotBy,
+      lies' = lies,
+      tasks' = tasks,
+    }
+  }
+
+  /// `c` finds nothing that goes by the number of a table that is gone, and has
+  /// the catalog say no more of it.
+  action finish(c: str, gone: int): bool = all {
+    known.get(c) == catalog,
+    catalog < Most,
+    gone < number(catalog),
+    not(clear.contains(gone)),
+    Vertices.forall(v => not(rests.get(v).contains(gone))),
+    clear' = clear.union(Set(gone)),
+    catalogs' = catalogs.append(phase),
+    known' = known.set(c, catalog + 1),
+    rests' = rests,
+    marks' = marks,
+    open' = open,
+    is' = is,
+    gotBy' = gotBy,
+    lies' = lies,
+    tasks' = tasks,
   }
 
   /// `c` goes on with what another began.
@@ -365,6 +452,8 @@ module tables {
     open' = open,
     is' = is,
     gotBy' = gotBy,
+    rests' = rests,
+    clear' = clear,
     lies' = lies,
   }
 
@@ -378,6 +467,8 @@ module tables {
     open' = open,
     is' = is,
     gotBy' = gotBy,
+    rests' = rests,
+    clear' = clear,
     lies' = lies,
     tasks' = tasks,
   }
@@ -388,6 +479,7 @@ module tables {
     nondet v = Vertices.oneOf()
     nondet turned = Kinds.oneOf()
     nondet said = Absent.to(Leaving).oneOf()
+    nondet gone = 0.to(Most).oneOf()
     any {
       learn(c),
       write(c, v, turned),
@@ -397,6 +489,8 @@ module tables {
       adapt(c, v),
       advance(c, said),
       once(c, said),
+      takeAway(c, v, gone),
+      finish(c, gone),
       join(c),
       other(c),
     }
@@ -409,17 +503,19 @@ module tables {
   val eachKeepsToIt = Set(Settled, Leaving).contains(phase) implies
     Vertices.forall(v => Set(Other, Kept).contains(is.get(v)))
 
-  /// The number of the label by `version`: one that goes with its table is
-  /// never given again.
-  def number(version: int): int =
-    catalogs.indices().filter(n => n > 0 and n <= version
-      and catalogs[n] == Absent and Set(Settled, Leaving).contains(catalogs[n - 1])).size()
+  //= docs/tables.md#what-a-table-checks
+  //# `DROP TABLE` takes a table away with all of its rows at one moment, however
+  //# many there are.
+  /// Whatever is a row got the label after the last table of it went, whatever
+  /// is left of that.
+  val noneIsSeen = Vertices.forall(v =>
+    is.get(v) != Other implies number(gotBy.get(v)) == number(catalog))
 
   //= docs/tables.md#what-a-table-checks
-  //# `DROP TABLE` removes the rows with the table, in one transaction.
-  /// Whatever has the label got it after the last table of it went.
-  val noneIsLeft = Vertices.forall(v =>
-    is.get(v) != Other implies number(gotBy.get(v)) == number(catalog))
+  //# The rows of a large table that was dropped give their room back little by
+  //# little, while others read and write.
+  /// Nothing goes by a number that the catalog says no more of.
+  val noneIsLeft = Vertices.forall(v => rests.get(v).intersect(clear) == Set())
 
   /// Whoever looks for rows by another number than they go by, and so finds
   /// none, learns from the mark of the partition that the catalog is old.
@@ -444,7 +540,7 @@ module tables {
     Clients.forall(c => known.get(c) <= catalog),
   }
 
-  val safety = and { eachKeepsToIt, noneIsLeft, noneIsMissed, noneIsAhead,
+  val safety = and { eachKeepsToIt, noneIsSeen, noneIsLeft, noneIsMissed, noneIsAhead,
     eachLiesOnce, noneIsOverlooked }
 
   // ------------------------------------------------------------------
@@ -572,8 +668,32 @@ module many {
     .then(advance("A", Absent)).then(advance("A", Declared))
     .then(write("A", "v", Kept))
     .expect(safety and number(gotBy.get("v")) != number(known.get("B")))
-  run aTableWithRowsStaysTest = leaving(Some)
-    .then(look("A", 1))
+  run aTableGoesBeforeItsRowsTest = leaving(Some)
+    .then(look("A", 0)).then(look("A", 1))
+    .then(advance("A", Absent))
+    .expect(safety and not(isGone) and Vertices.forall(v => is.get(v) == Other))
+    .expect(rests.get("u") == Set(0) and rests.get("v") == Set())
+    .then(finish("A", 0))
+    .fail()
+  /// What is left is taken away, also by another and after the next table came,
+  /// whose rows stay.
+  run whatIsLeftIsTakenAwayTest = leaving(Some)
+    .then(look("A", 0)).then(look("A", 1))
+    .then(advance("A", Absent)).then(advance("A", Declared))
+    .then(write("A", "u", Kept))
+    .then(takeAway("A", "u", 0))
+    .then(learn("B")).then(takeAway("B", "w", 0)).then(finish("B", 0))
+    .expect(safety and clear == Set(0) and is.get("u") == Kept)
+    .then(finish("B", 0))
+    .fail()
+  /// "B" has not heard that the table went, and leaves nothing behind.
+  run nothingIsAddedToWhatIsLeftTest = leaving(None)
+    .then(look("A", 0)).then(look("A", 1))
+    .then(advance("A", Absent)).then(finish("A", 0))
+    .then(write("B", "v", Kept))
+    .fail()
+  run onlyWhatIsGoneIsTakenAwayTest = settled(Some)
+    .then(finish("A", 0))
     .fail()
   run aTableGoesOnlyWhenAllWasLookedAtTest = leaving(None)
     .then(look("A", 0))

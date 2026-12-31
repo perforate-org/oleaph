@@ -7,7 +7,7 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::GraphRead;
 
-use crate::across::{Deadline, Primary, Stamp, TxnId};
+use crate::across::{Deadline, Moments, Primary, Stamp, TxnId};
 use crate::command::two_phase::{Decide, Decided, Decision, OutlineDigest, PartDigest, Prepare};
 use crate::command::txn::KvOp;
 use crate::group::beside;
@@ -49,9 +49,8 @@ pub enum Stage {
         outline: OutlineDigest,
         /// The digest the outline names the part by.
         part: PartDigest,
-        /// The moment it was prepared at: the transaction commits past
-        /// it, if it does.
-        at: Deadline,
+        /// The moments the transaction may commit at, for this part.
+        moments: Moments,
     },
     /// It was decided here. The outline is the one its part here was
     /// prepared with; none when it was decided with no part prepared.
@@ -92,21 +91,21 @@ impl Standing {
         self.stage
     }
 
-    /// The moment `part`, of the transaction decided at `primary` with
-    /// `outline`, was prepared at, if this shows it prepared.
+    /// The moments the transaction decided at `primary` with `outline` may
+    /// commit at, for its `part`, if this shows that prepared.
     #[must_use]
-    pub fn prepared_at(
+    pub fn moments(
         &self,
         primary: &Primary,
         outline: OutlineDigest,
         part: PartDigest,
-    ) -> Option<Deadline> {
+    ) -> Option<Moments> {
         match self.stage {
             Stage::Prepared {
                 outline: theirs,
                 part: held,
-                at,
-            } if self.primary == *primary && theirs == outline && held == part => Some(at),
+                moments,
+            } if self.primary == *primary && theirs == outline && held == part => Some(moments),
             Stage::Prepared { .. } | Stage::Decided { .. } => None,
         }
     }
@@ -136,7 +135,7 @@ impl Standing {
 
     /// Appends `primary | deadline u64 | stage`, the primary as
     /// [`Primary`] encodes it; a stage is tag 1 prepared, its outline, its
-    /// part and its moment `u64`, 2 committed, its version `u64` and its
+    /// part and its moments, first and end, `u64` each, 2 committed, its version `u64` and its
     /// moment `u64`, 3 aborted, either decision then tag 0 without an outline or 1 with one. An outline
     /// and a part are 32 bytes each.
     ///
@@ -166,11 +165,15 @@ impl Stage {
     /// Appends the stage as [`Standing::encode`] says.
     fn encode(self, out: &mut Vec<u8>) {
         let outline = match self {
-            Self::Prepared { outline, part, at } => {
+            Self::Prepared {
+                outline,
+                part,
+                moments,
+            } => {
                 out.push(PREPARED);
                 out.extend_from_slice(outline.as_bytes());
                 out.extend_from_slice(part.as_bytes());
-                at.encode(out);
+                moments.encode(out);
                 return;
             }
             Self::Decided {
@@ -204,8 +207,12 @@ impl Stage {
             PREPARED => {
                 let outline = OutlineDigest::new(reader.read()?);
                 let part = PartDigest::new(reader.read()?);
-                let at = Deadline::decode(reader)?;
-                return Ok(Self::Prepared { outline, part, at });
+                let moments = Moments::decode(reader)?;
+                return Ok(Self::Prepared {
+                    outline,
+                    part,
+                    moments,
+                });
             }
             COMMITTED => Decided::Committed(Stamp::decode(reader)?),
             ABORTED => Decided::Aborted,
@@ -410,7 +417,7 @@ mod tests {
     use oleaph_graph::{EdgeIntent, EdgeIntents, Ends, GlobalVertexId, GraphRead, Neighbors, Vgp};
 
     use super::{Fate, Lock, Sought, Stage, Standing};
-    use crate::across::{Deadline, Primary, Stamp, TxnId};
+    use crate::across::{Deadline, Moments, Primary, Stamp, TxnId};
     use crate::command::two_phase::{
         Contents, Decided, Decision, Handing, OutlineDigest, Part, PartDigest, Prepare, Way,
     };
@@ -437,11 +444,14 @@ mod tests {
             Just(Decided::Aborted),
         ];
         prop_oneof![
-            (outline(), part, any::<u64>()).prop_map(|(outline, part, at)| Stage::Prepared {
-                outline,
-                part,
-                at: Deadline::from_millis(at),
-            }),
+            (outline(), part, any::<u64>(), any::<u64>()).prop_map(
+                |(outline, part, first, end)| Stage::Prepared {
+                    outline,
+                    part,
+                    moments: Moments::since(Deadline::from_millis(first))
+                        .until(Deadline::from_millis(end)),
+                }
+            ),
             (proptest::option::of(outline()), decided)
                 .prop_map(|(outline, decided)| Stage::Decided { outline, decided }),
         ]
@@ -596,7 +606,7 @@ mod tests {
         let stage = Stage::Prepared {
             outline: OutlineDigest::new([1; 32]),
             part: PartDigest::new([2; 32]),
-            at: Deadline::from_millis(5),
+            moments: Moments::past(Deadline::from_millis(5)),
         };
         let standing = Standing::new(primary.clone(), Deadline::from_millis(7), stage);
         assert_eq!(standing.primary(), &primary);
@@ -615,7 +625,7 @@ mod tests {
             at(Stage::Prepared {
                 outline,
                 part: PartDigest::new([3; 32]),
-                at: Deadline::from_millis(5),
+                moments: Moments::past(Deadline::from_millis(5)),
             })
         };
         for (standing, decision, what) in [
@@ -663,27 +673,27 @@ mod tests {
             Stage::Prepared {
                 outline,
                 part,
-                at: Deadline::from_millis(5),
+                moments: Moments::past(Deadline::from_millis(5)),
             },
         );
         assert_eq!(
-            standing.prepared_at(&primary, outline, part),
-            Some(Deadline::from_millis(5)),
+            standing.moments(&primary, outline, part),
+            Some(Moments::past(Deadline::from_millis(5))),
             "that part"
         );
         let other = PartDigest::new([3; 32]);
         assert!(
-            standing.prepared_at(&primary, outline, other).is_none(),
+            standing.moments(&primary, outline, other).is_none(),
             "another part"
         );
         let another = OutlineDigest::new([3; 32]);
         assert!(
-            standing.prepared_at(&primary, another, part).is_none(),
+            standing.moments(&primary, another, part).is_none(),
             "another outline"
         );
         let elsewhere = Primary::new(SpaceId::DEFAULT, "q");
         assert!(
-            standing.prepared_at(&elsewhere, outline, part).is_none(),
+            standing.moments(&elsewhere, outline, part).is_none(),
             "another primary"
         );
     }

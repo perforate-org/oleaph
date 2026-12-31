@@ -671,6 +671,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         within(&settings, me.clone(), (&store, &server), starts)?,
         replicas.clone(),
     );
+    let _clearing = reap::Clearing::start(
+        within(&settings, me.clone(), (&store, &server), starts)?,
+        store.inbox(),
+    );
     let engine = engine
         .map(|(listener, serving)| {
             let client = within(&settings, me.clone(), (&store, &server), starts)?;
@@ -1012,8 +1016,12 @@ impl Serving {
         journal: &Journal,
     ) -> Result<(), NodeError> {
         let (witness, others) = witness(settings, self, (store, replicas, quic));
-        self.noticing =
-            noticing::notice(Arc::clone(&witness), Arc::clone(&others), journal.clone());
+        self.noticing = noticing::notice(
+            Arc::clone(&witness),
+            Arc::clone(&others),
+            store.inbox(),
+            journal.clone(),
+        );
         self.desk = desk(settings, (me, self), (witness, others), quic).await?;
         Ok(())
     }

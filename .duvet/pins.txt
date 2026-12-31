@@ -13,6 +13,7 @@ c77cb61e125da7b3 crates/access/client/src/client/tests.rs a_client_in_a_node_is_
 5b7ad744a4151d8c crates/access/client/src/client/tests.rs a_committee_that_does_not_agree_is_not_believed
 44a0c6cbde17012e crates/access/client/src/client/tests.rs a_lying_member_is_outvoted
 29228275ee8ca20c crates/access/client/src/client/tests.rs one_member_s_proof_answers_a_read
+9d733ba2725dd1b7 crates/access/client/src/client/tests/kept.rs a_call_goes_on_from_a_silent_node_to_the_leader_another_names
 3081ac10e545fc6b crates/access/client/src/client/tests/mails.rs mails_are_shown_by_one_member_whatever_another_says
 0594bfc0384a7620 crates/access/client/src/client/tests/signed.rs a_member_cannot_lie_about_a_write
 cfdd3f5ef9e100c6 crates/access/client/src/client/tests/signed.rs a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then
@@ -195,6 +196,7 @@ f9770964351724fa crates/access/query/tests/queries/counted.rs a_statement_has_th
 1f55680c86a5cd43 crates/access/query/tests/queries/counted.rs what_a_statement_read_is_told_however_it_is_asked
 6faec9e2d0a25de7 crates/access/query/tests/queries/declared.rs a_column_numbers_the_rows_that_say_nothing_of_it
 7e1f9d48ec4d1450 crates/access/query/tests/queries/declared.rs a_table_is_declared_while_others_write
+af44a1e614b55338 crates/access/query/tests/queries/declared.rs what_is_left_of_a_large_table_is_there_for_nobody
 8fe9a157ff442158 crates/access/query/tests/queries/declared.rs whoever_writes_keeps_to_a_table_in_either_language
 8028ea67c053c0d2 crates/access/query/tests/queries/declared/altered.rs a_statement_makes_all_of_its_changes_or_none
 e220fef355d2a80a crates/access/query/tests/queries/edits.rs what_queries_at_once_insert_conflicts_with_what_the_others_did
@@ -624,7 +626,7 @@ d10a2fc4473a08ef crates/replication/bft/src/replica/rules/apps/versions/rollouts
 5286a7d362574b27 crates/replication/bft/src/replica/rules/calls/tests.rs a_call_is_whose_signed_request_it_carries_whoever_hands_it_over
 37cd3a251c6f4847 crates/replication/bft/src/replica/rules/calls/tests.rs a_controller_lets_no_call_burn_more_than_a_height
 764ad144e42733d9 crates/replication/bft/src/replica/rules/calls/tests.rs a_controller_lets_no_request_be_larger_than_an_order_holds
-ff0f1c3e83bf3346 crates/replication/bft/src/replica/rules/calls/tests.rs a_daemon_calls_once_where_its_principal_is_let_in
+297f3fc7a302565f crates/replication/bft/src/replica/rules/calls/tests.rs a_daemon_calls_once_where_its_principal_is_let_in
 4b399bcd12da1b0f crates/replication/bft/src/replica/rules/calls/tests.rs a_height_runs_calls_until_they_burned_its_fuel
 f0212b4da01b73b8 crates/replication/bft/src/replica/rules/calls/tests.rs no_one_else_calls_as_a_daemon
 5803456ff32a998b crates/replication/bft/src/replica/rules/shared.rs a_guest_reads_the_spaces_it_writes_to_alone
@@ -668,6 +670,7 @@ a6645a7732cb0377 crates/replication/bft/src/replica/rules/shared/meter.rs a_unit
 ee824a75656876f7 crates/replication/bft/src/vertex/lanes.rs what_waited_for_too_long_goes_with_no_block
 2c7b178958c0bd65 crates/replication/cft/src/core/tests.rs the_leader_commits_with_two_follower_disks_before_its_own
 66e381ad2a011d9e crates/replication/cft/src/core/tests.rs the_leader_sends_before_its_disk_holds_the_entry
+45c37191c75264b1 crates/replication/cft/src/core/tests/losing.rs random_runs_in_which_disks_lose_what_they_held_lose_nothing_written
 dccd96236c5399be crates/replication/cft/src/node/tests.rs a_machine_that_cannot_apply_an_entry_stops_the_replica_before_it
 b6008d378241fd0f crates/replication/cft/src/node/tests.rs another_replica_leads_once_the_leader_stops
 b68974aba329af97 crates/replication/keeper/src/keeper/archiving/tests.rs a_file_that_is_gone_or_damaged_fails_the_copy
@@ -691,6 +694,13 @@ ad3ddd3439c828a0 crates/replication/keeper/src/tests.rs nothing_is_put_where_fil
 7d2916642b69365a crates/replication/keeper/src/tests.rs what_all_places_damaged_is_copied_anew
 5fd531737426c55c crates/replication/raft/src/backup.rs a_backup_of_another_release_is_refused
 3219297b02dac215 crates/replication/raft/src/replica/cft/store/tests/archive.rs an_archive_of_another_release_is_refused
+9ff9d5502d4e2320 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_node_whose_disk_is_new_has_nobody_lose_what_was_written
+8bff00529b982a12 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_that_does_not_open_keeps_no_other_from_it_and_opens_once_it_can
+0bad3d123d572bfa crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_that_finds_a_page_damaged_as_it_runs_takes_its_state_from_the_others
+5c19f93d3aa23657 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_whose_disk_lost_a_part_of_its_log_has_nobody_lose_what_was_written
+d46ab4d4eb70edaf crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_whose_state_does_not_read_takes_it_from_the_others
+c851b3b46eb7bb83 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_shard_that_lost_most_of_its_disks_goes_on_once_its_operator_gives_them_up
+c3fc37c2efd10e4e crates/replication/raft/src/replica/cft/store/ward.rs a_replica_that_fails_again_and_again_is_opened_less_and_less_often
 712f6985c4bedd72 crates/replication/raft/src/replica/cft/tests.rs a_replica_whose_log_holds_what_it_cannot_read_says_what_broke_it
 5c0476cdd4daad00 crates/search/follow/src/record.rs a_record_says_how_to_remove_what_was_made
 e4b58a1d8ec632f2 crates/search/follow/src/wire/address.rs the_password_is_not_shown
@@ -734,7 +744,7 @@ de94477dc2deab7f crates/storage/src/command/kept/running/tests/rewriting.rs a_ch
 b7da9e5683cfb29a crates/storage/src/state/tests.rs a_transaction_aborts_when_a_key_appears_in_a_range_it_scanned
 ef5b14dca84dc07a crates/storage/src/state/tests.rs a_transaction_aborts_when_a_key_it_read_changed
 5c61044e826c5ad1 crates/storage/tests/logged.rs a_request_leaves_its_path_without_its_query
-aedf2690b4a2234b crates/storage/tests/two_phase.rs behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten
+6f003e9215d197a2 crates/storage/tests/two_phase.rs behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten
 7ce6fdf484f50f60 lean/Dag/Theorems.lean agreement
 dc3345e7dcab38a7 lean/Dag/Theorems.lean changes_complete
 b05423c92caa2365 lean/Dag/Theorems.lean commits_never_end
@@ -777,7 +787,7 @@ dbacbd0bcf58b380 specs/pieces/pieces.qnt outlasts
 49a3c93082062101 specs/publish/publish.qnt approved
 f01f6de236d19e8c specs/publish/publish.qnt meant
 add822154bbc528f specs/publish/publish.qnt once
-ca604927e53f8f63 specs/raft/raft.qnt durability
+662cc6752a97b1ea specs/raft/raft.qnt durability
 2810b0efebdc19c1 specs/raft/raft.qnt stateMachineSafety
 5903aaaa5452a53f specs/references/references.qnt eachIsThere
 bd5437629581b646 specs/registry/registry.qnt advancing
@@ -795,7 +805,8 @@ ccf7572529d45922 specs/rollout/ledgers.qnt told
 b0f54c7e40722853 specs/settle/settle.qnt helped
 3d69fdb5004a9871 specs/snapshot/snapshot.qnt restores
 e4f5abf3d9f62275 specs/tables/tables.qnt eachKeepsToIt
-eb71d4ff028463c1 specs/tables/tables.qnt noneIsLeft
+357c569acb8c0e22 specs/tables/tables.qnt noneIsLeft
+cc0cbbf719d82027 specs/tables/tables.qnt noneIsSeen
 08ac8f525852cede specs/tenants/tenants.qnt alone
 5c77f1ad8b84b196 specs/tenants/tenants.qnt asOwnersAsked
 f2ed48f1b7aacfc0 specs/tenants/tenants.qnt credited

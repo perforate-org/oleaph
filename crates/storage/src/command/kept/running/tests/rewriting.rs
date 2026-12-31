@@ -5,7 +5,7 @@ use oleaph_data::{Format, unmarked};
 
 use super::apps::{command, install, listing, prepare, shop, stamped, version};
 use super::{apply, called, interpreting};
-use crate::across::{Deadline, Primary, TxnId};
+use crate::across::{Deadline, Moments, Primary, TxnId};
 use crate::command::Command;
 use crate::command::body::Digest;
 use crate::command::body::Writing;
@@ -387,7 +387,7 @@ fn a_value_that_a_transaction_holds_waits_for_it() {
         committed(3)
     );
     let prepared = prepare(&mut state, 4, put(), by);
-    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    assert!(matches!(prepared, Outcome::Prepared { .. }), "{prepared:?}");
     assert_eq!(
         install(&mut state, 5, runs(NEW, switched(2, 2))),
         committed(5)
@@ -402,7 +402,7 @@ fn a_value_that_a_transaction_holds_waits_for_it() {
     assert_eq!(stopped(&state), None);
 
     let primary = Primary::new(SpaceId::DEFAULT, "app/shop/n1");
-    let commit = Decision::Commit(Deadline::ZERO);
+    let commit = Decision::Commit(Moments::since(Deadline::ZERO));
     let decide = Decide::new(TxnId::new(4), primary, Deadline::from_millis(100), commit);
     let decided = command(&mut state, 8, Command::Decide(decide));
     assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");
@@ -438,7 +438,7 @@ fn hands(state: &mut KvState, version: u64, way: Way, (start, end): (char, char)
     let prepare = Prepare::alone(id, primary.clone(), expires, part).unwrap();
     let next = version.saturating_add(1);
     let prepared = command(state, next, Command::Prepare(prepare));
-    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    assert!(matches!(prepared, Outcome::Prepared { .. }), "{prepared:?}");
     let decision = Decision::Committed(Deadline::from_millis(1));
     let decide = Decide::new(id, primary, expires, decision);
     let decided = command(state, next.saturating_add(1), Command::Decide(decide));

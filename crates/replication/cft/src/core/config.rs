@@ -22,14 +22,16 @@ impl Patience {
         }
     }
 
-    /// The least milliseconds it waits.
-    pub(super) const fn least(self) -> u64 {
-        self.min
-    }
-
     /// The most milliseconds it waits.
     pub(super) const fn most(self) -> u64 {
         self.max
+    }
+
+    /// How long it waits, as `draw`, any number, says.
+    pub(super) fn drawn(self, draw: u64) -> u64 {
+        let spread = self.max.saturating_sub(self.min).saturating_add(1);
+        self.min
+            .saturating_add(draw.checked_rem(spread).unwrap_or(0))
     }
 }
 

@@ -220,7 +220,7 @@ mod tests {
     use oleaph_shard::{ShardId, SpaceId};
     use oleaph_storage::{End, Span};
 
-    use oleaph_storage::{KvOp, Lifetime, WriteBatch};
+    use oleaph_storage::{Ends, KvOp, WriteBatch};
 
     use super::{feed_key, feed_of, recorded};
 
@@ -255,7 +255,7 @@ mod tests {
             [KvOp::Put {
                 key: key.clone(),
                 value: bytes,
-                lifetime: Lifetime::Lasting,
+                ends: Ends::Never,
             }],
             "a grant keeps its span"
         );

@@ -21,19 +21,23 @@ test("writes lie as `driver/src/frame.rs` reads them", () => {
     .delete(raw, bytes(3))
     .insert(raw, bytes(1), bytes(2))
     .add(counters, bytes(3), -2n)
-    .add(wholeMap(t.raw, t.u8), bytes(4), 1);
+    .add(wholeMap(t.raw, t.u8), bytes(4), 1)
+    .insert(raw, bytes(5), bytes(6), { expiresIn: 256 })
+    .replace(raw, bytes(7), bytes(8));
   const [ones, small] = [Array(7).fill(0xff), (value: number) => [value, 0, 0, 0, 0, 0, 0, 0]];
   assert.deepEqual(
     batch.frame,
     bytes(
-      ...[0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 2],
+      ...[0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 2, 0],
       ...[1, 1, 0, 0, 0, 3],
-      ...[2, 1, 0, 0, 0, 1, 1, 0, 0, 0, 2],
+      ...[2, 1, 0, 0, 0, 1, 1, 0, 0, 0, 2, 0],
       ...[3, 1, 0, 0, 0, 3, 0xfe, ...ones, ...small(0).slice(1), 0x80, ...ones, 0x7f],
       ...[3, 1, 0, 0, 0, 4, ...small(1), ...small(0), ...small(255)],
+      ...[2, 1, 0, 0, 0, 5, 1, 0, 0, 0, 6, 1, 0, 1, 0, 0, 0, 0, 0, 0],
+      ...[0, 1, 0, 0, 0, 7, 1, 0, 0, 0, 8, 2],
     ),
   );
-  assert.equal(batch.size, 5);
+  assert.equal(batch.size, 7);
 });
 
 test("a sum has limits that a shard can hold it to", () => {

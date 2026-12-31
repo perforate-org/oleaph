@@ -6,7 +6,7 @@ use std::ops::Bound;
 
 use crate::command::two_phase::Part;
 use crate::command::txn::{KeyRange, ReadOnly, ReadSet, Transaction, WriteBatch};
-use crate::lifetime::Lifetime;
+use crate::lifetime::Ends;
 use crate::span::{SpaceId, Span, Spans};
 use crate::state::{KvStateOn, Medium};
 use crate::version::Unreadable;
@@ -42,7 +42,7 @@ pub type KeyValue = (Vec<u8>, Vec<u8>);
 pub struct Draft {
     read_at: Version,
     reads: ReadSet,
-    writes: BTreeMap<Vec<u8>, Option<(Vec<u8>, Lifetime)>>,
+    writes: BTreeMap<Vec<u8>, Option<(Vec<u8>, Ends)>>,
 }
 
 impl Draft {
@@ -195,20 +195,20 @@ impl Draft {
 
     /// Sets `key` to `value`, lasting, when the transaction commits.
     pub fn put(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
-        self.put_for(key, value, Lifetime::Lasting);
+        self.put_for(key, value, Ends::Never);
     }
 
-    /// Sets `key` to `value`, living for `lifetime`, when the transaction
-    /// commits.
+    /// Sets `key` to `value`, which ends as `ends` says, when the
+    /// transaction commits.
     pub fn put_for(
         &mut self,
         key: impl Into<Vec<u8>>,
         value: impl Into<Vec<u8>>,
-        lifetime: Lifetime,
+        ends: impl Into<Ends>,
     ) {
         drop(
             self.writes
-                .insert(key.into(), Some((value.into(), lifetime))),
+                .insert(key.into(), Some((value.into(), ends.into()))),
         );
     }
 
@@ -270,11 +270,11 @@ pub enum Finished {
 }
 
 /// `writes`, each a value or a removal, as one batch.
-fn batch(writes: BTreeMap<Vec<u8>, Option<(Vec<u8>, Lifetime)>>) -> WriteBatch {
+fn batch(writes: BTreeMap<Vec<u8>, Option<(Vec<u8>, Ends)>>) -> WriteBatch {
     writes
         .into_iter()
         .fold(WriteBatch::new(), |batch, (key, value)| match value {
-            Some((value, lifetime)) => batch.put_for(key, value, lifetime),
+            Some((value, ends)) => batch.put_for(key, value, ends),
             None => batch.delete(key),
         })
 }
@@ -285,7 +285,7 @@ mod tests {
     use std::ops::Bound::{Excluded, Included, Unbounded};
 
     use super::{Draft, Finished};
-    use crate::across::{Deadline, Primary, Stamp, TxnId};
+    use crate::across::{Deadline, Moments, Primary, TxnId};
     use crate::command::Command;
     use crate::command::two_phase::Prepare;
     use crate::command::txn::WriteBatch;
@@ -383,7 +383,10 @@ mod tests {
             state
                 .apply(Version::new(2), Command::Prepare(prepare))
                 .sure(),
-            Outcome::Prepared(Stamp::new(Version::new(1), Deadline::ZERO)),
+            Outcome::Prepared {
+                version: Version::new(1),
+                moments: Moments::past(Deadline::ZERO)
+            },
             "prepared"
         );
         let Outcome::Aborted(Abort::Locked { key, .. }) = state

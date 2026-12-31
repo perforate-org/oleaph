@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
-    Abort, Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, MessageId, OutcallId,
-    Outcalled, Outcome, Primary, Scout, SpaceId, Span, Spans, Stamp, TxnId, Version,
+    Abort, Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, MessageId, Moments,
+    OutcallId, Outcalled, Outcome, Primary, Scout, SpaceId, Span, Spans, Stamp, TxnId, Version,
 };
 
 use super::{Due, Handler, Handlers};
@@ -126,7 +126,7 @@ fn standing(ledger: &Ledger, id: u64) -> Certified {
 fn is_prepared(settled: &Settled) -> bool {
     matches!(
         settled,
-        Settled::Applied(Applied::Data(Outcome::Prepared(_)))
+        Settled::Applied(Applied::Data(Outcome::Prepared { .. }))
     )
 }
 
@@ -164,7 +164,7 @@ fn a_handler_runs_across_shards_once_the_other_is_shown_that_the_first_prepared_
     prepares(&mut there, (2, &second), &shown, 4);
 
     let decide = |decision| Command::Decide(Decide::new(txn(), primary(), UNTIL, decision));
-    let commit = decide(Decision::Commit(Deadline::from_millis(1)));
+    let commit = decide(Decision::Commit(Moments::since(Deadline::from_millis(1))));
     let others = [standing(&there, 2)];
     let at = decided(&tells(&mut here, 1, &commit, &others, 4));
     let told = decide(Decision::Committed(at.moment()));
@@ -342,7 +342,9 @@ fn taken(ledger: &Ledger, id: MessageId) -> Option<(String, Carried)> {
 /// Decides the transaction, prepared on both shards, at `past`.
 fn commits([here, there]: [&mut Ledger; 2], past: u64, nonce: u8) {
     let decide = |decision| Command::Decide(Decide::new(txn(), primary(), UNTIL, decision));
-    let commit = decide(Decision::Commit(Deadline::from_millis(past)));
+    let commit = decide(Decision::Commit(Moments::since(Deadline::from_millis(
+        past,
+    ))));
     let others = [standing(there, 2)];
     let at = decided(&tells(here, 1, &commit, &others, nonce));
     let told = decide(Decision::Committed(at.moment()));
@@ -454,7 +456,7 @@ fn a_message_prepared_in_time_is_not_late_until_it_is_decided() {
         assert_eq!(handlers(&here).len(), 1, "for a member to resolve");
         // Signed as late as it comes.
         let decision = if commit {
-            Decision::Commit(late)
+            Decision::Commit(Moments::since(late))
         } else {
             Decision::Abort
         };

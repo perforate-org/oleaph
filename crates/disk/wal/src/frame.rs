@@ -2,9 +2,12 @@
 //!
 //! [`END`] is no frame's header: read as one, its length is too large.
 //! It marks where the records end in a segment written over an old one,
-//! whose old frames lie past it.
+//! whose old frames lie past it. Nor is a [`SyncMark`], which stands
+//! between batches: `magic "OLSY" | crc32c u32 | lsn u64`.
 
 use std::io;
+
+use memchr::memmem;
 
 use crate::bytes;
 use crate::checksum::crc32c;
@@ -23,6 +26,98 @@ const MAX_FRAME_PAYLOAD_LEN: usize = MAX_PAYLOAD_LEN + MAX_SEAL_LEN;
 
 /// Marks the end of the records, where more bytes follow.
 pub(crate) const END: [u8; HEADER_LEN] = *b"OLWL end mark\0\0\0";
+
+/// Starts a [`SyncMark`].
+const SYNCED: [u8; 4] = *b"OLSY";
+
+/// A number drawn for each segment, which goes into the checksum of its
+/// sync marks: what a record holds, or what the file held before the
+/// segment was written over it, never reads as one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Salt(u64);
+
+impl Salt {
+    /// Size of its encoding in bytes.
+    pub(crate) const LEN: usize = 8;
+
+    /// Draws one.
+    pub(crate) fn draw() -> io::Result<Self> {
+        let mut drawn = [0; Self::LEN];
+        getrandom::fill(&mut drawn).map_err(io::Error::other)?;
+        Ok(Self(u64::from_le_bytes(drawn)))
+    }
+
+    pub(crate) const fn new(salt: u64) -> Self {
+        Self(salt)
+    }
+
+    pub(crate) const fn to_bytes(self) -> [u8; Self::LEN] {
+        self.0.to_le_bytes()
+    }
+}
+
+/// Says, between two batches, that the disk held every record before one
+/// when the mark was written.
+///
+/// A crash can only tear what was not synced yet. So where a record does
+/// not read, a mark further on that vouches for it tells damage, which may
+/// have taken records somebody was told are durable, from the torn end of
+/// a log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SyncMark {
+    /// The first record it does not vouch for.
+    before: Lsn,
+}
+
+impl SyncMark {
+    /// Size of a mark in bytes: that of a frame's header, so that whoever
+    /// reads headers reads a whole mark.
+    pub(crate) const LEN: usize = HEADER_LEN;
+
+    /// That the disk holds every record before `before`.
+    pub(crate) const fn new(before: Lsn) -> Self {
+        Self { before }
+    }
+
+    /// The first record it does not vouch for.
+    pub(crate) const fn before(self) -> Lsn {
+        self.before
+    }
+
+    /// Its bytes in the segment salted with `salt`.
+    pub(crate) fn encode(self, salt: Salt) -> [u8; Self::LEN] {
+        let lsn = self.before.get().to_le_bytes();
+        let crc = crc32c(&[&SYNCED, &lsn, &salt.to_bytes()]).to_le_bytes();
+        let mut mark = [0; Self::LEN];
+        let fields = SYNCED.into_iter().chain(crc).chain(lsn);
+        for (byte, field) in mark.iter_mut().zip(fields) {
+            *byte = field;
+        }
+        mark
+    }
+
+    /// The mark at the start of `buf`, if there is one, of the segment
+    /// salted with `salt`.
+    pub(crate) fn decode(buf: &[u8], salt: Salt) -> Option<Self> {
+        let mark: [u8; Self::LEN] = bytes::array_at(buf, 0)?;
+        let before = Lsn::new(bytes::u64_at(&mark, 8)?);
+        let found = Self { before };
+        (found.encode(salt) == mark).then_some(found)
+    }
+
+    /// Whether `header`, read where a frame or a mark starts, starts a
+    /// mark.
+    pub(crate) fn starts(header: &[u8; HEADER_LEN]) -> bool {
+        header.starts_with(&SYNCED)
+    }
+
+    /// The mark in `buf`, wherever it is, that vouches for record `lsn`.
+    pub(crate) fn vouching(buf: &[u8], salt: Salt, lsn: Lsn) -> Option<Self> {
+        memmem::find_iter(buf, &SYNCED)
+            .filter_map(|at| Self::decode(buf.get(at..)?, salt))
+            .find(|mark| mark.before > lsn)
+    }
+}
 
 /// What the start of a buffer holds.
 #[derive(Debug, PartialEq, Eq)]

@@ -13,7 +13,7 @@ use oleaph_field::{Bounds, Fields};
 use oleaph_graph::{Change, EdgeIntents};
 use oleaph_tree::TreeError;
 
-use crate::across::{Deadline, Stamp, TxnId};
+use crate::across::{Deadline, Moments, Stamp, TxnId};
 use crate::command::Command;
 use crate::command::app::AppName;
 use crate::command::install::Install;
@@ -669,7 +669,10 @@ impl<M: Keys> KvStateOn<M> {
         }
         let author = committed.part().writer();
         let left = author.map(|by| (by.app().clone(), by.leaves().clone()));
+        // The same moment on every shard of the transaction, however late
+        // this one hears that it committed.
         let writes = committed.into_transaction().into_writes();
+        let writes = writes.counted_from(at.moment());
         let _written: Outcome = self.write(version, writes, noted)?;
         if let Some((app, left)) = left {
             let published = self.procedures.leave(left, (version, self.clock.now()));
@@ -698,12 +701,10 @@ impl<M: Keys> KvStateOn<M> {
         if let Err(abort) = self.admit(version, &prepare, graph)? {
             return Ok(Outcome::Aborted(abort));
         }
-        if let Some(key) = self.expiring(prepare.transaction())? {
-            return Ok(Outcome::Aborted(Abort::Expiring(key)));
-        }
-        let now = self.clock.now();
-        self.locks.lock(prepare, part, now);
-        Ok(Outcome::Prepared(Stamp::new(version, now)))
+        let (now, until) = (self.clock.now(), self.expires(prepare.transaction())?);
+        self.locks.lock(prepare, part, (now, until));
+        let moments = Moments::past(now).until(until);
+        Ok(Outcome::Prepared { version, moments })
     }
 
     /// Looks whether all is at `version` as the part of `prepare`, which is
@@ -769,7 +770,7 @@ impl<M: Keys> KvStateOn<M> {
         if let Some(outcome) = self.locks.told(id) {
             return Err(outcome);
         }
-        let held = self.locks.prepared_at(id);
+        let held = self.locks.moments(id);
         if held.is_none() && self.locks.is_forgotten(decide.deadline()) {
             return Err(Outcome::Aborted(Abort::Fenced(id)));
         }
@@ -796,7 +797,8 @@ impl<M: Keys> KvStateOn<M> {
 
     /// The moment the part this state prepared commits at as `decide`,
     /// stamped with `moment`, applies with the clock at `now`: `None` when
-    /// it drops the part, or this state holds none.
+    /// it drops the part, or comes once a value the transaction read has
+    /// expired, or this state holds none.
     ///
     /// # Errors
     ///
@@ -806,18 +808,18 @@ impl<M: Keys> KvStateOn<M> {
         (now, moment): (Deadline, Deadline),
         decide: &Decide,
     ) -> Result<Option<Deadline>, Abort> {
-        let Some(prepared) = self.locks.prepared_at(decide.id()) else {
+        let Some(here) = self.locks.moments(decide.id()) else {
             return Ok(None);
         };
         let (told, commits) = match decide.decision() {
-            Decision::Commit(past) => (past, now.max(past).max(prepared.next())),
-            Decision::Committed(at) => (at, at),
+            Decision::Commit(moments) => (moments.first(), moments.and(here).at(now)),
+            Decision::Committed(at) => (at, Some(at)),
             Decision::Abort => return Ok(None),
         };
         if told > moment.furthest() {
             return Err(Abort::Skewed(decide.id()));
         }
-        Ok(Some(commits))
+        Ok(commits)
     }
 
     /// Takes `step` of forgetting decisions, at `version`, telling `noted`
@@ -903,11 +905,10 @@ impl<M: Keys> KvStateOn<M> {
         M: Medium,
     {
         match op {
-            KvOp::Put {
-                key,
-                value,
-                lifetime,
-            } => Ok(Some((key, Some(Stored::new(&value, lifetime).encode())))),
+            KvOp::Put { key, value, ends } => {
+                let lifetime = ends.counted_from(self.clock.now());
+                Ok(Some((key, Some(Stored::new(&value, lifetime).encode()))))
+            }
             KvOp::Delete { key } => {
                 let history = self.keys.versions(&key, Depth::last(self.version))?;
                 let holds = history.is_some_and(|history| history.value().is_some());
@@ -1199,36 +1200,31 @@ impl<M: Keys> KvStateOn<M> {
             .map_or(Ok(()), Err))
     }
 
-    /// A key `transaction` read whose value, alive at the clock's moment,
-    /// has a deadline: a part that held it could see it expire before it
-    /// is decided.
-    fn expiring(&self, transaction: &Transaction) -> Result<Option<Vec<u8>>, M::Error> {
+    /// The first moment at which a value `transaction` read, alive at the
+    /// clock's, has expired, or the last there is.
+    fn expires(&self, transaction: &Transaction) -> Result<Deadline, M::Error> {
         let now = self.clock.now();
         let expires = |stored: &[u8]| {
-            Stored::read(stored).is_some_and(|stored| {
-                let lifetime = stored.lifetime();
-                lifetime.lives_at(now) && lifetime.deadline().is_some()
-            })
+            let lifetime = Stored::read(stored)?.lifetime();
+            lifetime.deadline().filter(|_| lifetime.lives_at(now))
         };
         let latest = self.latest();
         let reads = transaction.reads();
+        let mut until = Deadline::MAX;
         for key in reads.keys() {
             let history = self.keys.versions(key, Depth::last(self.version))?;
-            if history.is_some_and(|history| history.value().is_some_and(expires)) {
-                return Ok(Some(key.clone()));
-            }
+            let ends = history.and_then(|history| expires(history.value()?));
+            until = until.min(ends.unwrap_or(Deadline::MAX));
         }
         let ranged = reads
             .ranges()
             .iter()
             .flat_map(|range| latest.stored_range(range.start(), range.end()));
         for record in ranged {
-            let (key, stored) = record?;
-            if expires(&stored) {
-                return Ok(Some(key.into_owned()));
-            }
+            let (_, stored) = record?;
+            until = until.min(expires(&stored).unwrap_or(Deadline::MAX));
         }
-        Ok(None)
+        Ok(until)
     }
 
     /// Whether the newest values are as `read` says.
