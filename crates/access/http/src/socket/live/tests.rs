@@ -492,23 +492,23 @@ fn what_opened_the_connection_is_not_of_what_is_asked() {
 #[tokio::test]
 async fn an_answer_that_is_too_long_says_so() {
     let answer = |length| Answer::object(StatusCode::OK, Vec::new(), vec![b'a'; length]);
-    let status = async |length| {
-        let (told, _fate) = Told::of(answer(length)).await.unwrap();
-        let line: Value = serde_json::from_str(&told.line("a")).unwrap();
-        line["status"].clone()
+    let line = async |answer| -> Value {
+        let (told, _fate) = Told::of(answer).await.unwrap();
+        serde_json::from_str(&told.line("a")).unwrap()
     };
-    assert_eq!(status(1 << 20).await, 200);
-    assert_eq!(status((1 << 20) + 1).await, 413);
+    assert_eq!(line(answer(1 << 20)).await["status"], 200);
+    assert_eq!(line(answer((1 << 20) + 1)).await["status"], 413);
     let bytes = Answer::object(StatusCode::OK, Vec::new(), vec![0xFF]);
-    let (told, _fate) = Told::of(bytes).await.unwrap();
-    let line: Value = serde_json::from_str(&told.line("a")).unwrap();
-    assert_eq!((&line["base64"], line.get("body")), (&json!("/w=="), None));
+    let bytes = line(bytes).await;
+    assert_eq!(
+        (&bytes["base64"], bytes.get("body")),
+        (&json!("/w=="), None)
+    );
     let pointer = vec![("x-accel-redirect".into(), b"/_objects/files/a".to_vec())];
     let points = oleaph_storage::Response::new(200, pointer, Vec::new());
     let points = Interpreted::Replied(Vec::try_from(&points).unwrap());
-    let (told, _fate) = Told::of(Answer::visited((None, Ok(points)))).await.unwrap();
-    let line: Value = serde_json::from_str(&told.line("a")).unwrap();
-    assert_eq!(line["status"], 501, "an object is not followed");
+    let points = line(Answer::visited((None, Ok(points)))).await;
+    assert_eq!(points["status"], 501, "an object is not followed");
     let passing = Answer::why(StatusCode::SERVICE_UNAVAILABLE, String::new());
     assert!(Told::of(passing).await.is_err(), "it is asked again");
 }

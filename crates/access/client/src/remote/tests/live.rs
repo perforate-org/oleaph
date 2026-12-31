@@ -154,12 +154,12 @@ fn an_app_reads_as_of_a_moment_that_the_shard_may_not_have_come_to() {
     let _wrote = replica.apply(Command::Call(call("put", &["app/shop/a"])));
     // Nothing more commits before this.
     replica.tick(NOW + 100);
-    let found = |replica: &Fake, millis| {
+    let found = |millis| {
         let live = Live::read(HOLDER, Number::new(millis), app_read(millis));
-        ask(replica, Call::Live(Box::new(live)))
+        ask(&replica, Call::Live(Box::new(live)))
     };
     for (millis, value) in [(NOW, ""), (NOW + 50, "1")] {
-        let Reply::Told(told) = found(&replica, millis) else {
+        let Reply::Told(told) = found(millis) else {
             panic!("told as of {millis}");
         };
         let (_, What::Kept(kept)) = told.into_parts() else {
@@ -171,7 +171,7 @@ fn an_app_reads_as_of_a_moment_that_the_shard_may_not_have_come_to() {
         let expected = format!("{value}@{millis}").into_bytes();
         assert_eq!(reply, Interpreted::Replied(expected));
     }
-    let late = found(&replica, NOW + 200);
+    let late = found(NOW + 200);
     assert!(matches!(late, Reply::Unsettled(_)), "{late:?}");
 
     // Without the keys of the app.

@@ -96,8 +96,7 @@ async fn a_socket_takes_what_is_followed_and_tells_the_answers() {
         .await
         .unwrap();
     let _ended = text(&mut socket).await;
-    let left = Act::Leave("a".to_owned());
-    assert!(script.acts().contains(&left));
+    assert!(script.acts().contains(&Act::Leave("a".to_owned())));
 }
 
 #[tokio::test]
@@ -134,8 +133,8 @@ async fn events_tell_the_same_without_a_socket() {
         assert!(told.contains(answer), "{told}");
         // More comes for as long as it is followed.
         script.answer("/games/site/a", &[]).await;
-        let told = read_to(&mut stream, "data: {\"moment\":9}\n\n").await;
-        assert!(told.contains(answer), "{told}");
+        let more = read_to(&mut stream, "data: {\"moment\":9}\n\n").await;
+        assert!(more.contains(answer), "{more}");
     }
 }
 

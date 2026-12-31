@@ -43,7 +43,8 @@ impl Shards for Silent {
 
     async fn pause(&self, length: Duration) {
         tokio::time::advance(length).await;
-        *self.0.lock() += length;
+        let mut passed = self.0.lock();
+        *passed = passed.saturating_add(length);
     }
 
     fn next_txn(&self) -> TxnId {
@@ -77,10 +78,10 @@ async fn an_answer_that_is_the_same_is_told_once() {
     let first = session.next().await;
     assert_eq!(first.changed, ["a"]);
     let told = session.answer(&"a".to_owned()).expect("an answer");
-    let line = lines(&[told.line("a")]).remove(0);
+    let said = lines(&[told.line("a")]).remove(0);
     let status = StatusCode::BAD_REQUEST.as_u16();
     assert_eq!(
-        (&line["name"], &line["status"]),
+        (&said["name"], &said["status"]),
         (&json!("a"), &json!(status))
     );
 
