@@ -1141,7 +1141,11 @@ fn a_node_runs_the_bft_shards_its_charters_seat_it_in() {
     std::fs::write(&charter, format!("shard 40\n{seat}")).unwrap();
     let charter = charter.to_str().unwrap();
     let args = ["--id", "1", "--listen", "127.0.0.1:0", "--bft", charter];
-    assert!(Console::start(&args, dir.path()).quit().is_empty(), "runs");
+    let into = Stdio::from(std::fs::File::create(&errors).unwrap());
+    let runs = Console::telling(&args, dir.path(), into);
+    assert!(runs.quit().is_empty(), "runs");
+    let said = std::fs::read_to_string(&errors).unwrap();
+    assert!(!said.contains("--vote"), "it votes: {said}");
     assert!(dir.path().join("bft/40").is_dir(), "its journal");
     let args = [&args[..], &["--metrics", "127.0.0.1:0"]].concat();
     let mut again = Console::start(&args, dir.path());
