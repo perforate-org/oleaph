@@ -61,6 +61,9 @@ pub enum Error {
     /// share shards, nor a space.
     #[error("{}: a client needs a charter with a `space`, `registry`, `steward` or `shared` line", .0.display())]
     Aimless(PathBuf),
+    /// Neither a node to ask nor a charter: the client would wait for nobody.
+    #[error("no peer was given, nor a charter: a client asks one of them where the shards are")]
+    Nowhere,
     /// Only a region meta tells of the BFT space: nothing vouches for
     /// who keeps it.
     #[error("{0} is a byzantine fault tolerant space: name its charter with --charter")]
@@ -121,7 +124,8 @@ impl Entry {
     /// # Errors
     ///
     /// When the secret cannot be read or the endpoint cannot start, a
-    /// charter cannot be read, or no node tells where the shards are.
+    /// charter cannot be read, there is neither a charter nor a peer, or no
+    /// node tells where the shards are.
     pub async fn join(&self) -> Result<(Endpoint, Client<Quic, Wall>), Error> {
         let (secret, _) = SecretFile::of_node(&self.dir).load_or_create()?;
         let first = self.peers.first().map(|(_, peer)| peer.addr());
@@ -148,6 +152,9 @@ impl Entry {
     ) -> Result<Client<Quic, Wall>, Error> {
         let entry = self.peers.iter().cloned().collect();
         let anchors = Anchors::read(&self.dir, &self.charters, &[])?;
+        if anchors.is_empty() && self.peers.is_empty() {
+            return Err(Error::Nowhere);
+        }
         let transport = endpoint.transport().introduced(&caller);
         let client = Client::new(transport, Wall::default(), entry, origin()?);
         let client = anchors.give(client.signing(caller));

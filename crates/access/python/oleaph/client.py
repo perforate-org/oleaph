@@ -10,9 +10,10 @@ from collections.abc import (
     Iterator,
     Sequence,
 )
+from enum import Enum
 from inspect import isawaitable
 from os import PathLike, fspath
-from typing import Any, Unpack, cast
+from typing import Any, Final, Literal, Unpack, cast
 
 from . import _ask, _native
 from ._frame import LONG, Reader, sized
@@ -33,6 +34,21 @@ the pauses between, in seconds, doubled up to the most: as the Rust client's
 """
 
 
+class Delete(Enum):
+    """The type of :data:`DELETE`."""
+
+    DELETE = "DELETE"
+
+
+DELETE: Final = Delete.DELETE
+"""What the function given to :meth:`Space.update` returns to delete the key."""
+
+_FORGOTTEN = (
+    "the function given to update returned nothing for a key that holds a value: "
+    "return the value to keep, or DELETE to delete the key"
+)
+
+type _Changed[V] = V | Literal[Delete.DELETE] | None
 type _Path = str | PathLike[str]
 
 
@@ -59,7 +75,8 @@ def connect(
     ``key_dir`` is where the client keeps its secret key, made when there is
     none: the nodes let it in by the public key :func:`client_key` gives.
     ``peers`` are the nodes it asks first where the shards are, each
-    ``<id>=<addr>,<key>``, and ``charters`` the files of the charters it
+    ``<id>=<addr>,<key>``: one at least, unless there is a charter to start
+    from. ``charters`` are the files of the charters it
     believes, of Byzantine fault tolerant spaces or of the global registry
     that names them.
     """
@@ -267,14 +284,18 @@ class Space:
         self,
         map: Map[K, V],
         key: K,
-        change: Callable[[V | None], V | None | Awaitable[V | None]],
+        change: Callable[[V | None], _Changed[V] | Awaitable[_Changed[V]]],
     ) -> V | None:
         """Gives ``key`` of ``map`` the value ``change`` makes of the one it holds.
 
-        ``None`` is no value, of a key that holds none or that is to be
-        deleted. What the key holds in the end is returned::
+        What the key holds in the end is returned::
 
             await db.update(scores, ("alice", 1), lambda held: (held or 0) * 2)
+
+        ``change`` is given ``None`` for a key that holds nothing, and may
+        return it to leave the key so. It returns :data:`DELETE` to delete the
+        key: ``None`` for a key that holds a value is a ``return`` forgotten,
+        and raises ``TypeError``.
 
         If another write to the key comes between, ``change`` is asked again
         about the new value, so it should depend on its input alone. It may be
@@ -286,8 +307,14 @@ class Space:
         for _ in range(_TRIES):
             look = await self._inner.look(place)
             held = look.held()
-            changed = change(_value(map, held))
-            value = cast("V | None", await changed if isawaitable(changed) else changed)
+            before = _value(map, held)
+            changed = change(before)
+            after = cast(
+                "_Changed[V]", await changed if isawaitable(changed) else changed
+            )
+            if after is None and before is not None:
+                raise TypeError(_FORGOTTEN)
+            value = None if after is DELETE else after
             if held == (None if value is None else map.value.encode(value)):
                 return value
             batch = Batch()

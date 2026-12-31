@@ -46,7 +46,7 @@ Larger programs are in [`examples`](https://github.com/perforate-org/oleaph/tree
 ## Keys and values
 
 ```ts
-import { Batch, connect, defineMap, t } from "@oleaph/client";
+import { Batch, connect, defineMap, DELETE, t } from "@oleaph/client";
 
 type User = { name: string; visits: number };
 
@@ -72,6 +72,8 @@ await db.add(scores, ["alice", 1], -20n, { min: 0n }); // 100n
 
 // Read, decided here, and written unless another write came between: then again.
 await db.update(users, "alice", (user) => user && { ...user, visits: user.visits + 1 });
+
+await db.update(users, "alice", (user) => (user?.visits === 0 ? DELETE : user));
 
 // Several writes, all or none.
 await db.write(new Batch().delete(scores, ["alice", 1]).put(scores, ["alice", 2], 100n));

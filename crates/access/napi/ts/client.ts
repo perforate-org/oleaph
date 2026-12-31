@@ -12,6 +12,19 @@ import type { Answer } from "./frame.ts";
 import { Graph } from "./graph.ts";
 import { encodeWindow } from "./window.ts";
 
+/** The type of {@link DELETE}. */
+export class Deletion {
+  // A private field, so that no other value is one.
+  readonly #deletes = true;
+}
+
+/** What {@link Space.update}'s function returns to delete the key. */
+export const DELETE: Deletion = new Deletion();
+
+const FORGOTTEN =
+  "the function given to update returned nothing for a key that holds a value: " +
+  "return the value to keep, or DELETE to delete the key";
+
 /** How to join a cluster. */
 export type ConnectOptions = {
   /**
@@ -19,7 +32,10 @@ export type ConnectOptions = {
    * none: the nodes let it in by the public key {@link clientKey} gives.
    */
   keyDir: string;
-  /** The nodes it asks first where the shards are: `<id>=<addr>,<key>`. */
+  /**
+   * The nodes it asks first where the shards are, each `<id>=<addr>,<key>`:
+   * one at least, unless it has a charter to start from.
+   */
   peers?: readonly string[];
   /**
    * Files of the charters it believes, of Byzantine fault tolerant
@@ -249,8 +265,10 @@ export class Space {
 
   /**
    * Gives `key` of `map` the value `change` makes of the one it holds, and
-   * answers it: `undefined` is no value, of a key that holds none or that is
-   * to be deleted.
+   * answers it. `change` is given `undefined` for a key that holds none, and
+   * may return it to leave the key so. It returns {@link DELETE} to delete the
+   * key: `undefined` for a key that holds a value is a `return` forgotten, and
+   * throws a `TypeError`.
    *
    * ```ts
    * await db.update(users, 1, (user) => ({ ...user, visits: (user?.visits ?? 0) + 1 }));
@@ -261,23 +279,27 @@ export class Space {
    * An update takes two round trips, or one when the value stays as it is;
    * {@link Space.add} and {@link Space.insert} do theirs in one.
    */
-  async update<K, V, R extends V | undefined>(
+  async update<K, V, R extends V | undefined | Deletion>(
     map: TypedMap<K, V>,
     key: K,
     change: (held: V | undefined) => R | Promise<R>,
-  ): Promise<R> {
+  ): Promise<Kept<R>> {
     const place = map.key(key);
     let rest = FIRST_PAUSE;
     for (let tried = 1; ; tried += 1) {
       const look = await answered(this.#native.look(place));
       const held = look.held() ?? undefined;
-      const value = await change(held && map.value.fromBytes(plain(held)));
-      const next = value === undefined ? undefined : map.value.toBytes(value);
+      const changed = await change(held && map.value.fromBytes(plain(held)));
+      if (changed === undefined && held !== undefined) {
+        throw new TypeError(FORGOTTEN);
+      }
+      const value = kept(changed);
+      const next = value === undefined ? undefined : map.value.toBytes(value as V);
       if (alike(held, next)) {
         return value;
       }
       const { frame } =
-        value === undefined ? new Batch().delete(map, key) : new Batch().put(map, key, value);
+        value === undefined ? new Batch().delete(map, key) : new Batch().put(map, key, value as V);
       try {
         await this.#calls.answer((id) => look.write(id, frame));
         return value;
@@ -291,6 +313,13 @@ export class Space {
       rest = Math.min(rest * 2, MOST_PAUSE);
     }
   }
+}
+
+/** What {@link Space.update} leaves of what `change` returned. */
+export type Kept<R> = R extends Deletion ? undefined : R;
+
+function kept<R>(changed: R): Kept<R> {
+  return (changed === DELETE ? undefined : changed) as Kept<R>;
 }
 
 /** Whether a key that holds `held` holds `next` as well. */

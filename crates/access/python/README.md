@@ -84,6 +84,8 @@ async def main() -> None:
         # then again.
         await db.update(scores, ("alice", 1), lambda held: (held or 0) * 2)
 
+        await db.update(scores, ("alice", 1), lambda held: held or oleaph.DELETE)
+
         # Several writes, all or none.
         batch = Batch().delete(scores, ("alice", 1)).put(scores, ("alice", 2), 100)
         await db.write(batch)

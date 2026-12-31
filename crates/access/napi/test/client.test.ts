@@ -10,6 +10,7 @@ import {
   type Cluster,
   connect,
   defineMap,
+  DELETE,
   type ErrorCode,
   type Space,
   OleaphError,
@@ -124,8 +125,13 @@ for (const kind of ["plain", "ledger"] as const) {
     const raised = await Promise.all(Array.from({ length: 5 }, raise));
     assert.deepEqual(raised.sort(), [1n, 2n, 3n, 4n, 5n]);
     assert.equal(await db().update(scores, key, (held) => held), 5n);
-    assert.equal(await db().update(scores, key, () => undefined), undefined);
+    const forgotten = db().update(scores, key, () => undefined);
+    await assert.rejects(forgotten, { name: "TypeError", message: /return the value to keep/ });
+    assert.equal(await db().get(scores, key), 5n);
+    assert.equal(await db().update(scores, key, () => DELETE), undefined);
     assert.equal(await db().get(scores, key), undefined);
+    assert.equal(await db().update(scores, key, (held) => held), undefined);
+    assert.equal(await db().update(scores, key, () => DELETE), undefined);
   });
 
   test(`${kind}: a map holds what JSON can say`, async () => {
@@ -203,7 +209,14 @@ test("what cannot be reached says why", async () => {
   await assert.rejects(cluster.space("nowhere"), failing("space-not-found"));
   await assert.rejects(cluster.space("no name"), failing("invalid-argument"));
   const { client: keyDir, peer } = node;
-  await assert.rejects(connect({ keyDir, peers: ["nobody"] }), failing("invalid-argument"));
+  await assert.rejects(connect({ keyDir, peers: ["nobody"] }), {
+    code: "invalid-argument",
+    message: /^`nobody` is not a peer: a peer is `<id>=<addr>,<key>`/,
+  });
+  await assert.rejects(connect({ keyDir }), {
+    code: "invalid-argument",
+    message: /^no peer was given/,
+  });
   await assert.rejects(connect({ keyDir, peers: [peer], charters: ["/none"] }), failing("invalid-argument"));
   const brief = await connect({ keyDir, peers: [peer] });
   // The node records the spaces of its charters soon after it starts.

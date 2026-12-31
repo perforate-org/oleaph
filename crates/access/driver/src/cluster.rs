@@ -45,7 +45,13 @@ impl Cluster {
         let peers = peers
             .iter()
             .map(|text| {
-                let wrong = || Failure::new(Code::InvalidArgument, &format!("{text}: not a peer"));
+                let wrong = || {
+                    let why = format!(
+                        "`{text}` is not a peer: a peer is `<id>=<addr>,<key>`, \
+                         as `1=10.0.0.1:7000,ed25519:…`, with the node's key as `oleaph key` prints it"
+                    );
+                    Failure::new(Code::InvalidArgument, &why)
+                };
                 peer(text).ok_or_else(wrong)
             })
             .collect::<Result<_, _>>()?;

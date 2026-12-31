@@ -52,6 +52,15 @@ export type {
   ValueType,
 } from "@oleaph/data";
 export { Batch, type SumLimits } from "./batch.ts";
-export { clientKey, Cluster, connect, Space, type ConnectOptions } from "./client.ts";
+export {
+  clientKey,
+  Cluster,
+  connect,
+  type ConnectOptions,
+  DELETE,
+  type Deletion,
+  type Kept,
+  Space,
+} from "./client.ts";
 export { OleaphError, type ErrorCode } from "./error.ts";
 export { Graph, type GraphReads, Snapshot, SubGraph } from "./graph.ts";

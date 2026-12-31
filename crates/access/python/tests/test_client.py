@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from oleaph import (
+    DELETE,
     Batch,
     Cluster,
     Map,
@@ -119,9 +120,13 @@ async def test_updates_made_at_once_all_count(node: Node, name: str) -> None:
         updates = [db.update(scores, key, raised) for _ in range(5)]
         assert sorted(filter(None, await asyncio.gather(*updates))) == [1, 2, 3, 4, 5]
         assert await db.update(scores, key, lambda held: held) == 5
-        assert await db.update(scores, key, lambda _: None) is None
+        with pytest.raises(TypeError, match="return the value to keep"):
+            await db.update(scores, key, lambda _: None)
+        assert await db.get(scores, key) == 5
+        assert await db.update(scores, key, lambda _: DELETE) is None
         assert await db.get(scores, key) is None
         assert await db.update(scores, key, lambda held: held) is None
+        assert await db.update(scores, key, lambda _: DELETE) is None
 
 
 async def test_a_batch_and_a_range_span_the_shards_one_with_a_condition_does_not(
@@ -200,8 +205,11 @@ async def test_what_cannot_be_reached_says_why(node: Node) -> None:
         assert "nowhere" in str(failure.value)
         with pytest.raises(errors.InvalidArgumentError):
             await cluster.space("no name")
-    with pytest.raises(errors.InvalidArgumentError, match="nobody: not a peer"):
+    form = "`nobody` is not a peer: a peer is `<id>=<addr>,<key>`"
+    with pytest.raises(errors.InvalidArgumentError, match=form):
         await connect(key_dir=node.client, peers=["nobody"])
+    with pytest.raises(errors.InvalidArgumentError, match="no peer was given"):
+        await connect(key_dir=node.client)
     with pytest.raises(errors.InvalidArgumentError):
         await connect(key_dir=node.client, peers=peers, charters=["/none"])
     async with connect(key_dir=node.client, peers=peers) as cluster:
