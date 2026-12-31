@@ -580,9 +580,11 @@ impl Runner {
     ///
     /// # Errors
     ///
-    /// As [`Archive::settle`].
+    /// As [`Archive::learn`].
     pub(super) fn settle(&mut self, shown: Message) -> io::Result<()> {
-        self.archive.settle(shown, &mut self.ledger)
+        let word = (self.ledger.height(), shown);
+        let _settled = self.archive.learn(Some(word), &mut self.ledger)?;
+        Ok(())
     }
 
     /// Moves the ledger on to the state `taken`, and keeps it. The member

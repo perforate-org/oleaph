@@ -70,6 +70,22 @@ impl Thread {
     }
 }
 
+impl Thread {
+    /// What it did next, if that is done.
+    fn did(&mut self) -> io::Result<Option<Done>> {
+        match self.done.get_mut().try_recv() {
+            Ok(done) => done.map(Some),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(ended()),
+        }
+    }
+
+    /// What it did next, once it is done.
+    fn does(&mut self) -> io::Result<Done> {
+        self.done.get_mut().recv().map_err(|_| ended())?
+    }
+}
+
 impl Drop for Thread {
     /// Waits until it did all it was told to.
     fn drop(&mut self) {
@@ -201,22 +217,15 @@ impl Scribe {
 
     /// Takes in one thing it did, if there is one, and says whether there was.
     fn hear(&mut self) -> io::Result<bool> {
-        let Some(thread) = &mut self.thread else {
-            return Ok(false);
-        };
-        match thread.done.get_mut().try_recv() {
-            Ok(done) => self.note(done?),
-            Err(TryRecvError::Empty) => return Ok(false),
-            Err(TryRecvError::Disconnected) => return Err(ended()),
-        }
-        Ok(true)
+        let did = self.thread.as_mut().map(Thread::did).transpose()?;
+        let did = did.flatten().map(|done| self.note(done));
+        Ok(did.is_some())
     }
 
     /// Waits until it did one thing more.
     fn wait(&mut self) -> io::Result<()> {
-        let thread = self.thread.as_mut().ok_or_else(ended)?;
-        let done = thread.done.get_mut().recv().map_err(|_| ended())?;
-        self.note(done?);
+        let done = self.thread.as_mut().ok_or_else(ended)?.does()?;
+        self.note(done);
         Ok(())
     }
 

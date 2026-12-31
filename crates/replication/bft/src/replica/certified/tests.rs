@@ -12,7 +12,8 @@ use oleaph_storage::{
     Window, WriteBatch,
 };
 
-use super::tree::{Known, RECENT};
+use super::known::Known;
+use super::tree::RECENT;
 use super::{Claim, Keys, Proof, StateTree, Unproved, Vouched, moment_label};
 use crate::checkpoint::Height;
 use crate::fixture::Tick;

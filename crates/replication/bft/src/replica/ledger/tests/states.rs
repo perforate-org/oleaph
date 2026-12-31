@@ -121,7 +121,7 @@ mod taken {
             panic!("it holds keys");
         };
         let mut taken = 0_usize;
-        let twigs = whole.tree.keys(|_, _| true);
+        let (twigs, _) = whole.tree.keys(|_, _| true);
         let parts = twigs.iter().map(|twig| {
             let (first, last) = (twig.first().to_vec(), twig.last().to_vec());
             if behind.holds(twig) {

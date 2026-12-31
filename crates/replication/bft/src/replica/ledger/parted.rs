@@ -11,7 +11,6 @@ use oleaph_wal::disk;
 use crate::checkpoint::{Framed, cut};
 use crate::committee::Vouchers;
 use crate::rejection::{Fault, Faulty as _, Undone};
-use crate::replica::births::{Birth, Birthmark, Fate};
 use crate::replica::certified::{Offshoot, Sapling, Touched};
 use crate::replica::imports::Imports;
 use crate::replica::listing::{Issue, Unlisted};
@@ -19,6 +18,7 @@ use crate::replica::pieces::Piece;
 use crate::replica::rules::apps::Apps;
 use crate::replica::states::undecodable;
 use crate::replica::terms::Terms;
+use crate::replica::{Birth, Birthmark, Fate};
 
 /// The start of a shard a split made, or one founded beside another.
 ///

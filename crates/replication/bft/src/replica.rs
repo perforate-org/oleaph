@@ -8,8 +8,6 @@ pub use self::receipts::{DRIFT, KEPT, LIFETIME, Lookup, Receipt, SLOT, WINDOW};
 pub(crate) use self::receipts::{Page, Receipts};
 
 pub use self::annals::Annals;
-pub use self::births::Fate;
-pub(crate) use self::births::{Birth, Births};
 pub(crate) use self::certified::{Between, Near};
 pub use self::certified::{Certified, Claim, Keys, Outline, Proof, Summary, Unproved, Vouched};
 pub(crate) use self::imports::moment;
@@ -37,14 +35,14 @@ pub use self::rules::shared::{
 };
 pub use self::rules::writers::{Admit, Writers};
 pub use self::rules::{Disallowed, Proofs, Reaps, Rules, Sight};
-pub(crate) use self::states::Snapshot;
+pub use self::states::Fate;
+pub(crate) use self::states::{Birth, Birthmark, Births, Snapshot};
 pub(crate) use self::states::{Chunks, Depot, Whole, annals, start};
 pub use self::terms::{
     Amendment, AmendmentCertificate, Feed, Feeds, Grant, Granted, Heir, Peers, Setting, Terms,
 };
 
 mod annals;
-mod births;
 mod certified;
 mod imports;
 mod ledger;

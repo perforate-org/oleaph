@@ -14,7 +14,7 @@ use oleaph_storage::{End, Fielded, PagedError, Span};
 
 use super::cuts::Cuts;
 use super::key_label;
-use super::tree::{Known, write_in};
+use super::known::{Known, write_in};
 
 /// The tree of all the keys that went as a shard split: those of one new
 /// shard, or of several that one listing records.
@@ -83,7 +83,7 @@ impl Offshoot {
         write_in(&mut tree, &written, kv.fields())?;
         let mut graph = self.graph.clone();
         graph.update(state.graph(), self.partitions.iter().copied());
-        Ok(Sapling(Some(Arc::new((tree, graph, self.cuts.clone())))))
+        Ok(Sapling(Some(Arc::new((tree, graph, self.cuts.apart())))))
     }
 }
 

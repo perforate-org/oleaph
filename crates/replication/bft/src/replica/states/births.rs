@@ -42,6 +42,11 @@ impl Word {
         let _woken = self.told.notify_all();
     }
 
+    /// Whether it was told that the shard is on disk.
+    fn is_kept(&self) -> bool {
+        *self.fate.lock() == Some(Fate::Kept)
+    }
+
     fn wait(&self) -> Fate {
         let mut fate = self.fate.lock();
         loop {
@@ -67,11 +72,11 @@ impl Drop for Hold {
 /// The part of a new shard that says what became of it, if a replica is to
 /// know. It is no part of what the shard is: any two are equal.
 #[derive(Debug, Clone, Default)]
-pub(super) struct Birthmark(Option<Arc<Hold>>);
+pub(crate) struct Birthmark(Option<Arc<Hold>>);
 
 impl Birthmark {
     /// A mark, and the birth it is of.
-    pub(super) fn new() -> (Self, Birth) {
+    pub(crate) fn new() -> (Self, Birth) {
         let hold = Hold::default();
         let word = Arc::clone(&hold.0);
         let hold = Arc::new(hold);
@@ -80,7 +85,7 @@ impl Birthmark {
     }
 
     /// Tells the replica that handed the shard on what became of it.
-    pub(super) fn tell(&self, fate: Fate) {
+    pub(crate) fn tell(&self, fate: Fate) {
         if let Some(hold) = &self.0 {
             hold.0.tell(fate);
         }
@@ -130,10 +135,8 @@ impl Births {
     /// Whether each is on disk, and nobody holds it as it was handed on:
     /// those that are, it forgets.
     pub(crate) fn are_over(&mut self) -> bool {
-        self.0.retain(|birth| {
-            let is_kept = *birth.word.fate.lock() == Some(Fate::Kept);
-            !is_kept || birth.held.strong_count() > 0
-        });
+        self.0
+            .retain(|birth| !birth.word.is_kept() || birth.held.strong_count() > 0);
         self.0.is_empty()
     }
 }

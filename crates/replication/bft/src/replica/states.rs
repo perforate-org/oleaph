@@ -53,8 +53,10 @@ use super::rules::apps::Apps;
 use super::terms::Terms;
 use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone, Tips};
 use crate::order::callers::Callers;
-use crate::replica::{Annals, Births};
+use crate::replica::Annals;
 use crate::wire::{put_count, read_count};
+pub use births::Fate;
+pub(crate) use births::{Birth, Birthmark, Births};
 pub(crate) use graph::{Chunks, Drawn, Grown};
 use graph::{Lasts, Patches};
 use scribe::Scribe;
@@ -74,6 +76,7 @@ const KEYS: &str = "keys";
 /// The suffix of the file of the pages of its graph's chunks that changed.
 const PATCHES: &str = ".patches";
 
+mod births;
 mod graph;
 mod scribe;
 
@@ -113,17 +116,24 @@ pub(crate) struct Keeps {
     twigs: Vec<Twig>,
     /// How much of them goes in one, at most.
     grain: Grain,
+    /// What is to learn how much does.
+    cuts: Cuts,
     /// How they are written: not at all, for a ledger that keeps none.
     shelving: Option<Shelving>,
 }
 
 impl Keeps {
     /// Those whose tree `twigs` make, each of no more than `grain`, written by
-    /// `shelving`.
-    pub(crate) const fn new(twigs: Vec<Twig>, grain: Grain, shelving: Option<Shelving>) -> Self {
+    /// `shelving`: `cuts` learn what each came to.
+    pub(crate) fn new(
+        (twigs, cuts): (Vec<Twig>, Cuts),
+        grain: Grain,
+        shelving: Option<Shelving>,
+    ) -> Self {
         Self {
             twigs,
             grain,
+            cuts,
             shelving,
         }
     }
@@ -213,8 +223,8 @@ impl Stored {
     }
 
     /// Where the tree over its keys was cut: what the next goes by.
-    pub(crate) fn cuts(&mut self) -> Cuts {
-        mem::take(&mut self.cuts)
+    pub(crate) fn cuts(&self) -> Cuts {
+        self.cuts.clone()
     }
 
     /// All but the keys, framed.
@@ -707,24 +717,7 @@ struct Written {
     height: Height,
     patches: Patches,
     twigs: Vec<Twig>,
-    filed: Filed,
-}
-
-/// The keys of a state, once they are on disk.
-#[derive(Debug)]
-pub(crate) struct Filed {
-    /// How they were written.
     shelved: Shelved,
-    /// Where the next checkpoint is to cut the tree over them.
-    cuts: Cuts,
-}
-
-impl Filed {
-    /// How they were written, and where the next checkpoint is to cut the tree
-    /// over them.
-    pub(crate) fn into_parts(self) -> (Shelved, Cuts) {
-        (self.shelved, self.cuts)
-    }
 }
 
 impl Written {
@@ -734,8 +727,8 @@ impl Written {
             height: self.height,
             states: states.clone(),
             chunks: states.chunks_of(&self.patches),
-            larder: Larder::new(self.twigs.clone(), Stock::of(&self.filed.shelved)),
-            shelf: self.filed.shelved.shelf().clone(),
+            larder: Larder::new(self.twigs.clone(), Stock::of(&self.shelved)),
+            shelf: self.shelved.shelf().clone(),
         }
     }
 }
@@ -812,10 +805,11 @@ fn write(dir: &Path, snapshot: Snapshot, lasts: &mut Lasts) -> io::Result<Writte
     let Keeps {
         twigs,
         grain,
+        cuts,
         shelving,
     } = snapshot.keys;
     let shelving = shelving.ok_or_else(|| io::Error::other("keys kept in memory alone"))?;
-    let cuts = Cuts::of(&twigs, grain, |first, last| shelving.extent(first, last));
+    cuts.learn(&twigs, grain, |first, last| shelving.extent(first, last));
     let shelved = shelving.write().map_err(io::Error::other)?;
     let entry = Entry {
         manifest: snapshot.manifest,
@@ -832,7 +826,7 @@ fn write(dir: &Path, snapshot: Snapshot, lasts: &mut Lasts) -> io::Result<Writte
         height,
         patches: entry.patches,
         twigs: entry.twigs,
-        filed: Filed { shelved, cuts },
+        shelved,
     })
 }
 
@@ -1069,13 +1063,13 @@ impl Depot {
     /// # Errors
     ///
     /// When one could not be written.
-    pub(crate) fn written(&mut self, behind: usize) -> io::Result<Option<Filed>> {
+    pub(crate) fn written(&mut self, behind: usize) -> io::Result<Option<Shelved>> {
         let Some(written) = self.scribe.written(behind)? else {
             return Ok(None);
         };
         let before = self.newest.replace(written.whole(&self.states));
         self.tidy(before)?;
-        Ok(Some(written.filed))
+        Ok(Some(written.shelved))
     }
 
     /// The height of the newest state it knows written, unless it settled on
@@ -1230,13 +1224,14 @@ mod tests {
     use oleaph_shard::{FieldedShard, ShardState};
     use oleaph_storage::{Command, Fielded, Gathers as _, Housing as _, Version, WriteBatch};
 
+    use super::super::certified::Cuts;
     use super::super::imports::Imports;
     use super::super::pieces::{Grain, Portion};
     use super::super::receipts::Receipts;
     use super::super::rules::apps::Apps;
     use super::{
-        BTreeSet, Depot, Drawn, Filed, Height, Keeps, Lasts, PATCHES, Patches, Piece, Roots,
-        SUFFIX, Snapshot, States, Whole, Writing, leading, leaves, name, parse,
+        BTreeSet, Depot, Drawn, Height, Keeps, Lasts, PATCHES, Patches, Piece, Roots, SUFFIX,
+        Snapshot, States, Whole, Writing, leading, leaves, name, parse,
     };
     use crate::checkpoint::Tips;
     use crate::checkpoint::{ChunkHash, Milestone};
@@ -1285,7 +1280,7 @@ mod tests {
             Height::new(height),
             pieces,
             graph,
-            Keeps::new(twigs, Grain::of(0), shelving),
+            Keeps::new((twigs, Cuts::default()), Grain::of(0), shelving),
         )
         .unwrap()
     }
@@ -1344,12 +1339,6 @@ mod tests {
         assert!(depot.is_gathering(), "written or not");
     }
 
-    /// Has `held` go by the files its keys were written into.
-    fn file(held: &mut FieldedShard, filed: Filed) {
-        let (shelved, _) = filed.into_parts();
-        held.shelved(&shelved);
-    }
-
     /// The height of the state `depot` settled on.
     fn settled(depot: &Depot) -> Option<Height> {
         depot.settled().map(Whole::height)
@@ -1370,7 +1359,7 @@ mod tests {
         assert_eq!((depot.unsettled(), settled(&depot)), (Some(two), None));
         depot.settle(b"two").unwrap();
         assert_eq!((depot.unsettled(), settled(&depot)), (None, Some(two)));
-        file(&mut held, first);
+        held.shelved(&first);
         held.tidy(&depot.shelves().unwrap()).unwrap();
         let before = vec![Portion::Leaves(leaves(&held))];
         write(&mut held, 2, "new");
@@ -1394,7 +1383,7 @@ mod tests {
         assert_eq!(whole.chunk(two, u32::MAX), None, "no such chunk");
         assert_eq!(whole.held(&ChunkHash::of(b"none")), None);
         let second = depot.written(0).unwrap().unwrap();
-        file(&mut held, second);
+        held.shelved(&second);
         held.tidy(&depot.shelves().unwrap()).unwrap();
         // It hands out the one it settled on until it has something that
         // shows the next, also once it opens again.
@@ -1467,7 +1456,7 @@ mod tests {
         depot.take(snapshot(2, &mut held), Some(b"own")).unwrap();
         let own = depot.written(0).unwrap().unwrap();
         depot.settle(b"own").unwrap();
-        file(&mut held, own);
+        held.shelved(&own);
         write(&mut held, 2, "new");
         depot.take(snapshot(4, &mut held), Some(b"next")).unwrap();
         drop(depot);
@@ -1566,7 +1555,7 @@ mod tests {
             depot.keep(snapshot(height, &mut held)).unwrap();
             let shelved = depot.written(0).unwrap().unwrap();
             depot.wait();
-            file(&mut held, shelved);
+            held.shelved(&shelved);
             held.tidy(&depot.shelves().unwrap()).unwrap();
             let whole = depot.newest.as_ref().unwrap();
             let manifest = whole.manifest(Height::new(height)).unwrap();
@@ -1637,7 +1626,7 @@ mod tests {
                 Piece::Kept(ChunkHash::of(b"gone")),
             ],
             Drawn::default(),
-            Keeps::new(Vec::new(), Grain::of(0), None),
+            Keeps::new((Vec::new(), Cuts::default()), Grain::of(0), None),
         );
         let refused = states
             .keep(lacking.unwrap(), &mut Lasts::default())

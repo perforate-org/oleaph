@@ -130,8 +130,8 @@ impl Archive {
     /// When the state cannot be written, or as [`Archive::settle`].
     pub(super) fn saved(&mut self, ledger: &mut Ledger) -> io::Result<Option<Height>> {
         let mut settled = None;
-        while let Some(filed) = self.depot.written(self.behind)? {
-            ledger.filed(filed);
+        while let Some(shelved) = self.depot.written(self.behind)? {
+            ledger.shelved(&shelved);
             self.clear(ledger)?;
             settled = self.settle_shown(ledger)?.or(settled);
         }
@@ -156,7 +156,7 @@ impl Archive {
     /// # Errors
     ///
     /// When `shown` cannot be written, or a state before not deleted.
-    pub(super) fn settle(&mut self, shown: Message, ledger: &mut Ledger) -> io::Result<()> {
+    fn settle(&mut self, shown: Message, ledger: &mut Ledger) -> io::Result<()> {
         self.depot.settle(&written(&shown)?)?;
         self.offered = Offered::by(&self.depot, shown);
         self.clear(ledger)
@@ -192,8 +192,8 @@ impl Archive {
         let shown = shown.map(written).transpose()?;
         let snapshot = snapshot.after(self.births.clone());
         self.depot.take(snapshot, shown.as_deref())?;
-        while let Some(filed) = self.depot.written(0)? {
-            ledger.filed(filed);
+        while let Some(shelved) = self.depot.written(0)? {
+            ledger.shelved(&shelved);
         }
         self.clear(ledger)
     }

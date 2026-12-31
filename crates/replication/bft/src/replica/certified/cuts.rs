@@ -5,15 +5,18 @@
 //! are in, and there are more subtrees to ask it of the more keys a shard
 //! holds, up to some thousands: too long to stand still for. So a checkpoint
 //! cuts the tree where the one before it did, and the thread that writes the
-//! state looks up how much each part came to ([`Cuts::of`]), for the
-//! checkpoint after it. Only parts that came to too much, or that no part
+//! state looks up how much each part came to ([`Cuts::learn`]), for the
+//! checkpoints after it. Only parts that came to too much, or that no part
 //! before covers, are looked up at once: as many as the writes between two
 //! checkpoints make.
 //!
 //! Where a member cuts its tree is its own affair: the root names the same
 //! keys.
 
+use std::sync::Arc;
+
 use oleaph_crypto::merkle::{Reach, Twig};
+use parking_lot::Mutex;
 
 use crate::replica::pieces::Grain;
 
@@ -41,15 +44,16 @@ impl Part {
 }
 
 /// The parts a checkpoint cut the tree over the keys into, side by side in
-/// the order of their keys, for the next to go by: none to go by none.
+/// the order of their keys, for the next to go by: none to go by none. All
+/// clones of it learn the same.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Cuts(Vec<Part>);
+pub(crate) struct Cuts(Arc<Mutex<Vec<Part>>>);
 
 impl Cuts {
-    /// Those to go by after `twigs`, whose keys took as much as `extent` says
-    /// of the first and the last of some: two go together from now on if they
-    /// make a subtree that came to no more than `grain`.
-    pub(crate) fn of(twigs: &[Twig], grain: Grain, extent: impl Fn(&[u8], &[u8]) -> u64) -> Self {
+    /// Goes by `twigs` from now on, whose keys took as much as `extent` says
+    /// of the first and the last of some: two go together if they make a
+    /// subtree that came to no more than `grain`.
+    pub(crate) fn learn(&self, twigs: &[Twig], grain: Grain, extent: impl Fn(&[u8], &[u8]) -> u64) {
         let came = |first: &[u8], last: &[u8]| {
             if grain.is_less_than(extent(first, last)) {
                 Came::Over
@@ -75,7 +79,9 @@ impl Cuts {
             left.append(&mut right);
             left
         };
-        Self(Twig::climb(twigs, each, join).unwrap_or_default())
+        // Looked up before any checkpoint would wait for it.
+        let parts = Twig::climb(twigs, each, join).unwrap_or_default();
+        *self.0.lock() = parts;
     }
 
     /// Those to go by after `twigs`, which came to as much as they were to.
@@ -85,7 +91,12 @@ impl Cuts {
             last: twig.last().to_vec(),
             came: Came::Fit,
         });
-        Self(parts.collect())
+        Self(Arc::new(Mutex::new(parts.collect())))
+    }
+
+    /// The same, for a tree that goes its own way from now on.
+    pub(super) fn apart(&self) -> Self {
+        Self(Arc::new(Mutex::new(self.0.lock().clone())))
     }
 
     /// Whether to cut the subtree of the keys from `first` to `last`, which
@@ -98,11 +109,10 @@ impl Cuts {
         let subtree = Reach::new(first, last);
         // Parts lie side by side: if any is below it or above, one of the two
         // around its first key is.
-        let after = self
-            .0
-            .partition_point(|part| part.first.as_slice() <= first);
+        let parts = self.0.lock();
+        let after = parts.partition_point(|part| part.first.as_slice() <= first);
         let near = [after.checked_sub(1), Some(after)];
-        let near = near.into_iter().flatten().filter_map(|at| self.0.get(at));
+        let near = near.into_iter().flatten().filter_map(|at| parts.get(at));
         for part in near {
             let of = part.reach();
             match (subtree.covers(&of), of.covers(&subtree)) {
@@ -111,6 +121,7 @@ impl Cuts {
                 (_, true) | (false, false) => {}
             }
         }
+        drop(parts);
         is_over()
     }
 }
@@ -163,9 +174,11 @@ mod tests {
     }
 
     fn learn(keys: &BTreeSet<Vec<u8>>, twigs: &[Twig]) -> Cuts {
-        Cuts::of(twigs, Grain::of(0), |first, last| {
+        let cuts = Cuts::default();
+        cuts.learn(twigs, Grain::of(0), |first, last| {
             extent(keys, (first, last))
-        })
+        });
+        cuts
     }
 
     #[test]
