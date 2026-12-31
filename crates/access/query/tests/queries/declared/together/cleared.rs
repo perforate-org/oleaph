@@ -10,8 +10,8 @@ use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_sim::Cluster;
 use oleaph_storage::{Deadline, TxnId};
 
-use super::declared::{Asked, held, over};
-use super::graph::HERE;
+use super::super::{Asked, held, over};
+use crate::graph::HERE;
 
 /// A cluster, and how long whoever asks it waits each time.
 struct Waited<'c> {
