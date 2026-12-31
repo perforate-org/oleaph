@@ -16,6 +16,7 @@
 //! that it serves grows first, so one that begins at a vertex with few edges
 //! around it spares the many edges at the other end.
 
+pub mod parted;
 mod reached;
 mod ring;
 mod route;
