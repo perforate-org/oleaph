@@ -55,7 +55,7 @@ pub(crate) async fn glance(
 fn again(call: &Call) -> Option<Call> {
     let reads = matches!(
         call,
-        Call::Latest(_)
+        Call::Latest(..)
             | Call::LatestRange(_)
             | Call::LatestRanking(_)
             | Call::LatestIndexing(_)

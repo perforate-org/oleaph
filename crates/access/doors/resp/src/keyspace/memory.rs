@@ -10,8 +10,8 @@ use oleaph_client::{Error, Indexed, Indexing, Page, Ranked, Ranking, Watched};
 use oleaph_shard::ShardId;
 use oleaph_statements::Times;
 use oleaph_storage::{
-    Abort, Allowance, Answer, Call, Deadline, Kept, KeyValue, KvOp, Lifetime, Script, Span, Stale,
-    Version, Watch, WriteBatch,
+    Abort, Allowance, Answer, Call, Deadline, Failure, Kept, KeyValue, KvOp, Lifetime, Quota,
+    Script, Span, Stale, Version, Watch, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -194,6 +194,11 @@ impl Memory {
     }
 }
 
+/// That a script failed so.
+const fn failed(failure: Failure) -> Error {
+    Error::Refused(Abort::Failed(failure))
+}
+
 impl Keyspace for Memory {
     fn telling(&self) -> Telling {
         self.telling.unwrap_or(Telling::Names)
@@ -215,15 +220,15 @@ impl Keyspace for Memory {
         self.cluster.clone()
     }
 
-    async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        self.round();
-        Ok(self.live().get(key).cloned())
-    }
-
-    async fn get_all(&self, keys: &[Vec<u8>]) -> Result<Vec<Option<Vec<u8>>>, Error> {
+    async fn get_all(&self, keys: &[Vec<u8>], quota: Quota) -> Result<Vec<Option<Vec<u8>>>, Error> {
         self.round();
         let held = self.live();
-        Ok(keys.iter().map(|key| held.get(key).cloned()).collect())
+        let mut values = quota.gather();
+        for key in keys {
+            let value = held.get(key);
+            values.add(value.map_or(0, Vec::len), || value.cloned());
+        }
+        values.all().map_err(failed)
     }
 
     async fn write(&self, batch: WriteBatch) -> Result<(), Error> {
@@ -232,7 +237,7 @@ impl Keyspace for Memory {
         Ok(())
     }
 
-    async fn run(&self, script: Script) -> Result<Vec<Answer>, Error> {
+    async fn run(&self, script: Script, quota: Quota) -> Result<Vec<Answer>, Error> {
         self.round();
         {
             let mut scripts = self.scripts.lock();
@@ -245,9 +250,9 @@ impl Keyspace for Memory {
             return Err(Error::Refused(Abort::Watched(stale)));
         }
         let mut held = self.keys.lock().clone();
-        let ran: Result<_, Infallible> = script.run(self.now(), &mut held);
+        let ran: Result<_, Infallible> = script.within(quota).run(self.now(), &mut held);
         let Ok(ran) = ran;
-        let (batch, answers) = ran.map_err(|failure| Error::Refused(Abort::Failed(failure)))?;
+        let (batch, answers) = ran.map_err(failed)?;
         self.apply(&batch);
         Ok(answers)
     }
@@ -268,7 +273,12 @@ impl Keyspace for Memory {
         Ok(reply.into_bytes())
     }
 
-    async fn run_watching(&self, script: Script, watched: Watched) -> Result<Vec<Answer>, Error> {
+    async fn run_watching(
+        &self,
+        script: Script,
+        watched: Watched,
+        quota: Quota,
+    ) -> Result<Vec<Answer>, Error> {
         let keys = || watched.keys().chain(script.keys());
         self.one_side(keys())?;
         let side = keys().next().map_or(ShardId::FIRST, |key| self.side(key));
@@ -279,10 +289,10 @@ impl Keyspace for Memory {
             None => {}
         }
         let watch = watched.on(side)?;
-        self.run(script.watching(watch)).await
+        self.run(script.watching(watch), quota).await
     }
 
-    async fn watch(&self, keys: &[Vec<u8>]) -> Result<Watched, Error> {
+    async fn watch(&self, keys: &[Vec<u8>], _quota: Quota) -> Result<Watched, Error> {
         self.round();
         self.one_side(keys.iter().map(Vec::as_slice))?;
         let side = keys.first().map_or(ShardId::FIRST, |key| self.side(key));
@@ -312,7 +322,7 @@ impl Keyspace for Memory {
         Ok(Page::new(entries, next))
     }
 
-    async fn range(&self, span: &Span) -> Result<Vec<KeyValue>, Error> {
+    async fn range(&self, span: &Span, quota: Quota) -> Result<Vec<KeyValue>, Error> {
         self.round();
         if self
             .split
@@ -321,26 +331,34 @@ impl Keyspace for Memory {
         {
             return Err(Error::Scattered);
         }
-        Ok(self
-            .live()
-            .into_iter()
-            .filter(|(key, _)| span.contains(key))
-            .collect())
+        let mut entries = quota.gather();
+        for (key, value) in self.live() {
+            if span.contains(&key) {
+                entries.add(key.len().saturating_add(value.len()), || (key, value));
+            }
+        }
+        entries.all().map_err(failed)
     }
 
-    async fn rank(&self, ranking: &Ranking) -> Result<Ranked, Error> {
+    async fn rank(&self, ranking: &Ranking, quota: Quota) -> Result<Ranked, Error> {
         self.round();
         let (start, end) = ranking.span();
         self.one_side([start.as_slice(), end.as_slice()].into_iter())?;
-        let Ok(ranked) = ranking.read(&self.live());
+        let Ok(ranked) = ranking.clone().within(quota).read(&self.live());
+        if let Ranked::TooMuch(bytes) = ranked {
+            return Err(failed(Failure::TooMuch(bytes)));
+        }
         Ok(ranked)
     }
 
-    async fn index(&self, indexing: &Indexing) -> Result<Indexed, Error> {
+    async fn index(&self, indexing: &Indexing, quota: Quota) -> Result<Indexed, Error> {
         self.round();
         let (start, end) = indexing.span();
         self.one_side([start.as_slice(), end.as_slice()].into_iter())?;
-        let Ok(indexed) = indexing.read(&self.live());
+        let Ok(indexed) = indexing.clone().within(quota).read(&self.live());
+        if let Indexed::TooMuch(bytes) = indexed {
+            return Err(failed(Failure::TooMuch(bytes)));
+        }
         Ok(indexed)
     }
 }

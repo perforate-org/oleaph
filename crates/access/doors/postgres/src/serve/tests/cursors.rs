@@ -187,6 +187,13 @@ fn a_client_asks_of_a_cursor_as_of_a_portal() {
             client.told(Asks::default().execute("c", 1).sync()).await,
             "(2 two), SELECT 1, within"
         );
+        // A portal that ran does not run again.
+        let begun = Asks::default().parse("", "SELECT k, v FROM t ORDER BY k", &[]);
+        let begun = begun.bind(("p", ""), &[]).execute("p", 1).execute("p", 1);
+        assert_eq!(
+            client.told(begun.sync()).await,
+            "parsed, bound, (1 one), more, (2 two), SELECT 1, within"
+        );
         // Another of the name has other columns.
         let again = "CLOSE c; DECLARE c CURSOR FOR SELECT true AS b";
         assert_eq!(

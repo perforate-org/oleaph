@@ -13,7 +13,6 @@ mod sorted;
 mod unsorted;
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 
 use oleaph_shard::ShardId;
 use oleaph_storage::{Answer as Said, Deadline, Lifetime, Members, Op, WriteBatch};
@@ -37,6 +36,9 @@ use crate::reply::Reply;
 /// How many keys tell what a Redis key holds: its string and the heads
 /// of its hash, its sorted set and its set ([`part::kinds`]).
 use crate::part::KINDS;
+
+/// What an operation that waits to run holds beside its bytes, about.
+const EACH: usize = 256;
 
 /// A command that touches keys, planned.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +182,45 @@ enum Shape {
     Listed(Listed),
 }
 
+/// What a reply tells of the values its operations met.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tells {
+    /// What they were.
+    Values,
+    /// Whether they were there.
+    Presence,
+}
+
+impl Shape {
+    const fn tells(self) -> Tells {
+        match self {
+            Self::Count
+            | Self::Kind
+            | Self::Written
+            | Self::Set(_, Answer::Done)
+            | Self::SetNx
+            | Self::Removed
+            | Self::Added
+            | Self::Taken => Tells::Presence,
+            Self::Value
+            | Self::Values
+            | Self::Length
+            | Self::Set(_, Answer::Old)
+            | Self::Old
+            | Self::Integer
+            | Self::Renewed
+            | Self::Lifetime(_)
+            | Self::First
+            | Self::Fields(_)
+            | Self::Scores(_)
+            | Self::Ranked(_)
+            | Self::Members(_)
+            | Self::Popped(_)
+            | Self::Listed(_) => Tells::Values,
+        }
+    }
+}
+
 impl Plan {
     /// How `command` runs, or what it is when it runs alone.
     pub(super) fn of(command: Command) -> Result<Self, Alone> {
@@ -265,15 +306,29 @@ impl Plan {
         Ok(Self { how, shape })
     }
 
-    /// Its operations, reads among them, as a script runs them.
+    /// Its operations, reads among them, as a script runs them. Where the
+    /// reply only tells whether a key held something, that is all they
+    /// answer, however large it was.
     pub(super) fn ops(&self) -> Vec<Op> {
-        match &self.how {
+        let ops = match &self.how {
             How::Read(keys) => keys
                 .iter()
                 .map(|key| Op::Get { key: key.clone() })
                 .collect(),
             How::Run(ops) => ops.clone(),
+        };
+        match self.shape.tells() {
+            Tells::Values => ops,
+            Tells::Presence => ops.into_iter().map(Op::whether).collect(),
         }
+    }
+
+    /// About how many bytes it holds while it waits to run.
+    pub(super) fn weight(&self) -> usize {
+        let script = super::run::script(self.ops());
+        script
+            .weight()
+            .saturating_add(self.width().saturating_mul(EACH))
     }
 
     /// The keys it reads or acts on.
@@ -293,12 +348,13 @@ impl Plan {
     }
 
     /// The parts its operations come in that each touch one Redis key, so
-    /// that each can run on its own when the keys lie on several shards.
-    pub(super) fn parts(&self) -> Option<std::slice::Chunks<'_, Op>> {
-        match (&self.how, self.shape) {
-            (How::Run(ops), Shape::Removed) => Some(ops.chunks(KINDS)),
-            _ => None,
-        }
+    /// that each can run on its own when the keys lie on several shards, or
+    /// hold too much to be read together.
+    pub(super) fn parts(&self) -> Option<Vec<Vec<Op>>> {
+        matches!(self.shape, Shape::Removed | Shape::Count | Shape::Kind).then(|| {
+            let ops = self.ops();
+            ops.chunks(KINDS).map(<[Op]>::to_vec).collect()
+        })
     }
 
     /// What it replies, having read `values`.
@@ -341,10 +397,7 @@ impl Plan {
     /// What it replies, its operations having answered `answers`.
     pub(super) fn reply_ran(&self, answers: &[Said]) -> Result<Reply, Refusal> {
         let first = answers.first();
-        let old = || match first {
-            Some(Said::Value(old)) => Ok(old.clone()),
-            other => Err(unexpected(other)),
-        };
+        let old = || value_of(first);
         Ok(match self.shape {
             Shape::Value
             | Shape::Count
@@ -378,19 +431,23 @@ impl Plan {
                 let (lifetime, now) = lifetime_of(answers)?;
                 Reply::Integer(telling(lifetime, now, told))
             }
-            Shape::Added => Reply::count(
-                answers
-                    .iter()
-                    .filter(|answer| **answer == Said::Value(None))
-                    .count(),
-            ),
-            Shape::Taken => Reply::count(
-                answers
-                    .iter()
-                    .filter(|answer| matches!(answer, Said::Value(Some(_))))
-                    .count(),
-            ),
+            Shape::Added => Reply::count(self.found(answers, 0)),
+            Shape::Taken => Reply::count(self.found(answers, 1)),
         })
+    }
+
+    /// How many of its operations on fields found `there` of them, 1 or 0:
+    /// those that only refuse another kind find nothing.
+    fn found(&self, answers: &[Said], there: i64) -> usize {
+        let ops = match &self.how {
+            How::Read(_) => &[],
+            How::Run(ops) => ops.as_slice(),
+        };
+        let on_fields = ops.iter().zip(answers);
+        on_fields
+            .filter(|(op, _)| !matches!(op, Op::Refuse { .. }))
+            .filter(|(_, answer)| **answer == Said::Integer(there))
+            .count()
     }
 }
 
@@ -418,29 +475,24 @@ const fn held(answer: &Said) -> bool {
     matches!(answer, Said::Value(Some(_)) | Said::Integer(1))
 }
 
-/// Where each of `plans` lies, by the shard `shard` says holds its keys:
-/// the places of the plans on each shard, in order, when they lie on more
-/// than one shard and each plan on one alone.
-pub(super) fn by_shard(
-    plans: &[Plan],
+/// The shard each of `plans` lies on, as `shard` says it holds its keys:
+/// `None` unless each plan lies on one alone.
+pub(super) fn by_shard<'plan>(
+    plans: impl Iterator<Item = &'plan Plan>,
     shard: impl Fn(&[u8]) -> Option<ShardId>,
-) -> Option<BTreeMap<ShardId, Vec<usize>>> {
-    let mut places: BTreeMap<ShardId, Vec<usize>> = BTreeMap::new();
-    for (place, plan) in plans.iter().enumerate() {
-        let mut shards = plan.keys().map(&shard);
-        let first = shards.next()??;
-        if shards.any(|other| other != Some(first)) {
-            return None;
-        }
-        places.entry(first).or_default().push(place);
-    }
-    (places.len() > 1).then_some(places)
+) -> Option<Vec<ShardId>> {
+    plans
+        .map(|plan| {
+            let mut shards = plan.keys().map(&shard);
+            let first = shards.next()??;
+            shards.all(|other| other == Some(first)).then_some(first)
+        })
+        .collect()
 }
 
 /// The keys `plans` read in turn, if all they do is read.
-pub(super) fn reads(plans: &[Plan]) -> Option<Vec<Vec<u8>>> {
+pub(super) fn reads<'plan>(plans: impl Iterator<Item = &'plan Plan>) -> Option<Vec<Vec<u8>>> {
     plans
-        .iter()
         .map(|plan| match &plan.how {
             How::Read(keys) => Some(keys.iter().cloned()),
             How::Run(_) => None,
@@ -453,8 +505,8 @@ pub(super) fn reads(plans: &[Plan]) -> Option<Vec<Vec<u8>>> {
 /// whatever their keys held, to values that last, and answer `OK`: they
 /// need no script, which reads the keys first, so a space that takes
 /// writes on the fast path takes them in one round trip.
-pub(super) fn writes(plans: &[Plan]) -> Option<WriteBatch> {
-    plans.iter().try_fold(WriteBatch::new(), |batch, plan| {
+pub(super) fn writes<'plan>(mut plans: impl Iterator<Item = &'plan Plan>) -> Option<WriteBatch> {
+    plans.try_fold(WriteBatch::new(), |batch, plan| {
         match (&plan.how, plan.shape) {
             (How::Run(ops), Shape::Written) => ops.iter().try_fold(batch, |batch, op| match op {
                 Op::Put {
@@ -484,23 +536,24 @@ pub(super) fn writes(plans: &[Plan]) -> Option<WriteBatch> {
 }
 
 /// What each of `plans` replies, having read `values` in turn.
-pub(super) fn replies_read(
-    plans: &[Plan],
+pub(super) fn replies_read<'plan>(
+    plans: impl Iterator<Item = &'plan Plan>,
     values: Vec<Option<Vec<u8>>>,
 ) -> Vec<Result<Reply, Refusal>> {
     let mut values = values.into_iter();
     plans
-        .iter()
         .map(|plan| plan.reply_read(values.by_ref().take(plan.width()).collect()))
         .collect()
 }
 
 /// What each of `plans` replies, their operations having answered
 /// `answers` in turn.
-pub(super) fn replies_ran(plans: &[Plan], answers: &[Said]) -> Vec<Result<Reply, Refusal>> {
+pub(super) fn replies_ran<'plan>(
+    plans: impl Iterator<Item = &'plan Plan>,
+    answers: &[Said],
+) -> Vec<Result<Reply, Refusal>> {
     let mut rest = answers;
     plans
-        .iter()
         .map(|plan| {
             let (these, after) = rest.split_at(plan.width().min(rest.len()));
             rest = after;
@@ -513,11 +566,19 @@ pub(super) fn replies_ran(plans: &[Plan], answers: &[Said]) -> Vec<Result<Reply,
 fn values_of(answers: &[Said]) -> Result<Vec<Option<Vec<u8>>>, Refusal> {
     answers
         .iter()
-        .map(|answer| match answer {
-            Said::Value(value) => Ok(value.clone()),
-            other @ (Said::Integer(_) | Said::Lifetime { .. } | _) => Err(unexpected(Some(other))),
-        })
+        .map(|answer| value_of(Some(answer)))
         .collect()
+}
+
+/// The value `answer` tells of: an empty one where it only tells that there
+/// is one.
+fn value_of(answer: Option<&Said>) -> Result<Option<Vec<u8>>, Refusal> {
+    match answer {
+        Some(Said::Value(value)) => Ok(value.clone()),
+        Some(Said::Integer(1)) => Ok(Some(Vec::new())),
+        Some(Said::Integer(0)) => Ok(None),
+        other => Err(unexpected(other)),
+    }
 }
 
 /// What a value lives as unless a command says otherwise: for ever.

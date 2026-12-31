@@ -561,7 +561,7 @@ mod tests {
     use oleaph_meta::Assurance;
     use oleaph_meta::keepers::Layouts;
     use oleaph_shard::{Shard, ShardId, SpaceId};
-    use oleaph_storage::{Abort, Deadline, Settling, Stale, TxnId, Version};
+    use oleaph_storage::{Abort, Deadline, Quota, Settling, Stale, TxnId, Version};
     use parking_lot::Mutex;
 
     use super::untold::Untold;
@@ -688,7 +688,7 @@ mod tests {
     fn shared_shards_are_the_shards_they_share() {
         let noted = Arc::new(Noted(Mutex::default(), Untold::new(Err)));
         let (space, shard) = (SpaceId::DEFAULT, ShardId::FIRST);
-        let call = || Call::Latest(Vec::new());
+        let call = || Call::Latest(Vec::new(), Quota::MOST);
         assert_eq!(noted.locate(space, b"k"), Some(ShardId::new(3)));
         let located = noted.located(space, b"k").map(|held| held.id());
         assert_eq!(located, Some(ShardId::new(3)));
