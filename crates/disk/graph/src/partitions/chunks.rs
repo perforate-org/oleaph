@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 #[cfg(feature = "replica")]
 use std::io;
+use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
 #[cfg(feature = "replica")]
 use std::sync::Arc;
@@ -284,24 +285,26 @@ impl Partitions<SharedMemory> {
     /// The chunk of `sheet` from its page `first` on, with its last page;
     /// `None` past its last.
     fn chunk_at(&self, sheet: Sheet, first: u32) -> Option<(Vec<u8>, Mark)> {
-        let memory = self.memory(sheet)?;
-        let pages = u32::try_from(memory.pages()).ok()?;
-        let count = pages.checked_sub(first)?.min(CHUNK_PAGES);
-        if count == 0 {
-            return None;
-        }
-        let bytes = usize::try_from(count).ok()?.checked_mul(PAGE)?;
+        let (head, memory) = self.head_from(Mark::new(sheet, first))?;
+        let bytes = usize::try_from(head.count).ok()?.checked_mul(PAGE)?;
         let mut chunk = Vec::new();
-        sheet.encode(&mut chunk);
-        chunk.extend_from_slice(&pages.to_le_bytes());
-        chunk.extend_from_slice(&first.to_le_bytes());
-        chunk.extend_from_slice(&count.to_le_bytes());
+        head.encode(&mut chunk);
         chunk.reserve_exact(bytes);
-        for page in first..first.checked_add(count)? {
+        for page in first..head.end()? {
             chunk.extend_from_slice(&memory.glance(usize::try_from(page).ok()?)?);
         }
-        let last = first.checked_add(count)?.checked_sub(1)?;
+        let last = head.end()?.checked_sub(1)?;
         Some((chunk, Mark::new(sheet, last)))
+    }
+
+    /// The head of the chunk that starts at `from`, with the memory it is of;
+    /// `None` past the last page of that.
+    pub(crate) fn head_from(&self, from: Mark) -> Option<(Head, &SharedMemory)> {
+        let memory = self.memory(from.sheet)?;
+        let of = u32::try_from(memory.pages()).ok()?;
+        let left = NonZeroU32::new(of.checked_sub(from.page)?)?;
+        let count = left.get().min(CHUNK_PAGES);
+        Some((Head { from, of, count }, memory))
     }
 
     /// Writes the pages of `chunk`, as [`Self::chunk_after`] cut it at the
@@ -464,6 +467,63 @@ impl Partitions<SharedMemory> {
     }
 }
 
+/// What a chunk of a tract's pages begins with: which it carries.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Head {
+    /// The first page it carries.
+    from: Mark,
+    /// How many pages the memory has.
+    of: u32,
+    /// How many it carries.
+    count: u32,
+}
+
+impl Head {
+    /// Appends `first vgp u32 | last vgp u32 | layer u8 | pages u32 | first u32 | count u32`.
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+        self.from.sheet.encode(out);
+        for number in [self.of, self.from.page, self.count] {
+            out.extend_from_slice(&number.to_le_bytes());
+        }
+    }
+
+    /// Reads what [`Self::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the input is none, or it carries no page, or one the memory has
+    /// not.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let sheet = Sheet::decode(reader)?;
+        let of = reader.read::<u32>()?;
+        let from = Mark::new(sheet, reader.read()?);
+        let count = reader.read()?;
+        let head = Self { from, of, count };
+        let end = head.end().ok_or(DecodeError::Invalid)?;
+        if count == 0 || end > of || of.checked_rem(PAGES_PER_GROWTH) != Some(0) {
+            return Err(DecodeError::Invalid);
+        }
+        Ok(head)
+    }
+
+    /// The page past the last it carries.
+    const fn end(self) -> Option<u32> {
+        self.from.page.checked_add(self.count)
+    }
+
+    /// The first page it carries.
+    #[cfg(feature = "replica")]
+    pub(crate) const fn from(self) -> Mark {
+        self.from
+    }
+
+    /// How many it carries.
+    #[cfg(feature = "replica")]
+    pub(crate) const fn count(self) -> u32 {
+        self.count
+    }
+}
+
 /// A chunk of a tract's pages, as [`Partitions::chunk_after`] cuts it.
 pub(crate) struct Pages<'c> {
     sheet: Sheet,
@@ -479,24 +539,18 @@ impl<'c> Pages<'c> {
     /// Reads `chunk`, whole.
     pub(crate) fn read(chunk: &'c [u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(chunk);
-        let sheet = Sheet::decode(&mut reader)?;
-        let of = reader.read::<u32>()?;
-        let first = reader.read::<u32>()?;
-        let count = reader.read::<u32>()?;
-        let end = first.checked_add(count).ok_or(DecodeError::Invalid)?;
-        if count == 0 || end > of || of.checked_rem(PAGES_PER_GROWTH) != Some(0) {
-            return Err(DecodeError::Invalid);
-        }
-        let bytes = usize::try_from(count)
+        let head = Head::decode(&mut reader)?;
+        let end = head.end().ok_or(DecodeError::Invalid)?;
+        let bytes = usize::try_from(head.count)
             .ok()
             .and_then(|count| count.checked_mul(PAGE))
             .ok_or(DecodeError::Invalid)?;
         let bytes = reader.take(bytes)?;
         reader.finish()?;
         Ok(Self {
-            sheet,
-            of,
-            first,
+            sheet: head.from.sheet,
+            of: head.of,
+            first: head.from.page,
             end,
             bytes,
         })
@@ -506,12 +560,6 @@ impl<'c> Pages<'c> {
     #[cfg(feature = "replica")]
     pub(crate) const fn from(&self) -> Mark {
         Mark::new(self.sheet, self.first)
-    }
-
-    /// How many pages its memory has.
-    #[cfg(feature = "replica")]
-    pub(crate) const fn of(&self) -> u32 {
-        self.of
     }
 
     /// Its pages, in order, with their numbers.

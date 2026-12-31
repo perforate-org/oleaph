@@ -368,6 +368,18 @@ impl<M: Keys> ShardStateOn<M> {
         Ok(state)
     }
 
+    /// The state of `head`, as [`ShardStateOn::head`] wrote it, over `keys`,
+    /// which hold its keys, with the graph `graph`.
+    ///
+    /// # Errors
+    ///
+    /// When the head does not decode.
+    pub fn beside(keys: M, head: &[u8], graph: Partitions) -> Result<Self, DecodeError> {
+        let mut state = Self::reopen(&mut Reader::new(head), keys)?;
+        state.hold_graph(graph);
+        Ok(state)
+    }
+
     /// The chunks of its graph's pages, those [`ShardState::chunks_after`]
     /// cuts after the keys.
     pub fn pages(&self) -> impl Iterator<Item = Vec<u8>> + '_ {
