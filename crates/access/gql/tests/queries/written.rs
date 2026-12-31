@@ -194,6 +194,15 @@ const ANSWERS: &[(&str, &str)] = &[
         "MATCH ALL SHORTEST (a:Admin)-[e:KNOWS]->*(b {name: 'Dan'}) RETURN e",
         "[KNOWS(Ada Cyd) KNOWS(Cyd Dan)]",
     ),
+    // An edge that is not repeated is no list.
+    (
+        "MATCH ANY SHORTEST (a:Admin)-[e:KNOWS]->(b {name: 'Cyd'}) RETURN e",
+        "KNOWS(Ada Cyd)",
+    ),
+    (
+        "MATCH ANY SHORTEST (a:Admin)((u)-[:KNOWS]->(v))+(b {name: 'Dan'}) RETURN u, v",
+        "[(Ada) (Cyd)], [(Cyd) (Dan)]",
+    ),
     (
         "MATCH ANY SHORTEST (a:Person {name: 'Dan'})-[:KNOWS]->+(b:Admin) RETURN b.name",
         "",
