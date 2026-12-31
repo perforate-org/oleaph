@@ -171,6 +171,7 @@ fn a_pick_has_a_fixed_encoding() {
             &3_u64.to_le_bytes(),
             &2_u64.to_le_bytes(),
             &[0],
+            &(1_u64 << 30).to_le_bytes(),
         ]
         .concat()
     );

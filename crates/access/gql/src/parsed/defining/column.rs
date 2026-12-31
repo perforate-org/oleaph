@@ -185,8 +185,18 @@ pub(super) fn altered(
 ) -> Result<Column, Unmade> {
     let same = column.clone();
     match change {
-        ColumnChange::Type(kind) => Ok(retyped(column, kind, catalog)?.confined(None)),
-        ColumnChange::Domain { name, value_type } => {
+        ColumnChange::Type(kind)
+        | ColumnChange::Work {
+            value_type: kind,
+            domain: None,
+            ..
+        } => Ok(retyped(column, kind, catalog)?.confined(None)),
+        ColumnChange::Domain { name, value_type }
+        | ColumnChange::Work {
+            value_type,
+            domain: Some(name),
+            ..
+        } => {
             let under = confined(name, column.property(), catalog)?;
             Ok(retyped(column, value_type, catalog)?.confined(Some(under)))
         }

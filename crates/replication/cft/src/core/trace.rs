@@ -515,21 +515,39 @@ impl Driven {
         let last = Position::new(first, Term::ZERO);
         self.base = Base::new(last, Some((first, members.clone())));
         self.disk = vec![Entry::new(Term::ZERO, Payload::Change(members))];
-        self.crash();
+        self.crash(first);
         self.recall(recall);
         self.core.sprout(Sprout::Votes);
     }
 
+    /// Stops as `action` of the model says, and starts again as the model's
+    /// replica is `after`: what that knows committed is what its machine
+    /// applied, its disk is what is left, and it recalls the same.
+    fn stop(&mut self, action: &str, after: &Model) {
+        let applied = Index::new(after.commit);
+        match action {
+            "damage" => self.damage(after.disk.len(), after.recall, applied),
+            "wipe" => self.wipe(after),
+            "relapse" => {
+                self.crash(applied);
+                self.recall(after.recall);
+            }
+            // "crash" | "crashApplied"
+            _ => self.crash(applied),
+        }
+    }
+
     /// Its disk loses the log after the first `kept` entries, or all of it
     /// if its snapshot holds that one, and it recalls as `recall` says: the
-    /// model calls one that lost all of it empty.
-    fn damage(&mut self, kept: usize, recall: Recall) {
+    /// model calls one that lost all of it empty. Its machine applied the log
+    /// up to `applied`, as far as it is left.
+    fn damage(&mut self, kept: usize, recall: Recall, applied: Index) {
         self.cut(kept);
         // It starts once, damaged: a loose one in no second incarnation.
         let keeping = self.hard.keeping();
         self.hard = self.hard.damaged();
         self.hard = self.hard.kept(Keeping::Synced, self.hard.recall());
-        self.crash();
+        self.crash(applied);
         self.hard = self.hard.kept(keeping, self.hard.recall());
         self.recall(recall);
     }
@@ -561,15 +579,18 @@ impl Driven {
             .kept(Keeping::Synced, Recall::Empty)
             .incarnated(after.incarnation)
             .dropped(Position::ORIGIN, after.left);
-        self.crash();
+        self.crash(Index::ZERO);
     }
 
-    fn crash(&mut self) {
+    /// Starts again from its disk, with a machine that applied the log up to
+    /// `applied`.
+    fn crash(&mut self, applied: Index) {
         self.unsynced.clear();
         self.pace = Pace::Even;
         let start = self.base.last().index().since(Index::ZERO);
         let tail = self.disk.get(start..).unwrap_or_default().to_vec();
         self.core = Core::recover(self.config.clone(), self.hard, self.base.clone(), tail);
+        self.core.resume(applied);
         // The driver writes the new incarnation before anything else.
         self.hard = self.core.hard();
     }
@@ -928,31 +949,14 @@ fn replay(path: &Path) -> Result<(), Fault> {
                 .get_mut(&replica()?)
                 .unwrap()
                 .seed(voters.clone(), Recall::Whole),
-            "relapse" => {
-                // `progress` calls it `was`; the model's replica recalls it.
-                let who = replica()?;
-                let was = models(step)?[&name(who)].recall;
-                let back = driven.get_mut(&who).unwrap();
-                back.crash();
-                back.recall(was);
-            }
-            "damage" => {
-                // `progress` calls it `cut`; the model's new disk is what is
-                // left.
+            "relapse" | "damage" | "wipe" | "crash" | "crashApplied" => {
                 let who = replica()?;
                 let after = &models(step)?[&name(who)];
-                let (kept, recall) = (after.disk.len(), after.recall);
-                driven.get_mut(&who).unwrap().damage(kept, recall);
-            }
-            "wipe" => {
-                let who = replica()?;
-                let after = &models(step)?[&name(who)];
-                driven.get_mut(&who).unwrap().wipe(after);
+                driven.get_mut(&who).unwrap().stop(action, after);
             }
             "loosen" => driven.get_mut(&replica()?).unwrap().keep(Keeping::Loose),
             "tighten" => driven.get_mut(&replica()?).unwrap().keep(Keeping::Synced),
             "sync" => driven.get_mut(&replica()?).unwrap().sync(),
-            "crash" => driven.get_mut(&replica()?).unwrap().crash(),
             "deliver" => {
                 let (from, to, message) = message(step)?;
                 let reader = driven.get_mut(&to).unwrap();

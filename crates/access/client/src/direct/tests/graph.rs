@@ -77,15 +77,15 @@ fn two(replies: impl IntoIterator<Item = Reply>) -> Scripted {
         shard: Shard::new(
             SpaceId::DEFAULT,
             ShardId::new(id),
-            oleaph_storage::Span::new(start, end).unwrap(),
+            Span::new(start, end).unwrap(),
             Epoch::ZERO,
         ),
         at: Version::new(4),
     };
-    let before = oleaph_storage::End::Before(middle.to_vec());
+    let before = End::Before(middle.to_vec());
     let begins = [
         begun(1, Vec::new(), before),
-        begun(2, middle.to_vec(), oleaph_storage::End::Unbounded),
+        begun(2, middle.to_vec(), End::Unbounded),
     ];
     Scripted {
         second: Some(Vec::leak(middle.to_vec())),

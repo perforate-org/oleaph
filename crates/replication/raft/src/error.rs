@@ -32,7 +32,7 @@ pub enum Error {
     Storage(#[from] oleaph_storage::Error),
     /// The medium the shard's keys are kept in failed: the disk did.
     #[error("the shard's keys could not be read or kept: {0}")]
-    Medium(#[source] PagedError),
+    Medium(#[from] PagedError),
     /// A page the shard's keys are kept in was found damaged since it was
     /// written.
     #[error("a page of the shard's keys does not read as it was written")]

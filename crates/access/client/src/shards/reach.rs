@@ -45,6 +45,15 @@ pub trait Reach: Sync {
     ) -> impl Future<Output = io::Result<Reply>> + Send;
 }
 
+/// Why one node asked gave no reply.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Missed {
+    /// It could not be reached, or its connection broke.
+    Unanswered,
+    /// It did not answer in time.
+    Late,
+}
+
 /// Why a client and a node that is there cannot talk: trying again, or
 /// waiting, changes nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

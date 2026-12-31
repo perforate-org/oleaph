@@ -9,6 +9,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use lara_graph::memory::{GrowFailed, Memory, PAGE_SIZE, Prefetch, prefetch_in};
 
+mod aside;
 mod marks;
 #[cfg(not(feature = "replica"))]
 mod nowhere;
@@ -18,6 +19,7 @@ mod slot;
 #[cfg(feature = "replica")]
 mod swap;
 
+pub(in crate::partitions) use aside::Aside;
 use marks::Era;
 pub(crate) use marks::Marks;
 #[cfg(not(feature = "replica"))]
@@ -67,7 +69,7 @@ type Block = [Page; EACH];
 #[derive(Debug, Clone)]
 pub struct SharedMemory {
     /// The pages, and pages of zeros past the last.
-    blocks: Vec<Arc<Block>>,
+    blocks: Aside<Arc<Block>>,
     /// How many pages there are.
     count: usize,
     /// How many of them were written.
@@ -87,7 +89,7 @@ pub struct SharedMemory {
 impl Default for SharedMemory {
     fn default() -> Self {
         Self {
-            blocks: Vec::new(),
+            blocks: Aside::default(),
             count: 0,
             written: 0,
             marks: Marks::default(),
@@ -243,17 +245,18 @@ impl SharedMemory {
         Ok(cold.len())
     }
 
-    /// Has the pages that hold what they did at `then` be where `slot` tells,
+    /// Has those of `pages` that hold what they did at `then` be where `slot` tells,
     /// by their numbers, that a file has them: a page changed since stays as
     /// it is.
     #[cfg(feature = "replica")]
     pub(crate) fn rest(
         &mut self,
         then: &Marks,
+        pages: Range<usize>,
         slot: impl Fn(usize) -> Option<Slot>,
         resting: Resting,
     ) {
-        for index in 0..self.count {
+        for index in pages.start..pages.end.min(self.count) {
             if !self.marks.is_written(index) || !self.marks.shares(then, index) {
                 continue;
             }

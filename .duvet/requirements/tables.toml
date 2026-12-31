@@ -144,3 +144,11 @@ quote = "Every value of a column of one keeps to its rules, and so does what is 
 [[spec]]
 target = "docs/tables.md#domains"
 quote = "What is there already is held against it: a new rule that some row does not meet is refused."
+
+[[spec]]
+target = "docs/tables.md#changing-a-table-that-is-in-use"
+quote = "With `NOT VALID`, a check or a foreign key binds the rows that are written from then on, and those that are there are not read."
+
+[[spec]]
+target = "docs/tables.md#changing-a-table-that-is-in-use"
+quote = "With `USING INDEX`, a unique index that is there becomes a key of its table, as in `ALTER TABLE task ADD PRIMARY KEY USING INDEX task_id`."

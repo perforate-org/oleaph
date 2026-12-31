@@ -9,7 +9,7 @@ use oleaph_graph::{
 };
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Command, Deadline, Draft, End, KvOp, Members, Scores, Script, Span, Version, WriteBatch,
+    Command, Deadline, Draft, End, KvOp, Members, Quota, Scores, Script, Span, Version, WriteBatch,
 };
 
 use super::Changed;
@@ -39,7 +39,7 @@ fn a_call_that_reads_or_writes_a_changed_key_meets_it() {
         wait: Wait::Applied,
     };
     for call in [
-        Call::Latest(vec![b"k".to_vec()]),
+        Call::Latest(vec![b"k".to_vec()], Quota::MOST),
         Call::Await {
             keys: vec![b"k".to_vec()],
             within: std::time::Duration::ZERO,

@@ -351,3 +351,23 @@ fn rows_that_were_written_go_with_those_that_were_not() {
     ]);
     assert_eq!(teams(&asked), [(10, Some(1)), (11, Some(1)), (13, None)]);
 }
+
+#[test]
+fn a_reference_binds_what_is_written_and_later_all() {
+    let mut asked = people("");
+    asked.changes("INSERT INTO person VALUES (14, 3)");
+    let refer = "ALTER TABLE person ADD CONSTRAINT own FOREIGN KEY (team) REFERENCES team \
+                 ON DELETE CASCADE NOT VALID";
+    asked.does(refer);
+    asked.change_fails("INSERT INTO person VALUES (15, 3)", "by own that");
+    // What names nothing that is there stays, until it is to name another.
+    asked.changes("UPDATE person SET id = 16 WHERE id = 14");
+    asked.change_fails("UPDATE person SET team = 4 WHERE id = 16", "by own that");
+    let all = "ALTER TABLE person VALIDATE CONSTRAINT own";
+    asked.sql_fails(all, GONE);
+    asked.change_fails("INSERT INTO person VALUES (15, 3)", "by own that");
+    asked.changes("INSERT INTO team (id) VALUES (3)");
+    asked.does(all);
+    asked.changes("DELETE FROM team WHERE id = 3");
+    assert!(asked.sql("SELECT id FROM person WHERE team = 3").is_empty());
+}

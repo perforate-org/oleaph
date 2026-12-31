@@ -10,7 +10,7 @@ use std::io;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_storage::{Keys, Members, Order, Score, Scores, View};
+use oleaph_storage::{Keys, Members, Order, Quota, Score, Scores, View};
 
 use super::{Body, MOST_RANKED, Place};
 use crate::remote::put_count;
@@ -52,6 +52,7 @@ pub struct Ranking {
     set: Scores,
     ask: Ask,
     refused: Vec<Vec<u8>>,
+    quota: Quota,
 }
 
 /// What a [`Ranking`] found.
@@ -61,6 +62,8 @@ pub enum Ranked {
     /// A key it refuses holds a value: the name holds something other
     /// than a sorted set.
     Refused(Vec<u8>),
+    /// The names of the window come to so many bytes, more than its quota.
+    TooMuch(u64),
     /// The members of a window, each name and score, in its order.
     Window(Vec<(Vec<u8>, Score)>),
     /// How many members score within the bounds.
@@ -105,7 +108,15 @@ impl Ranking {
             set,
             ask,
             refused: Vec::new(),
+            quota: Quota::MOST,
         }
+    }
+
+    /// Members whose names fit `quota`, or none but how much there is.
+    #[must_use]
+    pub const fn within(mut self, quota: Quota) -> Self {
+        self.quota = quota;
+        self
     }
 
     /// Refuses to read the set while any of `keys` holds a value: they
@@ -173,12 +184,15 @@ impl Ranking {
                     return Ok(Ranked::Window(Vec::new()));
                 };
                 let take = to.saturating_sub(from).saturating_add(1).min(MOST_RANKED);
-                let mut members: Vec<_> = source
-                    .keys(&start, &end, from, take)?
-                    .iter()
-                    .filter_map(|key| self.set.read_ranked(key))
-                    .map(|(score, name)| (name.to_vec(), score))
-                    .collect();
+                let mut members = self.quota.gather();
+                let keys = source.keys(&start, &end, from, take)?;
+                for (score, name) in keys.iter().filter_map(|key| self.set.read_ranked(key)) {
+                    members.add(name.len(), || (name.to_vec(), score));
+                }
+                let bytes = members.bytes();
+                let Ok(mut members) = members.all() else {
+                    return Ok(Ranked::TooMuch(bytes));
+                };
                 if *order == Order::Descending {
                     members.reverse();
                 }
@@ -238,6 +252,7 @@ impl Body for Ranking {
                 put_bytes(out, name)?;
             }
         }
+        out.extend_from_slice(&self.quota.bytes().to_le_bytes());
         Ok(())
     }
 
@@ -262,7 +277,12 @@ impl Body for Ranking {
             ASK_RANK => Ask::Rank(reader.bytes()?.to_vec()),
             other => return Err(DecodeError::Tag(other)),
         };
-        Ok(Self { set, ask, refused })
+        Ok(Self {
+            set,
+            ask,
+            refused,
+            quota: Quota::of(reader.read()?),
+        })
     }
 }
 
@@ -272,6 +292,10 @@ impl Body for Ranked {
             Self::Refused(key) => {
                 out.push(RANKED_REFUSED);
                 put_bytes(out, key)?;
+            }
+            Self::TooMuch(bytes) => {
+                out.push(RANKED_TOO_MUCH);
+                out.extend_from_slice(&bytes.to_le_bytes());
             }
             Self::Window(members) => {
                 out.push(RANKED_WINDOW);
@@ -299,6 +323,7 @@ impl Body for Ranked {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(match reader.read::<u8>()? {
             RANKED_REFUSED => Self::Refused(reader.bytes()?.to_vec()),
+            RANKED_TOO_MUCH => Self::TooMuch(reader.read()?),
             RANKED_WINDOW => {
                 let mut members = Vec::new();
                 for _ in 0..reader.read::<u32>()? {
@@ -487,6 +512,7 @@ const RANKED_WINDOW: u8 = 2;
 const RANKED_COUNT: u8 = 3;
 const RANKED_UNRANKED: u8 = 4;
 const RANKED_RANK: u8 = 5;
+const RANKED_TOO_MUCH: u8 = 6;
 
 fn put_bound(out: &mut Vec<u8>, bound: Bound<Score>) {
     let (tag, score) = match bound {

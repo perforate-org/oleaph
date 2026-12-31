@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use lara_graph::{Direction, EdgeLabel};
 use oleaph_graph::{
-    Applied, Change, Ends, GlobalVertexId, PAGE, Partitions, Roots, Stored, Swap, Tract, Vgp,
+    Applied, Change, Checkpointed, Ends, GlobalVertexId, PAGE, Partitions, Roots, Stored, Swap,
+    Tract, Vgp,
 };
 use proptest::prelude::*;
 
@@ -80,6 +81,17 @@ fn graph() -> (Partitions, Vec<GlobalVertexId>) {
     (graph, vertices)
 }
 
+/// Has `graph` be found in the files of `checkpoint`, three pages at a time:
+/// in how many steps.
+fn rest_in_steps(checkpoint: &mut Checkpointed, graph: &mut Partitions) -> u64 {
+    let mut steps = 1;
+    while checkpoint.rest_some(graph, 3).unwrap().is_continue() {
+        steps += 1;
+        assert!(steps < 100_000, "it never ends");
+    }
+    steps
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
@@ -130,7 +142,7 @@ proptest! {
                     }
                 }
                 Step::Freeze => {
-                    let freezing = stored.freeze(&paged).unwrap();
+                    let freezing = stored.freeze(&paged);
                     prop_assert_eq!(freezing.is_some(), frozen.is_none());
                     if let Some(freezing) = freezing {
                         frozen = Some((freezing, paged.clone(), kept.clone()));
@@ -140,14 +152,16 @@ proptest! {
                     if let Some((freezing, mut image, then)) = frozen.take() {
                         stored.stage(freezing.write().unwrap()).unwrap();
                         stored.settle().unwrap();
-                        stored.rest_alone(&mut image).unwrap();
+                        stored.resting().rest_alone(&mut image).unwrap();
                         prop_assert!(newest.0 == newest.1, "the last one is as it was");
                         newest = (image, then);
                     }
                     if let Some(merging) = stored.merging() {
                         stored.install_merge(merging.write().unwrap()).unwrap();
                     }
-                    stored.rest(&mut paged).unwrap();
+                    // A few pages at a time, while the graph goes on.
+                    let mut resting = stored.resting();
+                    let _steps = rest_in_steps(&mut resting, &mut paged);
                 }
             }
         }
@@ -189,19 +203,19 @@ fn a_graph_stays_in_memory_while_no_checkpoint_is_known_to_have_it() {
     let mut stored = Stored::open(dir.path()).unwrap();
     let (mut graph, vertices) = graph();
     let whole = graph.resident();
-    let freezing = stored.freeze(&graph).unwrap().unwrap();
-    stored.rest_alone(&mut graph).unwrap();
+    let freezing = stored.freeze(&graph).unwrap();
+    stored.resting().rest_alone(&mut graph).unwrap();
     assert_eq!(graph.resident(), whole, "no file has it yet");
     let ends = Ends::new(vertices[0], FOLLOWS, vertices[1]);
     let _linked = graph.apply(&Change::AddEdge(ends)).unwrap();
-    assert!(
-        stored.freeze(&graph).unwrap().is_none(),
-        "another is on its way"
-    );
+    let kept = graph.clone();
+    assert!(stored.freeze(&graph).is_none(), "another is on its way");
     stored.stage(freezing.write().unwrap()).unwrap();
     stored.settle().unwrap();
-    stored.rest_alone(&mut graph).unwrap();
-    assert_eq!(graph.resident(), whole, "it is not what was written");
+    stored.resting().rest_alone(&mut graph).unwrap();
+    let changed = graph.resident();
+    assert!(changed > 0 && changed < whole, "but what was not written");
+    assert!(graph == kept, "as it went on");
 }
 
 #[test]
@@ -212,13 +226,16 @@ fn a_graph_takes_no_memory_for_what_its_checkpoint_has() {
     let mut stored = Stored::open(files.path()).unwrap();
     let (mut graph, _) = graph();
     let whole = graph.resident();
-    let freezing = stored.freeze(&graph).unwrap().unwrap();
+    let freezing = stored.freeze(&graph).unwrap();
     let mut image = graph.clone();
     stored.stage(freezing.write().unwrap()).unwrap();
     stored.settle().unwrap();
-    stored.rest(&mut graph).unwrap();
+    let mut resting = stored.resting();
+    let steps = rest_in_steps(&mut resting, &mut graph);
+    let page = u64::try_from(PAGE).unwrap();
+    assert!(steps * 3 * page >= whole, "a few pages at a time");
     assert_eq!(graph.resident(), whole, "it stays in memory too");
-    stored.rest_alone(&mut image).unwrap();
+    stored.resting().rest_alone(&mut image).unwrap();
     let opened = image.resident();
     assert!(opened * 4 <= whole, "no more than it opens with");
     for _ in 0..2 {

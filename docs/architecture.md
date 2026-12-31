@@ -161,5 +161,6 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 
 `crates/search` holds the [search](search.md) index, its models, and what follows a table of
 [PostgreSQL](search-engine.md#from-postgresql). `crates/host` holds what a process needs: threads,
-metrics, outgoing HTTP, [HTTPS](https.md) for clients, and the console that a node shows its
+metrics, outgoing HTTP, [HTTPS](https.md) for clients, the format that
+[logs are sent on](apps.md#send-the-logs-elsewhere) in, and the console that a node shows its
 operators in a browser.

@@ -10,8 +10,8 @@ use oleaph_client::{Error, Indexed, Indexing, Page, Ranked, Ranking, Shards, Wat
 use oleaph_resp::{Keyspace, Local};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Abort, Allowance, Answer, Call, Deadline, Ends, Kept, KeyValue, Lifetime, Lives, Op, Script,
-    Session, Span, Version, When, WriteBatch,
+    Abort, Allowance, Answer, Call, Deadline, Ends, Kept, KeyValue, Lifetime, Lives, Op, Quota,
+    Script, Session, Span, Version, When, WriteBatch,
 };
 use parking_lot::{Mutex, MutexGuard};
 use tokio::sync::Notify;
@@ -339,27 +339,28 @@ impl<S: Shards + Send + 'static> Area<S> {
 }
 
 impl<S: Shards + Send + 'static> Keyspace for Area<S> {
-    async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        self.local(&[key], |local| at_once(local.get(key)))
-    }
-
-    async fn get_all(&self, keys: &[Vec<u8>]) -> Result<Vec<Option<Vec<u8>>>, Error> {
-        self.local(&ahead(keys), |local| at_once(local.get_all(keys)))
+    async fn get_all(&self, keys: &[Vec<u8>], quota: Quota) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        self.local(&ahead(keys), |local| at_once(local.get_all(keys, quota)))
     }
 
     async fn write(&self, batch: WriteBatch) -> Result<(), Error> {
         self.on(&[], |_, _| Ok(((), batch)))
     }
 
-    async fn run(&self, script: Script) -> Result<Vec<Answer>, Error> {
-        self.script(&script, None)
+    async fn run(&self, script: Script, quota: Quota) -> Result<Vec<Answer>, Error> {
+        self.script(&script.within(quota), None)
     }
 
-    async fn run_watching(&self, script: Script, watched: Watched) -> Result<Vec<Answer>, Error> {
-        self.script(&script, Some(&watched))
+    async fn run_watching(
+        &self,
+        script: Script,
+        watched: Watched,
+        quota: Quota,
+    ) -> Result<Vec<Answer>, Error> {
+        self.script(&script.within(quota), Some(&watched))
     }
 
-    async fn watch(&self, keys: &[Vec<u8>]) -> Result<Watched, Error> {
+    async fn watch(&self, keys: &[Vec<u8>], _quota: Quota) -> Result<Watched, Error> {
         let at = Version::new(self.shared.state.lock().written.last);
         Ok(Watched::new(ShardId::FIRST, at, keys.iter().cloned()))
     }
@@ -380,18 +381,20 @@ impl<S: Shards + Send + 'static> Keyspace for Area<S> {
         page
     }
 
-    async fn range(&self, span: &Span) -> Result<Vec<KeyValue>, Error> {
-        self.local(&[], |local| at_once(local.range(span)))
+    async fn range(&self, span: &Span, quota: Quota) -> Result<Vec<KeyValue>, Error> {
+        self.local(&[], |local| at_once(local.range(span, quota)))
     }
 
-    async fn rank(&self, ranking: &Ranking) -> Result<Ranked, Error> {
+    async fn rank(&self, ranking: &Ranking, quota: Quota) -> Result<Ranked, Error> {
         let named = ranking.named();
-        self.local(&ahead(&named), |local| at_once(local.rank(ranking)))
+        self.local(&ahead(&named), |local| at_once(local.rank(ranking, quota)))
     }
 
-    async fn index(&self, indexing: &Indexing) -> Result<Indexed, Error> {
+    async fn index(&self, indexing: &Indexing, quota: Quota) -> Result<Indexed, Error> {
         let named = indexing.named();
-        self.local(&ahead(&named), |local| at_once(local.index(indexing)))
+        self.local(&ahead(&named), |local| {
+            at_once(local.index(indexing, quota))
+        })
     }
 
     async fn call(&self, call: Call) -> Result<Vec<u8>, Error> {

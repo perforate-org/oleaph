@@ -252,13 +252,12 @@ impl Core {
         let hard = hard.restarted();
         let disk = Disk::new(log.last_index());
         let waits = Waits::new(config.seed());
-        let members = Members::none();
         let commit = log.start();
         let mut core = Self {
             config,
             hard,
             log,
-            members,
+            members: Members::none(),
             changed: Index::ZERO,
             disk,
             tightening: None,
@@ -274,6 +273,15 @@ impl Core {
         core.rebase();
         core.wait();
         core
+    }
+
+    /// Learns, as [`Core::recover`] started it, that its machine applied the
+    /// log up to `applied` before it stopped: those entries committed, as
+    /// far as its disk still holds them. A leader that did not know so would
+    /// put no snapshot in place of what only its machine holds, and commit
+    /// nothing if the others wait for that snapshot.
+    pub fn resume(&mut self, applied: Index) {
+        self.commit_to(applied.min(self.log.last_index()));
     }
 
     /// Starts it, as [`Core::recover`] did from a disk that held nothing

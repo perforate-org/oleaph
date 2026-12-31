@@ -58,8 +58,8 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
 - `CREATE TABLE`, `CREATE INDEX` and other declarations can be part of a transaction, and roll back
   with it. On a table with about 60,000 rows or more, send them alone.
 - `ALTER TABLE` takes several changes separated by commas, all or none. `ALTER COLUMN` changes a
-  type, `NOT NULL` or `DEFAULT`; `USING` takes a plain cast, such as `age::text`. Changing a type,
-  or several things in one statement, does not work from about 60,000 rows on.
+  type, `NOT NULL` or `DEFAULT`, and `USING` works its values out of the row, as in `USING age * 2`.
+  Changing a type, or several things in one statement, does not work from about 60,000 rows on.
 
 ## Types and functions
 
@@ -190,7 +190,8 @@ COMMIT;
 ## Cursors
 
 `DECLARE`, `FETCH`, `MOVE` and `CLOSE` work, with `SCROLL` and `WITH HOLD`, and so do the named
-cursors of psycopg. All rows are read when the cursor is declared. `BINARY` ones are refused.
+cursors of psycopg. All rows are read when the cursor is declared, and
+[count as memory](protection.md#memory-for-requests) until it is closed. `BINARY` ones are refused.
 
 ## LISTEN and NOTIFY
 

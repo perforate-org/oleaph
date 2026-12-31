@@ -38,11 +38,12 @@ use self::locks::Locks;
 pub use self::medium::InMemory;
 pub use self::medium::{
     Adopted, AnyMedium, AnyRange, Budget, Checkpoints, Depth, Earlier, Fielded, FieldedRange,
-    Footprint, Forgotten, Freezing, Gathered, Gathering, Gathers, History, Housing, Keeping,
-    KeyLeaf, Keys, Laid, Lanes, Layering, Medium, Memory, MemoryRange, Mend, Mending, Merged,
-    Merging, Older, Paged, PagedCheckpoint, PagedError, PagedRange, Past, Record, Refresh,
-    Refreshed, Restrata, Room, Shelf, Shelved, Shelving, StateLeaves, Stock, Strata, StrataRange,
-    Stratified, Sure, Swept, Unshown, Versions, Written,
+    Folded, Folding, Footprint, Forgotten, Freezing, Gathered, Gathering, Gathers, History,
+    Housing, Keeping, KeyLeaf, Keys, Laid, Lanes, Layering, Medium, Memory, MemoryRange, Mend,
+    Mending, Merged, Merging, Named, Naming, Older, Outgrown, Paged, PagedCheckpoint, PagedError,
+    PagedRange, Parted, Parting, Past, Record, Refresh, Refreshed, Restrata, Room, Shelf, Shelved,
+    Shelving, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Trailing, Unlisted,
+    Unshown, Versions, Written,
 };
 use self::medium::{Due, Forgetting};
 pub use self::noted::Noted;
@@ -985,7 +986,7 @@ impl<M: Keys> KvStateOn<M> {
             procedures: self.procedures.split_off(at, moved),
             transit: self.transit.split_off(at),
             held: None,
-            due: self.due.split_off(at),
+            due: self.due.halved(),
         })
     }
 
@@ -1498,6 +1499,13 @@ impl<M: Keys> KvStateOn<M> {
         self.all_versions().map(|record| record.map(|(key, _)| key))
     }
 
+    /// How many keys it keeps versions of, removed ones included, as
+    /// [`Self::keys`] lists them, but without a look at any.
+    #[must_use]
+    pub fn count(&self) -> u64 {
+        self.keys.count()
+    }
+
     /// How many keys have a value at the newest version.
     ///
     /// # Errors
@@ -1797,7 +1805,8 @@ impl<M: Keys> KvStateOn<M> {
     }
 
     /// Has the store hold what `refreshed` put into it: the keys as they were
-    /// when the refresh began; see [`Medium::adopt`].
+    /// when the refresh began, once it noted what changed since; see
+    /// [`Medium::adopt`].
     ///
     /// # Errors
     ///

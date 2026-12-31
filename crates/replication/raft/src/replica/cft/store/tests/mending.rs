@@ -16,6 +16,7 @@ use super::{Posts, Test, holds, id, leader, member, open, open_as, settings};
 use crate::error::Error;
 use crate::replica::Stop;
 use crate::replica::cft::store::{Notice, Store};
+use crate::types::Recall;
 use crate::types::testing::peer;
 
 /// Three stores, each on a disk of its own, that hold [`ShardId::META`] and
@@ -49,6 +50,18 @@ impl Cluster {
     fn home(&self, node: u64, shard: ShardId) -> PathBuf {
         let shards = self.root.path().join(node.to_string()).join("shards");
         shards.join(shard.get().to_string())
+    }
+
+    /// Leaves the disk of `node`, which is stopped, as it was before the
+    /// split that made [`RIGHT`] was applied.
+    fn unsplit(&self, node: u64) {
+        let root = self.root.path().join(node.to_string());
+        for held in ["shards", "seeds", "ran"] {
+            let held = root.join(held).join(RIGHT.get().to_string());
+            if held.exists() {
+                fs::remove_dir_all(held).unwrap();
+            }
+        }
     }
 
     fn stop(&mut self, node: u64) {
@@ -91,13 +104,13 @@ impl Cluster {
         })
     }
 
-    /// Whether [`ShardId::FIRST`] has a leader within seconds.
-    async fn is_led(&self) -> bool {
+    /// Whether `shard` has a leader within seconds.
+    async fn is_led(&self, shard: ShardId) -> bool {
         for _ in 0..500 {
             let mut held = self
                 .stores
                 .iter()
-                .filter_map(|store| store.inbox().replica(ShardId::FIRST));
+                .filter_map(|store| store.inbox().replica(shard));
             if held.any(|replica| replica.route() == Route::Here) {
                 return true;
             }
@@ -169,7 +182,10 @@ fn nothing_written_is_lost_as(seed: u64, lose: impl FnOnce(&Cluster)) {
         cluster.stop(1);
         cluster.start(3);
         cluster.start(2);
-        assert!(!cluster.is_led().await, "nobody knows what was written");
+        assert!(
+            !cluster.is_led(ShardId::FIRST).await,
+            "nobody knows what was written"
+        );
         cluster.start(1);
         assert_eq!(
             cluster.keys_with("k4").await,
@@ -361,7 +377,7 @@ fn a_shard_that_lost_most_of_its_disks_goes_on_once_its_operator_gives_them_up()
         for node in [1, 2, 3] {
             cluster.start(node);
         }
-        assert!(!cluster.is_led().await, "most disks are gone");
+        assert!(!cluster.is_led(ShardId::FIRST).await, "most disks are gone");
         for node in [2, 3] {
             let store = cluster.store(node);
             store.forfeit(ShardId::FIRST).unwrap();
@@ -380,5 +396,81 @@ fn a_shard_that_lost_most_of_its_disks_goes_on_once_its_operator_gives_them_up()
         }
         cluster.stop(1);
         assert_eq!(cluster.keys_with("k3").await.len(), 4, "all is well");
+    });
+}
+
+/// The shard that [`split`] makes.
+const RIGHT: ShardId = ShardId::new(7);
+
+/// Has [`ShardId::FIRST`] split off [`RIGHT`] at `m`.
+async fn split(cluster: &Cluster) {
+    cluster.write(&["a", "z"]).await;
+    let leads = leader(&cluster.stores, ShardId::FIRST).await;
+    let _halves = leads.split(b"m", RIGHT).await.unwrap();
+}
+
+/// A node that restarts applies the split of a shard again. Its replica of
+/// the new shard, which ran before and is gone from its disk as `lose` says,
+/// is not taken for one that the split just made: it may have voted.
+fn a_half_that_ran_is_not_new(seed: u64, lose: impl FnOnce(PathBuf)) {
+    SimRuntime::with_seed(seed).block_on(async {
+        let mut cluster = Cluster::founded().await;
+        split(&cluster).await;
+        for store in &cluster.stores {
+            holds(store, RIGHT).await;
+        }
+        for node in 1..=3 {
+            cluster.stop(node);
+        }
+        lose(cluster.home(2, RIGHT));
+        cluster.start(1);
+        cluster.start(2);
+        assert!(cluster.is_led(ShardId::FIRST).await, "it lost nothing");
+        assert!(!cluster.is_led(RIGHT).await, "the third may know more");
+        cluster.start(3);
+        assert!(cluster.is_led(RIGHT).await, "two hold all there is");
+        for store in cluster.stores {
+            store.shutdown().unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_half_whose_log_is_gone_is_not_taken_for_a_new_one() {
+    a_half_that_ran_is_not_new(20, |home| {
+        fs::remove_dir_all(home.join("log")).unwrap();
+    });
+}
+
+#[test]
+fn a_half_whose_home_is_gone_is_not_taken_for_a_new_one() {
+    a_half_that_ran_is_not_new(21, |home| fs::remove_dir_all(home).unwrap());
+}
+
+/// All nodes lose their power once a split committed, before the shard that it
+/// makes ran anywhere: nobody lost anything of it, and it starts.
+#[test]
+fn a_half_that_ran_nowhere_before_all_stopped_starts() {
+    SimRuntime::with_seed(22).block_on(async {
+        let mut cluster = Cluster::founded().await;
+        split(&cluster).await;
+        for store in cluster.stores.drain(..) {
+            store.crash().unwrap();
+        }
+        cluster.posts.0.lock().inboxes.clear();
+        for node in 1..=3 {
+            cluster.unsplit(node);
+        }
+        for node in 1..=3 {
+            cluster.start(node);
+        }
+        let leads = leader(&cluster.stores, RIGHT).await;
+        let _index = leads.write(WriteBatch::new().put("y", "y")).await.unwrap();
+        for store in cluster.stores {
+            holds(&store, RIGHT).await;
+            let recall = store.inbox().replica(RIGHT).unwrap().recall();
+            assert_eq!(recall, Recall::Whole, "n{}", store.id());
+            store.shutdown().unwrap();
+        }
     });
 }
