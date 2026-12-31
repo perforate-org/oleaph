@@ -43,6 +43,9 @@ PostgreSQL clients share 512 MiB for that; change it with `--unanswered <MiB>`.
   room fails with `53200` over PostgreSQL and `503` over HTTP, and the others go on. What a node
   works out for the queries of other nodes has 512 MiB of its own, and one space takes at most half
   of it.
+- **To read a query takes memory as well**: 512 bytes for each word and sign, and 12 KiB more for
+  each query within it. One that finds no room for that is refused in the same way, before it is
+  read. An `INSERT` of a hundred thousand values fits; send more in several, or with `COPY`.
 - **A request has to keep coming.** It may stop for 60 seconds, and what comes buys time at the pace
   of 4 KiB a second. One that comes more slowly than that is given up, with `408` over HTTP. Between
   requests a Redis or PostgreSQL client may say nothing for as long as it likes.

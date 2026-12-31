@@ -85,6 +85,15 @@ impl<'shards, S: Shards> Access<'shards, S> {
         self.room.another()
     }
 
+    /// What `text` says, which takes its memory apart from what comes of it.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`].
+    pub(super) fn parsed(&self, text: &Text) -> Result<Parsed, Unfit> {
+        Parsed::in_room(text, &self.room())
+    }
+
     /// The same, asked of the part of the graph that is in `part` alone.
     pub(super) fn within(&self, part: Option<&SubGraph>) -> Self {
         self.of(self.asking.within(part))

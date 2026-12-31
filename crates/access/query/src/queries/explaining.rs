@@ -52,7 +52,10 @@ pub(super) async fn explain<S: Shards>(
     (explaining, parameters): (&Explaining, &BTreeMap<String, Value>),
 ) -> Result<Answer, Unanswered> {
     let reader = principal(explaining.of()).map_err(Ungranted::from)?;
-    let query = explaining.query().map(Parsed::of).transpose()?;
+    let query = explaining
+        .query()
+        .map(|text| access.parsed(text))
+        .transpose()?;
     for _ in 0..TRIES {
         let told = async {
             // It looks at the graph itself, not at what tables say of it.

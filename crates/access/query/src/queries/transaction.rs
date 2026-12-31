@@ -140,7 +140,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         counted: &Counted,
     ) -> Result<Answer, Unanswered> {
         let so_far = self.so_far.take().ok_or(Unanswered::Undone)?;
-        let parsed = match Parsed::of(&text) {
+        let parsed = match self.access.parsed(&text) {
             Err(
                 Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_) | Unfit::Explaining(_),
             ) if !self.access.is_trusted() => {
@@ -259,7 +259,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let (written, own, counts) = self.owned(so_far).await?;
-        let shape = Parsed::of(&derived.query())?.shape(own.latest())?;
+        let shape = self.access.parsed(&derived.query())?.shape(own.latest())?;
         let steps = derived.steps(&shape, own.latest());
         let steps = steps.map_err(Unfit::from)?;
         let is_made = !steps.is_empty();
@@ -563,7 +563,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         text: &Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Explained, Unanswered> {
-        let parsed = Parsed::of(text)?;
+        let parsed = self.access.parsed(text)?;
         if let Some(own) = self.own() {
             let parameters = &*parsed.timed(parameters, || self.now);
             // How it is answered is the same whatever is granted.

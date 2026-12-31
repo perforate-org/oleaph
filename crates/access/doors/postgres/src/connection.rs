@@ -12,7 +12,7 @@ mod settings;
 mod temporary;
 mod weight;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -36,7 +36,7 @@ use self::listen::{Listens, Word};
 use self::portal::{Outcome, Portal, Turned};
 use self::prepared::{Asked, Data, Prepared};
 use self::settings::{Heard, Presence, Settings};
-use self::weight::{keep, of_answer};
+use self::weight::{Statements, keep, of_answer};
 use crate::cancel::Entry;
 use crate::frame::{Formats, Kept, Message};
 use crate::guests::Rights;
@@ -251,8 +251,8 @@ impl<'a, S: Shards> Connection<'a, S> {
 
     /// Runs every statement of `text`, one after another.
     async fn simple(&mut self, text: &str, replies: &mut Replies) -> Result<(), Refusal> {
-        let statements = leaph_sql::split(text)?;
-        if statements.is_empty() {
+        let statements = Statements::of(text, &self.block.room())?;
+        if statements.len() == 0 {
             replies.empty();
         }
         let company = if statements.len() > 1 {
@@ -260,7 +260,6 @@ impl<'a, S: Shards> Connection<'a, S> {
         } else {
             Company::Alone
         };
-        let statements = statements.into_iter().map(str::to_owned).collect();
         self.each(statements, company, replies).await
     }
 
@@ -268,15 +267,15 @@ impl<'a, S: Shards> Connection<'a, S> {
     /// client send rows.
     async fn each(
         &mut self,
-        mut statements: VecDeque<String>,
+        mut statements: Statements,
         company: Company,
         replies: &mut Replies,
     ) -> Result<(), Refusal> {
-        while let Some(statement) = statements.pop_front() {
+        while let Some(statement) = statements.next() {
             let prepared = self.prepare(&statement, &[]).await?;
             let values = prepared.read(&[], &Formats::TEXT, None)?;
             if let Some(copying) = prepared.copying() {
-                let rest = Then::Statements(std::mem::take(&mut statements));
+                let rest = Then::Statements(statements);
                 let rest = self.copy(copying, (company, rest), replies).await?;
                 match rest {
                     Some(Then::Statements(rest)) => statements = rest,

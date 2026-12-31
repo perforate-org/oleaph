@@ -77,7 +77,7 @@ pub use leaph_gql_eval::store::{NotStored, store};
 pub use leaph_sql::Heeded as CheckedAt;
 pub use leaph_sql::Verb;
 pub use leaph_sql::catalog::{ColumnType, Namespace, SystemTable};
-pub use oleaph_shares::Room;
+pub use oleaph_shares::{Lease, Room};
 pub use parsed::defining::derived::Derived;
 pub use parsed::defining::likened::Likened;
 pub use parsed::defining::refreshed::Refill;

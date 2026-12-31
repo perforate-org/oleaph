@@ -36,6 +36,7 @@ c014539ae3f33348 crates/access/doors/postgres/src/serve/tests/crowded.rs a_chang
 e98274d72fd238c4 crates/access/doors/postgres/src/serve/tests/crowded.rs a_client_has_as_many_rows_waiting_as_there_is_room_for
 75aa2a3cc6b14154 crates/access/doors/postgres/src/serve/tests/crowded.rs a_client_keeps_as_many_statements_as_there_is_room_for
 528948dded6ff978 crates/access/doors/postgres/src/serve/tests/crowded.rs a_client_that_sends_more_than_there_is_room_for_is_told_and_left
+6b7c242a32b4281f crates/access/doors/postgres/src/serve/tests/crowded.rs a_statement_that_there_is_no_room_to_read_is_refused
 d832b217e3b1adb1 crates/access/doors/postgres/src/serve/tests/crowded.rs what_a_query_holds_while_it_runs_finds_room_or_it_fails
 5e3bd52c0bfc4e30 crates/access/doors/postgres/src/serve/tests/crowded.rs what_temporary_tables_hold_finds_room_or_is_not_added
 0a5c86b1a2143340 crates/access/doors/postgres/src/serve/tests/guarded.rs a_certificate_is_renewed_as_it_runs
@@ -302,12 +303,12 @@ d8495d17dde4ebca crates/host/edge/src/tests/clients.rs a_request_is_told_alike_i
 b783a63c6174adcd crates/host/edge/src/tests/clients.rs a_request_that_a_proxy_passes_on_is_of_whom_it_says
 8db1ef678945ad56 crates/host/edge/src/tests/clients.rs each_request_goes_on_record_and_says_whom_it_comes_from
 162198e28da65166 crates/host/edge/src/tests/clients.rs whoever_comes_without_tls_is_sent_to_the_edge
-3958c941607ca1c7 crates/host/telemetry/otlp/src/record.rs a_line_and_what_its_call_came_to_are_records_of_the_app
 ebbd809533327f9a crates/host/publish/src/tests.rs a_pull_request_s_job_puts_an_app_of_its_own_and_removes_it
 bc97c22911df0460 crates/host/publish/src/tests/files.rs the_entrance_takes_no_file_that_is_not_what_it_says
 617cdd42d46046fa crates/host/shares/src/lib.rs one_may_hold_as_much_as_it_leaves
 e26e774d38e954e3 crates/host/shares/src/lib.rs whoever_holds_much_leaves_as_much_again
 04e83eb000655965 crates/host/shares/src/room.rs one_takes_half_a_gibibyte_at_most
+3958c941607ca1c7 crates/host/telemetry/otlp/src/record.rs a_line_and_what_its_call_came_to_are_records_of_the_app
 4dd0b666c6d8bffb crates/host/turns/src/line/tests.rs a_crowd_at_one_does_not_keep_another_waiting
 70ffda270806edff crates/host/turns/src/line/tests.rs a_crowd_from_one_place_does_not_keep_those_from_others_waiting
 5fd79068de342798 crates/host/turns/src/line/tests.rs turns_are_shared_by_how_long_they_took

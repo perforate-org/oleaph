@@ -473,6 +473,8 @@ below are covered so far.
 | One query holds at most 512 MiB, and so does one transaction. | Test: [`one_takes_half_a_gibibyte_at_most`](../crates/host/shares/src/room.rs) |
 | One that finds no room fails with `53200` over PostgreSQL and `503` over HTTP, and the others go on. | Test: [`what_a_query_holds_while_it_runs_finds_room_or_it_fails`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
 | What a node works out for the queries of other nodes has 512 MiB of its own, and one space takes at most half of it. | Test: [`one_space_takes_half_of_what_there_is_for_all_of_them`](../crates/access/client/src/remote/answering/as_of.rs) |
+| **To read a query takes memory as well**: 512 bytes for each word and sign, and 12 KiB more for each query within it. | Test: [`a_statement_that_there_is_no_room_to_read_is_refused`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
+| One that finds no room for that is refused in the same way, before it is read. | Test: [`a_statement_that_there_is_no_room_to_read_is_refused`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
 | It may stop for 60 seconds, and what comes buys time at the pace of 4 KiB a second. | Test: [`only_what_keeps_coming_is_waited_for`](../crates/host/doors/src/load.rs); Test: [`a_guest_that_stops_amid_something_is_let_go`](../crates/host/doors/src/tests.rs) |
 | Between requests a Redis or PostgreSQL client may say nothing for as long as it likes. | Test: [`a_guest_that_stops_amid_something_is_let_go`](../crates/host/doors/src/tests.rs) |
 | **What the head of an HTTP request shows to be in vain is refused without its body** | Test: [`a_body_that_would_be_read_in_vain_is_not_waited_for`](../crates/access/http/src/tests.rs) |

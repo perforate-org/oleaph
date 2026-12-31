@@ -95,6 +95,14 @@ quote = "**What a query holds while it runs counts too**: its rows, what it read
 
 [[spec]]
 target = "docs/protection.md#memory-for-requests"
+quote = "**To read a query takes memory as well**: 512 bytes for each word and sign, and 12 KiB more for each query within it."
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
+quote = "One that finds no room for that is refused in the same way, before it is read."
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
 quote = "One query holds at most 512 MiB, and so does one transaction."
 
 [[spec]]

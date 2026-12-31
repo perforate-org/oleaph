@@ -116,8 +116,17 @@ impl Temporary {
     }
 
     /// What `text` has to do with them, if anything.
-    pub(super) fn look(&self, text: &Text) -> Option<Looked> {
-        Looked::of(text, self.catalog())
+    ///
+    /// # Errors
+    ///
+    /// When there is no room to read it.
+    pub(super) fn look(&self, text: &Text) -> Result<Option<Looked>, Refusal> {
+        Ok(Looked::of(text, self.catalog(), &self.room)?)
+    }
+
+    /// The memory for one thing more that the connection does.
+    pub(super) fn room(&self) -> Room {
+        self.room.another()
     }
 
     /// `text`, where names are looked for among them first.

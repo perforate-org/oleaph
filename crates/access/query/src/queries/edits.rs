@@ -9,8 +9,8 @@ use futures_util::future::{Either, join3, select};
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Changes, Draft, Edit, Named, Parsed, Refused, Staying, Text, Unfit, Unplaced,
-    Value, Writer,
+    Answer, Answered, Changes, Draft, Edit, Named, Refused, Staying, Text, Unfit, Unplaced, Value,
+    Writer,
 };
 use oleaph_grants::Grants;
 use oleaph_graph::GlobalVertexId;
@@ -300,7 +300,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
     ) -> Option<Report> {
         let asked = texts
             .iter()
-            .map(|(text, parameters)| Ok((Parsed::of(text)?, parameters)));
+            .map(|(text, parameters)| Ok((self.access.parsed(text)?, parameters)));
         let asked: Vec<_> = asked.collect::<Result<_, Unfit>>().ok()?;
         let space = errand.space();
         let basis = Basis::now(self.access.shards(), space);

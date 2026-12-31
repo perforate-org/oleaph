@@ -6,7 +6,7 @@ use std::slice::from_ref;
 use oleaph_client::Snapshot;
 use oleaph_gql::{Catalog, Hop, Statement, Way};
 use oleaph_graph::GlobalVertexId;
-use oleaph_query::{Name, Queries, Text, Unanswered, Value};
+use oleaph_query::{Name, Queries, Room, State, Text, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sdk::{Db, Direction, EdgeLabel, NodeId, Property};
 use oleaph_sim::Cluster;
@@ -589,5 +589,33 @@ fn a_change_in_sql_is_counted_for_who_asks() {
             let answer = queries.ask(HERE, text, &none).await.unwrap();
             assert_eq!(answer.count(), count);
         }
+    });
+}
+
+#[test]
+fn a_text_that_there_is_no_room_to_read_is_refused() {
+    SimRuntime::with_seed(90).block_on(async {
+        let cluster = cluster(1).await;
+        let queries = Queries::new(&cluster).in_room(Room::for_most(1 << 18));
+        let none = BTreeMap::new();
+        let text = |count| Text::sql(format!("SELECT {}", vec!["19"; count].join(", ")));
+        let short = queries.ask(HERE, text(3), &none).await.unwrap();
+        assert_eq!(short.rows().len(), 1);
+
+        let refused = |answer: Result<(), Unanswered>| {
+            let state = answer.as_ref().map_err(State::from);
+            assert_eq!(state, Err(State::OutOfMemory), "{answer:?}");
+        };
+        let long = text(1_000);
+        refused(queries.ask(HERE, long.clone(), &none).await.map(drop));
+        refused(queries.read(HERE, long.clone(), &none).await.map(drop));
+        let now = (HERE, Snapshot::now(&cluster, HERE).moment());
+        refused(queries.read_at(now, long.clone(), &none).await.map(drop));
+        refused(queries.explain(HERE, &long, &none).await.map(drop));
+        let several = [(text(3), &none), (long.clone(), &none)];
+        refused(queries.all(HERE, &several).await.map(drop));
+        let mut transaction = queries.begin(HERE);
+        refused(transaction.explain(&long, &none).await.map(drop));
+        refused(transaction.ask(long, &none).await.map(drop));
     });
 }

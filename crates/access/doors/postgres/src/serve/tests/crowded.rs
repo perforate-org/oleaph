@@ -185,6 +185,39 @@ fn a_change_that_is_made_is_told_of_however_little_room_there_is() {
     });
 }
 
+//= docs/protection.md#memory-for-requests
+//# **To read a query takes memory as well**: 512 bytes for each word and
+//# sign, and 12 KiB more for each query within it.
+//= docs/protection.md#memory-for-requests
+//# One that finds no room for that is refused in the same way, before
+//# it is read.
+#[test]
+fn a_statement_that_there_is_no_room_to_read_is_refused() {
+    over(9, async |server| {
+        let (store, load) = megabyte();
+        let mut client = Client::within(server, load).await;
+        let list = |count| {
+            format!(
+                "SELECT count(*) AS a FROM (VALUES (0{})) t",
+                ", 1".repeat(count)
+            )
+        };
+        let counted = "gives [a:20], (1), SELECT 1, idle";
+        assert_eq!(client.sql(&list(100)).await, counted);
+        assert_eq!(client.sql(&list(600)).await, "error 53200, idle");
+        let asks = Asks::default().parse("", &list(601), &[]).sync();
+        assert_eq!(client.told(asks).await, "error 53200, idle");
+        // Neither is it read to tell which tables it is about.
+        let made = client.sql("CREATE TEMP TABLE own (k INT)").await;
+        assert_eq!(made, "CREATE TABLE, idle");
+        assert_eq!(client.sql(&list(602)).await, "error 53200, idle");
+        // So many that say nothing are too many as well.
+        assert_eq!(client.sql(&"; ".repeat(5_000)).await, "error 53200, idle");
+        assert!(left(&store) > 450_000, "nothing of them is kept");
+        assert_eq!(client.sql(&list(101)).await, counted);
+    });
+}
+
 #[test]
 fn rows_of_a_copy_that_find_no_room_are_not_added() {
     over(5, async |server| {

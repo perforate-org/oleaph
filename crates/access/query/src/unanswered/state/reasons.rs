@@ -79,6 +79,7 @@ impl From<&Unfit> for State {
             Unfit::Refused(Refused::Blank(_)) => Self::Unset,
             Unfit::Refused(Refused::Unsupported(_) | Refused::Unlearned(_)) => Self::Unsupported,
             Unfit::Untold(why) => Self::from(why),
+            Unfit::Crowded => Self::OutOfMemory,
             // Those that go by themselves came where they may not.
             Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_) | Unfit::Explaining(_) => {
                 Self::Within
@@ -439,6 +440,7 @@ mod tests {
             (Refused::Unsupported(some()).into(), State::Unsupported),
             (Refused::Unlearned(Vec::new()).into(), State::Unsupported),
             (Unfit::Indexing(Vec::new()), State::Within),
+            (Unfit::Crowded, State::OutOfMemory),
             (Untold::Elsewhere.into(), State::Unsupported),
         ]);
         all([
