@@ -19,7 +19,7 @@ use crate::frame::{Malformed, Reader, Request};
 use crate::grammar::named;
 use crate::keyspace::{Keyspace, Telling};
 use crate::refusal::Refusal;
-use crate::reply::{Reply, Writing};
+use crate::reply::{Reply, Writing, Written};
 
 /// How much a connection reads at once, at most.
 const READ_SIZE: usize = 16 << 10;
@@ -151,12 +151,10 @@ async fn run<K: Keyspace>(
             let (reply, goes_on, load) = one.into_parts();
             after = goes_on;
             let mut writing = Writing::new(reply, connection.protocol());
-            writing.write(PIECE, &mut out);
-            while out.len() >= PIECE {
+            while let Written::Enough = writing.write(PIECE, &mut out) {
                 stream.write_all(&out).await?;
                 out.clear();
                 held.clear();
-                writing.write(PIECE, &mut out);
             }
             held.push(load);
         }
