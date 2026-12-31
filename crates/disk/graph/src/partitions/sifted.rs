@@ -189,6 +189,9 @@ mod tests {
             let both = [between(AGE, 0, last), between(AGE, 4, u32::MAX)];
             assert_eq!(sifted(&both), there(&|age| (4..=last).contains(&age)));
             assert_eq!(sifted(&[between(AGE, 1, 0)]), there(&|_| false));
+            let told = between(AGE, 1, 0).among(value(2), value(last));
+            let untold = there(&|age| !(2..=last).contains(&age));
+            assert_eq!(sifted(&[told]), untold, "nothing is said of these");
             assert_eq!(sifted(&[between(SIZE, 1, 0)]), there(&|_| true));
             let wide = PropertyValue::kept(ValueKind::RawBytes, &[0; 8]).unwrap();
             assert_eq!(sifted(&[Bounds::new(AGE, wide, wide)]), there(&|_| true));

@@ -168,7 +168,10 @@ impl Columns {
             let (low, high) = spans.fold(first, |(low, high), (from, to)| {
                 (low.max(from), high.min(to))
             });
-            Some(Bounds::new(column, fixed.kept(low)?, fixed.kept(high)?))
+            let bounds = Bounds::new(column, fixed.kept(low)?, fixed.kept(high)?);
+            // What compares with nothing is for the condition to refuse.
+            let (least, most) = fixed.ends()?;
+            Some(bounds.among(fixed.kept(least)?, fixed.kept(most)?))
         })
     }
 
@@ -897,6 +900,20 @@ pub(super) mod tests {
         assert_eq!(of(&[(CmpOp::Gt, 40_000)])[0], nothing, "none is as large");
         assert_eq!(of(&[(CmpOp::Lt, -40_000)])[0], nothing, "nor as small");
         assert_eq!(columns.bounds(PropertyId::new(9), &[]).count(), 0);
+    }
+
+    #[test]
+    fn bounds_say_nothing_of_what_compares_with_none() {
+        let columns = Columns(vec![(AGE, Fixed::Float64)]);
+        let kept = |value| {
+            let packed = Fixed::Float64.pack(&Value::Float64(value)).unwrap();
+            Fixed::Float64.kept(packed).unwrap()
+        };
+        let above = [(CmpOp::Gt, Value::Float64(1.0))];
+        let column = columns.of(AGE).next().unwrap();
+        let wanted = Bounds::new(column, kept(1.0_f64.next_up()), kept(f64::MAX));
+        let wanted = wanted.among(kept(f64::MIN), kept(f64::MAX));
+        assert_eq!(columns.bounds(AGE, &above).collect::<Vec<_>>(), [wanted]);
     }
 
     #[test]

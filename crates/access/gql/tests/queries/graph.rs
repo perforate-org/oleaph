@@ -741,12 +741,20 @@ impl Held {
     /// The rows that one shard which holds all answers `text` with, and how
     /// often that took more than a little effort.
     pub(crate) fn effort(&self, text: &str) -> (Vec<Vec<Value>>, usize) {
+        let (answer, strained) = self.at_one_shard(text);
+        (answer.unwrap().rows().to_vec(), strained)
+    }
+
+    /// What one shard which holds all answers `text` with, and how often that
+    /// took more than a little effort.
+    pub(crate) fn at_one_shard(&self, text: &str) -> (Result<Answer, Failed>, usize) {
         let parsed = Parsed::gql(text).unwrap();
         let query = Query::new(&parsed, &self.catalog, &BTreeMap::new()).unwrap();
         let all = Gathered::new(self);
         let answered = async { query.spread(&all).await?.answer(&self.catalog).await };
-        let answer = named(answered.now_or_never().unwrap().unwrap()).unwrap();
-        (answer.rows().to_vec(), all.strained())
+        let answered = answered.now_or_never().unwrap();
+        let answer = answered.map(|answer| named(answer).unwrap());
+        (answer.map_err(Failed::Broken), all.strained())
     }
 
     /// What `work` comes to, which nothing here counts.
