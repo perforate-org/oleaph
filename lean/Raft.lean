@@ -13,4 +13,5 @@ import Raft.Since
 import Raft.Firm
 import Raft.Fast
 import Raft.Fair
+import Raft.Lasts
 import Raft.Sim
