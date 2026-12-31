@@ -12,6 +12,7 @@ pub(crate) mod afresh;
 pub(in crate::partitions) mod contents;
 mod dense;
 pub(in crate::partitions) mod edges;
+mod ghosts;
 mod named;
 pub(crate) mod names;
 mod own;
