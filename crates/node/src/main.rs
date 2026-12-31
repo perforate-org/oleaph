@@ -22,7 +22,18 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// begun in a fraction of a millisecond.
 const LINGER: Duration = Duration::from_secs(1);
 
+/// Has the allocator look through the pages of this thread, and let go of those
+/// that nothing uses.
+fn collect() {
+    #[expect(unsafe_code, reason = "the allocator is written in C")]
+    // SAFETY: it takes no pointer, and may be called from any thread.
+    unsafe {
+        libmimalloc_sys::mi_collect(false);
+    }
+}
+
 fn main() -> ExitCode {
+    oleaph_idle::collecting_by(collect);
     let mut runtime = runtime::Builder::new_multi_thread();
     let outcome = match runtime
         .enable_all()

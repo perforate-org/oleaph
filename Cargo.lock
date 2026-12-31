@@ -3911,6 +3911,7 @@ dependencies = [
  "lenticel-core",
  "lenticel-http",
  "lenticel-runner",
+ "libmimalloc-sys",
  "mimalloc",
  "oleaph-acme",
  "oleaph-allowance",
