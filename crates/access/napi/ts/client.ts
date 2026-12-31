@@ -69,7 +69,7 @@ export function publicKey(options: KeyOptions = {}): string {
  * Joins the cluster at `url`, which is what a node prints as it starts:
  *
  * ```ts
- * using cluster = await connect("oleaph://…@127.0.0.1:7000", { key });
+ * const cluster = await connect("oleaph://…@127.0.0.1:7000", { key });
  * ```
  *
  * More nodes may follow the first, each after a comma, and the space to use

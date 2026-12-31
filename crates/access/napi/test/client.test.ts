@@ -256,11 +256,12 @@ test("a program goes by its environment", async () => {
   process.env["OLEAPH_KEY"] = key;
   try {
     assert.equal(publicKey(), publicKey({ key }));
-    using joined = await connect(undefined, { charters: [node.charter] });
+    const joined = await connect(undefined, { charters: [node.charter] });
     const [usual, other] = await Promise.all([joined.space(), joined.space("default")]);
     await usual.put(notes, "environment", "the URL's space");
     assert.equal(await ledger.get(notes, "environment"), "the URL's space");
     assert.equal(await other.get(notes, "environment"), undefined);
+    joined.close();
   } finally {
     delete process.env["OLEAPH_URL"];
     delete process.env["OLEAPH_KEY"];
