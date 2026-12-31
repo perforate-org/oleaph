@@ -53,7 +53,7 @@ fn n2_takes_over(cluster: &mut Cluster) {
         cluster.flight.retain(|(from, to, message)| {
             *from != node(1)
                 && *to != node(1)
-                && !(*from == node(3) && matches!(message, Message::PreVote { .. }))
+                && !(*from == node(3) && matches!(message, Message::PreVote(_)))
         });
         deliver(cluster);
     }
@@ -439,22 +439,29 @@ impl Writers {
             if core.standing() != Standing::Leader {
                 continue;
             }
-            let held: Vec<FastId> = (core.base().last().index().get()..=core.last().index().get())
-                .filter_map(|at| match core.entry(Index::new(at))?.payload() {
-                    Payload::Fast(fast) => Some(fast.id()),
-                    Payload::Blank
-                    | Payload::Command(_)
-                    | Payload::Change(_)
-                    | Payload::Drop(_) => None,
+            let held: Vec<(FastId, Term)> = (core.base().last().index().get()
+                ..=core.last().index().get())
+                .filter_map(|at| {
+                    let entry = core.entry(Index::new(at))?;
+                    match entry.payload() {
+                        Payload::Fast(fast) => Some((fast.id(), entry.term())),
+                        Payload::Blank
+                        | Payload::Command(_)
+                        | Payload::Change(_)
+                        | Payload::Drop(_) => None,
+                    }
                 })
                 .collect();
-            let mut once = held.clone();
-            once.sort_unstable();
-            once.dedup();
-            assert_eq!(once.len(), held.len(), "{leader} took back a write it held");
+            // An earlier leader may have, whose snapshot held the write.
+            for (nth, (id, term)) in held.iter().enumerate() {
+                assert!(
+                    *term != core.term() || held[..nth].iter().all(|(other, _)| other != id),
+                    "{leader} took back a write it held: {id:?}"
+                );
+            }
             for id in &self.done {
                 assert!(
-                    held.contains(id) || ids.binary_search(id).is_ok(),
+                    held.iter().any(|(other, _)| other == id) || ids.binary_search(id).is_ok(),
                     "{leader} leads in {:?} without the done write {id:?}",
                     core.term()
                 );

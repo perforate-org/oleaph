@@ -10,7 +10,9 @@ loses whatever is only in memory.
 
 The model covers elections with a pre-vote, leases for reads, changes of members, learners,
 snapshots, handing the lead to another replica, and starting a shard from one replica. It also
-covers spaces kept in memory, where a write counts once a majority has it in memory.
+covers spaces kept in memory, where a write counts once a majority has it in memory, and disks that
+lose what they held: a part of the log (`damage`), all of it (`wipe`), or what the replica noted
+last of its own state (`relapse`).
 
 ## What it checks
 
@@ -60,6 +62,40 @@ covers spaces kept in memory, where a write counts once a majority has it in mem
   change that removed it, so that the same change in the leader's whole log does not make it start
   over again. For the same reason a removed replica never compacts that change away.
 
+- **A replica whose disk lost records says so with everything it sends.** It may have acknowledged
+  what it no longer holds. So it neither votes nor stands, and what it acknowledges counts only once
+  its disk holds the log of a leader. The leader has to have heard from this very incarnation first,
+  so that no old message makes the replica whole.
+- **A replica starts its new incarnation two after the last one.** A leader may have named the next
+  one, as it let the replica go, and the replica never heard.
+- **Whoever asks for votes says in which incarnation, and the answers repeat it.** A candidate that
+  lost its disk and stands again would count votes that it was given before. A vote is for one
+  incarnation of the candidate too, or it could lead one term twice.
+- **An empty disk may be a lost one.** Nothing on it tells whether the replica ever voted. So an
+  empty replica votes for one candidate alone: the one that founds the shard, which names the
+  incarnation the replica is in. Otherwise it is as one that lost records. It takes its incarnation
+  from the clock, and when a leader names a later one, it goes on in the one after that.
+- **An empty replica may have voted for a candidate that is yet to win.** That candidate would lead
+  without what the replica helps to commit. So when a leader first hears from an empty replica, it
+  appends an entry of its own, and brings the replica back only once others hold that entry: one at
+  least in every majority. None of those votes for the candidate then, as its log ends earlier. An
+  earlier design was content when enough others had heard from the leader since. That lost a write
+  with five replicas, which 10,500 random runs did not find.
+- **A replica remembers where a log ended that a snapshot took the place of.** The snapshot may end
+  in an earlier term than that log, which the replica may have acknowledged.
+- **A replica takes no append that differs from what it knows is committed.** One whose disk lost its
+  term may hear an earlier leader again, that a later one followed, and that leader may lack an entry
+  that is committed since. The replica takes nothing of such an append, and answers nothing.
+- **The replica that founds a shard sends nothing until its disk holds the first entry of its term.**
+  Until then nobody has acknowledged anything, so it does not matter that the others are empty.
+- **When every voter has to answer for a revival**, a majority of them must have disks that lost
+  nothing. Otherwise the shard waits for one that is gone rather than go on without a write.
+- **A revival names the incarnation each voter was in when it was asked.** A voter in a later one may
+  have acknowledged writes since, so it refuses.
+- **A revival makes nobody whole.** A leader whose disk lost records is whole once its disk holds its
+  log. One that was empty needs others to hold an entry of its own first, as any empty replica does.
+  Until then it does not count itself, and holds no lease.
+
 ## What it leaves out
 
 - Clocks that run at different speeds. The model has one exact clock. The code shortens the lease by
@@ -86,21 +122,24 @@ prints the new seed to put into `check.sh`.
 
 | Run | What happens in it | Witness |
 | --- | --- | --- |
-| `n3-later-term` | a leader commits an entry of an earlier term with one of its own | `committedInALaterTerm` |
+| `m4-later-term` | a leader commits an entry of an earlier term with one of its own | `committedInALaterTerm` |
 | `n3-installed-snapshot` | a follower takes the leader's snapshot in place of its log | `installedSnapshot` |
 | `m4-changed-voters` | a change of voters commits | `changedVoters` |
 | `m4-handed` | a leader hands the lead to another voter | `ledByHandover` |
 | `m4-took-back` | a leader takes back a voter it had removed | `tookBackAVoter` |
 | `m4-dropped` | a removed replica drops its log, and takes part again | `droppedAndCameBack` |
 | `m4-untold` | a removed replica that nobody told comes back, and drops its old log first | `cameBackUntold` |
+| `n3-refilled` | a replica whose disk lost everything takes the log again, and counts | `refilledADisk` |
 
-If a change to the model makes one of them impossible, record it again from this directory:
+If a change to the model makes one of them impossible, record it again from this directory. Each run
+is the one that `check.sh` reaches its witness by, so the seed is there:
 
 ```sh
-quint run --backend typescript --main n3 --step progress --invariant committedInALaterTerm \
-  --mbt --max-samples 2000 --max-steps 80 --out-itf traces/n3-later-term.itf.json raft.qnt
+quint run --backend typescript --main n3 --step progress --invariant installedSnapshot --mbt \
+  --seed 0x97e9d81d31b9f --max-samples 1 --max-steps 80 \
+  --out-itf traces/n3-installed-snapshot.itf.json raft.qnt
 ```
 
-For another run, change the witness and the file. The runs of `m4` also need
-`--main m4 --init ledInit` (`m4-dropped` and `m4-untold` need `leftInit`), and `m4-took-back` needs
-`--max-samples 50000`.
+For another run, change the witness, the seed and the file. The runs of `m4` also need
+`--main m4 --init ledInit` (`m4-dropped` and `m4-untold` need `leftInit`), and `m4-later-term` needs
+`--max-steps 160`.

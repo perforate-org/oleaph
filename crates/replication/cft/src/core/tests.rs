@@ -7,17 +7,19 @@ use std::time::Duration;
 use oleaph_consensus::NodeId;
 
 use super::{
-    CompactError, Config, Core, Event, Hard, Keeping, NotLeader, Patience, ReadError, Recall,
-    Snapshot, Standing, Time, Write, WriteId,
+    Ballot, CompactError, Config, Core, Event, Hard, Keeping, NotLeader, Patience, ReadError,
+    Recall, Snapshot, Standing, Time, Write, WriteId,
 };
 use crate::log::{Base, Entry, Payload, Testimony};
 use crate::members::Members;
-use crate::message::{Answer, Append, Message, Plea, Verdict};
+use crate::message::{Answer, Append, Ask, Disk, Message, Plea, Verdict, Voice};
 use crate::position::{Incarnation, Index, Position, Term};
 
 mod fast;
 mod handover;
 mod leaving;
+mod losing;
+mod lost;
 mod sprout;
 
 const HEARTBEAT: u64 = 50;
@@ -48,7 +50,7 @@ fn founding(voters: u64) -> Entry {
 fn founded(me: u64, voters: u64, seed: u64) -> Core {
     Core::recover(
         config(me, seed),
-        Hard::default(),
+        Hard::new(Term::ZERO, None),
         Base::default(),
         vec![founding(voters)],
     )
@@ -106,6 +108,17 @@ impl Replica {
             testimony: Vec::new(),
         }
     }
+
+    /// Starts it again, whole, in term 0, with what its disk holds.
+    fn whole(&mut self) {
+        self.hard = Hard::new(Term::ZERO, None);
+        self.core = Core::recover(
+            self.config.clone(),
+            self.hard,
+            Base::default(),
+            self.disk.clone(),
+        );
+    }
 }
 
 /// A cluster on a network that delays, reorders, drops and duplicates.
@@ -121,6 +134,8 @@ struct Cluster {
     /// Whether its random steps include handovers.
     handovers: Handovers,
     memory: Memory,
+    /// Those whose disk lost something at some time.
+    lost: BTreeSet<NodeId>,
 }
 
 /// What a cluster's replicas keep in memory of the entries they applied.
@@ -165,6 +180,7 @@ impl Cluster {
             proposed: 0,
             handovers: Handovers::Off,
             memory: Memory::Whole,
+            lost: BTreeSet::new(),
         };
         // n1 founds the shard, on its disk before it goes on (a founder
         // that crashes before founds nothing); the others take it from the
@@ -173,6 +189,17 @@ impl Cluster {
         let step = founder.core.found(group(voters)).unwrap();
         cluster.carry(node(1), step);
         cluster.sync(node(1));
+        cluster
+    }
+
+    /// A cluster as [`Cluster::new`] makes it, past what is particular to
+    /// one that is founded: every replica is whole, as after it voted for
+    /// the founder.
+    fn begun(voters: u64, seed: u64) -> Self {
+        let mut cluster = Self::new(voters, seed);
+        for replica in cluster.replicas.values_mut() {
+            replica.whole();
+        }
         cluster
     }
 
@@ -258,10 +285,11 @@ impl Cluster {
         let mut learners = BTreeSet::new();
         for id in ids {
             match draws.below(3) {
-                0 => {
+                // An empty replica does not vote before it caught up.
+                0 if self.replicas[&id].core.recall() != Recall::Empty => {
                     let _new = voters.insert(id);
                 }
-                1 => {
+                0 | 1 => {
                     let _new = learners.insert(id);
                 }
                 _ => {}
@@ -401,8 +429,8 @@ impl Cluster {
     }
 
     /// What `id` takes as committed was committed, and a quorum holds it:
-    /// on disk, or in memory while loose, or forgot it and so stands for
-    /// nothing until it holds it again.
+    /// on disk, or in memory while loose, or forgot or lost it and so stands
+    /// for nothing until it holds it again.
     fn check_commit(&mut self, id: NodeId) {
         let replica = self.replicas.get_mut(&id).unwrap();
         let commit = replica.core.commit();
@@ -421,7 +449,7 @@ impl Cluster {
                 .replicas
                 .iter()
                 .filter(|(holder, _)| voters.contains(holder))
-                .filter(|(_, other)| {
+                .filter(|(holder, other)| {
                     other
                         .disk
                         .get(usize::try_from(at.get().saturating_sub(1)).unwrap())
@@ -429,6 +457,7 @@ impl Cluster {
                         || (other.core.keeping() == Keeping::Loose
                             && other.core.entry(*at) == Some(entry))
                         || other.core.recall() == Recall::Forgetful
+                        || (self.lost.contains(holder) && other.core.recall() != Recall::Whole)
                 })
                 .count();
             assert!(
@@ -655,7 +684,7 @@ fn one_voter_leads_and_commits_once_its_disk_holds_the_entry() {
 /// Elects n1 in a cluster of three: every replica stops waiting, and
 /// only n1's requests and the answers to them are delivered.
 fn elected() -> Cluster {
-    let mut cluster = Cluster::new(3, 1);
+    let mut cluster = Cluster::begun(3, 1);
     for id in 1..=3 {
         cluster.handle(node(id), Event::Tick(Time::from_millis(1000)));
     }
@@ -865,7 +894,11 @@ fn a_crash_loses_what_the_disk_lacks_and_keeps_the_vote() {
         Index::ZERO,
         "the unsynced blank entry is gone"
     );
-    assert_eq!(replica.hard.vote(), Some(node(1)), "the vote is not");
+    assert_eq!(
+        replica.hard.vote().map(Ballot::candidate),
+        Some(node(1)),
+        "the vote is not"
+    );
     assert_eq!(replica.core.term(), Term::new(1), "nor the term");
 }
 
@@ -888,20 +921,22 @@ fn a_candidate_with_a_shorter_log_gets_no_vote() {
     let (_, _, ask) = cluster
         .flight
         .iter()
-        .find(|(_, to, message)| *to == node(2) && matches!(message, Message::PreVote { .. }))
+        .find(|(_, to, message)| *to == node(2) && matches!(message, Message::PreVote(_)))
         .cloned()
         .unwrap();
-    let Message::PreVote { last, .. } = ask else {
+    let Message::PreVote(asked) = &ask else {
         panic!("not a pre-vote");
     };
+    let last = asked.last();
     cluster.flight.clear();
     for message in [
         ask,
-        Message::RequestVote {
-            term: Term::new(2),
+        Message::RequestVote(Ask::new(
+            Term::new(2),
             last,
-            plea: Plea::Vote,
-        },
+            Plea::Vote,
+            Incarnation::new(0),
+        )),
     ] {
         cluster.handle(
             node(2),
@@ -982,7 +1017,10 @@ fn a_step_reports_only_what_changed() {
     let elect = core.handle(Event::Tick(Time::from_millis(1000)));
     assert_eq!(
         elect.hard(),
-        Some(Hard::new(Term::new(1), Some(node(1)))),
+        Some(Hard::new(
+            Term::new(1),
+            Some(Ballot::new(node(1), Incarnation::new(0)))
+        )),
         "a lone voter votes for itself in term 1"
     );
     assert_eq!(core.leader(), Some(node(1)), "and leads");
@@ -1034,6 +1072,11 @@ fn one_replica_founds_a_shard_once() {
         core.found(group(3)).unwrap_err(),
         super::FoundError::Founded,
         "once"
+    );
+    let mut lost = Core::recover(config(1, 7), core.hard(), Base::default(), Vec::new());
+    assert!(
+        lost.found(group(3)).is_ok(),
+        "again, if it stopped before its disk held that"
     );
     let mut follower = Core::new(config(2, 7));
     let _took = follower.handle(Event::Received {
@@ -1108,14 +1151,17 @@ fn waits_are_spread() {
 #[test]
 fn echoes_are_ignored_and_strangers_heard() {
     let mut core = founded(1, 3, 7);
-    let ask = Message::PreVote {
-        term: Term::new(5),
-        last: Position::ORIGIN,
-    };
+    let ask = Message::PreVote(Ask::new(
+        Term::new(5),
+        Position::ORIGIN,
+        Plea::Vote,
+        Incarnation::new(0),
+    ));
     let refusal = Message::Vote {
         term: Term::new(5),
         verdict: Verdict::Refused,
         testimony: Vec::new(),
+        asked: Incarnation::new(0),
     };
     for message in [ask.clone(), refusal.clone()] {
         let echo = core.handle(Event::Received {
@@ -1149,6 +1195,8 @@ fn a_pre_candidate_takes_the_term_of_a_later_refusal() {
         message: Message::PreVoted {
             term: Term::new(4),
             verdict: Verdict::Refused,
+            incarnation: Incarnation::new(0),
+            asked: Incarnation::new(0),
         },
     });
     assert_eq!(core.term(), Term::new(4), "n2's term");
@@ -1158,7 +1206,7 @@ fn a_pre_candidate_takes_the_term_of_a_later_refusal() {
     assert!(
         ask.sends().iter().all(|send| matches!(
             send.message(),
-            Message::PreVote { term, .. } if *term == Term::new(5)
+            Message::PreVote(again) if again.term() == Term::new(5)
         )),
         "and asks for term 5 next: {:?}",
         ask.sends()
@@ -1176,10 +1224,12 @@ fn a_replica_would_vote_only_once_free_and_only_in_a_later_term() {
             node(2),
             Event::Received {
                 from: node(3),
-                message: Message::PreVote {
-                    term: Term::new(term),
+                message: Message::PreVote(Ask::new(
+                    Term::new(term),
                     last,
-                },
+                    Plea::Vote,
+                    Incarnation::new(0),
+                )),
             },
         );
         seen.flight.iter().find_map(|(_, _, message)| {
@@ -1196,7 +1246,7 @@ fn a_replica_would_vote_only_once_free_and_only_in_a_later_term() {
     assert_eq!(answer(&mut cluster, 1), refused, "n2's own term");
     assert_eq!(
         answer(&mut cluster, 2),
-        Some(Verdict::Granted),
+        Some(Verdict::Granted(Disk::Kept)),
         "n2 waits no more"
     );
 }
@@ -1205,10 +1255,13 @@ fn a_replica_would_vote_only_once_free_and_only_in_a_later_term() {
 fn a_follower_that_waits_reads_no_request_for_votes() {
     let mut cluster = elected();
     deliver(&mut cluster);
-    let request = |term| Message::RequestVote {
-        term: Term::new(term),
-        last: Position::ORIGIN,
-        plea: Plea::Vote,
+    let request = |term| {
+        Message::RequestVote(Ask::new(
+            Term::new(term),
+            Position::ORIGIN,
+            Plea::Vote,
+            Incarnation::new(0),
+        ))
     };
     let deadline = cluster.replicas[&node(2)].core.deadline;
     cluster.flight.clear();
@@ -1229,10 +1282,13 @@ fn a_follower_that_waits_reads_no_request_for_votes() {
 fn a_refused_vote_of_a_later_term_keeps_the_followers_wait() {
     let mut cluster = elected();
     deliver(&mut cluster);
-    let request = |term| Message::RequestVote {
-        term: Term::new(term),
-        last: Position::ORIGIN,
-        plea: Plea::Vote,
+    let request = |term| {
+        Message::RequestVote(Ask::new(
+            Term::new(term),
+            Position::ORIGIN,
+            Plea::Vote,
+            Incarnation::new(0),
+        ))
     };
     // n2 stops waiting for n1, then a later term makes it follow nobody.
     cluster.handle(node(2), Event::Tick(Time::from_millis(5000)));
@@ -1283,7 +1339,7 @@ fn a_follower_acknowledges_growth_once_and_every_heartbeat() {
 
 #[test]
 fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
-    let mut cluster = Cluster::new(3, 11);
+    let mut cluster = Cluster::begun(3, 11);
     cluster.join(node(4), 99);
     cluster.settle();
     let leader = cluster.leader().unwrap();
@@ -1314,7 +1370,7 @@ fn a_change_of_voters_takes_a_newcomer_in_and_the_leader_out() {
 
 #[test]
 fn a_change_reaches_a_newcomer_at_once() {
-    let mut cluster = Cluster::new(3, 11);
+    let mut cluster = Cluster::begun(3, 11);
     cluster.join(node(4), 99);
     cluster.settle();
     let leader = cluster.leader().unwrap();
@@ -1466,15 +1522,15 @@ fn a_follower_that_lacks_what_the_leader_compacted_takes_its_snapshot() {
         Index::new(3),
         "the driver took the leader's state"
     );
-    let progress = match &cluster.replicas[&node(1)].core.role {
-        super::Role::Leader { peers, .. } => peers[&node(3)],
+    let matched = match &cluster.replicas[&node(1)].core.role {
+        super::Role::Leader { peers, .. } => peers.matched(node(3)),
         other @ (super::Role::Follower { .. }
         | super::Role::PreCandidate { .. }
         | super::Role::Candidate { .. }) => {
             panic!("n1 leads: {other:?}")
         }
     };
-    assert_eq!(progress.matched, Index::new(3), "the leader learns it");
+    assert_eq!(matched, Index::new(3), "the leader learns it");
 }
 
 /// The first entry each replica has in memory, once each let go of what
@@ -1677,7 +1733,11 @@ fn a_loose_replica_that_crashes_forgets_in_a_new_incarnation() {
     let hard = cluster.replicas[&node(2)].hard;
     assert_eq!(hard.recall(), Recall::Forgetful, "it may have lost entries");
     assert_eq!(hard.keeping(), Keeping::Loose, "it stays loose");
-    assert_eq!(hard.incarnation().get(), 1, "a new incarnation");
+    assert_eq!(
+        hard.incarnation().get(),
+        2,
+        "a new incarnation, which no leader may have named"
+    );
     cluster.crash(node(3));
     let synced = cluster.replicas[&node(3)].hard;
     assert_eq!(
@@ -1689,6 +1749,21 @@ fn a_loose_replica_that_crashes_forgets_in_a_new_incarnation() {
 }
 
 #[test]
+fn a_loose_founder_forgets_though_its_disk_does_not_say_that_it_counted() {
+    let hard = Hard::new(
+        Term::new(1),
+        Some(Ballot::new(node(1), Incarnation::new(0))),
+    )
+    .kept(Keeping::Loose, Recall::Founding);
+    let restarted = |entries| Core::recover(config(1, 7), hard, Base::default(), entries).hard();
+    let led = restarted(vec![founding(3), Entry::new(Term::new(1), Payload::Blank)]);
+    assert_eq!(led.recall(), Recall::Forgetful, "it counted what it led");
+    assert_eq!(led.incarnation().get(), 2);
+    let before = restarted(vec![founding(3)]);
+    assert_eq!(before.recall(), Recall::Founding, "it sent nothing yet");
+}
+
+#[test]
 fn a_forgetful_replica_votes_only_for_a_revival() {
     let mut cluster = loose_commit();
     cluster.crash(node(2));
@@ -1697,14 +1772,15 @@ fn a_forgetful_replica_votes_only_for_a_revival() {
     cluster.flight.clear();
     let ask = |plea| Event::Received {
         from: node(3),
-        message: Message::RequestVote {
-            term: Term::new(9),
-            last: Position::new(Index::new(2), Term::new(1)),
+        message: Message::RequestVote(Ask::new(
+            Term::new(9),
+            Position::new(Index::new(2), Term::new(1)),
             plea,
-        },
+            Incarnation::new(0),
+        )),
     };
     cluster.handle(node(2), ask(Plea::Vote));
-    cluster.handle(node(2), ask(Plea::Revive));
+    cluster.handle(node(2), ask(Plea::Revive(Some(Incarnation::new(2)))));
     let verdicts: Vec<_> = std::mem::take(&mut cluster.flight)
         .into_iter()
         .filter_map(|(_, _, message)| {
@@ -1717,7 +1793,7 @@ fn a_forgetful_replica_votes_only_for_a_revival() {
         .collect();
     assert_eq!(
         verdicts,
-        [Verdict::Refused, Verdict::Granted],
+        [Verdict::Refused, Verdict::Granted(Disk::Kept)],
         "{verdicts:?}"
     );
 }
@@ -1730,10 +1806,12 @@ fn a_forgetful_replica_says_it_forgot_to_a_pre_candidate() {
     cluster.flight.clear();
     let ask = |term| Event::Received {
         from: node(3),
-        message: Message::PreVote {
-            term: Term::new(term),
-            last: Position::new(Index::ZERO, Term::new(1)),
-        },
+        message: Message::PreVote(Ask::new(
+            Term::new(term),
+            Position::new(Index::ZERO, Term::new(1)),
+            Plea::Vote,
+            Incarnation::new(0),
+        )),
     };
     // n2 holds nothing: a pre-candidate holds no less.
     cluster.handle(node(2), ask(9));
@@ -1751,7 +1829,7 @@ fn a_forgetful_replica_says_it_forgot_to_a_pre_candidate() {
         .collect();
     assert_eq!(
         verdicts,
-        [Verdict::Forgot, Verdict::Refused],
+        [Verdict::Forgot(Disk::Kept), Verdict::Refused],
         "{verdicts:?}"
     );
 }
@@ -1796,7 +1874,7 @@ fn a_forgetful_replica_catches_up_once_the_leader_heard_its_incarnation() {
     );
     assert_eq!(
         to_n2(&cluster),
-        [Some(Incarnation::new(1))],
+        [Some(Incarnation::new(2))],
         "the leader sends its whole log to the new incarnation"
     );
     deliver(&mut cluster);
@@ -1819,6 +1897,7 @@ fn an_acknowledgement_from_an_earlier_incarnation_tells_nothing() {
             answer: Answer::Holds(Index::new(index)),
             stamp: None,
             incarnation: Incarnation::new(incarnation),
+            voice: Voice::Counts,
         },
     };
     cluster.handle(node(1), ack(1, 1));

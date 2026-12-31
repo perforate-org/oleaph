@@ -112,7 +112,7 @@ fn a_frame_left_from_before_past_a_lost_end_is_not_read() {
     append(&mut wal, &mut written, &[&[5; 100]]);
     drop(wal);
     let recycled = files(dir.path(), "wal").pop().unwrap();
-    let end = 16 + 116;
+    let end = 28 + 116;
     let file = fs::OpenOptions::new().write(true).open(&recycled).unwrap();
     // The crash lost the end mark: the spare's second frame shows.
     file.write_all_at(&before[end..end + 16], u64::try_from(end).unwrap())
@@ -193,7 +193,7 @@ fn a_frame_left_from_before_inside_a_batch_cuts_the_batch_off() {
     // signed header, then a frame of 100 bytes and a 33-byte link), and
     // the spare's first frame shows there.
     let file = fs::OpenOptions::new().write(true).open(&recycled).unwrap();
-    file.write_all_at(&before[16..132], 48 + 16 + 100 + 33)
+    file.write_all_at(&before[28..144], 60 + 16 + 100 + 33)
         .unwrap();
 
     let (_, records, report) = open(dir.path(), options, 2).unwrap();

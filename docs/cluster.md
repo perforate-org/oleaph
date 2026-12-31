@@ -72,8 +72,8 @@ logs @node --since 1h
   disk that takes a second, a node that does not answer for 20 seconds, and a clock more than half a
   second apart from another node's. Each is told once, and once more when it is over.
 - A replica of a `cft` shard stops by itself when it cannot do what the others do: its disk failed,
-  or the log holds what its release does not know. The others go on without it. Put right what the
-  log names, then start the node again.
+  or the log holds what its release does not know. The others go on without it, and the node
+  [tries it again](#when-a-node-or-a-disk-fails) by itself. Put right what the log names.
 - What a node tells on its standard error while it runs is there too.
 - None of it holds data of a space. A node keeps it for 7 days, as the logs of apps.
 
@@ -97,6 +97,48 @@ To take a node out, `drain 4`, wait until `shards` no longer lists it, and then 
 other nodes take its replicas over first, so every shard keeps three replicas throughout. To
 change your mind, `undrain 4`. A cluster of three nodes or fewer has nowhere to move replicas to,
 so there `remove` alone takes the node out of every shard.
+
+## When a node or a disk fails
+
+A `cft` shard goes on while a majority of its replicas run, whichever node fails:
+
+- **A node stops or is cut off.** If it led a shard, the others elect a leader within a fraction of
+  a second, and clients go on to it without waiting for the node.
+- **A node loses power.** What `sync` or `fast` answered is on the disks of a majority. The node
+  goes on from what its disk holds.
+- **A disk fails or fills up.** The replicas on it stop, and the others go on. The node tries them
+  again after a second, then less and less often, up to every 30 seconds. Other shards of the node
+  run on meanwhile.
+
+### When a disk loses data
+
+A node checks what it reads back from its disk. If a part of a replica is gone or does not read as
+it was written, or if its directory holds nothing but `node.secret`, the replica takes what it lacks
+from the other nodes. Until it has it, it does not count for the majority that a write or a new
+leader needs: it may have acknowledged writes it no longer knows. So no write that `sync` or `fast`
+answered is lost as long as the disks of a majority hold what they held.
+
+`logs @node` tells when a disk lost something and when the replica is whole again, and
+`oleaph_replicas_down` on the `--metrics` page counts the replicas of the node that do not run. A
+state that did not read is kept in `shards/<n>/damaged` until the replica is whole.
+
+If the disks of a majority are lost at once, the shard waits, as nobody can tell which writes only
+they held. If one of the disks can come back, start its node with it. If none can, restore a
+[backup](backup.md), or go on with what is left: on each running node whose disk lost its replica,
+type the number of the shard.
+
+```text
+forfeit 4
+```
+
+Once a majority runs again, the replica that holds the most leads. Writes that only the lost disks
+held are gone. `status` shows `Lost` for each replica this is about, and a replica that the others
+can still help refuses.
+
+In a space that syncs its disks every so often ([`interval`](#durability)), a power loss of a
+majority can do the same, as it takes what no disk held yet. It can also take back the removal of a
+node: keep a node that you removed running for one interval more, as every node that a shard still
+counts has to answer before it goes on.
 
 ## Where replicas are
 

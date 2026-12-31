@@ -7,10 +7,10 @@ use proptest::prelude::*;
 use oleaph_codec::DecodeError;
 use oleaph_consensus::NodeId;
 
-use super::{ACK, APPEND, SNAPSHOT, VOTE};
+use super::{ACK, APPEND, Ask, SNAPSHOT, VOTE};
 use crate::log::{Base, Entry, Fast, FastId, Payload, Testimony};
 use crate::members::Members;
-use crate::message::{Answer, Append, Message, Plea, Verdict};
+use crate::message::{Answer, Append, Disk, Message, Plea, Verdict, Voice};
 use crate::position::{Incarnation, Index, Position, Term, Time};
 
 fn payload() -> impl Strategy<Value = Payload> {
@@ -59,10 +59,45 @@ fn incarnation() -> impl Strategy<Value = Incarnation> {
 
 fn verdict() -> impl Strategy<Value = Verdict> {
     prop_oneof![
-        Just(Verdict::Granted),
+        Just(Verdict::Granted(Disk::Kept)),
+        Just(Verdict::Granted(Disk::Lost)),
         Just(Verdict::Refused),
-        Just(Verdict::Forgot)
+        Just(Verdict::Forgot(Disk::Kept)),
+        Just(Verdict::Forgot(Disk::Lost))
     ]
+}
+
+fn plea() -> impl Strategy<Value = Plea> {
+    prop_oneof![
+        Just(Plea::Vote),
+        prop::option::of(incarnation()).prop_map(Plea::Revive),
+        Just(Plea::Handed),
+        prop::option::of(incarnation()).prop_map(Plea::Found)
+    ]
+}
+
+fn ack() -> impl Strategy<Value = Message> {
+    (
+        any::<u64>().prop_map(Term::new),
+        any::<u64>().prop_map(Index::new),
+        any::<bool>(),
+        prop::option::of(time()),
+        incarnation(),
+        prop_oneof![Just(Voice::Counts), Just(Voice::Idle)],
+    )
+        .prop_map(
+            |(term, index, holds, stamp, incarnation, voice)| Message::Ack {
+                term,
+                answer: if holds {
+                    Answer::Holds(index)
+                } else {
+                    Answer::Lacks(index)
+                },
+                stamp,
+                incarnation,
+                voice,
+            },
+        )
 }
 
 fn message() -> impl Strategy<Value = Message> {
@@ -70,24 +105,31 @@ fn message() -> impl Strategy<Value = Message> {
     let index = any::<u64>().prop_map(Index::new);
     let place = (index.clone(), term.clone()).prop_map(|(i, t)| Position::new(i, t));
     prop_oneof![
-        (
-            term.clone(),
-            place.clone(),
-            prop_oneof![Just(Plea::Vote), Just(Plea::Revive), Just(Plea::Handed)]
-        )
-            .prop_map(|(term, last, plea)| Message::RequestVote { term, last, plea }),
-        (term.clone(), place.clone()).prop_map(|(term, last)| Message::PreVote { term, last }),
+        (term.clone(), place.clone(), plea(), incarnation()).prop_map(|(term, last, plea, own)| {
+            Message::RequestVote(Ask::new(term, last, plea, own))
+        }),
+        (term.clone(), place.clone(), plea(), incarnation())
+            .prop_map(|(term, last, plea, own)| Message::PreVote(Ask::new(term, last, plea, own))),
         (
             term.clone(),
             verdict(),
-            prop::collection::vec(testimony(), 0..3)
+            prop::collection::vec(testimony(), 0..3),
+            incarnation()
         )
-            .prop_map(|(term, verdict, testimony)| Message::Vote {
+            .prop_map(|(term, verdict, testimony, asked)| Message::Vote {
                 term,
                 verdict,
-                testimony
+                testimony,
+                asked,
             }),
-        (term.clone(), verdict()).prop_map(|(term, verdict)| Message::PreVoted { term, verdict }),
+        (term.clone(), verdict(), incarnation(), incarnation()).prop_map(
+            |(term, verdict, incarnation, asked)| Message::PreVoted {
+                term,
+                verdict,
+                incarnation,
+                asked,
+            }
+        ),
         term.clone().prop_map(|term| Message::Handover { term }),
         (term.clone(), incarnation())
             .prop_map(|(term, incarnation)| Message::Inquiry { term, incarnation }),
@@ -128,35 +170,16 @@ fn message() -> impl Strategy<Value = Message> {
                     )
                 }
             ),
-        (
-            term.clone(),
-            place,
-            prop::option::of((index.clone(), nodes(), nodes()))
-        )
-            .prop_map(|(term, last, change)| Message::Snapshot {
+        (term, place, prop::option::of((index, nodes(), nodes()))).prop_map(
+            |(term, last, change)| Message::Snapshot {
                 term,
                 base: Base::new(
                     last,
                     change.map(|(at, voters, learners)| (at, Members::new(voters, learners))),
                 ),
-            }),
-        (
-            term,
-            index,
-            any::<bool>(),
-            prop::option::of(time()),
-            incarnation()
-        )
-            .prop_map(|(term, index, holds, stamp, incarnation)| Message::Ack {
-                term,
-                answer: if holds {
-                    Answer::Holds(index)
-                } else {
-                    Answer::Lacks(index)
-                },
-                stamp,
-                incarnation,
-            }),
+            }
+        ),
+        ack(),
     ]
 }
 

@@ -12,7 +12,7 @@ use oleaph_wal::Options;
 
 use super::answer::{Lookout, channel};
 use super::compaction::Backlog;
-use super::disk::{self, Disk, Restart, Until};
+use super::disk::{self, Disk, Restart};
 use super::imager::{Busy, Imager};
 use super::status::Status;
 use super::{
@@ -20,8 +20,8 @@ use super::{
     Ticket, Waiting, Wall,
 };
 use crate::core::{
-    ChangeError, Config, Core, Event, FoundError, HandError, NotLeader, Patience, Time, Write,
-    WriteId,
+    ChangeError, Config, Core, Event, FoundError, HandError, NotLeader, Patience, Recall, Time,
+    Until, Write, WriteId,
 };
 use crate::image::{Assembly, Ready};
 use crate::journal::{Journal, Left};
@@ -291,7 +291,7 @@ fn founded(config: Config, voters: &[u64]) -> Core {
     let members = Members::new(voters.iter().copied().map(node).collect(), BTreeSet::new());
     Core::recover(
         config,
-        crate::core::Hard::default(),
+        crate::core::Hard::new(Term::ZERO, None),
         crate::log::Base::default(),
         vec![Entry::new(Term::ZERO, Payload::Change(members))],
     )
@@ -358,7 +358,20 @@ impl Cluster {
             Some(Outcome::NotFounded(FoundError::Founded)),
             "and the shard is founded once"
         );
+        cluster.whole();
         cluster
+    }
+
+    /// Goes on until every replica counts: one that did not vote for the
+    /// founder does once the leader heard enough of the others.
+    fn whole(&self) {
+        for replica in self.nodes.values() {
+            let handle = replica.handle();
+            let mut status = handle.status().unwrap();
+            while status.recall() != Recall::Whole {
+                status = handle.changed(&status).settle().expect("it counts in time");
+            }
+        }
     }
 
     fn start(&mut self, me: NodeId) {
@@ -1021,6 +1034,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         },
         machine: Record::default(),
         disk: Disk::Thread(None),
+        paces: disk::Paces::default(),
         applied: Index::ZERO,
         entered: None,
         waiting: BTreeMap::new(),
@@ -1259,7 +1273,7 @@ fn a_change_ends_unknown_once_who_proposed_it_follows_and_is_to_leave() {
         let entries = changes.map(|members| Entry::new(Term::ZERO, Payload::Change(members)));
         let mut driver = bare(Core::recover(
             Config::new(node(1), Patience::new(1000, 2000), 5, 1),
-            crate::core::Hard::default(),
+            crate::core::Hard::new(Term::ZERO, None),
             crate::log::Base::default(),
             entries.to_vec(),
         ));
@@ -1355,7 +1369,7 @@ fn a_restart_is_durable_before_the_write_returns() {
     let (done, finished) = mpsc::channel();
     let writer = std::thread::spawn(move || {
         let restart = Restart::new(
-            crate::core::Hard::default(),
+            crate::core::Hard::new(Term::ZERO, None),
             (crate::log::Base::default(), Vec::new()),
             Vec::new(),
             Until::Durable,
