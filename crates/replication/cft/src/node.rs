@@ -870,6 +870,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
             retained: (Index::ZERO, Index::ZERO),
         };
         driver.apply(noted.min(driver.core.last().index()))?;
+        driver.core.resume(driver.applied);
         driver.retain();
         let shared = Arc::new(Self {
             members: Published::new(driver.core.members().clone()),

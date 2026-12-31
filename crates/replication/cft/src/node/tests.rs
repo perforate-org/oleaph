@@ -998,6 +998,15 @@ fn a_replica_applies_what_its_machine_noted_before_it_hears_from_anybody() {
             4,
             "told what it has"
         );
+        // It knows that much committed, though it heard from nobody.
+        let handle = started.handle();
+        let held = || handle.status().unwrap().snapshotted().get() == noted.min(4);
+        let compacts = (0..ATTEMPTS).any(|_| {
+            handle.compact();
+            let _applied = machine.applied_within(HEARSAY / 10, |_| held());
+            held()
+        });
+        assert!(compacts, "noted {noted}");
         started.stop().unwrap();
     }
 }
