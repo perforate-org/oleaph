@@ -7,6 +7,11 @@ with _tags_. A tag is a number in the app's own data, and changing what the tag 
 a new number in the same commit. Before the node serves a page, it reads the numbers again, and
 which version of the app is installed. If anything differs, it draws the page again.
 
+An app may instead say that a page shows all that was read as it was drawn. The leaders of the
+shards then watch that, and the node asks them whether any of it changed. How is the model
+[`once.qnt`](../live/once.qnt); here, that is one more tag, whose number every change makes a new
+one. Such a page is not kept on the disk, since the watches do not outlast the node.
+
 The node also keeps the pages on its disk, so they outlast a restart. It checks a page from the disk
 like any other.
 

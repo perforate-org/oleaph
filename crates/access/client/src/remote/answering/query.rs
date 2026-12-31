@@ -162,6 +162,12 @@ impl Query {
         answers.then_some(Self { at, now, call })
     }
 
+    /// The call.
+    #[must_use]
+    pub const fn asked(&self) -> &oleaph_storage::Call {
+        &self.call
+    }
+
     /// The version it reads.
     #[cfg(feature = "bft")]
     pub(crate) const fn at(&self) -> Version {

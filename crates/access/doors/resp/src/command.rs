@@ -96,6 +96,15 @@ pub enum Control {
     ClientId,
     /// `CLIENT SETINFO ...`, which is noted and ignored.
     SetInfo,
+    /// `CLIENT TRACKING ON [OPTIN | OPTOUT]`, or `OFF`, which names nothing:
+    /// tell the client when a key that it read may hold another value.
+    Tracking(Option<Tracked>),
+    /// `CLIENT CACHING YES | NO`.
+    Caching(Caching),
+    /// `CLIENT TRACKINGINFO`.
+    TrackingInfo,
+    /// `CLIENT GETREDIR`.
+    Redirected,
     /// `COMMAND [COUNT | DOCS ...]`.
     Catalog(Catalog),
     /// `CONFIG GET ...`: no parameters are shown.
@@ -111,6 +120,50 @@ pub enum Control {
     /// `TIME`: the server's clock, or in a script the moment its shard
     /// applies it at, which every replica reads alike.
     Time,
+}
+
+impl Command {
+    /// Whether what `CLIENT CACHING` said before it holds for the command
+    /// after it.
+    pub(crate) const fn leaves_caching(&self) -> bool {
+        matches!(
+            self,
+            Self::Multi(Multi::Begin)
+                | Self::Control(
+                    Control::SetName(_)
+                        | Control::GetName
+                        | Control::ClientId
+                        | Control::SetInfo
+                        | Control::Tracking(_)
+                        | Control::Caching(_)
+                        | Control::TrackingInfo
+                        | Control::Redirected
+                )
+        )
+    }
+}
+
+/// The reads of which `CLIENT TRACKING` tells a client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Tracked {
+    /// Every one.
+    Every,
+    /// Those that `CLIENT CACHING YES` came before: `OPTIN`.
+    Chosen,
+    /// Those that `CLIENT CACHING NO` did not come before: `OPTOUT`.
+    Others,
+}
+
+/// Whether the client keeps what its next command reads, as `CLIENT CACHING`
+/// says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Caching {
+    /// It does.
+    Yes,
+    /// It does not.
+    No,
 }
 
 /// What `CLUSTER` asks about the cluster.
@@ -536,6 +589,18 @@ pub enum Eval {
     Flush,
     /// A command about libraries of functions.
     Function(Function),
+}
+
+impl Eval {
+    /// The names of the keys that the script or function it runs touches.
+    pub(crate) fn keys(&self) -> &[Vec<u8>] {
+        match self {
+            Self::Body { keys, .. }
+            | Self::Digest { keys, .. }
+            | Self::Function(Function::Call { keys, .. }) => keys,
+            Self::Load(_) | Self::Exists(_) | Self::Flush | Self::Function(_) => &[],
+        }
+    }
 }
 
 /// A command about libraries of functions, as Redis 7 keeps them.

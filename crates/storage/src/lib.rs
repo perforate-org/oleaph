@@ -76,7 +76,9 @@ pub use command::kept::modules::{
     Held as HeldModules, Modules, body as module, fetch_modules_with, keep as keep_module,
 };
 pub use command::kept::rewriting::{Rewriting, Snag, Stopped};
-pub use command::kept::running::keeping::{CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, drawn_by};
+pub use command::kept::running::keeping::{
+    CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, KEPT_WHILE_READ, drawn_by,
+};
 pub use command::kept::running::leaving::Leaving;
 pub use command::kept::running::log::{Scribe, log, log_with, place_of};
 pub use command::kept::running::{

@@ -15,8 +15,12 @@ pub const CDN_CACHE_CONTROL: &str = "cdn-cache-control";
 ///
 /// Its value lists, separated by commas, `<key>=<value>`, or `<key>` of a
 /// key that holds none: the key within the app's area, both in unpadded
-/// base64url.
+/// base64url; or it is [`KEPT_WHILE_READ`].
 pub const KEPT_WHILE: &str = "oleaph-kept-while";
+
+/// What [`KEPT_WHILE`] holds for a response that is to be kept while nothing
+/// changes that the handler read for it.
+pub const KEPT_WHILE_READ: &str = "*";
 
 /// The header that tells which version of an app gave a response that may
 /// be kept: the digest of its body, as [`drawn_by`] writes it.

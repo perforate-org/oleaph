@@ -15,7 +15,7 @@ use oleaph_storage::{
 };
 
 use super::sweep::sweep;
-use crate::remote::{Reached, Swept};
+use crate::remote::{Mind, Reached, Swept};
 
 /// Why a shard cannot tell what it held.
 #[derive(Debug, thiserror::Error)]
@@ -223,6 +223,22 @@ impl<'s, M: Keys> Part<'s, M> {
         let view = self.state.as_of(self.moment)?;
         let swept = sweep(window, self.state.shard().keys(), &view);
         swept.map_err(Unread::Medium)
+    }
+
+    /// Looks at all of `mind`, for whoever wants to hear of a change of it: the
+    /// last version seen, or `None` when the shard does not hold all of it.
+    pub(super) fn mind(&self, mind: &Mind) -> Result<Option<Version>, Unread<M::Error>> {
+        let held = self.state.shard().keys().head(mind.span());
+        if !matches!(held, Some((_, None))) {
+            return Ok(None);
+        }
+        let view = self.state.as_of(self.moment)?;
+        view.mind(mind.span());
+        let ends = mind.ends().iter().filter(|key| mind.span().contains(key));
+        for key in ends {
+            let _held = view.get(key).map_err(Unread::Medium)?;
+        }
+        Ok(Some(view.at()))
     }
 }
 
