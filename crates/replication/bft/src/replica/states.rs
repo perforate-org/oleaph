@@ -1459,11 +1459,12 @@ mod tests {
             depot.settle(b"shown").unwrap();
         }
         depot.scribe.finish().unwrap();
-        let left = depot.leaving.pop().unwrap();
+        let leaving = depot.leaving.clone();
+        assert_eq!(leaving.len(), 1);
         assert_eq!(depot.shelves().unwrap().len(), 1, "the first went");
         // As if its thread had done nothing yet.
         depot.scribe = Scribe::new(depot.states.clone(), Lasts::default());
-        depot.leaving = vec![left];
+        depot.leaving = leaving;
         assert_eq!(depot.shelves().unwrap().len(), 2);
     }
 

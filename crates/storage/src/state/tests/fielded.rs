@@ -981,8 +981,8 @@ fn files_go_whatever_was_started_since() {
     assert_eq!(files(), 2, "the new fields, and the layer");
 }
 
-/// A layer that is being written as the keys split goes over those before
-/// still: their files go, as its own does, once it is written.
+/// The layers being written as the keys split go over one another still: their
+/// files go once the last is written.
 #[test]
 fn what_a_layer_goes_over_stays_until_it_is_written() {
     let dir = tempfile::tempdir().unwrap();
@@ -995,12 +995,12 @@ fn what_a_layer_goes_over_stays_until_it_is_written() {
     pair.fielded.shelved(&first.write().unwrap());
     pair.fielded.tidy(&[]).unwrap();
     assert_eq!(files(), 1, "the second goes over it");
-    let _shelf = pair.shelve(second);
     pair.apply(3, put(1..2, 3));
     let (third, then) = (pair.fielded.shelving().unwrap(), pair.memory.clone());
 
     let beyond = [u8::MAX; 4];
     let _none = pair.fielded.split_off(&beyond, Fielded::default()).unwrap();
+    pair.fielded.shelved(&second.write().unwrap());
     pair.fielded.tidy(&[]).unwrap();
     assert_eq!(files(), 2, "the third goes over both");
     let next = pair.fielded.shelving().unwrap();
@@ -1013,6 +1013,9 @@ fn what_a_layer_goes_over_stays_until_it_is_written() {
     assert_kept(dir.path(), third.shelf(), &then);
     let _shelf = pair.shelve(next);
     assert_eq!(files(), 1, "the one of all keys");
+    let _none = pair.fielded.split_off(&beyond, Fielded::default()).unwrap();
+    pair.fielded.tidy(&[]).unwrap();
+    assert_eq!(files(), 0, "the next is to hold them all");
 }
 
 /// What is being written is as large as what it was set apart from was.

@@ -557,5 +557,9 @@ fn a_shard_that_nobody_starts_keeps_no_state_waiting() {
     let mut births = Births::default();
     births.add(birth);
     Nobody.part(&handed);
-    births.wait().unwrap();
+    let (told, tells) = mpsc::channel();
+    let waiting = thread::spawn(move || told.send(births.wait().is_ok()));
+    let waited = tells.recv_timeout(Duration::from_secs(20));
+    assert_eq!(waited, Ok(true));
+    waiting.join().unwrap().unwrap();
 }
