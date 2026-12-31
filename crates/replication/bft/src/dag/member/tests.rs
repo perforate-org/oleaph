@@ -1787,14 +1787,14 @@ fn a_member_an_epoch_behind_takes_the_state_its_epoch_ended_with() {
     table.restart(0, |_| unwritten());
     let change = Message::Succeeded(Box::new(end(&table, &[1, 2, 3, 4], &[1, 2, 3])));
     let member = &mut table.members[0];
-    let shown = member.ended(Epoch::FIRST).unwrap();
+    let shown = member.ended(Epoch::FIRST);
     assert_eq!(
         shown,
         [change],
         "the epoch began with the state it settled on"
     );
-    assert!(member.ended(Epoch::new(1)).unwrap().is_empty(), "abreast");
-    assert!(member.ended(Epoch::new(2)).unwrap().is_empty(), "ahead");
+    assert!(member.ended(Epoch::new(1)).is_empty(), "abreast");
+    assert!(member.ended(Epoch::new(2)).is_empty(), "ahead");
 }
 
 #[test]
@@ -1803,10 +1803,10 @@ fn a_member_an_epoch_behind_takes_a_state_the_next_committee_kept_since() {
     let leapt = table.leapt[3].unwrap();
     assert!(leapt > ended, "{leapt:?}");
     // One is shown the state as well, for it is not where the epoch began.
-    let shown = table.members[0].ended(Epoch::FIRST).unwrap();
+    let shown = table.members[0].ended(Epoch::FIRST);
     assert_eq!(shown.len(), 2, "{shown:?}");
     assert_eq!(shown.last(), table.members[0].shown().as_ref());
-    let abreast = table.members[0].ended(Epoch::new(1)).unwrap();
+    let abreast = table.members[0].ended(Epoch::new(1));
     assert_eq!(abreast, [], "abreast");
     goes_on(&mut table, |_| keeping());
 }

@@ -90,7 +90,9 @@ impl Lineage {
     pub fn new(dir: PathBuf, votes: Votes, seats: impl IntoIterator<Item = Seat>) -> Self {
         let seats = seats.into_iter().map(|seat| (seat.shard(), seat));
         let seats: BTreeMap<_, _> = seats.collect();
-        let kin = seats.iter().map(|(shard, seat)| (*shard, seat.kin().clone()));
+        let kin = seats
+            .iter()
+            .map(|(shard, seat)| (*shard, seat.kin().clone()));
         Self {
             dir,
             votes,
@@ -388,7 +390,10 @@ impl Lineage {
             }
         }
         for shard in self.ward.recovering(now) {
-            if replicas.get(shard).is_some_and(|replica| replica.lost().is_none()) {
+            if replicas
+                .get(shard)
+                .is_some_and(|replica| replica.lost().is_none())
+            {
                 self.ward.mended(shard);
             }
         }
@@ -658,7 +663,9 @@ fn kept(dir: &Path) -> io::Result<(Vec<Kept>, Vec<io::Error>)> {
         let file = entry?.path();
         let extension = file.extension().and_then(|extension| extension.to_str());
         if matches!(extension, Some(BORN | ADOPTED)) {
-            let id = file.file_stem().and_then(|stem| stem.to_str()?.parse().ok());
+            let id = file
+                .file_stem()
+                .and_then(|stem| stem.to_str()?.parse().ok());
             shards.extend(id.map(ShardId::new));
         }
     }
@@ -802,7 +809,10 @@ mod tests {
         let _kept = keep(&bft, &birth(8, "1")).unwrap();
         lineage.restart(&replicas).unwrap();
         let told = lineage.told();
-        assert!(matches!(&told[..], [(Level::Error, what)] if what.contains("came of")), "{told:?}");
+        assert!(
+            matches!(&told[..], [(Level::Error, what)] if what.contains("came of")),
+            "{told:?}"
+        );
         lineage.attend(&replicas);
         assert_eq!(lineage.told(), [], "once");
         assert!(replicas.all().is_empty());
@@ -817,7 +827,11 @@ mod tests {
         adoption.keep(&bft).unwrap();
         let _kept = keep(&bft, &birth(8, "1")).unwrap();
         let (both, _) = kept(&bft).unwrap();
-        assert_eq!(both.last(), Some(&Kept::Adopted(adoption.clone())), "read back");
+        assert_eq!(
+            both.last(),
+            Some(&Kept::Adopted(adoption.clone())),
+            "read back"
+        );
         assert_eq!(both.len(), 2, "beside the birth");
         let started = origin(&bft, ShardId::new(9)).unwrap();
         assert_eq!(started, Some((vouchers(1), None)), "handed nothing on");

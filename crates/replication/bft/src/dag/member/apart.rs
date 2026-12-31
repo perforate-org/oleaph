@@ -25,8 +25,8 @@ use std::thread::{self, JoinHandle};
 use oleaph_consensus::NodeId;
 
 use self::ahead::{Ahead, Foretold, Warmth};
+pub use self::holding::Holding;
 use self::room::Room;
-use super::holding::Holding;
 use super::runner::{By, Due, Executed, Load, Runner};
 use super::{Ran, Settling};
 use crate::checkpoint::Height;
@@ -34,6 +34,7 @@ use crate::dag::{BlockId, Making, Slot, Standing, Subdag};
 use crate::replica::Parted;
 
 mod ahead;
+mod holding;
 mod room;
 
 #[cfg(test)]

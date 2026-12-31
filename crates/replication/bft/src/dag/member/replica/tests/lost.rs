@@ -32,7 +32,9 @@ fn no_blocks(dir: &Path) {
 /// A block that others followed is not what was written.
 fn rotten_block(dir: &Path) {
     let logs = files(&dir.join("blocks"), "");
-    let log = logs.iter().max_by_key(|path| path.metadata().unwrap().len());
+    let log = logs
+        .iter()
+        .max_by_key(|path| path.metadata().unwrap().len());
     rot(log.unwrap(), 200);
 }
 

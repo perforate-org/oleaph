@@ -107,8 +107,9 @@ stderr and in its log, lets go of the key it voted with, and takes the shard fro
 It keeps no other shard and no other member from anything. The damaged files stay in the shard's
 directory under `damaged` until it votes again.
 
-It does not vote for now, as it no longer knows what it signed: until then it counts as one that
-failed. It votes again once the committee knows it by a new key:
+It does not vote for now, as it no longer knows what it signed: it counts as one that failed, and
+`committees` in its console says `without a vote` beside the shard. It votes again once the
+committee knows it by a new key:
 
 - In a shard that follows the [registry](#the-registry) that happens by itself. A standby node takes
   its place, or if there is none, it gets its seat back.
