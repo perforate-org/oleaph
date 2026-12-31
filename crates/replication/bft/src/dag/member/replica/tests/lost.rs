@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
 
 use super::renew::made;
 use super::*;
@@ -121,4 +122,39 @@ fn a_member_whose_disk_lost_something_votes_again_only_with_another_key() {
         let became = cluster.settle(&mut after, &[1, 2, 4]);
         assert!(matches!(became, Settled::Applied(_)), "{became:?}");
     }
+}
+
+/// What is left of it may tell somebody what happened: it stays while the
+/// member has no vote, also if that starts again meanwhile.
+//= docs/bft.md#when-a-disk-fails
+//# The damaged files stay in the shard's
+//# directory under `damaged` until it votes again.
+#[test]
+fn what_a_disk_lost_stays_until_the_member_votes_again() {
+    let before = Cluster::shaped(SHEDDING);
+    before.run(1, put(1, "1", b"1"));
+    let damaged = before.dirs[3].path().join("damaged");
+    rotten_block(before.dirs[3].path());
+    let mut cluster = before.again(SHEDDING);
+    assert!(cluster.replica(4).lost().is_some());
+    for _ in 0..2 {
+        assert!(damaged.exists());
+        cluster = cluster.again(SHEDDING);
+        assert!(cluster.replica(4).mute().is_some());
+    }
+
+    for _ in 0..6 {
+        cluster.beat();
+        cluster.expire(&[1, 2, 3]);
+    }
+    let next = cluster.renewed(&[1, 2, 3, 4]);
+    made(&cluster, &[1, 2, 3], &next);
+    let cluster = cluster.again(SHEDDING);
+    assert_eq!(cluster.replica(4).mute(), None);
+    // A thread of its own removes it.
+    let gone = (0..1000).any(|_| {
+        thread::sleep(Duration::from_millis(10));
+        !damaged.exists()
+    });
+    assert!(gone);
 }

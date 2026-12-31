@@ -71,6 +71,10 @@ quote = "It keeps no other shard and no other member from anything."
 
 [[spec]]
 target = "docs/bft.md#when-a-disk-fails"
+quote = "The damaged files stay in the shard's directory under `damaged` until it votes again."
+
+[[spec]]
+target = "docs/bft.md#when-a-disk-fails"
 quote = "It votes again once the committee knows it by a new key"
 
 [[spec]]

@@ -94,6 +94,7 @@ mod tests {
         assert!(is_loss(&io::ErrorKind::NotFound.into()));
         for error in [
             io::Error::other(field(DecodeError::Tag(9))),
+            Fault::from(PagedError::from(field(DecodeError::Tag(9)))).into(),
             io::Error::new(io::ErrorKind::InvalidData, DecodeError::Tag(9)),
             io::ErrorKind::PermissionDenied.into(),
         ] {

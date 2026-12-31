@@ -225,6 +225,38 @@ fn read_back(journal: &Journal, held: &[Block]) {
     assert_eq!(journal.block(BlockId::new([7; 32])).unwrap(), None);
 }
 
+/// The last block may be one that others hold already: once the member rests,
+/// it does not take damage to that for a write that was cut short.
+#[test]
+fn damage_to_the_last_block_is_told_once_the_member_rests() {
+    for rests in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut journal, kept) = open(&dir);
+        let mut core = kept.recover(config(1));
+        let started = core.handle(Event::Start);
+        journal.keep(&core, &started).unwrap();
+        let mut logs = std::fs::read_dir(dir.path()).unwrap();
+        let log = logs.next().unwrap().unwrap().path();
+        // The file is longer than what is written to it.
+        let bytes = std::fs::read(&log).unwrap();
+        let end = bytes.iter().rposition(|byte| *byte != 0).unwrap();
+        if rests {
+            journal.settle().unwrap();
+        }
+        drop(journal);
+        let mut bytes = std::fs::read(&log).unwrap();
+        bytes[end - 40] ^= 1;
+        std::fs::write(&log, bytes).unwrap();
+        match Journal::open(dir.path(), Options::default()) {
+            Ok((_, kept)) => {
+                assert!(!rests, "nobody can tell");
+                assert_eq!(kept.blocks(), []);
+            }
+            Err(error) => assert!(rests, "{error}"),
+        }
+    }
+}
+
 #[test]
 fn a_member_starts_again_with_the_base_it_wrote_down_and_the_blocks_since() {
     let dir = tempfile::tempdir().unwrap();
