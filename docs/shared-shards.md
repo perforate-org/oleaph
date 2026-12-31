@@ -160,8 +160,8 @@ busy space does not hold up the others.
 | --- | --- | --- |
 | Units a second for each space | 100 | 1st number |
 | Units a second that all share | 1,000 | 2nd number |
-| Size of a space | 32 MiB | 3rd, such as `64MiB` |
-| Size of all together | 128 MiB | 4th, such as `1GiB` |
+| Size of a space | 256 MiB | 3rd, such as `64MiB` |
+| Size of all together | 1 GiB | 4th, such as `2GiB` |
 
 The line is `shared <directory> <each> <all> <size of each> <size of all>`, the same for all
 members. A full space can still read and delete.
