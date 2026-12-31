@@ -352,6 +352,7 @@ impl Apps for Echo {
         _space: SpaceId,
         signed: Option<(Principal, Delivery)>,
         (query, request): (Query, Option<RequestId>),
+        _room: oleaph_query::Room,
     ) -> Result<Answer, Unanswered> {
         self.numbers.lock().unwrap().push(request);
         let caller = signed.map(|(caller, _)| caller);
@@ -360,6 +361,7 @@ impl Apps for Echo {
             "lost" => Err(oleaph_query::Error::Client(Error::Unanswered).into()),
             "fault" => Err(Broken::Fault(Fault::NotAList).into()),
             "large" => Err(Broken::TooMany.into()),
+            "crowded" => Err(Broken::Fault(Fault::Crowded).into()),
             "ungranted" => Err(Ungranted::Client(Error::Unanswered).into()),
             "refused" => Err(Unfit::from(Refused::Unsupported("a change".to_owned())).into()),
             text => {
@@ -554,6 +556,7 @@ async fn a_post_answers_the_query_of_an_open_space() {
         ("POST", "/open/_gql", "ungranted", "503"),
         ("POST", "/open/_gql", "fault", "422"),
         ("POST", "/open/_gql", "large", "422"),
+        ("POST", "/open/_gql", "crowded", "503"),
         ("POST", "/open/_gql", "refused", "400"),
         ("POST", "/open/_gql?most=3", "RETURN 1", "400"),
         ("POST", "/other/_gql", "RETURN 1", "404"),

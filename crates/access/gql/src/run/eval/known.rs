@@ -110,8 +110,7 @@ impl<'run, G: Graph> Known<'run, G> {
                 return Err(Broken::Lost);
             }
             asked.extend(missing.iter().copied());
-            self.facts
-                .learn(self.facts.look(self.graph, missing).await?)?;
+            self.facts.find(self.graph, missing).await?;
         }
     }
 

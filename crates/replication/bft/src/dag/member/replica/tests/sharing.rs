@@ -166,7 +166,7 @@ fn no_more_writers_are_remembered_than_there_is_room_for() {
 fn a_busy_space_does_not_have_the_others_wait_behind_it() {
     let cluster = Cluster::shaped(SHARED);
     let (ann, bob) = (caller(), client(3));
-    let mut hers: Vec<Waited<'_>> = (0..24)
+    let mut hers: Vec<Waited<'_>> = (0..96)
         .map(|nonce| {
             let ingress = write(&ann, SHOP, nonce, 200 * 1024);
             cluster.put(1, SignedIngress::sign(&ann, &whom(), ingress))
@@ -177,5 +177,5 @@ fn a_busy_space_does_not_have_the_others_wait_behind_it() {
     cluster.carry();
     let his = version(&mut his);
     let after = hers.iter_mut().map(version).filter(|of| *of > his).count();
-    assert!(after >= 18, "{after} of hers went after his");
+    assert!(after >= 72, "{after} of hers went after his");
 }

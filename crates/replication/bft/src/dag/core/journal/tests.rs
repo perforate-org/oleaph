@@ -95,7 +95,7 @@ fn a_member_starts_again_with_the_parcels_its_blocks_name() {
     let (_cores, first) = others();
     let started = core.handle(Event::Start);
     journal.keep(&core, &started).unwrap();
-    let load = Parcel::new(&vec![7; Batch::LIMIT + 1]).unwrap();
+    let load = Parcel::new(&vec![7; (Batch::LIMIT >> 2) + 1]).unwrap();
     let given = core.handle(Event::given(load.clone()));
     journal.keep(&core, &given).unwrap();
     let _one = receive(&mut journal, &mut core, &first[0]);
@@ -203,7 +203,7 @@ fn run(
             events.push(Event::given(command));
         }
         if turn.is_multiple_of(7) {
-            let load = Parcel::new(&vec![turn; Batch::LIMIT + 1]).unwrap();
+            let load = Parcel::new(&vec![turn; (Batch::LIMIT >> 2) + 1]).unwrap();
             // They all name it: each holds it before a block does.
             events.push(Event::Delivered(NodeId::new(2), load.clone()));
             events.push(Event::given(load));
@@ -440,7 +440,7 @@ fn blocks_written_down_twice_are_taken_in_once() {
 #[test]
 fn a_block_and_a_parcel_are_written_as_they_travel() {
     let mut core = Core::new(config(1));
-    let load = Parcel::new(&vec![7; Batch::LIMIT + 1]).unwrap();
+    let load = Parcel::new(&vec![7; (Batch::LIMIT >> 2) + 1]).unwrap();
     let written = put(&Record::Parcel(&load));
     assert_eq!(written, plain(super::PARCEL, load.packed()));
     assert!(written.len() * 10 < load.bytes().len(), "packed before");

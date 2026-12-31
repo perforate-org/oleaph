@@ -9,7 +9,7 @@ use futures_util::future::{Either, join3, select};
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Changes, Draft, Edit, Named, Parsed, Refused, Text, Unfit, Unplaced, Value,
+    Answer, Answered, Changes, Draft, Edit, Named, Refused, Staying, Text, Unfit, Unplaced, Value,
     Writer,
 };
 use oleaph_grants::Grants;
@@ -300,7 +300,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
     ) -> Option<Report> {
         let asked = texts
             .iter()
-            .map(|(text, parameters)| Ok((Parsed::of(text)?, parameters)));
+            .map(|(text, parameters)| Ok((self.access.parsed(text)?, parameters)));
         let asked: Vec<_> = asked.collect::<Result<_, Unfit>>().ok()?;
         let space = errand.space();
         let basis = Basis::now(self.access.shards(), space);
@@ -319,7 +319,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         };
         let unmade = match found.ok()? {
             Ok(Found::Told(report)) => return Some(report),
-            Ok(Found::New(answers, changes)) => {
+            Ok(Found::New(answers, (changes, _staying))) => {
                 let made = async {
                     let numbers = basis.number_as(&changes, errand).await?;
                     let answers = placed(answers, &numbers);
@@ -362,8 +362,8 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         tries: &Tries,
     ) -> Result<Done, Unanswered> {
         let basis = Basis::now(self.access.shards(), space);
-        let (answers, changes) = match self.found(&basis, fit).await? {
-            Ok(Found::New(answers, changes)) => (answers, changes),
+        let (answers, (changes, _staying)) = match self.found(&basis, fit).await? {
+            Ok(Found::New(answers, made)) => (answers, made),
             Ok(Found::Told(Report::Done(answers))) => return Ok(Ok(answers)),
             Ok(Found::Told(_)) => return Err(Unanswered::Unheard),
             Err(unmade) => return Ok(Err(unmade)),
@@ -442,7 +442,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
     ) -> Result<Result<Found, Unmade>, Unanswered> {
         let mut hand = hand.clone();
         let graph = self.access.numbering(basis);
-        let mut draft = hand.draft(&graph);
+        let mut draft = hand.draft(&graph).in_room(&self.access.room());
         let mut answers = Vec::new();
         let mut reads = Vec::new();
         for (edit, (_, parameters)) in edits.iter().zip(asked) {
@@ -457,8 +457,9 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
             draft = after;
         }
         self.keep(reads);
+        let staying = draft.staying();
         let concluded = self.conclude(basis.space(), draft, &hand).await?;
-        Ok(concluded.map(|changes| Found::New(answers, Box::new(changes))))
+        Ok(concluded.map(|changes| Found::New(answers, (Box::new(changes), staying))))
     }
 
     /// Runs `edit` with its parameters on `draft`, of the graph of
@@ -563,8 +564,8 @@ type Stepped<'run, 'basis, 'shards, S> = (Unplaced, Draft<'run, Numbering<'basis
 
 /// What edits come to.
 enum Found {
-    /// These answers and changes, which are to be made.
-    New(Vec<Unplaced>, Box<Changes>),
+    /// These answers and changes, which are to be made, and the memory of the changes.
+    New(Vec<Unplaced>, (Box<Changes>, Staying)),
     /// What was told of them before, when they were done.
     Told(Report),
 }

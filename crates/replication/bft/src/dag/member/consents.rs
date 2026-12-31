@@ -196,14 +196,15 @@ impl Consent<'_> {
     }
 
     /// Checks that `next` names each member of the committee of now by the
-    /// key it posted in the heights for `tenure`, or by the one it votes
-    /// with.
+    /// key it posted in the heights for `tenure`, or, if it posted none, by
+    /// the one it votes with: under that, it would have no vote in a new
+    /// shard, whose keys are drawn for it alone.
     fn posted(&self, next: &Committee, tenure: Tenure) -> Result<(), Rejection> {
         let committee = self.config.vouchers().committee();
         let unposted = |member: &NodeId| {
-            let named = next.key(*member);
             let now = committee.key(*member);
-            now.is_some() && named != now && named != self.annals.next(*member, tenure)
+            let due = self.annals.next(*member, tenure).or(now);
+            now.is_some() && next.key(*member) != due
         };
         let unposted = next.members().find(unposted);
         unposted.map_or(Ok(()), |member| Err(Rejection::Unposted(member)))
@@ -215,14 +216,22 @@ impl Consent<'_> {
         self.annals.next(self.config.node(), tenure).is_some()
     }
 
+    /// Whether the heights hold a key for `tenure` of every member of the
+    /// committee.
+    #[must_use]
+    pub fn all_renewed_for(&self, tenure: Tenure) -> bool {
+        let mut members = self.config.vouchers().committee().members();
+        members.all(|member| self.annals.next(member, tenure).is_some())
+    }
+
     /// The member's consent to `reshaping`: a change of the shard's span, or
     /// a shard founded beside it.
     ///
     /// # Errors
     ///
     /// Of a split or a founding, as [`Division::seats`], and [`Rejection::Unposted`] when
-    /// it names a key for a member that it neither votes with nor posted in
-    /// the heights for the new shard.
+    /// it names a member by another key than the one it posted in the heights
+    /// for the new shard, or than the one it votes with if it posted none.
     /// [`Rejection::Stranger`] when the committee does not hold the
     /// member.
     pub fn reshape(&self, reshaping: &Reshaping) -> Result<Endorsement, Rejection> {

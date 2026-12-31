@@ -13,6 +13,7 @@ use super::Connection;
 use super::block::Company;
 use super::portal::Portal;
 use super::prepared::Asked;
+use super::weight::Statements;
 use crate::frame::Formats;
 use crate::refusal::{Refusal, State};
 use crate::reply::Replies;
@@ -77,8 +78,9 @@ impl<'c, 'a, S: Shards> Doing<'c, 'a, S> {
                     let said = "query string argument of EXECUTE is null";
                     return Err(Refusal::new(State::NoValue, said));
                 };
-                for statement in leaph_sql::split(&text)? {
-                    self.run(statement).await?;
+                let room = self.connection.block.room();
+                for statement in Statements::of(&text, &room)? {
+                    self.run(&statement).await?;
                 }
                 Ok(())
             }

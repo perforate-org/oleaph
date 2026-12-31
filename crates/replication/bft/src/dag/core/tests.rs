@@ -1134,8 +1134,8 @@ fn rationed(node: u64) -> Config {
 #[test]
 fn a_member_with_many_commands_makes_blocks_without_while_two_wait() {
     let mut network = Network::of(CALM, &[], rationed);
-    // Four fill a block.
-    let given: Vec<Command> = (0..32).map(|tag| command(tag, Command::LIMIT)).collect();
+    // Sixteen fill a block.
+    let given: Vec<Command> = (0..64).map(|tag| command(tag, Command::LIMIT)).collect();
     for command in &given {
         network.act(0, Event::given(command.clone()));
     }
@@ -1161,7 +1161,7 @@ fn a_member_with_many_commands_makes_blocks_without_while_two_wait() {
         .iter()
         .map(|block| block.header().payload() != Payload::Empty)
         .collect();
-    assert_eq!(laden.iter().filter(|carries| **carries).count(), 8);
+    assert_eq!(laden.iter().filter(|carries| **carries).count(), 4);
     assert!(
         laden.windows(3).all(|three| three.contains(&false)),
         "{laden:?}"
@@ -1169,7 +1169,7 @@ fn a_member_with_many_commands_makes_blocks_without_while_two_wait() {
 }
 
 fn parcel(tag: u8, over: usize) -> Parcel {
-    Parcel::new(&vec![tag; Batch::LIMIT.saturating_add(over)]).unwrap()
+    Parcel::new(&vec![tag; (Batch::LIMIT >> 2).saturating_add(over)]).unwrap()
 }
 
 /// What `core` does about each of `blocks`, in order: the last step.
