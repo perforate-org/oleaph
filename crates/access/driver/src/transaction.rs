@@ -4,15 +4,18 @@
 //! ends with the handle to it: one dropped before it commits wrote nothing.
 //! What the program writes goes with its next read, or with the commit: a write
 //! alone is no call.
+//!
+//! Its keys and its graph are read and changed apart, and come together as it
+//! commits: only then is it told whether all of it stood at one moment.
 
 use std::future::Future;
 use std::sync::Arc;
 
 use oleaph_client::{Across, Coordinator, Error, Transacted};
-use oleaph_codec::DecodeError;
 use oleaph_net::{Quic, Wall};
+use oleaph_query::{Broken, Error as CatalogError, Queries, Statement, Unanswered};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Abort, Window, WriteBatch};
+use oleaph_storage::{Abort, Unsettled, Window, WriteBatch};
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, oneshot};
 
@@ -23,6 +26,10 @@ use crate::link::Joined;
 /// The transaction as the client's.
 type Under<'shards> = Across<'shards, Arc<oleaph_client::Client<Quic, Wall>>>;
 
+/// Its queries.
+type UnderGraph<'shards> =
+    oleaph_query::Transaction<'shards, Arc<oleaph_client::Client<Quic, Wall>>>;
+
 /// What a transaction is asked to do.
 #[derive(Debug)]
 enum Act {
@@ -30,6 +37,8 @@ enum Act {
     Get(Vec<Vec<u8>>),
     /// Read the entries of a window.
     Range(Window),
+    /// Do to its graph what a statement says.
+    Graph(Box<Statement>),
     /// Write all it wrote, if what it read still stands, and end.
     Commit,
     /// Tell whether what it read stood at one moment, and end.
@@ -80,13 +89,14 @@ impl Transaction {
     fn ask(
         &self,
         writes: &[u8],
-        act: Result<Act, DecodeError>,
+        act: Result<Act, Failure>,
     ) -> impl Future<Output = Answer> + Send + use<> {
-        let asked = frame::plain(writes).and_then(|batch| Ok((batch, act?)));
+        let asked = frame::plain(writes).map_err(Failure::from);
+        let asked = asked.and_then(|batch| Ok((batch, act?)));
         let (answer, answered) = oneshot::channel();
         let ended = || Failure::new(Code::InvalidArgument, &"the transaction has ended");
         // Sent here, so that calls are done in the order they are made in.
-        let sent = asked.map_err(Failure::from).and_then(|(batch, does)| {
+        let sent = asked.and_then(|(batch, does)| {
             let ask = Ask {
                 writes: batch,
                 act: does,
@@ -114,7 +124,7 @@ impl Transaction {
     ) -> impl Future<Output = Answer> + Send + use<> {
         let keys = frame::keys(keys);
         let keys = keys.map(|keys| keys.iter().map(|key| key.as_bytes().to_vec()).collect());
-        self.ask(writes, keys.map(Act::Get))
+        self.ask(writes, keys.map(Act::Get).map_err(Into::into))
     }
 
     /// The entries the window of the frame `asked` asks for, as a frame, once
@@ -124,7 +134,22 @@ impl Transaction {
         writes: &[u8],
         asked: &[u8],
     ) -> impl Future<Output = Answer> + Send + use<> {
-        self.ask(writes, frame::window(asked).map(Act::Range))
+        self.ask(
+            writes,
+            frame::window(asked).map(Act::Range).map_err(Into::into),
+        )
+    }
+
+    /// What the statement of the frame `asked` comes to on the graph as the
+    /// transaction changed it, as a frame, once the frame `writes` is written.
+    /// One that fails changes nothing, and the transaction goes on.
+    pub fn query(
+        &self,
+        writes: &[u8],
+        asked: &[u8],
+    ) -> impl Future<Output = Answer> + Send + use<> {
+        let asked = Statement::decode(asked).map_err(Into::into);
+        self.ask(writes, asked.map(|asked| Act::Graph(Box::new(asked))))
     }
 
     /// Writes the frame `writes` too, and commits all it wrote, or none.
@@ -147,6 +172,8 @@ async fn run(start: Start) {
         mut asked,
     } = start;
     let mut across = Coordinator::new(joined.client()).begin(space);
+    let queries = Queries::knowing(joined.client(), joined.known());
+    let mut graph = None;
     while let Some(Ask {
         writes,
         act,
@@ -158,17 +185,30 @@ async fn run(start: Start) {
             (Err(error), _) => Err(unread(error)),
             (Ok(()), Act::Get(keys)) => values(&mut across, space, keys).await,
             (Ok(()), Act::Range(window)) => entries(&mut across, space, &window).await,
+            (Ok(()), Act::Graph(statement)) => {
+                let graph = graph.get_or_insert_with(|| queries.begin(space));
+                Box::pin(found(graph, &statement)).await
+            }
             (Ok(()), Act::Commit) => {
-                let came = ended(if across.writes() {
-                    across.try_commit().await
-                } else {
-                    across.try_verify().await
-                });
+                let came = match graph {
+                    Some(graph) => Box::pin(graph.commit_with(across))
+                        .await
+                        .map_err(unasked)
+                        .map(|()| None),
+                    None if across.writes() => ended(across.try_commit().await),
+                    None => ended(across.try_verify().await),
+                };
                 let _told = answer.send(joined.explained(came).await);
                 return;
             }
             (Ok(()), Act::Verify) => {
-                let came = ended(across.try_verify().await);
+                let came = match graph {
+                    Some(graph) => Box::pin(graph.verify_with(across))
+                        .await
+                        .map_err(unasked)
+                        .map(|()| None),
+                    None => ended(across.try_verify().await),
+                };
                 let _told = answer.send(joined.explained(came).await);
                 return;
             }
@@ -187,6 +227,28 @@ async fn entries(across: &mut Under<'_>, space: SpaceId, window: &Window) -> Ans
     Ok(Some(frame::entries(&found)?))
 }
 
+/// What `statement` comes to in `graph`, which is as it was if that fails.
+async fn found(graph: &mut UnderGraph<'_>, statement: &Statement) -> Answer {
+    let before = graph.save();
+    let asked = statement.answered(async |within, text, parameters| {
+        if within.is_some() {
+            let why = "a transaction is asked of all of a graph";
+            return Err(Failure::new(Code::InvalidArgument, &why));
+        }
+        graph.ask(text, parameters).await.map_err(unasked)
+    });
+    match asked.await {
+        Ok(answer) => {
+            graph.release(before);
+            Ok(Some(oleaph_query::frame::answer(&answer)?))
+        }
+        Err(failure) => {
+            graph.back(before);
+            Err(failure)
+        }
+    }
+}
+
 /// What a transaction that came out so answers.
 fn ended(came: Result<Transacted, Error>) -> Answer {
     let failed = match came? {
@@ -199,12 +261,22 @@ fn ended(came: Result<Transacted, Error>) -> Answer {
     Err(failed.into())
 }
 
+/// How a query failed, as [`unread`] says of what it read.
+fn unasked(unanswered: Unanswered) -> Failure {
+    match unanswered {
+        Unanswered::Broken(Broken::Unread(error))
+        | Unanswered::Catalog(CatalogError::Client(error)) => unread(error),
+        other @ (Unanswered::Unfit(_) | _) => other.into(),
+    }
+}
+
 /// How a read failed. Where the shard has moved on since the transaction
 /// began, or another is in the way, running it again may do.
 fn unread(error: Error) -> Failure {
     let again = matches!(
         error,
         Error::Misrouted(_)
+            | Error::Unsettled(Unsettled::Forgotten)
             | Error::Refused(
                 Abort::Unreadable(_)
                     | Abort::Locked { .. }

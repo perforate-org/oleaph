@@ -440,6 +440,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         (asked, Fitted { edits, hand }): Fit<'_>,
     ) -> Result<Result<Found, Unmade>, Unanswered> {
         let mut hand = hand.clone();
+        hand.rely(basis, edits);
         let graph = self.access.numbering(basis);
         let mut draft = hand.draft(&graph).in_room(&self.access.room());
         let mut answers = Vec::new();

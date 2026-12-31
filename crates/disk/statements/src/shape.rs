@@ -18,7 +18,8 @@ const MOST: usize = 4 << 10;
 /// `INSERT`. Comments are left out, as they may tell values too. What is no
 /// statement at all is worded the same way: a text whose quotes do not close
 /// is a value from there on.
-pub(crate) fn shape(language: Language, text: &str) -> String {
+#[must_use]
+pub fn shape(language: Language, text: &str) -> String {
     let mut shaped = Shaped::default();
     let mut rest = Rest(text.chars().peekable());
     while let Some(first) = rest.0.next() {

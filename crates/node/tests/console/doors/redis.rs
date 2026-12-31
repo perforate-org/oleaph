@@ -9,17 +9,45 @@ use super::{ANSWER_TIMEOUT, Console, ask_for, key_of, own_addr};
 /// Sends `asked` to the Redis server at `addr`, and checks that it answers
 /// `expected`.
 pub(crate) fn talk(addr: &str, asked: &str, expected: &str) {
-    let mut stream = std::net::TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
-    stream.write_all(asked.as_bytes()).unwrap();
-    let mut answered = Vec::new();
-    let mut buffer = [0_u8; 64];
-    while answered.len() < expected.len() {
-        let length = std::io::Read::read(&mut stream, &mut buffer).unwrap();
-        assert!(length > 0, "closed early: {answered:?}");
-        answered.extend_from_slice(buffer.get(..length).unwrap());
+    Talking::to(addr).says(asked, expected);
+}
+
+/// A connection to a Redis server.
+pub(crate) struct Talking(std::net::TcpStream);
+
+impl Talking {
+    fn to(addr: &str) -> Self {
+        let stream = std::net::TcpStream::connect(addr).unwrap();
+        stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
+        Self(stream)
     }
-    assert_eq!(String::from_utf8(answered).unwrap(), expected, "answered");
+
+    /// One that is to hear of changes of what it reads.
+    fn keeping(addr: &str) -> Self {
+        let mut reader = Self::to(addr);
+        let hello = "HELLO 3\r\nCLIENT TRACKING ON\r\nPING\r\n";
+        let _hello = reader.ask(hello, |answered| answered.ends_with(b"+OK\r\n+PONG\r\n"));
+        reader
+    }
+
+    /// Sends `asked`, and reads until `is_all` of the answer is there.
+    fn ask(&mut self, asked: &str, is_all: impl Fn(&[u8]) -> bool) -> String {
+        self.0.write_all(asked.as_bytes()).unwrap();
+        let mut answered = Vec::new();
+        let mut buffer = [0_u8; 64];
+        while !is_all(&answered) {
+            let length = std::io::Read::read(&mut self.0, &mut buffer).unwrap();
+            assert!(length > 0, "closed early: {answered:?}");
+            answered.extend_from_slice(buffer.get(..length).unwrap());
+        }
+        String::from_utf8(answered).unwrap()
+    }
+
+    /// Sends `asked`, and checks that it hears `expected`.
+    fn says(&mut self, asked: &str, expected: &str) {
+        let answered = self.ask(asked, |answered| answered.len() >= expected.len());
+        assert_eq!(answered, expected, "answered");
+    }
 }
 
 /// Waits until the meta shard records that node 1 serves Redis clients
@@ -79,6 +107,62 @@ fn a_node_serves_redis_clients_itself() {
         assert!(is_there, "{name}: {counted}");
     }
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+//= docs/redis.md#copies-that-a-client-keeps
+//# Whenever a key that it
+//# read may hold another value, it is sent `invalidate` with the name of the key.
+/// The client writes some of them itself, and hears of that too.
+#[test]
+fn a_redis_client_hears_once_that_what_it_read_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = [
+        "--id",
+        "1",
+        "--listen",
+        "127.0.0.1:0",
+        "--redis",
+        "127.0.0.1:0",
+        "--found",
+    ];
+    let console = Console::start(&options, dir.path());
+    let addr = serving(&console);
+    let mut reader = hears_of_changes(&addr);
+    reader.says("SET n 1 PX 700\r\n", &format!("+OK\r\n{}", invalid("n")));
+    reader.says("GET n\r\n", "$1\r\n1\r\n");
+    reader.says("", &invalid("n"));
+    reader.says("GET n\r\n", "_\r\n");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// What a client is sent once `name` may hold another value.
+fn invalid(name: &str) -> String {
+    let length = name.len();
+    format!(">2\r\n$10\r\ninvalidate\r\n*1\r\n${length}\r\n{name}\r\n")
+}
+
+/// Checks that a client of the server at `addr`, which watches nothing, is not
+/// left with what it keeps: that `none` holds nothing.
+pub(crate) fn hears_at_once(addr: &str) {
+    let said = format!("_\r\n{}", invalid("none"));
+    Talking::keeping(addr).says("GET none\r\n", &said);
+}
+
+/// Has a client of the server at `addr` keep what it reads, and checks that it
+/// hears of what others change. It keeps that `n` holds nothing.
+pub(crate) fn hears_of_changes(addr: &str) -> Talking {
+    // The first commands wait until the cluster has a leader.
+    talk(addr, "SET a 1\r\nHSET h f x\r\n", "+OK\r\n:1\r\n");
+    let mut reader = Talking::keeping(addr);
+    reader.says(
+        "GET a\r\nHGET h f\r\nGET n\r\n",
+        "$1\r\n1\r\n$1\r\nx\r\n_\r\n",
+    );
+    talk(addr, "SET a 2\r\nSET a 3\r\n", "+OK\r\n+OK\r\n");
+    reader.says("", &invalid("a"));
+    talk(addr, "HSET h g y\r\n", ":1\r\n");
+    reader.says("", &invalid("h"));
+    reader
 }
 
 //= docs/redis.md#redis-clients

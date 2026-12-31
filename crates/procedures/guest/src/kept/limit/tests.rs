@@ -121,7 +121,7 @@ fn a_new_rate_counts_what_was_taken_before() {
 }
 
 //= docs/app-data.md#what-an-app-keeps
-//# both lay it out in the same bytes
+//# all lay it out in the same bytes
 /// The layout that `limit.test.ts` of the JS SDK expects of the same.
 #[test]
 fn takes_lie_as_the_js_sdk_lays_them_out() {

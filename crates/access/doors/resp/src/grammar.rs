@@ -14,8 +14,9 @@ mod sorted;
 
 use self::sorted::By;
 use crate::command::{
-    Access, Added, Answer, Asked, Bounds, Catalog, Combine, Command, Control, Ends, Hash, List,
-    Listened, Lives, Many, Multi, Order, Renew, Side, Sorted, Told, Unsorted, When, Whole,
+    Access, Added, Answer, Asked, Bounds, Caching, Catalog, Combine, Command, Control, Ends, Hash,
+    List, Listened, Lives, Many, Multi, Order, Renew, Side, Sorted, Told, Tracked, Unsorted, When,
+    Whole,
 };
 use crate::frame::Request;
 use crate::pattern::Pattern;
@@ -435,6 +436,51 @@ fn client(mut words: Words) -> Result<Command, Refusal> {
         words.end().map(|()| Command::Control(Control::ClientId))
     } else if is(&what, "setinfo") {
         Ok(Command::Control(Control::SetInfo))
+    } else if is(&what, "tracking") {
+        tracking(words).map(|tracked| Command::Control(Control::Tracking(tracked)))
+    } else if is(&what, "caching") {
+        let said = words.last()?;
+        let caching = [("yes", Caching::Yes), ("no", Caching::No)];
+        let caching = caching.into_iter().find(|(word, _)| is(&said, word));
+        let (_, caching) = caching.ok_or(Refusal::Syntax)?;
+        Ok(Command::Control(Control::Caching(caching)))
+    } else if is(&what, "trackinginfo") {
+        words
+            .end()
+            .map(|()| Command::Control(Control::TrackingInfo))
+    } else if is(&what, "getredir") {
+        words.end().map(|()| Command::Control(Control::Redirected))
+    } else {
+        Err(Refusal::Syntax)
+    }
+}
+
+/// What `CLIENT TRACKING` asks for: nothing, when it is `OFF`.
+fn tracking(mut words: Words) -> Result<Option<Tracked>, Refusal> {
+    let switch = words.next()?;
+    let mut tracked = Tracked::Every;
+    for option in words.words {
+        let asked = if is(&option, "optin") {
+            Tracked::Chosen
+        } else if is(&option, "optout") {
+            Tracked::Others
+        } else if ["bcast", "prefix", "noloop", "redirect"]
+            .iter()
+            .any(|word| is(&option, word))
+        {
+            return Err(Refusal::TracksPlainly);
+        } else {
+            return Err(Refusal::Syntax);
+        };
+        if tracked != Tracked::Every && tracked != asked {
+            return Err(Refusal::Exclusive("OPTIN and OPTOUT"));
+        }
+        tracked = asked;
+    }
+    if is(&switch, "on") {
+        Ok(Some(tracked))
+    } else if is(&switch, "off") {
+        Ok(None)
     } else {
         Err(Refusal::Syntax)
     }

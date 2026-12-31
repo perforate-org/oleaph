@@ -116,6 +116,11 @@ def backing(path: str, source: str, line: int) -> Backing:
         if not safety or not re.search(rf"\b{name}\b", safety[0].partition("=")[2]):
             raise Unfit(f"{where}: `safety` does not check `{name}`")
         return Backing(Strength.MODEL, path, name, found["text"])
+    if path.endswith("_test.go"):
+        found = item(
+            r"(?P<text>func (?P<name>Test\w+)\(\w+ \*testing\.T\).*?^\}$)", "a test"
+        )
+        return Backing(Strength.TEST, path, found["name"], found["text"])
     found = item(
         r"(?P<text>(?P<indent>[ \t]*)(?:async )?fn (?P<name>\w+).*?^(?P=indent)\}$)", "a function"
     )
