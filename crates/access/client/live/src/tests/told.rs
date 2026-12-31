@@ -474,6 +474,7 @@ fn a_session_follows_what_it_was_told_last_to() {
         assert!(!follower.session.is_empty());
         let told = format!("{:?}", follower.session);
         assert!(told.starts_with("Session { follows: 2, told: "), "{told}");
+        assert_eq!(follower.session.len(), 2);
 
         // It was told the answer to the same question already.
         follower.session.follow("a", Ask::Value("a"));

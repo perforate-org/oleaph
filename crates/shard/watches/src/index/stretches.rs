@@ -115,10 +115,9 @@ fn find<'t, P: Place>(tree: &'t mut Tree<P>, stretch: &Stretch<P>) -> Option<&'t
 fn put<P: Place>(tree: &mut Tree<P>, mut new: Box<Node<P>>) {
     match tree {
         Some(node) if node.rank >= new.rank => {
-            let side = if new.stretch < node.stretch {
-                &mut node.before
-            } else {
-                &mut node.after
+            let side = match new.stretch.cmp(&node.stretch) {
+                Ordering::Less => &mut node.before,
+                Ordering::Equal | Ordering::Greater => &mut node.after,
             };
             put(side, new);
             node.reach();
@@ -136,16 +135,19 @@ fn cut<P: Place>(tree: Tree<P>, at: &Stretch<P>) -> (Tree<P>, Tree<P>) {
     let Some(mut node) = tree else {
         return (None, None);
     };
-    if node.stretch < *at {
-        let (before, after) = cut(node.after.take(), at);
-        node.after = before;
-        node.reach();
-        (Some(node), after)
-    } else {
-        let (before, after) = cut(node.before.take(), at);
-        node.before = after;
-        node.reach();
-        (before, Some(node))
+    match node.stretch.cmp(at) {
+        Ordering::Less => {
+            let (before, after) = cut(node.after.take(), at);
+            node.after = before;
+            node.reach();
+            (Some(node), after)
+        }
+        Ordering::Equal | Ordering::Greater => {
+            let (before, after) = cut(node.before.take(), at);
+            node.before = after;
+            node.reach();
+            (before, Some(node))
+        }
     }
 }
 
@@ -193,5 +195,46 @@ impl<P: Place> Node<P> {
         if self.furthest != *furthest {
             let _was = mem::replace(&mut self.furthest, furthest.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::RangeFrom;
+
+    use super::{Node, Stretch, Stretches, WatchId};
+
+    fn stretch(at: u16) -> Stretch<Box<[u8]>> {
+        Stretch::of(at.to_be_bytes().into())
+    }
+
+    /// Counts in `count` those of `tree`, none of which is above one of a
+    /// higher rank.
+    fn ranked<P>(tree: Option<&Node<P>>, above: u64, count: &mut RangeFrom<usize>) {
+        if let Some(node) = tree {
+            assert!(node.rank <= above);
+            let _counted = count.next();
+            ranked(node.before.as_deref(), node.rank, count);
+            ranked(node.after.as_deref(), node.rank, count);
+        }
+    }
+
+    fn count(stretches: &Stretches<Box<[u8]>>) -> Option<usize> {
+        let mut count = 0..;
+        ranked(stretches.root.as_deref(), u64::MAX, &mut count);
+        count.next()
+    }
+
+    #[test]
+    fn it_is_as_deep_as_one_made_in_a_random_order() {
+        let mut stretches = Stretches::default();
+        for at in 0..256 {
+            stretches.add(stretch(at), WatchId::new(at.into()));
+        }
+        assert_eq!(count(&stretches), Some(256));
+        for at in (0..256).step_by(2) {
+            stretches.remove(&stretch(at), WatchId::new(at.into()));
+        }
+        assert_eq!(count(&stretches), Some(128));
     }
 }

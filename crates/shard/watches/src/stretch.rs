@@ -135,3 +135,24 @@ impl From<&Spots> for Stretch<Spot> {
         Self { start, end }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_graph::{GlobalVertexId, GraphRead, Spot, Vgp};
+
+    use super::{Place as _, Stretch, Until};
+
+    #[test]
+    fn a_stretch_takes_the_room_of_both_its_ends() {
+        let key = |length| vec![0_u8; length].into_boxed_slice();
+        let short = Stretch::new(key(1), Until::Last).size();
+        assert!(short > 1);
+        assert_eq!(Stretch::new(key(9), Until::Last).size(), short + 8);
+        let both = Stretch::new(key(1), Until::Before(key(1)));
+        assert_eq!(both.size(), 2 * short);
+
+        let vertex = GlobalVertexId::new(Vgp::new(1), lara_graph::NodeId::new(1));
+        let spots = Spot::read_by(&GraphRead::Labels(vertex)).unwrap();
+        assert_eq!(spots.start().size(), size_of::<Spot>());
+    }
+}

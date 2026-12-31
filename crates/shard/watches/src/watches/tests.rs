@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::ops::Bound;
+use std::sync::Arc;
 use std::time::Duration;
 
 use lara_graph::NodeId;
@@ -9,7 +10,8 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 
 use super::{
-    Heard, Holder, MOST_BYTES, Noting, Number, PATIENCE, Placed, Reign, Seen, Watches, Word,
+    Heard, Holder, MOST_BYTES, Noting, Number, PATIENCE, Placed, Reign, Seen, Watch, Watched,
+    Watches, Word,
 };
 use crate::reads::Reads;
 use crate::stretch::Stretch;
@@ -188,6 +190,38 @@ fn a_shard_watches_no_more_than_it_can() {
     watches.leave(NODE, &[Number::new(0), Number::new(9)]);
     let again = watches.place((NODE, reign), (Number::new(9), of(&[&long])), &newest(0));
     assert_eq!(again, Placed::Watching, "there is room again");
+}
+
+#[test]
+fn a_shard_watches_as_much_as_it_can() {
+    let reads = |length| of(&[&"a".repeat(length), "b"]);
+    let size = |length| {
+        let (holder, number) = (NODE, Number::new(0));
+        let reads = reads(length);
+        let watch = Watch {
+            holder,
+            number,
+            reads,
+        };
+        watch.size()
+    };
+    // Each key here and in the index.
+    let most = 1 + (MOST_BYTES - size(1)).div_euclid(2);
+    assert_eq!(size(most), MOST_BYTES);
+    let place = |length| {
+        let watches = Watches::default();
+        let reign = watches.hold(NODE, at(0));
+        watches.place((NODE, reign), (Number::new(0), reads(length)), &newest(0))
+    };
+    assert_eq!(place(most), Placed::Watching);
+    assert_eq!(place(most + 1), Placed::Full);
+}
+
+#[test]
+fn a_replica_is_not_asked_unless_it_says_so() {
+    struct Replica;
+    impl Watched for Replica {}
+    assert!(Arc::new(Replica).watches().is_none());
 }
 
 /// Has `watches` note that `version` changes what `changes` says.

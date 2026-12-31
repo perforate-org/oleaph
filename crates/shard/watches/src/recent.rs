@@ -127,8 +127,22 @@ mod tests {
     fn as_many_changes_are_kept_as_there_is_room_for() {
         assert!(is_first_kept(MOST, 1));
         assert!(!is_first_kept(MOST + 1, 1), "too many");
-        let eighth = MOST_BYTES / 8;
+        let eighth = MOST_BYTES.div_euclid(8);
         assert!(is_first_kept(7, eighth));
         assert!(!is_first_kept(9, eighth), "too long");
+        let most = MOST_BYTES - Touch::Key([].into()).size();
+        assert!(is_first_kept(1, most));
+        assert!(!is_first_kept(1, most + 1), "a byte too long");
+    }
+
+    #[test]
+    fn what_is_forgotten_takes_no_room() {
+        let mut recent = Recent::default();
+        for version in (1..).map(Version::new).take(MOST + 9) {
+            recent.push(version, Touch::Key([1].into()));
+        }
+        assert_eq!(recent.changes.len(), MOST);
+        let sizes = recent.changes.iter().map(|(_, touch)| touch.size());
+        assert_eq!(recent.size, sizes.sum::<usize>());
     }
 }
