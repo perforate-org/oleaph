@@ -350,23 +350,66 @@ fn those_out_of_bounds_take_no_effort() {
     }
 }
 
-/// A node of no table beside the table `item`, whose column of floats is stored
-/// as `how` says: under the same name it has `odd`, which the table refuses.
-fn odd_one(how: &str, odd: f64) -> Asked {
+/// Nodes of no table beside the table `item`, whose column of floats is stored
+/// as `how` says: under the same name they have numbers and each of `odd`, which
+/// the table refuses.
+fn beside_a_table(how: &str, odd: &[f64]) -> Asked {
     let mut asked = Asked::default();
     asked.does(&format!("CREATE TABLE item (size DOUBLE PRECISION{how})"));
     asked.writes("INSERT (:loose {no: 1, size: 1.5}), (:loose {no: 2, size: 9.5})");
-    let given = BTreeMap::from([("odd".to_owned(), Value::Float64(odd))]);
-    let text = "INSERT (:loose {no: 3, size: $odd})";
-    let _written = asked.held_mut().edit(text, &given).unwrap();
+    for (no, size) in (3..).zip(odd) {
+        let given = BTreeMap::from([("odd".to_owned(), Value::Float64(*size))]);
+        let text = format!("INSERT (:loose {{no: {no}, size: $odd}})");
+        let _written = asked.held_mut().edit(&text, &given).unwrap();
+    }
     asked
 }
 
 /// Neither how a property is stored nor who reads it shows in the answer.
 #[test]
-fn what_compares_with_nothing_fails_a_query_however_it_is_stored() {
-    let odd = [f64::NAN, -f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
-    let all = odd.map(|odd| ["", " STORAGE INLINE"].map(|how| odd_one(how, odd)));
+fn an_infinity_is_past_every_number_however_it_is_stored() {
+    for how in ["", " STORAGE INLINE"] {
+        // Nodes 3 and 5 have no end above, and node 4 has none below.
+        let asked = beside_a_table(how, &[f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY]);
+        let numbers = |text: &str| -> Vec<i64> {
+            let rows = asked.gql(text);
+            let (one, _) = asked.held().at_one_shard(text);
+            assert_eq!(one.unwrap().rows(), rows, "{text}{how}");
+            let rows = rows.into_iter().flatten();
+            let numbers = rows.map(|value| value.as_i64().unwrap());
+            numbers.collect()
+        };
+        for (so, wanted) in [
+            ("a.size > 5", vec![2, 3, 5]),
+            ("a.size >= 9.5", vec![2, 3, 5]),
+            ("a.size < 5", vec![1, 4]),
+            ("a.size <= 1.5", vec![1, 4]),
+            ("a.size = 9.5", vec![2]),
+            ("a.size <> 9.5", vec![1, 3, 4, 5]),
+        ] {
+            let text = format!("MATCH (a:loose) WHERE {so} RETURN a.no ORDER BY a.no");
+            assert_eq!(numbers(&text), wanted, "{so}{how}");
+        }
+        let sorted = "MATCH (a:loose) RETURN a.no ORDER BY a.size DESC, a.no";
+        assert_eq!(numbers(sorted), [3, 5, 2, 1, 4], "{how}");
+        let first = format!("{sorted} LIMIT 3");
+        assert_eq!(numbers(&first), [3, 5, 2], "{how}");
+        let ends = "MATCH (a:loose) RETURN max(a.size), min(a.size)";
+        let ends = asked.gql(ends);
+        let endless = [f64::INFINITY, f64::NEG_INFINITY].map(Value::Float64);
+        assert_eq!(ends, [endless], "{how}");
+        let alike = "MATCH (a:loose), (b:loose) WHERE a.size = b.size AND a.no < b.no \
+                     RETURN a.no, b.no";
+        assert_eq!(numbers(alike), [3, 5], "{how}");
+    }
+}
+
+#[test]
+fn nan_fails_a_query_that_compares_it_however_it_is_stored() {
+    let all = [f64::NAN, -f64::NAN].map(|odd| {
+        let stored = ["", " STORAGE INLINE"];
+        stored.map(|how| beside_a_table(how, &[f64::INFINITY, odd]))
+    });
     for asked in all.iter().flatten() {
         for so in ["< 5", "<= 5", "> 5", ">= 5", "= 9.5", "<> 9.5"] {
             let text = format!("MATCH (i:loose) WHERE i.size {so} RETURN i.no");
@@ -377,5 +420,27 @@ fn what_compares_with_nothing_fails_a_query_however_it_is_stored() {
                 assert_eq!(told, "incomparable values", "{so}");
             }
         }
+    }
+}
+
+/// An index has no place for an infinity, but serves who compares with one.
+#[test]
+fn an_index_finds_all_that_is_short_of_an_infinity() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE item (no INTEGER, size DOUBLE PRECISION)");
+    asked.does("CREATE INDEX ON item (size)");
+    asked.writes("INSERT (:item {no: 1, size: 1.5}), (:item {no: 2, size: 9.5}), (:item {no: 3})");
+    for (endless, so, wanted) in [
+        (f64::INFINITY, "<", 2),
+        (f64::INFINITY, "<>", 2),
+        (f64::INFINITY, ">=", 0),
+        (f64::INFINITY, "=", 0),
+        (f64::NEG_INFINITY, ">", 2),
+        (f64::NEG_INFINITY, "<=", 0),
+    ] {
+        let given = BTreeMap::from([("endless".to_owned(), Value::Float64(endless))]);
+        let text = format!("MATCH (i:item) WHERE i.size {so} $endless RETURN i.no");
+        let answer = asked.held().gql(&text, &given).unwrap();
+        assert_eq!(answer.rows().len(), wanted, "{so} {endless}");
     }
 }
