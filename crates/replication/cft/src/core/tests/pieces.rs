@@ -12,7 +12,7 @@ use crate::position::{Index, Position, Term};
 const PIECE: usize = Flow::USUAL.piece();
 
 /// What each command weighs: a quarter of a piece, less what goes with it.
-const COMMAND: usize = PIECE / 4 - 16;
+const COMMAND: usize = (PIECE >> 2) - 16;
 
 /// How many of them a leader has under way to a follower at most.
 const AHEAD: usize = 128;
@@ -38,9 +38,12 @@ fn propose(cluster: &mut Cluster, count: usize) {
 fn sent(cluster: &mut Cluster) -> Vec<Append> {
     std::mem::take(&mut cluster.flight)
         .into_iter()
-        .filter_map(|(_, to, message)| match message {
-            Message::Append(append) if to == node(2) => Some(append),
-            _ => None,
+        .filter_map(|(_, to, message)| {
+            if let Message::Append(append) = message {
+                (to == node(2)).then_some(append)
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -60,7 +63,7 @@ fn answer(cluster: &mut Cluster, answer: Answer, stamp: Time) {
 }
 
 fn heartbeat(cluster: &mut Cluster, beats: u64) -> Time {
-    let at = Time::from_millis(1000 + beats * HEARTBEAT);
+    let at = Time::from_millis(beats.saturating_mul(HEARTBEAT).saturating_add(1000));
     cluster.handle(node(1), Event::Tick(at));
     at
 }
@@ -214,7 +217,7 @@ fn a_piece_that_stops_short_heals_nothing() {
     cluster.crash(node(2));
     let core = &mut cluster.replicas.get_mut(&node(2)).unwrap().core;
     assert_eq!(core.hard().recall(), Recall::Forgetful);
-    let append = |reach| {
+    let reaching = |reach| {
         let own = core.hard().incarnation();
         Append::new(
             core.term(),
@@ -225,7 +228,7 @@ fn a_piece_that_stops_short_heals_nothing() {
         .addressed(Some(own))
         .reaching(reach)
     };
-    let (short, whole) = (append(Reach::Short), append(Reach::End));
+    let (short, whole) = (reaching(Reach::Short), reaching(Reach::End));
     for (append, recall) in [(short, Recall::Forgetful), (whole, Recall::Whole)] {
         let message = Message::Append(append);
         let from = node(1);
@@ -243,30 +246,26 @@ fn what_follows_a_snapshot_waits_for_it() {
     cluster.propose();
     let at = heartbeat(&mut cluster, 1);
     cluster.flight.clear();
-    let from = node(3);
-    let core = &cluster.replicas[&from].core;
-    let message = Message::Ack {
+    let core = &cluster.replicas[&node(3)].core;
+    let lacks = Message::Ack {
         term: core.term(),
         answer: Answer::Lacks(Index::ZERO),
         stamp: Some(at),
         incarnation: core.hard().incarnation(),
         voice: Voice::Counts,
     };
-    cluster.handle(node(1), Event::Received { from, message });
-    let to_n3 = |cluster: &mut Cluster| -> Vec<Message> {
-        std::mem::take(&mut cluster.flight)
-            .into_iter()
-            .filter_map(|(_, to, message)| (to == from).then_some(message))
-            .collect()
-    };
-    let snapshot = to_n3(&mut cluster);
+    let received = |from, message| Event::Received { from, message };
+    cluster.handle(node(1), received(node(3), lacks));
+    let sent = std::mem::take(&mut cluster.flight).into_iter();
+    let snapshot: Vec<Message> = sent
+        .filter_map(|(_, to, message)| (to == node(3)).then_some(message))
+        .collect();
     assert!(
         matches!(snapshot.as_slice(), [Message::Snapshot { .. }]),
         "{snapshot:?}"
     );
-    let [message] = <[Message; 1]>::try_from(snapshot).unwrap();
-    let from = node(1);
-    cluster.handle(node(3), Event::Received { from, message });
+    let [taken] = <[Message; 1]>::try_from(snapshot).unwrap();
+    cluster.handle(node(3), received(node(1), taken));
     for beats in 2..5 {
         let _at = heartbeat(&mut cluster, beats);
         deliver(&mut cluster);
@@ -275,8 +274,7 @@ fn what_follows_a_snapshot_waits_for_it() {
     }
     let log = &cluster.replicas[&node(3)].core.log;
     assert_eq!(log.last_index(), Index::new(4), "the snapshot and the rest");
-    let tail: Vec<Term> = log.after(Index::new(3)).iter().map(Entry::term).collect();
-    assert_eq!(tail.len(), 1);
+    assert_eq!(log.after(Index::new(3)).len(), 1);
 }
 
 /// n2 leads term 3 over three entries of term 1, and n3's log ends in one of
@@ -300,9 +298,12 @@ fn hand(core: &mut Core, after: Position, entries: &[Entry]) -> Vec<Answer> {
     let (_, _, _, _, sends, _) = step.into_parts();
     sends
         .into_iter()
-        .filter_map(|outgoing| match outgoing.message() {
-            Message::Ack { answer, .. } => Some(*answer),
-            _ => None,
+        .filter_map(|outgoing| {
+            if let Message::Ack { answer, .. } = outgoing.message() {
+                Some(*answer)
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -409,7 +410,7 @@ fn no_snapshot_ends_among_what_a_leader_took_back() {
     let one = Term::new(1);
     let fast = Fast::new(FastId::new(1, 1), [vec![1]], vec![7]);
     let log = [Payload::Fast(fast), Payload::Blank].map(|payload| Entry::new(one, payload));
-    let log = [super::founding(3)].into_iter().chain(log).collect();
+    let log = std::iter::once(super::founding(3)).chain(log).collect();
     let hard = Hard::new(one, None);
     let mut core = Core::recover(super::config(3, 1), hard, Base::default(), log);
     let after = Position::new(Index::new(3), one);

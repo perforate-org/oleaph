@@ -65,17 +65,17 @@ impl<'a> Sending<'a> {
                 return;
             };
             let (end, reach) = (append.last(), append.reach());
-            if entries.is_empty() {
-                if prompt == Prompt::Heartbeat || reach == Reach::End {
-                    step.send(peer, Message::Append(append));
-                }
+            let empty = entries.is_empty();
+            if empty && prompt == Prompt::Growth && reach == Reach::Short {
                 return;
             }
-            let bytes = entries.iter().map(Entry::weight);
-            let bytes = bytes.fold(0, usize::saturating_add);
-            peers.sent(peer, end.next().unwrap_or(end), bytes);
+            if !empty {
+                let bytes = entries.iter().map(Entry::weight);
+                let bytes = bytes.fold(0, usize::saturating_add);
+                peers.sent(peer, end.next().unwrap_or(end), bytes);
+            }
             step.send(peer, Message::Append(append));
-            if reach == Reach::End {
+            if empty || reach == Reach::End {
                 return;
             }
             // It heard from the leader now.

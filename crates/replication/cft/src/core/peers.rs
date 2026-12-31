@@ -76,8 +76,9 @@ impl UnderWay {
 
     /// Those that end at `upto` or before have come.
     fn came(&mut self, upto: Index) {
-        while let Some((_, bytes)) = self.appends.pop_front_if(|(end, _)| *end <= upto) {
-            self.bytes = self.bytes.saturating_sub(bytes);
+        while let Some((_, bytes)) = self.appends.front().filter(|(end, _)| *end <= upto) {
+            self.bytes = self.bytes.saturating_sub(*bytes);
+            let _taken = self.appends.pop_front();
         }
     }
 }

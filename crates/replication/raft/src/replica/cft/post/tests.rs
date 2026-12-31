@@ -105,14 +105,14 @@ fn heavy(bytes: usize) -> Mail {
     Mail::Core(Message::Append(Append::new(
         Term::new(1),
         Position::ORIGIN,
-        vec![entry(bytes - beside)],
+        vec![entry(bytes.saturating_sub(beside))],
         Index::ZERO,
     )))
 }
 
 #[test]
 fn a_courier_sends_more_than_a_load_in_several_messages() {
-    let half = || heavy(LOAD / 2);
+    let half = || heavy(LOAD >> 1);
     let mails = vec![
         mail(1),
         half(),

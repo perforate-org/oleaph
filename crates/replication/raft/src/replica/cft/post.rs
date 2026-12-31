@@ -388,7 +388,7 @@ struct Courier<T: Transport> {
 
 impl<T: Transport> Courier<T> {
     async fn run(mut self) {
-        while let Some(mails) = self.outbox.take().await {
+        while let Some(taken) = self.outbox.take().await {
             // A peer nobody named yet gets nothing; its leader sends again.
             let Some(peer) = self.directory.reach(self.to, &self.machine) else {
                 continue;
@@ -400,7 +400,7 @@ impl<T: Transport> Courier<T> {
                     &mut connected.insert((peer, connection)).1
                 }
             };
-            for mails in loads(mails) {
+            for mails in loads(taken) {
                 let request = Request::Mail {
                     from: self.sender.id,
                     peer: self.sender.card.clone(),

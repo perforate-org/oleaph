@@ -653,7 +653,9 @@ impl Append {
     /// The term of its last entry, or of the one before its entries if it has
     /// none.
     pub(crate) fn last_term(&self) -> Term {
-        self.entries.last().map_or(self.prev.term(), Entry::term)
+        self.entries
+            .last()
+            .map_or_else(|| self.prev.term(), Entry::term)
     }
 
     /// `next`, of the same leader, with these entries before its own: it
