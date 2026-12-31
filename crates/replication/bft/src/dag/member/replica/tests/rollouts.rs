@@ -56,11 +56,13 @@ fn enough_members_that_report_a_failing_version_stop_it() {
     let cluster = setting_out();
     let phase = |node: u64| {
         let replica = cluster.replica(node);
-        let rollout = replica.rollout(&shop()).unwrap();
-        assert_eq!(replica.rollouts(), [(shop(), rollout.clone())]);
+        let rollout = replica.rollout((None, &shop())).ok().flatten().unwrap();
+        assert_eq!(replica.rollouts(), [(None, shop(), rollout.clone())]);
         rollout.phase().clone()
     };
-    assert_eq!(cluster.replica(1).rollout(&"other".parse().unwrap()), None);
+    let other = "other".parse().unwrap();
+    let none = cluster.replica(1).rollout((None, &other));
+    assert_eq!(none.ok(), Some(None));
     assert!(matches!(phase(1), Phase::Underway(_)));
 
     let report = Report::new(shop(), 1, Finding::Failing);

@@ -136,7 +136,7 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         | Call::Txn(..)
         | Call::Deliver(..)
         | Call::Listed(..)
-        | Call::Mails(..)
+        | Call::Mails(_)
         | Call::Successions(_)
         | Call::Reshaped => {
             Reply::Failed("only a Byzantine fault tolerant shard proves its state".to_owned())
@@ -373,7 +373,7 @@ pub(super) fn unwritten_call<M: Medium>(
                             && (sketch.touched().is_read_only()
                                 || matches!(reply, Interpreted::Failed(_))) =>
                     {
-                        kv.answered(call, &reply, moment.max(kv.now()));
+                        kv.answered((call, &kept), &reply, moment.max(kv.now()));
                         logs(state, call, logged);
                         Some(Outcome::Called {
                             at: Stamp::new(kv.version(), kv.now()),

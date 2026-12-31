@@ -142,16 +142,20 @@ fn a_table_gets_and_loses_columns() {
 }
 
 //= docs/tables.md#what-a-table-checks
-//# `DROP TABLE` needs an empty table.
+//# `DROP TABLE` removes the rows with the table, in one transaction.
 #[test]
-fn a_table_goes_once_nothing_is_in_it() {
+fn a_table_goes_with_its_rows() {
     let mut asked = Asked::default();
     asked.does(PERSON);
-    asked.changes("INSERT INTO person (no, name) VALUES (1, 'Ann')");
-    asked.sql_fails("DROP TABLE person", "person is not empty");
-    asked.changes("INSERT INTO person (no, name) VALUES (2, 'Bob')");
-    asked.changes("DELETE FROM person");
+    asked.changes("INSERT INTO person (no, name) VALUES (1, 'Ann'), (2, 'Bob')");
+    asked.writes("INSERT (:other {no: 1})");
     asked.does("DROP TABLE person");
+    let left = asked.gql("MATCH (n) RETURN n.no, n.name");
+    assert_eq!(
+        left,
+        [[Value::Int64(1), Value::Null]],
+        "what is of no table stays"
+    );
     asked.sql_fails("DROP TABLE person", "no table called person");
     asked.does("DROP TABLE IF EXISTS person");
     asked.writes("INSERT (:person {no: 1}), (:person {no: 1})");

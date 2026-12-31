@@ -16,7 +16,8 @@
 //!
 //! The answer to a request to the web is one as well, once the shard has it, and
 //! so is the request itself when the time to answer it is over
-//! ([`Inquiry`](super::requests::Inquiry)).
+//! ([`Inquiry`](super::requests::Inquiry)). A [mail](super::mails) to a daemon has
+//! one that gives it up.
 //!
 //! An app whose data changes its format has one too while values are left to
 //! write again, which no app set: its key names the app, and holds nothing.
@@ -25,14 +26,17 @@
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_cow::Id as _;
 
+use super::mails::{Mails, Posting};
 use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::app::AppName;
 use crate::command::call::Call;
 use crate::command::install::Install;
+use crate::command::outcall::mail::Mailed;
 use crate::command::outcall::message::LIFE;
 use crate::command::outcall::{OutcallId, Outcalled, Replied, Sent, Unanswered};
 use crate::command::txn::WriteBatch;
+use crate::error::Result;
 use crate::group;
 use crate::span::{End, Prefix};
 
@@ -44,6 +48,8 @@ pub struct Timer {
     due: Deadline,
     length: usize,
     task: Option<Task>,
+    /// The key of the mail that it gives up, if it does.
+    mail: Option<Vec<u8>>,
 }
 
 /// What a timer has the shard do.
@@ -63,12 +69,14 @@ impl Task {
     fn read(value: &[u8], letter: impl FnOnce(Sent) -> Letter) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(value);
         let sent = Sent::decode(&mut reader)?;
-        if sent.outcall().request().is_none() {
-            return Ok(Self::Hand(letter(sent)));
-        }
+        let unanswered = match (sent.outcall().request(), sent.outcall().mail()) {
+            (Some(_web), _) => Unanswered::TimedOut,
+            (None, Some(_mail)) => Unanswered::Unknown,
+            (None, None) => return Ok(Self::Hand(letter(sent))),
+        };
         let letter = letter(sent);
         let outcalled = if reader.remaining() == 0 {
-            Outcalled::new(letter.id, Err(Unanswered::TimedOut))
+            Outcalled::new(letter.id, Err(unanswered))
         } else {
             Outcalled::decode(&mut reader)?
         };
@@ -87,7 +95,7 @@ pub struct Letter {
 impl Letter {
     /// The call of its handler, told that it came to `outcalled`.
     fn handed(self, outcalled: &Outcalled) -> Command {
-        Command::Call(Call::handed(outcalled, self.sent).within(self.area))
+        Command::Call(Call::handed(outcalled, &self.sent).within(self.area))
     }
 
     /// The call of its handler, told that the app it went to replied `reply`.
@@ -106,20 +114,27 @@ impl Timer {
         let timer = own.strip_prefix(group::TIMERS);
         let named = timer.or_else(|| own.strip_prefix(group::ASKED))?;
         let (due, id) = named.split_first_chunk()?;
+        let mut mail = None;
         let task = if value.is_empty() {
             let app = std::str::from_utf8(id).ok()?.parse().ok()?;
             let step = Command::Install(Install::Rewriting(app)).under(area);
             step.map(Task::Rewrite)
         } else {
             let id = OutcallId::of(id)?;
-            let area = area.clone();
-            Task::read(value, |sent| Letter { area, id, sent }).ok()
+            let of = area.clone();
+            Task::read(value, |sent| {
+                let its = sent.outcall().mail();
+                mail = its.and_then(|its| Mails::of(area).kept(its));
+                Letter { area: of, id, sent }
+            })
+            .ok()
         };
         Some(Self {
             key: key.to_vec(),
             due: Deadline::from_nanos(u64::from_be_bytes(*due)),
             length: value.len(),
             task,
+            mail,
         })
     }
 
@@ -134,6 +149,17 @@ impl Timer {
     #[must_use]
     pub fn key(&self) -> &[u8] {
         &self.key
+    }
+
+    /// What has the shard hold it no more, as it fires: nor the mail that it
+    /// gives up, if it does.
+    #[must_use]
+    pub fn gone(&self) -> WriteBatch {
+        let gone = WriteBatch::new().delete(self.key.as_slice());
+        match &self.mail {
+            Some(mail) => gone.delete(mail.as_slice()),
+            None => gone,
+        }
     }
 
     /// The moment it is due at.
@@ -178,11 +204,11 @@ impl Timer {
 
 /// The timers that the apps of an area set.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Timers<'a>(&'a Prefix);
+pub(crate) struct Timers<'a>(&'a Prefix);
 
 impl<'a> Timers<'a> {
     /// Those of `area`.
-    pub(super) const fn of(area: &'a Prefix) -> Self {
+    pub(crate) const fn of(area: &'a Prefix) -> Self {
         Self(area)
     }
 
@@ -206,5 +232,55 @@ impl<'a> Timers<'a> {
         let id = id.key();
         self.0
             .key(&[group::TIMERS, due.as_slice(), id.as_ref()].concat())
+    }
+
+    /// The key of the one that gives `posting` up.
+    pub(crate) fn giving_up(self, posting: &Posting) -> Vec<u8> {
+        self.key(posting.given_up(), posting.outcall())
+    }
+
+    /// The most mails that one change gives up before their moments: the rest
+    /// wait for those.
+    pub(crate) const GIVEN_UP: usize = 256;
+
+    /// `writes`, which also has the shard give each of `postings` up at `now`,
+    /// each with what the timer holds that was to later.
+    pub(crate) fn give_up(
+        self,
+        writes: WriteBatch,
+        postings: Vec<(Posting, Vec<u8>)>,
+        now: Deadline,
+    ) -> WriteBatch {
+        let each = postings.into_iter();
+        each.fold(writes, |writes, (posting, held)| {
+            let at_once = self.key(now, posting.outcall());
+            writes.delete(self.giving_up(&posting)).put(at_once, held)
+        })
+    }
+
+    /// What has the shard call the handler at `now` that `held` is of, which the
+    /// timer that gives `posting` up holds, with what `mailed` says came of it,
+    /// and await no answer to it any more: `None` when it is none of a mail's.
+    ///
+    /// # Errors
+    ///
+    /// When the two are too long to write down.
+    pub(crate) fn answered(
+        self,
+        (posting, held): (&Posting, Vec<u8>),
+        mailed: Mailed,
+        now: Deadline,
+    ) -> Result<Option<WriteBatch>> {
+        let sent = Sent::decode(&mut Reader::new(&held)).ok();
+        let mail = sent.as_ref().and_then(|sent| sent.outcall().mail());
+        let kept = mail.and_then(|mail| Some((mail, Mails::of(self.0).kept(mail)?)));
+        let Some((awaited, at)) = kept else {
+            return Ok(None);
+        };
+        let mut value = held;
+        let id = posting.outcall();
+        mailed.outcalled(id, awaited).encode(&mut value)?;
+        let gone = WriteBatch::new().delete(at).delete(self.giving_up(posting));
+        Ok(Some(gone.put(self.key(now, id), value)))
     }
 }

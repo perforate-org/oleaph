@@ -20,8 +20,8 @@ use oleaph_client::{Moment, Shards, Tries, Unmade};
 use oleaph_crypto::Principal;
 use oleaph_gql::{
     Answer, Catalog, Defining, Explained, Fault, IndexChange, Occasion, Pace, Parsed, Permission,
-    Permitting, Query, Sequence, Shape, Statement, SubGraph, Tallied, Text, USER, Unfit, Value,
-    Verb, numbered,
+    Permitting, Query, Sequence, Shape, Statement, SubGraph, Tallied, Text, USER, Undeclared,
+    Unfit, Value, Verb, numbered,
 };
 use oleaph_logs::RequestId;
 use oleaph_shard::SpaceId;
@@ -36,6 +36,7 @@ pub use self::known::{Known, Locking};
 use self::sight::{Sight, Tables, When};
 pub use self::transaction::{Saved, Transaction};
 use crate::asker::{Asker, Asking};
+use crate::catalogs;
 use crate::grants::{self, Ungranted};
 use crate::indexing::Indexing;
 use crate::sent::{Ran, Report};
@@ -525,7 +526,11 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut tabling = Tabling::new(self.access.live(space), occasion.clone());
         let definition = tabling.definition(defining).await?;
         if definition.pace() == Pace::Staged {
-            return Box::pin(tabling.change(&definition)).await;
+            match Box::pin(tabling.change(&definition)).await {
+                // The rows of a table go with it, for which it takes one moment.
+                Err(Unanswered::Catalog(catalogs::Error::Undeclared(Undeclared::Occupied(_)))) => {}
+                made => return made,
+            }
         }
         let mut tries = Tries::default();
         loop {

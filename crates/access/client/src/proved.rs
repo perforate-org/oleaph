@@ -26,9 +26,9 @@ use oleaph_bft::{
 use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardId;
-use oleaph_storage::{Abort, Outcome, Unreadable, Version};
+use oleaph_storage::{Abort, Dispatch, Outcome, Posting, Unreadable, Version};
 
-use crate::remote::{Call, Reply, Status};
+use crate::remote::{Call, MailPlace, Reply, Sought, Status};
 use crate::terms::{one, status};
 
 /// How long ago a state may have been attested for a client to begin a
@@ -121,7 +121,7 @@ pub(crate) fn answer(
         | Call::Submit(_)
         | Call::Certified(_)
         | Call::Listed(..)
-        | Call::Mails(..)
+        | Call::Mails(_)
         | Call::Successions(_)
         | Call::Reshaped
         | Call::Parcel { .. }
@@ -145,6 +145,29 @@ pub(crate) const fn weight(call: &Call) -> Weight {
 /// Whether the committee attested the state of `vouched` lately, at `now`.
 pub(crate) fn is_fresh(vouched: &Vouched<'_>, now: Time) -> bool {
     vouched.time().after(FRESHNESS) >= now
+}
+
+/// The mails that `vouched` shows of those `sought`, each with where the ones
+/// after it go on: `None` when it shows something else.
+pub(crate) fn mails(vouched: &Vouched<'_>, sought: &Sought) -> Option<Vec<(MailPlace, Dispatch)>> {
+    match sought {
+        Sought::Shard(daemon, after) => {
+            let mails = vouched.mails(daemon, *after).ok()?.into_iter();
+            let placed = mails.map(|(id, mail)| (MailPlace::Outcall(id), mail));
+            Some(placed.collect())
+        }
+        Sought::Area(..) => {
+            let at = vouched.state().ok()?.version();
+            let Keys::Read(held) = vouched.keys(at, &sought.window()?).ok()? else {
+                return None;
+            };
+            let mails = held.iter().map(|(_, value)| {
+                let posting = Posting::read(value)?;
+                Some((MailPlace::Mail(posting.mail()), posting.into_dispatch()))
+            });
+            mails.collect()
+        }
+    }
 }
 
 /// The reply to a read that came out as `keys`, with `entries` making the

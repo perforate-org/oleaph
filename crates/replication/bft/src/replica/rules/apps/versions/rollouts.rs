@@ -37,14 +37,16 @@ use oleaph_cohort::{Cohort, Share};
 use oleaph_consensus::NodeId;
 use oleaph_rollout::{Next, Pace, Phase, Rollout, Underway};
 use oleaph_storage::{
-    Abort, AppName, Candidate, Deadline, Digest, Edition, Editions, FieldedState, Install,
-    Revision, Steer,
+    Abort, AppName, Candidate, Deadline, Digest, Edition, Editions, Install, Revision, Steer,
 };
 
 use super::super::super::Disallowed;
-use super::Step;
+use super::{Done, Lineups};
 use crate::committee::{Committee, Domain};
+use crate::replica::rules::shared::Tenant;
 use crate::wire::{put_count, put_node, read_count, read_node};
+
+pub(crate) mod housed;
 
 /// What a member's signature on a report is over, after the domain.
 const REPORT: &[u8] = b"oleaph-rollout report";
@@ -69,9 +71,13 @@ const FAILING: u8 = 1;
 const ELSEWHERE: u8 = 2;
 const EVERYWHERE: u8 = 3;
 
+const OF_SHARD: u8 = 0;
+const OF_SPACE: u8 = 1;
+
 /// What a member of a shard's committee reports of a version of an app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
+    space: Option<Tenant>,
     app: AppName,
     turn: u64,
     finding: Finding,
@@ -82,12 +88,36 @@ impl Report {
     /// `turn`.
     #[must_use]
     pub const fn new(app: AppName, turn: u64, finding: Finding) -> Self {
-        Self { app, turn, finding }
+        Self {
+            space: None,
+            app,
+            turn,
+            finding,
+        }
     }
 
-    /// `bytes(app) | turn u64 | finding`, the last `0 | nth u8`, `1`, `2` or `3`.
+    /// The same, of an app of `space`, which shares the shard, if it is one's.
+    #[must_use]
+    pub fn of(self, space: Option<Tenant>) -> Self {
+        Self { space, ..self }
+    }
+
+    /// The space whose app it is of, if spaces share the shard.
+    pub(crate) const fn space(&self) -> Option<Tenant> {
+        self.space
+    }
+
+    /// `(0 | 1 space u64) | bytes(app) | turn u64 | finding`, the last
+    /// `0 | nth u8`, `1`, `2` or `3`.
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
+        match self.space {
+            None => out.push(OF_SHARD),
+            Some(space) => {
+                out.push(OF_SPACE);
+                out.extend_from_slice(&space.get().to_le_bytes());
+            }
+        }
         // An app's name is far shorter than a length counts.
         let _named = put_bytes(&mut out, self.app.as_str().as_bytes());
         out.extend_from_slice(&self.turn.to_le_bytes());
@@ -101,9 +131,14 @@ impl Report {
     }
 
     /// Reads what [`Report::encode`] wrote, all of `bytes`.
-    fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let report = Self {
+            space: match reader.read::<u8>()? {
+                OF_SHARD => None,
+                OF_SPACE => Some(Tenant::new(reader.read()?)),
+                other => return Err(DecodeError::Tag(other)),
+            },
             app: named(&mut reader)?,
             turn: reader.read()?,
             finding: match reader.read::<u8>()? {
@@ -258,7 +293,7 @@ impl Outlook {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Deed {
     /// The app has these versions from then on, by the step if one was taken.
-    Has(Editions, Option<Box<(Step, Verdict)>>),
+    Has(Editions, Option<Box<(Done, Verdict)>>),
     /// The app writes its data in the newest format that its version of this
     /// digest knows.
     Writes(Digest),
@@ -279,7 +314,7 @@ impl Act {
 
     /// The step that a version of the app takes, and what the members found, if
     /// it takes one.
-    pub(crate) fn step(&self) -> Option<(Step, Verdict)> {
+    pub(crate) fn step(&self) -> Option<(Done, Verdict)> {
         match &self.deed {
             Deed::Has(_, step) => step.as_deref().cloned(),
             Deed::Writes(_) => None,
@@ -325,7 +360,7 @@ impl Tracked {
         mut editions: Editions,
         nth: u8,
         now: Deadline,
-    ) -> Result<(Editions, Step), Disallowed> {
+    ) -> Result<(Editions, Done), Disallowed> {
         let next = self.rollout.go_on(nth, now);
         let next = next.map_err(|_stale| overtaken())?;
         // What they found of a step says nothing of the next. That it fails is
@@ -345,7 +380,7 @@ impl Tracked {
     /// Stops it: the versions of the app, which were `editions`, from then on,
     /// and that some or all got it, if they did. One that everybody has makes room for the version that it set out from,
     /// unless another was chosen since.
-    fn stop(&mut self, mut editions: Editions) -> (Editions, Option<Step>) {
+    fn stop(&mut self, mut editions: Editions) -> (Editions, Option<Done>) {
         self.said = Said::default();
         let version = self.rollout.version();
         let is_stopped = match self.rollout.stop() {
@@ -452,13 +487,6 @@ fn ill_fitting(why: Abort) -> Disallowed {
     Disallowed::new(why)
 }
 
-/// The versions of `app` that `kv` keeps.
-fn editions<'kv>(kv: &'kv FieldedState, app: &AppName) -> Option<&'kv Editions> {
-    kv.apps()
-        .find(|(name, _)| *name == app)
-        .map(|(_, editions)| editions)
-}
-
 /// The install by which `app`, which is set up, has `editions` from then on. A
 /// shard that keeps the bodies is at no revision of any record.
 fn has(app: AppName, editions: Editions) -> Install {
@@ -512,11 +540,12 @@ impl Rollouts {
     /// Why nothing comes of it. Nothing changed then.
     pub(crate) fn steer(
         &mut self,
-        kv: &FieldedState,
+        apps: Lineups<'_>,
         (app, steer): (AppName, Steer),
         now: Deadline,
-    ) -> Result<(Install, Vec<Step>), Disallowed> {
-        let mut editions = editions(kv, &app)
+    ) -> Result<(Install, Vec<Done>), Disallowed> {
+        let mut editions = apps
+            .of(&app)
             .cloned()
             .ok_or_else(|| Disallowed::new(format_args!("no app {app} is installed")))?;
         let (editions, steps) = match steer {
@@ -534,12 +563,12 @@ impl Rollouts {
                 if !editions.roles().any(|(_, kept)| kept == digest) {
                     return Err(Disallowed::new("the app keeps no such version"));
                 }
-                let back = self.sets_out_from(kv, (&app, base), &mut editions)?;
+                let back = self.sets_out_from(apps, (&app, base), &mut editions)?;
                 let underway =
                     Underway::new(plan, now).ok_or_else(|| Disallowed::new("a plan has steps"))?;
                 let share = underway.step().share();
                 let cohort = Cohort::new(turn, share);
-                kv.fits_beside(&app, digest).map_err(ill_fitting)?;
+                apps.fits_beside(&app, digest).map_err(ill_fitting)?;
                 if !editions.begin(Candidate::new(digest, cohort)) {
                     return Err(Disallowed::new("everybody has that version already"));
                 }
@@ -571,7 +600,7 @@ impl Rollouts {
         Ok((has(app, editions), steps))
     }
 
-    /// Has everybody get the version `base` of `app` on `kv`, whose versions were
+    /// Has everybody get the version `base` of `app` of `apps`, whose versions were
     /// `editions`, for the next one to set out from: this shard went on with the
     /// one before, and the others did not, or the other way round. Tells that it
     /// switched to `base`, if everybody had another.
@@ -582,10 +611,10 @@ impl Rollouts {
     /// read what the app keeps.
     fn sets_out_from(
         &self,
-        kv: &FieldedState,
+        apps: Lineups<'_>,
         (app, base): (&AppName, Digest),
         editions: &mut Editions,
-    ) -> Result<Option<Step>, Disallowed> {
+    ) -> Result<Option<Done>, Disallowed> {
         let live = editions.live();
         if live == base {
             return Ok(None);
@@ -598,7 +627,7 @@ impl Rollouts {
                 Edition::of(base)
             )));
         }
-        kv.fits_beside(app, base).map_err(Disallowed::new)?;
+        apps.fits_beside(app, base).map_err(Disallowed::new)?;
         if editions.switch(base) {
             Ok(Some((Change::Switched, base)))
         } else {
@@ -616,7 +645,7 @@ impl Rollouts {
 
     /// Has the one of `app` go on by itself, or not: the step, unless it did
     /// already.
-    fn pace(&mut self, app: &AppName, turn: u64, pace: Pace) -> Result<Vec<Step>, Disallowed> {
+    fn pace(&mut self, app: &AppName, turn: u64, pace: Pace) -> Result<Vec<Done>, Disallowed> {
         let rollout = &mut self.at(app, turn)?.rollout;
         let before = match rollout.phase() {
             Phase::Underway(underway) => underway.pace(),
@@ -631,27 +660,48 @@ impl Rollouts {
         Ok(step.into_iter().collect())
     }
 
-    /// Counts `report`, a [`Report`] as it encodes, which `member` signed.
+    /// Counts `report`, which `member` signed.
     ///
     /// # Errors
     ///
     /// Why it does not count. Nothing changed then.
-    pub(crate) fn hear(&mut self, member: NodeId, report: &[u8]) -> Result<(), Disallowed> {
-        let report = Report::decode(report).map_err(|_| Disallowed::new("not a report"))?;
+    pub(crate) fn hear(&mut self, member: NodeId, report: &Report) -> Result<(), Disallowed> {
         self.at(&report.app, report.turn)?
             .hear(member, report.finding)
     }
 
+    /// The same at `now`, where a member is heard that finds that a version may
+    /// go on only once its step is over: whatever comes of what is heard can come
+    /// at once.
+    ///
+    /// # Errors
+    ///
+    /// As [`Rollouts::hear`], and when the step is not over yet.
+    pub(crate) fn hear_at(
+        &mut self,
+        (member, report): (NodeId, &Report),
+        now: Deadline,
+    ) -> Result<(), Disallowed> {
+        let phase = self.of(&report.app).map(Rollout::phase);
+        if let (Some(Phase::Underway(underway)), Finding::Onward(nth)) = (phase, report.finding)
+            && underway.nth() == nth
+            && underway.over().is_none_or(|over| over > now)
+        {
+            return Err(Disallowed::new("the step is not over yet"));
+        }
+        self.hear(member, report)
+    }
+
     /// What the shard applies at `now` for what the members of `committee`
-    /// said of the apps of `kv`.
+    /// said of `apps`.
     pub(crate) fn act(
         &mut self,
-        kv: &FieldedState,
+        apps: Lineups<'_>,
         committee: &Committee,
         now: Deadline,
     ) -> Vec<Act> {
         let acted = self.0.iter_mut().filter_map(|(app, tracked)| {
-            let deed = tracked.act(editions(kv, app)?, committee, now)?;
+            let deed = tracked.act(apps.of(app)?, committee, now)?;
             let app = app.clone();
             Some(Act { app, deed })
         });
@@ -667,10 +717,10 @@ impl Rollouts {
     }
 
     /// Ends each that a controller ended by another version for everybody, as
-    /// `kv` has it, and forgets those of apps that are there no more.
-    pub(crate) fn installed(&mut self, kv: &FieldedState) {
+    /// `apps` have it, and forgets those of apps that are there no more.
+    pub(crate) fn installed(&mut self, apps: Lineups<'_>) {
         self.0.retain(|app, tracked| {
-            let Some(editions) = editions(kv, app) else {
+            let Some(editions) = apps.of(app) else {
                 return false;
             };
             let turn = editions.candidate().map(|had| had.cohort().turn());

@@ -11,9 +11,9 @@ use futures_util::future::try_join_all;
 use oleaph_client::{Basis, Direct, Moment, Shards, Snapshot, Tries, Unmade};
 use oleaph_codec::Order;
 use oleaph_gql::{
-    Carriers, Catalog, Changes, Fault, Graph as _, IndexId, Mark, Numbered, Page, Paged, Part,
-    Phase, Refused, Rows, Sequence, Stretch, Unfit, Unindexed, adapt, ends_from, fill, fill_edges,
-    numbered_edges,
+    Carriers, Catalog, Changes, Dependents, Fault, Graph as _, IndexId, Mark, Numbered, Page,
+    Paged, Part, Phase, Refused, Rows, Sequence, Stretch, Undeclared, Unfit, Unindexed, adapt,
+    ends_from, fill, fill_edges, numbered_edges,
 };
 use oleaph_graph::{Ends, GlobalVertexId, Roster, Vgp};
 use oleaph_shard::SpaceId;
@@ -93,7 +93,7 @@ impl<S: Shards> Site for Live<'_, S> {
         self.carry_out(&[Work::Mark(&[Mark::READ])], catalog).await
     }
 
-    async fn is_occupied(&mut self, rows: Rows) -> Result<bool, Unanswered> {
+    async fn vacate(&mut self, rows: Rows, _beside: Dependents) -> Result<(), Unanswered> {
         let mut left = vec![roster::<S>(rows)];
         while !left.is_empty() {
             let (pages, rest) = self.page(&left).await?;
@@ -103,11 +103,12 @@ impl<S: Shards> Site for Live<'_, S> {
                 Rows::Edges(_) => !self.ends(rows, &vertices).await?.is_empty(),
             };
             if is_some {
-                return Ok(true);
+                let name = self.read().await?.called(rows);
+                return Err(Undeclared::Occupied(name).into());
             }
             left = rest;
         }
-        Ok(false)
+        Ok(())
     }
 
     /// It is never asked to: whoever wants that has a transaction for it.

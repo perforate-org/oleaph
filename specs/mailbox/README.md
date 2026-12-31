@@ -16,6 +16,11 @@ all of that to the mailbox in one write. It then sends back what came of each ma
 runner asks only for the mails behind the last one it brought. The proof covers the whole range from
 there, so a member cannot leave one out.
 
+A space that shares its shard numbers its own mails, so that they stay in order when it moves to
+another. It keeps each under a key of its own (`Posting` of
+[`oleaph-storage`](../../crates/storage/src/command/kept/area/mails.rs)), and a member shows the front
+of those keys instead of the outbox.
+
 The model is [`mailbox.qnt`](mailbox.qnt). In the code, `Outbox` of
 [`oleaph-storage`](../../crates/storage/src/command/kept/outbox.rs) numbers and keeps the mails, and
 [`oleaph-lenticel`](../../crates/access/lenticel/src) has the mailbox (`OleaphMailbox`) and who carries

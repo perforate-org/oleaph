@@ -23,10 +23,15 @@ use super::{Fetched, OutcallId, Outcalled, Request, Unanswered, put_fetched, rea
 use crate::across::Deadline;
 use crate::command::install::{DaemonName, Daemons};
 use crate::error::{Error, Result};
+use crate::span::Prefix;
 use crate::version::Version;
 
 /// How long a mail may wait for the daemon's program, at most.
 pub const LIFE: Duration = Duration::from_secs(4 * 24 * 60 * 60);
+
+/// How long past the moment a mail waits until its daemon has to bring what
+/// came of it: its program may have taken it on just before.
+const RETURNS: Duration = Duration::from_secs(60 * 60);
 
 /// How many bytes a mail's request may hold.
 pub const LARGEST: usize = 128 << 10;
@@ -157,6 +162,12 @@ impl Posted {
     pub const fn until(self) -> Deadline {
         self.until
     }
+
+    /// Until when its shard waits for what came of it.
+    #[must_use]
+    pub fn given_up(self) -> Deadline {
+        self.until.after(RETURNS)
+    }
 }
 
 /// A request to the program of a daemon of the same space.
@@ -245,6 +256,15 @@ impl Mail {
         })
     }
 
+    /// It with nothing of its request but how much it takes: all that telling
+    /// its app what came of it needs.
+    pub(super) fn emptied(self) -> Self {
+        Self {
+            request: Request::new(self.request.method(), "", self.request.limit()),
+            ..self
+        }
+    }
+
     /// It as its shard shows it to whom it is for, once one keeps it: a
     /// [`Dispatch`] as it encodes. The shard of `home` is told what came of
     /// it.
@@ -258,6 +278,12 @@ impl Mail {
         // A mail that did not encode could not have been sent.
         dispatch.encode(&mut shown).ok()?;
         Some(shown)
+    }
+
+    /// Where `place` says that a shard keeps the mails to its daemon that are
+    /// numbered as it is, if one keeps it.
+    pub(crate) fn placed<T>(&self, place: impl FnOnce(&DaemonName, MailId) -> T) -> Option<T> {
+        Some(place(&self.daemon, self.posted()?.id()))
     }
 
     /// How its shard keeps it, if one does.
@@ -340,6 +366,12 @@ pub struct Dispatch {
 }
 
 impl Dispatch {
+    /// How its shard keeps the mail.
+    #[must_use]
+    pub const fn posted(&self) -> Posted {
+        self.posted
+    }
+
     /// Which mail it is and until when it waits, the key whose shard is told
     /// what came of it, and what it asks.
     #[must_use]
@@ -395,6 +427,12 @@ impl Mailed {
     #[must_use]
     pub const fn new(id: MailId, home: Vec<u8>, came: Fetched) -> Self {
         Self { id, home, came }
+    }
+
+    /// The same, to the shard that holds the key of the app in `area`.
+    pub(crate) fn under(self, area: &Prefix) -> Self {
+        let home = area.key(&self.home);
+        Self { home, ..self }
     }
 
     /// The mail.

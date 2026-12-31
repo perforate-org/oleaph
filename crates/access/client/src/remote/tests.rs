@@ -20,6 +20,8 @@ use std::sync::{Arc, Mutex};
 
 use super::Chunk;
 use super::Search;
+#[cfg(feature = "bft")]
+use super::Sought;
 use super::{AsOf, Look, Sight};
 use super::{
     Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Reply, Request, answer,
@@ -1494,7 +1496,7 @@ fn only_a_read_or_a_status_is_certified() {
             Vec::new(),
         ),
         Call::Certified(Box::new(Call::Begin)),
-        Call::Mails("bot".parse().unwrap(), None),
+        Call::Mails(Sought::past(None, &"bot".parse().unwrap(), None)),
         Call::Propose(Command::Kv(WriteBatch::new().put("k", "v"))),
         Call::Latest(vec![b"j".to_vec(), b"k".to_vec()], Quota::MOST),
     ] {
@@ -1530,7 +1532,10 @@ fn a_crash_fault_tolerant_shard_takes_a_grounded_command_alone() {
         Reply::Failed(_)
     ));
     assert!(matches!(
-        ask(&replica, Call::Mails("bot".parse().unwrap(), None)),
+        ask(
+            &replica,
+            Call::Mails(Sought::past(None, &"bot".parse().unwrap(), None))
+        ),
         Reply::Failed(_)
     ));
 }
