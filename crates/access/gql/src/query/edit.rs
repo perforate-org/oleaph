@@ -17,8 +17,9 @@ use crate::catalog::table::Rows;
 use crate::catalog::table::alteration::{Alteration, Moving};
 use crate::catalog::table::reference::timing::Timed;
 use crate::catalog::table::sequence::Sequence;
+use crate::parsed::indexing::Dependents;
 use crate::parsed::{Parsed, Unfit};
-use crate::plan::change::Drawing;
+use crate::plan::change::{Drawing, Leaving};
 use crate::plan::column::ResultColumn;
 use crate::plan::lower::{Ending, Lowered, Purpose};
 use crate::run::change::reckon::Reckoner;
@@ -254,7 +255,9 @@ impl<'q, G: Graph> Draft<'q, G> {
     }
 
     /// Has everything go that has a label of one of `tables`, each with where that
-    /// may be: all of those whose rows are in need of others among them.
+    /// may be: all of those whose rows are in need of others among them. An edge of
+    /// no table goes with a row that it leaves or comes to as `beside` says, and is
+    /// in the way otherwise.
     ///
     /// # Errors
     ///
@@ -262,8 +265,13 @@ impl<'q, G: Graph> Draft<'q, G> {
     pub async fn empty(
         &mut self,
         tables: &BTreeMap<Rows, Whereabouts>,
+        beside: Dependents,
     ) -> Result<(), Broken<G::Error>> {
-        within::emptied(self.run.known(), tables).await
+        let leaving = match beside {
+            Dependents::Go => Leaving::WithEdges,
+            Dependents::Hold => Leaving::Bare,
+        };
+        within::emptied(self.run.known(), tables, leaving).await
     }
 
     /// Has rows be held against what they name as `timed` says from here on, as far
