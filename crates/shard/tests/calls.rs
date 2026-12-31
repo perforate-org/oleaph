@@ -651,7 +651,7 @@ fn a_witness_is_told_what_of_the_graph_a_look_looks_at() {
     let mut look = { Reading::from(&side.state).witnessed(Some(&looked)) }.look(Version::new(3));
     let of = |read: &GraphRead| Spot::read_by(read).unwrap();
     let _found = look.read(&leaving(a)).unwrap();
-    let _found = look.read_each(&[leaving(b), leaving(a)]).unwrap();
+    let _each = look.read_each(&[leaving(b), leaving(a)]).unwrap();
     let told = looked.0.lock().unwrap().split_off(0);
     assert_eq!(told, [of(&leaving(a)), of(&leaving(b)), of(&leaving(a))]);
     assert_eq!(look.list(None), Ok(Some(vec![a, b])));

@@ -150,6 +150,16 @@ fn only_a_read_by_an_app_runs_one() {
     assert!(!runs(Live::heed(HOLDER, heed)));
 }
 
+/// Has `replica` note that its next version changes `key`.
+fn notes(replica: &Fake, key: &[u8]) {
+    let next = Version::new(super::applied(replica).get().saturating_add(1));
+    let mut noting = { replica.watches.as_ref() }
+        .and_then(|watches| watches.noting(next))
+        .unwrap();
+    noting.key(key);
+    noting.done(Replicated::moment(replica));
+}
+
 #[test]
 fn a_result_is_kept_for_calls_that_only_read_where_something_is_watched() {
     let has = |replica: &Fake, access| {
@@ -169,11 +179,7 @@ fn a_result_is_kept_for_calls_that_only_read_where_something_is_watched() {
     assert_eq!(has(&watching, Access::Read), "made 1");
     assert_eq!(has(&watching, Access::Write), "nowhere 1");
     assert_eq!(has(&watching, Access::Read), "kept 1");
-    let mut noting = { watching.watches.as_ref() }
-        .and_then(|watches| watches.noting(Version::new(super::applied(&watching).get() + 1)))
-        .unwrap();
-    noting.key(b"app/shop/a");
-    noting.done(Deadline::ZERO);
+    notes(&watching, b"app/shop/a");
     let _wrote = watching.apply(Command::Call(call("put", &["app/shop/a"])));
     assert_eq!(has(&watching, Access::Read), "made 1", "read what changed");
     let none = shop();
@@ -235,10 +241,7 @@ fn an_app_reads_as_of_a_moment_that_the_shard_may_not_have_come_to() {
     let watches = replica.watches.as_ref().unwrap();
     let now = Replicated::moment(&replica);
     let reign = watches.hold(HOLDER, now);
-    let next = Version::new(super::applied(&replica).get() + 1);
-    let mut noting = watches.noting(next).unwrap();
-    noting.key(b"app/shop/a");
-    noting.done(now);
+    notes(&replica, b"app/shop/a");
     let told = watches.words(HOLDER, (reign, Heard::new(0)), now);
     assert_eq!(told.words.len(), 1, "the later one read what changes");
     let late = ask(&replica, asked(NOW + 200));

@@ -1085,8 +1085,11 @@ type Ended = (Vec<u8>, Option<(Arc<[u8]>, u64)>);
 impl Working for Results {
     fn recall(&self, question: &[u8]) -> Option<Arc<[u8]>> {
         let results = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let of = results.iter().find(|(of, _)| of == question)?;
-        of.1.as_ref().map(|(result, _)| Arc::clone(result))
+        let mut of = results.iter().filter(|(of, _)| of == question);
+        let found =
+            of.find_map(|(_, worked)| worked.as_ref().map(|(result, _)| Arc::clone(result)));
+        drop(results);
+        found
     }
 
     fn end(&self, question: &[u8], worked: Option<(Arc<[u8]>, u64)>) {
