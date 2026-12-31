@@ -15,7 +15,7 @@ use wasmtime::component::{
     Component, ComponentExportIndex, ComponentType, InstancePre, Lift, Linker, Lower,
 };
 
-use super::parted;
+use super::sections::sections;
 use crate::host::{Host, Hosting};
 use crate::web::Visitor;
 
@@ -27,7 +27,7 @@ const QUERY: &str = "query";
 
 /// The engine the app `body` carries, if it does.
 pub(crate) fn carried(body: &[u8]) -> Option<&[u8]> {
-    let mut sections = parted::sections(body)?.into_iter();
+    let mut sections = sections(body)?.into_iter();
     sections.find_map(|section| {
         let mut held = BinaryReader::new(section.custom()?, 0);
         let named = held.read_string().ok()? == SECTION;

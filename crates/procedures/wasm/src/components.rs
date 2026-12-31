@@ -3,7 +3,9 @@
 mod cache;
 mod carried;
 mod compiler;
+pub(crate) mod depth;
 mod parted;
+mod sections;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -339,19 +341,21 @@ impl Components {
     }
 
     /// `body`, of `digest`, compiled, linked and kept: parted from its
-    /// code when it parts, or whole.
+    /// code when it parts, or whole. It counts how deep it calls.
     fn compile(&self, digest: Digest, body: &[u8]) -> Result<Linked, wasmtime::Error> {
         let linkers = self.linkers.clone();
+        let counted = counted(body)?;
         let linkers = match carried(body) {
             Some(engine) => linkers.carrying(&self.engine(engine)?)?,
             None => linkers.carrying_none()?,
         };
-        let parted = Parted::of(body)
-            .and_then(|parted| self.compile_parted(digest, &parted, linkers.clone()).ok());
+        let named = Digest::component(&counted);
+        let parted = Parted::of(&counted)
+            .and_then(|parted| self.compile_parted(named, &parted, linkers.clone()).ok());
         let linked = if let Some(linked) = parted {
             linked
         } else {
-            linkers.link(&self.compiler.component(Named::Whole(digest), body)?)?
+            linkers.link(&self.compiler.component(Named::Whole(named), &counted)?)?
         };
         self.kept()
             .keep(&digest, linked.clone(), linked.image, self.most);
@@ -381,7 +385,9 @@ impl Components {
         if let Some(engine) = engines.get(&digest) {
             return Ok(engine);
         }
-        let component = self.compiler.component(Named::Whole(digest), body)?;
+        let counted = counted(body)?;
+        let named = Named::Whole(Digest::component(&counted));
+        let component = self.compiler.component(named, &counted)?;
         let linkers = &self.linkers;
         let engine = Carried::link(&component, &linkers.procedures, &linkers.visitors)?;
         let bytes = bytes(component.image_range());
@@ -431,6 +437,13 @@ impl Components {
     }
 }
 
+/// `body`, counting how deep its functions call each other. What is kept on
+/// disk is named by it, not by `body`, so a release that counts otherwise
+/// compiles it again.
+fn counted(body: &[u8]) -> Result<Vec<u8>, wasmtime::Error> {
+    depth::counted(body).map_err(wasmtime::Error::new)
+}
+
 /// The bytes of compiled code `image` spans.
 fn bytes<T>(image: std::ops::Range<*const T>) -> usize {
     image.end.addr().saturating_sub(image.start.addr())
@@ -443,7 +456,7 @@ mod tests {
     use oleaph_storage::{Digest, Readiness};
 
     use super::parted::Parted;
-    use super::{Components, Kept};
+    use super::{Components, Kept, counted};
     use crate::limits::Limits;
 
     const GUEST: &[u8] = include_bytes!("../tests/guest.wasm");
@@ -521,8 +534,9 @@ mod tests {
         let mut other = GUEST.to_vec();
         other.extend_from_slice(&[0, 5, 4]);
         other.extend_from_slice(b"note");
-        let one = Parted::of(GUEST).unwrap();
-        let two = Parted::of(&other).unwrap();
+        let [one, two] = [GUEST, &other].map(|body| counted(body).unwrap());
+        let one = Parted::of(&one).unwrap();
+        let two = Parted::of(&two).unwrap();
         let first = components.code(&one).unwrap();
         assert!(
             wasmtime::Module::same(&first, &components.code(&two).unwrap()),
