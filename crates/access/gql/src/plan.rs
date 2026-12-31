@@ -1069,8 +1069,8 @@ mod tests {
     use super::change::Drawing;
 
     use super::{
-        Along, Around, Beside, Branch, Chosen, Fixpoint, Hop, Landing, Leading, Listed, Once,
-        Reach, Repeats, Slot, Step, Taken, Told, Unmatched, Walks,
+        Along, Around, Asked, Beside, Branch, Chosen, Expr, Fixpoint, Hop, Landing, Leading,
+        Listed, Once, Reach, Repeats, Slot, Step, Taken, Told, Unmatched, Walks,
     };
 
     /// What makes a step of the steps of its two parts.
@@ -1156,6 +1156,28 @@ mod tests {
         let places = |reach| Step::Hop(hop(reach)).places().len();
         assert_eq!(places(Reach::One), 2);
         assert_eq!(places(Reach::Many(Box::new(walks))), 5);
+    }
+
+    #[test]
+    fn walks_read_of_a_row_what_no_edge_of_them_has() {
+        let asked = Asked {
+            near: Some(Slot(5)),
+            edge: Slot(6),
+            far: Some(Slot(7)),
+            conditions: (5..9).map(|place| Expr::Bound(Slot(place))).collect(),
+        };
+        let walks = Walks {
+            least: 1,
+            most: None,
+            once: Once::Edges,
+            chosen: Chosen::All,
+            asked: vec![asked],
+            told: Told::Each,
+            near: None,
+            far: None,
+            walk: None,
+        };
+        assert_eq!(walks.reads().into_iter().collect::<Vec<_>>(), [Slot(8)]);
     }
 
     #[test]
