@@ -363,7 +363,7 @@ fn redis_commands_reach_keys_on_both_shards() {
             // it names, once they are all empty.
             (
                 "BLPOP counter/0 counter/3 0.05",
-                "-ERR the script's keys lie on several shards\r\n",
+                "-CROSSSLOT Keys in request don't hash to the same slot\r\n",
             ),
             ("BLPOP counter/0 0.05", "*-1\r\n"),
             ("RPUSH counter/3 job", ":1\r\n"),
