@@ -51,9 +51,9 @@ use crate::core::{
     ChangeError, Config, Core, Event, FoundError, HandError, Keeping, NotLeader, Proposed, Request,
     Snapshot, Sprout, Step, Time, Witnessed, Write, WriteId,
 };
-use crate::image::{Assembled, Assembly, Held, Image, Imaged, Imaging, Named, Stage, Transfer};
+use crate::image::{Assembled, Assembly, Held, Imaged, Named, Transfer};
 use crate::journal::{Journal, JournalError, Record, Recovered};
-use crate::log::{Base, Fast, FastId, Payload, Testimony};
+use crate::log::{Base, Fast, Payload, Testimony};
 use crate::members::{Edit, Members};
 use crate::message::Message;
 use crate::position::{Index, Position, Term};
@@ -64,6 +64,7 @@ use self::compaction::Backlog;
 pub use self::compaction::Compaction;
 use self::disk::{Disk, Restart, Told, Until};
 use self::imager::{Busy, Handed, Imager};
+pub use self::machine::Machine;
 use self::reads::Reads;
 use self::status::Published;
 pub use self::status::Status;
@@ -73,6 +74,7 @@ mod answer;
 mod compaction;
 mod disk;
 mod imager;
+mod machine;
 mod reads;
 mod status;
 mod trail;
@@ -135,93 +137,6 @@ impl From<Message> for Mail {
     }
 }
 
-/// The state machine the committed commands go to, in log order.
-pub trait Machine: Send + 'static {
-    /// What applying a command gives its proposer.
-    type Output: Send + 'static;
-    /// Its state, as a snapshot keeps it and a leader sends it.
-    type Image: Image;
-    /// A state a leader's image goes into.
-    type Stage: Stage;
-    /// An image it takes outside the replica's lock.
-    type Imaging: Imaging<Image = Self::Image>;
-
-    /// Learns that the entries from now on are of `term`, and those before
-    /// of an earlier one. It may be told so again once it started anew.
-    fn enter(&mut self, _term: Term) {}
-
-    /// Applies the command committed at `index`. The replica that
-    /// proposed it hands its proposer what it gives.
-    fn apply(&mut self, index: Index, command: &[u8]) -> Self::Output;
-
-    /// Applies the write `fast` on the fast path, committed at `index`,
-    /// as [`Machine::apply`] does a command, unless its state holds the
-    /// write already: a new leader may take back a write that its
-    /// snapshot alone holds, which commits it again, or one its gateway
-    /// gave up on before it sent a write applied since. It keeps the ids
-    /// it applied and those given up on, by gateway, in its state.
-    fn apply_fast(&mut self, index: Index, fast: &Fast) -> Self::Output;
-
-    /// Learns that this replica proposed the command it applied last, and
-    /// is about to hand its proposer what it gave. It is told of each
-    /// such command in log order, before it applies another; of a command
-    /// that another replica proposed, or that this one took from its
-    /// journal as it started, it is not. A machine that does something in
-    /// the world outside does it here, so that one replica does it, once.
-    fn proposed_here(&mut self) {}
-
-    /// Holds the write `id` on the fast path, which a leader dropped at
-    /// `index`, without applying it: it never applies it from then on.
-    fn withhold(&mut self, index: Index, id: FastId);
-
-    /// Whether its state holds the write `id` on the fast path: once it
-    /// does, a witness forgets its record of it, which a snapshot it took
-    /// from a leader may hold.
-    fn holds(&self, id: FastId) -> bool;
-
-    /// How far its state holds the log: the last index it applied a
-    /// command at, or took or restored an image at, whichever is later. A
-    /// replica that starts goes on applying after it, so it is never
-    /// before the journal's snapshot: the machine keeps its last image
-    /// durable.
-    fn applied(&self) -> Index;
-
-    /// Its state now, which holds the log up to `at`. It keeps the image
-    /// durable until it takes the next one, since the journal drops the
-    /// entries the image holds.
-    ///
-    /// # Errors
-    ///
-    /// When it cannot, which stops the replica.
-    fn image(&mut self, at: Index) -> io::Result<Self::Image>;
-
-    /// Starts an image of its state, which holds the log up to `at`, to
-    /// take outside the replica's lock while it goes on applying: as
-    /// [`Machine::image`] does, but where the image costs about as much
-    /// as the state is large, the replica need not wait for it. A machine
-    /// whose images are cheap takes it here ([`Ready`](crate::Ready)).
-    ///
-    /// # Errors
-    ///
-    /// When it cannot, which stops the replica.
-    fn hold(&mut self, at: Index) -> io::Result<Self::Imaging>;
-
-    /// An empty state to put a leader's image in.
-    ///
-    /// # Errors
-    ///
-    /// When it cannot, which stops the replica.
-    fn stage(&mut self) -> io::Result<Self::Stage>;
-
-    /// Takes `stage`, which holds every command up to `at`, in place of
-    /// its state, durably: as [`Machine::image`] keeps an image.
-    ///
-    /// # Errors
-    ///
-    /// When it cannot, which stops the replica.
-    fn restore(&mut self, stage: Self::Stage, at: Index) -> io::Result<()>;
-}
-
 /// What became of a proposed command or change of members, where a
 /// command's machine gives `O` for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,7 +183,8 @@ pub enum Stopped {
     /// A thread panicked, maybe while it held the core.
     #[error("a thread of the replica panicked")]
     Panicked,
-    /// The machine failed to take, stage or restore an image.
+    /// The machine failed to apply an entry, or to take, stage or restore
+    /// an image.
     #[error("the machine failed: {0}")]
     Machine(#[source] io::Error),
     /// The machine holds less than the journal's snapshot, which dropped
@@ -545,6 +461,13 @@ impl<O> Handle<O> {
         self.0.dropped()
     }
 
+    /// What broke it, if it stopped by itself: neither a replica that was
+    /// told to stop nor one that the members left out broke.
+    #[must_use]
+    pub fn broke(&self) -> Option<String> {
+        self.0.broke()
+    }
+
     /// Whether it still runs: unlike [`Handle::status`], this never waits
     /// for the core.
     #[must_use]
@@ -605,6 +528,7 @@ trait Inbox<O>: Send + Sync {
     fn lookout(&self) -> &Lookout;
     fn runs(&self) -> bool;
     fn dropped(&self) -> bool;
+    fn broke(&self) -> Option<String>;
     /// Stops taking work and lets the disk's thread go.
     fn close(&self);
     /// The first failure that stopped it, if one did.
@@ -1232,6 +1156,13 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
         lock(&self.failure).is_some_and(|failure| matches!(*failure, Some(Stopped::Dropped)))
     }
 
+    fn broke(&self) -> Option<String> {
+        lock(&self.failure)?
+            .as_ref()
+            .filter(|why| !matches!(why, Stopped::Dropped))
+            .map(ToString::to_string)
+    }
+
     fn lookout(&self) -> &Lookout {
         &self.lookout
     }
@@ -1621,7 +1552,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
             }
         }
         if let Some(commit) = commit {
-            self.apply(commit);
+            self.apply(commit)?;
             let settled = self.core.settle();
             self.carry(settled)?;
             self.compact_if_due()?;
@@ -1886,14 +1817,15 @@ impl<L: Link, M: Machine> Driver<L, M> {
         }
     }
 
-    fn apply(&mut self, commit: Index) {
+    /// Applies the log up to `commit`, unless the machine fails at an entry:
+    /// that one it did not apply, and the replica goes no further.
+    fn apply(&mut self, commit: Index) -> Result<(), Stopped> {
         while self.applied < commit {
             let Some(index) = self.applied.next() else {
-                return;
+                return Ok(());
             };
-            self.applied = index;
             let Some(entry) = self.core.entry(index) else {
-                return;
+                return Ok(());
             };
             if let Some(trail) = &self.trail {
                 trail.note(index, entry);
@@ -1906,11 +1838,11 @@ impl<L: Link, M: Machine> Driver<L, M> {
             let output = match entry.payload() {
                 Payload::Command(command) => {
                     backlog.applied(command);
-                    Some(machine.apply(index, command))
+                    Some(machine.apply(index, command).map_err(Stopped::Machine)?)
                 }
                 Payload::Fast(fast) => {
                     backlog.applied(fast.command());
-                    Some(machine.apply_fast(index, fast))
+                    Some(machine.apply_fast(index, fast).map_err(Stopped::Machine)?)
                 }
                 Payload::Drop(id) => {
                     machine.withhold(index, *id);
@@ -1918,8 +1850,10 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 }
                 Payload::Blank | Payload::Change(_) => None,
             };
+            self.applied = index;
             self.decide(index, term, output);
         }
+        Ok(())
     }
 
     /// Tells the proposals up to `index` what became of them, now that an

@@ -21,7 +21,7 @@ pub(super) struct Held {
 }
 
 /// What the node's replica is to its shard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Part {
     /// It leads, since the term.
     Leads(u64),
@@ -29,6 +29,19 @@ pub(super) enum Part {
     Follows(Option<NodeId>),
     /// It is one of a committee, in which each leads in turn.
     Sits(Pace),
+    /// It broke, for what this says.
+    Broken(String),
+}
+
+impl Part {
+    /// That of a replica in `role` in `term`, which knows of this `leader`.
+    pub(super) fn played(role: Role, term: u64, leader: Option<NodeId>) -> Self {
+        if role == Role::Leader {
+            Self::Leads(term)
+        } else {
+            Self::Follows(leader)
+        }
+    }
 }
 
 /// How the replica of a member of a committee fares.
@@ -81,11 +94,8 @@ impl Held {
     /// The shard of `replica`.
     pub(super) fn of_cft(replica: &Replica) -> Self {
         let status = replica.status();
-        let part = if status.role() == Role::Leader {
-            Part::Leads(status.term())
-        } else {
-            Part::Follows(status.leader())
-        };
+        let runs = Part::played(status.role(), status.term(), status.leader());
+        let part = replica.broke().map_or(runs, Part::Broken);
         Self::of(part, &replica.shard(), &replica.members())
     }
 
@@ -102,7 +112,7 @@ impl Held {
     /// What is wrong with it, the shard with the id `shard`, and what is said of
     /// that.
     pub(super) fn trouble(&self, shard: ShardId) -> Option<(Trouble, String)> {
-        match self.part {
+        match &self.part {
             Part::Follows(None) => Some((
                 Trouble::Leaderless(shard),
                 format!("{shard} has no leader that this node knows of"),
@@ -114,6 +124,10 @@ impl Held {
             Part::Sits(Pace::Astray(height)) => Some((
                 Trouble::Astray(shard),
                 format!("{shard} holds another state than its committee signed at height {height}"),
+            )),
+            Part::Broken(why) => Some((
+                Trouble::Broken(shard),
+                format!("the replica of {shard} stopped: {why}"),
             )),
             Part::Leads(_) | Part::Follows(Some(_)) | Part::Sits(Pace::Abreast) => None,
         }
@@ -131,7 +145,7 @@ pub(super) fn changes(id: ShardId, before: Option<&Held>, after: Option<&Held>) 
         }
         (Some(_), None) => vec![format!("no longer holds a replica of {id}")],
         (Some(before), Some(after)) => {
-            let led = lead(id, before.part, after.part).into_iter();
+            let led = lead(id, &before.part, &after.part).into_iter();
             let keys = (before.keys != after.keys)
                 .then(|| format!("{id} holds other keys: it was split, or some were moved"));
             let seats = seats(id, before, after);
@@ -143,7 +157,7 @@ pub(super) fn changes(id: ShardId, before: Option<&Held>, after: Option<&Held>) 
 
 /// What is said of who leads the shard `id`, when this node took or lost the
 /// lead: each change is told by those whom it concerns.
-fn lead(id: ShardId, before: Part, after: Part) -> Option<String> {
+fn lead(id: ShardId, before: &Part, after: &Part) -> Option<String> {
     match (before, after) {
         (Part::Leads(was), Part::Leads(is)) if was == is => None,
         (_, Part::Leads(term)) => Some(format!("leads {id} from now on, in term {term}")),
@@ -151,7 +165,10 @@ fn lead(id: ShardId, before: Part, after: Part) -> Option<String> {
             Some(format!("no longer leads {id}: {leader} does"))
         }
         (Part::Leads(_), _) => Some(format!("no longer leads {id}")),
-        (Part::Follows(_) | Part::Sits(_), Part::Follows(_) | Part::Sits(_)) => None,
+        (
+            Part::Follows(_) | Part::Sits(_) | Part::Broken(_),
+            Part::Follows(_) | Part::Sits(_) | Part::Broken(_),
+        ) => None,
     }
 }
 

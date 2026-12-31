@@ -848,6 +848,35 @@ fn a_lone_voter_answers_a_write_without_waiting_for_its_clock() {
     });
 }
 
+//= docs/cluster.md#what-happened-to-the-nodes
+//# A replica of a `cft` shard stops by itself when it cannot do what the
+//# others do
+#[test]
+fn a_replica_whose_log_holds_what_it_cannot_read_says_what_broke_it() {
+    SimRuntime::with_seed(22).block_on(async {
+        let cluster = Cluster::founded(&[1]);
+        let _started = cluster.start(1);
+        let leader = cluster.leader().await;
+        assert!(leader.replicate(put("a")).await.is_ok());
+        assert_eq!(leader.broke(), None, "it runs");
+        let _unanswered = leader.handle.propose(vec![0xff]);
+        let mut broke = None;
+        for _ in 0..100 {
+            broke = leader.broke();
+            if broke.is_some() {
+                break;
+            }
+            SimRuntime::sleep(Duration::from_millis(10)).await;
+        }
+        let broke = broke.unwrap();
+        assert!(broke.starts_with("the machine failed: "), "{broke}");
+        assert!(
+            leader.replicate(put("b")).await.is_err(),
+            "it serves no more"
+        );
+    });
+}
+
 /// What a follower of `replica`'s changes is handed now.
 fn followed(replica: &Replica<Test>) -> crate::Followed {
     replica.follow_changes(crate::Following::Keys, |_, followed| followed)

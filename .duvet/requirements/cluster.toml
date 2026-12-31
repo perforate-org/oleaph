@@ -23,6 +23,14 @@ quote = "holds another state than its committee signed"
 
 [[spec]]
 target = "docs/cluster.md#what-happened-to-the-nodes"
+quote = "a replica of a `cft` shard that stopped by itself"
+
+[[spec]]
+target = "docs/cluster.md#what-happened-to-the-nodes"
+quote = "A replica of a `cft` shard stops by itself when it cannot do what the others do"
+
+[[spec]]
+target = "docs/cluster.md#what-happened-to-the-nodes"
 quote = "a disk with less than 10% free (an error with less than 5%), a write to the disk that takes a second"
 
 [[spec]]
