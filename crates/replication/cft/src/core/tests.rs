@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use oleaph_consensus::NodeId;
 
+use super::config::Flow;
 use super::{
     Ballot, CompactError, Config, Core, Event, Hard, Keeping, NotLeader, Patience, ReadError,
     Recall, Snapshot, Standing, Time, Write, WriteId,
@@ -20,6 +21,7 @@ mod handover;
 mod leaving;
 mod losing;
 mod lost;
+mod pieces;
 mod sprout;
 
 const HEARTBEAT: u64 = 50;
@@ -190,6 +192,18 @@ impl Cluster {
         cluster.carry(node(1), step);
         cluster.sync(node(1));
         cluster
+    }
+
+    /// Has the leaders of half of the seeds send a few entries at a time, and
+    /// have few such appends under way.
+    fn flow(&mut self, seed: u64) {
+        if seed.is_multiple_of(4) || seed.is_multiple_of(3) {
+            for replica in self.replicas.values_mut() {
+                let config = replica.config.clone().flowing(Flow::new(50, 2 << 10));
+                replica.config = config.clone();
+                replica.core.config = config;
+            }
+        }
     }
 
     /// A cluster as [`Cluster::new`] makes it, past what is particular to
@@ -622,6 +636,7 @@ fn run_handing(voters: u64, seed: u64, (crashes, handovers): (Crashes, Handovers
     let mut cluster = Cluster::new(voters, seed);
     cluster.handovers = handovers;
     cluster.memory = Memory::of(seed);
+    cluster.flow(seed);
     let mut draws = Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     for _ in 0..3000 {
         cluster.step(&mut draws, crashes);

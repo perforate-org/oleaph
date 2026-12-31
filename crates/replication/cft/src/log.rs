@@ -461,11 +461,11 @@ impl Log {
     /// `commit`.
     ///
     /// Of those before its start it knows only that no term is later than
-    /// the last one's. That is enough, as an append runs to the end of the
-    /// leader's log, which ends in an entry of the leader's term: if the
-    /// leader appended the start's last entry itself, their logs are the
-    /// same up to it, and if not, an entry of a later term is among those
-    /// it sent. [`Self::holds`] tells for an append of none.
+    /// the last one's. That is enough for an append that ends in an entry of
+    /// the leader's term: if the leader appended the start's last entry
+    /// itself, their logs are the same up to it, and if not, an entry of a
+    /// later term is among those it sent. [`Self::holds`] tells for an append
+    /// of none. One that ends earlier and before the start tells nothing.
     pub(crate) fn contradicts(&self, prev: Index, entries: &[Entry], commit: Index) -> bool {
         let start = self.start();
         let committed = commit.max(start);
@@ -487,6 +487,56 @@ impl Log {
         self.entries
             .get(after.since(self.start())..)
             .unwrap_or_default()
+    }
+
+    /// Whether `entries`, which follow the one at `prev`, which the log
+    /// holds, differ from those it has there.
+    pub(crate) fn is_cut_by(&self, prev: Position, entries: &[Entry]) -> bool {
+        let base = self.start();
+        let held = self.after(prev.index().max(base)).iter();
+        let taken = entries.get(base.since(prev.index())..).unwrap_or_default();
+        self.holds(prev) && held.zip(taken).any(|(held, taken)| held.term != taken.term)
+    }
+
+    /// The first of the entries after `after`: as many as take `most` bytes
+    /// together, or one that takes more. A leader appends the writes on the
+    /// fast path that it takes back and its blank entry together, and no log
+    /// ends between them: if this would, it goes on to the blank entry.
+    pub(crate) fn piece(&self, after: Index, most: usize) -> &[Entry] {
+        let rest = self.after(after);
+        let mut bytes = 0_usize;
+        let fits = rest.iter().take_while(|entry| {
+            bytes = bytes.saturating_add(entry.weight());
+            bytes <= most
+        });
+        let count = fits.count().max(1).min(rest.len());
+        let end = after.plus(count).unwrap_or(after);
+        let more = self.opening(end).since(end);
+        rest.get(..count.saturating_add(more)).unwrap_or(rest)
+    }
+
+    /// Whether a log may end at `upto`: not among the writes on the fast path
+    /// that a leader took back, before its blank entry. A candidate whose log
+    /// did would seem to hold all that leader took back, and lack some.
+    pub(crate) fn may_end(&self, upto: Index) -> bool {
+        self.opening(upto) <= upto
+    }
+
+    /// Where the blank entry sits that ends what the leader of the entry at
+    /// `at` appended first, or the log's start if it does not lie after that.
+    fn opening(&self, at: Index) -> Index {
+        let start = self.start();
+        let Some(term) = self.term_at(at).filter(|term| *term > self.start.term()) else {
+            return start;
+        };
+        // Terms only grow.
+        let first = self.entries.partition_point(|entry| entry.term < term);
+        let entries = self.entries.get(first..).unwrap_or_default();
+        let taken_back = entries
+            .iter()
+            .take_while(|entry| matches!(entry.payload(), Payload::Fast(_)));
+        let blank = first.saturating_add(taken_back.count()).saturating_add(1);
+        start.plus(blank).unwrap_or(start)
     }
 
     /// The last change of members among the first `upto` entries, and its
@@ -597,15 +647,17 @@ impl Log {
     }
 
     /// Lets the entries up to `upto` go from memory, but none that a disk
-    /// may lack, and none that changed the members so that `node` left:
-    /// it needs those as it comes back. It waits until they are half of
+    /// may lack, none that changed the members so that `node` left, which it
+    /// needs as it comes back, and none if it [may not end](Self::may_end)
+    /// there. It waits until they are half of
     /// those it has, so that each entry after them moves once at most for
     /// each that goes.
     pub(crate) fn shed(&mut self, upto: Index, node: oleaph_consensus::NodeId) {
         let upto = upto.min(self.everywhere);
         let count = upto.since(self.start());
         let left = self.entries.len().saturating_sub(count);
-        if count == 0 || count < left || self.absences(node, upto).gone().is_some() {
+        let gone = self.absences(node, upto).gone();
+        if count == 0 || count < left || gone.is_some() || !self.may_end(upto) {
             return;
         }
         if self.start_after(upto).is_some() {

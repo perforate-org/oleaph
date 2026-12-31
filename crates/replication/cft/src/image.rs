@@ -241,6 +241,14 @@ impl Transfer {
         matches!(tag, OFFER | WANT | CHUNK)
     }
 
+    /// How many bytes of the image it carries.
+    pub(crate) const fn weight(&self) -> usize {
+        match self {
+            Self::Offer { .. } | Self::Want { .. } => 0,
+            Self::Chunk { bytes, .. } => bytes.len(),
+        }
+    }
+
     /// Appends its binary form to `out`.
     ///
     /// # Errors

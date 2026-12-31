@@ -505,6 +505,7 @@ fn run_fast_handing(voters: u64, seed: u64, (crashes, handovers): (Crashes, Hand
     let mut cluster = Cluster::new(voters, seed);
     cluster.handovers = handovers;
     cluster.memory = Memory::of(seed);
+    cluster.flow(seed);
     let mut writers = Writers::default();
     let mut draws = Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     for _ in 0..3000 {

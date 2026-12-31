@@ -7,6 +7,8 @@ mod peers;
 mod poll;
 mod refusal;
 mod role;
+mod sending;
+mod staged;
 mod step;
 #[cfg(test)]
 mod tests;
@@ -26,6 +28,8 @@ use self::peers::{Ack, Emptied, Peers, Told};
 use self::poll::Poll;
 pub use self::refusal::{ChangeError, CompactError, FoundError, HandError, NotLeader, ReadError};
 use self::role::{Handing, Role, Wait};
+use self::sending::Sending;
+use self::staged::{Arrival, Staged};
 pub use self::step::{
     Ballot, Hard, Keeping, Outgoing, Parts, Recall, Snapshot, Step, Until, Write,
 };
@@ -34,7 +38,7 @@ use self::witness::{Gathered, Pool};
 use crate::log::{Base, Entry, Log, Merged, Payload};
 use crate::log::{Fast, FastId, Testimony};
 use crate::members::Members;
-use crate::message::{self, Answer, Append, Ask, Message, Plea, Verdict, Voice};
+use crate::message::{self, Answer, Append, Ask, Message, Plea, Reach, Verdict, Voice};
 pub use crate::position::Time;
 use crate::position::{Incarnation, Index, Position, Term};
 
@@ -133,13 +137,13 @@ enum Heard {
     Stale,
 }
 
-/// Why a follower may acknowledge.
+/// Why a leader may send, or a follower acknowledge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Prompt {
-    /// The leader sent a heartbeat, which it answers even if it holds no
-    /// more than it said.
+    /// A heartbeat, which a leader sends even if it has nothing else to, and
+    /// a follower answers even if it holds no more than it said.
     Heartbeat,
-    /// Its log or its disk may hold more than it said.
+    /// Its log or its disk may hold more than it sent or said.
     Growth,
 }
 
@@ -225,6 +229,8 @@ pub struct Core {
     /// it to be, once a leader that heard from its incarnation told: as
     /// much as that leader held then.
     healing: Option<Index>,
+    /// Entries that cut its log, until those came that make up for it.
+    staged: Staged,
     role: Role,
     commit: Index,
     /// Its records of writes on the fast path, as a witness.
@@ -275,6 +281,7 @@ impl Core {
             disk,
             tightening: None,
             healing: None,
+            staged: Staged::default(),
             role: Role::follower(None, Wait::Waiting),
             commit,
             pool: Pool::default(),
@@ -550,6 +557,9 @@ impl Core {
         if absences.gone().is_some() {
             return Err(CompactError::Left);
         }
+        if !self.log.may_end(upto) {
+            return Err(CompactError::Opening);
+        }
         Ok(())
     }
 
@@ -736,7 +746,7 @@ impl Core {
             return;
         }
         let _last = self.append(drops, step);
-        self.replicate_all(step);
+        self.replicate_all(Prompt::Growth, step);
         self.advance();
     }
 
@@ -778,7 +788,7 @@ impl Core {
         let mut step = Step::default();
         let after = self.log.last_index();
         let last = self.append(payloads, &mut step);
-        self.replicate_all(&mut step);
+        self.replicate_all(Prompt::Growth, &mut step);
         self.advance();
         let proposed = Proposed {
             term: self.hard.term(),
@@ -858,7 +868,7 @@ impl Core {
         let before = (self.hard, self.commit);
         let mut step = Step::default();
         let at = self.append([Payload::Change(next)], &mut step);
-        self.replicate_all(&mut step);
+        self.replicate_all(Prompt::Growth, &mut step);
         self.advance();
         Ok((at, step.close(before, self.hard, self.commit)))
     }
@@ -873,7 +883,7 @@ impl Core {
             if self.members.is_joint() {
                 let left = self.members.left();
                 let _at = self.append([Payload::Change(left)], &mut step);
-                self.replicate_all(&mut step);
+                self.replicate_all(Prompt::Growth, &mut step);
                 self.advance();
             } else if !self.members.keeps(self.me()) {
                 self.role = Role::follower(None, Wait::Over);
@@ -991,7 +1001,7 @@ impl Core {
         if let Role::Leader { handing, .. } = &mut self.role {
             *handing = Some(Handing::new(to, until));
         }
-        self.replicate(to, &mut step);
+        self.replicate(to, Prompt::Growth, &mut step);
         self.hand(&mut step);
         Ok(step.close(before, self.hard, self.commit))
     }
@@ -1201,7 +1211,7 @@ impl Core {
                 self.wait();
                 return;
             }
-            self.replicate_all(step);
+            self.replicate_all(Prompt::Heartbeat, step);
             self.deadline = self.now.after(self.config.heartbeat());
         } else if self.eligible() {
             self.ask(step);
@@ -1408,7 +1418,7 @@ impl Core {
             self.heal(Some(taken));
         }
         self.track();
-        self.replicate_all(step);
+        self.replicate_all(Prompt::Growth, step);
         self.deadline = self.now.after(self.config.heartbeat());
         self.advance();
     }
@@ -1534,7 +1544,7 @@ impl Core {
                 testimony,
                 ..
             } => self.vote(from, (term, verdict, testimony), step),
-            Message::Append(append) => return self.take(from, &append, step),
+            Message::Append(append) => return self.take(from, append, step),
             Message::Ack {
                 term,
                 answer,
@@ -1586,56 +1596,30 @@ impl Core {
     }
 
     /// As the leader, sends every follower what it lacks, or a heartbeat.
-    fn replicate_all(&mut self, step: &mut Step) {
+    fn replicate_all(&mut self, prompt: Prompt, step: &mut Step) {
         let Role::Leader { peers, .. } = &self.role else {
             return;
         };
         for peer in peers.ids() {
-            self.replicate(peer, step);
+            self.replicate(peer, prompt, step);
         }
     }
 
-    /// As the leader, sends `peer` the entries from its next index on,
-    /// and takes them as sent. It sends nothing while it founds the shard.
-    fn replicate(&mut self, peer: NodeId, step: &mut Step) {
+    /// As the leader, sends `peer` what it lacks, as far as there is room, or
+    /// a heartbeat. It sends nothing while it founds the shard.
+    fn replicate(&mut self, peer: NodeId, prompt: Prompt, step: &mut Step) {
         if self.hard.recall() == Recall::Founding {
             return;
         }
         let own = (self.config.me(), self.counted());
-        let now = self.now;
         let term = self.hard.term();
-        let commit = self.commit;
-        let last = self.log.last_index();
-        let everywhere = self.log.everywhere();
         let Role::Leader { peers, .. } = &mut self.role else {
             return;
         };
-        let Some(next) = peers.next(peer) else {
-            return;
-        };
-        let after = next.prev();
-        let start = self.log.start();
-        if after < start {
-            peers.sent(peer, start.next().unwrap_or(start));
-            let base = self.log.snapshot();
-            step.send(peer, Message::Snapshot { term, base });
-            return;
-        }
-        let Some(prev) = self.log.position(after) else {
-            return;
-        };
-        let entries = self.log.after(after).to_vec();
-        peers.sent(peer, last.next().unwrap_or(last));
         let incarnation = peers.addressed(own, &self.members, peer);
-        step.send(
-            peer,
-            Message::Append(
-                Append::new(term, prev, entries, commit)
-                    .stamped(now)
-                    .addressed(incarnation)
-                    .spread(everywhere),
-            ),
-        );
+        let to = (incarnation, self.config.flow());
+        let sending = Sending::new(&self.log, (term, self.now), self.commit, to);
+        sending.send(peers, peer, prompt, step);
     }
 
     /// Hears from `from`, which leads `term`, or led an earlier one. A
@@ -1679,18 +1663,39 @@ impl Core {
         Heard::Followed
     }
 
+    /// As a follower, answers `from` that it does not hold what an append
+    /// stamped `stamp` brought.
+    fn answer(&self, from: NodeId, answer: Answer, stamp: Time, step: &mut Step) {
+        let ack = Message::Ack {
+            term: self.hard.term(),
+            answer,
+            stamp: Some(stamp),
+            incarnation: self.hard.incarnation(),
+            voice: self.hard.recall().voice(),
+        };
+        step.send(from, ack);
+    }
+
     /// As a follower, takes entries from the leader of its term. Entries
     /// that bring it back after it was left out it takes none of: it drops
     /// its log. One that differs from what it knows is committed is a late
     /// one, of a leader that lacks that and which a later leader followed:
     /// it takes and answers nothing.
-    fn take(&mut self, from: NodeId, append: &Append, step: &mut Step) -> Option<Snapshot> {
+    fn take(&mut self, from: NodeId, append: Append, step: &mut Step) -> Option<Snapshot> {
         let term = append.term();
+        if self.follow(from, term, Some(append.stamp()), step) == Heard::Stale {
+            return None;
+        }
+        let append = match self.staged.arrive(append, &self.log) {
+            Arrival::Taken(append) => append,
+            Arrival::Awaits(answer, stamp) => {
+                self.answer(from, answer, stamp, step);
+                return None;
+            }
+        };
         let prev = append.prev();
         let entries = append.entries();
-        if self.follow(from, term, Some(append.stamp()), step) == Heard::Stale
-            || self.log.contradicts(prev.index(), entries, self.commit)
-        {
+        if self.log.contradicts(prev.index(), entries, self.commit) {
             return None;
         }
         // The leader sent this once it heard from this incarnation, or
@@ -1703,16 +1708,7 @@ impl Core {
         }
         if !self.log.holds(prev) {
             let hint = self.log.last_index().min(prev.index().prev());
-            step.send(
-                from,
-                Message::Ack {
-                    term,
-                    answer: Answer::Lacks(hint),
-                    stamp: Some(append.stamp()),
-                    incarnation: self.hard.incarnation(),
-                    voice: self.hard.recall().voice(),
-                },
-            );
+            self.answer(from, Answer::Lacks(hint), append.stamp(), step);
             return None;
         }
         let held = self.log.last();
@@ -1736,11 +1732,15 @@ impl Core {
         let Role::Follower { verified, .. } = &mut self.role else {
             return None;
         };
-        *verified = (*verified).max(last);
-        // An append of a leader that heard from this incarnation runs to
-        // the end of the leader's log, which holds every entry the leader
-        // counted this replica for.
-        self.heal(known.then_some(last));
+        // Before its log's start it cannot tell whether the entries are its
+        // own, unless the leader appended the last of them.
+        if last >= self.log.start() || append.last_term() == term {
+            *verified = (*verified).max(last);
+        }
+        // The end of the log of a leader that heard from this incarnation:
+        // it holds every entry the leader counted this replica for.
+        let ends = append.reach() == Reach::End;
+        self.heal((known && ends).then_some(last));
         self.commit_to(append.commit().min(last));
         self.log.spread(append.everywhere());
         self.tell_unheard(from, term, step);
@@ -1896,7 +1896,7 @@ impl Core {
         let own = self.log.term_at(self.disk.durable()) == Some(self.hard.term());
         if self.hard.recall() == Recall::Founding && own {
             self.recalls(Recall::Whole);
-            self.replicate_all(step);
+            self.replicate_all(Prompt::Growth, step);
         }
     }
 
@@ -1908,10 +1908,11 @@ impl Core {
             return;
         };
         let last = self.log.last_index();
-        let (told, emptied) = peers.hear(from, &ack, last.next().unwrap_or(last));
+        let (told, emptied) = peers.hear(from, &ack, (last.next().unwrap_or(last), self.now));
+        let behind = peers.next(from).is_some_and(|next| next <= last);
         if emptied == Emptied::Now {
             let _vouching = self.append([Payload::Blank], step);
-            self.replicate_all(step);
+            self.replicate_all(Prompt::Growth, step);
         }
         self.affirm();
         match told {
@@ -1919,8 +1920,12 @@ impl Core {
             Told::Holds => {
                 self.advance();
                 self.hand(step);
+                if behind {
+                    self.replicate(from, Prompt::Growth, step);
+                }
             }
-            Told::Lacks => self.replicate(from, step),
+            Told::Took if !behind => {}
+            Told::Took | Told::Lacks => self.replicate(from, Prompt::Growth, step),
         }
     }
 

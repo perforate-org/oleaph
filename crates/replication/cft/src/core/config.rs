@@ -35,6 +35,43 @@ impl Patience {
     }
 }
 
+/// How much of its log a leader sends a follower at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Flow {
+    piece: usize,
+    window: usize,
+}
+
+impl Flow {
+    /// What every leader keeps to.
+    pub(crate) const USUAL: Self = Self {
+        piece: 512 << 10,
+        window: 16 << 20,
+    };
+
+    /// `piece` bytes in one append, and `window` under way.
+    #[cfg(test)]
+    pub(crate) const fn new(piece: usize, window: usize) -> Self {
+        Self { piece, window }
+    }
+
+    /// The most a leader sends in one append, in bytes, unless one entry
+    /// alone takes more, and the most it has under way to a follower it does
+    /// not know to take what it is sent. The transport gives up on what it
+    /// cannot hand over in time, and heartbeats wait behind what goes before
+    /// them.
+    pub(crate) const fn piece(self) -> usize {
+        self.piece
+    }
+
+    /// The most a leader has under way to a follower that takes what it is
+    /// sent, in bytes. The rest of its log goes as the follower answers: one
+    /// that is away, or slow, gets no more than this ahead.
+    pub(crate) const fn window(self) -> usize {
+        self.window
+    }
+}
+
 /// What a replica needs to know to start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -42,6 +79,7 @@ pub struct Config {
     patience: Patience,
     heartbeat: u64,
     seed: u64,
+    flow: Flow,
 }
 
 impl Config {
@@ -58,7 +96,20 @@ impl Config {
             patience,
             heartbeat,
             seed,
+            flow: Flow::USUAL,
         }
+    }
+
+    /// The same, whose leader sends as `flow` says.
+    #[cfg(test)]
+    pub(super) const fn flowing(mut self, flow: Flow) -> Self {
+        self.flow = flow;
+        self
+    }
+
+    /// How much of its log it sends a follower at once.
+    pub(super) const fn flow(&self) -> Flow {
+        self.flow
     }
 
     /// The replica.
