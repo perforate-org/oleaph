@@ -3544,7 +3544,6 @@ dependencies = [
  "oleaph-graph",
  "oleaph-paths",
  "oleaph-shares",
- "parking_lot",
  "proptest",
  "serde",
  "serde_json",

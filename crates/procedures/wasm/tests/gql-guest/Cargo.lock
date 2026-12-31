@@ -508,7 +508,6 @@ dependencies = [
  "oleaph-graph",
  "oleaph-paths",
  "oleaph-shares",
- "parking_lot",
  "thiserror",
  "unicode-normalization",
 ]
