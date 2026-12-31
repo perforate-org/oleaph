@@ -334,6 +334,7 @@ exclude_re = [
     "replace Nursery<P>::write_(later|seed) with ",
     # A checkpoint that never finds the seeds before it written waits for them
     # forever: a timeout, not a failure.
+    "replace Sowing::ended with ",
     "replace (Nursery<P>::is_sown_through|Sowing::is_through) -> bool with false",
     "delete ! in Sowing::is_through",
     # A shard that ticks though it applied something, or whose replica does
