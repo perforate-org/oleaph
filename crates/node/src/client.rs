@@ -38,6 +38,7 @@ use oleaph_client::{
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
+use oleaph_doors::Load;
 use oleaph_doors::listening::Relay;
 use oleaph_edge::Entrance;
 use oleaph_http::{Channels, Door, Handed, Views};
@@ -51,7 +52,7 @@ use oleaph_net::{
 use oleaph_objects::Keys;
 use oleaph_objects::s3::{Access, Gate, Keyring};
 use oleaph_publish::Intake;
-use oleaph_query::{Known, Queries};
+use oleaph_query::{Known, Queries, Room};
 use oleaph_raft::Herald;
 use oleaph_resp::{Cluster, Databases, OneSpace, Server, Topology, serve};
 use oleaph_shard::{Shard, ShardId, SpaceId};
@@ -539,7 +540,9 @@ impl Runs {
 impl Running for Runs {
     fn run(self: Arc<Self>, queries: Vec<u8>) -> Pin<Box<dyn Future<Output = Vec<u8>> + Send>> {
         Box::pin(async move {
+            // Whoever asks is unknown here, so they share with this machine.
             Queries::knowing(&self.client, Arc::clone(&self.known))
+                .in_room(Room::sharing(Load::from(None)))
                 .run_sent(&queries)
                 .await
         })
@@ -819,8 +822,9 @@ impl oleaph_http::Apps for Apps {
         space: SpaceId,
         signed: Option<(Principal, Delivery)>,
         (query, request): (oleaph_query::json::Request, Option<RequestId>),
+        room: Room,
     ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
-        let queries = Queries::knowing(&self.client, Arc::clone(&self.known));
+        let queries = Queries::knowing(&self.client, Arc::clone(&self.known)).in_room(room);
         let queries = match signed {
             Some((caller, delivery)) => queries.signed(caller, delivery),
             None => queries.by(None),

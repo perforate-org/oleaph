@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use oleaph_codec::Order;
 use oleaph_graph::GlobalVertexId;
+use oleaph_shares::Lease;
 
 use super::{Entries, Entry, Where, places};
 use crate::catalog::index::entry::Stretch;
@@ -13,19 +14,24 @@ use crate::plan::looking::Lookup;
 use crate::plan::{Along, Hop, Taken};
 use crate::row::Row;
 use crate::row::element::Edge;
+use crate::run::Broken;
 use crate::run::eval::known::Known;
 use crate::run::facts::changed::is_new;
+use crate::run::facts::gathered::weight::Weigh;
 use crate::run::graph::{Graph, Page};
 use crate::run::lookup::walk::{self, by_edge};
-use crate::run::{Broken, within_bounds};
 
 /// Entries of an index by where they were looked for, and how many of them.
-pub(super) struct Held(BTreeMap<(Stretch, u32), Vec<Entry>>);
+pub(super) struct Held {
+    read: BTreeMap<(Stretch, u32), Vec<Entry>>,
+    /// What they take, for as long as they are held.
+    _lease: Lease,
+}
 
 impl Held {
     /// Those in `stretch`, no more than `most`.
     pub(super) fn get(&self, stretch: &Stretch, most: u32) -> &Entries {
-        let held = self.0.get(&(stretch.clone(), most));
+        let held = self.read.get(&(stretch.clone(), most));
         held.map_or(&[], Vec::as_slice)
     }
 }
@@ -61,7 +67,7 @@ pub(in crate::run) async fn near<G: Graph>(
         looks.push((row, vertex, place));
     }
     let held = held(known, index, pages).await?;
-    let (mut found, mut others) = (Vec::new(), Vec::new());
+    let (mut found, mut others) = (known.facts().gather(), Vec::new());
     for (row, vertex, place) in looks {
         let stretches = match place {
             Where::Nowhere => continue,
@@ -81,11 +87,10 @@ pub(in crate::run) async fn near<G: Graph>(
         let edges = known.facts().told_edges(label, told).into_iter();
         // One that was written may be another vertex's.
         let edges = edges.filter(|edge| takes(hop, *edge, vertex));
-        found.extend(edges.flat_map(|edge| by_edge(hop, row, edge)));
-        found = within_bounds(found)?;
+        found.add(edges.flat_map(|edge| by_edge(hop, row, edge)))?;
     }
-    found.extend(walk::hop(known, hop, &others).await?);
-    Ok(found)
+    found.add(walk::hop(known, hop, &others).await?)?;
+    Ok(found.done())
 }
 
 /// The page of `most` entries in `stretch`, which are of the edges of
@@ -117,7 +122,10 @@ pub(super) async fn held<G: Graph>(
         .collect();
     let (wanted, pages): (Vec<_>, Vec<_>) = pages.into_iter().unzip();
     if pages.is_empty() {
-        return Ok(Some(Held(BTreeMap::new())));
+        return Ok(Some(Held {
+            read: BTreeMap::new(),
+            _lease: known.facts().lease(),
+        }));
     }
     let (graph, _) = known.parts();
     let found = graph.paged(&pages).await.map_err(Broken::Unread)?;
@@ -130,8 +138,13 @@ pub(super) async fn held<G: Graph>(
     if !is_whole {
         return Ok(None);
     }
+    let bytes = found.iter().map(|page| Weigh::weigh_all(&page.entries));
+    let lease = facts.take(bytes.fold(0, usize::saturating_add))?;
     let entries = found.into_iter().map(|page| page.entries);
-    Ok(Some(Held(wanted.into_iter().zip(entries).collect())))
+    Ok(Some(Held {
+        read: wanted.into_iter().zip(entries).collect(),
+        _lease: lease,
+    }))
 }
 
 /// Whether `hop` takes `edge` from `vertex`, one way.

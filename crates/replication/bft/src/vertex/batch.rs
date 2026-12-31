@@ -204,18 +204,22 @@ pub struct Batch {
 }
 
 impl Batch {
-    /// How many bytes a batch is at most before it is packed: 1 MiB. With 40
-    /// ms between the members, 4,096 clients filled blocks of 256 KiB (3,500
-    /// writes a second), and waited rounds for room. Blocks of 1 MiB took
-    /// three times as long to come and be checked, until their sections went
-    /// ahead of them: they carry 4,700 a second then, as many as the
-    /// machine had cores for.
-    pub const LIMIT: usize = 1_048_576;
+    /// How many bytes a batch is at most before it is packed: 4 MiB, a
+    /// quarter of what may wait of a member's ([`Quota`](crate::dag::Quota)).
+    ///
+    /// A member makes a block a round, and the further apart the members are,
+    /// the longer a round takes: a block has to carry all that came in the
+    /// meantime, or the delay decides how much the shard writes. With 80 ms
+    /// between the members, blocks of 1 MiB carried 750 writes of 40 KB a
+    /// second, however many clients there were, and a third of the machine was
+    /// idle. As the sections go ahead of their block, a longer one comes no
+    /// later.
+    pub const LIMIT: usize = 4_194_304;
 
     /// More sections than an author makes of one batch: two next to each
     /// other come to more than [`Section::FULL`], as a section is shorter
     /// only when the command after it is long.
-    pub(super) const SECTIONS: usize = 40;
+    pub(super) const SECTIONS: usize = 136;
 
     /// No commands.
     pub const EMPTY: Self = Self {
@@ -257,13 +261,19 @@ impl Batch {
     }
 
     /// How many bytes its commands are before they are packed.
-    fn size(&self) -> usize {
+    pub(super) fn size(&self) -> usize {
         self.sections.iter().map(Section::size).sum()
     }
 
     /// How many bytes of commands it has room for.
     pub(super) fn room(&self) -> usize {
-        Self::LIMIT.saturating_sub(self.size())
+        self.room_within(Self::LIMIT)
+    }
+
+    /// How many bytes of commands it has room for, if it is to have `most` at
+    /// most.
+    pub(super) fn room_within(&self, most: usize) -> usize {
+        most.min(Self::LIMIT).saturating_sub(self.size())
     }
 
     /// What a header says of this batch: its length before it is packed and
@@ -386,9 +396,9 @@ mod tests {
 
     #[test]
     fn a_batch_takes_the_first_commands_that_fit_and_leaves_the_rest() {
-        assert_eq!(Batch::LIMIT, 1_048_576, "1 MiB");
-        let half = (Batch::LIMIT >> 3) - PREFIX;
-        let given: Vec<Command> = (0..8).map(|tag| command(half, tag)).collect();
+        assert_eq!(Batch::LIMIT, 4_194_304, "4 MiB");
+        let half = (Batch::LIMIT >> 5) - PREFIX;
+        let given: Vec<Command> = (0..32).map(|tag| command(half, tag)).collect();
         let mut waiting: VecDeque<Command> = given.clone().into();
         waiting.extend([command(1, 8), command(0, 9)]);
         let first = Batch::fill(&mut waiting);
@@ -473,7 +483,7 @@ mod tests {
     #[test]
     fn a_batch_of_more_than_it_holds_is_none() {
         let long = |len: usize| Section::unpack(&pack(&plain(&[command(len, 1)]))).unwrap();
-        let mut sections = vec![long(Command::LIMIT); 4];
+        let mut sections = vec![long(Command::LIMIT); 16];
         let full = Batch::of(sections.clone()).unwrap();
         assert_eq!(read(&written(&full)), Ok(full));
         sections.push(long(0));

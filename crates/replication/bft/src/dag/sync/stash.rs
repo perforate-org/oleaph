@@ -121,10 +121,10 @@ mod tests {
     fn no_block_is_whole_with_more_than_a_block_carries() {
         let mut stash = Stash::default();
         let long = section(1, Command::LIMIT);
-        let whole = block(&[&long; 4]);
+        let whole = block(&[&long; 16]);
         stash.keep(&[ONE], ONE, long.clone());
         assert_eq!(stash.whole(ONE, Lean::of(&whole)), Some(whole));
-        let over = block(&[]).carrying(Batch::over(vec![long.clone(); 5]));
+        let over = block(&[]).carrying(Batch::over(vec![long.clone(); 17]));
         stash.keep(&[ONE], ONE, long);
         assert_eq!(stash.whole(ONE, Lean::of(&over)), None);
     }
@@ -132,12 +132,12 @@ mod tests {
     #[test]
     fn the_earliest_sections_beyond_two_blocks_go() {
         let mut stash = Stash::default();
-        let sections: Vec<Section> = (0..9).map(|tag| section(tag, Command::LIMIT)).collect();
-        for each in &sections[..8] {
+        let sections: Vec<Section> = (0..33).map(|tag| section(tag, Command::LIMIT)).collect();
+        for each in &sections[..32] {
             stash.keep(&[ONE], ONE, each.clone());
         }
-        assert_eq!(names(&stash, ONE).len(), 8, "two blocks' worth");
-        stash.keep(&[ONE], ONE, sections[8].clone());
+        assert_eq!(names(&stash, ONE).len(), 32, "two blocks' worth");
+        stash.keep(&[ONE], ONE, sections[32].clone());
         let last: Vec<Digest> = sections[1..].iter().map(Section::name).collect();
         assert_eq!(names(&stash, ONE), last);
     }

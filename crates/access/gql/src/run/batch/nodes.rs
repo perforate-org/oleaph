@@ -10,6 +10,7 @@ use super::alike::{Alike, Spread, picked};
 use crate::row::Held;
 use crate::run::Broken;
 use crate::run::eval::known::Known;
+use crate::run::facts::gathered::weight::Weigh;
 use crate::run::facts::together;
 use crate::run::graph::Graph;
 
@@ -34,6 +35,12 @@ impl From<Vec<GlobalVertexId>> for Nodes {
             each,
             distinct: OnceLock::new(),
         }
+    }
+}
+
+impl Weigh for Nodes {
+    fn weight(&self) -> usize {
+        size_of_val(self.each.as_slice())
     }
 }
 
@@ -91,7 +98,15 @@ impl Nodes {
         let distinct = self.distinct();
         let (graph, facts) = known.parts_mut();
         let values = together::of_vertices((graph, facts), &distinct.vertices, properties);
-        let values = values.await?.into_iter();
+        let values = values.await?;
+        // Several rows that have one vertex each get what that has.
+        let weights = values.iter().flat_map(|values| {
+            let weights = values.iter().map(Weigh::weight).collect();
+            distinct.spread(weights)
+        });
+        let weight = weights.fold(0, usize::saturating_add);
+        let _spread = known.facts().take(weight)?;
+        let values = values.into_iter();
         Ok(values.map(|values| distinct.spread(values)).collect())
     }
 

@@ -325,7 +325,8 @@ mod tests {
         let section = Batch::fill(&mut [command].into()).sections()[0].clone();
         let [two, three] = [2, 3].map(NodeId::new);
         let piece = Supply::Section(section);
-        let parcel = Supply::Parcel(Parcel::new(&vec![1; Batch::LIMIT.saturating_add(1)]).unwrap());
+        let parcel =
+            Supply::Parcel(Parcel::new(&vec![1; (Batch::LIMIT >> 2).saturating_add(1)]).unwrap());
         staying.hold(vec![(two, parcel), (three, piece.clone())]);
         staying.hold(vec![(two, piece); HELD.saturating_add(1)]);
         let held = staying.release();
