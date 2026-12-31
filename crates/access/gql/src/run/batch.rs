@@ -134,7 +134,7 @@ impl<G: Graph> Taking<'_, '_, G> {
             return Ok(None);
         };
         match step {
-            Step::Scan(slot, listed) => self.scanned(*slot, *listed, rows).await,
+            Step::Scan(slot, listed) => self.scanned(*slot, *listed, rows, after).await,
             Step::Hop(hop) if hop.reach == Reach::One => {
                 // Many rows are not to carry what no step reads.
                 let live = (rows.len() > MANY).then(|| live_after(after)).flatten();
@@ -177,6 +177,7 @@ impl<G: Graph> Taking<'_, '_, G> {
             | Step::Score(_)
             | Step::Worded(_)
             | Step::Hop(_)
+            | Step::Search(_)
             | Step::Census(..)
             | Step::Along(..)
             | Step::Near(..)
@@ -206,11 +207,28 @@ impl<G: Graph> Taking<'_, '_, G> {
         slot: Slot,
         listed: Listed,
         rows: &Batch,
+        after: &[Step],
     ) -> Result<Option<Batch>, G::Error> {
         if rows.len() != 1 || listed == Listed::None {
             return Ok(None);
         }
-        let listed = lookup::vertices(&mut self.0.known, listed.label()).await;
+        let known = &mut self.0.known;
+        // What is filtered out at once need not be listed.
+        let steps = after.iter().map_while(|step| {
+            let Step::Filter(conditions) = step else {
+                return None;
+            };
+            Some(conditions)
+        });
+        let bounds = lookup::bounds(known.facts(), steps.flatten(), slot);
+        let listed = match listed {
+            Listed::With(label) if !bounds.is_empty() => {
+                lookup::sifted(known, label, &bounds).await
+            }
+            Listed::Every | Listed::With(_) | Listed::None => {
+                lookup::vertices(known, listed.label()).await
+            }
+        };
         Ok(or_apart(listed)?.map(|vertices| {
             let mut rows = rows.at(&vec![0; vertices.len()]);
             rows.put(slot, Column::Nodes(vertices.into()));

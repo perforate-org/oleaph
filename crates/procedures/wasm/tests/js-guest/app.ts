@@ -74,6 +74,23 @@ const built = [
 
 const app = new Hono();
 app.get("/", (c) => c.text("hello"));
+// How deep functions call themselves before the engine throws: as they are, and
+// through one of the engine's own.
+app.get("/deep/:how", (c) => {
+  let deep = 0;
+  const calls: Record<string, () => void> = {
+    plain: () => { deep++; calls.plain!(); },
+    mapped: () => { deep++; [0].map(calls.mapped!); },
+    sorted: () => { deep++; [1, 0].sort(() => (calls.sorted!(), 0)); },
+    written: () => { deep++; JSON.stringify({ toJSON: calls.written }); },
+  };
+  try {
+    calls[c.req.param("how")]!();
+  } catch (error) {
+    return c.text(`${deep} ${(error as Error).message}`);
+  }
+  return c.text("endless");
+});
 app.get("/print", (c) => {
   console.log("out", { of: 1 });
   console.warn("two\nlines");

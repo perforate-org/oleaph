@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 
 use leaph_gql::ast::{AggregateFunc, WindowFunction};
 
-use super::expr::{Expr, Fold, Function};
-use super::{Slot, Step};
+use crate::plan::expr::{Expr, Fold, Function};
+use crate::plan::{Slot, Step};
 
 /// The places whose elements may be in what `expr` is.
 fn passed(expr: &Expr) -> BTreeSet<Slot> {

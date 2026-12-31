@@ -2,14 +2,15 @@
 
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
-use std::net::UdpSocket;
 use std::path::Path;
 
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use sha2::{Digest as _, Sha256};
 
 use super::archive::{archived, archived_until, chartered, past, rewound};
-use super::{ANSWER_TIMEOUT, Console, amend, ask_for, http_get, key_of, metrics_at, principal_of};
+use super::{
+    ANSWER_TIMEOUT, Console, amend, ask_for, http_get, key_of, metrics_at, own_addr, principal_of,
+};
 
 #[path = "objects/kept.rs"]
 mod kept;
@@ -265,18 +266,14 @@ fn a_node_that_offers_room_is_a_keeper_until_it_is_dismissed() {
 fn nodes_that_offer_room_are_seated_once_there_are_enough() {
     let root = tempfile::tempdir().unwrap();
     let node = |id: u64| root.path().join(format!("n{id}"));
-    let free = || {
-        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-        socket.local_addr().unwrap().to_string()
-    };
     std::fs::create_dir_all(node(1)).unwrap();
-    let listen = free();
+    let listen = own_addr();
     let peer = format!("1={listen},{}", key_of(&node(1).join("node")));
     let offer = ["--room", "1", "--listen", &listen];
     let (mut first, _) = keeping(&node(1), &offer);
     let mut others = Vec::new();
     for id in 2..=3 {
-        let (own, at) = (id.to_string(), free());
+        let (own, at) = (id.to_string(), own_addr());
         let args = [
             "--id", &own, "--listen", &at, "--peer", &peer, "--room", "1",
         ];

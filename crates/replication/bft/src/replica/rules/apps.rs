@@ -12,8 +12,8 @@ use oleaph_crypto::{Callers, Principal};
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Digest, Editions, FieldedState, Install, Installed,
-    KvOp, Lacked, LogEntry, MessageId, OutcallId, Outcalled, Packed, Prefix, Published, Request,
-    Unhanded, Way, WriteBatch,
+    KvOp, Lacked, LogEntry, MessageId, OutcallId, Outcalled, Outcome, Packed, Prefix, Published,
+    Request, Unhanded, Version, Way, WriteBatch,
 };
 
 use super::Disallowed;
@@ -298,16 +298,36 @@ impl Apps {
         self.burned.is_half()
     }
 
-    /// What the members of `committee` can do at `now` of what they asked
-    /// for, on `state`.
+    /// What came of a mail, if `command` brings that and an outcall awaits
+    /// it.
+    pub(crate) fn of_mail(kv: &FieldedState, command: &Command) -> Option<Outcalled> {
+        let Command::Mailed(mailed) = command else {
+            return None;
+        };
+        kv.mailed(mailed.clone()).ok()
+    }
+
+    /// What a daemon is told that brought what came of the mail of `id`, once
+    /// that was handed over: its app has it, or it is to try again.
+    pub(crate) fn mailed(&self, kv: &FieldedState, id: OutcallId) -> Outcome {
+        let has_answer = self.handlers.until(Due::Answer(id)).is_some();
+        if kv.awaited(id).is_some() && !has_answer {
+            Outcome::Aborted(Abort::Crowded)
+        } else {
+            Outcome::Committed(kv.version())
+        }
+    }
+
+    /// What the members of `committee` can do of what they asked for, on
+    /// `state`, at the version the height began at and its moment.
     pub(crate) fn errands(
         &self,
         state: (&Shard, &Terms, &FieldedState),
         committee: &Committee,
-        now: Deadline,
+        height: (Version, Deadline),
     ) -> Errands {
-        let due = errands::due(state, (&self.answers, &self.handlers, committee), now);
-        due.clearing(self.publishing.leaving(now))
+        let due = errands::due(state, (&self.answers, &self.handlers, committee), height);
+        due.clearing(self.publishing.leaving(height.1))
     }
 
     /// The first moment there is something in [`Apps::errands`], or that

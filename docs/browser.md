@@ -7,9 +7,10 @@ shard, how far behind the replicas are, the committees, and the apps. It can als
 
 ## Open it
 
-The page is built into the binary, so make it before the node. A node built without it only says so
-in the browser. This needs Node.js 22 or later, and fetches [NSH](https://nsh.dev), which draws the
-page, on macOS and on Linux x86-64. Elsewhere, install NSH and set `NSH` to it.
+The page is part of the binary, and a node that you [downloaded](install.md#download-it) has it. If
+you build the node yourself, make the page first: a node built without it only says so in the
+browser. This needs Node.js 22 or later, and fetches [NSH](https://nsh.dev), which draws the page,
+on macOS and on Linux x86-64. Elsewhere, install NSH and set `NSH` to it.
 
 ```sh
 crates/host/console/web/build.sh

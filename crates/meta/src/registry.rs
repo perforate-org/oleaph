@@ -516,6 +516,16 @@ impl Registry {
         self.placements.get(&id)
     }
 
+    /// The replicas of each shard of the spaces that `chosen` picks.
+    pub fn replicas(&self, chosen: impl Fn(&Space) -> bool) -> BTreeMap<ShardId, BTreeSet<NodeId>> {
+        self.spaces()
+            .filter(|(_, space)| chosen(space))
+            .filter_map(|(_, space)| self.map(space.id()))
+            .flat_map(|map| map.iter().map(Shard::id).collect::<Vec<_>>())
+            .filter_map(|shard| Some((shard, self.placement(shard)?.replicas().clone())))
+            .collect()
+    }
+
     /// Every placement, by id.
     pub fn placements(&self) -> impl Iterator<Item = &Placement> {
         self.placements.values()
@@ -845,6 +855,9 @@ mod tests {
         assert_eq!(registry.next(), ShardId::new(2), "the next id");
         let first = registry.placement(ShardId::FIRST).unwrap();
         assert!(first.replicas().is_empty(), "no replicas known");
+        let alone = BTreeMap::from([(ShardId::FIRST, BTreeSet::new())]);
+        assert_eq!(registry.replicas(|_| true), alone);
+        assert_eq!(registry.replicas(|_| false), BTreeMap::new());
         assert_eq!(registry.placement(ShardId::new(2)), None, "nothing else");
     }
 

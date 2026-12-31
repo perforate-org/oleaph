@@ -2,10 +2,9 @@
 //! node that is lost up again, empties one that is drained, and answers for
 //! all its shards from any of its nodes. A node splits a shard on its own, too.
 
-use std::net::UdpSocket;
 use std::path::PathBuf;
 
-use super::{Console, LONG, ask_for, key_of};
+use super::{Console, LONG, ask_for, key_of, own_addr};
 
 /// The nodes of a cluster, whose directories lie under a root of their own.
 struct Nodes {
@@ -16,13 +15,9 @@ struct Nodes {
 impl Nodes {
     /// As many as `count`, none of them started.
     fn new(count: usize) -> Self {
-        // Held until all are known, so that no two are the same.
-        let sockets = (0..count).map(|_| UdpSocket::bind("127.0.0.1:0").unwrap());
-        let sockets: Vec<UdpSocket> = sockets.collect();
-        let at = sockets.iter().map(|socket| socket.local_addr().unwrap());
         Self {
             root: tempfile::tempdir().unwrap(),
-            at: at.map(|at| at.to_string()).collect(),
+            at: (0..count).map(|_| own_addr()).collect(),
         }
     }
 
