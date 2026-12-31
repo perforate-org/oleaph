@@ -454,9 +454,11 @@ impl Committee {
     /// `reply`, after which whatever the member watched is over: it says that
     /// it starts to watch anew.
     fn alarm(&self, reply: Reply) -> Reply {
-        retold(reply, |reign, what| match what {
-            kept @ What::Kept(_) => (reign, kept),
-            what => (Reign::new(self.rng.lock().next_u64()), what),
+        retold(reply, |reign, what| {
+            if matches!(what, What::Kept(_)) {
+                return (reign, what);
+            }
+            (Reign::new(self.rng.lock().next_u64()), what)
         })
     }
 
@@ -538,18 +540,17 @@ fn retold(reply: Reply, tells: impl FnOnce(Reign, What) -> (Reign, What)) -> Rep
 
 /// `what`, with values no one wrote.
 fn misfound(what: What) -> What {
-    match what {
-        What::Kept(Kept {
-            placed,
-            until,
-            findings: Findings::Sights(sights),
-            ..
-        }) => {
-            let sights = sights.into_iter().map(misseen).collect();
-            What::Kept(Kept::new(placed, until, Findings::Sights(sights)))
-        }
-        other => other,
-    }
+    let What::Kept(Kept {
+        placed,
+        until,
+        findings: Findings::Sights(sights),
+        ..
+    }) = what
+    else {
+        return what;
+    };
+    let sights = sights.into_iter().map(misseen).collect();
+    What::Kept(Kept::new(placed, until, Findings::Sights(sights)))
 }
 
 /// `reply`, in which nothing changed, and nothing will for a while.

@@ -36,8 +36,6 @@ use self::fast::Fasts;
 #[cfg(feature = "bft")]
 use self::hand::{Absent, Budget, Hearing, Keepers, Usual, Write, hand_on, settle};
 #[cfg(feature = "bft")]
-use self::signs::{Signs, proposed};
-#[cfg(feature = "bft")]
 use self::tenant::{Home, Homes, Sight};
 use crate::across::Mixed;
 #[cfg(feature = "bft")]
@@ -53,6 +51,8 @@ use crate::shards::turns::{Passed, Turns};
 use crate::shards::untold::Untold;
 use crate::shards::voices::{Attended, Trusting, Voice};
 use crate::shards::{Ended, Shards, Witnesses};
+#[cfg(feature = "bft")]
+use crate::signed::signs::{Signs, proposed};
 #[cfg(feature = "bft")]
 use crate::signed::{STATUS_PAUSE, Signer, moment};
 #[cfg(feature = "bft")]
@@ -85,8 +85,6 @@ mod fast;
 mod hand;
 #[cfg(feature = "bft")]
 mod serving;
-#[cfg(feature = "bft")]
-mod signs;
 #[cfg(feature = "bft")]
 mod tenant;
 #[cfg(feature = "bft")]

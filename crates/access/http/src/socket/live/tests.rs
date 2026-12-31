@@ -331,7 +331,7 @@ async fn a_space_that_believes_only_callers_is_given_what_they_signed() {
         let ask = asked(&script.acts());
         let signed = call(&ask);
         assert!(signed.proof().is_some(), "{signed:?}");
-        assert_eq!(signed.caller(), Caller::Principal(principal.clone()));
+        assert_eq!(signed.caller(), Caller::Principal(principal));
         assert_ne!(former.replace(ask.clone()), Some(ask), "signed anew");
     }
 }

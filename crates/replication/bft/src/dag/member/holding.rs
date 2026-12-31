@@ -33,7 +33,7 @@ use crate::order::{Asked, IngressId};
 use crate::rejection::{Fault, Undone};
 use crate::replica::{
     Claim, Delivery, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Report,
-    Sitting, Terms, Turn, Unbrought, Unlisted, moment,
+    Sitting, Stood, Terms, Turn, Unbrought, Unlisted, moment,
 };
 use crate::view::Time;
 
@@ -88,13 +88,13 @@ impl Holding {
         part: impl Fn(&Parted),
     ) -> io::Result<Executed> {
         let mut runner = self.runner.write();
-        let stood = runner.ledger().stands();
+        let stood = Stood::of(runner.ledger());
         let came = match ahead.and_then(|ahead| runner.adopt(ahead)) {
             Some(settled) => (By::Copy, settled),
             None => (By::Ledger, runner.pass(due.load())?),
         };
         ran(came.0, &runner);
-        runner.ledger().announce(&self.watches, &stood);
+        stood.announce(runner.ledger(), &self.watches);
         let executed = runner.finish(due, came)?;
         let each = executed.settling().ran().iter();
         each.flat_map(|one| one.settled().parted()).for_each(part);

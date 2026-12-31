@@ -289,10 +289,7 @@ impl Watches {
     /// taken not to have seen what they changed.
     pub fn noting_all(&self, versions: RangeInclusive<Version>) -> Option<Noting<'_>> {
         let mut inner = self.0.lock();
-        if inner.is_unheard() {
-            return None;
-        }
-        inner.recent.begin(&versions);
+        inner.begin(&versions)?;
         Some(Noting {
             inner,
             versions,
@@ -327,6 +324,11 @@ fn widened(count: usize) -> u64 {
 }
 
 impl Inner {
+    /// Begins `versions`, the newest; `None` while there is no one to tell.
+    fn begin(&mut self, versions: &Versions) -> Option<()> {
+        (!self.is_unheard()).then(|| self.recent.begin(versions))
+    }
+
     /// As [`Watches::lose`].
     fn lose(&mut self) {
         for held in self.holders.values() {

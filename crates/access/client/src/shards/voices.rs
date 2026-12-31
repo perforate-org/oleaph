@@ -48,9 +48,9 @@ impl Attended {
     /// What the `reply` of `voice` alone tells.
     #[must_use]
     pub fn of(voice: Voice, reply: Reply) -> Self {
-        match reply {
-            Reply::Told(told) => Self::By(vec![(voice, *told)]),
-            other => Self::Unwatched(other),
-        }
+        let Reply::Told(told) = reply else {
+            return Self::Unwatched(reply);
+        };
+        Self::By(vec![(voice, *told)])
     }
 }

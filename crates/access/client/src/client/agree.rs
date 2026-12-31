@@ -297,14 +297,11 @@ impl Canvass {
                 if self.tally.behind(&reply) {
                     self.behind.push_back((id, peer));
                 }
-                let reply = match reply {
-                    Reply::Told(told) => {
-                        self.told.push((id, (*told).clone()));
-                        Reply::Told(Box::new(told.plain()))
-                    }
-                    other => other,
+                let Reply::Told(told) = reply else {
+                    return self.tally.add(reply);
                 };
-                self.tally.add(reply)
+                self.told.push((id, (*told).clone()));
+                self.tally.add(Reply::Told(Box::new(told.plain())))
             }
             Err(Missed::Unanswered | Missed::Late) => {
                 self.lost.lose(id, peer);
@@ -319,8 +316,8 @@ impl Canvass {
         let Reply::Told(agreed) = reply else {
             return Attended::Unwatched(reply);
         };
-        let told = self.told.into_iter();
-        let alike = told.filter(|(_, told)| told.clone().plain() == *agreed);
+        let each = self.told.into_iter();
+        let alike = each.filter(|(_, told)| told.clone().plain() == *agreed);
         let voices = alike.map(|(id, told)| (Voice::Member(id), told));
         Attended::By(voices.collect())
     }

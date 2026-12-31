@@ -59,7 +59,7 @@ pub(crate) struct Recent {
 impl Recent {
     /// Begins `versions`, the newest.
     pub(crate) fn begin(&mut self, versions: &Versions) {
-        let _from = self.from.get_or_insert(*versions.start());
+        let _from = self.from.get_or_insert_with(|| *versions.start());
     }
 
     /// Keeps that `touch` is of `versions`, the newest.

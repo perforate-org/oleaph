@@ -7,7 +7,7 @@ use oleaph_storage::Deadline;
 use parking_lot::Mutex;
 
 use crate::doubts::Doubts;
-use crate::ears::Post;
+use crate::ear::Post;
 
 /// How many are open at most: the oldest are given up.
 const MOST: usize = 1024;

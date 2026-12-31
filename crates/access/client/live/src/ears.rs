@@ -23,7 +23,7 @@ use tokio::sync::Notify;
 
 use crate::contests::Contests;
 use crate::doubts::Doubts;
-use crate::ear::{Bell, Ear, PATIENCE, Standing};
+use crate::ear::{Bell, Ear, PATIENCE, Post, Standing};
 
 /// How long whoever watches waits for a change before it says that there was
 /// none.
@@ -67,40 +67,6 @@ struct Sides {
     reading: BTreeMap<Number, (Deadline, Arc<Bell>)>,
 }
 
-/// A watch that one was asked for, who is told to give it up once this is
-/// dropped.
-#[derive(Debug)]
-pub(crate) struct Post {
-    ear: Arc<Ear>,
-    number: Number,
-}
-
-impl Post {
-    pub(crate) fn voice(&self) -> Voice {
-        self.ear.voice()
-    }
-
-    /// See [`Watch::end`].
-    pub(crate) fn end(&self) -> Option<Deadline> {
-        self.ear.end(self.number)
-    }
-
-    /// See [`Watch::through`].
-    pub(crate) fn through(&self) -> Deadline {
-        self.ear.through(self.number)
-    }
-
-    fn standing(&self, moment: Deadline) -> Standing {
-        self.ear.standing(self.number, moment)
-    }
-}
-
-impl Drop for Post {
-    fn drop(&mut self) {
-        self.ear.leave(self.number);
-    }
-}
-
 /// What was read is watched by each of these: by its leader, or by as many
 /// members as one honest one takes. So it is the same only once all of them say
 /// so, and may be another once one does.
@@ -137,7 +103,7 @@ impl Watch {
 
     /// The last moment of which those who watch told all.
     pub(crate) fn quiet(&self) -> Deadline {
-        let quiet = self.posts.iter().map(|post| post.ear.quiet()).min();
+        let quiet = self.posts.iter().map(Post::quiet).min();
         quiet.unwrap_or(Deadline::ZERO)
     }
 }
@@ -181,9 +147,8 @@ impl Reading<'_> {
             let ear = sides.ears.entry(voice).or_insert_with(|| {
                 let ear = self.ears.added((self.shard, voice), now);
                 // Whatever is said of them comes after this.
-                for (number, (made, bell)) in &sides.reading {
-                    ear.expect(*number, *made, bell);
-                }
+                let reading = sides.reading.iter();
+                reading.for_each(|(number, (made, bell))| ear.expect(*number, *made, bell));
                 ear
             });
             self.kept.push(Arc::clone(ear));
@@ -291,7 +256,7 @@ impl Ears {
         heed: impl FnOnce((Reign, Heard)) -> Heed + Send,
     ) -> bool {
         let question = ear.ask(MOST_LEFT);
-        let heed = heed(question.heard()).leaving(question.left().to_vec());
+        let heed = question.heed(heed);
         let call = Call::Live(Box::new(Live::heed(self.holder, heed)));
         let reply = match ear.voice() {
             Voice::Member(node) => {
@@ -325,29 +290,29 @@ impl Ears {
     /// Asks whoever has `post` until it told whether what it watches stands at
     /// `moment`. A member that never tells may lie: others are to say it.
     async fn hear_from(&self, shards: &impl Shards, post: &Post, moment: Deadline) {
-        let (ear, voice) = (&post.ear, post.voice());
-        let begun = OnceLock::new();
-        let asks = || async {
+        let begun = &OnceLock::new();
+        let asks = |ear| async move {
             let since = *begun.get_or_init(|| shards.now());
-            let is_answered = self
-                .ask(shards, ear, |heard| Heed::new(heard, moment))
-                .await;
-            let now = shards.now();
-            let standing = post.standing(moment);
-            if voice != Voice::Leader && now.since(since) >= PATIENCE {
-                // What one watches that does not answer is over by itself.
-                if standing == Standing::Unheard || !is_answered {
-                    self.doubts.evades(voice, now);
-                    ear.changed(post.number);
-                }
-                return;
+            let heed = |heard| Heed::new(heard, moment);
+            let is_answered = self.ask(shards, ear, heed).await;
+            let pause = if is_answered { OPEN } else { PAUSE };
+            let is_late = shards.now().since(since) >= PATIENCE;
+            let is_unheard = post.standing(moment) == Standing::Unheard;
+            // What one watches that does not answer is over by itself.
+            let is_evasive = is_late && (is_unheard || !is_answered);
+            if is_evasive && post.voice() != Voice::Leader {
+                self.evaded(post, shards.now());
+            } else if is_unheard {
+                shards.pause(pause).await;
             }
-            if standing != Standing::Unheard {
-                return;
-            }
-            shards.pause(if is_answered { OPEN } else { PAUSE }).await;
         };
-        ear.settle(post.number, moment, asks).await;
+        post.settle(moment, asks).await;
+    }
+
+    /// Whoever has `post` did not tell by `now` whether what it watches stands.
+    fn evaded(&self, post: &Post, now: Deadline) {
+        self.doubts.evades(post.voice(), now);
+        post.changed();
     }
 
     /// Reads `read` on `shard`, as of the moment of it, by the word of those
@@ -375,7 +340,7 @@ impl Ears {
             _ => return None,
         };
         let ears = reading.watched_by(told.iter().map(|(voice, _)| *voice), shards.now());
-        let posts = ears.into_iter().map(|ear| Post { ear, number });
+        let posts = ears.into_iter().map(|ear| Post::new(ear, number));
         let watch = Watch {
             posts: posts.collect(),
             contests: Arc::clone(&self.contests),
@@ -414,19 +379,19 @@ impl Ears {
     }
 }
 
-/// What those that have the posts of `watch` `told`, each in turn.
-fn kept(watch: Watch, told: Vec<(Voice, Told)>) -> Came {
+/// What `all` that have the posts of `watch` told, each in turn.
+fn kept(watch: Watch, all: Vec<(Voice, Told)>) -> Came {
     let nothing = || Came::Nothing(Reply::Failed("nothing was found".to_owned()));
     let mut found = None;
     let mut watch = Some(watch);
-    for (at, (_, told)) in told.into_iter().enumerate() {
+    for (at, (_, told)) in all.into_iter().enumerate() {
         let (reign, What::Kept(said)) = told.into_parts() else {
             return nothing();
         };
         if let Some(post) = watch.as_ref().and_then(|watch| watch.posts.get(at)) {
             match said.placed {
-                Placed::Watching => post.ear.placed(post.number, reign),
-                Placed::Changed => post.ear.changed(post.number),
+                Placed::Watching => post.placed(reign),
+                Placed::Changed => post.changed(),
                 Placed::Full | _ => watch = None,
             }
         }

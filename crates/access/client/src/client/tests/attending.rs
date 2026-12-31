@@ -27,24 +27,27 @@ fn tells(id: u8, outcome: Outcome) -> (u8, Node) {
 
 fn attended(client: &Client<Nodes, Stopped>, trusting: Trusting<'_>) -> Option<Attended> {
     let call = crate::fixture::call("get", &["a"]).with_access(oleaph_storage::Access::Read);
-    let read = Read::app(Deadline::ZERO, call).unwrap();
+    let read = Read::app(Deadline::ZERO, call)?;
     let live = Live::read(Holder::new(7), Number::new(1), read);
     ready(client.attend(ledger().id(), live, trusting)).flatten()
 }
 
 /// By the members `ids`, each of which found [`FOUND`].
-fn by(ids: &[u8]) -> Option<Attended> {
+fn by(ids: &[u8]) -> Attended {
     let told = ids
         .iter()
         .map(|id| (Voice::Member(node(*id)), told(*id, FOUND)));
-    Some(Attended::By(told.collect()))
+    Attended::By(told.collect())
 }
 
 #[test]
 fn as_many_members_watch_what_was_read_as_one_honest_one_takes() {
     let client = committee(&[1, 2, 3, 4].map(|id| tells(id, FOUND)));
     let nobody = BTreeSet::new();
-    assert_eq!(attended(&client, Trusting::Shard(&nobody)), by(&[1, 2]));
+    assert_eq!(
+        attended(&client, Trusting::Shard(&nobody)),
+        Some(by(&[1, 2]))
+    );
     assert_eq!(client.reach.calls(), [1, 2]);
 }
 
@@ -58,14 +61,20 @@ fn a_member_that_found_something_else_is_not_listened_to() {
         (4, Node::Down),
     ]);
     let nobody = BTreeSet::new();
-    assert_eq!(attended(&client, Trusting::Shard(&nobody)), by(&[2, 3]));
+    assert_eq!(
+        attended(&client, Trusting::Shard(&nobody)),
+        Some(by(&[2, 3]))
+    );
 }
 
 #[test]
 fn a_doubted_member_is_asked_last() {
     let doubted = BTreeSet::from([node(1)]);
     let client = committee(&[1, 2, 3, 4].map(|id| tells(id, FOUND)));
-    assert_eq!(attended(&client, Trusting::Shard(&doubted)), by(&[2, 3]));
+    assert_eq!(
+        attended(&client, Trusting::Shard(&doubted)),
+        Some(by(&[2, 3]))
+    );
     assert_eq!(client.reach.calls(), [2, 3]);
     let short = [
         tells(1, FOUND),
@@ -77,7 +86,7 @@ fn a_doubted_member_is_asked_last() {
     if let Some(Attended::By(told)) = &mut both {
         told.sort_by_key(|(voice, _)| *voice);
     }
-    assert_eq!(both, by(&[1, 2]), "but asked, where it takes it");
+    assert_eq!(both, Some(by(&[1, 2])), "but asked, where it takes it");
 }
 
 #[test]
@@ -95,7 +104,7 @@ fn what_members_refuse_alike_nobody_watches() {
 fn a_node_that_is_believed_alone_tells_of_changes_alone() {
     let all = || committee(&[1, 2, 3, 4].map(|id| tells(id, FOUND)));
     let client = all().beside(NodeId::new(2));
-    assert_eq!(attended(&client, Trusting::Beside), by(&[2]));
+    assert_eq!(attended(&client, Trusting::Beside), Some(by(&[2])));
     assert_eq!(client.reach.calls(), [2]);
     assert_eq!(attended(&all(), Trusting::Beside), None, "in no node");
     let barred = Outcome::Aborted(Abort::Barred(Barred::Unallowed));

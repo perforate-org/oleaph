@@ -148,11 +148,14 @@ impl<S: Shards + Send + 'static> Follows for Session<S, Reader, Name> {
     }
 }
 
+/// How many nodes answer a call to a space.
+type Believing = Box<dyn Fn(SpaceId, &Call) -> Reads + Send + Sync>;
+
 /// Answers questions as a server does the requests that they are.
 struct Reader {
     known: Box<dyn Fn() -> Known + Send + Sync>,
     /// How many nodes answer a call.
-    reads: Box<dyn Fn(SpaceId, &Call) -> Reads + Send + Sync>,
+    reads: Believing,
 }
 
 impl<S: Shards + Send> Source<S> for Reader {

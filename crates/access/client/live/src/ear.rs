@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use oleaph_client::{Changes, Voice};
+use oleaph_client::{Changes, Heed, Voice};
 use oleaph_shard::ShardId;
 use oleaph_storage::Deadline;
 use oleaph_watches::{Heard, Number, Reign};
@@ -116,14 +116,10 @@ pub(crate) struct Question<'ear> {
 }
 
 impl Question<'_> {
-    /// The words that were heard.
-    pub(crate) const fn heard(&self) -> (Reign, Heard) {
-        self.heard
-    }
-
-    /// The watches to give up.
-    pub(crate) fn left(&self) -> &[Number] {
-        &self.left
+    /// What `made` makes of the words that were heard, with the watches to
+    /// give up.
+    pub(crate) fn heed(&self, made: impl FnOnce((Reign, Heard)) -> Heed) -> Heed {
+        made(self.heard).leaving(self.left.clone())
     }
 
     /// The leader answered with `changes`, of `reign`.
@@ -140,6 +136,74 @@ impl Drop for Question<'_> {
         if !self.left.is_empty() {
             self.ear.heard.lock().left.append(&mut self.left);
         }
+    }
+}
+
+/// A watch that one was asked for, who is told to give it up once this is
+/// dropped.
+#[derive(Debug)]
+pub(crate) struct Post {
+    ear: Arc<Ear>,
+    number: Number,
+}
+
+impl Post {
+    /// What `ear` hears of `number`.
+    pub(crate) const fn new(ear: Arc<Ear>, number: Number) -> Self {
+        Self { ear, number }
+    }
+
+    /// Who watches.
+    pub(crate) fn voice(&self) -> Voice {
+        self.ear.voice
+    }
+
+    /// See [`Ear::settle`].
+    pub(crate) async fn settle<'post, F>(
+        &'post self,
+        moment: Deadline,
+        asks: impl Fn(&'post Ear) -> F + Send + Sync,
+    ) where
+        F: Future<Output = ()> + Send,
+    {
+        let ear = &*self.ear;
+        ear.settle(self.number, moment, || asks(ear)).await;
+    }
+
+    /// See [`Ear::placed`].
+    pub(crate) fn placed(&self, reign: Reign) {
+        self.ear.placed(self.number, reign);
+    }
+
+    /// See [`Ear::changed`].
+    pub(crate) fn changed(&self) {
+        self.ear.changed(self.number);
+    }
+
+    /// See [`Ear::standing`].
+    pub(crate) fn standing(&self, moment: Deadline) -> Standing {
+        self.ear.standing(self.number, moment)
+    }
+
+    /// See [`Ear::end`].
+    pub(crate) fn end(&self) -> Option<Deadline> {
+        self.ear.end(self.number)
+    }
+
+    /// See [`Ear::through`].
+    pub(crate) fn through(&self) -> Deadline {
+        self.ear.through(self.number)
+    }
+
+    /// See [`Ear::quiet`].
+    pub(crate) fn quiet(&self) -> Deadline {
+        self.ear.quiet()
+    }
+}
+
+impl Drop for Post {
+    fn drop(&mut self) {
+        self.ear.leave(self.number);
     }
 }
 

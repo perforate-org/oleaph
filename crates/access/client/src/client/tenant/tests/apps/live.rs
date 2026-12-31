@@ -7,7 +7,7 @@ use oleaph_bft::Tenant;
 use oleaph_consensus::NodeId;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Access, Caller as By, Interpreted, Outcome, Prefix, Version};
-use oleaph_watches::{Heard, Holder, Number, Placed};
+use oleaph_watches::{Heard, Holder, Number, Placed, Watches};
 
 use super::super::{
     ATTESTED, EAST, SHOP, Town, WEST, guest, key, name, opens, principal, ready, shares, steward,
@@ -34,12 +34,12 @@ fn live(call: oleaph_storage::Call) -> Live {
 fn follows(client: &Caller, space: SpaceId, trusting: Trusting<'_>) -> (Outcome, Vec<Voice>) {
     let shard = client.locate(space, b"").unwrap();
     let attended = ready(client.attend(shard, live(tell(By::Anonymous)), trusting));
-    let Some(Attended::By(told)) = attended else {
+    let Some(Attended::By(all)) = attended else {
         panic!("nobody watches: {attended:?}");
     };
     let mut found = None;
     let mut voices = Vec::new();
-    for (voice, told) in told {
+    for (voice, told) in all {
         let (_reign, what) = told.into_parts();
         let What::Kept(Kept {
             placed: Placed::Watching,
@@ -49,7 +49,11 @@ fn follows(client: &Caller, space: SpaceId, trusting: Trusting<'_>) -> (Outcome,
         else {
             panic!("it is not watched: {what:?}");
         };
-        assert_eq!(*found.get_or_insert(outcome.clone()), outcome, "alike");
+        assert_eq!(
+            *found.get_or_insert_with(|| outcome.clone()),
+            outcome,
+            "alike"
+        );
         voices.push(voice);
     }
     (found.unwrap(), voices)
@@ -80,8 +84,8 @@ fn the_members_of_a_shared_shard_watch_what_the_app_of_a_space_read() {
     let moved = ready(steward(&town).lodging().rehouse(&name("shop"), WEST));
     assert_eq!(moved, Ok(()));
     let _more = adds(&ann, shop, "2").unwrap();
-    let (outcome, _) = follows(&ann, shop, Trusting::Shard(&nobody));
-    assert_eq!(replied(outcome), counted("12"), "where it is now");
+    let (later, _) = follows(&ann, shop, Trusting::Shard(&nobody));
+    assert_eq!(replied(later), counted("12"), "where it is now");
 }
 
 #[test]
@@ -106,6 +110,13 @@ fn member(town: &Town, shard: ShardId) -> Member {
     Member(town.as_it_is(shard), std::sync::Arc::default())
 }
 
+/// Has `watches` tell that the space moved, by the version `at`.
+fn moves(watches: &Watches, at: Version) {
+    let mut noting = watches.noting(at).unwrap();
+    noting.key(&SHOP.record());
+    noting.done(ATTESTED.moment());
+}
+
 #[test]
 fn a_member_tells_once_the_space_whose_app_it_watches_for_moves_away() {
     let town = Town::new();
@@ -123,9 +134,7 @@ fn a_member_tells_once_the_space_whose_app_it_watches_for_moves_away() {
     assert_eq!(read(&Prefix::new(b"")), Reply::Refused(UNALLOWED));
 
     let next = Version::new(member.0.kv().version().get() + 1);
-    let mut noting = member.1.noting(next).unwrap();
-    noting.key(&SHOP.record());
-    noting.done(ATTESTED.moment());
+    moves(&member.1, next);
     let heed = Heed::new((reign, Heard::default()), ATTESTED.moment());
     let Reply::Told(changes) = told(&member, Live::heed(NODE, heed)) else {
         panic!("it tells of changes");

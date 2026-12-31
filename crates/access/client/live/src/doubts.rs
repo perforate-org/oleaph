@@ -46,6 +46,7 @@ impl Doubts {
         each.extend(std::iter::repeat_n(now, times));
         let more = each.len().saturating_sub(MOST);
         let _former = each.drain(..more).count();
+        drop(all);
     }
 
     /// Those to ask last at `now`.
@@ -56,7 +57,9 @@ impl Doubts {
             !each.is_empty()
         });
         let often = all.iter().filter(|(_, each)| each.len() >= MOST);
-        often.map(|(node, _)| *node).collect()
+        let often = often.map(|(node, _)| *node).collect();
+        drop(all);
+        often
     }
 }
 

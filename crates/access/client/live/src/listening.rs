@@ -164,10 +164,11 @@ impl<'ears, S: Shards> Listening<'ears, S> {
 
     /// The value of `key` on `shard`, as [`Call::Get`] asks for it.
     async fn value(&self, shard: ShardId, key: Vec<u8>) -> Option<Reply> {
-        Some(match self.latest(shard, vec![key]).await? {
-            Reply::Values(_, values) => Reply::Value(values.into_iter().next().flatten()),
-            other => other,
-        })
+        let reply = self.latest(shard, vec![key]).await?;
+        let Reply::Values(_, values) = reply else {
+            return Some(reply);
+        };
+        Some(Reply::Value(values.into_iter().next().flatten()))
     }
 
     /// What `read` finds on `shard`, as [`Call::LatestGraph`] asks for it.

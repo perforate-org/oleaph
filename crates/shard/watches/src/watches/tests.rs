@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::ops::Bound;
+use std::ops::{Bound, RangeInclusive};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -226,9 +226,20 @@ fn a_replica_is_not_asked_unless_it_says_so() {
 
 /// Has `watches` note that `version` changes what `changes` says.
 fn note(watches: &Watches, version: u64, changes: impl FnOnce(&mut Noting<'_>)) {
-    let mut noting = watches.noting(Version::new(version)).unwrap();
+    let version = Version::new(version);
+    note_all(watches, version..=version, changes);
+}
+
+/// The same of `versions` together.
+fn note_all(
+    watches: &Watches,
+    versions: RangeInclusive<Version>,
+    changes: impl FnOnce(&mut Noting<'_>),
+) {
+    let moment = at(versions.end().get());
+    let mut noting = watches.noting_all(versions).unwrap();
     changes(&mut noting);
-    noting.done(at(version));
+    noting.done(moment);
 }
 
 #[test]
@@ -359,9 +370,7 @@ fn whoever_saw_only_some_of_versions_noted_together_did_not_see_what_they_change
     let watches = Watches::default();
     let reign = watches.hold(NODE, at(0));
     let versions = Version::new(3)..=Version::new(5);
-    let mut noting = watches.noting_all(versions).unwrap();
-    noting.key(b"a");
-    noting.done(at(5));
+    note_all(&watches, versions, |noting| noting.key(b"a"));
     let place = |number, of: Reads, seen: Seen<fn(Version) -> bool>| {
         watches.place((NODE, reign), (Number::new(number), of), &seen)
     };

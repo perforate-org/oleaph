@@ -16,15 +16,15 @@ fn watch(cluster: &Cluster, node: u64, key: &str) -> Reign {
     let recorder = Recorder::default();
     recorder.key(key.as_bytes());
     let at = cluster.replica(node).holding.ledger().kv().version();
-    let watched = (Number::new(1), recorder.recorded().reads);
-    let placed = watches.place((NODE, reign), watched, &Seen::new(at, at, |_| false));
+    let looked = (Number::new(1), recorder.recorded().reads);
+    let placed = watches.place((NODE, reign), looked, &Seen::new(at, at, |_| false));
     assert_eq!(placed, Placed::Watching);
     reign
 }
 
 /// How often the replica `node` tells of `reign`; `None` when it is over.
 fn told(cluster: &Cluster, node: u64, reign: Reign) -> Option<usize> {
-    let watches = cluster.replica(node).watches().unwrap();
+    let watches = cluster.replica(node).watches()?;
     let words = watches.words(NODE, (reign, Heard::default()), Deadline::ZERO);
     (words.reign == reign).then_some(words.words.len())
 }

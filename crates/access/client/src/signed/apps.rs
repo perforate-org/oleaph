@@ -124,7 +124,7 @@ async fn lived<R: Houses>(replica: &R, live: Live) -> Reply {
     live.answer_on(replica, Searched::NONE, ground).await
 }
 
-fn unallowed() -> Reply {
+const fn unallowed() -> Reply {
     Reply::Refused(Abort::Barred(Barred::Unallowed))
 }
 

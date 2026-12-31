@@ -82,7 +82,7 @@ fn run(seed: u64) -> (Lie, usize) {
         let last = AtomicU64::new(0);
         let listening = std::pin::pin!(keeper.listen());
         let disturbing = async {
-            let end = disturb(&client, &committee, &mut rng).await;
+            let end = Box::pin(disturb(&client, &committee, &mut rng)).await;
             last.store(end.nanos(), Ordering::Relaxed);
         };
         let following = follow(seed, (&client, committee.space()), &keeper, &last);

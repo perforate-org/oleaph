@@ -9,6 +9,7 @@ use oleaph_watches::{Heard, Holder, Number, Placed, Recorder, Reign, Seen, Watch
 use proptest::prelude::*;
 
 use super::super::parted::part;
+use super::super::telling::Stood;
 use super::rehearsals::rehearsed;
 use super::threads::{Ask, ask, block, ledger};
 use super::{
@@ -25,8 +26,8 @@ fn watch(ledger: &Ledger, watches: &Watches, number: u64, looks: impl FnOnce(&Re
     let recorder = Recorder::default();
     looks(&recorder);
     let at = ledger.kv().version();
-    let watched = (Number::new(number), recorder.recorded().reads);
-    let placed = watches.place((NODE, reign), watched, &Seen::new(at, at, |_| false));
+    let looked = (Number::new(number), recorder.recorded().reads);
+    let placed = watches.place((NODE, reign), looked, &Seen::new(at, at, |_| false));
     assert_eq!(placed, Placed::Watching);
     reign
 }
@@ -55,12 +56,12 @@ fn pass(ledger: &mut Ledger, tick: &Tick) -> Vec<Settled> {
 
 /// Runs `commands` at `nanos`, and has `watches` tell of it.
 fn run(ledger: &mut Ledger, watches: &Watches, (nanos, commands): (u64, Vec<Vec<u8>>)) {
-    let stood = ledger.stands();
+    let stood = Stood::of(ledger);
     let tick = Tick::at(super::Time::new(nanos), commands);
     let settled = pass(ledger, &tick);
     let applied = |one: &Settled| matches!(one, Settled::Applied(_));
     assert!(settled.iter().all(applied), "{settled:?}");
-    ledger.announce(watches, &stood);
+    stood.announce(ledger, watches);
     ledger.name().unwrap();
 }
 
@@ -102,23 +103,23 @@ fn a_height_tells_of_the_vertices_that_it_changed() {
 fn a_ledger_watches_nothing_any_more_once_its_apps_or_its_keys_go() {
     let mut ledger = controlled(Ledger::new(ShardState::default()));
     let watches = Watches::default();
-    let placed = |ledger: &Ledger| watch(ledger, &watches, 1, |looks| looks.key(b"a"));
+    let placed = |now: &Ledger| watch(now, &watches, 1, |looks| looks.key(b"a"));
     let reign = placed(&ledger);
     let install = install().encode().unwrap().payload().to_vec();
     let install = order(&ingress(1, 9, install));
     run(&mut ledger, &watches, (0, vec![install]));
     assert_eq!(told(&watches, reign), None, "an app may be another");
-    let reign = placed(&ledger);
+    let again = placed(&ledger);
     run(&mut ledger, &watches, (0, vec![put("b", "1")]));
-    assert_eq!(told(&watches, reign), Some(vec![]), "of that height alone");
-    let stood = ledger.stands();
+    assert_eq!(told(&watches, again), Some(vec![]), "of that height alone");
+    let stood = Stood::of(&ledger);
     let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
     let mut touched = std::mem::take(&mut ledger.touched);
     let right = part(&mut ledger.state, &mut touched, &split);
     ledger.touched = touched;
     assert!(right.unwrap().is_some());
-    ledger.announce(&watches, &stood);
-    assert_eq!(told(&watches, reign), None, "a split");
+    stood.announce(&ledger, &watches);
+    assert_eq!(told(&watches, again), None, "a split");
 }
 
 /// What `ledger` holds at each key that commands of the tests write.
@@ -157,14 +158,14 @@ proptest! {
                     looks.keys(Bound::Unbounded, Bound::Unbounded);
                 });
                 prop_assert_eq!(reign, all);
-                let stood = ledger.stands();
+                let stood = Stood::of(&ledger);
                 if copied {
                     let ran = ahead.next().unwrap().adopted_by(&mut ledger);
                     prop_assert!(ran.is_some());
                 } else {
                     let _settled = pass(&mut ledger, tick);
                 }
-                ledger.announce(&watches, &stood);
+                stood.announce(&ledger, &watches);
                 ledger.name().unwrap();
                 let told = told(&watches, reign).unwrap();
                 let told: Vec<u64> = told.into_iter().map(|(number, _)| number).collect();

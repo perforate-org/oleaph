@@ -6,8 +6,8 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use oleaph_client::{
-    AsOf, Attended, Call, Changes, Findings, Kept, Live, Look, Read, Reply, Request, Shards, Sight,
-    Told, Trusting, Voice, What,
+    AsOf, Attended, Call, Changes, Findings, Heed, Kept, Live, Look, Read, Reply, Request, Shards,
+    Sight, Told, Trusting, Voice, What,
 };
 use oleaph_consensus::NodeId;
 use oleaph_meta::Assurance;
@@ -48,7 +48,7 @@ fn quiet(until: u64) -> Changes {
 /// A word of what was read first, at `moment`.
 fn changed(number: u64, moment: u64) -> Changes {
     let word = Word::new(Number::new(number), at(moment));
-    Changes::new(vec![word], Heard::new(number + 1), at(moment))
+    Changes::new(vec![word], Heard::new(number.saturating_add(1)), at(moment))
 }
 
 impl Committee {
@@ -97,12 +97,12 @@ impl Shards for Committee {
         }
         // Whoever else waits goes on meanwhile.
         let mut waits = 1..=1;
-        poll_fn(|context| match waits.next() {
-            None => Poll::Ready(()),
-            Some(_) => {
-                context.waker().wake_by_ref();
-                Poll::Pending
+        poll_fn(|context| {
+            if waits.next().is_none() {
+                return Poll::Ready(());
             }
+            context.waker().wake_by_ref();
+            Poll::Pending
         })
         .await;
     }
@@ -131,8 +131,10 @@ impl Shards for Committee {
 
     async fn ask_one(&self, node: NodeId, _request: Request) -> Option<Reply> {
         let tells = self.tells.lock();
-        let (_, changes) = tells.iter().find(|(id, _)| *id == node.get())?;
-        let told = Told::new(REIGN, What::Changes(changes.clone()));
+        let said = tells.iter().find(|(id, _)| *id == node.get());
+        let said = said.map(|(_, changes)| changes.clone());
+        drop(tells);
+        let told = Told::new(REIGN, What::Changes(said?));
         Some(Reply::Told(Box::new(told)))
     }
 }
@@ -208,24 +210,21 @@ fn a_member_that_never_says_so_is_not_waited_for_and_asked_last() {
 fn doubted(times: u64, tells: impl Fn(u64) -> Changes) -> BTreeSet<NodeId> {
     let ears = Ears::new().unwrap();
     let committee = Committee::of(&[1, 2]);
-    for nth in 0..times {
-        let watch = read(&ears, &committee, nth * 100);
-        committee.tell(2, changed(nth, nth * 100 + 10));
-        assert_eq!(
-            hear(&ears, &committee, &watch, nth * 100 + 20),
-            Standing::Over
-        );
+    for (nth, now) in (0..times).zip((0..).step_by(100)) {
+        let watch = read(&ears, &committee, now);
+        committee.tell(2, changed(nth, now.saturating_add(10)));
+        let standing = hear(&ears, &committee, &watch, now.saturating_add(20));
+        assert_eq!(standing, Standing::Over);
         drop(watch);
         // Whoever listens settles what is open, and hears the others on.
         ears.contests.settle(&ears.doubts, committee.now());
         committee.tell(1, tells(nth));
         let _member = listened(&ears, &committee, 1);
         ears.contests.settle(&ears.doubts, committee.now());
-        *committee.now.lock() = at(nth * 100 + 100);
+        *committee.now.lock() = at(now.saturating_add(100));
     }
-    let _watch = read(&ears, &committee, times * 100);
-    let doubted = committee.doubted.lock().clone();
-    doubted
+    let _watch = read(&ears, &committee, times.saturating_mul(100));
+    committee.doubted.lock().clone()
 }
 
 /// Has the ear of the member `id` hear once more.
@@ -234,7 +233,7 @@ fn listened(ears: &Ears, committee: &Committee, id: u64) -> Option<bool> {
         let all = ears.by_shard.lock();
         Arc::clone(all.get(&ShardId::FIRST)?.ears.get(&member(id))?)
     };
-    let heed = |heard| oleaph_client::Heed::new(heard, Deadline::ZERO);
+    let heed = |heard| Heed::new(heard, Deadline::ZERO);
     Some(finish(ears.ask(committee, &ear, heed)))
 }
 
@@ -255,15 +254,17 @@ fn what_nobody_reads_any_more_is_watched_by_nobody() {
     let watch = read(&ears, &Committee::of(&[1, 2]), 0);
     let _other = read(&ears, &Committee::of(&[2, 3]), 0);
     drop(watch);
-    let all = ears.by_shard.lock();
-    let sides = all.get(&ShardId::FIRST).expect("somebody reads");
-    assert!(sides.reading.is_empty(), "both are read");
+    let heed = || Heed::new((Reign::new(0), Heard::new(0)), Deadline::ZERO);
     let left = |id| {
-        let ear = sides.ears.get(&member(id)).expect("it was asked");
-        ear.ask(9).left().to_vec()
+        let all = ears.by_shard.lock();
+        let sides = all.get(&ShardId::FIRST).expect("somebody reads");
+        assert!(sides.reading.is_empty(), "both are read");
+        let ear = Arc::clone(sides.ears.get(&member(id)).expect("it was asked"));
+        drop(all);
+        ear.ask(9).heed(|_| heed())
     };
     let (first, second) = (Number::new(0), Number::new(1));
-    assert_eq!(left(1), [second, first]);
-    assert_eq!(left(2), [first]);
-    assert_eq!(left(3), []);
+    assert_eq!(left(1), heed().leaving(vec![second, first]));
+    assert_eq!(left(2), heed().leaving(vec![first]));
+    assert_eq!(left(3), heed());
 }

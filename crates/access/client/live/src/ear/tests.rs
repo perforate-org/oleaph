@@ -40,7 +40,7 @@ fn ask(ear: &Ear) -> Question<'_> {
 /// What `ear` has the leader give up next, which it hears.
 fn left(ear: &Ear) -> Vec<Number> {
     let question = ask(ear);
-    let left = question.left().to_vec();
+    let left = question.left.clone();
     question.answered(ONE, &changes(&[], 0, 0));
     left
 }
@@ -71,10 +71,10 @@ fn what_is_watched_stands_until_a_word_of_it() {
     assert_eq!(ear.end(FIRST), Some(at(25)));
     assert_eq!(ear.through(FIRST), at(25).before());
     assert!(is_woken(&listener));
-    assert_eq!(ask(&ear).heard(), (ONE, Heard::new(1)));
+    assert_eq!(ask(&ear).heard, (ONE, Heard::new(1)));
     assert_eq!(left(&ear), []);
     ear.leave(FIRST);
-    assert_eq!(ask(&ear).left(), [FIRST], "it did not answer");
+    assert_eq!(ask(&ear).left, [FIRST], "it did not answer");
     assert_eq!(left(&ear), [FIRST]);
     assert_eq!(left(&ear), [], "told once");
 }

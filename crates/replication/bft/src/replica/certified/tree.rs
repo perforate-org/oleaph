@@ -826,7 +826,7 @@ impl StateTree {
             partitions,
             taken,
             parted,
-            installed: _,
+            ..
         } = touched;
         let kv = state.kv();
         self.graph.update(state.graph(), partitions);

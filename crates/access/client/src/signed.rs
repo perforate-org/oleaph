@@ -11,6 +11,7 @@ pub(crate) mod apps;
 mod introduction;
 mod publishing;
 mod seclusion;
+pub(crate) mod signs;
 
 use std::collections::BTreeSet;
 use std::pin::pin;

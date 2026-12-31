@@ -73,6 +73,7 @@ mod reunion;
 mod runs;
 mod settled;
 mod telling;
+pub(crate) use self::telling::Stood;
 
 /// About how many bytes a key in memory takes beside what
 /// [`Footprint`](oleaph_storage::Footprint) counts: its leaf in the tree, a
