@@ -134,9 +134,10 @@ fn run(seed: u64, flush: Flush) -> Run {
 
 /// How long a node that left still runs where logs sync as `flush` says.
 const fn kept_after(flush: Flush) -> Duration {
-    match flush {
-        Flush::Every(period) | Flush::Leader(period) => period.saturating_mul(2),
-        _ => Duration::ZERO,
+    if let Flush::Every(period) | Flush::Leader(period) = flush {
+        period.saturating_mul(2)
+    } else {
+        Duration::ZERO
     }
 }
 
