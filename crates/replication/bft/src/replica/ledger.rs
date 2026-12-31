@@ -12,8 +12,6 @@ use std::sync::Arc;
 use oleaph_changes::Author;
 use oleaph_crypto::{Chain, Principal, Trust};
 
-#[cfg(test)]
-use oleaph_graph::Roots;
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, Footprint, KvState, Lacked,
@@ -1095,19 +1093,7 @@ impl Ledger {
             &self.callers,
         );
         let framed = super::states::encode(parts, start, self.kept).unwrap();
-        let graph = self.state.graph();
-        let list = Roots::of(graph).chunks(graph).into_iter();
-        let pages = list.map(|listed| {
-            let chunk = graph.chunk_from(listed.from()).unwrap();
-            (listed, Spooled::Here(chunk))
-        });
-        let pages = pages.collect();
-        let leaves = super::states::leaves(&self.state);
-        let keys =
-            oleaph_crypto::merkle::Twig::over(&leaves, Fielded::named).map(|twig| twig.hash());
-        let keys = keys.unwrap_or_else(|| oleaph_crypto::merkle::Twig::root(&[]).unwrap());
-        let all = Load::taken(leaves, &mut Spool::default());
-        Haul::new((framed, pages), keys, all.into_iter().collect())
+        Haul::of(&self.state, framed)
     }
 
     /// What the attested root says of the shard besides its keys and
