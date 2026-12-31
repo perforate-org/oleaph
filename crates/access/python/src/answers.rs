@@ -12,7 +12,7 @@ use std::future::Future;
 use std::io;
 use std::sync::{Arc, OnceLock};
 
-use oleaph_driver::Failure;
+use oleaph_driver::{Failure, Stop, Stopper};
 use parking_lot::Mutex;
 use pyo3::exceptions::PyOSError;
 use pyo3::prelude::*;
@@ -202,5 +202,38 @@ impl Answers {
         work: impl Future<Output = oleaph_driver::Answer> + Send + 'static,
     ) -> PyResult<Bound<'py, PyAny>> {
         self.answer(py, work, |py, held| held.as_deref().into_py_any(py))
+    }
+
+    /// [`Answers::bytes`] of what `begin` does, which stops if it only reads
+    /// and whoever awaits it gives it up.
+    pub(crate) fn long<'py, W>(
+        &self,
+        py: Python<'py>,
+        begin: impl FnOnce(Stop) -> W,
+    ) -> PyResult<Bound<'py, PyAny>>
+    where
+        W: Future<Output = oleaph_driver::Answer> + Send + 'static,
+    {
+        let (stopper, stop) = Stop::new();
+        let future = self.bytes(py, begin(stop))?;
+        let given_up = GivenUp(Mutex::new(Some(stopper)));
+        let _none = future.call_method1(intern!(py, "add_done_callback"), (given_up,))?;
+        Ok(future)
+    }
+}
+
+/// What a future calls when it is done, to stop its call if it was cancelled.
+#[pyclass(frozen, module = "oleaph._native")]
+struct GivenUp(Mutex<Option<Stopper>>);
+
+#[pymethods]
+impl GivenUp {
+    fn __call__(&self, py: Python<'_>, future: &Bound<'_, PyAny>) -> PyResult<()> {
+        if future.call_method0(intern!(py, "cancelled"))?.is_truthy()?
+            && let Some(stopper) = self.0.lock().take()
+        {
+            stopper.stop();
+        }
+        Ok(())
     }
 }

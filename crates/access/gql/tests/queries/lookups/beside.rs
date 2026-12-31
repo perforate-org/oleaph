@@ -390,12 +390,15 @@ const ORDERS: [&str; 6] = [
     "at DESC, b.n, a.n",
     "b.n, e.at, a.n",
 ];
-const CONDITIONS: [&str; 7] = [
+const CONDITIONS: [&str; 10] = [
     "e.at IS NULL",
     "TRUE",
     "e.at >= 1",
     "e.at < 2 AND b.n <> 1",
     "e.at = 1",
+    "e.at IN (0, 2, 3)",
+    "e.at = 2 OR e.at < 1",
+    "e.at IN (1, 2) AND e.at IN (0, 2)",
     "e.x IS NULL",
     "b.n > 2",
 ];

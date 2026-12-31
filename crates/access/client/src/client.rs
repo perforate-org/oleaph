@@ -27,7 +27,7 @@ use oleaph_storage::{
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
-use self::agree::Tally;
+use self::agree::{Chance, Tally};
 #[cfg(feature = "bft")]
 use self::anchor::{Anchor, Checks, Following};
 #[cfg(feature = "bft")]
@@ -47,10 +47,10 @@ use crate::remote::Progress;
 use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request};
 use crate::shards::limits::{CALL_TIMEOUT, once, whole};
 use crate::shards::meets::Meets;
-use crate::shards::reach::{Reach, Unheard, mapped, mapped_patiently};
+use crate::shards::reach::{Missed, Reach, Unheard, mapped, mapped_patiently};
 use crate::shards::silent::Silent;
 use crate::shards::time::Time;
-use crate::shards::turns::{Passed, Turns};
+use crate::shards::turns::{Leaders, Passed, Turns};
 use crate::shards::untold::Untold;
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
@@ -59,7 +59,7 @@ use crate::signed::{STATUS_PAUSE, Signer, moment};
 use crate::terms::claim;
 #[cfg(feature = "bft")]
 use oleaph_bft::{
-    Addressee, Certified, Listed, Onward, Succession, Vouched, Vouchers, dag::Weight,
+    Addressee, Certified, Listed, Onward, Succession, Tenant, Vouched, Vouchers, dag::Weight,
 };
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
@@ -88,7 +88,7 @@ mod signs;
 #[cfg(feature = "bft")]
 mod tenant;
 #[cfg(feature = "bft")]
-pub use self::tenant::{Lodging, Unopened, Unresolved};
+pub use self::tenant::{Lodging, Occupants, Unopened, Unresolved};
 
 /// How many nodes a client tries before it gives up on a call.
 const ROUTE_TRIES: usize = 30;
@@ -176,8 +176,7 @@ struct Known {
     /// What nobody may ask the apps there for a while.
     pauses: BTreeMap<(SpaceId, AppName), Pauses>,
     peers: BTreeMap<NodeId, Peer>,
-    /// The node that last answered for each shard.
-    leaders: BTreeMap<ShardId, NodeId>,
+    leaders: Leaders,
     /// The shards of the Byzantine fault tolerant spaces a region meta
     /// told of: where their keys may be, and nothing of who keeps them.
     claimed: BTreeSet<ShardId>,
@@ -229,8 +228,12 @@ impl Known {
     /// The [keepers](Known::keepers) of every shard of `space`.
     fn keepers_of(&self, space: SpaceId) -> BTreeMap<NodeId, Peer> {
         let shards = self.maps.get(&space).into_iter().flat_map(ShardMap::iter);
+        #[cfg(feature = "bft")]
+        let on = |shard| self.homes.of(shard).map_or(shard, Home::shard);
+        #[cfg(not(feature = "bft"))]
+        let on = |shard| shard;
         shards
-            .filter_map(|shard| self.keepers(shard.id()))
+            .filter_map(|shard| self.keepers(on(shard.id())))
             .flat_map(BTreeMap::clone)
             .collect()
     }
@@ -263,26 +266,9 @@ impl Known {
         first: Option<NodeId>,
     ) -> Option<(NodeId, Peer)> {
         let peers = self.keepers(shard)?;
-        let last = self.leaders.get(&shard).copied();
+        let last = self.leaders.of(shard);
         let id = turns.next(peers.keys().copied(), last.or(first))?;
         Some((id, peers.get(&id)?.clone()))
-    }
-
-    /// Forgets that `id` answered for `shard` last, as it did not answer
-    /// now: the next call on the shard would wait for it first.
-    fn forget_leader(&mut self, shard: ShardId, id: NodeId) {
-        if self.leaders.get(&shard) == Some(&id) {
-            let _forgotten = self.leaders.remove(&shard);
-        }
-    }
-
-    /// Learns from `reply`, about `shard`, who leads it, if it names one: the
-    /// next call goes there at once.
-    fn heard(&mut self, shard: ShardId, reply: Reply) -> Reply {
-        if let Reply::Discarded(Some(leader)) = reply {
-            let _led = self.leaders.insert(shard, leader);
-        }
-        reply
     }
 
     /// Where `id` listens, as a region meta tells, or as a member of a
@@ -341,17 +327,23 @@ impl Known {
         Some(id)
     }
 
-    /// The Byzantine fault tolerant shards mapped: the space of each,
-    /// and its committee.
+    /// The Byzantine fault tolerant shards mapped, those that many spaces
+    /// share too: the spaces of each, and its committee.
     #[cfg(feature = "bft")]
-    fn committees(&self) -> BTreeMap<ShardId, (SpaceId, BTreeSet<NodeId>)> {
-        let shards = self.maps.values().flat_map(ShardMap::iter);
-        shards
-            .filter_map(|shard| {
-                let committee = self.anchors.get(&shard.id())?.committee();
-                Some((shard.id(), (shard.space(), committee)))
-            })
-            .collect()
+    fn committees(&self) -> BTreeMap<ShardId, (Occupants, BTreeSet<NodeId>)> {
+        let mut committees = BTreeMap::new();
+        for shard in self.maps.values().flat_map(ShardMap::iter) {
+            let home = self.homes.of(shard.id());
+            let id = home.map_or_else(|| shard.id(), Home::shard);
+            let Some(anchor) = self.anchors.get(&id) else {
+                continue;
+            };
+            let (occupants, _) = committees
+                .entry(id)
+                .or_insert_with(|| (Occupants::default(), anchor.committee()));
+            *occupants = std::mem::take(occupants).and(home.map(Home::area), shard.space());
+        }
+        committees
     }
 
     /// The names of the spaces a charter or the global meta shard
@@ -394,7 +386,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 apps: BTreeMap::new(),
                 pauses: BTreeMap::new(),
                 peers: entry,
-                leaders: BTreeMap::new(),
+                leaders: Leaders::default(),
                 claimed: BTreeSet::new(),
                 #[cfg(feature = "bft")]
                 anchors: BTreeMap::new(),
@@ -601,6 +593,16 @@ impl<R: Reach, T: Time> Client<R, T> {
         self.known.lock().keepers_of(space)
     }
 
+    /// The shard that holds `space` with others, and its number there;
+    /// `None` when it has shards of its own.
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub fn home(&self, space: SpaceId) -> Option<(ShardId, Tenant)> {
+        let known = self.known.lock();
+        let own = known.maps.get(&space)?.iter().next()?.id();
+        known.homes.of(own).map(Home::place)
+    }
+
     /// Asks one node after another where the shards are and which
     /// spaces there are, until one answers; whether one did.
     pub async fn learn(&self) -> bool {
@@ -615,6 +617,17 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// client, of the first such; otherwise [`Unheard::Silent`].
     pub async fn try_learn(&self) -> Result<(), Unheard> {
         self.learn_from(self.peers()).await
+    }
+
+    /// What keeps a node that this client knows of from talking to it, a
+    /// member of a committee it believes too: [`Unheard::Mismatched`], if one
+    /// is there and says so before any answers.
+    pub async fn barred(&self) -> Option<Unheard> {
+        let everyone = self.known.lock().everyone();
+        let asked = mapped((&self.reach, &self.time), everyone, CALL_TIMEOUT).await;
+        asked
+            .err()
+            .filter(|why| matches!(why, Unheard::Mismatched { .. }))
     }
 
     /// As [`Client::try_learn`], asking the nodes again for some seconds
@@ -945,11 +958,12 @@ impl<R: Reach, T: Time> Client<R, T> {
         None
     }
 
-    /// The Byzantine fault tolerant shards this client routes to: the
-    /// space of each, and the committee it believes keeps it.
+    /// The Byzantine fault tolerant shards this client routes to, those
+    /// that many spaces share too: the spaces of each that it routes to, and
+    /// the committee it believes keeps it.
     #[cfg(feature = "bft")]
     #[must_use]
-    pub fn committees(&self) -> BTreeMap<ShardId, (SpaceId, BTreeSet<NodeId>)> {
+    pub fn committees(&self) -> BTreeMap<ShardId, (Occupants, BTreeSet<NodeId>)> {
         self.known.lock().committees()
     }
 
@@ -1260,11 +1274,11 @@ impl<R: Reach, T: Time> Client<R, T> {
                 // for each.
                 let answer = Box::pin(self.silent.outlast(reached, (shard, id), others, asked));
                 let passed = match answer.await {
-                    Ok(reply) => return Some(self.known.lock().heard(shard, reply)),
+                    Ok(reply) => return Some(self.known.lock().leaders.heard(shard, reply)),
                     Err(passed) => passed,
                 };
                 named = turns.pass(id, passed);
-                self.known.lock().forget_leader(shard, id);
+                self.known.lock().leaders.forget(shard, id);
             }
             if named.is_none() {
                 self.time.pause(ROUTE_BACKOFF).await;
@@ -1715,7 +1729,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         let reply = match self.reach.reach(id, peer, request).await {
             Ok(reply) => reply,
             Err(error) => {
-                self.known.lock().forget_leader(shard, id);
+                self.known.lock().leaders.forget(shard, id);
                 if once && error.kind() != io::ErrorKind::NotConnected {
                     return Ok(Reply::Discarded(None));
                 }
@@ -1728,21 +1742,17 @@ impl<R: Reach, T: Time> Client<R, T> {
         if let Some(leader) = reply.redirect() {
             return Err(Passed::On(leader));
         }
-        let _previous: Option<NodeId> = self.known.lock().leaders.insert(shard, id);
+        self.known.lock().leaders.answered(shard, id);
         Ok(reply)
     }
 }
 
-/// Which chance a read of a committee has: the first, or, once another
-/// committee took over, the last.
-#[cfg(feature = "bft")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Chance {
-    First,
-    Last,
-}
-
 impl<R: Reach, T: Time> Shards for Client<R, T> {
+    #[cfg(feature = "bft")]
+    fn known_as(&self, shard: ShardId) -> ShardId {
+        self.housed(shard).map_or(shard, |(home, _)| home.shard())
+    }
+
     fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
         let known = self.known.lock();
         Some(known.maps.get(&space)?.locate(key).id())
@@ -1973,15 +1983,6 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         }
         None
     }
-}
-
-/// Why one member asked gave no reply.
-#[derive(Debug, Clone, Copy)]
-enum Missed {
-    /// It could not be reached, or its connection broke.
-    Unanswered,
-    /// It did not answer in time.
-    Late,
 }
 
 #[cfg(test)]

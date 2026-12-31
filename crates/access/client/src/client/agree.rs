@@ -30,6 +30,14 @@ use super::{Missed, Time};
 use crate::remote::{Call, Reply, Request, Takes};
 use crate::signed::STATUS_PAUSE;
 
+/// Which chance a read of a committee has: the first, or, once another
+/// committee took over, the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Chance {
+    First,
+    Last,
+}
+
 /// The replies of a committee's members to one call, until enough agree.
 #[derive(Debug)]
 pub(crate) struct Tally {

@@ -34,7 +34,7 @@ const LOOKED: usize = 4096;
 const GIVEN: usize = 1 << 20;
 
 /// The data of an app that is to be in the format that it writes now, and some
-/// of its keys that were looked at.
+/// of its keys that were looked at, as the apps know them.
 pub(super) struct Look<'app> {
     app: &'app AppName,
     formats: Formats,
@@ -52,7 +52,7 @@ impl<'app> Look<'app> {
     fn over<'entry, E>(
         (app, formats, writing): (&'app AppName, Formats, Format),
         (span, pace): (Span, usize),
-        entries: impl Iterator<Item = Result<(Cow<'entry, [u8]>, Cow<'entry, [u8]>), E>>,
+        entries: impl Iterator<Item = Result<(Vec<u8>, Cow<'entry, [u8]>), E>>,
     ) -> Result<Self, E> {
         let mut look = Self {
             app,
@@ -66,10 +66,10 @@ impl<'app> Look<'app> {
             let (key, value) = entry?;
             if look.is_other(&key, &value) {
                 bytes = bytes.saturating_add(value.len());
-                look.others.push((key.to_vec(), value.into_owned()));
+                look.others.push((key.clone(), value.into_owned()));
             }
             if seen >= LOOKED || look.others.len() >= pace || bytes >= GIVEN {
-                let end = End::Before([&*key, &[0]].concat());
+                let end = End::Before([key.as_slice(), &[0]].concat());
                 look.span = Span::new(look.span.start(), end).unwrap_or(look.span);
                 break;
             }
@@ -115,11 +115,14 @@ impl<'app> Look<'app> {
         procedures.looked(self.app, &self.span, burned);
     }
 
-    /// What a transaction would read that looked at the same.
-    fn reads(&self) -> ReadSet {
+    /// What a transaction would read that looked at the same on the shard of
+    /// `procedures`.
+    fn reads(&self, procedures: &Procedures) -> ReadSet {
         let mut reads = ReadSet::default();
-        let past = self.span.end().bound();
-        reads.add_range(KeyRange::new(Bound::Included(self.span.start()), past));
+        if let Some(span) = procedures.placed(&self.span) {
+            let range = KeyRange::new(Bound::Included(span.start()), span.end().bound());
+            reads.add_range(range);
+        }
         reads
     }
 
@@ -160,39 +163,47 @@ impl<'app> Turn<'app> {
             Err(abort) => return Ok(Err(abort)),
         };
         let writing = release.writing();
-        if let Some(change) = change_due(latest, app, (&formats, writing), held)? {
+        // All of an area is on the shard that has it.
+        let held = held.filter(|_| !procedures.are_of_area());
+        let mark = procedures.place(group::setup_of(app.as_str()));
+        let begins = held.is_none_or(|held| held.contains(&mark));
+        let mark = begins.then_some(mark);
+        if let Some(change) = change_due(latest, mark.as_deref(), (&formats, writing))? {
             return Ok(Ok(Some(Self::Change(app, change))));
         }
         let looked = look((latest, locks), procedures, (app, formats, writing))?;
         Ok(looked.map(Self::Values).map(Some))
     }
 
-    /// The call that has the app do it, unless there is nothing to do.
-    pub(super) fn call(&self) -> Option<Call> {
-        match self {
+    /// The call that has the app, one of `procedures`, do it, unless there is
+    /// nothing to do.
+    pub(super) fn call(&self, procedures: &Procedures) -> Option<Call> {
+        let call = match self {
             Self::Change(app, change) => Some(Call::change((*app).clone(), *change)),
             Self::Values(look) => {
                 let others = look.others();
                 (!others.is_empty()).then(|| Call::rewriting(look.app.clone(), others))
             }
-        }
+        };
+        call.map(|call| procedures.own(call))
     }
 
-    /// Why the app stops, if `call` left one of its values, now `latest`, in
-    /// another format.
+    /// Why the app, one of `procedures`, stops, if it left one of the values
+    /// that it was given, now `latest`, in another format.
     pub(super) fn missed<M: Medium>(
         &self,
         latest: &View<'_, M>,
-        call: &Call,
+        procedures: &Procedures,
     ) -> Result<Option<Stopped>, M::Error> {
         let Self::Values(look) = self else {
             return Ok(None);
         };
-        for key in call.rewrites() {
-            let value = latest.get(&key)?;
-            if value.is_some_and(|value| look.is_other(&key, &value)) {
+        for (key, _) in &look.others {
+            let value = latest.get(&procedures.place(key.clone()))?;
+            if value.is_some_and(|value| look.is_other(key, &value)) {
                 let says = format!("the app left it in another format than {}", look.writing);
-                return Ok(Some(Stopped::new(Snag::Value(key), says.into_bytes())));
+                let at = Snag::Value(key.clone());
+                return Ok(Some(Stopped::new(at, says.into_bytes())));
             }
         }
         Ok(None)
@@ -215,19 +226,17 @@ impl<'app> Turn<'app> {
     }
 }
 
-/// The first change that did not do yet what it does once, if this shard,
-/// of the keys `held`, is the one where it does.
+/// The first change that did not do yet what it does once, as the key `mark`
+/// says, if this shard is the one that has it, where it does.
 fn change_due<M: Medium>(
     latest: &View<'_, M>,
-    app: &AppName,
+    mark: Option<&[u8]>,
     (formats, writing): (&Formats, Format),
-    held: Option<&Spans>,
 ) -> Result<Option<Format>, M::Error> {
-    let mark = group::setup_of(app.as_str());
-    if held.is_some_and(|held| !held.contains(&mark)) {
+    let Some(mark) = mark else {
         return Ok(None);
-    }
-    let ran = latest.get(&mark)?;
+    };
+    let ran = latest.get(mark)?;
     let ran = ran
         .as_deref()
         .and_then(Mark::read)
@@ -248,18 +257,24 @@ fn look<'app, M: Medium>(
     }) else {
         return Ok(Err(Abort::Uninstalled));
     };
-    let past = span.end().clone();
-    let entries = latest.range(Bound::Included(span.start()), past.bound());
-    let mut look = Look::over((app, formats, writing), (span.clone(), pace), entries)?;
+    let Some(placed) = procedures.placed(&span) else {
+        return Ok(Err(Abort::Uninstalled));
+    };
+    let entries = latest.range(Bound::Included(placed.start()), placed.end().bound());
+    let entries = entries.filter_map(|entry| {
+        let known = entry.map(|(key, value)| Some((procedures.known(&key)?.to_vec(), value)));
+        known.transpose()
+    });
+    let mut look = Look::over((app, formats, writing), (span, pace), entries)?;
     loop {
         // What a transaction is about to write may be of before.
-        let Some(abort) = locks.conflict(&look.reads(), &WriteBatch::new()) else {
+        let Some(abort) = locks.conflict(&look.reads(procedures), &WriteBatch::new()) else {
             return Ok(Ok(look));
         };
         let Abort::Locked { key, .. } = &abort else {
             return Ok(Err(abort));
         };
-        match look.before(key) {
+        match procedures.known(key).and_then(|key| look.before(key)) {
             Some(shorter) => look = shorter,
             None => return Ok(Err(abort)),
         }

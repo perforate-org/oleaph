@@ -2,6 +2,7 @@
 
 mod fixed;
 mod information;
+mod searched;
 mod system;
 mod views;
 
@@ -30,6 +31,7 @@ pub(crate) fn rows(
             let own = system::rows(table.name(), schema, roles);
             let own = own.or_else(|| views::rows(table.name(), schema, (roles, session)));
             own.or_else(|| fixed::rows(table.name(), roles, session))
+                .or_else(|| searched::rows(table.name()))
         }
         Namespace::Information => information::rows(table.name(), schema, (roles, session)),
     }

@@ -1442,12 +1442,14 @@ fn the_committee_makes_the_change_its_members_signed() {
 fn members_that_were_answered_alike_hand_the_app_the_answer() {
     use crate::replica::Turn;
     use crate::replica::fixture::{controlled, install, shop};
-    use oleaph_storage::{Call, Destinations, Outcalled, Response};
+    use oleaph_storage::{Call, Destinations, Install, Response};
 
     let cluster = Cluster::shaped((controlled, |config| config));
     assert!(cluster.replica(1).requests().is_empty(), "nothing asked");
     let call = Call::app(shop(), b"fetch".to_vec(), Vec::new(), Vec::new());
-    for (nonce, command) in [(1, install()), (2, Write::Call(call))] {
+    let places: Destinations = "example.com".parse().unwrap();
+    let allowed = Write::Install(Install::Destinations(places.clone()));
+    for (nonce, command) in [(1, install()), (2, allowed), (3, Write::Call(call))] {
         let bytes = command.encode().unwrap().payload().to_vec();
         let signed = SignedIngress::sign(&caller(), &whom(), ingress(EXPIRY, nonce, bytes));
         let ran = cluster.finish(cluster.replica(1).offer(signed)).unwrap();
@@ -1455,28 +1457,30 @@ fn members_that_were_answered_alike_hand_the_app_the_answer() {
         cluster.carry();
     }
     let replica = cluster.replica(1);
-    assert_eq!(replica.destinations(), Destinations::NONE);
     assert_eq!(replica.errand(), None, "it waits for the web");
     let turns: Vec<Turn> = (1..=4)
         .map(|node| cluster.replica(node).requests().first().unwrap().2)
         .collect();
     let first = turns.iter().filter(|turn| **turn == Turn::Now).count();
     assert_eq!(first, 2, "{turns:?}");
-    let id = replica.requests().first().unwrap().0;
-    let answer = Outcalled::new(id, Ok(Response::new(200, Vec::new(), b"42".to_vec())));
+    let asked = replica.requests().remove(0).0;
+    assert_eq!(replica.destinations(&asked), places);
+    let answer = || Ok(Response::new(200, Vec::new(), b"42".to_vec()));
     assert_eq!(cluster.read(1, "app/shop/count"), None);
-    cluster.finish(replica.answer(&answer)).unwrap();
+    cluster.finish(replica.answer(&asked, answer())).unwrap();
     assert!(replica.requests().is_empty(), "it answered");
     assert!(replica.errand().is_some(), "the others may come so long");
     assert_eq!(cluster.read(2, "app/shop/count"), None, "one alone");
-    cluster.finish(cluster.replica(2).answer(&answer)).unwrap();
+    cluster
+        .finish(cluster.replica(2).answer(&asked, answer()))
+        .unwrap();
     cluster.carry();
     for node in 1..=4 {
         let counted = cluster.read(node, "app/shop/count");
         assert_eq!(counted.as_deref(), Some(&b"."[..]), "{node}");
         assert!(cluster.replica(node).requests().is_empty(), "{node}");
     }
-    let late = cluster.finish(cluster.replica(3).answer(&answer));
+    let late = cluster.finish(cluster.replica(3).answer(&asked, answer()));
     assert!(late.unwrap_err().to_string().contains("awaits"));
 }
 
