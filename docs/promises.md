@@ -416,7 +416,7 @@ below are covered so far.
 | Promise | Backed by |
 | --- | --- |
 | Nodes talk to each other, and clients to nodes, only if the first two numbers of their versions are the same. A trial version, such as `0.1.0-alpha.1`, talks only to the very same one. | Test: [`a_client_is_told_that_a_node_is_of_another_release`](../crates/net/src/connection/tests.rs) |
-| Otherwise a client fails with `incompatible-release`. | Test: [`a_node_that_a_client_cannot_talk_to_is_named`](../crates/access/driver/src/failure.rs) |
+| Otherwise a client fails with `incompatible-release`. | Test: [`what_joining_says_names_its_kind`](../crates/access/driver/src/failure.rs) |
 
 ## [PostgreSQL clients](postgresql.md)
 

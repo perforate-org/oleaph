@@ -184,18 +184,20 @@ fn named(error: &ClientError) -> String {
 
 /// The key that kept a transaction from being made, if one did.
 fn key_of(abort: &Abort) -> Option<&[u8]> {
-    match abort {
-        Abort::Failed(
-            Held::NotInteger(key)
-            | Held::Overflow(key)
-            | Held::OutOfBounds(key)
-            | Held::Taken(key)
-            | Held::NotANumber(key),
-        )
-        | Abort::Conflict { key, .. }
-        | Abort::Locked { key, .. }
-        | Abort::Expiring(key) => Some(key),
-        _ => None,
+    if let Abort::Failed(
+        Held::NotInteger(key)
+        | Held::Overflow(key)
+        | Held::OutOfBounds(key)
+        | Held::Taken(key)
+        | Held::NotANumber(key),
+    )
+    | Abort::Conflict { key, .. }
+    | Abort::Locked { key, .. }
+    | Abort::Expiring(key) = abort
+    {
+        Some(key)
+    } else {
+        None
     }
 }
 
@@ -551,8 +553,6 @@ mod tests {
         Unheard::Mismatched { addr, why }.into()
     }
 
-    //= docs/install.md#which-versions-go-together
-    //# Otherwise a client fails with `incompatible-release`.
     #[test]
     fn a_node_that_a_client_cannot_talk_to_is_named() {
         let said = Failure::from(mismatched(Mismatch::Stranger)).message;
@@ -560,6 +560,8 @@ mod tests {
         assert_eq!(said, expected);
     }
 
+    //= docs/install.md#which-versions-go-together
+    //# Otherwise a client fails with `incompatible-release`.
     #[test]
     fn what_joining_says_names_its_kind() {
         for (error, code) in [

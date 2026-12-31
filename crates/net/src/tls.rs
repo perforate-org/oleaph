@@ -426,7 +426,7 @@ mod tests {
     fn a_replica_with_an_ml_dsa_key_signs_its_handshakes_with_it() {
         let key = SigningKey::from_seed(Algorithm::MlDsa65, [5; 32]);
         let identity = Identity::holding(&key).unwrap();
-        let of = |key: &VerifyingKey| Holder::Key(key.to_spki());
+        let of = |known: &VerifyingKey| Holder::Key(known.to_spki());
         let replica = expecting(Arc::clone(&identity.provider), of(&key.verifying_key()));
         let done = handshake(replica, server(&identity)).unwrap();
         assert_eq!(

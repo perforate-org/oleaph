@@ -3676,6 +3676,7 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-meta",
  "oleaph-net",
+ "oleaph-raft",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",

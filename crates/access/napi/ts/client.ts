@@ -62,7 +62,7 @@ export function generateKey(): GeneratedKey {
  * the one that {@link connect} joins as, given the same options.
  */
 export function publicKey(options: KeyOptions = {}): string {
-  return returned(() => native.publicKey(options.key, options.keyDir));
+  return returned(() => native.publicKey(options));
 }
 
 /**
@@ -78,9 +78,9 @@ export function publicKey(options: KeyOptions = {}): string {
  * in `options` that is `OLEAPH_KEY`.
  */
 export async function connect(url?: string, options: ConnectOptions = {}): Promise<Cluster> {
-  const { key, keyDir, charters = [] } = options;
+  const { charters = [], ...holding } = options;
   const calls = new Calls();
-  const joined = native.connect(url, key, keyDir, [...charters], calls.take);
+  const joined = native.connect(url, holding, [...charters], calls.take);
   return new Cluster(await answered(joined), calls);
 }
 

@@ -68,6 +68,7 @@ impl fmt::Debug for SecretText {
 #[error(
     "the key of a client is `{MARK}` and 64 hex digits, as `oleaph key <dir> --secret` prints it"
 )]
+#[non_exhaustive]
 pub struct NoSecret;
 
 impl FromStr for SecretText {

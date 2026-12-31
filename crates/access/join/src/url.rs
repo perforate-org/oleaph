@@ -123,6 +123,7 @@ pub struct HostPort(String);
 /// The error when a text is not `<host>:<port>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("where a node is, is `<host>:<port>`")]
+#[non_exhaustive]
 pub struct NoHostPort;
 
 impl FromStr for HostPort {
@@ -268,7 +269,7 @@ mod tests {
     proptest! {
         #[test]
         fn a_url_never_panics(text in any::<String>()) {
-            let _read = text.parse::<ClusterUrl>();
+            let _bare = text.parse::<ClusterUrl>();
             let _read = format!("oleaph://{text}").parse::<ClusterUrl>();
         }
 

@@ -45,37 +45,52 @@ fn promise<T: Send + 'static, V: ToNapiValue>(
     )
 }
 
-/// Joins the cluster at `url`, whose calls hand their answers to `take`.
-///
-/// It is joined as the client that holds `key`, or the secret in `key_dir`,
-/// believing the charters in the files `charters`.
+/// The key a client goes by: a secret, or a directory that keeps one.
+#[napi(object, object_to_js = false)]
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Holding {
+    /// The secret.
+    pub key: Option<String>,
+    /// The directory.
+    pub key_dir: Option<String>,
+}
+
+impl Holding {
+    fn given(self) -> GivenKey {
+        GivenKey::new(self.key, self.key_dir.map(PathBuf::from))
+    }
+}
+
+/// Joins the cluster at `url`, whose calls hand their answers to `take`, as the
+/// client that goes by the key of `holding`, believing the charters in the
+/// files `charters`.
 #[napi]
 pub fn connect<'env>(
     env: &'env Env,
     url: Option<String>,
-    key: Option<String>,
-    key_dir: Option<String>,
+    holding: Holding,
     charters: Vec<String>,
     take: Function<'env, Buffer, ()>,
 ) -> napi::Result<PromiseRaw<'env, Cluster>> {
     let answers = Answers::to(&take)?;
-    let key = GivenKey::new(key, key_dir.map(PathBuf::from));
     let charters = charters.into_iter().map(PathBuf::from).collect();
-    let work = oleaph_driver::Cluster::join(url, key, charters);
+    let work = oleaph_driver::Cluster::join(url, holding.given(), charters);
     promise(env, work, |joined| Cluster { joined, answers })
 }
 
-/// The public key a node lets the client that holds `key`, or the secret in
-/// `key_dir`, in by.
+/// The public key a node lets the client in by that goes by the key of
+/// `holding`.
 #[napi]
-pub fn public_key(env: Env, key: Option<String>, key_dir: Option<String>) -> napi::Result<String> {
-    let key = GivenKey::new(key, key_dir.map(PathBuf::from));
-    key.public().map_err(|failure| thrown(&failure, env))
+pub fn public_key(env: Env, holding: Holding) -> napi::Result<String> {
+    let public = holding.given().public();
+    public.map_err(|failure| thrown(&failure, env))
 }
 
 /// A key of a client, and its public half.
 #[napi(object, object_from_js = false)]
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct NewKey {
     /// What the client goes by: a secret.
     pub key: String,

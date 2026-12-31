@@ -174,9 +174,11 @@ mod tests {
         let (given, public) = new_key().unwrap();
         let (other, _) = new_key().unwrap();
         let set = |name: &str| (name == "OLEAPH_KEY").then(|| other.clone());
-        let text = |key: GivenKey| match key.identity(set).unwrap() {
-            Identity::Text(text) => Some(text.reveal()),
-            _ => None,
+        let text = |key: GivenKey| {
+            let Identity::Text(text) = key.identity(set).unwrap() else {
+                return None;
+            };
+            Some(text.reveal())
         };
         assert_eq!(
             text(GivenKey::new(Some(given.clone()), None)),
@@ -212,8 +214,8 @@ mod tests {
         assert_eq!(at(Some(given)), given);
         assert_eq!(at(None), other);
         assert_eq!(located(None, &["charter".into()], nothing), Ok(None));
-        let said = located(None, &[], nothing).unwrap_err();
-        assert!(said.message().contains("or set OLEAPH_URL"), "{said:?}");
+        let unsaid = located(None, &[], nothing).unwrap_err();
+        assert!(unsaid.message().contains("or set OLEAPH_URL"), "{unsaid:?}");
         let said = located(Some("db:7000".to_owned()), &[], nothing).unwrap_err();
         assert!(
             said.message().contains("`oleaph://<id>@<host>:<port>`"),

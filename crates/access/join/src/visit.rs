@@ -158,7 +158,7 @@ impl Met<'_> {
     /// asking them all again for a while when none answers.
     async fn patiently(
         &self,
-        entering: impl Fn(Option<Peer>) -> Result<Client<Quic, Wall>, Error>,
+        entering: impl Fn(Option<Peer>) -> Result<Client<Quic, Wall>, Error> + Sync,
     ) -> Result<Client<Quic, Wall>, Error> {
         let asking = async {
             loop {
@@ -175,7 +175,7 @@ impl Met<'_> {
     /// Asks all at once, and enters by the first that answers.
     async fn once(
         &self,
-        entering: impl Fn(Option<Peer>) -> Result<Client<Quic, Wall>, Error>,
+        entering: impl Fn(Option<Peer>) -> Result<Client<Quic, Wall>, Error> + Sync,
     ) -> Result<Client<Quic, Wall>, Error> {
         let mut asked = self.asked();
         let mut unheard = Unheard::Silent;
