@@ -490,12 +490,18 @@ impl Fixed {
     }
 
     /// The first and the last number that a value goes by which compares with
-    /// others: of the floats, those that are finite.
+    /// others: of the floats, all but NaN, which is past either infinity.
     fn ends(self) -> Option<(u64, u64)> {
         let floats = |least, most| Some((self.pack(&least)?, self.pack(&most)?));
         match self {
-            Self::Float32 => floats(Value::Float32(f32::MIN), Value::Float32(f32::MAX)),
-            Self::Float64 => floats(Value::Float64(f64::MIN), Value::Float64(f64::MAX)),
+            Self::Float32 => floats(
+                Value::Float32(f32::NEG_INFINITY),
+                Value::Float32(f32::INFINITY),
+            ),
+            Self::Float64 => floats(
+                Value::Float64(f64::NEG_INFINITY),
+                Value::Float64(f64::INFINITY),
+            ),
             Self::Bool => Some((0, 1)),
             Self::Int8
             | Self::Int16
@@ -780,6 +786,13 @@ pub(super) mod tests {
         any::<i64>().prop_map(|nanos| Moment::Within(nanos).parts())
     }
 
+    /// Floats, among them those that are past all numbers.
+    fn floats<F: Arbitrary + From<f32> + Clone>() -> impl Strategy<Value = F> {
+        let past = [f32::NAN, -f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        let past = proptest::sample::select(past.to_vec());
+        prop_oneof![4 => any::<F>(), 1 => past.prop_map(F::from)]
+    }
+
     /// The values of a type, for a table to keep.
     pub(crate) fn values(fixed: Fixed) -> BoxedStrategy<Value> {
         match fixed {
@@ -792,8 +805,8 @@ pub(super) mod tests {
             Fixed::Uint16 => any::<u16>().prop_map(Value::Uint16).boxed(),
             Fixed::Uint32 => any::<u32>().prop_map(Value::Uint32).boxed(),
             Fixed::Uint64 => any::<u64>().prop_map(Value::Uint64).boxed(),
-            Fixed::Float32 => any::<f32>().prop_map(Value::Float32).boxed(),
-            Fixed::Float64 => any::<f64>().prop_map(Value::Float64).boxed(),
+            Fixed::Float32 => floats().prop_map(Value::Float32).boxed(),
+            Fixed::Float64 => floats().prop_map(Value::Float64).boxed(),
             Fixed::Date => any::<i32>().prop_map(Value::Date).boxed(),
             Fixed::Time => (0..DAY).prop_map(Value::Time).boxed(),
             Fixed::LocalTime => (0..DAY).prop_map(Value::LocalTime).boxed(),
@@ -836,7 +849,7 @@ pub(super) mod tests {
             (-300_i16..300).prop_map(|whole| Value::Float64(whole.into())),
             Just(Value::Float64(-1.5)),
             Just(Value::Float64(99.5)),
-            any::<f64>().prop_map(Value::Float64),
+            floats().prop_map(Value::Float64),
             Just(Value::Float64(-0.0)),
             Just(Value::Null),
             Just(Value::Text("1".into())),
@@ -911,8 +924,8 @@ pub(super) mod tests {
         };
         let above = [(CmpOp::Gt, Value::Float64(1.0))];
         let column = columns.of(AGE).next().unwrap();
-        let wanted = Bounds::new(column, kept(1.0_f64.next_up()), kept(f64::MAX));
-        let wanted = wanted.among(kept(f64::MIN), kept(f64::MAX));
+        let wanted = Bounds::new(column, kept(1.0_f64.next_up()), kept(f64::INFINITY));
+        let wanted = wanted.among(kept(f64::NEG_INFINITY), kept(f64::INFINITY));
         assert_eq!(columns.bounds(AGE, &above).collect::<Vec<_>>(), [wanted]);
     }
 
