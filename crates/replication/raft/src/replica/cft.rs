@@ -33,7 +33,9 @@ use oleaph_metrics::{Exposition, Histogram, Label};
 use oleaph_shard::{
     Admission, Applied, Halves, Reading, Shard, ShardId, ShardState, ShardStateOn, Split,
 };
-use oleaph_storage::{AnyMedium, Command, Deadline, Restrata, Room, Span, Spans, WriteBatch};
+use oleaph_storage::{
+    AnyMedium, Command, Deadline, Decision, Restrata, Room, Span, Spans, WriteBatch,
+};
 use oleaph_turns::Whose;
 use oleaph_wal::Protection;
 
@@ -291,6 +293,7 @@ impl<C: Config> Replica<C> {
         let ticket = self.stamped(command, seen, |order| match effect {
             Effect::Writes => self.handle.propose(order),
             Effect::Reshapes => self.handle.fence(order),
+            Effect::Binds => self.handle.firm(order),
         })?;
         let ordered = self.ordered(ticket, started).await?;
         self.waiters.wrote(&touched);
@@ -1004,7 +1007,7 @@ impl<C: Config> Replica<C> {
     /// reaches it by `key`.
     pub(crate) fn lists(&self, id: NodeId, key: &VerifyingKey) -> bool {
         let member = self.handle.members().is_some_and(|all| all.includes(id));
-        member && self.peer(id).is_some_and(|peer| peer.key() == key)
+        member && self.peer(id).is_some_and(|peer| peer.key().key() == key)
     }
 
     /// The members of the shard as this replica's log names them, unless
@@ -1371,10 +1374,13 @@ fn data(applied: Applied) -> oleaph_consensus::Result<oleaph_storage::Outcome> {
 enum Effect {
     /// Nothing: whether a write applies stays as it was.
     Writes,
-    /// It may change whether a write applies: it splits the shard,
-    /// prepares a transaction across shards that locks keys, or changes
-    /// who may write the shard.
+    /// It may change whether a write applies: it splits the shard, or
+    /// changes who may write the shard.
     Reshapes,
+    /// Another shard goes by it: it is a step of a transaction across
+    /// shards, which may lock keys, or of handing keys over. Were it taken
+    /// back by a power loss, the two would hold a transaction by half.
+    Binds,
 }
 
 impl Effect {
@@ -1383,16 +1389,26 @@ impl Effect {
             Command::Kv(_)
             | Command::Txn(_)
             | Command::Whole(_)
-            | Command::Decide(_)
-            | Command::Collect(_)
             | Command::Script(_)
             | Command::Call(_)
             | Command::Outcalled(_)
             | Command::Mailed(_)
             | Command::Graph(_)
             | Command::Tick => Self::Writes,
+            // The primary keeps what it decided until a step to collect it,
+            // which binds, came after this on every shard: a shard that a
+            // power loss takes this from still holds its part prepared, and
+            // learns again how the transaction came out.
+            Command::Decide(decide) if matches!(decide.decision(), Decision::Committed(_)) => {
+                Self::Writes
+            }
+            Command::Prepare(_)
+            | Command::Ahead(_)
+            | Command::Decide(_)
+            | Command::Collect(_)
+            | Command::Hand(_) => Self::Binds,
             // A command this does not know may lock keys too.
-            Command::Prepare(_) | Command::Install(_) | _ => Self::Reshapes,
+            Command::Install(_) | _ => Self::Reshapes,
         }
     }
 }

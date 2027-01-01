@@ -1395,7 +1395,7 @@ mod tests {
         second_of,
     };
     use oleaph_consensus::{NodeId, Peer};
-    use oleaph_crypto::{Algorithm, Principal, SigningKey};
+    use oleaph_crypto::{NodeSecret, Principal};
     use oleaph_shard::ShardId;
     use oleaph_storage::{Deadline, FieldedState, Span, Version};
 
@@ -1456,8 +1456,9 @@ mod tests {
 
     /// Says that `shard` stands in the hands of one member.
     fn stand(shard: ShardId) -> Ask {
-        let key = SigningKey::from_seed(Algorithm::MlDsa65, [1; 32]).verifying_key();
-        let committee = Committee::new(BTreeMap::from([(NodeId::new(1), key.clone())])).unwrap();
+        let key = NodeSecret::from_seed([1; 32]).transport_key();
+        let committee =
+            Committee::new(BTreeMap::from([(NodeId::new(1), key.key().clone())])).unwrap();
         let peer = Peer::new(SocketAddr::from(([127, 0, 0, 1], 7001)), key);
         let peers = BTreeMap::from([(NodeId::new(1), peer)]);
         let vouchers = Vouchers::new(Epoch::FIRST, committee, Domain::new([1; 32]));

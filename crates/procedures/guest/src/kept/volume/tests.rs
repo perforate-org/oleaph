@@ -157,3 +157,18 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_layout_of_a_later_version_is_not_read_as_if_it_were_this_one() {
+    let mut db = TestDb::new();
+    let beside = Map::<(), Vec<u8>>::under(volume().prefix().to_vec());
+    let before = db.update(|update| update.put(&beside, &(), &vec![2, 1]));
+    assert_eq!(before, Ok(None));
+    let unknown = Err(Error::UnknownLayout(2));
+    assert_eq!(db.query(|query| volume().size(query)), unknown);
+    assert_eq!(db.update(|update| volume().grow(update, 1)), unknown);
+    assert_eq!(
+        db.query(|query| query.get(&beside, &())),
+        Ok(Some(vec![2, 1]))
+    );
+}

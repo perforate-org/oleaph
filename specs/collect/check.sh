@@ -20,6 +20,9 @@ if runs mutants; then
     "a part prepared behind the fence|s/    not\(shards.get\(s\).fenced\),\n//"
     "a fence past a part prepared|s/    not\(shards.get\(s\).prepared\),\n//"
     "forgetting before every shard is fenced|s/    Shards.forall\(other => shards.get\(other\).fenced\),\n//"
+    "a part prepared that a power loss takes|s/bind\((s, \{ [^}]*prepared: true)/loosen(\$1/"
+    "a decision of the primary that a power loss takes|s/s != Primary and told/told/"
+    "a fence that a power loss takes|s/bind\((s, \{ [^}]*fenced: true)/loosen(\$1/"
   )
   check_mutants "$spec" three
 fi
@@ -28,7 +31,7 @@ if runs simulate; then
   simulate "$spec" three
 
   # Witnesses: each state worth checking is reached at random.
-  for witness in heldPastTheFence forgottenCommit; do
+  for witness in heldPastTheFence heldAgain forgottenCommit; do
     step "simulation of three reaches: not $witness"
     if quint run "${backend[@]}" --main three --invariant "$witness" \
       --max-samples 100000 --max-steps "$steps" "$spec" > /dev/null 2>&1; then

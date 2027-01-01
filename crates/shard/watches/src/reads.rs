@@ -51,9 +51,18 @@ impl Reads {
         &self.spots
     }
 
-    /// About how many bytes it takes.
-    pub(crate) fn size(&self) -> usize {
-        self.keys.size().saturating_add(self.spots.size())
+    /// Adds all that `other` looked at.
+    pub(crate) fn add(&mut self, other: &Self) {
+        self.keys.add(&other.keys);
+        self.spots.add(&other.spots);
+    }
+
+    /// About how many bytes it takes, in the indexes too.
+    pub(crate) fn room(&self) -> usize {
+        let count = self.keys.len().saturating_add(self.spots.len());
+        let entries = count.saturating_mul(64);
+        let size = self.keys.size().saturating_add(self.spots.size());
+        entries.saturating_add(size.saturating_mul(2))
     }
 }
 
@@ -71,11 +80,31 @@ pub struct Recorded {
     pub until: Option<Deadline>,
 }
 
+impl Recorded {
+    /// Adds `reads`, which stand until `until`.
+    pub(crate) fn add(&mut self, reads: &Reads, until: Option<Deadline>) {
+        self.reads.add(reads);
+        if let Some(until) = until {
+            self.expires(until);
+        }
+    }
+
+    fn expires(&mut self, deadline: Deadline) {
+        let first = self.until.map_or(deadline, |until| until.min(deadline));
+        self.until = Some(first);
+    }
+}
+
 impl Recorder {
     /// What was noted: nothing of it is any longer.
     #[must_use]
     pub fn recorded(&self) -> Recorded {
         mem::take(&mut self.0.lock())
+    }
+
+    /// Notes all of `reads`, which stand until `until`.
+    pub(crate) fn add(&self, reads: &Reads, until: Option<Deadline>) {
+        self.0.lock().add(reads, until);
     }
 }
 
@@ -93,8 +122,7 @@ impl Witness for Recorder {
     }
 
     fn expires(&self, deadline: Deadline) {
-        let until = &mut self.0.lock().until;
-        *until = Some(until.map_or(deadline, |until| until.min(deadline)));
+        self.0.lock().expires(deadline);
     }
 }
 
@@ -129,6 +157,15 @@ impl<P: Place> Looked<P> {
     fn place(&mut self, place: P) {
         if !self.has(&place) && self.places.insert(place) {
             self.bound();
+        }
+    }
+
+    fn add(&mut self, other: &Self) {
+        for place in &other.places {
+            self.place(place.clone());
+        }
+        for stretch in other.stretches() {
+            self.stretch(stretch);
         }
     }
 

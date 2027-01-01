@@ -18,6 +18,9 @@
 //! again: the [`Rest`] of what was read once ([`Keeper::once`]) says whether it
 //! is still so.
 //!
+//! What apps work out from several shards is kept so ([`Worked`]) for the calls
+//! after the one that asked for it.
+//!
 //! Whoever keeps copies of what they read by other ways has [`Tidings`] tell
 //! them once that one may be wrong, and reads it only after. [`Copies`] does so
 //! for the values of keys.
@@ -30,6 +33,7 @@ mod listening;
 mod rest;
 mod session;
 mod tidings;
+mod worked;
 
 pub use answered::{Found, Keeper, Source, Unfound};
 pub use ear::Hears;
@@ -37,6 +41,7 @@ pub use listening::Listening;
 pub use rest::{Once, Rest};
 pub use session::{News, Session};
 pub use tidings::{Copies, Minded, Tidings, Value};
+pub use worked::Worked;
 
 #[cfg(test)]
 mod tests;

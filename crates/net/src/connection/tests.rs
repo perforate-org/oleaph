@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::{Mismatch, Reach as _, Request};
-use oleaph_crypto::{KeyPurpose, NodeSecret};
+use oleaph_crypto::NodeSecret;
 use oleaph_raft::{Member, NodeId, Settings, Transport as _};
 use quinn::crypto::rustls::QuicServerConfig;
 
@@ -24,7 +24,7 @@ fn secret(id: u8) -> NodeSecret {
 /// A node that trusts no other: it turns down whatever another posts.
 fn alone() -> (Store, crate::Server, oleaph_raft::Peer, tempfile::TempDir) {
     let member = Member::new(NodeId::new(1), secret(1));
-    let trusted = BTreeMap::from([(NodeId::new(1), secret(1).public_key(KeyPurpose::Transport))]);
+    let trusted = BTreeMap::from([(NodeId::new(1), secret(1).transport_key())]);
     let endpoint = Endpoint::bind(LOOPBACK.parse().unwrap(), member.secret(), trusted).unwrap();
     let peer = member.peer(endpoint.local_addr().unwrap());
     let dir = tempfile::tempdir().unwrap();
@@ -161,7 +161,7 @@ async fn a_client_is_told_that_a_key_is_wrong() {
     let (store, server, peer, _dir) = alone();
     let unsent = io::ErrorKind::NotConnected;
     assert_eq!(turned(&peer).await, (Some(Mismatch::Stranger), unsent));
-    let other = secret(2).public_key(KeyPurpose::Transport);
+    let other = secret(2).transport_key();
     let impostor = oleaph_raft::Peer::new(peer.addr(), other);
     assert_eq!(turned(&impostor).await, (Some(Mismatch::Impostor), unsent));
     drop(server);
@@ -171,7 +171,7 @@ async fn a_client_is_told_that_a_key_is_wrong() {
 /// A node of the release `alpn` names, which answers whoever asks what no
 /// client can read, and reads nothing itself.
 fn foreign(alpn: &[u8], store: &Store) -> oleaph_raft::Peer {
-    let known = vec![secret(9).public_key(KeyPurpose::Transport)];
+    let known = vec![secret(9).transport_key()];
     let strangers = Strangers::TurnedAway;
     let memberships = store.inbox().memberships();
     let roster = Roster::new(BTreeMap::new(), memberships, None, (known, strangers));

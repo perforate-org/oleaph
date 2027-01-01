@@ -377,7 +377,7 @@ mod tests {
 
     #[test]
     fn a_text_weighs_more_the_more_it_says() {
-        assert_eq!(Text::sql("SELECT 1").weight(), 2 * EACH + EACH_QUERY);
+        assert_eq!(Text::sql("SELECT 1").weight(), 1024 + 12_288);
         let longer = Text::counted("select 1, 'many words are one' -- and none");
         assert_eq!(longer.weight(), 4 * EACH + EACH_QUERY);
         let within = Text::gql("MATCH (a) RETURN EXISTS { (a) }");

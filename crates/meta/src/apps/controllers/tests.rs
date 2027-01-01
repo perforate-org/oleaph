@@ -3,7 +3,7 @@ use std::io;
 
 use futures_util::FutureExt as _;
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
+use oleaph_crypto::{Algorithm, NodeSecret, ResistantKey, SigningKey, VerifyingKey};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Digest, Fuel, Grants, Install, Reads, WriteBatch, Writers};
 
@@ -15,8 +15,8 @@ use crate::{
     SpaceName, answer_client, control, controllers,
 };
 
-fn key(seed: u8) -> VerifyingKey {
-    NodeSecret::from_seed([seed; 32]).public_key(KeyPurpose::Transport)
+fn key(seed: u8) -> ResistantKey {
+    NodeSecret::from_seed([seed; 32]).transport_key()
 }
 
 #[test]
@@ -29,7 +29,14 @@ fn controllers_read_as_they_are_written() {
         assert_eq!(controllers.to_string().parse(), Ok(controllers.clone()));
     }
     assert_eq!(Controllers::NONE.to_string(), "none", "no one");
-    for wrong in ["", " ", "alice", &format!("{} none", key(1))] {
+    let classical = SigningKey::from_seed(Algorithm::Ed25519, [1; 32]).verifying_key();
+    for wrong in [
+        "",
+        " ",
+        "alice",
+        &format!("{} none", key(1)),
+        &classical.to_string(),
+    ] {
         assert_eq!(wrong.parse::<Controllers>(), Err(BadControllers), "{wrong}");
     }
 }
@@ -37,9 +44,9 @@ fn controllers_read_as_they_are_written() {
 #[test]
 fn controllers_list_their_keys_alone() {
     let controllers = Controllers(vec![key(1), key(2)]);
-    assert!(controllers.lists(&key(2)), "one of them");
-    assert!(!controllers.lists(&key(3)), "a stranger");
-    assert!(!Controllers::NONE.lists(&key(1)), "no one is listed");
+    assert!(controllers.lists(key(2).key()), "one of them");
+    assert!(!controllers.lists(key(3).key()), "a stranger");
+    assert!(!Controllers::NONE.lists(key(1).key()), "no one is listed");
 }
 
 fn name(name: &str) -> SpaceName {
@@ -100,18 +107,18 @@ fn a_controller_installs_what_guards_no_machine() {
         grants,
     ] {
         assert_eq!(
-            installs(&meta, &key(1), "default", install.clone()),
+            installs(&meta, key(1).key(), "default", install.clone()),
             Installing::Installed(founding),
             "{install:?}"
         );
         assert_eq!(
-            installs(&meta, &key(2), "default", install.clone()),
+            installs(&meta, key(2).key(), "default", install.clone()),
             Installing::Uncontrolled(founding),
             "a stranger: {install:?}"
         );
     }
     assert_eq!(
-        installs(&meta, &key(1), "default", Install::Fuel(Fuel::new(1))),
+        installs(&meta, key(1).key(), "default", Install::Fuel(Fuel::new(1))),
         Installing::Reserved(founding),
         "the operator's to say"
     );
@@ -120,17 +127,17 @@ fn a_controller_installs_what_guards_no_machine() {
         reads: Reads::OneNode,
     };
     assert_eq!(
-        installs(&meta, &key(1), "default", reads()),
+        installs(&meta, key(1).key(), "default", reads()),
         Installing::Led(founding),
         "one node answers each read already"
     );
     assert_eq!(
-        installs(&meta, &key(2), "default", reads()),
+        installs(&meta, key(2).key(), "default", reads()),
         Installing::Uncontrolled(founding)
     );
     assert!(
         matches!(
-            installs(&meta, &key(1), "games", Install::Removal(app())),
+            installs(&meta, key(1).key(), "games", Install::Removal(app())),
             Installing::Uncontrolled(_)
         ),
         "another's controller"
@@ -140,7 +147,7 @@ fn a_controller_installs_what_guards_no_machine() {
         .unwrap();
     assert!(none.is_ok(), "no one from now on");
     assert_eq!(
-        installs(&meta, &key(1), "default", Install::Removal(app())),
+        installs(&meta, key(1).key(), "default", Install::Removal(app())),
         Installing::Uncontrolled(founding),
         "one no more"
     );
@@ -155,7 +162,7 @@ fn a_client_asks_the_meta_shard_nothing_else() {
         Call::Registry,
         Call::Allocate,
     ] {
-        let answer = answer_client(&meta, &call, &key(1)).now_or_never();
+        let answer = answer_client(&meta, &call, key(1).key()).now_or_never();
         assert_eq!(answer, Some(None), "{call:?}");
     }
 }
@@ -192,7 +199,7 @@ struct Nodes(BTreeMap<NodeId, Asked>);
 impl Ask for Nodes {
     async fn ask(&self, node: NodeId, _: &Peer, call: &Call) -> io::Result<Answer> {
         match &self.0[&node] {
-            Asked::Leader(meta) => Ok(answer_client(meta.as_ref(), call, &key(1))
+            Asked::Leader(meta) => Ok(answer_client(meta.as_ref(), call, key(1).key())
                 .await
                 .expect("a client's to ask")),
             Asked::Follower(leader) => {
@@ -291,7 +298,7 @@ fn only_a_controller_reads_the_parts_of_apps() {
     let digest = Digest::component(body);
     let reads = |by: u8, within: &str, part| {
         let call = Call::Part(name(within), part);
-        let answer = answer_client(&meta, &call, &key(by)).now_or_never();
+        let answer = answer_client(&meta, &call, key(by).key()).now_or_never();
         let Some(Some(Answer::Parted(found))) = answer else {
             panic!("{answer:?}");
         };
@@ -310,7 +317,7 @@ fn only_a_controller_reads_how_far_a_first_install_is() {
     let app: AppName = "shop".parse().unwrap();
     let reads = |by: u8, within: &str| {
         let call = Call::Progress(name(within), app.clone());
-        let answer = answer_client(&meta, &call, &key(by)).now_or_never();
+        let answer = answer_client(&meta, &call, key(by).key()).now_or_never();
         let Some(Some(Answer::Progress(found))) = answer else {
             panic!("{answer:?}");
         };

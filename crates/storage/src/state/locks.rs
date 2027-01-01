@@ -399,6 +399,12 @@ impl Locks {
         !self.prepared.is_empty()
     }
 
+    /// Whether nothing is in the way of any read: no transaction is prepared and
+    /// not decided yet, and no span held still.
+    pub(super) fn is_clear(&self) -> bool {
+        !self.is_locked() && self.shut(None).next().is_none()
+    }
+
     /// Whether `id` is prepared and not decided yet.
     pub(super) fn is_prepared(&self, id: TxnId) -> bool {
         self.prepared(id).is_some()
@@ -682,6 +688,19 @@ mod tests {
             let _none = decided.decide(other, &primary, Deadline::from_millis(5), Decided::Aborted);
             assert_eq!(decided.still.is_some(), still, "{other} decided");
         }
+    }
+
+    #[test]
+    fn a_read_is_clear_of_locks_where_nothing_is_prepared_or_held_still() {
+        let clear = |prepared: &[u128]| decode(&encode(0, prepared, &[(2, None)])).unwrap();
+        assert!(clear(&[]).is_clear());
+        assert!(!clear(&[1]).is_clear(), "one is not decided");
+        let mut still = clear(&[]);
+        let primary = Primary::new(SpaceId::DEFAULT, "a");
+        let span = Span::new("b", End::Unbounded).unwrap();
+        let passage = Passage::new(TxnId::new(1), primary, Deadline::from_millis(5), span);
+        still.hold_still(passage).unwrap();
+        assert!(!still.is_clear(), "a span is held still");
     }
 
     #[test]

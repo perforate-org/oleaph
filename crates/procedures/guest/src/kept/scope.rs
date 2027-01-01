@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use oleaph_data::{Key, Map, Path, ScopeKey, Standard, Value};
+use oleaph_data::{Key, KeyPart, KeyReader, Malformed, Map, Path, ScopeKey, Standard, Value};
 
 use crate::kept::cell::Cell;
 use crate::kept::limit::Limit;
@@ -19,6 +19,18 @@ use crate::kept::volume::Volume;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Scope {
     path: Path,
+}
+
+/// So it can be the argument of a [`Cache`](crate::Cache), whose results are
+/// then of the structure that lies there.
+impl KeyPart for Scope {
+    fn put(&self, out: &mut Vec<u8>) {
+        self.path.put(out);
+    }
+
+    fn read(reader: &mut KeyReader<'_>) -> Result<Self, Malformed> {
+        Path::read(reader).map(|path| Self { path })
+    }
 }
 
 impl Scope {

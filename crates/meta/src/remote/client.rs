@@ -968,11 +968,7 @@ async fn try_protect(
     }
     let key = signing::key(space.id());
     match protection {
-        Protection::Signature(signer) => {
-            let mut record = Vec::new();
-            signing::encode_signer(signer, &mut record);
-            txn.put(key, record);
-        }
+        Protection::Signature => txn.put(key, signing::RECORD),
         Protection::Checksum | _ => txn.delete(key),
     }
     let _version = txn.commit().await?;
@@ -1133,7 +1129,7 @@ mod tests {
 
     use futures_util::FutureExt as _;
     use oleaph_consensus::{NodeId, Peer, Replicated as _};
-    use oleaph_crypto::{Algorithm, SigningKey};
+    use oleaph_crypto::NodeSecret;
     use oleaph_storage::{Abort, Deadline, Digest, Install, TxnId};
 
     use super::{Reported, announce, install, registry, retried, seat};
@@ -1151,7 +1147,7 @@ mod tests {
         let say = |said| announce(&meta, &said).now_or_never().unwrap().unwrap();
         let node = NodeId::new(4);
         let since = Deadline::from_millis(7);
-        let key = SigningKey::from_seed(Algorithm::Ed25519, [4; 32]).verifying_key();
+        let key = NodeSecret::from_seed([4; 32]).transport_key();
         let peer = Peer::new(([10, 0, 0, 4], 7000).into(), key);
         let silence = Absence::new(node, peer.clone(), Away::Silent(since));
         let draining = Absence::new(node, peer, Away::Draining);
