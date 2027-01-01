@@ -17,6 +17,7 @@ pub(crate) mod by;
 mod called;
 pub(crate) mod contents;
 pub(crate) mod entry;
+pub(crate) mod farness;
 pub(crate) mod fence;
 mod id;
 pub(crate) mod part;

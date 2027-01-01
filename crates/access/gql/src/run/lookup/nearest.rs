@@ -8,6 +8,7 @@ use oleaph_graph::GlobalVertexId;
 
 use self::question::Question;
 use super::{MORE, scored, vertices};
+use crate::catalog::index::farness::distance;
 use crate::catalog::index::scoring::{Among, Population, Scoring, Told as Ranking, shortlist};
 use crate::catalog::permit::criterion::Criterion;
 use crate::plan::access::compared_alone;
@@ -278,7 +279,7 @@ async fn look_again<G: Graph>(
 fn told(nearness: Nearness, score: f64) -> Value {
     Value::Float64(match nearness {
         Nearness::Score => score,
-        Nearness::Distance(likeness) => likeness.distance(score),
+        Nearness::Distance(likeness) => distance(likeness, score),
     })
 }
 

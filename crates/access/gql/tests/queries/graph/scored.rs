@@ -10,7 +10,7 @@ use leaph_gql_eval::scalar::eval_compare_expr;
 use oleaph_data::{Likeness, NodeId, PropertyId, Reading, Record, Value as _, Worded, WordedAs};
 use oleaph_gql::{
     Among, Carriers, Criterion, Finds, IndexId, Look, Population, RecordOf, Scored, Scoring, Topic,
-    Value, Vector, shortlist,
+    Value, Vector, score_of, shortlist,
 };
 use oleaph_graph::GlobalVertexId;
 
@@ -119,7 +119,9 @@ fn told(
             let pairs = each.map(|(a, b)| (f64::from(*a), f64::from(*b)));
             Some(match by {
                 Likeness::Cosine | Likeness::Dot => pairs.map(|(a, b)| a * b).sum(),
-                Likeness::Euclidean => by.score(-pairs.map(|(a, b)| (a - b).powi(2)).sum::<f64>()),
+                Likeness::Euclidean => {
+                    score_of(*by, -pairs.map(|(a, b)| (a - b).powi(2)).sum::<f64>())
+                }
             })
         }
         (topic, reading) => panic!("{topic:?} is asked of an index of {reading:?}"),

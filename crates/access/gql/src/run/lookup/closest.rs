@@ -6,6 +6,7 @@ use oleaph_graph::GlobalVertexId;
 use super::nearest::question::criterion;
 use super::worded::Rest;
 use super::{MORE, vertices};
+use crate::catalog::index::farness::from_there_on;
 use crate::catalog::index::scoring::{
     Among, Look, Population, Scored, Scoring, Told, Topic, Vector,
 };
@@ -137,7 +138,7 @@ async fn next<G: Graph>(
             let is_full = most.is_some_and(|most| found.len() >= most);
             let last = found.last().filter(|_| is_full);
             let fit = last.map_or(f64::INFINITY, |(_, score)| {
-                closest.shape.likeness().from_there_on(*score)
+                from_there_on(closest.shape.likeness(), *score)
             });
             let more = turn.rest.most().filter(|_| is_full);
             let more = more.map(|asked| asked.saturating_mul(MORE));
