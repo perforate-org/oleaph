@@ -203,6 +203,8 @@ mod tests {
         assert_eq!(Part::played(Role::Leader, 4, two), Part::Leads(4));
         assert_eq!(Part::played(Role::Follower, 4, two), Part::Follows(two));
         assert_eq!(Part::played(Role::Learner, 4, None), Part::Follows(None));
+        let follows = Part::Follows(two).apart([NodeId::new(3)].into());
+        assert_eq!(follows, Part::Follows(two), "only a leader can tell");
     }
 
     #[test]
@@ -306,6 +308,23 @@ mod tests {
         let behind = noted((0..12).map(|_| sits(Pace::Behind))).concat();
         let said = "the replica of s3 is behind its committee";
         assert_eq!(behind, [(Level::Warn, said.to_owned())]);
+    }
+
+    //= docs/cluster.md#what-happened-to-the-nodes
+    //# a `cft` shard no majority of whose replicas holds the same
+    #[test]
+    fn replicas_of_which_no_majority_agrees_are_told_of_at_once() {
+        let leads = |unlike: &[u64]| {
+            let unlike = unlike.iter().copied().map(NodeId::new);
+            held(Part::Leads(1).apart(unlike.collect()), &[1, 2, 3])
+        };
+        let told = noted([&[][..], &[2, 3], &[2, 3], &[]].map(|unlike| holding(leads(unlike))));
+        assert_eq!([&told[0], &told[2]], [&Vec::new(); 2]);
+        let divided = "no majority of the replicas of s3 holds the same state: this node, which \
+                       leads it, does not agree with n2, n3";
+        assert_eq!(told[1], [(Level::Error, divided.to_owned())]);
+        let again = "most replicas of s3 hold the same state again, after 2.0s";
+        assert_eq!(told[3], info(again));
     }
 
     //= docs/cluster.md#what-happened-to-the-nodes

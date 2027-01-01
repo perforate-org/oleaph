@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use oleaph_consensus::NodeId;
 
+use super::likeness::Comparing;
 use crate::core::{Core, Keeping, Recall, Standing};
 use crate::members::{Members, Part};
 use crate::position::{Index, Position, Term};
@@ -28,11 +29,13 @@ pub struct Status {
     keeping: Keeping,
     recall: Recall,
     renewed: Index,
+    unlike: BTreeSet<NodeId>,
 }
 
 impl Status {
-    /// What `core` says, with a machine that applied up to `applied`.
-    pub(super) fn of(core: &Core, applied: Index) -> Self {
+    /// What `core` says, with a machine that applied up to `applied`, and
+    /// what came of `comparing` its state with the others'.
+    pub(super) fn of(core: &Core, applied: Index, comparing: &Comparing) -> Self {
         Self {
             standing: core.standing(),
             term: core.term(),
@@ -50,6 +53,7 @@ impl Status {
             keeping: core.keeping(),
             recall: core.recall(),
             renewed: core.hard().renewed(),
+            unlike: comparing.unlike().clone(),
         }
     }
 
@@ -177,6 +181,14 @@ impl Status {
         self.changed
     }
 
+    /// While it leads, those whose state was not its own when it last compared
+    /// them, though they applied the same log, and no majority of the voters had
+    /// the same one: one or more of them are wrong, and nothing tells which.
+    #[must_use]
+    pub const fn unlike(&self) -> &BTreeSet<NodeId> {
+        &self.unlike
+    }
+
     /// While it leads, how much of its log `peer`'s disk holds, as far as
     /// it heard; `None` for a replica that is no other member, or when it
     /// does not lead.
@@ -218,7 +230,7 @@ impl Published {
 mod tests {
     use oleaph_consensus::NodeId;
 
-    use super::Status;
+    use super::{Comparing, Status};
     use crate::core::{Config, Core, Hard, Keeping, Patience, Recall};
     use crate::log::Base;
     use crate::position::{Index, Term};
@@ -231,7 +243,7 @@ mod tests {
                 .kept(Keeping::Synced, recall)
                 .renewed_at(Index::new(5));
             let core = Core::recover(config, hard, Base::default(), Vec::new());
-            Status::of(&core, Index::ZERO).first_applies(Index::new(index))
+            Status::of(&core, Index::ZERO, &Comparing::default()).first_applies(Index::new(index))
         };
         assert!(!first(Recall::Whole, 5), "it may have held that before");
         assert!(first(Recall::Whole, 6));

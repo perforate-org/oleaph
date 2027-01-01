@@ -120,7 +120,9 @@ if runs mutants; then
     "a replica does not say that its disk lost something|s/damaged: lost\(s\), incarnation/damaged: false, incarnation/"
     "a vote does not say that the disk lost something|s/damaged: grant and lost\(s\) and not\(invited\)/damaged: false/"
     "a quorum whose disks lost something revives a shard|s/    blocks\(membersOf\(s\.log\), answered\.exclude\(hurt\)\),\n//"
-    "a replica is whole before its disk holds the log|s/healing > 0 and common\(log, s\.disk\) >= healing/healing > 0/"
+    "a replica is whole before its disk holds the log|s/healing > 0 and holds >= healing/healing > 0/"
+    "a replica that forgot remembers by a change in memory|s/held\(\{ \.\.\.s, log: log \}\)/log.length()/"
+    "a leader that forgot remembers by a change in memory|s/ and s\.loose and firm\(s\) == s\.log\.length\(\)/ and s.loose/"
     "a sync makes any replica whole|s/if \(s\.healing > 0 or \(s\.recall == Founding/if (s.healing >= 0 or (s.recall == Founding/"
     "a cut log heals as far as before|s/val asked = if \(common\(s\.log, log\) >= s\.healing\) s\.healing else 0/val asked = s.healing/"
     "an empty replica's log counts|s/if \(m\.empty\) 0 else m\.index/m.index/"
@@ -154,7 +156,7 @@ fi
 # A run of the simulations takes over an hour on a CI runner's four cores, and
 # half as long again on a slow one: CI splits them into this many jobs
 # (specs/parts.sh), each of which has half an hour.
-simulate_shards=8
+simulate_shards=16
 if runs simulate; then
   # Random runs of `step` seldom commit anything (see `progress`), so the
   # simulations take `progress`, whose runs are runs of `step`.
@@ -252,7 +254,10 @@ if runs replay; then
   # witness as the invariant, and the options above. In m4-ahead.itf.json a
   # state on disk takes the place of a log that lacks what it holds
   # (`crashApplied`), which no witness tells from a snapshot: it came of
-  # `progress` with that step in place of others that are as seldom.
+  # `progress` with that step in place of others that are as seldom. In
+  # m4-awaits-disk.itf.json a loose replica that forgot takes a change,
+  # which counts only from its disk, and remembers once that holds it: it
+  # came of `progress` with little else than the steps to that.
   # m4-before-start.itf.json came the same way, of the steps that
   # `aPieceBeforeTheSnapshotsEndTellsNothingTest` takes: n4 starts again from
   # its snapshot, and the first append it takes ends before that.
