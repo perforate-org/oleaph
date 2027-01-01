@@ -19,6 +19,10 @@ pub(crate) const REWRITE: &str = "oleaph:migrate";
 /// the number of the change.
 pub(crate) const ONCE: &str = "oleaph:once";
 
+/// The one that works out a result which may be kept for other calls: its
+/// arguments are the name of the result and what it is for.
+pub(crate) const RESULT: &str = "oleaph:result";
+
 /// Not a procedure: what its card describes is the formats of the app's data.
 pub(crate) const FORMATS: &str = "oleaph:migrations";
 

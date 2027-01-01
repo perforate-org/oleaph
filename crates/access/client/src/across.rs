@@ -68,6 +68,7 @@ use self::pieces::{Entries, Valued, entries_at, value_at};
 use self::resolve::{clear, decide, decision, grounded, proving};
 use self::telling::{Telling, caught_up, caught_up_on};
 use crate::remote::{Call, MOST_LATEST, Progress, Reply, bounds};
+use crate::shards::results::Finds;
 use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
 
@@ -852,7 +853,9 @@ impl<S: Shards> Across<'_, S> {
         call: &oleaph_storage::Call,
         kept: &oleaph_storage::Kept,
     ) -> Result<Result<oleaph_storage::Interpreted, Abort>, Error> {
-        let ran = self.run_on(Scout::default(), (space, call), kept).await?;
+        let ran = self
+            .run_on(Scout::default(), (space, call), (kept, None))
+            .await?;
         Ok(ran.map(Metered::into_reply))
     }
 
@@ -863,12 +866,14 @@ impl<S: Shards> Across<'_, S> {
         Some((shard, *self.logged.take()?))
     }
 
-    /// Runs `call` as [`Across::run_in`] does, on what `scout` holds.
+    /// Runs `call` as [`Across::run_in`] does, on what `scout` holds, and on the
+    /// results that `finds` finds, if anything does: they are for the caller to
+    /// see right still.
     async fn run_on(
         &mut self,
         mut scout: Scout,
         (space, call): (SpaceId, &oleaph_storage::Call),
-        kept: &oleaph_storage::Kept,
+        (kept, finds): (&oleaph_storage::Kept, Option<&Finds>),
     ) -> Result<Result<Metered, Abort>, Error> {
         let now = self.coordinator.shards.now();
         let mut nowhere = |_read: &GraphRead| Err(Abort::Ungraphed);
@@ -876,6 +881,11 @@ impl<S: Shards> Across<'_, S> {
             let (ran, drawn) = match run_apart(call, now, (&mut scout, &mut nowhere), kept) {
                 Ok(Ok(ran)) => ran,
                 Ok(Err(abort)) => return Ok(Err(abort)),
+                Err(Missing::Result(question)) => {
+                    let finds = finds.ok_or(Error::Uncertain)?;
+                    finds.find(question).await;
+                    continue;
+                }
                 Err(missing) => {
                     self.supply(space, (&mut scout, missing)).await?;
                     continue;
@@ -931,6 +941,8 @@ impl<S: Shards> Across<'_, S> {
                     read.listed(page, listed);
                 }
             }
+            // No shard keeps it.
+            Missing::Result(_) => {}
         }
         Ok(())
     }
@@ -1346,7 +1358,13 @@ async fn opened(
     let Reply::Values(at, values) = reply else {
         return Err(Error::of(reply));
     };
-    Ok((known, at, keys.into_iter().zip(values).collect()))
+    let values = keys.into_iter().zip(values).collect();
+    // Read as of a moment, which tells no version of the shard.
+    if at == Version::ZERO {
+        let (held, read_at) = begun(shards, shard, waits).await?;
+        return Ok((held, read_at, values));
+    }
+    Ok((known, at, values))
 }
 
 /// `read`, whose pieces and their entries come in ascending order, in `order`.

@@ -352,9 +352,14 @@ impl Web {
         let apps = Arc::new(Apps::new(Arc::clone(&client), serving));
         let live = {
             let known = move || Known::counting(Arc::clone(&statements));
-            let apps = Arc::clone(&apps);
-            Live::of(client, known, move |space, call| apps.reads(space, call))?
+            // They hold what it keeps.
+            let apps = Arc::downgrade(&apps);
+            Live::of(client, known, move |space, call| {
+                let apps = apps.upgrade();
+                apps.map_or_else(Reads::default, |apps| apps.reads(space, call))
+            })?
         };
+        let _first = apps.results.set(live.results());
         let (origin, door) = (doors.origin()?, doors.door()?);
         let (entrance, changing) = doors.opened(&apps)?;
         let looks = Arc::clone(&apps);
@@ -546,6 +551,8 @@ struct Apps {
     told: Lately<Faced>,
     /// Which version of an app some people get first.
     first: Lately<Option<Candidate>>,
+    /// What keeps the results of theirs that rest on several shards.
+    results: OnceLock<Arc<dyn oleaph_client::Results>>,
 }
 
 /// Runs the queries that clients send this node, near the shards it leads.
@@ -594,6 +601,7 @@ impl Apps {
             faces: Mutex::new(BTreeMap::new()),
             told: Lately::default(),
             first: Lately::default(),
+            results: OnceLock::new(),
         }
     }
 
@@ -820,6 +828,7 @@ impl oleaph_http::Apps for Apps {
     ) -> Result<oleaph_storage::Metered, oleaph_client::Error> {
         let reads = self.reads(space, &call);
         Direct::new(&self.client)
+            .keeping(self.results.get())
             .run_metered(space, &call, reads)
             .await
     }

@@ -24,7 +24,7 @@ export type Exports = {
 const utf8 = new TextEncoder();
 
 /** What answers a call before the table: its reply, or `undefined` if not its. */
-type Answering = (name: string, args: readonly Uint8Array[]) => string | undefined;
+type Answering = (name: string, args: readonly Uint8Array[]) => string | Uint8Array | undefined;
 
 /** What answers calls the SDK makes itself, such as a job's timers. */
 const answerers: Answering[] = [];
@@ -39,7 +39,7 @@ export function answering(answerer: Answering, ...cards: Card[]): void {
 }
 
 /** The reply of the SDK's own procedure `name`, if it is one. */
-function answered(name: string, args: Uint8Array[]): string | undefined {
+export function answered(name: string, args: Uint8Array[]): string | Uint8Array | undefined {
   for (const answerer of answerers) {
     const said = answerer(name, args);
     if (said !== undefined) {
@@ -67,7 +67,7 @@ export function procedures(table: Record<string, Procedure>, cards: Card[] = [])
       try {
         const own = answered(name, args);
         if (own !== undefined) {
-          return utf8.encode(own);
+          return typeof own === "string" ? utf8.encode(own) : own;
         }
         if (procedure === undefined) {
           throw new Failed("no such procedure");

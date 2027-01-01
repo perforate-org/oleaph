@@ -13,9 +13,9 @@ use http_body_util::BodyExt as _;
 use hyper::StatusCode;
 use hyper::body::Bytes;
 use hyper::header::{CACHE_CONTROL, RETRY_AFTER, SET_COOKIE, VARY};
-use oleaph_client::{Direct, Shards};
+use oleaph_client::{Direct, Results, Shards};
 use oleaph_doors::{Full, Load};
-use oleaph_live::{Found, Keeper, Listening, News, Once, Rest, Session, Source, Unfound};
+use oleaph_live::{Found, Keeper, Listening, News, Once, Rest, Session, Source, Unfound, Worked};
 use oleaph_query::{Known, Queries};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Call, Face, Reads};
@@ -88,6 +88,13 @@ impl Live {
         Arc::<dyn Keeps>::clone(&self.0)
     }
 
+    /// What keeps the results of apps that are worked out from several of the
+    /// shards: none yet.
+    #[must_use]
+    pub fn results(&self) -> Arc<dyn Results> {
+        self.0.results()
+    }
+
     /// The questions of one more client: none yet.
     pub(super) fn session(&self) -> Box<dyn Follows> {
         self.0.session()
@@ -104,6 +111,7 @@ impl fmt::Debug for Live {
 pub(super) trait Keeps: Watcher {
     fn listen(&self) -> Later<'_, ()>;
     fn session(&self) -> Box<dyn Follows>;
+    fn results(&self) -> Arc<dyn Results>;
 }
 
 struct Keeping<S: Shards + Send> {
@@ -118,6 +126,10 @@ impl<S: Shards + Send + 'static> Keeps for Keeping<S> {
 
     fn session(&self) -> Box<dyn Follows> {
         Box::new(Session::<S, Reader, Name>::new(Arc::clone(&self.keeper)))
+    }
+
+    fn results(&self) -> Arc<dyn Results> {
+        Arc::new(Worked::new(Arc::clone(&self.keeper)))
     }
 }
 

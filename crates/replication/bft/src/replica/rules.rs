@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use oleaph_crypto::Principal;
 use oleaph_storage::{
-    Abort, Barred, Call, Collect, Command, Deadline, FieldedState, Hand, Outcome, Span,
+    Abort, Barred, Call, Collect, Command, Deadline, FieldedState, Hand, Outcome, Part, Span,
 };
 
 pub(crate) use self::credence::Credence;
@@ -385,7 +385,7 @@ impl Wanted {
 /// What is installed is for the shard's controllers to change, the answer
 /// to an outcall is not one writer's to give, and the shard has no word
 /// but the writer's that an app wrote a part of a transaction: all are
-/// refused. Decisions on transactions across shards are forgotten only once
+/// refused, but for a part that changes nothing. Decisions on transactions across shards are forgotten only once
 /// they were kept [`DECISIONS_KEPT`] long. Only a step `passing` lets hands
 /// keys to another shard or takes them; sweeping what a handover left
 /// changes nothing a read sees, and is always let.
@@ -406,8 +406,8 @@ fn ordinary(
         | Command::Hand(Hand::Sweep)
         | Command::Tick => return Ok(command),
         Command::Hand(_) => UNRECORDED,
-        Command::Prepare(prepare) if prepare.part().writer().is_none() => return Ok(command),
-        Command::Whole(whole) if whole.prepare().part().writer().is_none() => return Ok(command),
+        Command::Prepare(prepare) if is_own(prepare.part()) => return Ok(command),
+        Command::Whole(whole) if is_own(whole.prepare().part()) => return Ok(command),
         Command::Prepare(_) | Command::Whole(_) => "a writer may not write as an app",
         Command::Collect(Collect::Fence(horizon) | Collect::Forget(horizon)) => {
             if horizon.after(DECISIONS_KEPT) <= now {
@@ -422,6 +422,13 @@ fn ordinary(
         }
     };
     Err(Disallowed::new(refused))
+}
+
+/// Whether any writer may have the shard prepare `part`: one of no app, or one
+/// that an app is said to have only read. Nothing comes of that but that the
+/// shard looks whether the app is still of that version and may read it.
+fn is_own(part: &Part) -> bool {
+    part.writer().is_none() || part.only_reads()
 }
 
 /// Alike when both read commands as their own, or by the same rules.
@@ -547,6 +554,11 @@ mod tests {
         assert_eq!(refusal(&prepare(own.clone()), Deadline::ZERO), "");
         let app = own.by("shop".parse().unwrap(), Digest::component(b"shop"));
         assert!(refusal(&prepare(app), Deadline::ZERO).contains("as an app"));
+        let mut reads = Draft::new(Version::new(1));
+        reads.note_read(b"app/shop/a");
+        let read = reads.into_part(SpaceId::DEFAULT);
+        let by_app = read.by("shop".parse().unwrap(), Digest::component(b"shop"));
+        assert_eq!(refusal(&prepare(by_app), Deadline::ZERO), "", "it read");
     }
 
     #[test]
@@ -616,7 +628,10 @@ mod tests {
         };
         let part = || Draft::new(Version::ZERO).into_part(SpaceId::DEFAULT);
         assert_eq!(refusal(&whole(part()), Deadline::ZERO), "");
-        let theirs = part().by("shop".parse().unwrap(), Digest::component(b"shop"));
+        let mut draft = Draft::new(Version::ZERO);
+        draft.put("app/shop/a", "1");
+        let theirs = draft.into_part(SpaceId::DEFAULT);
+        let theirs = theirs.by("shop".parse().unwrap(), Digest::component(b"shop"));
         let refused = refusal(&whole(theirs), Deadline::ZERO);
         assert!(refused.contains("as an app"), "{refused}");
     }

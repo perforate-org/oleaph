@@ -33,7 +33,7 @@ fn with(name: &str, data: &[u8]) -> Vec<u8> {
 }
 
 /// The app, carrying the engine.
-fn app() -> Vec<u8> {
+pub(super) fn app() -> Vec<u8> {
     with("oleaph:gql", ASKED)
 }
 
@@ -160,7 +160,9 @@ fn the_engine_an_app_carries_is_within_its_spaces_sizes() {
         let sizes: Sizes = most(code).parse().unwrap();
         admit::weigh(body, &sizes).is_ok()
     };
-    let least = (0..ASKED.len()).find(|code| within(ASKING, *code)).unwrap();
+    let least = (0..ASKING.len())
+        .find(|code| within(ASKING, *code))
+        .unwrap();
     assert!(
         within(&with("else", ASKED), least),
         "none of what else it holds"

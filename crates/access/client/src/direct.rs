@@ -15,27 +15,31 @@
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::iter;
+use std::sync::Arc;
 use std::time::Duration;
 
 use lara_graph::NodeLabel;
 use oleaph_consensus::GivenUp;
 use oleaph_graph::{
-    Answer as GraphAnswer, Applied as GraphApplied, Ask, Change, EdgeIntents, Finding,
-    GlobalVertexId, Opening, Refusal,
+    Answer as GraphAnswer, Applied as GraphApplied, Ask, Change, EdgeIntents, GlobalVertexId,
+    Opening, Refusal,
 };
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Failure, Finished, Hit,
-    Interpreted, KeyValue, KvOp, Metered, Op, Order, Outcome, Parcel, Quota, Reads, Script, Shown,
-    Span, Version, Window, WriteBatch,
+    Interpreted, KeyValue, KvOp, Metered, Op, Order, Outcome, Parcel, Quota, Reads, Script,
+    Settling, Shown, Span, Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
 use self::fast::{Finishing, Sent};
 pub use self::held::{Audited, Seats, Stake};
 use self::newest::{Lasting, Newest, fitting, unfit, whole};
-use self::outcome::{called, committed, graphed, ran};
+use self::outcome::{
+    answer_to, called, committed, graphed, misrouted, outrun, overlaps, ran, spans, strays,
+};
 use self::removing::{Heard, Removing};
 pub use self::snapshot::{Moment, Snapshot};
 pub use self::watched::Watched;
@@ -48,6 +52,7 @@ use crate::remote::{
     Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, is_told,
 };
 use crate::shards::pauses::pauses;
+use crate::shards::results::{Results, Work};
 use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
 
@@ -105,11 +110,18 @@ impl Page {
     }
 }
 
+/// How often a call across shards is run on results that are kept, before it
+/// works them all out itself: one that another write came before each time.
+const WITH_RESULTS: usize = 2;
+
 /// The client as the issuer of commands that each touch one shard.
 #[derive(Debug)]
 pub struct Direct<'shards, S> {
     shards: &'shards S,
     quota: Quota,
+    /// Where the results are kept of the calls that more than one shard's data
+    /// go into, if anywhere.
+    results: Option<&'shards Arc<dyn Results>>,
 }
 
 impl<S> Clone for Direct<'_, S> {
@@ -127,7 +139,15 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         Self {
             shards,
             quota: Quota::MOST,
+            results: None,
         }
+    }
+
+    /// The same, where a call of an app that only reads, and reads more than one
+    /// shard, finds in `results` the results that are kept for other calls.
+    #[must_use]
+    pub const fn keeping(self, results: Option<&'shards Arc<dyn Results>>) -> Self {
+        Self { results, ..self }
     }
 
     /// The same, where a read of keys, sets or lists, or the answers of a
@@ -1472,6 +1492,26 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
+    /// Works out the result of `work`: it, and the fuel that took; `None` when
+    /// there is none that others may have too, or something else was in the way.
+    ///
+    /// It commits as any call does that only reads, so the shards find out
+    /// whether the app may read what it did.
+    pub async fn draw(self, work: &Work) -> Option<(Arc<[u8]>, u64)> {
+        let coordinator = Coordinator::new(self.shards);
+        let asked = (work.call(), Settling::default());
+        let here = ahead::Place::Here(Box::new(work.kept().clone()), None);
+        let ran = ahead::run(coordinator, work.space(), asked, here).await;
+        let Ok(Ok((came, Ending::Out(Transacted::Committed(_))))) = ran else {
+            return None;
+        };
+        let burned = came.burned();
+        let Interpreted::Replied(result) = came.into_reply() else {
+            return None;
+        };
+        Some((result.into(), burned))
+    }
+
     /// Runs `call` of an app, whose keys lie on more than one shard, ahead in a
     /// transaction across them, and commits what it wrote: what it
     /// replied. A transaction that a write to a key it read came before
@@ -1514,9 +1554,12 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
         let mut settling = self.shards.settling(None);
         let mut pauses = pauses();
+        // One whose results change all the while does without in the end.
+        let mut results = iter::repeat_n(self.results, WITH_RESULTS);
         loop {
             let coordinator = Coordinator::new(self.shards);
-            let ran = ahead::run(coordinator, space, (call, settling), kept).await;
+            let place = self.place((space, call), kept, results.next().flatten())?;
+            let ran = ahead::run(coordinator, space, (call, settling), place).await;
             let error = match ran {
                 Ok(Ok((ran, Ending::Out(Transacted::Committed(_))))) => return Ok(ran),
                 Ok(Ok((_, Ending::Out(Transacted::Aborted)))) => Error::Contended,
@@ -1556,6 +1599,30 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             self.shards.pause(pause).await;
         }
+    }
+
+    /// Where `call` of `space` runs ahead, with the version of its app that
+    /// `kept` tells, if `results` keeps those that it may find.
+    ///
+    /// Only crash fault tolerant shards take this client's word for what a call
+    /// writes. One that only reads runs here on others too, if that is where
+    /// results are kept and this client has what runs it: they look whether all
+    /// that it read stands still, as they do for any transaction.
+    fn place(
+        self,
+        (space, call): (SpaceId, &oleaph_storage::Call),
+        kept: impl Fn() -> Result<oleaph_storage::Kept, Error>,
+        results: Option<&'shards Arc<dyn Results>>,
+    ) -> Result<ahead::Place<'shards>, Error> {
+        if self.shards.assurance(space) == Some(Assurance::Cft) {
+            return Ok(ahead::Place::Here(Box::new(kept()?), results));
+        }
+        let results = results.filter(|_| call.access() == Access::Read);
+        let here = results.and_then(|results| {
+            let kept = kept().ok().filter(|kept| kept.body().is_some())?;
+            Some(ahead::Place::Here(Box::new(kept), Some(results)))
+        });
+        Ok(here.unwrap_or(ahead::Place::Home))
     }
 
     /// What `call`, across shards, replied when it was made before, as the
@@ -1906,67 +1973,6 @@ enum Pause {
     None,
     /// It waits first.
     First,
-}
-
-/// Whether `error`, a misroute, says the keys `call` may touch lie on
-/// more than one shard: the shard it names holds `home`, but not every
-/// key the call may touch.
-fn spans(call: &oleaph_storage::Call, home: &[u8], error: &Error) -> bool {
-    matches!(error, Error::Misrouted(held) if overlaps(call, home, held))
-}
-
-/// Whether `held` holds `home`, but not every key `call` may touch.
-fn overlaps(call: &oleaph_storage::Call, home: &[u8], held: &Shard) -> bool {
-    held.keys().contains(home) && !call.fits(held.keys())
-}
-
-/// Whether `abort` says that `call` reached for a part of the graph on
-/// another shard than the one that ran it, or asked for what another is to
-/// handle, and may run across them.
-fn strays(call: &oleaph_storage::Call, abort: &Abort) -> bool {
-    *abort == Abort::Ungraphed && call.app_name().is_some()
-}
-
-/// `finding` as what `A` finds.
-///
-/// # Errors
-///
-/// [`Error::Failed`] when it answers another read than an `A`.
-fn answer_to<A: Ask>(finding: Finding) -> Result<Result<A::Found, Refusal>, Error> {
-    let another = || Error::Failed("an answer to the read".to_owned());
-    finding.map_or_else(
-        |refusal| Ok(Err(refusal)),
-        |found| A::found(found).ok_or_else(another).map(Ok),
-    )
-}
-
-/// `error`, if trying again could pass it: the shard split, and the
-/// client learned the shards afresh as it heard so.
-const fn misrouted(error: Error) -> Result<Error, Error> {
-    if matches!(error, Error::Misrouted(_)) {
-        Ok(error)
-    } else {
-        Err(error)
-    }
-}
-
-/// What `abort`, for which a shard refused its part of a call across
-/// shards, means once no try is left, if running the call again may pass
-/// it: something else changed what it read, or was in its way.
-fn outrun(abort: Abort) -> Result<Error, Error> {
-    match abort {
-        Abort::Conflict { .. }
-        | Abort::Unreadable(_)
-        | Abort::Unfounded(_)
-        | Abort::Reinstalled
-        | Abort::Redrawn
-        | Abort::Locked { .. }
-        | Abort::Held { .. }
-        | Abort::RolledBack(_)
-        | Abort::Fenced(_) => Ok(Error::Contended),
-        Abort::Crowded | Abort::Starting => Ok(Error::Refused(abort)),
-        Abort::Unlisted(_) | _ => Err(Error::Refused(abort)),
-    }
 }
 
 mod basis;

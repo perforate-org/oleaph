@@ -210,6 +210,29 @@ impl Call {
         Self::own(app, Duty::Change, vec![format.to_string().into_bytes()])
     }
 
+    /// The call that works out the result for `question`, which this call of an
+    /// app asks for, so that others may find it too: of the same version of the
+    /// app, and of no one in particular. It reads the same keys, and only reads.
+    /// `None` for a call of no app.
+    #[must_use]
+    pub fn working_out(&self, question: Vec<u8>) -> Option<Self> {
+        let app = self.app_name()?.clone();
+        let beyond = Beyond {
+            within: self.place().cloned(),
+            shared: self.shared().to_vec(),
+            from: self.sender(),
+            ..Beyond::default()
+        };
+        let mut call = Self {
+            callee: Callee::Own(Duty::Result),
+            beyond: Some(Box::new(beyond)),
+            ..Self::of(Target::App(app), self.keys.clone(), vec![question])
+        };
+        call.trim();
+        call.reach = call.reached();
+        Some(call.with_access(Access::Read))
+    }
+
     /// The call of what `duty` says of the app `app`.
     fn own(app: AppName, duty: Duty, args: Vec<Vec<u8>>) -> Self {
         let mut call = Self {
@@ -793,6 +816,22 @@ impl Call {
         self
     }
 
+    /// The call as part of it sees it that only reads, whatever the rest may do:
+    /// it reaches the same keys, and is given nothing.
+    #[must_use]
+    pub fn reading(&self) -> Self {
+        Self {
+            target: self.target.clone(),
+            keys: self.keys.clone(),
+            beyond: self.beyond.clone(),
+            args: Vec::new(),
+            body: None,
+            callee: self.callee.clone(),
+            access: Access::Read,
+            reach: self.reach.clone(),
+        }
+    }
+
     /// Whether it may write.
     #[must_use]
     pub const fn access(&self) -> Access {
@@ -993,6 +1032,7 @@ impl Call {
             let trigger = match duty {
                 Duty::Setup => Trigger::Setup,
                 Duty::Rewriting | Duty::Change => Trigger::Migration,
+                Duty::Result => Trigger::Procedure,
             };
             return (trigger, String::new());
         }
@@ -1030,6 +1070,15 @@ impl Call {
         };
         let name = String::from_utf8_lossy(self.procedure_name()?);
         pauses.until((method.as_str(), &name), now)
+    }
+
+    /// The call as it is written down, which tells it from every other: `None`
+    /// when it is too large for that.
+    #[must_use]
+    pub fn told(&self) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        self.encode(&mut out).ok()?;
+        Some(out)
     }
 
     /// What the call and the moment `now` that it runs at draw: whoever runs
@@ -1283,6 +1332,20 @@ pub enum Duty {
     /// What a change of the format does once: the one argument is the number
     /// of the change.
     Change,
+    /// Work out a result that may be kept for other calls: the one argument is
+    /// the question that asks for it. It is no shard's to have done, but a
+    /// node's, for a call that reads several shards.
+    Result,
+}
+
+impl Duty {
+    /// What the call of it comes to for an app that does nothing for it.
+    pub(crate) fn undone(self) -> Interpreted {
+        match self {
+            Self::Setup | Self::Rewriting | Self::Change => Interpreted::Replied(Vec::new()),
+            Self::Result => Interpreted::Failed(b"ERR the app works out no results".to_vec()),
+        }
+    }
 }
 
 /// The language of a call's body: each has its own [`Interpret`](crate::Interpret).
@@ -1423,8 +1486,10 @@ fn tells(caller: &Caller, headers: &[Header], body: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{CONNECTION_ID, CONNECTION_MESSAGE, connection_of};
-    use crate::{Call, Caller, Incoming, Method};
+    use crate::{Call, Caller, Incoming, Method, Prefix};
+    use oleaph_codec::Reader;
     use oleaph_crypto::Principal;
+    use oleaph_turns::Sender;
 
     fn principal(name: &[u8]) -> Principal {
         Principal::from_bytes(name).unwrap()
@@ -1487,5 +1552,36 @@ mod tests {
         assert!(told(Caller::Anonymous, other, b""), "another header");
         let call = Call::app("shop".parse().unwrap(), b"buy".to_vec(), vec![], vec![]);
         assert!(call.is_its_to_tell(), "no handler's");
+    }
+
+    #[test]
+    fn a_result_is_worked_out_where_the_call_for_it_is_but_for_no_one() {
+        let app: crate::AppName = "shop".parse().unwrap();
+        let asks = |caller, name: &str| {
+            Call::app(app.clone(), name.into(), vec![b"a".to_vec()], vec![])
+                .with_shared(vec![b"all/".to_vec()])
+                .within(Prefix::new("area/"))
+                .sent_from(Some(Sender::at("there")))
+                .by(caller)
+        };
+        let ann = asks(Caller::Principal(principal(b"ann")), "buy");
+        let works = ann.working_out(b"top".to_vec()).unwrap();
+        assert_eq!(works.place(), ann.place());
+        assert_eq!(works.shared(), [b"area/all/"]);
+        assert_eq!(works.sender(), ann.sender());
+        assert!(ann.spans().eq(works.spans()), "{works:?}");
+        assert_eq!(works.args(), [b"top"]);
+        assert_eq!(works.caller(), Caller::Anonymous);
+        let other = asks(Caller::Anonymous, "sell").working_out(b"top".to_vec());
+        assert_eq!(Some(works), other, "whoever asks");
+    }
+
+    #[test]
+    fn a_call_is_told_as_it_is_written() {
+        let call = Call::app("shop".parse().unwrap(), b"buy".to_vec(), vec![], vec![]);
+        let told = call.told().unwrap();
+        let mut reader = Reader::new(&told);
+        assert_eq!(Call::decode(&mut reader), Ok(call));
+        assert_eq!(reader.finish(), Ok(()));
     }
 }
