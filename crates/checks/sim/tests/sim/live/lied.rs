@@ -100,7 +100,9 @@ fn run(seed: u64) -> (Lie, usize) {
 //# show you a value that nobody wrote
 #[test]
 fn no_member_that_lies_shows_in_an_answer() {
-    let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();
+    // 78: whoever gave up on a member that was silent, and asked again, was told
+    // nothing more.
+    let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[78]).unwrap();
     let runs = each_seed(&seeds, run).unwrap();
     assert!(runs.iter().all(|(_, told)| *told > 5), "{runs:?}");
 }

@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 use pyo3::exceptions::PyOSError;
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 use pyo3::{IntoPyObjectExt as _, intern};
 
 use oleaph_driver::GivenKey;
@@ -23,20 +24,22 @@ type Future<'py> = PyResult<Bound<'py, PyAny>>;
 
 /// Joins the cluster at `url`.
 ///
-/// It is joined as the client that holds `key`, or the secret in `key_dir`,
-/// believing the charters in the files `charters`.
+/// It is joined as the client that holds a key, or the secret in a directory,
+/// believing the charters in the files `charters`, with room for `cache` bytes
+/// of copies.
 #[pyfunction]
 pub fn connect(
     py: Python<'_>,
     url: Option<String>,
-    key: Option<String>,
-    key_dir: Option<PathBuf>,
+    holding: (Option<String>, Option<PathBuf>),
     charters: Vec<PathBuf>,
+    cache: Option<usize>,
 ) -> Future<'_> {
     let asyncio = py.import(intern!(py, "asyncio"))?;
     let event_loop = asyncio.call_method0(intern!(py, "get_running_loop"))?;
     let answers = Answers::on(event_loop.unbind()).map_err(PyOSError::new_err)?;
-    let work = oleaph_driver::Cluster::join(url, GivenKey::new(key, key_dir), charters);
+    let (key, key_dir) = holding;
+    let work = oleaph_driver::Cluster::join(url, GivenKey::new(key, key_dir), charters, cache);
     answers.clone().answer(py, work, |py, joined| {
         answers.hold(py)?;
         Cluster { joined, answers }.into_py_any(py)
@@ -131,6 +134,18 @@ impl Space {
         self.answers.bytes(py, self.here.get_many(keys))
     }
 
+    /// The same, if a copy that is good is kept of each.
+    #[must_use]
+    pub fn copies<'py>(&self, py: Python<'py>, keys: &[u8]) -> Option<Bound<'py, PyBytes>> {
+        let copies = self.here.copies(keys)?;
+        Some(PyBytes::new(py, &copies))
+    }
+
+    /// The same, by the copies that are good.
+    pub fn cached<'py>(&self, py: Python<'py>, keys: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.here.cached(keys))
+    }
+
     /// The entries the window of the frame `asked` asks for.
     pub fn range<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
         self.answers.long(py, |stop| self.here.range(asked, stop))
@@ -153,6 +168,15 @@ impl Space {
     pub fn graph(&self) -> Graph {
         Graph {
             graph: oleaph_driver::Graph::new(self.here.clone()),
+            answers: self.answers.clone(),
+        }
+    }
+
+    /// Questions to follow: none yet.
+    #[must_use]
+    pub fn live(&self) -> Live {
+        Live {
+            live: oleaph_driver::Live::new(&self.here),
             answers: self.answers.clone(),
         }
     }
@@ -234,9 +258,27 @@ impl Graph {
         })
     }
 
+    /// Questions to follow: none yet.
+    #[must_use]
+    pub fn live(&self) -> Live {
+        Live {
+            live: oleaph_driver::Live::new(self.graph.space()),
+            answers: self.answers.clone(),
+        }
+    }
+
     /// What the statement of the frame `asked` comes to.
     pub fn query<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
         self.answers.long(py, |stop| self.graph.query(asked, stop))
+    }
+
+    /// The rows of what the statement of the frame `asked` finds.
+    #[must_use]
+    pub fn stream(&self, asked: &[u8]) -> Rows {
+        Rows {
+            rows: self.graph.stream(asked),
+            answers: self.answers.clone(),
+        }
     }
 
     /// The graph as it is now, for reads that agree with each other.
@@ -246,6 +288,57 @@ impl Graph {
             then: then.map_err(|failure| raised(py, &failure))?,
             answers: self.answers.clone(),
         })
+    }
+}
+
+/// Some questions whose answers are told again when they change: each call is
+/// as `oleaph_driver::Live` says.
+#[pyclass(frozen, module = "oleaph._native")]
+#[derive(Debug)]
+pub struct Live {
+    live: oleaph_driver::Live,
+    answers: Answers,
+}
+
+#[pymethods]
+impl Live {
+    /// Asks what the keys of the frame `keys` hold in `space`, too.
+    pub fn get_many(&self, py: Python<'_>, space: &Space, keys: &[u8]) -> PyResult<()> {
+        let asked = self.live.get_many(&space.here, keys);
+        asked.map_err(|failure| raised(py, &failure))
+    }
+
+    /// Asks for the entries of the window of the frame `asked` in `space`, too.
+    pub fn range(&self, py: Python<'_>, space: &Space, asked: &[u8]) -> PyResult<()> {
+        let asked = self.live.range(&space.here, asked);
+        asked.map_err(|failure| raised(py, &failure))
+    }
+
+    /// Asks what the statement of the frame `asked` finds in `graph`, too.
+    pub fn query(&self, py: Python<'_>, graph: &Graph, asked: &[u8]) -> PyResult<()> {
+        let asked = self.live.query(&graph.graph, asked);
+        asked.map_err(|failure| raised(py, &failure))
+    }
+
+    /// Those answers that are others than were told before, once there are any.
+    pub fn next<'py>(&self, py: Python<'py>) -> Future<'py> {
+        self.answers.long(py, |stop| self.live.next(stop))
+    }
+}
+
+/// The rows of an answer: each call is as `oleaph_driver::Rows` says.
+#[pyclass(frozen, module = "oleaph._native")]
+#[derive(Debug)]
+pub struct Rows {
+    rows: oleaph_driver::Rows,
+    answers: Answers,
+}
+
+#[pymethods]
+impl Rows {
+    /// The next page as a frame, or nothing after the last.
+    pub fn next<'py>(&self, py: Python<'py>) -> Future<'py> {
+        self.answers.long(py, |stop| self.rows.next(stop))
     }
 }
 

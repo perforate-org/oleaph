@@ -62,20 +62,31 @@ impl Holding {
     }
 }
 
+/// What else a client joins a cluster with.
+#[napi(object, object_to_js = false)]
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct Joining {
+    /// The files of the charters it believes.
+    pub charters: Vec<String>,
+    /// How many bytes of copies there is room for.
+    pub cache: Option<u32>,
+}
+
 /// Joins the cluster at `url`, whose calls hand their answers to `take`, as the
-/// client that goes by the key of `holding`, believing the charters in the
-/// files `charters`.
+/// client that goes by the key of `holding`.
 #[napi]
 pub fn connect<'env>(
     env: &'env Env,
     url: Option<String>,
     holding: Holding,
-    charters: Vec<String>,
+    joining: Joining,
     take: Function<'env, Buffer, ()>,
 ) -> napi::Result<PromiseRaw<'env, Cluster>> {
     let answers = Answers::to(&take)?;
-    let charters = charters.into_iter().map(PathBuf::from).collect();
-    let work = oleaph_driver::Cluster::join(url, holding.given(), charters);
+    let charters = joining.charters.into_iter().map(PathBuf::from).collect();
+    let cache = joining.cache.and_then(|bytes| usize::try_from(bytes).ok());
+    let work = oleaph_driver::Cluster::join(url, holding.given(), charters, cache);
     promise(env, work, |joined| Cluster { joined, answers })
 }
 
@@ -189,6 +200,19 @@ impl Space {
         self.answers.answer(id, self.here.get_many(keys));
     }
 
+    /// The same, if a copy that is good is kept of each.
+    #[napi]
+    #[must_use]
+    pub fn copies(&self, keys: &[u8]) -> Option<Buffer> {
+        self.here.copies(keys).map(Buffer::from)
+    }
+
+    /// The same, by the copies that are good.
+    #[napi]
+    pub fn cached(&self, id: u32, keys: &[u8]) {
+        self.answers.answer(id, self.here.cached(keys));
+    }
+
     /// The entries the window of the frame `asked` asks for.
     #[napi]
     pub fn range(&self, id: u32, asked: &[u8]) {
@@ -216,6 +240,16 @@ impl Space {
     pub fn graph(&self) -> Graph {
         Graph {
             graph: oleaph_driver::Graph::new(self.here.clone()),
+            answers: self.answers.clone(),
+        }
+    }
+
+    /// Questions to follow: none yet.
+    #[napi]
+    #[must_use]
+    pub fn live(&self) -> Live {
+        Live {
+            live: oleaph_driver::Live::new(&self.here),
             answers: self.answers.clone(),
         }
     }
@@ -304,11 +338,31 @@ impl Graph {
         })
     }
 
+    /// Questions to follow: none yet.
+    #[napi]
+    #[must_use]
+    pub fn live(&self) -> Live {
+        Live {
+            live: oleaph_driver::Live::new(self.graph.space()),
+            answers: self.answers.clone(),
+        }
+    }
+
     /// What the statement of the frame `asked` comes to.
     #[napi]
     pub fn query(&self, id: u32, asked: &[u8]) {
         let stop = self.answers.stop_of(id);
         self.answers.answer(id, self.graph.query(asked, stop));
+    }
+
+    /// The rows of what the statement of the frame `asked` finds.
+    #[napi]
+    #[must_use]
+    pub fn stream(&self, asked: &[u8]) -> Rows {
+        Rows {
+            rows: self.graph.stream(asked),
+            answers: self.answers.clone(),
+        }
     }
 
     /// The graph as it is now, for reads that agree with each other.
@@ -319,6 +373,76 @@ impl Graph {
             then: then.map_err(|failure| thrown(&failure, env))?,
             answers: self.answers.clone(),
         })
+    }
+}
+
+/// Some questions whose answers are told again when they change: each call is
+/// as `oleaph_driver::Live` says.
+#[napi]
+#[derive(Debug)]
+pub struct Live {
+    live: oleaph_driver::Live,
+    answers: Answers,
+}
+
+#[napi]
+impl Live {
+    /// Asks what the keys of the frame `keys` hold in `space`, too.
+    #[napi]
+    pub fn get_many(&self, env: Env, space: &Space, keys: &[u8]) -> napi::Result<()> {
+        let asked = self.live.get_many(&space.here, keys);
+        asked.map_err(|failure| thrown(&failure, env))
+    }
+
+    /// Asks for the entries of the window of the frame `asked` in `space`, too.
+    #[napi]
+    pub fn range(&self, env: Env, space: &Space, asked: &[u8]) -> napi::Result<()> {
+        let asked = self.live.range(&space.here, asked);
+        asked.map_err(|failure| thrown(&failure, env))
+    }
+
+    /// Asks what the statement of the frame `asked` finds in `graph`, too.
+    #[napi]
+    pub fn query(&self, env: Env, graph: &Graph, asked: &[u8]) -> napi::Result<()> {
+        let asked = self.live.query(&graph.graph, asked);
+        asked.map_err(|failure| thrown(&failure, env))
+    }
+
+    /// Those answers that are others than were told before, once there are any.
+    #[napi]
+    pub fn next(&self, id: u32) {
+        let stop = self.answers.stop_of(id);
+        self.answers.answer(id, self.live.next(stop));
+    }
+
+    /// Follows nothing any more.
+    #[napi]
+    pub fn close(&self) {
+        self.live.close();
+    }
+}
+
+/// The rows of an answer: each call is as `oleaph_driver::Rows` says.
+#[napi]
+#[derive(Debug)]
+pub struct Rows {
+    rows: oleaph_driver::Rows,
+    answers: Answers,
+}
+
+#[napi]
+impl Rows {
+    /// The next page as a frame, or nothing after the last.
+    #[napi]
+    pub fn next(&self, id: u32) {
+        let stop = self.answers.stop_of(id);
+        self.answers.answer(id, self.rows.next(stop));
+    }
+
+    /// Reads nothing any more.
+    #[napi]
+    pub fn close(&self) {
+        self.rows.close();
     }
 }
 

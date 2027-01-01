@@ -1,4 +1,5 @@
 import { type RangeOptions, readLimit, type TypedMap } from "@oleaph/data";
+import type { Answer } from "./frame.ts";
 import { type Reader, Writer } from "@oleaph/data/wire";
 
 /** What says whether a span has an end. */
@@ -41,4 +42,10 @@ export function* entries<K, V>(map: TypedMap<K, V>, frame: Reader): Generator<[K
   while (frame.more) {
     yield [map.readKey(frame.bytes()), map.value.fromBytes(frame.bytes())];
   }
+}
+
+/** The value of `map` that is next in `read`, or `undefined` if there is none. */
+export function value<K, V>(map: TypedMap<K, V>, read: Answer): V | undefined {
+  const held = read.held();
+  return held === undefined ? undefined : map.value.fromBytes(held);
 }

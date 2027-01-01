@@ -32,10 +32,13 @@ go run .                               # at http://localhost:3000, with an empty
 go tool oleaph-go build . app.wasm     # the app that a space installs
 ```
 
+`go run` keeps WebSockets, runs tasks and jobs, and sends requests too. Other apps and daemons are not
+there: whoever asks them is told `oleaph.ErrRefused`.
+
 It is not published yet. Until then, build it once and point your module at it:
 
 ```sh
-crates/procedures/go/build.sh          # needs Rust with the target wasm32-wasip1, and Go
+crates/procedures/go/build.sh          # needs Rust with the targets wasm32-wasip1 and wasm32-unknown-unknown, wasm-tools, and Go
 go mod edit -replace github.com/perforate-org/oleaph-go=<oleaph>/crates/procedures/go
 go get -tool github.com/perforate-org/oleaph-go/cmd/oleaph-go
 go mod tidy
@@ -70,7 +73,8 @@ Reads and writes return no `error`. The database is in the process that runs the
 go wrong is a mistake of the app, such as a write in a `GET`: that panics with an `*oleaph.Refused`.
 
 In a test, `oleaphtest.Empty(t)` begins with an empty database in memory, and
-`oleaphtest.Handler(mux)` answers as `mux` does in a space.
+`oleaphtest.Handler(mux)` answers as `mux` does in a space. `oleaphtest.Outside{HTTP: …}.Settle()`
+does what the calls have sent and set, once it is due, with the test in the place of all servers.
 
 ## Calls
 
@@ -85,7 +89,160 @@ In a test, `oleaphtest.Empty(t)` begins with an empty database in memory, and
   so the build fails if the app draws from `crypto/rand` there, and warns if a package does.
 - No goroutine outlives its call.
 
-Not there yet: procedures, timers, calls to other hosts, WebSocket, GQL and SQL.
+## Later, and every so often
+
+```go
+var remind = oleaph.NewTask("remind", func(r Reminder) { mail(r) })
+var sweeping = oleaph.Every("sweep", time.Minute, func(due time.Time) { sweep() })
+
+remind.After(time.Hour, Reminder{Of: "milk"}) // or remind.At(moment, …)
+sweeping.Start()                              // until sweeping.Stop()
+```
+
+Both are writes: a call that fails has set nothing. A task runs once and a job once in each period,
+each in a call of its own, whatever machine dies meanwhile. One that panics is not run again, and a
+job goes on with its next period. What is set outlives a new version of the app, so keep the names.
+
+## Asking others
+
+No call waits for a server: `http.Client` fails in an app. A request is sent once the call applies,
+and its answer comes in another call, to a reply that the app declares.
+
+```go
+var paid = oleaph.NewReply("paid", func(o Order, res *http.Response, err error) {
+    if errors.Is(err, oleaph.ErrTimedOut) { … }
+})
+
+req, _ := http.NewRequest("POST", "https://pay.example/charges", body)
+paid.Send(req, order) // order is handed back with the answer
+```
+
+- `paid.Send` calls [out over HTTP](../../../docs/apps.md#call-out-over-http), where the space lets
+  its apps.
+- `paid.AskDaemon("mailer", req, order)` asks the program of a
+  [daemon](../../../docs/apps.md#ask-a-daemon). `oleaph.AskDaemon("mailer", req)` needs no answer.
+- `oleaph.NewMessage` calls a procedure of another app of the space, and takes what it returns.
+
+## Procedures
+
+What other apps, `oleaph call` and assistants may call by name is declared in `main`:
+
+```go
+type StockOf struct {
+    Item string `json:"item" doc:"the item's name"`
+}
+
+oleaph.Query("stock", "How many of an item are left", func(of StockOf) (int, error) {
+    left, _ := stock.Get(of.Item)
+    return left, nil
+})
+```
+
+`Update` declares one that may write. The fields are the arguments, in their order. One that is a
+pointer may be left out. An error fails the call, whose writes then do not apply.
+
+`who, ok := oleaph.Caller()` is who [signed](../../../docs/apps.md#who-calls) the call, and
+`oleaph.CallerDaemon()` the daemon that made it.
+
+## WebSockets
+
+```go
+http.Handle("POST /room", oleaph.Sockets{
+    Open: func(s *oleaph.Socket, _ *http.Request) bool {
+        s.Subscribe("room")
+        s.Send("welcome")
+        return true
+    },
+    Text: func(_ *oleaph.Socket, message string) { oleaph.Publish("room", message) },
+})
+```
+
+The nodes keep the connections. What happens on one is a `POST` to the path that it was opened at: a
+call of its own, which may write. So what a connection needs between messages goes in a map, by
+`s.ID()`. `oleaph.Publish` reaches all who listen on a channel, on every node, from any call that
+writes. A message gets there at most once: what must not be lost is written too.
+
+## Pages that nodes keep
+
+```go
+oleaph.Cache(w, oleaph.Caching{}) // in a GET, before the page is written
+```
+
+A node serves the page again without a call of the app until anything changes that the call read.
+Give it a `MaxAge` too if it shows the time. With `Tags: []string{"item:" + id}` it is drawn anew
+only after `oleaph.Invalidate("item:" + id)`, which suits a page that reads much which it does not
+show.
+
+A node has the page drawn from a request without the visitor's cookies and headers, so none is shown
+to another visitor, and keeps none that sets a cookie.
+
+## The graph, in GQL and SQL
+
+```go
+type Person struct {
+    Name string
+    Age  *int // NULL is nil
+}
+
+people, err := oleaph.GQL[Person](
+    "MATCH (p:Person) WHERE p.age > $age RETURN p.name AS name, p.age AS age",
+    oleaph.Params{"age": 30},
+)
+names, err := oleaph.SQL[string]("SELECT name FROM person WHERE age > $1", 30)
+```
+
+The space grants the app its graph, with `read-graph` or `write-graph`. A row is a struct, whose fields
+are the columns by name, or the type of the only column. In a call that writes, a query may change the
+graph, and that applies with the call's other writes. `oleaph.ForCaller.GQL` sees only what whoever
+[signed](../../../docs/apps.md#who-calls) the call [may see](../../../docs/queries.md#permissions).
+
+Unlike the reads of a map, these return an `error`, an `*oleaph.GraphError`: whether there is an
+answer depends on the data. `errors.Is(err, oleaph.ErrAlreadyExists)` tells one from another.
+
+An app that asks the graph carries the engine that answers. It adds 13 MB, which a node keeps once
+for all such apps.
+
+## Search
+
+```go
+for _, hit := range notes.Search("green tea", 20) { … } // hit.Key, hit.Text
+```
+
+It finds passages of the values of a map, the best first, by their words and what they mean. It is for
+calls that only read, in a space that is [searchable](../../../docs/search.md).
+
+## Files
+
+```go
+var covers = oleaph.NewBucket("covers") // granted with write:objects/
+
+covers.Create()                                    // in the setup
+covers.Put("tea.png", oleaph.Upload{Body: image, ContentType: "image/png"})
+covers.Vouch(id, oleaph.Voucher{Prefix: "u/ann/", Access: oleaph.ToWrite, Until: soon})
+```
+
+A bucket is files in [Oleaph Storage](../../../docs/storage.md). A call puts and reads files of up to
+16 KiB. For larger ones it vouches for a page, which then puts or reads them itself, and
+`covers.Open(key, until)` lets anyone read one.
+
+## Setup, changes of the data, and limits
+
+`main` also says how the app is [set up](../../../docs/apps.md#set-an-app-up-once) (`oleaph.Setup`),
+what [changed in its data](../../../docs/apps.md#change-the-data-an-app-keeps) (`oleaph.Migrate`),
+and [how often each may ask it](../../../docs/apps.md#limit-how-often-each-may-ask)
+(`oleaph.LimitRequests`, `oleaph.LimitFuel`).
+
+A test writes data as an older version did, and has it migrated:
+
+```go
+oleaphtest.Before(2, func() { customers.Put("ann", Customer{Name: "Ann Lee"}) })
+oleaphtest.Migrate(t)
+```
+
+## In `go run` and `go test`
+
+Buckets are in memory, and a search finds the values that have a word of the query as it is written.
+There is no graph: a query returns an error.
 
 ## Building
 
@@ -98,6 +255,7 @@ alone is some 21 MB, and one with gin 46 MB. A space takes apps of up to
 To work on this package itself:
 
 - `build.sh` makes what `oleaph-go` carries, in `internal/build/kept`.
-- `bind.sh` writes `internal/db` anew after a change of `crates/procedures/wasm/wit/db.wit`.
+- `bind.sh` writes `internal/db` anew after a change of `crates/procedures/wasm/wit/db.wit`
+  or `wit/db-world.wit`.
 - `internal/toolchain/patches` has what is changed in Go, for the version that `internal/toolchain`
   names.

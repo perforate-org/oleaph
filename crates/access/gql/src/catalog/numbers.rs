@@ -235,6 +235,14 @@ impl Numbers {
         let _new = self.discarded.insert(number, at);
     }
 
+    /// Gives `name` another number than the one it has, which is discarded as in
+    /// [`Self::discard`].
+    pub(super) fn renew(&mut self, of: (u16, u64), name: &Name) -> Result<u16, Unnamed> {
+        self.discard(of.0, of.1);
+        let _new = self.learn(name)?;
+        self.number(name).ok_or(Unnamed::Full)
+    }
+
     /// Notes that nothing goes by `number` any more, which had been discarded
     /// `at` that version: whether it was, and had no other name since.
     pub(super) fn clear(&mut self, (number, at): (u16, u64)) -> bool {

@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/perforate-org/oleaph-go/internal/host"
+	"github.com/perforate-org/oleaph-go/internal/layout"
 	"github.com/perforate-org/oleaph-go/internal/pages"
 )
 
@@ -107,7 +108,7 @@ func (v Volume) DropBefore(page int) {
 	}
 }
 
-func (v Volume) pages() pages.Pages { return pages.Under(v.scope.keys(aVolume)) }
+func (v Volume) pages() pages.Pages { return pages.Under(v.scope.keys(layout.AVolume)) }
 
 // An extent is the pages that a volume has: from first up to end.
 type extent struct{ first, end uint32 }

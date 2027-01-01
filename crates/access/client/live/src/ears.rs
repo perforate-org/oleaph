@@ -37,7 +37,7 @@ const IDLE: Duration = Duration::from_secs(10);
 /// How far a member may be behind. It counts as one that does not answer once it
 /// is further, so an answer stands for 20 seconds at most without it: as long
 /// as one that nobody follows may be old.
-const BEHIND: Duration = Duration::from_secs(15);
+pub(crate) const BEHIND: Duration = Duration::from_secs(15);
 
 /// How long to wait before one that did not answer is asked again.
 const PAUSE: Duration = Duration::from_millis(100);

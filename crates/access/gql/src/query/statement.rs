@@ -19,7 +19,7 @@ use crate::catalog::name::Name;
 use crate::catalog::permit::sub_graph::SubGraph;
 use crate::parsed::Parsed;
 use crate::parsed::text::Text;
-use crate::query::answer::Answer;
+use crate::query::answer::Outcome;
 
 /// A query and its parameters.
 ///
@@ -227,17 +227,18 @@ impl Statement {
     ///
     /// Those of `ask`, and [`Missing`] when nothing was changed as a node is
     /// not there: the one to change, or either end of the edge to add.
-    pub async fn answered<'s, F, E>(
+    pub async fn answered<'s, F, T, E>(
         &'s self,
         ask: impl FnOnce(Option<&'s SubGraph>, Text, &'s BTreeMap<String, Value>) -> F + Send,
-    ) -> Result<Answer, E>
+    ) -> Result<T, E>
     where
-        F: Future<Output = Result<Answer, E>> + Send,
+        F: Future<Output = Result<T, E>> + Send,
+        T: Outcome,
         E: From<Missing>,
     {
         let answer = ask(self.within.as_ref(), self.text.clone(), &self.parameters);
         let answer = answer.await?;
-        if self.none == Nothing::Gone && answer.is_none() {
+        if self.none == Nothing::Gone && answer.is_nothing() {
             Err(Missing.into())
         } else {
             Ok(answer)

@@ -11,7 +11,6 @@ use crate::catalog::Catalog;
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
 use crate::catalog::source::Source;
-use crate::catalog::table::comment::Subject;
 use crate::catalog::table::rows::Owner;
 use crate::catalog::table::sequence::{Resume, Sequence};
 use crate::catalog::table::{Tables, Undeclared};
@@ -67,8 +66,7 @@ impl Recounting {
         }
         let by = (self.steps, held.version().saturating_add(1));
         let tables = |tables: &_| by_itself(tables, (&self.name, self.kind.as_ref()), by);
-        let it = &Subject::Sequence(self.name.clone());
-        held.turned([it, it], tables, |indexes| Ok(indexes.clone()))
+        held.turned(tables, |indexes| Ok(indexes.clone()))
     }
 
     /// What is to be kept of the second of two sequences, where this was `kept` of the
