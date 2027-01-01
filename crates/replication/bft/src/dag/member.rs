@@ -93,6 +93,9 @@ const BLOCKS: &str = "blocks";
 /// Where it keeps the states of its ledger.
 const STATES: &str = "states";
 
+/// Where in its directory it keeps what each version changed.
+const CHANGES: &str = "changes";
+
 /// Where it keeps how the epochs it sat in began.
 const ERAS: &str = "eras";
 

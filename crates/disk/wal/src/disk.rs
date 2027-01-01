@@ -21,9 +21,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::apart::{Apart, Closing};
+use self::apart::{Apart, Closing};
 use crate::at::At as _;
 
+pub(crate) mod apart;
 #[cfg(feature = "power-loss")]
 pub mod power_loss;
 mod scratch;

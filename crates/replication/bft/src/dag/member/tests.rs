@@ -39,6 +39,7 @@ use oleaph_codec::Reader;
 use oleaph_crypto::merkle::Digest;
 
 mod change;
+mod changes;
 mod presence;
 mod record;
 mod settle;

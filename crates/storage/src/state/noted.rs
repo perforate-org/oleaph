@@ -13,6 +13,7 @@ use super::Versions;
 use crate::across::{Deadline, TxnId};
 use crate::command::app::AppName;
 use crate::command::script::asked::Published;
+use crate::lifetime::Stored;
 use crate::span::Span;
 use crate::version::Version;
 
@@ -35,6 +36,9 @@ pub enum Noted<'key> {
     /// value. Its older versions, which a read may still see, are not
     /// counted.
     Took(&'key [u8], u64, u64),
+    /// What this version wrote under this key: the value and how long it lives,
+    /// or none where it removed it.
+    Put(Version, &'key [u8], Option<Stored<'key>>),
     /// Every key of this span: the shard gave it to another, or took it
     /// from one. Their versions stay as they are.
     Handed(&'key Span),

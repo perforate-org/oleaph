@@ -14,7 +14,7 @@ use super::permits::Labels;
 use super::wrote::{Fate, Origin, Touched, Wrote};
 use super::{is_seen, shows};
 use crate::catalog::Catalog;
-use crate::catalog::by::By;
+use crate::catalog::index::by::By;
 use crate::catalog::permit::visible::Visible;
 use crate::catalog::source::Clause;
 use crate::catalog::table::reference::{Action, Reference};

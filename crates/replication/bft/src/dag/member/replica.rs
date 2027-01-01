@@ -15,7 +15,8 @@ use std::time::{Duration, SystemTime};
 use futures_channel::oneshot;
 use oleaph_changes::History;
 use oleaph_consensus::{
-    Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Watched,
+    Duty, Error, FastPath, Members, NodeId, Peer, Reads, Recorded, Replicated, Result, Route,
+    Watched,
 };
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey, VerifyingKey};
 use oleaph_graph::Swap;
@@ -32,6 +33,7 @@ use oleaph_watches::Watches;
 use parking_lot::{Mutex, MutexGuard, RwLock};
 
 use self::desk::Desk;
+use self::failures::{failed, misrouted, refused, untaken, unwritten};
 pub use self::foreseen::Foreseen;
 use self::foreseen::Sighted;
 use self::foresight::Foresight;
@@ -153,37 +155,6 @@ pub trait Host: Send + Sync {
     fn now(&self) -> Time {
         Time::of(SystemTime::now())
     }
-}
-
-/// The failure a rejection is.
-fn refused(rejection: Rejection) -> Error {
-    Error::Failed(rejection.to_string().into())
-}
-
-/// The failure an order that does not encode is.
-fn unwritten(error: io::Error) -> Error {
-    Error::Failed(error.into())
-}
-
-/// The failure an order of what a registry says is that the ledger did not
-/// take, as it `settled`.
-fn untaken(settled: &Settled) -> Error {
-    let why = if let Settled::Unlisted(unlisted) = settled {
-        unlisted.to_string()
-    } else {
-        format!("the order settled as {settled:?}")
-    };
-    Error::Failed(why.into())
-}
-
-/// The failure of an order that `settled` as nothing it asked for.
-fn failed(settled: &Settled) -> Error {
-    let why = if let Settled::Disallowed(why) = settled {
-        why.to_string()
-    } else {
-        format!("the order settled as {settled:?}")
-    };
-    Error::Failed(why.into())
 }
 
 /// Whether a replica still runs.
@@ -1815,6 +1786,16 @@ fn is_news(time: Time, now: Time) -> bool {
 /// their own.
 impl<H: Host> FastPath for Replica<H> {}
 
+impl<H: Host> Recorded for Replica<H> {
+    fn changed(
+        &self,
+        time: (Deadline, Deadline),
+        pledged: Deadline,
+    ) -> Result<oleaph_feed::History, oleaph_feed::Error> {
+        self.holding.changed(time, pledged)
+    }
+}
+
 /// The word of one member is not to be believed: whoever asks it asks as many
 /// more as one honest one takes.
 impl<H: Host> Watched for Replica<H> {
@@ -1927,14 +1908,8 @@ impl<H: Host> Replicated for Replica<H> {
     }
 }
 
-/// The failure of a command given for keys of `shard`, another's.
-fn misrouted(shard: Shard) -> Error {
-    Error::Misrouted {
-        shard: Box::new(shard),
-    }
-}
-
 mod desk;
+mod failures;
 mod foreseen;
 mod foresight;
 mod intake;

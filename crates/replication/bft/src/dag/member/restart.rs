@@ -23,6 +23,7 @@ use std::thread;
 use std::time::Duration;
 
 use oleaph_consensus::NodeId;
+use oleaph_feed::Recorder;
 use oleaph_wal::{Error, Options, disk, loss};
 
 use super::apart::{Applier, Nobody};
@@ -31,7 +32,7 @@ use super::consents::{Consents, Posts};
 use super::eras::{Ahead, Eras, Tracks};
 use super::keyring::{Keyring, Voter};
 use super::runner::{Reached, Runner};
-use super::{Applying, BLOCKS, ERAS, Holding, Member, STATES, begins};
+use super::{Applying, BLOCKS, CHANGES, ERAS, Holding, Member, STATES, begins};
 use crate::checkpoint::Height;
 use crate::committee::Domain;
 use crate::dag::sync::{Asked, Overdue, Stash, Staying, Transfer};
@@ -243,7 +244,7 @@ impl Restart {
         let archive = Archive::new(depot, shown);
         let lending = Lending::new(archive.offered().cloned());
         let runner = Runner::new(ledger, archive, consents, config.clone());
-        let holding = Holding::new(runner);
+        let holding = Holding::new(runner, Recorder::at(dir.join(CHANGES)));
         let at_once = (Applying::AtOnce, config.node());
         let applier = Applier::new(at_once, holding.clone(), Arc::new(Nobody));
         let mut member = Member {

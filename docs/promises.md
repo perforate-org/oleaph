@@ -306,6 +306,19 @@ below are covered so far.
 | The page therefore opens on any node that runs, even when the others are gone. | Test: [`a_console_opens_while_no_shard_has_a_leader`](../crates/node/tests/console/browser.rs) |
 | Browsers sign only on `localhost` or over HTTPS. | Test: [`a_console_is_opened_where_a_browser_signs`](../crates/host/console/src/origin.rs) |
 
+## [Follow what a space changes](changes.md)
+
+| Promise | Backed by |
+| --- | --- |
+| **Nothing is missed**, though shards split, move or change their leaders. | Model: [`noneMissed`](../specs/changes/changes.qnt); Test: [`all_is_told_once_and_in_order`](../crates/access/client/trail/src/tests.rs) |
+| **The lines are in the order of their moments, and a transaction is on one line**, whichever shards it wrote to. | Model: [`noneMissed`](../specs/changes/changes.qnt); Test: [`all_is_told_once_and_in_order`](../crates/access/client/trail/src/tests.rs) |
+| **The first copy fits what follows.** It is read in parts while others go on writing. | Model: [`copyIsTrue`](../specs/changes/changes.qnt); Test: [`a_copy_made_while_others_change_the_space_comes_to_what_it_holds`](../crates/access/client/trail/src/trail/tests.rs) |
+| The first line without it says that you have all that the space held at that moment. | Test: [`whoever_follows_a_space_has_all_it_holds_and_then_what_changes`](../crates/node/tests/console/doors/changes.rs) |
+| One that lies can neither make a change up nor hide one. | Test: [`one_that_lies_neither_adds_nor_hides_a_change`](../crates/access/client/src/client/agree.rs); Test: [`a_member_that_lies_changes_nothing_of_what_a_committee_tells`](../crates/access/client/trail/src/trail/tests.rs) |
+| start again with `--from` and that moment | Test: [`whoever_follows_a_space_has_all_it_holds_and_then_what_changes`](../crates/node/tests/console/doors/changes.rs) |
+| If you were away for longer than that, `oleaph changes` says so and stops. | Test: [`what_the_leader_forgot_another_replica_tells`](../crates/access/client/trail/src/tests.rs) |
+| A space keeps nothing until you say `changes <name> kept` | Test: [`whoever_follows_a_space_has_all_it_holds_and_then_what_changes`](../crates/node/tests/console/doors/changes.rs) |
+
 ## [Running a cluster](cluster.md)
 
 | Promise | Backed by |

@@ -4,11 +4,10 @@ use std::ops::Bound;
 
 use oleaph_consensus::{Error, Replicated, Result, Transaction};
 use oleaph_shard::Shard;
-use oleaph_storage::{Command, Draft, Finished, KeyValue, Outcome, PagedError, Version};
+use oleaph_storage::{Command, Draft, Finished, KeyValue, Outcome, Version};
 
 use super::super::Holding;
-use super::misrouted;
-use crate::rejection::Fault;
+use super::failures::{misrouted, unread};
 
 /// A transaction on the state that the heights of a replica `R` made.
 #[derive(Debug)]
@@ -83,9 +82,4 @@ impl<R: Replicated> Transaction for Txn<'_, R> {
             format!("a transaction settled as {outcome:?}").into(),
         ))
     }
-}
-
-/// The failure of a read of keys the replica could not read.
-fn unread(error: PagedError) -> Error {
-    Error::Failed(Fault::from(error).into())
 }

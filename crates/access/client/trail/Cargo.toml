@@ -1,0 +1,38 @@
+[package]
+name = "oleaph-trail"
+description = "What an Oleaph DB space changes, of all its shards, transaction by transaction in the order they committed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+base64.workspace = true
+futures-util.workspace = true
+lara-graph.workspace = true
+oleaph-client.workspace = true
+oleaph-consensus.workspace = true
+oleaph-data.workspace = true
+oleaph-feed.workspace = true
+oleaph-gql = { workspace = true, features = ["json"] }
+oleaph-graph.workspace = true
+oleaph-resp.workspace = true
+oleaph-meta.workspace = true
+oleaph-shard.workspace = true
+oleaph-storage.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+oleaph-raft.workspace = true
+oleaph-sim.workspace = true
+openraft-rt-sim.workspace = true
+parking_lot.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true
