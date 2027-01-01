@@ -332,6 +332,8 @@ module levels {
     }
   }
 
+  //= docs/cluster.md#levels
+  //# It never does a command otherwise than the others.
   /// Replicas that applied as much of the log hold the same, whatever releases
   /// they are of.
   val alike: bool = Nodes.forall(n =>

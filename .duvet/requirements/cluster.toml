@@ -58,6 +58,30 @@ target = "docs/cluster.md#add-and-remove-nodes"
 quote = "The other nodes take its replicas over first, so every shard keeps three replicas throughout."
 
 [[spec]]
+target = "docs/cluster.md#stop-one-node-after-the-other"
+quote = "Of each shard that the node holds, enough other replicas keep up to go on without it."
+
+[[spec]]
+target = "docs/cluster.md#stop-one-node-after-the-other"
+quote = "The shards that it names would wait for it, as one of their other replicas is down or behind."
+
+[[spec]]
+target = "docs/cluster.md#levels"
+quote = "A day after the last node told that it knows the next level, the shards go to it."
+
+[[spec]]
+target = "docs/cluster.md#levels"
+quote = "After `level lower`, a node can go back to the release before once its disk holds the shards as they are since."
+
+[[spec]]
+target = "docs/cluster.md#levels"
+quote = "A node whose release does not know the level of a shard stops its replica there, and goes on with it once its release does."
+
+[[spec]]
+target = "docs/cluster.md#levels"
+quote = "It never does a command otherwise than the others."
+
+[[spec]]
 target = "docs/cluster.md#when-a-node-or-a-disk-fails"
 quote = "clients go on to it without waiting for the node."
 

@@ -152,7 +152,7 @@ ael.Component("vault") {
 ael.Component("release") {
     parent = ref.component("disk")
     title = "Releases"
-    statement = "Which releases go together: the one rule by which nodes talk to each other, and read what another wrote. Files name the release they are of."
+    statement = "Which releases go together: the one rule by which nodes talk to each other, and read what another wrote. Files name the release they are of. Which level, of how commands are read and what they do, a release knows, and the numbered courses by which a shard goes from one to another and back."
 }
 
 # --- State and replication --------------------------------------------------

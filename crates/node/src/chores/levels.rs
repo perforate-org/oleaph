@@ -134,6 +134,9 @@ mod tests {
         panic!("a shard never took {heading:?}");
     }
 
+    //= docs/cluster.md#levels
+    //# A day after the last node told that it knows the next level, the shards go
+    //# to it.
     #[tokio::test]
     async fn shards_go_to_the_next_level_once_every_node_knew_it_for_a_day_and_back() {
         let dir = tempfile::tempdir().unwrap();

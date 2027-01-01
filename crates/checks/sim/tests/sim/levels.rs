@@ -115,6 +115,11 @@ fn each(run: impl Fn(Run) -> std::pin::Pin<Box<dyn Future<Output = ()>>> + Sync)
     drop(runs.unwrap_or_else(|failed| std::panic::resume_unwind(failed)));
 }
 
+//= docs/cluster.md#levels
+//# After `level lower`, a node can go back to the release before once its disk
+//# holds the shards as they are since.
+//= docs/cluster.md#levels
+//# It never does a command otherwise than the others.
 #[test]
 fn a_cluster_goes_to_another_release_and_back_while_clients_write() {
     let next = Release::of(FIRST.level().next());
@@ -135,6 +140,9 @@ fn a_cluster_goes_to_another_release_and_back_while_clients_write() {
     });
 }
 
+//= docs/cluster.md#levels
+//# A node whose release does not know the level of a shard stops its replica
+//# there, and goes on with it once its release does.
 #[test]
 fn a_node_of_the_release_before_waits_and_goes_on_once_it_runs_the_next() {
     let next = Release::of(FIRST.level().next());

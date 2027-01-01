@@ -4,7 +4,8 @@ The nodes of a `cft` shard change to a new release of Oleaph one after the other
 goes on. Do replicas of two releases do each command alike, and can every node go back until the
 operator settles the new release?
 
-There is no code yet: this is the design. The model is [`levels.qnt`](levels.qnt).
+The model is [`levels.qnt`](levels.qnt). In the code, `oleaph-release` has the levels and courses, a
+replica's machine in `oleaph-raft` takes them, and the registry in `oleaph-meta` decides on them.
 
 ## How it works
 
@@ -21,6 +22,7 @@ There is no code yet: this is the design. The model is [`levels.qnt`](levels.qnt
   cannot raise a shard again that went back.
 - **Data that a level writes** the release before its own reads too. Kinds of data that the level
   brought (`Novel`) wait until the level is settled.
+- **A command of a later level than the shard's** does nothing, and whoever sent it hears so.
 - **Until it is settled** (`settle`) the registry can go back to the level before (`lower`). A node
   goes back to the release before as soon as its disk holds a state from after the entry with that
   course. What was written since stays.
