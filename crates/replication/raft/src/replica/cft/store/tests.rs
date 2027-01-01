@@ -291,9 +291,12 @@ fn lists_each_by_its_own_key(memberships: &Memberships<Test>) {
         [id(1), id(2), id(3)]
     );
     for (node, listed) in &nodes {
-        assert!(memberships.lists(*node, listed.key()), "{node} by its key");
+        assert!(
+            memberships.lists(*node, listed.key().key()),
+            "{node} by its key"
+        );
     }
-    let third = nodes[&id(3)].key();
+    let third = nodes[&id(3)].key().key();
     assert!(!memberships.lists(id(2), third), "by the key of another");
     assert!(!memberships.lists(id(4), third), "a stranger");
 }

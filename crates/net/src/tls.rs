@@ -21,7 +21,10 @@
 use std::fmt;
 use std::sync::Arc;
 
-use oleaph_crypto::{Algorithm, KeyPurpose, NodeSecret, Principal, SigningKey, VerifyingKey};
+use oleaph_crypto::{
+    Algorithm, KeyPurpose, NodeSecret, Principal, Resistance, ResistantKey, SigningKey,
+    VerifyingKey,
+};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{AlwaysResolvesClientRawPublicKeys, ResolvesClientCert};
 use rustls::crypto::{CryptoProvider, verify_tls13_signature_with_raw_key};
@@ -47,10 +50,15 @@ fn scheme(algorithm: Algorithm) -> Option<SignatureScheme> {
     algorithm.tls_scheme().map(SignatureScheme::from)
 }
 
-/// The signature schemes a replica accepts: those of every algorithm a
-/// transport key may use, which are those TLS 1.3 names.
+/// The signature schemes a replica accepts: those TLS 1.3 names of
+/// algorithms that resist a quantum computer, which alone transport keys
+/// may use.
 fn schemes() -> Vec<SignatureScheme> {
-    Algorithm::ALL.into_iter().filter_map(scheme).collect()
+    Algorithm::ALL
+        .into_iter()
+        .filter(|algorithm| algorithm.resistance() == Resistance::PostQuantum)
+        .filter_map(scheme)
+        .collect()
 }
 
 /// The cryptography every replica's TLS uses: aws-lc-rs, limited to the
@@ -92,7 +100,7 @@ impl Identity {
     }
 
     /// The public half of the key.
-    pub(crate) fn key(&self) -> Option<VerifyingKey> {
+    pub(crate) fn key(&self) -> Option<ResistantKey> {
         presented_key(self.key.cert.first()?)
     }
 
@@ -115,8 +123,8 @@ impl Identity {
     }
 
     /// The configuration for connecting to the replica that holds `expected`.
-    pub(crate) fn client(&self, expected: &VerifyingKey) -> Result<rustls::ClientConfig, Error> {
-        self.reaching(Holder::Key(expected.to_spki()))
+    pub(crate) fn client(&self, expected: &ResistantKey) -> Result<rustls::ClientConfig, Error> {
+        self.reaching(Holder::Key(expected.key().to_spki()))
     }
 
     /// The configuration for connecting to the replica whose key
@@ -143,13 +151,14 @@ impl Identity {
     }
 }
 
-/// The public key a peer presented in the handshake.
-pub(crate) fn presented_key(spki: &[u8]) -> Option<VerifyingKey> {
-    VerifyingKey::from_spki(spki)
+/// The public key a peer presented in the handshake, unless a quantum
+/// computer breaks it.
+pub(crate) fn presented_key(spki: &[u8]) -> Option<ResistantKey> {
+    ResistantKey::new(VerifyingKey::from_spki(spki)?).ok()
 }
 
 /// The transport key the peer of `connection` authenticated with.
-pub(crate) fn peer_key(connection: &quinn::Connection) -> Option<VerifyingKey> {
+pub(crate) fn peer_key(connection: &quinn::Connection) -> Option<ResistantKey> {
     let identity = connection.peer_identity()?;
     let certificates = identity.downcast::<Vec<CertificateDer<'static>>>().ok()?;
     presented_key(certificates.first()?)
@@ -164,7 +173,7 @@ fn verify_signature(
     dss: &DigitallySignedStruct,
 ) -> Result<HandshakeSignatureValid, Error> {
     let key = presented_key(spki).ok_or(CertificateError::BadEncoding)?;
-    if scheme(key.algorithm()) != Some(dss.scheme) {
+    if scheme(key.key().algorithm()) != Some(dss.scheme) {
         return Err(PeerIncompatible::NoSignatureSchemesInCommon.into());
     }
     verify_tls13_signature_with_raw_key(
@@ -277,7 +286,7 @@ impl ClientCertVerifier for Trusted {
         _now: UnixTime,
     ) -> Result<ClientCertVerified, Error> {
         presented_key(end_entity)
-            .and_then(|key| self.roster.identify(&key))
+            .and_then(|key| self.roster.identify(key.key()))
             .map(|_| ClientCertVerified::assertion())
             .ok_or_else(|| CertificateError::ApplicationVerificationFailure.into())
     }
@@ -313,7 +322,9 @@ impl ClientCertVerifier for Trusted {
 mod tests {
     use std::sync::Arc;
 
-    use oleaph_crypto::{Algorithm, KeyPurpose, NodeSecret, Principal, SigningKey, VerifyingKey};
+    use oleaph_crypto::{
+        Algorithm, KeyPurpose, NodeSecret, Principal, ResistantKey, SigningKey, VerifyingKey,
+    };
     use rustls::crypto::{CryptoProvider, SupportedKxGroup};
     use rustls::pki_types::ServerName;
     use rustls::server::AlwaysResolvesServerRawPublicKeys;
@@ -421,7 +432,7 @@ mod tests {
             done.peer_certificates()
                 .and_then(|spki| spki.first())
                 .and_then(|spki| super::presented_key(spki)),
-            Some(key.verifying_key()),
+            ResistantKey::new(key.verifying_key()).ok(),
             "the server presented its ML-DSA key"
         );
         let other = SigningKey::from_seed(Algorithm::MlDsa65, [6; 32]).verifying_key();
@@ -430,6 +441,24 @@ mod tests {
             handshake(wrong, server(&identity)).is_err(),
             "another key is refused"
         );
+    }
+
+    //= docs/architecture.md#consensus
+    //# A node takes no key of a classical algorithm for another node or a client.
+    #[test]
+    fn a_classical_key_shakes_no_hands() {
+        let own = Identity::new(&NodeSecret::from_seed([5; 32])).unwrap();
+        for algorithm in [Algorithm::Ed25519, Algorithm::EcdsaP256] {
+            let key = SigningKey::from_seed(algorithm, [5; 32]);
+            let classical = Identity::holding(&key).unwrap();
+            assert_eq!(classical.key(), None, "{algorithm}: no key of a node");
+            let holder = Holder::Key(key.verifying_key().to_spki());
+            let replica = expecting(Arc::clone(&own.provider), holder);
+            assert!(
+                handshake(replica, server(&classical)).is_err(),
+                "{algorithm}"
+            );
+        }
     }
 
     #[test]
@@ -479,12 +508,8 @@ mod tests {
     fn transport_keys_sign_with_a_scheme_replicas_accept() {
         assert_eq!(
             schemes(),
-            vec![
-                SignatureScheme::ED25519,
-                SignatureScheme::ECDSA_NISTP256_SHA256,
-                SignatureScheme::ML_DSA_65,
-            ],
-            "Ed25519, ECDSA on P-256 and ML-DSA-65, not ECDSA on secp256k1"
+            vec![SignatureScheme::ML_DSA_65],
+            "no scheme a quantum computer breaks"
         );
         let transport = scheme(KeyPurpose::Transport.algorithm()).unwrap();
         assert!(schemes().contains(&transport), "{transport:?}");

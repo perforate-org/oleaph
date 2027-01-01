@@ -9,7 +9,7 @@ use crate::bytes::len_u64;
 use crate::error::Result;
 use crate::frame::{HEADER_LEN, SyncMark};
 use crate::lsn::Lsn;
-use crate::seal::Sealing;
+use crate::seal::Protection;
 
 /// How much of a file is read at once, unless a record is longer.
 const AT_ONCE: usize = 1 << 18;
@@ -64,7 +64,7 @@ pub struct Records {
 #[derive(Debug)]
 struct Reading {
     segment: Segment,
-    sealing: Sealing,
+    protection: Protection,
     /// The next record, and where its frame starts.
     next: (Lsn, u64),
     window: Window,
@@ -73,11 +73,11 @@ struct Reading {
 impl Reading {
     /// `segment`, from the last mark before `lsn` on.
     fn of(segment: Segment, lsn: Lsn) -> Result<Self> {
-        let (file, sealing, next) = segment.open_before(lsn)?;
+        let (file, protection, next) = segment.open_before(lsn)?;
         let window = Window::of(file);
         Ok(Self {
             segment,
-            sealing,
+            protection,
             next,
             window,
         })
@@ -111,7 +111,7 @@ impl Reading {
             None
         } else {
             let whole = self.window.look(at, len)?;
-            Some(self.segment.payload(whole, lsn, at, self.sealing)?)
+            Some(self.segment.payload(whole, lsn, at, self.protection)?)
         };
         self.window.pass(len);
         self.next = (lsn.next(), at.saturating_add(len_u64(len)));

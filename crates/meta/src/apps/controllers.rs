@@ -23,7 +23,7 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
-use oleaph_crypto::VerifyingKey;
+use oleaph_crypto::{ResistantKey, VerifyingKey};
 use oleaph_shard::SpaceId;
 use oleaph_storage::Install;
 
@@ -39,7 +39,7 @@ const NONE: &str = "none";
 ///
 /// Its text form is the keys, one after another, or `none`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Controllers(Vec<VerifyingKey>);
+pub struct Controllers(Vec<ResistantKey>);
 
 impl Controllers {
     /// No one but the operator.
@@ -48,11 +48,12 @@ impl Controllers {
     /// Whether `key` is one's.
     #[must_use]
     pub fn lists(&self, key: &VerifyingKey) -> bool {
-        self.0.contains(key)
+        self.0.iter().any(|listed| listed.key() == key)
     }
 }
 
-/// The text names no controllers: a word of it is no key.
+/// The text names no controllers: a word of it is no key, or one
+/// that a quantum computer breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("not the keys of controllers")]
 #[non_exhaustive]
@@ -65,7 +66,7 @@ impl FromStr for Controllers {
         if text == NONE {
             return Ok(Self::NONE);
         }
-        let keys: Vec<VerifyingKey> = text
+        let keys: Vec<ResistantKey> = text
             .split_whitespace()
             .map(str::parse)
             .collect::<std::result::Result<_, _>>()

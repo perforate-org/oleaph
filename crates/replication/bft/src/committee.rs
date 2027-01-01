@@ -317,6 +317,11 @@ impl Committee {
         self.tolerance.quorum()
     }
 
+    /// Every member with the key it votes with, in id order.
+    pub fn seats(&self) -> impl Iterator<Item = (NodeId, &ResistantKey)> {
+        self.members.iter().map(|(node, key)| (*node, key))
+    }
+
     /// The key `node` votes with, if it is a member.
     #[must_use]
     pub fn key(&self, node: NodeId) -> Option<&VerifyingKey> {

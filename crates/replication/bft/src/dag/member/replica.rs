@@ -483,7 +483,7 @@ impl<H: Host> Replica<H> {
     /// key `key`, found as [`Replica::knows`] does.
     #[must_use]
     pub fn holder(&self, key: &VerifyingKey) -> Option<NodeId> {
-        let holds = |(node, peer): (NodeId, &Peer)| (peer.key() == key).then_some(node);
+        let holds = |(node, peer): (NodeId, &Peer)| (peer.key().key() == key).then_some(node);
         self.members.read().peers().find_map(holds)
     }
 

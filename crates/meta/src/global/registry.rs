@@ -1436,8 +1436,8 @@ pub(super) fn read_id(reader: &mut Reader<'_>) -> Result<SpaceId, DecodeError> {
 /// The members of `committee`, each with the key it votes with.
 fn seats(committee: &Committee) -> impl Iterator<Item = Pledge> + '_ {
     committee
-        .members()
-        .filter_map(|member| Some(Pledge::new(member, committee.key(member)?.clone())))
+        .seats()
+        .map(|(member, key)| Pledge::new(member, key.clone()))
 }
 
 /// The nodes `committee` seats, if it seats only recorded ones, one of each

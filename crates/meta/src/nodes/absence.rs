@@ -202,7 +202,7 @@ pub(crate) mod tests {
 
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::{NodeId, Peer};
-    use oleaph_crypto::{Algorithm, SigningKey};
+    use oleaph_crypto::NodeSecret;
     use oleaph_storage::Deadline;
     use proptest::prelude::*;
 
@@ -223,7 +223,7 @@ pub(crate) mod tests {
     }
 
     fn peer(seed: u8) -> Peer {
-        let key = SigningKey::from_seed(Algorithm::Ed25519, [seed; 32]).verifying_key();
+        let key = NodeSecret::from_seed([seed; 32]).transport_key();
         Peer::new(([10, 0, 0, seed], 7000).into(), key)
     }
 

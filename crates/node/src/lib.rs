@@ -31,7 +31,7 @@ use std::time::{Duration, SystemTime};
 
 use oleaph_allowance::Allowance;
 use oleaph_bft::{Directory as _, Listed};
-use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
+use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, ResistantKey, VerifyingKey};
 use oleaph_http::Views;
 use oleaph_logs::{Journal, Level};
 use oleaph_meta::global::Listings;
@@ -295,7 +295,7 @@ pub fn key(dir: &Path, purpose: KeyPurpose) -> io::Result<VerifyingKey> {
 ///
 /// When the keys cannot be read or written, or the node runs and has them
 /// open.
-pub fn vote(dir: &Path, seating: Seating) -> io::Result<VerifyingKey> {
+pub fn vote(dir: &Path, seating: Seating) -> io::Result<ResistantKey> {
     Votes::new(dir).next(seating)
 }
 
@@ -355,7 +355,7 @@ fn url_of(me: &Peer) -> ClusterUrl {
         ip @ (IpAddr::V4(_) | IpAddr::V6(_)) => ip,
     };
     let at = SocketAddr::new(host, addr.port());
-    ClusterUrl::of_node(Principal::of(me.key()), at.into())
+    ClusterUrl::of_node(Principal::of(me.key().key()), at.into())
 }
 
 /// The principal of the key for `purpose` of the node in `dir`, creating its
@@ -1849,8 +1849,7 @@ mod tests {
 
     #[test]
     fn clients_on_this_machine_connect_to_a_node_that_listens_everywhere() {
-        let key = oleaph_crypto::NodeSecret::from_seed([1; 32])
-            .public_key(oleaph_crypto::KeyPurpose::Transport);
+        let key = oleaph_crypto::NodeSecret::from_seed([1; 32]).transport_key();
         for (listens, at) in [
             ("0.0.0.0:7000", "127.0.0.1:7000"),
             ("[::]:7000", "[::1]:7000"),

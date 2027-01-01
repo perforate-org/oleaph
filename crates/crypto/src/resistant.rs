@@ -39,6 +39,21 @@ impl ResistantKey {
         }
     }
 
+    /// `key`, whose algorithm is known to resist a quantum computer.
+    pub(crate) const fn known(key: VerifyingKey) -> Self {
+        Self(key)
+    }
+
+    /// Reads what [`VerifyingKey::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// As [`VerifyingKey::decode`], and when the key's algorithm is
+    /// classical.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::new(VerifyingKey::decode(reader)?).map_err(|_| DecodeError::Invalid)
+    }
+
     /// The key.
     #[must_use]
     pub const fn key(&self) -> &VerifyingKey {
@@ -398,6 +413,21 @@ mod tests {
             Err(Classical(Algorithm::EcdsaSecp256k1)),
             "try_from"
         );
+    }
+
+    #[test]
+    fn a_resistant_key_reads_back_and_a_classical_one_does_not() {
+        for (algorithm, read) in [(Algorithm::MlDsa65, true), (Algorithm::Ed25519, false)] {
+            let key = key(algorithm);
+            let mut bytes = Vec::new();
+            key.encode(&mut bytes).unwrap();
+            let made = ResistantKey::decode(&mut Reader::new(&bytes));
+            if read {
+                assert_eq!(made.map(ResistantKey::into_key), Ok(key), "{algorithm}");
+            } else {
+                assert_eq!(made, Err(DecodeError::Invalid), "{algorithm}");
+            }
+        }
     }
 
     #[test]

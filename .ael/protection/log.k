@@ -7,10 +7,10 @@ import ael.ref
 
 ael.Config(ref.component("meta"), "space_protection") {
     title = "Log protection of a space"
-    statement = "How the replicas of one space protect the records of their logs: `checksummed` (a CRC-32C per record), `signed` (also a hash chain, and a signature per synced batch by the replica's composite of ML-DSA-65 and Ed25519) or `signed-ed25519` (the same, signed by the replica's Ed25519 key)."
-    description = "An operator sets it with the console command `protection <space> checksummed|signed|signed-ed25519`; the meta shard records `signed/<space>` with the signer's tag, and each node applies it to its replicas with the durability. It applies to CFT spaces only: a BFT space is always `signed`."
+    statement = "How the replicas of one space protect the records of their logs: `checksummed` (a CRC-32C per record) or `signed` (also a hash chain, and a signature per synced batch by the replica's composite of ML-DSA-65 and Ed25519)."
+    description = "An operator sets it with the console command `protection <space> checksummed|signed`; the meta shard records `signed/<space>` of a space that signs, and each node applies it to its replicas with the durability. It applies to CFT spaces only: a BFT space is always `signed`."
     set_at = "dynamic"
-    values = ["checksummed", "signed", "signed-ed25519"]
+    values = ["checksummed", "signed"]
     default = "checksummed"
 }
 
@@ -32,13 +32,13 @@ ael.Decision("cft_logs_checksummed_by_default") {
     ]
 }
 
-ael.Decision("cft_signed_logs_post_quantum_by_default") {
-    title = "A signed CFT log signs with the composite unless its space chose Ed25519"
-    statement = "A CFT replica's keyed log holds both of its WAL keys, the composite of ML-DSA-65 and Ed25519 and the Ed25519 key, and signs with the composite under `signed`, with Ed25519 under `signed-ed25519`. Every signed segment checks against either key, so the signer may change at any time."
-    rationale = "A log signed for tamper evidence should stay evidence once a quantum computer can forge Ed25519, so the default is the composite; it costs about a millisecond a synced batch against a tenth of one for Ed25519 (crates/storage/benches/commit.rs, 2026-12-15), which a space that wants signatures at Redis-class latency may choose to pay less of (decided 2026-12-15, D6 of the post-quantum keys design)."
+ael.Decision("cft_signed_logs_post_quantum") {
+    title = "A signed CFT log signs with the composite"
+    statement = "A CFT replica's keyed log holds one WAL key, the composite of ML-DSA-65 and Ed25519, and signs with it alone."
+    rationale = "A log signed for tamper evidence should stay evidence once a quantum computer can forge Ed25519, and NIST takes Ed25519 out of use after 2027. A space could choose Ed25519 alone until 2027-01-01 (`signed-ed25519`, decided 2026-12-15), as the composite costs about a millisecond a synced batch against a tenth of one (crates/storage/benches/commit.rs, 2026-12-15). That choice is gone: a space whose writes cannot wait for the signature leaves its log checksummed, the default."
     rejected_alternatives = {
-        ed25519_only = "What the WAL key was before: forgeable by a quantum computer, and nothing to choose."
-        composite_only = "No fast signed log left for a space that wants tamper evidence at low latency."
+        ed25519_only = "What the WAL key was at first: forgeable by a quantum computer."
+        ed25519_by_choice = "Faster, but evidence that is soon worth nothing, and a second key for every log to hold and check against."
     }
     governs = [
         ref.component("meta").config("space_protection"),
@@ -64,7 +64,7 @@ ael.Invariant("protection_changes_by_segment") {
 ael.Operation(ref.component("meta"), "protection") {
     title = "Protection of a space"
     statement = "The protection the replicas of a space use for their logs."
-    post = ["`signed` for a BFT space", "`signed` or `signed-ed25519` for a CFT space with a `signed/<space>` record, as it names", "`checksummed` otherwise"]
+    post = ["`signed` for a BFT space", "`signed` for a CFT space with a `signed/<space>` record", "`checksummed` otherwise"]
     preserves = [ref.invariant("bft_spaces_sign")]
 }
 

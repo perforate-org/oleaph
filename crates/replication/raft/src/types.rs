@@ -97,7 +97,7 @@ pub(crate) mod testing {
     use std::net::{Ipv4Addr, SocketAddr};
 
     use super::Peer;
-    use oleaph_crypto::{KeyPurpose, NodeSecret};
+    use oleaph_crypto::NodeSecret;
 
     /// Replica `id`'s peer: a loopback address and a key from its id.
     pub(crate) fn peer(id: u64) -> Peer {
@@ -105,7 +105,7 @@ pub(crate) mod testing {
         let seed = [u8::try_from(id).unwrap_or(u8::MAX); 32];
         Peer::new(
             SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port),
-            NodeSecret::from_seed(seed).public_key(KeyPurpose::Transport),
+            NodeSecret::from_seed(seed).transport_key(),
         )
     }
 }

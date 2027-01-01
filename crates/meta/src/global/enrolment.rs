@@ -16,7 +16,7 @@ use std::io::{self, Write};
 use oleaph_bft::{Committee, Domain, Rejection, Signatures, Vouchers};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::{DualKey, DualSignature, Principal, Signature, VerifyingKey};
+use oleaph_crypto::{DualKey, DualSignature, Principal, ResistantKey, Signature, VerifyingKey};
 
 use super::declaration::Declaration;
 use super::requirement::{Requirements, Shortfall};
@@ -143,7 +143,7 @@ impl OperatorCertificate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Node {
     id: NodeId,
-    key: VerifyingKey,
+    key: ResistantKey,
     operator: Principal,
     declared: Declaration,
 }
@@ -154,7 +154,7 @@ impl Node {
     #[must_use]
     pub const fn new(
         id: NodeId,
-        key: VerifyingKey,
+        key: ResistantKey,
         operator: Principal,
         declared: Declaration,
     ) -> Self {
@@ -180,12 +180,12 @@ impl Node {
 
     /// Whether it is enrolled under `key`.
     pub(super) fn enrolled(&self, key: &VerifyingKey) -> bool {
-        self.key == *key
+        self.key.key() == key
     }
 
     /// Whether `signature` is its own on `statement`.
     pub(super) fn signed(&self, statement: &[u8], signature: &Signature) -> bool {
-        self.key.verify(statement, signature)
+        self.key.key().verify(statement, signature)
     }
 
     /// `committee` with it seated in `leaving`'s place, under `key`, if
@@ -227,7 +227,7 @@ impl Node {
     /// the declaration.
     pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&self.id.get().to_le_bytes())?;
-        self.key.encode(out)?;
+        self.key.key().encode(out)?;
         put_bytes(out, self.operator.as_bytes())?;
         self.declared.encode(out)
     }
@@ -235,7 +235,7 @@ impl Node {
     /// Reads what [`Node::encode`] wrote.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let id = NodeId::new(reader.read()?);
-        let key = VerifyingKey::decode(reader)?;
+        let key = ResistantKey::decode(reader)?;
         let operator = Principal::from_bytes(reader.bytes()?).ok_or(DecodeError::Invalid)?;
         let declared = Declaration::decode(reader)?;
         Ok(Self::new(id, key, operator, declared))
@@ -300,13 +300,13 @@ impl NodeCertificate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pledge {
     node: NodeId,
-    key: VerifyingKey,
+    key: ResistantKey,
 }
 
 impl Pledge {
     /// Node `node` votes with `key` where it is seated next.
     #[must_use]
-    pub const fn new(node: NodeId, key: VerifyingKey) -> Self {
+    pub const fn new(node: NodeId, key: ResistantKey) -> Self {
         Self { node, key }
     }
 
@@ -319,7 +319,7 @@ impl Pledge {
     /// The key it votes with.
     #[must_use]
     pub const fn key(&self) -> &VerifyingKey {
-        &self.key
+        self.key.key()
     }
 
     /// What the node signs, with the key it is enrolled under, to pledge
@@ -335,13 +335,13 @@ impl Pledge {
     /// Writes the node, `u64`, then the key.
     pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         out.write_all(&self.node.get().to_le_bytes())?;
-        self.key.encode(out)
+        self.key.key().encode(out)
     }
 
     /// Reads what [`Pledge::encode`] wrote.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let node = NodeId::new(reader.read()?);
-        Ok(Self::new(node, VerifyingKey::decode(reader)?))
+        Ok(Self::new(node, ResistantKey::decode(reader)?))
     }
 }
 

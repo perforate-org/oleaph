@@ -170,7 +170,7 @@ shard. Ranges of keys are written `<start>..<end>`, or `<start>..` for all that 
 | --- | --- |
 | `space <name> cft`, `spaces` | make a [space](cluster.md#spaces), and list them |
 | `durability <name> …` | says [when a write is safe](cluster.md#durability): `sync`, `interval <ms>`, `leader <ms>` or `fast` |
-| `protection <name> …` | says how a `cft` space protects its logs. `checksummed`, the default, finds damage. `signed` and `signed-ed25519` also chain the entries and sign them with the node's key, so that a log changed on disk is found when it is opened |
+| `protection <name> …` | says how a `cft` space protects its logs. `checksummed`, the default, finds damage. `signed` also chains the entries and signs them with the node's key, so that a log changed on disk is found when it is opened |
 | `mix <name> <name>` | lets [one transaction span](cluster.md#transactions-across-spaces) a `cft` and a `bft` space |
 
 ### Move keys

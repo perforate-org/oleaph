@@ -29,9 +29,10 @@ client can check an answer against `f + 1` signatures. Vote keys change every ep
 are deleted. A client signs each write for the committee it checks answers against, so a write
 signed for one cluster applies in no other.
 
-Signatures carry the name of their algorithm, and nodes sign with post-quantum ones (ML-DSA-65 with
-Ed25519, unless told otherwise). Nodes talk over QUIC with TLS 1.3, know each other by their public
-keys, and exchange keys with X25519MLKEM768 only.
+Signatures carry the name of their algorithm, and nodes sign with post-quantum ones only:
+ML-DSA-65, with Ed25519 beside it except in TLS. Nodes talk over QUIC with TLS 1.3, know each other
+by their public keys, and exchange keys with X25519MLKEM768 only. A node takes no key of a classical
+algorithm for another node or a client.
 
 ## Splitting
 
