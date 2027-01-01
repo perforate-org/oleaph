@@ -156,7 +156,7 @@ fi
 # A run of the simulations takes over an hour on a CI runner's four cores, and
 # half as long again on a slow one: CI splits them into this many jobs
 # (specs/parts.sh), each of which has half an hour.
-simulate_shards=8
+simulate_shards=16
 if runs simulate; then
   # Random runs of `step` seldom commit anything (see `progress`), so the
   # simulations take `progress`, whose runs are runs of `step`.
