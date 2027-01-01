@@ -1490,7 +1490,7 @@ mod tests {
     #[test]
     fn a_queue_stays_while_its_node_is_reached_the_same_way() {
         let peer = |seed: u8, port: u16| {
-            let key = oleaph_crypto::NodeSecret::from_seed([seed; 32]).transport_key();
+            let key = NodeSecret::from_seed([seed; 32]).transport_key();
             oleaph_consensus::Peer::new(SocketAddr::from(([127, 0, 0, 1], port)), key)
         };
         let here = peer(1, 7001);
@@ -1502,11 +1502,11 @@ mod tests {
 
     #[tokio::test]
     async fn what_apps_publish_spreads_to_each_node_aimed_at() {
-        let secret = oleaph_crypto::NodeSecret::from_seed([3; 32]);
-        let endpoint = oleaph_net::Endpoint::bind(
+        let secret = NodeSecret::from_seed([3; 32]);
+        let endpoint = Endpoint::bind(
             SocketAddr::from(([127, 0, 0, 1], 0)),
             &secret,
-            std::collections::BTreeMap::new(),
+            BTreeMap::new(),
         )
         .unwrap();
         let spread = Spread::new(Plane::Apps, endpoint.transport());
@@ -1597,11 +1597,11 @@ mod tests {
 
     #[tokio::test]
     async fn apps_broadcast_to_every_node_but_their_own() {
-        let secret = oleaph_crypto::NodeSecret::from_seed([4; 32]);
-        let endpoint = oleaph_net::Endpoint::bind(
+        let secret = NodeSecret::from_seed([4; 32]);
+        let endpoint = Endpoint::bind(
             SocketAddr::from(([127, 0, 0, 1], 0)),
             &secret,
-            std::collections::BTreeMap::new(),
+            BTreeMap::new(),
         )
         .unwrap();
         let hearers = Hearers::default();
