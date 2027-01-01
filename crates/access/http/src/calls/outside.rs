@@ -156,6 +156,7 @@ mod tests {
             tokio::task::yield_now().await;
             finish.send(()).await.unwrap();
         });
+        assert_eq!(format!("{call:?}"), "Calling { sent: false, .. }");
         let mut call = Box::pin(call);
         tokio::select! {
             biased;

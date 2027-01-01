@@ -2,6 +2,7 @@
 
 use crate::shards::results::{Drawn, Later, Remains, Results, Work};
 
+use super::paying::{Bank, TAKES, pair};
 use super::*;
 
 /// What is asked of whoever keeps results.
@@ -137,4 +138,28 @@ fn a_call_that_may_write_works_everything_out() {
         ..Shelf::default()
     };
     assert_eq!(came(&shelf, Access::Write), ("nowhere 1".into(), vec![]));
+}
+
+/// Nobody holds for a call what a result that it found was made from.
+#[tokio::test(start_paused = true)]
+async fn a_call_that_pays_does_without_the_results_it_found_before() {
+    let found = [
+        (["recall a", "pay"], vec![Asked::Kept]),
+        (["pay", "recall a"], vec![Asked::Kept, Asked::Remains]),
+    ];
+    for (steps, asked) in found {
+        let (pair, bank) = (pair(), Bank::taking(TAKES));
+        let shelf = Shelf {
+            kept: Some("5"),
+            ..Shelf::default()
+        };
+        let log = Arc::clone(&shelf.log);
+        let results: Arc<dyn Results> = Arc::new(shelf);
+        let call = crate::fixture::call("steps", &steps).with_access(Access::Read);
+        let direct = Direct::new(&pair).keeping(Some(&results));
+        let ran = direct.fetching(Some(&bank));
+        let came = ran.run_call(SpaceId::DEFAULT, &call).await;
+        assert_eq!(came, Ok(replied("done")));
+        assert_eq!((&*log.lock(), *bank.paid.lock()), (&asked, 1), "{steps:?}");
+    }
 }

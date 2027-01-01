@@ -109,3 +109,19 @@ impl Reading {
         self.0.unwrap_or_default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_range_that_was_read_before_is_noted_once() {
+        let range =
+            |start: &[u8], end: &[u8]| KeyRange::new(Bound::Included(start), Bound::Excluded(end));
+        let of = |ranges| Touches::of(ReadSet::new(BTreeSet::new(), ranges), &WriteBatch::new());
+        let mut touched = of(vec![range(b"a", b"c")]);
+        let both = of(vec![range(b"a", b"c"), range(b"x", b"z")]);
+        touched.add(&both);
+        assert_eq!(touched, both);
+    }
+}

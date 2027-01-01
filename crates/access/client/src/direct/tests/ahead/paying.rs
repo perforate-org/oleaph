@@ -14,18 +14,18 @@ use crate::shards::results::Later;
 use super::*;
 
 /// How long a request takes.
-const TAKES: Duration = Duration::from_millis(100);
+pub(super) const TAKES: Duration = Duration::from_millis(100);
 
 /// Answers each request after a while, and counts those that cannot be taken
 /// back.
 #[derive(Debug)]
-struct Bank {
-    paid: Mutex<usize>,
+pub(super) struct Bank {
+    pub(super) paid: Mutex<usize>,
     takes: Duration,
 }
 
 impl Bank {
-    fn taking(takes: Duration) -> Self {
+    pub(super) fn taking(takes: Duration) -> Self {
         Self {
             paid: Mutex::new(0),
             takes,
@@ -53,7 +53,7 @@ impl Fetches for Bank {
 
 /// Two crash fault tolerant shards whose leaders hold keys, and a clock that
 /// runs.
-fn pair() -> Pair {
+pub(super) fn pair() -> Pair {
     let mut pair = Pair::halved(HALF, Assurance::Cft);
     pair.shards = pair.shards.map(Fake::watching);
     pair.began = Some(Instant::now());
@@ -132,17 +132,22 @@ async fn those_that_share_only_what_they_read_do_not_wait() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn one_that_only_writes_on_two_shards_waits_too() {
-    let (pair, bank) = (pair(), Bank::taking(TAKES));
-    let pays = ["free b1", "write b1", "write z1", "pay", "write z1"];
-    let (ann, bob) = join(ran(&pair, &bank, 1, &pays), async {
-        passes(TAKES / 2).await;
-        ran(&pair, &bank, 2, &["read z1", "write b2", "write z2"]).await
-    })
-    .await;
-    assert_eq!((ann.0.as_str(), *bank.paid.lock()), ("done", 1));
-    assert_eq!((bob.0.as_str(), bob.1), ("done", TAKES));
-    assert!(is_free(&pair));
+async fn one_that_only_writes_waits_too() {
+    for writes in [
+        ["read z1", "write b2", "write z2"].as_slice(),
+        &["write b1"],
+    ] {
+        let (pair, bank) = (pair(), Bank::taking(TAKES));
+        let pays = ["free b1", "write b1", "write z1", "pay", "write z1"];
+        let (ann, bob) = join(ran(&pair, &bank, 1, &pays), async {
+            passes(TAKES / 2).await;
+            ran(&pair, &bank, 2, writes).await
+        })
+        .await;
+        assert_eq!((ann.0.as_str(), *bank.paid.lock()), ("done", 1));
+        assert_eq!((bob.0.as_str(), bob.1), ("done", TAKES), "{writes:?}");
+        assert!(is_free(&pair));
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -211,17 +216,19 @@ async fn a_request_that_only_reads_holds_nothing_on_two_shards() {
 
 #[tokio::test(start_paused = true)]
 async fn what_is_held_is_held_for_longer_as_the_next_answer_takes_its_time() {
-    let (pair, bank) = (pair(), Bank::taking(Duration::from_secs(9)));
-    let (ann, bob) = join(
-        ran(&pair, &bank, 1, &["write b1", "write z1", "pay", "look"]),
-        async {
-            passes(Duration::from_secs(10)).await;
-            ran(&pair, &bank, 2, &["read b1", "write z2"]).await
-        },
-    )
-    .await;
-    assert_eq!((ann.0.as_str(), ann.1.as_secs()), ("done", 18));
-    assert_eq!((bob.0.as_str(), bob.1.as_secs()), ("done", 18));
+    for wants in [["read b1", "write z2"], ["read z1", "write b2"]] {
+        let (pair, bank) = (pair(), Bank::taking(Duration::from_secs(9)));
+        let (ann, bob) = join(
+            ran(&pair, &bank, 1, &["write b1", "write z1", "pay", "look"]),
+            async {
+                passes(Duration::from_secs(10)).await;
+                ran(&pair, &bank, 2, &wants).await
+            },
+        )
+        .await;
+        assert_eq!((ann.0.as_str(), ann.1.as_secs()), ("done", 18));
+        assert_eq!((bob.0.as_str(), bob.1.as_secs()), ("done", 18), "{wants:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -319,7 +326,7 @@ async fn one_that_paid_before_it_wrote_on_two_shards_is_warned() {
 /// Whoever calls for a daemon makes a call again while nobody tells how it ended.
 #[tokio::test(start_paused = true)]
 async fn what_a_daemon_paid_for_is_not_paid_for_again() {
-    for half in [HALF, b"b"] {
+    for (half, unheard) in [(HALF, 1), (HALF, 2), (HALF, 3), (HALF, 4), (b"b", 1)] {
         let mut pair = Pair::halved(half, Assurance::Cft);
         pair.shards = pair.shards.map(Fake::watching);
         pair.began = Some(Instant::now());
@@ -329,11 +336,19 @@ async fn what_a_daemon_paid_for_is_not_paid_for_again() {
         let numbered = DaemonCall::new(named.clone(), turn, [1; 32]);
         let buys = crate::fixture::call("steps", &["write b1", "write z1", "pay"]);
         let buys = buys.from_daemon(named, Some(numbered));
-        pair.unheard.store(1, Ordering::Relaxed);
+        pair.unheard.store(unheard, Ordering::Relaxed);
         for number in 1..=2 {
             let (said, _) = Box::pin(tried_as(&pair, &bank, buys.clone(), number)).await;
-            assert_eq!(said.as_deref(), Ok("done"), "{number} of {half:?}");
-            assert_eq!(*bank.paid.lock(), 1, "{number} of {half:?}");
+            assert_eq!(
+                said.as_deref(),
+                Ok("done"),
+                "{number} of {half:?}, {unheard} unheard"
+            );
+            assert_eq!(
+                *bank.paid.lock(),
+                1,
+                "{number} of {half:?}, {unheard} unheard"
+            );
         }
         assert_eq!(pair.unheard.load(Ordering::Relaxed), 0, "one was lost");
         assert!(is_free(&pair));

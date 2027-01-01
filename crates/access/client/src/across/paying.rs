@@ -156,6 +156,11 @@ impl<'call> Paying<'call> {
         self.wait_for(shards, &[(shard, other)]).await
     }
 
+    /// Whether it has `other` pass where both paid: nobody waits for itself.
+    fn comes_after(&self, other: &RequestId) -> bool {
+        self.number.cmp(other).is_gt()
+    }
+
     async fn wait_for(
         &mut self,
         shards: &impl Shards,
@@ -171,7 +176,7 @@ impl<'call> Paying<'call> {
             }
             // Of those that paid and wait for each other, one waits for one
             // that comes before it: that one has the others pass.
-            Footing::Paid if others.iter().any(|(_, each)| *each < self.number) => {
+            Footing::Paid if others.iter().any(|(_, each)| self.comes_after(each)) => {
                 let _told = self.ask_all(shards, || Asked::Yield).await;
             }
             Footing::Paid => {}

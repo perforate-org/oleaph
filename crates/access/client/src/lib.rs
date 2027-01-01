@@ -425,6 +425,10 @@ mod fixture {
                 let _read = session.value(&key).ok()?;
                 return None;
             }
+            b"recall" => {
+                let _recalled = session.recall(&key).ok()?;
+                return None;
+            }
             b"write" => {
                 session.write(WriteBatch::new().put(key, "x"));
                 return None;
