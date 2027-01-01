@@ -17,17 +17,17 @@
 
 use std::future::Future;
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::{Body as _, Bytes, Frame};
-use oleaph_storage::{Bodies, Call, Calling, Deadline, Header, Incoming, Response};
+use oleaph_storage::{Bodies, Call, Calling, Deadline, Header, Heard, Incoming, Response};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use wasmtime::component::{HasData, HasSelf, Linker, Resource, ResourceTable};
-use wasmtime::{Engine, ResourceLimiter, Store, StoreContextMut};
+use wasmtime::{Engine, ResourceLimiter, Store};
 use wasmtime_wasi::clocks::{
     HostMonotonicClock, HostWallClock, WasiClocksCtxView, WasiClocksView as _,
 };
@@ -37,7 +37,6 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::p2::bindings::ProxyPre;
 use wasmtime_wasi_http::p2::bindings::http::types::{ErrorCode, Scheme};
 use wasmtime_wasi_http::p2::body::HyperOutgoingBody;
-use wasmtime_wasi_http::p2::types::{HostFutureIncomingResponse, HostOutgoingRequest};
 use wasmtime_wasi_http::{
     RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView,
 };
@@ -46,6 +45,10 @@ use crate::host::printed::Stream;
 use crate::host::{Host, Hosting, Procedures, charge_log};
 use crate::mailbox::Mailbox;
 use crate::{Ran, Refused, done};
+
+use self::fetch::Fetching;
+
+mod fetch;
 
 /// The most bytes a handler may ask `wasi:random` for at once.
 const MOST_RANDOM: u64 = 1 << 16;
@@ -63,6 +66,7 @@ pub(crate) struct Visitor {
     http: WasiHttpCtx,
     table: ResourceTable,
     sealed: Sealed,
+    fetching: Fetching,
 }
 
 impl Hosting for Visitor {
@@ -110,7 +114,12 @@ fn link(linker: &mut Linker<Visitor>) -> wasmtime::Result<()> {
     wasmtime_wasi_http::p2::add_only_http_to_linker_async(linker)?;
     let _shadowing = linker.allow_shadowing(true);
     monotonic_clock::add_to_linker::<Visitor, Still>(linker, |visitor| Halted(visitor.clocks()))?;
-    linker.instance(OUTGOING)?.func_wrap("handle", denied)?;
+    linker
+        .instance(OUTGOING)?
+        .func_wrap("handle", fetch::handle)?;
+    let mut types = linker.instance(TYPES)?;
+    types.func_wrap(SUBSCRIBE, fetch::subscribe)?;
+    types.func_wrap(GET, fetch::get)?;
     let _defined = linker.allow_shadowing(false);
     Ok(())
 }
@@ -163,23 +172,10 @@ impl monotonic_clock::Host for Halted<'_> {
 /// The interface whose `handle` sends a handler's HTTP requests.
 const OUTGOING: &str = "wasi:http/outgoing-handler@0.2.12";
 
-/// Denies a handler's HTTP request at once, as every replica does:
-/// `wasi:http`'s own `handle` sends it on a runtime of its own, and the
-/// handler would see the denial sooner or later, as that runtime ran.
-fn denied(
-    mut store: StoreContextMut<'_, Visitor>,
-    (request, options): (
-        Resource<HostOutgoingRequest>,
-        Option<Resource<RequestOptions>>,
-    ),
-) -> wasmtime::Result<(Result<Resource<HostFutureIncomingResponse>, ErrorCode>,)> {
-    let table = &mut store.data_mut().table;
-    let _request = table.delete(request)?;
-    if let Some(options) = options {
-        let _options = table.delete(options)?;
-    }
-    Ok((Err(ErrorCode::HttpRequestDenied),))
-}
+/// The interface whose future answers are waited for and taken here.
+const TYPES: &str = "wasi:http/types@0.2.12";
+const SUBSCRIBE: &str = "[method]future-incoming-response.subscribe";
+const GET: &str = "[method]future-incoming-response.get";
 
 /// Why a handler stopped: it waited on the clock, which stands still.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -187,8 +183,10 @@ fn denied(
 pub(crate) struct Waited;
 
 /// A clock that reads one moment, in nanoseconds since the Unix epoch.
-#[derive(Debug, Clone, Copy)]
-struct Frozen(u64);
+///
+/// It moves on to when an answer came, once the handler hears that one.
+#[derive(Debug, Clone)]
+struct Frozen(Arc<AtomicU64>);
 
 impl HostWallClock for Frozen {
     fn resolution(&self) -> std::time::Duration {
@@ -196,7 +194,7 @@ impl HostWallClock for Frozen {
     }
 
     fn now(&self) -> std::time::Duration {
-        std::time::Duration::from_nanos(self.0)
+        std::time::Duration::from_nanos(self.0.load(Ordering::Relaxed))
     }
 }
 
@@ -206,7 +204,7 @@ impl HostMonotonicClock for Frozen {
     }
 
     fn now(&self) -> u64 {
-        self.0
+        self.0.load(Ordering::Relaxed)
     }
 }
 
@@ -240,12 +238,14 @@ impl Visitor {
     /// A handler's store data for a call, its host's `host`: WASI that reads
     /// the call's moment and draws randomness from `seed`, that of the call
     /// ([`seed`]), and that writes what it prints where the host says.
-    pub(crate) fn new(host: Host, seed: [u8; 32]) -> Self {
-        let nanos = host.moment().nanos();
+    pub(crate) fn new(host: Host, seed: [u8; 32], heard: Option<&Heard>) -> Self {
+        let began = heard.map_or(host.moment(), Heard::began);
+        let clock = Frozen(Arc::new(AtomicU64::new(began.nanos())));
+        let fetching = Fetching::new(heard.cloned(), Arc::clone(&clock.0));
         let mut wasi = WasiCtx::builder();
         let _built = wasi
-            .wall_clock(Frozen(nanos))
-            .monotonic_clock(Frozen(nanos))
+            .wall_clock(clock.clone())
+            .monotonic_clock(clock)
             .secure_random(StdRng::from_seed(seed))
             .insecure_random(StdRng::from_seed(seed.map(|byte| !byte)))
             .insecure_random_seed(u128::from_le_bytes(
@@ -260,6 +260,7 @@ impl Visitor {
             http: WasiHttpCtx::new(),
             table: ResourceTable::new(),
             sealed: Sealed,
+            fetching,
         }
     }
 
@@ -315,6 +316,7 @@ pub(crate) fn serve(
     fuel: u64,
 ) -> Result<Response, Ran> {
     let set = Set::default();
+    let fetching = store.data().fetching.clone();
     let Ok((incoming, out)) = handed(store.data_mut(), request, Arc::clone(&set)) else {
         return Err(Ran::Refused(Refused::Unasked));
     };
@@ -357,10 +359,14 @@ pub(crate) fn serve(
         if let Some(errand) = mailbox.asked() {
             wakes = 0;
             done(errand, (session, call), fuel)?;
+        } else if fetching.moves(&mut context) {
+            wakes = 0;
         } else if woken.taken() && wakes < MOST_WAKES {
             wakes = wakes.saturating_add(1);
         } else if ended {
             return Err(Ran::Refused(Refused::Unanswered));
+        } else if let Some(wanted) = fetching.wanted() {
+            return Err(Ran::Wants(wanted));
         } else {
             return Err(Ran::Refused(Refused::Stalled));
         }

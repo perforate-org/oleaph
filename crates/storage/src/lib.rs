@@ -93,6 +93,7 @@ pub use command::kept::usage::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::outcall::cause::Cause;
 pub use command::outcall::daemon::{DaemonCall, DaemonTurn};
 pub use command::outcall::inbound::Incoming;
+pub use command::outcall::inline::{Heard, Want, Wanted};
 pub use command::outcall::journal::{Fault, Others, Page, ROUTE, Told, Toll};
 pub use command::outcall::mail::{
     Dispatch, LARGEST as LARGEST_MAIL, LIFE as MAIL_LIFE, Line, Mail, MailId, Mailed, Posted,
@@ -128,6 +129,7 @@ pub use oleaph_rates::Asked as Requests;
 pub use oleaph_tree::{Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Metered, Outcome, Stale, Unhanded};
+pub use state::Touches;
 
 pub use command::script::seek::{Hit, MOST_HITS, Searched, Seek, Seeking};
 pub use lifetime::{Ends, Lifetime, Parcel, ParcelDigest, Stored};

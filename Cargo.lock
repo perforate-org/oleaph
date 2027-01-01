@@ -4698,6 +4698,7 @@ dependencies = [
  "oleaph-gql",
  "oleaph-grants",
  "oleaph-graph",
+ "oleaph-logs",
  "oleaph-objects",
  "oleaph-rates",
  "oleaph-shard",

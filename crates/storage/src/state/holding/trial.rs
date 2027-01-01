@@ -12,7 +12,7 @@
 //! whoever has several run can tell which are likely to meet, and has those
 //! wait for one another: each then finds what the one before it left.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Bound, RangeBounds};
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -25,7 +25,7 @@ use crate::command::call::Call;
 use crate::command::kept::running::{Kept, Ran};
 use crate::command::script::graphing::{Graphing, Graphless};
 use crate::command::script::{Held, Holding};
-use crate::command::txn::KvOp;
+use crate::command::txn::{KvOp, WriteBatch};
 use crate::outcome::Abort;
 use crate::span::Spans;
 use crate::state::{KvStateOn, Medium};
@@ -97,7 +97,67 @@ impl Found {
     }
 }
 
+/// The keys that a call found and wrote.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Touches {
+    read: Vec<Stretch>,
+    written: BTreeSet<Vec<u8>>,
+}
+
+impl Touches {
+    fn reads(&self, key: &[u8]) -> bool {
+        let mut read = self.read.iter();
+        read.any(|stretch| RangeBounds::<[u8]>::contains(&lent(stretch), key))
+    }
+
+    /// Whether a call of the touches `other` waits while a call of this one
+    /// awaits what it cannot take back: it would write what this one has read
+    /// or written, or reads what this one has written.
+    #[must_use]
+    pub fn holds_back(&self, other: &Self) -> bool {
+        let mut theirs = other.written.iter();
+        theirs.any(|key| self.reads(key) || self.written.contains(key))
+            || self.written.iter().any(|key| other.reads(key))
+    }
+
+    /// The same, as if it had written each key that it read.
+    #[must_use]
+    pub fn exclusive(mut self) -> Self {
+        let keys = self.read.iter().filter_map(|stretch| match stretch {
+            (Bound::Included(start), Bound::Included(end)) if start == end => Some(start.clone()),
+            _ => None,
+        });
+        self.written.extend(keys);
+        self
+    }
+
+    /// The keys that this wrote though `held`, taken before its requests were
+    /// sent, had only read them: two such calls side by side both send theirs.
+    pub fn unclaimed<'own>(&'own self, held: &'own Self) -> impl Iterator<Item = &'own [u8]> {
+        let written = self.written.iter().map(Vec::as_slice);
+        written.filter(|key| held.reads(key) && !held.written.contains(*key))
+    }
+}
+
 impl Tried {
+    /// What it found and wrote, also where it stopped for answers.
+    #[must_use]
+    pub fn touches(&self) -> Touches {
+        let read = self.found.iter().map(|found| match found {
+            Found::Held(key, _) => (Bound::Included(key.clone()), Bound::Included(key.clone())),
+            Found::Some(stretch, ..)
+            | Found::First(stretch, ..)
+            | Found::Nth(stretch, ..)
+            | Found::Count(stretch, _) => stretch.clone(),
+        });
+        let written = self.ran.written().into_iter().flat_map(WriteBatch::ops);
+        let written = written.map(|op| op.key().to_vec());
+        Touches {
+            read: read.collect(),
+            written: written.chain(self.ran.claimed().iter().cloned()).collect(),
+        }
+    }
+
     /// The fuel the interpreter burned running it.
     #[must_use]
     pub const fn burned(&self) -> u64 {

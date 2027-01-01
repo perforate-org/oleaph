@@ -19,6 +19,7 @@ use crate::command::call::{Call, Duty, Language};
 use crate::command::install::{Allowance, Bodies, Candidate, Exceeds, Fuel, Heap, Measure, Sizes};
 use crate::command::outcall::Response;
 use crate::command::outcall::inbound::Incoming;
+use crate::command::outcall::inline::Wanted;
 use crate::command::outcall::journal::{self, Noting};
 use crate::command::script::asked::Asked;
 use crate::command::script::graphing::{Graphing, Graphless};
@@ -436,6 +437,12 @@ impl Kept {
                 Abort::Undeclared(key)
             }
         };
+        let claimed = match &interpreted {
+            Interpreted::Failed(why) if Wanted::of(why).is_some() => {
+                batch.ops().iter().map(|op| op.key().to_vec()).collect()
+            }
+            Interpreted::Failed(_) | Interpreted::Replied(_) => Vec::new(),
+        };
         let mut writes = match (&interpreted, effect) {
             (Interpreted::Replied(_), Effect::Applied) => by_graph.written_with(batch),
             (Interpreted::Failed(_), _) | (_, Effect::Dropped) => {
@@ -459,6 +466,7 @@ impl Kept {
             burned,
             read,
             logged: logged.unwrap_or_default(),
+            claimed,
         }))
     }
 }
@@ -477,9 +485,16 @@ pub struct Ran {
     read: ReadSet,
     /// What is to be logged of it.
     logged: Logged,
+    /// The keys it had written as it stopped for answers.
+    claimed: Vec<Vec<u8>>,
 }
 
 impl Ran {
+    /// The keys it had written as it stopped for answers.
+    pub(crate) fn claimed(&self) -> &[Vec<u8>] {
+        &self.claimed
+    }
+
     /// What is to be logged of the call, with [`log`](crate::log), by whoever
     /// takes what it came to: nothing when it is no app's, or there is
     /// nothing to learn from it.

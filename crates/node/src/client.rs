@@ -546,6 +546,7 @@ struct Apps {
     told: Lately<Faced>,
     /// Which version of an app some people get first.
     first: Lately<Option<Candidate>>,
+    sender: oleaph_http::Sender,
 }
 
 /// Runs the queries that clients send this node, near the shards it leads.
@@ -594,6 +595,7 @@ impl Apps {
             faces: Mutex::new(BTreeMap::new()),
             told: Lately::default(),
             first: Lately::default(),
+            sender: oleaph_http::Sender::new(Duration::from_secs(10)).expect("prototype"),
         }
     }
 
@@ -819,9 +821,41 @@ impl oleaph_http::Apps for Apps {
         call: oleaph_storage::Call,
     ) -> Result<oleaph_storage::Metered, oleaph_client::Error> {
         let reads = self.reads(space, &call);
-        Direct::new(&self.client)
-            .run_metered(space, &call, reads)
-            .await
+        let direct = Direct::new(&self.client);
+        // A prototype: the places come from the environment, and nothing is held
+        // for a request that cannot be taken back.
+        let began = Wall::default().now();
+        let mut heard = oleaph_storage::Heard::since(began);
+        let mut burned = 0_u64;
+        loop {
+            let asked = call.clone().hearing(heard.clone());
+            let ran = direct.run_metered(space, &asked, reads).await?;
+            burned = burned.saturating_add(ran.burned());
+            let reply = ran.into_reply();
+            let wanted = match &reply {
+                oleaph_storage::Interpreted::Failed(why) => oleaph_storage::Wanted::of(why),
+                _ => None,
+            };
+            let Some(wanted) = wanted.filter(|_| heard.count() < 16) else {
+                return Ok(oleaph_storage::Metered::new(reply, burned));
+            };
+            let draws = asked.draws(began).unwrap_or_default();
+            let places = std::env::var("OLEAPH_FETCHES").unwrap_or_default();
+            let Ok(places) = places.parse() else {
+                return Ok(oleaph_storage::Metered::new(reply, burned));
+            };
+            let allowed = oleaph_http::Allowed::by_host(places);
+            let sending = wanted.into_requests().into_iter().map(|(want, request)| {
+                let (sender, allowed) = (&self.sender, &allowed);
+                async move {
+                    let fetched = sender.send(&want.name(draws), &request, allowed).await;
+                    (want, Wall::default().now(), fetched)
+                }
+            });
+            for (want, at, fetched) in join_all(sending).await {
+                heard.hear(want, at, fetched);
+            }
+        }
     }
 
     async fn search(

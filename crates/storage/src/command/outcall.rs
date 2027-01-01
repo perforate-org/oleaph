@@ -23,6 +23,7 @@ pub(crate) mod cause;
 pub(crate) mod daemon;
 pub(crate) mod heard;
 pub(crate) mod inbound;
+pub(crate) mod inline;
 pub(crate) mod journal;
 pub(crate) mod mail;
 pub(crate) mod message;

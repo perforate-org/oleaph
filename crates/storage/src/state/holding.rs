@@ -25,7 +25,7 @@ use self::charges::Charges;
 pub use self::lanes::Notes;
 use self::rewriting::Turn;
 use self::setup::Mark;
-pub use self::trial::{Left, Trials, Tried};
+pub use self::trial::{Left, Touches, Trials, Tried};
 use super::medium::leading;
 use super::standing::{Fate, Lock, Sought};
 use super::{Keys, KvStateOn, Medium, Noted, View};

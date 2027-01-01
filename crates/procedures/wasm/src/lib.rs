@@ -43,7 +43,7 @@ use oleaph_data::Formats;
 use oleaph_rates::Rules;
 use oleaph_storage::{
     Body, Call, Caller, Calling, Card, Deadline, Digest, Duty, Face, Incoming, Interpret,
-    Interpreted, Library, Readiness, Response, Sizes, Unadmitted,
+    Interpreted, Library, Readiness, Response, Sizes, Unadmitted, Wanted,
 };
 use wasmtime::{Engine, Store, Trap};
 
@@ -125,7 +125,7 @@ impl Wasm {
                 metered(self.store(host), fuel, |store| say(store, procedures))
             }
             Procedural::Visited(procedures) => {
-                let visitor = Visitor::new(host, [0; 32]);
+                let visitor = Visitor::new(host, [0; 32], None);
                 metered(self.store_visited(visitor), fuel, |store| {
                     say(store, procedures)
                 })
@@ -154,7 +154,7 @@ impl Wasm {
                 drive(store, (procedures, name, call), errands, fuel)
             }),
             Procedural::Visited(procedures) => {
-                let visitor = Visitor::new(host, seed);
+                let visitor = Visitor::new(host, seed, call.heard());
                 metered(self.store_visited(visitor), fuel, |store| {
                     drive(store, (procedures, name, call), errands, fuel)
                 })
@@ -193,7 +193,7 @@ impl Wasm {
         let mailbox = Mailbox::default();
         let host = Host::new(mailbox.clone(), (session.now(), call.caller()), &body);
         let printed = host.printed().clone();
-        let visitor = Visitor::new(host, web::seed(call, session.now()));
+        let visitor = Visitor::new(host, web::seed(call, session.now()), call.heard());
         let errands = (&mailbox, call, &mut *session);
         let fuel = body.fuel().get();
         let (served, burned) = metered(self.store_visited(visitor), fuel, |store| {
@@ -435,6 +435,8 @@ enum Ran {
     Trapped(wasmtime::Error),
     /// The host would not run it, or stopped it.
     Refused(Refused),
+    /// It awaits answers that the call does not carry yet.
+    Wants(Wanted),
 }
 
 /// Why the host would not run a call, or stopped it.
@@ -502,6 +504,9 @@ impl Ran {
             Self::Replied(said) | Self::Failed(said) => said,
             Self::Trapped(error) => trapped(&error).into_bytes(),
             Self::Refused(refused) => refused.says().as_bytes().to_vec(),
+            Self::Wants(wanted) => wanted
+                .reply()
+                .unwrap_or_else(|_| b"ERR the handler's requests are too large".to_vec()),
         }
     }
 }
@@ -510,7 +515,7 @@ impl From<Ran> for Interpreted {
     fn from(ran: Ran) -> Self {
         match ran {
             Ran::Replied(reply) => Self::Replied(reply),
-            failed @ (Ran::Failed(_) | Ran::Trapped(_) | Ran::Refused(_)) => {
+            failed @ (Ran::Failed(_) | Ran::Trapped(_) | Ran::Refused(_) | Ran::Wants(_)) => {
                 Self::Failed(failed.said())
             }
         }

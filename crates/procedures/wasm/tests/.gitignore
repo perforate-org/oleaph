@@ -7,3 +7,5 @@ gql-guest.wasm
 js-guest.wasm
 js-node.wasm
 go-space.wasm
+go-fetch.wasm
+go-jsfetch.wasm

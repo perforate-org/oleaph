@@ -30,6 +30,7 @@ use super::install::{Config, DaemonName, Edition, Editions, Pauses, Shown};
 use super::outcall::cause::{Cause, Once};
 use super::outcall::daemon::DaemonCall;
 use super::outcall::inbound::Incoming;
+use super::outcall::inline::Heard;
 use super::outcall::message::Delivery;
 use super::outcall::signed::SignedRequest;
 use super::outcall::{Header, Method, Outcalled, Response, Sent};
@@ -101,6 +102,8 @@ struct Beyond {
     /// Where it comes from. It is no part of what the call does, and not
     /// written with it.
     from: Option<Sender>,
+    /// What came back of the requests it sends and awaits.
+    heard: Option<Arc<Heard>>,
 }
 
 /// Whether `key` starts with one of `prefixes`.
@@ -440,6 +443,21 @@ impl Call {
             self.trim();
         }
         self
+    }
+
+    /// The call, with what came back of the requests it sends and awaits.
+    #[must_use]
+    pub fn hearing(mut self, heard: Heard) -> Self {
+        self.beyond.get_or_insert_default().heard = Some(Arc::new(heard));
+        self
+    }
+
+    /// What came back of the requests it sends and awaits.
+    #[must_use]
+    pub fn heard(&self) -> Option<&Heard> {
+        self.beyond
+            .as_ref()
+            .and_then(|beyond| beyond.heard.as_deref())
     }
 
     /// Where it was asked for from, if that is known.
@@ -1040,8 +1058,9 @@ impl Call {
     /// When it is too large to write down, as none that came to a shard is.
     pub fn draws(&self, now: Deadline) -> Result<[u8; 32]> {
         let mut seed = Vec::new();
-        now.encode(&mut seed);
-        self.encode(&mut seed)?;
+        let began = self.heard().map_or(now, Heard::began);
+        began.encode(&mut seed);
+        self.encode_unheard(&mut seed)?;
         Ok(blake3::derive_key(DRAWN, &seed))
     }
 
@@ -1060,6 +1079,12 @@ impl Call {
     /// when it may write or `1` when it must not: each key, arg, body and
     /// name length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        self.encode_unheard(out)?;
+        Heard::put(self.heard(), out)
+    }
+
+    /// The same, without what came back of its requests.
+    fn encode_unheard(&self, out: &mut Vec<u8>) -> Result<()> {
         match &self.target {
             Target::Digest(digest) => {
                 out.push(BY_DIGEST);
@@ -1160,6 +1185,7 @@ impl Call {
                 proof: SignedRequest::read(reader)?.map(Arc::new),
                 person: Person::read(reader)?,
                 from: None,
+                heard: None,
             }
         } else {
             Beyond::default()
@@ -1207,6 +1233,9 @@ impl Call {
             ..Self::of(target, keys, args)
         };
         call.reach = call.reached();
+        if let Some(heard) = Heard::read(reader)? {
+            call = call.hearing(heard);
+        }
         Ok(call)
     }
 }

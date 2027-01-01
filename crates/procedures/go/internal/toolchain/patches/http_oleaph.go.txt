@@ -1,0 +1,11 @@
+// Copyright 2026 The Oleaph authors. Licensed under MIT or Apache-2.0.
+
+package http
+
+import _ "unsafe" // for linkname
+
+// oleaphSend sends the requests of every [Transport] of an app, which has no sockets.
+var oleaphSend func(*Request) (*Response, error)
+
+//go:linkname oleaphSendBy
+func oleaphSendBy(send func(*Request) (*Response, error)) { oleaphSend = send }
