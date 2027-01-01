@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use oleaph_gql::{
     Alteration, Binds, By, Carriers, Catalog, Changes, Column, Condition, Definition, Dependents,
-    Draft, Finds, IndexChange, IndexExtent, IndexId, IndexPart, Key, Labeled, Mark, More, Name,
-    Occasion, Otherwise, Parsed, Part, Phase, Recounting, Reference, Relabelling, Renaming, Rows,
-    Table, TableChange, Text, Undeclared, Unfit, Unindexed, Value, Wanted, Whereabouts, adapt,
-    adopted, ends_from, fill, fill_edges, numbered_edges, unenumerated,
+    Draft, Finds, IndexChange, IndexExtent, IndexId, IndexKey, IndexPart, Key, Labeled, Mark, More,
+    Name, Named, Occasion, Otherwise, Parsed, Part, Phase, Recounting, Reference, Relabelling,
+    Renaming, Rows, Table, TableChange, Text, Undeclared, Unfit, Unindexed, Value, Wanted,
+    Whereabouts, adapt, adopted, ends_from, fill, fill_edges, numbered_edges, unenumerated,
 };
 
 use super::edited::{changed, edit, learn, now};
@@ -43,6 +43,27 @@ pub(super) fn define(held: &mut Held, text: &str) -> Result<(), Failed> {
         }
     }
     *held = after;
+    Ok(())
+}
+
+/// Makes the indexes, or has them gone, that the GQL `text` says.
+pub(super) fn index_as(held: &mut Held, text: &str) -> Result<(), Failed> {
+    let changes = match Parsed::gql(text) {
+        Err(Unfit::Indexing(changes)) => changes,
+        Err(unfit) => return Err(unfit.into()),
+        Ok(_) => return Err(Failed::Undefined),
+    };
+    for change in changes {
+        if let IndexChange::Make { of, by, beside, .. } = &change {
+            let by = by.iter().filter_map(|wanted| match &wanted.key {
+                IndexKey::Property(name) => Some(name),
+                IndexKey::Computed(_) => None,
+            });
+            let named = by.chain(beside).cloned().map(Named::Property);
+            learn(held, &named.chain([of.named()]).collect::<Vec<_>>());
+        }
+        one(held, &TableChange::Index(change), &[])?;
+    }
     Ok(())
 }
 

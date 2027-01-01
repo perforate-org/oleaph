@@ -10,6 +10,7 @@ mod drawing;
 mod expr;
 mod names;
 pub(crate) mod narrow;
+mod nearest;
 mod newest;
 mod tables;
 mod told;
@@ -92,6 +93,9 @@ pub enum Refused {
     /// It reads a table before the query was asked that fills it.
     #[error("materialized view \"{0}\" has not been populated")]
     Blank(Name),
+    /// It looks in an index for what is nearest to something, which there is not.
+    #[error("there is no vector index {0} to search, or it is still being built")]
+    Unsearchable(String),
     /// It says when something is checked that is not there or never waits.
     #[error(transparent)]
     Untimed(Untimed),
@@ -433,6 +437,18 @@ impl<'q> Lower<'q> {
             PlanOp::HopFilter { .. } => self.was_asked()?,
             PlanOp::ShortestPath { .. } => self.search(rest, scope, steps)?,
             PlanOp::SearchPaths { .. } => self.searched(op, scope, steps)?,
+            PlanOp::Search {
+                binding,
+                provider,
+                output,
+            } => {
+                let asked = nearest::Asked {
+                    binding,
+                    provider,
+                    output,
+                };
+                asked.lower(&mut self.terms, scope, steps)?;
+            }
             PlanOp::KeepBindings { bindings } => scope.keep(bindings),
             PlanOp::OptionalMatch { sub_plan } => {
                 steps.push(Step::Optional(self.branch(sub_plan, scope)?));
@@ -1042,7 +1058,7 @@ const fn along(direction: EdgeDirection) -> Along {
 )]
 fn refused(op: &PlanOp) -> Refused {
     Refused::unsupported(match op {
-        PlanOp::Search { .. } | PlanOp::TextScan { .. } => "SEARCH",
+        PlanOp::TextScan { .. } => "a scan of texts",
         PlanOp::CallProcedure { .. } => "a call of a procedure",
         PlanOp::UseGraph { .. } => "USE",
         PlanOp::Merge { .. }

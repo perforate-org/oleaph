@@ -46,6 +46,17 @@ impl Criterion {
         facts.collect::<Option<_>>().map(Self::All)
     }
 
+    /// That what is under `property` compares so with one of `values`, as a query
+    /// asks; `None` where an index that keeps what is `beside` a text does not tell.
+    pub(crate) fn asked(
+        (property, comparison): (PropertyId, Comparison),
+        values: &[Value],
+        beside: &[PropertyId],
+    ) -> Option<Self> {
+        let fact = Fact::new(property, comparison, values)?;
+        is_told(&fact, beside).then_some(Self::Fact(fact))
+    }
+
     /// That both this and `other` are so.
     pub(crate) fn and(self, other: Self) -> Self {
         let [mut all, others] = [self, other].map(|one| match one {

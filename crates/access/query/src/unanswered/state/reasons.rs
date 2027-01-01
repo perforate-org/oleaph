@@ -72,7 +72,9 @@ impl From<&Unfit> for State {
             Unfit::Refused(Refused::Unbound(_)) => Self::UndefinedColumn,
             Unfit::Refused(Refused::Given(_)) => Self::Generated,
             Unfit::Refused(Refused::NoSequence(_)) => Self::UndefinedTable,
-            Unfit::Refused(Refused::Untimed(Untimed::Unknown(_))) => Self::NoSetting,
+            Unfit::Refused(
+                Refused::Untimed(Untimed::Unknown(_)) | Refused::Unsearchable(_),
+            ) => Self::NoSetting,
             Unfit::Refused(Refused::Untimed(Untimed::Fixed(_)) | Refused::Kept(_)) => {
                 Self::WrongObject
             }
@@ -438,6 +440,7 @@ mod tests {
             (Refused::Parameter(some()).into(), State::Protocol),
             (Refused::Unbound(some()).into(), State::UndefinedColumn),
             (Refused::Given(some()).into(), State::Generated),
+            (Refused::Unsearchable(some()).into(), State::NoSetting),
             (Refused::Unsupported(some()).into(), State::Unsupported),
             (Refused::Unlearned(Vec::new()).into(), State::Unsupported),
             (Unfit::Indexing(Vec::new()), State::Within),

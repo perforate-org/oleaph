@@ -17,6 +17,7 @@ use crate::made_up::{
 };
 
 mod fenced;
+mod nearest;
 mod provided;
 mod worded;
 mod written;

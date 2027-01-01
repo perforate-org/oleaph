@@ -1,0 +1,361 @@
+//! The vertices nearest to something, which an index of their vectors, or of what
+//! their texts mean, says: `SEARCH`.
+
+use std::collections::BTreeMap;
+
+use oleaph_gql::{Text, Value};
+
+use crate::graph::Held;
+use crate::graph::asked::{Asked, listed};
+
+/// Photos with a vector each, but one, and notes, one of which has no text.
+fn kept() -> Asked {
+    let mut asked = Asked::default();
+    asked.indexes(
+        "CREATE VECTOR INDEX face FOR (p:photo) ON (p.face) WITH [p.owner, p.at] \
+         OPTIONS {dimensions: 2, similarity: 'cosine'}",
+    );
+    asked.indexes(
+        "CREATE VECTOR INDEX place FOR (p:photo) ON (p.place) \
+         OPTIONS {dimensions: 2, similarity: 'dot'}",
+    );
+    asked.indexes("CREATE VECTOR INDEX said FOR (n:note) ON (n.says) WITH [n.owner]");
+    asked.indexes("CREATE INDEX words FOR (n:note) ON (n.says)");
+    for (label, no, owner, at, face, place) in [
+        ("photo", 1, "'ada'", 10, "[2.0, 0.0]", "[1.0, 1.0]"),
+        ("photo", 2, "'ada'", 20, "[3, 4]", "[5.0, 0.0]"),
+        ("photo", 3, "'bob'", 30, "[0.0, 1.0]", "[0.0, 2.0]"),
+        ("photo&old", 4, "'bob'", 40, "[-1.0, 0.0]", "NULL"),
+        ("photo", 5, "NULL", 50, "NULL", "[0.0, 9.0]"),
+        ("old", 6, "'ada'", 60, "[1.0, 0.0]", "[1.0, 0.0]"),
+    ] {
+        asked.writes(&format!(
+            "INSERT (:{label} {{no: {no}, owner: {owner}, at: {at}, face: {face}, place: {place}}})"
+        ));
+    }
+    for (no, owner, says) in [
+        (1, "'ada'", "'a b'"),
+        (2, "'bob'", "'a a'"),
+        (3, "'ada'", "'c'"),
+        (4, "'ada'", "NULL"),
+    ] {
+        asked.writes(&format!(
+            "INSERT (:note {{no: {no}, owner: {owner}, says: {says}}})"
+        ));
+    }
+    for (note, photo) in [(1, 1), (1, 3), (1, 4), (2, 3), (2, 4), (3, 2)] {
+        asked.writes(&format!(
+            "MATCH (n:note {{no: {note}}}), (p:photo {{no: {photo}}}) INSERT (n)-[:shows]->(p)"
+        ));
+    }
+    asked
+}
+
+/// What is given to each query.
+fn given() -> BTreeMap<String, Value> {
+    let bytes = [1.0_f32, 0.0].into_iter().flat_map(f32::to_le_bytes);
+    let list = |owners: &[&str]| {
+        let owners = owners.iter().map(|owner| Value::Text((*owner).to_owned()));
+        Value::List(owners.collect())
+    };
+    [
+        ("me", Value::Text("ada".to_owned())),
+        ("like", Value::Bytes(bytes.collect())),
+        ("both", list(&["bob", "ada"])),
+        ("most", Value::Int64(2)),
+        ("nothing", Value::Null),
+    ]
+    .map(|(name, value)| (name.to_owned(), value))
+    .into()
+}
+
+/// What `text` comes to, however the graph is kept.
+fn told(held: &Held, text: &str) -> String {
+    let whole = held.gql(text, &given());
+    let whole = whole.unwrap_or_else(|error| panic!("{text}: {error}"));
+    let apart = held.spread(text, &given()).unwrap();
+    let [whole, apart] = [whole, apart].map(|found| listed(found.rows()).join(" ; "));
+    assert_eq!(whole, apart, "{text}");
+    whole
+}
+
+/// Queries, what each comes to, and how often it asks an index for the nearest and
+/// looks at all vertices of a label.
+const FOUND: &[(&str, &str, [usize; 2])] = &[
+    (
+        "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [1, 0] LIMIT 2) SCORE AS near \
+         RETURN p.no, near ORDER BY near DESC",
+        "1 | 1 ; 2 | 0.6000000238418579",
+        [1, 0],
+    ),
+    (
+        "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR $like LIMIT $most) DISTANCE AS far \
+         RETURN p.no, far < 0.5 ORDER BY far",
+        "1 | t ; 2 | t",
+        [1, 0],
+    ),
+    (
+        "MATCH (p) SEARCH p IN (VECTOR INDEX place FOR [1, 0.5] LIMIT 3) SCORE AS near \
+         RETURN p.no, near ORDER BY near DESC",
+        "2 | 5 ; 5 | 4.5 ; 1 | 1.5",
+        [1, 0],
+    ),
+    // A note says something else than the question, the more so the farther it is.
+    (
+        "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 9) SCORE AS near \
+         RETURN n.no, near ORDER BY near DESC",
+        "2 | 0.5 ; 1 | 0 ; 3 | -0.5",
+        [1, 0],
+    ),
+    // The index says by itself whose they are.
+    (
+        "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [-1, 0] WHERE p.owner = $me LIMIT 1) \
+         SCORE AS near RETURN p.no",
+        "2",
+        [1, 0],
+    ),
+    (
+        "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [-1, 0] \
+         WHERE p.owner IN ['bob', 'eve'] AND 40 > p.at LIMIT 9) SCORE AS near RETURN p.no",
+        "3",
+        [1, 0],
+    ),
+    (
+        "MATCH (p:photo) WHERE any(x IN $both WHERE p.owner = x) AND p.at >= 20 \
+         SEARCH p IN (VECTOR INDEX face FOR [1, 0] LIMIT 2) SCORE AS near RETURN p.no \
+         ORDER BY near DESC",
+        "2 ; 3",
+        [1, 0],
+    ),
+    (
+        "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [1, 0] WHERE p.owner = $nothing \
+         LIMIT 2) SCORE AS near RETURN p.no",
+        "",
+        [1, 0],
+    ),
+    // What the index does not have beside the vector is looked up of all.
+    (
+        "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [1, 0] WHERE p.no > 1 LIMIT 1) \
+         SCORE AS near RETURN p.no",
+        "2",
+        [1, 1],
+    ),
+    (
+        "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [1, 0] WHERE p.at > 15.5 LIMIT 1) \
+         SCORE AS near RETURN p.no",
+        "2",
+        [1, 1],
+    ),
+    (
+        "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [1, 0] WHERE p.no > 9 LIMIT 1) \
+         SCORE AS near RETURN p.no",
+        "",
+        [0, 1],
+    ),
+    (
+        "MATCH (p:photo&old) SEARCH p IN (VECTOR INDEX face FOR [1, 0] LIMIT 1) \
+         SCORE AS near RETURN p.no",
+        "4",
+        [1, 1],
+    ),
+    (
+        "MATCH (p:old) SEARCH p IN (VECTOR INDEX face FOR [1, 0] LIMIT 1) \
+         SCORE AS near RETURN p.no",
+        "4",
+        [1, 1],
+    ),
+    // Of those that the rows have, each of which stays with all its rows.
+    (
+        "MATCH (n:note)-[:shows]->(p) SEARCH p IN (VECTOR INDEX face FOR [-1, 1.5] LIMIT 2) \
+         SCORE AS near RETURN n.no, p.no ORDER BY near DESC, n.no, p.no",
+        "1 | 3 ; 2 | 3 ; 1 | 4 ; 2 | 4",
+        [1, 1],
+    ),
+    (
+        "MATCH (n:note)-[:shows]->(p) SEARCH p IN (VECTOR INDEX face FOR [-1, 1] \
+         WHERE n.owner = p.owner LIMIT 1) SCORE AS near RETURN n.no, p.no ORDER BY n.no",
+        "1 | 1 ; 2 | 3 ; 3 | 2",
+        [3, 1],
+    ),
+    (
+        "MATCH (n:note {no: 1})-[:shows]->(p) SEARCH p IN (VECTOR INDEX face FOR [1, 0] LIMIT 2) \
+         SCORE AS near FILTER p.no <> 1 RETURN p.no",
+        "3",
+        [1, 1],
+    ),
+    // What else a node goes with, and what goes with what is found.
+    (
+        "MATCH (q:photo {no: 3}) MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR q.face \
+         WHERE p.no <> q.no LIMIT 1) SCORE AS near RETURN p.no",
+        "2",
+        [1, 2],
+    ),
+    (
+        "MATCH (q:photo) MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR q.face LIMIT 1) \
+         SCORE AS near RETURN q.no, p.no ORDER BY q.no",
+        "1 | 1 ; 2 | 2 ; 3 | 3 ; 4 | 4",
+        [4, 1],
+    ),
+    (
+        "MATCH (q:note {no: 2}) MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [1, 0] \
+         WHERE p.owner = q.owner LIMIT 1) SCORE AS near RETURN p.no",
+        "3",
+        [1, 1],
+    ),
+    (
+        "MATCH (q:note), (p:photo) WHERE p.owner = q.owner AND q.no < 3 AND p.at > q.no \
+         SEARCH p IN (VECTOR INDEX face FOR [1, 0] LIMIT 1) SCORE AS near RETURN q.no, p.no \
+         ORDER BY q.no",
+        "1 | 1 ; 2 | 3",
+        [2, 1],
+    ),
+    (
+        "MATCH (m:note)-[:shows]->(q), (p:photo), (n:note {no: 3}) \
+         SEARCH p IN (VECTOR INDEX face FOR q.face WHERE p.no <> q.no LIMIT 1) SCORE AS near \
+         RETURN m.no, q.no, p.no, n.no ORDER BY m.no, q.no",
+        "1 | 1 | 2 | 3 ; 1 | 3 | 2 | 3 ; 1 | 4 | 3 | 3 ; 2 | 3 | 2 | 3 ; 2 | 4 | 3 | 3 ; \
+         3 | 2 | 3 | 3",
+        [4, 3],
+    ),
+    (
+        "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [0, -1] LIMIT 2) SCORE AS near \
+         MATCH (n)-[:shows]->(p) RETURN p.no, count(n) AS notes ORDER BY p.no",
+        "1 | 1 ; 4 | 2",
+        [1, 0],
+    ),
+    (
+        "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [1, 0] LIMIT 3) SCORE AS near \
+         RETURN count(*) AS many, max(near)",
+        "3 | 1",
+        [1, 0],
+    ),
+    (
+        "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR $nothing LIMIT 3) SCORE AS near \
+         RETURN p.no",
+        "",
+        [0, 0],
+    ),
+    (
+        "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [1, 0] LIMIT 0) SCORE AS near \
+         RETURN p.no",
+        "",
+        [0, 0],
+    ),
+    // One search among what another found.
+    (
+        "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [1, 0] LIMIT 3) SCORE AS near \
+         SEARCH p IN (VECTOR INDEX place FOR [0, 1] LIMIT 1) SCORE AS close RETURN p.no, close",
+        "3 | 2",
+        [2, 0],
+    ),
+];
+
+#[test]
+fn a_query_finds_what_is_nearest_to_something() {
+    let asked = kept();
+    let mut wrong = Vec::new();
+    for (text, wanted, looks) in FOUND {
+        let counts = || [asked.held().best(), asked.held().scans()];
+        let before = counts();
+        let found = asked.held().gql(text, &given());
+        let found = found.unwrap_or_else(|error| panic!("{text}: {error}"));
+        let after = counts();
+        let looked = [0, 1].map(|at| after[at] - before[at]);
+        let found = listed(found.rows()).join(" ; ");
+        if (found.as_str(), looked) != (*wanted, *looks) {
+            wrong.push(format!(
+                "{text}\n  {found} {looked:?}, not {wanted} {looks:?}"
+            ));
+        }
+        assert_eq!(told(asked.held(), text), found, "{text}");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn what_cannot_be_searched_for_is_refused() {
+    let mut asked = kept();
+    let search = |index: &str, with: &str| {
+        format!("MATCH (p:photo) SEARCH p IN ({index} LIMIT 1) {with} AS near RETURN p.no")
+    };
+    let text_index = "VECTOR INDEX said FOR 'a', TEXT INDEX words FOR 'a'";
+    for (text, why) in [
+        (
+            search("VECTOR INDEX none FOR [1, 0]", "SCORE"),
+            "no vector index none",
+        ),
+        (
+            search("VECTOR INDEX words FOR 'a'", "SCORE"),
+            "no vector index words",
+        ),
+        (
+            search("VECTOR INDEX face FOR [1, 0, 0]", "SCORE"),
+            "a vector of 2 numbers",
+        ),
+        (
+            search("VECTOR INDEX face FOR [0, 0]", "SCORE"),
+            "a vector of 2 numbers",
+        ),
+        (
+            search("VECTOR INDEX face FOR 'a'", "SCORE"),
+            "a vector of 2 numbers",
+        ),
+        (search("VECTOR INDEX said FOR 1", "SCORE"), "a text"),
+        (
+            search("VECTOR INDEX place FOR [1, 0]", "DISTANCE"),
+            "DISTANCE",
+        ),
+        (
+            search("VECTOR INDEX face FOR p.face", "SCORE"),
+            "themselves",
+        ),
+        (search(text_index, "SCORE"), "TEXT INDEX in a SEARCH"),
+    ] {
+        asked.gql_fails(&text, why);
+    }
+    let many = "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [1, 0] LIMIT -1) \
+                SCORE AS near RETURN p.no";
+    asked.gql_fails(many, "");
+    asked.held_mut().unbuild("face");
+    let text = search("VECTOR INDEX face FOR [1, 0]", "SCORE");
+    asked.gql_fails(&text, "still being built");
+}
+
+#[test]
+fn a_plan_says_which_index_finds_the_nearest() {
+    let asked = kept();
+    for (text, wanted) in [
+        (
+            "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [1, 0] WHERE p.owner = 'ada' \
+             LIMIT 2) SCORE AS near RETURN p.no, near ORDER BY near DESC",
+            "Sort\n  Sort Key: similarity(photo.face, ARRAY[1, 0]) DESC\n  \
+             ->  Vector Scan using face on photo\n        \
+             Index Cond: (photo.owner = 'ada')\n        \
+             Order By: similarity(photo.face, ARRAY[1, 0]) DESC\n        Nearest: 2",
+        ),
+        (
+            "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' WHERE n.no > 1 LIMIT 2) \
+             DISTANCE AS far RETURN n.no",
+            "Vector Scan using said\n  Order By: (1 - similarity(note.says, 'a')) ASC\n  \
+             Nearest: 2\n  ->  Seq Scan on note\n        Filter: (note.no > 1)",
+        ),
+        (
+            "MATCH (n:note)-[:shows]->(p) SEARCH p IN (VECTOR INDEX face FOR n.face LIMIT 2) \
+             SCORE AS near RETURN p.no",
+            "Vector Scan using face\n  Order By: similarity(shows.to.face, note.face) DESC\n  \
+             Nearest: 2\n  ->  Nested Loop\n        ->  Seq Scan on note\n        \
+             ->  Edge Scan on shows\n              Direction: Forward\n              \
+             Beside: note",
+        ),
+        (
+            "MATCH (q:photo) MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR q.face LIMIT 1) \
+             SCORE AS near RETURN q.no, p.no",
+            "Nested Loop\n  ->  Seq Scan on photo\n  \
+             ->  Vector Scan using face on photo photo_1\n        \
+             Order By: similarity(photo_1.face, photo.face) DESC\n        Nearest: 1",
+        ),
+    ] {
+        let told = asked.explained_as(&Text::gql(text), &BTreeMap::new());
+        assert_eq!(told, wanted, "{text}");
+    }
+}

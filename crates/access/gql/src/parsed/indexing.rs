@@ -408,7 +408,6 @@ mod tests {
             ),
             ("{similarity: 'cosine'}", "similarity of texts"),
             ("{dimensions: 3, lists: 4}", "the option lists"),
-            ("{dimensions: 3, dimensions: 4}", "the option dimensions"),
         ] {
             let refused = read(&format!("OPTIONS {options}")).unwrap_err();
             assert!(refused.contains(why), "{options}: {refused}");

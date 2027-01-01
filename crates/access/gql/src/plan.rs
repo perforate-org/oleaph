@@ -13,6 +13,7 @@ pub(crate) mod expr;
 pub(crate) mod given;
 pub(crate) mod looking;
 pub(crate) mod lower;
+pub(crate) mod nearest;
 pub(crate) mod ranked;
 pub(crate) mod searched;
 pub(crate) mod window;
@@ -31,6 +32,7 @@ use self::expr::{Expr, Fold, Labels, Order};
 use self::given::Given;
 use self::looking::{Alike, Lookup, Reading};
 use self::lower::Ending;
+use self::nearest::{Candidates, Nearest};
 use self::searched::Search;
 use self::window::Window;
 use crate::catalog::index::IndexId;
@@ -672,6 +674,9 @@ pub(crate) enum Step {
     Score(Box<Score>),
     /// A row for each vertex whose text has some of the words.
     Worded(Box<Worded>),
+    /// The rows that have the vertices nearest to something, or a row for each of
+    /// these.
+    Nearest(Box<Nearest>),
     /// A row for each entry of a list.
     Unnest {
         /// The entry's place.
@@ -802,6 +807,8 @@ impl Step {
             | Self::DistinctNodes(..)
             | Self::Alike { .. }
             | Self::Project(_, Repeats::Kept) => true,
+            // Where the rows have them, a few are kept of all.
+            Self::Nearest(nearest) => matches!(nearest.among, Candidates::Labeled(_)),
             // What they draw is for each row, though others be like it.
             Self::Optional(_) | Self::Pair { .. } | Self::Each { .. } | Self::Fixpoint(_) => {
                 !self.draws()
@@ -832,10 +839,10 @@ impl Step {
         self.has(&|step| matches!(step, Self::Draw(_, drawing) if such(drawing)))
     }
 
-    /// Whether it, or a step within it, wants to know how well texts go with
-    /// some words, which no part of a graph tells.
+    /// Whether it, or a step within it, wants to know how well vertices go with
+    /// something, which no part of a graph tells.
     pub(crate) fn scores_texts(&self) -> bool {
-        self.has(&|step| matches!(step, Self::Score(_) | Self::Worded(_)))
+        self.has(&|step| matches!(step, Self::Score(_) | Self::Worded(_) | Self::Nearest(_)))
     }
 
     /// Whether it, or a step within it, is one that `is_it` says.
@@ -881,6 +888,7 @@ impl Step {
             | Self::Page(..)
             | Self::Score(_)
             | Self::Worded(_)
+            | Self::Nearest(_)
             | Self::Filter(_)
             | Self::Let(..)
             | Self::Unnest { .. }
@@ -922,6 +930,7 @@ impl Step {
             Self::Let(_, value) => vec![value],
             Self::Score(score) => vec![&mut score.of, &mut score.words],
             Self::Worded(worded) => vec![&mut worded.score.words],
+            Self::Nearest(nearest) => nearest.exprs(),
             Self::Lookup(_, _, lookup, _) | Self::Along(_, lookup) | Self::Near(_, lookup) => {
                 lookup.exprs()
             }
@@ -992,6 +1001,7 @@ impl Step {
             | Self::Let(..)
             | Self::Score(_)
             | Self::Worded(_)
+            | Self::Nearest(_)
             | Self::Unnest { .. }
             | Self::DistinctEdges(_)
             | Self::DistinctNodes(..)
@@ -1030,6 +1040,7 @@ impl Step {
             | Self::Let(slot, _)
             | Self::Draw(slot, _) => vec![*slot],
             Self::Score(score) => vec![score.slot],
+            Self::Nearest(nearest) => nearest.places(),
             Self::Worded(worded) => {
                 let rest = worded.best.iter().map(|best| best.rest);
                 rest.chain([worded.vertex, worded.score.slot]).collect()

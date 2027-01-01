@@ -200,7 +200,6 @@ mod tests {
     use std::convert::Infallible;
     use std::fmt;
     use std::future::ready;
-    use std::sync::Arc;
 
     use futures_util::FutureExt as _;
     use lara_graph::NodeLabel;

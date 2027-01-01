@@ -29,6 +29,7 @@ use oleaph_data::{PropertyId, Reading, Record};
 use oleaph_graph::{GlobalVertexId, Vgp};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use self::by::By;
 use self::called::Called;
@@ -95,6 +96,20 @@ impl From<Reading> for Finds {
     fn from(reading: Reading) -> Self {
         Self::Read(reading)
     }
+}
+
+/// An index that tells which vertices are nearest to something.
+#[derive(Debug, Clone)]
+pub(crate) struct Nearing {
+    /// Its number.
+    pub index: IndexId,
+    /// The label of those that it is of.
+    pub label: NodeLabel,
+    /// What it reads of them.
+    pub reading: Reading,
+    /// What else it has of each that whoever asks sees of all: these alone may
+    /// say which it is to tell of.
+    pub beside: Arc<[PropertyId]>,
 }
 
 /// What a query may look for in an index.
@@ -611,7 +626,14 @@ impl Index {
         };
         if let (Finds::Read(_), Some(text)) = (self.finds, self.text()) {
             let has_some = visible.has_nodes(label) && visible.nodes_may_show(label, text);
-            return has_some.then(seen);
+            let mut beside = self.by().beside().iter();
+            // What is hidden of some would tell by what is found that it is there.
+            let sought = if beside.all(|property| visible.nodes_show(label, *property)) {
+                Sought::Any
+            } else {
+                Sought::One
+            };
+            return has_some.then(|| Self { sought, ..seen() });
         }
         let mut read = self.properties().into_iter();
         let is_read = read.all(|property| visible.nodes_show(label, property));
@@ -1028,6 +1050,26 @@ impl Indexes {
             } else {
                 None
             }
+        })
+    }
+
+    /// The index called `name` that tells which vertices are nearest to something,
+    /// if queries read it.
+    pub(crate) fn nearing(&self, name: &Name) -> Option<Nearing> {
+        let (id, index) = self.named(name)?;
+        let (Finds::Read(reading), Carriers::Nodes(label)) = (index.finds, index.of) else {
+            return None;
+        };
+        let is_so = reading != Reading::Words && index.phase == Phase::Ready;
+        let beside = match index.sought {
+            Sought::Any => index.by().beside(),
+            Sought::One | Sought::Seen => &[],
+        };
+        is_so.then(|| Nearing {
+            index: id,
+            label,
+            reading,
+            beside: beside.into(),
         })
     }
 

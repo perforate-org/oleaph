@@ -370,6 +370,29 @@ pub(crate) fn compared_with_fixed<'e>(
     })
 }
 
+/// How each of the conditions `met` compares a property of what is in `slot` with
+/// what is the same whatever that is; `None` where one of them does not.
+pub(crate) fn compared_alone<'e>(
+    met: impl IntoIterator<Item = &'e Expr>,
+    slot: Slot,
+) -> Option<Vec<(PropertyId, CmpOp, Alike)>> {
+    let compared = apart(met).into_iter().map(|fact| {
+        let sides = told::sides(fact).into_iter();
+        let sides = sides.map(|(of, op, with)| (of, op, Alike::This(with.clone())));
+        let among = told::among(fact).map(|(of, with)| (of, CmpOp::Eq, with));
+        let mut told = sides.chain(among);
+        told.find_map(|(of, op, mut with)| {
+            let property = property_of(of, slot)?;
+            let mut read = BTreeSet::new();
+            for one in with.exprs() {
+                reads(one, &mut read);
+            }
+            (!read.contains(&slot)).then_some((property, op, with))
+        })
+    });
+    compared.collect()
+}
+
 /// Whether what compares so `with` something is more than zero.
 fn is_more(op: CmpOp, with: &Expr) -> bool {
     let Expr::Constant(value) = with else {
