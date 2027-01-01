@@ -93,7 +93,7 @@ fn a_trigger_that_is_not_there_is_not_one_of_the_relation() {
     over(195, async |server| {
         let mut client = Client::of(server).await;
         let _made = client.sql("CREATE TABLE t (id INT PRIMARY KEY)").await;
-        let _made = client.sql("CREATE VIEW v AS SELECT id FROM t").await;
+        let _view = client.sql("CREATE VIEW v AS SELECT id FROM t").await;
         for (text, fields) in [
             (
                 "DROP TRIGGER IF EXISTS a ON t",

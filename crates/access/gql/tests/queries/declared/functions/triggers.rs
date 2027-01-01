@@ -63,8 +63,8 @@ fn a_row_is_left_out_where_a_trigger_returns_nothing() {
     let mut asked = there();
     let text = "INSERT INTO item VALUES (1, 'a', 3), (2, 'b', -1), (3, 'c', 9) RETURNING no";
     assert_eq!(listed(&asked.returned(text)), ["1", "3"]);
-    let text = "UPDATE item SET size = size - 5 RETURNING no, size";
-    assert_eq!(listed(&asked.returned(text)), ["3 | 4"]);
+    let less = "UPDATE item SET size = size - 5 RETURNING no, size";
+    assert_eq!(listed(&asked.returned(less)), ["3 | 4"]);
     asked.changes("UPDATE item SET size = 8 WHERE no = 1");
     assert_eq!(
         listed(&asked.returned("DELETE FROM item RETURNING no")),
@@ -119,17 +119,16 @@ fn a_row_is_there_already_by_what_its_triggers_make_of_it() {
     let told = asked.returned(&put("('A', 'Ann')"));
     assert_eq!(listed(&told), ["a | Ann | 1 | 1"]);
     // The number of a row that is left out is drawn all the same.
-    let told = asked.returned(&put("('-', 'Bob'), ('a', 'Cy'), ('B', 'Di')"));
-    assert_eq!(listed(&told), ["a | Cycy1 | 101 | 1", "b | Di | 1 | 3"]);
+    let others = asked.returned(&put("('-', 'Bob'), ('a', 'Cy'), ('B', 'Di')"));
+    assert_eq!(listed(&others), ["a | Cycy1 | 101 | 1", "b | Di | 1 | 3"]);
     assert!(asked.returned(&put("('-', 'Bob')")).is_empty());
     let text = "INSERT INTO person (email, name, at) VALUES ('C', 'CYCY1', 90), ('D', 'E', 90) \
                 ON CONFLICT DO NOTHING RETURNING email, at";
     assert_eq!(listed(&asked.returned(text)), ["d | 91"]);
-    let text = "INSERT INTO person (email, name, at) VALUES ('F', 'e', 50) \
-                ON CONFLICT (lower(name)) WHERE at > 50 DO UPDATE SET email = old.email || 'x' \
-                RETURNING email, at, no";
-    let text = text.replace("old.email", "person.email");
-    assert_eq!(listed(&asked.returned(&text)), ["dx | 191 | 2"]);
+    let named = "INSERT INTO person (email, name, at) VALUES ('F', 'e', 50) \
+                 ON CONFLICT (lower(name)) WHERE at > 50 DO UPDATE \
+                 SET email = person.email || 'x' RETURNING email, at, no";
+    assert_eq!(listed(&asked.returned(named)), ["dx | 191 | 2"]);
 }
 
 //= docs/tables.md#triggers
@@ -317,7 +316,7 @@ fn a_trigger_makes_of_a_row_what_someone_may_not_see() {
     let permits = rights.into_iter();
     let permits = permits.map(|right| Permit::new(Selected::Nodes(name("item")), right));
     let some: Allowed = permits.collect();
-    let does = |asked: &Asked, text: &str| {
+    let does = |text: &str| {
         let mut held = asked.held().clone();
         let done = held.edits_as(&some, &[Text::sql(text)], &BTreeMap::new());
         done.map(|(answers, _)| {
@@ -331,15 +330,15 @@ fn a_trigger_makes_of_a_row_what_someone_may_not_see() {
         .map_err(|error| error.to_string())
     };
     let wanted = (String::new(), "1 | A | 3 | 1 | 6".to_owned());
-    assert_eq!(does(&asked, "UPDATE item SET size = 3"), Ok(wanted));
-    let wanted = (
+    assert_eq!(does("UPDATE item SET size = 3"), Ok(wanted));
+    let added = (
         String::new(),
         "1 | A | 2 | 0 | 4 ; 5 | NULL | 3 | 0 | 6".to_owned(),
     );
     let add = "INSERT INTO item (no, size) VALUES (5, 3)";
-    assert_eq!(does(&asked, add), Ok(wanted));
+    assert_eq!(does(add), Ok(added));
     // What one makes of what they do not see is not theirs to know.
-    let told = does(&asked, &format!("{add} RETURNING no"));
+    let told = does(&format!("{add} RETURNING no"));
     assert!(told.is_err(), "{told:?}");
 }
 

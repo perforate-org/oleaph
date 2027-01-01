@@ -175,24 +175,7 @@ fn tried(held: &mut Held, change: &TableChange) -> (Result<(), Failed>, Otherwis
         TableChange::Drop(rows, dependents, otherwise) => {
             (drop_table(held, *rows, *dependents), *otherwise)
         }
-        TableChange::Index(IndexChange::Make {
-            name,
-            of,
-            by,
-            beside,
-            only,
-            finds,
-            otherwise,
-        }) => {
-            let (of, by) = numbered(&held.catalog, of, (by, beside));
-            let extent = IndexExtent::from(by).only(only.clone());
-            (index(held, name, (of, extent), *finds), *otherwise)
-        }
-        TableChange::Index(IndexChange::Drop {
-            name,
-            finds,
-            otherwise,
-        }) => (drop_index(held, name, *finds), *otherwise),
+        TableChange::Index(change) => reindexed(held, change),
         TableChange::Count(name, separate, otherwise) => (
             turn(held, |catalog| catalog.count(name, separate)),
             *otherwise,
@@ -262,6 +245,30 @@ fn tried(held: &mut Held, change: &TableChange) -> (Result<(), Failed>, Otherwis
             (turn(held, |catalog| catalog.unhouse(name)), *otherwise)
         }
         TableChange::Astray(error, otherwise) => (Err(error.clone().into()), *otherwise),
+    }
+}
+
+/// What comes of making or dropping an index, and what is to be done where that is done already.
+fn reindexed(held: &mut Held, change: &IndexChange) -> (Result<(), Failed>, Otherwise) {
+    match change {
+        IndexChange::Make {
+            name,
+            of,
+            by,
+            beside,
+            only,
+            finds,
+            otherwise,
+        } => {
+            let (of, by) = numbered(&held.catalog, of, (by, beside));
+            let extent = IndexExtent::from(by).only(only.clone());
+            (index(held, name, (of, extent), *finds), *otherwise)
+        }
+        IndexChange::Drop {
+            name,
+            finds,
+            otherwise,
+        } => (drop_index(held, name, *finds), *otherwise),
     }
 }
 
