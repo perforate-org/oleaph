@@ -303,8 +303,8 @@ pub(super) fn stored(kind: &ValueType) -> Result<Kind, Refused> {
     kept.ok_or_else(|| refused("a column of this type"))
 }
 
-/// Whether values of `kind` are JSON documents or lists of them, which no index
-/// has a place for.
+/// Whether values of `kind` are JSON documents, vectors or lists of them, which no index
+/// has a place for among others.
 pub(super) fn has_documents(kind: &ValueType) -> bool {
     if let ValueType::NotNull(inner)
     | ValueType::List {
@@ -314,7 +314,7 @@ pub(super) fn has_documents(kind: &ValueType) -> bool {
     {
         return has_documents(inner);
     }
-    *kind == ValueType::Json
+    matches!(kind, ValueType::Json | ValueType::Vector { .. })
 }
 
 /// Whether something is in values of `kind` that an index can tell of: they are documents,
@@ -327,6 +327,21 @@ pub(super) fn has_contents(kind: &ValueType) -> bool {
         return !has_documents(element_type);
     }
     matches!(kind, ValueType::Json | ValueType::TsVector)
+}
+
+/// How many numbers the vectors of `kind` have, for an index of them.
+///
+/// # Errors
+///
+/// What such an index would be of, where it does not say or its values are no vectors.
+pub(super) fn dimensions(kind: &ValueType) -> Result<u64, &'static str> {
+    if let ValueType::NotNull(inner) = kind {
+        return dimensions(inner);
+    }
+    let ValueType::Vector { dimensions } = kind else {
+        return Err("an index of how near what are no vectors is");
+    };
+    dimensions.ok_or("an index of vectors whose type does not say how many numbers they have")
 }
 
 /// Whether values of `kind` are texts, which have words.

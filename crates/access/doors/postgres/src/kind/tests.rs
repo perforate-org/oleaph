@@ -5,6 +5,7 @@ use leaph_gql::value::json::Json;
 use leaph_gql::value::network::Network;
 use leaph_gql::value::search::{TsQuery, TsVector};
 use leaph_gql::value::uuid::Uuid;
+use leaph_gql::value::vector::Vector;
 use oleaph_gql::{Catalog, Parsed, Text};
 
 use super::{Extent, Kind, Labelled, Scalar, Type, Value, ValueType, declared, meant, written};
@@ -81,6 +82,7 @@ fn each_type_goes_by_its_number() {
             | Scalar::Cidr
             | Scalar::TsVector
             | Scalar::TsQuery
+            | Scalar::Vector
             | Scalar::Jsonb) => Kind::One(itself),
         };
         let declared = declared(scalar);
@@ -169,6 +171,7 @@ fn each_value_is_written_as_the_type_nearest_to_it() {
         (Value::Record(Vec::new()), Scalar::Json),
         (Value::TsVector(TsVector::default()), Scalar::TsVector),
         (Value::TsQuery(TsQuery::default()), Scalar::TsQuery),
+        (Value::Vector(Vector::new([1.0]).unwrap()), Scalar::Vector),
         (Value::Inet(network), Scalar::Inet),
         (Value::Cidr(network), Scalar::Cidr),
     ] {

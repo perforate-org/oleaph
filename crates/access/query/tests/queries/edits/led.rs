@@ -140,7 +140,7 @@ impl<'cluster> Led<'cluster> {
 }
 
 #[test]
-fn a_change_that_is_sent_is_counted_where_it_is_asked_if_that_is_a_node() {
+fn what_is_sent_is_counted_where_it_is_asked_if_that_is_a_node() {
     SimRuntime::with_seed(97).block_on(async {
         let cluster = cluster(97).await;
         let [near, far] = [(); 2].map(|()| tempfile::tempdir().unwrap());
@@ -155,13 +155,16 @@ fn a_change_that_is_sent_is_counted_where_it_is_asked_if_that_is_a_node() {
         let counts =
             || [&near.0, &far.0].map(|of| counted(of).values().map(|(n, _)| n).sum::<u64>());
         assert_eq!(counts(), [0, 0]);
-        let _done = led.gql("INSERT (:Person)").await.unwrap();
-        assert_eq!(counts(), [0, 1], "a program asked it");
         let known = Arc::new(Known::counting(Arc::clone(&near.0)));
         let asker = Queries::knowing(&led, known);
         let none = BTreeMap::new();
-        let _also = asker.gql(HERE, "INSERT (:Person)", &none).await.unwrap();
-        assert_eq!(counts(), [1, 1], "a node asked it");
+        let texts = ["INSERT (:Person)", "MATCH (n) RETURN count(*) AS n"];
+        for (before, text) in (0..).zip(texts) {
+            let _done = led.gql(text).await.unwrap();
+            assert_eq!(counts(), [before, before + 1], "a program asked {text}");
+            let _also = asker.gql(HERE, text, &none).await.unwrap();
+            assert_eq!(counts(), [before + 1, before + 1], "a node asked {text}");
+        }
     });
 }
 

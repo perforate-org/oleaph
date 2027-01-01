@@ -94,6 +94,7 @@ if runs mutants; then
     "a crash forgets that the snapshot is committed|s/    commit: s\.base,\n  \}/    commit: 0,\n  }/"
     "a replica nobody founded stands|s/  pure val Start: Members = \{ old: Set\(\), new: Set\(\), learners: Set\(\) \}/  pure val Start: Members = { old: Initial, new: Initial, learners: Set() }/"
     "founds a shard that is under way|s/  val unfounded: bool = and \{/  val unfounded: bool = or {\n    true,/"
+    "a voter of the founder founds the shard|s/    Set\(Empty, Founding\)\.contains\(replicas\.get\(r\)\.recall\),\n//"
     "a seed is not in its snapshot|s/disk: \[First\], base: 1 \}, now\), recall: Founding/disk: [First], base: 0 }, now), recall: Founding/"
     "hands its lead to a voter that lacks its log|s/      s\.matched\.get\(peer\) >= s\.log\.length\(\),\n//"
     "hands its lead before it settles|s/      settled\(s\),\n      not\(joint\(m\)\),\n      peer != r,/      not(joint(m)),\n      peer != r,/"

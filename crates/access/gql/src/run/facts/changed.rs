@@ -450,6 +450,12 @@ impl Changed {
         gone.filter(|edge| edge.ends() == ends).count()
     }
 
+    /// The edges of `vertex` that the graph has and that are gone.
+    pub(super) fn unlinked(&self, vertex: GlobalVertexId) -> impl Iterator<Item = Edge> {
+        let gone = self.unlinked.iter().copied();
+        gone.filter(move |edge| edge.from() == vertex || edge.to() == vertex)
+    }
+
     /// It, where only what `is_seen` is there, and what was in a record is what
     /// `shown` says. What is added next has the same number as here.
     pub(super) fn only(

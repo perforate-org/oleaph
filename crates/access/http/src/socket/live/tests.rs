@@ -352,18 +352,29 @@ async fn a_space_that_believes_only_callers_is_given_what_they_signed() {
         assert_eq!(signed.caller(), Caller::Principal(principal));
         assert_ne!(former.replace(ask.clone()), Some(ask), "signed anew");
     }
+
+    let procedure = signed_to("/games/shop/stock?arg=7", soon());
+    assert!(say(&mut following, procedure).await.is_empty());
+    let signed = call(&asked(&script.acts()));
+    assert!(signed.proof().is_some(), "{signed:?}");
+    assert_eq!(signed.caller(), Caller::Principal(principal));
 }
 
 /// The message to follow `/games/site/a`, signed until `until`.
 fn signed(until: Deadline) -> Value {
+    signed_to("/games/site/a", until)
+}
+
+/// The message to follow `path`, signed until `until`.
+fn signed_to(path: &str, until: Deadline) -> Value {
     let (signer, _) = signer_of(1);
-    let line = (&Method::GET, "x", "/games/site/a");
+    let line = (&Method::GET, "x", path);
     let headers = signer.headers(line, b"", until).unwrap();
     let headers = headers.iter();
     let headers: BTreeMap<_, _> = headers
         .map(|(name, value)| (name.as_str(), value.to_str().unwrap()))
         .collect();
-    json!({"follow": "a", "path": "/games/site/a", "headers": headers})
+    json!({"follow": "a", "path": path, "headers": headers})
 }
 
 //= docs/live.md#who-asks

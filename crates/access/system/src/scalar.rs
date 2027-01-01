@@ -78,6 +78,8 @@ pub enum Scalar {
     Jsonb,
     /// `regnamespace`: a schema, by its number
     Namespace,
+    /// `vector`, as `pgvector` has it: some `real`s
+    Vector,
 }
 
 /// What `PostgreSQL` says of a type.
@@ -103,7 +105,7 @@ const BY_BYTE: Oid = Oid::new(950);
 const BY_DEFAULT: Oid = Oid::new(100);
 
 impl Scalar {
-    const ALL: [Facts; 33] = [
+    const ALL: [Facts; 34] = [
         Facts {
             scalar: Self::Bool,
             names: ("bool", "boolean"),
@@ -368,6 +370,16 @@ impl Scalar {
             letters: ['i', 'p', 'N'],
             input: ("regnamespacein", 4_084),
         },
+        Facts {
+            scalar: Self::Vector,
+            names: ("vector", "vector"),
+            // One that comes with an extension has whichever are free. PostgreSQL keeps
+            // these for itself, and has nothing there.
+            numbers: (16_376, 16_377),
+            size: -1,
+            letters: ['i', 'e', 'U'],
+            input: ("vector_in", 16_378),
+        },
     ];
 
     /// What there is to say of it.
@@ -481,6 +493,7 @@ impl Scalar {
             ValueType::Cidr => Self::Cidr,
             ValueType::TsVector => Self::TsVector,
             ValueType::TsQuery => Self::TsQuery,
+            ValueType::Vector { .. } => Self::Vector,
             ValueType::Json => Self::Jsonb,
             ValueType::Date => Self::Date,
             ValueType::Time | ValueType::LocalTime { .. } => Self::Time,
@@ -525,6 +538,7 @@ mod tests {
             ("CIDR NOT NULL", Scalar::Cidr),
             ("TSVECTOR", Scalar::TsVector),
             ("TSQUERY", Scalar::TsQuery),
+            ("VECTOR(3)", Scalar::Vector),
         ] {
             let parsed = parse_value_type(declared).unwrap();
             assert_eq!(Scalar::of_type(&parsed), scalar, "{declared}");

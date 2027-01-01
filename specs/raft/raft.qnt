@@ -640,10 +640,13 @@ module raft {
   }
 
   /// `r` founds the shard: it appends `First`, in memory only. One
-  /// replica does so, once, before any other holds anything.
+  /// replica does so, once, before any other holds anything. One that stopped
+  /// before its disk held `First` does so again. One that voted for it is
+  /// whole since, and founds nothing.
   action found(r: str): bool = all {
     unfounded,
     planted == Set(),
+    Set(Empty, Founding).contains(replicas.get(r).recall),
     replicas' = replicas.set(r, { ...replicas.get(r), recall: Founding, log: [First] }),
     messages' = messages,
     elected' = elected,
@@ -2575,6 +2578,27 @@ module n3 {
       .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, damaged: false, asked: 0 }))
       .then(sendAppend("n1", "n2", 0))
       .fail()
+
+  /// n2 voted for the founder n1, which stops before its disk holds the first
+  /// entry: nobody holds anything again.
+  run theFounderStops =
+    init
+      .then(found("n1"))
+      .then(timeout("n1"))
+      .then(timeout("n2"))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, founding: true, incarnation: 0 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(("n2", 0)), incarnation: 0 }))
+      .then(crash("n1"))
+      .expect(unfounded and replicas.get("n2").recall == Whole)
+
+  /// The founder that stopped founds the shard again.
+  run aFounderThatStoppedFoundsAgainTest =
+    theFounderStops.then(found("n1"))
+
+  /// n2, which voted for it, does not: it is whole.
+  run aVoterOfTheFounderFoundsNothingTest =
+    theFounderStops.then(found("n2")).fail()
 
   /// Replicas that each start from the seed of a split are whole, and an
   /// empty one votes for none of them: n1 and n2 elect n1.

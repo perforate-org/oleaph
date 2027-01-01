@@ -18,7 +18,8 @@
 //! one thread does the latter for a height, others run the calls of the next
 //! already, on what those of this one are to leave ([`Foreseen`]): Zaptos
 //! ([arXiv 2501.10612](https://arxiv.org/abs/2501.10612)) has the stages of its
-//! blocks overlap so. In its turn a call counts only if it found what it would
+//! blocks overlap so. Neither height waits for the other's: the one is done
+//! though calls of the next still run, and that takes each as it ran. In its turn a call counts only if it found what it would
 //! find then ([`Tried`](oleaph_storage::Tried)).
 //!
 //! What runs so changes nothing but the copy, and nobody hears of it: that
