@@ -1270,7 +1270,7 @@ mod tests {
     #[test]
     fn what_is_installed_changed_past_the_versions_before_alone() {
         let mut touched = Touched::default();
-        let past = |touched: &Touched, version| touched.installed_past(Version::new(version));
+        let past = |keys: &Touched, version| keys.installed_past(Version::new(version));
         assert!(!past(&touched, 0), "it never did");
         touched.install(Version::new(5));
         let all = [4, 5, 6].map(|version| past(&touched, version));
