@@ -468,7 +468,6 @@ impl From<&Unknown> for State {
             Unknown::Day(_) | Unknown::Clock(_) | Unknown::Moment(_) | Unknown::Great(_) => {
                 Self::NoSuchTime
             }
-            Unknown::Label(..) => Self::Unreadable,
             Unknown::Figure(..) | Unknown::Word(..) | Unknown::Hour(_) => Self::UnreadableTime,
             Unknown::Label(..) => Self::Unreadable,
             Unknown::Zone(_)

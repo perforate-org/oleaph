@@ -223,12 +223,12 @@ pub(in crate::catalog) struct Made(Arc<Mutex<Option<Last>>>);
 impl Made {
     /// What is made of `basis`: what `make` says, unless that was made last.
     fn of(&self, basis: Basis, make: impl FnOnce() -> Reactions) -> Arc<Reactions> {
-        let mut made = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, there)) = made.as_ref().filter(|(made_of, _)| made_of.is(&basis)) {
+        let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, there)) = last.as_ref().filter(|(made_of, _)| made_of.is(&basis)) {
             return Arc::clone(there);
         }
         let reactions = Arc::new(make());
-        let _before = made.replace((basis, Arc::clone(&reactions)));
+        let _before = last.replace((basis, Arc::clone(&reactions)));
         reactions
     }
 }

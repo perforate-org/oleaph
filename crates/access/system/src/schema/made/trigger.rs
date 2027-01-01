@@ -49,7 +49,7 @@ fn of_one(table: &Source<'_>, nth: usize, declared: &Declared) -> Option<Trigger
     let order = |event: TriggerEvent| {
         let before = all.iter().take(nth);
         let before = before
-            .filter(|one| one.events().any(|of| of == event))
+            .filter(|theirs| theirs.events().any(|one| one == event))
             .count();
         Some((event, i32::try_from(before).ok()?.checked_add(1)?))
     };
