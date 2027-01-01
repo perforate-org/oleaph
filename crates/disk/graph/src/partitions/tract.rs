@@ -18,6 +18,7 @@ pub(crate) mod names;
 mod own;
 mod reached;
 mod table;
+pub(in crate::partitions) mod trial;
 
 use crate::id::{Ends, GlobalVertexId, Tract, Vgp};
 use crate::intent::{Act, EdgeIntent};
@@ -187,6 +188,11 @@ impl<M: Memory> TractGraph<M> {
     /// `intent` adds one with.
     pub(super) fn takes(&self, vertex: GlobalVertexId, intent: &EdgeIntent) -> Result<(), Error> {
         self.now.takes(vertex, intent)
+    }
+
+    /// Checks that an edge may carry what `intent` adds one with.
+    pub(super) fn takes_value(&self, intent: &EdgeIntent) -> Result<(), lara_graph::Error> {
+        self.now.takes_value(intent)
     }
 
     /// Whether its graph is written afresh.
