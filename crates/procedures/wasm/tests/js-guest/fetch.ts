@@ -1,18 +1,24 @@
-import { Hono } from "hono";
+// An app that calls other servers with fetch, as any program does.
 import { db, defineMap, procedures, t } from "@oleaph/app";
 import { serve } from "@oleaph/app/hono";
+import { Hono } from "hono";
 
 const seats = defineMap("seats", t.text, t.text);
 const app = new Hono();
+
+app.get("/none", (c) => c.text("none"));
+
 app.get("/one", async (c) => {
   const began = Date.now();
   const answer = await fetch(`${c.req.query("at")}/hello?b=2&a=%2F1`);
   return c.text(`${answer.status} ${await answer.text()} ${Date.now() - began}`);
 });
+
 app.get("/all", async (c) => {
-  const said = await Promise.all([0, 1, 2, 3, 4].map(async (n) => (await fetch(`${c.req.query("at")}/n/${n}`)).text()));
-  return c.json(said);
+  const answers = await Promise.all([0, 1, 2, 3, 4].map((n) => fetch(`${c.req.query("at")}/n/${n}`)));
+  return c.json(await Promise.all(answers.map((answer) => answer.text())));
 });
+
 app.get("/refused", async (c) => {
   try {
     await fetch(`${c.req.query("at")}/x`);
@@ -21,6 +27,7 @@ app.get("/refused", async (c) => {
     return c.text(String(why));
   }
 });
+
 app.post("/claim/:seat", async (c) => {
   const seat = c.req.param("seat");
   const by = db.get(seats, seat);
@@ -31,9 +38,13 @@ app.post("/claim/:seat", async (c) => {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ seat, order: crypto.randomUUID() }),
   });
-  if (!paid.ok) return c.text("not paid", 500);
+  if (!paid.ok) {
+    db.delete(seats, seat);
+    return c.text("not paid", 402);
+  }
   return c.text("yours");
 });
+
 serve(app, ["/"]);
 export { incomingHandler } from "@oleaph/app/hono";
 export const { call, catalog } = procedures({}, []);

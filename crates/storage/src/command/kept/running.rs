@@ -45,7 +45,8 @@ pub use self::touches::Touches;
 /// What a call fails with that awaits the answer to an HTTP request where
 /// nobody sends it.
 pub const UNSENT: &[u8] = b"ERR an app cannot await the answer to an HTTP request here, only as \
-    it answers a request on one shard of a cft space: call out with NewReply instead";
+    it answers a request on one shard of a cft space: call out with \
+    NewReply instead, or db.callOut in JavaScript";
 
 /// The body of a script or component a call runs, with its digest, and
 /// what it may use as it runs.

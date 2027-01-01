@@ -4,6 +4,7 @@ package fetch
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,8 @@ import (
 	"net/http"
 	"runtime"
 	"slices"
+	"strconv"
+	"time"
 
 	wit "go.bytecodealliance.org/pkg/wit/types"
 	outgoing "go.bytecodealliance.org/wasi/imports/wasi_http_0_2_8_outgoing_handler"
@@ -64,6 +67,10 @@ func Send(r *http.Request) (*http.Response, error) {
 	}
 	if got.Some().Ok().IsErr() {
 		return nil, told(got.Some().Ok().Err())
+	}
+	// The app's clock reads the moment that the answer came at.
+	if until, ok := r.Context().Deadline(); ok && !time.Now().Before(until) {
+		return nil, context.DeadlineExceeded
 	}
 	return response(r, got.Some().Ok().Ok())
 }
@@ -157,6 +164,13 @@ func response(r *http.Request, got *types.IncomingResponse) (*http.Response, err
 	if err != nil {
 		return nil, err
 	}
+	length := int64(len(body))
+	if r.Method == http.MethodHead {
+		// It says how long the body would be.
+		if length, err = strconv.ParseInt(header.Get("Content-Length"), 10, 64); err != nil {
+			length = -1
+		}
+	}
 	return &http.Response{
 		Status:        fmt.Sprintf("%d %s", status, http.StatusText(status)),
 		StatusCode:    status,
@@ -165,7 +179,7 @@ func response(r *http.Request, got *types.IncomingResponse) (*http.Response, err
 		ProtoMinor:    1,
 		Header:        header,
 		Body:          io.NopCloser(bytes.NewReader(body)),
-		ContentLength: int64(len(body)),
+		ContentLength: length,
 		Request:       r,
 	}, nil
 }
@@ -195,7 +209,11 @@ func told(why types.ErrorCode) error {
 	case types.ErrorCode_ConnectionTimeout:
 		return timeout{}
 	case types.ErrorCode_HttpResponseBodySize:
-		return errors.New("oleaph: the answer is too large")
+		return errors.New("oleaph: the request or its answer is too large")
+	case types.ErrorCode_ConnectionLimitReached:
+		return errors.New("oleaph: a call may not send more requests")
+	case types.ErrorCode_HttpRequestMethodInvalid:
+		return errors.New("oleaph: an app may not send a request of this method")
 	}
 	return errors.New("oleaph: the server did not answer")
 }

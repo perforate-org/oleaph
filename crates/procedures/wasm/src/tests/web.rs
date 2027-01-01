@@ -4,12 +4,15 @@
 use std::sync::{Arc, Mutex};
 
 use oleaph_storage::{
-    Allowance, Answers, AppName, Bodies, Body, Call, Caller, Command, Deadline, Digest, Face,
+    Allowance, AppName, Bodies, Body, Call, Caller, Command, Deadline, Digest, Face,
     Fetched, Hit, Incoming, Install, Interpreted, Kept, KvState, Language, Method, Outcome,
-    Request, Response, Searched, Seek, Seeking, UNSENT, Unanswered, Version, Wanted,
+    Request, Response, Searched, Seek, Seeking, UNSENT, Unanswered, Version,
 };
 
 use super::interpreting;
+
+#[path = "../../tests/rounds/served.rs"]
+mod rounds;
 
 /// The handler of `tests/web-guest/src/main.rs`, built by its `build.sh`.
 pub(super) const WEB_GUEST: &[u8] = include_bytes!("../../tests/web-guest.wasm");
@@ -370,38 +373,11 @@ fn a_handlers_procedure_that_waits_on_the_clock_fails() {
     );
 }
 
-/// What the call of a handler stops for, of `call` run on `state`.
-fn wanted(state: &KvState, call: &Call) -> Option<Wanted> {
-    let now = Deadline::from_millis(1_000);
-    let kept = state.resolve(call, now).unwrap().unwrap();
-    let ran = kept.run(call, now, &mut &*state).unwrap().unwrap();
-    ran.wanted().cloned()
-}
-
-/// What `call` comes to on a shard of the handler, once `server` answered all
-/// that it asks for, and the requests it made in each round.
+/// What `call` comes to on a shard of the handler whose requests `server`
+/// answers, and the requests it made in each round.
 fn served(call: &Call, server: impl Fn(&Request) -> Fetched) -> ((u16, String), Vec<Vec<Request>>) {
-    let mut state = installed();
-    let (mut answers, mut rounds) = (Answers::default(), Vec::new());
-    let mut now = 1_000;
-    while let Some(wanted) = wanted(&state, &call.clone().hearing(answers.clone())) {
-        assert!(rounds.len() < 20, "it goes on asking: {rounds:?}");
-        answers = answers.after(&wanted);
-        now += 250;
-        let mut round = Vec::new();
-        for (want, _, request) in wanted.requests() {
-            answers.hear(want, Deadline::from_millis(now), server(request));
-            round.push(request.clone());
-        }
-        rounds.push(round);
-    }
-    let command = Command::Call(call.clone().hearing(answers));
-    let moment = Deadline::from_millis(now);
-    let outcome = state.apply_noting(Version::new(2), moment, command, |_| {});
-    let Outcome::Called { reply, .. } = outcome.unwrap_or_else(|never| match never {}) else {
-        panic!("not called");
-    };
-    (answered(&reply), rounds)
+    let served = rounds::served((&mut installed(), 2), call, server);
+    (served.said, served.rounds)
 }
 
 fn posts(target: &str, body: &str) -> Call {
@@ -447,10 +423,9 @@ fn a_handler_runs_again_with_the_answer_to_what_it_sent() {
 fn what_a_handler_sends_at_once_is_asked_for_at_once() {
     let urls = |url: &str| posts("/both", &format!("http://till/{url}\nhttp://till/b"));
     for (first, count) in [("a", 2), ("b", 2)] {
-        let (said, rounds) = served(&urls(first), echoed);
-        assert_eq!(said, (200, "got both got both".to_owned()));
-        let counts: Vec<_> = rounds.iter().map(Vec::len).collect();
-        assert_eq!(counts, [count], "the same one twice is two");
+        let served = rounds::served((&mut installed(), 2), &urls(first), echoed);
+        assert_eq!(served.said, (200, "got both got both".to_owned()));
+        assert_eq!(served.counts(), [count], "the same one twice is two");
     }
 }
 

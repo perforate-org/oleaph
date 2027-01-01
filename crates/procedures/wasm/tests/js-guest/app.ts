@@ -273,13 +273,6 @@ app.post("/later", async (c) => {
   db.schedule({ at: BigInt(await c.req.text()), handler: "rang", context: new TextEncoder().encode("later") });
   return c.text("set");
 });
-app.get("/fetch", async (c) => {
-  try {
-    return c.text(await (await fetch("https://example.com/")).text());
-  } catch (error) {
-    return c.text(`refused: ${error}`, 502);
-  }
-});
 
 app.post("/jobs/:name/:verb", (c) => {
   const job = jobs[c.req.param("name")];

@@ -5,9 +5,13 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,8 +19,7 @@ import (
 )
 
 var (
-	seats  = oleaph.NewMap[string, string]("seats")
-	counts = oleaph.NewMap[string, int64]("counts")
+	seats = oleaph.NewMap[string, string]("seats")
 	// A transport of its own, as many libraries make one.
 	client = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{MaxIdleConns: 4}}
 )
@@ -39,13 +42,32 @@ func main() {
 		fmt.Fprint(w, said, " ", err, " ", time.Since(began).Milliseconds())
 	})
 	http.HandleFunc("GET /all", func(w http.ResponseWriter, r *http.Request) {
-		said := make([]string, 5)
+		count, _ := strconv.Atoi(r.FormValue("count"))
+		said := make([]string, count)
 		var all sync.WaitGroup
 		for i := range said {
-			all.Go(func() { said[i], _ = get(fmt.Sprint(r.FormValue("at"), "/n/", i)) })
+			all.Go(func() {
+				answer, err := get(fmt.Sprint(r.FormValue("at"), "/n/", i))
+				if err != nil {
+					answer = err.Error()
+				}
+				said[i] = answer
+			})
 		}
 		all.Wait()
-		fmt.Fprint(w, said)
+		slices.Sort(said)
+		fmt.Fprint(w, strings.Join(said, ","))
+	})
+	http.HandleFunc("GET /within", func(w http.ResponseWriter, r *http.Request) {
+		most, _ := time.ParseDuration(r.FormValue("most"))
+		hurried := &http.Client{Timeout: most}
+		_, err := hurried.Get(r.FormValue("at"))
+		var timed interface{ Timeout() bool }
+		if errors.As(err, &timed) {
+			fmt.Fprint(w, timed.Timeout())
+			return
+		}
+		fmt.Fprint(w, "answered")
 	})
 	http.HandleFunc("GET /chain", func(w http.ResponseWriter, r *http.Request) {
 		said := "0"
@@ -54,31 +76,28 @@ func main() {
 		}
 		fmt.Fprint(w, said)
 	})
-	reserve := func(w http.ResponseWriter, r *http.Request, claims bool) {
-		_, _ = counts.Get("price") // what all calls read
+	http.HandleFunc("POST /claim/{seat}", func(w http.ResponseWriter, r *http.Request) {
 		seat := r.PathValue("seat")
 		if by, taken := seats.Get(seat); taken {
 			http.Error(w, "taken by "+by, http.StatusConflict)
 			return
 		}
-		if claims {
-			seats.Put(seat, r.FormValue("by"))
-		}
+		seats.Put(seat, r.FormValue("by"))
 		order, _ := json.Marshal(map[string]string{"seat": seat, "order": rand.Text()})
 		paid, err := client.Post(r.FormValue("at")+"/pay", "application/json", bytes.NewReader(order))
 		if err != nil {
+			seats.Delete(seat)
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
+		defer paid.Body.Close()
 		if paid.StatusCode != http.StatusOK {
-			http.Error(w, "not paid", http.StatusInternalServerError)
+			seats.Delete(seat)
+			http.Error(w, "not paid", http.StatusPaymentRequired)
 			return
 		}
-		seats.Put(seat, r.FormValue("by"))
 		fmt.Fprint(w, "yours")
-	}
-	http.HandleFunc("POST /reserve/{seat}", func(w http.ResponseWriter, r *http.Request) { reserve(w, r, false) })
-	http.HandleFunc("POST /claim/{seat}", func(w http.ResponseWriter, r *http.Request) { reserve(w, r, true) })
+	})
 	http.HandleFunc("GET /seats/{seat}", func(w http.ResponseWriter, r *http.Request) {
 		by, _ := seats.Get(r.PathValue("seat"))
 		fmt.Fprint(w, "by ", by)

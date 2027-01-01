@@ -12,14 +12,17 @@ use std::fmt::Write as _;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use oleaph_logs::RequestId;
 use oleaph_storage::{
-    Allowance, AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Header, Heard,
+    Allowance, AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Fetched, Header,
     Incoming, Install, Interpret as _, Interpreted, KvState, Language, Method, Noted, Outcalled,
-    Outcome, Recipient, Request, Response, Said, Sizes, Span, Spans, Touches, Unanswered, Version,
-    Wanted, interpret_with,
+    Outcome, Recipient, Request, Response, Said, Sizes, Unanswered, Version, interpret_with,
 };
 use oleaph_wasm::{Limits, Wasm};
+
+use rounds::{Served, served};
+
+#[path = "rounds/served.rs"]
+mod rounds;
 
 /// The app of `tests/go-guest` in the directory `name`.
 fn go_guest(name: &str) -> Vec<u8> {
@@ -519,271 +522,96 @@ fn go_apps_share_the_code_of_the_standard_library() {
     assert_eq!(own.len(), names.len(), "each app's own part: {kept:?}");
 }
 
-/// What a driver saw as it made a call until it wanted no more.
-#[derive(Debug, Default)]
-struct Driven {
-    /// Each request that was sent, as `(name, method, url, body)`.
-    sent: Vec<(String, Method, String, String)>,
-    /// How often the app ran.
-    ran: u32,
-    burned: u64,
+/// What `method` on `target` of the app `fetch` comes to on `shard`, whose
+/// requests `server` answers.
+fn fetched(
+    shard: &mut Shard,
+    (method, target): (Method, &str),
+    server: impl Fn(&Request) -> Fetched,
+) -> Served {
+    let incoming = Incoming::new(method, target, Vec::new(), Vec::new());
+    let call = Call::web(app(), &incoming).unwrap().told_apart([1; 16]);
+    shard.version = shard.version.saturating_add(1);
+    served((&mut shard.state, shard.version), &call, server)
 }
 
-impl Shard {
-    /// Makes `asked` at `moment`, sending what it wants to `server`, each round of which
-    /// takes 250 ms, and doing `meanwhile` while that answers.
-    fn driven(
-        &mut self,
-        moment: u64,
-        asked: (Method, &str, &str),
-        server: impl Fn(&Request) -> Result<Response, Unanswered>,
-        mut meanwhile: impl FnMut(&mut Self),
-    ) -> ((u16, String), Driven) {
-        let incoming = Incoming::new(asked.0, asked.1, Vec::new(), asked.2.as_bytes().to_vec());
-        let number = RequestId::hashed(
-            blake3::hash(format!("{asked:?}").as_bytes()).as_bytes()[..16]
-                .try_into()
-                .unwrap(),
-        );
-        let call = Call::web(app(), &incoming).unwrap().numbered(number);
-        let mut heard = Heard::since(Deadline::from_millis(moment));
-        let mut now = moment;
-        let mut driven = Driven::default();
-        loop {
-            let call = call.clone().hearing(heard.clone());
-            let draws = call.draws(Deadline::from_millis(now)).unwrap();
-            let (reply, burned) = self.apply(now, Command::Call(call));
-            driven.ran += 1;
-            driven.burned += burned;
-            let wanted = match reply {
-                Interpreted::Failed(why) => {
-                    Wanted::of(&why).unwrap_or_else(|| panic!("{}", String::from_utf8_lossy(&why)))
-                }
-                Interpreted::Replied(reply) => {
-                    let response = Response::try_from(reply.as_slice()).unwrap();
-                    let (status, _, said) = response.into_parts();
-                    return ((status, String::from_utf8(said).unwrap()), driven);
-                }
-                other => panic!("{other:?}"),
-            };
-            assert!(driven.ran < 20, "it goes on asking: {:?}", driven.sent);
-            now += 250;
-            for (want, request) in wanted.into_requests() {
-                let body = String::from_utf8(request.body().to_vec()).unwrap();
-                let name = want.name(draws);
-                let sent = (name, request.method(), request.url().to_owned(), body);
-                driven.sent.push(sent);
-                heard.hear(want, Deadline::from_millis(now), server(&request));
-            }
-            meanwhile(self);
-        }
-    }
-}
-
+/// Answers the path it is asked for, and the number after that of `/after/…`.
 #[expect(clippy::unnecessary_wraps, reason = "what a server answers")]
-fn echo(request: &Request) -> Result<Response, Unanswered> {
+fn echoed(request: &Request) -> Fetched {
     let path = request.url().strip_prefix("http://s").unwrap();
     let said = path.strip_prefix("/after/").map_or_else(
         || path.to_owned(),
-        |n| (n.parse::<u32>().unwrap() + 1).to_string(),
+        |number| (number.parse::<u32>().unwrap() + 1).to_string(),
     );
     Ok(Response::new(200, Vec::new(), said.into_bytes()))
 }
 
 #[test]
-fn a_get_is_answered_in_the_call() {
+fn an_app_calls_other_servers_with_net_http() {
     let mut shard = Shard::of("fetch");
-    let (said, driven) = shard.driven(1_000, (Method::Get, "/one?at=http://s", ""), echo, |_| {});
-    assert_eq!(said, answers(200, "200 /hello?b=2&a=%2F1 <nil> 250"));
-    assert_eq!((driven.ran, driven.sent.len()), (2, 1));
-    println!("one: {driven:?}");
-    let (said, driven) = shard.driven(1_000, (Method::Get, "/none", ""), echo, |_| {});
-    println!("none: {said:?} {driven:?}");
-    let refused = |_: &Request| Err(Unanswered::Forbidden);
-    let (said, _) = shard.driven(
-        1_000,
-        (Method::Get, "/one?at=http://s", ""),
-        refused,
-        |_| {},
-    );
-    println!("refused: {said:?}");
+    let one = (Method::Get, "/one?at=http://s");
+    let came = fetched(&mut shard, one, echoed);
+    let said = "200 /hello?b=2&a=%2F1 <nil> 250";
+    assert_eq!(came.said, answers(200, said), "the clock went on");
+    assert_eq!(came.counts(), [1]);
+    let came = fetched(&mut shard, one, |_| Err(Unanswered::Forbidden));
+    let why = "oleaph: the space does not let its apps call this server";
+    assert!(came.said.1.contains(why), "{}", came.said.1);
+    let moved = |request: &Request| {
+        if request.url().ends_with("/there") {
+            return echoed(request);
+        }
+        let there = vec![("location".into(), b"/there".to_vec())];
+        Ok(Response::new(302, there, Vec::new()))
+    };
+    let came = fetched(&mut shard, one, moved);
+    assert_eq!(came.said, answers(200, "200 /there <nil> 500"));
+    assert_eq!(came.counts(), [1, 1], "it goes where it is sent");
 }
 
 #[test]
-fn requests_made_at_once_are_sent_at_once_and_a_chain_one_by_one() {
+fn requests_of_many_goroutines_are_sent_at_once_and_a_chain_one_by_one() {
     let mut shard = Shard::of("fetch");
-    let (said, driven) = shard.driven(1_000, (Method::Get, "/all?at=http://s", ""), echo, |_| {});
+    let came = fetched(&mut shard, (Method::Get, "/all?at=http://s&count=5"), echoed);
+    let said = "200 /n/0,200 /n/1,200 /n/2,200 /n/3,200 /n/4";
+    assert_eq!((came.counts(), came.said), (vec![5], answers(200, said)));
+    let came = fetched(&mut shard, (Method::Get, "/chain?at=http://s"), echoed);
     assert_eq!(
-        said,
-        answers(200, "[200 /n/0 200 /n/1 200 /n/2 200 /n/3 200 /n/4]")
+        (came.counts(), came.said),
+        (vec![1, 1, 1], answers(200, "200 3"))
     );
-    println!("all: {driven:?}");
-    assert_eq!((driven.ran, driven.sent.len()), (2, 5));
-    let (said, driven) = shard.driven(1_000, (Method::Get, "/chain?at=http://s", ""), echo, |_| {});
-    assert_eq!(said, answers(200, "200 3"));
-    println!("chain: {driven:?}");
-    assert_eq!((driven.ran, driven.sent.len()), (4, 3));
+    let came = fetched(&mut shard, (Method::Get, "/all?at=http://s&count=17"), echoed);
+    let refused = came.said.1.matches("may not send more requests").count();
+    assert_eq!(refused, 1, "{}", came.said.1);
+    assert_eq!(came.counts(), [16]);
 }
 
 #[test]
-fn a_payment_is_asked_for_once_and_writes_apply_once_it_is_answered() {
+fn an_answer_that_comes_after_the_apps_own_deadline_is_none() {
     let mut shard = Shard::of("fetch");
-    let reserve = (Method::Post, "/reserve/a1?by=ann&at=http://s", "");
-    let (said, driven) = shard.driven(1_000, reserve, echo, |shard| {
-        assert_eq!(shard.get("/seats/a1"), answers(200, "by "), "nothing yet");
-    });
-    assert_eq!(said, answers(200, "yours"));
-    assert_eq!((driven.ran, driven.sent.len()), (2, 1));
+    for (most, said) in [("200ms", "true"), ("300ms", "answered")] {
+        let target = format!("/within?at=http://s&most={most}");
+        let came = fetched(&mut shard, (Method::Get, &target), echoed);
+        assert_eq!(came.said, answers(200, said), "{most}");
+    }
+}
+
+#[test]
+fn what_an_app_wrote_before_it_paid_is_there_once_it_has() {
+    let mut shard = Shard::of("fetch");
+    let claim = (Method::Post, "/claim/a1?by=ann&at=http://s");
+    let came = fetched(&mut shard, claim, |_| Err(Unanswered::TimedOut));
+    assert_eq!(came.said.0, 502);
+    assert_eq!(shard.get("/seats/a1"), answers(200, "by "));
+    let came = fetched(&mut shard, claim, echoed);
+    assert_eq!(came.said, answers(200, "yours"));
+    let [[paid]] = [came.rounds[0].as_slice()] else {
+        panic!("once: {:?}", came.rounds);
+    };
+    assert_eq!((paid.method(), paid.url()), (Method::Post, "http://s/pay"));
+    let order = String::from_utf8_lossy(paid.body());
+    assert!(order.contains(r#""seat":"a1""#), "{order}");
     assert_eq!(shard.get("/seats/a1"), answers(200, "by ann"));
-    let (said, driven) = shard.driven(1_000, reserve, echo, |_| {});
-    assert_eq!(said, answers(409, "taken by ann\n"));
-    assert!(driven.sent.is_empty());
-    let none = |_: &Request| Err(Unanswered::TimedOut);
-    let reserve = (Method::Post, "/reserve/b1?by=ann&at=http://s", "");
-    let ((status, said), _) = shard.driven(1_000, reserve, none, |_| {});
-    assert_eq!(status, 502, "{said}");
-    println!("timed out: {said}");
-}
-
-#[test]
-fn without_a_hold_two_pay_for_one_seat() {
-    let mut shard = Shard::of("fetch");
-    let reserve = (Method::Post, "/reserve/a1?by=ann&at=http://s", "");
-    let mut bob = None;
-    let (said, driven) = shard.driven(1_000, reserve, echo, |shard| {
-        let reserve = (Method::Post, "/reserve/a1?by=bob&at=http://s", "");
-        bob = Some(shard.driven(1_100, reserve, echo, |_| {}));
-    });
-    println!("ann {said:?} {driven:?}\nbob {bob:?}");
-    assert_eq!(said, answers(409, "taken by bob\n"), "though ann has paid");
-    assert_eq!(driven.sent.len(), 1);
-}
-
-/// A buyer's call, as a driver has it.
-struct Buyer {
-    call: Call,
-    heard: Heard,
-    /// What it keeps from others while a payment is under way.
-    held: Option<Touches>,
-    said: Option<(u16, String)>,
-}
-
-/// What `buyers` come to who each want one of `seats`, all at once, paying in 0.2 to 1.8 s: how many
-/// payments were made, how many hold a seat, how many calls wrote what they had not claimed, and when the
-/// last had its answer.
-fn bought(
-    route: &str,
-    (buyers, seats): (usize, usize),
-    holds: Option<fn(Touches) -> Touches>,
-) -> (usize, usize, usize, u64) {
-    let mut shard = Shard::of("fetch");
-    let mut all: Vec<Buyer> = (0..buyers)
-        .map(|n| {
-            let target = format!("/{route}/s{}?by=p{n}&at=http://s", n % seats);
-            let incoming = Incoming::new(Method::Post, &target, Vec::new(), Vec::new());
-            let number = RequestId::hashed([u8::try_from(n).unwrap(); 16]);
-            Buyer {
-                call: Call::web(app(), &incoming).unwrap().numbered(number),
-                heard: Heard::since(Deadline::from_millis(1_000)),
-                held: None,
-                said: None,
-            }
-        })
-        .collect();
-    let mut turns: std::collections::BTreeSet<_> = (0..buyers).map(|n| (1_000_u64, n)).collect();
-    let (mut paid, mut unclaimed, mut last) = (std::collections::BTreeSet::new(), 0, 0);
-    while let Some((now, n)) = turns.pop_first() {
-        let moment = Deadline::from_millis(now);
-        let call = all[n].call.clone().hearing(all[n].heard.clone());
-        let trials = shard.state.trials(moment);
-        let print = trials
-            .try_call(
-                &call,
-                &Spans::from(Span::new("", oleaph_storage::End::Unbounded).unwrap()),
-            )
-            .unwrap()
-            .touches();
-        let waits = all[n].held.is_none()
-            && all.iter().any(|other| {
-                other
-                    .held
-                    .as_ref()
-                    .is_some_and(|held| held.holds_back(&print))
-            });
-        if waits {
-            let _new = turns.insert((now + 20, n));
-            continue;
-        }
-        let draws = call.draws(moment).unwrap();
-        let (reply, _) = shard.apply(now, Command::Call(call));
-        match reply {
-            Interpreted::Replied(reply) => {
-                let (status, _, said) = Response::try_from(reply.as_slice()).unwrap().into_parts();
-                let buyer = &mut all[n];
-                if let Some(held) = buyer.held.take() {
-                    unclaimed += usize::from(print.unclaimed(&held).next().is_some());
-                }
-                buyer.said = Some((status, String::from_utf8(said).unwrap()));
-                last = now;
-            }
-            Interpreted::Failed(why) => {
-                let took = 200 + (u64::try_from(n).unwrap() * 7_919) % 1_600;
-                for (want, _) in Wanted::of(&why).unwrap().into_requests() {
-                    let _new = paid.insert(want.name(draws));
-                    let answer = Ok(Response::new(200, Vec::new(), Vec::new()));
-                    all[n]
-                        .heard
-                        .hear(want, Deadline::from_millis(now + took), answer);
-                }
-                all[n].held = holds.map(|holds| holds(print));
-                let _new = turns.insert((now + took, n));
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-    let won = all
-        .iter()
-        .filter(|buyer| buyer.said == Some(answers(200, "yours")))
-        .count();
-    (paid.len(), won, unclaimed, last - 1_000)
-}
-
-#[test]
-fn who_claims_first_pays_once() {
-    for route in ["reserve", "claim"] {
-        let keep: fn(Touches) -> Touches = |print| print;
-        let all: fn(Touches) -> Touches = Touches::exclusive;
-        for (name, holds) in [("none", None), ("writes", Some(keep)), ("all", Some(all))] {
-            let came = bought(route, (24, 6), holds);
-            println!("{route} holds {name}: paid, won, unclaimed, ms = {came:?}");
-        }
-        let apart = bought(route, (24, 24), Some(all));
-        println!("{route}, a seat each, holds all: {apart:?}");
-        let apart = bought(route, (24, 24), Some(keep));
-        println!("{route}, a seat each, holds writes: {apart:?}");
-    }
-    let (paid, won, _, _) = bought("claim", (24, 6), Some(|print| print));
-    assert_eq!((paid, won), (6, 6));
-}
-
-#[test]
-fn a_js_app_fetches_too() {
-    let mut shard = Shard::of("jsfetch");
-    for asked in ["/one?at=http://s", "/all?at=http://s"] {
-        let (said, driven) = shard.driven(1_000, (Method::Get, asked, ""), echo, |_| {});
-        println!("{said:?} {driven:?}");
-    }
-    let refused = |_: &Request| Err(Unanswered::Forbidden);
-    let (said, _) = shard.driven(
-        1_000,
-        (Method::Get, "/refused?at=http://s", ""),
-        refused,
-        |_| {},
-    );
-    println!("{said:?}");
-    let claim = (Method::Post, "/claim/a1?by=ann&at=http://s", "");
-    for _ in 0..2 {
-        let (said, driven) = shard.driven(1_000, claim, echo, |_| {});
-        println!("{said:?} {driven:?}");
-    }
+    let came = fetched(&mut shard, claim, echoed);
+    assert_eq!((came.counts(), came.said.0), (vec![], 409));
 }

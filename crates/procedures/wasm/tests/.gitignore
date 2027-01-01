@@ -1,5 +1,6 @@
 engine.wasm
 go-app.wasm
+js-fetch.wasm
 go-chi.wasm
 go-echo.wasm
 go-gin.wasm
@@ -8,4 +9,3 @@ js-guest.wasm
 js-node.wasm
 go-space.wasm
 go-fetch.wasm
-go-jsfetch.wasm
