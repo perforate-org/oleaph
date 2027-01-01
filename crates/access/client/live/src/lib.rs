@@ -23,10 +23,9 @@
 //! for the values of keys.
 
 mod answered;
-mod contests;
-mod doubts;
 mod ear;
 mod ears;
+mod effort;
 mod listening;
 mod rest;
 mod session;
