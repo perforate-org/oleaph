@@ -6,23 +6,27 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use oleaph_client::{
-    Applied, AsOf, Attended, Call, Changes, Findings, Heed, Kept, Live, Look, Read, Reply, Request,
-    Shards, Sight, Told, Trusting, Voice, What,
+    Applied, AsOf, Attended, Call, Changes, Direct, Findings, Heed, Kept, Live, Look, Read, Reply,
+    Request, Shards, Sight, Told, Trusting, Voice, What,
 };
 use oleaph_consensus::NodeId;
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::{Deadline, Reads, TxnId, Version};
+use oleaph_storage::{
+    Access, Deadline, Interpreted, Metered, Outcome, Reads, Stamp, TxnId, Version,
+};
 use oleaph_watches::{Heard, Number, Placed, Reign, Word};
 use parking_lot::Mutex;
 
-use super::{Came, Ears, PATIENCE, Watch};
+use super::{Came, Ears, IDLE, PATIENCE, Watch};
 use crate::ear::Standing;
+use crate::listening::Listening;
 
 const REIGN: Reign = Reign::new(5);
 
 /// A committee of which `asked` members watch what is read, each of which
-/// tells what a test says: nothing, if that says so.
+/// tells what a test says: nothing, if that says so. Nobody watches if none
+/// are.
 #[derive(Debug)]
 struct Committee {
     now: Mutex<Deadline>,
@@ -59,6 +63,19 @@ impl Committee {
             tells: Mutex::default(),
             doubted: Mutex::default(),
         }
+    }
+
+    /// What the node beside whoever asks, one of those asked, says alone that
+    /// an app replied.
+    fn beside(&self) -> Option<Attended> {
+        let replied = Outcome::Called {
+            at: Stamp::new(Version::new(3), at(0)),
+            reply: Interpreted::Replied(b"alone".to_vec()),
+            burned: 0,
+        };
+        let kept = Kept::new(Placed::Watching, None, Findings::Outcome(replied));
+        let told = Told::new(REIGN, What::Kept(kept));
+        Some(Attended::By(vec![(member(*self.asked.first()?), told)]))
     }
 
     /// Has `member` tell `changes` from now on.
@@ -119,8 +136,12 @@ impl Shards for Committee {
                 let reply = self.ask_one(id, asked).await?;
                 return Some(Attended::of(Voice::Member(id), reply));
             }
-            Trusting::Beside | _ => return None,
+            Trusting::Beside => return self.beside(),
+            _ => return None,
         };
+        if self.asked.is_empty() {
+            return Some(Attended::Unwatched(Reply::NoReplica));
+        }
         *self.doubted.lock() = doubted.clone();
         let told = self.asked.iter().map(|id| {
             let found = Findings::Sights(vec![Sight::Value(None)]);
@@ -128,6 +149,10 @@ impl Shards for Committee {
             (member(*id), Told::new(REIGN, What::Kept(kept)))
         });
         Some(Attended::By(told.collect()))
+    }
+
+    async fn applied(&self, _shard: ShardId) -> Option<(Shard, Version)> {
+        Some((Shard::first(), Version::new(3)))
     }
 
     async fn ask_one(&self, node: NodeId, _request: Request) -> Option<Reply> {
@@ -301,4 +326,74 @@ fn what_a_member_that_does_not_answer_watches_is_over_at_once() {
     assert_eq!(watch.standing(at(20)), Standing::Over);
     let _other = read(&ears, &committee, 20);
     assert_eq!(*committee.doubted.lock(), BTreeSet::from([NodeId::new(2)]));
+}
+
+#[test]
+fn what_nobody_hears_of_is_forgotten() {
+    let ears = Ears::new().unwrap();
+    let nobody = Committee::of(&[]);
+    let looks = vec![Look::Value(b"a".to_vec())];
+    let read_by = |reads| {
+        let read = Read::Looks(AsOf::new(at(0), looks.clone()));
+        let asked = (ShardId::FIRST, read, reads);
+        finish(ears.read(&nobody, asked, &Arc::default()))
+    };
+    assert!(read_by(Reads::OneNode).is_none(), "no node is beside it");
+    let unwatched = read_by(Reads::Agreed);
+    assert!(
+        matches!(unwatched, Some(Came::Nothing(Reply::NoReplica))),
+        "{unwatched:?}"
+    );
+    assert!(ears.by_shard.lock().is_empty(), "neither is heard of");
+
+    drop(read(&ears, &Committee::of(&[1]), 0));
+    let ear = {
+        let all = ears.by_shard.lock();
+        Arc::clone(&all[&ShardId::FIRST].ears[&member(1)])
+    };
+    assert!(!ears.retires(&ear, at(0)));
+    assert!(ears.retires(&ear, Deadline::ZERO.after(IDLE)));
+    assert!(ears.by_shard.lock().is_empty());
+}
+
+#[test]
+fn a_member_that_says_so_a_little_later_is_waited_for() {
+    let ears = Ears::new().unwrap();
+    let committee = Committee::of(&[1]);
+    let watch = read(&ears, &committee, 10);
+    committee.tell(1, quiet(15));
+    {
+        let mut hearing = pin!(ears.hear(&committee, &watch, at(20)));
+        let mut context = Context::from_waker(Waker::noop());
+        for _ in 0..3 {
+            assert!(hearing.as_mut().poll(&mut context).is_pending());
+        }
+        assert_eq!(watch.standing(at(20)), Standing::Unheard);
+        committee.tell(1, quiet(20));
+        finish(hearing);
+    }
+    assert_eq!(watch.standing(at(20)), Standing::Stands);
+    let _other = read(&ears, &committee, 20);
+    assert_eq!(*committee.doubted.lock(), BTreeSet::new(), "nobody is");
+}
+
+#[test]
+fn whoever_listens_reads_by_the_word_of_the_node_beside_them_where_it_does() {
+    let ears = Ears::new().unwrap();
+    let committee = Committee::of(&[1]);
+    let bell = Arc::default();
+    let listening = Listening::new((&committee, &ears), at(0), &bell);
+    let app = "site".parse().unwrap();
+    let call = oleaph_storage::Call::app(app, b"count".to_vec(), Vec::new(), Vec::new());
+    let call = call.with_access(Access::Read);
+    let direct = Direct::new(&listening);
+    let ran = finish(direct.run_metered(SpaceId::DEFAULT, &call, Reads::OneNode));
+    let reply = ran.map(Metered::into_reply);
+    assert_eq!(reply, Ok(Interpreted::Replied(b"alone".to_vec())));
+    let get = Call::Get {
+        at: Version::ZERO,
+        key: b"a".to_vec(),
+    };
+    let value = finish(listening.call(ShardId::FIRST, get));
+    assert_eq!(value, Some(Reply::Value(None)));
 }

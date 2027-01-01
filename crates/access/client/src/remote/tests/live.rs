@@ -102,6 +102,20 @@ fn told() -> impl Strategy<Value = Told> {
     (any::<u64>(), what).prop_map(|(reign, what)| Told::new(Reign::new(reign), what))
 }
 
+#[cfg(feature = "bft")]
+#[test]
+fn members_that_found_the_same_tell_alike_whether_they_still_watch_it() {
+    let told = |reign, placed, until: u64| {
+        let found = Findings::Outcome(Outcome::Committed(Version::new(4)));
+        let kept = Kept::new(placed, Some(Deadline::from_millis(until)), found);
+        Told::new(Reign::new(reign), What::Kept(kept)).plain()
+    };
+    let one = told(1, Placed::Watching, 5);
+    assert_eq!(told(2, Placed::Changed, 5), one);
+    assert_eq!(told(3, Placed::Full, 5), one);
+    assert_ne!(told(1, Placed::Watching, 6), one, "gone by itself later");
+}
+
 proptest! {
     #[test]
     fn what_is_asked_of_a_leader_that_watches_reads_back(live in live()) {

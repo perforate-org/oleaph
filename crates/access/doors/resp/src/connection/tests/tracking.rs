@@ -312,3 +312,18 @@ fn a_client_without_room_for_what_it_reads_hears_at_once_that_it_may_be_another(
     );
     assert!((100..250).contains(&told.len()), "{}", told.len());
 }
+
+#[test]
+fn a_client_keeps_nothing_of_a_key_that_it_was_told_of() {
+    let (memory, server) = (Memory::telling_changes(), Server::default());
+    let mut client = tracks((&memory, &server), 1, "");
+    let mut writer = Connection::new(&memory, &server, 2);
+    assert_eq!(server.tracking.weight(1), 0);
+    does(&mut client, &["GET a", "GET long"]);
+    let both = server.tracking.weight(1);
+    does(&mut writer, &["SET long 1"]);
+    let one = server.tracking.weight(1);
+    assert!(0 < one && one < both, "{one} of {both}");
+    does(&mut writer, &["SET a 1"]);
+    assert_eq!(server.tracking.weight(1), 0);
+}
