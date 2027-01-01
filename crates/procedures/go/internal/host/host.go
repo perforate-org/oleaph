@@ -42,4 +42,5 @@ type Database interface {
 	// Writing is the format that the app is to write its data in, and whether that is not its newest.
 	Writing() (format uint32, older bool)
 	Objects
+	Words
 }

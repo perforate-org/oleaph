@@ -24,10 +24,10 @@ pub use self::ledger::{Ledger, Parted, Settled, Unwhole, reunite};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
 pub(crate) use self::pieces::{Larder, Portion, read_leaves, write_leaves};
 pub(crate) use self::rules::apps::{Arrival, Owed};
-pub(crate) use self::rules::apps::{Carried, Unbrought};
+pub(crate) use self::rules::apps::{Carried, Unbrought, leaf};
 pub use self::rules::apps::{Commission, Consignment, Delivered, Delivery, Pass, Sighting, Step};
 pub use self::rules::apps::{
-    Due, Finding, Handler, Letter, Posted, Posting, Question, Report, Turn,
+    Due, Finding, Handler, Hearsay, Letter, Posted, Posting, Question, Report, Turn,
 };
 pub(crate) use self::rules::apps::{Logged, Sitting, given, statement};
 #[cfg(test)]

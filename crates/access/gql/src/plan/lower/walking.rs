@@ -510,7 +510,8 @@ pub(super) fn found_by(to: &mut Landing, from: Slot, steps: &mut Vec<Step>) -> V
 
 /// Whether `condition` is that something is equal to something.
 const fn is_equal(condition: &Expr) -> bool {
-    matches!(condition, Expr::Apply(Function::Compare(CmpOp::Eq), _))
+    matches!(condition, Expr::Apply(function, _)
+        if matches!(function.in_gql(), Function::Compare(CmpOp::Eq)))
 }
 
 /// Has `search` find where its paths end, if that is what the last of `steps` list

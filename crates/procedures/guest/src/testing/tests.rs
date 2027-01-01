@@ -4,7 +4,9 @@ use std::time::Duration;
 use proptest::prelude::*;
 
 use super::TestDb;
-use crate::{Cell, Error, Map, Refusal, Scope, Set, Shared, Structure, Update, handling};
+use crate::{
+    Cell, Error, Map, NotGiven, Refusal, Scope, Set, Shared, Structure, Update, Word, handling,
+};
 
 #[test]
 fn a_call_that_fails_writes_nothing() {
@@ -284,4 +286,32 @@ fn a_cell_and_a_map_of_a_scope_change_their_formats_wherever_they_lie() {
         back.get(update)
     });
     assert_eq!(kept.unwrap(), Some(2000));
+}
+
+#[test]
+fn an_app_gives_a_word_and_takes_it_back_for_good() {
+    let hour = Duration::from_secs(3_600);
+    let word = |person| Word {
+        audience: "7".to_owned(),
+        person: [person; 32],
+        key: b"key".to_vec(),
+        until: hour,
+    };
+    let mut db = TestDb::new();
+    let id = db.update(|update| word(1).give(update)).unwrap();
+    assert_eq!(db.update(|update| word(1).give(update)), Ok(id));
+    assert_ne!(db.update(|update| word(2).give(update)), Ok(id));
+    assert_eq!(db.update(|update| id.withdraw(update)), Ok(true));
+    assert_eq!(db.update(|update| id.withdraw(update)), Ok(false));
+    let again = db.update(|update| word(1).give(update));
+    assert_eq!(again, Err(NotGiven::Withdrawn));
+    db.advance(hour);
+    let late = db.update(|update| word(1).give(update));
+    assert_eq!(late, Err(NotGiven::Untimely));
+    let lasting = Word {
+        until: 50 * hour,
+        ..word(1)
+    };
+    let long = db.update(|update| lasting.give(update));
+    assert_eq!(long, Err(NotGiven::Untimely));
 }

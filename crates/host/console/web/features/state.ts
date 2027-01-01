@@ -1,7 +1,7 @@
 // What the console knows and shows. One place, so that every view reads the same.
 import { computed, host, signal, UrlScheme } from "nsh";
 
-import type { Answer, Apps, Linking, Logs, Overview, Sources, Steer, Steering, Track, Wish } from "./api";
+import type { Answer, Apps, Finding, Labels, Linking, Logs, Overview, Question, Sources, Steer, Steering, Track, Wish } from "./api";
 import { ALL, EVENTS, optionsOf, type Sought } from "./calls";
 import { type Space, spacesOf } from "./spaces";
 
@@ -41,7 +41,7 @@ export const spaces = computed(() => {
 });
 
 /** What the console may show. */
-export const PAGES = ["overview", "logs", "committee", "apps", "link", "nodes", "shards", "events", "github"] as const;
+export const PAGES = ["overview", "graph", "logs", "committee", "apps", "link", "nodes", "shards", "events", "github"] as const;
 export type Page = (typeof PAGES)[number];
 
 /** Those that are about the cluster, whichever space is shown. */
@@ -127,8 +127,8 @@ export function choose(id: string) {
   }
 }
 
-/** What the node tells of a space when it is asked for `name`, which stays fresh for `fresh`. */
-function telling<T>(name: string, fresh: number) {
+/** What the node tells of a space when it is asked for `name`, which stays `fresh` for so long. */
+function telling<T>(name: string, fresh: (value: T) => number) {
   const told = signal<{ readonly of: string; readonly at: number; readonly value: T } | null>(null);
   return {
     /** That of the space the console shows: nothing until the node said. */
@@ -140,7 +140,7 @@ function telling<T>(name: string, fresh: number) {
     async ask() {
       const of = space()?.id;
       const last = told();
-      if (of === undefined || (last?.of === of && Date.now() - last.at < fresh)) {
+      if (of === undefined || (last?.of === of && Date.now() - last.at < fresh(last.value))) {
         return;
       }
       const value = (await host.call(name, of)) as T | null;
@@ -151,13 +151,24 @@ function telling<T>(name: string, fresh: number) {
   };
 }
 
-const history = telling<Track>("history", FRESH);
-const installed = telling<Apps>("apps", 0);
+const history = telling<Track>("history", () => FRESH);
+const installed = telling<Apps>("apps", () => 0);
 
 /** What the node served of the space over the last day. */
 export const track = history.value;
 /** The apps of the space. */
 export const apps = installed.value;
+
+// Who sees nothing waits for an owner to grant it.
+const marked = telling<Labels>("labels", ({ sees }) => (sees === "nothing" ? 0 : FRESH));
+
+/** The labels of the space that this operator was granted to see. */
+export const labels = marked.value;
+
+/** What the graph of the space answers to `question`. */
+export async function query(question: Omit<Question, "space">): Promise<Finding> {
+  return (await host.call("query", { space: space()?.name ?? "", ...question })) as Finding;
+}
 
 /** The node's GitHub App, and when it told of it: nothing until it did. */
 const connected = signal<{ readonly at: number; readonly value: Sources } | null>(null);
@@ -223,6 +234,7 @@ async function ask() {
   const now = page();
   await Promise.all([
     listed() !== null ? read() : now === "apps" || now === "link" ? installed.ask() : history.ask(),
+    ...(now === "graph" ? [marked.ask()] : []),
     ...(now === "github" || now === "link" ? [refresh()] : []),
   ]);
 }

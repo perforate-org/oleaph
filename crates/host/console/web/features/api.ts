@@ -387,3 +387,33 @@ export type Sources =
   | { readonly state: "refused"; readonly why: string }
   /** The node may have one, but did not say what it reads. */
   | { readonly state: "failed"; readonly why: string };
+
+/** A row of an answer: a value for each column. */
+export type Row = readonly unknown[];
+
+/** What an operator asks the graph of a space: `oleaph_node::shown::graph`. */
+export interface Question {
+  readonly space: string;
+  readonly language: "gql" | "sql";
+  readonly query: string;
+  /** By their names without the `$`. */
+  readonly parameters?: { readonly [name: string]: unknown };
+}
+
+export interface Found {
+  readonly columns: readonly string[];
+  readonly rows: readonly Row[];
+  /** Whether there are others than the node told. */
+  readonly rest: "none" | "some";
+}
+
+/** What the host answers to `query`. */
+export type Finding = ({ readonly state: "found" } & Found) | Refused;
+
+/** The labels of a space that this operator was granted to see. */
+export interface Labels {
+  /** Whether they may see anything of it, though there may be nothing. */
+  readonly sees: "nothing" | "something";
+  readonly nodes: readonly string[];
+  readonly edges: readonly string[];
+}

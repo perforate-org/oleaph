@@ -34,7 +34,10 @@ pub fn shape(language: Language, text: &str) -> String {
                 shaped.value();
             }
             '"' | '`' => shaped.name(first, &mut rest),
-            '-' if rest.follows('-') => rest.line(),
+            // Cypher has them in its patterns, and what comes after may be a value.
+            '-' if rest.follows('-') && !(language == Language::Gql && shaped.is_cypher()) => {
+                rest.line();
+            }
             '/' if rest.follows('*') => rest.block(),
             '/' if language == Language::Gql && rest.follows('/') => rest.line(),
             '$' if language == Language::Sql => {
@@ -206,6 +209,12 @@ impl Shaped {
         prefix
     }
 
+    /// Whether the statement began with the word that says that it is in Cypher.
+    fn is_cypher(&self) -> bool {
+        let first = self.text.split(' ').next();
+        first.is_some_and(|word| word.eq_ignore_ascii_case("cypher"))
+    }
+
     /// A word that begins with `first`.
     fn word(&mut self, first: char, rest: &mut Rest<'_>) {
         let from = self.text.len();
@@ -373,6 +382,16 @@ mod tests {
             "MATCH (p:Person {name: ?, at: ?})-[:KNOWS]->{?}(q) \
              WHERE p.age > $least AND q.`full name` <> ? RETURN q.name LIMIT ?"
         );
+    }
+
+    #[test]
+    fn two_dashes_in_cypher_are_an_edge() {
+        let cypher = "cypher 25 MATCH (a {b: 'x'})-->(c)--({d: 'a\n secret'}) RETURN 5 // ann";
+        let shaped = "cypher ? MATCH (a {b: ?})-->(c)--({d: ?}) RETURN ?";
+        assert_eq!(shape(Gql, cypher), shaped);
+        let others = "MATCH (cypher)-- 'ann'\n RETURN 5";
+        assert_eq!(shape(Gql, others), "MATCH (cypher) RETURN ?");
+        assert_eq!(shape(Sql, "CYPHER a -- 'ann'"), "CYPHER a");
     }
 
     #[test]

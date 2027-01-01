@@ -9,6 +9,7 @@ import {
   hex,
   prefixed,
   principalBytes,
+  principalIn,
   publicDerived,
   SessionKey,
   spki,
@@ -85,19 +86,25 @@ export interface Shows {
   once(): string | undefined;
 }
 
-/**
- * The grant that `session` signs as `kind`, of whom `of` says, for a new token at
- * `host` until `until`.
- */
+/** Who grants something. */
+interface Granting {
+  readonly kind: typeof CLIENT | typeof USER;
+  /** What says who they are. */
+  readonly of: Bytes;
+  /** What they sign of it, where their key alone does not tell. */
+  readonly named?: Bytes;
+  readonly session: SessionKey;
+}
+
+/** The grant of somebody for a new token at `host` until `until`. */
 async function granted(
-  [kind, domain]: typeof CLIENT | typeof USER,
-  [of, session]: readonly [Bytes, SessionKey],
+  { kind: [kind, domain], of, named = new Uint8Array(), session }: Granting,
   host: string,
   until: number,
 ): Promise<Omit<Pass, "until">> {
   const token = crypto.getRandomValues(new Uint8Array(32));
   const end = u64(BigInt(until));
-  const signed = concat(domain, prefixed(utf8(host.toLowerCase())), sha256(token), end);
+  const signed = concat(domain, named, prefixed(utf8(host.toLowerCase())), sha256(token), end);
   const signature = tagged(session.public.algorithm, await session.sign(signed));
   return { token, grant: concat(kind, of, end, signature) };
 }
@@ -111,13 +118,14 @@ export class User implements Shows {
   }
 
   async pass(host: string): Promise<Pass> {
-    const { chain, session, expires = Infinity } = this.#signer.speaking;
+    const { principal, chain, session, expires = Infinity } = this.#signer.speaking;
     const now = Date.now();
     if (expires <= now) {
       throw new OleaphError("unauthenticated", "the session ended: sign in again");
     }
     const until = Math.floor(Math.min(now + GOOD_USER, expires));
-    const shown = await granted(USER, [chain, session], host, until);
+    const named = prefixed(principalIn(principal));
+    const shown = await granted({ kind: USER, of: chain, named, session }, host, until);
     return { ...shown, until: Math.max(until - SPARE_USER, now + 1) };
   }
 
@@ -149,7 +157,8 @@ export class ClientKey implements Shows {
     const key = (this.#held ??= await SessionKey.holding(this.#seed));
     const of = prefixed(principalBytes(spki(key.public)));
     const until = Date.now() + GOOD;
-    return { ...(await granted(CLIENT, [of, key], host, until)), until: until - SPARE };
+    const shown = await granted({ kind: CLIENT, of, session: key }, host, until);
+    return { ...shown, until: until - SPARE };
   }
 
   /** None: what a program changes, no node remembers. */

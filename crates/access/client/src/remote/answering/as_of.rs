@@ -1,5 +1,6 @@
 //! How a replica answers what is read as of a moment.
 
+pub(in crate::remote) mod history;
 mod part;
 mod query;
 mod rows;

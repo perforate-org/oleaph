@@ -52,7 +52,8 @@ use crate::command::body::{Access, Digest, Release, Writing};
 use crate::command::call::{Call, Duty, Language};
 use crate::command::install::{
     Allowance, Config, Curb, DaemonName, Daemons, Debut, Destinations, Editions, Grants, Install,
-    Pauses, Pausing, Readings, Reads, Recording, Revision, Searchable, Settings, Start, Writers,
+    Pauses, Pausing, Readings, Reads, Recording, Revision, Searchable, Settings, SignIns, Start,
+    Writers,
 };
 use crate::command::outcall::cause::{Cause, Once};
 use crate::command::outcall::heard::Heard;
@@ -120,6 +121,39 @@ pub(crate) struct Procedures {
 }
 
 impl Procedures {
+    /// What a lane of the state goes by of them: all that calls of its apps run
+    /// with, and what each app spent before, but nothing that is awaited.
+    pub(crate) fn aside(&self) -> Self {
+        Self {
+            area: self.area.clone(),
+            apps: self.apps.clone(),
+            held: self.held.clone(),
+            revision: self.revision,
+            settings: self.settings.clone(),
+            grants: self.grants.clone(),
+            setups: self.setups.clone(),
+            usage: self.usage.clone(),
+            curbs: self.curbs.clone(),
+            pauses: self.pauses.clone(),
+            readings: self.readings.clone(),
+            journal: self.journal.clone(),
+            shadows: self.shadows.clone(),
+            library: self.library.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// Whether `app` may neither run nor write as much as it likes.
+    pub(crate) fn curbs_app(&self, app: &AppName) -> bool {
+        self.curb(app) != Curb::Free
+    }
+
+    /// Counts what the apps spent in `lanes`, each of which began
+    /// [beside](Self::aside) these.
+    pub(crate) fn unite(&mut self, lanes: impl IntoIterator<Item = Self>) {
+        self.usage.unite(lanes.into_iter().map(|lane| lane.usage));
+    }
+
     /// Gets its apps' bodies from `source` from now on, which has one at
     /// once or not at all.
     pub(crate) fn read_from(&mut self, source: Arc<dyn Modules>) {
@@ -500,6 +534,11 @@ impl Procedures {
         self.settings.daemons()
     }
 
+    /// The apps whose sign-ins the shard's apps take.
+    pub(crate) const fn sign_ins(&self) -> &SignIns {
+        self.settings.sign_ins()
+    }
+
     /// Whether the shard's replicas index its values for search.
     pub(crate) const fn searchable(&self) -> Searchable {
         self.settings.searchable()
@@ -740,6 +779,7 @@ impl Procedures {
             | Install::Bodies(_)
             | Install::Destinations(_)
             | Install::Daemons(_)
+            | Install::SignIns(_)
             | Install::Searchable(_)
             | Install::Recording(_)
             | Install::Grants { .. }
@@ -844,6 +884,7 @@ impl Procedures {
             | Install::Bodies(_)
             | Install::Destinations(_)
             | Install::Daemons(_)
+            | Install::SignIns(_)
             | Install::Searchable(_)
             | Install::Recording(_)) => self.settings.set(setting),
         }

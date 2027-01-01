@@ -25,6 +25,7 @@ use tokio::task::JoinSet;
 use super::apps::{self, Apps};
 use super::cluster::Cluster;
 use super::github::{Errand, Ran, Sources};
+use super::graph::{Found, Graphs, Labels, Question};
 use super::linking::{Link, Linked, Linker};
 use super::others::{Other, Others};
 use super::steering::{Steer, Way, steered};
@@ -76,20 +77,22 @@ pub struct View {
     linker: Linker,
     quic: Quic,
     makers: Makers,
+    graphs: Graphs,
 }
 
 impl View {
     /// That of node `id` with the directory `dir`, which is reached as `peer`
     /// and by `doors`, whose replicas `witness` sees, and which hears from the
     /// `others`. It asks them for logs through `quic`. The CI services that
-    /// `authorities` vouch for tell it of repositories. The `makers` read its apps.
+    /// `authorities` vouch for tell it of repositories. The `makers` read its apps, and the
+    /// `graphs` are what it asks for its operators.
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         (id, peer, dir): (NodeId, &Peer, &Path),
         doors: Doors,
         (witness, others): (Arc<Witness>, Arc<Others>),
         (quic, authorities): (Quic, Authorities),
-        makers: Makers,
+        (makers, graphs): (Makers, Graphs),
     ) -> Self {
         Self {
             node: Me {
@@ -103,6 +106,7 @@ impl View {
             quic,
             witness,
             makers,
+            graphs,
         }
     }
 }
@@ -130,6 +134,20 @@ impl Watched for View {
         let space = SpaceId::new(space.try_into().ok()?);
         let held = apps::held(&self.witness.of_space(space), &self.makers);
         held.or_else(|| apps::seen(&*self.witness.meta()?, space, &self.makers))
+    }
+
+    type Labels = Labels;
+
+    async fn labels(&self, by: &Principal, space: u64) -> Result<Labels, String> {
+        let space = u32::try_from(space).map_err(|error| error.to_string())?;
+        self.graphs.labels(by, SpaceId::new(space)).await
+    }
+
+    type Question = Question;
+    type Found = Found;
+
+    async fn query(&self, by: &Principal, question: Question) -> Result<Found, String> {
+        self.graphs.answer(by, question).await
     }
 
     type Link = Link;

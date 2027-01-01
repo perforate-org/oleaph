@@ -51,6 +51,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         | Call::Readiness(_)
         | Call::Parting(_)
         | Call::Publish(_)
+        | Call::Hearing(_)
         | Call::Within(..)
         | Call::Run(_)
         | Call::Rehearse(_)

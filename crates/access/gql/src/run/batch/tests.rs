@@ -298,7 +298,7 @@ fn what_is_of_a_vertex_is_read_once_for_all_its_rows() {
         // Also where no edge is told from another.
         (
             "MATCH (a:P)-[:K]->(b) MATCH (b)-[:K]->(c) MATCH (c)-[:K]->(a) RETURN b",
-            [vec![6; 3], vec![5; 3], vec![4; 6]].concat(),
+            vec![6, 5, 4, 4, 4, 4, 4, 4],
             vec![],
         ),
         // Who knows nobody is not asked for them again, alone.
@@ -335,8 +335,8 @@ fn who_leads_to_many_places_is_worth_a_look_at_as_many_that_lead_back() {
     let ways = "(a:P)-[:K]->(b) MATCH (b)-[:K]->(c) MATCH (c)-[:K]->(a)";
     let text = format!("MATCH {ways} WHERE a.x = 0 RETURN b");
     assert_eq!(small.rows(&text, &Effort::ANY).unwrap(), 38);
-    // Three of them for who leads back, none for each place after.
-    assert_eq!(small.told().neighbors, [1; 12]);
+    // Half of them for who leads back, none for each place after.
+    assert_eq!(small.told().neighbors, [1; 8]);
 }
 
 #[test]

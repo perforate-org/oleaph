@@ -178,6 +178,15 @@ impl Disallowed {
         }
     }
 
+    /// Disallowed for `reason`, as the shard has not heard the app's word that
+    /// the caller shows.
+    pub(crate) fn unheard(reason: impl fmt::Display) -> Self {
+        Self {
+            abort: Abort::Barred(Barred::Unheard),
+            ..Self::new(reason)
+        }
+    }
+
     /// Disallowed for `reason`, as the time to take it passed.
     pub(crate) fn expired(reason: impl fmt::Display) -> Self {
         Self {
@@ -508,7 +517,12 @@ mod tests {
         let trust = Trust::keys_only();
         let asking = ingress(1, 1, bytes);
         let asked = Asked::of(&asking);
-        let seen = (&kv, None, Credence::new(&trust, None, &asked));
+        let (shard, apps) = (
+            oleaph_shard::ShardState::default().shard().clone(),
+            super::apps::Apps::new(),
+        );
+        let credence = Credence::new(&trust, None, (&shard, &apps), &asked);
+        let seen = (&kv, None, credence);
         let grounds = Grounds::default();
         let proofs = Proofs::new((ShardId::new(1), terms, Deadline::ZERO), &grounds);
         let wanted = Commands::KeyValue.wanted(&asking, &asked);

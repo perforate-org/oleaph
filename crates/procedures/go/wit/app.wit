@@ -12,6 +12,7 @@ world app {
   import oleaph:db/gql@0.1.0;
   import oleaph:db/search@0.1.0;
   import oleaph:db/objects@0.1.0;
+  import oleaph:db/words@0.1.0;
   import oleaph:db/formats@0.1.0;
   use oleaph:db/cards@0.1.0.{card};
   export wasi:http/incoming-handler@0.2.8;
