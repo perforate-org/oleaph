@@ -121,13 +121,14 @@ impl Drop for Effort<'_> {
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
+    use std::time::Duration;
 
     use oleaph_storage::Deadline;
 
     use super::Efforts;
 
     fn at(millis: u64) -> Deadline {
-        Deadline::from_millis(1_000_000 + millis)
+        Deadline::from_millis(1_000_000).after(Duration::from_millis(millis))
     }
 
     fn on(cores: usize) -> Efforts {
