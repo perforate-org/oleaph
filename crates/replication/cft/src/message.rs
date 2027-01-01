@@ -169,7 +169,8 @@ pub enum Answer {
     Lacks(Index),
     /// It has the entries up to this index, but its log does not hold them
     /// yet: they differ from its own, and it takes them once an entry of the
-    /// leader's term follows. It counts for nothing but that they came.
+    /// leader's term follows. Or its log starts after them, and it cannot tell
+    /// whether they are its own. It counts for nothing but that they came.
     Took(Index),
 }
 

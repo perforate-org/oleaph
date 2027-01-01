@@ -46,6 +46,14 @@ target = "docs/queries.md#indexes"
 quote = "An infinite number, and a value without an order, such as NaN, cannot be written to an indexed property."
 
 [[spec]]
+target = "docs/queries.md#words-in-texts"
+quote = "A text counts as soon as it is written."
+
+[[spec]]
+target = "docs/queries.md#words-in-texts"
+quote = "In a BFT space each member scores the texts itself, and a score holds once `f + 1` of them give the same."
+
+[[spec]]
 target = "docs/queries.md#what-is-nearest-to-something"
 quote = "The 10 above are the nearest 10 of those with that owner."
 
@@ -55,7 +63,11 @@ quote = "Someone finds the nearest of the nodes they see, and as many as if ther
 
 [[spec]]
 target = "docs/queries.md#what-is-nearest-to-something"
-quote = "The index follows the graph a moment later, and a text once the model has read it."
+quote = "A vector of your own is found as soon as it is written, and a text once the model has read it."
+
+[[spec]]
+target = "docs/queries.md#what-is-nearest-to-something"
+quote = "In a BFT space `SEARCH` finds vectors of your own, but no texts by what they mean: the members may have different models."
 
 [[spec]]
 target = "docs/queries.md#see-what-costs-time"

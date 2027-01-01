@@ -90,7 +90,7 @@ mod shards;
 #[cfg(feature = "bft")]
 mod tenant;
 #[cfg(feature = "bft")]
-pub use self::tenant::{Lodging, Occupants, Unopened, Unresolved};
+pub use self::tenant::{Lodging, Occupants, Returning, Unopened, Unresolved};
 
 /// How many nodes a client tries before it gives up on a call.
 const ROUTE_TRIES: usize = 30;
@@ -1037,6 +1037,18 @@ impl<R: Reach, T: Time> Client<R, T> {
             .anchors
             .get(&shard)
             .is_some_and(|anchor| anchor.keeps_up(now))
+    }
+
+    /// Has the committee of `shard` vouch for a state of it at `moment` or later, also
+    /// where nobody writes to it, so that its clock rests: whether it did.
+    #[cfg(feature = "bft")]
+    pub async fn rouse(&self, shard: ShardId, moment: Deadline) -> bool {
+        let Some(anchor) = self.sitting(shard).await else {
+            return false;
+        };
+        let any = vec![Window::from(oleaph_storage::Span::only(&[]))];
+        let listed = self.listed(shard, anchor.committee(), (any, moment), |_| true);
+        listed.await.is_some()
     }
 
     /// Proofs of the keys of `registry` that each of `windows` asks for, all

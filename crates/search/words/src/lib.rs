@@ -14,13 +14,20 @@
 //! takes long ([`Words::embed`]): a text is found once that is done.
 //!
 //! [`Words::keep_up`] has them follow what the replicas change, and
-//! [`Words::score`] tells how well they go with a topic, once it took what
-//! the replica applied until then. What they hold is saved in the directory
+//! [`Words::score`] tells how well they go with a topic as of a moment, once it took
+//! what the replica applied until then. Of words and vectors, that is a function
+//! of what the shard held at the moment, to the bit: it does not depend on
+//! when the replica applied what, nor on which rounds took it. So the members of
+//! a committee tell the same, and a client that hears it from enough of them
+//! can believe it.
+//!
+//! What they hold is saved in the directory
 //! `<dir>/<space>/<shard>/<index>`, where a node that starts again finds
 //! it. The first round then compares each text with what is saved.
 
 mod kept;
 mod model;
+mod past;
 mod read;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,10 +37,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_client::Wording;
-use oleaph_consensus::Replicated as _;
+use oleaph_feed::Followable;
 use oleaph_index::{Embedded, Encoder};
-use oleaph_net::{Replica, Scoring, Told};
-use oleaph_shard::{ShardId, SpaceId};
+use oleaph_net::{Scoring, Told};
+use oleaph_shard::{Shard, ShardId, SpaceId};
+use oleaph_storage::Deadline;
 use parking_lot::Mutex;
 
 use self::kept::{Kept, Unscored};
@@ -64,13 +72,14 @@ impl Words {
     /// Has the indexes follow what `replicas`, those that this node holds,
     /// changed, and drops those of other shards. It may read every text: run it
     /// off the node's event loop.
-    pub fn keep_up(&self, replicas: &[Arc<Replica>]) {
-        let here: BTreeSet<_> = replicas.iter().map(|replica| replica.shard_id()).collect();
+    pub fn keep_up(&self, replicas: &[Arc<dyn Followable>]) {
+        let shards: Vec<_> = replicas.iter().map(|replica| replica.of()).collect();
+        let here: BTreeSet<_> = shards.iter().map(Shard::id).collect();
         self.drop_others(&here);
-        for replica in replicas {
-            if replica.shard_id() != ShardId::META {
+        for (replica, shard) in replicas.iter().zip(&shards) {
+            if shard.id() != ShardId::META {
                 // One that cannot be read now is tried again on the next round.
-                let _kept = self.of(replica).keep_up(replica);
+                let _kept = self.of(shard).keep_up(replica.as_ref());
             }
         }
     }
@@ -107,9 +116,9 @@ impl Words {
         self.held.lock().values().cloned().collect()
     }
 
-    /// What is kept of the shard of `replica`.
-    fn of(&self, replica: &Replica) -> Arc<Kept> {
-        let (shard, space) = (replica.shard_id(), replica.shard().space());
+    /// What is kept of `shard`.
+    fn of(&self, shard: &Shard) -> Arc<Kept> {
+        let (shard, space) = (shard.id(), shard.space());
         let kept = || {
             Arc::new(Kept::new(
                 self.dir_of(space, shard),
@@ -140,9 +149,15 @@ impl Words {
 }
 
 impl Scoring for Words {
-    fn score(&self, replica: &Replica, wording: &Wording) -> Result<Told, String> {
-        match self.of(replica).score(replica, wording) {
+    fn score(
+        &self,
+        replica: &dyn Followable,
+        wording: &Wording,
+        pledged: Deadline,
+    ) -> Result<Told, String> {
+        match self.of(&replica.of()).score(replica, wording, pledged) {
             Err(Unscored::Unbuilt) => Ok(Told::Unread),
+            Err(Unscored::Unsettled(why, held)) => Ok(Told::Unsettled { why, held }),
             told => told.map_err(|failed| failed.to_string()),
         }
     }

@@ -12,8 +12,8 @@ use oleaph_storage::{
 };
 
 use super::{
-    Awaited, Burden, Credits, Deposit, Errand, Leaving, Move, Prices, Quota, Residence, Shared,
-    Tenancy, Tenant, Till,
+    Awaited, Burden, Bygone, Credits, Deposit, Errand, Leaving, Move, Prices, Quota, Residence,
+    Shared, Tenancy, Tenant, Till,
 };
 use crate::fixture::{Tick, caller, ingress, kept, vouchers};
 use crate::order::{Order, SignedIngress};
@@ -22,6 +22,7 @@ use crate::replica::rules::makeup::Makeup;
 use crate::replica::{Grounds, Ledger, Settled};
 use crate::view::Time;
 
+mod bygone;
 mod daemons;
 mod history;
 mod mails;
@@ -519,10 +520,15 @@ const NUMBER: u64 = 3;
 
 /// Shard 2, which gives errands and which `SHOP` is about to leave.
 fn giver() -> Ledger {
+    let from = Move::new(NUMBER, ShardId::new(2));
+    leaving_by(&Errand::Expect(SHOP, from))
+}
+
+/// The same, whose first errand for shard 1 is `first`.
+fn leaving_by(first: &Errand) -> Ledger {
     let to = Move::new(NUMBER, ShardId::new(1));
     let mut expect = Vec::new();
-    let from = Move::new(NUMBER, ShardId::new(2));
-    Errand::Expect(SHOP, from).encode(&mut expect).unwrap();
+    first.encode(&mut expect).unwrap();
     let mut erase = Vec::new();
     Errand::Erase(SHOP).encode(&mut erase).unwrap();
     let leaving = Residence::Leaving(Leaving::new(to), Tenancy::new([me()]));

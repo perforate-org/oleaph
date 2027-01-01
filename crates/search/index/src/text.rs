@@ -41,7 +41,7 @@ impl Document {
     }
 
     /// One without a word, which is found by how near `vector` is to another
-    /// ([`Index::near`](crate::Index::near)), in an index whose documents
+    /// ([`Glimpse::near`](crate::Glimpse::near)), in an index whose documents
     /// [come with theirs](crate::Encoder::Given). `stated` is as of
     /// [`Self::told`].
     #[must_use]

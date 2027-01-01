@@ -647,6 +647,19 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             Ok::<_, NodeError>(archive::Archiving::new(archive, kept.kept(), births).with(bodies))
         })
         .transpose()?;
+    let _returns = settings
+        .archive()
+        .map(|kept| {
+            let client = within(&settings, me.clone(), (&store, &server), starts)?;
+            let client = client.signing(oleaph_client::Signer::key(credentials.caller().clone()));
+            let from = (settings.charters(), settings.dir().as_path());
+            Ok::<_, NodeError>(archive::returns::Returns::start(
+                client,
+                kept.place().open()?,
+                from,
+            )?)
+        })
+        .transpose()?;
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
     let mut discarding = install::discard::Discarding::default();
@@ -846,7 +859,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                         turns.end(Chore::Index);
                         let indexes = indexes.clone();
                         let held = store.replicas();
-                        indexing = Some(tokio::task::spawn_blocking(move || indexes.keep_up(held)));
+                        let committees = replicas.clone();
+                        indexing = Some(tokio::task::spawn_blocking(move || {
+                            indexes.keep_up(held, &committees)
+                        }));
                         turns.begin(Chore::Index);
                     }
                     // Merging takes longer still, so the rounds go on beside it.

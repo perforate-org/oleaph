@@ -587,9 +587,12 @@ below are covered so far.
 | reads only as many edges as the answer needs | Test: [`a_few_edges_of_a_node_are_read_and_no_others`](../crates/access/gql/tests/queries/lookups/beside.rs) |
 | With a uniqueness constraint, a statement that makes a second node with the same value fails. | Model: [`oneEach`](../specs/indexes/indexes.qnt); Test: [`a_value_that_only_one_may_have_is_given_once`](../crates/access/query/tests/queries/indexes.rs) |
 | An infinite number, and a value without an order, such as NaN, cannot be written to an indexed property. | Test: [`a_value_that_has_no_place_in_an_index_is_not_kept`](../crates/access/gql/tests/queries/edits.rs) |
+| A text counts as soon as it is written. | Test: [`a_text_is_found_as_soon_as_it_is_written_and_until_it_is_gone`](../crates/search/words/tests/words.rs) |
+| In a BFT space each member scores the texts itself, and a score holds once `f + 1` of them give the same. | Test: [`the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors`](../crates/node/tests/console/gql.rs) |
 | The 10 above are the nearest 10 of those with that owner. | Test: [`a_query_finds_what_is_nearest_to_something`](../crates/access/gql/tests/queries/declared/nearest.rs) |
-| The index follows the graph a moment later, and a text once the model has read it. | Test: [`a_node_finds_the_nearest_of_what_a_graph_has`](../crates/node/tests/console/gql.rs) |
+| A vector of your own is found as soon as it is written, and a text once the model has read it. | Test: [`a_node_finds_the_nearest_of_what_a_graph_has`](../crates/node/tests/console/gql.rs) |
 | Someone finds the nearest of the nodes they see, and as many as if there were no others. | Test: [`the_nearest_are_of_those_seen`](../crates/access/gql/tests/queries/made_up/viewed/nearest.rs) |
+| In a BFT space `SEARCH` finds vectors of your own, but no texts by what they mean: the members may have different models. | Test: [`the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors`](../crates/node/tests/console/gql.rs) |
 | The first change to anything that the query read drops it | Test: [`a_result_is_made_of_what_was_read_for_it`](../crates/shard/watches/src/shelf/tests.rs) |
 | A query that asks for the time runs each time | Test: [`what_is_of_the_call_alone_is_not_kept`](../crates/procedures/wasm/src/tests/cached.rs) |
 | how often each statement was asked on all nodes together | Test: [`what_all_nodes_counted_is_one_line_for_each_statement`](../crates/node/src/client/watch/statements.rs) |
@@ -768,6 +771,9 @@ below are covered so far.
 | No shard that was started `like` it may be left. | Test: [`a_shard_goes_after_those_that_were_founded_beside_it`](../crates/meta/tests/global/founding.rs) |
 | is given up with the same command | Test: [`a_shard_that_is_only_asked_for_is_asked_for_no_longer`](../crates/meta/tests/global/founding.rs); Test: [`a_shard_that_never_ran_is_waited_for_no_longer_once_it_is_removed`](../crates/meta/tests/global/founding.rs) |
 | The id of a removed shard cannot be used again. | Model: [`goneForGood`](../specs/founding/founding.qnt) |
+| The space then holds what it held at that moment | Model: [`kept`](../specs/tenants/tenants.qnt); Test: [`the_owner_takes_a_space_back_to_a_moment_and_forward_again`](../crates/node/tests/console/tenants.rs) |
+| the other spaces on its shard stay as they are | Model: [`kept`](../specs/tenants/tenants.qnt); Test: [`the_owner_takes_a_space_back_to_a_moment_and_forward_again`](../crates/node/tests/console/tenants.rs) |
+| If its nodes are not the ones that keep the archive, they need the keys of those with `--client`, as [above](shared-shards.md#set-it-up). | Test: [`a_space_comes_back_on_other_nodes_from_the_one_archive_there_is`](../crates/node/tests/console/tenants.rs) |
 | Only that principal can tell the shard what was paid. | Test: [`a_ledger_takes_what_was_paid_from_the_cashier_alone`](../crates/replication/bft/src/replica/rules/shared.rs) |
 | telling it twice does not count twice | Model: [`credited`](../specs/tenants/tenants.qnt); Test: [`paying_as_much_again_pays_nothing`](../crates/replication/bft/src/replica/rules/shared/account.rs) |
 | When what is left covers only `<days>` more of storing what is there, writes are refused. | Model: [`lasting`](../specs/tenants/tenants.qnt); Test: [`a_space_writes_for_what_was_paid_and_keeps_some`](../crates/replication/bft/src/replica/rules/shared/meter.rs) |

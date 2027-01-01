@@ -360,3 +360,15 @@ quote = "How far it is moves with the space, and counts as stored."
 [[spec]]
 target = "docs/shared-shards.md#run-apps"
 quote = "of its apps itself, the last 32 changes of each."
+
+[[spec]]
+target = "docs/shared-shards.md#take-a-space-back"
+quote = "The space then holds what it held at that moment"
+
+[[spec]]
+target = "docs/shared-shards.md#take-a-space-back"
+quote = "the other spaces on its shard stay as they are"
+
+[[spec]]
+target = "docs/shared-shards.md#take-a-space-back"
+quote = "If its nodes are not the ones that keep the archive, they need the keys of those with `--client`, as [above](shared-shards.md#set-it-up)."

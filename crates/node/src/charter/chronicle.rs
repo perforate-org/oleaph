@@ -40,7 +40,9 @@ use std::fmt;
 use std::io;
 use std::time::{Duration, SystemTime};
 
-use oleaph_bft::dag::{Inventory, Lineage, Picture, Replay, Rewind, Stretch, Unfounded};
+use oleaph_bft::dag::{
+    Inventory, Lineage, Picture, Recollection, Replay, Rewind, Stretch, Unfounded,
+};
 use oleaph_bft::{ChunkHash, Domain, Epoch, Height, Ledger, Parted, Succession, Time, Vouchers};
 use oleaph_codec::{DecodeError, Format, Reader};
 use oleaph_raft::{Archive, Broken, Last, Trimmed};
@@ -543,19 +545,53 @@ impl Chronicle {
     ///
     /// When the record does not show it.
     pub fn rewind(&self, founding: &Ledger, lineage: &Lineage, to: Time) -> Result<Ledger, Untold> {
+        let before = |kept: &Kept| kept.time <= to;
+        self.played((founding, lineage), before, |replay, pages| {
+            self.play(replay, pages, to)
+        })
+    }
+
+    /// The shard as it was when the second of `at` began, in the heights that
+    /// `lineage` decided after `founding`, which it started from: to show others
+    /// what it held.
+    ///
+    /// # Errors
+    ///
+    /// As [`Chronicle::rewind`].
+    pub fn recollect(
+        &self,
+        founding: &Ledger,
+        lineage: &Lineage,
+        at: Time,
+    ) -> Result<Recollection, Untold> {
+        let before = |kept: &Kept| kept.time.second() < at.second();
+        self.played((founding, lineage), before, |replay, pages| {
+            let from = replay.height();
+            let pages = pages.iter().filter(|page| page.last > from);
+            let stretches = pages.map(|page| self.page(*page).map_err(Untold::from));
+            Recollection::play(replay, at, stretches).map(Some)
+        })
+    }
+
+    /// What `play` gives with a replay and the pages: one from the last state it
+    /// gives anything with, of those that are `before` what it is to reach, or from
+    /// `founding`, all of which `lineage` decided.
+    fn played<T>(
+        &self,
+        (founding, lineage): (&Ledger, &Lineage),
+        before: impl Fn(&Kept) -> bool,
+        play: impl Fn(Replay, &[Span]) -> Result<Option<T>, Untold>,
+    ) -> Result<T, Untold> {
         let pages = self.pages()?;
         let mut unfounded = None;
         // The last state may not be shown yet: one before gives the same.
-        for kept in self.states()?.into_iter().rev() {
-            if kept.time > to {
-                continue;
-            }
+        for kept in self.states()?.into_iter().rev().filter(before) {
             let mut replay = Replay::new(founding.clone(), lineage.clone());
             let inventory = self.state(kept)?;
             replay
                 .leap(kept.height, &inventory, |part| self.part(part))
                 .map_err(Broken::Io)?;
-            match self.play(replay, &pages, to) {
+            match play(replay, &pages) {
                 Err(Untold::Unfounded(error)) if !matches!(error, Unfounded::Short(_)) => {
                     let _first = unfounded.get_or_insert(error);
                 }
@@ -565,12 +601,16 @@ impl Chronicle {
             }
         }
         if pages.first().is_some_and(|page| page.is_first())
-            && let Some(there) =
-                self.play(Replay::new(founding.clone(), lineage.clone()), &pages, to)?
+            && let Some(there) = play(Replay::new(founding.clone(), lineage.clone()), &pages)?
         {
             return Ok(there);
         }
         Err(unfounded.map_or(Untold::Late(self.shard), Untold::Unfounded))
+    }
+
+    /// The heights and certificates in `page`.
+    fn page(&self, page: Span) -> Result<Stretch, Broken> {
+        self.file(("page", &page.to_string()), PAGE, Stretch::decode)
     }
 
     /// Plays `replay` on with `pages`, up to `to`, unless it is past that
@@ -585,8 +625,7 @@ impl Chronicle {
             if rewind.is_there() {
                 break;
             }
-            let stretch = self.file(("page", &page.to_string()), PAGE, Stretch::decode)?;
-            rewind.play(&stretch)?;
+            rewind.play(&self.page(*page)?)?;
         }
         Ok(Some(rewind.finish()?))
     }

@@ -1732,7 +1732,8 @@ impl Core {
         };
         // Before its log's start it cannot tell whether the entries are its
         // own, unless the leader appended the last of them.
-        if last >= self.log.start() || append.last_term() == term {
+        let tells = last >= self.log.start() || append.last_term() == term;
+        if tells {
             *verified = (*verified).max(last);
         }
         // The end of the log of a leader that heard from this incarnation:
@@ -1742,6 +1743,12 @@ impl Core {
         self.commit_to(append.commit().min(last));
         self.log.spread(append.everywhere());
         self.tell_unheard(from, term, step);
+        if !tells {
+            // It learnt nothing of what it holds, but the leader is to go on
+            // to where its log starts.
+            self.answer(from, Answer::Took(last), append.stamp(), step);
+            return None;
+        }
         let prompt = if entries.is_empty() {
             Prompt::Heartbeat
         } else {

@@ -55,7 +55,7 @@ fn at(snapshot: &Snapshot, keys: &BTreeSet<&[u8]>) -> Result<Within, IndexError>
     parts.map(|held| held.at(keys).map(Some)).collect()
 }
 
-/// See [`crate::index::Index::fits`].
+/// See [`crate::Glimpse::fits`].
 pub(in crate::index) fn fits(
     snapshot: &Snapshot,
     words: &str,

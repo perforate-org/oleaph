@@ -1016,6 +1016,10 @@ module raft {
     val asked = if (common(s.log, log) >= s.healing) s.healing else 0
     val healing = if (s.recall == Whole) 0 else if (asked > 0) asked else if (known) last else 0
     val remembers = if (s.loose and s.recall == Forgetful) known else healing > 0 and common(log, s.disk) >= healing
+    // Of the entries before its snapshot's end the code keeps no terms: an
+    // append that ends there, in an entry of an earlier term than the
+    // leader's, does not tell it that they are the leader's.
+    val tells = s.base <= last or termAt(log, last) == m.term
     all {
       m.to == r,
       m.term == s.term,
@@ -1039,7 +1043,7 @@ module raft {
         recall: if (remembers) Whole else following(s),
         healing: if (remembers) 0 else healing,
         incarnation: renamed(s, m.incarnation),
-        verified: max(s.verified, last),
+        verified: if (tells) max(s.verified, last) else s.verified,
         commit: max(s.commit, min(m.commit, last)),
       }),
       messages' = messages,
@@ -3293,6 +3297,18 @@ module m4 {
       elected == Set((1, "n1")),
       decided == Map(1 -> (F, 1), 2 -> (B1, 1), 3 -> (J2, 1), 4 -> (N2, 1)),
     })
+
+  /// n4 started again from its snapshot, and keeps no terms of the entries
+  /// before its end: the first of them, older than the leader's term, does
+  /// not tell it what it holds, and the entry after the snapshot does.
+  run aPieceBeforeTheSnapshotsEndTellsNothingTest =
+    twoCommitted
+      .then(compact("n4", 3))
+      .then(crash("n4"))
+      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 0, prevTerm: 0, entries: [F], commit: 1, stamp: 0, incarnation: -1, whole: false }))
+      .expect(replicas.get("n4").role == Follower and replicas.get("n4").leader == "n1" and replicas.get("n4").verified == 0)
+      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 3, prevTerm: 1, entries: [N2], commit: 4, stamp: 0, incarnation: -1, whole: true }))
+      .expect(replicas.get("n4").verified == 4 and safety)
 
   pure val Dismissal: { term: int, from: str, to: str, incarnation: int, left: int } = { term: 1, from: "n1", to: "n3", incarnation: 1, left: 4 }
 
