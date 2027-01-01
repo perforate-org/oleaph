@@ -99,7 +99,7 @@ variants=(
   "crates/crypto/src/delegation.rs|a passkey asked for something else|s{&& self\.asks_for\(delegation\)\n}{\n}"
   "crates/crypto/src/delegation.rs|a passkey used with nobody there|s{USER_PRESENT != 0\n}{USER_PRESENT == 0\n}"
   "crates/crypto/src/delegation/word.rs|a word that nobody heard|s{if !trust\.heard_of\(self\.hashed\(\)\)}{if false}"
-  "crates/crypto/src/delegation/word.rs|a word on a distrusted key|s{trust\.admits\(&self\.delegation\.key\)\?;}{}"
+  "crates/crypto/src/delegation/word.rs|a word on a distrusted key|s{trust\.admits\(&self\.said\.delegation\.key\)\?;}{}"
   "crates/crypto/src/delegation.rs|a distrusted passkey|s{trust\.admits\(&self\.passkey\)\?;}{}"
   "crates/crypto/src/key/scheme/lattice.rs|a composite of its ML-DSA half alone|s{\n\s*&& self\.classic_verifies\(represented\.as_slice\(\), classic\)}{}"
   "crates/crypto/src/key/scheme/lattice.rs|a composite of either half|s{lattice\)\n\s*&& self\.classic_verifies}{lattice) || self.classic_verifies}"

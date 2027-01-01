@@ -701,13 +701,16 @@ mod tests {
 
     #[test]
     fn a_word_lasts_no_longer_than_it_may() {
-        let long = word(
-            &issuer(),
-            &games(),
-            oleaph_storage::SignIns::LONGEST + Duration::from_secs(1),
-        );
-        let (mut games, signing) = given(&long);
-        assert!(refused(&mut games, &proof(&signing, &[long])).contains("two days"));
+        let longest = oleaph_storage::SignIns::LONGEST;
+        let long = word(&issuer(), &games(), longest + Duration::from_secs(1));
+        let (mut taking, signing) = given(&long);
+        assert!(refused(&mut taking, &proof(&signing, &[long])).contains("two days"));
+        let now = Duration::from_secs(10);
+        let as_long = word(&issuer(), &games(), now + longest);
+        let (mut taking, signing) = given(&as_long);
+        let proof = proof(&signing, &[as_long]).encode().unwrap();
+        let tick = Tick::at(Time::at(at(now)), vec![Order::Carry(proof).encode()]);
+        assert_eq!(taking.apply(&tick, &vouchers()), [Settled::Carried]);
     }
 
     #[test]
@@ -718,6 +721,9 @@ mod tests {
             carry(&mut games, &proof(&signing, slice::from_ref(&short))),
             Settled::Carried
         );
+        let sooner = Time::at(at(Duration::from_secs(59)));
+        let _none = games.apply(&Tick::at(sooner, Vec::new()), &vouchers());
+        assert!(lets_in(&games, &short), "not yet");
         let kept = games.attested();
         let later = Time::at(at(Duration::from_secs(61)));
         let _none = games.apply(&Tick::at(later, Vec::new()), &vouchers());
