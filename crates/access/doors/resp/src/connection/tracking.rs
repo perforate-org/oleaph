@@ -7,7 +7,6 @@
 //! that is wrong already is dropped right after it was made.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::sync::{Arc, Weak};
 
 use futures_util::future::join_all;
@@ -81,19 +80,12 @@ pub(super) fn untold(inbox: &Inbox<Said>, names: Vec<Vec<u8>>) {
 }
 
 /// A key that some connections read.
+#[derive(Debug)]
 struct Spot {
     place: Place,
     table: Weak<Mutex<Table>>,
     /// What minds it, once that is known: nothing, when nobody can.
     minding: OnceCell<Option<Minding>>,
-}
-
-impl fmt::Debug for Spot {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Spot")
-            .field("place", &self.place)
-            .finish_non_exhaustive()
-    }
 }
 
 impl Hears for Spot {

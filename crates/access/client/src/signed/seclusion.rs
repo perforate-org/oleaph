@@ -131,9 +131,10 @@ mod tests {
     use oleaph_storage::{
         Access, Deadline, End, Installed, Limit, Order, Prefix, Quota, Span, Version, Window,
     };
+    use oleaph_watches::{Heard, Holder, Number, Reign};
 
     use super::{Call, Publishing, Tells};
-    use crate::remote::Query;
+    use crate::remote::{Heed, Live, Query, Read};
 
     const AT: Version = Version::ZERO;
 
@@ -172,6 +173,22 @@ mod tests {
         assert_eq!(Tells::of(&Call::Query(Box::new(own))), Tells::Any);
         let housed = Call::Query(Box::new(housed));
         assert_eq!(Tells::of(&housed), Tells::Of(Vec::new()));
+    }
+
+    #[test]
+    fn a_guest_is_told_of_changes_and_follows_apps_of_a_space_alone() {
+        let live = |live| Tells::of(&Call::Live(Box::new(live)));
+        let holder = Holder::new(7);
+        let read = || {
+            let call = crate::fixture::call("get", &["a"]).with_access(Access::Read);
+            let read = Read::app(Deadline::ZERO, call).unwrap();
+            Live::read(holder, Number::new(1), read)
+        };
+        assert_eq!(live(read()), Tells::Any, "of the whole shard");
+        let housed = read().under(&Prefix::new(b"a")).unwrap();
+        assert_eq!(live(housed), Tells::Of(Vec::new()));
+        let heed = Heed::new((Reign::new(1), Heard::new(0)), Deadline::ZERO);
+        assert_eq!(live(Live::heed(holder, heed)), Tells::Of(Vec::new()));
     }
 
     #[test]

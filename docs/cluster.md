@@ -176,7 +176,7 @@ In a space that syncs its disks every so often ([`interval`](#durability)), a po
 majority can do the same, as it takes what no disk held yet. It never takes back the split of a
 shard or the removal of a node: a majority of the disks hold those before they count, so a node that
 you removed may stop as soon as the console says that it left. Nor does it leave a transaction
-across shards applied in one shard and not in another.
+across shards applied in one shard and not in another, or a message that ran though nobody sent it.
 
 ## Where replicas are
 
@@ -266,6 +266,11 @@ Whatever the setting, a transaction across shards waits for the disks of a major
 a power loss never leaves it applied in only some of them. Under `interval` and `leader` it is
 therefore not much faster than under `sync`, and the other writes of these shards wait behind it
 while the disks are at it.
+
+The same goes for a message from one app to another, for what an app asks of a daemon, and for a
+daemon's call of an app. Each goes out only once the disks hold that it was sent, and its answer only
+once they hold what it did. So a power loss never leaves a message that ran though nobody sent it, or
+an answer to one that did not run. The call that sends it does not wait.
 
 ### Transactions across spaces
 

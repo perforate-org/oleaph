@@ -38,6 +38,14 @@
 ///   deliveries and answers: a delivery offered stays offered, any number
 ///   of its copies may apply, and an answer may never come back. A copy
 ///   of an answer after the first finds nothing in the outbox.
+/// - Either shard may sync its disks only every so often. When the power of
+///   a majority of its nodes goes, it stands again as their disks had it,
+///   and has forgotten what it did since. What the other shard goes by is
+///   on the disks before: the sending shard's leader offers only what a
+///   majority's disks hold (`Replica::firm` in
+///   `crates/replication/raft/src/replica/cft.rs`), and a delivery is
+///   answered only once they hold what came of it (`Effect::Binds` there).
+///   That an answer came may be forgotten: the message is delivered again.
 ///
 /// The properties are that a message runs at most once, and that what
 /// the sending app is told is true: a reply means the message ran, and
@@ -46,7 +54,8 @@
 /// any one moment, which a restore from an archive gives back
 /// (`crates/replication/raft/src/backup/rewind.rs`), are consistent: a
 /// message that ran by then was sent by then, and one that was answered
-/// ran by then.
+/// ran by then. And no message runs that the sending shard does not know it
+/// sent.
 module messages {
   // ------------------------------------------------------------------
   // Parameters
@@ -82,6 +91,24 @@ module messages {
   /// A delivery: the message and its moment.
   type Delivery = { id: int, until: int }
 
+  /// What the sending shard is, as the variables of these names are.
+  type Sender = {
+    sending: int,
+    outbox: int -> int,
+    sent: Set[int],
+    sentAt: int -> int,
+    told: int -> Told,
+    toldAt: int -> int,
+  }
+
+  /// What the receiving shard is.
+  type Receiver = {
+    receiving: int,
+    taken: int -> int,
+    runs: int -> int,
+    ranAt: int -> int,
+  }
+
   // ------------------------------------------------------------------
   // State
   // ------------------------------------------------------------------
@@ -112,10 +139,81 @@ module messages {
   var sentAt: int -> int
   var ranAt: int -> int
   var toldAt: int -> int
+  /// Each shard as the disks of a majority of its nodes hold it.
+  var keptSender: Sender
+  var keptReceiver: Receiver
 
   // ------------------------------------------------------------------
   // Actions
   // ------------------------------------------------------------------
+
+  val sender: Sender = {
+    sending: sending,
+    outbox: outbox,
+    sent: sent,
+    sentAt: sentAt,
+    told: told,
+    toldAt: toldAt,
+  }
+
+  val receiver: Receiver =
+    { receiving: receiving, taken: taken, runs: runs, ranAt: ranAt }
+
+  action senderIs(it: Sender): bool = all {
+    sending' = it.sending,
+    outbox' = it.outbox,
+    sent' = it.sent,
+    sentAt' = it.sentAt,
+    told' = it.told,
+    toldAt' = it.toldAt,
+  }
+
+  action receiverIs(it: Receiver): bool = all {
+    receiving' = it.receiving,
+    taken' = it.taken,
+    runs' = it.runs,
+    ranAt' = it.ranAt,
+  }
+
+  /// No disk is synced.
+  action noneSynced: bool = all { keptSender' = keptSender, keptReceiver' = keptReceiver }
+
+  /// Nothing is on its way that was not.
+  action noneOnItsWay: bool = all { offered' = offered, answers' = answers, given' = given }
+
+  /// The disks of the sending shard's nodes are synced.
+  action syncSender: bool = all {
+    keptSender' = sender,
+    keptReceiver' = keptReceiver,
+    senderIs(sender),
+    receiverIs(receiver),
+    noneOnItsWay,
+  }
+
+  /// The disks of the receiving shard's nodes are synced.
+  action syncReceiver: bool = all {
+    keptSender' = keptSender,
+    keptReceiver' = receiver,
+    senderIs(sender),
+    receiverIs(receiver),
+    noneOnItsWay,
+  }
+
+  /// The power of the sending shard's nodes goes.
+  action loseSender: bool = all {
+    senderIs(keptSender),
+    receiverIs(receiver),
+    noneOnItsWay,
+    noneSynced,
+  }
+
+  /// The power of the receiving shard's nodes goes.
+  action loseReceiver: bool = all {
+    senderIs(sender),
+    receiverIs(keptReceiver),
+    noneOnItsWay,
+    noneSynced,
+  }
 
   /// A call on the sending shard sends `id`.
   action send(id: int): bool = all {
@@ -133,12 +231,14 @@ module messages {
     given' = given,
     ranAt' = ranAt,
     toldAt' = toldAt,
+    noneSynced,
   }
 
   /// The sending shard's leader offers a delivery of a message in its
-  /// outbox, as often as it likes.
+  /// outbox, as often as it likes, once the disks hold that it was sent.
   action offer(id: int): bool = all {
     outbox.keys().contains(id),
+    keptSender.outbox.keys().contains(id),
     offered' = offered.union(Set({ id: id, until: outbox.get(id) })),
     outbox' = outbox,
     sent' = sent,
@@ -152,6 +252,7 @@ module messages {
     ranAt' = ranAt,
     toldAt' = toldAt,
     sentAt' = sentAt,
+    noneSynced,
   }
 
   /// When each answer was first given, once `answered` of `id` is at `now`.
@@ -160,48 +261,37 @@ module messages {
     else given.put((id, answered), now)
 
   /// A copy of `delivery` applies on the receiving shard
-  /// (`Received::admit`, then `Received::took`).
+  /// (`Received::admit`, then `Received::took`), and the disks hold what
+  /// came of it before it answers.
   action deliver(delivery: Delivery): bool = {
     val sentBy = delivery.until - Life
     val now = if (sentBy > receiving) sentBy else receiving
     // It forgets each message whose memory passed.
     val kept = taken.keys().filter(id => not(now > taken.get(id) + Memory))
     val remembered = kept.mapBy(id => taken.get(id))
+    val idle = { receiving: now, taken: remembered, runs: runs, ranAt: ranAt }
+    val came: { answered: Answer, shard: Receiver } =
+      if (remembered.keys().contains(delivery.id)) { answered: Again, shard: idle }
+      else if (now > delivery.until + Memory) { answered: Forgotten, shard: idle }
+      else if (now > delivery.until) { answered: Expired, shard: idle }
+      else {
+        answered: Took,
+        shard: {
+          receiving: now,
+          taken: remembered.put(delivery.id, delivery.until),
+          runs: runs.setBy(delivery.id, n => n + 1),
+          ranAt: ranAt.put(delivery.id, now),
+        },
+      }
     all {
       offered.contains(delivery),
-      if (remembered.keys().contains(delivery.id)) all {
-        answers' = answers.union(Set((delivery.id, Again))),
-        given' = gives(delivery.id, Again, now),
-        taken' = remembered,
-        runs' = runs,
-        ranAt' = ranAt,
-      } else if (now > delivery.until + Memory) all {
-        answers' = answers.union(Set((delivery.id, Forgotten))),
-        given' = gives(delivery.id, Forgotten, now),
-        taken' = remembered,
-        runs' = runs,
-        ranAt' = ranAt,
-      } else if (now > delivery.until) all {
-        answers' = answers.union(Set((delivery.id, Expired))),
-        given' = gives(delivery.id, Expired, now),
-        taken' = remembered,
-        runs' = runs,
-        ranAt' = ranAt,
-      } else all {
-        answers' = answers.union(Set((delivery.id, Took))),
-        given' = gives(delivery.id, Took, now),
-        taken' = remembered.put(delivery.id, delivery.until),
-        runs' = runs.setBy(delivery.id, n => n + 1),
-        ranAt' = ranAt.put(delivery.id, now),
-      },
-      outbox' = outbox,
-      sent' = sent,
+      answers' = answers.union(Set((delivery.id, came.answered))),
+      given' = gives(delivery.id, came.answered, now),
+      receiverIs(came.shard),
+      keptReceiver' = came.shard,
+      keptSender' = keptSender,
+      senderIs(sender),
       offered' = offered,
-      told' = told,
-      sending' = sending,
-      receiving' = now,
-      sentAt' = sentAt,
-      toldAt' = toldAt,
     }
   }
 
@@ -237,6 +327,7 @@ module messages {
     receiving' = receiving,
     sentAt' = sentAt,
     ranAt' = ranAt,
+    noneSynced,
   }
 
   /// The network loses a delivery for good.
@@ -255,6 +346,7 @@ module messages {
     ranAt' = ranAt,
     toldAt' = toldAt,
     sentAt' = sentAt,
+    noneSynced,
   }
 
   /// The network loses an answer for good.
@@ -273,6 +365,7 @@ module messages {
     ranAt' = ranAt,
     toldAt' = toldAt,
     sentAt' = sentAt,
+    noneSynced,
   }
 
   /// The sending shard's clock moves on to `moment`.
@@ -291,6 +384,7 @@ module messages {
     ranAt' = ranAt,
     toldAt' = toldAt,
     sentAt' = sentAt,
+    noneSynced,
   }
 
   /// The receiving shard's clock moves on to `moment`, on its own.
@@ -309,6 +403,7 @@ module messages {
     ranAt' = ranAt,
     toldAt' = toldAt,
     sentAt' = sentAt,
+    noneSynced,
   }
 
   action init: bool = all {
@@ -325,6 +420,8 @@ module messages {
     sentAt' = Map(),
     ranAt' = Map(),
     toldAt' = Map(),
+    keptSender' = { sending: 0, outbox: Map(), sent: Set(), sentAt: Map(), told: Map(), toldAt: Map() },
+    keptReceiver' = { receiving: 0, taken: Map(), runs: Ids.mapBy(_ => 0), ranAt: Map() },
   }
 
   action step: bool = {
@@ -341,6 +438,10 @@ module messages {
       lose(id, answered),
       tickSending(moment),
       tick(moment),
+      syncSender,
+      syncReceiver,
+      loseSender,
+      loseReceiver,
     }
   }
 
@@ -351,6 +452,8 @@ module messages {
   /// No message runs twice.
   val atMostOnce: bool = Ids.forall(id => runs.get(id) <= 1)
 
+  //= docs/cluster.md#durability
+  //# an answer to one that did not run
   /// A reply means the message ran; `Late` that it never ran, which it
   /// then never does, since a run would break this later.
   val toldTruly: bool =
@@ -367,7 +470,12 @@ module messages {
     told.keys().forall(id => told.get(id) == Replied implies ranAt.get(id) <= toldAt.get(id)),
   }
 
-  val safety: bool = atMostOnce and toldTruly and oneMoment
+  //= docs/cluster.md#durability
+  //# a power loss never leaves a message that ran though nobody sent it
+  /// A message that ran was sent.
+  val noneMadeUp: bool = Ids.forall(id => runs.get(id) > 0 implies sent.contains(id))
+
+  val safety: bool = atMostOnce and toldTruly and oneMoment and noneMadeUp
 
   // Witnesses: a simulation finds a state where each is false.
   val repliedOnce: bool = not(told.keys().exists(id => told.get(id) == Replied))
@@ -384,6 +492,7 @@ module m2 {
   run aMessageDeliveredTwiceRunsOnceTest =
     init
       .then(send(1))
+      .then(syncSender)
       .then(offer(1))
       .then(deliver({ id: 1, until: 2 }))
       .then(deliver({ id: 1, until: 2 }))
@@ -399,6 +508,7 @@ module m2 {
   run aLateMessageNeverRunsTest =
     init
       .then(send(1))
+      .then(syncSender)
       .then(offer(1))
       .then(tick(3))
       .then(all { assert(receiving == 3), deliver({ id: 1, until: 2 }) })
@@ -411,6 +521,7 @@ module m2 {
   run aMessageThatRanIsNotToldLateTest =
     init
       .then(send(1))
+      .then(syncSender)
       .then(offer(1))
       .then(deliver({ id: 1, until: 2 }))
       .then(lose(1, Took))
@@ -424,6 +535,7 @@ module m2 {
   run aForgottenMessageIsUnknownTest =
     init
       .then(send(1))
+      .then(syncSender)
       .then(offer(1))
       .then(deliver({ id: 1, until: 2 }))
       .then(lose(1, Took))
@@ -438,6 +550,7 @@ module m2 {
     init
       .then(tickSending(6))
       .then(all { assert(sending == 6), send(1) })
+      .then(syncSender)
       .then(offer(1))
       .then(deliver({ id: 1, until: 8 }))
       .then(all { assert(receiving == 6), assert(safety), tick(7) })
@@ -449,9 +562,42 @@ module m2 {
   run aSkewedReceiverMovesTheSenderOnTest =
     init
       .then(send(1))
+      .then(syncSender)
       .then(offer(1))
       .then(tick(2))
       .then(deliver({ id: 1, until: 2 }))
       .then(answer(1, Took))
       .then(all { assert(sending == 2), assert(safety), tick(3) })
+
+  /// The power of the sending shard goes before its disks hold a message: it
+  /// was offered to nobody, and another may be sent by the same id.
+  run aMessageLostBeforeItWentNeverRunsTest =
+    init
+      .then(send(1))
+      .then(all {
+        assert(not(keptSender.outbox.keys().contains(1))),
+        assert(not(offered.exists(it => it.id == 1))),
+        loseSender,
+      })
+      .then(all { assert(sent == Set()), send(1) })
+
+  /// It is offered only once they do.
+  run aMessageGoesOnceTheDisksHoldItTest =
+    init.then(send(1)).then(offer(1)).fail()
+
+  /// The power of both goes right after the answer: the message is delivered
+  /// again, and answered as the first time.
+  run aPowerLossForgetsNoMessageThatRanTest =
+    init
+      .then(send(1))
+      .then(syncSender)
+      .then(offer(1))
+      .then(deliver({ id: 1, until: 2 }))
+      .then(answer(1, Took))
+      .then(loseSender)
+      .then(loseReceiver)
+      .then(all { assert(outbox.keys() == Set(1)), assert(runs.get(1) == 1), offer(1) })
+      .then(deliver({ id: 1, until: 2 }))
+      .then(answer(1, Again))
+      .then(all { assert(told.get(1) == Replied), assert(safety), tick(1) })
 }

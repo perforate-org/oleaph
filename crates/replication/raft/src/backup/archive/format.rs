@@ -74,14 +74,11 @@ impl Section {
         self.entries
             .iter()
             .filter_map(|entry| match entry.payload() {
-                Payload::Command(command) => Order::moment(command),
                 // A split's moment does not count, either.
-                Payload::Blank
-                | Payload::Firm(_)
-                | Payload::Change(_)
-                | Payload::Fast(_)
-                | Payload::Drop(_)
-                | _ => None,
+                Payload::Command(command) | Payload::Firm(command) => Order::moment(command),
+                Payload::Blank | Payload::Change(_) | Payload::Fast(_) | Payload::Drop(_) | _ => {
+                    None
+                }
             })
             .max()
     }
@@ -415,6 +412,8 @@ impl Marks {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use oleaph_cft::{Entry, Index, Payload, Term};
     use oleaph_shard::ShardId;
     use oleaph_storage::{Command, Deadline};
@@ -423,11 +422,11 @@ mod tests {
     use crate::proposal::Proposal;
     use crate::replica::cft::order::Order;
 
-    /// A tick at `millis`, in term 3.
-    fn tick(millis: u64) -> Entry {
+    /// A tick at `millis`, in term 3, as `payload` holds its order.
+    fn tick(millis: u64, payload: fn(Arc<[u8]>) -> Payload) -> Entry {
         let proposal = Proposal::new(Command::Tick, Deadline::from_millis(millis)).unwrap();
         let order = Order::Command(proposal).encode().unwrap();
-        Entry::new(Term::new(3), Payload::Command(order.into()))
+        Entry::new(Term::new(3), payload(order.into()))
     }
 
     fn section(before: u64, entries: Vec<Entry>) -> Section {
@@ -438,7 +437,10 @@ mod tests {
     fn a_page_reads_back_as_it_was_written() {
         let blank = Entry::new(Term::new(4), Payload::Blank);
         let held = [
-            section(7, vec![tick(50), tick(40), blank]),
+            section(
+                7,
+                vec![tick(50, Payload::Firm), tick(40, Payload::Command), blank],
+            ),
             section(0, Vec::new()),
         ];
         let mut encoded = Vec::new();
@@ -482,14 +484,14 @@ mod tests {
         };
         assert_eq!(read(&mark), mark, "without a base");
         assert!(mark.is_afloat(Deadline::ZERO), "nothing to play from");
-        mark.reach(&section(7, vec![tick(50)]), 9);
+        mark.reach(&section(7, vec![tick(50, Payload::Command)]), 9);
         assert!(mark.is_afloat(Deadline::ZERO), "still");
         mark.ground(Deadline::from_millis(60), 2 * LEAST, 0);
         assert_eq!((mark.last(), mark.term()), (Index::new(8), Term::new(3)));
         assert_eq!(mark.closed(), Deadline::from_millis(50));
         assert!(!mark.is_afloat(Deadline::from_millis(60)));
         // The clock of a later leader may be behind.
-        mark.reach(&section(8, vec![tick(40)]), 2 * LEAST);
+        mark.reach(&section(8, vec![tick(40, Payload::Command)]), 2 * LEAST);
         assert_eq!(mark.closed(), Deadline::from_millis(50), "never back");
         assert!(
             !mark.is_afloat(Deadline::from_millis(60)),
@@ -527,10 +529,10 @@ mod tests {
             marks
         };
         let mut near = Mark::none();
-        near.reach(&section(7, vec![tick(50)]), 9);
+        near.reach(&section(7, vec![tick(50, Payload::Command)]), 9);
         near.ground(Deadline::from_millis(60), 1, 0);
         let mut far = near;
-        far.reach(&section(8, vec![tick(51)]), 9);
+        far.reach(&section(8, vec![tick(51, Payload::Command)]), 9);
         let mut based = far;
         based.ground(Deadline::from_millis(70), 1, 0);
         for (known, heard, left) in [

@@ -130,6 +130,10 @@ impl Shards for World {
     }
 
     async fn pause(&self, length: Duration) {
+        assert!(
+            !length.is_zero(),
+            "whoever waits for nothing does so for good"
+        );
         self.cluster.pause(length).await;
     }
 
