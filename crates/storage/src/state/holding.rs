@@ -501,6 +501,13 @@ impl<M> KvStateOn<M> {
         let Command::Call(call) = command else {
             return None;
         };
+        self.replied(call)
+    }
+
+    /// What `call` came to when it ran before, if it runs once and the shard
+    /// remembers.
+    #[must_use]
+    pub fn replied(&self, call: &Call) -> Option<Outcome> {
         let (at, reply) = self.procedures.recall(call.cause()?)?;
         let at = Stamp::new(at, self.clock.now());
         Some(Outcome::Called {

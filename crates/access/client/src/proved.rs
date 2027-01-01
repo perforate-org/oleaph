@@ -127,6 +127,7 @@ pub(crate) fn answer(
         | Call::Run(_)
         | Call::Rehearse(_)
         | Call::Share(_)
+        | Call::Hold(_)
         | Call::Await { .. }
         | Call::Watch { .. }
         | Call::Propose(_)

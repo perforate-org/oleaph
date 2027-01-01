@@ -124,7 +124,7 @@ impl Fake {
     }
 
     /// It, as one that watches what nodes read.
-    fn watching(self) -> Self {
+    pub(crate) fn watching(self) -> Self {
         Self {
             watches: Some(Arc::default()),
             ..self

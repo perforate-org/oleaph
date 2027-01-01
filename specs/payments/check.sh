@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# The checks of payments.qnt, the keys held for a call that awaits the answer to a payment.
+# The checks of payments.qnt and spread.qnt, the keys held for a call that awaits the answer to a
+# payment, on one shard and on several.
 # Run through specs/check.sh, which runs every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=../common.sh
 . ../common.sh
 spec=payments.qnt
+spread=spread.qnt
 
 if runs mutants; then
   # The scenarios leave next to nothing to chance.
   scenario_samples=20
   step "typecheck"
   quint typecheck "$spec"
+  quint typecheck "$spread"
 
   for main in claims crossed troubled unclaimed; do
     step "scenarios of $main"
@@ -27,18 +30,36 @@ if runs mutants; then
     "one that holds waits to write|s/val atLast = .*/val atLast = not(pays(call)) and wants.writes == Set()/"
   )
   check_mutants "$spec" claims crossed troubled unclaimed
+
+  for main in trips turned; do
+    step "scenarios of $main"
+    quint test "${backend[@]}" --max-samples "$scenario_samples" --main "$main" "$spread"
+  done
+
+  mutants=(
+    "one keeps half as it waits|s/held' = if \(hasPaid\(call\)\) held else held.set\(call, Nothing\),/held' = held,/"
+    "none yields|s/others.exists\(other => other < call\)/false/"
+    "all yield|s/others.exists\(other => other < call\)/true/"
+    "a payment goes before all keys stand|s/stage.get\(call\) == Asking\(shardsOf\(touches\(call\)\)\)/stage.get(call) != Done and stage.get(call) != Paying/"
+    "a key that is to change stands|s/Set\(-1, call\).contains\(locks.get\(key\)\)/true/"
+    "a key that changed stands|s/saw.get\(call\).get\(key\) == store.get\(key\),/true,/"
+    "a shard prepares what another holds|s/val others = if \(hasPaid\(call\)\) Set\(\) else inTheWay\(call, shard\)/val others: Set[int] = Set()/"
+  )
+  check_mutants "$spread" trips turned
 fi
 
 if runs simulate; then
   simulate "$spec" claims crossed troubled unclaimed
+  simulate "$spread" trips turned shaken
 
   # Witnesses: each state worth checking is reached at random.
-  for witnessed in "claims allDone" "crossed oneGoesOn" "troubled onePaysForNothing" \
-    "unclaimed onePaysForNothing"; do
-    read -r main witness <<< "$witnessed"
+  for witnessed in "$spec claims allDone" "$spec crossed oneGoesOn" \
+    "$spec troubled onePaysForNothing" "$spec unclaimed onePaysForNothing" \
+    "$spread trips allDone" "$spread turned oneGoesOn" "$spread shaken onePaysForNothing"; do
+    read -r model main witness <<< "$witnessed"
     step "simulation of $main reaches: not $witness"
     if quint run "${backend[@]}" --main "$main" --invariant "$witness" \
-      --max-samples "$samples" --max-steps "$steps" "$spec" > /dev/null 2>&1; then
+      --max-samples "$samples" --max-steps "$steps" "$model" > /dev/null 2>&1; then
       echo "no run reached it"
       exit 1
     fi

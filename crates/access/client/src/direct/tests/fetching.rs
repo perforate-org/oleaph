@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 use super::{Call, Direct, Error, Reply, Scripted};
 use crate::Fetches;
 use crate::remote::Stopped;
+use crate::shards::fetching::Fetching;
 use crate::shards::results::Later;
 
 /// What was sent: to which places, by what name, where to, and how long the
@@ -170,8 +171,7 @@ fn a_request_waits_no_longer_than_its_call_may_take() {
 }
 
 //= docs/apps.md#await-the-answer
-//# It works only while the app answers an HTTP request, on one shard of a
-//# `cft` space.
+//# It works only while the app answers an HTTP request, in a `cft` space.
 #[test]
 fn a_call_carries_answers_only_where_they_are_sent_for() {
     let shards = Scripted::new([replied()]);
@@ -183,4 +183,45 @@ fn a_call_carries_answers_only_where_they_are_sent_for() {
     ledger.assurance = Some(Assurance::Bft);
     assert!(made(&ledger, &Echo::default()).is_ok());
     assert_eq!(carried(&ledger), [None], "its members each run it");
+}
+
+/// What nobody tells the end of is made again only if it paid, and is known by
+/// the daemon's call that it came of.
+#[test]
+fn a_call_outlives_an_error_once_it_paid_if_it_runs_once() {
+    let shards = Scripted::new([]);
+    let echo = Echo::default();
+    let named: oleaph_storage::DaemonName = "bot".parse().unwrap();
+    let turn = oleaph_storage::DaemonTurn::new(1, 1, 1);
+    let caused = oleaph_storage::DaemonCall::new(named.clone(), turn, [1; 32]);
+    let now = Deadline::from_millis(100);
+    let late = now.after(Duration::from_secs(30));
+    let outlives = |call, method, (error, at)| {
+        let mut fetching = Fetching::new(&echo, call, now);
+        let mut asking = Asking::default();
+        let asked = asking.ask(Request::new(method, "http://s/", 1));
+        assert!(asked.unwrap().is_none());
+        let wanted = asking.wanted().unwrap();
+        let to = places();
+        let sent = fetching.send(&shards, (&wanted, &to));
+        assert!(matches!(sent.now_or_never(), Some(Ok(()))));
+        fetching.outlives(&error, at)
+    };
+    let daemon = || call().from_daemon(named.clone(), Some(caused.clone()));
+    for error in [Error::Uncertain, Error::Unanswered, Error::Contended] {
+        assert!(outlives(daemon(), Method::Post, (error, now)));
+    }
+    let lost = || (Error::Unanswered, now);
+    assert!(!outlives(daemon(), Method::Get, lost()));
+    assert!(!outlives(call(), Method::Post, lost()));
+    assert!(!outlives(daemon(), Method::Post, (Error::TooLarge, now)));
+    assert!(!outlives(daemon(), Method::Post, (Error::Unanswered, late)));
+}
+
+#[test]
+fn a_call_that_paid_nothing_and_is_not_answered_is_not_made_again() {
+    let shards = Scripted::new([]);
+    let came = made(&shards, &Echo::default());
+    assert_eq!(came.unwrap_err(), Error::Uncertain);
+    assert_eq!(shards.calls.lock().len(), 1);
 }

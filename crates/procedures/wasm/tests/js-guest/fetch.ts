@@ -28,18 +28,21 @@ app.get("/refused", async (c) => {
   }
 });
 
-app.post("/claim/:seat", async (c) => {
-  const seat = c.req.param("seat");
-  const by = db.get(seats, seat);
-  if (by !== undefined) return c.text(`taken by ${by}`, 409);
-  db.put(seats, seat, c.req.query("by") ?? "");
+// Several seats, with commas between them, are paid for together.
+app.post("/claim/:seats", async (c) => {
+  const wanted = c.req.param("seats").split(",");
+  for (const seat of wanted) {
+    const by = db.get(seats, seat);
+    if (by !== undefined) return c.text(`taken by ${by}`, 409);
+  }
+  for (const seat of wanted) db.put(seats, seat, c.req.query("by") ?? "");
   const paid = await fetch(`${c.req.query("at")}/pay`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ seat, order: crypto.randomUUID() }),
+    body: JSON.stringify({ seat: wanted.join(), order: crypto.randomUUID() }),
   });
   if (!paid.ok) {
-    db.delete(seats, seat);
+    for (const seat of wanted) db.delete(seats, seat);
     return c.text("not paid", 402);
   }
   return c.text("yours");

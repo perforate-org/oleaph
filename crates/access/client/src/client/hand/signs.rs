@@ -96,6 +96,7 @@ pub(in crate::client) fn proposed(call: Call) -> Option<(Command, Option<Grounds
         | Call::Run(_)
         | Call::Rehearse(_)
         | Call::Share(_)
+        | Call::Hold(_)
         | Call::Await { .. }
         | Call::Scan { .. }
         | Call::Submit(_)
