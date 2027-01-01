@@ -11,6 +11,7 @@ use super::Sight;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::plan::expr::Expr;
+use crate::plan::given::Given;
 use crate::row::Row;
 use crate::row::element::Owner;
 use crate::run::Broken;
@@ -159,9 +160,10 @@ pub(in crate::run) fn kept(rows: Cow<'_, [Row]>, are_kept: Vec<bool>) -> Vec<Row
     }
 }
 
-/// What `expr` is for `row`, unless the graph says it.
-pub(crate) fn told(expr: &Expr, row: &Row) -> Option<Value> {
-    let facts = Facts::default();
+/// What `expr` is for `row`, where the query's parameters are `given`, unless the
+/// graph says it.
+pub(crate) fn told(expr: &Expr, row: &Row, given: &Given) -> Option<Value> {
+    let facts = Facts::default().for_given(given.clone());
     let sight = Sight::new(&facts);
     let value = sight.eval(expr, row).ok()?;
     sight.into_missing().is_empty().then_some(value)
