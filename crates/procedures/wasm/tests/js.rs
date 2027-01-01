@@ -1275,17 +1275,21 @@ fn an_app_calls_other_servers_with_fetch() {
     let mut state = installed_as(js_fetch());
     let one = (Method::Get, "/one?at=http://s");
     let came = fetched((&mut state, 2), one, echoed);
-    assert_eq!(came.said, (200, "200 /hello?b=2&a=%2F1 250".to_owned()));
+    assert_eq!(came.said(), (200, "200 /hello?b=2&a=%2F1 250".to_owned()));
     let all = (Method::Get, "/all?at=http://s");
-    let came = fetched((&mut state, 3), all, echoed);
+    let many = fetched((&mut state, 3), all, echoed);
     let said = r#"["/n/0","/n/1","/n/2","/n/3","/n/4"]"#;
     assert_eq!(
-        (came.counts(), came.said),
+        (many.counts(), many.said()),
         (vec![5], (200, said.to_owned()))
     );
     let refused = (Method::Get, "/refused?at=http://s");
-    let came = fetched((&mut state, 4), refused, |_| Err(Unanswered::Forbidden));
-    assert!(came.said.1.starts_with("TypeError"), "{}", came.said.1);
+    let failed = fetched((&mut state, 4), refused, |_| Err(Unanswered::Forbidden));
+    assert!(
+        failed.said().1.starts_with("TypeError"),
+        "{}",
+        failed.said().1
+    );
     let incoming = Incoming::new(Method::Get, one.1, Vec::new(), Vec::new());
     let unsent = Call::web(js(), &incoming).unwrap();
     let reply = called(&mut state, (5, 1_000), unsent);
@@ -1297,14 +1301,14 @@ fn what_an_app_wrote_before_it_paid_is_there_once_it_has() {
     let mut state = installed_as(js_fetch());
     let claim = (Method::Post, "/claim/a1?by=ann&at=http://s");
     let declined = |_: &Request| Ok(Response::new(402, Vec::new(), Vec::new()));
-    let came = fetched((&mut state, 2), claim, declined);
-    assert_eq!(came.said, (402, "not paid".to_owned()));
+    let unpaid = fetched((&mut state, 2), claim, declined);
+    assert_eq!(unpaid.said(), (402, "not paid".to_owned()));
     let came = fetched((&mut state, 3), claim, echoed);
-    assert_eq!(came.said, (200, "yours".to_owned()));
-    let [[paid]] = [came.rounds[0].as_slice()] else {
-        panic!("once: {:?}", came.rounds);
+    assert_eq!(came.said(), (200, "yours".to_owned()));
+    let [[paid]] = [came.rounds()[0].as_slice()] else {
+        panic!("once: {:?}", came.rounds());
     };
     assert_eq!((paid.method(), paid.url()), (Method::Post, "http://s/pay"));
-    let came = fetched((&mut state, 4), claim, echoed);
-    assert_eq!((came.counts(), came.said.0), (vec![], 409));
+    let late = fetched((&mut state, 4), claim, echoed);
+    assert_eq!((late.counts(), late.said().0), (vec![], 409));
 }

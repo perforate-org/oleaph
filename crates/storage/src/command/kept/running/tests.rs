@@ -9,7 +9,7 @@ use oleaph_turns::Whose;
 use proptest::prelude::*;
 
 use super::{
-    Body, Calling, Declared, Interpret, Kept, Ran, Readiness, Reading, Touches, UNSENT, Unadmitted,
+    Body, Calling, Declared, Interpret, Kept, Ran, Readiness, Reading, Touches, Unadmitted,
     Unregistered, admit, catalog, interpret_with, register,
 };
 use crate::Access;
@@ -20,8 +20,8 @@ use crate::command::app::AppName;
 use crate::command::body::{Card, Digest};
 use crate::command::call::{Call, Callee, Duty, Language};
 use crate::command::install::{Allowance, Sizes};
+use crate::command::outcall::awaited::{Want, Wanted};
 use crate::command::outcall::inbound::Incoming;
-use crate::command::outcall::inline::{Want, Wanted};
 use crate::command::outcall::mail::Mail;
 use crate::command::outcall::message::Message;
 use crate::command::outcall::{Method, Outcall, Recipient, Request, Response};
@@ -117,15 +117,15 @@ fn asked(call: &Call, session: &mut Calling<'_, '_>, words: &[&[u8]]) -> bool {
     true
 }
 
-/// The body of what the server at `url` answered `call`, if it has that.
-fn paid(call: &Call, session: &mut Calling<'_, '_>, url: &[u8]) -> Option<Vec<u8>> {
+/// The body of what the server at `url` answered `call`, or why it
+/// fails without.
+fn paid(call: &Call, session: &mut Calling<'_, '_>, url: &[u8]) -> Interpreted {
     let request = Request::new(Method::Post, &String::from_utf8_lossy(url), 9);
     let want = Want::of(&request, 0).unwrap();
     if let Some((_, answer)) = call.answers().and_then(|answers| answers.to(want)) {
-        return Some(answer.clone().unwrap().into_parts().2);
+        return Interpreted::Replied(answer.clone().unwrap().into_parts().2);
     }
-    session.want(Wanted::new(vec![(want, request)]));
-    None
+    Interpreted::Failed(session.want(Wanted::new(vec![(want, request)])))
 }
 
 /// What `line` of a body has `call` do, if it is one of that call's: one of
@@ -182,10 +182,7 @@ impl Interpret for Lines {
                 continue;
             };
             if line == b"echo" {
-                call.keys()
-                    .iter()
-                    .chain(call.args())
-                    .for_each(|word| reply.extend_from_slice(word));
+                reply.extend(call.keys().iter().chain(call.args()).flatten());
                 continue;
             }
             if let Some(question) = line.strip_prefix(b"recall ") {
@@ -237,10 +234,10 @@ impl Interpret for Lines {
             }
             let words: Vec<&[u8]> = line.split(|&byte| byte == b' ').collect();
             if let [b"pay", url] = words.as_slice() {
-                let Some(paid) = paid(call, session, url) else {
-                    return Interpreted::Failed(UNSENT.to_vec());
-                };
-                reply.extend(paid);
+                match paid(call, session, url) {
+                    Interpreted::Replied(paid) => reply.extend(paid),
+                    unsent @ Interpreted::Failed(_) => return unsent,
+                }
                 continue;
             }
             if asked(call, session, &words) {

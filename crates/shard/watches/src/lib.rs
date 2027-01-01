@@ -29,7 +29,6 @@ mod results;
 mod room;
 mod shelf;
 mod stretch;
-mod underway;
 mod watches;
 
 pub use holds::{Claim, Flight, Holds, Patience};

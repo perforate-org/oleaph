@@ -15,9 +15,9 @@ use crate::holds::Holds;
 use crate::index::{Lookers, WatchId};
 use crate::reads::{Reads, Recorded};
 use crate::recent::{Recent, Touch, Versions};
+use crate::results::underway::{Underway, Whose};
 use crate::results::{Look, Made, Origin, Results};
 use crate::room::Name;
-use crate::underway::{Underway, Whose};
 
 /// About how many bytes the watches of a shard take at most.
 const MOST_BYTES: usize = 67_108_864;

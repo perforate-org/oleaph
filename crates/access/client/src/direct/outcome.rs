@@ -1,8 +1,12 @@
-//! What the outcome of a command tells of its kind: another kind's outcome
-//! is given back as it is.
+//! What the outcome of a command tells of its kind, another kind's given back
+//! as it is, and what one that came to nothing means for whoever sent it.
 
 use oleaph_graph::Answer as GraphAnswer;
-use oleaph_storage::{Answer, Metered, Outcome, Stamp, Version};
+use oleaph_shard::Shard;
+use oleaph_storage::{Abort, Answer, Metered, Outcome, Stamp, Version};
+
+use crate::remote::Reply;
+use crate::shards::Error;
 
 /// The version a write batch or transaction applied at.
 pub(super) fn committed(outcome: Outcome) -> Result<Version, Outcome> {
@@ -38,4 +42,69 @@ pub(super) fn ran(outcome: Outcome) -> Result<Vec<Answer>, Outcome> {
             Err(other)
         }
     }
+}
+
+/// What `reply`, to a proposal, tells became of it: what `taken` takes from the
+/// outcome, or why it wrote nothing.
+pub(super) fn settled<T>(
+    reply: Reply,
+    taken: fn(Outcome) -> Result<T, Outcome>,
+) -> Result<Result<T, Abort>, Error> {
+    match reply {
+        Reply::Applied(Outcome::Aborted(abort)) => Ok(Err(abort)),
+        Reply::Applied(outcome) => match taken(outcome) {
+            Ok(taken) => Ok(Ok(taken)),
+            Err(outcome) => Err(Error::of(Reply::Applied(outcome))),
+        },
+        Reply::Stopped(_) => Err(Error::Contended),
+        other @ (Reply::Map { .. } | _) => Err(Error::of(other)),
+    }
+}
+
+/// Whether `abort` says that `call` reached for a part of the graph on
+/// another shard than the one that ran it, or asked for what another is to
+/// handle, and may run across them.
+pub(super) fn strays(call: &oleaph_storage::Call, abort: &Abort) -> bool {
+    *abort == Abort::Ungraphed && call.app_name().is_some()
+}
+
+/// `error`, if trying again could pass it: the shard split, and the
+/// client learned the shards afresh as it heard so.
+pub(super) const fn misrouted(error: Error) -> Result<Error, Error> {
+    if matches!(error, Error::Misrouted(_)) {
+        Ok(error)
+    } else {
+        Err(error)
+    }
+}
+
+/// What `abort`, for which a shard refused its part of a call across
+/// shards, means once no try is left, if running the call again may pass
+/// it: something else changed what it read, or was in its way.
+pub(super) fn outrun(abort: Abort) -> Result<Error, Error> {
+    match abort {
+        Abort::Conflict { .. }
+        | Abort::Unreadable(_)
+        | Abort::Unfounded(_)
+        | Abort::Reinstalled
+        | Abort::Redrawn
+        | Abort::Locked { .. }
+        | Abort::Held { .. }
+        | Abort::RolledBack(_)
+        | Abort::Fenced(_) => Ok(Error::Contended),
+        Abort::Crowded | Abort::Starting => Ok(Error::Refused(abort)),
+        Abort::Unlisted(_) | _ => Err(Error::Refused(abort)),
+    }
+}
+
+/// Whether `error`, a misroute, says the keys `call` may touch lie on
+/// more than one shard: the shard it names holds `home`, but not every
+/// key the call may touch.
+pub(super) fn spans(call: &oleaph_storage::Call, home: &[u8], error: &Error) -> bool {
+    matches!(error, Error::Misrouted(held) if overlaps(call, home, held))
+}
+
+/// Whether `held` holds `home`, but not every key `call` may touch.
+pub(super) fn overlaps(call: &oleaph_storage::Call, home: &[u8], held: &Shard) -> bool {
+    held.keys().contains(home) && !call.fits(held.keys())
 }

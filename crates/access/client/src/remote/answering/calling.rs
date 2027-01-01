@@ -16,13 +16,13 @@ use oleaph_logs::RequestId;
 use oleaph_shard::Reading;
 use oleaph_storage::{
     Abort, Access, Call, Command, Deadline, Graphing, Interpreted, Kept, LogEntry, Medium, Outcome,
-    Stamp, Touches,
+    Prepare, Stamp, Touches,
 };
 use oleaph_watches::{Claim, Flight, Holds, Patience};
 
 use super::beside::Beside;
+use super::tried::writers::Writers;
 use super::tried::{Tried, answering, logs};
-use super::writers::Writers;
 use super::{failed, propose, query};
 use crate::remote::{Reply, Stopped};
 
@@ -99,7 +99,9 @@ impl Way {
             return Self::Once;
         }
         // One that comes back with answers is likely to stop for more.
-        let is_back = call.answers().is_some_and(|answers| answers.count() > 0);
+        let is_back = call
+            .answers()
+            .is_some_and(|answers| answers.began().is_some());
         if is_back || WRITERS.tries(call) {
             Self::Tried
         } else {
@@ -161,13 +163,13 @@ impl Turn {
                 let flight = self.holds.fly(self.number, &touches);
                 flight.map_or_else(|| Next::Wait(touches), |flight| Next::Write(Some(flight)))
             }
-            Tried::Awaits(wanted, _) if wanted.only_reads() => {
+            Tried::Awaits(awaited, _) if awaited.only_reads() => {
                 self.holds.renew(self.number);
-                Next::Reply(Reply::Stopped(Stopped::Wants(wanted)))
+                Next::Reply(awaited.told())
             }
             Tried::Awaits(..) if !traces => Next::Trace,
-            Tried::Awaits(wanted, touches) => match self.holds.hold(self.number, &touches) {
-                Claim::Settled => Next::Reply(Reply::Stopped(Stopped::Wants(wanted))),
+            Tried::Awaits(awaited, touches) => match self.holds.hold(self.number, &touches) {
+                Claim::Settled => Next::Reply(awaited.told()),
                 Claim::Settling(flying) => Next::Settle(flying),
                 Claim::InTheWay => Next::Wait(touches),
             },
@@ -271,7 +273,9 @@ impl<R: Replicated> Leader<'_, R> {
         };
         // A call that carries its body writes the body, whatever the script
         // does. One that comes back with answers is tried all the same.
-        let is_first = call.answers().is_none_or(|answers| answers.count() == 0);
+        let is_first = call
+            .answers()
+            .is_none_or(|answers| answers.began().is_none());
         if matches!(tried, Tried::Writes(_)) && call.body().is_none() && is_first {
             WRITERS.wrote(&call);
         }
@@ -387,4 +391,19 @@ pub(in crate::remote) fn unwritten_call<M: Medium>(
             Tried::Writes(touches)
         }
     })
+}
+
+/// How many writes a transaction makes at least that takes long. The most that
+/// fit in one entry of a log take about two seconds on one machine, and longer
+/// where others keep the shard too: hardly less than a client waits for what
+/// takes moments.
+const MANY: usize = 1 << 16;
+
+/// Whether `command` takes long where it runs: a call that only reads, or a
+/// transaction of many writes.
+pub(in crate::remote) fn is_long(command: &Command) -> bool {
+    let many = |prepare: &Prepare| prepare.transaction().writes().ops().len() >= MANY;
+    matches!(command, Command::Call(call) if call.access() == Access::Read)
+        || matches!(command, Command::Whole(whole) if many(whole.prepare()))
+        || matches!(command, Command::Prepare(prepare) if many(prepare))
 }

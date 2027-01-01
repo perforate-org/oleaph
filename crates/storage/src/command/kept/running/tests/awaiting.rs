@@ -8,7 +8,7 @@ use crate::command::Command;
 use crate::command::call::Call;
 use crate::command::install::Install;
 use crate::command::kept::running::touches::Touches;
-use crate::command::outcall::inline::{Answers, Want, Wanted};
+use crate::command::outcall::awaited::{Answers, Want, Wanted};
 use crate::command::outcall::{Method, Request, Response, Unanswered};
 use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::state::KvState;
@@ -50,10 +50,10 @@ fn stopped(state: &KvState, call: &Call, now: Deadline) -> (Wanted, Touches) {
 
 /// `call` with `answers`, and with what came back of `wanted`.
 fn answered(call: &Call, answers: Answers, wanted: &Wanted) -> Call {
-    let mut answers = answers.after(wanted);
+    let mut answers = answers.after(wanted).unwrap();
     for (want, _, request) in wanted.requests() {
         let url = request.url().as_bytes().to_vec();
-        answers.hear(want, LATER, Ok(Response::new(200, Vec::new(), url)));
+        answers.extend([(want, LATER, Ok(Response::new(200, Vec::new(), url)))]);
     }
     call.clone().hearing(answers)
 }
@@ -88,13 +88,12 @@ fn a_call_that_awaits_an_answer_writes_nothing_and_runs_again_with_it() {
     assert_eq!(seat(&state), None, "nothing yet");
     let (wanted, touches) = stopped(&state, &first, NOW);
     assert!(wanted.burned() >= 5, "what it burned itself, and its reads");
-    assert_eq!(wanted.at(), NOW);
     assert_eq!(touches, Touches::new([key("seat")], [key("seat")]));
 
     let second = answered(&call, Answers::default(), &wanted);
     let (more, all) = stopped(&state, &second, LATER);
-    let urls = |wanted: &Wanted| -> Vec<String> {
-        let requests = wanted.requests();
+    let urls = |of: &Wanted| -> Vec<String> {
+        let requests = of.requests();
         requests.map(|(_, _, sent)| sent.url().to_owned()).collect()
     };
     assert_eq!(
@@ -104,7 +103,7 @@ fn a_call_that_awaits_an_answer_writes_nothing_and_runs_again_with_it() {
     // A line that sets a key reads how long its value lives.
     let keys = || [key("seat"), key("paid")];
     assert_eq!(all, Touches::new(keys(), keys()));
-    let draws = |call: &Call, now| call.draws(now).unwrap();
+    let draws = |of: &Call, now| of.draws(now).unwrap();
     assert_eq!(
         draws(&first, NOW),
         draws(&second, LATER),
@@ -112,6 +111,7 @@ fn a_call_that_awaits_an_answer_writes_nothing_and_runs_again_with_it() {
     );
 
     let heard = second.answers().unwrap().clone();
+    assert_eq!(heard.began(), Some(NOW), "when it ran first");
     let third = answered(&call, heard, &more);
     let Outcome::Called { reply, .. } = applied(&mut state, LATER, Command::Call(third.clone()))
     else {
@@ -133,7 +133,7 @@ fn a_call_whose_requests_nobody_sends_fails_at_them() {
     let Outcome::Called { reply, .. } = applied(&mut state, NOW, Command::Call(call())) else {
         panic!("it came to nothing");
     };
-    assert_eq!(reply, Interpreted::Failed(super::UNSENT.to_vec()));
+    assert_eq!(reply, Interpreted::Failed(crate::UNSENT.to_vec()));
     assert_eq!(seat(&state), None);
 }
 
@@ -142,8 +142,8 @@ fn a_call_whose_requests_nobody_sends_fails_at_them() {
 #[test]
 fn the_runs_of_a_call_share_its_fuel() {
     let mut state = having("given");
-    let fuel = |state: &mut KvState, call| {
-        let Outcome::Called { reply, .. } = applied(state, NOW, Command::Call(call)) else {
+    let mut fuel = |given| {
+        let Outcome::Called { reply, .. } = applied(&mut state, NOW, Command::Call(given)) else {
             panic!("it came to nothing");
         };
         let Interpreted::Replied(said) = reply else {
@@ -152,11 +152,11 @@ fn the_runs_of_a_call_share_its_fuel() {
         let said = String::from_utf8(said).unwrap();
         said.split(' ').next().unwrap().parse::<u64>().unwrap()
     };
-    let whole = fuel(&mut state, call());
+    let whole = fuel(call());
     let wanted = |burned| Wanted::new(Vec::new()).of(([0; 32], NOW), burned);
-    let after = |burned| call().hearing(Answers::default().after(&wanted(burned)));
-    assert_eq!(fuel(&mut state, after(70)), whole.checked_sub(70).unwrap());
-    assert_eq!(fuel(&mut state, after(u64::MAX)), 0, "it burned all");
+    let after = |burned| call().hearing(Answers::default().after(&wanted(burned)).unwrap());
+    assert_eq!(fuel(after(70)), whole.checked_sub(70).unwrap());
+    assert_eq!(fuel(after(u64::MAX)), 0, "it burned all");
 }
 
 #[test]
@@ -196,8 +196,7 @@ proptest! {
     fn what_a_call_wants_reads_back(
         requests in requests(), draws: [u8; 32], at in deadlines(), burned: u64,
     ) {
-        let places = "a.test b.test:81".parse().unwrap();
-        let wanted = Wanted::new(requests).of((draws, at), burned).to(places);
+        let wanted = Wanted::new(requests).of((draws, at), burned);
         let mut bytes = Vec::new();
         wanted.encode(&mut bytes).unwrap();
         let mut reader = oleaph_codec::Reader::new(&bytes);
@@ -210,11 +209,11 @@ proptest! {
         requests in requests(), at in deadlines(), burned: u64, came: bool,
     ) {
         let wanted = Wanted::new(requests).of(([0; 32], at), burned);
-        let mut answers = if came { Answers::default().after(&wanted) } else { Answers::default() };
+        let mut answers = if came { Answers::default().after(&wanted).unwrap() } else { Answers::default() };
         for (nth, (want, _, _)) in wanted.requests().enumerate() {
             let response = Response::new(204, Vec::new(), b"x".to_vec());
             let fetched = if nth == 0 { Err(Unanswered::TimedOut) } else { Ok(response) };
-            answers.hear(want, at, fetched);
+            answers.extend([(want, at, fetched)]);
         }
         let command = Command::Call(call().hearing(answers));
         let bytes = command.clone().encode().unwrap();

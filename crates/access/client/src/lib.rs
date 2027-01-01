@@ -83,10 +83,10 @@ mod fixture {
     use oleaph_shard::ShardId;
     use oleaph_storage::group;
     use oleaph_storage::{
-        AppName, Body, Call, Calling, Deadline, Digest, End, Face, Hit, Interpret, Interpreted,
-        Language, Level, Library, Lines, LogEntry, Mail, Method, Outcall, Place, Published,
-        Readiness, Recalled, Recipient, Request, Said, Scribe, Seek, Span, UNSENT, Unread, Want,
-        Wanted, WriteBatch,
+        AppName, Asking, Body, Call, Calling, Deadline, Digest, End, Face, Hit, Interpret,
+        Interpreted, Language, Level, Library, Lines, LogEntry, Mail, Method, Outcall, Place,
+        Published, Readiness, Recalled, Recipient, Request, Said, Scribe, Seek, Span, Unread,
+        WriteBatch,
     };
     use parking_lot::Mutex;
 
@@ -433,13 +433,11 @@ mod fixture {
             b"pay" => sent(Method::Post),
             _ => sent(Method::Get),
         };
-        let want = Want::of(&asked, 0).unwrap();
-        let answers = call.answers();
-        if answers.and_then(|answers| answers.to(want)).is_some() {
-            return None;
-        }
-        session.want(Wanted::new(vec![(want, asked)]));
-        Some(Interpreted::Failed(UNSENT.into()))
+        let mut asking = Asking::new(call.answers().cloned());
+        let _answer = asking.ask(asked).unwrap();
+        asking
+            .wanted()
+            .map(|wanted| Interpreted::Failed(session.want(wanted)))
     }
 
     /// Replies every vertex, each with what the key beside it holds.

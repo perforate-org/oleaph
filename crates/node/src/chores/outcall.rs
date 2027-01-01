@@ -447,6 +447,7 @@ fn sends(shard: ShardId, duty: Option<Duty>) -> bool {
     shard != ShardId::META && duty == Some(Duty::Mine)
 }
 
+pub(crate) mod awaited;
 mod mails;
 pub mod rounds;
 mod shared;

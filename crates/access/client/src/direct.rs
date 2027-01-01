@@ -35,11 +35,11 @@ use oleaph_storage::{
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
 use self::fast::{Finishing, Sent};
-pub use self::fetching::Fetches;
-use self::fetching::Fetching;
 pub use self::held::{Audited, Seats, Stake};
 use self::newest::{Newest, fitting, unfit, whole};
-use self::outcome::{called, committed, graphed, ran};
+use self::outcome::{
+    called, committed, graphed, misrouted, outrun, overlaps, ran, settled, spans, strays,
+};
 use self::removing::{Heard, Removing};
 pub use self::snapshot::{Moment, Snapshot};
 pub use self::watched::Watched;
@@ -51,6 +51,8 @@ use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Faced, Indexed, Indexing, Judging, MOST_JUDGED, Procedure,
     Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, Stopped, is_told,
 };
+pub use crate::shards::fetching::Fetches;
+use crate::shards::fetching::Fetching;
 use crate::shards::pauses::pauses;
 use crate::shards::results::{Results, Work};
 use crate::shards::untold::Changed;
@@ -1382,15 +1384,16 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     async fn fetched(self, shard: ShardId, fetching: &mut Fetching<'_>) -> Result<Reply, Error> {
         loop {
             let reply = self.proposed(shard, Command::Call(fetching.call())).await?;
-            match reply {
-                Reply::Stopped(Stopped::Wants(wanted)) => {
-                    if let Err(refused) = fetching.send(self.shards, &wanted).await {
-                        return Ok(fetching.whole(Reply::Applied(refused)));
-                    }
+            let sent = match reply {
+                Reply::Stopped(Stopped::Wants(wanted, places)) => {
+                    fetching.send(self.shards, (&wanted, &places)).await
                 }
                 // The leader had it wait for the others before it said so.
-                Reply::Stopped(Stopped::InTheWay) if !fetching.is_over(self.shards.now()) => {}
+                Reply::Stopped(Stopped::InTheWay) if !fetching.is_over(self.shards.now()) => Ok(()),
                 other @ (Reply::Map { .. } | _) => return Ok(fetching.whole(other)),
+            };
+            if let Err(refused) = sent {
+                return Ok(fetching.whole(Reply::Applied(refused)));
             }
         }
     }
@@ -1963,42 +1966,6 @@ enum Pause {
     First,
 }
 
-/// Whether `error`, a misroute, says the keys `call` may touch lie on
-/// more than one shard: the shard it names holds `home`, but not every
-/// key the call may touch.
-fn spans(call: &oleaph_storage::Call, home: &[u8], error: &Error) -> bool {
-    matches!(error, Error::Misrouted(held) if overlaps(call, home, held))
-}
-
-/// Whether `held` holds `home`, but not every key `call` may touch.
-fn overlaps(call: &oleaph_storage::Call, home: &[u8], held: &Shard) -> bool {
-    held.keys().contains(home) && !call.fits(held.keys())
-}
-
-/// What `reply`, to a proposal, tells became of it: what `taken` takes from the
-/// outcome, or why it wrote nothing.
-fn settled<T>(
-    reply: Reply,
-    taken: fn(Outcome) -> Result<T, Outcome>,
-) -> Result<Result<T, Abort>, Error> {
-    match reply {
-        Reply::Applied(Outcome::Aborted(abort)) => Ok(Err(abort)),
-        Reply::Applied(outcome) => match taken(outcome) {
-            Ok(taken) => Ok(Ok(taken)),
-            Err(outcome) => Err(Error::of(Reply::Applied(outcome))),
-        },
-        Reply::Stopped(_) => Err(Error::Contended),
-        other @ (Reply::Map { .. } | _) => Err(Error::of(other)),
-    }
-}
-
-/// Whether `abort` says that `call` reached for a part of the graph on
-/// another shard than the one that ran it, or asked for what another is to
-/// handle, and may run across them.
-fn strays(call: &oleaph_storage::Call, abort: &Abort) -> bool {
-    *abort == Abort::Ungraphed && call.app_name().is_some()
-}
-
 /// `finding` as what `A` finds.
 ///
 /// # Errors
@@ -2012,38 +1979,8 @@ fn answer_to<A: Ask>(finding: Finding) -> Result<Result<A::Found, Refusal>, Erro
     )
 }
 
-/// `error`, if trying again could pass it: the shard split, and the
-/// client learned the shards afresh as it heard so.
-const fn misrouted(error: Error) -> Result<Error, Error> {
-    if matches!(error, Error::Misrouted(_)) {
-        Ok(error)
-    } else {
-        Err(error)
-    }
-}
-
-/// What `abort`, for which a shard refused its part of a call across
-/// shards, means once no try is left, if running the call again may pass
-/// it: something else changed what it read, or was in its way.
-fn outrun(abort: Abort) -> Result<Error, Error> {
-    match abort {
-        Abort::Conflict { .. }
-        | Abort::Unreadable(_)
-        | Abort::Unfounded(_)
-        | Abort::Reinstalled
-        | Abort::Redrawn
-        | Abort::Locked { .. }
-        | Abort::Held { .. }
-        | Abort::RolledBack(_)
-        | Abort::Fenced(_) => Ok(Error::Contended),
-        Abort::Crowded | Abort::Starting => Ok(Error::Refused(abort)),
-        Abort::Unlisted(_) | _ => Err(Error::Refused(abort)),
-    }
-}
-
 mod basis;
 mod fast;
-mod fetching;
 mod held;
 pub(crate) mod installs;
 mod newest;

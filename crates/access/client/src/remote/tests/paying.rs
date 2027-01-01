@@ -37,13 +37,13 @@ async fn make(fake: &Fake, call: Called) -> Reply {
 
 /// `call` again, once it was answered what `reply` says that it wants.
 fn answered(call: &Called, reply: &Reply) -> Called {
-    let Reply::Stopped(Stopped::Wants(wanted)) = reply else {
+    let Reply::Stopped(Stopped::Wants(wanted, _)) = reply else {
         panic!("it awaits nothing: {reply:?}");
     };
-    let mut answers = call.answers().unwrap().clone().after(wanted);
+    let mut answers = call.answers().unwrap().clone().after(wanted).unwrap();
     for (want, _, _) in wanted.requests() {
         let response = Response::new(200, Vec::new(), Vec::new());
-        answers.hear(want, Deadline::from_millis(1), Ok(response));
+        answers.extend([(want, Deadline::from_millis(1), Ok(response))]);
     }
     call.clone().hearing(answers)
 }
@@ -63,7 +63,7 @@ fn said(reply: &Reply) -> String {
 
 /// Whether the call awaits an answer.
 fn is_sent(reply: &Reply) -> bool {
-    matches!(reply, Reply::Stopped(Stopped::Wants(_)))
+    matches!(reply, Reply::Stopped(Stopped::Wants(..)))
 }
 
 const IN_THE_WAY: Reply = Reply::Stopped(Stopped::InTheWay);

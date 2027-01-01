@@ -9,7 +9,6 @@ pub mod chunks;
 pub mod daemon;
 mod doors;
 mod faces;
-mod fetching;
 pub(crate) mod gql;
 pub mod installing;
 pub mod keeping;
@@ -72,6 +71,7 @@ use self::faces::{Lately, Named};
 use self::publishing::Records;
 use crate::NodeError;
 use crate::args::{Gateway, Joining, Lodger, Lodges, Numbered, Op, Session};
+use crate::chores::outcall::awaited::Outside;
 use crate::complaints::complain;
 
 /// Runs `session` as one transaction and says what it read and how it
@@ -482,7 +482,7 @@ pub struct Serving {
     /// Where it counts what statements it is asked.
     statements: Arc<Statements>,
     /// What sends the HTTP requests that apps await.
-    outside: fetching::Outside,
+    outside: Outside,
     /// What answers those who ask the database as its client does, if any may.
     remote: Option<Arc<oleaph_remote::Remote>>,
 }
@@ -514,7 +514,7 @@ impl Serving {
             intake: Intake::new(records, services),
             views,
             statements,
-            outside: fetching::Outside::new(
+            outside: Outside::new(
                 oleaph_http::Sender::new(crate::chores::outcall::PATIENCE)
                     .map_err(std::io::Error::other)?,
             ),

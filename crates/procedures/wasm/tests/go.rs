@@ -541,7 +541,7 @@ fn echoed(request: &Request) -> Fetched {
     let path = request.url().strip_prefix("http://s").unwrap();
     let said = path.strip_prefix("/after/").map_or_else(
         || path.to_owned(),
-        |number| (number.parse::<u32>().unwrap() + 1).to_string(),
+        |number| number.parse::<u32>().unwrap().wrapping_add(1).to_string(),
     );
     Ok(Response::new(200, Vec::new(), said.into_bytes()))
 }
@@ -552,11 +552,11 @@ fn an_app_calls_other_servers_with_net_http() {
     let one = (Method::Get, "/one?at=http://s");
     let came = fetched(&mut shard, one, echoed);
     let said = "200 /hello?b=2&a=%2F1 <nil> 250";
-    assert_eq!(came.said, answers(200, said), "the clock went on");
+    assert_eq!(came.said(), answers(200, said), "the clock went on");
     assert_eq!(came.counts(), [1]);
-    let came = fetched(&mut shard, one, |_| Err(Unanswered::Forbidden));
+    let refused = fetched(&mut shard, one, |_| Err(Unanswered::Forbidden));
     let why = "oleaph: the space does not let its apps call this server";
-    assert!(came.said.1.contains(why), "{}", came.said.1);
+    assert!(refused.said().1.contains(why), "{}", refused.said().1);
     let moved = |request: &Request| {
         if request.url().ends_with("/there") {
             return echoed(request);
@@ -564,9 +564,9 @@ fn an_app_calls_other_servers_with_net_http() {
         let there = vec![("location".into(), b"/there".to_vec())];
         Ok(Response::new(302, there, Vec::new()))
     };
-    let came = fetched(&mut shard, one, moved);
-    assert_eq!(came.said, answers(200, "200 /there <nil> 500"));
-    assert_eq!(came.counts(), [1, 1], "it goes where it is sent");
+    let led = fetched(&mut shard, one, moved);
+    assert_eq!(led.said(), answers(200, "200 /there <nil> 500"));
+    assert_eq!(led.counts(), [1, 1], "it goes where it is sent");
 }
 
 #[test]
@@ -578,20 +578,20 @@ fn requests_of_many_goroutines_are_sent_at_once_and_a_chain_one_by_one() {
         echoed,
     );
     let said = "200 /n/0,200 /n/1,200 /n/2,200 /n/3,200 /n/4";
-    assert_eq!((came.counts(), came.said), (vec![5], answers(200, said)));
-    let came = fetched(&mut shard, (Method::Get, "/chain?at=http://s"), echoed);
+    assert_eq!((came.counts(), came.said()), (vec![5], answers(200, said)));
+    let chain = fetched(&mut shard, (Method::Get, "/chain?at=http://s"), echoed);
     assert_eq!(
-        (came.counts(), came.said),
+        (chain.counts(), chain.said()),
         (vec![1, 1, 1], answers(200, "200 3"))
     );
-    let came = fetched(
+    let many = fetched(
         &mut shard,
         (Method::Get, "/all?at=http://s&count=17"),
         echoed,
     );
-    let refused = came.said.1.matches("may not send more requests").count();
-    assert_eq!(refused, 1, "{}", came.said.1);
-    assert_eq!(came.counts(), [16]);
+    let refused = many.said().1.matches("may not send more requests").count();
+    assert_eq!(refused, 1, "{}", many.said().1);
+    assert_eq!(many.counts(), [16]);
 }
 
 #[test]
@@ -600,7 +600,7 @@ fn an_answer_that_comes_after_the_apps_own_deadline_is_none() {
     for (most, said) in [("200ms", "true"), ("300ms", "answered")] {
         let target = format!("/within?at=http://s&most={most}");
         let came = fetched(&mut shard, (Method::Get, &target), echoed);
-        assert_eq!(came.said, answers(200, said), "{most}");
+        assert_eq!(came.said(), answers(200, said), "{most}");
     }
 }
 
@@ -608,18 +608,18 @@ fn an_answer_that_comes_after_the_apps_own_deadline_is_none() {
 fn what_an_app_wrote_before_it_paid_is_there_once_it_has() {
     let mut shard = Shard::of("fetch");
     let claim = (Method::Post, "/claim/a1?by=ann&at=http://s");
-    let came = fetched(&mut shard, claim, |_| Err(Unanswered::TimedOut));
-    assert_eq!(came.said.0, 502);
+    let lost = fetched(&mut shard, claim, |_| Err(Unanswered::TimedOut));
+    assert_eq!(lost.said().0, 502);
     assert_eq!(shard.get("/seats/a1"), answers(200, "by "));
     let came = fetched(&mut shard, claim, echoed);
-    assert_eq!(came.said, answers(200, "yours"));
-    let [[paid]] = [came.rounds[0].as_slice()] else {
-        panic!("once: {:?}", came.rounds);
+    assert_eq!(came.said(), answers(200, "yours"));
+    let [[paid]] = [came.rounds()[0].as_slice()] else {
+        panic!("once: {:?}", came.rounds());
     };
     assert_eq!((paid.method(), paid.url()), (Method::Post, "http://s/pay"));
     let order = String::from_utf8_lossy(paid.body());
     assert!(order.contains(r#""seat":"a1""#), "{order}");
     assert_eq!(shard.get("/seats/a1"), answers(200, "by ann"));
-    let came = fetched(&mut shard, claim, echoed);
-    assert_eq!((came.counts(), came.said.0), (vec![], 409));
+    let late = fetched(&mut shard, claim, echoed);
+    assert_eq!((late.counts(), late.said().0), (vec![], 409));
 }

@@ -23,7 +23,7 @@ use super::{Left, Op, ran};
 use crate::across::Deadline;
 use crate::command::body::Access;
 use crate::command::outcall::Outcall;
-use crate::command::outcall::inline::Wanted;
+use crate::command::outcall::awaited::{UNSENT, Wanted};
 use crate::command::txn::{KeyRange, KvOp, WriteBatch};
 use crate::outcome::{Abort, Answer, Failure};
 use crate::span::Window;
@@ -558,9 +558,10 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
     }
 
     /// Stops for the answers to `wanted`: the call comes to nothing now, and is
-    /// made again with them.
-    pub fn want(&mut self, wanted: Wanted) {
+    /// made again with them. This is why it fails where nobody sends them.
+    pub fn want(&mut self, wanted: Wanted) -> Vec<u8> {
         self.wanted = Some(wanted);
+        UNSENT.to_vec()
     }
 
     /// The fuel the session burned so far: what the interpreter that runs it

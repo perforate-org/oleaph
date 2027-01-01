@@ -373,13 +373,6 @@ fn a_handlers_procedure_that_waits_on_the_clock_fails() {
     );
 }
 
-/// What `call` comes to on a shard of the handler whose requests `server`
-/// answers, and the requests it made in each round.
-fn served(call: &Call, server: impl Fn(&Request) -> Fetched) -> ((u16, String), Vec<Vec<Request>>) {
-    let served = rounds::served((&mut installed(), 2), call, server);
-    (served.said, served.rounds)
-}
-
 fn posts(target: &str, body: &str) -> Call {
     let incoming = Incoming::new(Method::Post, target, Vec::new(), body.as_bytes().to_vec());
     Call::web(web(), &incoming).unwrap().told_apart([1; 16])
@@ -394,9 +387,9 @@ fn echoed(request: &Request) -> Fetched {
 #[test]
 fn a_handler_runs_again_with_the_answer_to_what_it_sent() {
     let call = posts("/buy/7", "http://till/pay");
-    let (said, rounds) = served(&call, echoed);
-    let [round] = &rounds[..] else {
-        panic!("it asks once: {rounds:?}");
+    let came = rounds::served((&mut installed(), 2), &call, echoed);
+    let [round] = came.rounds() else {
+        panic!("it asks once: {:?}", came.rounds());
     };
     let [order] = &round[..] else {
         panic!("for one thing: {round:?}");
@@ -407,15 +400,19 @@ fn a_handler_runs_again_with_the_answer_to_what_it_sent() {
     );
     let drawn = String::from_utf8(order.body().to_vec()).unwrap();
     assert!(drawn.starts_with("7 ["), "{drawn}");
-    assert_eq!(said, (200, format!("got {drawn}")), "it drew the same");
+    assert_eq!(
+        came.said(),
+        (200, format!("got {drawn}")),
+        "it drew the same"
+    );
 
     for (fetched, status) in [
         (Err(Unanswered::TimedOut), 502),
         (Err(Unanswered::Forbidden), 502),
         (Ok(Response::new(402, Vec::new(), Vec::new())), 402),
     ] {
-        let (said, _) = served(&call, |_| fetched.clone());
-        assert_eq!(said.0, status, "{fetched:?}");
+        let other = rounds::served((&mut installed(), 2), &call, |_| fetched.clone());
+        assert_eq!(other.said().0, status, "{fetched:?}");
     }
 }
 
@@ -423,9 +420,9 @@ fn a_handler_runs_again_with_the_answer_to_what_it_sent() {
 fn what_a_handler_sends_at_once_is_asked_for_at_once() {
     let urls = |url: &str| posts("/both", &format!("http://till/{url}\nhttp://till/b"));
     for (first, count) in [("a", 2), ("b", 2)] {
-        let served = rounds::served((&mut installed(), 2), &urls(first), echoed);
-        assert_eq!(served.said, (200, "got both got both".to_owned()));
-        assert_eq!(served.counts(), [count], "the same one twice is two");
+        let came = rounds::served((&mut installed(), 2), &urls(first), echoed);
+        assert_eq!(came.said(), (200, "got both got both".to_owned()));
+        assert_eq!(came.counts(), [count], "the same one twice is two");
     }
 }
 

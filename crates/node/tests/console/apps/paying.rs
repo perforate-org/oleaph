@@ -3,41 +3,60 @@
 use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::Duration;
 
 use super::super::{ANSWER_TIMEOUT, Console};
 use super::{WEB_GUEST, ask_for, committee_of_one, http, on_ledger, took};
 
-/// A server on this machine that takes every payment in `takes`, and tells of
-/// each request as it comes: its port.
-fn till(takes: Duration) -> (u16, Receiver<String>) {
+/// A request for a payment, which waits for its answer.
+struct Order {
+    /// What the app sent, head and body.
+    asked: String,
+    stream: TcpStream,
+}
+
+impl Order {
+    /// Reads the request that comes on `stream`.
+    fn read(mut stream: TcpStream) -> Self {
+        let (mut asked, mut buffer) = (String::new(), [0; 1024]);
+        while asked
+            .split_once("\r\n\r\n")
+            .is_none_or(|(_, body)| body.is_empty())
+        {
+            let read = stream.read(&mut buffer).unwrap();
+            asked.push_str(std::str::from_utf8(buffer.get(..read).unwrap()).unwrap());
+        }
+        Self { asked, stream }
+    }
+
+    /// Says that it is paid.
+    fn pay(mut self) {
+        let paid = b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\npaid";
+        let _sent = self.stream.write_all(paid);
+    }
+}
+
+/// A server on this machine that is asked for payments: its port, and each
+/// request as it comes.
+fn till() -> (u16, Receiver<Order>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (told, asked) = channel();
     let _serving = thread::spawn(move || {
         for stream in listener.incoming() {
             let (stream, told) = (stream.unwrap(), told.clone());
-            let _paying = thread::spawn(move || pays(stream, takes, &told));
+            let _reading = thread::spawn(move || told.send(Order::read(stream)));
         }
     });
     (port, asked)
 }
 
-/// Answers the request that comes on `stream`.
-fn pays(mut stream: TcpStream, takes: Duration, told: &Sender<String>) {
-    let (mut asked, mut buffer) = (String::new(), [0; 1024]);
-    while asked
-        .split_once("\r\n\r\n")
-        .is_none_or(|(_, body)| body.is_empty())
-    {
-        let read = stream.read(&mut buffer).unwrap();
-        asked.push_str(std::str::from_utf8(buffer.get(..read).unwrap()).unwrap());
-    }
-    let _heard = told.send(asked);
-    thread::sleep(takes);
-    let _sent = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\npaid");
+/// The next `count` requests, none of them answered yet.
+fn orders(asked: &Receiver<Order>, count: usize) -> Vec<Order> {
+    let next = || asked.recv_timeout(ANSWER_TIMEOUT).unwrap();
+    std::iter::repeat_with(next).take(count).collect()
 }
 
 /// A node whose default space has the handler as the app `web`, which may ask
@@ -71,16 +90,23 @@ fn selling(dir: &std::path::Path, port: u16) -> (Console, String) {
 #[test]
 fn of_all_who_want_a_seat_only_one_pays() {
     let dir = tempfile::tempdir().unwrap();
-    let (port, asked) = till(Duration::from_millis(300));
+    let (port, asked) = till();
     let (console, addr) = selling(dir.path(), port);
     let url = format!("http://127.0.0.1:{port}/pay");
     let buys = |seat: u32| http(&addr, "POST", &format!("/default/web/buy/{seat}"), &url);
     let came: Vec<(u32, String)> = thread::scope(|all| {
-        let buyers = (0..12).map(|buyer| {
+        let (buys, mut buyers) = (&buys, Vec::new());
+        for buyer in 0..12 {
             let seat = buyer % 3;
-            all.spawn(move || (seat, buys(seat)))
-        });
-        let buyers: Vec<_> = buyers.collect();
+            buyers.push(all.spawn(move || (seat, buys(seat))));
+        }
+        let first = orders(&asked, 3);
+        let more = asked.recv_timeout(Duration::from_millis(300));
+        assert!(more.is_err(), "nobody pays for what another is buying");
+        let head = first[0].asked.to_ascii_lowercase();
+        assert!(head.starts_with("post /pay http/1.1\r\n"), "{head}");
+        assert!(head.contains("idempotency-key: "), "{head}");
+        first.into_iter().for_each(Order::pay);
         let buyers = buyers.into_iter().map(|buyer| buyer.join().unwrap());
         buyers.collect()
     });
@@ -94,19 +120,15 @@ fn of_all_who_want_a_seat_only_one_pays() {
         }
     }
     assert_eq!(sold, [(0, 1), (1, 1), (2, 1)].into(), "{came:?}");
-    let orders: Vec<_> = asked.try_iter().collect();
-    assert_eq!(orders.len(), 3, "nobody paid for nothing: {orders:?}");
-    let first = orders[0].to_ascii_lowercase();
-    assert!(first.starts_with("post /pay http/1.1\r\n"), "{first}");
-    assert!(first.contains("idempotency-key: "), "{first}");
+    assert_eq!(asked.try_iter().count(), 0, "nobody paid for nothing");
 
-    // Two at once take as long as one.
-    let both = http(
-        &addr,
-        "POST",
-        "/default/web/both",
-        &format!("{url}\n{url}2"),
-    );
+    // Both are asked before either answers.
+    let urls = format!("{url}\n{url}2");
+    let both = thread::scope(|all| {
+        let both = all.spawn(|| http(&addr, "POST", "/default/web/both", &urls));
+        orders(&asked, 2).into_iter().for_each(Order::pay);
+        both.join().unwrap()
+    });
     assert!(both.ends_with("\r\n\r\npaid paid"), "{both}");
     assert!(console.quit().is_empty(), "nothing more");
 }
@@ -114,7 +136,7 @@ fn of_all_who_want_a_seat_only_one_pays() {
 #[test]
 fn who_leaves_after_they_paid_has_their_seat() {
     let dir = tempfile::tempdir().unwrap();
-    let (port, asked) = till(Duration::from_millis(300));
+    let (port, asked) = till();
     let (mut console, addr) = selling(dir.path(), port);
     let url = format!("http://127.0.0.1:{port}/pay");
     let mut buyer = TcpStream::connect(&addr).unwrap();
@@ -122,8 +144,9 @@ fn who_leaves_after_they_paid_has_their_seat() {
     let head =
         format!("POST /default/web/buy/1 HTTP/1.1\r\nhost: oleaph\r\ncontent-length: {length}");
     write!(buyer, "{head}\r\n\r\n{url}").unwrap();
-    let _paid = asked.recv_timeout(ANSWER_TIMEOUT).unwrap();
+    let order = orders(&asked, 1);
     drop(buyer);
+    order.into_iter().for_each(Order::pay);
     let mut read = String::new();
     let is_written = console.rounds_until("keep", |_| {
         read = http(&addr, "POST", "/default/web/buy/1", &url);

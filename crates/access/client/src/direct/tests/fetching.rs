@@ -7,8 +7,8 @@ use futures_util::FutureExt as _;
 use oleaph_meta::Assurance;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Answers, Call as Called, Command, Deadline, Destinations, Fetched, Interpreted, Metered,
-    Method, Outcome, Reads, Request, Response, Stamp, Version, Want, Wanted,
+    Answers, Asking, Call as Called, Command, Deadline, Destinations, Fetched, Interpreted,
+    Metered, Method, Outcome, Reads, Request, Response, Stamp, Version, Wanted,
 };
 use parking_lot::Mutex;
 
@@ -41,9 +41,8 @@ impl Fetches for Echo {
     }
 }
 
-fn request(nth: usize) -> (Want, Request) {
-    let request = Request::new(Method::Post, &format!("http://s/{nth}"), 1);
-    (Want::of(&request, 0).unwrap(), request)
+fn request(nth: usize) -> Request {
+    Request::new(Method::Post, &format!("http://s/{nth}"), 1)
 }
 
 fn places() -> Destinations {
@@ -52,8 +51,10 @@ fn places() -> Destinations {
 
 /// It wants the requests `nths`.
 fn wants(nths: std::ops::Range<usize>) -> Reply {
-    let wanted = Wanted::new(nths.map(request).collect()).to(places());
-    Reply::Stopped(Stopped::Wants(Box::new(wanted)))
+    let mut asking = Asking::default();
+    nths.for_each(|nth| assert!(asking.ask(request(nth)).unwrap().is_none()));
+    let wanted = Box::new(asking.wanted().unwrap());
+    Reply::Stopped(Stopped::Wants(wanted, places()))
 }
 
 const IN_THE_WAY: Reply = Reply::Stopped(Stopped::InTheWay);
@@ -84,12 +85,13 @@ fn made(shards: &Scripted, echo: &Echo) -> Result<Metered, Error> {
 
 /// The answers that each call carried.
 fn carried(shards: &Scripted) -> Vec<Option<Answers>> {
-    let calls = shards.calls.lock();
-    let carried = calls.iter().map(|call| match call {
-        Call::Propose(Command::Call(call)) => call.answers().cloned(),
-        other => panic!("{other:?}"),
-    });
-    carried.collect()
+    let carried = |call: &Call| {
+        let Call::Propose(Command::Call(call)) = call else {
+            panic!("{call:?}");
+        };
+        call.answers().cloned()
+    };
+    shards.calls.lock().iter().map(carried).collect()
 }
 
 #[test]
@@ -98,26 +100,32 @@ fn a_call_is_made_again_with_the_answers_to_what_it_wants() {
     let echo = Echo::default();
     let ran = made(&shards, &echo).unwrap();
     assert_eq!(ran.into_reply(), Interpreted::Replied(b"done".to_vec()));
-    let sent = echo.0.lock();
+    let sent = echo.0.lock().clone();
     let urls: Vec<_> = sent.iter().map(|(_, _, url, _)| &**url).collect();
     assert_eq!(urls, ["http://s/0", "http://s/1", "http://s/2"]);
-    for (to, _, _, patience) in &*sent {
+    for (to, _, _, patience) in &sent {
         assert_eq!((to, patience.as_secs()), (&places(), 10));
     }
     let carried = carried(&shards);
-    let heard = carried.iter().flatten().map(Answers::count);
+    let has = |answers: &Answers, nth| {
+        let mut asking = Asking::new(Some(answers.clone()));
+        asking.ask(request(nth)).unwrap()
+    };
+    let count = |answers: &Answers| (0..3).filter_map(|nth| has(answers, nth)).count();
+    let heard = carried.iter().flatten().map(count);
     assert_eq!(heard.collect::<Vec<_>>(), [0, 2, 2, 3]);
     let last = carried.last().unwrap().as_ref().unwrap();
-    let (at, answer) = last.to(request(2).0).unwrap();
+    let (at, answer) = has(last, 2).unwrap();
     assert_eq!(at, Deadline::from_millis(100));
-    let (_, _, body) = answer.clone().unwrap().into_parts();
+    let (_, _, body) = answer.unwrap().into_parts();
     assert_eq!(body, b"http://s/2");
-    let calls = shards.calls.lock();
-    let numbers = calls.iter().map(|call| match call {
-        Call::Propose(Command::Call(call)) => call.request(),
-        _ => None,
-    });
-    let mut numbers: Vec<_> = numbers.collect();
+    let number = |call: &Call| {
+        let Call::Propose(Command::Call(call)) = call else {
+            return None;
+        };
+        call.request()
+    };
+    let mut numbers: Vec<_> = shards.calls.lock().iter().map(number).collect();
     numbers.dedup();
     assert!(matches!(&numbers[..], [Some(_)]), "one call: {numbers:?}");
 }
@@ -129,9 +137,9 @@ fn a_call_sends_no_more_requests_than_it_may() {
     let most = Wanted::MOST;
     let shards = Scripted::new([wants(0..most), replied()]);
     assert!(made(&shards, &Echo::default()).is_ok(), "as many");
-    let shards = Scripted::new([wants(0..most), wants(most..most + 1)]);
+    let past = Scripted::new([wants(0..most), wants(most..most + 1)]);
     let echo = Echo::default();
-    let Interpreted::Failed(why) = made(&shards, &echo).unwrap().into_reply() else {
+    let Interpreted::Failed(why) = made(&past, &echo).unwrap().into_reply() else {
         panic!("it sent one more");
     };
     let why = String::from_utf8(why).unwrap();
@@ -156,7 +164,7 @@ fn a_request_waits_no_longer_than_its_call_may_take() {
     shards.takes = Duration::from_secs(9);
     let echo = Echo::default();
     assert!(made(&shards, &echo).is_ok());
-    let sent = echo.0.lock();
+    let sent = echo.0.lock().clone();
     let patience: Vec<_> = sent.iter().map(|sent| sent.3.as_secs()).collect();
     assert_eq!(patience, [10, 10, 3]);
 }
@@ -171,8 +179,8 @@ fn a_call_carries_answers_only_where_they_are_sent_for() {
     let ran = Direct::new(&shards).run_call(SpaceId::DEFAULT, &call);
     assert!(ran.now_or_never().unwrap().is_ok());
     assert_eq!(carried(&shards), [None], "nobody sends them");
-    let mut shards = Scripted::new([replied()]);
-    shards.assurance = Some(Assurance::Bft);
-    assert!(made(&shards, &Echo::default()).is_ok());
-    assert_eq!(carried(&shards), [None], "its members each run it");
+    let mut ledger = Scripted::new([replied()]);
+    ledger.assurance = Some(Assurance::Bft);
+    assert!(made(&ledger, &Echo::default()).is_ok());
+    assert_eq!(carried(&ledger), [None], "its members each run it");
 }

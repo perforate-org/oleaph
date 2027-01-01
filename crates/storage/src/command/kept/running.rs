@@ -19,7 +19,6 @@ use crate::command::call::{Call, Duty, Language};
 use crate::command::install::{Allowance, Bodies, Candidate, Exceeds, Fuel, Heap, Measure, Sizes};
 use crate::command::outcall::Response;
 use crate::command::outcall::inbound::Incoming;
-use crate::command::outcall::inline::{Answers, Wanted};
 use crate::command::outcall::journal::{self, Noting};
 use crate::command::script::asked::Asked;
 use crate::command::script::graphing::{Graphing, Graphless};
@@ -41,12 +40,8 @@ mod touches;
 use self::log::{Logged, Logging};
 use self::touches::Reading;
 pub use self::touches::Touches;
-
-/// What a call fails with that awaits the answer to an HTTP request where
-/// nobody sends it.
-pub const UNSENT: &[u8] = b"ERR an app cannot await the answer to an HTTP request here, only as \
-    it answers a request on one shard of a cft space: call out with \
-    NewReply instead, or db.callOut in JavaScript";
+pub use crate::command::outcall::awaited::UNSENT;
+use crate::command::outcall::awaited::{Answers, Wanted};
 
 /// The body of a script or component a call runs, with its digest, and
 /// what it may use as it runs.

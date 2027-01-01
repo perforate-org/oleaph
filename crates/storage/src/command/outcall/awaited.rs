@@ -9,12 +9,19 @@
 //! Only whoever sends them gives a call [`Answers`], empty at first. A call
 //! that has none fails where it would await one.
 
+use std::collections::BTreeMap;
+
 use oleaph_codec::{DecodeError, Reader};
 
 use super::{Fetched, Request, put_fetched, read_fetched};
 use crate::across::Deadline;
-use crate::command::install::Destinations;
 use crate::error::{Error, Result};
+
+/// What a call fails with that awaits the answer to an HTTP request where
+/// nobody sends it.
+pub const UNSENT: &[u8] = b"ERR an app cannot await the answer to an HTTP request here, only as \
+    it answers a request on one shard of a cft space: call out with \
+    NewReply instead, or db.callOut in JavaScript";
 
 /// What tells apart the requests of a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -25,11 +32,7 @@ pub struct Want {
 
 impl Want {
     /// That of `request`, before which the call asked `nth` times for the same.
-    ///
-    /// # Errors
-    ///
-    /// When it is too large to write down.
-    pub fn of(request: &Request, nth: u32) -> Result<Self> {
+    pub(crate) fn of(request: &Request, nth: u32) -> Result<Self> {
         let mut bytes = Vec::new();
         request.encode(&mut bytes)?;
         let digest = blake3::hash(&bytes).into();
@@ -38,8 +41,7 @@ impl Want {
 
     /// What the request is called by when it is sent, for a call that
     /// `draws` this: the same however often it is sent.
-    #[must_use]
-    pub fn name(&self, draws: [u8; 32]) -> String {
+    fn name(&self, draws: [u8; 32]) -> String {
         let mut hasher = blake3::Hasher::new_keyed(&draws);
         let _hashed = hasher.update(&self.digest).update(&self.nth.to_le_bytes());
         let hex = hasher.finalize().to_hex();
@@ -54,7 +56,6 @@ pub struct Wanted {
     draws: [u8; 32],
     at: Deadline,
     burned: u64,
-    places: Destinations,
 }
 
 impl Wanted {
@@ -62,14 +63,12 @@ impl Wanted {
     pub const MOST: usize = 16;
 
     /// `requests`, in the order the call asked for them.
-    #[must_use]
-    pub const fn new(requests: Vec<(Want, Request)>) -> Self {
+    pub(crate) const fn new(requests: Vec<(Want, Request)>) -> Self {
         Self {
             requests,
             draws: [0; 32],
             at: Deadline::ZERO,
             burned: 0,
-            places: Destinations::NONE,
         }
     }
 
@@ -82,18 +81,6 @@ impl Wanted {
             burned,
             ..self
         }
-    }
-
-    /// The same, of an app that may call out to `places`.
-    #[must_use]
-    pub fn to(self, places: Destinations) -> Self {
-        Self { places, ..self }
-    }
-
-    /// Where the app may call out to.
-    #[must_use]
-    pub const fn places(&self) -> &Destinations {
-        &self.places
     }
 
     /// The fuel the call burned.
@@ -109,21 +96,7 @@ impl Wanted {
         requests.map(|(want, request)| (*want, want.name(self.draws), request))
     }
 
-    /// When the call ran, which it is to be told again.
-    #[must_use]
-    pub const fn at(&self) -> Deadline {
-        self.at
-    }
-
-    /// Whether none of them does more than read: those may be sent for
-    /// nothing.
-    #[must_use]
-    pub fn only_reads(&self) -> bool {
-        let mut requests = self.requests.iter();
-        requests.all(|(_, request)| request.method().only_reads())
-    }
-
-    /// Appends `draws | at | burned u64 | places | count u32 | (nth u32 | request)*`.
+    /// Appends `draws | at | burned u64 | count u32 | (nth u32 | request)*`.
     ///
     /// # Errors
     ///
@@ -132,7 +105,6 @@ impl Wanted {
         out.extend_from_slice(&self.draws);
         self.at.encode(out);
         out.extend_from_slice(&self.burned.to_le_bytes());
-        self.places.encode(out)?;
         let count = u32::try_from(self.requests.len()).map_err(|_| Error::BatchTooLarge)?;
         out.extend_from_slice(&count.to_le_bytes());
         for (want, request) in &self.requests {
@@ -151,7 +123,6 @@ impl Wanted {
         let draws = reader.read()?;
         let at = Deadline::decode(reader)?;
         let burned = reader.read()?;
-        let places = Destinations::decode(reader)?;
         let mut requests = Vec::new();
         for _ in 0..reader.read::<u32>()? {
             let nth = reader.read()?;
@@ -159,7 +130,7 @@ impl Wanted {
             let want = Want::of(&request, nth).map_err(|_| DecodeError::Invalid)?;
             requests.push((want, request));
         }
-        Ok(Self::new(requests).of((draws, at), burned).to(places))
+        Ok(Self::new(requests).of((draws, at), burned))
     }
 }
 
@@ -188,30 +159,23 @@ impl Answers {
         self.burned
     }
 
-    /// The same, of a call that ran and wants `wanted`.
+    /// The same, of a call that ran and wants `wanted`, unless that is more
+    /// than [a call may have](Wanted::MOST).
     #[must_use]
-    pub fn after(mut self, wanted: &Wanted) -> Self {
+    pub fn after(mut self, wanted: &Wanted) -> Option<Self> {
+        let all = self.heard.len().saturating_add(wanted.requests().len());
+        if all > Wanted::MOST {
+            return None;
+        }
         let _began = self.began.get_or_insert(wanted.at);
         self.burned = self.burned.saturating_add(wanted.burned);
-        self
-    }
-
-    /// Adds `fetched`, the answer to `want`, which came at `at`.
-    pub fn hear(&mut self, want: Want, at: Deadline, fetched: Fetched) {
-        self.heard.push((want, at, fetched));
+        Some(self)
     }
 
     /// The answer to `want`, and when it came.
-    #[must_use]
-    pub fn to(&self, want: Want) -> Option<(Deadline, &Fetched)> {
+    pub(crate) fn to(&self, want: Want) -> Option<(Deadline, &Fetched)> {
         let found = self.heard.iter().find(|(asked, _, _)| *asked == want);
         found.map(|(_, at, fetched)| (*at, fetched))
-    }
-
-    /// How many there are.
-    #[must_use]
-    pub const fn count(&self) -> usize {
-        self.heard.len()
     }
 
     /// Appends `0` for a call that has none, or `1`, then `0` or `1 | began`,
@@ -262,6 +226,58 @@ impl Answers {
             burned,
             heard,
         }))
+    }
+}
+
+/// Adds answers, each with what it is to and when it came.
+impl Extend<(Want, Deadline, Fetched)> for Answers {
+    fn extend<I: IntoIterator<Item = (Want, Deadline, Fetched)>>(&mut self, iter: I) {
+        self.heard.extend(iter);
+    }
+}
+
+/// The requests that one run of a call makes, as it makes them.
+#[derive(Debug, Default)]
+pub struct Asking {
+    /// What the call carries.
+    answers: Option<Answers>,
+    /// How often each request was asked for.
+    times: BTreeMap<Want, u32>,
+    wanted: Vec<(Want, Request)>,
+}
+
+impl Asking {
+    /// None yet, of a call that carries `answers`.
+    #[must_use]
+    pub fn new(answers: Option<Answers>) -> Self {
+        Self {
+            answers,
+            ..Self::default()
+        }
+    }
+
+    /// The answer to `request`, and when it came, or `None` when the call is
+    /// to be made again with it.
+    ///
+    /// # Errors
+    ///
+    /// When the request is too large to write down.
+    pub fn ask(&mut self, request: Request) -> Result<Option<(Deadline, Fetched)>> {
+        let times = self.times.entry(Want::of(&request, 0)?).or_default();
+        let want = Want::of(&request, *times)?;
+        *times = times.saturating_add(1);
+        let answer = self.answers.as_ref().and_then(|answers| answers.to(want));
+        if let Some((at, fetched)) = answer {
+            return Ok(Some((at, fetched.clone())));
+        }
+        self.wanted.push((want, request));
+        Ok(None)
+    }
+
+    /// Those whose answers the call does not carry, if there are any.
+    pub fn wanted(&mut self) -> Option<Wanted> {
+        let wanted = std::mem::take(&mut self.wanted);
+        (!wanted.is_empty()).then(|| Wanted::new(wanted))
     }
 }
 

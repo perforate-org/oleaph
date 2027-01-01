@@ -118,7 +118,7 @@ pub struct Flight {
 
 impl Drop for Flight {
     fn drop(&mut self) {
-        let _flew = self.holds.inner.lock().flying.remove(&self.number);
+        self.holds.inner.lock().land(self.number);
         self.holds.ended.notify_waiters();
     }
 }
@@ -160,11 +160,66 @@ impl Inner {
         landed
     }
 
-    fn fly(&mut self) -> u64 {
-        let number = self.next;
-        self.next = number.wrapping_add(1);
-        let _new = self.flying.insert(number);
-        number
+    /// Sets off a write if it `may` go, by what is held now.
+    fn fly(&mut self, may: impl FnOnce(&Self) -> bool) -> Option<u64> {
+        self.sweep();
+        may(self).then(|| {
+            let number = self.next;
+            self.next = number.wrapping_add(1);
+            let _new = self.flying.insert(number);
+            number
+        })
+    }
+
+    /// The write `number` applied, or came to nothing.
+    fn land(&mut self, number: u64) {
+        let _flew = self.flying.remove(&number);
+    }
+
+    /// Whether nothing is held.
+    fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
+    /// Whether `call`, which touches `touches`, may write: one for which
+    /// something is held does not wait for that.
+    fn may_write(&self, call: RequestId, touches: &Touches) -> bool {
+        self.held.contains_key(&call) || !self.is_barred(call, touches)
+    }
+
+    /// Holds `touches` for `call`, which has to wait if another holds some.
+    fn hold(&mut self, call: RequestId, touches: &Touches) -> Claim {
+        self.sweep();
+        if let Some(hold) = self.held.get_mut(&call)
+            && hold.stage == Stage::Settled
+            && hold.touches == *touches
+        {
+            hold.renew();
+            return Claim::Settled;
+        }
+        if self.is_barred(call, touches) {
+            if let Some(hold) = self.held.get_mut(&call) {
+                hold.stage = Stage::Waiting;
+            }
+            return Claim::InTheWay;
+        }
+        let _before = self.held.insert(call, Hold::settling(touches.clone()));
+        Claim::Settling(self.flying.clone())
+    }
+
+    fn renew(&mut self, call: RequestId) {
+        if let Some(hold) = self.held.get_mut(&call) {
+            hold.renew();
+        }
+    }
+
+    fn touched(&self, call: RequestId) -> Option<Touches> {
+        self.held.get(&call).map(|hold| hold.touches.clone())
+    }
+
+    /// Lets go of what is held for the calls that `done` tells.
+    fn release(&mut self, done: impl Fn(RequestId) -> bool) {
+        self.held.retain(|call, _| !done(*call));
     }
 }
 
@@ -173,10 +228,7 @@ impl Holds {
     /// `None` when something is.
     #[must_use]
     pub fn fly_unheld(self: &Arc<Self>) -> Option<Flight> {
-        let mut inner = self.inner.lock();
-        inner.sweep();
-        let number = inner.held.is_empty().then(|| inner.fly())?;
-        drop(inner);
+        let number = self.inner.lock().fly(Inner::is_empty)?;
         Some(self.flight(number))
     }
 
@@ -185,13 +237,8 @@ impl Holds {
     /// wait to write.
     #[must_use]
     pub fn fly(self: &Arc<Self>, call: RequestId, touches: &Touches) -> Option<Flight> {
-        let mut inner = self.inner.lock();
-        inner.sweep();
-        if !inner.held.contains_key(&call) && inner.is_barred(call, touches) {
-            return None;
-        }
-        let number = inner.fly();
-        drop(inner);
+        let may = |inner: &Inner| inner.may_write(call, touches);
+        let number = self.inner.lock().fly(may)?;
         Some(self.flight(number))
     }
 
@@ -203,25 +250,12 @@ impl Holds {
     /// Holds `touches` for `call`, which ran and awaits an answer.
     #[must_use]
     pub fn hold(&self, call: RequestId, touches: &Touches) -> Claim {
-        let mut inner = self.inner.lock();
-        inner.sweep();
-        if let Some(hold) = inner.held.get_mut(&call)
-            && hold.stage == Stage::Settled
-            && hold.touches == *touches
-        {
-            hold.renew();
-            return Claim::Settled;
+        let claim = self.inner.lock().hold(call, touches);
+        if claim == Claim::InTheWay {
+            // One of those that wait for this call may go on now.
+            self.ended.notify_waiters();
         }
-        if inner.is_barred(call, touches) {
-            if let Some(hold) = inner.held.get_mut(&call) {
-                hold.stage = Stage::Waiting;
-                // One of those that wait for it may go on now.
-                self.ended.notify_waiters();
-            }
-            return Claim::InTheWay;
-        }
-        let _before = inner.held.insert(call, Hold::settling(touches.clone()));
-        Claim::Settling(inner.flying.clone())
+        claim
     }
 
     /// Waits until the writes `flying` applied, or came to nothing: what is
@@ -262,33 +296,29 @@ impl Holds {
     pub fn is_empty(&self) -> bool {
         let mut inner = self.inner.lock();
         inner.sweep();
-        inner.held.is_empty()
+        inner.is_empty()
     }
 
     /// Holds what is held for `call` for longer, as it awaits another answer.
     pub fn renew(&self, call: RequestId) {
-        if let Some(hold) = self.inner.lock().held.get_mut(&call) {
-            hold.renew();
-        }
+        self.inner.lock().renew(call);
     }
 
     /// What is held for `call`, if anything is.
     #[must_use]
     pub fn held(&self, call: RequestId) -> Option<Touches> {
-        let inner = self.inner.lock();
-        inner.held.get(&call).map(|hold| hold.touches.clone())
+        self.inner.lock().touched(call)
     }
 
     /// Lets go of what is held for `call`, which is done.
     pub fn release(&self, call: RequestId) {
-        if self.inner.lock().held.remove(&call).is_some() {
-            self.ended.notify_waiters();
-        }
+        self.inner.lock().release(|other| other == call);
+        self.ended.notify_waiters();
     }
 
     /// Lets go of all: another leads the shard.
     pub(crate) fn lose(&self) {
-        self.inner.lock().held.clear();
+        self.inner.lock().release(|_| true);
         self.ended.notify_waiters();
     }
 }

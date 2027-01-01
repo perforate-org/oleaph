@@ -18,19 +18,19 @@ use tokio::runtime::Handle;
 
 /// What sends the requests of the calls that a node makes.
 #[derive(Debug)]
-pub(super) struct Outside {
+pub(crate) struct Outside {
     sender: Sender,
 }
 
 impl Outside {
     /// Requests are sent with `sender`.
-    pub(super) const fn new(sender: Sender) -> Self {
+    pub(crate) const fn new(sender: Sender) -> Self {
         Self { sender }
     }
 
     /// What `call`, given what sends its requests, comes to. Once that sent one
     /// that does more than read, the call goes on even if this is dropped.
-    pub(super) fn calling<F>(&self, call: impl FnOnce(Sending) -> F) -> Calling<F>
+    pub(crate) fn calling<F>(&self, call: impl FnOnce(Sending) -> F) -> Calling<F>
     where
         F: Future<Output: Send> + Send + 'static,
     {
@@ -46,7 +46,7 @@ impl Outside {
 
 /// What sends the requests of one call.
 #[derive(Debug)]
-pub(super) struct Sending {
+pub(crate) struct Sending {
     sender: Sender,
     /// Whether one was sent that does more than read.
     sent: Arc<AtomicBool>,
@@ -73,7 +73,7 @@ impl Fetches for Sending {
 }
 
 /// A call that is being made.
-pub(super) struct Calling<F>
+pub(crate) struct Calling<F>
 where
     F: Future<Output: Send> + Send + 'static,
 {

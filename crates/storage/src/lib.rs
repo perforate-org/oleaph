@@ -90,10 +90,10 @@ pub use command::kept::running::{
 pub use command::kept::shadow::{Shadowing, Trying};
 pub use command::kept::usage::Spent;
 pub use command::kept::usage::charge::{Charge, ENTRIES, OBJECTS};
+pub use command::outcall::awaited::{Answers, Asking, Want, Wanted};
 pub use command::outcall::cause::Cause;
 pub use command::outcall::daemon::{DaemonCall, DaemonTurn};
 pub use command::outcall::inbound::Incoming;
-pub use command::outcall::inline::{Answers, Want, Wanted};
 pub use command::outcall::journal::{Fault, Others, Page, ROUTE, Told, Toll};
 pub use command::outcall::mail::{
     Dispatch, LARGEST as LARGEST_MAIL, LIFE as MAIL_LIFE, Line, Mail, MailId, Mailed, Posted,

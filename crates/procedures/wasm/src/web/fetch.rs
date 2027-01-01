@@ -12,7 +12,7 @@ use std::task::{Context, Poll, Waker};
 
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::{Body as _, Bytes};
-use oleaph_storage::{Answers, Fetched, Method, Request, Unanswered, Want, Wanted};
+use oleaph_storage::{Answers, Asking, Fetched, Method, Request, Unanswered, Wanted};
 use wasmtime::StoreContextMut;
 use wasmtime::component::Resource;
 use wasmtime_wasi::p2::{DynPollable, Pollable, subscribe as pollable_of};
@@ -37,16 +37,13 @@ const MOST_SENT: usize = 2 << 20;
 pub(crate) struct Fetching(Arc<Mutex<Inner>>);
 
 struct Inner {
-    heard: Option<Answers>,
+    /// In the order that their bodies ended in.
+    asking: Asking,
     clock: Arc<AtomicU64>,
     /// How many requests the handler sent.
     count: usize,
     /// By the number of the future that the handler has of each.
     sent: BTreeMap<u32, Sent>,
-    /// In the order that their bodies ended in.
-    wanted: Vec<(Want, Request)>,
-    /// How often each request was asked for.
-    times: BTreeMap<Want, u32>,
     waiting: Vec<Waker>,
 }
 
@@ -100,18 +97,11 @@ impl Writing {
 impl Inner {
     /// What `request` awaits, whose body is there.
     fn ask(&mut self, request: Request) -> Sent {
-        let Ok(first) = Want::of(&request, 0) else {
-            return Sent::Answered(0, Err(Unanswered::TooLarge));
-        };
-        let times = self.times.entry(first).or_default();
-        let want = Want::of(&request, *times).unwrap_or(first);
-        *times = times.saturating_add(1);
-        let answer = self.heard.as_ref().and_then(|heard| heard.to(want));
-        if let Some((at, fetched)) = answer {
-            return Sent::Answered(at.nanos(), fetched.clone());
+        match self.asking.ask(request) {
+            Ok(Some((at, fetched))) => Sent::Answered(at.nanos(), fetched),
+            Ok(None) => Sent::Awaiting,
+            Err(_) => Sent::Answered(0, Err(Unanswered::TooLarge)),
         }
-        self.wanted.push((want, request));
-        Sent::Awaiting
     }
 
     /// See [`Fetching::moves`].
@@ -150,14 +140,12 @@ impl Inner {
 }
 
 impl Fetching {
-    pub(super) fn new(heard: Option<Answers>, clock: Arc<AtomicU64>) -> Self {
+    pub(super) fn new(answers: Option<Answers>, clock: Arc<AtomicU64>) -> Self {
         Self(Arc::new(Mutex::new(Inner {
-            heard,
+            asking: Asking::new(answers),
             clock,
             count: 0,
             sent: BTreeMap::new(),
-            wanted: Vec::new(),
-            times: BTreeMap::new(),
             waiting: Vec::new(),
         })))
     }
@@ -174,8 +162,7 @@ impl Fetching {
 
     /// The requests whose answers the call does not carry, if there are any.
     pub(crate) fn wanted(&self) -> Option<Wanted> {
-        let wanted = std::mem::take(&mut self.inner().wanted);
-        (!wanted.is_empty()).then(|| Wanted::new(wanted))
+        self.inner().asking.wanted()
     }
 }
 

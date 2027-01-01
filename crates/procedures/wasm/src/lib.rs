@@ -560,10 +560,10 @@ impl Refused {
 impl Ran {
     /// The same, where `session` is told of the answers that it awaits.
     fn awaiting(self, session: &mut Calling<'_, '_>) -> Self {
-        if let Self::Wants(wanted) = &self {
-            session.want(wanted.clone());
+        match self {
+            Self::Wants(wanted) => Self::Failed(session.want(wanted)),
+            Self::Replied(_) | Self::Failed(_) | Self::Trapped(_) | Self::Refused(_) => self,
         }
-        self
     }
 
     /// What it said: the reply, or why it failed.

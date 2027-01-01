@@ -19,11 +19,11 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cohort::Person;
 use oleaph_cow::Id;
 
+pub(crate) mod awaited;
 pub(crate) mod cause;
 pub(crate) mod daemon;
 pub(crate) mod heard;
 pub(crate) mod inbound;
-pub(crate) mod inline;
 pub(crate) mod journal;
 pub(crate) mod mail;
 pub(crate) mod message;
@@ -71,7 +71,7 @@ impl Method {
     ];
 
     /// Its name in a request line.
-    pub(crate) const fn as_str(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Get => "GET",
             Self::Head => "HEAD",
@@ -107,6 +107,13 @@ impl Method {
             .get(usize::from(tag))
             .copied()
             .ok_or(DecodeError::Invalid)
+    }
+}
+
+/// Its name in a request line.
+impl AsRef<str> for Method {
+    fn as_ref(&self) -> &str {
+        self.as_str()
     }
 }
 

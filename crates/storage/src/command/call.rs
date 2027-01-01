@@ -27,10 +27,10 @@ use oleaph_turns::{Sender, Whose};
 
 use super::body::{Access, Digest, Release};
 use super::install::{Config, DaemonName, Edition, Editions, Pauses, Shown};
+use super::outcall::awaited::Answers;
 use super::outcall::cause::{Cause, Once};
 use super::outcall::daemon::DaemonCall;
 use super::outcall::inbound::Incoming;
-use super::outcall::inline::Answers;
 use super::outcall::message::Delivery;
 use super::outcall::signed::SignedRequest;
 use super::outcall::{Header, Method, Outcalled, Response, Sent};
@@ -1080,14 +1080,14 @@ impl Call {
             return None;
         }
         if let Some(incoming) = self.incoming() {
-            return pauses.until((incoming.method().as_str(), incoming.target()), now);
+            return pauses.until((incoming.method().as_ref(), incoming.target()), now);
         }
         let method = match self.access {
             Access::Read => Method::Get,
             Access::Write => Method::Post,
         };
         let name = String::from_utf8_lossy(self.procedure_name()?);
-        pauses.until((method.as_str(), &name), now)
+        pauses.until((method.as_ref(), &name), now)
     }
 
     /// The call as it is written down, which tells it from every other: `None`

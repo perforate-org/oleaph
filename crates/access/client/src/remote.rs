@@ -58,9 +58,9 @@ use oleaph_meta::{Left, Registry};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Access, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock,
-    MessageId, Outcome, Parcel, ParcelDigest, Prefix, Prepare, Quota, Readiness, Shown, Span,
-    Stage, TxnId, Unsettled, Version, Window, WriteBatch,
+    Abort, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock, MessageId,
+    Outcome, Parcel, ParcelDigest, Prefix, Quota, Readiness, Shown, Span, Stage, TxnId, Unsettled,
+    Version, Window, WriteBatch,
 };
 use oleaph_turns::Sender;
 
@@ -74,7 +74,6 @@ mod moving;
 mod places;
 mod procedure;
 mod search;
-mod stopped;
 
 pub use self::answering::history::Since;
 use self::answering::history::{put_history, read_history};
@@ -93,6 +92,7 @@ pub use self::answering::query::{Faced, Query};
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 use self::answering::shown;
 pub use self::answering::status::Status;
+pub use self::answering::tried::stopped::Stopped;
 pub use self::answering::{answer, answer_indexed};
 #[cfg(feature = "bft")]
 pub(crate) use self::answering::{propose, query};
@@ -114,7 +114,6 @@ pub use self::search::{
     ASKED_PASSAGES, Answered, Depth, JUDGE_PATIENCE, Judging, MOST_JUDGED, Placed, Quality, Search,
     UnknownQuality,
 };
-pub use self::stopped::Stopped;
 
 const MAP: u8 = 1;
 const SHARD: u8 = 2;
@@ -893,7 +892,7 @@ impl Call {
     /// How long the call may take where it runs.
     pub(crate) fn takes(&self) -> Takes {
         if matches!(self, Self::Query(_) | Self::Live(_))
-            || matches!(self, Self::Propose(command) if is_long(command))
+            || matches!(self, Self::Propose(command) if answering::calling::is_long(command))
         {
             Takes::Long
         } else {
@@ -1964,21 +1963,6 @@ pub(crate) const fn bounds(span: &Span) -> (Bound<&[u8]>, Bound<&[u8]>) {
         End::Unbounded | _ => Bound::Unbounded,
     };
     (Bound::Included(span.start()), end)
-}
-
-/// How many writes a transaction makes at least that takes long. The most that
-/// fit in one entry of a log take about two seconds on one machine, and longer
-/// where others keep the shard too: hardly less than a client waits for what
-/// takes moments.
-const MANY: usize = 1 << 16;
-
-/// Whether `command` takes long where it runs: a call that only reads, or a
-/// transaction of many writes.
-fn is_long(command: &Command) -> bool {
-    let many = |prepare: &Prepare| prepare.transaction().writes().ops().len() >= MANY;
-    matches!(command, Command::Call(call) if call.access() == Access::Read)
-        || matches!(command, Command::Whole(whole) if many(whole.prepare()))
-        || matches!(command, Command::Prepare(prepare) if many(prepare))
 }
 
 impl From<oleaph_consensus::Error> for Reply {

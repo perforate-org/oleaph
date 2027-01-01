@@ -29,7 +29,6 @@ pub(super) mod rehearse;
 pub(super) mod shown;
 pub(super) mod status;
 pub(super) mod tried;
-mod writers;
 
 /// Runs `call` on `replica`, this node's replica of the shard, as its
 /// leader would: what a node answers a client.

@@ -36,7 +36,7 @@ pub trait Fetches: fmt::Debug + Send + Sync {
 
 /// A call whose requests are sent, and the answers that came so far.
 #[derive(Debug)]
-pub(super) struct Fetching<'call> {
+pub(crate) struct Fetching<'call> {
     fetches: &'call dyn Fetches,
     call: Call,
     /// Until when it may run.
@@ -47,7 +47,7 @@ pub(super) struct Fetching<'call> {
 impl<'call> Fetching<'call> {
     /// `call` of an app, made at `now`, whose requests `fetches`
     /// sends.
-    pub(super) fn new(fetches: &'call dyn Fetches, call: Call, now: Deadline) -> Self {
+    pub(crate) fn new(fetches: &'call dyn Fetches, call: Call, now: Deadline) -> Self {
         Self {
             fetches,
             call,
@@ -57,17 +57,17 @@ impl<'call> Fetching<'call> {
     }
 
     /// The call, with the answers that came so far.
-    pub(super) fn call(&self) -> Call {
+    pub(crate) fn call(&self) -> Call {
         self.call.clone().hearing(self.answers.clone())
     }
 
     /// Whether it may run no longer at `now`.
-    pub(super) fn is_over(&self, now: Deadline) -> bool {
+    pub(crate) fn is_over(&self, now: Deadline) -> bool {
         now >= self.until
     }
 
     /// `reply`, to the call, with the fuel that all its runs burned.
-    pub(super) fn whole(&self, reply: Reply) -> Reply {
+    pub(crate) fn whole(&self, reply: Reply) -> Reply {
         match reply {
             Reply::Applied(Outcome::Called { at, reply, burned }) => {
                 let burned = burned.saturating_add(self.answers.burned());
@@ -77,18 +77,17 @@ impl<'call> Fetching<'call> {
         }
     }
 
-    /// Sends what it stopped for.
+    /// Sends what it `wanted`, for an app that may call out to `places`.
     ///
     /// # Errors
     ///
     /// What the call comes to when it may send no more.
-    pub(super) async fn send(
+    pub(crate) async fn send(
         &mut self,
         shards: &impl Shards,
-        wanted: &Wanted,
+        (wanted, places): (&Wanted, &Destinations),
     ) -> Result<(), Outcome> {
-        let sent = self.answers.count().saturating_add(wanted.requests().len());
-        if sent > Wanted::MOST {
+        let Some(mut answers) = self.answers.clone().after(wanted) else {
             let why = format!(
                 "ERR the app sent more than {} HTTP requests in a call",
                 Wanted::MOST
@@ -98,23 +97,16 @@ impl<'call> Fetching<'call> {
                 reply: Interpreted::Failed(why.into_bytes()),
                 burned: wanted.burned(),
             });
-        }
+        };
         let left = self.until.nanos().saturating_sub(shards.now().nanos());
         let patience = PATIENCE.min(Duration::from_nanos(left));
         let fetches = self.fetches;
         let sending = wanted.requests().map(|(want, name, request)| async move {
-            let places = wanted.places();
             let answer = fetches.fetch(places, (name, request), patience).await;
             (want, shards.now(), answer)
         });
-        let came = join_all(sending).await;
-        let answers = std::mem::take(&mut self.answers).after(wanted);
-        self.answers = came
-            .into_iter()
-            .fold(answers, |mut answers, (want, at, answer)| {
-                answers.hear(want, at, answer);
-                answers
-            });
+        answers.extend(join_all(sending).await);
+        self.answers = answers;
         Ok(())
     }
 }

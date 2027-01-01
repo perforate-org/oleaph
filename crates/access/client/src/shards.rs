@@ -1,6 +1,7 @@
 //! What the coordinator of a transaction needs of the shards: where a key
 //! is, and a way to the leader of each.
 
+pub(crate) mod fetching;
 pub(crate) mod limits;
 pub(crate) mod meets;
 pub(crate) mod pauses;
