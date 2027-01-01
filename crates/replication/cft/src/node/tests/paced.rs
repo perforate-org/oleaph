@@ -16,7 +16,9 @@ use crate::core::{Config, Patience, Time};
 use crate::journal::Journal;
 use crate::log::{Fast, FastId, Payload};
 use crate::members::Part;
-use crate::node::{Clock, Handle, Node, Outcome, Pace, Start, Stopped, Syncs, Trail, Trailed};
+use crate::node::{
+    Clock, Handle, Link, Mail, Node, Outcome, Pace, Start, Stopped, Syncs, Trail, Trailed,
+};
 use crate::position::Index;
 
 /// A clock that moves only when the test moves it.
@@ -625,6 +627,47 @@ fn trailing(dir: &std::path::Path, machine: Record, clock: Manual) -> (Node, Pac
     let start = Start::new(config, opened, wire, machine).trailing(trail.clone());
     let (started, pace) = Node::paced(start, clock).unwrap();
     (started, pace, trail)
+}
+
+/// A link that counts what it has yet to send.
+struct Queue(Arc<AtomicUsize>);
+
+impl Link for Queue {
+    fn send(&mut self, _to: NodeId, _mail: Mail) {
+        let _before = self.0.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn flush(&mut self) {
+        self.0.store(0, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn whoever_lets_the_core_go_leaves_nothing_to_send_or_tell() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config::new(node(1), Patience::new(30, 60), 10, 1);
+    let opened = Journal::open(dir.path().to_path_buf(), Options::default()).unwrap();
+    let queued = Arc::<AtomicUsize>::default();
+    let clock = Manual::default();
+    let link = Queue(Arc::clone(&queued));
+    let start = Start::new(config, opened, link, Record::default());
+    let (lone, pace) = Node::paced(start, clock.clone()).unwrap();
+    let handle = lone.handle();
+    let turn = || {
+        clock.pass(5);
+        let _next = pace.tick();
+        pace.sync();
+        assert_eq!(queued.load(Ordering::SeqCst), 0, "all sent");
+    };
+    let _founding = handle.found([node(1)].into());
+    (0..40).for_each(|_| turn());
+    let _change = handle.change([node(1)].into(), [node(2)].into());
+    let named = handle.members().unwrap().everyone();
+    assert_eq!(named, [1, 2].map(node).into(), "its log names n2");
+    let _proposed = handle.propose(b"a".to_vec());
+    assert_eq!(queued.load(Ordering::SeqCst), 0, "the proposer sent it");
+    (0..40).for_each(|_| turn());
+    lone.stop().unwrap();
 }
 
 /// Whoever works for a replica applies what others proposed: one that

@@ -1736,7 +1736,6 @@ impl Core {
         if tells {
             *verified = (*verified).max(last);
         }
-        let learnt = tells || *verified > Index::ZERO;
         // The end of the log of a leader that heard from this incarnation:
         // it holds every entry the leader counted this replica for.
         let ends = append.reach() == Reach::End;
@@ -1744,8 +1743,8 @@ impl Core {
         self.commit_to(append.commit().min(last));
         self.log.spread(append.everywhere());
         self.tell_unheard(from, term, step);
-        if !learnt {
-            // It has yet to learn that it holds anything, but the leader is to go on
+        if !tells {
+            // It learnt nothing of what it holds, but the leader is to go on
             // to where its log starts.
             self.answer(from, Answer::Took(last), append.stamp(), step);
             return None;

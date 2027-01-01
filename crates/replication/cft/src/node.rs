@@ -958,7 +958,8 @@ impl<L: Link, M: Machine> Shared<L, M> {
         let done = task(&mut driver).and_then(|()| self.hand_over(&mut driver));
         driver.tell_leader();
         driver.tell_change();
-        self.let_go(driver);
+        self.leave(&mut driver);
+        drop(driver);
         done
     }
 
@@ -982,7 +983,8 @@ impl<L: Link, M: Machine> Shared<L, M> {
                 return Ok(());
             }
             let done = self.hand_over(&mut driver);
-            self.let_go(driver);
+            self.leave(&mut driver);
+            drop(driver);
             done?;
         }
         Ok(())
@@ -990,7 +992,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
 
     /// Sends what the core left to send, and tells of its members, before
     /// another thread has it.
-    fn let_go(&self, mut driver: MutexGuard<'_, Driver<L, M>>) {
+    fn leave(&self, driver: &mut Driver<L, M>) {
         driver.link.flush();
         self.members
             .update(|published| driver.core.members_unlike(published));
