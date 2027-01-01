@@ -17,12 +17,14 @@ use futures_util::future::BoxFuture;
 #[cfg(feature = "bft")]
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use oleaph_consensus::{NodeId, Peer};
+#[cfg(feature = "bft")]
+use oleaph_crypto::{Ending, Word};
 use oleaph_meta::keepers::Layouts;
 use oleaph_meta::{Assurance, Durability, Gateway, JudgeNode, Mix, Registry, Space, SpaceName};
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
-use oleaph_storage::{Allowance, AppName, Editions, Pauses, Searchable};
+use oleaph_storage::{Allowance, AppName, Editions, Pauses, Searchable, SignIns};
 #[cfg(feature = "bft")]
-use oleaph_storage::{Deadline, Outcome, TxnId, Version};
+use oleaph_storage::{Deadline, Outcome, TxnId, Version, Whereabouts};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
@@ -36,6 +38,8 @@ use self::hand::{
     proposed, settle, yielded,
 };
 use self::leaders::Leaders;
+#[cfg(feature = "bft")]
+use self::serving::{attending, hearing};
 #[cfg(feature = "bft")]
 use self::tenant::{Home, Homes, Sight, UNALLOWED};
 use crate::across::Mixed;
@@ -74,8 +78,6 @@ use oleaph_storage::{DaemonName, Dispatch, MessageId, Window};
 mod agree;
 #[cfg(feature = "bft")]
 mod anchor;
-#[cfg(feature = "bft")]
-mod attending;
 #[cfg(feature = "bft")]
 mod carry;
 #[cfg(feature = "bft")]
@@ -176,6 +178,8 @@ struct Known {
     /// The digest of the version of each app installed, and what a
     /// call may use, by space.
     apps: BTreeMap<SpaceId, (BTreeMap<AppName, Editions>, Allowance)>,
+    /// The apps whose sign-ins the spaces there take, of those that take any.
+    sign_ins: BTreeMap<SpaceId, SignIns>,
     /// What nobody may ask the apps there for a while.
     pauses: BTreeMap<(SpaceId, AppName), Pauses>,
     peers: BTreeMap<NodeId, Peer>,
@@ -387,6 +391,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 mixes: BTreeSet::new(),
                 maps: BTreeMap::from([(SpaceId::DEFAULT, ShardMap::new())]),
                 apps: BTreeMap::new(),
+                sign_ins: BTreeMap::new(),
                 pauses: BTreeMap::new(),
                 peers: entry,
                 leaders: Leaders::default(),
@@ -522,11 +527,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             if let Some(Reply::Certified(bytes)) = came {
                 return proved::decode(&bytes);
             }
-            let found = self.trace(Finding::of(space)).await?;
-            let Found::Shards { map, standings, .. } = found else {
-                return None;
-            };
-            self.known.lock().hold(map, standings);
+            self.traced(space).await?;
             let before = located;
             located = self.locate(space, home);
             if located == before {
@@ -610,6 +611,34 @@ impl<R: Reach, T: Time> Client<R, T> {
         let known = self.known.lock();
         let own = known.maps.get(&space)?.iter().next()?.id();
         known.homes.of(own).map(Home::place)
+    }
+
+    /// Where `space` is, as [words](Word) name it: `None` when this client has
+    /// not learned it.
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub fn place(&self, space: SpaceId) -> Option<Whereabouts> {
+        let Some((home, tenant)) = self.home(space) else {
+            let known = self.known.lock();
+            return (known.maps.contains_key(&space)).then(|| Whereabouts::new(space, None));
+        };
+        let shared = self.shards().into_iter().find(|shard| shard.id() == home)?;
+        Some(Whereabouts::new(shared.space(), Some(tenant.prefix())))
+    }
+
+    /// Whether `space` takes `word`, which an app gave someone who signed in with
+    /// it, for who makes a request now: the app still says so, and is one of
+    /// those whose [`SignIns`] the space takes.
+    #[cfg(feature = "bft")]
+    pub async fn takes_word(&self, space: SpaceId, word: &Word) -> bool {
+        Box::pin(hearing::takes(self, space, word)).await
+    }
+
+    /// Has `space` take `word` no more, as `ending` says, though it did not end
+    /// yet: whether the space does not take it from then on.
+    #[cfg(feature = "bft")]
+    pub async fn ends_word(&self, space: SpaceId, word: &Word, ending: &Ending) -> bool {
+        Box::pin(hearing::ends(self, space, (word, ending))).await
     }
 
     /// Asks one node after another where the shards are and which
@@ -786,6 +815,18 @@ impl<R: Reach, T: Time> Client<R, T> {
                 _ => return None,
             }
         }
+    }
+
+    /// Finds the shards of `space` in the global meta shard, and routes by
+    /// them from now on: `None` when it has none there.
+    #[cfg(feature = "bft")]
+    async fn traced(&self, space: SpaceId) -> Option<()> {
+        let found = self.trace(Finding::of(space)).await?;
+        let Found::Shards { map, standings, .. } = found else {
+            return None;
+        };
+        self.known.lock().hold(map, standings);
+        Some(())
     }
 
     /// A version that `shard`, which `committee` keeps, reached.
@@ -1264,6 +1305,11 @@ impl<R: Reach, T: Time> Client<R, T> {
                 (id, (apps, registry.allowance(id)))
             })
             .collect();
+        known.sign_ins = registry
+            .spaces()
+            .map(|(_, space)| (space.id(), registry.sign_ins(space.id())))
+            .filter(|(_, apps)| *apps != SignIns::default())
+            .collect();
         let spaces = registry.spaces().map(|(_, space)| space.id());
         let pauses = spaces.flat_map(|id| {
             let of_apps = registry.pauses(id);
@@ -1653,6 +1699,19 @@ impl<R: Reach, T: Time> Client<R, T> {
             self.read(&members, asked.clone(), shard).await
         };
         attending::each_chance(self, committee, (shard, asked), read).await
+    }
+
+    /// Makes `call` on `shard`, or on the one that holds the space this client
+    /// alone routes by it.
+    async fn call_routed(&self, shard: ShardId, call: Call) -> Option<Reply> {
+        #[cfg(feature = "bft")]
+        if let Some((home, sight)) = self.housed(shard) {
+            // Its state would weigh on every call, of any shard.
+            let ask = |asked| self.call_held(home.shard(), asked);
+            let own = self.mapped(shard)?;
+            return Box::pin(self.lodging().call((own, home, sight), call, ask)).await;
+        }
+        self.call_held(shard, call).await
     }
 
     /// Makes `call` on `shard`, which others know too, and learns the shards

@@ -8,7 +8,7 @@ use oleaph_procedure::{
     Answer, Bucket, Cache, Caches, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired,
     GraphMut, Journal, Kind, Map, Message, Method, Migrations, NodeId, NodeLabel, Procedures,
     Property, Queue, Raw, Refusal, Reply, Request, RequestLimit, Returned, Scope, Set, Setup,
-    Shared, SubGraph, Timer, Upload, Volume, Voucher, When, log,
+    Shared, SubGraph, Timer, Upload, Volume, Voucher, When, Word, WordId, log,
 };
 
 struct Guest;
@@ -139,6 +139,12 @@ fn integer(call: &Call, index: usize, or: i64) -> i64 {
         .ok()
         .and_then(|text| text.parse().ok())
         .unwrap_or(or)
+}
+
+/// The 32 bytes of the argument at `index`.
+fn number(call: &Call, index: usize) -> Result<[u8; 32], Failed> {
+    let bytes = call.arg(index)?.try_into();
+    bytes.map_err(|_| Failed::with("not 32 bytes"))
 }
 
 /// The node an argument names, `partition:number`, as nodes print.
@@ -721,6 +727,29 @@ impl Procedures for Guest {
                     .close(&mut call.update(), &key)
                     .map(|()| Vec::new())
                     .or_else(faulted)
+            }
+            // Gives the word that the key the third argument holds speaks for
+            // the person the second holds to the space the first names,
+            // until as many milliseconds from now as the fourth says: its id.
+            "give" => {
+                let lasts = call.text(3)?.parse().unwrap_or(0);
+                let until = call.query().now().saturating_add(lasts);
+                let word = Word {
+                    audience: call.text(0)?,
+                    person: number(&call, 1)?,
+                    key: call.arg(2)?.to_vec(),
+                    until: Duration::from_millis(until),
+                };
+                match word.give(&mut call.update()) {
+                    Ok(id) => Ok(id.as_bytes().to_vec()),
+                    Err(refused) => Ok(format!("{refused:?}").into_bytes()),
+                }
+            }
+            // Takes back the word whose id the first argument holds.
+            "withdraw" => {
+                let id = WordId::new(number(&call, 0)?);
+                let stood = id.withdraw(&mut call.update());
+                Ok(format!("{stood:?}").into_bytes())
             }
             // The shard's clock.
             "now" => Ok(call.query().now().to_string().into_bytes()),

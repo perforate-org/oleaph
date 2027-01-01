@@ -41,7 +41,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::Algorithm;
 use crate::derived::Derived;
-use crate::scheme::attempt::{Attempt, Maker};
+use crate::key::scheme::attempt::{Attempt, Maker};
 
 use self::recent::{Name, Recent};
 
@@ -657,7 +657,7 @@ mod tests {
         REMEMBERED, Swift, remembered, representative,
     };
     use crate::Algorithm;
-    use crate::scheme::attempt::{Attempt, Hedge};
+    use crate::key::scheme::attempt::{Attempt, Hedge};
     use zeroize::Zeroize as _;
 
     #[test]

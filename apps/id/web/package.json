@@ -1,0 +1,24 @@
+{
+  "name": "@oleaph/id-web",
+  "version": "0.0.0",
+  "description": "The pages of Oleaph ID: the window that signs people in, and the one where they see their account",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "rolldown src/main.ts --file dist/id.js --minify --no-codeSplitting",
+    "test": "node --test test/*.test.ts",
+    "test:browser": "node --test test/*.browser.ts"
+  },
+  "dependencies": {
+    "@oleaph/signer": "file:../../../crates/access/http/js",
+    "uqr": "^0.1.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "playwright-core": "1.66.1",
+    "rolldown": "1.5.1",
+    "typescript": "^7"
+  }
+}

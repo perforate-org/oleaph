@@ -5,6 +5,15 @@
   "principal": "jsa33-ecayj-mx7hi-po2y5-rck6i-gpimm-46h2b-bzxim-tliua-fjuz4-cqe",
   "delegation": { "expiration": "1798086400000000000", "challenge": "5b4aa7e16297bd2ee7973fd1ccb301c96ed778a90156fdf5df3f0c91956bcaf8" },
   "voucher": { "secret": "8PHy8_T19vf4-fr7_P3-_wABAgMEBQYHCAkKCwwNDg8", "id": "4bb4138571737ebfd5119142385169476408f73992902aa122ac189d38f6e643" },
+  "word": {
+    "issuer": "7/id",
+    "audience": "1+2a01",
+    "person": 7,
+    "until": 1798086400000,
+    "principal": "27lp5-7w5sa-mbjs7-vbxbf-mwusk-yx5mf-ve2ds-ucwxz-e7ft3-t6lhb-oqg",
+    "chain": "632d9dd7cd7ac4d841a9a516c30387248c25468981332c7027fc78743d7d6bf2",
+    "left": "85a0b27f38982bdbe7a9ea9b01585705a16fa96785dc27179940fbce39c4f610"
+  },
   "request": {
     "method": "POST",
     "host": "app.example:8080",
@@ -18,7 +27,7 @@
   },
   "sent": {
     "oleaph-chain": "a9132ed77e012cbff4199d56df6c058ccf11499b0663715d47f56128a5e73b74",
-    "oleaph-signature": "4c737a04df24fdf2f037dcedb37018c89bc52a76e6ed933a7f1571695a1f62e9",
+    "oleaph-signature": "493c81d1fc58f09c38cd9ee82d6c4c45655e6a4c6cf705d1209d57b04e1e828f",
     "oleaph-headers": "accept, content-type, idempotency-key"
   },
   "socket": {
@@ -28,11 +37,11 @@
     "close": [1000, "bye"],
     "id": "jsa33-ecayj-mx7hi-po2y5-rck6i-gpimm-46h2b-bzxim-tliua-fjuz4-cqe.0f0e0d0c0b0a09080706050403020100",
     "frames": [
-      "e3696186f733dff4f4d1ad97d5c43be147eb1704f265ffa0fed2f788930b86f9",
-      "f9703780deac6b94616e93d5b5a9582928a85e24b829f9afdd5099de91d7cd84",
-      "5e03b70b1a48d45ad73809bcfcd8dae15bb70ac1a1a3c6703dbdbc3880b1c600",
-      "a47b5d77d5a33fa841528c1015a45d1e4b42ddb18b9b3057fbdab0e9cce0e6c3",
-      "cc11d8e8eb5c3c5143b3db22cec30b47196f3b42568b9c0d25a39f46ba7cf68c"
+      "d551b05abd019947d7bcfe5dd5fc90de4bbb53f47794eb229d5b796c0ac397ff",
+      "b1bf04af941a8dea81e2415ab4fdf911c2afe950dd8014a85c1e161fc4014704",
+      "2aec6937bd101a6505da46948569b40dbd8bf8e8c447d55ce6c46de44cd0ba95",
+      "b4262aa665dc86561b4959fc5d735f16c4a60080db5aaf4257b7982aee581b44",
+      "9d8a1ec8d2716d3ecc5f533af46bd887c824e3bec6f8480a04e1280d7defa94e"
     ]
   }
 }

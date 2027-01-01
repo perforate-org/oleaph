@@ -104,7 +104,7 @@ impl Daemons {
 
     /// Appends `count u32 | (name | principal)*`, in name order, both length
     /// prefixed.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+    pub(in crate::command::install) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         let count = u32::try_from(self.0.len()).map_err(|_| Error::BatchTooLarge)?;
         out.extend_from_slice(&count.to_le_bytes());
         for (name, principal) in &self.0 {
@@ -115,7 +115,9 @@ impl Daemons {
     }
 
     /// Reads what [`Daemons::encode`] wrote off the front of `reader`.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::command::install) fn decode(
+        reader: &mut Reader<'_>,
+    ) -> Result<Self, DecodeError> {
         let mut daemons = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
             let name = DaemonName::decode(reader)?;

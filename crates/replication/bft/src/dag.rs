@@ -48,8 +48,8 @@ pub use self::core::{
 pub use self::decide::{Decider, Decision};
 pub use self::ledger::{Base, Ledger, Scores, Shelf, Subdag, Turns, stamp};
 pub use self::member::{
-    Applying, Attesting, Consent, Course, Done, Foreseen, Handout, Holding, Host, Keyring, Member,
-    OWN_TURNS, Parting, Ran, Replica, Restart, Settling, Told, Track, Txn, Voter,
+    Applying, Attesting, Consent, Course, Done, Foreseen, Handout, Hears, Holding, Host, Keyring,
+    Member, OWN_TURNS, Parting, Ran, Replica, Restart, Settling, Told, Track, Txn, Voter,
 };
 pub use self::past::{Lineage, Passed, Recollection, Replay, Rewind, Stretch, Trailed, Unfounded};
 pub use self::picture::{Inventory, Picture};

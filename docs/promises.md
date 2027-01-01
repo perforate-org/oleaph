@@ -440,7 +440,7 @@ below are covered so far.
 | Every machine that runs the daemon signs as the same one | Test: [`a_daemon_signs_as_the_same_one_forever`](../crates/access/lenticel/src/secret.rs) |
 | Calls run once here too, and the app sees the daemon by its name. | Test: [`a_daemon_calls_once_where_its_principal_is_let_in`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
 | Until the daemon is let in, the app's space refuses its calls. | Test: [`no_one_else_calls_as_a_daemon`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
-| replaces the whole list, of 64 at most | Test: [`a_space_lets_in_so_many`](../crates/storage/src/command/install/daemons.rs) |
+| replaces the whole list, of 64 at most | Test: [`a_space_lets_in_so_many`](../crates/storage/src/command/install/parties/daemons.rs) |
 | What the program stored with `--redis` and the calls it made to apps are not repeated, and the app gets one answer. | **Nothing yet.** The tests check this for chat messages, whose turns run as those of requests do, and a trial that is run by hand kills the machines during requests. |
 | the app gets one answer | Test: [`a_mail_answered_unnoticed_is_forgotten_too`](../crates/access/lenticel/tests/plot/courier.rs) |
 | Requests come one at a time, those of one shard in the order the app sent them. | Test: [`many_mails_come_in_order_and_while_answers_are_lost`](../crates/access/lenticel/tests/plot/courier.rs) |

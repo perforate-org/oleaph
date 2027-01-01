@@ -49,7 +49,6 @@
 
 mod algorithm;
 mod delegation;
-mod der;
 mod derived;
 #[cfg(feature = "ic")]
 pub mod ic;
@@ -57,14 +56,14 @@ mod key;
 pub mod merkle;
 mod principal;
 mod resistant;
-mod scheme;
 mod secret;
 
 pub use algorithm::{Algorithm, Resistance};
 #[cfg(feature = "ic")]
 pub use delegation::CanisterRoot;
 pub use delegation::{
-    Assertion, Broken, Callers, Chain, Delegation, PasskeyRoot, Root, SignedDelegation, Trust,
+    Assertion, Broken, Callers, Chain, Delegation, Ending, PasskeyRoot, Root, Said,
+    SignedDelegation, Trust, Word,
 };
 pub use derived::Derived;
 pub use key::{

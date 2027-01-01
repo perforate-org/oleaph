@@ -1,6 +1,6 @@
 //! Calls over HTTP of apps that a committee keeps.
 
-use super::{GUEST, WEB_GUEST, committee_of_one, http, http_signed, on_ledger, took};
+use super::super::{GUEST, WEB_GUEST, committee_of_one, http, http_signed, on_ledger, took};
 
 /// The committee's members check the request themselves: neither the node
 /// that took it in nor its key is who the app is told called.

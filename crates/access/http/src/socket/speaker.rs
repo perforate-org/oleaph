@@ -16,14 +16,16 @@ use std::io;
 use hyper::Method;
 use hyper::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_crypto::{Chain, Signature, Trust};
+use oleaph_crypto::{Chain, Signature};
+use oleaph_shard::SpaceId;
 use oleaph_storage::{
     CONNECTION_ID, CONNECTION_MESSAGE, Deadline, Header, RequestHead, Said, SignedRequest,
     connection_of,
 };
 
 use super::events::{EVENTS, Event, decode, encode};
-use crate::signed::{Forged, Signer, Signing};
+use crate::Apps;
+use crate::signed::{Forged, Proven, Signer, Signing};
 
 /// The subprotocol a client asks for whose frames it signs.
 ///
@@ -181,12 +183,12 @@ impl From<DecodeError> for Unheard {
 }
 
 impl Speaker {
-    /// Who opens a connection to `line` with `frame`, its first, at the
-    /// moment and with the trust of `checking`, and what the handler is told.
-    pub(super) fn opening(
+    /// Who opens a connection to `line` with `frame`, its first, to
+    /// an app of the space that `to` names, and what the handler is told.
+    pub(super) async fn opening(
         line: Line,
         frame: &[u8],
-        checking: (Deadline, &Trust),
+        to: (&impl Apps, SpaceId),
     ) -> Result<(Self, Told), Unheard> {
         let mut reader = Reader::new(frame);
         let nonce = reader.take(size_of::<u128>())?;
@@ -200,16 +202,18 @@ impl Speaker {
         };
         let signed = signature(&mut reader)?;
         reader.finish()?;
-        let told = speaker.told((Event::Open, encode(&[Event::Open])), signed, checking)?;
+        let told = speaker
+            .told((Event::Open, encode(&[Event::Open])), signed, to)
+            .await?;
         Ok((speaker, told))
     }
 
     /// What `frame`, the next of the connection, tells the handler, as
     /// [`Speaker::opening`].
-    pub(super) fn hear(
+    pub(super) async fn hear(
         &mut self,
         frame: &[u8],
-        checking: (Deadline, &Trust),
+        to: (&impl Apps, SpaceId),
     ) -> Result<Told, Unheard> {
         let mut reader = Reader::new(frame);
         let signed = signature(&mut reader)?;
@@ -220,20 +224,23 @@ impl Speaker {
         else {
             return Err(Unheard::Malformed);
         };
-        self.told((event, body), signed, checking)
+        self.told((event, body), signed, to).await
     }
 
     /// `event`, whose `body` the caller signed with `signature`, if it did.
-    fn told(
+    async fn told(
         &mut self,
         (event, body): (Event, Vec<u8>),
         (expiry, signature): (Deadline, Signature),
-        checking: (Deadline, &Trust),
+        to: (&impl Apps, SpaceId),
     ) -> Result<Told, Unheard> {
         let number = self.next;
         let head = head(&self.line, (&self.id, number), expiry);
         let request = SignedRequest::new(head, self.chain.clone(), signature);
-        let signing = Signing::checked(request, &body, checking)?;
+        let (apps, space) = to;
+        let checking = (Deadline::of(apps.now()), apps.trust());
+        let proven = Proven::checked(request, &body, checking)?;
+        let signing = proven.on(apps, space).await?;
         self.next = number.saturating_add(1);
         Ok(Told {
             event,

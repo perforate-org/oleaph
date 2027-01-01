@@ -8,10 +8,11 @@
 )]
 
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
-use oleaph_crypto::{Algorithm, Assertion, Chain, Delegation, Principal, SigningKey};
+use oleaph_codec::Reader;
+use oleaph_crypto::{Algorithm, Assertion, Chain, Delegation, Principal, Root, SigningKey};
 use oleaph_http::{Signer, Speaking};
 use oleaph_objects::Secret;
-use oleaph_storage::{Deadline, Said, connection_of};
+use oleaph_storage::{Deadline, Said, SignInApp, Whereabouts, connection_of};
 use serde_json::{Value as Json, json};
 use sha2::{Digest as _, Sha256};
 
@@ -58,6 +59,33 @@ fn a_key_names_its_caller_and_a_passkey_lets_it_speak() {
     let until = text(&delegated["expiration"]).parse().unwrap();
     let challenge = Assertion::challenge(&Delegation::new(public, until));
     assert_eq!(hex(&challenge), delegated["challenge"]);
+}
+
+#[test]
+fn the_word_of_an_app_lets_a_key_speak_until_it_signs_out() {
+    let signed = signed();
+    let (key, _) = key(&signed);
+    let given = &signed["word"];
+    let issuer: SignInApp = text(&given["issuer"]).parse().unwrap();
+    let audience: Whereabouts = text(&given["audience"]).parse().unwrap();
+    let person = [u8::try_from(given["person"].as_u64().unwrap()).unwrap(); 32];
+    let until = Deadline::from_millis(given["until"].as_u64().unwrap());
+    let speaks = Delegation::new(key.verifying_key(), until.nanos());
+    let said = oleaph_crypto::Said::new(audience.bytes().unwrap(), person, speaks);
+    let word = said.by(issuer.bytes().unwrap());
+    let mut left = Vec::new();
+    word.encode(&mut left).unwrap();
+    key.sign(&word.farewell()).encode(&mut left).unwrap();
+    let mut chain = Vec::new();
+    Chain::from_root(Root::Word(Box::new(word)), Vec::new())
+        .encode(&mut chain)
+        .unwrap();
+    let chain_of = Chain::decode(&mut Reader::new(&chain)).unwrap();
+    let told = json!([chain_of.sender().to_string(), digest(&chain), digest(&left)]);
+    assert_eq!(
+        told,
+        json!([given["principal"], given["chain"], given["left"]])
+    );
 }
 
 #[test]
