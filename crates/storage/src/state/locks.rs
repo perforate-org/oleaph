@@ -617,7 +617,7 @@ mod tests {
     use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::command::hand::Passage;
     use crate::command::two_phase::{Decided, Prepare};
-    use crate::draft::Draft;
+    use crate::db::draft::Draft;
     use crate::span::{End, SpaceId, Span};
     use crate::version::Version;
 

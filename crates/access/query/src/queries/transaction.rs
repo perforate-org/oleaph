@@ -8,8 +8,8 @@ use oleaph_client::Error::Contended;
 use oleaph_client::{Across, Basis, Shards, Tries};
 use oleaph_gql::{
     Answer, Answered, Catalog, Changes, Defining, Definition, Derived, Draft, Edit, Explained,
-    Graph, IndexChange, Likened, Mark, Name, Occasion, Parsed, Permission, Permitting, Refused,
-    Sequence, Shape, Text, Timed, Timing, USER, Unfit, Unplaced, Value, Verb, Written,
+    Graph, IndexChange, Likened, Mark, Name, Notice, Occasion, Parsed, Permission, Permitting,
+    Refused, Sequence, Shape, Text, Timed, Timing, USER, Unfit, Unplaced, Value, Verb, Written,
 };
 use oleaph_grants::Grants;
 use oleaph_shard::SpaceId;
@@ -190,7 +190,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             }
             fitted => fitted?,
         };
-        self.access.allow(space, &edits)?;
+        self.access.allow(&edits)?;
         hand.rely(&self.basis, &edits);
         let graph = self.access.numbering(&self.basis);
         let mut draft = match so_far {
@@ -428,7 +428,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             }
             edits => edits?,
         };
-        self.access.allow(self.basis.space(), &edits)?;
+        self.access.allow(&edits)?;
         let graph = own.counting(self.access.numbering(&self.basis), counts);
         let latest = own.latest();
         let failed = |broken| own.told(broken);
@@ -629,6 +629,18 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     pub fn rely(&self, key: &[u8]) -> Result<(), Unanswered> {
         self.basis.rely(key).map_err(Broken::Unread)?;
         Ok(())
+    }
+
+    /// Has the committee of the space, if [that does](super::Voice), tell
+    /// `notices` once its changes are made, and nothing that it was to tell
+    /// before.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered`], when they are too many.
+    pub fn tell(&self, notices: Vec<Notice>) -> Result<(), Unanswered> {
+        let told = self.access.have_told(&self.basis, notices);
+        Ok(told.map_err(Broken::Unread)?)
     }
 
     /// Where it is now, to go [back](Self::back) to.

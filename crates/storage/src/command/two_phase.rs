@@ -1393,7 +1393,7 @@ mod whole {
     use crate::across::{Deadline, Primary, TxnId};
     use crate::command::Command;
     use crate::command::install::{Install, Writers};
-    use crate::draft::Draft;
+    use crate::db::draft::Draft;
     use crate::outcome::{Abort, Outcome};
     use crate::span::{End, SpaceId, Span, Spans};
     use crate::state::{KvState, Sure as _};
