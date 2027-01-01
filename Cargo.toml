@@ -155,9 +155,9 @@ glev-decide = { git = "https://github.com/perforate-org/glev", rev = "21711a79dd
 glev-judge = { git = "https://github.com/perforate-org/glev", rev = "21711a79dddeba3badcab1c96212bbcbb2d69c39" }
 # concorde's immutable inverted-index segments, searched with BM25, and its
 # highlights.
-concorde-highlight = { git = "https://github.com/perforate-org/concorde", rev = "505116eb961cbc83e5f239a3a3440789ffb6c42d" }
-concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "505116eb961cbc83e5f239a3a3440789ffb6c42d" }
-concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "505116eb961cbc83e5f239a3a3440789ffb6c42d" }
+concorde-highlight = { git = "https://github.com/perforate-org/concorde", rev = "50145197faa3da03d0e161e8fabb285c3dd7a4ff" }
+concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "50145197faa3da03d0e161e8fabb285c3dd7a4ff" }
+concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "50145197faa3da03d0e161e8fabb285c3dd7a4ff" }
 # sextant's distance kernels, the same on every target.
 # GQL's syntax, planner and value-level evaluation (crates/access/gql).
 # Their default features need a nightly compiler for a 128-bit float. `cypher`

@@ -12,7 +12,6 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::mem;
-use std::ops::Bound;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -21,12 +20,11 @@ use oleaph_cft::{
     Sprout, Stage, Term,
 };
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_feed::{Acts, Age, Done, History, Recorder};
+use oleaph_feed::{Acts, Age, Done, Followed, Followers, Following, History, Recorder};
 use oleaph_graph::Swap;
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{
-    Abort, AnyMedium, Command, Deadline, Notes as _, Outcome, Restrata, Room, Span, Spans, Version,
-    group,
+    Abort, AnyMedium, Command, Deadline, Notes as _, Outcome, Restrata, Room, Spans, Version,
 };
 use oleaph_wal::{Flusher, disk};
 use oleaph_watches::{Noting, Watches};
@@ -41,8 +39,6 @@ use crate::snapshot::staging::Staging;
 use crate::snapshot::{Drafted, Pieces, SnapshotDir};
 use crate::types::{NodeId, Peer};
 
-use self::feed::Feeds;
-pub use self::feed::{Followed, Following, Looked};
 pub(crate) use self::gates::{Gates, Passage};
 use self::herald::Announcing;
 pub use self::herald::Herald;
@@ -54,7 +50,6 @@ use self::steps::Steps;
 use super::order::Logged;
 use super::pledge::Pledge;
 
-mod feed;
 mod gates;
 pub(crate) mod herald;
 mod imprint;
@@ -105,10 +100,6 @@ pub(crate) enum Birth {
 const UNFOUNDED: u8 = 0;
 const FOUNDED: u8 = 1;
 const SPLIT: u8 = 2;
-
-/// How many slots, and how many keys, one look for [`Following::Words`] goes
-/// through: no command applies meanwhile.
-const AT_ONCE: usize = 1024;
 
 impl Held {
     /// The first state of a shard whose log starts after `index`, with the
@@ -232,7 +223,7 @@ struct Inner {
     /// taken and stored outside the state's lock, so this has its own.
     snapshots: Arc<Mutex<Stored>>,
     /// The keys it changed, while something follows them.
-    feeds: Feeds,
+    followers: Followers,
     /// What it watches for the nodes that keep answers up to date.
     watches: Arc<Watches>,
     /// What each version changed, while its space has that kept.
@@ -464,7 +455,7 @@ impl ShardMachine {
             home,
             nursery,
             snapshots,
-            feeds: Feeds::default(),
+            followers: Followers::default(),
             watches: Arc::default(),
             recorder,
             steps: Steps::default(),
@@ -531,10 +522,10 @@ impl ShardMachine {
         follow: impl FnOnce(&ShardStateOn<AnyMedium>, Followed) -> R,
     ) -> R {
         let mut inner = self.0.write();
-        let Inner { state, feeds, .. } = &mut *inner;
-        let followed = feeds
-            .of(following)
-            .take(|handed| keys_in(state, handed, following).ok());
+        let Inner {
+            state, followers, ..
+        } = &mut *inner;
+        let followed = followers.take(following, state);
         let took = follow(state, followed);
         drop(inner);
         took
@@ -557,16 +548,10 @@ impl ShardMachine {
         })
     }
 
-    /// Some of the keys of [`Following::Words`] in `span` that the state has as
-    /// this replica applied it.
-    pub(crate) fn words_in(&self, span: &Span) -> Result<Looked> {
-        words_in(&self.0.read().state, span, AT_ONCE)
-    }
-
     /// Stops keeping the keys of `following` it changes, until something
     /// follows them again.
     pub(crate) fn unfollow(&self, following: Following) {
-        self.0.write().feeds.of(following).stop();
+        self.0.write().followers.stop(following);
     }
 
     /// Runs `read` against the state as this replica has applied it, and
@@ -772,55 +757,6 @@ impl ShardMachine {
     }
 }
 
-/// The keys of `following` in `spans` with a value in `state`, whether or not
-/// its shard holds them.
-fn keys_in(
-    state: &ShardStateOn<AnyMedium>,
-    spans: &Spans,
-    following: Following,
-) -> Result<Vec<Vec<u8>>> {
-    let mut keys = Vec::new();
-    for span in spans.iter() {
-        match following {
-            Following::Words => keys.extend(words_in(state, &span, usize::MAX)?.keys),
-            Following::Keys => {
-                let (start, end) = (Bound::Included(span.start()), span.end().bound());
-                for entry in state.kv().range(start, end) {
-                    keys.push(entry.map_err(Error::Medium)?.0.into_owned());
-                }
-            }
-        }
-    }
-    Ok(keys)
-}
-
-/// The keys of [`Following::Words`] in `span` with a value in `state`, as far
-/// as it gets with a look at `most` partitions and as many keys.
-fn words_in(state: &ShardStateOn<AnyMedium>, span: &Span, most: usize) -> Result<Looked> {
-    let toward = |key: &[u8]| group::toward_words(key).filter(|from| span.end().is_after(from));
-    let mut keys = Vec::new();
-    let mut next = toward(span.start());
-    for _ in 0..most {
-        let Some(from) = next.take() else { break };
-        let range = state.kv().range(Bound::Included(&from), span.end().bound());
-        for entry in range {
-            let key = entry.map_err(Error::Medium)?.0.into_owned();
-            if keys.len() >= most {
-                return Ok(Looked {
-                    keys,
-                    next: toward(&key),
-                });
-            }
-            if !group::tells_words(&key) {
-                next = toward(&key);
-                break;
-            }
-            keys.push(key);
-        }
-    }
-    Ok(Looked { keys, next })
-}
-
 /// Whether a checkpoint is as new as a stored image: always, as a
 /// replica that takes a checkpoint removes its stored image after, and
 /// one that keeps its keys in pages stores no image.
@@ -906,12 +842,12 @@ impl Inner {
         let age = self.age();
         self.recorder.get_mut().ready(&self.state, age)?;
         let mut acts = Acts::of(&self.state);
-        let (feeds, announcing) = (&mut self.feeds, &mut self.announcing);
+        let (followers, announcing) = (&mut self.followers, &mut self.announcing);
         let steps = &mut self.steps;
         let applied = self
             .state
             .apply_noting(version, moment, command, |noted| {
-                feeds.noted(noted);
+                followers.noted(noted);
                 announcing.noted(noted);
                 steps.noted(noted);
                 if let Some(acts) = &mut acts {
@@ -934,7 +870,7 @@ impl Inner {
 
     /// Has whoever follows the changes start over: the state is replaced.
     fn lose(&mut self) {
-        self.feeds.lose();
+        self.followers.lose();
         self.watches.lose();
     }
 

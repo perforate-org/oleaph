@@ -14,6 +14,8 @@
 //!   it from the new shard alone, and [shows](answered) whether it had it
 //!   by then. Nobody is led to the new shard before.
 //! - One that was coming goes on to the new shard.
+//! - One that was being brought [back](super::recalling), from or to there, is
+//!   not any more: its owner may ask for it again.
 //! - What the new shard has of a space that left, or was erased, since the moment
 //!   is erased there: by what is found as the space is led on, or by whoever
 //!   finds it [later](clear).
@@ -23,13 +25,13 @@
 use oleaph_bft::{Errand, Move, Proofs, Residence, Tenant};
 use oleaph_codec::DecodeError;
 use oleaph_shard::ShardId;
-use oleaph_storage::{FieldedState, WriteBatch};
+use oleaph_storage::{Deadline, FieldedState, WriteBatch};
 
 use super::entry::{Asking, Giver, Listed, Moving, Phase};
 use super::founding::{self, Stage};
 use super::heirs::{self, Heir, gone, settled};
 use super::load::{Asked, Load, asking, errand, unasking};
-use super::{SHARED, Unlistable, numbered, removing, standings};
+use super::{SHARED, Unlistable, bygone, numbered, recalling, removing, standings};
 
 /// Has the shard go on in place of `shard` that the committee of the directory
 /// said does, if `proofs` show that it runs.
@@ -69,7 +71,7 @@ pub(super) fn replace(
     } else {
         batch
     };
-    Ok(standings::forget(kv, batch, shard)?
+    Ok(standings::forget(kv, batch, shard, proofs.now())?
         .delete(numbered(SHARED, shard.get()))
         .put(numbered(SHARED, to.get()), load.from(ran).to_bytes())
         .put(heirs::key(shard), heir.to_bytes()))
@@ -109,6 +111,8 @@ struct Adoption<'a> {
     heir: Heir,
     load: Load,
     has: Has,
+    /// From when on the heir held it, if it landed there as it was to.
+    landed: Option<Deadline>,
 }
 
 /// Leads `tenant` on from a shard in place of which another goes on, if `proofs`
@@ -121,6 +125,10 @@ pub(super) fn adopt(
     let entry = Listed::of(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
     let (from, heir) = gone(kv, &entry)?.ok_or(Unlistable::Ahead(tenant))?;
     let shown = Residence::shown(proofs, heir.shard(), tenant);
+    let moving = entry.on_its_way();
+    let landed = moving.and_then(|moving| {
+        Residence::shown_landed(proofs, (heir.shard(), moving.number()), tenant)
+    });
     let adoption = Adoption {
         kv,
         tenant,
@@ -128,15 +136,27 @@ pub(super) fn adopt(
         heir,
         load: Load::holding(kv, heir.shard())?,
         has: shown.map_err(|_| Unlistable::Ahead(tenant))?.into(),
+        landed,
     };
     if let Some((_, place)) = entry.copy().filter(|(shard, _)| *shard == from) {
         return adoption.copy(entry, place);
     }
+    if let Phase::Recalling(recalling) = entry.phase()
+        && recalling.to() == from
+    {
+        let (_, place) = recalling.asked();
+        let kept = adoption.copy(entry.in_phase(Phase::Open), place)?;
+        return bygone::unlisted(kv, kept, (from, place));
+    }
     let (entry, spent) = entry.unspent(from);
     let batch = unasking(WriteBatch::new(), &spent);
-    match entry.on_its_way() {
+    match moving {
         Some(moving) if moving.to() == from => adoption.coming(batch, entry, moving),
-        _ => adoption.staying(batch, entry),
+        _ => {
+            let batch = bygone::left(kv, batch, (tenant, from), proofs.now())?;
+            let (batch, entry) = recalling::dropped(kv, batch, (tenant, entry))?;
+            adoption.staying(batch, entry)
+        }
     }
 }
 
@@ -172,7 +192,11 @@ impl Adoption<'_> {
             return Ok(true);
         }
         let errand = self.errand(entry.opened())?;
-        Ok(matches!(errand, Errand::Expect(_, by) if self.has == Has::Here(by.number())))
+        Ok(matches!(
+            errand,
+            Errand::Expect(_, by) | Errand::Recall(_, by, _)
+                if self.has == Has::Here(by.number())
+        ))
     }
 
     /// `batch`, in which the shard that goes on is asked `errand` in place of the one
@@ -224,12 +248,14 @@ impl Adoption<'_> {
         let (batch, place) = if [Has::Here(number), Has::Awaits(by)].contains(&self.has) {
             self.keeping(batch, expected)?
         } else {
-            let expect = Errand::Expect(self.tenant, by);
+            let expect = expecting(self.errand(expected)?, by);
             (self.anew(batch, (expected, &expect))?, self.load.asked())
         };
         let moving = moving.on_to(self.heir.shard(), place);
-        if self.has == Has::Here(number) {
-            return entry.land(self.kv, batch, (self.tenant, moving), Phase::Open);
+        if let Some(landed) = self.landed {
+            let batch = bygone::unlisted(self.kv, batch, (self.from, expected))?;
+            let moved = (self.tenant, moving);
+            return entry.land(self.kv, batch, moved, (Phase::Open, landed));
         }
         let (batch, entry) = match entry.phase() {
             Phase::Asking(asking) => {
@@ -240,9 +266,11 @@ impl Adoption<'_> {
             _ if heirs::of(self.kv, entry.shard())?.is_some() => {
                 (batch, entry.in_phase(Phase::Moving(moving)))
             }
-            Phase::Moving(_) | Phase::Open | Phase::Erasing(_) | Phase::Lost => {
-                self.redirected(batch, entry, moving)?
-            }
+            Phase::Moving(_)
+            | Phase::Open
+            | Phase::Recalling(_)
+            | Phase::Erasing(_)
+            | Phase::Lost => self.redirected(batch, entry, moving)?,
         };
         entry.list(batch, self.tenant)
     }
@@ -298,7 +326,7 @@ impl Adoption<'_> {
                 let (batch, place) = self.keeping(batch, opened)?;
                 (batch, entry.on((self.heir.shard(), place)))
             }
-            Phase::Open | Phase::Lost => {
+            Phase::Open | Phase::Recalling(_) | Phase::Lost => {
                 let first = self.errand(opened)?;
                 let is_anew = !is_now && matches!(first, Errand::Open(..));
                 let (errand, phase) = if is_anew {
@@ -332,7 +360,9 @@ impl Adoption<'_> {
         let to = moving.to();
         let taker = Load::holding(self.kv, to)?.less();
         let by = Move::new(moving.number(), self.heir.shard());
-        let batch = taker.ask(batch, to, &Errand::Expect(self.tenant, by))?;
+        let expect = errand(self.kv, (to, moving.expected()))?;
+        let expect = expect.ok_or(Unlistable::Unreadable(DecodeError::Invalid))?;
+        let batch = taker.ask(batch, to, &expecting(expect, by))?;
         let entry = entry
             .on((self.heir.shard(), place))
             .spending((to, moving.expected()));
@@ -342,6 +372,16 @@ impl Adoption<'_> {
         entry
             .in_phase(Phase::Asking(asking))
             .list(batch, self.tenant)
+    }
+}
+
+/// What has a shard expect a space by the move `by`, in place of `errand`, which had
+/// it do so of another giver or taker: as it was, if that did.
+fn expecting(errand: Errand, by: Move) -> Errand {
+    if let Errand::Recall(tenant, _, bygone) = errand {
+        Errand::Recall(tenant, by, bygone)
+    } else {
+        Errand::Expect(errand.tenant(), by)
     }
 }
 
@@ -358,13 +398,17 @@ pub(super) fn answered(
     let unproved = || Unlistable::Unproved(tenant);
     let shown = Residence::shown(proofs, to, tenant).map_err(|_| unproved())?;
     let has = Has::from(shown);
-    let is_here = has == Has::Here(number);
-    if !is_here && has != Has::Awaits(Move::new(number, giver)) {
+    let landed = Residence::shown_landed(proofs, (to, number), tenant);
+    if landed.is_none() && has != Has::Awaits(Move::new(number, giver)) {
         return Err(unproved());
     }
-    if is_here || asking.giver() == Giver::Lacks {
-        let phase = if is_here { Phase::Open } else { Phase::Lost };
-        return entry.land(kv, WriteBatch::new(), (tenant, moving), phase);
+    let ends = match (landed, asking.giver()) {
+        (Some(since), _) => Some((Phase::Open, since)),
+        (None, Giver::Lacks) => Some((Phase::Lost, proofs.now())),
+        (None, Giver::Has) => None,
+    };
+    if let Some(end) = ends {
+        return entry.land(kv, WriteBatch::new(), (tenant, moving), end);
     }
     let load = Load::holding(kv, giver)?;
     let give = Errand::Give(tenant, Move::new(number, to));

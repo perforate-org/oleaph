@@ -14,11 +14,13 @@ use std::time::Duration;
 
 use oleaph_client::{Reach, Reply, Request, Sharing};
 use oleaph_codec::DecodeError;
-use oleaph_consensus::{Duty, Replicated as _};
+use oleaph_consensus::{Duty, Replicated};
 use oleaph_crypto::{NodeSecret, ResistantKey, VerifyingKey};
+use oleaph_feed::Followable;
 use oleaph_meta::{Answer, Call, Meta, Placement};
 use oleaph_raft::{Backup, Message, NodeId, Peer, Refusal, Response, Said};
 use oleaph_shard::{ShardId, SpaceId};
+use oleaph_storage::{Deadline, Unsettled};
 use quinn::crypto::rustls::QuicServerConfig;
 use tokio::task::JoinSet;
 
@@ -968,7 +970,7 @@ async fn searched(shard: ShardId, search: oleaph_client::Search, serving: &Servi
     ) else {
         return Reply::NoReplica;
     };
-    let held = oleaph_consensus::Replicated::shard(replica.as_ref());
+    let held = Replicated::shard(replica.as_ref());
     match tokio::task::spawn_blocking(move || searching.search(shard, &search)).await {
         Ok(Ok(hits)) => Reply::Found(held, hits),
         Ok(Err(Unsearched::Unindexed)) => Reply::NoReplica,
@@ -978,21 +980,62 @@ async fn searched(shard: ShardId, search: oleaph_client::Search, serving: &Servi
 }
 
 /// The answer to [`oleaph_client::Call::Words`] on `shard`, which this node
-/// leads, off the runtime's threads: it may read many texts.
+/// leads, or of whose committee it is.
 async fn worded(shard: ShardId, wording: oleaph_client::Wording, serving: &Serving) -> Reply {
-    let (Some(replica), Some(scoring)) =
-        (serving.inbox.replica(shard), serving.scoring.get().cloned())
-    else {
+    let Some(scoring) = serving.scoring.get() else {
         return Reply::NoReplica;
     };
+    if let Some(replica) = serving.inbox.replica(shard) {
+        return scored(replica, scoring, wording).await;
+    }
+    // A member that is behind leaves it to the others, as with any other call.
+    #[cfg(feature = "bft")]
+    if let Some(replica) = serving.committees.current(shard) {
+        return scored(replica, scoring, wording).await;
+    }
+    Reply::NoReplica
+}
+
+/// What `scoring` tells to `wording` of what `replica` holds.
+///
+/// When only the shard's clock is short of the moment, the replica pledges that
+/// nothing more commits by then, and is asked again.
+async fn scored<R: Replicated + Followable + 'static>(
+    replica: Arc<R>,
+    scoring: &Arc<dyn Scoring>,
+    wording: oleaph_client::Wording,
+) -> Reply {
     // It leads, and has applied every write that ended before.
     if let Err(error) = replica.read(|_| ()).await {
         return error.into();
     }
-    let score = move || match scoring.score(&replica, &wording) {
+    let wording = Arc::new(wording);
+    let reply = score(&replica, scoring, &wording, Deadline::ZERO).await;
+    if !matches!(reply, Reply::Unsettled(Unsettled::Open { .. })) {
+        return reply;
+    }
+    match replica.pledge(wording.moment()).await {
+        Ok(pledged) => score(&replica, scoring, &wording, pledged).await,
+        Err(error) => error.into(),
+    }
+}
+
+/// What `scoring` tells to `wording` of what `replica` holds, where nothing more
+/// commits by `pledged`. It runs off the runtime's threads, as it may read many
+/// texts.
+async fn score<R: Followable + 'static>(
+    replica: &Arc<R>,
+    scoring: &Arc<dyn Scoring>,
+    wording: &Arc<oleaph_client::Wording>,
+    pledged: Deadline,
+) -> Reply {
+    let (replica, scoring) = (Arc::clone(replica), Arc::clone(scoring));
+    let wording = Arc::clone(wording);
+    let score = move || match scoring.score(replica.as_ref(), &wording, pledged) {
         Ok(Told::Fits(fits)) => Reply::Worded(Some(fits)),
         Ok(Told::Unread) => Reply::Worded(None),
         Ok(Told::Elsewhere(held)) => Reply::Misrouted(held),
+        Ok(Told::Unsettled { why, held }) => oleaph_client::unsettled(why, held),
         Err(why) => Reply::Failed(why),
     };
     let scored = tokio::task::spawn_blocking(score).await;
@@ -1028,11 +1071,11 @@ async fn kept(space: SpaceId, serving: &Serving, sharing: Sharing) -> Reply {
 /// The space of `shard`, if this node holds a replica of it.
 fn space(shard: ShardId, serving: &Serving) -> Option<SpaceId> {
     if let Some(replica) = serving.inbox.replica(shard) {
-        return Some(oleaph_consensus::Replicated::shard(replica.as_ref()).space());
+        return Some(Replicated::shard(replica.as_ref()).space());
     }
     #[cfg(feature = "bft")]
     if let Some(replica) = serving.committees.get(shard) {
-        return Some(oleaph_consensus::Replicated::shard(replica.as_ref()).space());
+        return Some(Replicated::shard(replica.as_ref()).space());
     }
     None
 }
