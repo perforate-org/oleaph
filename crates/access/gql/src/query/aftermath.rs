@@ -4,6 +4,7 @@ use oleaph_codec::{DecodeError, Reader, put_count};
 
 use super::recalled::{self, Recalled};
 use crate::catalog::Catalog;
+use crate::parsed::defining::falling::Remark;
 use crate::run::graph::Notice;
 
 /// What comes of a statement beside its rows, for whoever asked it to see to.
@@ -11,6 +12,9 @@ use crate::run::graph::Notice;
 pub struct Aftermath {
     recalled: Vec<Recalled>,
     notices: Vec<Notice>,
+    /// Whoever has something declared is the one who hears of it, so that these are never
+    /// sent.
+    remarks: Vec<Remark>,
 }
 
 impl Aftermath {
@@ -23,7 +27,25 @@ impl Aftermath {
     /// and the `notices` for others, in their order.
     #[must_use]
     pub const fn new(recalled: Vec<Recalled>, notices: Vec<Notice>) -> Self {
-        Self { recalled, notices }
+        Self {
+            recalled,
+            notices,
+            remarks: Vec::new(),
+        }
+    }
+
+    /// The `remarks` to be made of what was declared.
+    pub(super) const fn declaring(remarks: Vec<Remark>) -> Self {
+        Self {
+            recalled: Vec::new(),
+            notices: Vec::new(),
+            remarks,
+        }
+    }
+
+    /// The remarks.
+    pub(super) fn remarks(&self) -> &[Remark] {
+        &self.remarks
     }
 
     /// The same, but for the numbers of sequences that `catalog` lacks.
