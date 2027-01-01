@@ -1221,7 +1221,7 @@ twice. A payment that must never be lost track of belongs in
 - A call sends at most 16 requests, and waits at most 30 seconds in all. Those sent at once, by
   goroutines or `Promise.all`, are waited for at once.
 - A request and its response may have 2 MiB each.
-- All runs of a call share the [fuel](#limits) of one.
+- All runs of a call share the fuel of one.
 - The app's clock goes on to when each answer came.
 - A request that the app does not wait for is not sent.
 - `net/http` goes where a redirect sends it. `fetch` in JavaScript does not: the app gets the `302`

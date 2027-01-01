@@ -189,7 +189,7 @@ below are covered so far.
 | So of all who want the same seat above, one pays. | Test: [`of_all_who_want_a_seat_only_one_pays`](../crates/node/tests/console/apps/paying.rs) |
 | It works only while the app answers an HTTP request, on one shard of a `cft` space. | Test: [`a_call_carries_answers_only_where_they_are_sent_for`](../crates/access/client/src/direct/tests/fetching.rs); Test: [`an_app_on_a_bft_space_is_told_to_ask_for_a_reply_instead`](../crates/node/tests/console/apps/paying.rs) |
 | A call sends at most 16 requests, and waits at most 30 seconds in all. | Test: [`a_call_sends_no_more_requests_than_it_may`](../crates/access/client/src/direct/tests/fetching.rs); Test: [`a_request_waits_no_longer_than_its_call_may_take`](../crates/access/client/src/direct/tests/fetching.rs) |
-| All runs of a call share the [fuel](#limits) of one. | Test: [`the_runs_of_a_call_share_its_fuel`](../crates/storage/src/command/kept/running/tests/awaiting.rs) |
+| All runs of a call share the fuel of one. | Test: [`the_runs_of_a_call_share_its_fuel`](../crates/storage/src/command/kept/running/tests/awaiting.rs) |
 | the app gets the response that `f + 1` of them agree on | Test: [`an_app_is_told_what_one_more_than_the_faults_say_alike`](../crates/replication/bft/src/replica/rules/apps/answers/tests.rs) |
 | or `Disagreed` after 30 seconds | Test: [`an_app_waits_for_the_silent_only_so_long`](../crates/replication/bft/src/replica/rules/apps/answers/tests.rs) |
 | Only the status, the body and `content-type` are compared | Test: [`a_plain_response_keeps_the_kind_of_its_body_and_no_other_header`](../crates/node/src/chores/outcall/shared.rs) |

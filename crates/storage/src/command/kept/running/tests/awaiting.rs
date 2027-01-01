@@ -138,7 +138,7 @@ fn a_call_whose_requests_nobody_sends_fails_at_them() {
 }
 
 //= docs/apps.md#await-the-answer
-//# All runs of a call share the [fuel](#limits) of one.
+//# All runs of a call share the fuel of one.
 #[test]
 fn the_runs_of_a_call_share_its_fuel() {
     let mut state = having("given");

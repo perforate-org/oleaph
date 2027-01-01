@@ -379,7 +379,7 @@ quote = "A call sends at most 16 requests, and waits at most 30 seconds in all."
 
 [[spec]]
 target = "docs/apps.md#await-the-answer"
-quote = "All runs of a call share the [fuel](#limits) of one."
+quote = "All runs of a call share the fuel of one."
 
 [[spec]]
 target = "docs/apps.md#take-the-answer-in-another-call"
