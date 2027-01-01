@@ -236,7 +236,10 @@ impl Word {
 
 /// Who says that a word counts no more.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "nobody else can take a word back, and whoever carries that out handles both"
+)]
 pub enum Ending {
     /// The key that it lets speak, by this signature of its
     /// [farewell](Word::farewell).
