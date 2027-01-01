@@ -317,8 +317,8 @@ MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'how we got to the lake' LIMIT
 - Someone finds the nearest of the nodes they see, and as many as if there were no others.
   [Permissions](#permissions) with a condition are fast where the index keeps what that compares.
 - `SEARCH` is for nodes alone. SQL has it within a pattern: `SELECT id FROM GRAPH_TABLE (MATCH
-  (p:photo) SEARCH p IN (VECTOR INDEX face FOR $1 LIMIT 10) SCORE AS s COLUMNS (p.id, s)) AS t`. An
-  app has no such index to ask.
+  (p:photo) SEARCH p IN (VECTOR INDEX face FOR [0.6, 0.8] LIMIT 10) SCORE AS s COLUMNS (p.id, s))
+  AS t`. An app has no such index to ask.
 - In a BFT space `SEARCH` finds vectors of your own, but no texts by what they mean: the members may
   have different models. `RERANK` is not there either.
 
