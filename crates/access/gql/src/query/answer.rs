@@ -1,5 +1,7 @@
 //! What a query answers, once the graph is out of it.
 
+pub(crate) mod pages;
+
 use std::collections::BTreeMap;
 use std::io;
 
@@ -22,6 +24,18 @@ use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 use crate::run::graph::Notice;
 use crate::spread::shown::Shown;
+
+/// What asking comes to: an answer, or what tells one.
+pub trait Outcome {
+    /// Whether nothing was found or changed, so far as it is known.
+    fn is_nothing(&self) -> bool;
+}
+
+impl Outcome for Answer {
+    fn is_nothing(&self) -> bool {
+        self.is_none()
+    }
+}
 
 /// The rows that a query comes to.
 ///

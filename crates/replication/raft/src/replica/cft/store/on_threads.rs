@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_cft::Index;
 use oleaph_consensus::{Replicated as _, Route};
 use oleaph_crypto::NodeSecret;
 use oleaph_shard::ShardId;
@@ -14,6 +15,7 @@ use openraft_rt_tokio::TokioRuntime;
 
 use super::{Replica, Store};
 use crate::config::Settings;
+use crate::layout::Origin;
 use crate::network::rpc::{Message, Response};
 use crate::network::{Connection, Failure, Transport};
 use crate::replica::Member;
@@ -94,6 +96,22 @@ async fn a_split_ends_with_the_new_shard_open() {
         let new = store.inbox().replica(right);
         assert!(new.is_some(), "{right:?} is there at once");
     }
+    drop(first);
+    store.shutdown().unwrap();
+}
+
+/// Told of a split whose half it does not keep, the store makes no replica: an
+/// empty one would stand where the half is to come.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_replica_opens_on_a_half_that_is_not_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, first) = founded(dir.path(), &["a"]).await;
+    let right = ShardId::new(7);
+    let origin = Origin::new(ShardId::FIRST, Index::new(1));
+    store.shared.open_unseeded(right, origin).unwrap();
+    assert!(!store.shared.replicas.lock().contains_key(&right));
+    let home = store.shared.layout.home(right);
+    assert!(!home.is_unseeded(), "nor does its home say that it waits");
     drop(first);
     store.shutdown().unwrap();
 }

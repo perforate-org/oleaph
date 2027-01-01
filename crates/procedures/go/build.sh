@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Builds what oleaph-go carries, which is not kept in the repository, into internal/build/kept: the
-# piece in Rust, and the WIT of what an app imports and exports.
+# piece in Rust, the engine that answers GQL and SQL, and the WIT of what an app imports and exports.
 #
-# Needs the wasm32-wasip1 target of the pinned toolchain, and Go.
+# Needs the targets wasm32-wasip1 and wasm32-unknown-unknown of the pinned toolchain, wasm-tools
+# (`cargo install wasm-tools --locked`), and Go.
 set -euo pipefail
 cd "$(dirname "$0")"
 kept=internal/build/kept
@@ -11,6 +12,7 @@ CARGO_TARGET_DIR="$target" cargo build --locked --release --target wasm32-wasip1
 rm -rf "$kept"
 mkdir -p "$kept/wit/deps"
 cp "$target/wasm32-wasip1/release/oleaph-go-piece.wasm" "$kept/piece.wasm"
+../engine/build.sh "$kept/engine.wasm"
 cp wit/app.wit "$kept/wit/"
 cp ../wasm/wit/db.wit "$kept/wit/deps/"
 # WASI as the bindings of the package wasihttp have it.

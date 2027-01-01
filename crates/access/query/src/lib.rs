@@ -28,5 +28,5 @@ pub use oleaph_gql::{
     time,
 };
 pub use oleaph_grants::Mistaken;
-pub use queries::{Known, Locking, Queries, Saved, Transaction};
+pub use queries::{Known, Locking, Paging, Queries, Saved, Transaction};
 pub use unanswered::{Broken, Denial, State, Unanswered, Unchanged};

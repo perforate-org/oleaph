@@ -13,7 +13,8 @@ use super::{
     Adopted, InMemory, Layering, Refresh, Refreshed, Restrata, Strata, StrataRange, Stratified,
 };
 use crate::state::medium::{
-    Checkpoints, Depth, Keeping, Keys, Laid, Medium, Memory, MemoryRange, Record, Sure as _, Swept,
+    Checkpoints, Depth, DueKey, Keeping, Keys, Laid, Medium, Memory, MemoryRange, Record,
+    Sure as _, Swept,
 };
 use crate::state::{Footprint, History, Paged, PagedError, Version, Versions};
 
@@ -243,6 +244,13 @@ impl Medium for AnyMedium {
                 Ok(())
             }
             Self::Strata(paged) => paged.sweep(newest, sweep),
+        }
+    }
+
+    fn listed(&self) -> Result<Option<Vec<DueKey>>, PagedError> {
+        match self {
+            Self::Memory(memory) => Ok(memory.listed().sure()),
+            Self::Strata(paged) => paged.listed(),
         }
     }
 

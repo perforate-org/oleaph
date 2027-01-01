@@ -31,6 +31,10 @@ impl Space {
         Self { link, id, name }
     }
 
+    pub(crate) const fn link(&self) -> &Link {
+        &self.link
+    }
+
     /// What it is called.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -77,6 +81,24 @@ impl Space {
         })
     }
 
+    /// What [`Space::get_many`] answers, if a copy that is good is kept of each.
+    #[must_use]
+    pub fn copies(&self, keys: &[u8]) -> Option<Vec<u8>> {
+        let joined = self.joined().ok()?;
+        let copies = joined.copies()?.copies(self.id, &frame::keys(keys).ok()?)?;
+        frame::values(&copies).ok()
+    }
+
+    /// The values the keys of the frame `keys` hold, as a frame, by the copies
+    /// that are good. Of those it reads it keeps some.
+    pub fn cached(&self, keys: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
+        let keys = frame::keys(keys);
+        self.answer(move |here, joined| async move {
+            let held = joined.near()?.get(here, &keys?).await?;
+            Ok(Some(frame::values(&held)?))
+        })
+    }
+
     /// The entries the window of the frame `asked` asks for, as a frame, unless
     /// `stop` comes first.
     pub fn range(&self, asked: &[u8], stop: Stop) -> impl Future<Output = Answer> + Send + use<> {
@@ -108,17 +130,17 @@ impl Space {
     /// shard must hold all their keys.
     pub fn write(&self, writes: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
         let writes = frame::writes(self.id, writes);
-        self.answer(move |_, joined| async move {
-            match writes? {
-                Writes::Plain(batch) => {
-                    joined.db().write(batch).await?;
-                    Ok(None)
-                }
+        self.answer(move |here, joined| async move {
+            let (writes, keys) = writes?;
+            let came = match writes {
+                Writes::Plain(batch) => joined.db().write(batch).await.map(|()| None),
                 Writes::Guarded(guarded) => {
-                    let sums = joined.db().run(guarded).await?;
-                    Ok(Some(frame::sums(&sums)))
+                    let sums = joined.db().run(guarded).await;
+                    sums.map(|sums| Some(frame::sums(&sums)))
                 }
-            }
+            };
+            joined.wrote(here, &keys);
+            Ok(came?)
         })
     }
 
@@ -189,8 +211,11 @@ impl Look {
     pub fn write(&self, writes: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
         let guarded = frame::guarded(self.space.id, writes);
         let watched = self.watched.clone();
-        self.space.answer(move |_, joined| async move {
-            joined.db().run_while(guarded?, watched).await?;
+        self.space.answer(move |here, joined| async move {
+            let (guarded, keys) = guarded?;
+            let came = joined.db().run_while(guarded, watched).await;
+            joined.wrote(here, &keys);
+            came?;
             Ok(None)
         })
     }

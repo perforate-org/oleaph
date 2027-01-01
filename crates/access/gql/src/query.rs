@@ -24,10 +24,10 @@ use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
 use crate::parsed::prepared::Prepared;
 use crate::parsed::{Parsed, Unfit};
-use crate::plan::Plan;
 use crate::plan::column::ResultColumn;
 use crate::plan::given::Given;
 use crate::plan::lower::Ending;
+use crate::plan::{Plan, Step};
 use crate::row::Row;
 use crate::run::facts::gathered::weight::Weigh;
 use crate::run::graph::Graph;
@@ -120,7 +120,7 @@ impl Query {
     ) -> Result<Found<'q, 'q, G>, Broken<G::Error>> {
         let mut run = self.begun(graph);
         let plan = &self.prepared.lowered.plan;
-        let spread = Spread::new(graph, &self.asked);
+        let spread = self.over(graph);
         // How well texts go with words, and what is drawn, no part tells.
         let is_for_one = !plan
             .steps
@@ -154,6 +154,16 @@ impl Query {
     ) -> Result<Found<'q, 'q, G>, Broken<G::Error>> {
         let plan = &self.prepared.lowered.plan;
         Found::of(plan, &self.prepared.columns, self.begun(graph)).await
+    }
+
+    /// What it does, one step after another.
+    fn steps(&self) -> &[Step] {
+        &self.prepared.lowered.plan.steps
+    }
+
+    /// It, whose rows go to where `graph` is.
+    const fn over<'q, G: Parted>(&'q self, graph: &'q G) -> Spread<'q, G> {
+        Spread::new(graph, &self.asked)
     }
 
     /// It in `graph`, of which it has read nothing yet.
@@ -205,6 +215,17 @@ impl<'q, 'run, G: Graph> Found<'q, 'run, G> {
     /// As [`Run::conform`].
     pub(crate) async fn conform(&mut self) -> Result<(), Broken<G::Error>> {
         self.run.conform().await
+    }
+
+    /// The `rows` that `query` comes to, as `run` knows the graph.
+    fn came(query: &'q Query, run: Run<'run, G>, rows: Vec<Row>, lease: Lease) -> Self {
+        Self {
+            run,
+            columns: &query.prepared.columns,
+            plan: &query.prepared.lowered.plan,
+            rows,
+            _lease: lease,
+        }
     }
 
     /// The graph as it is known now.

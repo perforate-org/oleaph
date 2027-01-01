@@ -3429,6 +3429,7 @@ dependencies = [
  "oleaph-data",
  "oleaph-graph",
  "oleaph-join",
+ "oleaph-live",
  "oleaph-meta",
  "oleaph-net",
  "oleaph-query",

@@ -17,6 +17,7 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
+use oleaph_codec::Order;
 use oleaph_gql::{
     Among, Beginning, Carried, Fragment, Mark, Page, Population, Question, Scored, Scoring,
     Sequence, Stretch, Uuids,
@@ -27,7 +28,7 @@ use oleaph_graph::{
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group;
-use oleaph_storage::{Deadline, End, KeyValue, Lifetime, Span, Unsettled, Version};
+use oleaph_storage::{Deadline, End, KeyValue, Lifetime, Limit, Span, Unsettled, Version, Window};
 
 use self::swept::{Entries, Piece, Sweeping};
 use super::{Direct, answer_to, misrouted};
@@ -781,7 +782,18 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     ///
     /// As [`Snapshot::read`].
     pub async fn entries(&self, span: Span, most: u32) -> Result<Vec<KeyValue>, Error> {
-        let swept = self.sweep(BTreeSet::new(), Sweeping::first(span, most));
+        let window = Window::new(span, Order::Ascending, Limit::entries(most.into()));
+        self.window(&window).await
+    }
+
+    /// The entries of the space in `window`, in its order: as many as it lets
+    /// be found, however many bytes they are.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::read`].
+    pub async fn window(&self, window: &Window) -> Result<Vec<KeyValue>, Error> {
+        let swept = self.sweep(BTreeSet::new(), Sweeping::through(window));
         Ok(swept.await?.into_entries())
     }
 

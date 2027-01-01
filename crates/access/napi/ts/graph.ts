@@ -16,7 +16,9 @@ import { type Ask, asks, type Within } from "@oleaph/data/wire";
 
 import type * as native from "../native/binding.cjs";
 import { returned } from "./error.ts";
+import { LiveView } from "./live.ts";
 import type { CallOptions } from "./options.ts";
+import { StreamView } from "./stream.ts";
 import type { Traced } from "./trace.ts";
 
 /** Values by the names of properties. */
@@ -290,6 +292,16 @@ export class SpaceView {
   /** The space's graph. */
   get graph(): Graph {
     return new Graph(this.#native, this.#calls);
+  }
+
+  /** Queries whose answers are told again whenever they change: see {@link Live}. */
+  get live(): LiveView {
+    return new LiveView(this.#calls.calls, this.#native);
+  }
+
+  /** Queries whose answers come row by row, however long they are: see {@link RowStream}. */
+  get stream(): StreamView {
+    return new StreamView(this.#native, this.#calls);
   }
 
   /**

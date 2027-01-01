@@ -10,12 +10,18 @@ import (
 
 // Memory is a database of one process, which answers as a shard does.
 type Memory struct {
+	// Older is the format that the app is to write, unless it is 0: then it is the newest.
+	Older uint32
 	// held is in the order of the keys, those that have expired among them.
 	held []lasting
 	// undo is what puts back what the call wrote, the last written last.
 	undo []func()
 	// call is the one under way: none for a test that reads and writes by itself.
 	call *moment
+	// errands is those of the calls that are over, and of the one under way.
+	errands []Errand
+	// buckets is the buckets that were made, by their names.
+	buckets map[string]bucketed
 }
 
 // A lasting entry is there until the moment ends, if that is not [Lasts].
@@ -28,6 +34,7 @@ type lasting struct {
 type moment struct {
 	at     uint64
 	access Access
+	caller Caller
 }
 
 // Access is what a call may do.
@@ -40,7 +47,9 @@ const (
 )
 
 // Begin begins a call.
-func (m *Memory) Begin(access Access) { m.call, m.undo = &moment{millisNow(), access}, nil }
+func (m *Memory) Begin(access Access, caller Caller) {
+	m.call, m.undo = &moment{millisNow(), access, caller}, nil
+}
 
 // End ends the call, and keeps what it wrote.
 func (m *Memory) End() { m.call, m.undo = nil, nil }
@@ -136,6 +145,47 @@ func (m *Memory) Remove(start, end []byte, limit uint32) uint32 {
 		m.remove(e.Key)
 	}
 	return uint32(len(found))
+}
+
+func (m *Memory) Send(errand Errand) {
+	m.writes()
+	if asked, ok := errand.(DaemonRequest); ok && asked.size() > mostAsked {
+		Refuse(TooLarge)
+	}
+	m.errands = append(m.errands, errand)
+	m.undone(func() { m.errands = m.errands[:len(m.errands)-1] })
+}
+
+// mostAsked is the most bytes of a request to a daemon.
+const mostAsked = 128 << 10
+
+func (r Request) size() int {
+	size := len(r.URL) + len(r.Body)
+	for _, field := range r.Header {
+		size += len(field.Name) + len(field.Value)
+	}
+	return size
+}
+
+// Errands is those that are, taken from the rest, which wait on.
+func (m *Memory) Errands(are func(Errand) bool) (taken []Errand) {
+	var rest []Errand
+	for _, errand := range m.errands {
+		if are(errand) {
+			taken = append(taken, errand)
+		} else {
+			rest = append(rest, errand)
+		}
+	}
+	m.errands = rest
+	return taken
+}
+
+func (m *Memory) Caller() Caller {
+	if m.call == nil {
+		return Caller{}
+	}
+	return m.call.caller
 }
 
 func (m *Memory) lives(e lasting) bool { return e.ends == Lasts || e.ends > m.Now() }
