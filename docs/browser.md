@@ -50,6 +50,9 @@ it, so there is no password. Signing out has the browser forget the key.
   shows how far that is and whom it failed. For a BFT space it is the word of one member, the node
   you opened, which may be behind. [`oleaph apps`](apps.md#see-who-published-what) asks enough
   members to be sure.
+- **Graph**: the nodes and edges of the space, drawn. Pick a label or ask in GQL or SQL, press a node
+  for its properties, and **Expand** it to see what it is joined to. It changes nothing. You see only
+  [what the space grants you](#who-can-sign-in).
 - **Nodes**: every node, the shards it holds and leads, how many entries it lacks, and how full its
   disk is.
 - **Shards**: which keys each shard holds, on which nodes, who leads it, and how busy and large it is.
@@ -110,7 +113,11 @@ directory, and removes it after a day. A minute in which the node did not run st
 - `console/operators` in that directory has a file for each browser that signed in, named after its
   key. Remove the file to shut the browser out at once.
 - An operator reads the state of the whole cluster and the logs of its apps, but no data that it
-  keeps, except the keys at which shards divide and what an app prints.
+  keeps, except the keys at which shards divide, what an app prints, and what a space grants them.
+- An operator sees of a graph only what its space grants them, or everybody. The page **Graph** has
+  the commands that grant it to you, for an owner of the space to type. From the
+  [first `GRANT`](queries.md#permissions) on, others see only what they are granted, too. A space
+  without any is shown only where [`--http-gql`](commands.md) opens it to everybody.
 - An operator can link a repository to any app, and so decides whose code runs as that app.
 - An operator can move a new version of an app on to more people, or take it back.
 

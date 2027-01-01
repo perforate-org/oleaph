@@ -5,7 +5,7 @@
 
 import { forget, keep, recall, SessionKey, Signer } from "@oleaph/signer";
 
-import type { Answer, Apps, GitHub, Linked, Linking, Logs, Overview, Refused, Sources, Steer, Steering, Track, Wish } from "../features/api.ts";
+import type { Answer, Apps, Finding, Found, GitHub, Labels, Linked, Linking, Logs, Overview, Question, Refused, Sources, Steer, Steering, Track, Wish } from "../features/api.ts";
 
 /** What this browser's key is kept as. */
 const OPERATOR = "operator";
@@ -160,6 +160,11 @@ class Session {
     return await this.#work("/api/rollouts", wanted, () => ({ state: "steered" }));
   }
 
+  /** What the graph of a space answers to `question`, as this operator was granted to see it. */
+  async query(question: Question): Promise<Finding> {
+    return await this.#work("/api/queries", question, (found) => ({ state: "found", ...(found as Found) }));
+  }
+
   /** Has the node do `what` with its GitHub App: what it answered, unless it did not. */
   async #errand(what: object): Promise<Response | undefined> {
     this.#signer ??= remembered();
@@ -249,6 +254,8 @@ export function createHost(): { call(name: string, data?: unknown): Promise<unkn
     ["apps", (space) => session.read<Apps>(`/api/apps/${encodeURIComponent(String(space))}`)],
     ["link", (wish) => session.link(wish as Wish)],
     ["steer", (wanted) => session.steer(wanted as Steer)],
+    ["labels", (space) => session.read<Labels>(`/api/labels/${encodeURIComponent(String(space))}`)],
+    ["query", (question) => session.query(question as Question)],
     // What the apps of a space logged.
     [
       "logs",

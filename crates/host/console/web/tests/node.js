@@ -163,6 +163,19 @@ const read = {
     url: `https://github.com/octocat/${name}`, visibility: at % 2 === 0 ? "private" : "public",
   })),
 };
+// The people of the shop, each of whom knows the next.
+const person = (id, name) => ({ id, labels: ["Person"], properties: { age: 30 + id, name } });
+const PEOPLE = ["Ada", "Bob", "Cleo"].map((name, at) => person(at + 1, name));
+const knows = (from, to) => ({ label: "KNOWS", from, to, properties: {} });
+const LABELS = { 1: { sees: "something", nodes: ["Order", "Person"], edges: ["KNOWS"] }, 2: { sees: "nothing", nodes: [], edges: [] } };
+function queried({ space, language, query, parameters }) {
+  if (query.includes("INSERT")) return { state: "refused", why: "a query that changes something is not supported" };
+  if (language === "sql") return { state: "found", columns: ["name", "age"], rows: [["Ada", 31], [null, { a: 1 }]], rest: "some" };
+  if (parameters === undefined) return { state: "found", columns: ["n"], rows: [[PEOPLE[0]], [PEOPLE[1]]], rest: "none" };
+  const { id, skip } = parameters;
+  const rows = space === "shop" && id === 2 ? [[knows(1, 2), PEOPLE[0]], [knows(2, 3), PEOPLE[2]]] : [];
+  return { state: "found", columns: ["e", "b"], rows: rows.slice(skip), rest: "none" };
+}
 export function createHost() {
   let out = false;
   let github = read;
@@ -172,6 +185,8 @@ export function createHost() {
       if (name === "history") return track;
       if (name === "logs") return logged(data.options);
       if (name === "apps") return APPS[data] ?? null;
+      if (name === "labels") return LABELS[data];
+      if (name === "query") return queried(data);
       if (name === "github") return { state: "told", ...github };
       if (name === "connect") return `${data}: no such organization`;
       if (name === "pick") return null;

@@ -549,3 +549,116 @@ fn an_operator_steers_a_version_on_its_way() {
     let told = ["stopped", "resumed", "held", "50%", "5%", "tried", "live"];
     assert_eq!(changes, told.map(Value::from));
 }
+
+/// Waits until the node of `console` takes writes.
+fn leads(console: &mut Console) {
+    super::until_ok(
+        &mut |line, lines| console.ask(line, lines),
+        "put a 1",
+        "it leads",
+    );
+}
+
+/// What the node at `addr` answers to what [`asked`] asks it.
+fn found(addr: &str, language: &str, query: &str, parameters: &Value) -> Value {
+    let (status, told) = asked(addr, language, query, parameters);
+    assert_eq!(status, "200", "{query}: {told}");
+    told
+}
+
+/// The status and the answer of the node at `addr` to the operator, who asks
+/// the graph of the space `default` `query` in `language`.
+fn asked(addr: &str, language: &str, query: &str, parameters: &Value) -> (String, Value) {
+    let question = json!({
+        "space": "default", "language": language, "query": query, "parameters": parameters,
+    });
+    let asked = ("POST", "/api/queries");
+    let (status, told) = signed(addr, OPERATOR, asked, &question.to_string());
+    (status, serde_json::from_str(&told).unwrap())
+}
+
+/// The labels that the node at `addr` tells the operator of.
+fn labels(addr: &str) -> Value {
+    let (status, told) = signed(addr, OPERATOR, ("GET", "/api/labels/0"), "");
+    assert_eq!(status, "200", "{told}");
+    serde_json::from_str(&told).unwrap()
+}
+
+//= docs/browser.md#who-can-sign-in
+//# An operator sees of a graph only what its space grants them, or everybody.
+#[test]
+fn an_operator_sees_of_a_graph_what_the_space_grants_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut console, addr, _) = opened(&[], dir.path());
+    let made = "INSERT (:Person {name: 'Ada'})-[:KNOWS {since: 1833}]->(:Person {name: 'Charles'})";
+    leads(&mut console);
+    drop(super::ask_for(
+        &mut console,
+        &format!("gql default {made}"),
+        1,
+        "ok",
+    ));
+    sign_in(&addr, dir.path());
+    let names = "MATCH (p:Person) RETURN p.name AS name ORDER BY name";
+    let seen = || found(&addr, "gql", names, &json!({}))["rows"].clone();
+    assert_eq!(
+        labels(&addr),
+        json!({ "sees": "nothing", "nodes": [], "edges": [] })
+    );
+    assert_eq!(seen(), json!([]), "nobody granted them anything");
+
+    let (_, who, _) = apps::signer_of(OPERATOR);
+    for may in ["MATCH", "READ"] {
+        for of in ["NODES", "EDGES"] {
+            let what = format!("GRANT {may} ON GRAPH CURRENT_GRAPH {of} *");
+            let line = format!("gql default {what} TO PRINCIPAL '{who}'");
+            drop(super::ask_for(&mut console, &line, 1, "ok"));
+        }
+    }
+    let all = json!({ "sees": "something", "nodes": ["Person"], "edges": ["KNOWS"] });
+    assert_eq!(labels(&addr), all);
+    assert_eq!(seen(), json!([["Ada"], ["Charles"]]));
+
+    // An edge comes with its ends, and one is asked for by the id of a node.
+    let whole = "MATCH (n:Person {name: $name})-[e:KNOWS]->(m) RETURN n, e, m";
+    let told = found(&addr, "gql", whole, &json!({ "name": "Ada" }));
+    assert_eq!(told["rest"], "none");
+    let [n, e, m] = [0, 1, 2].map(|at| &told["rows"][0][at]);
+    assert_eq!(n["properties"]["name"], "Ada", "{told}");
+    assert_eq!((&e["from"], &e["to"]), (&n["id"], &m["id"]), "{told}");
+    let next = "MATCH (n)-[e:KNOWS]-(m) WHERE ELEMENT_ID(n) = $id RETURN m.name";
+    let joined = found(&addr, "gql", next, &json!({ "id": m["id"] }));
+    assert_eq!(joined["rows"], json!([["Ada"]]));
+    let table = "SELECT name FROM \"Person\" ORDER BY name DESC LIMIT 1";
+    let rows = found(&addr, "sql", table, &json!({}));
+    assert_eq!(rows["rows"], json!([["Charles"]]));
+
+    let many = found(&addr, "gql", "FOR i IN RANGE(1, 1001) RETURN i", &json!({}));
+    assert_eq!(many["rows"].as_array().unwrap().len(), 1000);
+    assert_eq!(many["rest"], "some");
+    let full = found(&addr, "gql", "FOR i IN RANGE(1, 1000) RETURN i", &json!({}));
+    assert_eq!(full["rows"].as_array().unwrap().len(), 1000);
+    assert_eq!(full["rest"], "none");
+
+    // It is for looking alone.
+    let write = "INSERT (:Person {name: 'Eve'})";
+    assert_eq!(asked(&addr, "gql", write, &json!({})).0, "422");
+    assert_eq!(seen(), json!([["Ada"], ["Charles"]]));
+    let (status, why) = asked(&addr, "gql", "MATCH (", &json!({}));
+    assert_eq!(status, "422");
+    assert!(why["error"].as_str().unwrap().contains("parse"), "{why}");
+}
+
+#[test]
+fn an_operator_sees_all_of_a_graph_that_everybody_may_ask() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut console, addr, _) = opened(&["--http-gql", "default"], dir.path());
+    leads(&mut console);
+    let made = "gql default INSERT (:Person {name: 'Ada'})";
+    drop(super::ask_for(&mut console, made, 1, "ok"));
+    sign_in(&addr, dir.path());
+    let all = json!({ "sees": "something", "nodes": ["Person"], "edges": [] });
+    assert_eq!(labels(&addr), all);
+    let told = found(&addr, "gql", "MATCH (p) RETURN p.name", &json!({}));
+    assert_eq!(told["rows"], json!([["Ada"]]));
+}

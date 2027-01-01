@@ -93,6 +93,7 @@ function Operator() {
 
 const PLACES: { readonly [page in Page]: { readonly title: string; readonly icon: IconSource } } = {
   overview: { title: "Overview", icon: glyphs.grid },
+  graph: { title: "Graph", icon: glyphs.network },
   logs: { title: "Logs", icon: glyphs.lines },
   committee: { title: "Committee", icon: glyphs.people },
   apps: { title: "Apps", icon: glyphs.boxes },
@@ -107,7 +108,7 @@ const PLACES: { readonly [page in Page]: { readonly title: string; readonly icon
 const PARENTS: { readonly [page in Page]?: Page } = { link: "apps" };
 
 /** What the sidebar has of a space: some of it only of one kind. */
-const OF_SPACE = ["overview", "logs", "committee", "apps"] as const;
+const OF_SPACE = ["overview", "graph", "logs", "committee", "apps"] as const;
 
 function PlaceLink(props: { to: Page }) {
   const shown = () => page() === props.to || PARENTS[page()] === props.to;
