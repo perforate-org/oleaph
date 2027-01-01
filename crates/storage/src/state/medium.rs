@@ -20,7 +20,7 @@ pub(super) use self::due::{Due, Forgetting};
 pub use self::earlier::Earlier;
 pub use self::fielded::{
     Fielded, FieldedRange, Gathered, Gathering, Gathers, Housing, Mend, Mending, Shelf, Shelved,
-    Shelving, StateLeaves, Stock,
+    Shelving, Sowing, Sown, Sows, StateLeaves, Stock,
 };
 pub use self::history::History;
 pub use self::leaf::{Forgotten, KeyLeaf, Older, Past, Unshown};

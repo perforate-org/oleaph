@@ -11,12 +11,12 @@ use std::io;
 use oleaph_shard::{FieldedShard, ShardId, Unjoined, settle};
 use oleaph_storage::{PagedError, Span, Spans};
 
-use super::super::rules::apps::Apps;
-use super::super::terms::Terms;
-use super::Ledger;
+use super::super::Ledger;
 use super::Parted;
 use crate::checkpoint::Height;
 use crate::rejection::Fault;
+use crate::replica::rules::apps::Apps;
+use crate::replica::terms::Terms;
 
 /// Why no shard goes on from some others.
 #[derive(Debug, thiserror::Error)]

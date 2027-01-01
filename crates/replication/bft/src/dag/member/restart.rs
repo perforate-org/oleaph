@@ -271,7 +271,7 @@ impl Restart {
             asked: Asked::default(),
             overdue: Overdue::default(),
             due: due.into_iter().collect(),
-            transfer: Transfer::new(dir.join(STATES)),
+            transfer: Transfer::new(&dir.join(STATES)),
             now: Time::ZERO,
             retired,
             handover,

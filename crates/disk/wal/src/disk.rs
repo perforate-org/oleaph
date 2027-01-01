@@ -25,12 +25,14 @@ use self::apart::{Apart, Closing};
 use crate::at::At as _;
 
 pub(crate) mod apart;
+mod pile;
 #[cfg(feature = "power-loss")]
 pub mod power_loss;
 mod room;
 mod scratch;
 mod sheet;
 
+pub use self::pile::{Pile, Piled};
 pub use self::room::Room;
 pub use self::scratch::Scratch;
 pub use self::sheet::Sheet;

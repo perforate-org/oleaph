@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::Arc;
 
 use crate::checkpoint::{ChunkHash, Height};
 use crate::dag::Message;
@@ -17,6 +18,7 @@ mod attesting;
 mod lending;
 
 pub use self::attesting::Attesting;
+pub use self::lending::Handout;
 pub(super) use self::lending::Lending;
 
 /// What shows others the state kept at a height.
@@ -25,7 +27,7 @@ pub(super) type Word = (Height, Message);
 /// The state a member settled on, for whoever lags to take.
 #[derive(Debug, Clone)]
 pub(super) struct Offered {
-    whole: Whole,
+    whole: Arc<Whole>,
     shown: Message,
 }
 
@@ -33,12 +35,12 @@ impl Offered {
     /// The state `depot` settled on, if it did, which `shown` shows to
     /// others.
     fn by(depot: &Depot, shown: Message) -> Option<Self> {
-        let whole = depot.settled()?.clone();
+        let whole = Arc::new(depot.settled()?.clone());
         Some(Self { whole, shown })
     }
 
     /// The state.
-    pub(super) const fn whole(&self) -> &Whole {
+    pub(super) fn whole(&self) -> &Whole {
         &self.whole
     }
 

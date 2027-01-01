@@ -211,6 +211,16 @@ impl Tallies {
         Self { most, ..self }
     }
 
+    /// How many bytes each is to weigh at most.
+    pub(in crate::state) const fn most(&self) -> u64 {
+        self.most
+    }
+
+    /// Takes in those of keys that are all after its own.
+    pub(in crate::state) fn append(&mut self, next: Self) {
+        self.follow(next.each);
+    }
+
     /// The first key of each stretch, and what its keys weigh.
     #[cfg(test)]
     pub(in crate::state) fn stretches(&self) -> Vec<(Vec<u8>, Weight)> {

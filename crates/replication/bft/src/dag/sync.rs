@@ -705,7 +705,9 @@ pub struct Waits {
     /// The same, at the last beat.
     stands: Option<Round>,
     /// How many beats it was far behind while its DAG took more in.
-    climbs: u8,
+    climbs: u32,
+    /// How many beats it took the state that it starts again at for.
+    took: u32,
 }
 
 /// How many beats on end a member that catches up lets others send what is
@@ -716,17 +718,22 @@ const PATIENCE: u8 = 10;
 /// How many beats a member far behind goes by the blocks it is sent alone, as
 /// long as they bring it on: faulty members may send it those that the others
 /// let go, a few at a time, and it would never be abreast.
-const CLIMB: u8 = 60;
+///
+/// One that took a state goes by them for as long as that took it, if that is
+/// more. They are what the shard did meanwhile, and the larger the state, the
+/// more there are; the next state would take it as long to look through.
+const CLIMB: u32 = 60;
 
 /// How many rounds on from those its DAG takes in a member far behind asks
 /// for blocks by name: as many as a burst of one author's may bring.
 const NEXT: u64 = 64;
 
 impl Waits {
-    /// Those of a member that starts again at a state it took: the blocks
-    /// after it are to come.
-    pub(super) fn leapt() -> Self {
+    /// Those of a member that starts again at a state it took for `took`
+    /// beats: the blocks after it are to come.
+    pub(super) fn leapt(took: u32) -> Self {
         Self {
+            took,
             stood: Some(Round::FIRST),
             stands: Some(Round::FIRST),
             ..Self::default()
@@ -831,7 +838,7 @@ impl Waits {
     /// Whether the blocks that `core`'s member is sent bring it on, so that
     /// it needs no state of the others.
     pub(super) fn is_brought_on(&self, core: &Core) -> bool {
-        self.climbs.lt(&CLIMB) && self.goes_on(core)
+        self.climbs.lt(&CLIMB.max(self.took)) && self.goes_on(core)
     }
 
     /// Whether the block `to`, which `core`'s member lacks, comes with the
