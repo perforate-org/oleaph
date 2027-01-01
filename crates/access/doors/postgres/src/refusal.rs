@@ -10,7 +10,7 @@ mod advice;
 mod blame;
 mod declared;
 
-use self::advice::{advice, more};
+use self::advice::{advice, given, is_of_all, more};
 use self::blame::Blame;
 use self::declared::{Told, remarked};
 
@@ -282,10 +282,10 @@ impl From<&SqlError> for Refusal {
         let unread = if let SqlError::Unread { why, .. } = why {
             more(why)
         } else {
-            None
+            given(why).map(|of| (b'D', of))
         };
         Self {
-            spot: why.at().map(Spot::Read),
+            spot: why.at().filter(|_| !is_of_all(why)).map(Spot::Read),
             ..Self::new(State::from(why), why.to_string())
                 .with(hint.or(unread).into_iter().collect())
         }

@@ -12,7 +12,6 @@ pub(crate) mod comment;
 pub(crate) mod condition;
 pub(crate) mod domain;
 pub(crate) mod kind;
-pub(crate) mod preset;
 pub(crate) mod reference;
 pub(crate) mod rows;
 pub(crate) mod rules;
@@ -30,11 +29,11 @@ use oleaph_data::PropertyId;
 use self::alteration::Alteration;
 pub use self::alteration::step::More;
 pub(super) use self::alteration::step::Step;
+use self::column::preset::{Filling, Mint, Occasion};
 pub use self::column::{Column, Need, Storage};
 use self::condition::{Binds, Condition};
 use self::domain::{Domain, Domains};
 use self::kind::{Enumerated, Enumerations, Kind};
-use self::preset::{Filling, Mint, Occasion};
 use self::reference::Reference;
 use self::reference::key::{Key, Rank};
 use self::rows::Owner;
@@ -1302,6 +1301,11 @@ impl Tables {
         }
     }
 
+    /// The enumerated types.
+    pub(crate) const fn enumerations(&self) -> &Enumerations {
+        &self.types
+    }
+
     /// The enumerated types, with their names.
     pub(super) fn each_type(&self) -> impl Iterator<Item = (&Name, &Enumerated)> {
         self.types.iter()
@@ -1531,6 +1535,16 @@ impl Tables {
             types: other.types.only(&used),
             domains,
             ..self
+        }
+    }
+
+    /// These, with the types of `other` as well that are called as none of these is, each
+    /// of a version of its own after `last`, which is then that of the last one.
+    pub(super) fn borrowing(&self, other: &Self, last: &mut u64) -> Self {
+        Self {
+            types: self.types.borrowing(&other.types, last),
+            domains: self.domains.borrowing(&other.domains, last),
+            ..self.clone()
         }
     }
 

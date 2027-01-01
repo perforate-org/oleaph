@@ -9,6 +9,7 @@ use leaph_gql_eval::postgres::eval_postgres_function;
 use crate::catalog::layout::Unlaid;
 use crate::catalog::name::{Name, TEMPORARY};
 use crate::catalog::table::rows::{Owner, Rows};
+use crate::catalog::table::view::routine::Callee;
 
 /// What sort of thing something is that is declared by a name of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,10 +71,34 @@ pub enum Thing {
     /// What the column of the first name has where a row says nothing, of the table of
     /// the second.
     Default(Name, Name),
+    /// The rule of a domain that has this name.
+    Rule(Name),
+    /// A function.
+    Function(Callee),
+}
+
+/// What calls a function for as long as it is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Caller {
+    /// The query of this name, of a view or of a table.
+    Query(Name),
+    /// The condition of this name that the rows of a table meet.
+    Rule(Rows, Name),
+    /// A column that is computed.
+    Column(Owner),
+    /// What a column has where a row says nothing.
+    Default(Owner),
+    /// The index of this name.
+    Index(Name),
+    /// The domain of the first name, by its rule of the second.
+    Rules(Name, Name),
+    /// What the columns of the domain of this name have where a row says nothing.
+    Domain(Name),
 }
 
 /// `name` as a statement has to have it, with its schema if it says one.
-struct Quoted<'a>(&'a Name);
+pub(super) struct Quoted<'a>(pub(super) &'a Name);
 
 /// That one thing needs another.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,11 +111,14 @@ impl Thing {
     /// What it is called itself.
     #[must_use]
     pub const fn name(&self) -> &Name {
-        let (Self::Whole(_, name)
-        | Self::Column(name, _)
-        | Self::Constraint(name, _)
-        | Self::Default(name, _)) = self;
-        name
+        match self {
+            Self::Whole(_, name)
+            | Self::Column(name, _)
+            | Self::Constraint(name, _)
+            | Self::Default(name, _)
+            | Self::Rule(name) => name,
+            Self::Function(callee) => callee.name(),
+        }
     }
 
     /// The same, without its schema.
@@ -113,6 +141,8 @@ impl fmt::Display for Thing {
                 "default value for column {name} of table {}",
                 Quoted(table)
             ),
+            Self::Rule(name) => write!(f, "constraint {name}"),
+            Self::Function(callee) => write!(f, "function {callee}"),
         }
     }
 }
@@ -282,6 +312,33 @@ pub enum Undeclared {
     /// It has none like that.
     #[error("the type has no label \"{0}\"")]
     NoLabel(Box<str>),
+    /// There is a function of that name that takes the same.
+    #[error("function \"{}\" already exists with same argument types", .0.name().halves().1)]
+    FunctionExists(Callee),
+    /// There is none.
+    #[error("function {}({}) does not exist", .0.name(), .0.takes().join(", "))]
+    NoFunction(Callee),
+    /// There is none of that name, whatever it takes.
+    #[error("could not find a function named \"{}\"", .0.halves().1)]
+    Uncallable(Name),
+    /// There is more than one.
+    #[error("function name \"{}\" is not unique", .0.halves().1)]
+    Several(Name),
+    /// The function that is to take its place gives something of another type.
+    #[error("cannot change return type of existing function")]
+    Returning(Callee),
+    /// What that calls a value that it takes is something else.
+    #[error("cannot change name of input parameter \"{0}\"")]
+    Taking(Box<str>, Callee),
+    /// That has to be told a value that the one which is there does not.
+    #[error("cannot remove parameter defaults from existing function")]
+    Omitting(Callee),
+    /// The values of a function are of the enumerated type.
+    #[error("the function {0} needs that")]
+    Speaking(Callee),
+    /// This calls the function that was to go.
+    #[error("something that is there calls the function")]
+    Calling(Caller),
     /// There is a schema of that name.
     #[error("there is a schema called {0}")]
     SchemaExists(Name),

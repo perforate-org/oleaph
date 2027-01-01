@@ -21,6 +21,8 @@ pub(crate) enum Shelf {
     Homes,
     /// `pg_attrdef`
     Fillings,
+    /// `pg_proc`
+    Routines,
 }
 
 impl Shelf {
@@ -33,6 +35,7 @@ impl Shelf {
             Self::Types => "pg_type",
             Self::Homes => "pg_namespace",
             Self::Fillings => "pg_attrdef",
+            Self::Routines => "pg_proc",
         }
     }
 
@@ -45,6 +48,7 @@ impl Shelf {
             Self::Types => 1247,
             Self::Homes => 2615,
             Self::Fillings => 2604,
+            Self::Routines => 1255,
         })
     }
 }

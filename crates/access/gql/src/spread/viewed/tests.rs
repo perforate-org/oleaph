@@ -23,7 +23,7 @@ use crate::catalog::permit::condition::{Comparison, Heading, Leg, Proviso, Test,
 use crate::catalog::permit::writable::Act;
 use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
 use crate::catalog::table::alteration::tests::done;
-use crate::catalog::table::preset::Uuids;
+use crate::catalog::table::column::preset::Uuids;
 use crate::catalog::table::sequence::{Resume, Sequence};
 use crate::catalog::{Catalog, Named};
 use crate::run::Broken;

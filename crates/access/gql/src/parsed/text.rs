@@ -15,6 +15,7 @@ use self::beside::Beside;
 use self::typed::Types;
 use super::said;
 use crate::catalog::name::{Name, Path};
+use crate::catalog::table::view::lent::Lent;
 
 /// About how many bytes a word or a sign of a query takes once it is read and has a plan:
 /// some 200 to 700.
@@ -163,6 +164,14 @@ impl Text {
     #[must_use]
     pub fn knowing(self, of: &Enumeration) -> Self {
         let beside = self.beside.knowing(of);
+        Self { beside, ..self }
+    }
+
+    /// It, which knows of the functions and the types that are `lent` to it, whatever the
+    /// space has by their names.
+    #[must_use]
+    pub fn borrowing(self, lent: Lent) -> Self {
+        let beside = self.beside.borrowing(lent);
         Self { beside, ..self }
     }
 

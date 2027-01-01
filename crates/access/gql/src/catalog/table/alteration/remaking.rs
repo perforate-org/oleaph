@@ -95,7 +95,8 @@ impl Anew {
             | Subject::Sequence(_)
             | Subject::View(_)
             | Subject::Type(_)
-            | Subject::Schema(_) => None,
+            | Subject::Schema(_)
+            | Subject::Function(_) => None,
         }
     }
 }
@@ -152,8 +153,8 @@ mod tests {
     use super::remade;
     use crate::catalog::index::{Phase, Sharing};
     use crate::catalog::table::alteration::tests::{begun, counting, done};
+    use crate::catalog::table::column::preset::Filling;
     use crate::catalog::table::comment::Subject;
-    use crate::catalog::table::preset::Filling;
     use crate::catalog::table::rows::Discarded;
     use crate::catalog::table::{Rows, Undeclared};
     use crate::catalog::{Catalog, Name};

@@ -130,7 +130,9 @@ on `SKIP LOCKED` still hands each job out once, but its workers get in each othe
 | Arrays: `array_length`, `cardinality`, `array_append`, `array_remove`, `array_position`, `array_to_string`, `string_to_array` | yes | `SELECT array_length(tags, 1), cardinality(tags), array_append(tags, 'x'), array_remove(tags, 'math'), array_position(tags, 'math'), array_to_string(tags, ','), string_to_array('a,b', ',') FROM person` |
 | `gen_random_uuid`, `uuidv7` | yes | `SELECT gen_random_uuid(), uuidv7()` |
 | `pg_sleep` | no | `SELECT pg_sleep(0)` |
-| Your own functions | no | `CREATE FUNCTION one() RETURNS INT LANGUAGE sql AS 'SELECT 1'` |
+| [Your own functions](../tables.md#functions) in SQL | yes | `CREATE FUNCTION twice(a INT, b INT DEFAULT 2) RETURNS INT LANGUAGE sql AS 'SELECT a * b'; SELECT twice(3), twice(b => 1, a => 4)` `CREATE FUNCTION one() RETURNS INT RETURN 1; CREATE OR REPLACE FUNCTION one() RETURNS INT IMMUTABLE LANGUAGE sql AS 'SELECT 1'; DROP FUNCTION one()` |
+| Your own functions in PL/pgSQL | no | `CREATE FUNCTION one() RETURNS INT LANGUAGE plpgsql AS 'BEGIN RETURN 1; END'` |
+| Your own functions that return rows | no | `CREATE FUNCTION all_ids() RETURNS SETOF INT LANGUAGE sql AS 'SELECT id FROM person'` |
 | `DO` blocks: `IF`, `EXCEPTION`, `RAISE`, `EXECUTE`, `PERFORM` | yes | `DO $$ BEGIN CREATE TYPE mood AS ENUM ('ok'); EXCEPTION WHEN duplicate_object THEN NULL; END $$` `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM team WHERE id = 9) THEN EXECUTE 'DELETE FROM team WHERE id = ' \|\| 9; ELSE RAISE NOTICE '% is there', 9; END IF; END $$` |
 | `DO` blocks: variables and loops | no | `DO $$ DECLARE n INT := 1; BEGIN NULL; END $$` `DO $$ BEGIN FOR i IN 1..3 LOOP NULL; END LOOP; END $$` |
 | `CREATE PROCEDURE` and `CALL` | no | `CREATE PROCEDURE p() LANGUAGE sql AS 'SELECT 1'` `CALL p()` |

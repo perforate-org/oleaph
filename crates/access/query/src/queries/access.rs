@@ -11,9 +11,9 @@ use leaph_gql::type_check::Type;
 use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Basis, Shards, Snapshot, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Edit, Explained, Fault, Found, Graph, Heeded, Mark, Named, Parsed,
-    Parted, Query, Refused, Room, Sequence, Shape, SubGraph, SystemQuery, Text, Unfit, Value,
-    Viewed, tell,
+    Answer, Answered, Catalog, Edit, Explained, Fault, Found, Graph, Heeded, Lending, Lent, Mark,
+    Named, Parsed, Parted, Query, Refused, Room, Sequence, Shape, SubGraph, SystemQuery, Text,
+    Unfit, Value, Viewed, lending, tell,
 };
 use oleaph_grants::Grants;
 use oleaph_logs::RequestId;
@@ -324,6 +324,24 @@ impl<'shards, S: Shards> Access<'shards, S> {
         }
         let found = find(self.catalog(space).await?).map_err(Refused::NoSequence);
         Ok(found.map_err(Unfit::from)?)
+    }
+
+    /// The functions that `text` calls and the types that it names, as [`Queries::lent`]
+    /// says.
+    ///
+    /// [`Queries::lent`]: super::Queries::lent
+    pub(crate) async fn lent(&self, space: SpaceId, text: &Text) -> Result<Lent, Unanswered> {
+        let grants = self.settled(space).await?;
+        let lent = |catalog| {
+            let sight = Sight::of(&self.asking, &grants, catalog);
+            lending(text, sight.names())
+        };
+        if let Lending::Whole(lent) = lent(self.latest(space)).map_err(catalogs::Error::from)? {
+            return Ok(lent);
+        }
+        let (Lending::Whole(lent) | Lending::Part(lent)) =
+            lent(self.catalog(space).await?).map_err(catalogs::Error::from)?;
+        Ok(lent)
     }
 
     /// What was `answered`, unless that is that the system is asked: then it

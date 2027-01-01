@@ -21,9 +21,9 @@ use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Moment, Shards, Tries, Unmade};
 use oleaph_crypto::Principal;
 use oleaph_gql::{
-    Answer, Catalog, Defining, Explained, Fault, IndexChange, Occasion, Pace, Parsed, Permission,
-    Permitting, Query, Remark, Room, Sequence, Shape, Statement, SubGraph, Tallied, Text, USER,
-    Unfit, Value, Verb, apart, numbered,
+    Answer, Catalog, Defining, Explained, Fault, IndexChange, Lent, Occasion, Pace, Parsed,
+    Permission, Permitting, Query, Remark, Room, Sequence, Shape, Statement, SubGraph, Tallied,
+    Text, USER, Unfit, Value, Verb, apart, numbered,
 };
 use oleaph_logs::RequestId;
 use oleaph_shard::SpaceId;
@@ -571,6 +571,16 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         names: &[N],
     ) -> Result<Option<Sequence>, Unanswered> {
         self.access.sequence(space, names).await
+    }
+
+    /// The functions of `space` that `text`, which is SQL, calls and the types that it
+    /// names, for one that is asked of something else, as far as whoever asks sees them.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered`], when what there is cannot be told.
+    pub async fn lent(&self, space: SpaceId, text: &Text) -> Result<Lent, Unanswered> {
+        self.access.lent(space, text).await
     }
 
     /// Makes the table that `text` says of the rows of a query, or like others, all at

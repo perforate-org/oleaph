@@ -32,11 +32,11 @@ pub(crate) fn functions() -> impl Iterator<Item = (&'static str, Oid)> {
 pub(super) fn rows(table: &str, roles: &Roles, session: &Session) -> Option<Sheet> {
     Some(match table {
         "pg_am" => methods(),
+        "pg_language" => languages(),
         "pg_opclass" => class::rows(OWNER),
         "pg_collation" => collations(),
         "pg_database" => Sheet::from_iter([database(session.database())]),
         "pg_tablespace" => tablespaces(),
-        "pg_proc" => functions().map(|(name, id)| function(name, id)).collect(),
         "pg_authid" | "pg_roles" => roles.all().map(role).chain([keeper()]).collect(),
         // It is as it was at first.
         "pg_init_privs" => Sheet::from_iter([[
@@ -71,6 +71,23 @@ fn methods() -> Sheet {
             ("oid", method.oid().cell()),
             ("amname", method.name().cell()),
             ("amtype", sort.cell()),
+        ]
+    });
+    rows.into_iter().collect()
+}
+
+fn languages() -> Sheet {
+    let all = [(12, "internal", false), (13, "c", false), (14, "sql", true)];
+    let rows = all.map(|(id, name, is_trusted)| {
+        [
+            ("oid", Oid::new(id).cell()),
+            ("lanname", name.cell()),
+            ("lanowner", OWNER.cell()),
+            ("lanispl", false.cell()),
+            ("lanpltrusted", is_trusted.cell()),
+            ("lanplcallfoid", Oid::NONE.cell()),
+            ("laninline", Oid::NONE.cell()),
+            ("lanvalidator", Oid::NONE.cell()),
         ]
     });
     rows.into_iter().collect()
@@ -129,7 +146,7 @@ fn database(name: &str) -> [(&'static str, Value); 13] {
 }
 
 /// The function `name`, which reads a value from its text.
-fn function(name: &str, id: Oid) -> [(&'static str, Value); 12] {
+pub(super) fn function(name: &str, id: Oid) -> [(&'static str, Value); 12] {
     [
         ("oid", id.cell()),
         ("proname", name.cell()),

@@ -217,6 +217,37 @@ has permissions of its own. Only `REFRESH` changes its rows.
 
 It is not refreshed by itself.
 
+## Functions
+
+```sql
+CREATE FUNCTION full_name(first TEXT, last TEXT DEFAULT '') RETURNS TEXT
+  LANGUAGE sql AS $$ SELECT trim(first || ' ' || last) $$;
+SELECT full_name('Ann', 'Lee'), full_name(last => 'Lee', first => 'Ann');
+DROP FUNCTION full_name(TEXT, TEXT);
+```
+
+A function that is written in SQL is one query that gives one value. A function is called wherever an
+expression may be, and does what its query says. That query is read in the place of the call,
+together with what the statement asks: nothing is run row by row, and a statement goes by the same
+indexes as if it said the query itself. Functions may have the same name when they take values of
+other types.
+
+- **It goes by the tables as they are.** What a function reads and calls is looked for when it is
+  called. So a table may be dropped that a function reads.
+- **It shows what the caller may see.** A function opens nothing up: whoever calls it needs the
+  permissions that the tables ask for.
+- **What calls it keeps it.** A function that something calls stays. What calls it may be a view, a
+  default, a `CHECK`, a computed column, an index or a domain. `DROP FUNCTION … CASCADE` drops that
+  too, but for a domain.
+- **A new one changes nothing that is there.** A function is refused if a view or a table that is
+  there would call it from then on instead of another of the same name.
+
+`CREATE OR REPLACE FUNCTION` changes what it does. Values that are kept, as those of computed columns
+and indexes, stay as they were until their rows are written, so an index should call only functions
+that are `IMMUTABLE`. Oleaph does not check that they are.
+
+Functions in other languages, those that return rows, and triggers are not supported.
+
 ## Schemas
 
 ```sql

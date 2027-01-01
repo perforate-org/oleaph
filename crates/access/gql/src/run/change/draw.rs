@@ -3,7 +3,7 @@
 use leaph_gql::Value;
 use leaph_gql::value::uuid::Uuid;
 
-use crate::catalog::table::preset::{Mint, Uuids};
+use crate::catalog::table::column::preset::{Mint, Uuids};
 use crate::catalog::table::sequence::{Resume, Sequence};
 use crate::plan::change::Drawing;
 use crate::plan::expr::Expr;

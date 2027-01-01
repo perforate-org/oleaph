@@ -1,11 +1,12 @@
 //! What a statement in SQL means where some of the names in it are of views.
 
 use std::collections::BTreeSet;
+use std::{io, iter};
 
 use leaph_gql::ast::{Enumeration, ValueType};
 use leaph_sql::catalog::{Namespace, tables};
 use leaph_sql::schema::Nullability;
-use leaph_sql::{Domain, Naming, Parsed, Place, Placed, SqlError, View, Views};
+use leaph_sql::{Domain, Naming, Parsed, Place, Placed, Routine, SqlError, View, Views};
 
 use super::said;
 use super::shape::Asks;
@@ -13,7 +14,8 @@ use super::text::{Language, Text};
 use crate::catalog::Catalog;
 use crate::catalog::name::{Name, PUBLIC, Path, TEMPORARY};
 use crate::catalog::table::Need;
-use crate::catalog::table::view::Virtual;
+use crate::catalog::table::view::lent::Lent;
+use crate::catalog::table::view::{Virtual, Virtuals};
 
 /// The views and the enumerated types of a catalog, for a statement that looks for
 /// names in the schemas of a path.
@@ -29,7 +31,8 @@ impl Named<'_> {
         if schema.as_str() == PUBLIC {
             return Some(Placed::own(own));
         }
-        let schema = self.catalog.schema(schema)?;
+        let lent = || self.text.views().lent()?.schema(schema);
+        let schema = self.catalog.schema(schema).or_else(lent)?;
         Some(Placed::within(schema.as_str(), own))
     }
 
@@ -40,6 +43,18 @@ impl Named<'_> {
             return self.within(&Name::new(TEMPORARY).ok()?, name);
         }
         let path = self.text.path();
+        if naming == Naming::Called {
+            let there = path.names().find_map(|schema| {
+                let whole = schema.over(name).ok()?;
+                let lent = self.text.views().lent();
+                let mut all = lent.into_iter().chain([self.catalog]);
+                let is_there = all.any(|catalog| catalog.has_functions(&whole));
+                is_there.then(|| self.within(schema, name))?
+            });
+            if let Some(there) = there {
+                return Some(there);
+            }
+        }
         if naming == Naming::There {
             let temporary = Name::new(TEMPORARY).ok();
             if let Some(there) = temporary.and_then(|schema| self.beside(&schema, name)) {
@@ -104,26 +119,26 @@ impl Views for Named<'_> {
         if let Some(of) = self.text.views().enumeration(&name) {
             return Some(of);
         }
-        let found = self.catalog.enumerated(&name);
+        let lent = || self.text.views().lent()?.enumerated(&name);
+        let found = self.catalog.enumerated(&name).or_else(lent);
         found.map(|(_, of)| of.says().clone())
     }
 
     fn domain(&self, name: &str) -> Option<Domain> {
         let name = Name::new(name).ok()?;
-        let domains = self.catalog.domains();
-        let (called, there) = domains.get(&name)?;
-        let chain = domains.chain(called);
-        let is_needed = chain.iter().any(|one| one.need() == Need::Required);
-        let nullability = if is_needed {
-            Nullability::NotNull
-        } else {
-            Nullability::Nullable
+        let lent = self.text.views().lent();
+        let mut all = lent.into_iter().chain([self.catalog]);
+        all.find_map(|catalog| domain(&name, catalog))
+    }
+
+    fn routines(&self, name: &str) -> Vec<Routine> {
+        let Ok(name) = Name::new(name) else {
+            return Vec::new();
         };
-        let domain = Domain::new(called.to_string(), there.kind().clone(), nullability);
-        let checks = chain.iter().flat_map(|one| one.checks());
-        Some(checks.fold(domain, |domain, check| {
-            domain.checking(check.name().to_string(), check.written().to_owned())
-        }))
+        let lent = self.text.views().lent();
+        let lent = lent.filter(|lent| lent.has_functions(&name));
+        let routines = lent.unwrap_or(self.catalog).routines(&name);
+        routines.map(|(_, routine)| routine).collect()
     }
 
     fn placed(&self, schema: Option<&str>, name: &str, naming: Naming) -> Place {
@@ -220,6 +235,24 @@ fn told(view: &Virtual) -> View {
     })
 }
 
+/// The domain of `catalog` that is called `name`, for whoever reads a statement.
+fn domain(name: &Name, catalog: &Catalog) -> Option<Domain> {
+    let domains = catalog.domains();
+    let (called, there) = domains.get(name)?;
+    let chain = domains.chain(called);
+    let is_needed = chain.iter().any(|one| one.need() == Need::Required);
+    let nullability = if is_needed {
+        Nullability::NotNull
+    } else {
+        Nullability::Nullable
+    };
+    let domain = Domain::new(called.to_string(), there.kind().clone(), nullability);
+    let checks = chain.iter().flat_map(|one| one.checks());
+    Some(checks.fold(domain, |domain, check| {
+        domain.checking(check.name().to_string(), check.written().to_owned())
+    }))
+}
+
 /// The one row that the sequence called `name` is to whoever reads it as a
 /// table: its last number, and whether that was given or is the next one.
 fn counted(name: &Name, catalog: &Catalog) -> Option<View> {
@@ -261,23 +294,78 @@ pub(crate) fn sources(parsed: &Parsed, path: &Path) -> BTreeSet<Name> {
     placed(parsed.mentions().tables(), path)
 }
 
-/// Whether `text`, which reads as `parsed`, may name a view of `catalog`.
+/// Whether `text`, which reads as `parsed`, may name a view of `catalog`, or a function.
 pub(super) fn has_views(text: &Text, parsed: &Parsed, catalog: &Catalog) -> bool {
     let sources = sources(parsed, text.path());
     sources.iter().any(|name| catalog.view(name).is_some())
+        || !calls(parsed, text.path(), catalog).is_empty()
 }
 
-/// Whether a view that `text`, which reads as `parsed`, reads may ask what time it is:
+/// Whether a view that `text`, which reads as `parsed`, reads may ask what time it is, or
+/// a function that it calls:
 /// one of `catalog`, or one that the text alone knows of.
 pub(super) fn ask_the_time(text: &Text, parsed: &Parsed, catalog: &Catalog) -> bool {
-    let views = catalog.views_read(sources(parsed, text.path()));
-    let mut texts = views.iter().map(|(_, view)| view.query());
+    let views = told_of(text, parsed, catalog);
+    let mut texts = views.texts();
     !text.views().is_empty() || texts.any(said::asks_the_time)
 }
 
 /// What `parsed` names that is to be an enumerated type, wherever in `path` that is.
 pub(crate) fn types(parsed: &Parsed, path: &Path) -> BTreeSet<Name> {
     placed(parsed.mentions().types(), path)
+}
+
+/// What `parsed` calls functions of `catalog` by, wherever in `path` they are.
+pub(crate) fn calls(parsed: &Parsed, path: &Path, catalog: &Catalog) -> BTreeSet<Name> {
+    let mut calls = called(parsed, path);
+    calls.retain(|name| catalog.has_functions(name));
+    calls
+}
+
+/// What `parsed` calls functions by, wherever in `path` they are, if there are any.
+pub(super) fn called(parsed: &Parsed, path: &Path) -> BTreeSet<Name> {
+    placed(parsed.mentions().routines(), path)
+}
+
+/// What a catalog has for a statement that another is asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+pub enum Lending {
+    /// A function of each name that it calls one by, if any.
+    Whole(Lent),
+    /// Some of them.
+    Part(Lent),
+}
+
+/// What `catalog` lends to `text`, which is SQL: what that calls, and the types that it
+/// names.
+///
+/// # Errors
+///
+/// When that is too much for a length to say.
+pub fn lending(text: &Text, catalog: &Catalog) -> io::Result<Lending> {
+    let Ok(parsed) = read(text) else {
+        return Ok(Lending::Whole(Lent::default()));
+    };
+    let path = text.path();
+    let lent = Lent::of(catalog, &types(&parsed, path), called(&parsed, path))?;
+    let is_there = |name| {
+        let names = placed(iter::once(name), path);
+        names.iter().any(|name| catalog.has_functions(name))
+    };
+    Ok(if parsed.mentions().routines().all(is_there) {
+        Lending::Whole(lent)
+    } else {
+        Lending::Part(lent)
+    })
+}
+
+/// The views of `catalog` that `text`, which reads as `parsed`, reads, and the functions
+/// that it calls.
+fn told_of(text: &Text, parsed: &Parsed, catalog: &Catalog) -> Virtuals {
+    let path = text.path();
+    let (sources, types) = (sources(parsed, path), types(parsed, path));
+    catalog.views_read([sources, types, called(parsed, path)])
 }
 
 /// All that `names` may be the names of where they are looked for in the schemas of
@@ -303,9 +391,11 @@ pub(super) fn opened(
     let is_opened = |name: &Name| catalog.view(name).is_some() || counted(name, catalog).is_some();
     let mentions = parsed.mentions();
     let is_typed = mentions.types().next().is_some();
-    let mut mentioned = mentions.tables().chain(mentions.types());
+    let mentioned = mentions.tables().chain(mentions.types());
+    let mut mentioned = mentioned.chain(mentions.routines());
     let is_usual = *text.path() == Path::default() && !mentioned.any(|name| name.contains('.'));
-    if is_usual && !is_typed && text.views().is_empty() && !sources.iter().any(is_opened) {
+    let is_told = sources.iter().any(is_opened) || !calls(parsed, text.path(), catalog).is_empty();
+    if is_usual && !is_typed && text.views().is_empty() && !is_told {
         return Ok(None);
     }
     by(text, catalog).map(Some)
@@ -313,9 +403,13 @@ pub(super) fn opened(
 
 /// What `text`, which reads as `parsed`, may ask, also by the views of `catalog`.
 pub(super) fn asks(text: &Text, parsed: &Parsed, catalog: &Catalog) -> Asks {
-    let views = catalog.views_read(sources(parsed, text.path()));
-    let mut texts = views.iter().map(|(_, view)| view.query());
-    if texts.any(said::asks_the_session) {
+    let views = told_of(text, parsed, catalog);
+    let mut texts = views.texts();
+    let is_lent = || {
+        let mut functions = text.views().lent().into_iter().flat_map(Catalog::functions);
+        functions.any(|(_, one)| said::asks_the_session(one.query().query()))
+    };
+    if texts.any(said::asks_the_session) || is_lent() {
         Asks::Session
     } else {
         Asks::of(text)

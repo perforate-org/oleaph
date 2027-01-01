@@ -78,6 +78,11 @@ impl Told {
 /// What there is to say of what a statement did, by `remark`.
 pub(super) fn remarked(remark: &Remark) -> Vec<Refusal> {
     match remark {
+        Remark::Skipped(Undeclared::Uncallable(name), _) => {
+            let own = name.halves().1;
+            let said = format!("function {own}() {MISSING}, skipping");
+            vec![Refusal::notice(said)]
+        }
         Remark::Skipped(why, target) => {
             let told = found(why, target).map_or_else(|| why.to_string(), |told| told.said);
             vec![Refusal::notice(format!("{told}, skipping"))]
@@ -124,6 +129,8 @@ const fn is_needed(why: &Undeclared) -> bool {
             | Undeclared::Typed(..)
             | Undeclared::Confined(_)
             | Undeclared::Housing(..)
+            | Undeclared::Speaking(_)
+            | Undeclared::Calling(_)
     )
 }
 
@@ -195,6 +202,19 @@ fn found(why: &Undeclared, target: &Target) -> Option<Told> {
             let verb = sort.to_string().to_uppercase();
             let hint = format!("Use DROP {verb} to remove {}.", sort.one());
             return Some(told.with(HINT, hint));
+        }
+        Undeclared::FunctionExists(_) | Undeclared::NoFunction(_) | Undeclared::Uncallable(_) => {
+            why.to_string()
+        }
+        Undeclared::Several(_) => {
+            let hint = "Specify the argument list to select the function unambiguously.";
+            return Some(Told::new(why.to_string()).with(HINT, hint));
+        }
+        Undeclared::Returning(callee)
+        | Undeclared::Taking(_, callee)
+        | Undeclared::Omitting(callee) => {
+            let hint = format!("Use DROP FUNCTION {callee} first.");
+            return Some(Told::new(why.to_string()).with(HINT, hint));
         }
         _ => return None,
     };

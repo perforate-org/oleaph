@@ -2,6 +2,7 @@
 
 use oleaph_gql::{Sheet, Value};
 
+use super::fixed::{function, functions};
 use crate::cell::Cell as _;
 use crate::home::Home;
 use crate::kind::Kind;
@@ -85,6 +86,11 @@ pub(super) fn rows(table: &str, schema: &Schema, roles: &Roles) -> Option<Sheet>
             let types = schema.enumerated().iter();
             types.flat_map(|one| one.rows(&mut ids)).collect()
         }
+        "pg_proc" => {
+            let declared = schema.routines().iter().map(|one| one.row(OWNER));
+            let own = functions().map(|(name, id)| function(name, id).into());
+            own.chain(declared).collect()
+        }
         "pg_policy" => {
             let policies = privileges.policies().enumerate();
             let rows = policies.map(|(nth, (of, policy))| policy.row((nth, of), roles));
@@ -160,7 +166,9 @@ fn depend(schema: &Schema) -> Sheet {
         Shape::Table(..) => fillings(relation, schema),
         Shape::Index(_) => Vec::new(),
     });
-    rows.chain(domains).collect()
+    let routines = schema.routines().iter();
+    let routines = routines.flat_map(|one| one.needs((Shelf::Routines.oid(), types)));
+    rows.chain(domains).chain(routines).collect()
 }
 
 /// Those of what the rows of `table` have where they say nothing: it goes with

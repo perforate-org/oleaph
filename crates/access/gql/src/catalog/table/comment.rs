@@ -6,6 +6,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_data::PropertyId;
 
 use super::Rows;
+use super::view::routine::Callee;
 use crate::catalog::index::IndexId;
 use crate::catalog::name::Name;
 
@@ -32,6 +33,8 @@ pub enum Subject {
     Type(Name),
     /// The schema that is called this.
     Schema(Name),
+    /// The function that this tells from all others.
+    Function(Callee),
 }
 
 const TABLE: u8 = 0;
@@ -42,10 +45,11 @@ const SEQUENCE: u8 = 4;
 const VIEW: u8 = 5;
 const TYPE: u8 = 6;
 const SCHEMA: u8 = 7;
+const FUNCTION: u8 = 8;
 
 impl Subject {
     /// Appends `tag u8`, and `rows u8 | label u16`, and with that `property u16`
-    /// or `name`, or `index u32`, or `name`.
+    /// or `name`, or `index u32`, or `name`, or a [callee](Callee::encode).
     fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         let mut put = |tag: u8, rows: Rows| {
             out.extend_from_slice(&[tag, rows.tag()]);
@@ -81,6 +85,10 @@ impl Subject {
                 out.push(SCHEMA);
                 name.encode(out)?;
             }
+            Self::Function(callee) => {
+                out.push(FUNCTION);
+                callee.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -96,6 +104,7 @@ impl Subject {
             VIEW => Self::View(Name::decode(reader)?),
             TYPE => Self::Type(Name::decode(reader)?),
             SCHEMA => Self::Schema(Name::decode(reader)?),
+            FUNCTION => Self::Function(Callee::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -176,6 +185,7 @@ impl Comments {
 #[cfg(test)]
 mod tests {
     use lara_graph::{EdgeLabel, NodeLabel};
+    use leaph_gql::ast::ValueType;
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_data::PropertyId;
 
@@ -183,6 +193,7 @@ mod tests {
     use crate::catalog::index::IndexId;
     use crate::catalog::name::Name;
     use crate::catalog::table::Rows;
+    use crate::catalog::table::view::routine::Callee;
 
     /// What reads as an index that has `number`.
     fn index(number: u32) -> IndexId {
@@ -191,7 +202,7 @@ mod tests {
     }
 
     /// One of each, in the order that they are kept in.
-    fn subjects() -> [Subject; 9] {
+    fn subjects() -> [Subject; 10] {
         let (nodes, edges) = (
             Rows::Nodes(NodeLabel::new(7)),
             Rows::Edges(EdgeLabel::new(7)),
@@ -207,6 +218,7 @@ mod tests {
             Subject::View(name()),
             Subject::Type(name()),
             Subject::Schema(name()),
+            Subject::Function(Callee::new(name(), [&ValueType::Date, &ValueType::Date]).unwrap()),
         ]
     }
 
@@ -251,7 +263,7 @@ mod tests {
         empty.encode(&mut none).unwrap();
         assert_eq!(read(&none), Err(DecodeError::Invalid));
         let mut other = one.clone();
-        other[4] = 8;
-        assert_eq!(read(&other), Err(DecodeError::Tag(8)));
+        other[4] = 9;
+        assert_eq!(read(&other), Err(DecodeError::Tag(9)));
     }
 }

@@ -3,6 +3,7 @@
 mod comments;
 mod domains;
 mod enums;
+mod functions;
 mod mistyped;
 mod noted;
 mod placed;

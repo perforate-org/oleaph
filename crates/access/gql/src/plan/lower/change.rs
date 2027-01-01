@@ -17,7 +17,7 @@ use super::Refused;
 use super::expr::{Filler, Terms};
 use super::names::Scope;
 use crate::catalog::table::Rows;
-use crate::catalog::table::preset::{Giving, Mint};
+use crate::catalog::table::column::preset::{Giving, Mint};
 use crate::plan::change::{Apart, Change, Fresh, Leaving, Merge, Met, Rewrite};
 use crate::plan::expr::{Expr, Property};
 use crate::plan::{Landing, Slot, Step};

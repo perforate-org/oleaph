@@ -235,4 +235,4 @@ cursors of psycopg. All rows are read when the cursor is declared, and
 
 ## Not supported yet
 
-Triggers and functions of your own, among others that [What works in SQL](support/sql.md) lists.
+Triggers and functions in PL/pgSQL, among others that [What works in SQL](support/sql.md) lists.

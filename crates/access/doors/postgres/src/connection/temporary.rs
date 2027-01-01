@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use leaph_gql::ast::Enumeration;
 use leaph_sql::OnCommit;
-use oleaph_gql::{Answer, Explained, Parsed, Rows, Sequence, Shape};
+use oleaph_gql::{Answer, Explained, Lent, Parsed, Rows, Sequence, Shape};
 use oleaph_query::{Catalog, Name, Queries, Room, Saved, TEMPORARY, Text, Transaction, Value};
 use oleaph_shard::SpaceId;
 
@@ -235,6 +235,14 @@ impl Temporary {
         let whole = names.iter().collect::<Vec<_>>();
         let mut found = [within, whole].into_iter();
         found.find_map(|parts| self.catalog()?.sequence_by(&parts).ok().flatten())
+    }
+
+    /// Has the functions and the types be known that are `lent`, as far as they are not.
+    pub(super) async fn borrow(&mut self, lent: &Lent) -> Result<(), Refusal> {
+        if let Some(held) = self.held.as_mut().filter(|_| !lent.is_empty()) {
+            held.tables.borrow(lent).await?;
+        }
+        Ok(())
     }
 
     /// Has the values of `of` be known, as far as they are not.

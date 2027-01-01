@@ -19,6 +19,7 @@ use crate::catalog::source::Clause;
 use crate::catalog::table::comment::Subject;
 use crate::catalog::table::reference::key::Key;
 use crate::catalog::table::rows::Owner;
+use crate::catalog::table::view::recalling;
 use crate::catalog::table::{Column, Rows, Table, Tables, Teller, Undeclared, alteration};
 use crate::catalog::table::{column::Under, domain::Domain};
 
@@ -73,6 +74,7 @@ pub(crate) fn renamed(
         }
         Subject::Type(name) => retitled(held, name, now, confine),
         Subject::Schema(name) => held.rehoused(name, now),
+        Subject::Function(callee) => Ok(recalling(held, callee, now)),
     }
 }
 
@@ -117,7 +119,11 @@ pub(crate) fn resettled(
             return Err(Undeclared::Numbering(name.clone()));
         }
         Subject::Sequence(name) | Subject::View(name) | Subject::Type(name) => name.clone(),
-        Subject::Column(..) | Subject::Rule(..) | Subject::Index(_) | Subject::Schema(_) => {
+        Subject::Column(..)
+        | Subject::Rule(..)
+        | Subject::Index(_)
+        | Subject::Schema(_)
+        | Subject::Function(_) => {
             return Err(Undeclared::Unsaid);
         }
     };
@@ -467,7 +473,8 @@ fn is_free(held: &Catalog, now: &Name, own: &Subject) -> Result<(), Undeclared> 
         | Subject::Rule(..)
         | Subject::Index(_)
         | Subject::Type(_)
-        | Subject::Schema(_) => None,
+        | Subject::Schema(_)
+        | Subject::Function(_) => None,
     };
     // It is to be called otherwise than it is.
     let own = called.is_some_and(|called| called != *now).then_some(own);
@@ -594,7 +601,7 @@ mod tests {
     use crate::catalog::numbers::Named;
     use crate::catalog::permit::{Extent, Permit, Right};
     use crate::catalog::table::alteration::tests::{KNOWS, PERSON, begun, counting, done};
-    use crate::catalog::table::preset::Filling;
+    use crate::catalog::table::column::preset::Filling;
 
     fn name(text: &str) -> Name {
         Name::new(text).unwrap()

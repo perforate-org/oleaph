@@ -1,0 +1,232 @@
+//! Functions, as connections have them.
+
+use super::super::client::{Client, over};
+use super::super::follow;
+
+#[test]
+fn a_function_is_called_by_what_the_client_sends() {
+    over(189, async |server| {
+        let mut client = Client::of(server).await;
+        let script = [
+            (
+                "CREATE FUNCTION plus(a INT, b INT DEFAULT 1) RETURNS INT LANGUAGE sql \
+                 AS 'SELECT a + b'",
+                "CREATE FUNCTION, idle",
+            ),
+            (
+                "SELECT plus(2) AS n, plus(b => 3, a => 4) AS m",
+                "gives [n:23 m:23], (3 7), SELECT 1, idle",
+            ),
+            (
+                "CREATE FUNCTION plus(a INT, b INT) RETURNS INT LANGUAGE sql AS 'SELECT 1'",
+                "error 42723, idle",
+            ),
+            (
+                "CREATE OR REPLACE FUNCTION plus(a INT, b INT) RETURNS INT LANGUAGE sql \
+                 AS 'SELECT 1'",
+                "error 42P13, idle",
+            ),
+            (
+                "CREATE FUNCTION bad() RETURNS INT LANGUAGE sql AS 'SELECT true'",
+                "error 42P13, idle",
+            ),
+            ("SELECT plus()", "error 42883, idle"),
+            ("SELECT nope()", "error 42883, idle"),
+            ("DROP FUNCTION nope", "error 42883, idle"),
+            (
+                "DROP FUNCTION IF EXISTS nope",
+                "note 00000, DROP FUNCTION, idle",
+            ),
+            ("PREPARE more(int) AS SELECT plus($1) AS n", "PREPARE, idle"),
+            ("EXECUTE more(9)", "gives [n:23], (10), SELECT 1, idle"),
+            // What was prepared calls what is there.
+            (
+                "CREATE OR REPLACE FUNCTION plus(a INT, b INT DEFAULT 1) RETURNS INT LANGUAGE sql \
+                 AS 'SELECT a - b'",
+                "CREATE FUNCTION, idle",
+            ),
+            ("EXECUTE more(9)", "gives [n:23], (8), SELECT 1, idle"),
+            (
+                "CREATE FUNCTION plus(a TEXT) RETURNS TEXT LANGUAGE sql AS 'SELECT a'",
+                "CREATE FUNCTION, idle",
+            ),
+            ("DROP FUNCTION plus", "error 42725, idle"),
+            ("SELECT 'plus'::regproc", "error 42725, idle"),
+            ("CREATE VIEW v AS SELECT plus(1) AS n", "CREATE VIEW, idle"),
+            ("DROP FUNCTION plus(int, int)", "error 2BP01, idle"),
+            (
+                "DROP FUNCTION plus(int, int) CASCADE",
+                "note 00000, DROP FUNCTION, idle",
+            ),
+            ("SELECT * FROM v", "error 42P01, idle"),
+            ("SELECT plus('x') AS t", "gives [t:25], (x), SELECT 1, idle"),
+        ];
+        follow(&mut client, &script).await;
+    });
+}
+
+#[test]
+fn a_function_reads_the_tables_of_the_connection_and_of_the_transaction() {
+    over(190, async |server| {
+        let mut client = Client::of(server).await;
+        let script = [
+            (
+                "CREATE FUNCTION plus(a INT) RETURNS INT LANGUAGE sql AS 'SELECT a + 1'",
+                "CREATE FUNCTION, idle",
+            ),
+            ("CREATE TEMP TABLE mine (a INT)", "CREATE TABLE, idle"),
+            ("INSERT INTO mine VALUES (plus(4))", "INSERT 0 1, idle"),
+            (
+                "SELECT plus(a) AS n FROM mine",
+                "gives [n:23], (6), SELECT 1, idle",
+            ),
+            ("BEGIN", "BEGIN, within"),
+            (
+                "CREATE FUNCTION twice(a INT) RETURNS INT LANGUAGE sql AS 'SELECT plus(a) + a'",
+                "CREATE FUNCTION, within",
+            ),
+            (
+                "SELECT twice(a) AS n FROM mine",
+                "gives [n:23], (11), SELECT 1, within",
+            ),
+            ("INSERT INTO mine VALUES (twice(1))", "INSERT 0 1, within"),
+            ("ROLLBACK", "ROLLBACK, idle"),
+            ("SELECT twice(1)", "error 42883, idle"),
+            ("INSERT INTO mine VALUES (twice(1))", "error 42883, idle"),
+            ("CREATE SCHEMA shop", "CREATE SCHEMA, idle"),
+            (
+                "CREATE TABLE shop.item (id INT PRIMARY KEY, price INT)",
+                "CREATE TABLE, idle",
+            ),
+            (
+                "INSERT INTO shop.item VALUES (1, 30), (2, 40)",
+                "INSERT 0 2, idle",
+            ),
+            (
+                "CREATE FUNCTION shop.price(which INT) RETURNS INT LANGUAGE sql \
+                 AS 'SELECT plus(price) FROM shop.item WHERE id = which'",
+                "CREATE FUNCTION, idle",
+            ),
+            // What it reads is read where that is.
+            (
+                "UPDATE mine SET a = shop.price(2) WHERE a = 5",
+                "UPDATE 1, idle",
+            ),
+            (
+                "PREPARE more(int) AS INSERT INTO mine SELECT i.id FROM shop.item AS i \
+                 WHERE i.id = $1 RETURNING shop.price(a) AS p",
+                "PREPARE, idle",
+            ),
+            ("EXECUTE more(1)", "gives [p:23], (31), INSERT 0 1, idle"),
+            (
+                "SELECT a FROM mine ORDER BY a",
+                "gives [a:23], (1), (41), SELECT 2, idle",
+            ),
+            // One that is made anew is called from then on, and one of ours needs no other.
+            (
+                "CREATE OR REPLACE FUNCTION plus(a INT) RETURNS INT LANGUAGE sql \
+                 AS 'SELECT a + 100'",
+                "CREATE FUNCTION, idle",
+            ),
+            (
+                "UPDATE mine SET a = abs(plus(a)) WHERE a = 1 RETURNING a",
+                "gives [a:23], (101), UPDATE 1, idle",
+            ),
+            (
+                "CREATE DOMAIN small AS INT CHECK (plus(VALUE) < 110)",
+                "CREATE DOMAIN, idle",
+            ),
+            (
+                "CREATE TEMP TABLE other (a INT DEFAULT plus(1), s small, CHECK (plus(a) > 0))",
+                "CREATE TABLE, idle",
+            ),
+            (
+                "INSERT INTO other (s) VALUES (3) RETURNING a, s",
+                "gives [a:23 s:23], (101 3), INSERT 0 1, idle",
+            ),
+            ("INSERT INTO other (s) VALUES (10)", "error 23514, idle"),
+            ("INSERT INTO other VALUES (-100, 1)", "error 23514, idle"),
+        ];
+        follow(&mut client, &script).await;
+    });
+}
+
+#[test]
+fn a_function_is_told_of_as_psql_asks() {
+    over(191, async |server| {
+        let mut client = Client::of(server).await;
+        let script = [
+            (
+                "CREATE TYPE mood AS ENUM ('sad', 'ok')",
+                "CREATE TYPE, idle",
+            ),
+            ("CREATE SCHEMA shop", "CREATE SCHEMA, idle"),
+            (
+                "CREATE FUNCTION best(a INT, \"B c\" VARCHAR(3) DEFAULT 'x''y', mood DEFAULT 'ok') \
+                 RETURNS mood LANGUAGE sql IMMUTABLE STRICT AS 'SELECT $3'",
+                "CREATE FUNCTION, idle",
+            ),
+            (
+                "CREATE FUNCTION shop.one() RETURNS BIGINT RETURN 1",
+                "CREATE FUNCTION, idle",
+            ),
+            ("COMMENT ON TYPE mood IS 'how it is'", "COMMENT, idle"),
+            (
+                "SELECT pg_get_function_arguments(oid) AS a, pg_get_function_result(oid) AS r, \
+                 oid::regproc AS n, pg_function_is_visible(oid) AS v FROM pg_proc \
+                 WHERE prolang = 14 ORDER BY proname",
+                "gives [a:25 r:25 n:25 v:16], \
+                 (a integer, \"B c\" character varying DEFAULT 'x''y'::character varying, \
+                 mood DEFAULT 'ok'::mood mood best t), ( bigint shop.one f), SELECT 2, idle",
+            ),
+            (
+                "SELECT pg_get_functiondef('best'::regproc) AS d",
+                "gives [d:25], (CREATE OR REPLACE FUNCTION public.best(a integer, \
+                 \"B c\" character varying DEFAULT 'x''y'::character varying, \
+                 mood DEFAULT 'ok'::mood)\n RETURNS mood\n LANGUAGE sql\n IMMUTABLE STRICT\n\
+                 AS $function$SELECT $3$function$\n), SELECT 1, idle",
+            ),
+            (
+                "SELECT pg_get_functiondef('shop.one()'::regprocedure) AS d",
+                "gives [d:25], (CREATE OR REPLACE FUNCTION shop.one()\n RETURNS bigint\n \
+                 LANGUAGE sql\nRETURN 1\n), SELECT 1, idle",
+            ),
+            (
+                "SELECT 'shop.one()'::regprocedure::text AS s, 'best(int,varchar,mood)'::regprocedure \
+                 AS b, to_regprocedure('best') IS NULL AS n, to_regclass('nope') AS c, \
+                 pg_get_function_identity_arguments('best'::regproc) AS i",
+                "gives [s:25 b:25 n:16 c:25 i:25], (shop.one() best(integer,character varying,mood) \
+                 t - a integer, \"B c\" character varying, mood), SELECT 1, idle",
+            ),
+            ("SELECT 'best'::regprocedure", "error 22P02, idle"),
+            ("SELECT 'best(int'::regprocedure", "error 22P02, idle"),
+            ("SELECT 'best(nope)'::regprocedure", "error 42704, idle"),
+            ("SELECT 'best()'::regprocedure", "error 42883, idle"),
+            (
+                "COMMENT ON FUNCTION shop.one IS 'the first'",
+                "COMMENT, idle",
+            ),
+            (
+                "COMMENT ON FUNCTION shop.one(int) IS 'x'",
+                "error 42883, idle",
+            ),
+            (
+                "SELECT obj_description('shop.one()'::regprocedure, 'pg_proc') AS d",
+                "gives [d:25], (the first), SELECT 1, idle",
+            ),
+            (
+                "SELECT routine_name AS n, data_type AS d, is_deterministic AS i \
+                 FROM information_schema.routines ORDER BY 1",
+                "gives [n:19 d:1043 i:1043], (best USER-DEFINED YES), (one bigint NO), SELECT 2, \
+                 idle",
+            ),
+            (
+                "SELECT parameter_name AS n, data_type AS d FROM information_schema.parameters \
+                 ORDER BY ordinal_position",
+                "gives [n:19 d:1043], (a integer), (B c character varying), (NULL USER-DEFINED), \
+                 SELECT 3, idle",
+            ),
+        ];
+        follow(&mut client, &script).await;
+    });
+}

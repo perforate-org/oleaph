@@ -3,7 +3,7 @@
 
 use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::wrong::{Beside, Undefined, Unknown};
-use leaph_sql::SqlError;
+use leaph_sql::{Misroutine, SqlError};
 
 /// What may be meant instead by a statement that is refused for `why`.
 pub(super) fn advice(why: &SqlError) -> Option<String> {
@@ -23,6 +23,10 @@ pub(super) fn advice(why: &SqlError) -> Option<String> {
             "No function matches the given name and argument types. \
              You might need to add explicit type casts."
         }
+        SqlError::Overloaded { .. } => {
+            "Could not choose a best candidate function. \
+             You might need to add explicit type casts."
+        }
         SqlError::NoOperator { left: Some(_), .. } => {
             "No operator matches the given name and argument types. \
              You might need to add explicit type casts."
@@ -37,6 +41,35 @@ pub(super) fn advice(why: &SqlError) -> Option<String> {
         _ => return why.more(),
     };
     Some(hint.to_owned())
+}
+
+/// Whether `why` is of a whole statement, and of no part that there would be to point at.
+pub(super) const fn is_of_all(why: &SqlError) -> bool {
+    matches!(
+        why,
+        SqlError::Routine {
+            why: Misroutine::NoBody
+                | Misroutine::NoLanguage
+                | Misroutine::Language(_)
+                | Misroutine::Returned { .. },
+            ..
+        }
+    )
+}
+
+/// What a function gives where it says something else for `why`, if that is so.
+pub(super) fn given(why: &SqlError) -> Option<String> {
+    let SqlError::Routine {
+        why: Misroutine::Returned { of, .. },
+        ..
+    } = why
+    else {
+        return None;
+    };
+    Some(of.as_ref().map_or_else(
+        || "Final statement must return exactly one column.".to_owned(),
+        |of| format!("Actual return type is {of}."),
+    ))
 }
 
 /// What there is to say of a value that there is none of for `why`, by the

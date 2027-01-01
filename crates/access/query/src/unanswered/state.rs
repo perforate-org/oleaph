@@ -28,6 +28,12 @@ pub enum State {
     DuplicateTable,
     /// A constraint of a name that the table has one of.
     DuplicateObject,
+    /// A function is there that takes the same.
+    DuplicateFunction,
+    /// Several functions are meant alike.
+    AmbiguousFunction,
+    /// No function can be as that is declared.
+    InvalidFunction,
     /// What no table is declared like.
     InvalidTable,
     /// Two tables of one query with one name.
@@ -214,6 +220,9 @@ impl State {
             Self::OutOfMemory => "53200 out_of_memory",
             Self::Unset => "55000 object_not_in_prerequisite_state",
             Self::DuplicateObject => "42710 duplicate_object",
+            Self::DuplicateFunction => "42723 duplicate_function",
+            Self::AmbiguousFunction => "42725 ambiguous_function",
+            Self::InvalidFunction => "42P13 invalid_function_definition",
             Self::InvalidTable => "42P16 invalid_table_definition",
             Self::DuplicateAlias => "42712 duplicate_alias",
             Self::DuplicateColumn => "42701 duplicate_column",

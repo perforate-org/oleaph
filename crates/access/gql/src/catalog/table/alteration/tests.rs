@@ -19,11 +19,11 @@ use crate::catalog::permit::{Extent, Permit, Right, Selected};
 use crate::catalog::source::Clause;
 use crate::catalog::table::alteration::renaming::{adopted, renamed};
 use crate::catalog::table::column::Under;
+use crate::catalog::table::column::preset::{Filling, Occasion};
 use crate::catalog::table::comment::Subject;
 use crate::catalog::table::condition::Binds;
 use crate::catalog::table::kind::Enumerations;
 use crate::catalog::table::kind::Kind;
-use crate::catalog::table::preset::{Filling, Occasion};
 use crate::catalog::table::sequence::{Sequence, Sequences};
 use crate::catalog::table::view::{Instead, Virtual, Virtuals};
 use crate::catalog::table::{Column, Orphan, Rows, Stage, Table, Tables, Undeclared};
@@ -84,6 +84,8 @@ pub(crate) fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared
         | TableChange::Remark(..)
         | TableChange::Show(..)
         | TableChange::Unshow(..)
+        | TableChange::Teach(..)
+        | TableChange::Unteach(..)
         | TableChange::Fill(..)
         | TableChange::Blank(..)
         | TableChange::Enumerate(..)
@@ -622,7 +624,7 @@ fn a_query_is_told_the_tables_that_it_is_of() {
     let told = all.only_tables(
         &[name("knows")].into(),
         &BTreeSet::new(),
-        [const { BTreeSet::new() }; 2],
+        [const { BTreeSet::new() }; 3],
     );
     let is_there = |rows| told.table(rows).is_some();
     // `src` and `dst` read the keys of what the edges go between.

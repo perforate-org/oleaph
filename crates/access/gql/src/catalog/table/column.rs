@@ -1,5 +1,7 @@
 //! What the rows of a table keep under a property.
 
+pub(crate) mod preset;
+
 use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ValueType};
 use leaph_gql_eval::store::NotStored;
@@ -7,9 +9,9 @@ use leaph_sql::schema::Steps;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
 
+use self::preset::{Filling, Giving, Mint, Preset};
 use super::choice;
 use super::kind::{Enumerations, Kind};
-use super::preset::{Filling, Giving, Mint, Preset};
 use super::rows::Rows;
 use super::sequence::Sequence;
 use crate::catalog::columns::Fixed;

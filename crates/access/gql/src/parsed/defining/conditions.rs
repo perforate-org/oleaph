@@ -209,6 +209,13 @@ fn change(sql: &str, catalog: &Catalog) -> Result<SchemaChange, Option<SqlError>
     }
 }
 
+/// All that `query` means by what `catalog` has; `None` when that is nothing.
+pub(super) fn meaning(query: &str, catalog: &Catalog) -> Option<String> {
+    let parsed = by(&Text::sql(query), catalog).ok()?;
+    let lowered = parsed.lower(&Schema::new(catalog)).ok()?;
+    Some(format!("{lowered:?}"))
+}
+
 /// What is `written` so, a condition or anything else, of a row of the table called
 /// `table` in `catalog`.
 ///

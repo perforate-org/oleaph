@@ -5,7 +5,7 @@ use oleaph_data::PropertyId;
 
 use super::Slot;
 use super::expr::Expr;
-use crate::catalog::table::preset::{Mint, Uuids};
+use crate::catalog::table::column::preset::{Mint, Uuids};
 use crate::catalog::table::sequence::Sequence;
 
 /// What is drawn for each row, though nothing of the graph changes by it.

@@ -9,7 +9,7 @@ use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::window::WindowError;
 use leaph_gql_eval::wrong::{Misreading, Undefined, Unknown};
 use leaph_gql_planner::PlannerError;
-use leaph_sql::{Miswindow, SqlError};
+use leaph_sql::{Misroutine, Miswindow, SqlError};
 use oleaph_client::Error as Failure;
 use oleaph_gql::{
     Missed, NotStored, Refused, Target, Undeclared, Unfit, Unindexed, Untimed, Untold, Why,
@@ -158,6 +158,9 @@ impl From<&SqlError> for State {
             }
             | SqlError::Grouping => Self::Ungrouped,
             SqlError::Misapplied { .. } | SqlError::NoOperator { .. } => Self::UndefinedFunction,
+            SqlError::Overloaded { .. } => Self::AmbiguousFunction,
+            SqlError::NoParameter { .. } => Self::NoParameter,
+            SqlError::Routine { why, .. } => Self::from(why),
             SqlError::Mistyped { .. }
             | SqlError::Unmatched { .. }
             | SqlError::Misassigned { .. }
@@ -190,6 +193,21 @@ impl From<&SqlError> for State {
     clippy::wildcard_enum_match_arm,
     reason = "these reasons grow, and one that has no state of its own has a general one"
 )]
+impl From<&Misroutine> for State {
+    fn from(why: &Misroutine) -> Self {
+        match why {
+            Misroutine::Twice => Self::Syntax,
+            Misroutine::Language(_) => Self::NoSetting,
+            Misroutine::Defaulted { .. } => Self::Mistyped,
+            _ => Self::InvalidFunction,
+        }
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "these reasons grow, and one that has no state of its own has a general one"
+)]
 impl From<&Undeclared> for State {
     fn from(why: &Undeclared) -> Self {
         match why {
@@ -213,11 +231,19 @@ impl From<&Undeclared> for State {
             | Undeclared::Typed(..)
             | Undeclared::Confined(_)
             | Undeclared::Housing(..)
+            | Undeclared::Speaking(_)
+            | Undeclared::Calling(_)
             | Undeclared::Viewed(_) => Self::Depended,
             Undeclared::Unreferred(_) => Self::Unreferred,
             Undeclared::Busy(_) => Self::Busy,
             Undeclared::KeyExists(_) | Undeclared::TypeExists(_) | Undeclared::LabelExists(_) => {
                 Self::DuplicateObject
+            }
+            Undeclared::FunctionExists(_) => Self::DuplicateFunction,
+            Undeclared::NoFunction(_) | Undeclared::Uncallable(_) => Self::UndefinedFunction,
+            Undeclared::Several(_) => Self::AmbiguousFunction,
+            Undeclared::Returning(_) | Undeclared::Taking(..) | Undeclared::Omitting(_) => {
+                Self::InvalidFunction
             }
             Undeclared::NoLabel(_) => Self::BadSetting,
             Undeclared::NoType(_) | Undeclared::NoKey(_) => Self::NoSetting,
@@ -318,6 +344,8 @@ impl From<&Untold> for State {
             Untold::Value(why) => Self::from(why),
             Untold::Missing(Missed::Relation, _) => Self::UndefinedTable,
             Untold::Missing(Missed::Function, _) => Self::UndefinedFunction,
+            Untold::Missing(Missed::Among, _) => Self::AmbiguousFunction,
+            Untold::Missing(Missed::Opening | Missed::Closing, _) => Self::Unreadable,
             Untold::Missing(Missed::Schema, _) => Self::NoSchema,
             Untold::Missing(Missed::Type | Missed::Setting, _) => Self::NoSetting,
             _ => Self::Unsupported,
@@ -409,6 +437,7 @@ impl From<&Unknown> for State {
             Unknown::Day(_) | Unknown::Clock(_) | Unknown::Moment(_) | Unknown::Great(_) => {
                 Self::NoSuchTime
             }
+            Unknown::Label(..) => Self::Unreadable,
             Unknown::Figure(..) | Unknown::Word(..) | Unknown::Hour(_) => Self::UnreadableTime,
             Unknown::Zone(_)
             | Unknown::Unit(..)
@@ -590,6 +619,7 @@ mod tests {
             (Unknown::Moment(some()), State::NoSuchTime),
             (Unknown::Great(some()), State::NoSuchTime),
             (Unknown::Figure(some(), some()), State::UnreadableTime),
+            (Unknown::Label(some(), some()), State::Unreadable),
             (Unknown::Word(some(), some()), State::UnreadableTime),
             (Unknown::Hour(13), State::UnreadableTime),
         ] {
@@ -712,6 +742,9 @@ mod tests {
         let missing = [
             (Missed::Relation, State::UndefinedTable),
             (Missed::Function, State::UndefinedFunction),
+            (Missed::Among, State::AmbiguousFunction),
+            (Missed::Opening, State::Unreadable),
+            (Missed::Closing, State::Unreadable),
             (Missed::Schema, State::NoSchema),
             (Missed::Type, State::NoSetting),
             (Missed::Setting, State::NoSetting),

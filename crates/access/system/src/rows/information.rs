@@ -104,6 +104,14 @@ pub(super) fn rows(
             });
             rows.collect()
         }
+        "routines" => {
+            let routines = schema.routines().iter();
+            routines.map(|one| one.information(database)).collect()
+        }
+        "parameters" => {
+            let routines = schema.routines().iter();
+            routines.flat_map(|one| one.parameters(database)).collect()
+        }
         "table_privileges" => tabled(schema, roles, database),
         "column_privileges" => columned(schema, roles, database),
         "enabled_roles" => Sheet::from_iter([[("role_name", roles.user().cell())]]),

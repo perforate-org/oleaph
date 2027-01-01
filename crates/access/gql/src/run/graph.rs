@@ -17,7 +17,7 @@ use crate::catalog::index::scoring::{Scored, Scoring};
 use crate::catalog::layout::{Bond, Numbered, node_of};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::as_named;
-use crate::catalog::table::preset::Uuids;
+use crate::catalog::table::column::preset::Uuids;
 use crate::catalog::table::sequence::{Resume, Sequence};
 
 /// How many bytes the name of a channel has at most, as names have in

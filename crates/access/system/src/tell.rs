@@ -16,10 +16,10 @@ use crate::cell::Cell as _;
 use crate::object::Oid;
 use crate::rows::{self, UTF8};
 use crate::said::{Naming, quoted};
-use crate::schema::Schema;
 use crate::schema::relation::{Relation, Shape};
 use crate::schema::roles::{Roles, Standing};
 use crate::schema::sequence::Sequence;
+use crate::schema::{Routine, Schema};
 use crate::session::Session;
 
 /// What the tables of the system tell to one who asks.
@@ -180,12 +180,38 @@ impl Told {
         if let Some(typed) = types.find(|typed| typed.oid() == id) {
             return searched.homes().any(|home| home == typed.home());
         }
+        let mut routines = self.schema.routines().iter();
+        if let Some(routine) = routines.find(|one| one.id() == id) {
+            return self.is_found(routine);
+        }
         let relation = self.schema.relation(id);
         // What else there is, is all in `pg_catalog`.
         relation.is_none_or(|relation| {
             let found = self.schema.named(None, relation.name());
             found.is_some_and(|found| found.id() == id)
         })
+    }
+
+    /// Whether `routine` is the first of those that are called so and take the same.
+    fn is_found(&self, routine: &Routine) -> bool {
+        let routines = self.schema.routines();
+        let (own, takes) = (routine.placed(), routine.callee().takes());
+        let first = self.schema.searched().homes().find(|home| {
+            let mut all = routines.iter();
+            all.any(|one| {
+                let placed = one.placed();
+                let is_so = placed.home() == *home && placed.name() == own.name();
+                is_so && one.callee().takes() == takes
+            })
+        });
+        first == Some(own.home())
+    }
+
+    /// The function known by `id`.
+    fn routine(&self, id: &Value) -> Result<Option<&Routine>, Untold> {
+        let id = object(id)?;
+        let mut routines = self.schema.routines().iter();
+        Ok(routines.find(|one| one.id() == id))
     }
 
     /// The name of the role that `id` is of.
@@ -237,6 +263,19 @@ impl Told {
             }
             (CatalogFunction::SerialSequence, [table, Value::Text(column)]) => {
                 Ok(self.sequence(table, column)?.cell())
+            }
+            (CatalogFunction::FunctionDefinition, [id]) => {
+                Ok(self.routine(id)?.map(Routine::definition).cell())
+            }
+            (CatalogFunction::FunctionResult, [id]) => {
+                Ok(self.routine(id)?.map(Routine::result).cell())
+            }
+            (CatalogFunction::FunctionArguments, [id]) => {
+                let routine = self.routine(id)?;
+                Ok(routine.map(Routine::arguments).cell())
+            }
+            (CatalogFunction::FunctionIdentity, [id]) => {
+                Ok(self.routine(id)?.map(Routine::identity).cell())
             }
             (CatalogFunction::ObjectDescription, [id]) => self.comment(id, 0, None),
             (CatalogFunction::ObjectDescription, [id, Value::Text(among)]) => {
@@ -346,6 +385,15 @@ impl Lore for Told {
             CatalogFunction::FunctionNamed => self.named(Asked::Function, first).map(Oid::cell),
             CatalogFunction::FindClass => Ok(self.find(Asked::Relation, first)?.cell()),
             CatalogFunction::FindType => Ok(self.find(Asked::Type, first)?.cell()),
+            CatalogFunction::SignatureNamed => self.named(Asked::Signature, first).map(Oid::cell),
+            // Here it is not said that several are called so, nor what is no signature.
+            CatalogFunction::FindFunction => {
+                Ok(self.find(Asked::Function, first).ok().flatten().cell())
+            }
+            CatalogFunction::FindSignature => {
+                Ok(self.find(Asked::Signature, first).ok().flatten().cell())
+            }
+            CatalogFunction::SignatureName => self.name(Asked::Signature, first),
             CatalogFunction::ClassName => self.name(Asked::Relation, first),
             CatalogFunction::TypeName => self.name(Asked::Type, first),
             CatalogFunction::NamespaceName => self.name(Asked::Schema, first),

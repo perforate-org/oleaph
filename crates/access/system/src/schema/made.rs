@@ -1,5 +1,6 @@
 //! How what a catalog declares becomes what `PostgreSQL` would keep.
 
+pub(super) mod routine;
 mod shown;
 
 use std::collections::BTreeMap;

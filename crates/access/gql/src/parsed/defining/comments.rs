@@ -2,6 +2,7 @@
 
 use leaph_sql::schema::{Comment, Commented};
 
+use super::views::functions::meant;
 use super::{TableChange, Unmade, name, refreshed, refused, ruling};
 use crate::catalog::Catalog;
 use crate::catalog::name::PUBLIC;
@@ -65,6 +66,7 @@ pub(super) fn found(of: &Commented, catalog: &Catalog) -> Result<Subject, Unmade
             let called = catalog.domains().get(&of).map(|(called, _)| called.clone());
             Subject::Type(called.ok_or(Undeclared::NoType(of))?)
         }
+        Commented::Function(signature) => Subject::Function(meant(signature, catalog)??),
         Commented::Schema(schema) => {
             let schema = name(schema)?;
             if schema.as_str() == PUBLIC {

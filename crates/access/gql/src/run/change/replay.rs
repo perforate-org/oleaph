@@ -15,7 +15,7 @@ use super::{Assigned, Doomed, Rewriting, kept, minted, recorded};
 use crate::catalog::index::entry::Seen;
 use crate::catalog::permit::writable::Act;
 use crate::catalog::table::Rows;
-use crate::catalog::table::preset::{Giving, Mint};
+use crate::catalog::table::column::preset::{Giving, Mint};
 use crate::plan::lower::Filler;
 use crate::row::element::Owner;
 use crate::run::Broken;

@@ -16,6 +16,8 @@ mod sequences;
 pub(crate) mod types;
 mod views;
 
+pub use self::views::functions::untaught;
+
 use std::collections::BTreeSet;
 
 use leaph_sql::schema::{
@@ -34,6 +36,7 @@ use self::references::Referring;
 use self::refreshed::Refill;
 use self::renames::Renaming;
 use self::types::Relabelling;
+use self::views::functions;
 use super::Unfit;
 use super::indexing::{Dependents, IndexChange, Otherwise};
 use super::tables::Named as Schema;
@@ -51,6 +54,8 @@ use crate::catalog::table::reference::Reference;
 use crate::catalog::table::reference::key::Key;
 use crate::catalog::table::rows::Owner;
 use crate::catalog::table::sequence::{Separate, Sequence};
+use crate::catalog::table::undeclared::Caller;
+use crate::catalog::table::view::routine::{Callee, Function};
 use crate::catalog::table::view::{Instead, Virtual};
 use crate::catalog::table::{
     Column, More, Openness, Orphan, Rows, Sort, Storage, Table, Undeclared,
@@ -150,6 +155,10 @@ pub enum TableChange {
     Blank(Rows),
     /// There is to be no view of this name any more.
     Unshow(Name, Dependents, Otherwise),
+    /// There is to be this function, and one that is there which takes the same does that.
+    Teach(Callee, Box<Function>, Instead),
+    /// There is to be no such function any more.
+    Unteach(Callee, Dependents, Otherwise),
     /// There is to be an enumerated type of this name, with these labels.
     Enumerate(Name, Vec<String>),
     /// There is to be a domain of this name.
@@ -213,10 +222,25 @@ impl TableChange {
     pub fn goes_first(&self, why: &Undeclared, catalog: &Catalog) -> bool {
         match (self, why) {
             (Self::Unshow(gone, ..), Undeclared::Viewed(name))
-            | (Self::Unenumerate(gone, ..), Undeclared::Confined(name)) => gone.is_same(name),
-            (Self::Drop(gone, ..), Undeclared::Needed(name) | Undeclared::Viewed(name)) => {
-                catalog.rows_called(name) == Some(*gone)
-            }
+            | (Self::Unshow(gone, ..), Undeclared::Calling(Caller::Query(name)))
+            | (
+                Self::Unenumerate(gone, ..),
+                Undeclared::Confined(name)
+                | Undeclared::Calling(Caller::Domain(name) | Caller::Rules(name, _)),
+            ) => gone.is_same(name),
+            (Self::Unteach(gone, ..), Undeclared::Speaking(callee)) => gone == callee,
+            (
+                Self::Drop(gone, ..),
+                Undeclared::Calling(
+                    Caller::Rule(rows, _) | Caller::Column((rows, _)) | Caller::Default((rows, _)),
+                ),
+            ) => gone == rows,
+            (
+                Self::Drop(gone, ..),
+                Undeclared::Needed(name)
+                | Undeclared::Viewed(name)
+                | Undeclared::Calling(Caller::Query(name)),
+            ) => catalog.rows_called(name) == Some(*gone),
             (Self::Drop(gone, ..), Undeclared::Numbering(name)) => catalog.is_counting(*gone, name),
             _ => false,
         }
@@ -245,6 +269,8 @@ impl TableChange {
                     | Undeclared::ViewExists(_)
                     | Undeclared::NoView(_)
                     | Undeclared::NoType(_)
+                    | Undeclared::NoFunction(_)
+                    | Undeclared::Uncallable(_)
                     | Undeclared::SchemaExists(_)
                     | Undeclared::NoSchema(_)
             )
@@ -264,6 +290,7 @@ impl TableChange {
             | Self::Count(_, _, otherwise)
             | Self::Uncount(_, _, otherwise)
             | Self::Unshow(_, _, otherwise)
+            | Self::Unteach(_, _, otherwise)
             | Self::Unenumerate(_, _, otherwise)
             | Self::House(_, otherwise)
             | Self::Unhouse(_, _, otherwise)
@@ -279,6 +306,7 @@ impl TableChange {
             | Self::Restart(..)
             | Self::Recount(_)
             | Self::Show(..)
+            | Self::Teach(..)
             | Self::Fill(..)
             | Self::Blank(_)
             | Self::Enumerate(..)
@@ -298,6 +326,7 @@ impl TableChange {
             | Self::Drop(_, dependents, _)
             | Self::Uncount(_, dependents, _)
             | Self::Unshow(_, dependents, _)
+            | Self::Unteach(_, dependents, _)
             | Self::Unenumerate(_, dependents, _)
             | Self::Unhouse(_, dependents, _) => *dependents,
             Self::Make(..)
@@ -314,6 +343,7 @@ impl TableChange {
             | Self::Restart(..)
             | Self::Recount(_)
             | Self::Show(..)
+            | Self::Teach(..)
             | Self::Fill(..)
             | Self::Blank(_)
             | Self::Enumerate(..)
@@ -339,12 +369,13 @@ impl TableChange {
             Self::Unbind(rows, name, ..) => catalog.unbind(*rows, name),
             Self::Uncount(name, ..) => catalog.uncount(name),
             Self::Unshow(name, ..) => catalog.unshow(name),
+            Self::Unteach(callee, ..) => untaught(catalog, callee),
             Self::Unenumerate(name, ..) => unenumerated(catalog, name),
             Self::Unhouse(name, ..) => catalog.unhouse(name),
             Self::Index(IndexChange::Drop { name, finds, .. }) => {
                 let there = catalog.index_called(name, *finds);
-                let there = there.map(|_| catalog.clone());
-                there.ok_or_else(|| Undeclared::NoIndex(name.clone()))
+                let next = there.and_then(|id| catalog.unname(id).ok());
+                next.ok_or_else(|| Undeclared::NoIndex(name.clone()))
             }
             Self::Astray(why, _) => Err(why.clone()),
             Self::Make(..)
@@ -361,6 +392,7 @@ impl TableChange {
             | Self::Restart(..)
             | Self::Recount(_)
             | Self::Show(..)
+            | Self::Teach(..)
             | Self::Fill(..)
             | Self::Blank(_)
             | Self::Enumerate(..)
@@ -387,13 +419,39 @@ impl TableChange {
     pub fn needing(&self, why: &Undeclared, catalog: &Catalog) -> Option<Self> {
         let (goes, holds) = (Dependents::Go, Otherwise::Holds);
         match (why, self) {
-            (Undeclared::Viewed(name) | Undeclared::Needed(name), _) => {
+            (
+                Undeclared::Viewed(name)
+                | Undeclared::Needed(name)
+                | Undeclared::Calling(Caller::Query(name)),
+                _,
+            ) => {
                 let rows = catalog.rows_called(name);
                 let table = rows.map(|rows| Self::Drop(rows, goes, holds));
                 Some(table.unwrap_or_else(|| Self::Unshow(name.clone(), goes, holds)))
             }
-            (Undeclared::Confined(name), _) => Some(Self::Unenumerate(name.clone(), goes, holds)),
-            (Undeclared::Typed(_, of, _), _) => Self::losing(*of, catalog),
+            (Undeclared::Confined(name) | Undeclared::Calling(Caller::Domain(name)), _) => {
+                Some(Self::Unenumerate(name.clone(), goes, holds))
+            }
+            (Undeclared::Calling(Caller::Rules(domain, rule)), _) => {
+                domains::unruled(domain, rule, catalog)
+            }
+            (Undeclared::Typed(_, of, _) | Undeclared::Calling(Caller::Column(of)), _) => {
+                Self::losing(*of, catalog)
+            }
+            (Undeclared::Speaking(callee), _) => Some(Self::Unteach(callee.clone(), goes, holds)),
+            (Undeclared::Calling(Caller::Rule(rows, name)), _) => {
+                Some(Self::Unbind(*rows, name.clone(), goes, holds))
+            }
+            (Undeclared::Calling(Caller::Default((rows, property))), _) => {
+                let column = catalog.table(*rows)?.column(*property)?;
+                let to = [column.clone(), column.clone().preset_to(None)];
+                Some(Self::Alter(*rows, Box::new(Alteration::new(to))))
+            }
+            (Undeclared::Calling(Caller::Index(name)), _) => Some(Self::Index(IndexChange::Drop {
+                name: name.clone(),
+                finds: None,
+                otherwise: holds,
+            })),
             (Undeclared::Computing(name), Self::Narrow(rows, ..)) => {
                 Self::losing((*rows, catalog.property(name)?), catalog)
             }
@@ -570,6 +628,8 @@ impl Definition {
             | SchemaChange::DropSequence(_)
             | SchemaChange::CreateView(_)
             | SchemaChange::DropView(_)
+            | SchemaChange::CreateFunction(_)
+            | SchemaChange::DropFunction(_)
             | SchemaChange::FillTable(_)
             | SchemaChange::RefreshView(_)
             | SchemaChange::DropMaterializedView(_)
@@ -593,6 +653,7 @@ impl Definition {
         let count = match &self.0 {
             SchemaChange::AlterTable(alter) => alter.changes().len(),
             SchemaChange::AlterSequence(alter) => alter.changes().len(),
+            SchemaChange::DropFunction(drop) => drop.functions().len(),
             SchemaChange::DropTable(drop)
             | SchemaChange::DropIndex(drop)
             | SchemaChange::DropSequence(drop)
@@ -664,6 +725,11 @@ impl Definition {
                 TableChange::Unshow(name, dependents, _) if catalog.view(&name).is_some() => {
                     TableChange::Unshow(name, dependents, Otherwise::Holds)
                 }
+                TableChange::Unteach(callee, dependents, _)
+                    if catalog.functions().any(|(other, _)| *other == callee) =>
+                {
+                    TableChange::Unteach(callee, dependents, Otherwise::Holds)
+                }
                 other => other,
             };
             if !together.contains(&change) {
@@ -699,6 +765,9 @@ impl Piece<'_> {
 
     /// As [`Self::change`].
     fn made(&self, catalog: &Catalog) -> Result<TableChange, Unmade> {
+        if let Some(astray) = self.homeless(catalog)? {
+            return Ok(astray);
+        }
         match self.whole {
             SchemaChange::CreateTable(table) => {
                 let (rows, declared) = declared(table, catalog)?;
@@ -748,6 +817,8 @@ impl Piece<'_> {
             SchemaChange::DropView(drop) => {
                 Ok(views::dropped(self.found(drop, Sort::View, catalog)?, drop))
             }
+            SchemaChange::CreateFunction(create) => functions::made(create, catalog),
+            SchemaChange::DropFunction(drop) => functions::dropped(drop, self.place, catalog),
             SchemaChange::FillTable(fill) if let Some(view) = fill.view() => {
                 refreshed::made((fill, view), catalog)
             }
@@ -796,6 +867,32 @@ impl Piece<'_> {
             }
             _ => Err(refused("this change of a table").into()),
         }
+    }
+
+    /// That there is no such schema in `catalog` as what goes is said to be in, if there is
+    /// none.
+    fn homeless(&self, catalog: &Catalog) -> Result<Option<TableChange>, Unmade> {
+        let (named, otherwise) = match self.whole {
+            SchemaChange::DropTable(drop)
+            | SchemaChange::DropIndex(drop)
+            | SchemaChange::DropSequence(drop)
+            | SchemaChange::DropView(drop)
+            | SchemaChange::DropMaterializedView(drop)
+            | SchemaChange::DropType(drop)
+            | SchemaChange::DropDomain(drop) => (self.named(drop)?, drop.missing()),
+            SchemaChange::DropFunction(drop) => {
+                let Some(signature) = drop.functions().get(self.place) else {
+                    return Ok(None);
+                };
+                (name(signature.name())?, drop.missing())
+            }
+            _ => return Ok(None),
+        };
+        let schema = named.halves().0.map(Name::new).transpose();
+        let schema = schema.ok().flatten();
+        let schema = schema.filter(|schema| catalog.schema(schema).is_none());
+        Ok(schema
+            .map(|schema| TableChange::Astray(Undeclared::NoSchema(schema), missing(otherwise))))
     }
 
     /// As [`Self::named`], where what `catalog` has of that name is of this `sort`, if there
@@ -982,6 +1079,7 @@ fn emptied(schemas: &[String], catalog: &Catalog) -> Result<Vec<TableChange>, Re
         Subject::View(_) => Some(TableChange::Unshow(called, dependents, otherwise)),
         Subject::Sequence(_) => Some(TableChange::Uncount(called, dependents, otherwise)),
         Subject::Type(_) => Some(TableChange::Unenumerate(called, dependents, otherwise)),
+        Subject::Function(callee) => Some(TableChange::Unteach(callee, dependents, otherwise)),
         // It goes with its table.
         Subject::Index(_) | Subject::Column(..) | Subject::Rule(..) | Subject::Schema(_) => None,
     });

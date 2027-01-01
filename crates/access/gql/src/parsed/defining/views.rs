@@ -1,5 +1,7 @@
 //! Views as statements declare them and drop them.
 
+pub(super) mod functions;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use leaph_sql::SqlError;
@@ -11,7 +13,7 @@ use crate::catalog::name::{Name, Path};
 use crate::catalog::table::view::{Instead, Regard, Virtual};
 use crate::catalog::table::{Table, Undeclared};
 use crate::parsed::shape::Shape;
-use crate::parsed::views::{read, sources, types};
+use crate::parsed::views::{calls, read, sources, types};
 use crate::parsed::{Parsed, Text, Unfit};
 use crate::plan::lower::Refused;
 
@@ -34,11 +36,7 @@ pub(super) fn made(create: &CreateView, catalog: &Catalog) -> Result<TableChange
     if let Some(twice) = columns.iter().find(|column| !names.insert(*column)) {
         return Err(Unfit::from(SqlError::DuplicateColumn(twice.to_string())).into());
     }
-    let instead = if create.there() == OnView::Replace {
-        Instead::Goes
-    } else {
-        Instead::Stays
-    };
+    let instead = instead(create.there());
     let view = view.reading(columns);
     if instead == Instead::Goes
         && let Some((there, before)) = catalog.view(&called)
@@ -52,6 +50,15 @@ pub(super) fn made(create: &CreateView, catalog: &Catalog) -> Result<TableChange
     Ok(TableChange::Show(called, Box::new(view), instead))
 }
 
+/// What becomes of one that is there, as `there` says.
+fn instead(there: OnView) -> Instead {
+    if there == OnView::Replace {
+        Instead::Goes
+    } else {
+        Instead::Stays
+    }
+}
+
 /// The view that `query` is, whose columns have no names yet, and what it gives.
 pub(crate) fn read_by(query: &str, catalog: &Catalog) -> Result<(Virtual, Shape), Unmade> {
     let parsed = Parsed::sql(query)?;
@@ -61,8 +68,10 @@ pub(crate) fn read_by(query: &str, catalog: &Catalog) -> Result<(Virtual, Shape)
         return Err(Unfit::from(Refused::Unsupported(what)).into());
     }
     let read = read(&Text::sql(query)).map_err(Unfit::from)?;
-    let types = types(&read, &Path::default());
-    let view = Virtual::new(query, Vec::new(), known(&read, catalog)?).typed(types);
+    let path = Path::default();
+    let (types, calls) = (types(&read, &path), calls(&read, &path, catalog));
+    let view = Virtual::new(query, Vec::new(), known(&read, catalog)?);
+    let view = view.typed(types).calling(calls);
     Ok((view, shape))
 }
 
