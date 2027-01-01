@@ -205,9 +205,14 @@ impl Inner {
         may(self).then(|| self.set_off())
     }
 
-    fn set_off(&mut self) -> u64 {
+    fn count(&mut self) -> u64 {
         let number = self.next;
         self.next = number.wrapping_add(1);
+        number
+    }
+
+    fn set_off(&mut self) -> u64 {
+        let number = self.count();
         let _new = self.flying.insert(number);
         number
     }
@@ -287,6 +292,13 @@ impl Inner {
 }
 
 impl Holds {
+    /// A number for a call that has none, which no other has here.
+    #[must_use]
+    pub fn stranger(&self) -> RequestId {
+        let number = self.inner.lock().count();
+        RequestId::hashed(u128::from(number).to_be_bytes())
+    }
+
     /// Sets off a write of an app while nothing is held, whatever it touches;
     /// `None` when something is.
     #[must_use]

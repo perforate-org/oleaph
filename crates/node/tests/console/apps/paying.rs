@@ -7,8 +7,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::Duration;
 
-use super::super::{ANSWER_TIMEOUT, Console};
-use super::{WEB_GUEST, ask_for, committee_of_one, http, on_ledger, took};
+use super::super::{ANSWER_TIMEOUT, Console, daemon, key_of};
+use super::{WEB_GUEST, ask_for, committee_of_one, http, on_ledger, peer_of, took};
 
 /// A request for a payment, which waits for its answer.
 struct Order {
@@ -62,8 +62,17 @@ fn orders(asked: &Receiver<Order>, count: usize) -> Vec<Order> {
 /// A node whose default space has the handler as the app `web`, which may ask
 /// the server at `port`, and where it serves HTTP.
 fn selling(dir: &std::path::Path, port: u16) -> (Console, String) {
+    started(dir, port, &[])
+}
+
+/// The same, which the client of `key` may join.
+fn selling_to(dir: &std::path::Path, port: u16, key: &str) -> (Console, String) {
+    started(dir, port, &["--client", key])
+}
+
+fn started(dir: &std::path::Path, port: u16, more: &[&str]) -> (Console, String) {
     let args = "--id 1 --listen 127.0.0.1:0 --http 127.0.0.1:0 --found";
-    let args: Vec<_> = args.split(' ').collect();
+    let args: Vec<_> = args.split(' ').chain(more.iter().copied()).collect();
     let mut console = Console::start(&args, dir);
     let calling = console.read(1);
     let addr = calling.strip_prefix("calling apps over HTTP at http://");
@@ -171,6 +180,49 @@ fn who_leaves_after_they_paid_has_their_seat() {
     });
     assert!(is_written, "{read}");
     assert_eq!(asked.try_iter().count(), 0, "nobody else paid");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// The firing of a timer is a call too: it adds to the count, which the buyer
+/// read.
+#[test]
+fn a_timer_waits_for_who_pays() {
+    let dir = tempfile::tempdir().unwrap();
+    let (port, asked) = till();
+    let (mut console, addr) = selling(dir.path(), port);
+    let url = format!("http://127.0.0.1:{port}/pay");
+    let count = || http(&addr, "GET", "/default/web/count", "");
+    thread::scope(|all| {
+        let buyer = all.spawn(|| http(&addr, "POST", "/default/web/buy/1", &url));
+        let order = orders(&asked, 1);
+        let set = http(&addr, "POST", "/default/web/later", "1");
+        assert!(set.starts_with("HTTP/1.1 200 "), "{set}");
+        thread::sleep(Duration::from_secs(1));
+        assert!(count().ends_with("\r\n\r\n0"), "nothing was added yet");
+        order.into_iter().for_each(Order::pay);
+        assert!(buyer.join().unwrap().ends_with("\r\n\r\npaid"));
+    });
+    let rang = console.rounds_until("keep", |_| count().ends_with("\r\n\r\n10"));
+    assert!(rang, "it fires then: {}", count());
+    assert_eq!(asked.try_iter().count(), 0, "nobody paid for nothing");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+//= docs/daemons.md#calling-an-app
+//# The app can [await an answer](apps.md#await-the-answer) of another server here too.
+#[test]
+fn an_app_that_a_daemon_calls_pays_too() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (port, asked) = till();
+    let (mut console, _addr) = selling_to(dir.path(), port, &key_of(afar.path()));
+    let peer = peer_of(&mut console, &key_of(dir.path()));
+    let url = format!("http://127.0.0.1:{port}/pay");
+    let mut buyer = daemon::Buyer::start(afar.path(), &peer, &url);
+    orders(&asked, 1).into_iter().for_each(Order::pay);
+    assert_eq!(buyer.said(), "200 paid");
+    assert_eq!(buyer.said(), "409 taken");
+    assert_eq!(asked.try_iter().count(), 0, "it paid once");
+    drop(buyer);
     assert!(console.quit().is_empty(), "nothing more");
 }
 

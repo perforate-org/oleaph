@@ -492,9 +492,16 @@ impl<M> KvStateOn<M> {
     /// other keys lie on others.
     #[must_use]
     pub fn recalled(&self, command: &Command) -> Option<Outcome> {
-        let Command::Call(call) = command else {
-            return None;
-        };
+        match command {
+            Command::Call(call) => self.replied(call),
+            _ => None,
+        }
+    }
+
+    /// What `call` came to when it ran before, if it runs once and the shard
+    /// remembers.
+    #[must_use]
+    pub fn replied(&self, call: &Call) -> Option<Outcome> {
         let (at, reply) = self.procedures.recall(call.cause()?)?;
         let at = Stamp::new(at, self.clock.now());
         Some(Outcome::Called {

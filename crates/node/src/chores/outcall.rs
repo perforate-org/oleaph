@@ -36,7 +36,7 @@ use std::time::{Duration, SystemTime};
 
 use oleaph_bft::{Due, Letter, Question, Turn};
 use oleaph_client::{Client, Direct, Error};
-use oleaph_consensus::{Duty, Replicated as _};
+use oleaph_consensus::{Duty, Replicated as _, Watched as _};
 use oleaph_http::{Allowed, Sender};
 use oleaph_lenticel::Told;
 use oleaph_net::{Inbox, Near, Replica, Wall};
@@ -371,11 +371,15 @@ async fn handle(
     at: Option<Deadline>,
 ) -> Handed {
     let fits = replica.read_local(|state| handler.fits(state.shard().keys()));
-    let handed = if fits {
-        match replica
-            .propose_after(Command::Call(handler.clone()), at)
-            .await
-        {
+    // While keys are held for calls that await an answer, this waits for those
+    // as any other call does.
+    let watches = replica.watches();
+    let flight = watches.and_then(|watches| watches.holds().fly_unheld());
+    let handed = if let Some(flight) = flight.filter(|_| fits) {
+        let handed = replica.propose_after(Command::Call(handler.clone()), at);
+        let handed = handed.await;
+        drop(flight);
+        match handed {
             Ok(Outcome::Aborted(abort)) => Handed::of(&abort),
             Ok(_) => Handed::Over,
             Err(_) => Handed::Again,
@@ -447,7 +451,6 @@ fn sends(shard: ShardId, duty: Option<Duty>) -> bool {
     shard != ShardId::META && duty == Some(Duty::Mine)
 }
 
-pub(crate) mod awaited;
 mod mails;
 pub mod rounds;
 mod shared;

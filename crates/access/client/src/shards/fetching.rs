@@ -15,8 +15,8 @@ use oleaph_storage::{
 use oleaph_watches::Footing;
 
 use crate::remote::{Reply, Stopped};
-use crate::shards::Shards;
 use crate::shards::results::Later;
+use crate::shards::{Error, Shards};
 
 /// How long a call that awaits answers may take, all its runs together.
 pub(crate) const LASTS: Duration = Duration::from_secs(30);
@@ -77,6 +77,16 @@ impl<'call> Fetching<'call> {
     /// Until when it may run.
     pub(crate) const fn until(&self) -> Deadline {
         self.until
+    }
+
+    /// Whether the call is to be made again after `error`, which leaves open
+    /// whether it wrote: one that paid is, with the answers that it has, if it
+    /// runs once however often it is made.
+    pub(crate) fn outlives(&self, error: &Error, now: Deadline) -> bool {
+        self.footing == Footing::Paid
+            && self.call.cause().is_some()
+            && matches!(error, Error::Uncertain | Error::Unanswered | Error::Contended)
+            && now < self.until
     }
 
     /// The call, with the answers that came so far.

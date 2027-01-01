@@ -3,6 +3,7 @@
 use std::iter;
 use std::sync::Arc;
 
+use oleaph_logs::RequestId;
 use oleaph_meta::Assurance;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, Access, Allowance, Call, Command, Deadline, Kept, Metered, Release};
@@ -13,7 +14,7 @@ use crate::across::ahead::{self, Came, Place};
 use crate::across::paying::{Next, Paying};
 use crate::across::{Coordinator, Ending, Transacted};
 use crate::shards::fetching::Fetching;
-use crate::shards::pauses::pauses;
+use crate::shards::pauses::{MOST_PAUSE, pauses};
 use crate::shards::results::Results;
 use crate::shards::{Error, Shards};
 
@@ -74,18 +75,26 @@ impl<'shards, S: Shards> Spread<'shards, S> {
         fetching: Option<Fetching<'_>>,
     ) -> Result<Metered, Error> {
         let shards = self.shards;
-        let told = fetching.as_ref().map_or_else(
-            || {
-                let number = shards.next_txn().get().to_le_bytes();
-                call.clone().told_apart(number)
-            },
-            Fetching::call,
-        );
+        let number = shards.next_txn().get().to_le_bytes();
+        let told = fetching
+            .as_ref()
+            .map_or_else(|| call.clone().told_apart(number), Fetching::call);
         // Where a committee keeps the shards, nobody holds anything for a call.
-        let mut paying = (shards.assurance(space) == Some(Assurance::Cft))
-            .then(|| Paying::new(&told, fetching, shards.now()))
-            .flatten();
-        let came = self.run_until((space, &told), &mut paying).await;
+        let mut paying = (shards.assurance(space) == Some(Assurance::Cft)).then(|| {
+            let number = told.request().unwrap_or_else(|| RequestId::hashed(number));
+            Paying::new((&told, number), fetching, shards.now())
+        });
+        let came = loop {
+            let came = self.run_until((space, &told), &mut paying).await;
+            let outlives = |error| {
+                let paying = paying.as_ref();
+                paying.is_some_and(|paying| paying.outlives(error, shards.now()))
+            };
+            if !came.as_ref().is_err_and(outlives) {
+                break came;
+            }
+            shards.pause(MOST_PAUSE).await;
+        };
         if let Some(paying) = &mut paying {
             paying.release(shards).await;
         }
@@ -126,12 +135,20 @@ impl<'shards, S: Shards> Spread<'shards, S> {
                     self.ended((space, call), paying, (came, ending)).await?
                 }
                 Ok(Ok(Came::Awaits(wanted, touched))) => match paying {
-                    Some(paying) => match paying.meet(shards, (&wanted, touched)).await {
-                        Ok(Next::Again) => Ran::Again,
-                        Ok(Next::Pause(abort)) => Ran::Pause(outrun(abort)?),
-                        Ok(Next::Done(came)) => Ran::Done(came),
-                        Err(error) => self.moved(space, error).await?,
-                    },
+                    Some(paying) => {
+                        // What it paid for before is not paid for again.
+                        if !wanted.only_reads()
+                            && let Some((recalled, _at)) = self.recall(space, call).await?
+                        {
+                            return Ok(recalled);
+                        }
+                        match paying.meet(shards, (&wanted, touched)).await {
+                            Ok(Next::Again) => Ran::Again,
+                            Ok(Next::Pause(abort)) => Ran::Pause(outrun(abort)?),
+                            Ok(Next::Done(came)) => Ran::Done(came),
+                            Err(error) => self.moved(space, error).await?,
+                        }
+                    }
                     None => return Err(Error::Refused(Abort::Wanting)),
                 },
                 Ok(Ok(Came::Leans)) => {

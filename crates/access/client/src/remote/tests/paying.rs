@@ -233,6 +233,29 @@ async fn one_is_tried_once_however_much_is_held() {
     assert_eq!(tries, Some(1));
 }
 
+#[tokio::test(start_paused = true)]
+async fn what_a_call_awaits_that_the_shard_does_not_hold_all_of_is_not_sent() {
+    let fake = leader();
+    // To the shard, which ends before it, z1 is free whatever another has there.
+    let args = ["free z1", "write z1", "pay"].map(|step| step.as_bytes().to_vec());
+    let elsewhere = vec![b"z".to_vec()];
+    let buys = Called::app(fixture::shop(), b"steps".to_vec(), elsewhere, args.into());
+    let buys = buys.numbered(RequestId::hashed([1; 16]));
+    let told = make(&fake, buys.hearing(Answers::default())).await;
+    assert_eq!(told, Reply::Misrouted(left()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_without_a_number_waits_too() {
+    let fake = leader();
+    let paying = make(&fake, call(1, &["write a1", "pay"])).await;
+    assert!(is_sent(&paying), "{paying:?}");
+    for _ in 0..2 {
+        let writes = fixture::call("steps", &["write a1"]);
+        assert_eq!(make(&fake, writes).await, IN_THE_WAY);
+    }
+}
+
 /// The part of a call across shards that read `read`, as it is in `fake`, and
 /// wrote `written`.
 fn part(fake: &Fake, read: &[&str], written: &[&str]) -> Part {

@@ -69,24 +69,24 @@ enum Stood {
 }
 
 impl<'call> Paying<'call> {
-    /// `call`, whose requests are sent by `fetching`, if they are, at `now`.
-    /// `None` when it has no number.
+    /// `call`, whose requests are sent by `fetching`, if they are, and that has
+    /// this `number` among all calls.
     pub(crate) fn new(
-        call: &oleaph_storage::Call,
+        (call, number): (&oleaph_storage::Call, RequestId),
         fetching: Option<Fetching<'call>>,
         now: Deadline,
-    ) -> Option<Self> {
+    ) -> Self {
         let until = fetching.as_ref().map(Fetching::until);
         let held = fetching.as_ref().and_then(Fetching::stopped_on);
-        Some(Self {
+        Self {
             call: call.clone(),
-            number: call.request()?,
+            number,
             fetching,
             until: until.unwrap_or_else(|| now.after(LASTS)),
             asking: Asking::AtOnce,
             held: held.into_iter().collect(),
             paid_for: None,
-        })
+        }
     }
 
     /// The call, with the answers that came so far.
@@ -98,6 +98,13 @@ impl<'call> Paying<'call> {
     fn caller(&self) -> Caller {
         let footing = self.fetching.as_ref().map(Fetching::footing);
         (self.number, footing.unwrap_or(Footing::New))
+    }
+
+    /// Whether it may run again after `error`, which leaves open whether it
+    /// wrote, and has what it paid for before.
+    pub(crate) fn outlives(&self, error: &Error, now: Deadline) -> bool {
+        let fetching = self.fetching.as_ref();
+        fetching.is_some_and(|fetching| fetching.outlives(error, now))
     }
 
     /// How its next run waits for others.

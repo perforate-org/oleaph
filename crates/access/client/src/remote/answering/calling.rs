@@ -52,9 +52,11 @@ pub(super) async fn called(replica: &impl Replicated, beside: Beside, call: Call
     let holds = replica.watches().filter(|_| call.app_name().is_some());
     let holds = holds.map(|watches| Arc::clone(watches.holds()));
     let leader = Leader { replica, beside };
-    let (Some(holds), Some(number)) = (holds, call.request()) else {
+    let Some(holds) = holds else {
         return leader.unheld(call, way).await;
     };
+    // One that nobody numbered awaits nothing, but it waits for others.
+    let number = call.request().unwrap_or_else(|| holds.stranger());
     let turn = Turn {
         number,
         holds,
@@ -254,6 +256,10 @@ impl<R: Replicated> Leader<'_, R> {
             .replica
             .read_apart(whose, move |state| {
                 let held = state.shard().keys();
+                // What it paid for before is not paid for again.
+                if let Some(came) = state.kv().replied(&asked) {
+                    return Ok((Tried::Came(came), asked));
+                }
                 let fits = asked.fits(held);
                 let opened = state.kv().opened(&asked, held);
                 unwritten_call(state, (&beside, &tracing), &opened, moment)

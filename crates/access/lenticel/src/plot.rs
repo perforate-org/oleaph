@@ -11,6 +11,7 @@ use lenticel_core::{
     TurnId, TurnOrigin, TurnTrigger, UpstreamCursor, WriteOp, WriteOpRef,
 };
 use oleaph_client::{Error, Shards};
+use oleaph_http::Outside;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
     Abort, Answer, AppName, Bounds, DaemonName, Deadline, Ends, Failure, Lives, Op, Script, When,
@@ -52,6 +53,8 @@ pub struct OleaphPlot<S> {
     tenant: Option<Tenant>,
     /// Told to the apps the program calls.
     birth: Birth,
+    /// What sends the requests that those apps await, if anything does.
+    outside: Option<Arc<Outside>>,
     /// Where the program finds a Redis server, if it is to have one.
     redis: Option<Redis<S>>,
     /// Told to those who carry its mails.
@@ -76,6 +79,7 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
             owned: None,
             tenant: None,
             birth: Birth::default(),
+            outside: None,
             redis: None,
             runs: Runs::default(),
         }
@@ -97,6 +101,14 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
     #[must_use]
     pub fn with_redis(mut self, listener: TcpListener) -> Self {
         self.redis = Some(Redis::new(listener));
+        self
+    }
+
+    /// Has `outside` send the HTTP requests that the apps send, and await the
+    /// answers to, as the program calls them. Without this such a call fails.
+    #[must_use]
+    pub fn sending(mut self, outside: Arc<Outside>) -> Self {
+        self.outside = Some(outside);
         self
     }
 
@@ -125,7 +137,8 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
         S: Sync,
     {
         let daemon = self.names.daemon().clone();
-        OleaphApp::new(self.reached.clone(), app, (daemon, self.birth.clone()))
+        let daemon = (daemon, self.birth.clone());
+        OleaphApp::new(self.reached.clone(), app, daemon, self.outside.clone())
     }
 
     /// `app` of the space `abroad`, as the program may call it: as

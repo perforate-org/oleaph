@@ -10,7 +10,7 @@ use lenticel_core::{FailureKind, RecordedOutcome, RecordedResponse};
 use lenticel_http::{RequestNumber, Service, Serving};
 use oleaph_client::{Direct, Error, Shards};
 use oleaph_crypto::{Chain, SigningKey};
-use oleaph_http::{Inside, Signer};
+use oleaph_http::{Inside, Outside, Signer};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Access, AppName, Call, DaemonCall, DaemonName, DaemonTurn, Interpreted};
 use tokio::runtime::Handle;
@@ -68,6 +68,8 @@ impl<S: Shards + Send + Sync + 'static> Abroad<S> {
 /// What the tasks that make the calls share.
 #[derive(Debug)]
 struct Called<S> {
+    /// What sends the requests that the app awaits, if anything does.
+    outside: Option<Arc<Outside>>,
     shards: Arc<S>,
     space: SpaceId,
     app: Inside<S>,
@@ -77,9 +79,14 @@ struct Called<S> {
 
 impl<S: Shards + Send + Sync + 'static> OleaphApp<S> {
     /// `app` of the space that `reached` reaches, as `daemon`, made at its
-    /// birth, calls it.
-    pub(crate) fn new(reached: Reached<S>, app: AppName, daemon: (DaemonName, Birth)) -> Self {
-        Self::called(reached, app, daemon, |app| app)
+    /// birth, calls it. `outside` sends the requests that the app awaits.
+    pub(crate) fn new(
+        reached: Reached<S>,
+        app: AppName,
+        daemon: (DaemonName, Birth),
+        outside: Option<Arc<Outside>>,
+    ) -> Self {
+        Self::called(reached, app, daemon, |app| (app, outside))
     }
 
     /// `app` of `abroad`, as `daemon`, made at its birth, calls it.
@@ -87,7 +94,8 @@ impl<S: Shards + Send + Sync + 'static> OleaphApp<S> {
         let Abroad { reached, name, key } = abroad;
         Self::called(reached.clone(), app, daemon, |app| {
             let chain = Chain::direct(key.verifying_key());
-            app.signing(name, Signer::new(chain, key.clone()))
+            // An app there cannot await an answer.
+            (app.signing(name, Signer::new(chain, key.clone())), None)
         })
     }
 
@@ -95,11 +103,12 @@ impl<S: Shards + Send + Sync + 'static> OleaphApp<S> {
         reached: Reached<S>,
         app: AppName,
         (daemon, birth): (DaemonName, Birth),
-        asked: impl FnOnce(Inside<S>) -> Inside<S>,
+        asked: impl FnOnce(Inside<S>) -> (Inside<S>, Option<Arc<Outside>>),
     ) -> Self {
         let (shards, space, runtime) = reached.into_parts();
-        let app = asked(Inside::new(Arc::clone(&shards), space, app));
+        let (app, outside) = asked(Inside::new(Arc::clone(&shards), space, app));
         let called = Called {
+            outside,
             shards,
             space,
             app,
@@ -150,13 +159,26 @@ impl<S: Shards + Send + Sync + 'static> Called<S> {
         DaemonCall::new(self.daemon.clone(), turn, number.place())
     }
 
+    /// Runs `call`.
+    async fn once(&self, call: Call) -> Result<Interpreted, Error> {
+        let Some(outside) = &self.outside else {
+            return Direct::new(&*self.shards).run_call(self.space, &call).await;
+        };
+        let (shards, space) = (Arc::clone(&self.shards), self.space);
+        let calling = outside.calling(|sending| async move {
+            let direct = Direct::new(&*shards).fetching(Some(&sending));
+            direct.run_call(space, &call).await
+        });
+        calling.await
+    }
+
     /// Runs `call`, again while no shard tells how it ended, if it then does
     /// no more than once.
     async fn run(&self, call: Call) -> Result<Interpreted, Error> {
         let repeats = call.cause().is_some() || call.access() == Access::Read;
         let began = Instant::now();
         loop {
-            let ran = Direct::new(&*self.shards).run_call(self.space, &call).await;
+            let ran = self.once(call.clone()).await;
             let untold = matches!(
                 ran,
                 Err(Error::Uncertain | Error::Unanswered | Error::Contended)

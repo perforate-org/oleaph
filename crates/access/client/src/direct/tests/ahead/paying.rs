@@ -3,7 +3,7 @@
 use futures_util::future::{join, join3};
 use oleaph_consensus::Watched as _;
 use oleaph_logs::RequestId;
-use oleaph_storage::{Asking, Destinations, Fetched, Level, Method, Reads, Request, Response};
+use oleaph_storage::{Asking, DaemonCall, DaemonTurn, Destinations, Fetched, Level, Method, Reads, Request, Response};
 
 use crate::Fetches;
 use crate::remote::Stopped;
@@ -71,7 +71,17 @@ async fn tried(
     number: u8,
     steps: &[&str],
 ) -> (Result<String, Error>, Duration) {
-    let call = crate::fixture::call("steps", steps).numbered(RequestId::hashed([number; 16]));
+    tried_as(pair, bank, crate::fixture::call("steps", steps), number).await
+}
+
+/// What `call` comes to, of this `number`, and when.
+async fn tried_as(
+    pair: &Pair,
+    bank: &Bank,
+    call: oleaph_storage::Call,
+    number: u8,
+) -> (Result<String, Error>, Duration) {
+    let call = call.numbered(RequestId::hashed([number; 16]));
     let direct = Direct::new(pair).fetching(Some(bank));
     let came = direct.run_metered(SpaceId::DEFAULT, &call, Reads::default());
     let said = came.await.map(|came| match came.into_reply() {
@@ -302,4 +312,28 @@ async fn one_that_paid_before_it_wrote_on_two_shards_is_warned() {
         panic!("once: {warnings:?}");
     };
     assert_eq!(warning.level(), Level::Warn);
+}
+
+/// Whoever calls for a daemon makes a call again while nobody tells how it ended.
+#[tokio::test(start_paused = true)]
+async fn what_a_daemon_paid_for_is_not_paid_for_again() {
+    for half in [HALF, b"b"] {
+        let mut pair = Pair::halved(half, Assurance::Cft);
+        pair.shards = pair.shards.map(Fake::watching);
+        pair.began = Some(Instant::now());
+        let bank = Bank::taking(TAKES);
+        let turn = DaemonTurn::new(1, 1, 1);
+        let named: oleaph_storage::DaemonName = "bot".parse().unwrap();
+        let numbered = DaemonCall::new(named.clone(), turn, [1; 32]);
+        let buys = crate::fixture::call("steps", &["write b1", "write z1", "pay"]);
+        let buys = buys.from_daemon(named, Some(numbered));
+        *pair.unheard.lock() = 1;
+        for number in 1..=2 {
+            let (said, _) = Box::pin(tried_as(&pair, &bank, buys.clone(), number)).await;
+            assert_eq!(said.as_deref(), Ok("done"), "{number} of {half:?}");
+            assert_eq!(*bank.paid.lock(), 1, "{number} of {half:?}");
+        }
+        assert_eq!(*pair.unheard.lock(), 0, "one was lost");
+        assert!(is_free(&pair));
+    }
 }

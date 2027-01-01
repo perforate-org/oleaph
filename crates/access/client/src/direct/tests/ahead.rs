@@ -69,6 +69,8 @@ struct Pair {
     began: Option<Instant>,
     /// What the first shard answers to the next calls it is to run.
     scripted: Mutex<VecDeque<Reply>>,
+    /// How many of the next writes apply, and nobody hears that they did.
+    unheard: Mutex<usize>,
 }
 
 impl Pair {
@@ -114,6 +116,7 @@ impl Pair {
             paused: Pauses::NONE,
             began: None,
             scripted: Mutex::default(),
+            unheard: Mutex::new(0),
         }
     }
 
@@ -236,7 +239,16 @@ impl Shards for Pair {
                 if let Some(late) = late {
                     assert_eq!(self.run_call(&late), Ok(replied(&self.told.lock())));
                 }
-                answer(replica, call).await
+                let reply = answer(replica, call).await;
+                // One that came to nothing is no write.
+                if matches!(reply, Reply::Applied(_)) {
+                    let mut unheard = self.unheard.lock();
+                    if let Some(left) = unheard.checked_sub(1) {
+                        *unheard = left;
+                        return None;
+                    }
+                }
+                reply
             }
             Call::Grounded(command, proofs) => {
                 if matches!(*command, Command::Ahead(_)) {

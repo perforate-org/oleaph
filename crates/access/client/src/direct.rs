@@ -53,7 +53,7 @@ use crate::remote::{
 };
 pub use crate::shards::fetching::Fetches;
 use crate::shards::fetching::Fetching;
-use crate::shards::pauses::pauses;
+use crate::shards::pauses::{MOST_PAUSE, pauses};
 use crate::shards::results::{Results, Work};
 use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
@@ -1365,7 +1365,13 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         loop {
             let shard = self.locate(space, &key)?;
             let reply = match &mut fetching {
-                Some(fetching) => self.fetched(shard, fetching).await?,
+                Some(fetching) => match self.fetched(shard, fetching).await {
+                    Err(error) if fetching.outlives(&error, self.shards.now()) => {
+                        self.shards.pause(MOST_PAUSE).await;
+                        continue;
+                    }
+                    ended => ended?,
+                },
                 None => proposed(self.shards, shard, Command::Call(call.clone())).await?,
             };
             let error = match settled(reply, called) {
