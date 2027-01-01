@@ -180,6 +180,20 @@ impl Shard {
         listed
     }
 
+    /// The vertices of those that have an edge, as [`Self::listed_at`] reads them.
+    fn tied_at(&self, version: u64, label: Option<NodeLabel>) -> Vec<GlobalVertexId> {
+        let mut tied = Vec::new();
+        let mut rest = Some(Roster::new(label, Vgp::new(0)..=Vgp::new(3), 2));
+        while let Some(roster) = rest {
+            let seen = (version, |made| made <= version);
+            let page = self.past.tied(&self.graph, &roster, seen);
+            assert!(page.len() <= 2, "no more than asked for");
+            rest = roster.rest(&page);
+            tied.extend(page);
+        }
+        tied
+    }
+
     /// The vertices that carry `label` as of `version`, sifted by `bounds`.
     fn sifted_at(&self, version: u64, label: NodeLabel, bounds: &[Bounds]) -> Vec<GlobalVertexId> {
         let seen = (version, |made| made <= version);
@@ -780,7 +794,22 @@ proptest! {
                 let counted = [&shard, &right].map(|half| half.counted_at(version, label));
                 let counted: usize = counted.into_iter().sum();
                 prop_assert_eq!(counted, listed.len(), "{:?} at {}", label, version);
-                prop_assert_eq!(listed, there(label), "{:?} at {}", label, version);
+                prop_assert_eq!(&listed, &there(label), "{:?} at {}", label, version);
+                let mut tied = shard.tied_at(version, label);
+                tied.extend(right.tied_at(version, label));
+                prop_assert!(tied.is_sorted_by(|before, after| before < after), "each once");
+                let is_tied_now = |vertex: &GlobalVertexId| {
+                    let halves = [&shard, &right].map(|half| half.incident(*vertex));
+                    halves.into_iter().flatten().any(|edges| !edges.is_empty())
+                };
+                let is_now = version == shard.version;
+                for vertex in &listed {
+                    let is_tied = tied.contains(vertex);
+                    if is_now || is_tied_now(vertex) {
+                        prop_assert_eq!(is_tied, is_tied_now(vertex), "{:?} at {}", vertex, version);
+                    }
+                }
+                prop_assert!(tied.iter().all(|vertex| listed.contains(vertex)), "of those");
             }
             let [one, two] = [1_u32, 2].map(|value| PropertyValue::of(&value).unwrap());
             for bounds in [Bounds::new(AGE, one, two), Bounds::new(AGE, two, one)] {

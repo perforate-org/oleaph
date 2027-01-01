@@ -197,9 +197,9 @@ impl<'a> Joined<'a> {
             return Ok(None);
         }
         let there = controller.publishers(self.id, None).await?.into_iter();
-        let others = there.filter(|(other, _)| *other != id).count();
+        let then: BTreeSet<_> = there.map(|(there, _)| there).chain([id]).collect();
         let one = (enrolment.publisher(), enrolment.bucket());
-        let why = Roster::admits(others.saturating_add(1), one).err();
+        let why = Roster::admits(then.len(), one).err();
         Ok(why.map(|why| Unrecorded::Crowded(self.name.clone(), why.to_string())))
     }
 

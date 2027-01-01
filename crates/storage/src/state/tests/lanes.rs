@@ -350,6 +350,30 @@ fn a_state_with_a_limit_forgets_the_same() {
     assert!(versions.unwrap() < 200, "{versions:?} of 600 are kept");
 }
 
+/// What a key is found by is counted too: many that are removed would be kept for
+/// as many versions as those after it are, had they no values to speak of.
+#[test]
+fn a_state_with_a_limit_forgets_keys_without_values() {
+    let limit = HistoryLimit::new(NonZeroU64::new(1_000).unwrap());
+    let mut state = KvState::new(retention(4096)).limited(limit);
+    let mut version = 0;
+    let mut write = |state: &mut KvState, value: Option<u8>| {
+        let draws = (0..KEYS).map(|key| Draw::Put(vec![(key, value)]));
+        let _told = apply_both(
+            (&mut state.clone(), state),
+            Deadline::ZERO,
+            stamped(draws.collect(), &mut version),
+            NonZeroUsize::MIN,
+        );
+    };
+    write(&mut state, Some(1));
+    assert_eq!(state.horizon().get(), 0, "new keys leave nothing behind");
+    write(&mut state, None);
+    let kept = state.version().get().checked_sub(state.horizon().get());
+    // Each takes 64 bytes, its key and its value.
+    assert!(matches!(kept, Some(5..=14)), "{kept:?} are kept");
+}
+
 /// One that reads at a version that only an aborted command could have made
 /// aborts, whichever versions the others make meanwhile.
 #[test]
