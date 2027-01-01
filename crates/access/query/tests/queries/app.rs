@@ -158,7 +158,7 @@ fn an_app_answers_as_the_space_does() {
                 .await
                 .unwrap();
             let wanted = Interpreted::Replied(frame::answer(&wanted).unwrap());
-            for engine in ENGINES {
+            for engine in ENGINES.into_iter().chain(["kept"]) {
                 let asked = asked(text, &parameters);
                 let answered = call(&cluster, engine, vec![asked.clone(), asked]).await;
                 assert_eq!(answered.as_ref(), Ok(&wanted), "{engine}: {text}");
@@ -192,7 +192,7 @@ fn an_app_reads_no_graph_it_is_not_granted() {
         let cluster = cluster(83, "read:users/").await;
         market(&cluster).await;
         let asked = asked("MATCH (a:Person) RETURN a.name", &BTreeMap::new());
-        for engine in ENGINES {
+        for engine in ENGINES.into_iter().chain(["kept"]) {
             let answered = call(&cluster, engine, vec![asked.clone()]).await;
             assert!(
                 matches!(answered, Ok(Interpreted::Failed(_)) | Err(_)),

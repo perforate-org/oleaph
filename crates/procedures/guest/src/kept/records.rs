@@ -47,6 +47,9 @@ enum Grown {
 }
 
 impl State {
+    /// How many bytes it takes.
+    const LEN: usize = 26;
+
     fn encode(&self) -> Vec<u8> {
         let at = u16::try_from(self.head.at()).unwrap_or(u16::MAX);
         let mut bytes = Vec::new();
@@ -88,8 +91,7 @@ impl Records {
     }
 
     fn state(&self) -> Result<State, Error> {
-        let held = self.0.get(Slot::Extent).map_err(Refusal::from)?;
-        let mut state = State::decode(&held);
+        let mut state = State::decode(&self.0.beside::<{ State::LEN }>()?);
         if let Some(last) = self.last(&state)? {
             // A record that took no new page is told of by the last alone.
             state.next = last.next();
@@ -98,8 +100,7 @@ impl Records {
     }
 
     fn hold(&self, state: &State) -> Result<(), Error> {
-        let slots = vec![(Slot::Extent, state.encode())];
-        Ok(self.0.put(slots, None).map_err(Refusal::from)?)
+        self.0.put_beside(&state.encode())
     }
 
     /// The page `at`, unless it expired.

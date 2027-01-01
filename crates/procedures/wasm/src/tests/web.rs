@@ -128,8 +128,8 @@ fn a_handlers_clock_reads_the_calls_moment() {
     let now = visit(&mut state, (2, 1_234_567), (Method::Get, "/now", ""));
     assert_eq!(
         answered(&now),
-        (200, "1234567 1234567000000".to_owned()),
-        "both clocks read the moment, the monotonic one in nanoseconds"
+        (200, "1234567 0".to_owned()),
+        "the wall clock reads the moment, and the monotonic one counts from it"
     );
 }
 

@@ -5,12 +5,16 @@ pub(crate) mod dice;
 mod edit;
 mod engine;
 mod graph;
+mod heap;
 mod objects;
 mod packed;
 pub(crate) mod printed;
 mod reach;
+pub(crate) mod results;
 mod serve;
+pub(crate) mod standing;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_data::Format;
@@ -19,11 +23,13 @@ use wasmtime::ResourceLimiter;
 use wasmtime::component::{Instance, Linker};
 use wasmtime::{StoreContextMut, Trap};
 
-use crate::heap::Held;
 use crate::mailbox::Mailbox;
+use heap::Held;
 use objects::Objects;
 use printed::{Printed, Printer, Stream};
+use results::{App, Work};
 use serve::{Naming, Within};
+use standing::{Own, Standing};
 
 wasmtime::component::bindgen!({
     path: "wit",
@@ -68,6 +74,25 @@ pub(crate) struct Host {
     draws: u64,
     /// Where what the call prints and says goes.
     printed: Printed,
+    /// The fuel that is left for the work on results, all together.
+    spare: u64,
+    /// The fuel that the work on results has burned for it, all together.
+    lent: u64,
+    /// The call's app, which works out its results.
+    app: Option<Arc<dyn App<Self>>>,
+    /// How many results it works out, one within another.
+    within: u8,
+    role: Role,
+    standing: Standing,
+}
+
+/// What the program that a store runs is to come to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// What the call comes to.
+    Call,
+    /// A result that may be kept for other calls: it changes nothing.
+    Result,
 }
 
 /// What a store holds while a component runs, whichever world it is of.
@@ -91,15 +116,116 @@ impl Host {
         (now, caller): (Deadline, Caller),
         body: &Body<'_>,
     ) -> Self {
+        let standing = Standing::default();
         Self {
             mailbox,
             now,
             caller,
-            held: Held::within(body.heap()),
+            held: Held::within(body.heap(), standing.clone()),
             writing: body.writing(),
             engine: None,
             draws: 0,
             printed: Printed::default(),
+            spare: body.fuel().get(),
+            lent: 0,
+            app: None,
+            within: 0,
+            role: Role::Call,
+            standing,
+        }
+    }
+
+    /// The same, of a call of `app`.
+    pub(crate) fn of(self, app: Arc<dyn App<Self>>) -> Self {
+        Self {
+            app: Some(app),
+            ..self
+        }
+    }
+
+    /// What a store holds that works out a result apart from the call's own
+    /// store, but with the call's session, which it only reads, at its moment,
+    /// and in what memory the call has left.
+    pub(crate) fn apart(&self) -> Self {
+        let standing = Standing::default();
+        Self {
+            mailbox: self.mailbox.reading(),
+            now: self.now,
+            caller: self.caller.clone(),
+            held: self.held.beside(standing.clone()),
+            writing: self.writing,
+            engine: None,
+            draws: 0,
+            printed: self.printed.clone(),
+            spare: self.spare,
+            lent: 0,
+            app: self.app.clone(),
+            within: self.within.saturating_add(1),
+            role: Role::Result,
+            standing,
+        }
+    }
+
+    /// Works on a result from now on, in the call's own store.
+    pub(crate) const fn begin_result(&mut self) {
+        self.role = Role::Result;
+    }
+
+    /// Goes on with the call.
+    pub(crate) const fn end_result(&mut self) {
+        self.role = Role::Call;
+    }
+
+    /// For how long what it comes to is right.
+    pub(crate) const fn standing(&self) -> &Standing {
+        &self.standing
+    }
+
+    /// The work that was done in its store, which burned `burned`, and that on the
+    /// results that it asked for.
+    pub(crate) fn did(&self, burned: u64) -> Work {
+        Work::new(self.standing.now(), burned.saturating_add(self.lent))
+    }
+
+    /// Goes on with what `work` in another store `answered`, on fuel that was to
+    /// spare: what is worked out here stands no longer than that, and a failure
+    /// can be for what the call had left.
+    pub(crate) fn uses<T, E>(&mut self, work: &Work, answered: &Result<T, E>) {
+        self.spends(work);
+        self.standing.holds(work.stands());
+        if answered.is_err() {
+            self.standing.is_fleeting();
+        }
+    }
+
+    /// Goes on after `work` in another store, on fuel that was to spare, of which
+    /// nothing here is made.
+    pub(crate) const fn spends(&mut self, work: &Work) {
+        self.spare = self.spare.saturating_sub(work.burned());
+        self.lent = self.lent.saturating_add(work.burned());
+    }
+
+    /// The call's app.
+    fn app(&self) -> Option<Arc<dyn App<Self>>> {
+        self.app.clone()
+    }
+
+    /// How many results it works out, one within another.
+    pub(crate) const fn within(&self) -> u8 {
+        self.within
+    }
+
+    /// The fuel that is left for the work on results.
+    pub(crate) const fn spare(&self) -> u64 {
+        self.spare
+    }
+
+    /// Refuses a change where a result is worked out: whoever finds it would
+    /// not make the change.
+    const fn may_change(&self) -> Result<(), oleaph::db::graph::Refusal> {
+        match self.role {
+            Role::Call => Ok(()),
+            Role::Result => Err(oleaph::db::graph::Refusal::ReadOnly),
         }
     }
 
@@ -144,6 +270,8 @@ impl Host {
 
     /// The catalog of objects as the call's app reaches it.
     async fn objects(&self) -> Result<Objects, Fault> {
+        // It judges by the time what is still there.
+        self.standing.asked(Own::Files);
         Objects::of(self.mailbox.clone(), self.now).await
     }
 
@@ -430,6 +558,8 @@ impl oleaph::db::search::Host for Host {
         limit: u32,
     ) -> Result<Vec<Found>, Unfound> {
         let within = Within::new(start, end, limit);
+        // Nobody notes what the index was read for.
+        self.standing.asked(Own::Search);
         self.mailbox
             .ask(move |session, call| Ok(serve::find(session, call, query, &within)))
             .await
@@ -548,17 +678,26 @@ pub(crate) fn charge_log<T: Hosting>(linker: &mut Linker<T>) -> wasmtime::Result
     Ok(())
 }
 
-/// Says `text` to the log, once the call paid for it.
-fn say<T: Hosting>(
-    mut store: StoreContextMut<'_, T>,
-    (level, text): (Told, String),
+/// Has the call of `store` pay a unit of fuel for each byte of `moved`.
+pub(crate) fn pay<T>(
+    store: &mut StoreContextMut<'_, T>,
+    moved: impl AsRef<[u8]>,
 ) -> wasmtime::Result<()> {
-    let cost = u64::try_from(text.len()).unwrap_or(u64::MAX);
+    let cost = u64::try_from(moved.as_ref().len()).unwrap_or(u64::MAX);
     let left = store.get_fuel()?.checked_sub(cost);
     store.set_fuel(left.unwrap_or_default())?;
     if left.is_none() {
         return Err(Trap::OutOfFuel.into());
     }
+    Ok(())
+}
+
+/// Says `text` to the log, once the call paid for it.
+fn say<T: Hosting>(
+    mut store: StoreContextMut<'_, T>,
+    (level, text): (Told, String),
+) -> wasmtime::Result<()> {
+    pay(&mut store, &text)?;
     oleaph::db::log::Host::print(store.data_mut().host(), level, text)
 }
 
@@ -575,6 +714,7 @@ impl From<Told> for Level {
 
 impl oleaph::db::clock::Host for Host {
     async fn now(&mut self) -> u64 {
+        self.standing.asked(Own::Time);
         self.now.millis()
     }
 }
@@ -588,6 +728,7 @@ impl oleaph::db::formats::Host for Host {
 impl oleaph::db::caller::Host for Host {
     async fn get(&mut self) -> oleaph::db::caller::Caller {
         use oleaph::db::caller::Caller as Told;
+        self.standing.asked(Own::Caller);
         match &self.caller {
             Caller::Principal(principal) => Told::Principal(principal.as_bytes().to_vec()),
             Caller::Shard => Told::Shard,
@@ -598,6 +739,7 @@ impl oleaph::db::caller::Host for Host {
     }
 
     async fn daemon(&mut self) -> Option<String> {
+        self.standing.asked(Own::Caller);
         if let Caller::Daemon(name) = &self.caller {
             Some(name.to_string())
         } else {

@@ -61,6 +61,7 @@ pub use remote::{
     UnknownQuality, Until, Walk, Walked, What, Wording, answer, answer_indexed,
 };
 pub use shards::reach::{Mismatch, Reach, Unheard};
+pub use shards::results::{Drawn, Later, Remains, Results, Work};
 pub use shards::time::Time;
 pub use shards::untold::{Task, Untold};
 pub use shards::voices::{Attended, Trusting, Voice};
@@ -81,16 +82,17 @@ mod fixture {
     };
     use oleaph_storage::group;
     use oleaph_storage::{
-        AppName, Body, Call, Calling, Deadline, Digest, End, Face, Interpret, Interpreted,
-        Language, Level, Library, Lines, Mail, Method, Outcall, Published, Readiness, Recipient,
-        Request, Said, Unread, WriteBatch,
+        AppName, Body, Call, Calling, Deadline, Digest, End, Face, Hit, Interpret, Interpreted,
+        Language, Level, Library, Lines, Mail, Method, Outcall, Published, Readiness, Recalled,
+        Recipient, Request, Said, Seek, Span, Unread, WriteBatch,
     };
 
     /// Runs a procedure by its name: `put` writes `1` to each key its
     /// arguments name, and replies `ok`; `cry` does the same and prints `sold`; `get` replies the value of the key its argument names,
     /// `@` and the moment it is told; `all` replies every value of the app;
     /// `copy` writes the value of the key its first argument names to each
-    /// key the others name, and replies it; `given` replies what it is [`given`]; `node` adds a vertex and
+    /// key the others name, and replies it; `kept` replies the value of the key its argument names, as a
+    /// result that is kept, after how it has it; `find` replies what a search for its argument finds; `given` replies what it is [`given`]; `node` adds a vertex and
     /// replies it, or fails given an argument; `there` replies whether
     /// the vertex its argument names is there; `link` adds an edge from
     /// the vertex its first argument names to the one the second does, and
@@ -183,6 +185,8 @@ mod fixture {
                     let held = session.value(&counted(call)).ok().flatten();
                     return Interpreted::Replied(held.unwrap_or_default());
                 }
+                Some(b"kept") => return kept(call, session),
+                Some(b"find") => return find(call, session),
                 Some(b"given") => return Interpreted::Replied(given(&body)),
                 Some(b"draw") => {
                     let drawn = format!("{:?}", body.chance()).into_bytes();
@@ -238,6 +242,36 @@ mod fixture {
 
     /// The body of an app whose data changed its format, with no way back.
     pub(crate) const ANEW: &[u8] = b"procedures anew";
+
+    /// Replies the value of the key its argument names, or of what its area
+    /// counts, as a result to keep,
+    /// after whether that was kept, was made now or can be kept nowhere.
+    fn kept(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+        let key = call.args().first().cloned();
+        let key = key.unwrap_or_else(|| counted(call));
+        let recalled = session.recall(&key).unwrap_or(Recalled::Nowhere);
+        if let Recalled::Kept(result) = recalled {
+            return Interpreted::Replied([b"kept ", &*result].concat());
+        }
+        let value = session.value(&key).ok().flatten().unwrap_or_default();
+        if recalled == Recalled::Nowhere {
+            return Interpreted::Replied([b"nowhere ", value.as_slice()].concat());
+        }
+        session.end_work(&key, Some((value.as_slice().into(), 1)));
+        Interpreted::Replied([b"made ", value.as_slice()].concat())
+    }
+
+    /// Replies the text of all that a search for what its argument says finds,
+    /// or `no index`.
+    fn find(call: &Call, session: &Calling<'_, '_>) -> Interpreted {
+        let query = String::from_utf8_lossy(&call.args().concat()).into_owned();
+        let whole = Span::new([], End::Unbounded);
+        let hits = whole.and_then(|whole| session.seek(&Seek::new(query, whole, 1)));
+        Interpreted::Replied(hits.map_or_else(
+            || b"no index".to_vec(),
+            |hits| hits.iter().map(Hit::text).collect::<String>().into_bytes(),
+        ))
+    }
 
     /// The key that `call` counts at.
     fn counted(call: &Call) -> Vec<u8> {

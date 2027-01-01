@@ -54,8 +54,36 @@ fn what_expires_does_not_remain() {
         let (_, rest) = once(follower, Ask::Value("a")).await;
         let rest = rest.expect("it is watched");
         assert!(follower.keeper.remains(&rest).await);
+        assert!(!rest.is_over(follower.keeper.now()));
         SimRuntime::sleep(secs(3)).await;
+        assert!(
+            rest.is_over(follower.keeper.now()),
+            "nobody has to be asked"
+        );
         assert!(!follower.keeper.remains(&rest).await);
+    });
+}
+
+#[test]
+fn what_is_told_to_have_changed_is_over() {
+    follower(Hearing::Listens, async |follower| {
+        let (_, rest) = once(follower, Ask::Value("a")).await;
+        let rest = rest.expect("it is watched");
+        assert!(!rest.is_over(follower.keeper.now()));
+        follower.world.put("a", "1").await;
+        SimRuntime::sleep(secs(1)).await;
+        assert!(rest.is_over(follower.keeper.now()));
+    });
+}
+
+#[test]
+fn what_was_read_takes_room_by_the_length_of_its_keys() {
+    follower(Hearing::Listens, async |follower| {
+        let (_, short) = once(follower, Ask::Value("a")).await;
+        let (_, long) = once(follower, Ask::Value("another")).await;
+        let [short, long] = [short, long].map(|rest| rest.expect("it is watched").size());
+        assert!(short > 512, "{short}");
+        assert_eq!(long, short + 6);
     });
 }
 

@@ -10,6 +10,8 @@ use rand::{Rng as _, SeedableRng as _};
 use wasmtime::component::HasData;
 use wasmtime_wasi::p2::bindings::random::random;
 
+use super::standing::{Own, Standing};
+
 /// The most bytes a handler may ask for at once.
 pub(crate) const MOST: u64 = 1 << 16;
 
@@ -36,7 +38,8 @@ pub(crate) struct Seeds {
 
 impl Seeds {
     /// Those of no call: a component may draw some as it starts, though it is
-    /// only asked what its procedures are.
+    /// only asked what its procedures are; and a result that is made of any is
+    /// refused.
     pub(crate) const UNUSED: Self = Self {
         insecure: [0; 32],
         secure: Some([0; 32]),
@@ -65,17 +68,18 @@ impl Seeds {
     }
 }
 
-/// What a handler draws from.
+/// What a handler draws from, and where it is noted that it did.
 #[derive(Debug)]
-pub(crate) struct Dice(Option<StdRng>);
+pub(crate) struct Dice(Option<StdRng>, Standing);
 
 impl Dice {
-    /// That of a call with `seeds`.
-    pub(crate) fn new(seeds: &Seeds) -> Self {
-        Self(seeds.secure.map(StdRng::from_seed))
+    /// That of a call with `seeds`, which stands as `standing` notes.
+    pub(crate) fn new(seeds: &Seeds, standing: Standing) -> Self {
+        Self(seeds.secure.map(StdRng::from_seed), standing)
     }
 
     fn rolls(&mut self) -> wasmtime::Result<&mut StdRng> {
+        self.1.asked(Own::Chance);
         self.0.as_mut().ok_or_else(|| Undrawn.into())
     }
 }
@@ -107,6 +111,7 @@ mod tests {
     use wasmtime_wasi::p2::bindings::random::random::Host as _;
 
     use super::{Dice, Seeds};
+    use crate::host::standing::{Own, Standing, Stands};
 
     /// Those of a call at `millis`.
     fn seeds(millis: u64) -> Seeds {
@@ -124,8 +129,12 @@ mod tests {
     #[test]
     fn numbers_come_one_after_another_alike_on_every_replica() {
         let drawn = || {
-            let mut dice = Dice::new(&seeds(1));
-            [(); 2].map(|()| dice.get_random_u64().unwrap())
+            let standing = Standing::default();
+            let mut dice = Dice::new(&seeds(1), standing.clone());
+            assert_eq!(standing.now(), Stands::Lasting, "none drawn yet");
+            let drawn = [(); 2].map(|()| dice.get_random_u64().unwrap());
+            assert_eq!(standing.now(), Stands::Asked(Own::Chance));
+            drawn
         };
         let [one, another] = drawn();
         assert_ne!(one, another);

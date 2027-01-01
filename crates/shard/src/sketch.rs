@@ -5,10 +5,10 @@ use std::ops::RangeInclusive;
 use lara_graph::NodeLabel;
 use oleaph_graph::{
     Answer, Change, Draft, Drafted, EdgeIntent, EdgeIntents, Finding, GlobalVertexId, GraphRead,
-    Opening, Partitions, Past, Place, Roster, Touched, Vgp,
+    Opening, Partitions, Past, Place, Roster, Spot, Spots, Touched, Vgp,
 };
 use oleaph_storage::group::{holds_partition, holds_partitions, holds_reached, partitions, roster};
-use oleaph_storage::{Abort, Graphing, MOST_LISTED, Spans, Unreadable, Version};
+use oleaph_storage::{Abort, Graphing, MOST_LISTED, Spans, Unreadable, Version, Witness};
 
 /// A shard's graph as it is now, and as the changes of one call leave it:
 /// the shard's own stays as it is, until it takes them in.
@@ -163,14 +163,16 @@ pub struct Look<'shard> {
     past: &'shard Past,
     at: Version,
     touched: Touched,
+    /// Who notes what the call looks at, if someone wants to know.
+    witness: Option<&'shard dyn Witness>,
 }
 
 impl<'shard> Look<'shard> {
     /// `graph`, whose past is `past`, of a shard that holds `keys`, as it was
-    /// at `at`.
+    /// at `at`. `witness` notes what the call looks at, if there is one.
     pub(crate) const fn new(
         (keys, graph): (&'shard Spans, &'shard Partitions),
-        past: &'shard Past,
+        (past, witness): (&'shard Past, Option<&'shard dyn Witness>),
         at: Version,
     ) -> Self {
         Self {
@@ -179,6 +181,14 @@ impl<'shard> Look<'shard> {
             past,
             at,
             touched: Touched::NONE,
+            witness,
+        }
+    }
+
+    /// Tells the witness that `spots` are looked at.
+    fn looked(&self, spots: impl IntoIterator<Item = Spots>) {
+        if let Some(witness) = self.witness {
+            spots.into_iter().for_each(|spots| witness.spots(spots));
         }
     }
 
@@ -202,6 +212,7 @@ impl Graphing for Look<'_> {
     fn read(&mut self, read: &GraphRead) -> Result<Finding, Abort> {
         held(self.keys, core::iter::once(read.vgp()))?;
         self.reaches()?;
+        self.looked(Spot::read_by(read));
         let at = self.at.get();
         Ok(self
             .past
@@ -211,6 +222,7 @@ impl Graphing for Look<'_> {
     fn read_each(&mut self, reads: &[GraphRead]) -> Result<Vec<Finding>, Abort> {
         held(self.keys, reads.iter().map(GraphRead::vgp))?;
         self.reaches()?;
+        self.looked(reads.iter().filter_map(Spot::read_by));
         let at = self.at.get();
         let sees = |version| version <= at;
         Ok(self.past.read_each(self.graph, reads, &(at, sees)))
@@ -221,9 +233,11 @@ impl Graphing for Look<'_> {
         self.reaches()?;
         let at = self.at.get();
         let page = |roster: &_| {
-            Ok(self
+            let listed = self
                 .past
-                .list(self.graph, roster, (at, |version| version <= at)))
+                .list(self.graph, roster, (at, |version| version <= at));
+            self.looked([Spot::listed_by(roster, &listed)]);
+            Ok(listed)
         };
         every.whole(MOST_LISTED, page)
     }

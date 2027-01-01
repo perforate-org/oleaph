@@ -4,8 +4,9 @@
 //! The handler runs as a procedure does, on every replica alike, so the
 //! world it sees holds still:
 //!
-//! - its clocks read the moment the call runs at, and a wait on the
-//!   monotonic clock that has not passed fails the call ([`Waited`]);
+//! - its wall clock reads the moment the call runs at, from which its monotonic
+//!   one counts; both stand still, and a wait on the monotonic clock that has
+//!   not passed fails the call ([`Waited`]);
 //! - `wasi:random` draws the same on every replica, from the call and what its
 //!   shard says that it is made of ([`Seeds`]);
 //! - it may not send HTTP requests itself (it asks for them as outcalls),
@@ -24,8 +25,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::{Body as _, Bytes, Frame};
 use oleaph_storage::{Bodies, Call, Calling, Header, Incoming, Response};
-use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rand::{SeedableRng as _, TryRng};
 use wasmtime::component::{HasData, HasSelf, Linker, Resource, ResourceTable};
 use wasmtime::{Engine, ResourceLimiter, Store, StoreContextMut};
 use wasmtime_wasi::clocks::{
@@ -45,6 +46,8 @@ use wasmtime_wasi_http::{
 
 use crate::host::dice::{Dice, MOST, Rolling, Seeds};
 use crate::host::printed::Stream;
+use crate::host::results;
+use crate::host::standing::{Own, Standing};
 use crate::host::{Host, Hosting, Procedures, charge_log};
 use crate::mailbox::Mailbox;
 use crate::{Ran, Refused, done, stopped};
@@ -106,6 +109,7 @@ pub(crate) fn linker(engine: &Engine) -> Linker<Visitor> {
 fn link(linker: &mut Linker<Visitor>) -> wasmtime::Result<()> {
     Procedures::add_to_linker::<Visitor, HasSelf<Host>>(linker, |visitor| &mut visitor.host)?;
     charge_log(linker)?;
+    results::link(linker)?;
     wasmtime_wasi::p2::add_to_linker_async(linker)?;
     wasmtime_wasi_http::p2::add_only_http_to_linker_async(linker)?;
     let _shadowing = linker.allow_shadowing(true);
@@ -187,9 +191,32 @@ fn denied(
 #[error("the handler waited on the clock")]
 pub(crate) struct Waited;
 
-/// A clock that reads one moment, in nanoseconds since the Unix epoch.
-#[derive(Debug, Clone, Copy)]
-struct Frozen(u64);
+/// A clock that reads one moment, in nanoseconds since the Unix epoch, and
+/// notes that someone asked for it.
+#[derive(Debug, Clone)]
+struct Frozen(u64, Standing);
+
+/// Draws from `T`, and notes that someone did.
+struct Drawn<T>(T, Standing);
+
+impl<T: TryRng> TryRng for Drawn<T> {
+    type Error = T::Error;
+
+    fn try_next_u32(&mut self) -> Result<u32, T::Error> {
+        self.1.asked(Own::Chance);
+        self.0.try_next_u32()
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, T::Error> {
+        self.1.asked(Own::Chance);
+        self.0.try_next_u64()
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), T::Error> {
+        self.1.asked(Own::Chance);
+        self.0.try_fill_bytes(dst)
+    }
+}
 
 impl HostWallClock for Frozen {
     fn resolution(&self) -> std::time::Duration {
@@ -197,6 +224,7 @@ impl HostWallClock for Frozen {
     }
 
     fn now(&self) -> std::time::Duration {
+        self.1.asked(Own::Time);
         std::time::Duration::from_nanos(self.0)
     }
 }
@@ -206,8 +234,10 @@ impl HostMonotonicClock for Frozen {
         1_000_000
     }
 
+    /// It counts from when the call runs, and stands still with it. So it says
+    /// nothing of what time it is, and a runtime may ask it as it starts.
     fn now(&self) -> u64 {
-        self.0
+        0
     }
 }
 
@@ -243,11 +273,14 @@ impl Visitor {
     /// call, and that writes what it prints where the host says.
     pub(crate) fn new(host: Host, seeds: &Seeds) -> Self {
         let nanos = host.moment().nanos();
+        let standing = host.standing().clone();
+        let clock = Frozen(nanos, standing.clone());
+        let drawn = |from| Drawn(StdRng::from_seed(from), standing.clone());
         let mut wasi = WasiCtx::builder();
         let _built = wasi
-            .wall_clock(Frozen(nanos))
-            .monotonic_clock(Frozen(nanos))
-            .insecure_random(StdRng::from_seed(seeds.insecure()))
+            .wall_clock(clock.clone())
+            .monotonic_clock(clock)
+            .insecure_random(drawn(seeds.insecure()))
             .insecure_random_seed(u128::from_le_bytes(
                 seeds.insecure().first_chunk().copied().unwrap_or_default(),
             ))
@@ -260,7 +293,7 @@ impl Visitor {
             http: WasiHttpCtx::new(),
             table: ResourceTable::new(),
             sealed: Sealed,
-            dice: Dice::new(seeds),
+            dice: Dice::new(seeds, standing),
         }
     }
 
@@ -422,4 +455,33 @@ async fn read(set: &Set, bodies: Bodies) -> Result<Response, Ran> {
         .map(|(name, value)| (name.as_str().into(), value.as_bytes().to_vec()))
         .collect();
     Ok(Response::new(parts.status.as_u16(), headers, read))
+}
+
+#[cfg(test)]
+mod tests {
+    use rand::rngs::StdRng;
+    use rand::{SeedableRng as _, TryRng};
+
+    use super::Drawn;
+    use crate::host::standing::{Own, Standing, Stands};
+
+    #[test]
+    fn what_is_drawn_is_noted_and_as_its_source_gives_it() {
+        /// What `draw` gives of a source, and how what asked for it stands.
+        fn drawn<T: PartialEq + std::fmt::Debug>(
+            draw: impl Fn(&mut dyn TryRng<Error = std::convert::Infallible>) -> T,
+        ) {
+            let source = || StdRng::from_seed([7; 32]);
+            let standing = Standing::default();
+            let mut noted = Drawn(source(), standing.clone());
+            assert_eq!(draw(&mut noted), draw(&mut source()));
+            assert_eq!(standing.now(), Stands::Asked(Own::Chance));
+        }
+        drawn(|from| from.try_next_u32());
+        drawn(|from| from.try_next_u64());
+        drawn(|from| {
+            let mut bytes = [0; 9];
+            from.try_fill_bytes(&mut bytes).map(|()| bytes)
+        });
+    }
 }

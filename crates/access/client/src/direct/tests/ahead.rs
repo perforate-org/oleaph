@@ -1,6 +1,8 @@
 //! Calls of apps across two shards, which run them themselves if they are
 //! Byzantine fault tolerant, against replicas that apply what they are sent.
 
+mod kept;
+
 use std::mem;
 use std::sync::Arc;
 

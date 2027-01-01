@@ -24,6 +24,7 @@ use crate::command::script::asked::Asked;
 use crate::command::script::graphing::{Graphing, Graphless};
 use crate::command::script::library::Library;
 use crate::command::script::seek::Searched;
+use crate::command::script::worked::{Recalled, Worked};
 use crate::command::script::{Entries, Holding, Session, Unread};
 use crate::command::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
 use crate::error::{Error, Result};
@@ -161,6 +162,8 @@ pub struct Kept {
     index: Searched,
     /// What the random values it draws are made of.
     chance: Chance,
+    /// Where results of its calls are kept.
+    worked: Worked,
 }
 
 impl Kept {
@@ -181,7 +184,8 @@ impl Kept {
             let may = (kept.allowance, kept.release, kept.graph, kept.awaited);
             (may, kept.chance)
         };
-        same_body && rest(self) == rest(other) && self.index == other.index
+        let same_beside = self.index == other.index && self.worked == other.worked;
+        same_body && rest(self) == rest(other) && same_beside
     }
 
     /// `body`, run within `allowance`.
@@ -196,6 +200,7 @@ impl Kept {
             noting: None,
             index: Searched::NONE,
             chance: Chance::Call,
+            worked: Worked::NOWHERE,
         }
     }
 
@@ -298,21 +303,46 @@ impl Kept {
         Self { index, ..self }
     }
 
+    /// The same, for a call that its caller alone waits for: if it only reads,
+    /// `worked` keeps its results.
+    #[must_use]
+    pub fn keeping(self, worked: Worked) -> Self {
+        Self { worked, ..self }
+    }
+
+    /// Whose results a call `of` an app that runs with this finds and leaves:
+    /// those of the same version of the app, which may read as much. `None` for
+    /// a call of no app.
+    #[must_use]
+    pub fn worker(&self, of: &Call) -> Option<Vec<u8>> {
+        let (area, digest) = of.area().zip(self.digest())?;
+        let mut owner = [digest.bytes(), &[u8::from(self.graph.is_some())]].concat();
+        for reached in of.shared().iter().chain([&area]) {
+            let length = u64::try_from(reached.len()).unwrap_or(u64::MAX);
+            owner.extend_from_slice(&length.to_be_bytes());
+            owner.extend_from_slice(reached);
+        }
+        Some(owner)
+    }
+
     /// `session`, with all that a call of `access` may reach beside its keys.
     /// One that only reads changes nothing in `graph`, whatever the app may
-    /// do there. One that may write searches no index: it runs again as the
-    /// shard applies it, where there is none.
+    /// do there. One that may write searches no index, and finds no results:
+    /// it runs again as the shard applies it, where there are none.
     fn open<'held, H: Holding + ?Sized>(
         &'held self,
         session: Session<'held, H>,
         graph: &'held mut (dyn Graphing + Send + 'held),
         access: Access,
     ) -> Session<'held, H> {
-        let (granted, index) = match access {
-            Access::Read => (self.graph.map(|_granted| Access::Read), &self.index),
-            Access::Write => (self.graph, &Searched::NONE),
-        };
-        session.beside(graph, granted, index)
+        match access {
+            Access::Read => {
+                let granted = self.graph.map(|_granted| Access::Read);
+                let session = session.beside(graph, granted, &self.index);
+                session.keeping(&self.worked)
+            }
+            Access::Write => session.beside(graph, self.graph, &Searched::NONE),
+        }
     }
 
     /// The body that a call which carries none runs.
@@ -977,7 +1007,7 @@ impl Came {
     ) -> Self {
         if let Some(duty) = call.duty() {
             let done = language.own(duty, running, call, session);
-            return Self::Ran(done.unwrap_or_else(|| Interpreted::Replied(Vec::new())));
+            return Self::Ran(done.unwrap_or_else(|| duty.undone()));
         }
         if !call.is_web() {
             return Self::Ran(language.interpret(running, call, session));
@@ -1180,6 +1210,13 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
         }
         let read = self.holding.some_between(start, end, skip, take);
         self.kept(read)
+    }
+
+    /// The question is asked of the call's app, and what is found is the
+    /// app's.
+    fn result(&mut self, question: &[u8]) -> Result<Recalled, Unread> {
+        let found = self.holding.result(question);
+        self.kept(found)
     }
 }
 

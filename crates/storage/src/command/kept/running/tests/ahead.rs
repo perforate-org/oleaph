@@ -1,5 +1,8 @@
 //! Calls across shards that trust no coordinator.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use super::apps::{command, install, prepare, shop, version};
 use super::interpreting;
 use crate::across::{Deadline, Moments, Primary, TxnId};
@@ -7,7 +10,7 @@ use crate::command::Command;
 use crate::command::ahead::{Ahead, Claim};
 use crate::command::body::Digest;
 use crate::command::call::Call;
-use crate::command::install::{DaemonName, Install};
+use crate::command::install::{Allowance, DaemonName, Install};
 use crate::command::kept::running::Kept;
 use crate::command::kept::running::chance::Chance;
 use crate::command::kept::running::leaving::Leaving;
@@ -18,6 +21,7 @@ use crate::command::outcall::{OutcallId, Outcalled};
 use crate::command::script::asked::{Asked, Published, Said};
 use crate::command::script::graphing::Graphless;
 use crate::command::script::scout::{Missing, Scout};
+use crate::command::script::worked::{Recalled, Recalling};
 use crate::command::two_phase::{Decide, Decision, Part, Prepare, Whole};
 use crate::command::txn::{ReadSet, Transaction, WriteBatch};
 use crate::outcome::{Abort, Interpreted, Outcome};
@@ -111,8 +115,8 @@ fn read(states: &[KvState; 2], body: &str) -> Scout {
                     scout.scanned(span, within(states, span));
                 }
             }
-            Err(missing @ (Missing::Graph(_) | Missing::Listed(_))) => {
-                panic!("{missing:?}: it reads no graph")
+            Err(missing @ (Missing::Graph(_) | Missing::Listed(_) | Missing::Result(_))) => {
+                panic!("{missing:?}: it reads no graph, and asks for no result")
             }
         }
     }
@@ -1006,4 +1010,61 @@ fn a_call_draws_the_same_at_the_moment_it_runs_at() {
     assert_ne!(draws(call(), 1), draws(call(), 2), "another moment");
     let other = Call::app(shop(), b"q".to_vec(), Vec::new(), Vec::new());
     assert_ne!(draws(call(), 1), draws(other, 1), "another call");
+}
+
+/// What was looked for of each question.
+#[derive(Debug, Default)]
+struct Found(BTreeMap<&'static [u8], Recalled>);
+
+impl Recalling for Found {
+    fn recall(&self, question: &[u8]) -> Option<Recalled> {
+        self.0.get(question).cloned()
+    }
+}
+
+#[test]
+fn a_call_away_from_its_shards_stops_at_a_result_until_it_is_looked_for() {
+    interpreting();
+    let digest = Digest::component(b"shop");
+    let kept = Kept::installed(
+        Some(b"recall sum".as_slice().into()),
+        Allowance::DEFAULT,
+        digest,
+    );
+    let run = |scout: &mut Scout| {
+        let ran = kept.run(&call(), Deadline::ZERO, scout)?;
+        Ok::<_, Missing>(ran.unwrap().into_parts().0)
+    };
+    let replied = |text: &str| Ok(Interpreted::Replied(text.into()));
+    assert_eq!(
+        run(&mut Scout::default()),
+        replied("none"),
+        "nothing finds any"
+    );
+
+    let finding = |found: &Arc<Found>| Scout::default().finding(Arc::<Found>::clone(found));
+    let [none, without, with] = [
+        BTreeMap::new(),
+        BTreeMap::from([(b"sum".as_slice(), Recalled::Nowhere)]),
+        BTreeMap::from([(b"sum".as_slice(), Recalled::Kept(b"5".as_slice().into()))]),
+    ]
+    .map(|found| Arc::new(Found(found)));
+    let missing = Err(Missing::Result(b"sum".to_vec()));
+    assert_eq!(run(&mut finding(&none)), missing);
+    assert_eq!(run(&mut finding(&without)), replied("none"));
+    assert_eq!(run(&mut finding(&with)), replied("5"));
+    assert_eq!(finding(&with), finding(&with));
+    assert_ne!(finding(&with), finding(&without));
+    assert_ne!(finding(&with), Scout::default());
+}
+
+#[test]
+fn an_app_that_works_out_no_results_says_so() {
+    interpreting();
+    let digest = Digest::component(b"shop");
+    let kept = Kept::installed(Some(b"echo".as_slice().into()), Allowance::DEFAULT, digest);
+    let call = call().working_out(b"sum".to_vec()).unwrap();
+    let ran = kept.run(&call, Deadline::ZERO, &mut Scout::default());
+    let failed = Interpreted::Failed(b"ERR the app works out no results".to_vec());
+    assert_eq!(ran.unwrap().unwrap().into_parts().0, failed);
 }

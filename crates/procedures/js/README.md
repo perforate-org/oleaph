@@ -126,7 +126,8 @@ A later `put` without it has the value last. `add` leaves a value the end it had
 `defineSet` declares a set, `defineCell` one value, `defineJournal` records
 that are only ever added, `defineQueue` values in line, `defineLimit` how
 often something may be done, `defineVolume` bytes that an app lays out itself,
-and `defineType` a type that an app makes of these and maps. `of` gives one for each key:
+`defineCache` what a function comes to, and `defineType` a type that an app makes
+of these and maps. `of` gives one for each key:
 
 ```ts
 const likes = defineSet("likes", t.text);
@@ -190,6 +191,20 @@ app.get("/following/:name", (c) => {
   again until its tags are invalidated. All of the graph is seen, and
   none of it changed, while the space never granted anything. `db.gql` does
   all that the app itself may.
+
+- `db.cached.gql` and `db.cached.sql` answer from the memory of the node when the
+  same query with the same parameters was answered before, and nothing that it
+  read has changed since:
+
+  ```ts
+  const { rows } = db.cached.gql("MATCH (p:Person) RETURN p.city AS city, COUNT(*) AS people");
+  ```
+
+  An answer is never older than that of `db.gql`. Use it where a query looks at
+  much more than it answers, as a count or a sum does, and is asked more often
+  than that changes. Answers are kept for calls that only read. A query that
+  asks the time or draws something at random is made anew each time, and one that
+  changes the graph throws a `GraphError`.
 
 - `db.graph` does one thing at a time without a query, to the same graph by the
   same names, with the methods that `@oleaph/client`'s graph has:
@@ -273,34 +288,52 @@ await signer.fetch(`/_objects/pictures/${key}?voucher=${secret}`, { method: "PUT
 - A holder of a voucher to write may put any type and size its node takes, and
   put again while it lasts. Look at `head` before showing an object to others.
 
+## Results kept until they change
+
+`defineCache` names a function that reads, and the node keeps what it returns for each of its
+arguments, in memory, until something that it read changes:
+
+```ts
+import { db, defineCache, t } from "@oleaph/app";
+
+const top = defineCache("top", t.json<Row[]>(), (game: string) =>
+  db.range(scores, { prefix: [game], reverse: true, limit: 1000 }).map(toRow),
+);
+
+app.get("/top/:game", (c) => c.json(top.get(c.req.param("game"))));
+```
+
+There is nothing to invalidate. In a type of your own, `scope.cache("top", type, work)` declares one.
+[What an app keeps](../../../docs/app-data.md#cache) says when it pays and what the function may do.
+
 ## Pages kept until they change
 
 A node keeps a page and serves it again to all who ask for it, without
-running the app, until what it shows changes (ISR). `cached` asks for that:
+running the app, until what it shows changes (ISR). `cachedPage` asks for that:
 
 ```ts
-import { cached } from "@oleaph/app/cache";
+import { cachedPage } from "@oleaph/app/cache";
 
 app.get("/items/:id", (c) => {
-  return c.html(page(db.get(items, c.req.param("id"))), 200, cached());
+  return c.html(page(db.get(items, c.req.param("id"))), 200, cachedPage());
 });
 ```
 
 The node has all that the call read watched, and draws the page again once any
 of it changed. There is nothing to invalidate. The time and chance are not
 data, so a page that shows them needs a `maxAge` too:
-`cached({ until: "changed", maxAge: 60 })`.
+`cachedPage({ until: "changed", maxAge: 60 })`.
 
 A page that reads much which it does not show, such as a list that changes all the
-time, is better kept by tags. Name what it shows with `cached`, and
+time, is better kept by tags. Name what it shows with `cachedPage`, and
 `invalidate` that in the call that changes it:
 
 ```ts
-import { cached, invalidate } from "@oleaph/app/cache";
+import { cachedPage, invalidate } from "@oleaph/app/cache";
 
 app.get("/items/:id", (c) => {
   const id = c.req.param("id");
-  return c.html(page(db.get(items, id)), 200, cached({ tags: [`item:${id}`] }));
+  return c.html(page(db.get(items, id)), 200, cachedPage({ tags: [`item:${id}`] }));
 });
 app.put("/items/:id", async (c) => {
   const id = c.req.param("id");

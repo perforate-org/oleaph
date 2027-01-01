@@ -12,6 +12,9 @@ import type { Scope } from "./scope.ts";
 /** What is kept beside pages is remembered as if it were a page before them. */
 const EXTENT = -1;
 
+/** Which layout the pages, and what is kept beside them, are in: the first byte of the latter. */
+const LAYOUT = 1;
+
 const NOTHING = new Uint8Array();
 
 /** A page, and what it holds up to the zeros it ends in. */
@@ -37,21 +40,28 @@ export class Pages {
     return this.#pages.prefix;
   }
 
-  /** What is kept beside the pages, under the bare prefix. */
+  /** What is kept beside the pages, under the bare prefix, up to the zeros it ends in. */
   get extent(): Uint8Array {
     let held = known(this.#name, EXTENT);
     if (held === undefined) {
       held = db.get(this.#extent, true) ?? NOTHING;
       remember(this.#name, EXTENT, held);
     }
-    return held;
+    if (held.length > 0 && held[0] !== LAYOUT) {
+      throw new Error(`it is kept in layout ${held[0]}, which this version of the SDK does not know`);
+    }
+    return held.subarray(1);
   }
 
   set extent(bytes: Uint8Array) {
-    const held = trimmed(bytes);
-    if (held.length === 0) {
+    const some = trimmed(bytes);
+    let held = NOTHING;
+    if (some.length === 0) {
       db.delete(this.#extent, true);
     } else {
+      held = new Uint8Array(some.length + 1);
+      held[0] = LAYOUT;
+      held.set(some, 1);
       db.put(this.#extent, true, held);
     }
     remember(this.#name, EXTENT, held);

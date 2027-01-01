@@ -65,7 +65,7 @@ impl<'s, M> Reading<'s, M> {
         }
     }
 
-    /// The same, whose reads as of a moment `witness` notes, if there is one.
+    /// The same, whose reads as of a moment or a version `witness` notes, if there is one.
     #[must_use]
     pub const fn witnessed(self, witness: Option<&'s dyn Witness>) -> Self {
         Self { witness, ..self }
@@ -149,7 +149,8 @@ impl<'s, M> Reading<'s, M> {
     /// Its graph as of version `at`, for a call that only reads.
     #[must_use]
     pub const fn look(self, at: Version) -> Look<'s> {
-        Look::new((self.shard.keys(), self.graph), self.past, at)
+        let past = (self.past, self.witness);
+        Look::new((self.shard.keys(), self.graph), past, at)
     }
 
     /// The bytes the shard takes, its keys and its graph.

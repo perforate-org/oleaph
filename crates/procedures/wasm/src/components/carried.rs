@@ -10,13 +10,15 @@
 //! the engine sees what the call sees, burns the call's fuel, and is the same
 //! on every replica, as the rest of the app is.
 
-use wasmtime::StoreContextMut;
+use oleaph_storage::Recalled;
 use wasmtime::component::{
     Component, ComponentExportIndex, ComponentType, InstancePre, Lift, Linker, Lower,
 };
+use wasmtime::{AsContextMut as _, Engine, Store, StoreContextMut};
 
 use super::sections::{named, sections};
-use crate::host::{Host, Hosting};
+use crate::host::results::{self, Question, Work, Working};
+use crate::host::{Host, Hosting, pay};
 use crate::web::Visitor;
 
 /// The custom section of an app that holds its engine.
@@ -28,6 +30,8 @@ const MOST_BUILT: usize = 1024;
 /// What an engine exports, and an app that carries one imports.
 const INTERFACE: &str = "oleaph:db/gql@0.1.0";
 const QUERY: &str = "query";
+/// What an app imports that asks its engine for results that may be kept.
+const CACHED: &str = "oleaph:db/cached@0.1.0";
 
 /// The engine the app `body` carries, if it does.
 pub(crate) fn carried(body: &[u8]) -> Option<&[u8]> {
@@ -131,6 +135,94 @@ impl<T: Hosting> Asked<T> {
     }
 }
 
+/// An engine as the calls of one world ask it for results that may be kept.
+struct Cached<T: 'static> {
+    /// It within the call's own store.
+    within: Asked<T>,
+    /// It in a store of its own: what it learnt of the space for the call
+    /// before, and so what the result was made from, it does not know.
+    apart: Asked<Host>,
+}
+
+impl<T> Clone for Cached<T> {
+    fn clone(&self) -> Self {
+        Self {
+            within: self.within.clone(),
+            apart: self.apart.clone(),
+        }
+    }
+}
+
+impl<T: Hosting> Cached<T> {
+    /// What the query of the frame `asked`, which changes nothing, answers in
+    /// the call of `store`: as it is kept, or as the engine finds it now.
+    async fn ask(
+        self,
+        mut store: StoreContextMut<'_, T>,
+        (asked,): (Vec<u8>,),
+    ) -> wasmtime::Result<Answered> {
+        let question = Question::Engine(asked.clone()).written();
+        match results::recall(&mut store, &question).await? {
+            Recalled::Kept(result) => {
+                pay(&mut store, &result)?;
+                Ok((Ok(result.to_vec()),))
+            }
+            Recalled::Begun => {
+                let ((answered,), work) = self.apart.work(&mut store, asked).await?;
+                store.data_mut().host().uses(&work, &answered);
+                let mailbox = store.data_mut().host().mailbox().clone();
+                results::end(&mailbox, question, work.kept(&answered)).await;
+                if let Ok(result) = &answered {
+                    pay(&mut store, result)?;
+                }
+                Ok((answered,))
+            }
+            // As much of the call's fuel goes wherever it runs.
+            Recalled::Nowhere | _ => {
+                store.data_mut().host().begin_result();
+                let answered = self
+                    .within
+                    .ask(store.as_context_mut(), (asked, Eyes::App))
+                    .await;
+                store.data_mut().host().end_result();
+                answered
+            }
+        }
+    }
+}
+
+impl Asked<Host> {
+    /// What the query of the frame `asked` answers in a store of its own, on
+    /// what the call of `store` has to spare.
+    async fn work<T: Hosting>(
+        self,
+        store: &mut StoreContextMut<'_, T>,
+        asked: Vec<u8>,
+    ) -> wasmtime::Result<(Answered, Work)> {
+        let host = store.data_mut().host().apart();
+        let spare = host.spare();
+        self.answer(store.engine(), host, asked, spare).await
+    }
+
+    /// What the query of the frame `asked` answers in a store of its own of
+    /// `engine`, which holds `host` and has `fuel`.
+    async fn answer(
+        self,
+        engine: &Engine,
+        host: Host,
+        asked: Vec<u8>,
+        fuel: u64,
+    ) -> wasmtime::Result<(Answered, Work)> {
+        let mut apart = Store::new(engine, host);
+        apart.limiter(Host::limits);
+        apart.set_fuel(fuel)?;
+        let answered = self.ask(apart.as_context_mut(), (asked, Eyes::App)).await;
+        let left = apart.get_fuel()?;
+        let work = apart.data().did(fuel.saturating_sub(left));
+        Ok((answered?, work))
+    }
+}
+
 /// An engine compiled and linked to the host, for the calls of each world.
 #[derive(Clone)]
 pub(super) struct Carried {
@@ -165,19 +257,49 @@ impl Carried {
         })
     }
 
+    /// What it answers to `asked`, which changes nothing, in a store of its own
+    /// of `engine`, which holds `host` and has `fuel`.
+    pub(super) fn work<'a>(
+        &self,
+        engine: &'a Engine,
+        host: Host,
+        asked: Vec<u8>,
+        fuel: u64,
+    ) -> Working<'a> {
+        let apart = self.hosts.clone();
+        Box::pin(async move {
+            let ((answered,), work) = apart.answer(engine, host, asked, fuel).await?;
+            let answered = answered.map_err(|failure| failure.message.into_bytes());
+            Ok((answered, work))
+        })
+    }
+
     /// Has the apps that `linker` and `visitors` link ask it.
     pub(super) fn give(
         &self,
         linker: &mut Linker<Host>,
         visitors: &mut Linker<Visitor>,
     ) -> wasmtime::Result<()> {
-        give(&self.hosts, linker)?;
-        give(&self.visitors, visitors)
+        give((&self.hosts, &self.hosts), linker)?;
+        give((&self.visitors, &self.hosts), visitors)
     }
 }
 
-/// Has the apps that `linker` links ask `engine`.
-fn give<T: Hosting>(engine: &Asked<T>, linker: &mut Linker<T>) -> wasmtime::Result<()> {
+/// Has the apps that `linker` links ask `engine`, which is `apart` in a store of
+/// its own.
+fn give<T: Hosting>(
+    (engine, apart): (&Asked<T>, &Asked<Host>),
+    linker: &mut Linker<T>,
+) -> wasmtime::Result<()> {
+    let cached = Cached {
+        within: engine.clone(),
+        apart: apart.clone(),
+    };
+    linker
+        .instance(CACHED)?
+        .func_wrap_async(QUERY, move |store, asked| {
+            Box::new(cached.clone().ask(store, asked))
+        })?;
     let engine = engine.clone();
     linker
         .instance(INTERFACE)?
@@ -189,13 +311,17 @@ fn give<T: Hosting>(engine: &Asked<T>, linker: &mut Linker<T>) -> wasmtime::Resu
 /// Has the apps that `linker` links, which carry no engine, told so when they
 /// ask.
 pub(super) fn none<T: 'static>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
+    let nobody = || {
+        let message = "the app carries no engine that answers GQL or SQL".to_owned();
+        let code = Code::Internal;
+        Ok::<Answered, _>((Err(Failure { code, message }),))
+    };
     linker
         .instance(INTERFACE)?
-        .func_wrap(QUERY, |_, _asked: (Vec<u8>, Eyes)| {
-            let message = "the app carries no engine that answers GQL or SQL".to_owned();
-            let code = Code::Internal;
-            Ok::<Answered, _>((Err(Failure { code, message }),))
-        })
+        .func_wrap(QUERY, move |_, _asked: (Vec<u8>, Eyes)| nobody())?;
+    linker
+        .instance(CACHED)?
+        .func_wrap(QUERY, move |_, _asked: (Vec<u8>,)| nobody())
 }
 
 #[cfg(test)]
