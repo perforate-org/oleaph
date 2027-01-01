@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -35,7 +36,12 @@ struct Committee {
     /// What the member that is asked for changes tells, if anything.
     tells: Mutex<Vec<(u64, Changes)>>,
     doubted: Mutex<BTreeSet<NodeId>>,
+    /// How often one member was asked, which is no more than `MOST_ASKED`.
+    asks: AtomicUsize,
 }
+
+/// Whoever asks more often than this asks for good, and waits for nothing.
+const MOST_ASKED: usize = 10_000;
 
 fn at(millis: u64) -> Deadline {
     Deadline::from_millis(millis)
@@ -62,6 +68,7 @@ impl Committee {
             asked: asked.to_vec(),
             tells: Mutex::default(),
             doubted: Mutex::default(),
+            asks: AtomicUsize::new(0),
         }
     }
 
@@ -156,6 +163,8 @@ impl Shards for Committee {
     }
 
     async fn ask_one(&self, node: NodeId, _request: Request) -> Option<Reply> {
+        let asked = self.asks.fetch_add(1, Ordering::Relaxed);
+        assert!(asked < MOST_ASKED, "{node} is asked for good");
         let tells = self.tells.lock();
         let said = tells.iter().find(|(id, _)| *id == node.get());
         let said = said.map(|(_, changes)| changes.clone());
