@@ -309,9 +309,9 @@ fn what_follows_a_snapshot_waits_for_it() {
     );
     let [taken] = <[Message; 1]>::try_from(snapshot).unwrap();
     cluster.propose();
-    let mut sent = cluster.flight.iter().map(|(_, _, message)| message);
+    let mut more = cluster.flight.iter().map(|(_, _, message)| message);
     assert!(
-        !sent.any(|message| matches!(message, Message::Snapshot { .. })),
+        !more.any(|message| matches!(message, Message::Snapshot { .. })),
         "it is on its way"
     );
     cluster.flight.clear();
