@@ -830,9 +830,9 @@ fn read_fuels_heaps_and_bodies_decode_only_in_order_and_within_bounds() {
         listed.extend_from_slice(&vec![0; after * 4]);
         Apps::decode(&mut Reader::new(&listed), installs)
     };
-    let heaps = |ids: &[u32], text: &str| listing((4, 13), ids, text);
-    let bodies = |ids: &[u32], text: &str| listing((5, 12), ids, text);
-    let read_fuels = |ids: &[u32], text: &str| listing((3, 14), ids, text);
+    let heaps = |ids: &[u32], text: &str| listing((4, 14), ids, text);
+    let bodies = |ids: &[u32], text: &str| listing((5, 13), ids, text);
+    let read_fuels = |ids: &[u32], text: &str| listing((3, 15), ids, text);
     assert!(read_fuels(&[2, 3], "7").is_ok(), "read fuels in order");
     for (ids, text, why) in [
         (&[3, 3][..], "7", "a read fuel twice"),
