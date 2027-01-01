@@ -149,6 +149,8 @@ pub enum State {
     DuplicateSchema,
     /// A name of more than so many letters.
     TooLongName,
+    /// A name that is none of what it is to name.
+    BadName,
     /// No type, setting, index or constraint of the name.
     NoSetting,
     /// A setting that is not to have the value.
@@ -264,6 +266,7 @@ impl State {
             Self::NoSchema => "3F000 invalid_schema_name",
             Self::DuplicateSchema => "42P06 duplicate_schema",
             Self::TooLongName => "42622 name_too_long",
+            Self::BadName => "42602 invalid_name",
             Self::NoSetting => "42704 undefined_object",
             Self::BadSetting => "22023 invalid_parameter_value",
             Self::Canceled => "57014 query_canceled",

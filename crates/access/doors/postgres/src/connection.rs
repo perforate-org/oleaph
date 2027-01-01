@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use leaph_gql_eval::postgres::SessionZone;
-use leaph_sql::{Discarded, Held, Outcome as Asking, Session, SetOf, Tending, Verb};
+use leaph_sql::{Discarded, Held, Outcome as Asking, Session, SetOf, Tending, Term, Verb};
 use oleaph_client::Shards;
 use oleaph_doors::Load;
 use oleaph_gql::{Answer, Asks, apart, numbered};
@@ -35,7 +35,7 @@ pub(crate) use self::listen::Gathered;
 use self::listen::{Listens, Word};
 use self::portal::{Outcome, Portal, Turned};
 use self::prepared::{Asked, Data, Giver, Prepared, unkept};
-use self::settings::{Heard, Presence, Settings};
+use self::settings::{Presence, Settings};
 use self::weight::{Statements, keep, of_answer};
 use crate::cancel::Entry;
 use crate::frame::{Formats, Kept, Message};
@@ -118,16 +118,9 @@ impl<'a, S: Shards> Connection<'a, S> {
     /// `replies` all that a client is told then.
     pub(crate) fn welcome(&mut self, set: Vec<(String, String)>, replies: &mut Replies) {
         replies.welcome();
-        let mut notes = Vec::new();
-        for (name, value) in set {
-            match self.settings.set(&name, Some(value)) {
-                Ok(Heard::Idle(note)) => notes.push(note),
-                Ok(Heard::Quiet | Heard::Changed(..)) => {}
-                Err(refusal) => notes.push(refusal.into_warning()),
-            }
-        }
-        for (name, value) in self.settings.told() {
-            replies.setting(name, value);
+        let notes = self.settings.begin(set);
+        for (name, value) in self.settings.news() {
+            replies.setting(name, &value);
         }
         for note in &notes {
             replies.noted(note);
@@ -227,6 +220,9 @@ impl<'a, S: Shards> Connection<'a, S> {
         if self.block.standing() == Standing::Idle {
             replies.told(&self.block.listens().ready());
         }
+        for (name, value) in self.settings.news() {
+            replies.setting(name, &value);
+        }
         replies.ready(self.block.standing());
     }
 
@@ -238,8 +234,10 @@ impl<'a, S: Shards> Connection<'a, S> {
         }
     }
 
-    /// Forgets the portals that are not there once a transaction `turned` so.
+    /// Forgets the portals that are not there once a transaction `turned` so, and
+    /// what was set in it only.
     fn turn(&mut self, turned: Turned) {
+        self.settings.turn(turned);
         self.portals.retain(|_, portal| portal.outlasts(turned));
     }
 
@@ -633,9 +631,9 @@ impl<'a, S: Shards> Connection<'a, S> {
             replies.noted(&note);
         }
         let answer = shown(answer, self.settings.zone())?;
-        for (name, value, of) in data.sets(parameters) {
+        for (name, value, (of, term)) in data.sets(parameters) {
             if of == SetOf::Any || self.settings.get(name).is_ok() {
-                self.set(name, value, replies)?;
+                self.set(name, value, term, replies)?;
             }
         }
         Ok(answer)
@@ -794,21 +792,26 @@ impl<'a, S: Shards> Connection<'a, S> {
             Session::Transactions(access) => {
                 self.block.check()?;
                 if let Some((name, value)) = Settings::of_access(*access) {
-                    self.set(name, Some(value.to_owned()), replies)?;
+                    self.set(name, Some(value.to_owned()), Term::Connection, replies)?;
                 }
                 "SET"
             }
-            Session::Set { name, value } => {
-                self.set(name, value.clone(), replies)?;
+            Session::Set { name, value, term } => {
+                let is_alone = company == Company::Alone && self.block.standing() == Standing::Idle;
+                if *term == Term::Transaction && is_alone {
+                    let said = "SET LOCAL can only be used in transaction blocks";
+                    replies.noted(&Refusal::warning(State::NoTransaction, said));
+                }
+                self.set(name, value.clone(), *term, replies)?;
                 "SET"
             }
             Session::Reset(Some(name)) => {
-                self.set(name, None, replies)?;
+                self.set(name, None, Term::Connection, replies)?;
                 "RESET"
             }
             Session::Reset(None) => {
                 self.block.check()?;
-                self.settings.reset();
+                self.settings.reset(self.block.saves());
                 "RESET"
             }
             Session::Show(name) => {
@@ -985,7 +988,7 @@ impl<'a, S: Shards> Connection<'a, S> {
                 self.block.heed(Word::Leave(None), company)?;
                 let with = (company, &self.entry);
                 self.block.discard(with, &self.settings).await?;
-                self.settings.reset();
+                self.settings.reset(self.block.saves());
                 self.statements.clear();
                 self.portals.clear();
                 self.block.forget_numbers();
@@ -1022,19 +1025,19 @@ impl<'a, S: Shards> Connection<'a, S> {
         })
     }
 
-    /// Sets `name` to `value`, and tells `replies` what there is to say of
+    /// Sets `name` to `value` for `term`, and tells `replies` what there is to say of
     /// that.
     fn set(
         &mut self,
         name: &str,
         value: Option<String>,
+        term: Term,
         replies: &mut Replies,
     ) -> Result<(), Refusal> {
         self.block.check()?;
-        match self.settings.set(name, value)? {
-            Heard::Quiet => {}
-            Heard::Changed(name, value) => replies.setting(name, &value),
-            Heard::Idle(note) => replies.noted(&note),
+        let note = self.settings.set(name, value, (term, self.block.saves()))?;
+        if let Some(note) = note {
+            replies.noted(&note);
         }
         Ok(())
     }

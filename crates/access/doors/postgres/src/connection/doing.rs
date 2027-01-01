@@ -12,7 +12,7 @@ use oleaph_query::Value;
 
 use super::Connection;
 use super::block::Company;
-use super::portal::Portal;
+use super::portal::{Portal, Turned};
 use super::prepared::{Asked, Giver};
 use super::weight::Statements;
 use crate::frame::Formats;
@@ -51,15 +51,25 @@ impl<'c, 'a, S: Shards> Doing<'c, 'a, S> {
             self.connection.block.enter();
             let Err(refusal) = self.each(steps.steps()).await else {
                 self.connection.block.leave();
+                self.joined();
                 return Ok(());
             };
             let mut handlers = steps.handlers().iter();
             let Some(handler) = handlers.find(|handler| handler.is_for(refusal.code())) else {
                 return Err(refusal);
             };
+            let saves = self.connection.block.saves();
             self.connection.block.undo();
+            self.connection.settings.turn(Turned::Back(saves));
+            self.joined();
             self.each(handler.steps()).await
         })
+    }
+
+    /// What was set since the last savepoint is so for what there was before it.
+    fn joined(&mut self) {
+        let saves = self.connection.block.saves();
+        self.connection.settings.turn(Turned::Joined(saves));
     }
 
     fn each<'d>(&'d mut self, steps: &'d [Step]) -> Done<'d> {
