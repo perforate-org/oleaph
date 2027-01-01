@@ -81,7 +81,8 @@ mod tests {
     use leaph_gql::Value;
 
     use super::Prepared;
-    use crate::catalog::Catalog;
+    use crate::catalog::name::Name;
+    use crate::catalog::{Catalog, Named};
     use crate::parsed::Parsed;
     use crate::plan::given::{NOW, USER, ZONE};
     use crate::plan::lower::Purpose;
@@ -170,7 +171,8 @@ mod tests {
 
     #[test]
     fn the_plan_of_a_change_goes_by_the_names_in_a_map_and_by_no_other_value() {
-        let catalog = Catalog::default();
+        let names = ["x", "y", "z"].map(|name| Named::Property(Name::new(name).unwrap()));
+        let catalog = Catalog::default().learn(&names).unwrap();
         let asked = "CYPHER MATCH (kept) WHERE kept.x = $x SET kept = $map";
         let set = |x, name: &str| {
             let map = Value::Record(vec![(name.to_owned(), Value::Int64(1))]);
