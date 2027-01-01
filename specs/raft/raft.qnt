@@ -2635,6 +2635,34 @@ module n3 {
         safety,
       })
 
+  /// Every voter forgot, and n2 holds the members of the shard in memory
+  /// only as they elect it: it forgets until its disk holds them, as a crash
+  /// would take them back.
+  run aRevivedLeaderThatForgotIsWholeOnceItsDiskHoldsAChangeTest =
+    electN1
+      .then(loosen("n1"))
+      .then(loosen("n2"))
+      .then(loosen("n3"))
+      .then(sync("n1"))
+      .then(crash("n2"))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1, whole: true }))
+      .then(crash("n1"))
+      .then(crash("n3"))
+      .then(pass)
+      .then(pass)
+      .then(timeout("n2"))
+      .then(receivePreVote("n1", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, founding: false, incarnation: 2 }))
+      .then(receivePreVote("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, founding: false, incarnation: 2 }))
+      .then(receivePreVoted("n2", { term: 2, from: "n1", to: "n2", verdict: Refused, forgot: true, damaged: false, incarnation: 2, asked: 2 }))
+      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Refused, forgot: true, damaged: false, incarnation: 2, asked: 2 }))
+      .then(receiveVoteRequest("n1", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, revive: true, handed: false, met: Set(("n1", 2), ("n3", 2)), incarnation: 2 }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, revive: true, handed: false, met: Set(("n1", 2), ("n3", 2)), incarnation: 2 }))
+      .then(receiveVote("n2", { term: 2, from: "n1", to: "n2", verdict: Granted, damaged: false, asked: 2 }))
+      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, damaged: false, asked: 2 }))
+      .expect(replicas.get("n2").role == Leader and replicas.get("n2").recall == Forgetful)
+      .then(sync("n2"))
+      .expect(replicas.get("n2").recall == Whole and safety)
+
   /// Two voters that forgot are not every voter: n1 does not stand.
   run aRevivalTakesEveryVoterTest =
     allForget
@@ -3083,6 +3111,24 @@ module m4 {
 
   /// n1 starts the change from `Old` to `New`.
   run joined = blankCommitted.then(change("n1", New, Set()))
+
+  /// n2 is loose and forgot, and takes all that n1 counted it for, a change
+  /// at the end: it forgets until its disk holds that, as a crash would take
+  /// it back.
+  run aForgetfulReplicaIsWholeOnceItsDiskHoldsAChangeTest =
+    blankCommitted
+      .then(loosen("n2"))
+      .then(crash("n2"))
+      .then(sendAppend("n1", "n2", 2))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [], commit: 2, stamp: 0, incarnation: 0, whole: true }))
+      .then(ack("n2"))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0, incarnation: 2, empty: false }))
+      .then(change("n1", New, Set()))
+      .then(sendAppend("n1", "n2", 2))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [J1], commit: 2, stamp: 0, incarnation: 2, whole: true }))
+      .expect(replicas.get("n2").recall == Forgetful)
+      .then(sync("n2"))
+      .expect(replicas.get("n2").recall == Whole and safety)
 
   /// n4 and n2 hold the joint entry on disk, n1 only in memory: a
   /// majority of `New`, not of `Old`.
