@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use oleaph_shard::{ShardId, SpaceId};
-use oleaph_storage::{Abort, Failure, KeyValue, Limit, Order, Quota, Span, Window};
+use oleaph_storage::{
+    Abort, Failure, KeyValue, Lifetime, Limit, Order, Parcel, Quota, Span, Stored, Window,
+};
 
 use super::misrouted;
 use crate::across::glance::glance;
@@ -15,6 +17,49 @@ use crate::shards::{Error, Shards};
 /// How many times as much a range is said to hold when it holds more than
 /// was asked for.
 const MORE: u64 = 4;
+
+/// A value, and how long it lives.
+pub(super) type Lasting = (Vec<u8>, Lifetime);
+
+/// The keys of one stretch of a space, as [`Direct::page`](super::Direct::page)
+/// reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    entries: Vec<KeyValue>,
+    next: Option<Vec<u8>>,
+}
+
+impl Page {
+    /// The page `parcel` holds of what one shard holds of a span, whose
+    /// `tail` other shards hold: a page with nothing when nothing is left
+    /// on that shard, after which the tail starts.
+    pub(super) fn of(tail: Option<&Span>, parcel: Option<Parcel>) -> Self {
+        let Some(parcel) = parcel else {
+            return Self::new(Vec::new(), tail.map(|tail| tail.start().to_vec()));
+        };
+        let entries: Vec<KeyValue> = parcel
+            .entries()
+            .map(|(key, stored)| (key.to_vec(), stored.value().to_vec()))
+            .collect();
+        // The smallest key after the parcel's last.
+        let next = [parcel.last(), &[0]].concat();
+        Self::new(entries, Some(next))
+    }
+
+    /// A page of `entries`, in key order, after which the next starts at
+    /// `next`, or none does.
+    #[must_use]
+    pub const fn new(entries: Vec<KeyValue>, next: Option<Vec<u8>>) -> Self {
+        Self { entries, next }
+    }
+
+    /// Its entries, in key order, and where the next page starts, or
+    /// `None` past the last key.
+    #[must_use]
+    pub fn into_parts(self) -> (Vec<KeyValue>, Option<Vec<u8>>) {
+        (self.entries, self.next)
+    }
+}
 
 /// Reads of the newest values that `shards` hold, no more than `quota` of
 /// them.
@@ -130,6 +175,22 @@ impl<'shards, S: Shards> Newest<'shards, S> {
             return None;
         };
         <[Option<Vec<u8>>; 1]>::try_from(read).ok()
+    }
+
+    /// What `key` holds on the Byzantine fault tolerant shard `shard`, and how
+    /// long that lives, in one round, as [`Newest::proven`]. `None` when no
+    /// member proved it.
+    pub(super) async fn lasting(self, shard: ShardId, key: &[u8]) -> Option<[Option<Lasting>; 1]> {
+        let call = Call::Stored(key.to_vec());
+        let Ok(Reply::Values(_, read)) = glance(self.shards, shard, call).await else {
+            return None;
+        };
+        let [held] = <[Option<Vec<u8>>; 1]>::try_from(read).ok()?;
+        let Some(stored) = held else {
+            return Some([None]);
+        };
+        let stored = Stored::read(&stored)?;
+        Some([Some((stored.value().to_vec(), stored.lifetime()))])
     }
 }
 

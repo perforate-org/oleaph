@@ -11,6 +11,7 @@ mod enums;
 mod explained;
 mod gone;
 mod keys;
+mod nearest;
 mod references;
 mod sequences;
 mod together;
@@ -716,7 +717,7 @@ fn a_document_is_kept_and_asked_of_in_either_language() {
     );
     asked.change_fails(
         "INSERT INTO post VALUES (4, '{')",
-        "a value for doc of the table post",
+        "invalid input syntax for type json",
     );
 }
 

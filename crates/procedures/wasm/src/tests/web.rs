@@ -432,8 +432,8 @@ fn a_handler_sends_as_much_as_a_request_may_hold() {
     let sends = |len: usize| {
         let call = posts(&format!("/bulk/{len}"), "http://till/pay");
         rounds::served((&mut installed(), 2), &call, |request| {
-            let len = request.body().len().to_string().into_bytes();
-            Ok(Response::new(200, Vec::new(), len))
+            let came = request.body().len().to_string().into_bytes();
+            Ok(Response::new(200, Vec::new(), came))
         })
     };
     for len in [MOST, 1] {

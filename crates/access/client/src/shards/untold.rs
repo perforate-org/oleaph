@@ -78,6 +78,7 @@ impl Changed {
     /// ([`Errand::send`](crate::Errand::send)).
     pub(crate) fn meets_any(&self, call: &Call) -> bool {
         match call {
+            Call::Stored(key) => self.has(key),
             Call::Latest(keys, _) | Call::Await { keys, .. } => {
                 keys.iter().any(|key| self.has(key))
             }
@@ -88,7 +89,7 @@ impl Changed {
             Call::LatestGraph(read) => self.has_partition(GraphRead::vgp(read)),
             // A part prepared holds back all a shard shows as of a moment
             // after it.
-            Call::AsOf(_) => true,
+            Call::AsOf(_) | Call::Words(_) => true,
             Call::Accept { batch, .. } => batch.ops().iter().any(|op| self.has(op.key())),
             Call::Propose(command) => self.meets_command(command),
             Call::Begin
@@ -111,7 +112,6 @@ impl Changed {
             | Call::Reshaped
             | Call::Parcel { .. }
             | Call::Search(_)
-            | Call::Words(_)
             | Call::Route(_)
             | Call::Procedures
             | Call::Query(_)

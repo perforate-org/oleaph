@@ -1,18 +1,22 @@
 //! What reaches a cluster, until it is cut.
 
+pub(crate) mod asker;
+pub(crate) mod kept;
+pub(crate) mod near;
+pub(crate) mod told;
+
 use std::sync::{Arc, OnceLock, Weak};
 
-use oleaph_client::Client;
-use oleaph_net::{Endpoint, Wall, Way};
 use oleaph_sdk::{Db, Raw};
 use oleaph_shard::SpaceId;
 use parking_lot::Mutex;
 use tokio::sync::watch;
 
-use crate::asker::{Names, Reached};
 use crate::failure::{Code, Failure};
-use crate::kept::Kept;
-use crate::near::Near;
+use crate::ground::{self, Endpoint};
+use crate::link::asker::{Names, Reached};
+use crate::link::kept::Kept;
+use crate::link::near::Near;
 
 /// What a cluster is reached through: the client, the endpoint it has its
 /// connections on, and the names its queries have read.
@@ -47,7 +51,9 @@ impl Joined {
             return Ok(kept);
         }
         let kept = Arc::new(Kept::new(&self.client, self.names.clone())?);
-        *held = Arc::downgrade(&kept);
+        if ground::GOES_ON {
+            *held = Arc::downgrade(&kept);
+        }
         drop(held);
         Ok(kept)
     }
@@ -100,11 +106,11 @@ impl Link {
     /// Through `client` on `endpoint`, with room for `room` bytes of copies.
     pub(crate) fn new(
         endpoint: Option<Endpoint>,
-        (client, names): (Client<Way, Wall>, Names),
+        (client, names): (Reached, Names),
         room: usize,
     ) -> Self {
         let joined = Joined {
-            client: Arc::new(client),
+            client,
             names,
             kept: Mutex::default(),
             near: OnceLock::new(),
@@ -154,8 +160,9 @@ mod tests {
     use oleaph_net::{Endpoint, Store, Wall};
     use oleaph_raft::{Member, NodeId, Settings};
 
-    use super::{Link, Names, Way};
+    use super::{Arc, Link, Names};
     use crate::failure::{Code, Failure};
+    use crate::ground::Way;
 
     fn bound(secret: &NodeSecret) -> Endpoint {
         Endpoint::bind("127.0.0.1:0".parse().unwrap(), secret, BTreeMap::new()).unwrap()
@@ -176,7 +183,7 @@ mod tests {
         let own = bound(&NodeSecret::from_seed([2; 32]));
         let entry = BTreeMap::from([(NodeId::new(1), peer)]);
         let client = Client::new(Way::Far(own.transport()), Wall::default(), entry, 1);
-        let joined = Link::new(Some(own), (client, Names::own()), 0)
+        let joined = Link::new(Some(own), (Arc::new(client), Names::own()), 0)
             .joined()
             .unwrap();
         let code = async |code| {

@@ -30,6 +30,7 @@ use self::likeness::Likeness;
 use self::nodes::Distinct;
 use self::values::{Told, columns_of, fits, or_apart, places_of};
 use super::eval::function;
+use super::fault::Bounding;
 use super::graph::Graph;
 use super::group::wanted;
 use super::{Broken, Run, Within, lookup};
@@ -167,8 +168,8 @@ impl<G: Graph> Taking<'_, '_, G> {
             Step::Project(columns, repeats) => self.projected(columns, *repeats, rows).await,
             Step::Sort(keys) => self.sorted(keys, first_of(after), rows).await,
             Step::Slice { skip, most } => {
-                let first = or_apart(self.0.number(skip.as_ref()).await)?;
-                let many = or_apart(self.0.number(most.as_ref()).await)?;
+                let first = or_apart(self.0.number(Bounding::Offset, skip.as_ref()).await)?;
+                let many = or_apart(self.0.number(Bounding::Limit, most.as_ref()).await)?;
                 let (Some(first), Some(many)) = (first, many) else {
                     return Ok(None);
                 };
@@ -182,6 +183,7 @@ impl<G: Graph> Taking<'_, '_, G> {
             | Step::DistinctNodes(..)
             | Step::Score(_)
             | Step::Worded(_)
+            | Step::Nearest(_)
             | Step::Hop(_)
             | Step::Search(_)
             | Step::Census(..)

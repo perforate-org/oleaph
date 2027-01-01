@@ -331,7 +331,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
         let mut most = Some(pace.most());
         for some in pages.chunks(EACH) {
             let mut left = some.to_vec();
-            while !left.is_empty() && most.is_some() {
+            while let (false, Some(_)) = (left.is_empty(), most) {
                 let removed;
                 (removed, left) = self.clear_first(left, pace).await?;
                 most = most.and_then(|most| most.checked_sub(removed));

@@ -12,7 +12,7 @@
 //!
 //! The graph is not indexed: its records are values too, but a search does
 //! not know who may see what of them. The indexes that a graph's own catalog
-//! has of the words of its texts are kept apart ([`Words`]), and answer its
+//! has of its texts and vectors are kept apart ([`Words`]), and answer its
 //! queries, in the same rounds.
 //!
 //! Each round leaves a part in the index, whose passages are found by their
@@ -36,8 +36,9 @@ use std::time::{Duration, Instant};
 
 use oleaph_client::{Depth, Hit};
 use oleaph_consensus::Replicated as _;
+use oleaph_feed::Followable;
 use oleaph_index::{Embedded, Encoder, Index, IndexError, Reader};
-use oleaph_net::{Replica, Unsearched};
+use oleaph_net::{Replica, Replicas, Unsearched};
 use oleaph_raft::{Followed, Following};
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{AnyMedium, Keys, Searchable, Searched, Version, group};
@@ -106,16 +107,24 @@ impl Indexes {
 
     /// Brings the index of each searchable shard of `replicas` (those a
     /// store holds) up to its replica, and drops those of shards that are
-    /// not, or that it no longer holds. A round may read every key: run it off
+    /// not, or that it no longer holds. The indexes that graphs declare follow
+    /// the replicas of `committees` too. A round may read every key: run it off
     /// the node's event loop.
     ///
     /// How many shards it indexes.
     #[must_use]
-    pub fn keep_up(&self, replicas: Vec<Arc<Replica>>) -> usize {
+    pub fn keep_up(&self, replicas: Vec<Arc<Replica>>, committees: &Replicas) -> usize {
         let mut indexed = 0_usize;
         let here: BTreeSet<ShardId> = replicas.iter().map(|replica| replica.shard_id()).collect();
         self.drop_others(&here);
-        self.words.keep_up(&replicas);
+        let mut followed: Vec<Arc<dyn Followable>> = Vec::new();
+        for replica in &replicas {
+            followed.push(Arc::<Replica>::clone(replica));
+        }
+        for member in committees.all().into_values() {
+            followed.push(member);
+        }
+        self.words.keep_up(&followed);
         let replicas = replicas
             .into_iter()
             // One that holds no state yet is not searchable, so its index
@@ -179,10 +188,10 @@ impl Indexes {
     /// the node's event loop too: it takes as long as the model does.
     pub fn embed(&self) -> Embedded {
         // An index that failed is tried again on the next round.
-        if self.each(Index::embed).contains(&Embedded::Some) {
-            Embedded::Some
-        } else {
-            Embedded::All
+        let is_left = self.each(Index::embed).contains(&Embedded::Some);
+        match self.words.embed() {
+            Embedded::All if !is_left => Embedded::All,
+            Embedded::All | Embedded::Some => Embedded::Some,
         }
     }
 
@@ -646,7 +655,8 @@ mod tests {
     /// The indexes saved under `dir`, and the one of the first shard, with a
     /// document at each of `versions`, a part apiece.
     fn indexes(encoder: Encoder, dir: &Path, versions: u64) -> (Indexes, Arc<Index>) {
-        let indexes = Indexes::new(encoder, dir.to_owned(), Words::new(dir.join("words")));
+        let words = Words::new(dir.join("words"), encoder.clone());
+        let indexes = Indexes::new(encoder, dir.to_owned(), words);
         let index = indexes.begin(ShardId::FIRST, SpaceId::DEFAULT);
         for at in 1..=versions {
             let document = (format!("doc{at}").into_bytes(), Some(b"tea".to_vec()));

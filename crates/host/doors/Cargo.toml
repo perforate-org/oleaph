@@ -14,7 +14,7 @@ categories.workspace = true
 oleaph-shares.workspace = true
 parking_lot.workspace = true
 socket2.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["process"] }

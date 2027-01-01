@@ -11,9 +11,9 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::Replicated;
 use oleaph_shard::{Cutting, Manifest};
-use oleaph_storage::{Piece, Span};
+use oleaph_storage::{Parcel, ParcelDigest, Piece, Span};
 
-use super::{MOVED, MOVING, Reply, failed};
+use super::{DIGESTED, MOVED, MOVING, NONE, PARCELED, Reply, SOME, failed, put_count};
 
 const MANIFEST: u8 = 1;
 const PIECE: u8 = 2;
@@ -126,4 +126,44 @@ impl Moved {
             other => Err(DecodeError::Tag(other)),
         }
     }
+}
+
+/// The most digests a [`Reply::Digests`] lists: a shard that holds more
+/// parcels of a span lists the first.
+pub(super) const MAX_DIGESTS: usize = 1024;
+
+/// Writes `parcel`: a tag, none or some, then the parcel.
+pub(super) fn put_parcel(out: &mut Vec<u8>, parcel: Option<&Parcel>) -> io::Result<()> {
+    out.push(PARCELED);
+    match parcel {
+        None => out.push(NONE),
+        Some(parcel) => {
+            out.push(SOME);
+            parcel.encode(out)?;
+        }
+    }
+    Ok(())
+}
+
+/// A [`Reply::Digests`].
+pub(super) fn put_digests(out: &mut Vec<u8>, digests: &[ParcelDigest]) -> io::Result<()> {
+    out.push(DIGESTED);
+    put_count(out, digests.len())?;
+    for digest in digests {
+        out.extend_from_slice(digest.as_bytes());
+    }
+    Ok(())
+}
+
+/// Reads `count u32 digest[32]*`, at most [`MAX_DIGESTS`].
+pub(super) fn read_digests(reader: &mut Reader<'_>) -> Result<Vec<ParcelDigest>, DecodeError> {
+    let count = reader.read::<u32>()?;
+    if usize::try_from(count).map_or(true, |count| count > MAX_DIGESTS) {
+        return Err(DecodeError::Invalid);
+    }
+    let mut digests = Vec::new();
+    for _ in 0..count {
+        digests.push(ParcelDigest::new(reader.read()?));
+    }
+    Ok(digests)
 }

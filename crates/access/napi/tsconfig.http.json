@@ -7,9 +7,15 @@
       "esnext.disposable",
       "dom"
     ],
-    "types": []
+    "types": [],
+    "customConditions": [
+      "browser"
+    ]
   },
   "include": [
     "ts/http"
+  ],
+  "exclude": [
+    "ts/http/wasm/file.ts"
   ]
 }

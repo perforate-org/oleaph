@@ -18,7 +18,7 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::{FieldedState, Lifetime, Stored as Value, WriteBatch};
 
-use super::{Disallowed, Move, Tenancy, Tenant};
+use super::super::{Disallowed, Move, Tenancy, Tenant};
 use crate::rejection::{Faulty as _, Undone};
 
 const REMOVED: u8 = 1;
@@ -41,7 +41,7 @@ pub struct Leaving {
 
 impl Leaving {
     /// One that begins to leave by the move `to`.
-    pub(super) const fn new(to: Move) -> Self {
+    pub(in super::super) const fn new(to: Move) -> Self {
         Self {
             to,
             changes: 0,
@@ -56,7 +56,7 @@ impl Leaving {
     }
 
     /// The same, which leaves for the shard of `to`.
-    pub(super) const fn on_to(self, to: Move) -> Self {
+    pub(in super::super) const fn on_to(self, to: Move) -> Self {
         Self { to, ..self }
     }
 

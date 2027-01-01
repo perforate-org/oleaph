@@ -703,3 +703,7 @@ Recursive Union
         ->  Limit
               Limit: 3
               ->  Seq Scan on person
+
+SELECT id FROM person WHERE (age + city) / 2 > abs(age - 3) AND gcd(age, city)::bigint = 1
+Seq Scan on person
+  Filter: (((common_divisor(person.age, person.city))::bigint = 1) AND (((person.age + person.city) / 2) > abs((person.age - 3))))

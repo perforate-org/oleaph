@@ -87,6 +87,11 @@ impl Vectors {
         self.docids.iter().copied().zip(codes.map(U4Row::new))
     }
 
+    /// Whether they are as long as `vector`, if there are any.
+    pub(super) fn takes(&self, vector: &[f32]) -> bool {
+        self.docids.is_empty() || Some(self.vector) == vector.len().checked_mul(COMPONENT)
+    }
+
     /// Whether the passage `docid` is embedded.
     pub(super) fn holds(&self, docid: u32) -> bool {
         self.docids.binary_search(&docid).is_ok()

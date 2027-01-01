@@ -56,6 +56,12 @@ class Reader:
         self._at = end = start + size
         return self._frame[start:end]
 
+    def spanned[T](self, one: "Callable[[Reader], T]") -> "tuple[T, bytes]":
+        """What ``one`` reads of this, and the bytes that it lay in."""
+        start = self._at
+        value = one(self)
+        return value, self._frame[start : self._at]
+
     def bytes(self) -> bytes:
         """Bytes after their length."""
         return self.raw(self.one(UNSIGNED))

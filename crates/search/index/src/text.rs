@@ -20,6 +20,8 @@ enum Kind {
     Stored(Vec<u8>),
     /// A text, and what is stated of it under names.
     Told(String, Vec<(String, Stated)>),
+    /// A vector, as little-endian `f32`s, and the same.
+    Placed(Vec<u8>, Vec<(String, Stated)>),
 }
 
 impl From<Vec<u8>> for Document {
@@ -38,16 +40,24 @@ impl Document {
         Self(Kind::Told(text, stated))
     }
 
+    /// One without a word, which is found by how near `vector` is to another
+    /// ([`Glimpse::near`](crate::Glimpse::near)), in an index whose documents
+    /// [come with theirs](crate::Encoder::Given). `stated` is as of
+    /// [`Self::told`].
+    #[must_use]
+    pub fn placed(vector: &[f32], stated: Vec<(String, Stated)>) -> Self {
+        let row = vector.iter().flat_map(|value| value.to_le_bytes());
+        Self(Kind::Placed(row.collect(), stated))
+    }
+
     /// What tells it from any other.
     pub(crate) fn hash(&self) -> Hash {
         match &self.0 {
             Kind::Stored(value) => blake3::hash(value),
             Kind::Told(text, stated) => {
-                let facts = Facts::stated(stated.iter());
-                let mut hasher = Hasher::new_derive_key("oleaph 2026-12 told document");
-                let _hashed = hasher.update(blake3::hash(facts.as_bytes()).as_bytes());
-                hasher.update(text.as_bytes()).finalize()
+                hash_with("oleaph 2026-12 told document", stated, text.as_bytes())
             }
+            Kind::Placed(row, stated) => hash_with("oleaph 2027-01 placed document", stated, row),
         }
     }
 
@@ -60,9 +70,24 @@ impl Document {
                 text: text.clone(),
                 title: String::new(),
                 facts: Facts::stated(stated.iter()),
+                row: None,
+            }),
+            Kind::Placed(row, stated) => Some(Contents {
+                text: String::new(),
+                title: String::new(),
+                facts: Facts::stated(stated.iter()),
+                row: Some(row.clone()),
             }),
         }
     }
+}
+
+/// The hash of `contents` and of what is `stated` of them, for `purpose`.
+fn hash_with(purpose: &str, stated: &[(String, Stated)], contents: &[u8]) -> Hash {
+    let facts = Facts::stated(stated.iter());
+    let mut hasher = Hasher::new_derive_key(purpose);
+    let _hashed = hasher.update(blake3::hash(facts.as_bytes()).as_bytes());
+    hasher.update(contents).finalize()
 }
 
 /// What a search reads in a value.
@@ -74,11 +99,18 @@ pub(crate) struct Contents {
     title: String,
     /// For filters.
     facts: Facts,
+    /// The vector that it came with, as little-endian `f32`s.
+    row: Option<Vec<u8>>,
 }
 
 impl Contents {
     pub(crate) fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The vector that it came with.
+    pub(crate) fn row(&self) -> Option<&[u8]> {
+        self.row.as_deref()
     }
 
     pub(crate) fn title(&self) -> &str {
@@ -103,14 +135,24 @@ fn contents_of(value: &[u8]) -> Option<Contents> {
     let Ok(json) = serde_json::from_slice::<Value>(value) else {
         let text = std::str::from_utf8(value).ok()?.to_owned();
         let (title, facts) = (String::new(), Facts::default());
-        return (!text.trim().is_empty()).then_some(Contents { text, title, facts });
+        return (!text.trim().is_empty()).then_some(Contents {
+            text,
+            title,
+            facts,
+            row: None,
+        });
     };
     // An object is found by its facts, and among all, without any text.
     let is_object = json.is_object();
     let (title, facts) = (title_of(&json), Facts::of(&json));
     let text = strings(json).join("\n\n");
     let is_any = is_object || !text.trim().is_empty();
-    is_any.then_some(Contents { text, title, facts })
+    is_any.then_some(Contents {
+        text,
+        title,
+        facts,
+        row: None,
+    })
 }
 
 /// The strings in the fields that name `json`.

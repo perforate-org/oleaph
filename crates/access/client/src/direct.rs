@@ -22,23 +22,24 @@ use std::time::Duration;
 use lara_graph::NodeLabel;
 use oleaph_consensus::GivenUp;
 use oleaph_graph::{
-    Answer as GraphAnswer, Applied as GraphApplied, Ask, Change, EdgeIntents, Finding,
-    GlobalVertexId, Opening, Refusal,
+    Answer as GraphAnswer, Applied as GraphApplied, Ask, Change, EdgeIntents, GlobalVertexId,
+    Opening, Refusal,
 };
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Failure, Finished, Hit,
-    Interpreted, KeyValue, KvOp, Metered, Order, Outcome, Parcel, Quota, Reads, Script, Settling,
+    Interpreted, KeyValue, KvOp, Metered, Op, Order, Outcome, Quota, Reads, Script, Settling,
     Shown, Span, Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
 use self::fast::{Finishing, Sent};
 pub use self::held::{Audited, Seats, Stake};
-use self::newest::{Newest, fitting, unfit, whole};
+pub use self::newest::Page;
+use self::newest::{Lasting, Newest, fitting, unfit, whole};
 use self::outcome::{
-    called, committed, graphed, misrouted, outrun, overlaps, ran, settled, spans, strays,
+    answer_to, called, committed, graphed, misrouted, outrun, overlaps, ran, settled, spans, strays,
 };
 use self::removing::{Heard, Removing};
 pub use self::snapshot::{Moment, Snapshot};
@@ -70,46 +71,6 @@ pub enum Next {
     PutWith(Vec<u8>, KeyValue),
     /// Removes it.
     Delete,
-}
-
-/// The keys of one stretch of a space, as [`Direct::page`] reads
-/// them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Page {
-    entries: Vec<KeyValue>,
-    next: Option<Vec<u8>>,
-}
-
-impl Page {
-    /// The page `parcel` holds of what one shard holds of a span, whose
-    /// `tail` other shards hold: a page with nothing when nothing is left
-    /// on that shard, after which the tail starts.
-    fn of(tail: Option<&Span>, parcel: Option<Parcel>) -> Self {
-        let Some(parcel) = parcel else {
-            return Self::new(Vec::new(), tail.map(|tail| tail.start().to_vec()));
-        };
-        let entries: Vec<KeyValue> = parcel
-            .entries()
-            .map(|(key, stored)| (key.to_vec(), stored.value().to_vec()))
-            .collect();
-        // The smallest key after the parcel's last.
-        let next = [parcel.last(), &[0]].concat();
-        Self::new(entries, Some(next))
-    }
-
-    /// A page of `entries`, in key order, after which the next starts at
-    /// `next`, or none does.
-    #[must_use]
-    pub const fn new(entries: Vec<KeyValue>, next: Option<Vec<u8>>) -> Self {
-        Self { entries, next }
-    }
-
-    /// Its entries, in key order, and where the next page starts, or
-    /// `None` past the last key.
-    #[must_use]
-    pub fn into_parts(self) -> (Vec<KeyValue>, Option<Vec<u8>>) {
-        (self.entries, self.next)
-    }
 }
 
 /// How often a call across shards is run on results that are kept, before it
@@ -194,6 +155,57 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
         let mut values = self.newest().latest(space, &[key.to_vec()]).await?;
         Ok(values.pop().flatten())
+    }
+
+    /// The value of `key` of `space`, as [`Direct::get`] reads it, and how much
+    /// longer it is there: `None` if it lasts. One round trip.
+    ///
+    /// A crash fault tolerant shard's leader counts by its clock. The members of
+    /// a Byzantine fault tolerant one each have their own, so there it is this
+    /// client's; if no member proves the value, the shard orders the read as it
+    /// does a write, and counts by the clock it agrees on.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::get`].
+    pub async fn get_expiring(
+        self,
+        space: SpaceId,
+        key: &[u8],
+    ) -> Result<Option<(Vec<u8>, Option<Duration>)>, Error> {
+        let (held, now) = if let Some([held]) = self.lasting(space, key).await? {
+            (held, self.shards.now())
+        } else {
+            let script = Script::new()
+                .get(key)
+                .then(Op::Lifetime { key: key.into() });
+            let answers = self.run(space, script).await?;
+            let [Answer::Value(value), Answer::Lifetime { lifetime, now }] = &answers[..] else {
+                return Err(Error::Failed("a value, and how long it lives".to_owned()));
+            };
+            (value.clone().zip(*lifetime), *now)
+        };
+        let held = held.filter(|(_, lifetime)| lifetime.lives_at(now));
+        Ok(held.map(|(value, lifetime)| {
+            let left = lifetime.deadline().map(|deadline| deadline.since(now));
+            (value, left)
+        }))
+    }
+
+    /// What `key` of `space` holds and how long that lives, as a member of a
+    /// Byzantine fault tolerant shard proves it: `None` if none does.
+    async fn lasting(
+        self,
+        space: SpaceId,
+        key: &[u8],
+    ) -> Result<Option<[Option<Lasting>; 1]>, Error> {
+        match self.shards.assurance(space) {
+            Some(Assurance::Cft) => Ok(None),
+            Some(Assurance::Bft | _) => {
+                Ok(self.newest().lasting(self.locate(space, key)?, key).await)
+            }
+            None => Err(Error::Unmapped(space)),
+        }
     }
 
     /// The values of `keys` of `space`, in their order. The keys that
@@ -1421,18 +1433,21 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 Some(newest) => self.replied(&newest, call, reads).await.ok(),
                 None => None,
             };
-            let reply = if let Some(reply) = told {
-                reply
-            } else {
-                let begun = self.begin(shard, meets).await?;
-                self.replied(&begun, call, Reads::Agreed).await?
+            let replied = match told {
+                Some(reply) => Ok(reply),
+                // A space that moved is found out here first.
+                None => match self.begin(shard, meets).await {
+                    Ok(begun) => self.replied(&begun, call, Reads::Agreed).await,
+                    Err(error) => Err(error),
+                },
             };
-            let error = if let Reply::Applied(Outcome::Called { reply, burned, .. }) = reply {
-                return Ok(Metered::new(reply, burned));
-            } else if let Reply::Applied(Outcome::Aborted(abort)) = reply {
-                Error::Refused(abort)
-            } else {
-                Error::of(reply)
+            let error = match replied {
+                Ok(Reply::Applied(Outcome::Called { reply, burned, .. })) => {
+                    return Ok(Metered::new(reply, burned));
+                }
+                Ok(Reply::Applied(Outcome::Aborted(abort))) => Error::Refused(abort),
+                Ok(reply) => Error::of(reply),
+                Err(error) => error,
             };
             let beyond = matches!(&error, Error::Refused(abort) if strays(call, abort));
             if beyond || spans(call, &key, &error) {
@@ -1964,19 +1979,6 @@ enum Pause {
     None,
     /// It waits first.
     First,
-}
-
-/// `finding` as what `A` finds.
-///
-/// # Errors
-///
-/// [`Error::Failed`] when it answers another read than an `A`.
-fn answer_to<A: Ask>(finding: Finding) -> Result<Result<A::Found, Refusal>, Error> {
-    let another = || Error::Failed("an answer to the read".to_owned());
-    finding.map_or_else(
-        |refusal| Ok(Err(refusal)),
-        |found| A::found(found).ok_or_else(another).map(Ok),
-    )
 }
 
 mod basis;

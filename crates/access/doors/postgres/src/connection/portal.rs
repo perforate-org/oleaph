@@ -316,6 +316,11 @@ impl Portal {
         self.prepared.copying().map(Arc::clone)
     }
 
+    /// The words that what goes wrong as it runs is found in, if they came with it.
+    pub(super) fn words(&self) -> Option<&str> {
+        self.prepared.words()
+    }
+
     /// Whether it has to run before the types of its columns can be told.
     pub(super) fn is_vague(&self) -> bool {
         self.prepared.is_vague()

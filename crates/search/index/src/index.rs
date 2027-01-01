@@ -30,8 +30,8 @@ pub use dense::Encoder;
 pub use error::IndexError;
 use folder::Folder;
 use part::{Cut, Part};
-use snapshot::fits::fits;
 pub use snapshot::fits::{Among, Counting};
+pub use snapshot::glimpse::Glimpse;
 use snapshot::{Scope, Snapshot};
 
 /// The most documents [`Index::settle`] takes in before searches see them.
@@ -248,7 +248,7 @@ impl Index {
     /// Puts `changes` in, with the watermark `at`. Batches call it in turn.
     fn take(&self, at: Version, changes: &Changes) -> Result<(), IndexError> {
         let keys: BTreeSet<&[u8]> = changes.keys().map(Vec::as_slice).collect();
-        let part = Part::of(self.cut(changes, &keys)?)?;
+        let part = Part::of(self.cut(&self.snapshot(), changes, &keys)?)?;
         self.change(|current| current.after(at, &keys, part))
     }
 
@@ -284,7 +284,7 @@ impl Index {
         let filed = held(&self.tidying);
         let snapshot = self.snapshot();
         let keys = match (&self.encoder, &*filed) {
-            (Encoder::Lexical, _) | (_, Filed::Removed) => BTreeSet::new(),
+            (Encoder::Lexical | Encoder::Given(_), _) | (_, Filed::Removed) => BTreeSet::new(),
             (Encoder::Embedded(_), Filed::Saved(_)) => snapshot.unembedded(EMBEDDED_AT_ONCE)?,
         };
         if keys.is_empty() {
@@ -411,26 +411,32 @@ impl Index {
         together.find(&first.encoder, query, reader)
     }
 
-    /// How well each document `among` goes with `words`, the best first, by the
-    /// score that BM25 has for it among all: greater than zero for those that
-    /// have any of the words, and the others are left out.
-    ///
-    /// The words stand for themselves and their other forms: unlike
-    /// [`Index::search`], this takes none for mistyped or not all typed yet.
-    ///
-    /// It is as if there were no documents but those `counted`: no other is told
-    /// of, or has to do with a score.
+    /// The index as it is now.
+    #[must_use]
+    pub fn glimpse(&self) -> Glimpse {
+        Glimpse::of(self.snapshot())
+    }
+
+    /// The index as [`Index::apply`] of `changes` would leave it, which stays as
+    /// it is.
     ///
     /// # Errors
     ///
-    /// A lexical segment reads back damaged.
-    pub fn fits(
+    /// As [`Index::apply`].
+    pub fn as_if<D: Into<Document>>(
         &self,
-        words: &str,
-        among: Among<'_>,
-        counted: Counting<'_>,
-    ) -> Result<Vec<(Vec<u8>, f64)>, IndexError> {
-        fits(&self.snapshot(), words, among, counted)
+        changes: impl IntoIterator<Item = (Vec<u8>, Option<D>)>,
+    ) -> Result<Glimpse, IndexError> {
+        let changes = changes.into_iter();
+        let changes = changes.map(|(key, document)| (key, document.map(Into::into)));
+        let (now, changes) = (self.snapshot(), changes.collect::<Changes>());
+        if changes.is_empty() {
+            return Ok(Glimpse::of(now));
+        }
+        let keys: BTreeSet<&[u8]> = changes.keys().map(Vec::as_slice).collect();
+        let part = Part::of(self.cut(&now, &changes, &keys)?)?;
+        let then = now.after(now.watermark(), &keys, part)?;
+        Ok(Glimpse::of(Arc::new(then)))
     }
 
     /// The `k` passages that best match `query`, as [`Index::search`] ranks
@@ -472,18 +478,30 @@ impl Index {
 
     /// The documents of `changes`, which are at `keys`, that a search reads
     /// something in, cut into passages: those the documents had before with their embeddings.
-    fn cut(&self, changes: &Changes, keys: &BTreeSet<&[u8]>) -> Result<Cut, IndexError> {
+    fn cut(
+        &self,
+        now: &Snapshot,
+        changes: &Changes,
+        keys: &BTreeSet<&[u8]>,
+    ) -> Result<Cut, IndexError> {
         let mut cut = Cut::default();
-        for (key, value) in changes {
-            let Some(value) = value else {
+        let kept = changes.iter().filter_map(|(key, value)| {
+            let value = value.as_ref()?;
+            Some((key, value.hash(), value.contents()?))
+        });
+        for (key, hash, contents) in kept {
+            let row = contents.row().map(<[u8]>::to_vec);
+            if row.as_ref().is_some_and(|row| !self.encoder.takes(row)) {
                 continue;
-            };
-            if let Some(contents) = value.contents() {
+            }
+            if let Some(row) = row {
+                cut.place(key, &(hash, contents.into_facts()), &row);
+            } else {
                 let texts = (contents.title().to_owned(), passages(contents.text()));
-                cut.add(key, &(value.hash(), contents.into_facts()), texts);
+                cut.add(key, &(hash, contents.into_facts()), texts);
             }
         }
-        cut.embed(&self.snapshot().cut_at(keys)?.embeddings());
+        cut.embed(&now.cut_at(keys)?.embeddings());
         Ok(cut)
     }
 

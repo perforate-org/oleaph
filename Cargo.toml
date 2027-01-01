@@ -3,6 +3,9 @@ resolver = "3"
 members = [
     "crates/checks/*",
     "crates/access/*",
+    "crates/access/client/js",
+    "crates/access/client/letters",
+    "crates/access/client/web",
     "crates/access/client/live",
     "crates/access/client/trail",
     "crates/access/doors/postgres",
@@ -95,9 +98,11 @@ oleaph-console = { path = "crates/host/console" }
 oleaph-driver = { path = "crates/access/driver" }
 oleaph-charter = { path = "crates/access/charter" }
 oleaph-jobs = { path = "crates/crypto/jobs" }
+oleaph-js = { path = "crates/access/client/js" }
 oleaph-join = { path = "crates/access/join" }
 oleaph-mcp = { path = "crates/access/mcp" }
 oleaph-lenticel = { path = "crates/access/lenticel" }
+oleaph-letters = { path = "crates/access/client/letters" }
 oleaph-live = { path = "crates/access/client/live" }
 oleaph-sdk = { path = "crates/access/sdk" }
 oleaph-grants = { path = "crates/access/gql/grants" }
@@ -150,19 +155,19 @@ glev-decide = { git = "https://github.com/perforate-org/glev", rev = "21711a79dd
 glev-judge = { git = "https://github.com/perforate-org/glev", rev = "21711a79dddeba3badcab1c96212bbcbb2d69c39" }
 # concorde's immutable inverted-index segments, searched with BM25, and its
 # highlights.
-concorde-highlight = { git = "https://github.com/perforate-org/concorde", rev = "505116eb961cbc83e5f239a3a3440789ffb6c42d" }
-concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "505116eb961cbc83e5f239a3a3440789ffb6c42d" }
-concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "505116eb961cbc83e5f239a3a3440789ffb6c42d" }
+concorde-highlight = { git = "https://github.com/perforate-org/concorde", rev = "50145197faa3da03d0e161e8fabb285c3dd7a4ff" }
+concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "50145197faa3da03d0e161e8fabb285c3dd7a4ff" }
+concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "50145197faa3da03d0e161e8fabb285c3dd7a4ff" }
 # sextant's distance kernels, the same on every target.
 # GQL's syntax, planner and value-level evaluation (crates/access/gql).
 # Their default features need a nightly compiler for a 128-bit float. `cypher`
 # adds what Cypher has and GQL lacks: MERGE, `SET +=`. `gleaph` adds what neither
 # has: indexes, GRANT and REVOKE.
-leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "e2d08229d57be3827310392d222f569256fa37cb", default-features = false, features = ["cypher", "format", "gleaph"] }
-leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "e2d08229d57be3827310392d222f569256fa37cb", default-features = false, features = ["cypher", "zones", "languages"] }
-leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "e2d08229d57be3827310392d222f569256fa37cb", default-features = false, features = ["cypher"] }
+leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "f93b256cdf6a7d401fb091df9d574393595f2599", default-features = false, features = ["cypher", "format", "gleaph"] }
+leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "f93b256cdf6a7d401fb091df9d574393595f2599", default-features = false, features = ["cypher", "zones", "languages"] }
+leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "f93b256cdf6a7d401fb091df9d574393595f2599", default-features = false, features = ["cypher"] }
 # SQL as the GQL that means the same. `cypher` is what `LIKE` becomes.
-leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "e2d08229d57be3827310392d222f569256fa37cb", default-features = false, features = ["cypher"] }
+leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "f93b256cdf6a7d401fb091df9d574393595f2599", default-features = false, features = ["cypher"] }
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
 lara-graph = { git = "https://github.com/perforate-org/lara", rev = "23f3da8844d208343362e34ddf9fd0518b231067", default-features = false, features = ["std"] }
 leb128fmt = "0.1"
@@ -203,6 +208,13 @@ shake = "0.1.0"
 slh-dsa = "0.2.0"
 # PKCS #8 and SPKI parsers, which tests check this crate's encodings with.
 pkcs8 = "0.11"
+# JavaScript, where a client runs as WebAssembly. `send_wrapper` checks that
+# its values stay on the one thread there is.
+js-sys = "0.3.107"
+send_wrapper = { version = "0.6", features = ["futures"] }
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = { version = "0.4.80", features = ["futures-core-03-stream"] }
+
 # The system's randomness.
 getrandom = "0.4.3"
 # X-Wing, X25519 and ML-KEM-768 together: what `oleaph-seal` seals copies of
@@ -300,7 +312,8 @@ vstd = { version = "=0.0.0-2026-10-18-0147", default-features = false, features 
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-core = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
-tokio = { version = "1.54", features = ["rt", "net", "time", "sync", "macros"] }
+# Each crate names what it uses of it: some run where there are no sockets.
+tokio = { version = "1.54", default-features = false }
 tokio-tungstenite = { version = "0.30", default-features = false }
 # Outcalls over HTTPS, with the roots Mozilla trusts.
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
@@ -426,6 +439,13 @@ lto = true
 strip = true
 panic = "abort"
 codegen-units = 1
+
+# The client that pages and programs at the edge fetch (crates/access/client/web).
+[profile.web]
+inherits = "component"
+opt-level = "s"
+# What names no function stays: wasm-bindgen reads what the code may use.
+strip = "debuginfo"
 
 # Signing, hashing and the simulator are dozens of times slower unoptimized,
 # which makes the simulation tests too slow for `cargo test` and mutants.

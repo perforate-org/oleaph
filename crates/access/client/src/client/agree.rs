@@ -100,6 +100,11 @@ impl Tally {
                 agreed.map(|agreed| Reply::History(Box::new(agreed)))
             }
             Reply::Noted(told) if told.is_of_all() => self.vote(Reply::Noted(told)),
+            // One that still reads the texts: the others may have read them.
+            unread @ Reply::Worded(None) => {
+                let _enough = self.vote(unread);
+                None
+            }
             Reply::Refused(Abort::Unreadable(Unreadable::Ahead { .. }))
             | Reply::NotLeader(_)
             | Reply::Discarded(_)
@@ -116,7 +121,6 @@ impl Tally {
             // Each member searches its own index, outside the shard's
             // history: there is nothing to agree on.
             | Reply::Found(..)
-            | Reply::Worded(_)
             | Reply::Judged(_)
             | Reply::Parted(_)
             | Reply::Noted(_)
@@ -136,6 +140,9 @@ impl Tally {
             | Reply::Slice(_)
             | Reply::Graph(_)
             | Reply::AsOf(_)
+            // Each member has an index of its own, which tells of what the shard
+            // held at the moment and of nothing else.
+            | Reply::Worded(Some(_))
             | Reply::Moved(_)
             | Reply::Beside(..)
             | Reply::Fate(_)
@@ -170,8 +177,14 @@ impl Tally {
 
     /// What they agree on once all were asked and did not agree on more.
     fn at_last(&self) -> Option<Reply> {
-        let forgotten = self.traced.forgotten(self.tolerance)?;
-        Some(Reply::History(Box::new(forgotten)))
+        if let Some(forgotten) = self.traced.forgotten(self.tolerance) {
+            return Some(Reply::History(Box::new(forgotten)));
+        }
+        let unread = self
+            .alike
+            .iter()
+            .find(|(reply, count)| matches!(reply, Reply::Worded(None)) && *count >= self.weak());
+        unread.map(|(reply, _)| reply.clone())
     }
 
     /// Whether any member told of the decided state.
@@ -674,6 +687,7 @@ mod tests {
 
     use futures_util::FutureExt as _;
     use oleaph_feed::Act;
+    use oleaph_graph::GlobalVertexId;
     use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
     use oleaph_storage::{Abort, Access, Deadline, End, Failure, Quota, Span, Unreadable, Version};
     use parking_lot::Mutex;
@@ -683,7 +697,7 @@ mod tests {
         Asks, BTreeSet, CATCHES_UP, Canvass, Changes, Entry, History, LULLS, Missed, NodeId, Peer,
         REPEATS, Request, Tally, Tolerance, Traced, agree, either, read,
     };
-    use crate::remote::{Call, Noted, Query, Reply, Since};
+    use crate::remote::{Call, Fit, Fits, Noted, Query, Reply, Since};
 
     /// Members that run a query until they were looked at so many times, or
     /// for good, and may not even say that they are there.
@@ -984,6 +998,32 @@ mod tests {
         let all = vec![1, 2, 3, 4, 1, 1, 1];
         assert_eq!((agreed, asked), (Some(told), all));
         assert_eq!(committee_of(4).at_last(), None);
+    }
+
+    #[test]
+    fn how_well_texts_go_is_what_enough_members_tell_alike() {
+        let fits = |score| {
+            let vertex = GlobalVertexId::from_bits(7).unwrap();
+            Reply::Worded(Some(Fits::new(vec![Fit::new(vertex, score)])))
+        };
+        let mut tally = committee_of(4);
+        assert_eq!(tally.add(fits(0.5)), None);
+        assert_eq!(tally.add(fits(0.25)), None, "one of them lies");
+        assert_eq!(tally.add(fits(0.5)), Some(fits(0.5)));
+    }
+
+    #[test]
+    fn that_texts_are_still_read_is_told_once_all_were_asked() {
+        let unread = Reply::Worded(None);
+        let mut tally = committee_of(4);
+        assert_eq!(tally.add(unread.clone()), None);
+        assert_eq!(tally.at_last(), None, "only one says so");
+        assert_eq!(
+            tally.add(unread.clone()),
+            None,
+            "the others may have read them"
+        );
+        assert_eq!(tally.at_last(), Some(unread));
     }
 
     #[test]

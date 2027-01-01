@@ -21,6 +21,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use futures_util::FutureExt as _;
+use oleaph_data::Reading;
 use oleaph_gql::{
     By, Carriers, Catalog, Column, Contents, Definition, Direction, End, Finds, Name, Nulls,
     Parsed, Phase, Query, Rows, Sharing, Sorted, Subject, TableChange, Text, Unfit, Value, tell,
@@ -266,7 +267,7 @@ fn an_index_is_told_with_what_it_includes() {
                 i.indkey FROM pg_class c JOIN pg_am a ON a.oid = c.relam \
                 JOIN pg_index i ON i.indexrelid = c.oid";
     for (finds, unique, by_what, is_unique) in [
-        (Finds::Words, "", "bm25", false),
+        (Finds::Read(Reading::Words), "", "bm25", false),
         (Sharing::Alone.into(), "UNIQUE ", "btree", true),
     ] {
         let index = declared.index(&called, (person.carriers(), by.clone()), finds);

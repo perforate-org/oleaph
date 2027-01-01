@@ -27,12 +27,17 @@ fn put_seen(index: &Index, at: u64, texts: &[(&str, &str)], seen: &BTreeSet<&[u8
 
 /// Puts `texts` in `index` at `at`, each at its key; `None` deletes it.
 fn put(index: &Index, at: u64, texts: &[(&str, Option<&str>)]) -> Tried {
+    let _applied = index.apply(Version::new(at), documents(texts))?;
+    Ok(())
+}
+
+/// `texts`, each at its key, as values that hold them.
+fn documents(texts: &[(&str, Option<&str>)]) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
     let texts = texts.iter().map(|(key, text)| {
         let json = text.map(|text| Json::from(text).to_string().into_bytes());
         (key.as_bytes().to_vec(), json)
     });
-    let _applied = index.apply(Version::new(at), texts)?;
-    Ok(())
+    texts.collect()
 }
 
 /// What `index` tells of the documents `among` for `words`, by key.
@@ -47,7 +52,7 @@ fn told(
     among: Among<'_>,
     counted: Counting<'_>,
 ) -> Tried<Vec<(String, f64)>> {
-    let fits = index.fits(words, among, counted)?.into_iter();
+    let fits = index.glimpse().fits(words, among, counted)?.into_iter();
     fits.map(|(key, fit)| Ok((String::from_utf8(key)?, fit)))
         .collect()
 }
@@ -195,6 +200,42 @@ proptest! {
                 prop_assert_eq!(&listed, &wanted);
                 let filtered = told(&stated, words, among, Counting::Where(&is_seen)).unwrap();
                 prop_assert_eq!(filtered, wanted);
+            }
+        }
+    }
+
+    /// What is told is of the texts that there are, whatever was there before
+    /// and however the parts merged since.
+    #[test]
+    fn indexes_of_the_same_texts_tell_the_same(
+        rounds in prop::collection::vec(
+            (prop::collection::btree_map(0_u8..9, prop::option::of("[ab舟]{0,3}( [abc]{1,2}){0,60}"), 1..5), any::<bool>()),
+            1..30,
+        ),
+        most in 0_usize..9,
+    ) {
+        let [index, alone] = [(); 2].map(|()| Index::new(Encoder::Lexical));
+        let keys: Vec<_> = (0..9).map(|n| n.to_string()).collect();
+        let mut now = BTreeMap::new();
+        let mut last = index.glimpse();
+        for (at, (texts, tidies)) in (1..).zip(&rounds) {
+            let texts: Vec<_> = texts.iter().map(|(n, text)| (&*keys[usize::from(*n)], text.as_deref())).collect();
+            last = index.as_if(documents(&texts)).unwrap();
+            put(&index, at, &texts).unwrap();
+            now.extend(texts);
+            if *tidies {
+                index.tidy().unwrap();
+            }
+        }
+        let now: Vec<_> = now.into_iter().filter(|(_, text)| text.is_some()).collect();
+        put(&alone, 1, &now).unwrap();
+        let these = keys.iter().step_by(2).map(String::as_bytes).collect();
+        for words in ["a b", "c", "ab aa", "舟"] {
+            for among in [Among::Best(most), Among::These(&these)] {
+                let wanted = alone.glimpse().fits(words, among, Counting::All).unwrap();
+                for told in [index.glimpse(), last.clone()] {
+                    prop_assert_eq!(&told.fits(words, among, Counting::All).unwrap(), &wanted);
+                }
             }
         }
     }

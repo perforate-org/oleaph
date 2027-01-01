@@ -17,10 +17,12 @@
 //! [`Done::passed`]: super::Done::passed
 //! [`Done::certified`]: super::Done::certified
 
+mod recollection;
 mod replay;
 mod rewind;
 pub(super) mod trail;
 
+pub use self::recollection::Recollection;
 pub use self::replay::{Replay, Unfounded};
 pub use self::rewind::Rewind;
 pub use self::trail::Trailed;
@@ -255,10 +257,11 @@ impl Lineage {
 
     /// Checks that `certificate`, of a height that `epoch` decided, is that
     /// committee's, or the next one's: the height that ends an epoch leaves
-    /// the state the next starts from, and its members say so.
-    fn vouched(&self, epoch: Epoch, certificate: &Certificate) -> Result<(), Unfounded> {
-        let verify = |by: &Vouchers| Ok(certificate.verify(by, Weight::Quorum)?);
+    /// the state the next starts from, and its members say so. Whose it is.
+    fn vouched(&self, epoch: Epoch, certificate: &Certificate) -> Result<&Vouchers, Unfounded> {
         let next = epoch.next().and_then(|next| self.each.get(&next));
-        verify(self.of(epoch)?).or_else(|error| next.map_or(Err(error), verify))
+        let verify = |by| certificate.verify(by, Weight::Quorum).map(|()| by);
+        let own = verify(self.of(epoch)?);
+        Ok(own.or_else(|error| next.map_or(Err(error), verify))?)
     }
 }
