@@ -152,6 +152,13 @@ fn constant(expression: &Expr) -> Option<Value> {
     })
 }
 
+/// Whether an integer is of `kind`.
+fn is_integer(kind: Kind) -> bool {
+    [Scalar::Int2, Scalar::Int4, Scalar::Int8]
+        .map(Kind::one)
+        .contains(&kind)
+}
+
 /// `expression`, whose value is to be of `kind` when that is known.
 #[expect(
     clippy::wildcard_enum_match_arm,
@@ -194,6 +201,11 @@ fn said(expression: &Expr, kind: Option<Kind>) -> Option<String> {
         ExprKind::Cast { expr, target } => {
             let target = Kind::of(target);
             match &expr.kind {
+                // An integer that is made of others has to have room in its type:
+                // SQL says that nowhere.
+                ExprKind::BinaryOp { .. } | ExprKind::UnaryOp { .. } if is_integer(target) => {
+                    said(expr, None)?
+                }
                 ExprKind::ListLiteral(each) if each.is_empty() => {
                     format!("ARRAY[]::{}", target.spoken())
                 }
@@ -238,6 +250,12 @@ mod tests {
             ("'x'", Scalar::Varchar, "'x'::character varying"),
             ("NULL", Scalar::Text, "NULL::text"),
             ("(1 + 2) * 3", Scalar::Int4, "((1 + 2) * 3)"),
+            (
+                "CAST(CAST(1 + 2 AS INT32) * 3 AS INT32)",
+                Scalar::Int4,
+                "((1 + 2) * 3)",
+            ),
+            ("CAST(1 + 2 AS STRING)", Scalar::Text, "((1 + 2))::text"),
             ("'a' || 'b'", Scalar::Text, "('a'::text || 'b'::text)"),
             (
                 "CAST('2020-01-02' AS DATE)",

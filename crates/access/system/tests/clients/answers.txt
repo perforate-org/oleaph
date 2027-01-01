@@ -511,7 +511,7 @@ character varying(40) | numeric(10,2) | character varying(40)[] | character(1) |
 -- any, 127
 heap | -
 -- any, 128
-! configuration parameter "nothing.such" does not exist
+! unrecognized configuration parameter "nothing.such"
 -- any, 129
 me
 -- any, 130

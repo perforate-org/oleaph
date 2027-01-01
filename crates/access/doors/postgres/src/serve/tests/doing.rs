@@ -193,7 +193,7 @@ fn it_leaves_the_connection_as_it_is() {
                 ),
                 (
                     "DO $$ BEGIN SET application_name = a; NOTIFY c; END $$",
-                    "application_name = a, DO, idle",
+                    "DO, application_name = a, idle",
                 ),
                 (
                     "SHOW application_name",

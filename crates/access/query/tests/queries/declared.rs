@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use futures_util::future::join3;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_client::{Direct, Snapshot};
+use oleaph_gql::Rows;
 use oleaph_query::{Catalogs, Queries, Text, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
@@ -361,6 +362,9 @@ fn what_is_left_of_a_large_table_is_there_for_nobody() {
         assert_eq!(asked.gql(likes).await, [[text("Zoe"), text("Rex")]]);
         assert!(asked.gql("MATCH (p:person) RETURN p").await.is_empty());
 
+        let seen = "MATCH (n) SET n.seen = TRUE RETURN n.name ORDER BY n.name";
+        assert_eq!(asked.gql(seen).await, [[text("Rex")], [text("Zoe")]]);
+
         // The name is free, and what is there can be changed.
         asked.does(PERSON).await;
         asked
@@ -376,6 +380,12 @@ fn what_is_left_of_a_large_table_is_there_for_nobody() {
         let latest = Catalogs::new(cluster).read(HERE).await.unwrap();
         assert_eq!(latest.indexes().iter().count(), 1, "that of the new one");
         assert_eq!(latest.discarded().count(), 0);
+        for gone in catalog.discarded() {
+            if let Rows::Nodes(label) = gone.rows() {
+                let graph = Snapshot::now(cluster, HERE);
+                assert_eq!(graph.vertices(Some(label)).await.unwrap(), []);
+            }
+        }
         assert_eq!(asked.gql(names).await, [[text("Ann")], [text("Zoe")]]);
         assert_eq!(
             asked.gql("MATCH (b:boss) RETURN b.no").await,
@@ -384,6 +394,8 @@ fn what_is_left_of_a_large_table_is_there_for_nobody() {
         queries.clear_away(HERE).await.unwrap();
         asked.does("DROP TABLE person").await;
         assert_eq!(held(cluster).await, 1);
+        let whole = Catalogs::new(cluster).read(HERE).await.unwrap();
+        assert!(!whole.has_left(), "a small one goes whole");
     });
 }
 

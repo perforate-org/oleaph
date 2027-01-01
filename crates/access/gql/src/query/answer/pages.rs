@@ -16,7 +16,7 @@ use crate::plan::Step;
 use crate::query::{Found, Query};
 use crate::row::Row;
 use crate::run::facts::gathered::weight::Weigh;
-use crate::run::fault::Fault;
+use crate::run::fault::{Bounding, Fault};
 use crate::run::{Broken, Run};
 use crate::spread::{Once, Parted, Reached, Spread};
 
@@ -90,8 +90,14 @@ impl Pages {
         let mut stations = BTreeMap::new();
         for (at, step) in steps.iter().enumerate().skip(cut) {
             if let Step::Slice { skip, most } = step {
-                let skip = run.number(skip.as_ref()).await?.unwrap_or(0);
-                let most = run.number(most.as_ref()).await?.unwrap_or(usize::MAX);
+                let skip = run
+                    .number(Bounding::Offset, skip.as_ref())
+                    .await?
+                    .unwrap_or(0);
+                let most = run
+                    .number(Bounding::Limit, most.as_ref())
+                    .await?
+                    .unwrap_or(usize::MAX);
                 let _none = stations.insert(at, Station::Slice(Slice { skip, most }));
             } else if let Step::Beside(_) = step {
                 let _none = stations.insert(at, Station::Beside(Arc::default()));

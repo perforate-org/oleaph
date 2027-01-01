@@ -6,7 +6,7 @@
 //! that a query reads, and they are vertices to it like any others.
 
 use std::collections::BTreeMap;
-use std::fmt::{self, Debug};
+use std::fmt::Debug;
 use std::sync::LazyLock;
 
 use lara_graph::NodeLabel;
@@ -68,7 +68,7 @@ pub enum Untold {
     #[error("{0}")]
     Value(ExprEvaluationError),
     /// There is no such thing of the name.
-    #[error("{0} \"{1}\" does not exist")]
+    #[error("{}", .0.told(.1))]
     Missing(Missed, String),
     /// Only a query in SQL has the system to ask.
     #[error("only SQL can ask the system for this")]
@@ -91,15 +91,17 @@ pub enum Missed {
     Setting,
 }
 
-impl fmt::Display for Missed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl Missed {
+    /// That there is none called `name`.
+    fn told(self, name: &str) -> String {
+        let what = match self {
             Self::Relation => "relation",
             Self::Type => "type",
             Self::Schema => "schema",
             Self::Function => "function",
-            Self::Setting => "configuration parameter",
-        })
+            Self::Setting => return format!("unrecognized configuration parameter \"{name}\""),
+        };
+        format!("{what} \"{name}\" does not exist")
     }
 }
 

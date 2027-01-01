@@ -6,9 +6,11 @@ use oleaph_gql::{Remark, Unfit};
 pub(crate) use oleaph_query::State;
 use oleaph_query::{Broken, Fault, Unanswered};
 
+mod advice;
 mod blame;
 mod declared;
 
+use self::advice::{advice, more};
 use self::blame::Blame;
 use self::declared::{Told, remarked};
 
@@ -40,10 +42,14 @@ impl Spot {
     /// It, where the statement that was read starts at the byte `start` of
     /// `sent`, if it is there.
     fn found_in(self, sent: &str, start: usize) -> Option<Self> {
-        let Self::Read(at) = self else {
-            return Some(self);
-        };
         let (before, read) = sent.split_at_checked(start)?;
+        let at = match self {
+            Self::Read(at) => at,
+            Self::Sent(place) => {
+                let place = place.saturating_add(before.chars().count());
+                return Some(Self::Sent(place));
+            }
+        };
         let above = usize::try_from(at.line()).ok()?.checked_sub(1)?;
         let mut lines = read.split_inclusive('\n');
         let above = lines.by_ref().take(above).map(|line| line.chars().count());
@@ -154,6 +160,11 @@ impl Refusal {
         }
     }
 
+    /// It, with `detail` of why.
+    pub(crate) fn because(self, detail: String) -> Self {
+        self.with(vec![(b'D', detail)])
+    }
+
     /// It, with `more` to say, each by the letter that a client knows it by.
     fn with(self, more: Vec<(u8, String)>) -> Self {
         Self {
@@ -222,13 +233,16 @@ impl Refusal {
 impl From<Unanswered> for Refusal {
     fn from(why: Unanswered) -> Self {
         let state = State::from(&why);
-        if let Unanswered::Unfit(Unfit::Sql(why)) = &why {
+        if let Unanswered::Unfit(why) = why {
             return Self::from(why);
         }
         if let Unanswered::Unchanged(unchanged) = &why
             && let Some(told) = Told::unchanged(unchanged)
         {
             return Self::new(state, told.said).with(told.fields);
+        }
+        if let Unanswered::Broken(Broken::Fault(Fault::Value(value))) = &why {
+            return Self::new(state, why.to_string()).with(more(value).into_iter().collect());
         }
         let blame = if let Unanswered::Taken(about) = &why {
             Blame::taken(about)
@@ -255,34 +269,26 @@ impl From<SqlError> for Refusal {
 impl From<&SqlError> for Refusal {
     fn from(why: &SqlError) -> Self {
         let hint = advice(why).map(|hint| (b'H', hint));
+        let unread = if let SqlError::Unread { why, .. } = why {
+            more(why)
+        } else {
+            None
+        };
         Self {
             spot: why.at().map(Spot::Read),
-            ..Self::new(State::from(why), why.to_string()).with(hint.into_iter().collect())
+            ..Self::new(State::from(why), why.to_string())
+                .with(hint.or(unread).into_iter().collect())
         }
     }
-}
-
-/// What may be meant instead by a statement that is refused for `why`.
-fn advice(why: &SqlError) -> Option<String> {
-    if let SqlError::NoTable {
-        alias: Some(alias), ..
-    } = why
-    {
-        let hint = format!("Perhaps you meant to reference the table alias \"{alias}\".");
-        return Some(hint);
-    }
-    let SqlError::Misapplied { .. } = why else {
-        return None;
-    };
-    let hint = "No function matches the given name and argument types. \
-                You might need to add explicit type casts.";
-    Some(hint.to_owned())
 }
 
 impl From<Unfit> for Refusal {
     fn from(why: Unfit) -> Self {
         if let Unfit::Sql(why) = &why {
             return Self::from(why);
+        }
+        if let Unfit::Spoiling(why) = &why {
+            return Self::from(why).elsewhere();
         }
         Self::new(State::from(&why), why.to_string())
     }
