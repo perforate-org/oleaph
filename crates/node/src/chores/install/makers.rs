@@ -17,10 +17,10 @@ use oleaph_storage::Digest;
 use tokio::runtime::Handle;
 
 /// The most bytes of a page of the database: its index has a line for each
-/// vulnerability of any module.
-const MOST: usize = 16 << 20;
+/// vulnerability of any module. It is 16 MiB.
+const MOST: usize = 0x0100_0000;
 /// How long what the database said is good.
-const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
+const FRESH: Duration = Duration::from_secs(86_400);
 /// How long until it is asked again if it said nothing.
 const AGAIN: Duration = Duration::from_secs(600);
 /// How many versions of apps are remembered: when there are more, they are read
@@ -210,18 +210,29 @@ mod tests {
         assert_eq!(fixed.unwrap(), []);
     }
 
-    #[test]
-    fn an_app_says_what_it_was_built_with() {
-        let makers = Makers::asking(Shelf::default());
+    /// An app that says `said` of its build, which the node has at hand.
+    fn kept(said: &str) -> (Digest, impl FnOnce()) {
         let mut body = b"\0asm\x0d\0\x01\0".to_vec();
-        let said = br#"{"go":"go1.27.5"}"#;
-        let named = [&[12], b"oleaph:built".as_slice(), said].concat();
+        let named = [&[12], b"oleaph:built".as_slice(), said.as_bytes()].concat();
         body.extend([0, u8::try_from(named.len()).unwrap()]);
         body.extend(named);
         let digest = Digest::component(&body);
-        assert_eq!(makers.of(digest), None);
-        oleaph_storage::keep_module(digest, body.into());
-        assert_eq!(makers.of(digest).unwrap().go(), "go1.27.5".parse().ok());
-        assert_eq!(makers.of(digest), Makings::read(said));
+        (digest, move || {
+            oleaph_storage::keep_module(digest, body.into());
+        })
+    }
+
+    #[test]
+    fn an_app_says_what_it_was_built_with() {
+        let makers = Makers::asking(Shelf::default());
+        for version in ["go1.27.5", "go1.27.6"] {
+            let said = format!(r#"{{"go":"{version}"}}"#);
+            let (digest, keep) = kept(&said);
+            assert_eq!(makers.of(digest), None);
+            keep();
+            assert_eq!(makers.of(digest).unwrap().go(), version.parse().ok());
+            assert_eq!(makers.of(digest), Makings::read(said.as_bytes()));
+        }
+        assert_eq!(locked(&makers.apps).len(), 2, "both are remembered");
     }
 }

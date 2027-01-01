@@ -13,7 +13,9 @@ func TestTheJSONOfAppsIsThatOfGo(t *testing.T) {
 	if testing.Short() {
 		t.Skip("it builds the tests of Go")
 	}
-	said, err := exec.Command("go", "env", "GOROOT").Output()
+	find := exec.Command("go", "env", "GOROOT")
+	find.Env = append(os.Environ(), "GOTOOLCHAIN="+Go)
+	said, err := find.Output()
 	if err != nil {
 		t.Fatal(err)
 	}

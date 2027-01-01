@@ -243,7 +243,26 @@ fn of_shard(replica: &BftReplica, makers: &Makers) -> Option<BTreeMap<AppName, A
 mod tests {
     use serde_json::json;
 
+    use oleaph_changes::History;
+    use oleaph_storage::{Digest, Editions, keep_module};
+
     use super::{App, Changed, newest};
+    use crate::chores::install::makers::Makers;
+
+    #[test]
+    fn an_app_tells_what_its_live_version_was_built_with() {
+        let said = br#"{"sdk":"v0.3.1"}"#;
+        let size = 29;
+        let section = [[0, size, 12].as_slice(), b"oleaph:built", said].concat();
+        let body = [b"\0asm\x0d\0\x01\0", section.as_slice()].concat();
+        let digest = Digest::component(&body);
+        keep_module(digest, body.into());
+        let mut app = App::default();
+        let makers = Makers::new().unwrap();
+        app.put(&Editions::new(digest), &History::default(), &makers);
+        let told = serde_json::to_value(app.built).unwrap();
+        assert_eq!(told, json!({ "sdk": "v0.3.1", "flaws": null, "fix": null }));
+    }
 
     #[test]
     fn an_app_is_told_of_as_the_shard_has_it_that_went_on_the_most() {
