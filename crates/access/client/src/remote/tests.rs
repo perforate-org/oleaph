@@ -33,6 +33,7 @@ use super::{Moved, Moving, Parting};
 /// How calls and replies are encoded.
 mod history;
 mod live;
+mod paying;
 mod wire;
 
 /// Of what a [`Fake`] has reads that take longer read.
@@ -1196,7 +1197,7 @@ fn a_call_that_only_reads_burns_more_where_only_its_caller_waits() {
         )
     });
     let outcome = on_the_state.now_or_never().unwrap().unwrap();
-    let super::answering::tried::Tried::Came(outcome) = outcome else {
+    let super::answering::tried::Tried::Came(outcome) = outcome.sure() else {
         panic!("it only reads");
     };
     assert_eq!(
@@ -1255,7 +1256,7 @@ fn a_call_that_only_reads_is_answered_beside_a_prepared_transaction() {
             )
         });
         let outcome = on_the_state.now_or_never().unwrap().unwrap();
-        matches!(outcome, super::answering::tried::Tried::Came(_))
+        matches!(outcome.sure(), super::answering::tried::Tried::Came(_))
     };
     assert!(is_answered(Access::Read), "without the log");
     assert!(!is_answered(Access::Write), "it may write what is locked");

@@ -4,9 +4,9 @@
 use std::sync::{Arc, Mutex};
 
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Body, Call, Caller, Command, Deadline, Digest, Face, Hit, Incoming,
-    Install, Interpreted, Kept, KvState, Language, Method, Outcome, Response, Searched, Seek,
-    Seeking, Version,
+    Allowance, Answers, AppName, Bodies, Body, Call, Caller, Command, Deadline, Digest, Face,
+    Fetched, Hit, Incoming, Install, Interpreted, Kept, KvState, Language, Method, Outcome,
+    Request, Response, Searched, Seek, Seeking, UNSENT, Unanswered, Version, Wanted,
 };
 
 use super::interpreting;
@@ -370,14 +370,95 @@ fn a_handlers_procedure_that_waits_on_the_clock_fails() {
     );
 }
 
-#[test]
-fn a_handler_may_not_send_http_itself() {
+/// What the call of a handler stops for, of `call` run on `state`.
+fn wanted(state: &KvState, call: &Call) -> Option<Wanted> {
+    let now = Deadline::from_millis(1_000);
+    let kept = state.resolve(call, now).unwrap().unwrap();
+    let ran = kept.run(call, now, &mut &*state).unwrap().unwrap();
+    ran.wanted().cloned()
+}
+
+/// What `call` comes to on a shard of the handler, once `server` answered all
+/// that it asks for, and the requests it made in each round.
+fn served(call: &Call, server: impl Fn(&Request) -> Fetched) -> ((u16, String), Vec<Vec<Request>>) {
     let mut state = installed();
+    let (mut answers, mut rounds) = (Answers::default(), Vec::new());
+    let mut now = 1_000;
+    while let Some(wanted) = wanted(&state, &call.clone().hearing(answers.clone())) {
+        assert!(rounds.len() < 20, "it goes on asking: {rounds:?}");
+        answers = answers.after(&wanted);
+        now += 250;
+        let mut round = Vec::new();
+        for (want, _, request) in wanted.requests() {
+            answers.hear(want, Deadline::from_millis(now), server(request));
+            round.push(request.clone());
+        }
+        rounds.push(round);
+    }
+    let command = Command::Call(call.clone().hearing(answers));
+    let moment = Deadline::from_millis(now);
+    let outcome = state.apply_noting(Version::new(2), moment, command, |_| {});
+    let Outcome::Called { reply, .. } = outcome.unwrap_or_else(|never| match never {}) else {
+        panic!("not called");
+    };
+    (answered(&reply), rounds)
+}
+
+fn posts(target: &str, body: &str) -> Call {
+    let incoming = Incoming::new(Method::Post, target, Vec::new(), body.as_bytes().to_vec());
+    Call::web(web(), &incoming).unwrap().told_apart([1; 16])
+}
+
+#[expect(clippy::unnecessary_wraps, reason = "what a server answers")]
+fn echoed(request: &Request) -> Fetched {
+    let said = [b"got ", request.body()].concat();
+    Ok(Response::new(200, Vec::new(), said))
+}
+
+#[test]
+fn a_handler_runs_again_with_the_answer_to_what_it_sent() {
+    let call = posts("/buy/7", "http://till/pay");
+    let (said, rounds) = served(&call, echoed);
+    let [round] = &rounds[..] else {
+        panic!("it asks once: {rounds:?}");
+    };
+    let [order] = &round[..] else {
+        panic!("for one thing: {round:?}");
+    };
     assert_eq!(
-        get(&mut state, 2, "/fetch").0,
-        502,
-        "denied at once, on every replica alike"
+        (order.method(), order.url()),
+        (Method::Post, "http://till/pay")
     );
+    let drawn = String::from_utf8(order.body().to_vec()).unwrap();
+    assert!(drawn.starts_with("7 ["), "{drawn}");
+    assert_eq!(said, (200, format!("got {drawn}")), "it drew the same");
+
+    for (fetched, status) in [
+        (Err(Unanswered::TimedOut), 502),
+        (Err(Unanswered::Forbidden), 502),
+        (Ok(Response::new(402, Vec::new(), Vec::new())), 402),
+    ] {
+        let (said, _) = served(&call, |_| fetched.clone());
+        assert_eq!(said.0, status, "{fetched:?}");
+    }
+}
+
+#[test]
+fn what_a_handler_sends_at_once_is_asked_for_at_once() {
+    let urls = |url: &str| posts("/both", &format!("http://till/{url}\nhttp://till/b"));
+    for (first, count) in [("a", 2), ("b", 2)] {
+        let (said, rounds) = served(&urls(first), echoed);
+        assert_eq!(said, (200, "got both got both".to_owned()));
+        let counts: Vec<_> = rounds.iter().map(Vec::len).collect();
+        assert_eq!(counts, [count], "the same one twice is two");
+    }
+}
+
+#[test]
+fn a_handler_whose_requests_nobody_sends_is_told_what_to_do() {
+    let mut state = installed();
+    let reply = visit(&mut state, (2, 1_000), (Method::Get, "/fetch", ""));
+    assert_eq!(reply, Interpreted::Failed(UNSENT.to_vec()));
 }
 
 #[test]

@@ -1365,9 +1365,6 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                     return Ok((self.run_across(space, call).await?, None));
                 }
                 Ok(Err(abort)) => self.refused(shard, abort).await?,
-                Err(Error::Contended) if !is_late(fetching.as_ref(), self.shards.now()) => {
-                    Error::Contended
-                }
                 Err(error) => misrouted(error)?,
             };
             if spans(call, &key, &error) {
@@ -1385,11 +1382,15 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     async fn fetched(self, shard: ShardId, fetching: &mut Fetching<'_>) -> Result<Reply, Error> {
         loop {
             let reply = self.proposed(shard, Command::Call(fetching.call())).await?;
-            let Reply::Stopped(Stopped::Wants(wanted)) = reply else {
-                return Ok(fetching.whole(reply));
-            };
-            if let Err(refused) = fetching.send(self.shards, &wanted).await {
-                return Ok(fetching.whole(Reply::Applied(refused)));
+            match reply {
+                Reply::Stopped(Stopped::Wants(wanted)) => {
+                    if let Err(refused) = fetching.send(self.shards, &wanted).await {
+                        return Ok(fetching.whole(Reply::Applied(refused)));
+                    }
+                }
+                // The leader had it wait for the others before it said so.
+                Reply::Stopped(Stopped::InTheWay) if !fetching.is_over(self.shards.now()) => {}
+                other @ (Reply::Map { .. } | _) => return Ok(fetching.whole(other)),
             }
         }
     }
@@ -1989,12 +1990,6 @@ fn settled<T>(
         Reply::Stopped(_) => Err(Error::Contended),
         other @ (Reply::Map { .. } | _) => Err(Error::of(other)),
     }
-}
-
-/// Whether a call, whose requests are sent if it is `fetching`, may be made no
-/// more at `now`.
-fn is_late(fetching: Option<&Fetching<'_>>, now: Deadline) -> bool {
-    fetching.is_none_or(|fetching| fetching.is_over(now))
 }
 
 /// Whether `abort` says that `call` reached for a part of the graph on
