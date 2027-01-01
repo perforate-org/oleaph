@@ -1110,7 +1110,7 @@ fn what_is_set_is_told_of() {
             ),
             ("SET search_path = public", "SET, idle"),
             ("SET nothing.known = 1", "SET, idle"),
-            ("SET statement_timeout = 1", "note 00000, SET, idle"),
+            ("SET work_mem = 1", "note 00000, SET, idle"),
             ("SET nothing = 1", "error 42704, idle"),
             ("SET a.\"b c\" = 1", "error 42602, idle"),
             (

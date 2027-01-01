@@ -155,6 +155,9 @@ const IDLE: [&str; 5] = [
 /// How long a statement waits for a lock: for good, at first.
 const PATIENCE: (&str, &str) = ("lock_timeout", "0");
 
+/// How long a statement runs: as long as it takes, at first.
+const LIMIT: (&str, &str) = ("statement_timeout", "0");
+
 /// Where names are looked for that do not say their schema.
 const SEARCHED: (&str, &str) = ("search_path", "\"$user\", public");
 
@@ -196,7 +199,7 @@ const FOREIGN: &str = "array_nulls backend_flush_after backslash_quote backtrace
     parallel_setup_cost parallel_tuple_cost password_encryption plan_cache_mode \
     quote_all_identifiers random_page_cost recursive_worktable_factor \
     restrict_nonsystem_relation_kind scram_iterations seq_page_cost \
-    session_preload_libraries session_replication_role statement_timeout \
+    session_preload_libraries session_replication_role \
     stats_fetch_consistency synchronize_seqscans synchronous_commit tcp_keepalives_count \
     tcp_keepalives_idle tcp_keepalives_interval tcp_user_timeout temp_buffers \
     temp_file_limit temp_tablespaces timezone_abbreviations trace_notify trace_sort \
@@ -286,7 +289,7 @@ impl Settings {
         let fixed = TOLD.into_iter().chain(ASKED);
         let first = fixed
             .chain(IDLE.map(|name| (name, "")))
-            .chain([PATIENCE, SEARCHED, LANGUAGE]);
+            .chain([PATIENCE, LIMIT, SEARCHED, LANGUAGE]);
         let mut all: BTreeMap<_, _> = first
             .map(|(name, value)| (name.to_ascii_lowercase(), value))
             .collect();
@@ -310,7 +313,7 @@ impl Settings {
         let mut fixed = TOLD
             .iter()
             .chain(&ASKED)
-            .chain([&PATIENCE, &SEARCHED, &LANGUAGE]);
+            .chain([&PATIENCE, &LIMIT, &SEARCHED, &LANGUAGE]);
         let fixed = fixed.find(|(known, _)| is_called(known));
         if let Some((_, value)) = fixed {
             return Ok(value);
@@ -428,7 +431,17 @@ impl Settings {
 
     /// How long a statement waits for a lock, unless that is for good.
     pub(super) fn patience(&self) -> Option<Duration> {
-        let set = self.course.now.get(PATIENCE.0)?;
+        self.time(PATIENCE.0)
+    }
+
+    /// How long a statement runs, unless that is as long as it takes.
+    pub(super) fn limit(&self) -> Option<Duration> {
+        self.time(LIMIT.0)
+    }
+
+    /// How long the setting `name` says, unless it says nothing.
+    fn time(&self, name: &str) -> Option<Duration> {
+        let set = self.course.now.get(name)?;
         length(set).filter(|length| !length.is_zero())
     }
 
@@ -501,7 +514,7 @@ fn known(name: &str) -> Result<(), Refusal> {
     let mut valued = TOLD
         .iter()
         .chain(&ASKED)
-        .chain([&PATIENCE, &SEARCHED, &LANGUAGE]);
+        .chain([&PATIENCE, &LIMIT, &SEARCHED, &LANGUAGE]);
     if valued.any(is_known) || IDLE.contains(&name) || is_foreign(name) {
         return Ok(());
     }
@@ -565,7 +578,7 @@ fn read(name: &str, value: String) -> Result<(String, Option<Refusal>), Refusal>
             let style = IntervalStyle::named(&value).ok_or_else(|| wrong(INTERVAL_STYLE))?;
             style.name().to_owned()
         }
-        _ if name == PATIENCE.0 => {
+        _ if name == PATIENCE.0 || name == LIMIT.0 => {
             let _length = length(&value).ok_or_else(|| wrong(name))?;
             value
         }
@@ -756,7 +769,7 @@ mod tests {
             unset(&mut settings, name);
             assert_eq!(settings.get(name), Ok(""));
         }
-        for name in ["statement_timeout", "array_nulls", "xmloption"] {
+        for name in ["work_mem", "array_nulls", "xmloption"] {
             assert!(matches!(set(&mut settings, name, "5"), Ok(Some(_))));
             assert_eq!(settings.get(name), Ok("5"));
             unset(&mut settings, name);
@@ -946,5 +959,10 @@ mod tests {
         }
         assert!(set(&mut settings, "lock_timeout", "0s").is_ok());
         assert_eq!(settings.patience(), None);
+        assert_eq!(settings.limit(), None);
+        assert_eq!(set(&mut settings, "statement_timeout", "3s"), Ok(None));
+        assert_eq!(settings.limit(), Some(Duration::from_secs(3)));
+        assert_eq!(settings.patience(), None);
+        assert!(set(&mut settings, "statement_timeout", "soon").is_err());
     }
 }

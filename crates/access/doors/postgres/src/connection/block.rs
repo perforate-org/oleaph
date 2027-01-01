@@ -412,6 +412,11 @@ impl<'a, S: Shards> Block<'a, S> {
         Ok(None)
     }
 
+    /// Waits `length`.
+    pub(super) fn pause(&self, length: Duration) -> impl Future<Output = ()> + Send + use<'a, S> {
+        self.shards.pause(length)
+    }
+
     /// What time it is.
     pub(super) fn now(&self) -> Duration {
         Duration::from_nanos(self.shards.now().nanos())

@@ -130,6 +130,19 @@ default=> EXPLAIN SELECT name FROM person WHERE city = 3 ORDER BY age LIMIT 10;
 - An interval does not tell a day from 24 hours. Adding whole days to a `timestamptz` keeps the
   time of day across a change to summer time, as `interval '1 day'` does in PostgreSQL.
 
+## Settings
+
+- `SET LOCAL` and `set_config(…, true)` last until the transaction ends, and `SET` is undone with
+  the transaction or the savepoint that is rolled back. `RESET` goes back to what the client asked
+  for as it connected.
+- A name with a dot, as in `app.user`, is for the client to set and to read with
+  `current_setting`. Another name that PostgreSQL does not have fails with `42704`.
+- `statement_timeout` stops a statement that runs longer with `57014`: a query, a wait for a lock,
+  and whatever runs in a transaction. An `INSERT`, `UPDATE` or `DELETE` outside of one goes on to
+  its end.
+- The settings by which PostgreSQL plans and logs, such as `work_mem`, are taken with a notice that
+  they change nothing.
+
 ## Locks
 
 - `pg_advisory_lock`, `pg_try_advisory_lock`, their `_shared` and `_xact` forms and
