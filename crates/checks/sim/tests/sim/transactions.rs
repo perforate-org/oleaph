@@ -23,6 +23,7 @@ use std::time::Duration;
 use futures_util::future::join;
 use oleaph_client::{Across, Collected, Collector, Coordinator, Error, Transacted};
 use oleaph_consensus::Transaction as _;
+use oleaph_raft::Flush;
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::SpaceId;
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, SimTxn, each_seed};
@@ -265,6 +266,99 @@ fn concurrent_transfers_neither_make_nor_lose_money() {
 #[test]
 fn concurrent_transfers_across_shards_neither_make_nor_lose_money() {
     check(Client::Across);
+}
+
+/// How often the disks are synced where a power loss may take writes: less
+/// often than the deadlines of transactions pass ([`AGED`]), so that a
+/// decision may be collected before any disk holds it.
+const PERIOD: Duration = Duration::from_secs(60);
+/// How many times the power goes in a run.
+const POWER_LOSSES: u64 = 4;
+/// Longer than any transaction has until its deadline.
+const AGED: Duration = Duration::from_secs(6);
+
+/// Moves money between two shards, forgetting the decisions past their
+/// deadline meanwhile, until the power of every node goes at some moment.
+async fn move_until_the_power_goes(cluster: &mut Cluster, rng: &mut Rng, tally: &mut Tally) {
+    // Right after the collection, or at any moment of a run without one.
+    let (aged, within) = if rng.below(2) == 0 {
+        (Some(AGED), 50)
+    } else {
+        (None, 1_000)
+    };
+    let moment = Duration::from_millis(rng.below(within));
+    let moving = async {
+        if let Some(aged) = aged {
+            transfers(cluster, Client::Across, rng, tally).await;
+            SimRuntime::sleep(aged).await;
+            let _collected = Collector::new(cluster).collect(Duration::ZERO).await;
+        }
+        loop {
+            transfers(cluster, Client::Across, rng, tally).await;
+        }
+    };
+    let moment = aged.unwrap_or_default().saturating_add(moment);
+    let _cut: Result<(), _> = SimRuntime::timeout(moment, moving).await;
+    for id in cluster.ids() {
+        cluster.lose_power(id).unwrap();
+    }
+}
+
+/// Moves money between two shards that sync their disks only every so often,
+/// while the power of every node goes again and again. Returns how many
+/// transfers committed.
+fn run_through_power_losses(seed: u64) -> u64 {
+    SimRuntime::with_seed(seed).block_on(async {
+        let mut rng = Rng::new(seed);
+        let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
+        cluster.settle().await.unwrap();
+        let opening = (0..ACCOUNTS).fold(WriteBatch::new(), |batch, index| {
+            batch.put(account(index), OPENING.to_le_bytes())
+        });
+        assert_eq!(cluster.write(opening).await, Outcome::Acked, "opened");
+        let split = cluster.split(&account(SPLIT_AT)).await;
+        assert_eq!(split, Outcome::Acked, "split");
+        cluster.settle().await.unwrap();
+        let mut tally = Tally::default();
+        for loss in 0..POWER_LOSSES {
+            cluster.set_flush(if loss.is_multiple_of(2) {
+                Flush::Every(PERIOD)
+            } else {
+                Flush::Leader(PERIOD)
+            });
+            move_until_the_power_goes(&mut cluster, &mut rng, &mut tally).await;
+            if cluster.settle().await.is_err() {
+                cluster.forfeit().await.unwrap();
+            }
+            cluster
+                .settle()
+                .await
+                .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
+            // Whatever a shard still holds prepared is decided now.
+            SimRuntime::sleep(AGED).await;
+            let collected = Collector::new(&cluster).collect(Duration::ZERO).await;
+            assert_eq!(collected, Collected::Forgotten, "seed {seed}: collected");
+            cluster
+                .settle()
+                .await
+                .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
+            for (id, state) in &cluster.states().unwrap() {
+                assert_eq!(
+                    total(state),
+                    ACCOUNTS * OPENING,
+                    "seed {seed}: {id} holds no transfer by half"
+                );
+            }
+        }
+        cluster.shutdown().unwrap();
+        tally.committed
+    })
+}
+
+#[test]
+fn a_power_loss_of_every_node_leaves_no_transfer_across_shards_by_half() {
+    let committed = each_seed(&seeds(), run_through_power_losses).expect("every seed's run");
+    assert!(committed.iter().sum::<u64>() > 0, "transfers commit");
 }
 
 /// Adds up the counts of every key under `count/`, which lie on two
