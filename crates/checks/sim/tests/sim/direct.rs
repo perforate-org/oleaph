@@ -649,8 +649,10 @@ async fn send(cluster: &Cluster, number: u64) {
 /// number `next`, and delivers them until it is stopped.
 async fn keep_sending(cluster: &Cluster, next: &mut u64, rng: &mut Rng) -> Infallible {
     loop {
-        send(cluster, *next).await;
+        // One that is cut off may have been sent.
+        let number = *next;
         *next += 1;
+        send(cluster, number).await;
         deliver(cluster, ShardId::FIRST, rng, Answers::Lost).await;
     }
 }
