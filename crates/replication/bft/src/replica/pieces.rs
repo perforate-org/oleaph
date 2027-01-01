@@ -213,8 +213,10 @@ impl Finer {
         let found: Arc<[Twig]> = (each.len() > Self::LEAVES)
             .then(|| Twig::bundle(each, most))?
             .into();
-        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let _first = held.insert(twig.hash(), Arc::clone(&found));
+        let (name, held) = (twig.hash(), Arc::clone(&found));
+        let mut finer = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let _first = finer.insert(name, held);
+        drop(finer);
         Some(found)
     }
 }
@@ -349,10 +351,10 @@ impl Larder {
         let Some(finer) = finer else {
             return self.within(twig, &rest, tips);
         };
-        let (below, rest) = rest.follow(&finer, Twig::first);
-        match below {
+        let (parts, last) = rest.follow(&finer, Twig::first);
+        match parts {
             [] => Ok(None),
-            [twig] => self.within(twig, &rest, tips),
+            [part] => self.within(part, &last, tips),
             twigs => Ok(Some(by_hash(twigs))),
         }
     }
@@ -738,11 +740,11 @@ mod tests {
     fn what_makes_a_twig_of_many_leaves_is_found_once() {
         const MANY: usize = Finer::LEAVES + 1;
         let [few, many] = [(); 2].map(|()| tempfile::tempdir().unwrap());
-        let few = larder(few.path(), &[8; Finer::LEAVES], MANY);
-        let (whole, _) = take(&few, &Path::TOP);
-        assert_eq!(whole, few.twigs[0]);
-        assert!(few.finer.get(&whole).is_none(), "few are read each time");
-        let many = larder(many.path(), &[8; MANY], MANY);
+        let few = larder(few.path(), &vec![8; Finer::LEAVES], MANY);
+        let (all, _) = take(&few, &Path::TOP);
+        assert_eq!(all, few.twigs[0]);
+        assert!(few.finer.get(&all).is_none(), "few are read each time");
+        let many = larder(many.path(), &vec![8; MANY], MANY);
         let first = many.help(&Path::TOP, &Tips::default()).unwrap().unwrap();
         let (whole, parts) = take(&many, &Path::TOP);
         assert_eq!(whole, many.twigs[0]);
@@ -751,8 +753,9 @@ mod tests {
         assert_eq!(finer.len(), 2, "of half as many as that, or more");
         assert!(parts <= 5, "{parts}");
         // A copy has them too.
-        let copy = many.clone().finer.get(&whole).unwrap();
-        assert!(Arc::ptr_eq(&copy, &finer));
+        let copy = many.clone();
+        assert!(many.finer.get(&whole).is_some());
+        assert!(Arc::ptr_eq(&copy.finer.get(&whole).unwrap(), &finer));
     }
 
     #[test]

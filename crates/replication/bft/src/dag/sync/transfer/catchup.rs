@@ -21,67 +21,34 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::mem;
-use std::ops::Bound;
 
 use oleaph_consensus::NodeId;
-use oleaph_crypto::merkle::{Digest, Path, Twig, cut};
+use oleaph_crypto::merkle::{Digest, Path, Twig};
 use oleaph_storage::{Fielded, StateLeaves};
 
+use super::spare::Spare;
 use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone, Part, Tips};
-use crate::replica::{Between, Haul, Load, Near, Owns, Paged, Placed, Portion, Spool, Spooled};
+use crate::replica::{Between, Haul, Load, Near, Owns, Paged, Placed, Portion, Spooled};
 
 /// How many parts it asks for at once: enough that a member far away need not
 /// wait for the next ones to be asked for, and few enough that they are not
 /// more bytes than one takes in at once.
 const WINDOW: usize = 24;
 
-/// How many leaves it takes, checks and finds again together at most: few, so
-/// that it need not ask for much that it has when a state changed a little.
-const RUN: usize = 16;
+/// How many leaves it tells apart together at most, of what it took for another
+/// state: few, so that it need not ask for much that it has when a state
+/// changed a little.
+pub(super) const RUN: usize = 16;
+
+/// How many bytes of leaves that came or were found together it keeps as one
+/// at most: each has an entry in memory for as long as it takes the state.
+const TOGETHER: usize = 1 << 20;
 
 /// How many newer states it lets pass at most while it takes one.
 const TERM: u32 = 64;
 
 /// A chunk that it took.
-type Chunk = Spooled<Vec<u8>>;
-
-/// Small subtrees that it took, by their first keys, chunks, by their names,
-/// and where more are to wait.
-#[derive(Debug, Default)]
-pub(crate) struct Spare {
-    chunks: BTreeMap<ChunkHash, Chunk>,
-    held: BTreeMap<Vec<u8>, (Twig, Spooled)>,
-    spool: Spool,
-}
-
-impl Spare {
-    /// None yet, to wait in `spool`.
-    pub(crate) const fn new(spool: Spool) -> Self {
-        Self {
-            chunks: BTreeMap::new(),
-            held: BTreeMap::new(),
-            spool,
-        }
-    }
-
-    /// Hands over what makes the subtree `twig`, side by side, if it has all
-    /// of it.
-    fn take(&mut self, twig: &Twig) -> Option<Vec<(Twig, Spooled)>> {
-        let held: Vec<Twig> = self.within(twig).cloned().collect();
-        if Twig::root(&held) != Some(twig.hash()) {
-            return None;
-        }
-        let taken = held.iter().map(|held| self.held.remove(held.first()));
-        taken.collect()
-    }
-
-    /// What it has where `twig` lies, in order.
-    fn within(&self, twig: &Twig) -> impl Iterator<Item = &Twig> {
-        let ends = (Bound::Included(twig.first()), Bound::Included(twig.last()));
-        let held = self.held.range::<[u8], _>(ends);
-        held.map(|(_, (held, _))| held)
-    }
-}
+pub(super) type Chunk = Spooled<Vec<u8>>;
 
 /// A subtree of the tree over the keys, found.
 #[derive(Debug)]
@@ -135,21 +102,58 @@ impl Keys {
     /// Has the subtree `twig` at `way` as `own` does, or as what it took
     /// before, or else wants it.
     fn want(&mut self, way: Path, twig: Twig, own: &impl Owns) {
+        let found = self.seek(way, twig, own);
+        self.found.extend(found.into_iter().flatten());
+    }
+
+    /// The subtree `twig` at `way` as `own` has it, or as what it took before:
+    /// or else it wants it.
+    fn seek(&mut self, way: Path, twig: Twig, own: &impl Owns) -> Option<Vec<(Path, Found)>> {
         if own.holds(&twig) {
-            let found = Found::Own(twig, Between::Unsought);
-            let _new = self.found.insert(way, found);
-        } else if let Some(taken) = self.spare.take(&twig) {
-            let (twigs, leaves): (Vec<_>, Vec<_>) = taken.into_iter().unzip();
-            let ways = below(&twigs);
-            for ((part, held), on) in twigs.into_iter().zip(leaves).zip(&ways) {
-                let found = Found::Taken(part, held, Between::Unsought);
-                let _new = self.found.insert(way.then(on), found);
-            }
-        } else {
+            return Some(vec![(way, Found::Own(twig, Between::Unsought))]);
+        }
+        let Some(taken) = self.spare.take(&twig) else {
             let hash = twig.hash();
             let (at, near) = (Some(twig), None);
             let _new = self.wanted.insert(way, Wanted { hash, at, near });
+            return None;
+        };
+        let (twigs, leaves): (Vec<_>, Vec<_>) = taken.into_iter().unzip();
+        let ways = below(&twigs);
+        let each = twigs.into_iter().zip(leaves).zip(&ways);
+        let found = each.map(|((part, held), on)| {
+            let found = Found::Taken(part, held, Between::Unsought);
+            (way.then(on), found)
+        });
+        Some(found.collect())
+    }
+
+    /// Notes `found`, which makes the subtree at `way`: as one if it took all
+    /// of it and that is not much.
+    fn note(&mut self, way: &Path, found: Vec<(Path, Found)>) {
+        match self.joined(&found) {
+            Some(one) => drop(self.found.insert(way.clone(), one)),
+            None => self.found.extend(found),
         }
+    }
+
+    /// `found`, which makes a subtree, as one.
+    fn joined(&mut self, found: &[(Path, Found)]) -> Option<Found> {
+        let taken = found.iter().map(|(_, found)| match found {
+            Found::Taken(twig, leaves, between) => Some((twig, leaves, *between)),
+            Found::Own(..) => None,
+        });
+        let taken = taken.collect::<Option<Vec<_>>>()?;
+        let sizes = taken.iter().map(|(_, leaves, _)| leaves.weigh());
+        if taken.len() < 2 || sizes.fold(0, usize::saturating_add) > TOGETHER {
+            return None;
+        }
+        let twigs: Vec<Twig> = taken.iter().map(|(twig, ..)| (*twig).clone()).collect();
+        let whole = Twig::bundle(&twigs, 1).pop()?;
+        let leaves: Vec<&Spooled> = taken.iter().map(|(_, leaves, _)| *leaves).collect();
+        let leaves = self.spare.spool().join(&whole, &leaves)?;
+        let between = taken.iter().map(|(.., between)| *between).max()?;
+        Some(Found::Taken(whole, leaves, between))
     }
 
     /// The ways to the subtrees to ask for.
@@ -169,7 +173,7 @@ impl Keys {
             return Tips::default();
         };
         wanted.near = is_sure.then(|| own.near(twig)).flatten();
-        let spare = self.spare.within(twig).map(Twig::hash);
+        let spare = self.spare.tips(twig);
         match &wanted.near {
             Some(near) => Tips::of(near.tips().chain(spare)),
             None => Tips::of(own.tips(twig).into_iter().chain(spare)),
@@ -226,8 +230,9 @@ impl Keys {
         let near = self.wanted.remove(way).and_then(|wanted| wanted.near);
         // The last label of the part before, if that is sure to be there.
         let mut before: Option<Vec<u8>> = None;
+        let (mut all, mut is_whole) = (Vec::new(), true);
         for ((twig, leaves), below) in pieces.into_iter().zip(&below(&twigs)) {
-            let way = way.then(below);
+            let on = way.then(below);
             let last = twig.last().to_vec();
             let between = |is_in: &dyn Fn(&[u8]) -> bool| match (&near, &before) {
                 (Some(near), Some(before)) => near.between(before, &last, is_in),
@@ -235,17 +240,25 @@ impl Keys {
             };
             let found = if let Some(leaves) = leaves {
                 let between = between(&|label| names(&leaves, label));
-                Found::Taken(twig, self.spare.spool.keep(leaves), between)
+                let leaves = self.spare.spool().leaves(&twig, leaves);
+                Found::Taken(twig, leaves, between)
             } else if near.as_ref().is_some_and(|near| near.holds(&twig)) {
                 let between = between(&|label| label >= twig.first());
                 Found::Own(twig, between)
             } else {
-                self.want(way, twig, own);
+                let found = self.seek(on, twig, own);
+                is_whole &= found.is_some();
+                all.extend(found.into_iter().flatten());
                 before = None;
                 continue;
             };
-            let _new = self.found.insert(way, found);
+            all.push((on, found));
             before = Some(last);
+        }
+        if is_whole {
+            self.note(way, all);
+        } else {
+            self.found.extend(all);
         }
         true
     }
@@ -273,28 +286,13 @@ impl Keys {
         (self.by, loads.collect())
     }
 
-    /// The chunks that it took before which are of the state of `manifest`, by
-    /// index: the others go.
-    fn chunks(&mut self, manifest: &Manifest) -> BTreeMap<u32, Chunk> {
-        let mut spare = mem::take(&mut self.spare.chunks);
-        let names = (0_u32..).zip(manifest.names());
-        names
-            .filter_map(|(index, name)| Some((index, spare.remove(&name)?)))
-            .collect()
-    }
-
-    /// Has the chunk `bytes` wait where the keys do.
-    fn keep(&mut self, bytes: Vec<u8>) -> Chunk {
-        self.spare.spool.keep(bytes)
-    }
-
     /// What it took.
     fn into_spare(mut self) -> Spare {
-        let taken = self.found.into_values().filter_map(|found| match found {
-            Found::Taken(twig, leaves, _) => Some((twig.first().to_vec(), (twig, leaves))),
-            Found::Own(..) => None,
-        });
-        self.spare.held.extend(taken);
+        for found in self.found.into_values() {
+            if let Found::Taken(twig, leaves, _) = found {
+                self.spare.put(twig, leaves);
+            }
+        }
         self.spare
     }
 }
@@ -319,10 +317,8 @@ fn pieces(portions: Vec<Portion>) -> Option<Vec<(Twig, Option<StateLeaves>)>> {
         match portion {
             Portion::Twig(twig) => pieces.push((twig, None)),
             Portion::Leaves(leaves) => {
-                for run in cut(&leaves, |(label, _)| label, |run| run.len() <= RUN) {
-                    let twig = Twig::over(run, Fielded::named)?;
-                    pieces.push((twig, Some(run.to_vec())));
-                }
+                let twig = Twig::over(&leaves, Fielded::named)?;
+                pieces.push((twig, Some(leaves)));
             }
         }
     }
@@ -394,7 +390,7 @@ impl<C> Catchup<C> {
         let chunks = (0..)
             .zip(names)
             .filter_map(|(index, name)| Some((name, chunks.remove(&index)?)));
-        spare.chunks.extend(chunks);
+        spare.add(chunks);
         spare
     }
 
@@ -506,7 +502,7 @@ impl<C> Catchup<C> {
             if Twig::root(&[]) != Some(manifest.keys()) {
                 self.keys.start(manifest.keys());
             }
-            self.chunks = self.keys.chunks(&manifest);
+            self.chunks = self.keys.spare.chunks(&manifest);
             self.manifest = Some(manifest);
         }
         named
@@ -524,17 +520,17 @@ impl<C> Catchup<C> {
     /// Takes in `bytes`, if they are chunk `index` of the state at
     /// `height`, and says whether they were.
     pub(crate) fn chunk(&mut self, height: Height, index: u32, bytes: Vec<u8>) -> bool {
-        let named = height == self.height()
-            && self
-                .manifest
-                .as_ref()
-                .is_some_and(|manifest| manifest.holds(index, &bytes));
-        if named {
+        let manifest = self.manifest.as_ref();
+        let manifest = manifest.filter(|_| height == self.height());
+        let manifest = manifest.filter(|manifest| manifest.holds(index, &bytes));
+        let at = usize::try_from(index).unwrap_or(usize::MAX);
+        let name = manifest.and_then(|manifest| manifest.names().nth(at));
+        if let Some(name) = name {
             self.came(&Lacked::Chunk(index));
-            let chunk = self.keys.keep(bytes);
+            let chunk = self.keys.spare.spool().chunk(name, bytes);
             drop(self.chunks.insert(index, chunk));
         }
-        named
+        name.is_some()
     }
 
     /// Takes in `portions`, if they make the subtree `way` leads to over the
@@ -724,7 +720,7 @@ mod tests {
         grow(&mut graph, 1);
         let (later, second) = beside(&[b"new", b"both"], &graph);
         let dir = tempfile::tempdir().unwrap();
-        let spare = Spare::new(Spool::new(dir.path().to_path_buf()));
+        let spare = Spare::new(Spool::new(dir.path().join("taking")));
         let named = |height, manifest: &Manifest| Milestone::new(height, manifest.root());
         let mut taking = Catchup::new("first", named(nine, &first), spare);
         assert!(taking.manifest(nine, first.clone()));
@@ -957,13 +953,13 @@ mod tests {
             assert!(catchup.portions((HEIGHT, way.clone()), whole_of(run.to_vec()), &none));
         }
         let spare = catchup.into_spare();
-        assert_eq!(spare.held.len(), 2);
+        assert_eq!(spare.len(), 2);
         before[15].1 = wrote(2);
         let (now, there) = cut(&before, 8);
         let mut again = taking(&before, spare);
         assert!(again.portions((HEIGHT, Path::TOP), by_hash(&now), &none));
         assert_eq!(ways(&mut again), [there[1].clone()], "what changed");
-        assert_eq!(again.into_spare().held.len(), 2, "still at hand");
+        assert_eq!(again.into_spare().len(), 2, "still at hand");
     }
 
     /// A replica's own keys.

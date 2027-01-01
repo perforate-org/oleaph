@@ -1,12 +1,9 @@
 //! A state taken from the others, which may be larger than a member's
 //! memory: the keys it took wait in a file until all of it is there.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io;
 use std::mem;
-use std::path::PathBuf;
-use std::sync::Arc;
 
 use oleaph_codec::DecodeError;
 use oleaph_crypto::merkle::{Digest, Twig};
@@ -18,16 +15,19 @@ use oleaph_shard::FieldedShard;
 use oleaph_storage::{
     Fielded, Footprint, Gathered, Gathering, Mend, Mending, PagedError, StateLeaves, Version,
 };
-use oleaph_wal::disk::Scratch;
 
 use crate::checkpoint::{Framed, Manifest};
 use crate::rejection::Fault;
 use crate::replica::certified::{Between, Near, StateTree, Touched};
-use crate::replica::pieces::{read_leaves, write_leaves};
+use crate::replica::states::Grown;
 #[cfg(test)]
 use crate::replica::states::leaves;
-use crate::replica::states::{Grown, undecodable};
 use crate::view::Height;
+
+use self::spool::Waits as _;
+pub(crate) use self::spool::{Spool, Spooled, Waited};
+
+mod spool;
 
 /// About how many bytes a key in memory takes beside what
 /// [`Footprint`] counts: its leaf in the tree, a
@@ -110,133 +110,6 @@ impl Owns for super::Ledger {
     }
 }
 
-/// Where the keys that a member took wait: the first in memory, and the rest
-/// in a file that goes with the last of them.
-#[derive(Debug, Default)]
-pub(crate) struct Spool {
-    /// Where the file is to be: without it, all of them stay in memory.
-    dir: Option<PathBuf>,
-    /// How many bytes may wait in memory yet.
-    room: usize,
-    file: Option<Arc<Scratch>>,
-}
-
-/// What waits in a [`Spool`].
-#[derive(Debug, Clone)]
-pub(crate) enum Spooled<T = StateLeaves> {
-    Here(T),
-    /// In the file, so many bytes from there on.
-    There(Arc<Scratch>, u64, usize),
-}
-
-/// What can wait in a file.
-pub(crate) trait Waits: Clone {
-    /// How many bytes it takes in memory.
-    fn weigh(&self) -> usize;
-
-    /// The bytes to write.
-    ///
-    /// # Errors
-    ///
-    /// When it has too many parts.
-    fn bytes(&self) -> io::Result<Cow<'_, [u8]>>;
-
-    /// What was written as `bytes`.
-    ///
-    /// # Errors
-    ///
-    /// When they are none.
-    fn of(bytes: Vec<u8>) -> io::Result<Self>;
-}
-
-impl Waits for StateLeaves {
-    fn weigh(&self) -> usize {
-        let sizes = self.iter();
-        sizes
-            .map(|(label, content)| label.len().saturating_add(content.len()))
-            .sum()
-    }
-
-    fn bytes(&self) -> io::Result<Cow<'_, [u8]>> {
-        let mut bytes = Vec::new();
-        write_leaves(self, &mut bytes)?;
-        Ok(Cow::Owned(bytes))
-    }
-
-    fn of(bytes: Vec<u8>) -> io::Result<Self> {
-        read_leaves(&bytes).map_err(undecodable)
-    }
-}
-
-/// A chunk.
-impl Waits for Vec<u8> {
-    fn weigh(&self) -> usize {
-        self.len()
-    }
-
-    fn bytes(&self) -> io::Result<Cow<'_, [u8]>> {
-        Ok(Cow::Borrowed(self))
-    }
-
-    fn of(bytes: Vec<u8>) -> io::Result<Self> {
-        Ok(bytes)
-    }
-}
-
-impl Spool {
-    /// How many bytes wait in memory.
-    const ROOM: usize = 16 << 20;
-
-    /// One whose file is in the directory `dir`.
-    pub(crate) const fn new(dir: PathBuf) -> Self {
-        Self {
-            dir: Some(dir),
-            room: Self::ROOM,
-            file: None,
-        }
-    }
-
-    /// Has `it` wait: in memory too when the file cannot be written.
-    pub(crate) fn keep<T: Waits>(&mut self, it: T) -> Spooled<T> {
-        let room = self.room.checked_sub(it.weigh());
-        if let (Some(room), Some(_)) = (room, &self.dir) {
-            self.room = room;
-            return Spooled::Here(it);
-        }
-        let written = self.write(&it).ok().flatten();
-        written.unwrap_or(Spooled::Here(it))
-    }
-
-    /// Writes `it` at the end of the file, if it may have one.
-    fn write<T: Waits>(&mut self, it: &T) -> io::Result<Option<Spooled<T>>> {
-        let Some(dir) = &self.dir else {
-            return Ok(None);
-        };
-        let file = match &self.file {
-            Some(file) => Arc::clone(file),
-            None => Arc::new(Scratch::within(dir)?),
-        };
-        let bytes = it.bytes()?;
-        let at = file.add(&bytes)?;
-        self.file = Some(Arc::clone(&file));
-        Ok(Some(Spooled::There(file, at, bytes.len())))
-    }
-}
-
-impl<T: Waits> Spooled<T> {
-    /// What waits.
-    ///
-    /// # Errors
-    ///
-    /// When the file cannot be read.
-    pub(crate) fn read(&self) -> io::Result<T> {
-        match self {
-            Self::Here(it) => Ok(it.clone()),
-            Self::There(file, at, len) => T::of(file.read(*at, *len)?),
-        }
-    }
-}
-
 /// Some keys of a state taken from the others.
 #[derive(Debug, Clone)]
 pub(crate) enum Load {
@@ -254,7 +127,8 @@ impl Load {
     /// The leaves `leaves`, to wait in `spool`: `None` when they are none.
     pub(crate) fn taken(leaves: StateLeaves, spool: &mut Spool) -> Option<Self> {
         let twig = Twig::over(&leaves, Fielded::named)?;
-        Some(Self::Taken(twig, spool.keep(leaves)))
+        let leaves = spool.leaves(&twig, leaves);
+        Some(Self::Taken(twig, leaves))
     }
 
     /// The subtree of the keys.
@@ -268,8 +142,7 @@ impl Load {
     fn weight(&self) -> usize {
         match self {
             Self::Own(_) => 0,
-            Self::Taken(_, Spooled::Here(leaves)) => leaves.weigh(),
-            Self::Taken(_, Spooled::There(_, _, len)) => *len,
+            Self::Taken(_, leaves) => leaves.weigh(),
         }
     }
 
@@ -679,7 +552,6 @@ mod tests {
 
     use super::{
         Between, Haul, Height, Load, Owns, Relief, Spool, Spooled, StateTree, Stretch, Taking,
-        Waits,
     };
 
     /// The keys `keys`, each holding `len` bytes.
@@ -701,12 +573,9 @@ mod tests {
 
     #[test]
     fn keys_are_taken_in_stretches_of_some_bytes_or_some_subtrees() {
-        // Six of a MiB and a little each, some in a file, then those it has.
+        // Six of a MiB and a little each, in a file, then those it has.
         let dir = tempfile::tempdir().unwrap();
-        let mut spool = Spool {
-            room: 3 << 20,
-            ..Spool::new(dir.path().to_path_buf())
-        };
+        let mut spool = Spool::new(dir.path().join("waits"));
         let large = (0..6).map(|key| Load::taken(held(key..key + 1, 1 << 20), &mut spool));
         let mut loads: Vec<_> = large.map(Option::unwrap).collect();
         loads.extend((6..1500).map(|key| Load::Own(twig(key))));
@@ -848,50 +717,5 @@ mod tests {
         tree.write(&mending.written(), mending.fields()).unwrap();
         let all = Twig::over(&held(0..70, 1 << 20), Fielded::named).unwrap();
         assert_eq!(tree.whole(), Some(all.hash()));
-    }
-
-    fn leaves(content: u8) -> StateLeaves {
-        vec![(vec![content], vec![content; 60]), (vec![200], Vec::new())]
-    }
-
-    /// Has five of what `make` makes wait, where there is room for two.
-    fn wait<T: Waits + PartialEq + std::fmt::Debug>(make: impl Fn(u8) -> T) {
-        let dir = tempfile::tempdir().unwrap();
-        let first = Spool::new(dir.path().to_path_buf()).keep(leaves(0));
-        assert!(matches!(first, Spooled::Here(_)), "there is room at first");
-        let mut spool = Spool {
-            room: 2 * 62,
-            ..Spool::new(dir.path().to_path_buf())
-        };
-        let kept: Vec<_> = (0..5).map(|at| spool.keep(make(at))).collect();
-        let is_here = |one: &Spooled<T>| matches!(one, Spooled::Here(_));
-        let here: Vec<_> = kept.iter().map(is_here).collect();
-        assert_eq!(here, [true, true, false, false, false]);
-        drop(spool);
-        // In any order, and again.
-        for at in [4_u8, 0, 2, 3, 2] {
-            assert_eq!(kept[usize::from(at)].read().unwrap(), make(at));
-        }
-        assert_eq!(dir.path().read_dir().unwrap().count(), 0, "it has no name");
-    }
-
-    #[test]
-    fn what_has_no_room_in_memory_waits_in_a_file() {
-        wait(leaves);
-        wait(|at| vec![at; 62]);
-    }
-
-    #[test]
-    fn without_a_file_all_wait_in_memory() {
-        let gone = tempfile::tempdir().unwrap().path().join("gone");
-        let nowhere = Spool {
-            room: 0,
-            ..Spool::new(gone)
-        };
-        for mut spool in [Spool::default(), nowhere] {
-            let kept = spool.keep(leaves(1));
-            assert!(matches!(&kept, Spooled::Here(_)));
-            assert_eq!(kept.read().unwrap(), leaves(1));
-        }
     }
 }

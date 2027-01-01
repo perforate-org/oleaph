@@ -126,6 +126,17 @@ impl Apart {
         Ok(Self::new(file))
     }
 
+    /// The file at `path`, made if there is none.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be opened or made.
+    pub(crate) fn make(path: &Path) -> io::Result<Self> {
+        let mut options = OpenOptions::new();
+        let options = options.read(true).write(true).create(true).truncate(false);
+        options.open(path).map(Self::new)
+    }
+
     /// What it holds.
     ///
     /// # Errors

@@ -18,12 +18,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 
-use self::catchup::{Catchup, Spare};
+use self::catchup::Catchup;
+use self::spare::Spare;
 use super::Message;
 use crate::checkpoint::{ChunkHash, Height, Manifest, Milestone, Succession};
 use crate::committee::Vouchers;
@@ -32,6 +33,7 @@ use crate::replica::{Haul, Outline, Owns, Spool, Summary};
 use crate::view::Epoch;
 
 mod catchup;
+mod spare;
 
 /// A quorum's word for a ledger, with what that ledger says of the
 /// shard: together they show which state the shard kept last before it.
@@ -97,6 +99,13 @@ impl Stated {
 /// How many ledgers a member remembers the outlines of at most while it
 /// waits for the committee's word for one: the oldest go first.
 const SAID: usize = 1024;
+
+/// The file in which what a member takes of a state waits.
+const TAKING: &str = "taking";
+
+/// How many states a member that stopped as it took one settles on before it
+/// forgets what it took: it may come to some with the blocks it had.
+const FEW: u32 = 8;
 
 /// A committee on whose word a member takes a state: its own, or that of
 /// a later epoch.
@@ -181,16 +190,19 @@ pub(in crate::dag) struct Transfer {
     /// The state it takes from the others, with the committee that
     /// named it.
     taking: Option<Catchup<Named>>,
-    /// Where what it takes waits until all of it is there: in memory if
-    /// nowhere else.
-    dir: Option<PathBuf>,
+    /// The file in which what it takes waits until all of it is there: in
+    /// memory if there is none.
+    waits: Option<PathBuf>,
+    /// How many states the member settled on since it began to take one.
+    settled: u32,
 }
 
 impl Transfer {
-    /// One that has the states it takes wait in the directory `dir`.
-    pub(in crate::dag) fn new(dir: PathBuf) -> Self {
+    /// One that has what it takes of states wait in a file in the directory
+    /// `dir`: what it took before it stopped is there.
+    pub(in crate::dag) fn new(dir: &Path) -> Self {
         Self {
-            dir: Some(dir),
+            waits: Some(dir.join(TAKING)),
             ..Self::default()
         }
     }
@@ -198,7 +210,7 @@ impl Transfer {
     /// The same, as it was before it heard anything.
     pub(in crate::dag) fn afresh(&mut self) -> Self {
         Self {
-            dir: self.dir.take(),
+            waits: self.waits.take(),
             ..Self::default()
         }
     }
@@ -264,9 +276,10 @@ impl Transfer {
 
     /// Takes `state` from now on, which `named` names, and no other.
     fn begin(&mut self, named: Named, state: Milestone) {
+        self.settled = 0;
         let spare = self.taking.take().map(Catchup::into_spare);
         let spare = spare.unwrap_or_else(|| {
-            let spool = self.dir.clone().map(Spool::new);
+            let spool = self.waits.clone().map(Spool::new);
             Spare::new(spool.unwrap_or_default())
         });
         self.taking = Some(Catchup::new(named, state, spare));
@@ -407,6 +420,23 @@ impl Transfer {
         }
     }
 
+    /// Notes that the member settled on a state: once its own blocks brought it
+    /// to a few, it has no use for what it took of another.
+    pub(in crate::dag) fn settled(&mut self) {
+        self.settled = self.settled.saturating_add(1);
+        if self.settled == FEW {
+            self.clear();
+        }
+    }
+
+    /// Forgets what it took, unless it takes more.
+    pub(in crate::dag) fn clear(&self) {
+        let waits = self.waits.clone().filter(|_| self.taking.is_none());
+        if let Some(path) = waits {
+            Spool::new(path).clear();
+        }
+    }
+
     /// What to ask for again of the state it takes, a beat after it
     /// asked: its ledger has the keys that `own_keys` says.
     pub(in crate::dag) fn beat(&mut self, own_keys: &impl Owns) -> Vec<(NodeId, Message)> {
@@ -440,7 +470,7 @@ mod tests {
     use oleaph_consensus::NodeId;
 
     use super::Spare;
-    use super::{Catchup, Named, Namer, SAID, Transfer};
+    use super::{Catchup, Named, Namer, Path, SAID, TAKING, Transfer};
     use crate::checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone};
     use crate::dag::{Applied, Certificate, Message, Stated};
     use crate::fixture::Tick;
@@ -473,11 +503,11 @@ mod tests {
 
     #[test]
     fn one_that_hears_afresh_has_states_wait_where_they_did() {
-        let mut transfer = Transfer::new("waiting".into());
+        let mut transfer = Transfer::new("waiting".as_ref());
         let (applied, outline) = said(1).remove(0);
         transfer.applied(applied.height(), outline);
         let again = transfer.afresh();
-        assert_eq!(again.dir.as_deref(), Some("waiting".as_ref()));
+        assert_eq!(again.waits, Some(Path::new("waiting").join(TAKING)));
         assert!(again.said.is_empty(), "nothing yet");
     }
 

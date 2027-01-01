@@ -1169,6 +1169,14 @@ impl Member {
         let Some(taken) = taken else {
             return Ok(());
         };
+        let moved = self.move_on(&taken, now, done);
+        // It has it, or that may be to blame: it takes it anew.
+        self.transfer.clear();
+        moved
+    }
+
+    /// Moves on to the state `taken`, as [`Self::take`].
+    fn move_on(&mut self, taken: &Taken, now: Time, done: &mut Done) -> oleaph_wal::Result<()> {
         let (state, haul) = (taken.state(), taken.haul());
         // A state that is not what the committee's word names, or no
         // further than its own: it goes on with its blocks.
@@ -1176,9 +1184,9 @@ impl Member {
             return Ok(());
         };
         if taken.epoch() != self.epoch() {
-            return self.cross(&taken, base, done);
+            return self.cross(taken, base, done);
         }
-        if !self.leap(&taken)? {
+        if !self.leap(taken)? {
             return Ok(());
         }
         let consents = Consents::kept(haul.framed());
@@ -1206,6 +1214,7 @@ impl Member {
     /// lags, and to the record of the shard.
     fn lend(&mut self, offered: Option<Offered>) {
         self.lending.settle(offered, self.now);
+        self.transfer.settled();
         if let Some((trail, whole)) = self.trail.as_mut().zip(self.lending.whole()) {
             trail.settle(whole.height());
         }
