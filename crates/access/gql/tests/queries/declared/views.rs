@@ -191,7 +191,7 @@ fn a_view_shares_its_name_with_nothing() {
     );
     asked.sql_fails("CREATE SEQUENCE grown", "there is a view called grown");
     asked.sql_fails("DROP TABLE grown", "");
-    asked.sql_fails("DROP VIEW team", "there is no view called team");
+    asked.sql_fails("DROP VIEW team", "\"team\" is not a view");
 }
 
 #[test]
@@ -415,7 +415,7 @@ fn only_what_a_query_fills_is_a_materialized_view() {
         "there is no table called nope",
     );
     asked.does("DROP MATERIALIZED VIEW IF EXISTS nope");
-    asked.sql_fails("DROP VIEW \"to`tal\"", "no view called to`tal");
+    asked.sql_fails("DROP VIEW \"to`tal\"", "\"to`tal\" is not a view");
     asked.sql_fails(
         "DROP MATERIALIZED VIEW \"to`tal\"",
         "the view seen needs that",

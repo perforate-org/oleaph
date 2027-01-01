@@ -352,7 +352,7 @@ impl Column {
     }
 
     /// Whether its rows get the numbers of `sequence`, which is not its own.
-    pub(super) fn counts_by(&self, sequence: Sequence) -> bool {
+    pub(crate) fn counts_by(&self, sequence: Sequence) -> bool {
         matches!(self.preset, Some(Preset::Next(of)) if of == sequence)
     }
 

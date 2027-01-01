@@ -1,6 +1,8 @@
 //! What answers the questions that a program follows, and keeps the answers.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::thread::available_parallelism;
 
 use futures_util::FutureExt as _;
 use oleaph_client::{Shards, Snapshot};
@@ -154,7 +156,8 @@ impl Kept {
             client: Arc::clone(client),
             names,
         };
-        let keeper = Keeper::new(Arc::clone(client), reader);
+        let cores = available_parallelism().unwrap_or(NonZeroUsize::MIN);
+        let keeper = Keeper::new(Arc::clone(client), reader, cores);
         let keeper = Arc::new(keeper.map_err(|error| Failure::new(Code::Io, &error))?);
         let heard = Arc::clone(&keeper);
         let listening = tokio::spawn(async move { heard.listen().await }).abort_handle();

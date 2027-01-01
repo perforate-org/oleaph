@@ -2,6 +2,7 @@
 //! answer knows of them.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -129,7 +130,7 @@ impl Source<Known> for Comparing {
 
 #[test]
 fn a_question_knows_of_the_shards_what_its_keeper_does() {
-    let keeper = Arc::new(Keeper::new(Known::default(), Comparing).unwrap());
+    let keeper = Arc::new(Keeper::new(Known::default(), Comparing, NonZeroUsize::MIN).unwrap());
     let mut session = Session::new(keeper);
     session.follow("a", ());
     let news = session.next().now_or_never();

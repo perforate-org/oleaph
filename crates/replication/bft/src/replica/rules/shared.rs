@@ -577,7 +577,7 @@ mod tests {
     use crate::order::SignedIngress;
     use crate::rejection::Undone;
     use crate::replica::rules::fixture::{apply, proving, side, vouched};
-    use crate::replica::{Grounds, Ledger, Rehearsing, Rules as _, Settled};
+    use crate::replica::{Grounds, Ledger, Rehearsing, Rules as _, Settled, Tries};
     use crate::view::Time;
 
     /// The rules of a shard whose errands shard 2 gives.
@@ -916,12 +916,17 @@ mod tests {
             let block = Tick::at(Time::new(second * SECOND), writes.collect());
             let copy = Rehearsing::of(&ledger).unwrap();
             let dockets: Vec<Docket> = block.commands().map(Docket::from).collect();
-            let ran = copy.run(block.time(), &dockets, &vouchers());
+            let ran = copy.run(
+                (block.time(), dockets.iter().collect()),
+                &vouchers(),
+                (Tries::default(), None),
+            );
             let mut other = ledger.clone();
             let mut watching = ledger.clone().watching(Time::new(u64::MAX));
             let settled = ledger.apply(&block, &vouchers());
             assert_eq!(watching.apply(&block, &vouchers()), settled, "one by one");
-            let foretold = ran.unwrap().adopted_by(&mut other);
+            let (ran, _none) = ran.unwrap();
+            let foretold = ran.adopted_by(&mut other);
             assert_eq!(foretold.as_ref(), Some(&settled), "as a copy of it says");
             other.name().unwrap();
             assert!(other == ledger, "a copy counts the same");
