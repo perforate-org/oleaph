@@ -87,7 +87,8 @@ pub async fn fill_edges<G: Graph>(
     let doubted = edges.iter().map(owner).filter(|edge| !keeps(edge));
     let doubted = doubted.map(Edge::ends).collect();
     let there = facts.between(graph, &doubted).await?;
-    let there: BTreeSet<_> = there.into_values().flatten().collect();
+    let (there, _lease) = there.all();
+    let there: BTreeSet<_> = there.collect();
     let reckoner = Reckoner::default();
     let mut entered = Vec::new();
     for edge in edges {
@@ -123,6 +124,6 @@ pub async fn numbered_edges<G: Graph>(
     let edges = Facts::default()
         .edges(graph, &vertices, Along::Out, &taken)
         .await?;
-    let numbered = edges.into_values().flatten().filter_map(Edge::told);
-    Ok(numbered.collect())
+    let (edges, _lease) = edges.all();
+    Ok(edges.filter_map(Edge::told).collect())
 }

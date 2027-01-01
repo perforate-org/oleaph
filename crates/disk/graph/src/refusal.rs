@@ -4,7 +4,7 @@
 //! refusal = 1 unheld u32(vgp) | 2 held u32(vgp) | 3 reserved-label
 //!         | 4 ghost u64(vertex) | 5 failed u32(vgp) failure | 6 absent
 //!         | 7 reserved-property | 8 scattered u64(vertex)
-//!         | 9 crowded u64(vertex) | 10 present
+//!         | 9 crowded u64(vertex) | 10 present | 11 too-much
 //! failure = 1 full | 2 missing | 3 damaged | 4 refused | 5 mistyped
 //! ```
 
@@ -22,6 +22,7 @@ const RESERVED_PROPERTY: u8 = 7;
 const SCATTERED: u8 = 8;
 const CROWDED: u8 = 9;
 const ONE_EDGE: u8 = 10;
+const TOO_MUCH: u8 = 11;
 
 const FULL: u8 = 1;
 const MISSING: u8 = 2;
@@ -69,6 +70,9 @@ pub enum Refusal {
     /// See [`Error::Crowded`](crate::Error::Crowded).
     #[error("{0} has too many edges to be removed at once")]
     Crowded(GlobalVertexId),
+    /// The edges that are asked for take more memory than is read at once.
+    #[error("the edges are too many to be read at once")]
+    TooMuch,
 }
 
 /// What kind of refusal a partition's graph gave.
@@ -139,6 +143,7 @@ impl Refusal {
             Self::ReservedProperty => out.push(RESERVED_PROPERTY),
             Self::Absent => out.push(NO_EDGE),
             Self::Present => out.push(ONE_EDGE),
+            Self::TooMuch => out.push(TOO_MUCH),
             Self::Ghost(vertex) => put_vertex(out, GHOST, vertex),
             Self::Scattered(vertex) => put_vertex(out, SCATTERED, vertex),
             Self::Crowded(vertex) => put_vertex(out, CROWDED, vertex),
@@ -168,6 +173,7 @@ impl Refusal {
             RESERVED_PROPERTY => Self::ReservedProperty,
             NO_EDGE => Self::Absent,
             ONE_EDGE => Self::Present,
+            TOO_MUCH => Self::TooMuch,
             GHOST => Self::Ghost(GlobalVertexId::decode(reader)?),
             SCATTERED => Self::Scattered(GlobalVertexId::decode(reader)?),
             CROWDED => Self::Crowded(GlobalVertexId::decode(reader)?),

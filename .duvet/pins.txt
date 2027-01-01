@@ -133,6 +133,7 @@ b3d6922106565b9e crates/access/gql/tests/queries/declared/views.rs a_view_may_ta
 d5a889c77b14c3c5 crates/access/gql/tests/queries/declared/views.rs a_view_that_looks_for_one_value_goes_by_the_index
 d7d8a3e9b11ad12f crates/access/gql/tests/queries/declared/views.rs what_a_view_reads_stays_as_long_as_it_does
 aa984edb96fa8d34 crates/access/gql/tests/queries/edits.rs a_value_that_has_no_place_in_an_index_is_not_kept
+2fcf731cee1ae189 crates/access/gql/tests/queries/graph/crowded.rs edges_that_are_read_count
 84ef14e546a57226 crates/access/gql/tests/queries/lookups.rs edges_of_a_value_are_found_in_their_index_with_both_ends
 3c079b4e94ee0389 crates/access/gql/tests/queries/lookups/beside.rs a_few_edges_of_a_node_are_read_and_no_others
 67f9a7a77402c80a crates/access/gql/tests/queries/made_up/parted.rs a_search_chooses_among_whole_paths_of_several_parts
@@ -268,6 +269,7 @@ f6ca66eb599bca30 crates/crypto/jobs/src/publisher/text.rs a_machine_is_a_line
 7894f0884af00268 crates/crypto/jobs/tests/machines.rs a_machine_has_the_rights_it_was_given
 9023d47d93b2b740 crates/crypto/jobs/tests/machines.rs a_machine_says_what_it_built_and_what_for
 fc57afa72cdb200a crates/disk/filecoin/src/shelf/tests.rs without_a_key_files_are_only_read
+21d55d976b76eac0 crates/disk/graph/src/partitions/reads.rs no_more_edges_are_read_at_once_than_there_is_memory_for
 5198c9c147ee2bcd crates/disk/logs/src/entry.rs what_went_well_and_said_nothing_is_quiet
 a633000ba5a54348 crates/disk/logs/src/files.rs the_oldest_goes_when_the_disk_is_short_but_not_what_was_just_logged
 3ac6a9697c6ba20c crates/disk/logs/src/limits.rs a_space_that_shares_a_shard_has_a_part_of_that

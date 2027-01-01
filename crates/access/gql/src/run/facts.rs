@@ -6,6 +6,7 @@ mod beside;
 pub(crate) mod changed;
 pub(crate) mod claims;
 pub(crate) mod deeds;
+pub(crate) mod edges;
 pub(crate) mod gathered;
 pub(crate) mod glimpse;
 pub(crate) mod held;
@@ -17,22 +18,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::sync::Arc;
 
-use futures_util::future::try_join;
-use lara_graph::{Direction, EdgeLabel, NodeLabel};
+use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::ast::{CmpOp, Expr as Said};
 use leaph_gql::postgres::CatalogFunction;
 use oleaph_data::{PropertyId, Record};
-use oleaph_graph::{
-    Bounds, Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident,
-    Neighbors, PropertiesOf,
-};
+use oleaph_graph::{Bounds, Degree, EdgeValue, EdgesBetween, Ends, GlobalVertexId, PropertiesOf};
 
 use self::afar::Afar;
 use self::beside::Beside;
 use self::changed::{Changed, Changes, Keeping, is_new};
 use self::claims::{Claimed, Claims, Holding};
 use self::deeds::{Deed, Deeds};
+use self::edges::{Edges, EdgesBy, carrying, is_taken, neighbors, sides, ways};
 use self::glimpse::Glimpsed;
 use self::held::{Properties, Read, Want};
 use self::part::Part;
@@ -46,7 +44,7 @@ use crate::catalog::index::entry::{Holder, Place, Seen};
 use crate::catalog::index::part::Reckons;
 use crate::catalog::index::readable::Readable;
 use crate::catalog::index::{Carriers, IndexId, Indexes, Sharing};
-use crate::catalog::layout::{Bond, Layouts, Numbered};
+use crate::catalog::layout::{Layouts, Numbered};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::Form;
 use crate::catalog::system::{Lore, Untold, names};
@@ -1130,35 +1128,29 @@ impl Facts {
             .copied()
             .filter(|vertex| !is_new(*vertex))
             .collect();
-        let mut edges = read(graph, &old, ways, taken).await?;
-        for found in edges.values_mut() {
-            found.retain(|edge| !self.changed.is_unlinked(*edge));
-        }
-        for vertex in vertices {
-            let linked = self.changed.linked(*vertex);
-            let linked = linked.filter(|edge| is_taken(*edge, *vertex, ways, taken));
-            edges.entry(*vertex).or_default().extend(linked);
-        }
-        Ok(edges)
+        let edges = edges::read((graph, self.lease()), &old, ways, taken).await?;
+        let stays = |edge| !self.changed.is_unlinked(edge);
+        let linked = |vertex: &GlobalVertexId| {
+            let (linked, vertex) = (self.changed.linked(*vertex), *vertex);
+            linked.filter(move |edge| is_taken(*edge, vertex, ways, taken))
+        };
+        Ok(edges.change(stays, vertices, linked)?)
     }
 
     /// The edges without properties that `hop` takes from each of `vertices`,
     /// of a graph that nothing changes.
     pub(super) async fn bare_edges<G: Graph>(
+        &self,
         graph: &G,
         vertices: &BTreeSet<GlobalVertexId>,
         hop: &Hop,
     ) -> Result<Edges, Broken<G::Error>> {
         let Taken::Of(label) = hop.taken else {
-            return Ok(Edges::new());
+            return Ok(Edges::none(self.lease()));
         };
-        // One way after the other, as a graph reads many vertices one way
-        // faster together.
-        let sides = ways(hop.along).iter().flat_map(|way| {
-            let vertices = vertices.iter();
-            vertices.map(move |vertex| (*vertex, *way, label))
-        });
-        Ok(told_apart(&bare(graph, sides.collect()).await?))
+        let vertices: Vec<_> = vertices.iter().copied().collect();
+        let sides = (ways(hop.along), label);
+        edges::plain((graph, self.lease()), &vertices, sides).await
     }
 
     /// How many edges a hop `along` takes, of those `taken`, if that is by
@@ -1196,22 +1188,18 @@ impl Facts {
         &self,
         graph: &G,
         all: &BTreeSet<Ends>,
-    ) -> Result<BTreeMap<Ends, Vec<Edge>>, Broken<G::Error>> {
+    ) -> Result<EdgesBy<Ends>, Broken<G::Error>> {
         let old = all
             .iter()
             .copied()
             .filter(|ends| !is_new(ends.from()) && !is_new(ends.to()));
-        let mut edges = between(graph, old).await?;
-        for found in edges.values_mut() {
-            found.retain(|edge| !self.changed.is_unlinked(*edge));
-        }
-        for ends in all {
-            let linked = self.changed.linked(ends.from());
-            let linked =
-                linked.filter(|edge| edge.to() == ends.to() && edge.label() == ends.label());
-            edges.entry(*ends).or_default().extend(linked);
-        }
-        Ok(edges)
+        let edges = edges::between((graph, self.lease()), old).await?;
+        let stays = |edge| !self.changed.is_unlinked(edge);
+        let linked = |ends: &Ends| {
+            let (linked, ends) = (self.changed.linked(ends.from()), *ends);
+            linked.filter(move |edge| edge.to() == ends.to() && edge.label() == ends.label())
+        };
+        Ok(edges.change(stays, all, linked)?)
     }
 
     /// What each of `edges` carries for the program that numbered its label.
@@ -1336,270 +1324,6 @@ fn of_one(record: &Record) -> usize {
     bytes.saturating_add(held::EACH)
 }
 
-/// One way to take an edge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Way {
-    Out,
-    In,
-    /// In, but for a loop: it is taken the other way already.
-    Back,
-}
-
-impl Way {
-    /// It, as the graph says it.
-    pub(super) const fn direction(self) -> Direction {
-        match self {
-            Self::Out => Direction::Outgoing,
-            Self::In | Self::Back => Direction::Incoming,
-        }
-    }
-
-    /// Whether it takes `edge` from `vertex`, or the other way does that it
-    /// goes with.
-    fn takes(self, edge: Edge, vertex: GlobalVertexId) -> bool {
-        match self {
-            Self::Out => edge.from() == vertex,
-            Self::In | Self::Back => edge.to() == vertex,
-        }
-    }
-
-    /// The edge it takes from `vertex` to `other`, of `label`.
-    fn edge(self, vertex: GlobalVertexId, label: EdgeLabel, other: GlobalVertexId) -> Option<Ends> {
-        match self {
-            Self::Out => Some(Ends::new(vertex, label, other)),
-            Self::In => Some(Ends::new(other, label, vertex)),
-            Self::Back => (other != vertex).then(|| Ends::new(other, label, vertex)),
-        }
-    }
-}
-
-/// The ways that a hop `along` takes edges.
-pub(super) const fn ways(along: Along) -> &'static [Way] {
-    match along {
-        Along::Out => &[Way::Out],
-        Along::In => &[Way::In],
-        Along::Either => &[Way::Out, Way::Back],
-        Along::Neither => &[],
-    }
-}
-
-/// The edges a hop takes from each vertex.
-pub(super) type Edges = BTreeMap<GlobalVertexId, Vec<Edge>>;
-
-/// Whether a hop takes `edge` from `vertex` in one of `ways`, if it takes
-/// those `taken`.
-fn is_taken(edge: Edge, vertex: GlobalVertexId, ways: &[Way], taken: &Taken) -> bool {
-    let fits = match taken {
-        Taken::Of(label) => edge.label() == *label,
-        Taken::Fitting(labels) => labels.fit_edge(edge.label()),
-        Taken::None => false,
-    };
-    fits && ways.iter().any(|way| way.takes(edge, vertex))
-}
-
-/// Edges, each with the vertex that a hop takes it from.
-type Hops = Vec<(GlobalVertexId, Edge)>;
-
-/// A vertex, and the edges of one number that a hop takes from it one way.
-type Side = (GlobalVertexId, Way, EdgeLabel);
-
-/// What to read for the edges that lead from `side`, or to it.
-const fn neighbors((vertex, way, label): &Side) -> Neighbors {
-    Neighbors::new(*vertex, *label, way.direction())
-}
-
-/// The edges of one `number` at each of `vertices` in `ways`: one way after the
-/// other, as a graph reads many vertices one way faster together.
-fn sides(vertices: &[GlobalVertexId], ways: &[Way], number: EdgeLabel) -> Vec<Side> {
-    let sides = ways
-        .iter()
-        .flat_map(|way| vertices.iter().map(move |vertex| (*vertex, *way, number)));
-    sides.collect()
-}
-
-/// The numbers of the edges of `label` that carry something.
-pub(super) fn carrying(label: EdgeLabel) -> impl Iterator<Item = EdgeLabel> {
-    let forms = [Form::Numbered, Form::Packed].into_iter();
-    forms.filter_map(move |form| form.label(label))
-}
-
-/// The edges of `graph` that a hop takes from each of `vertices` in `ways`,
-/// of those `taken`.
-async fn read<G: Graph>(
-    graph: &G,
-    vertices: &[GlobalVertexId],
-    ways: &[Way],
-    taken: &Taken,
-) -> Result<Edges, Broken<G::Error>> {
-    let (bare, with) = match taken {
-        Taken::None => (Hops::new(), Hops::new()),
-        Taken::Of(label) => {
-            let all = |number| sides(vertices, ways, number);
-            let with = carrying(*label).flat_map(all).collect();
-            try_join(bare(graph, all(*label)), numbered(graph, with)).await?
-        }
-        Taken::Fitting(_) => {
-            let (with, bare): (Hops, Hops) = incident(graph, vertices)
-                .await?
-                .into_iter()
-                .filter(|(vertex, edge)| is_taken(*edge, *vertex, ways, taken))
-                .partition(|(_, edge)| edge.told().is_some());
-            // The numbers of these are still to be read.
-            let sides = with.iter().flat_map(|(vertex, edge)| {
-                let by = ways.iter().filter(|way| way.takes(*edge, *vertex));
-                by.map(|way| (*vertex, *way, edge.ends().label()))
-            });
-            let sides: BTreeSet<Side> = sides.collect();
-            (bare, numbered(graph, sides.into_iter().collect()).await?)
-        }
-    };
-    let mut edges = told_apart(&bare);
-    for (vertex, edge) in with {
-        edges.entry(vertex).or_default().push(edge);
-    }
-    Ok(edges)
-}
-
-/// All the edges of each of `vertices` in `graph`: each the first of those
-/// alike, whatever it carries.
-async fn incident<G: Graph>(
-    graph: &G,
-    vertices: &[GlobalVertexId],
-) -> Result<Hops, Broken<G::Error>> {
-    let asks: Vec<_> = vertices
-        .iter()
-        .map(|vertex| Incident::new(*vertex, u32::MAX))
-        .collect();
-    let found = graph.read(&asks).await.map_err(Broken::Unread)?;
-    let mut edges = Hops::new();
-    for (vertex, all) in vertices.iter().zip(found) {
-        let all = all?.into_iter();
-        edges.extend(all.map(|ends| (*vertex, Edge::new(ends, 0))));
-    }
-    Ok(edges)
-}
-
-/// The edges of `graph` at `sides`, whose numbers are of edges that carry
-/// nothing: each the first of those alike.
-async fn bare<G: Graph>(graph: &G, sides: Vec<Side>) -> Result<Hops, Broken<G::Error>> {
-    let asks: Vec<_> = sides.iter().map(neighbors).collect();
-    let found = graph.read(&asks).await.map_err(Broken::Unread)?;
-    let mut edges = Hops::new();
-    for ((vertex, way, label), others) in sides.into_iter().zip(found) {
-        let ends = others?.into_iter();
-        let ends = ends.filter_map(|other| way.edge(vertex, label, other));
-        edges.extend(ends.map(|ends| (vertex, Edge::new(ends, 0))));
-    }
-    Ok(edges)
-}
-
-/// The edges of `graph` at `sides`, whose numbers are of edges with
-/// properties.
-async fn numbered<G: Graph>(graph: &G, sides: Vec<Side>) -> Result<Hops, Broken<G::Error>> {
-    let asks: Vec<_> = sides
-        .iter()
-        .map(|side| EdgesDirected::new(neighbors(side)))
-        .collect();
-    let found = graph.read(&asks).await.map_err(Broken::Unread)?;
-    let mut edges = Hops::new();
-    for ((vertex, way, label), others) in sides.into_iter().zip(found) {
-        for (other, carried) in others? {
-            let number = carried.and_then(|value| number(label, &value));
-            let number = number.ok_or(Broken::Unnumbered)?;
-            let ends = way.edge(vertex, label, other);
-            edges.extend(ends.map(|ends| (vertex, Edge::new(ends, number))));
-        }
-    }
-    Ok(edges)
-}
-
-/// The number that an edge under `label`, one of those with properties, carries
-/// as `value`.
-pub(crate) fn number(label: EdgeLabel, value: &EdgeValue) -> Option<u64> {
-    match Form::of(label)? {
-        Form::Bare => None,
-        Form::Numbered => value.read(),
-        Form::Packed => Bond::carried(value),
-    }
-}
-
-/// The edges of `graph` between each two that `all` say, by their label, as
-/// what they have for properties. None leave a vertex that is not there,
-/// which only an id may have named.
-async fn between<G: Graph>(
-    graph: &G,
-    all: impl Iterator<Item = Ends>,
-) -> Result<BTreeMap<Ends, Vec<Edge>>, Broken<G::Error>> {
-    let asked = all.flat_map(|ends| {
-        let given = Form::ALL.map(|form| form.label(ends.label()));
-        let of_program = Form::of(ends.label()).is_none().then_some(ends.label());
-        let labels = given.into_iter().chain([of_program]).flatten();
-        labels.map(move |label| (ends, Ends::new(ends.from(), label, ends.to())))
-    });
-    let asked: Vec<_> = asked.collect();
-    let asks: Vec<_> = asked
-        .iter()
-        .map(|(_, held)| EdgesBetween::new(*held))
-        .collect();
-    let found = graph.read(&asks).await.map_err(Broken::Unread)?;
-    let mut edges: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    for ((ends, held), carried) in asked.into_iter().zip(found) {
-        let carried = match carried {
-            Err(refusal) if refusal.is_no_vertex() => Vec::new(),
-            carried => carried?,
-        };
-        // Those without properties are told apart by their place, and so are
-        // those of a program, whatever they carry.
-        let number_of = |(nth, value): (u64, Option<EdgeValue>)| match value {
-            Some(value) if Form::of(held.label()).is_some() => number(held.label(), &value),
-            _ => (held == ends).then_some(nth),
-        };
-        let numbers = (0..).zip(carried).map(number_of);
-        let between = numbers.map(|number| Some(Edge::new(held, number?)));
-        let between: Option<Vec<_>> = between.collect();
-        let between = between.ok_or(Broken::Unnumbered)?;
-        edges.entry(ends).or_default().extend(between);
-    }
-    Ok(edges)
-}
-
-/// `found` by the vertex that each was taken from, and those alike told
-/// apart by their place among them. Those alike of one vertex come from one
-/// side of it, so one right after another of the same vertex.
-fn told_apart(found: &Hops) -> Edges {
-    let mut edges = Edges::new();
-    let mut sorted = Vec::new();
-    for side in found.chunk_by(|(one, _), (other, _)| one == other) {
-        let Some((vertex, _)) = side.first() else {
-            continue;
-        };
-        let firsts = side.iter().map(|(_, first)| *first);
-        let all: &mut Vec<_> = edges.entry(*vertex).or_default();
-        // Few vertices have any alike, and to sort is less than to count.
-        sorted.clear();
-        sorted.extend(firsts.clone());
-        sorted.sort_unstable();
-        sorted.dedup();
-        if sorted.len() == side.len() {
-            all.extend(firsts);
-        } else {
-            all.extend(numbered_alike(firsts));
-        }
-    }
-    edges
-}
-
-/// `edges`, each the first of those alike, by their place among those.
-fn numbered_alike(edges: impl Iterator<Item = Edge>) -> impl Iterator<Item = Edge> {
-    let mut alike = BTreeMap::new();
-    edges.map(move |first| {
-        let nth = alike.entry(first).or_insert(0_u64);
-        let edge = Edge::new(first.ends(), *nth);
-        *nth = nth.saturating_add(1);
-        edge
-    })
-}
-
 /// What is known of the graph, and who says what indexes have of it that is
 /// computed.
 struct Reckoned<'f> {
@@ -1666,7 +1390,7 @@ mod tests {
     use oleaph_data::{PropertyId, Record};
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
-    use super::{Edge, Edges, Facts, Fault, Glimpsed, Owner, Want, told_apart};
+    use super::{Edge, Facts, Fault, Glimpsed, Owner, Want};
     use oleaph_shares::Room;
 
     use crate::catalog::Catalog;
@@ -1679,19 +1403,6 @@ mod tests {
     use crate::catalog::table::alteration::tests::done;
     use crate::plan::Taken;
     use crate::plan::expr::Labels;
-
-    #[test]
-    fn edges_alike_are_told_apart_by_their_place_and_stay_in_order() {
-        let vertex = |number| GlobalVertexId::new(Vgp::new(3), NodeId::new(number));
-        let label = EdgeLabel::new(0x8000);
-        let edge = |from, to, nth| Edge::new(Ends::new(vertex(from), label, vertex(to)), nth);
-        let found = [(1, 9), (1, 8), (1, 9), (1, 9), (2, 9), (2, 7)];
-        let found = found.map(|(from, to)| (vertex(from), edge(from, to, 0)));
-        let alike = vec![edge(1, 9, 0), edge(1, 8, 0), edge(1, 9, 1), edge(1, 9, 2)];
-        let others = vec![edge(2, 9, 0), edge(2, 7, 0)];
-        let wanted = Edges::from([(vertex(1), alike), (vertex(2), others)]);
-        assert_eq!(told_apart(&found.to_vec()), wanted);
-    }
 
     #[test]
     fn only_edges_of_an_index_are_to_be_known_and_only_once() {

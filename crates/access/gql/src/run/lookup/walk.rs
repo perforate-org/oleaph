@@ -118,13 +118,13 @@ async fn onward<G: Graph>(
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let from = starts.iter().map(|(_, start)| *start).collect();
     let edges = facts.edges(graph, &from, hop.along, &hop.taken).await?;
-    let places = |start| edges.get(start).map_or(0, Vec::len);
+    let places = |start| edges.get(start).len();
     let led = starts.iter().map(|(row, start)| (*row, places(start)));
     let closed = Closed::of((graph, facts), hop, led).await?;
     let mut found = facts.gather();
     for (row, start) in starts {
         let ends = closed.from(row);
-        let edges = edges.get(&start).into_iter().flatten();
+        let edges = edges.get(&start).iter();
         let edges = edges.filter_map(|edge| Some((*edge, end(hop.along, start, *edge)?)));
         let edges = edges.filter(|(_, end)| ends.have(*end));
         found.add(edges.filter_map(|edge| landed(hop, row, edge)))?;
@@ -181,7 +181,7 @@ async fn across<G: Graph>(
     let edges = facts.between(graph, &asked).await?;
     let mut found = facts.gather();
     for (row, ends) in aims {
-        let edges = edges.get(&ends).into_iter().flatten();
+        let edges = edges.get(&ends).iter();
         found.add(edges.filter_map(|edge| {
             let end = end(hop.along, ends.from(), *edge)?;
             landed(hop, row, (*edge, end))

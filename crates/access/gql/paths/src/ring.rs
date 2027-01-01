@@ -74,6 +74,13 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Ring<V, E> {
         self.reached.len()
     }
 
+    /// How many edges it holds: those that these were reached by, and those that
+    /// lead back.
+    #[must_use]
+    pub const fn steps(&self) -> usize {
+        self.reached.steps().saturating_add(self.closing.len())
+    }
+
     /// Goes on with the edges that lead from each vertex that was wanted, and
     /// the vertices at their other ends.
     pub fn found(&mut self, lead: &Lead<V, E>) {

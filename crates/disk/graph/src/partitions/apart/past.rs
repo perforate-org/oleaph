@@ -250,7 +250,7 @@ impl Past {
         if self.is_over_by(seen.0) {
             return graph.read(read);
         }
-        self.then(read, graph.read(&whole(read)), seen)
+        self.then(read, graph.read(&self.whole(read, seen)), seen)
     }
 
     /// Whether nothing was done past the version `until`.
@@ -350,7 +350,7 @@ impl Past {
         if self.is_over_by(seen.0) {
             return graph.read_each(reads);
         }
-        let whole: Vec<_> = reads.iter().map(whole).collect();
+        let whole: Vec<_> = reads.iter().map(|read| self.whole(read, seen)).collect();
         let found = reads.iter().zip(graph.read_each(&whole));
         found
             .map(|(read, now)| self.then(read, now, seen))
@@ -385,8 +385,20 @@ impl Past {
         self.is_over_by(seen.0) || since.all(|(version, _)| (seen.1)(version))
     }
 
+    /// What is read now to tell what `read` found: a bounded read may find
+    /// nothing but edges that are to be undone, so it reads as many more.
+    fn whole(&self, read: &GraphRead, seen: &(u64, impl Fn(u64) -> bool)) -> GraphRead {
+        if let GraphRead::Incident(vertex, most) = read {
+            let since = self.kept.at(*vertex, seen.0).count();
+            let since = u32::try_from(since).unwrap_or(u32::MAX);
+            GraphRead::Incident(*vertex, most.saturating_add(since))
+        } else {
+            *read
+        }
+    }
+
     /// What `read` found once the changes of the versions that are `seen` had
-    /// applied, and no others, where the [`whole`] of it finds `now`.
+    /// applied, and no others, where [`Self::whole`] of it finds `now`.
     fn then(&self, read: &GraphRead, now: Finding, seen: &(u64, impl Fn(u64) -> bool)) -> Finding {
         // How large a partition is, is told of now alone.
         let Some(vertex) = read.vertex() else {
@@ -551,16 +563,6 @@ fn spots(graph: &Partitions, vertex: GlobalVertexId, done: &Done) -> Vec<Spots> 
             vec![Spot::at_labels(vertex), Spot::at_list(Some(*label), vertex)]
         }
         Done::Gone => vec![Spot::at_list(None, vertex), Spot::at_all(vertex)],
-    }
-}
-
-/// What is read now to tell what `read` found: a bounded read may leave out
-/// what is to be undone.
-const fn whole(read: &GraphRead) -> GraphRead {
-    if let GraphRead::Incident(vertex, _) = read {
-        GraphRead::Incident(*vertex, u32::MAX)
-    } else {
-        *read
     }
 }
 

@@ -30,7 +30,8 @@ pub(in crate::run) async fn conform<G: Graph>(
         let (graph, held) = known.parts();
         let every = Taken::Fitting(Labels::Any);
         let beside = held.edges(graph, &stripped, Along::Either, &every).await?;
-        let beside: BTreeSet<_> = beside.into_values().flatten().collect();
+        let (beside, _lease) = beside.all();
+        let beside: BTreeSet<_> = beside.collect();
         let orphans = known.settle(|sight| orphans(sight, &beside)).await?;
         know(known, orphans.iter().copied().map(Owner::Edge)).await?;
         for edge in orphans {

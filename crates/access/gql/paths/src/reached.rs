@@ -12,7 +12,11 @@ pub(super) type Rest<P, E> = (Vec<E>, P);
 /// The places a search reached, each with the edges that it was reached by
 /// first and the places that these come from.
 #[derive(Debug)]
-pub(super) struct Reached<P, E>(HashMap<P, Vec<(E, P)>>);
+pub(super) struct Reached<P, E> {
+    places: HashMap<P, Vec<(E, P)>>,
+    /// How many edges these were reached by, all together.
+    steps: usize,
+}
 
 impl<P: Clone + Ord + Hash, E: Copy> Reached<P, E> {
     /// Nothing but `root`, which no edge led to.
@@ -22,7 +26,11 @@ impl<P: Clone + Ord + Hash, E: Copy> Reached<P, E> {
 
     /// Nothing but `roots`, which no edge led to.
     pub(super) fn of(roots: impl IntoIterator<Item = P>) -> Self {
-        Self(roots.into_iter().map(|root| (root, Vec::new())).collect())
+        let places = roots.into_iter().map(|root| (root, Vec::new()));
+        Self {
+            places: places.collect(),
+            steps: 0,
+        }
     }
 
     /// Those that `steps` lead to and nothing did before: an edge, the place
@@ -34,31 +42,40 @@ impl<P: Clone + Ord + Hash, E: Copy> Reached<P, E> {
         steps: impl IntoIterator<Item = (E, P, P)>,
     ) -> Vec<P> {
         let mut new: HashMap<P, Vec<(E, P)>> = HashMap::new();
-        for (edge, near, far) in steps.into_iter().filter(|(.., far)| !self.has(far)) {
+        for (edge, near, far) in steps {
+            if self.has(&far) {
+                continue;
+            }
             let to = new.entry(far).or_default();
             if kept == Kept::All || to.is_empty() {
                 to.push((edge, near));
+                self.steps = self.steps.saturating_add(1);
             }
         }
         let mut places: Vec<_> = new.keys().cloned().collect();
         places.sort_unstable();
-        self.0.extend(new);
+        self.places.extend(new);
         places
     }
 
     /// Whether it has `place`.
     pub(super) fn has(&self, place: &P) -> bool {
-        self.0.contains_key(place)
+        self.places.contains_key(place)
     }
 
     /// How many it has.
     pub(super) fn len(&self) -> usize {
-        self.0.len()
+        self.places.len()
+    }
+
+    /// How many edges these were reached by.
+    pub(super) const fn steps(&self) -> usize {
+        self.steps
     }
 
     /// All of them.
     pub(super) fn places(&self) -> impl Iterator<Item = P> {
-        self.0.keys().cloned()
+        self.places.keys().cloned()
     }
 
     /// The ways from the root that end like one of `rests`, each as its edges
@@ -69,7 +86,7 @@ impl<P: Clone + Ord + Hash, E: Copy> Reached<P, E> {
         ways.truncate(most);
         loop {
             let longer = ways.iter().flat_map(|(way, place)| {
-                let steps = self.0.get(place).into_iter().flatten();
+                let steps = self.places.get(place).into_iter().flatten();
                 steps.map(|(edge, near)| ([way.as_slice(), &[*edge]].concat(), near.clone()))
             });
             let longer: Vec<_> = longer.take(most).collect();

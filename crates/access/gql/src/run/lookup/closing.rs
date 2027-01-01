@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lara_graph::EdgeLabel;
 use oleaph_graph::GlobalVertexId;
+use oleaph_shares::{Full, Lease};
 
 use crate::plan::{Along, Closing, Hop, Taken};
 use crate::row::Row;
@@ -39,6 +40,8 @@ pub(super) struct Closed<'f> {
     by: Vec<(Closing, Neighbors)>,
     /// What is known of the others.
     afar: &'f Afar,
+    /// What these neighbors take, for as long as they are held.
+    lease: Lease,
 }
 
 /// Where one row may be led to.
@@ -54,10 +57,11 @@ impl<'f> Closed<'f> {
         rows: impl Iterator<Item = (&Row, usize)> + Clone,
     ) -> Result<Self, Broken<G::Error>> {
         let afar = facts.afar();
-        let mut by = Vec::new();
+        let (by, lease) = (Vec::new(), facts.lease());
+        let mut closed = Self { by, afar, lease };
         // From afar, a look at how many edges there are costs a trip.
         if matches!(G::DISTANCE, Distance::Far) {
-            return Ok(Self { by, afar });
+            return Ok(closed);
         }
         for closing in &hop.closing {
             let places = rows.clone().filter_map(|(row, places)| {
@@ -66,9 +70,11 @@ impl<'f> Closed<'f> {
             });
             let taken = (closing.along, closing.label);
             let few = few(graph, taken, (places, usize::MAX)).await;
-            by.push((*closing, neighbors((graph, facts), taken, &few).await?));
+            let (near, taking) = neighbors((graph, facts), taken, &few).await?;
+            closed.lease.add(taking.bytes())?;
+            closed.by.push((*closing, near));
         }
-        Ok(Self { by, afar })
+        Ok(closed)
     }
 
     /// Where `row` may be led to.
@@ -97,7 +103,7 @@ pub(in crate::run) async fn ends<G: Graph>(
     let mut left = MOST_TOLD;
     for (taken, places) in alike {
         let few = few(graph, taken, (places.into_iter(), left)).await;
-        let neighbors = neighbors((graph, facts), taken, &few).await?;
+        let (neighbors, _lease) = neighbors((graph, facts), taken, &few).await?;
         let (along, label) = taken;
         for (vertex, ends) in neighbors {
             left = left.saturating_sub(ends.len());
@@ -112,17 +118,23 @@ pub(in crate::run) async fn ends<G: Graph>(
     Ok(found)
 }
 
-/// The neighbors of `vertices` by the edges of a label, taken `along`.
+/// The neighbors of `vertices` by the edges of a label, taken `along`, and what
+/// counts them.
 async fn neighbors<G: Graph>(
     (graph, facts): (&G, &Facts),
     (along, label): (Along, EdgeLabel),
     vertices: &BTreeSet<GlobalVertexId>,
-) -> Result<Neighbors, Broken<G::Error>> {
+) -> Result<(Neighbors, Lease), Broken<G::Error>> {
     let taken = Taken::Of(label);
     let edges = facts.edges(graph, vertices, along, &taken).await?;
-    let edges = edges.iter();
-    let neighbors = edges.map(|(vertex, theirs)| (*vertex, others(*vertex, theirs)));
-    Ok(neighbors.collect())
+    let mut lease = facts.lease();
+    let neighbors = edges.iter().map(|(vertex, theirs)| {
+        let others = others(*vertex, theirs);
+        lease.add(size_of_val(others.as_slice()))?;
+        Ok((*vertex, others))
+    });
+    let neighbors = neighbors.collect::<Result<_, Full>>()?;
+    Ok((neighbors, lease))
 }
 
 impl Ends<'_> {

@@ -138,6 +138,14 @@ impl<V: Copy + Ord + Hash, E: Copy> Shortest<V, E> {
         held.fold(0, usize::saturating_add)
     }
 
+    /// How many edges it holds, those in several trees as often: each that a
+    /// vertex was reached by.
+    #[must_use]
+    pub fn steps(&self) -> usize {
+        let steps = self.trees.values().map(Tree::steps);
+        steps.fold(0, usize::saturating_add)
+    }
+
     /// Goes on with the edges that lead from each vertex that was wanted on
     /// each side, and the vertices at their other ends.
     pub fn found(&mut self, begin: &Lead<V, E>, end: &Lead<V, E>) {

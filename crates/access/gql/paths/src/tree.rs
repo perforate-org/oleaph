@@ -58,6 +58,11 @@ impl<V: Copy + Ord + Hash, E: Copy> Tree<V, E> {
         self.reached.len()
     }
 
+    /// How many edges these were reached by.
+    pub(super) const fn steps(&self) -> usize {
+        self.reached.steps()
+    }
+
     /// Whether it reaches `vertex`.
     pub(super) fn has(&self, vertex: V) -> bool {
         self.reached.has(&vertex)
