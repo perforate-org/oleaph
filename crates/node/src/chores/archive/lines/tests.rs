@@ -131,15 +131,11 @@ impl Alone {
         panic!("no state after {last} in {TRIES} heights");
     }
 
-    /// The shard at `to`, as `chronicle` says.
-    fn rewound(&self, chronicle: &Chronicle, to: Time) -> Result<Ledger, Untold> {
-        let lineage = chronicle.lineage(founding::vouchers(&self.charter))?;
-        chronicle.rewind(&founded(&self.charter), &lineage, to)
-    }
-
     /// What `a` held at `to`, as `chronicle` says.
     fn then(&self, chronicle: &Chronicle, to: Time) -> Result<Option<Vec<u8>>, Untold> {
-        let ledger = self.rewound(chronicle, to)?;
+        let vouchers = founding::vouchers(&self.charter);
+        let lineage = chronicle.lineage(vouchers)?;
+        let ledger = chronicle.rewind(&founded(&self.charter), &lineage, to)?;
         let value = ledger.kv().get(b"a");
         let value = value.map_err(|error| Broken::Io(io::Error::other(error)))?;
         Ok(value.map(Cow::into_owned))
@@ -231,11 +227,12 @@ async fn a_record_shows_a_shard_as_it_was_as_a_second_began() {
     assert!(states(&chronicle).contains(&state));
     let kept = chronicle.states().unwrap().pop().unwrap().time();
     let mut after = kept;
-    for _ in 0..TRIES {
+    // No two states it was in between hold the same.
+    for written in 0..TRIES {
         if after.second() > kept.second() {
             break;
         }
-        after = alone.put(b"2".to_vec()).await;
+        after = alone.put(written.to_le_bytes().to_vec()).await;
     }
     let _shown = alone.keep(alone.replica.height()).await;
     lines.record(&alone.committees, now).unwrap();
@@ -246,9 +243,9 @@ async fn a_record_shows_a_shard_as_it_was_as_a_second_began() {
     for at in [kept, after] {
         let began = Time::new(at.second() * 1_000_000_000);
         let before = Time::new(began.get() - 1);
-        let then = alone.rewound(&chronicle, before).unwrap();
+        let then = alone.then(&chronicle, before).unwrap();
         let shown = chronicle.recollect(&founding, &lineage, at).unwrap();
-        assert_eq!(shown.root(), then.attested(), "as {began:?} began");
+        assert_eq!(shown.value(b"a").unwrap(), then, "as {began:?} began");
     }
 
     // Without its first heights, it plays from the state before.
