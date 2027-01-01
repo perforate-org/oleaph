@@ -320,10 +320,17 @@ fn a_change_that_is_made_again_is_by_its_own_parameters() {
     }
     writes(&mut asked, new, &given(4));
     let all = "SELECT no, who, twice FROM item ORDER BY no";
-    asked.agrees(&[(all, "1 | ann | 2 ; 2 | bob | 4 ; 3 | bob | 6 ; 4 | NULL | 8")]);
+    asked.agrees(&[(
+        all,
+        "1 | ann | 2 ; 2 | bob | 4 ; 3 | bob | 6 ; 4 | NULL | 8",
+    )]);
     let renamed = "MATCH (n:item {no: $no}) SET n.who = $who";
     for (no, who) in [(4, "eve"), (2, "dan")] {
-        writes(&mut asked, renamed, &[("no", Value::Int64(no)), ("who", name(who))]);
+        writes(
+            &mut asked,
+            renamed,
+            &[("no", Value::Int64(no)), ("who", name(who))],
+        );
     }
     asked.agrees(&[(all, "1 | ann | 2 ; 2 | dan | 4 ; 3 | bob | 6 ; 4 | eve | 8")]);
 }

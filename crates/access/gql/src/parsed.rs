@@ -453,7 +453,11 @@ impl Parsed {
                 catalog.only_tables(known, sequences, self.mentioned())
             }
         };
-        let prepared = Arc::new(Prepared::new((purpose, answered), Handed::new(names), parameters));
+        let prepared = Arc::new(Prepared::new(
+            (purpose, answered),
+            Handed::new(names),
+            parameters,
+        ));
         if prepared.lasts() {
             self.read.prepared.keep(catalog, &prepared);
         }

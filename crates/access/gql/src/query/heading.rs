@@ -34,7 +34,9 @@ fn first(alike: &Alike, row: &Row, given: &Given) -> Option<Value> {
 fn ahead(steps: &[Step], row: &mut Row, given: &Given) -> Option<GlobalVertexId> {
     for step in steps {
         let found = match step {
-            Step::Seek(_, ids) => first(ids, row, given).and_then(|id| function::vertex(&id).ok()?),
+            Step::Seek(_, ids) => {
+                first(ids, row, given).and_then(|id| function::vertex(&id).ok()?)
+            }
             Step::Let(slot, expr) => {
                 row.put(*slot, told(expr, row, given).unwrap_or(Value::Null));
                 None
@@ -54,7 +56,9 @@ fn ahead(steps: &[Step], row: &mut Row, given: &Given) -> Option<GlobalVertexId>
             Step::Fixpoint(fixpoint) => ahead(&fixpoint.first, row, given),
             Step::Aside(aside) => ahead(&aside.steps, row, given),
             Step::Project(columns, _) => {
-                let after = columns.iter().map(|(slot, expr)| (*slot, told(expr, row, given)));
+                let after = columns
+                    .iter()
+                    .map(|(slot, expr)| (*slot, told(expr, row, given)));
                 let after: Vec<_> = after.collect();
                 for (slot, value) in after {
                     row.put(slot, value.unwrap_or(Value::Null));
