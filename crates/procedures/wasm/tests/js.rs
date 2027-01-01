@@ -23,12 +23,17 @@ use oleaph_objects::{Secret, VoucherId};
 use oleaph_shard::{Applied, Shard, ShardState};
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Chance, Command,
-    Config, Deadline, Digest, Face, Header, Hit, Incoming, Install, Interpreted, KEPT_WHILE,
-    KEPT_WHILE_READ, Kept, KvState, Language, Level, LogEntry, Method, Noted, OutcallId, Outcalled,
-    Outcome, Place, Response, Said, Scribe, Searched, Seek, Seeking, Sure as _, Version,
-    WriteBatch, group,
+    Config, Deadline, Digest, Face, Fetched, Header, Hit, Incoming, Install, Interpreted,
+    KEPT_WHILE, KEPT_WHILE_READ, Kept, KvState, Language, Level, LogEntry, Method, Noted,
+    OutcallId, Outcalled, Outcome, Place, Request, Response, Said, Scribe, Searched, Seek, Seeking,
+    Sure as _, UNSENT, Unanswered, Version, WriteBatch, group,
 };
 use oleaph_wasm::{Limits, Wasm};
+
+use rounds::{Served, served};
+
+#[path = "rounds/served.rs"]
+mod rounds;
 
 /// The app `tests/js-guest/build.sh` built.
 fn js_guest() -> Vec<u8> {
@@ -421,13 +426,6 @@ fn a_hono_apps_randomness_is_the_same_on_every_replica() {
     };
     assert_eq!(random(1_000), random(1_000));
     assert_ne!(random(1_000), random(2_000));
-}
-
-#[test]
-fn a_hono_app_may_not_fetch() {
-    let mut state = installed();
-    let (status, body) = get(&mut state, 2, "/fetch");
-    assert_eq!(status, 502, "{body}");
 }
 
 #[test]
@@ -1300,4 +1298,77 @@ fn a_js_app_tells_its_caller_what_they_may_see() {
     let _granted = done(&mut state, 5, Command::Kv(batch));
     let none = told(r#"{"rows":[{"n":"0n"}],"count":[{"n":"2n"}]}"#);
     assert_eq!(seen(&mut state, 6), none, "but not what they are called");
+}
+
+/// The app `tests/js-guest/fetch.ts`, which `tests/js-guest/build.sh` builds.
+fn js_fetch() -> Vec<u8> {
+    std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/js-fetch.wasm")).unwrap()
+}
+
+/// Answers the path it is asked for.
+#[expect(clippy::unnecessary_wraps, reason = "what a server answers")]
+fn echoed(request: &Request) -> Fetched {
+    let path = request.url().strip_prefix("http://s").unwrap();
+    Ok(Response::new(200, Vec::new(), path.as_bytes().to_vec()))
+}
+
+/// What `method` on `target` comes to, whose requests `server` answers.
+fn fetched(
+    (state, version): (&mut KvState, u64),
+    (method, target): (Method, &str),
+    server: impl Fn(&Request) -> Fetched,
+) -> Served {
+    let incoming = Incoming::new(method, target, Vec::new(), Vec::new());
+    let call = Call::web(js(), &incoming).unwrap().told_apart([1; 16]);
+    served((state, version), &call, server)
+}
+
+#[test]
+fn an_app_calls_other_servers_with_fetch() {
+    let mut state = installed_as(js_fetch());
+    let one = (Method::Get, "/one?at=http://s");
+    let came = fetched((&mut state, 2), one, echoed);
+    assert_eq!(came.said(), (200, "200 /hello?b=2&a=%2F1 250".to_owned()));
+    let there = |_: &Request| {
+        let there = vec![("location".into(), b"http://s/there".to_vec())];
+        Ok(Response::new(302, there, Vec::new()))
+    };
+    let moved = fetched((&mut state, 3), one, there);
+    assert_eq!((moved.counts(), moved.said().0), (vec![1], 200));
+    assert!(moved.said().1.starts_with("302 "), "{}", moved.said().1);
+    let all = (Method::Get, "/all?at=http://s");
+    let many = fetched((&mut state, 4), all, echoed);
+    let said = r#"["/n/0","/n/1","/n/2","/n/3","/n/4"]"#;
+    assert_eq!(
+        (many.counts(), many.said()),
+        (vec![5], (200, said.to_owned()))
+    );
+    let refused = (Method::Get, "/refused?at=http://s");
+    let failed = fetched((&mut state, 5), refused, |_| Err(Unanswered::Forbidden));
+    assert!(
+        failed.said().1.starts_with("TypeError"),
+        "{}",
+        failed.said().1
+    );
+    let incoming = Incoming::new(Method::Get, one.1, Vec::new(), Vec::new());
+    let unsent = Call::web(js(), &incoming).unwrap();
+    let reply = called(&mut state, (6, 1_000), unsent);
+    assert_eq!(reply, Interpreted::Failed(UNSENT.to_vec()));
+}
+
+#[test]
+fn what_an_app_wrote_before_it_paid_is_there_once_it_has() {
+    let mut state = installed_as(js_fetch());
+    let claim = (Method::Post, "/claim/a1?by=ann&at=http://s");
+    let declined = |_: &Request| Ok(Response::new(402, Vec::new(), Vec::new()));
+    let unpaid = fetched((&mut state, 2), claim, declined);
+    assert_eq!(unpaid.said(), (402, "not paid".to_owned()));
+    let came = fetched((&mut state, 3), claim, echoed);
+    assert_eq!(came.said(), (200, "yours".to_owned()));
+    let [[paid]] = [came.rounds()[0].as_slice()] else {
+        panic!("once: {:?}", came.rounds());
+    };
+    assert_eq!((paid.method(), paid.url()), (Method::Post, "http://s/pay"));
+    let late = fetched((&mut state, 4), claim, echoed);
+    assert_eq!((late.counts(), late.said().0), (vec![], 409));
 }

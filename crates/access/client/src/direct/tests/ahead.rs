@@ -16,8 +16,8 @@ use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Command, Deadline, Decide, Decision, Delivery, Digest,
-    Draft, Editions, End, Install, Interpreted, LogEntry, MessageId, Outcalled, Outcome, Outline,
-    Pauses, Place, Pledge, Prepare, Primary, Quota, Scribe, Span, TxnId, Version, WriteBatch,
+    Draft, Editions, End, Install, Interpreted, MessageId, Outcalled, Outcome, Outline, Pauses,
+    Pledge, Prepare, Primary, Quota, Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -407,28 +407,13 @@ fn a_call_that_only_reads_across_shards_draws_what_its_client_chose() {
     }
 }
 
-/// Keeps what the calls of `cry` log, which no other test makes.
-#[derive(Debug, Default)]
-struct Cries(Mutex<Vec<(ShardId, LogEntry)>>);
-
-impl Scribe for Cries {
-    fn log(&self, _: Place, _: &AppName, entry: LogEntry) {
-        if entry.work().asked() == "cry" {
-            let shard = ShardId::new(entry.shard());
-            self.0.lock().push((shard, entry));
-        }
-    }
-}
-
 #[test]
 fn a_call_that_ran_ahead_is_logged_once_it_is_committed() {
-    let cries = Arc::new(Cries::default());
-    let scribe: Arc<dyn Scribe> = Arc::<Cries>::clone(&cries);
-    oleaph_storage::log_with(Arc::downgrade(&scribe)).unwrap();
+    let _before = crate::fixture::logged("cry");
     let pair = Pair::halved(HALF, Assurance::Cft);
     let answer = pair.run("cry", &["app/shop/b", "app/shop/y"]);
     assert_eq!(answer, Ok(replied("ok")));
-    let logged = mem::take(&mut *cries.0.lock());
+    let logged = crate::fixture::logged("cry");
     let [(ShardId::FIRST, entry)] = &logged[..] else {
         panic!("logged once: {logged:?}");
     };

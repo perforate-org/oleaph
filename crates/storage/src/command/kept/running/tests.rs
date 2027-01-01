@@ -9,8 +9,8 @@ use oleaph_turns::Whose;
 use proptest::prelude::*;
 
 use super::{
-    Body, Calling, Declared, Interpret, Kept, Ran, Readiness, Unadmitted, Unregistered, admit,
-    catalog, interpret_with, register,
+    Body, Calling, Declared, Interpret, Kept, Ran, Readiness, Reading, Touches, Unadmitted,
+    Unregistered, admit, catalog, interpret_with, register,
 };
 use crate::Access;
 use crate::across::{Deadline, Stamp};
@@ -20,6 +20,7 @@ use crate::command::app::AppName;
 use crate::command::body::{Card, Digest};
 use crate::command::call::{Call, Callee, Duty, Language};
 use crate::command::install::{Allowance, Sizes};
+use crate::command::outcall::awaited::{Want, Wanted};
 use crate::command::outcall::inbound::Incoming;
 use crate::command::outcall::mail::Mail;
 use crate::command::outcall::message::Message;
@@ -56,7 +57,8 @@ fn prepared(digest: Digest) -> bool {
 /// sets one too, whose handler declares the prefix, and `tell PREFIX` sends
 /// the app a message, whose reply goes to such a handler; `say TEXT`
 /// publishes on `room`, `node` adds a vertex to the partition 1, and `beside
-/// KEY` reads a key beside the graph; `leave KEY VALUE` writes a key without a
+/// KEY` reads a key beside the graph; `pay URL`
+/// awaits what the server there answers; `leave KEY VALUE` writes a key without a
 /// look at what it holds. A line `setup LINE` is one of the setup
 /// of a body, and of nothing else: `config NAME`
 /// writes what the setup is told. So is `once N LINE` one of the change `N`,
@@ -115,6 +117,33 @@ fn asked(call: &Call, session: &mut Calling<'_, '_>, words: &[&[u8]]) -> bool {
     true
 }
 
+/// Whether `line` of `body` says what fuel to burn, or has what its random
+/// values are made of written at a key, as `session` then does.
+fn spent(body: &Body<'_>, session: &mut Calling<'_, '_>, line: &[u8]) -> bool {
+    if let Some(fuel) = line.strip_prefix(b"burn ") {
+        let fuel = String::from_utf8_lossy(fuel);
+        session.ran(fuel.parse().unwrap_or(0), oleaph_logs::Lines::NONE);
+        return true;
+    }
+    let Some(key) = line.strip_prefix(b"chance ") else {
+        return false;
+    };
+    let chance = format!("{:?}", body.chance());
+    session.write(WriteBatch::new().put(key, chance));
+    true
+}
+
+/// The body of what the server at `url` answered `call`, or why it
+/// fails without.
+fn paid(call: &Call, session: &mut Calling<'_, '_>, url: &[u8]) -> Interpreted {
+    let request = Request::new(Method::Post, &String::from_utf8_lossy(url), 9);
+    let want = Want::of(&request, 0).unwrap();
+    if let Some((_, answer)) = call.answers().and_then(|answers| answers.to(want)) {
+        return Interpreted::Replied(answer.clone().unwrap().into_parts().2);
+    }
+    Interpreted::Failed(session.want(Wanted::new(vec![(want, request)])))
+}
+
 /// What `line` of a body has `call` do, if it is one of that call's: one of
 /// the setup, of a change or of any other call.
 fn due<'line>(line: &'line [u8], call: &Call) -> Option<&'line [u8]> {
@@ -169,10 +198,7 @@ impl Interpret for Lines {
                 continue;
             };
             if line == b"echo" {
-                call.keys()
-                    .iter()
-                    .chain(call.args())
-                    .for_each(|word| reply.extend_from_slice(word));
+                reply.extend(call.keys().iter().chain(call.args()).flatten());
                 continue;
             }
             if let Some(question) = line.strip_prefix(b"recall ") {
@@ -217,18 +243,17 @@ impl Interpret for Lines {
                 reply.extend(everything(call, session));
                 continue;
             }
-            if let Some(fuel) = line.strip_prefix(b"burn ") {
-                let fuel = String::from_utf8_lossy(fuel);
-                session.ran(fuel.parse().unwrap_or(0), oleaph_logs::Lines::NONE);
-                continue;
-            }
-            // What its random values are made of, at a key.
-            if let Some(key) = line.strip_prefix(b"chance ") {
-                let chance = format!("{:?}", body.chance());
-                session.write(WriteBatch::new().put(key, chance));
+            if spent(&body, session, line) {
                 continue;
             }
             let words: Vec<&[u8]> = line.split(|&byte| byte == b' ').collect();
+            if let [b"pay", url] = words.as_slice() {
+                match paid(call, session, url) {
+                    Interpreted::Replied(paid) => reply.extend(paid),
+                    unsent @ Interpreted::Failed(_) => return unsent,
+                }
+                continue;
+            }
             if asked(call, session, &words) {
                 continue;
             }
@@ -677,7 +702,7 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
 
     let declaring = call(&["a"], None);
     let mut held = living();
-    let mut keys = Declared::new(&declaring, None, &mut held);
+    let mut keys = Declared::new(&declaring, None, (&mut held, Reading::default()));
     let (first, past) = (group::prefix(b"a"), group::end(b"a"));
     let x = group::key(b"a", b"x");
     assert_eq!(
@@ -736,7 +761,7 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
         (Unbounded, Excluded(past.as_slice())),
         (Included(below.as_slice()), Excluded(under.as_slice())),
     ] {
-        let mut outside = Declared::new(&declaring, None, &mut held);
+        let mut outside = Declared::new(&declaring, None, (&mut held, Reading::default()));
         assert!(
             outside.keys_between(start, end).is_err(),
             "{start:?}..{end:?}"
@@ -748,7 +773,7 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
         assert!(ahead.is_err());
         assert!(outside.into_parts().1.is_some(), "strayed");
     }
-    let mut past_it = Declared::new(&declaring, None, &mut held);
+    let mut past_it = Declared::new(&declaring, None, (&mut held, Reading::default()));
     assert!(
         past_it.held(&past).is_err(),
         "the first key past the name's"
@@ -1017,6 +1042,7 @@ fn a_transaction_that_holds_a_procedures_keys_holds_it_back() {
 mod ahead;
 mod apps;
 mod area;
+mod awaiting;
 mod mails;
 mod rewriting;
 mod rollout;
@@ -1191,6 +1217,8 @@ fn what_a_call_read_beside_the_graph_is_among_its_reads() {
         burned: 0,
         read: ReadSet::new([b"b".to_vec(), b"c".to_vec()].into(), vec![span.clone()]),
         logged: super::Logged::default(),
+        touches: Touches::default(),
+        wanted: None,
     };
     let declared = call(&["a"], None).reads();
     let mut reads = declared.clone();
@@ -1210,7 +1238,7 @@ fn a_call_reads_stretches_that_it_does_not_declare() {
     assert_eq!(written, Ok(Outcome::Committed(Version::new(1))));
     let call = call(&["a"], None);
     let mut holding = &state;
-    let mut declared = Declared::new(&call, None, &mut holding);
+    let mut declared = Declared::new(&call, None, (&mut holding, Reading::default()));
     let span = Span::new("d", End::Before(b"f".to_vec())).unwrap();
     let entry = |key: &str, value: &str| (key.into(), value.into());
     let found = vec![entry("d", "1"), entry("e", "2")];

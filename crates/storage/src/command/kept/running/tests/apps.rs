@@ -238,9 +238,10 @@ fn a_caller_that_is_no_principal_does_not_decode() {
     let mut out = Vec::new();
     of_shop().by(Caller::Shard).encode(&mut out).unwrap();
     // The caller's tag comes before the tag of the request's number, the
-    // proof's tag, the person's tag, the tag of what it draws of, the body's tag, the callee's tag, the
-    // procedure's name `p`, length prefixed, and the access's tag.
-    let at = out.len() - 1 - (1 + 1 + 1 + 1 + 1 + 1 + 4 + 1 + 1);
+    // proof's tag, the person's tag, the tag of what it draws of, the body's tag, the callee's tag,
+    // the procedure's name `p`, length prefixed, the access's tag, and the tag
+    // of the answers it has.
+    let at = out.len() - 1 - (1 + 1 + 1 + 1 + 1 + 1 + 4 + 1 + 1 + 1);
     assert_eq!(out.get(at), Some(&2), "the shard's tag");
     let mut unknown = out.clone();
     unknown[at] = 4;

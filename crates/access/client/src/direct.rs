@@ -20,7 +20,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lara_graph::NodeLabel;
-use oleaph_consensus::GivenUp;
 use oleaph_graph::{
     Answer as GraphAnswer, Applied as GraphApplied, Ask, Change, EdgeIntents, GlobalVertexId,
     Opening, Refusal,
@@ -29,17 +28,18 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Failure, Finished, Hit,
-    Interpreted, KeyValue, KvOp, Metered, Op, Order, Outcome, Parcel, Quota, Random, Reads, Script,
+    Interpreted, KeyValue, KvOp, Metered, Op, Order, Outcome, Quota, Random, Reads, Script,
     Settling, Shown, Span, Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
-use self::fast::{Finishing, Sent, Settled};
+use self::fast::{Finishing, Sent, Settled, proposed};
 pub use self::held::{Audited, Seats, Stake};
+pub use self::newest::Page;
 use self::newest::{Lasting, Newest, fitting, unfit, whole};
 use self::outcome::{
     Promised, answer_to, called, committed, graphed, misrouted, outrun, overlaps, promised, ran,
-    spans, strays,
+    settled, spans, strays,
 };
 use self::removing::{Heard, Removing};
 pub use self::snapshot::{Moment, Snapshot};
@@ -50,8 +50,10 @@ use crate::across::telling::caught_up_on;
 use crate::across::{Coordinator, Ending, Transacted, ahead, partition_start};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Faced, Indexed, Indexing, Judging, MOST_JUDGED, Procedure,
-    Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, is_told,
+    Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, Stopped, is_told,
 };
+pub use crate::shards::fetching::Fetches;
+use crate::shards::fetching::Fetching;
 use crate::shards::pauses::pauses;
 use crate::shards::results::{Results, Work};
 use crate::shards::untold::Changed;
@@ -71,46 +73,6 @@ pub enum Next {
     Delete,
 }
 
-/// The keys of one stretch of a space, as [`Direct::page`] reads
-/// them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Page {
-    entries: Vec<KeyValue>,
-    next: Option<Vec<u8>>,
-}
-
-impl Page {
-    /// The page `parcel` holds of what one shard holds of a span, whose
-    /// `tail` other shards hold: a page with nothing when nothing is left
-    /// on that shard, after which the tail starts.
-    fn of(tail: Option<&Span>, parcel: Option<Parcel>) -> Self {
-        let Some(parcel) = parcel else {
-            return Self::new(Vec::new(), tail.map(|tail| tail.start().to_vec()));
-        };
-        let entries: Vec<KeyValue> = parcel
-            .entries()
-            .map(|(key, stored)| (key.to_vec(), stored.value().to_vec()))
-            .collect();
-        // The smallest key after the parcel's last.
-        let next = [parcel.last(), &[0]].concat();
-        Self::new(entries, Some(next))
-    }
-
-    /// A page of `entries`, in key order, after which the next starts at
-    /// `next`, or none does.
-    #[must_use]
-    pub const fn new(entries: Vec<KeyValue>, next: Option<Vec<u8>>) -> Self {
-        Self { entries, next }
-    }
-
-    /// Its entries, in key order, and where the next page starts, or
-    /// `None` past the last key.
-    #[must_use]
-    pub fn into_parts(self) -> (Vec<KeyValue>, Option<Vec<u8>>) {
-        (self.entries, self.next)
-    }
-}
-
 /// How often a call across shards is run on results that are kept, before it
 /// works them all out itself: one that another write came before each time.
 const WITH_RESULTS: usize = 2;
@@ -123,6 +85,8 @@ pub struct Direct<'shards, S> {
     /// Where the results are kept of the calls that more than one shard's data
     /// go into, if anywhere.
     results: Option<&'shards Arc<dyn Results>>,
+    /// What sends the HTTP requests that apps await, if anything does.
+    fetches: Option<&'shards dyn Fetches>,
 }
 
 impl<S> Clone for Direct<'_, S> {
@@ -141,6 +105,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             shards,
             quota: Quota::MOST,
             results: None,
+            fetches: None,
         }
     }
 
@@ -149,6 +114,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     #[must_use]
     pub const fn keeping(self, results: Option<&'shards Arc<dyn Results>>) -> Self {
         Self { results, ..self }
+    }
+
+    /// The same, where `fetches` sends the HTTP requests that a call of an app on
+    /// one crash fault tolerant shard awaits the answers to: it fails at them
+    /// anywhere else.
+    #[must_use]
+    pub const fn fetching(self, fetches: Option<&'shards dyn Fetches>) -> Self {
+        Self { fetches, ..self }
     }
 
     /// The same, where a read of keys, sets or lists, or the answers of a
@@ -1400,13 +1373,25 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         {
             return Ok((self.query(space, call, reads).await?, None));
         }
+        let fetches = self.fetches.filter(|_| {
+            call.app_name().is_some() && self.shards.assurance(space) == Some(Assurance::Cft)
+        });
+        let fetching = fetches.map(|fetches| {
+            // It has to draw the same each time it is made.
+            let hash = self.shards.next_txn().get().to_le_bytes();
+            let call = call.clone().told_apart(hash);
+            let chance = ahead::chance_for(&call)?;
+            Ok(Fetching::new(fetches, (call, chance), self.shards.now()))
+        });
+        let mut fetching = fetching.transpose()?;
         let mut pauses = pauses();
         loop {
             let shard = self.locate(space, &key)?;
-            let error = match self
-                .propose(shard, Command::Call(call.clone()), called)
-                .await
-            {
+            let reply = match &mut fetching {
+                Some(fetching) => self.fetched(shard, fetching).await?,
+                None => proposed(self.shards, shard, Command::Call(call.clone())).await?,
+            };
+            let error = match settled(reply, called) {
                 Ok(Ok((ran, at))) => return Ok((ran, Some(at.moment()))),
                 Ok(Err(abort)) if strays(call, &abort) => {
                     return Ok((self.run_across(space, call).await?, None));
@@ -1421,6 +1406,25 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 return Err(error);
             };
             self.shards.pause(pause).await;
+        }
+    }
+
+    /// What the leader of `shard` replies to the call that `fetching` makes, as
+    /// often as it stops for the answers to requests, which are sent.
+    async fn fetched(self, shard: ShardId, fetching: &mut Fetching<'_>) -> Result<Reply, Error> {
+        loop {
+            let reply = proposed(self.shards, shard, Command::Call(fetching.call())).await?;
+            let sent = match reply {
+                Reply::Stopped(Stopped::Wants(wanted, places)) => {
+                    fetching.send(self.shards, (&wanted, &places)).await
+                }
+                // The leader had it wait for the others before it said so.
+                Reply::Stopped(Stopped::InTheWay) if !fetching.is_over(self.shards.now()) => Ok(()),
+                other @ (Reply::Map { .. } | _) => return Ok(fetching.whole(other)),
+            };
+            if let Err(refused) = sent {
+                return Ok(fetching.whole(Reply::Applied(refused)));
+            }
         }
     }
 
@@ -1852,51 +1856,15 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         Ok(value)
     }
 
-    /// What became of `command` on `shard`: what `settled` takes from the
+    /// What became of `command` on `shard`: what `taken` takes from the
     /// outcome, or why it wrote nothing.
     async fn propose<T>(
         self,
         shard: ShardId,
         command: Command,
-        settled: fn(Outcome) -> Result<T, Outcome>,
+        taken: fn(Outcome) -> Result<T, Outcome>,
     ) -> Result<Result<T, Abort>, Error> {
-        self.settle_given_up(shard).await?;
-        match self.shards.call(shard, Call::Propose(command)).await {
-            Some(Reply::Applied(Outcome::Aborted(abort))) => Ok(Err(abort)),
-            Some(Reply::Applied(outcome)) => match settled(outcome) {
-                Ok(settled) => Ok(Ok(settled)),
-                Err(outcome) => Err(Error::of(Reply::Applied(outcome))),
-            },
-            // A new leader dropped it from the log: it may have applied
-            // elsewhere, as may one that never answered.
-            Some(Reply::Discarded(_)) | None => Err(Error::Uncertain),
-            Some(other) => Err(Error::of(other)),
-        }
-    }
-
-    /// Before a write on `shard` that does not go on the fast path, has its
-    /// leader apply an empty write on the fast path that names the writes
-    /// the client gave up on, if any: none of them applies after.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Unanswered`] when the leader did not tell that it applied
-    /// it: the write that was to follow is not sent.
-    async fn settle_given_up(self, shard: ShardId) -> Result<(), Error> {
-        let Some(write) = self.shards.fast(shard) else {
-            return Ok(());
-        };
-        if write.given_up() == &GivenUp::default() {
-            return Ok(());
-        }
-        let finishing = Finishing::new(self.shards, shard, write);
-        match finishing.settle(&WriteBatch::new()).await {
-            Sent::Done | Sent::Applied(Outcome::Committed(_)) => {
-                finishing.applied();
-                Ok(())
-            }
-            Sent::Applied(_) | Sent::Misrouted(_) | Sent::Unsure => Err(Error::Unanswered),
-        }
+        settled(proposed(self.shards, shard, command).await?, taken)
     }
 
     /// `call` on `shard`'s leader: a read of the newest values sees every

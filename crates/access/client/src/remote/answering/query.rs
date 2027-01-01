@@ -22,12 +22,14 @@ use oleaph_shard::{Glance, Reading};
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Bodies, Body, Caller, Chance, Command, Deadline, Digest,
     Editions, Face, Graphing, KvStateOn, Language, Medium, Outcome, Pauses, Prefix, Readiness,
-    Reads, Searched, Shown, Stamp, Uncatalogued, Unreadable, Unsettled, Version, View, Worked,
+    Reads, Searched, Shown, Stamp, Touches, Uncatalogued, Unreadable, Unsettled, Version, View,
+    Worked,
 };
 
 use super::as_of::waiting;
 use super::beside::Beside;
-use super::{answering, failed, held_apart, logs, told};
+use super::tried::{Tried, answering, logs};
+use super::{failed, held_apart, told};
 use crate::remote::procedure::{spelled, utf8};
 use crate::remote::{FACED, KEPT, QUERY, READIED, READINESS, ROLLED, Reply};
 use crate::remote::{put_sender, read_sender};
@@ -334,20 +336,34 @@ impl Graphed {
     }
 }
 
-/// What `call`, told that it is `now` or later and drawing of `chance`, comes to on the keys of `view`
+/// What `call`, told that it is the moment of `at` or later and drawing of its chance, comes to on the keys of `view`
 /// and on `graph`, both of `state`: `None` when it asks for
 /// outcalls or publishes, which only a command does.
-pub(super) fn ran<M: Medium>(
+fn ran<M: Medium>(
+    reading: (Reading<'_, M>, &Beside),
+    call: &oleaph_storage::Call,
+    seen: (View<'_, M>, Graphed),
+    at: (Deadline, Chance),
+) -> Result<Option<Outcome>, M::Error> {
+    Ok(match read(reading, call, seen, at)? {
+        Tried::Came(outcome) => Some(outcome),
+        Tried::Awaits(..) => Some(Outcome::Aborted(Abort::Wanting)),
+        Tried::Writes(_) => None,
+    })
+}
+
+/// The same, where whoever asks sends what the call awaits the answers to.
+pub(super) fn read<M: Medium>(
     (state, beside): (Reading<'_, M>, &Beside),
     call: &oleaph_storage::Call,
     (view, graph): (View<'_, M>, Graphed),
     (now, chance): (Deadline, Chance),
-) -> Result<Option<Outcome>, M::Error> {
+) -> Result<Tried, M::Error> {
     let (kv, at) = (state.kv(), view.at());
     let now = now.max(view.moment());
     let kept = match kv.resolve(call, now)? {
         Ok(kept) => answering(state, beside, kept.drawing_from(chance), call),
-        Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
+        Err(abort) => return Ok(Tried::Came(Outcome::Aborted(abort))),
     };
     let shelf = beside.shelf(state, (&kept, call), (at, now));
     let witness = beside.witness(shelf.as_ref());
@@ -355,22 +371,25 @@ pub(super) fn ran<M: Medium>(
     let kept = kept.keeping(shelf.clone().map_or_else(Worked::default, Worked::from));
     let ran = match kept.run_beside(call, now, (&mut view, look.as_mut()))? {
         Ok(ran) => ran,
-        Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
+        Err(abort) => return Ok(Tried::Came(Outcome::Aborted(abort))),
     };
+    if let Some(wanted) = ran.wanted() {
+        return Ok(Tried::awaits(kv, wanted, ran.touches()));
+    }
     let (logged, burned) = (ran.logged().cloned(), ran.burned());
     let (reply, _nothing, asked, stopped) = ran.into_parts();
     Ok(match stopped {
-        Some(abort) => Some(Outcome::Aborted(abort)),
+        Some(abort) => Tried::Came(Outcome::Aborted(abort)),
         None if asked.is_empty() => {
             kv.answered((call, &kept), &reply, now);
             logs(state, call, logged);
-            Some(Outcome::Called {
+            Tried::Came(Outcome::Called {
                 at: Stamp::new(at, now),
                 reply,
                 burned,
             })
         }
-        None => None,
+        None => Tried::Writes(Touches::default()),
     })
 }
 

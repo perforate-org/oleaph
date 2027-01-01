@@ -28,7 +28,7 @@ impl Procedural {
             }
             Self::Visited(app) => {
                 // No result comes of what is drawn, so all draw alike.
-                let mut store = Store::new(engine, Visitor::new(host, &Seeds::UNUSED));
+                let mut store = Store::new(engine, Visitor::new(host, &Seeds::UNUSED, None));
                 store.limiter(Visitor::limits);
                 Box::pin(run(store, app, asked, fuel))
             }

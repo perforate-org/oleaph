@@ -416,6 +416,20 @@ fn only_its_owner_speaks_on_a_websocket_whoever_hands_it_over() {
     }
 }
 
+#[test]
+fn nobody_tells_what_another_server_answered() {
+    let call = Call::app(shop(), b"buy".to_vec(), Vec::new(), Vec::new());
+    for heard in [None, Some(oleaph_storage::Answers::default())] {
+        let taken = heard.is_none();
+        let call = heard.map_or_else(|| call.clone(), |heard| call.clone().hearing(heard));
+        for command in [Command::Call(call.clone()), ahead(call)] {
+            let ended = settled(&mut installed(), 1, vec![command]).remove(0);
+            let why = format!("{ended:?}");
+            assert_eq!(why.contains("what others answered"), !taken, "{why}");
+        }
+    }
+}
+
 /// The seed of the client that signs what the commands of a height come in.
 const MINE: u64 = 9;
 

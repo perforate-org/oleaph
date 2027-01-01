@@ -867,7 +867,7 @@ impl<M: Medium> KvStateOn<M> {
         let now = self.clock.now();
         let call = &call.placed(version, now);
         let kept = match self.procedures.resolve(call, now) {
-            Ok(resolved) => resolved.drawing_from(call.given().unwrap_or(self.chance)),
+            Ok(resolved) => resolved.drawing_from(call.chance().unwrap_or(self.chance)),
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         let mut holding = &*self;

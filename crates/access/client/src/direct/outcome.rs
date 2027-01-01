@@ -6,6 +6,7 @@ use oleaph_graph::{Answer as GraphAnswer, Ask, Finding, Refusal};
 use oleaph_shard::Shard;
 use oleaph_storage::{Abort, Answer, Call, Metered, Outcome, Pledge, Stamp, Version};
 
+use crate::remote::Reply;
 use crate::shards::Error;
 
 /// The version a write batch or transaction applied at.
@@ -57,6 +58,23 @@ pub(super) fn ran(outcome: Outcome) -> Result<Vec<Answer>, Outcome> {
         other @ (Outcome::Committed(_) | Outcome::Prepared { .. } | Outcome::Aborted(_) | _) => {
             Err(other)
         }
+    }
+}
+
+/// What `reply`, to a proposal, tells became of it: what `taken` takes from the
+/// outcome, or why it wrote nothing.
+pub(super) fn settled<T>(
+    reply: Reply,
+    taken: fn(Outcome) -> Result<T, Outcome>,
+) -> Result<Result<T, Abort>, Error> {
+    match reply {
+        Reply::Applied(Outcome::Aborted(abort)) => Ok(Err(abort)),
+        Reply::Applied(outcome) => match taken(outcome) {
+            Ok(taken) => Ok(Ok(taken)),
+            Err(outcome) => Err(Error::of(Reply::Applied(outcome))),
+        },
+        Reply::Stopped(_) => Err(Error::Contended),
+        other @ (Reply::Map { .. } | _) => Err(Error::of(other)),
     }
 }
 
