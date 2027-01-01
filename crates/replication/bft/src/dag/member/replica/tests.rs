@@ -1119,7 +1119,7 @@ fn whoever_waits_for_what_ended_the_epoch_hears_of_it_though_the_consensus_goes_
     listeners.wait(b"change".to_vec(), Waiter::One(Listener::alone(sender)));
     let settled = Settled::Change(Epoch::new(1));
     let ran = Ran {
-        command: b"change".to_vec(),
+        command: Docket::new(b"change".to_vec()),
         settled: settled.clone(),
     };
     let ran = [ran];
