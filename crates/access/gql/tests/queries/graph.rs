@@ -420,6 +420,11 @@ impl Held {
         defined::define(self, text)
     }
 
+    /// Makes the indexes, or has them gone, that the GQL `text` says.
+    pub(crate) fn index(&mut self, text: &str) -> Result<(), Failed> {
+        defined::index_as(self, text)
+    }
+
     /// Asks again what fills the table that the SQL `text` says: how many statements
     /// that took.
     pub(crate) fn refresh(&mut self, text: &str) -> Result<usize, Failed> {

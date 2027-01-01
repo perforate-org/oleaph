@@ -67,7 +67,7 @@ const fn flipped(op: CmpOp) -> CmpOp {
 }
 
 /// What `fact` says to be one of others, and of which.
-fn among(fact: &Expr) -> Option<(&Expr, Alike)> {
+pub(super) fn among(fact: &Expr) -> Option<(&Expr, Alike)> {
     if let Expr::Apply(Function::In, all) = fact {
         let (of, others) = all.split_first()?;
         return Some((of, Alike::of(others.to_vec())));

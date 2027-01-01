@@ -275,6 +275,47 @@ MATCH (n:note)-[:BY]->(p) WHERE text_score(n.says, 'red boat') > 0 RETURN n.id, 
 - An app and a BFT space have no such index to ask.
 - Only nodes have scores, not edges. The score cannot be used inside `SET`.
 
+### What is nearest to something
+
+`SEARCH` finds the nodes whose vectors are nearest to one, such as the faces that look most like
+another or the notes that say the most similar things. It needs a vector index, of a property that
+holds either a vector of your own or a text:
+
+```text
+CREATE VECTOR INDEX face FOR (p:photo) ON (p.face) WITH [p.owner]
+  OPTIONS {dimensions: 512, similarity: 'cosine'}
+CREATE VECTOR INDEX said FOR (n:note) ON (n.says)
+DROP VECTOR INDEX said
+```
+
+```text
+MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR $vector WHERE p.owner = $me LIMIT 10)
+  SCORE AS s RETURN p.id, s ORDER BY s DESC
+
+MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'how we got to the lake' LIMIT 10)
+  SCORE AS s MATCH (n)-[:BY]->(who) RETURN n.says, who.name
+```
+
+- A vector is a list of numbers, or the bytes of as many `float32`, the lowest byte first. With
+  `dimensions`, from 1 to 16,000, the index has each node whose property is such a vector, and
+  leaves out the others. `similarity` is `'cosine'`, which is the default, or `'dot'`.
+- Without `dimensions` the index is of texts. The nodes turn each into a vector by what it means,
+  for which each needs the model that [`--embedder`](search.md) names.
+- `WHERE`, and what stands before `SEARCH`, say which nodes to look among. The 10 above are the
+  nearest 10 of those with that owner.
+- Have the index keep the properties that such conditions compare with `=`, or numbers in any way
+  but `<>`: `WITH [p.owner]`. It then goes by these itself. Without that each search first looks
+  up all nodes that the conditions are true of.
+- `SCORE` is the cosine or the dot product, and more is nearer. `DISTANCE` is 1 less the cosine.
+- What is searched for can come from another node: `MATCH (q:photo {id: 7}) MATCH (p:photo) SEARCH p
+  IN (VECTOR INDEX face FOR q.face WHERE p.id <> q.id LIMIT 10) SCORE AS s RETURN p.id`. Each
+  row before it then has 10 of its own.
+- The index follows the graph a moment later, and a text once the model has read it. A transaction
+  does not find what it writes itself.
+- Someone finds the nearest of the nodes they see, and as many as if there were no others.
+  [Permissions](#permissions) with a condition are fast where the index keeps what that compares.
+- Only GQL has `SEARCH`, and only for nodes. An app and a BFT space have no such index to ask.
+
 ### Words as PostgreSQL finds them
 
 SQL also has the full-text search of PostgreSQL: `to_tsvector` makes a `tsvector` of a text, the

@@ -304,6 +304,20 @@ pub(crate) fn reads(expr: &mut Expr, places: &mut BTreeSet<Slot>) {
     }
 }
 
+/// The places that `expr` reads of a row, and none that it fills for itself.
+pub(crate) fn reads_outside(expr: &Expr) -> BTreeSet<Slot> {
+    let mut places = BTreeSet::new();
+    for child in expr.clone().children() {
+        places.extend(reads_outside(child));
+    }
+    if let Expr::Let(slot, _) | Expr::Each(_, slot, _) = expr {
+        let _was_read = places.remove(slot);
+    } else if let Expr::Bound(slot) = expr {
+        let _is_new = places.insert(*slot);
+    }
+    places
+}
+
 #[cfg(test)]
 mod tests {
     use lara_graph::{EdgeLabel, NodeLabel};

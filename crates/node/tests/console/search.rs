@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use super::{Console, ask_for};
 
@@ -147,10 +148,12 @@ const TINY: &str = concat!(
 /// The SHA-256 digest of [`TINY`].
 const TINY_SHA256: &str = "cc27f9e8d85cdf83bc01aa443c348ab1d15278e8e0a2d1b2e765dc9f027844c5";
 
+/// What `--embedder` is given for a node to have that model.
+pub(super) static EMBEDDER: LazyLock<String> = LazyLock::new(|| format!("{TINY_SHA256}={TINY}"));
+
 #[test]
 fn a_node_with_an_embedder_searches_with_it() {
     let dir = tempfile::tempdir().unwrap();
-    let embedder = format!("{TINY_SHA256}={TINY}");
     let mut console = Console::start(
         &[
             "--id",
@@ -158,7 +161,7 @@ fn a_node_with_an_embedder_searches_with_it() {
             "--listen",
             "127.0.0.1:0",
             "--embedder",
-            &embedder,
+            &EMBEDDER,
             "--found",
         ],
         dir.path(),
