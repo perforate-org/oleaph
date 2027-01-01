@@ -62,11 +62,12 @@ pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
     Allowance, Backed, BadBodies, BadBucketName, BadConfig, BadCurb, BadDaemonName, BadDaemons,
     BadDestination, BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadPauses,
-    BadReads, BadRecording, BadSearchable, BadShown, BadSizes, BadWriters, Bodies, BucketName,
-    Candidate, Config, Curb, DaemonName, Daemons, Debut, Destination, Destinations, Edition,
-    Editions, Exceeds, Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Lineup, Listed,
-    Manifest, Measure, Packed, Pause, Pauses, Pausing, ReadFuel, Reads, Recording, Revision, Role,
-    Searchable, Shown, Sizes, Start, Steer, Unmade, Unpacked, Writers,
+    BadReads, BadRecording, BadSearchable, BadShown, BadSignIns, BadSizes, BadWriters, Bodies,
+    BucketName, Candidate, Config, Curb, DaemonName, Daemons, Debut, Destination, Destinations,
+    Edition, Editions, Exceeds, Fuel, Given, Grant, Grants, Heap, Install, Lacked, Limits, Lineup,
+    Listed, Manifest, Measure, Packed, Pause, Pauses, Pausing, ReadFuel, Reads, Recording,
+    Revision, Role, Searchable, Shown, SignInApp, SignIns, Sizes, Start, Steer, Unmade, Unpacked,
+    Writers,
 };
 pub use command::kept::area::Installed;
 pub use command::kept::area::mails::Posting;
@@ -136,7 +137,9 @@ pub use command::script::worked::{Recalled, Recalling, Worked, Working};
 pub use lifetime::{Ends, Expired, Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;
 pub use oleaph_cow::Packed as KeyRow;
-pub use span::{End, Limit, Prefix, Reach, SpaceId, Span, Spans, Window};
+pub use span::{
+    BadWhereabouts, End, Limit, Prefix, Reach, SpaceId, Span, Spans, Whereabouts, Window,
+};
 pub use state::InMemory;
 pub use state::{
     Adopted, AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, ChunkBytes, Chunks, Cut,

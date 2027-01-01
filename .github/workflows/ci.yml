@@ -417,6 +417,20 @@ jobs:
       - name: The console in a browser, against the node
         working-directory: crates/host/console/web
         run: npm run test:browser
+      - name: The pages of Oleaph ID in a browser, against the node
+        working-directory: apps/id
+        run: |
+          rustup target add wasm32-wasip2
+          npm ci --no-audit --no-fund --prefix js
+          npm run --prefix js check
+          ./build.sh
+          (
+            cd app
+            cargo fmt --check
+            cargo clippy --release --target wasm32-wasip2 --target-dir target --locked -- -D warnings
+          )
+          npm test --prefix web
+          npm run --prefix web test:browser
       # The canvas signs with ML-DSA, which Node 22 has none of.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -451,7 +465,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo install --locked deslop-please
+      - run: cargo install --locked deslop-please@0.3.0
       - run: deslop-please
 
   # The merge queue looks for the smells alone, such as code that two pull

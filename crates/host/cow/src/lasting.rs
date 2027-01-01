@@ -91,6 +91,16 @@ impl<I: Id, V: Lasts> Lasting<I, V> {
         let _mark = self.moments.remove(&moment);
     }
 
+    /// Its values, the one whose moment comes first at the front.
+    pub fn by_moment(&self) -> impl Iterator<Item = (I, &V)> {
+        let moments = self.moments.range(Unbounded, Unbounded);
+        moments.filter_map(|(key, _mark)| {
+            let (_until, id) = key.split_first_chunk::<8>()?;
+            let id = I::of(id)?;
+            Some((id, self.get(&id)?))
+        })
+    }
+
     /// Forgets the values whose moments `passed` says, telling `forgot` of
     /// each: it holds of every moment before one of which it does.
     pub fn forget(&mut self, passed: impl Fn(u64) -> bool, mut forgot: impl FnMut(I)) {
@@ -230,6 +240,10 @@ mod tests {
                 prop_assert_eq!(all(&before), was, "what was cloned stays");
                 let again: Lasting<_, _> = model.clone().into_iter().collect();
                 prop_assert_eq!(&again, &lasting);
+                let listed: Vec<_> = lasting.by_moment().map(|(id, (until, _))| (*until, id)).collect();
+                let mut in_time: Vec<_> = model.iter().map(|(id, (until, _))| (*until, *id)).collect();
+                in_time.sort_unstable();
+                prop_assert_eq!(listed, in_time);
             }
         }
     }

@@ -69,10 +69,10 @@ fn registry(
         put_bytes(&mut out, &encoded).unwrap();
     }
     // No spaces, mixes, durabilities, signers, apps, guarded
-    // spaces, fuels, fuels of reads, heaps, bodies, destinations, searchable
-    // spaces, ones that keep changes, grants, spending, stand-ins, revisions, configs, setups that failed, or changes
+    // spaces, fuels, fuels of reads, heaps, bodies, destinations, sign-ins,
+    // searchable spaces, ones that keep changes, grants, spending, stand-ins, revisions, configs, setups that failed, or changes
     // of data.
-    out.extend_from_slice(&[0; 88]);
+    out.extend_from_slice(&[0; 92]);
     out.extend_from_slice(&u32::try_from(by_node.len()).unwrap().to_le_bytes());
     for gateway in by_node.values() {
         gateway.encode(&mut out);

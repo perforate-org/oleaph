@@ -392,15 +392,17 @@ impl Asked {
 
     /// Whether it carries a request that a user signed for its very call, as
     /// [`Asked::is_by_user`] checks, of an app that meets the web as the call
-    /// says. As the order applies, the ledger knows how it does.
-    pub(crate) fn foretells(&self, name: &str, when: (Deadline, &Trust)) -> bool {
+    /// says. As the order applies, the ledger knows how it does, and whether it
+    /// heard the app's word that the request's keys may start at.
+    pub(crate) fn foretells(&self, name: &str, (now, trust): (Deadline, &Trust)) -> bool {
         self.request().is_some_and(|call| {
+            let trust = trust.hearing(call.word());
             let face = if call.is_web() {
                 Face::Handler
             } else {
                 Face::Procedures
             };
-            self.is_by_user(call, (name, face), when).is_ok()
+            self.is_by_user(call, (name, face), (now, &trust)).is_ok()
         })
     }
 

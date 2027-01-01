@@ -11,7 +11,7 @@
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_crypto::{Broken, Chain, Principal, Signature, SigningKey, Trust};
+use oleaph_crypto::{Broken, Chain, Principal, Root, Signature, SigningKey, Trust, Word};
 use sha2::{Digest as _, Sha256};
 
 use super::message::Delivery;
@@ -39,6 +39,16 @@ pub enum Clock {
     Node(Deadline),
     /// By a shard's, which may be a little behind the node's.
     Shard(Deadline),
+}
+
+impl Clock {
+    /// What time it is, and how far ahead a request may expire at most.
+    const fn reads(self) -> (Deadline, Duration) {
+        match self {
+            Self::Node(now) => (now, MOST_AHEAD),
+            Self::Shard(now) => (now, MOST_AHEAD.saturating_add(BEHIND)),
+        }
+    }
 }
 
 /// What of a request its caller signs besides its body.
@@ -111,16 +121,21 @@ impl RequestHead {
     ///
     /// When a part is too long to encode.
     pub fn sign(self, body: &[u8], chain: Chain, session: &SigningKey) -> Result<SignedRequest> {
-        let signature = session.sign(&self.message(body)?);
+        let signature = session.sign(&self.message(chain.sender(), body)?);
         Ok(SignedRequest::new(self, chain, signature))
     }
 
-    /// The bytes the session key signs for the request with `body`. The
+    /// The bytes the session key signs for the request of `sender` with `body`.
+    ///
+    /// The sender is there because anyone can have a key speak for them that is
+    /// not theirs: else whoever sees the request could send it on under a
+    /// chain of their own, and what it writes would be in their account. The
     /// host names the app as much as the path does, once apps are served
     /// at origins of their own: a request signed for one app is not
     /// another's. A request that covers no headers ends with its expiry.
-    fn message(&self, body: &[u8]) -> Result<Vec<u8>> {
+    fn message(&self, sender: Principal, body: &[u8]) -> Result<Vec<u8>> {
         let mut out = DOMAIN.to_vec();
+        put_bytes(&mut out, sender.as_bytes()).map_err(Error::too_large)?;
         for part in [&self.method, &self.host, &self.target] {
             put_bytes(&mut out, part.as_bytes()).map_err(Error::too_large)?;
         }
@@ -168,6 +183,16 @@ impl SignedRequest {
         }
     }
 
+    /// The word of an app that lets its keys speak for the caller, if one does.
+    #[must_use]
+    pub fn word(&self) -> Option<&Word> {
+        if let Root::Word(word) = self.chain.root() {
+            Some(word)
+        } else {
+            None
+        }
+    }
+
     /// What proves whose it is to one who has the rest: the chain that lets
     /// its session key speak for its caller, and that key's signature.
     #[must_use]
@@ -193,11 +218,7 @@ impl SignedRequest {
     /// When a part of the request is too long to encode.
     pub fn identity(&self, body: &[u8]) -> Result<(Principal, Delivery)> {
         let sender = self.chain.sender();
-        let mut named = Vec::new();
-        // A principal is at most 29 bytes long.
-        named.push(u8::try_from(sender.as_bytes().len()).unwrap_or(u8::MAX));
-        named.extend_from_slice(sender.as_bytes());
-        named.extend(self.head.message(body)?);
+        let named = self.head.message(sender, body)?;
         Ok((sender, Delivery::of(&named, self.head.expiry)))
     }
 
@@ -223,10 +244,7 @@ impl SignedRequest {
     ///
     /// As [`Forged`] says.
     pub fn stands(&self, clock: Clock, trust: &Trust) -> Result<(), Forged> {
-        let (now, ahead) = match clock {
-            Clock::Node(now) => (now, MOST_AHEAD),
-            Clock::Shard(now) => (now, MOST_AHEAD.saturating_add(BEHIND)),
-        };
+        let (now, ahead) = clock.reads();
         if !self.head.is_timely(now, ahead) {
             return Err(Forged::Expiry);
         }
@@ -238,7 +256,7 @@ impl SignedRequest {
     /// same whenever it is asked.
     #[must_use]
     pub fn is_signed(&self, body: &[u8]) -> bool {
-        let message = self.head.message(body);
+        let message = self.head.message(self.chain.sender(), body);
         message.is_ok_and(|message| self.chain.last().verify(&message, &self.signature))
     }
 

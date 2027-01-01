@@ -12,7 +12,7 @@ use oleaph_rollout::{Pace, Plan};
 use oleaph_storage::{
     AppName, BadConfig, Bodies, Config, Daemons, Deadline, Destinations, Edition, Editions, Fuel,
     Grants, Heap, Install, Limits, Pause, Pauses, Pausing, ReadFuel, Reads, Recording, Requests,
-    Role, Searchable, Sizes, Writers,
+    Role, Searchable, SignIns, Sizes, Writers,
 };
 
 use super::doors::passing::length;
@@ -104,6 +104,8 @@ pub enum Installation {
     Destinations(Destinations),
     /// The daemons of other spaces that may call the space's apps.
     Daemons(Daemons),
+    /// The apps whose word it takes for who signed in.
+    SignIns(SignIns),
     /// Whether the space's replicas index its values for search.
     Searchable(Searchable),
     /// Whether the space's replicas keep what each write changed.
@@ -147,6 +149,7 @@ impl Installation {
             ("http", bodies) => Self::Bodies(bodies.join(" ").parse().ok()?),
             ("outcalls", places) => Self::Destinations(places.join(" ").parse().ok()?),
             ("daemons", daemons) => Self::Daemons(daemons.join(" ").parse().ok()?),
+            ("sign-ins", apps) => Self::SignIns(apps.join(" ").parse().ok()?),
             ("grant", [app, grants @ ..]) if !grants.is_empty() => {
                 Self::Grants(app.parse().ok()?, granted(grants)?)
             }
@@ -224,6 +227,7 @@ impl Installation {
             Self::Bodies(bodies) => Install::Bodies(bodies),
             Self::Destinations(destinations) => Install::Destinations(destinations),
             Self::Daemons(daemons) => Install::Daemons(daemons),
+            Self::SignIns(apps) => Install::SignIns(apps),
             Self::Searchable(searchable) => Install::Searchable(searchable),
             Self::Recording(recording) => Install::Recording(recording),
             Self::Grants(app, grants) => Install::Grants { app, grants },

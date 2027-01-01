@@ -6,8 +6,8 @@ use oleaph_consensus::Transaction;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
     Allowance, Bodies, Command, Curb, Destinations, Digest, Editions, Fuel, Grants, Heap, Install,
-    KeyValue, KvState, Limits, Manifest, Packed, ReadFuel, Searchable, Sizes, Spent, Version,
-    WriteBatch, Writers,
+    KeyValue, KvState, Limits, Manifest, Packed, ReadFuel, Searchable, SignIns, Sizes, Spent,
+    Version, WriteBatch, Writers,
 };
 
 use super::bodies::{Module, keep_part, module};
@@ -16,8 +16,8 @@ use super::history::Act;
 use super::{
     APPS, Apps, JUDGED, ONLY_APPS, SPENT, TEXT, Turned, WRITERS, app_key, app_of, bodies_key,
     fuel_key, grants_key, heap_key, id_of, limits_key, outcalls_key, read_fuel_key, record,
-    record_version, revision_key, searchable_key, sizes, spend, switch_version, versions,
-    writers_key,
+    record_version, revision_key, searchable_key, sign_ins_key, sizes, spend, switch_version,
+    versions, writers_key,
 };
 use crate::apps::spending::{WINDOWS, WINDOWS_END};
 use crate::apps::{Day, Spending};
@@ -265,6 +265,19 @@ fn records_keep_each_body_while_an_app_is_of_it() {
         None,
         "a removed app is granted nothing"
     );
+}
+
+#[test]
+fn records_say_whose_sign_ins_a_space_takes() {
+    let (mut kv, games) = (KvState::default(), SpaceId::new(2));
+    let app: SignIns = "1+2a01/id 7/id".parse().unwrap();
+    recording(&mut kv, games, &Install::SignIns(app.clone()));
+    let taking = Apps::read(&kv, installs).unwrap();
+    assert_eq!(taking.sign_ins(games), app, "apps named");
+    recording(&mut kv, games, &Install::SignIns(SignIns::NONE));
+    assert_eq!(kv.get(&sign_ins_key(games)).unwrap(), None, "no record");
+    let shut = Apps::read(&kv, installs).unwrap();
+    assert_eq!(shut.sign_ins(games), SignIns::NONE, "none again");
 }
 
 #[test]
@@ -536,7 +549,7 @@ fn limits_decode_only_in_order_and_never_empty() {
             .flat_map(|id| [&id.to_le_bytes()[..], &count, &listed].concat())
             .collect();
         let ids = u32::try_from(ids.len()).unwrap().to_le_bytes();
-        [&[0; 44][..], &ids, &spaces, &[0; 24]].concat()
+        [&[0; 48][..], &ids, &spaces, &[0; 24]].concat()
     };
     let read = |ids: &[u32], names: &[&str]| {
         Apps::decode(&mut Reader::new(&limited(ids, names)), installs)
@@ -577,7 +590,7 @@ fn spending_decodes_only_in_order_and_never_empty() {
             .flat_map(|id| [&id.to_le_bytes()[..], &count, &listed].concat())
             .collect();
         let ids = u32::try_from(ids.len()).unwrap().to_le_bytes();
-        [&[0; 40][..], &ids, &spaces, &[0; 28]].concat()
+        [&[0; 44][..], &ids, &spaces, &[0; 28]].concat()
     };
     let read =
         |ids: &[u32], names: &[&str]| Apps::decode(&mut Reader::new(&spent(ids, names)), installs);
@@ -650,6 +663,7 @@ fn recorded() -> KvState {
                 outcalls_key(SpaceId::new(3)),
                 b"api.example.com:443".to_vec(),
             )
+            .put(sign_ins_key(SpaceId::new(3)), b"7/id".to_vec())
             .put(searchable_key(SpaceId::new(3)), vec![TEXT])
             .put(searchable_key(SpaceId::new(2)), vec![JUDGED])
             .put(
@@ -687,6 +701,8 @@ fn the_records_say_the_apps_and_writers_of_each_space() {
         apps.destinations(SpaceId::new(3)).to_string(),
         "api.example.com:443"
     );
+    assert_eq!(apps.sign_ins(SpaceId::new(2)), SignIns::NONE);
+    assert_eq!(apps.sign_ins(SpaceId::new(3)).to_string(), "7/id");
     assert_eq!(apps.searchable(SpaceId::new(2)), Searchable::Judged);
     assert_eq!(apps.searchable(SpaceId::new(3)), Searchable::Text);
     assert_eq!(apps.searchable(SpaceId::new(4)), Searchable::Not);
@@ -744,7 +760,7 @@ fn apps_round_trip_and_reject_what_they_may_not_hold() {
     let fuels = |ids: &[u32]| {
         let listed: Vec<u8> = ids.iter().flat_map(|id| fuel(*id)).collect();
         let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-        [&[0; 8][..], &count, &listed, &[0; 60]].concat()
+        [&[0; 8][..], &count, &listed, &[0; 64]].concat()
     };
     assert!(
         Apps::decode(&mut Reader::new(&fuels(&[2, 3])), installs).is_ok(),
@@ -764,7 +780,7 @@ fn apps_round_trip_and_reject_what_they_may_not_hold() {
     let places = |ids: &[u32]| {
         let listed: Vec<u8> = ids.iter().flat_map(|id| place(*id)).collect();
         let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-        [&[0; 24][..], &count, &listed, &[0; 44]].concat()
+        [&[0; 24][..], &count, &listed, &[0; 48]].concat()
     };
     assert!(
         Apps::decode(&mut Reader::new(&places(&[2, 3])), installs).is_ok(),
@@ -786,7 +802,7 @@ fn apps_round_trip_and_reject_what_they_may_not_hold() {
             .flat_map(|id| [&id.to_le_bytes()[..], &[TEXT]].concat())
             .collect();
         let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-        [&[0; 28][..], &count, &listed, &[0; 40]].concat()
+        [&[0; 32][..], &count, &listed, &[0; 40]].concat()
     };
     let read = |ids: &[u32]| Apps::decode(&mut Reader::new(&indexed(ids)), installs);
     assert!(read(&[2, 3]).is_ok(), "searchable in order");
@@ -814,9 +830,9 @@ fn read_fuels_heaps_and_bodies_decode_only_in_order_and_within_bounds() {
         listed.extend_from_slice(&vec![0; after * 4]);
         Apps::decode(&mut Reader::new(&listed), installs)
     };
-    let heaps = |ids: &[u32], text: &str| listing((4, 13), ids, text);
-    let bodies = |ids: &[u32], text: &str| listing((5, 12), ids, text);
-    let read_fuels = |ids: &[u32], text: &str| listing((3, 14), ids, text);
+    let heaps = |ids: &[u32], text: &str| listing((4, 14), ids, text);
+    let bodies = |ids: &[u32], text: &str| listing((5, 13), ids, text);
+    let read_fuels = |ids: &[u32], text: &str| listing((3, 15), ids, text);
     assert!(read_fuels(&[2, 3], "7").is_ok(), "read fuels in order");
     for (ids, text, why) in [
         (&[3, 3][..], "7", "a read fuel twice"),
@@ -859,7 +875,7 @@ fn grants_decode_only_with_their_apps_in_order() {
             .collect();
         let count = u32::try_from(names.len()).unwrap().to_le_bytes();
         let space = [&1_u32.to_le_bytes()[..], &2_u32.to_le_bytes()].concat();
-        [&[0; 36][..], &space, &count, &listed, &[0; 32]].concat()
+        [&[0; 40][..], &space, &count, &listed, &[0; 32]].concat()
     };
     let read = |names: &[&str]| Apps::decode(&mut Reader::new(&granted(names)), installs);
     let apps = read(&["cart", "shop"]).unwrap();
@@ -877,7 +893,7 @@ fn grants_decode_only_with_their_apps_in_order() {
             .flat_map(|id| [&id.to_le_bytes()[..], &one].concat())
             .collect();
         let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-        [&[0; 36][..], &count, &listed, &[0; 32]].concat()
+        [&[0; 40][..], &count, &listed, &[0; 32]].concat()
     };
     let spread = |ids: &[u32]| Apps::decode(&mut Reader::new(&spaces(ids)), installs);
     assert!(spread(&[2, 3]).is_ok(), "spaces in order");
@@ -901,7 +917,7 @@ fn stand_ins_decode_only_with_their_apps_in_order() {
         let count = counted(names.len());
         let of = |id: &u32| [&id.to_le_bytes()[..], &count, &listed].concat();
         let spaces: Vec<u8> = ids.iter().flat_map(of).collect();
-        let all = [&[0; 48][..], &counted(ids.len()), &spaces, &[0; 20]].concat();
+        let all = [&[0; 52][..], &counted(ids.len()), &spaces, &[0; 20]].concat();
         Apps::decode(&mut Reader::new(&all), installs)
     };
     let apps = read(&[2, 3], &["shop-pr-1", "shop-pr-2"]).unwrap();
@@ -937,6 +953,10 @@ fn damaged_records_do_not_read() {
         Apps::read(&vague, installs).is_err(),
         "not a searchable record"
     );
+    for spelt in ["7/", "none"] {
+        let spelt = WriteBatch::new().put(sign_ins_key(SpaceId::new(2)), spelt.as_bytes().to_vec());
+        assert!(Apps::read(&holding(spelt), installs).is_err(), "no apps");
+    }
     let lost = holding(WriteBatch::new().put(outcalls_key(SpaceId::new(2)), b"a/".to_vec()));
     assert!(Apps::read(&lost, installs).is_err(), "not a place");
     let empty = holding(WriteBatch::new().put(outcalls_key(SpaceId::new(2)), b"none".to_vec()));

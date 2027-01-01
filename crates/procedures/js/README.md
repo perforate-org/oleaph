@@ -287,6 +287,26 @@ await signer.fetch(`/_objects/pictures/${key}?voucher=${secret}`, { method: "PUT
 - A holder of a voucher to write may put any type and size its node takes, and
   put again while it lasts. Look at `head` before showing an object to others.
 
+## Signing people in
+
+An app can [sign people in](../../../docs/apps.md#have-one-app-sign-people-in)
+for the apps of other spaces. Once it knows who someone is, it gives its word
+that a key of their browser speaks for them:
+
+```ts
+const until = db.now() + 60n * 60n * 1000n;
+const id = db.giveWord({ audience: "9", person, key, until });
+db.withdrawWord(id); // as they sign out, or lose the device
+```
+
+- `audience` is the space they sign in to, as `/.well-known/oleaph-place` tells.
+  Ask the app's own server whose page sent them: `?host=` and the page's host.
+- `person` is 32 random bytes that the app keeps for that person and that space.
+- `key` is what the page's `encodedKey` of `@oleaph/signer` gives. Take each key
+  once: the page makes another for the next word.
+- A word lasts two days at most. What the database refuses, such as a longer one,
+  is thrown as a `Refused`.
+
 ## Results kept until they change
 
 `defineCache` names a function that reads, and the node keeps what it returns for each of its

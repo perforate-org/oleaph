@@ -209,6 +209,7 @@ keep a range on disk alone, or move a range to another space:
 | `grant <name> <app> <grant>…` | what an app may reach beside its own keys: `read:<prefix>`, `write:<prefix>`, `read-graph`, `write-graph` or `none` |
 | `reads <name> <app> agreed\|one-node` | how many nodes [answer the reads](apps.md#let-one-node-answer-reads) of an app in a `bft` space |
 | `outcalls <name> <place>…` | where the apps may [call out to](apps.md#call-out-over-http) |
+| `sign-ins <name> <app>…` | the apps whose word the space takes for who signed in, each as `<space number>/<app>`, or `none` |
 | `writers <name> apps` | lets only apps write the space, or `anyone` |
 | `fuel`, `read-fuel`, `memory`, `http`, `sizes`, `limit` | set [limits](apps.md#limits) |
 | `pause <name> <app> [<METHOD>] [<path>] for <time>` | [lets nobody ask an app](apps.md#pause-an-app) for this for a while |
