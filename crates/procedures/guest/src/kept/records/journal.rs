@@ -1,10 +1,9 @@
 //! Journals: records that are only ever added.
 
-use std::marker::PhantomData;
 use std::ops::{Bound, Range, RangeBounds};
 use std::time::Duration;
 
-use oleaph_data::{Key, Path, ScopeKey, Standard, Value};
+use oleaph_data::{Key, Map, Path, ScopeKey, Standard, Value};
 
 use super::walk::Walk;
 use super::{Grown, Records, State};
@@ -20,7 +19,7 @@ const RELEASED: u32 = 64;
 ///
 /// The first is number 0. A record stays as it was written, and its number is
 /// never another's, so who read up to number 120 goes on from 121. What to
-/// change or to take out one by one goes in a [`Map`](oleaph_data::Map).
+/// change or to take out one by one goes in a [`Map`].
 ///
 /// It keeps all of them, or as [`Self::max_len`] and [`Self::max_age`] say.
 /// Records lie one after another in pages, so adding many at once and reading
@@ -39,12 +38,21 @@ const RELEASED: u32 = 64;
 ///     messages(room).last(update, 50)
 /// }
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Journal<V> {
     path: Path,
-    records: Records,
+    records: Records<V>,
     keeps: Keeps,
-    value: PhantomData<V>,
+}
+
+impl<V> Clone for Journal<V> {
+    fn clone(&self) -> Self {
+        Self {
+            path: self.path.clone(),
+            records: self.records.clone(),
+            keeps: self.keeps,
+        }
+    }
 }
 
 /// What of a journal is kept: all without a limit.
@@ -80,7 +88,6 @@ impl<V: Value> Journal<V> {
             records: Records::of(path.holding(Standard::Journal)),
             path,
             keeps: Keeps::default(),
-            value: PhantomData,
         }
     }
 
@@ -111,6 +118,18 @@ impl<V: Value> Journal<V> {
     #[must_use]
     pub fn in_plot<P: Key>(&self, plot: &P) -> Self {
         self.over(self.path.in_plot(plot))
+    }
+
+    /// The same journal, whose records are in the format that the change `number`
+    /// of the app made, or in one that a later change here makes: see
+    /// [`Map::settled`].
+    #[must_use]
+    pub fn settled(self, number: u32) -> Self {
+        let values = self.records.values().clone().settled(number);
+        Self {
+            records: Records::of(values),
+            ..self
+        }
     }
 
     /// The bytes that every key of the journal begins with: what a procedure
@@ -145,7 +164,6 @@ impl<V: Value> Journal<V> {
         let now = update.now();
         let mut state = self.records.state()?;
         let first = state.next;
-        let values = values.into_iter().map(Value::to_bytes);
         let grown = self
             .records
             .append(&mut state, values, (now, self.keeps.age))?;
@@ -239,10 +257,15 @@ impl<V: Value> Journal<V> {
         self.records.erase()
     }
 
+    pub(crate) const fn records(&self) -> &Records<V> {
+        &self.records
+    }
+
     fn over(&self, path: Path) -> Self {
         Self {
             keeps: self.keeps,
-            ..Self::at(path)
+            records: self.records.moved(path.under(Standard::Journal)),
+            path,
         }
     }
 
@@ -262,7 +285,7 @@ impl<V: Value> Journal<V> {
         let mut walk = Walk::from(&self.records, state, start)?;
         while let Some(record) = walk.step(numbers.end)? {
             if self.keeps.lives(record.came(), now) {
-                read.push((record.number(), V::from_bytes(record.into_bytes())?));
+                read.push((record.number(), self.records.value(record)?));
             }
             if u32::try_from(read.len()).is_ok_and(|len| len >= limit) {
                 break;
@@ -291,6 +314,47 @@ impl<V: Value> Journal<V> {
             }
         }
         Ok(start)
+    }
+}
+
+impl<V: Value + 'static> Journal<V> {
+    /// The same journal, whose records the change `number` of the app gives
+    /// another format, as [`Map::change`] does a map's values.
+    /// Each keeps its number, and when it came.
+    ///
+    /// ```
+    /// use oleaph_procedure::Journal;
+    ///
+    /// // Seconds, and since the change 2 milliseconds.
+    /// let waits: Journal<u64> = Journal::<u32>::named("waits").change(
+    ///     2,
+    ///     |seconds| u64::from(seconds) * 1000,
+    ///     |ms| u32::try_from(ms / 1000).unwrap_or(u32::MAX),
+    /// );
+    /// ```
+    #[must_use]
+    pub fn change<W: Value + 'static>(
+        self,
+        number: u32,
+        up: fn(V) -> W,
+        down: fn(&W) -> V,
+    ) -> Journal<W> {
+        self.changed(|values| values.change(number, up, down))
+    }
+
+    /// The same as [`change`](Self::change), with no way back: see
+    /// [`Map::change_for_good`].
+    #[must_use]
+    pub fn change_for_good<W: Value + 'static>(self, number: u32, up: fn(V) -> W) -> Journal<W> {
+        self.changed(|values| values.change_for_good(number, up))
+    }
+
+    fn changed<W: Value>(self, change: impl FnOnce(Map<u32, V>) -> Map<u32, W>) -> Journal<W> {
+        Journal {
+            records: Records::of(change(self.records.values().clone())),
+            path: self.path,
+            keeps: self.keeps,
+        }
     }
 }
 

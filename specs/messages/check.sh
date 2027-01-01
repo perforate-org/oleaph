@@ -16,17 +16,20 @@ if runs mutants; then
   # checking are reachable: a message delivered twice, one delivered
   # late, one that ran delivered again after its moment, one forgotten,
   # one stamped by a sending shard whose clock is ahead, and one
-  # taken by a receiving shard whose clock is.
+  # taken by a receiving shard whose clock is. And what a power loss of
+  # either shard takes back.
   step "scenarios of m2"
   quint test "${backend[@]}" --main m2 "$spec"
 
   mutants=(
     "forgetting a message at its moment|s/not\(now > taken.get\(id\) \+ Memory\)/not(now > taken.get(id))/"
-    "no record of the messages taken|s/if \(remembered.keys\(\).contains\(delivery.id\)\) all/if (false) all/"
-    "taking a message after its moment|s/\} else if \(now > delivery.until\) all/} else if (false) all/"
+    "no record of the messages taken|s/if \(remembered.keys\(\).contains\(delivery.id\)\)/if (false)/"
+    "taking a message after its moment|s/else if \(now > delivery.until\) /else if (false) /"
     "telling a forgotten message late|s/\| Forgotten => Unknown/| Forgotten => Late/"
     "a delivery sooner than the message|s/if \(sentBy > receiving\) sentBy else receiving/receiving/"
     "an answer sooner than what it answers|s/if \(seen > sending\) seen else sending/sending/"
+    "delivering what the disks do not hold|s/keptSender.outbox.keys\(\).contains\(id\)/true/"
+    "answering before the disks hold it|s/keptReceiver' = came.shard/keptReceiver' = keptReceiver/"
   )
   check_mutants "$spec" m2
 fi

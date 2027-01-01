@@ -2,12 +2,15 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use oleaph_data::{Path, Standard};
+use oleaph_data::{Format, Formats, Malformed, Path, Standard, TOGETHER, unmarked};
 use proptest::prelude::*;
 
-use super::{Records, between};
+use super::page::{Page, ROOM};
+use super::{Adding, Records, Slot, between};
+use crate::call::Call;
+use crate::card::Card;
 use crate::testing::TestDb;
-use crate::{Error, Journal, Queue};
+use crate::{Error, Journal, Migrations, Queue};
 
 /// The numbers of no record.
 const NONE: [u64; 0] = [];
@@ -97,7 +100,7 @@ fn the_page_is_found_that_a_record_begins_in() {
     let long = |at: usize| if at % 10 == 3 { 20_000 } else { 300 };
     let values: Vec<Vec<u8>> = (0..100_usize).map(|at| vec![1; long(at)]).collect();
     let _numbers = db.update(|to| journal().extend(to, &values)).unwrap();
-    let records = Records::of(Path::named("j").holding(Standard::Journal));
+    let records = Records::<Vec<u8>>::of(Path::named("j").holding(Standard::Journal));
     let held = db.query(|_| {
         let state = records.state().unwrap();
         let pages = state.pages.clone().map(|at| records.page(at).unwrap());
@@ -339,8 +342,244 @@ proptest! {
     }
 }
 
-/// The bytes `layout.json` gives for what is done as it says, which the JS SDK
-/// lays out the same (`crates/procedures/js/test/records.test.ts`).
+/// What a record is since the change 2, and until 3: longer, by as much.
+fn long(short: String) -> Vec<u8> {
+    short.into_bytes().repeat(3)
+}
+
+fn short(long: &[u8]) -> String {
+    let third = long.len().div_euclid(3);
+    String::from_utf8(long[..third].to_vec()).unwrap()
+}
+
+fn changed_journal() -> Journal<String> {
+    Journal::<String>::named("j")
+        .change(2, long, |after| short(after))
+        .change(3, |before| short(&before), |after| long(after.clone()))
+}
+
+fn changed_queue() -> Queue<String> {
+    Queue::<String>::named("q")
+        .change(2, long, |after| short(after))
+        .change(3, |before| short(&before), |after| long(after.clone()))
+}
+
+fn changes() -> Migrations {
+    Migrations::new()
+        .of(&changed_journal())
+        .of(&changed_queue())
+}
+
+/// Has the app rewrite some of the values that are in another format than
+/// `writing`, the first ones, as the database does.
+fn migrate(db: &mut TestDb, changes: &impl Fn() -> Migrations, writing: u32, most: usize) -> usize {
+    db.write_in(Some(writing));
+    let every = oleaph_data::Map::<oleaph_data::Raw, Vec<u8>>::whole();
+    let kept = db.query(|query| query.range(&every, &.., 9_999)).unwrap();
+    let card = Card::__into_inner(changes().__cards(Vec::new()).pop().unwrap());
+    let formats: Formats = card.description.parse().unwrap();
+    let is_old = |key: &[u8], value: &[u8]| {
+        let due = formats.of_value(key, Format::new(writing)).unwrap();
+        unmarked(value).unwrap().0 != due
+    };
+    let old = kept.into_iter();
+    let old = old.filter(|(key, value)| is_old(key.as_bytes(), value));
+    let old: Vec<_> = old.take(most).collect();
+    let args = old
+        .iter()
+        .flat_map(|(key, value)| [key.as_bytes().to_vec(), value.clone()]);
+    let call = Call::__new("oleaph:migrate".to_owned(), Vec::new(), args.collect());
+    let none = db.update(|_| changes().__call(call, |_| Ok(Vec::new())));
+    assert_eq!(none, Ok(Vec::new()));
+    for (key, _) in &old {
+        let now = db.query(|query| query.get(&every, key)).unwrap();
+        assert!(now.is_none_or(|value| !is_old(key.as_bytes(), &value)));
+    }
+    old.len()
+}
+
+/// What is done to records whose format changes meanwhile.
+#[derive(Debug, Clone)]
+enum Turn {
+    Add(Vec<usize>),
+    Pop(u32),
+    /// Has the app write this format from now on, and rewrite so many values.
+    Write(u32, usize),
+}
+
+fn turn() -> impl Strategy<Value = Turn> {
+    let len = prop_oneof![20 => 0..90_usize, 2 => 1_000..13_000_usize];
+    prop_oneof![
+        3 => prop::collection::vec(len, 0..60).prop_map(Turn::Add),
+        2 => (0..70_u32).prop_map(Turn::Pop),
+        3 => (1..4_u32, 0..9_usize).prop_map(|(writing, most)| Turn::Write(writing, most)),
+    ]
+}
+
+proptest! {
+    //= docs/apps.md#change-the-data-an-app-keeps
+    //# A record of a journal or a queue keeps its number.
+    #[test]
+    fn records_stay_what_they_are_as_their_format_changes(
+        turns in prop::collection::vec(turn(), 0..40),
+    ) {
+        let (mut db, mut each) = (TestDb::new(), 0..);
+        let (journal, queue) = (changed_journal(), changed_queue());
+        let (mut all, mut line) = (Vec::new(), VecDeque::new());
+        for turn in turns {
+            db.advance(Duration::from_millis(3));
+            match turn {
+                Turn::Add(lens) => {
+                    let values = lens.into_iter().map(|len| {
+                        format!("{:0>len$}", each.next().unwrap())
+                    });
+                    let values: Vec<_> = values.collect();
+                    db.update(|to| {
+                        let _numbers = journal.extend(to, &values)?;
+                        queue.extend(to, &values)
+                    }).unwrap();
+                    line.extend(values.iter().cloned());
+                    all.extend(values);
+                }
+                Turn::Pop(limit) => {
+                    let taken = db.update(|to| queue.pop_many(to, limit)).unwrap();
+                    let len = line.len().min(usize::try_from(limit).unwrap());
+                    prop_assert_eq!(taken, line.drain(..len).collect::<Vec<_>>());
+                }
+                Turn::Write(writing, most) => {
+                    let _rewritten = migrate(&mut db, &changes, writing, most);
+                }
+            }
+            db.query(|query| {
+                prop_assert_eq!(queue.peek(query).unwrap(), line.front().cloned());
+                prop_assert_eq!(queue.len(query).unwrap(), u64::try_from(line.len()).unwrap());
+                let read = journal.range(query, &.., u32::MAX).unwrap();
+                prop_assert_eq!(read, (0..).zip(all.iter().cloned()).collect::<Vec<_>>());
+                for (number, value) in (0..).zip(&all).step_by(17) {
+                    let one = journal.get(query, number).unwrap();
+                    prop_assert_eq!(one.as_ref(), Some(value));
+                }
+                Ok(())
+            })?;
+        }
+        for writing in [3, 1] {
+            let _all = migrate(&mut db, &changes, writing, usize::MAX);
+            prop_assert_eq!(migrate(&mut db, &changes, writing, usize::MAX), 0, "once is enough");
+        }
+        // An app that knows no change reads them again.
+        let first = Journal::<String>::named("j");
+        let read = db.query(|query| first.range(query, &.., u32::MAX)).unwrap();
+        prop_assert_eq!(read.into_iter().map(|(_, value)| value).collect::<Vec<_>>(), all);
+        let unchanged = Queue::<String>::named("q");
+        let taken = db.update(|to| unchanged.pop_many(to, u32::MAX)).unwrap();
+        prop_assert_eq!(taken, Vec::from(line));
+    }
+}
+
+#[test]
+fn rewritten_records_tell_when_they_came_and_pages_grow_evenly() {
+    let mut db = TestDb::new();
+    let lens = [10, 9_000, 20, 30];
+    for len in lens {
+        db.advance(Duration::from_secs(1));
+        db.write_in(Some(1));
+        let value = "a".repeat(len);
+        let _number = db
+            .update(|to| changed_journal().append(to, &value))
+            .unwrap();
+    }
+    let _all = migrate(&mut db, &changes, 2, usize::MAX);
+    let every = oleaph_data::Map::<oleaph_data::Raw, Vec<u8>>::whole();
+    let kept = db.query(|query| query.range(&every, &.., 99)).unwrap();
+    let kept: Vec<_> = kept.iter().map(|(_, kept)| kept.len()).collect();
+    assert_eq!(kept.len(), 4, "the pages that there were: {kept:?}");
+    assert!(kept.iter().all(|len| *len < 3 * 4_096 + 99), "{kept:?}");
+    let young = changed_journal().max_age(Duration::from_millis(2_500));
+    let left = db.query(|query| numbers(young.range(query, &.., 9)));
+    assert_eq!(left, [1, 2, 3], "the first is too old");
+}
+
+#[test]
+fn nothing_from_before_a_settled_change_is_read() {
+    let mut db = TestDb::new();
+    db.update(|update| {
+        let _first = journal().append(update, &b"a".to_vec())?;
+        queue().push(update, &b"a".to_vec())
+    })
+    .unwrap();
+    let unknown = Error::from(Malformed::Format(Format::FIRST));
+    db.query(|query| {
+        assert_eq!(journal().get(query, 0), Ok(Some(b"a".to_vec())));
+        assert_eq!(journal().settled(2).get(query, 0), Err(unknown));
+        assert_eq!(queue().peek(query), Ok(Some(b"a".to_vec())));
+        assert_eq!(queue().settled(2).peek(query), Err(unknown));
+    });
+}
+
+#[test]
+fn a_record_begins_where_its_end_lies_with_it() {
+    let begins = |at: u32, len: usize| {
+        let adding = Adding::new(at, Page::new(Format::FIRST, 0));
+        adding.begins(len, 0)
+    };
+    let last = TOGETHER - 1;
+    assert_eq!(begins(last, 1_000), Ok(last));
+    assert_eq!(begins(last, ROOM + 1), Ok(TOGETHER));
+    assert_eq!(begins(last - 1, ROOM + 1), Ok(last - 1));
+    assert_eq!(begins(last - 1, 2 * ROOM + 1), Ok(TOGETHER));
+}
+
+#[test]
+fn a_page_in_which_nothing_lies_is_not_kept() {
+    let mut adding = Adding::new(TOGETHER - 1, Page::new(Format::FIRST, 0));
+    adding.add(&vec![1; ROOM + 1], 0).unwrap();
+    let (end, written) = adding.ended().unwrap();
+    assert_eq!(end, TOGETHER + 2);
+    let slots: Vec<_> = written.into_iter().map(|(slot, _)| slot).collect();
+    assert_eq!(slots, [Slot::Page(TOGETHER), Slot::Page(TOGETHER + 1)]);
+}
+
+#[test]
+fn no_record_runs_over_pages_that_do_not_lie_together() {
+    let mut db = TestDb::new();
+    let long = |megabytes: usize| vec![1; megabytes << 20];
+    // The third has no room left before where the first pages end.
+    let values = [long(7), long(6), long(5), vec![2], long(12), vec![3]];
+    for value in &values {
+        let _number = db.update(|to| journal().append(to, value)).unwrap();
+        db.update(|to| queue().push(to, value)).unwrap();
+    }
+    let records = Records::<Vec<u8>>::of(Path::named("j").holding(Standard::Journal));
+    db.query(|query| {
+        for (number, value) in (0..).zip(&values) {
+            assert!(
+                journal().get(query, number).unwrap().as_ref() == Some(value),
+                "{number}"
+            );
+        }
+        let state = records.state().unwrap();
+        let first = |at| Ok(records.page(at)?.map(|page| page.start().number()));
+        assert_eq!(first(TOGETHER), Ok::<_, Error>(Some(2)));
+        assert_eq!(first(2 * TOGETHER), Ok(Some(4)));
+        assert!(
+            records.page(TOGETHER - 1).unwrap().is_none(),
+            "nothing is there"
+        );
+        let (at, page) = records.next_page(TOGETHER - 1..state.pages.end).unwrap();
+        let begins = page.map(|page| page.start().number());
+        assert_eq!((at, begins), (TOGETHER, Some(2)), "the next that is there");
+        assert!(state.pages.end > 2 * TOGETHER);
+    });
+    let taken = db.update(|to| queue().pop_many(to, 9)).unwrap();
+    assert!(taken.iter().eq(&values), "too long to print");
+    let whole = long(16);
+    let refused = db.update(|to| journal().append(to, &whole));
+    assert_eq!(refused, Err(Error::RecordTooLong));
+}
+
+/// The bytes `layout.json` gives for what is done as it says, which the SDKs of
+/// the other languages lay out the same. A record is twice what it was since the
+/// change 2, or 3 for the queue, and a step that `writes` a format has all that is kept written in it.
 #[test]
 fn records_lie_as_the_layout_says() {
     let layout: serde_json::Value = serde_json::from_str(include_str!("layout.json")).unwrap();
@@ -348,18 +587,29 @@ fn records_lie_as_the_layout_says() {
     let mut each = 0;
     let mut value = |len: &serde_json::Value| {
         each += 1_u8;
-        vec![each; usize::try_from(number(len)).unwrap()]
+        vec![each; 2 * usize::try_from(number(len)).unwrap()]
     };
+    let twice = |before: Vec<u8>| before.repeat(2);
+    let once = |after: &Vec<u8>| after[..after.len().div_euclid(2)].to_vec();
+    let (journal, queue) = (
+        journal().change(2, twice, once),
+        queue().change(3, twice, once),
+    );
+    let changes = || Migrations::new().of(&journal).of(&queue);
     let mut db = TestDb::new();
+    db.write_in(Some(1));
     for step in layout["steps"].as_array().unwrap() {
         db.advance(Duration::from_millis(number(&step["after"])));
+        if let Some(writing) = step["writes"].as_u64() {
+            let _rewritten = migrate(&mut db, &changes, u32::try_from(writing).unwrap(), 99);
+        }
         let lens = step["append"].as_array().unwrap();
         let values: Vec<_> = lens.iter().map(&mut value).collect();
         let _taken = db
             .update(|to| {
-                let _numbers = journal().extend(to, &values)?;
-                queue().extend(to, &values)?;
-                queue().pop_many(to, u32::try_from(number(&step["pop"])).unwrap())
+                let _numbers = journal.extend(to, &values)?;
+                queue.extend(to, &values)?;
+                queue.pop_many(to, u32::try_from(number(&step["pop"])).unwrap())
             })
             .unwrap();
     }

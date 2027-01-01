@@ -14,6 +14,7 @@ mod numbers;
 mod queries;
 mod sent;
 mod site;
+mod stop;
 mod tabling;
 mod unanswered;
 
@@ -22,11 +23,12 @@ pub use grants::Ungranted;
 #[cfg(feature = "json")]
 pub use oleaph_gql::json;
 pub use oleaph_gql::{
-    Answer, BadName, Bounding, Catalog, Cause, CheckedAt, Fault, Hop, INTERVALS, Misread, Missing,
-    Name, Named, NotStored, Notice, Path, Refused, ResultColumn, Room, Statement, TEMPORARY, Text,
-    Timing, USER, Undeclared, Unfit, Unindexed, Unnamed, Value, Way, Why, ZONE, frame, numbered,
-    time,
+    Answer, BadName, Bounding, Bulletin, Catalog, Cause, CheckedAt, Fault, Hop, INTERVALS, Misread,
+    Missing, Name, Named, NotStored, Notice, Path, Refused, ResultColumn, Room, Statement,
+    TEMPORARY, Text, Timing, USER, Undeclared, Unfit, Unindexed, Unnamed, Value, Way, Why, ZONE,
+    frame, numbered, time,
 };
 pub use oleaph_grants::Mistaken;
-pub use queries::{Known, Locking, Paging, Queries, Saved, Transaction};
+pub use queries::{Known, Locking, Paging, Queries, Saved, Transaction, Voice};
+pub use stop::Stop;
 pub use unanswered::{Broken, Denial, State, Unanswered, Unchanged};

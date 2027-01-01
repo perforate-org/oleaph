@@ -70,7 +70,9 @@ fn seeds() -> Vec<u64> {
 ///   that held more than its log, which then went on with other entries.
 /// - 232: a node left right after a split, before the registry held the new
 ///   shard, which counted on it for good.
-const REGRESSIONS: [u64; 6] = [16, 62, 205, 232, 484, 705];
+/// - 373: a leader put off the image that an emptied replica waited for until
+///   its log committed, which took that replica.
+const REGRESSIONS: [u64; 7] = [16, 62, 205, 232, 373, 484, 705];
 
 /// Simulated time since the start.
 fn elapsed() -> Duration {

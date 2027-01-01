@@ -41,6 +41,7 @@ impl From<&Unanswered> for State {
             Unanswered::Taken(_) => Self::Unique,
             Unanswered::Undone => Self::Failed,
             Unanswered::Unheard => Self::Unknown,
+            Unanswered::Stopped => Self::Canceled,
             _ => Self::Internal,
         }
     }
@@ -483,6 +484,7 @@ mod tests {
             (Unanswered::Broken(Broken::TooMany), State::TooLarge),
             (Unanswered::Undone, State::Failed),
             (Unanswered::Unheard, State::Unknown),
+            (Unanswered::Stopped, State::Canceled),
         ]);
         all([
             (Failure::Contended, State::Contended),

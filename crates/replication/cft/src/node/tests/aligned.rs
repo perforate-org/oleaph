@@ -71,6 +71,27 @@ fn a_leader_has_all_take_the_image_where_its_log_ends() {
     assert!(driver.images.at(driver.core.base().last()).is_some());
 }
 
+/// What comes after in its log may commit only once the other holds it, which
+/// takes the image first.
+#[test]
+fn a_leader_takes_the_image_another_waits_for_of_what_it_applied() {
+    let (mut driver, posts) = leading();
+    write(&mut driver);
+    let applied = driver.applied;
+    assert!(applied > driver.core.snapshotted());
+    let (_, step) = driver.core.propose([b"write".to_vec()]).unwrap();
+    driver.carry(step).unwrap();
+    driver.compact().unwrap();
+    assert_eq!(images(&driver), 0, "it waits for its log to commit");
+    let _before = transfers(&posts);
+    let (term, base) = (driver.core.term(), driver.core.base());
+    driver.images = Images::default();
+    driver.offer(node(2), term, &base).unwrap();
+    assert_eq!(images(&driver), 1);
+    assert_eq!(driver.core.snapshotted(), applied);
+    assert_eq!(transfers(&posts), [Transfer::Take { term, at: applied }]);
+}
+
 #[test]
 fn a_follower_takes_the_image_where_its_leader_says() {
     let (mut driver, _posts) = wired(4);

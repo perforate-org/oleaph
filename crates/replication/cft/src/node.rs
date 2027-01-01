@@ -1628,6 +1628,12 @@ impl<L: Link, M: Machine> Driver<L, M> {
         if self.plan.lies_in(self.applied, at) {
             return Ok(());
         }
+        self.take_together(at)
+    }
+
+    /// As the leader, takes its next image once it applied its log up to `at`,
+    /// and tells the others to do so too.
+    fn take_together(&mut self, at: Index) -> Result<(), Stopped> {
         let term = self.core.term();
         for peer in self.core.others() {
             let take = Transfer::Take { term, at };
@@ -1739,7 +1745,8 @@ impl<L: Link, M: Machine> Driver<L, M> {
 
     /// Offers `to` the image of the snapshot `base` the core of `term`
     /// sends it. Without one, it has the image taken, which the core sends
-    /// with a later heartbeat.
+    /// with a later heartbeat: of what it applied so far, for what comes after
+    /// in its log may commit only once `to` has the image.
     fn offer(&mut self, to: NodeId, term: Term, base: &Base) -> Result<(), Stopped> {
         if self.offered(to, term, base)? {
             return Ok(());
@@ -1752,7 +1759,11 @@ impl<L: Link, M: Machine> Driver<L, M> {
             }
             return Ok(());
         }
-        self.compact()
+        if self.may_take() {
+            self.take_together(self.applied)
+        } else {
+            Ok(())
+        }
     }
 
     /// Sends `to` what the image it holds is made of, if that is of the

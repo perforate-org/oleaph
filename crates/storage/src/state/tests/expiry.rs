@@ -11,10 +11,10 @@ use crate::command::Command;
 use crate::command::script::{Op, Script};
 use crate::command::two_phase::{Decide, Decision, Part, Prepare};
 use crate::command::txn::{KeyRange, ReadSet, Transaction, WriteBatch};
-use crate::lifetime::{Ends, Lifetime};
+use crate::lifetime::{Ends, Expired, Lifetime};
 use crate::outcome::{Abort, Answer, Outcome};
 use crate::span::{SpaceId, Span};
-use crate::state::{Cut, Expired, Export};
+use crate::state::{Cut, Export};
 use crate::version::Version;
 
 fn until(millis: u64) -> Lifetime {
