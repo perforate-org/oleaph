@@ -7,7 +7,7 @@
 //! snapshot before the journal drops what it holds; one in pages is their
 //! checkpoint, which is durable as it is taken. Either goes out in chunks:
 //! first what [`Held`] says, then the state as [`ShardState::chunks_after`] cuts
-//! it, so that a follower takes the chunks it holds from its own image.
+//! it, a span at a time.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -16,13 +16,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_cft::{
-    Base, Fast, FastId, Footprint, Image, Imaged, Imaging, Index, Machine, Members, Position,
-    Sprout, Stage, Term,
+    Base, Fast, FastId, Footprint, Imaged, Imaging, Index, Machine, Members, Position, Sprout, Term,
 };
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_feed::{Acts, Age, Done, Followed, Followers, Following, History, Recorder};
 use oleaph_graph::Swap;
-use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
+use oleaph_shard::{Applied, Begun, Mark, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{
     Abort, AnyMedium, Chance, Command, Deadline, Notes as _, Outcome, Restrata, Room, Spans,
     Version,
@@ -35,8 +34,6 @@ use crate::error::{Error, Result, SnapshotDamage};
 use crate::keys::{empty, keys_at, paged_at, restrata};
 use crate::layout::{Home, Layout, Origin, Planted, Sown};
 use crate::snapshot::codec::Meta;
-use crate::snapshot::codec::cut;
-use crate::snapshot::staging::Staging;
 use crate::snapshot::{Drafted, Pieces, SnapshotDir};
 use crate::types::{NodeId, Peer};
 
@@ -44,6 +41,7 @@ pub(crate) use self::gates::{Gates, Passage};
 use self::herald::Announcing;
 pub use self::herald::Herald;
 pub(crate) use self::herald::Heralds;
+use self::image::{ShardImage, ShardStage, Taking};
 pub use self::imprint::Footing;
 pub(crate) use self::imprint::Imprint;
 use self::nursery::{InPages, Start};
@@ -53,8 +51,10 @@ use super::pledge::Pledge;
 
 mod gates;
 pub(crate) mod herald;
+mod image;
 mod imprint;
 mod nursery;
+mod staging;
 mod steps;
 
 /// What a replica's state holds besides its keys: how far it holds the
@@ -238,6 +238,9 @@ struct Inner {
     entering: Option<Term>,
     /// Where its pages are, if it has any.
     lies: Lies,
+    /// Up to where an image goes that a leader sent the replica some of before
+    /// it started again, until it is sent one or needs none.
+    left: Option<Index>,
     /// Held while its pages are checkpointed, or their directory moves: a
     /// checkpoint writes its files outside the state's lock, one at a time.
     checkpointing: Arc<Mutex<()>>,
@@ -430,8 +433,17 @@ impl ShardMachine {
                 stored(&home, &snapshots, shard)?
             }
         };
+        let incoming = home.incoming();
+        let left = staging::left_in(&incoming).map(|left: Held| left.applied);
+        if left.is_none() {
+            disk::clear_dir(&incoming)?;
+        }
         let machine = Self::new((held, state), home, nursery, Lies::AtHome);
-        machine.0.write().announcing = Announcing::through(heralds);
+        {
+            let mut inner = machine.0.write();
+            inner.announcing = Announcing::through(heralds);
+            inner.left = left;
+        }
         Ok(machine)
     }
 
@@ -463,6 +475,7 @@ impl ShardMachine {
             announcing: Announcing::through(Heralds::default()),
             entering: None,
             lies,
+            left: None,
             checkpointing: Arc::default(),
         })))
     }
@@ -686,6 +699,25 @@ impl ShardMachine {
         }
     }
 
+    /// Goes on with the checkpoint `begun` of its pages, as they were at
+    /// `applied`, as [`ShardMachine::checkpoint`] does. `None` when the state
+    /// was split or replaced since.
+    fn finish(&self, applied: Index, begun: Begun) -> io::Result<Option<Taken>> {
+        let (shard, nursery) = self.splits();
+        nursery.sown_through(shard, applied)?;
+        let checkpointing = Arc::clone(&self.0.read().checkpointing);
+        let _held = checkpointing.lock();
+        self.keep_changes()?;
+        let taken = ShardStateOn::finish_cut(|| self.0.write(), begun);
+        taken.map_err(|error| Error::from(error).into_io())
+    }
+
+    /// Has the disk hold what the versions changed up to now.
+    fn keep_changes(&self) -> io::Result<()> {
+        self.flush_changes()?;
+        self.0.read().store_changes().map_err(Error::into_io)
+    }
+
     /// Has the disk take most of what the versions changed, while the replica
     /// goes on applying.
     fn flush_changes(&self) -> io::Result<()> {
@@ -744,7 +776,7 @@ impl ShardMachine {
     fn store_image<C: AsRef<[u8]>>(
         &self,
         (held, imprint): (&Held, Imprint),
-        chunks: impl IntoIterator<Item = io::Result<C>>,
+        chunks: impl IntoIterator<Item = io::Result<(C, Mark)>>,
     ) -> io::Result<Imaged<ShardImage>> {
         // The log this image stands in for sows the seeds of its splits
         // again when it applies again: they must be in place first.
@@ -754,8 +786,7 @@ impl ShardMachine {
         let dir = snapshots.lock().dir.clone();
         let drafted = dir.draft(held, chunks)?;
         let stored = snapshots.lock().store(drafted, (held.applied, imprint))?;
-        let (_, meta) = meta_of(held);
-        Ok(stored.map(|pieces| ShardImage { meta, pieces }))
+        stored.try_map(|pieces| ShardImage::new(held, pieces))
     }
 }
 
@@ -1126,68 +1157,87 @@ impl Machine for ShardMachine {
             inner.held.applied = at;
             inner.held.term = inner.entering.unwrap_or(inner.held.term);
         }
+        if inner.left.take_if(|left| *left <= at).is_some() {
+            disk::clear_dir(&inner.home.incoming())?;
+        }
         // Keys in memory alone are copied in an instant, sharing what
         // neither changes, and cut from the copy without the state's lock.
-        let shared = inner.state.share_in_memory().map(|state| Frozen {
-            state,
-            held: inner.held.clone(),
-        });
+        let shared = inner.state.share_in_memory();
+        let (held, meta) = meta_of(&inner.held);
+        let imprint = Imprint::of(&inner.state);
+        let started = match shared {
+            Some(state) => Started::Shared(Box::new(Frozen { state, held })),
+            // Pages that still go elsewhere are checkpointed before they do.
+            None if inner.lies != Lies::AtHome => Started::Late,
+            None => {
+                let begun = inner.state.begin_cut(meta);
+                let begun = begun.map_err(|error| Error::from(error).into_io())?;
+                Started::Begun(Box::new((held, imprint, begun)))
+            }
+        };
         drop(inner);
         Ok(ShardImaging {
             machine: self.clone(),
-            shared,
+            started,
         })
     }
 
-    fn stage(&mut self) -> io::Result<ShardStage> {
-        let inner = self.0.read();
-        let taking = if inner.state.has_pages() {
-            Taking::IntoPages(inner.home.incoming())
+    fn stage(&mut self, size: u64, at: Index) -> io::Result<ShardStage> {
+        let mut inner = self.0.write();
+        inner.left = None;
+        let dir = inner.home.incoming();
+        if inner.state.has_pages() {
+            ShardStage::resumed(dir, at)
         } else {
-            Taking::InMemory(Vec::new())
-        };
-        Ok(ShardStage { held: None, taking })
+            ShardStage::sized(dir, size, at)
+        }
     }
 
     fn restore(&mut self, stage: ShardStage, at: Index) -> io::Result<()> {
-        let held = stage
-            .held
+        let (held, taking) = stage.into_parts();
+        let held = held
             .filter(|held| held.applied == at)
             .ok_or_else(|| io::Error::other(DecodeError::Invalid))?;
         let mut inner = self.0.write();
-        match stage.taking {
-            Taking::InMemory(chunks) => {
-                let assembled = ShardState::assemble(chunks.iter().map(Vec::as_slice))
-                    .map_err(io::Error::other)?;
-                inner.held = held.clone();
-                inner.install(assembled).map_err(Error::into_io)?;
+        match taking {
+            Taking::InMemory(whole) => {
+                let kept = whole.ok_or_else(|| io::Error::other(DecodeError::Truncated))?;
+                let dir = inner.snapshots.lock().dir.clone();
+                let drafted = dir.draft(&held, kept.chunks_after(None))?;
+                inner.held = held;
+                inner.install(*kept).map_err(Error::into_io)?;
                 let imprint = Imprint::of(&inner.state);
-                let mut stored = inner.snapshots.lock();
-                let drafted = stored.dir.draft(&held, chunks.iter().map(Ok))?;
-                let imaged = stored.store(drafted, (at, imprint));
-                drop(stored);
+                let imaged = inner.snapshots.lock().store(drafted, (at, imprint));
                 imaged.map(drop)
             }
             Taking::Pages(staging) => {
-                let staged = staging.finish().map_err(Error::into_io)?;
+                let staged = image::kept(&inner.home.incoming(), staging.finish())?;
                 inner
                     .take_staged(&held, staged.dir())
                     .map_err(Error::into_io)
             }
-            Taking::IntoPages(_) => Err(io::Error::other(DecodeError::Truncated)),
         }
     }
 }
 
-/// An image of a shard's state, taken outside the replica's lock: the
-/// state is held at a version, whose keys writes after it forget nothing
-/// of, and cut a chunk at a time, each under the state's lock, so the
-/// replica goes on applying meanwhile.
+/// An image of a shard's state as it was when it was held, taken outside the
+/// replica's lock, so the replica goes on applying meanwhile.
 #[derive(Debug)]
 pub(crate) struct ShardImaging {
     machine: ShardMachine,
-    /// A copy of its state in memory, when it keeps its keys there alone.
-    shared: Option<Frozen>,
+    started: Started,
+}
+
+/// What an image is taken of.
+#[derive(Debug)]
+enum Started {
+    /// A copy of a state in memory, when it keeps its keys there alone.
+    Shared(Box<Frozen>),
+    /// A checkpoint of pages that began as the state was held, which says
+    /// that.
+    Begun(Box<(Held, Imprint, Begun)>),
+    /// The state as it is by the time the image is taken.
+    Late,
 }
 
 /// A copy of a machine's state, as it was when it was held.
@@ -1208,14 +1258,22 @@ impl Imaging for ShardImaging {
     type Image = ShardImage;
 
     fn take(self) -> io::Result<Imaged<ShardImage>> {
-        let Self { machine, shared } = self;
-        if let Some(Frozen { state, held }) = shared {
-            machine.flush_changes()?;
-            let stored = machine.0.read().store_changes();
-            stored.map_err(Error::into_io)?;
-            return machine.store_image((&held, Imprint::of(&state)), cut(&state));
-        }
-        let ((held, imprint), taken) = machine.checkpoint()?;
+        let Self { machine, started } = self;
+        let begun = match started {
+            Started::Shared(frozen) => {
+                let Frozen { state, held } = *frozen;
+                machine.keep_changes()?;
+                return machine.store_image((&held, Imprint::of(&state)), state.chunks_after(None));
+            }
+            Started::Begun(begun) => {
+                let (held, imprint, begun) = *begun;
+                let taken = machine.finish(held.applied, begun)?;
+                taken.map(|taken| ((held, imprint), taken))
+            }
+            Started::Late => None,
+        };
+        // A state that was split or replaced since is taken as it is now.
+        let ((held, imprint), taken) = begun.map_or_else(|| machine.checkpoint(), Ok)?;
         match taken {
             Taken::Chunks(chunks) => {
                 machine.store_image((&held, imprint), chunks.into_iter().map(Ok))
@@ -1227,78 +1285,10 @@ impl Imaging for ShardImaging {
                     .lock()
                     .remove(held.applied, imprint)
                     .map_err(Error::into_io)?;
-                let pieces = Pieces::checkpoint(&checkpoint, &mut |_| ())?;
-                let (_, meta) = meta_of(&held);
-                Ok(Imaged::At(held.applied, ShardImage { meta, pieces }))
+                let image = ShardImage::new(&held, Pieces::Checkpoint(checkpoint))?;
+                Ok(Imaged::At(held.applied, image))
             }
             other => Err(io::Error::other(format!("{other:?}"))),
-        }
-    }
-}
-
-/// An image of a shard's state: what [`Held`] says, then the state's
-/// chunks.
-#[derive(Debug)]
-pub(crate) struct ShardImage {
-    meta: Vec<u8>,
-    pieces: Pieces,
-}
-
-impl Image for ShardImage {
-    fn count(&self) -> u32 {
-        u32::try_from(self.pieces.count().saturating_add(1)).unwrap_or(u32::MAX)
-    }
-
-    fn chunk(&self, index: u32) -> io::Result<Option<Vec<u8>>> {
-        let Some(at) = usize::try_from(index).ok() else {
-            return Ok(None);
-        };
-        at.checked_sub(1).map_or_else(
-            || Ok(Some(self.meta.clone())),
-            |part| self.pieces.part(part),
-        )
-    }
-}
-
-/// A leader's image, as it comes in.
-#[derive(Debug)]
-pub(crate) struct ShardStage {
-    /// What the image says, from its first chunk.
-    held: Option<Held>,
-    taking: Taking,
-}
-
-/// Where the chunks of the state go.
-#[derive(Debug)]
-enum Taking {
-    /// Into memory.
-    InMemory(Vec<Vec<u8>>),
-    /// Into new pages in this directory, once the meta is in.
-    IntoPages(std::path::PathBuf),
-    /// Into these new pages.
-    Pages(Box<Staging<Held>>),
-}
-
-impl Stage for ShardStage {
-    fn put(&mut self, chunk: &[u8]) -> io::Result<()> {
-        if self.held.is_none() {
-            let mut reader = Reader::new(chunk);
-            let held = Held::read(&mut reader).map_err(io::Error::other)?;
-            reader.finish().map_err(io::Error::other)?;
-            if let Taking::IntoPages(dir) = &self.taking {
-                let staging = Staging::open(dir.clone(), held.clone()).map_err(Error::into_io)?;
-                self.taking = Taking::Pages(Box::new(staging));
-            }
-            self.held = Some(held);
-            return Ok(());
-        }
-        match &mut self.taking {
-            Taking::InMemory(chunks) => {
-                chunks.push(chunk.to_vec());
-                Ok(())
-            }
-            Taking::Pages(staging) => staging.take(chunk).map_err(Error::into_io),
-            Taking::IntoPages(_) => Err(io::Error::other(DecodeError::Invalid)),
         }
     }
 }

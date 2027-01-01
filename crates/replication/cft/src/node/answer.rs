@@ -2,11 +2,92 @@
 //! blocks, or a task that awaits.
 
 use std::future::Future;
+use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
+
+use crate::core::{ChangeError, FoundError, NotLeader, Witnesses};
+use crate::journal::JournalError;
+use crate::position::{Index, Position};
+
+/// Why a replica stopped.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Stopped {
+    /// Its journal failed: it cannot promise anything it has not synced.
+    #[error("the journal failed: {0}")]
+    Journal(#[from] JournalError),
+    /// The disk's thread ended before the replica did.
+    #[error("the disk's thread ended")]
+    DiskLost,
+    /// A thread panicked, maybe while it held the core.
+    #[error("a thread of the replica panicked")]
+    Panicked,
+    /// The machine failed to apply an entry, or to take, stage or restore
+    /// an image.
+    #[error("the machine failed: {0}")]
+    Machine(#[source] io::Error),
+    /// Its state is not what a majority of the voters made of the same log:
+    /// its release does something otherwise than theirs, or its machine or
+    /// disk fails.
+    #[error("its state at {0} is not that of a majority of the voters, though their log is one")]
+    Astray(Index),
+    /// The machine holds less than the journal's snapshot, which dropped
+    /// the entries between.
+    #[error("the machine holds the log up to {machine}, short of the snapshot at {snapshot}")]
+    Behind {
+        /// Where the machine's state ends.
+        machine: Index,
+        /// Where the journal's snapshot ends.
+        snapshot: Index,
+    },
+    /// The members left it out, as their leader said, and it dropped its
+    /// log: its journal holds only what it must not forget. The driver of
+    /// its machine removes the machine's state, and opens the replica
+    /// again once mail comes for it.
+    #[error("the members left the replica out")]
+    Dropped,
+}
+
+/// What became of a proposed command or change of members, where a
+/// command's machine gives `O` for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Outcome<O = ()> {
+    /// The command committed at this index, and the machine applied it,
+    /// which gave this.
+    Applied(Index, O),
+    /// The founding entry or the change committed at this index.
+    Committed(Index),
+    /// Another leader's entry committed where it was: it will never
+    /// commit.
+    Lost,
+    /// This replica does not lead its term.
+    Refused(NotLeader),
+    /// The leader made no change of members.
+    Declined(ChangeError),
+    /// This replica founded no shard.
+    NotFounded(FoundError),
+    /// This replica stopped leading before it learned what became of it,
+    /// and may never learn it: it was left out of the members, or knew of
+    /// no leader for long. It may commit or not.
+    Unknown,
+    /// The leader appended the command at this place in its log, in its
+    /// term, in memory: see [`Handle::append`](super::Handle::append).
+    Appended(Position),
+    /// The leader's disk holds the write on the fast path at this place in
+    /// its log, in its term, and the write is done once enough of these
+    /// recorded it: see [`Handle::accept`](super::Handle::accept).
+    Held(Position, Witnesses),
+    /// A read may go to the machine: when it was asked, this replica led
+    /// and no other leader could have committed anything, and its machine
+    /// has applied the log up to this index, which holds every write
+    /// committed before.
+    Readable(Index),
+}
 
 /// A pair of ends: the replica answers through the first, the caller
 /// waits on the second, as `lookout` says.

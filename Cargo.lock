@@ -4764,6 +4764,7 @@ dependencies = [
  "oleaph-hands",
  "oleaph-metrics",
  "proptest",
+ "rustix",
  "tempfile",
  "thiserror",
 ]
