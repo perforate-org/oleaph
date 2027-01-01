@@ -12,7 +12,7 @@ It needs an origin of its own, as passkeys belong to the host of the page that m
 that host before anybody makes an account: a passkey does not follow it to another one.
 
 ```sh
-crates/id/build.sh   # needs Node 22 and the wasm32-wasip2 target
+apps/id/build.sh   # needs Node 22 and the wasm32-wasip2 target
 oleaph run --id 1 --dir data --listen 127.0.0.1:7100 --found \
   --http 127.0.0.1:8080 --http-apps http://localhost:8080
 ```
@@ -21,7 +21,7 @@ Then, at its console:
 
 ```text
 space accounts cft
-install accounts id crates/id/app/target/oleaph-id.wasm
+install accounts id apps/id/app/target/oleaph-id.wasm
 ```
 
 Its page is now at `http://id.accounts.localhost:8080`. Outside your own machine it has to be
@@ -39,7 +39,7 @@ curl http://id.accounts.localhost:8080/.well-known/oleaph-place   # 1/id
 oleaph --connect 127.0.0.1:7100 --execute 'sign-ins shop 1/id'
 ```
 
-Its pages open the window with [`@oleaph/id`](../crates/id/js/README.md), and send requests as
+Its pages open the window with [`@oleaph/id`](../apps/id/js/README.md), and send requests as
 whoever signed in. The app then sees a [caller](apps.md#who-calls).
 
 Somebody who comes from another domain of the same space is asked whether to go on as the same

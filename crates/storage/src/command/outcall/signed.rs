@@ -11,7 +11,7 @@
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_crypto::{Broken, Chain, Principal, Signature, SigningKey, Trust};
+use oleaph_crypto::{Broken, Chain, Principal, Root, Signature, SigningKey, Trust, Word};
 use sha2::{Digest as _, Sha256};
 
 use super::message::Delivery;
@@ -39,6 +39,16 @@ pub enum Clock {
     Node(Deadline),
     /// By a shard's, which may be a little behind the node's.
     Shard(Deadline),
+}
+
+impl Clock {
+    /// What time it is, and how far ahead a request may expire at most.
+    const fn reads(self) -> (Deadline, Duration) {
+        match self {
+            Self::Node(now) => (now, MOST_AHEAD),
+            Self::Shard(now) => (now, MOST_AHEAD.saturating_add(BEHIND)),
+        }
+    }
 }
 
 /// What of a request its caller signs besides its body.
@@ -173,10 +183,14 @@ impl SignedRequest {
         }
     }
 
-    /// The keys that speak for its caller.
+    /// The word of an app that lets its keys speak for the caller, if one does.
     #[must_use]
-    pub const fn chain(&self) -> &Chain {
-        &self.chain
+    pub fn word(&self) -> Option<&Word> {
+        if let Root::Word(word) = self.chain.root() {
+            Some(word)
+        } else {
+            None
+        }
     }
 
     /// What proves whose it is to one who has the rest: the chain that lets
@@ -230,10 +244,7 @@ impl SignedRequest {
     ///
     /// As [`Forged`] says.
     pub fn stands(&self, clock: Clock, trust: &Trust) -> Result<(), Forged> {
-        let (now, ahead) = match clock {
-            Clock::Node(now) => (now, MOST_AHEAD),
-            Clock::Shard(now) => (now, MOST_AHEAD.saturating_add(BEHIND)),
-        };
+        let (now, ahead) = clock.reads();
         if !self.head.is_timely(now, ahead) {
             return Err(Forged::Expiry);
         }

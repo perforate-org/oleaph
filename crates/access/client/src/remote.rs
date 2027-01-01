@@ -69,16 +69,16 @@ mod as_of;
 mod chunk;
 #[cfg(feature = "json")]
 pub mod json;
-mod listed;
 mod locked;
 mod moving;
 mod places;
 mod procedure;
 mod search;
 
-pub use self::answering::hearing::Hearing;
+pub use self::answering::hearing::{Ending, Hearing};
 pub use self::answering::history::Since;
 use self::answering::history::{put_history, read_history};
+use self::answering::listed::{put_listed, read_listed};
 #[cfg(feature = "bft")]
 pub(crate) use self::answering::live::Ground;
 pub use self::answering::live::{
@@ -103,7 +103,6 @@ pub use self::chunk::sample::{Leaf, Proof};
 pub(crate) use self::chunk::share::Gathered;
 pub use self::chunk::share::{NotAPart, Part, Piece, Share, Sharing};
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
-use self::listed::{put_listed, read_listed};
 pub use self::moving::{Moved, Moving};
 use self::places::Body;
 pub use self::places::{

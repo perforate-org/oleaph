@@ -21,7 +21,7 @@ use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
 use oleaph_codec::DecodeError;
-use oleaph_crypto::{Principal, Root, Trust};
+use oleaph_crypto::{Principal, Trust};
 use oleaph_shard::Shard;
 use oleaph_storage::{Call, Command, Deadline, Decide, Face, Script};
 use oleaph_web::{Unproven, asks, stands};
@@ -393,17 +393,13 @@ impl Asked {
     /// heard the app's word that the request's keys may start at.
     pub(crate) fn foretells(&self, name: &str, (now, trust): (Deadline, &Trust)) -> bool {
         self.request().is_some_and(|call| {
-            let word = match call.proof().map(|request| request.chain().root()) {
-                Some(Root::Word(word)) => Some(trust.hearing(word.digest())),
-                Some(_) | None => None,
-            };
-            let when = (now, word.as_ref().unwrap_or(trust));
+            let trust = trust.hearing(call.word());
             let face = if call.is_web() {
                 Face::Handler
             } else {
                 Face::Procedures
             };
-            self.is_by_user(call, (name, face), when).is_ok()
+            self.is_by_user(call, (name, face), (now, &trust)).is_ok()
         })
     }
 

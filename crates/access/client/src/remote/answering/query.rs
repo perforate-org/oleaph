@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
+#[cfg(feature = "bft")]
+use oleaph_crypto::Word;
 use oleaph_meta::Left;
 use oleaph_rates::Rules;
 use oleaph_rollout::Rollout;
@@ -181,6 +183,12 @@ impl Query {
     #[must_use]
     pub const fn asked(&self) -> &oleaph_storage::Call {
         &self.call
+    }
+
+    /// The word of an app that whoever makes the call shows, if they show one.
+    #[cfg(feature = "bft")]
+    pub(crate) fn word(&self) -> Option<&Word> {
+        self.call.word()
     }
 
     /// The version it reads.

@@ -39,12 +39,14 @@ use self::hand::{
 };
 use self::leaders::Leaders;
 #[cfg(feature = "bft")]
-use self::tenant::{Home, Homes, Sight, UNALLOWED};
+use self::serving::{attending, hearing};
 #[cfg(feature = "bft")]
-use crate::Ending;
+use self::tenant::{Home, Homes, Sight, UNALLOWED};
 use crate::across::Mixed;
 #[cfg(feature = "bft")]
 use crate::proved::{self, Provers};
+#[cfg(feature = "bft")]
+use crate::remote::Ending;
 use crate::remote::{Call, Reply, Request};
 #[cfg(feature = "bft")]
 use crate::remote::{MailPlace, Progress, Sought};
@@ -79,16 +81,12 @@ mod agree;
 #[cfg(feature = "bft")]
 mod anchor;
 #[cfg(feature = "bft")]
-mod attending;
-#[cfg(feature = "bft")]
 mod carry;
 #[cfg(feature = "bft")]
 pub use self::carry::{Carriage, Carried, Uncarried};
 mod fast;
 #[cfg(feature = "bft")]
 mod hand;
-#[cfg(feature = "bft")]
-mod hearing;
 mod leaders;
 #[cfg(feature = "bft")]
 mod serving;

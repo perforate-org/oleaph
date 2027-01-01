@@ -346,7 +346,6 @@ mod answer;
 mod asked;
 mod calls;
 mod fetched;
-mod leaving;
 mod pages;
 mod signed;
 mod socket;
@@ -751,8 +750,8 @@ async fn answered<A: Apps>(
         .hosting()
         .and_then(|hosting| hosting.hosted(&parts.uri, &parts.headers));
     let origin = hosted.as_ref().map(|(space, _)| space.as_str());
-    if let Some(left) = leaving::left(&parts.method, &parts.uri, origin) {
-        let answer = leaving::answer(apps, &left, (&parts, arriving)).await;
+    if let Some(left) = asked::leaving::left(&parts.method, &parts.uri, origin) {
+        let answer = asked::leaving::answer(apps, &left, (&parts, arriving)).await;
         return Ok(answer.into_response());
     }
     let fetch = match &hosted {
@@ -914,7 +913,9 @@ async fn read(
         return Ok((body, None, load));
     };
     let proven = claim.proven(&body, checking()).map_err(forged)?;
-    let signing = proven.to(apps, (&parts.uri, &parts.headers)).await;
+    let signing = proven
+        .to(apps, asked::space_of(apps, &parts.uri, &parts.headers))
+        .await;
     Ok((body, Some(signing.map_err(forged)?), load))
 }
 

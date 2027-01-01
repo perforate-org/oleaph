@@ -15,10 +15,9 @@ pub mod keeping;
 pub mod publishing;
 pub mod tending;
 pub mod watch;
-mod words;
 
 pub(crate) use self::doors::Scheme;
-use self::doors::{Names, Sealed};
+use self::doors::{Names, Sealed, Words};
 pub use doors::{Doors, Engine, Indexed, Sql};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,7 +69,6 @@ use tokio::sync::mpsc;
 
 use self::faces::{Lately, Named};
 use self::publishing::Records;
-use self::words::Words;
 use crate::NodeError;
 use crate::args::{Gateway, Joining, Lodger, Lodges, Numbered, Op, Session};
 use crate::complaints::complain;

@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cohort::Person;
-use oleaph_crypto::Principal;
+use oleaph_crypto::{Principal, Word};
 use oleaph_data::Format;
 use oleaph_logs::{RequestId, Trigger};
 use oleaph_turns::{Sender, Whose};
@@ -507,6 +507,13 @@ impl Call {
         self.beyond
             .as_ref()
             .and_then(|beyond| beyond.proof.as_deref())
+    }
+
+    /// The word of an app that lets whoever signed the request it carries speak
+    /// for someone, if they show one.
+    #[must_use]
+    pub fn word(&self) -> Option<&Word> {
+        self.proof()?.word()
     }
 
     /// What the shard has the app it calls do for itself, if it is a call of

@@ -20,6 +20,7 @@ use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds
 pub(super) mod as_of;
 pub(super) mod hearing;
 pub(super) mod history;
+pub(super) mod listed;
 pub(super) mod live;
 pub(super) mod mails;
 pub(super) mod parting;

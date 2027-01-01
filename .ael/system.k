@@ -526,7 +526,7 @@ ael.Decision("crypto_agility") {
 # The parents own their directories, so a new crate beside the others is
 # owned on the day it appears; the children's longer globs win.
 impl.Bind(ref.component("entries")) { owns = [impl.glob("crates/access/doors/**")] }
-impl.Bind(ref.component("id")) { owns = [impl.glob("crates/id/**")] }
+impl.Bind(ref.component("id")) { owns = [impl.glob("apps/id/**")] }
 impl.Bind(ref.component("console")) { owns = [impl.glob("crates/host/console/**")] }
 impl.Bind(ref.component("postgres")) { owns = [impl.glob("crates/access/doors/postgres/**")] }
 impl.Bind(ref.component("disk")) { owns = [impl.glob("crates/disk/**")] }

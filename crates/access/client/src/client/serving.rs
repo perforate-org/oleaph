@@ -13,18 +13,21 @@ use oleaph_meta::tenants::Naming;
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Deadline, Prefix, SignIns, Version, Window};
 
+use self::attending::Seats;
+use self::hearing::{Known, Seeks, Takes};
 use super::agree::Asks;
 use super::anchor::Anchor;
-use super::attending::Seats;
 use super::carry::{Carries, Lands};
 use super::hand::{Budget, Hands, Usual};
-use super::hearing::{Known, Seeks, Takes};
 use super::tenant::{At, Home, Lodges, Sight, UNALLOWED, Unresolved};
 use super::{Client, Time, moment};
 use crate::remote::{Call, Reply, Request};
 use crate::shards::Shards as _;
 use crate::shards::reach::{Missed, Reach};
 use crate::signed::Signer;
+
+pub(super) mod attending;
+pub(super) mod hearing;
 
 impl<R: Reach, T: Time> Lands for Client<R, T> {
     async fn settle(

@@ -11,6 +11,7 @@
 //! representation-independent hash of the map `{pubkey, expiration}`, so
 //! that a delegation made for it checks out here too.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::{Mutex, PoisonError};
@@ -331,15 +332,18 @@ impl Trust {
         }
     }
 
-    /// The same trust, in the word of `digest` too, and in no other: whoever
-    /// asks for it saw that the app gave that word, and takes the app's.
+    /// The same trust, in `word` too, if there is one, and in no other: whoever
+    /// asks for it saw that the app gave that word, and takes the app's, or only
+    /// checks the signature that is under it yet.
     #[must_use]
     #[verifier::external]
-    pub fn hearing(&self, digest: [u8; 32]) -> Self {
-        Self {
-            heard: Some(digest),
-            ..self.clone()
-        }
+    pub fn hearing(&self, word: Option<&Word>) -> Cow<'_, Self> {
+        word.map_or(Cow::Borrowed(self), |word| {
+            Cow::Owned(Self {
+                heard: Some(word.digest()),
+                ..self.clone()
+            })
+        })
     }
 
     /// Whether the word of `digest` is the one heard. Trusted: that it compares

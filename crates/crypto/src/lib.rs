@@ -49,7 +49,6 @@
 
 mod algorithm;
 mod delegation;
-mod der;
 mod derived;
 #[cfg(feature = "ic")]
 pub mod ic;
@@ -57,7 +56,6 @@ mod key;
 pub mod merkle;
 mod principal;
 mod resistant;
-mod scheme;
 mod secret;
 
 pub use algorithm::{Algorithm, Resistance};

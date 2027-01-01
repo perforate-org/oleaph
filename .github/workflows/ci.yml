@@ -404,7 +404,7 @@ jobs:
         working-directory: crates/host/console/web
         run: npm run test:browser
       - name: The pages of Oleaph ID in a browser, against the node
-        working-directory: crates/id
+        working-directory: apps/id
         run: |
           rustup target add wasm32-wasip2
           npm ci --no-audit --no-fund --prefix js

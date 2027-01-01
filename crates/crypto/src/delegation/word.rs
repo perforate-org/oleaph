@@ -266,7 +266,7 @@ mod tests {
     #[test]
     fn a_word_lets_its_key_speak_until_it_ends_once_heard() {
         let word = word("id", PERSON);
-        let heard = Trust::keys_only().hearing(word.digest());
+        let heard = Trust::keys_only().hearing(Some(&word)).into_owned();
         let key = session(Algorithm::MlDsa65).verifying_key();
         let chain = chain(word, Vec::new());
         assert_eq!(chain.session(100, &heard), Ok(&key));
@@ -290,7 +290,7 @@ mod tests {
             // The names end where they say they do.
             says(b"hop", 100).by(b"ids".to_vec()),
         ];
-        let trust = Trust::keys_only().hearing(heard.digest());
+        let trust = Trust::keys_only().hearing(Some(&heard)).into_owned();
         for other in others {
             let spoken = chain(other, Vec::new());
             assert_eq!(spoken.session(50, &trust), Err(Broken::Unheard));
@@ -302,7 +302,7 @@ mod tests {
         let key = session(Algorithm::EcdsaP256).verifying_key();
         let said = Said::new(b"shop".to_vec(), PERSON, Delegation::new(key, 100));
         let word = said.by(b"id".to_vec());
-        let heard = Trust::keys_only().hearing(word.digest());
+        let heard = Trust::keys_only().hearing(Some(&word)).into_owned();
         let chain = chain(word, Vec::new());
         assert_eq!(
             chain.session(50, &heard),
@@ -315,7 +315,7 @@ mod tests {
     #[test]
     fn the_key_of_a_word_lets_another_speak() {
         let word = word("id", PERSON);
-        let trust = Trust::keys_only().hearing(word.digest());
+        let trust = Trust::keys_only().hearing(Some(&word)).into_owned();
         let next = SigningKey::from_seed(Algorithm::MlDsa65, [4; 32]);
         let on = Delegation::new(next.verifying_key(), 60);
         let signed = SignedDelegation::sign(&session(Algorithm::MlDsa65), on.clone());

@@ -19,7 +19,7 @@ use serde::Deserialize;
 
 use crate::answer::Answer;
 use crate::asked::rates::{Rates, Tab};
-use crate::asked::{Asked, Visit, person};
+use crate::asked::{Asked, Visit, person, space_of};
 use crate::fetched::Fetch;
 use crate::pages::origin;
 use crate::signed::{self, Claim, Signing, Witness};
@@ -349,7 +349,7 @@ impl Followed {
         let signing = match claim {
             Some(claim) => {
                 let proven = claim.proven(&request.body, checking()).map_err(forged)?;
-                let to = (&request.uri, &request.headers);
+                let to = space_of(apps, &request.uri, &request.headers);
                 Some(proven.to(apps, to).await.map_err(forged)?)
             }
             None => None,

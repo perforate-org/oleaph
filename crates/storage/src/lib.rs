@@ -67,7 +67,7 @@ pub use command::install::{
     Edition, Editions, Exceeds, Fuel, Given, Grant, Grants, Heap, Install, Lacked, Limits, Lineup,
     Listed, Manifest, Measure, Packed, Pause, Pauses, Pausing, ReadFuel, Reads, Recording,
     Revision, Role, Searchable, Shown, SignInApp, SignIns, Sizes, Start, Steer, Unmade, Unpacked,
-    Whereabouts, Writers,
+    Writers,
 };
 pub use command::kept::area::Installed;
 pub use command::kept::area::mails::Posting;
@@ -134,7 +134,9 @@ pub use command::script::seek::{Hit, MOST_HITS, Searched, Seek, Seeking};
 pub use lifetime::{Ends, Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;
 pub use oleaph_cow::Packed as KeyRow;
-pub use span::{End, Limit, Prefix, Reach, SpaceId, Span, Spans, Window};
+pub use span::{
+    BadWhereabouts, End, Limit, Prefix, Reach, SpaceId, Span, Spans, Whereabouts, Window,
+};
 pub use state::InMemory;
 pub use state::{
     Adopted, AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Depth,

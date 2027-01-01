@@ -8,7 +8,7 @@ use oleaph_crypto::{Algorithm, Chain, Delegation, Principal, Root, Said, Signing
 use oleaph_http::Signer;
 use oleaph_storage::{Deadline, Given, SignInApp, SpaceId, Whereabouts};
 
-use super::{GUEST, ask_for, committee_of_one, http, on_ledger, respond, took};
+use super::{GUEST, ask_for, committee_of_one, http, http_until, on_ledger, respond, took};
 use crate::Console;
 
 /// Someone whom the app `id` of one space signed in to another.
@@ -127,6 +127,8 @@ fn a_space_takes_the_word_of_an_app_for_who_asks() {
         assert_eq!(on_ledger(ours, &["install", app, GUEST]), took(app, GUEST));
         let line = format!("install default {app} {GUEST}");
         drop(ask_for(&mut console, &line, 1, "ok: "));
+        let echo = format!("/default/{app}/echo?arg=up");
+        let _up = http_until(&mut console, (&addr, "GET", &echo), "HTTP/1.1 200 ");
     }
 
     // The issuer, the space they go to, and the key they hold.

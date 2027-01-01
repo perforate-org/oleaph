@@ -16,14 +16,16 @@ use vstd::prelude::*;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::Algorithm;
-use crate::der;
-use crate::scheme::attempt::{Attempt, Hedge};
-use crate::scheme::hashed::{HashedPublic, HashedSecret};
-use crate::scheme::lattice::{
+use crate::key::scheme::attempt::{Attempt, Hedge};
+use crate::key::scheme::hashed::{HashedPublic, HashedSecret};
+use crate::key::scheme::lattice::{
     HybridPublic, HybridSecret, LatticePublic, LatticeSecret, remembered,
 };
 use ml_dsa::MlDsa87;
 use slh_dsa::{Sha2_128f, Sha2_128s};
+
+mod der;
+mod scheme;
 
 verus! {
 

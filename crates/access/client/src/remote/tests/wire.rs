@@ -283,8 +283,11 @@ fn window() -> impl Strategy<Value = Window> {
 
 /// A call for proofs of as many windows as it may name, or of mails.
 fn listing() -> impl Strategy<Value = Call> {
-    let windows =
-        (0..=super::super::listed::MAX_WINDOWS, any::<u64>()).prop_map(|(count, since)| {
+    let windows = (
+        0..=super::super::answering::listed::MAX_WINDOWS,
+        any::<u64>(),
+    )
+        .prop_map(|(count, since)| {
             Call::Listed(vec![Span::FULL.into(); count], Deadline::from_millis(since))
         });
     prop_oneof![windows, mails()]
