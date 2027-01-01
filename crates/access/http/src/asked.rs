@@ -4,6 +4,7 @@
 mod domains;
 pub(crate) mod earlier;
 mod hosted;
+pub(crate) mod leaving;
 mod names;
 pub(crate) mod numbered;
 pub(crate) mod rates;
@@ -439,6 +440,20 @@ fn queried(space: String, uri: &Uri, request: Option<Request>) -> Result<Asked, 
     let request = request.filter(|_| uri.query().is_none());
     let request = request.ok_or(Unasked::Malformed)?;
     Ok(Asked::Query { space, request })
+}
+
+/// The space that a request to `uri` with `headers` is to, whatever it asks of it,
+/// if `apps` has it: the one whose app is at its host, or else the one that its
+/// path begins with.
+pub(crate) async fn space_of(apps: &impl Apps, uri: &Uri, headers: &HeaderMap) -> Option<SpaceId> {
+    let hosted = apps
+        .hosting()
+        .and_then(|hosting| hosting.hosted(uri, headers));
+    let name = match hosted {
+        Some((space, _)) => space,
+        None => text(uri.path().split('/').nth(1)?)?,
+    };
+    apps.space(&name).await
 }
 
 /// The space `path` names and what it asks of it, if `path` is

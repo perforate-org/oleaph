@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Write};
 use std::ops::Bound;
+use std::str::FromStr;
 
 use oleaph_codec::order::before;
 #[cfg(verus_keep_ghost)]
@@ -13,6 +14,7 @@ use oleaph_codec::order::{
     between, order_is_strict, order_is_total, order_is_transitive, precedes,
 };
 use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
+use oleaph_crypto::{from_hex, to_hex};
 
 #[cfg(not(feature = "verify"))]
 use verus_builtin_macros::verus;
@@ -597,6 +599,98 @@ proof fn held_keys_are_inside(from: Seq<u8>, end: &End, start: Bound<&[u8]>, to:
 }
 
 } // verus!
+
+/// Where a space's keys are: the key space they lie in, and which of its keys
+/// are the space's, if it shares its shards with others.
+///
+/// It names the space for as long as there is one, whichever shard holds its
+/// keys, and no other space goes by it later. Written as the number of the key
+/// space, and `+` with the start of the space's keys in hexadecimal if it
+/// shares it: `7`, or `1+000000000000002a01`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Whereabouts {
+    space: SpaceId,
+    area: Option<Prefix>,
+}
+
+/// Text that names no [`Whereabouts`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+#[error(
+    "where a space's keys are is the number of a key space, and + with hexadecimal digits if it shares that"
+)]
+pub struct BadWhereabouts;
+
+impl Whereabouts {
+    /// The keys of `space`, or those of `area` alone.
+    #[must_use]
+    pub const fn new(space: SpaceId, area: Option<Prefix>) -> Self {
+        Self { space, area }
+    }
+
+    /// The key space.
+    #[must_use]
+    pub const fn space(&self) -> SpaceId {
+        self.space
+    }
+
+    /// Its bytes, which a word names it by: the key space, `u32`, then the area,
+    /// as [`Prefix::put`] says.
+    ///
+    /// # Errors
+    ///
+    /// When the area's prefix is too long to count.
+    pub fn bytes(&self) -> io::Result<Vec<u8>> {
+        let mut out = self.space.get().to_le_bytes().to_vec();
+        Prefix::put(self.area.as_ref(), &mut out)?;
+        Ok(out)
+    }
+
+    /// Which of the key space's keys are the space's, if it shares it.
+    #[must_use]
+    pub const fn area(&self) -> Option<&Prefix> {
+        self.area.as_ref()
+    }
+
+    /// What has the [bytes](Whereabouts::bytes) `bytes`, if anything does.
+    #[must_use]
+    pub fn read(bytes: &[u8]) -> Option<Self> {
+        let mut reader = Reader::new(bytes);
+        let place = Self::decode(&mut reader).ok()?;
+        reader.finish().ok()?;
+        Some(place)
+    }
+
+    /// Reads what [`Whereabouts::bytes`] wrote off the front of `reader`.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let space = SpaceId::new(reader.read()?);
+        Ok(Self::new(space, Prefix::read(reader)?))
+    }
+}
+
+impl fmt::Display for Whereabouts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.space.get())?;
+        let mut area = self.area.iter().map(|area| to_hex(&area.key(&[])));
+        area.try_for_each(|area| write!(f, "+{area}"))
+    }
+}
+
+impl FromStr for Whereabouts {
+    type Err = BadWhereabouts;
+
+    fn from_str(text: &str) -> Result<Self, BadWhereabouts> {
+        let (space, area) = match text.split_once('+') {
+            None => (text, None),
+            Some((space, area)) => {
+                let area = from_hex(area).filter(|area| !area.is_empty());
+                (space, Some(Prefix::new(area.ok_or(BadWhereabouts)?)))
+            }
+        };
+        let space = space.parse().map_err(|_| BadWhereabouts)?;
+        Ok(Self::new(SpaceId::new(space), area))
+    }
+}
 
 impl fmt::Display for Span {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

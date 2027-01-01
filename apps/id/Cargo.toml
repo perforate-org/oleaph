@@ -1,0 +1,25 @@
+[package]
+name = "oleaph-id"
+description = "Oleaph ID's accounts: the ways into each, whom each space knows their owner as, and where they are signed in"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+oleaph-procedure.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+oleaph-crypto.workspace = true
+oleaph-procedure = { workspace = true, features = ["testing"] }
+
+[lints]
+workspace = true

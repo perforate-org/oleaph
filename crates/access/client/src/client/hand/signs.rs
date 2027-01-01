@@ -91,6 +91,7 @@ pub(in crate::client) fn proposed(call: Call) -> Option<(Command, Option<Grounds
         | Call::Readiness(_)
         | Call::Parting(_)
         | Call::Publish(_)
+        | Call::Hearing(_)
         | Call::Within(..)
         | Call::Run(_)
         | Call::Rehearse(_)

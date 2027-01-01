@@ -2,6 +2,11 @@
 
 use super::{Console, alone, key_of, once, own_addr, principal_of};
 
+#[path = "committee/calls.rs"]
+mod calls;
+#[path = "committee/ledger.rs"]
+mod ledger;
+
 /// A node that alone decides the BFT space `ledger`, whose controller
 /// is the client of the first of `clients`: its console, where it answers
 /// HTTP, and its charter.

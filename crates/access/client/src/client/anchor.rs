@@ -470,6 +470,7 @@ mod tests {
                 | Call::Readiness(_)
                 | Call::Parting(_)
                 | Call::Publish(_)
+                | Call::Hearing(_)
                 | Call::Within(..)
                 | Call::Run(_)
                 | Call::Rehearse(_)

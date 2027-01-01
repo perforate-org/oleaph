@@ -241,6 +241,7 @@ const ABSENT: Record<string, readonly string[]> = {
   objects: ["create", "head", "read", "put", "list", "vouch", "revoke", "open", "close"],
   outcalls: ["send", "sendMessage", "schedule"],
   search: ["find"],
+  words: ["give", "withdraw"],
 };
 
 const absent = (name: string): object =>

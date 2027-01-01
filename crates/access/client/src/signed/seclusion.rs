@@ -60,6 +60,9 @@ impl Tells {
             | Call::Within(..)
             | Call::Readiness(_)
             | Call::Parting(_)
+            // Whoever asks what an app says of a word knows the word, and the
+            // shard checks what it is told of one.
+            | Call::Hearing(_)
             | Call::Begin
             | Call::Submit(_)
             | Call::Status { .. }

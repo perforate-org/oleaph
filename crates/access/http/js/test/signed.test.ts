@@ -7,7 +7,7 @@ import { mock, test } from "node:test";
 import { sha256 } from "@noble/hashes/sha2.js";
 
 import { type Bytes, base64, hex, utf8 } from "../src/bytes.ts";
-import { SessionKey, Signer, newVoucher, principalOf, voucherId } from "../src/index.ts";
+import { SessionKey, Signer, newVoucher, principalOf, signOut, signedIn, voucherId } from "../src/index.ts";
 import { signerOf } from "../src/internet-identity.ts";
 import { challengeOf } from "../src/passkey.ts";
 import { ofSpki, spki } from "../src/public.ts";
@@ -21,6 +21,15 @@ interface Signed {
   readonly principal: string;
   readonly delegation: { readonly expiration: string; readonly challenge: string };
   readonly voucher: { readonly secret: string; readonly id: string };
+  readonly word: {
+    readonly issuer: string;
+    readonly audience: string;
+    readonly person: number;
+    readonly until: number;
+    readonly principal: string;
+    readonly chain: string;
+    readonly left: string;
+  };
   readonly request: {
     readonly method: string;
     readonly host: string;
@@ -58,6 +67,20 @@ test("a key names its caller, and a passkey lets it speak", () => {
   assert.deepEqual(ofSpki("ml-dsa-65", spki(key.public)), key.public);
   const { expiration, challenge } = signed.delegation;
   assert.equal(hex(challengeOf(key.public, BigInt(expiration))), challenge);
+});
+
+test("an app's word lets a key speak, until it signs out", async (context) => {
+  const { issuer, audience, person, until, principal, chain, left } = signed.word;
+  const word = { issuer, audience, person: new Uint8Array(32).fill(person), until };
+  const someone = signedIn(key, word);
+  assert.equal(someone.principal, principal);
+  assert.equal(someone.expires?.getTime(), until);
+  assert.equal(digest(someone.speaking.chain), chain);
+  const asked = context.mock.method(globalThis, "fetch", () => Promise.resolve(new Response(null, { status: 204 })));
+  assert.equal(await signOut(someone, "https://shop.example/_signout"), true);
+  assert.equal(digest(asked.mock.calls[0]?.arguments[1]?.body as Bytes), left);
+  await assert.rejects(signOut(signer), TypeError);
+  assert.throws(() => signedIn(key, { ...word, audience: "shop" }), TypeError);
 });
 
 test("a voucher's id is the hash of its secret, which is another each time", () => {

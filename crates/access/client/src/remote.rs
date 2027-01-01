@@ -75,10 +75,11 @@ mod places;
 mod procedure;
 mod search;
 
+pub use self::answering::as_of::history::Since;
+use self::answering::as_of::history::{put_history, read_history};
 pub use self::answering::as_of::unsettled;
 pub(crate) use self::answering::calling::late;
-pub use self::answering::history::Since;
-use self::answering::history::{put_history, read_history};
+pub use self::answering::hearing::Hearing;
 #[cfg(feature = "bft")]
 pub(crate) use self::answering::live::Ground;
 pub use self::answering::live::{
@@ -172,7 +173,8 @@ const MAILS: u8 = 47;
 const LIVE: u8 = 48;
 const HISTORY: u8 = 49;
 const STORED: u8 = 50;
-pub(in crate::remote) const HOLD: u8 = 51;
+const HEARING: u8 = 51;
+pub(in crate::remote) const HOLD: u8 = 52;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -518,6 +520,10 @@ pub enum Call {
     /// What the jobs that put versions of apps need of a Byzantine fault
     /// tolerant shard: a [`Reply::Noted`]. Its members answer.
     Publish(Publishing),
+    /// What a node asks about an app's word on whom a key speaks for, of a
+    /// member of the app's Byzantine fault tolerant shard, or of the one that
+    /// is to hear it.
+    Hearing(Hearing),
     /// A [`Call::Face`], a [`Call::Editions`] or a [`Call::Parting`] of the apps
     /// of this area of the shard, not of the shard's own: those of one of the
     /// spaces that share it.
@@ -888,6 +894,7 @@ impl Call {
             | Self::Readiness(_)
             | Self::Parting(_)
             | Self::Publish(_)
+            | Self::Hearing(_)
             | Self::Within(..)
             | Self::Run(_)
             | Self::Rehearse(_)
@@ -976,6 +983,7 @@ impl Call {
             Self::Readiness(digest) => query::put_asked(out, *digest),
             Self::Parting(asked) => asked.encode(out)?,
             Self::Publish(asked) => asked.encode(out)?,
+            Self::Hearing(asked) => asked.encode(out)?,
             Self::Within(area, asked) => put_within(out, area, asked)?,
             Self::Run(asked) => put_tagged(out, RUN, asked)?,
             Self::Share(sharing) => {
@@ -1007,7 +1015,7 @@ impl Call {
             }
             Self::Deliver(ids, proof) => shown::put_delivered(out, ids, proof)?,
             Self::Grounded(command, proofs) => shown::put_grounded(out, command, proofs)?,
-            Self::Listed(windows, since) => put_listed(out, windows, *since)?,
+            Self::Listed(windows, since) => shown::put_listed(out, windows, *since)?,
             Self::Mails(sought) => sought.put(out)?,
             Self::Successions(epoch) => {
                 out.push(SUCCEED);
@@ -1074,6 +1082,7 @@ impl Call {
             | Self::Readiness(_)
             | Self::Parting(_)
             | Self::Publish(_)
+            | Self::Hearing(_)
             | Self::Within(..)
             | Self::Run(_)
             | Self::Rehearse(_)
@@ -1155,6 +1164,7 @@ impl Call {
             READINESS => Ok(Self::Readiness(Digest::decode(reader)?)),
             PARTING => Parting::decode(reader).map(Self::Parting),
             PUBLISH => Publishing::decode(reader).map(Self::Publish),
+            HEARING => Hearing::decode(reader).map(Self::Hearing),
             RUN => Ok(Self::Run(reader.bytes()?.to_vec())),
             SHARED => Ok(Self::Share(Sharing::decode(reader)?)),
             SCAN => Ok(Self::Scan {
@@ -1177,7 +1187,7 @@ impl Call {
             DELIVER => shown::read_delivered(reader).map(|(ids, proof)| Self::Deliver(ids, proof)),
             GROUNDED => shown::read_grounded(reader)
                 .map(|(command, proofs)| Self::Grounded(Box::new(command), proofs)),
-            LIST => read_listed(reader),
+            LIST => shown::read_listed(reader).map(|(windows, since)| Self::Listed(windows, since)),
             MAILS => Sought::read(reader).map(Self::Mails),
             SUCCEED => Ok(Self::Successions(reader.read()?)),
             PARCEL => Ok(Self::Parcel {
@@ -1524,14 +1534,6 @@ fn read_shares(reader: &mut Reader<'_>) -> Result<Vec<Share>, DecodeError> {
     (0..count).map(|_| Share::decode(reader)).collect()
 }
 
-/// Appends [`Call::Listed`] of `windows`, as of `since` or later.
-fn put_listed(out: &mut Vec<u8>, windows: &[Window], since: Deadline) -> io::Result<()> {
-    out.push(LIST);
-    out.extend_from_slice(&since.nanos().to_le_bytes());
-    put_count(out, windows.len())?;
-    windows.iter().try_for_each(|window| window.encode(out))
-}
-
 /// Appends where a call was asked for `from`, which is no part of the command
 /// that the call is, for [`read_sender`].
 fn put_sender(out: &mut Vec<u8>, from: Option<Sender>) {
@@ -1600,20 +1602,6 @@ fn read_latest_slice(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
 fn read_txn(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
     let id = TxnId::new(reader.read()?);
     Ok(Call::Txn(id, Progress::of(reader.read()?)?))
-}
-
-/// A [`Call::Listed`], after its tag.
-fn read_listed(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
-    let since = Deadline::from_nanos(reader.read()?);
-    let count = reader.read::<u32>()?;
-    if usize::try_from(count).map_or(true, |count| count > MAX_WINDOWS) {
-        return Err(DecodeError::Invalid);
-    }
-    let mut windows = Vec::new();
-    for _ in 0..count {
-        windows.push(Window::decode(reader)?);
-    }
-    Ok(Call::Listed(windows, since))
 }
 
 /// Writes a [`Call::Watch`] of `ingresses`, tagged.

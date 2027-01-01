@@ -7,7 +7,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 
 import { type Bytes, concat, prefixed, u64, utf8 } from "./bytes.ts";
 import { SessionKey } from "./key.ts";
-import { type Algorithm, type PublicKey, ofSpki, principalOf, spki, tagged } from "./public.ts";
+import { type Algorithm, type PublicKey, encodeKey, ofSpki, principalOf, spki, tagged } from "./public.ts";
 import { Signer } from "./signer.ts";
 
 /** COSE's numbers for the algorithms. */
@@ -143,31 +143,61 @@ export class Passkey {
    * Asks the user to sign in with it: whoever signs as its principal for
    * `milliseconds`, a day unless given.
    */
-  async signIn(milliseconds = 24 * 60 * 60 * 1000): Promise<Signer> {
-    const session = await SessionKey.generate();
-    const expires = Date.now() + milliseconds;
-    const expiration = BigInt(expires) * 1_000_000n;
-    const got = await navigator.credentials.get({
+  async signIn(milliseconds = DAY): Promise<Signer> {
+    return signedInFor(milliseconds, [this.id], async () => this.key);
+  }
+
+  /**
+   * Asks the user to sign in with any passkey of theirs for this site, as
+   * [`Passkey.signIn`] does. `keyOf` tells the public key of the one that a browser
+   * calls `id`, as the app kept it.
+   */
+  static async choose(
+    keyOf: (id: Bytes) => Promise<PublicKey | undefined>,
+    milliseconds = DAY,
+  ): Promise<Signer> {
+    return signedInFor(milliseconds, [], keyOf);
+  }
+}
+
+/** How long a sign-in lasts, unless an app says: a day. */
+const DAY = 24 * 60 * 60 * 1000;
+
+/** Has one of the passkeys `ids`, or any if none is named, let a new session key sign. */
+async function signedInFor(
+  milliseconds: number,
+  ids: readonly Bytes[],
+  keyOf: (id: Bytes) => Promise<PublicKey | undefined>,
+): Promise<Signer> {
+  const session = await SessionKey.generate();
+  const expires = Date.now() + milliseconds;
+  const expiration = BigInt(expires) * 1_000_000n;
+  const got = credentialOf(
+    await navigator.credentials.get({
       publicKey: {
         challenge: challengeOf(session.public, expiration),
-        allowCredentials: [{ type: "public-key", id: this.id }],
+        allowCredentials: ids.map((id) => ({ type: "public-key", id })),
         userVerification: "preferred",
       },
-    });
-    const response = credentialOf(got).response as AuthenticatorAssertionResponse;
-    const { algorithm } = this.key;
-    const signature = bytesOf(response.signature);
-    const chain = concat(
-      Uint8Array.of(ROOT_PASSKEY),
-      tagged(algorithm, this.key.bytes),
-      tagged(session.public.algorithm, session.public.bytes),
-      u64(expiration),
-      prefixed(bytesOf(response.authenticatorData)),
-      prefixed(bytesOf(response.clientDataJSON)),
-      tagged(algorithm, algorithm === "ecdsa-p256" ? rawEcdsa(signature) : signature),
-      // No delegations after it.
-      new Uint8Array(4),
-    );
-    return new Signer({ principal: this.principal, chain, session, expires });
+    }),
+  );
+  const key = await keyOf(bytesOf(got.rawId));
+  if (key === undefined) {
+    throw new DOMException("nobody knows this passkey", "NotFoundError");
   }
+  const response = got.response as AuthenticatorAssertionResponse;
+  const { algorithm } = key;
+  const signature = bytesOf(response.signature);
+  const chain = concat(
+    Uint8Array.of(ROOT_PASSKEY),
+    encodeKey(key),
+    encodeKey(session.public),
+    u64(expiration),
+    prefixed(bytesOf(response.authenticatorData)),
+    prefixed(bytesOf(response.clientDataJSON)),
+    tagged(algorithm, algorithm === "ecdsa-p256" ? rawEcdsa(signature) : signature),
+    // No delegations after it.
+    new Uint8Array(4),
+  );
+  return new Signer({ principal: principalOf(key), chain, session, expires });
 }
