@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use lara_graph::NodeLabel;
 use leaph_gql::postgres::PostgresFunction;
-use oleaph_data::{Likeness, Shape};
+use oleaph_data::{Likeness, Reading, Shape};
 
 use super::{MOST, came_from, first_of};
 use crate::catalog::Catalog;
@@ -236,8 +236,16 @@ fn far(
     let (property, to) = property_of(one, vertex)
         .map(|property| (property, other))
         .or_else(|| Some((property_of(other, vertex)?, one)))?;
-    let (nearing, shape) = catalog.nearing(label, property, likeness)?;
-    Some((nearing, shape, to.clone()))
+    catalog.every_index().find_map(|(id, index)| {
+        let nearing = index.nearing(id)?;
+        let Reading::Vector(shape) = nearing.reading else {
+            return None;
+        };
+        let is_it = nearing.label == label
+            && index.text() == Some(property)
+            && shape.likeness() == likeness;
+        is_it.then(|| (nearing, shape, to.clone()))
+    })
 }
 
 /// Which vertices the index `nearing` is to tell of, those that go into `vertex`: of

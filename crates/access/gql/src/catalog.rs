@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_data::{Likeness, PropertyId, Reading, Record, Shape};
+use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{AnyProperty, EdgeValue, PropertyValue, Vgp};
 
 use self::columns::Cell;
@@ -27,7 +27,7 @@ use self::index::fence::Fences;
 use self::index::part::{Extent, Reckons};
 use self::index::readable::Readable;
 use self::index::{
-    Building, Carriers, Finds, Index, IndexId, Indexes, Nearing, Phase, Purpose, Sharing, Unindexed,
+    Building, Carriers, Finds, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
 };
 use self::layout::{Bond, Layouts};
 use self::mark::Mark;
@@ -209,9 +209,9 @@ impl Catalog {
         &self.indexes
     }
 
-    /// Each of them, those that nobody asked for too.
-    pub(crate) fn every_index(&self) -> impl Iterator<Item = &Index> {
-        self.indexes.iter().map(|(_, index)| index)
+    /// Each of them by its number, those that nobody asked for too.
+    pub(crate) fn every_index(&self) -> impl Iterator<Item = (IndexId, &Index)> {
+        self.indexes.iter()
     }
 
     /// The one of this `id`, if there is one.
@@ -295,26 +295,6 @@ impl Catalog {
     /// queries read them.
     pub(crate) fn opened(&self, carriers: Carriers) -> impl Iterator<Item = Readable> {
         self.indexes.opened(carriers)
-    }
-
-    /// The index of how near to another the vector is that the vertices with `label` have as
-    /// `property`, where `likeness` says what is near, and of which vectors it is.
-    pub(crate) fn nearing(
-        &self,
-        label: NodeLabel,
-        property: PropertyId,
-        likeness: Likeness,
-    ) -> Option<(Nearing, Shape)> {
-        self.indexes.iter().find_map(|(id, index)| {
-            let nearing = index.nearing(id)?;
-            let Reading::Vector(shape) = nearing.reading else {
-                return None;
-            };
-            let is_it = nearing.label == label
-                && index.text() == Some(property)
-                && shape.likeness() == likeness;
-            is_it.then_some((nearing, shape))
-        })
     }
 
     /// Its mark, if `before` had another: a space keeps that of its newest

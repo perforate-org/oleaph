@@ -66,7 +66,7 @@ fn a_client_of_pgvector_finds_what_is_near() {
         let told = one.told(added.sync()).await;
         assert!(told.ends_with("INSERT 0 1, idle"), "{told}");
         // There is no node here that could be asked what the index has.
-        let script = [
+        let indexed = [
             (
                 "CREATE INDEX ON face USING hnsw (likes vector_cosine_ops) WITH (m = 16)",
                 "CREATE INDEX, idle",
@@ -76,6 +76,6 @@ fn a_client_of_pgvector_finds_what_is_near() {
                 "gives [indexdef:25], (CREATE INDEX face_likes_idx ON public.face USING hnsw (likes vector_cosine_ops)), SELECT 1, idle",
             ),
         ];
-        follow(&mut one, &script).await;
+        follow(&mut one, &indexed).await;
     });
 }
