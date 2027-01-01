@@ -58,10 +58,10 @@ use crate::args::seating::Seating;
 use crate::args::{Numbered, Redis, Settings, Start};
 use crate::charter::bodies;
 use crate::charter::founding::{self, Unfounded};
-use crate::charter::lineage::{self, Born, Cradles, Lineage, Nursery};
+use crate::charter::lineage::{self, Born, Cradles, Lineage, Nursery, Told};
 use crate::charter::restore;
 use crate::charter::votes::{Credentials, Votes};
-use crate::charter::{Committees, Kin, Seat};
+use crate::charter::{Committees, Hosting, Seat};
 use crate::chores::balance::fare::Witness;
 use crate::chores::balance::space::{self, Uncreated};
 use crate::chores::committees::{self, errand, follow};
@@ -236,12 +236,6 @@ pub enum NodeError {
     /// A split made a shard whose committee the registry did not list.
     #[error("the registry lists no committee of {0}, which a split made")]
     Unlisted(ShardId),
-    /// A charter names this node under a key it is not to vote with.
-    #[error(
-        "the charter of {0} names this node under another key than `oleaph key <dir> --vote` \
-         prints for the shard"
-    )]
-    Unseated(ShardId),
     /// A shard came of one this node runs no replica of.
     #[error("{0} came of {1}, which this node runs no replica of")]
     Orphan(ShardId, ShardId),
@@ -708,6 +702,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         turns.over(Chore::Archive);
     }
     let mut homes = balance::homes::Round::default();
+    let mut attends = rounds(ATTENDED);
     let chores = async {
         loop {
             // A shard founded since the last round is among them.
@@ -789,6 +784,11 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                         checks.hasten(balance::homes::SOON);
                     }
                     turns.end(Chore::Check);
+                }
+                _ = attends.tick() => {
+                    // It reads whole states from the disk.
+                    tokio::task::block_in_place(|| lineage.attend(&replicas));
+                    note(lineage.told(), &journal).await?;
                 }
                 Some(birth) = born.recv() => {
                     tell((UNSTARTED, bear(&mut lineage, birth, &replicas))).await?;
@@ -1405,13 +1405,17 @@ async fn desk(
     Ok(Some(Desk::start(listener, settings.dir(), view)?))
 }
 
-/// Has each shard follow its registry, and finds the shards node `me`
-/// should hold a replica of that came of those and it missed.
+/// Has each shard follow its registry, or else the shards it believes, and finds
+/// the shards node `me` should hold a replica of that came of those and it missed.
 async fn follow_all(net: Net<'_>, replicas: &Replicas, me: NodeId) -> Vec<lineage::Adoption> {
     let committees = replicas.all();
     let mut missed = Vec::new();
-    for shard in committees.keys() {
-        drop(follow::follow(net, &committees, *shard).await);
+    for (shard, replica) in &committees {
+        if replica.terms().following().is_some() {
+            drop(follow::follow(net, &committees, *shard).await);
+        } else {
+            follow::heed(net, &committees, replica).await;
+        }
         missed.extend(lineage::missed(net, &committees, *shard, me).await);
     }
     missed
@@ -1439,8 +1443,11 @@ async fn carry_all(net: Net<'_>, replicas: &Replicas, shared: &BTreeMap<ShardId,
     }
 }
 
-/// What a node left undone whose replica of a new shard did not start.
+/// What a node left undone that did not take on a new shard.
 const UNSTARTED: &str = "a new shard did not start";
+
+/// How often the node looks for replicas of BFT shards that stopped.
+const ATTENDED: Duration = Duration::from_secs(1);
 
 /// Starts a replica of the shard `born` among `replicas`, as
 /// [`Lineage::bear`] does, unless it is one that could not be kept.
@@ -1454,6 +1461,20 @@ fn bear(lineage: &mut Lineage, born: Born, replicas: &Replicas) -> Result<Taken,
 async fn tell<T>((what, done): (&str, Result<T, NodeError>)) -> io::Result<()> {
     if let Err(error) = done {
         complain(&format!("{what}: {error}")).await?;
+    }
+    Ok(())
+}
+
+/// Notes in `journal` what became of the replicas of BFT shards, as `told`
+/// says. What an operator has to look into goes to stderr too, which has the
+/// journal note it.
+async fn note(told: Vec<Told>, journal: &Journal) -> io::Result<()> {
+    for (level, what) in told {
+        if level == Level::Error {
+            complain(&what).await?;
+        } else {
+            journal.note(level, &what);
+        }
     }
     Ok(())
 }
@@ -1543,6 +1564,16 @@ async fn bound(settings: &Settings, member: &Member) -> Result<Endpoint, NodeErr
         .with_guests(settings.guests()))
 }
 
+/// How the node of `credentials` runs its replicas of BFT shards.
+fn hosting(
+    settings: &Settings,
+    credentials: Credentials,
+    (quic, tidings, allowance): (Quic, Tidings, Allowance),
+) -> Hosting {
+    let trail = settings.archive().and(NonZeroU64::new(archive::KEPT));
+    Hosting::new(credentials, quic, tidings, allowance).trailing(trail)
+}
+
 async fn open(
     settings: &Settings,
     secret: NodeSecret,
@@ -1563,22 +1594,22 @@ async fn open(
     let tidings =
         Tidings::new(Arc::new(nursery)).posting(Arc::<client::Broadcasting>::clone(&broadcasting));
     let allowance = charter::allowance(settings.upkeep().memory());
-    let mut kin = BTreeMap::new();
+    let with = (quic.clone(), tidings, allowance.clone());
+    let hosting = hosting(settings, credentials.clone(), with);
+    let mut seats = Vec::new();
     let (mut chartered, mut kept, mut said) = (Vec::new(), Vec::new(), Vec::new());
     for path in settings.charters() {
         kept.push(Charter::read(path)?);
-        let within = (&tidings, &allowance);
-        let started = bft(path, settings, credentials.clone(), quic.clone(), within).await?;
-        let _taken = replicas.insert(started.shard, started.replica)?;
-        drop(kin.insert(started.shard, started.kin));
+        let started = seated(path, settings, hosting.clone()).await?;
+        seats.push(started.seat);
         chartered.extend(started.chartered);
         said.extend(started.said);
     }
     let anchors = Anchors::read(Some(settings.dir()), settings.trusted(), &kept)?;
-    let votes = credentials.votes().clone();
     let starts = Starts::new(&anchors, credentials);
-    let mut lineage = Lineage::new(cradles, votes, kin);
+    let mut lineage = Lineage::new(cradles, credentials.votes().clone(), seats);
     lineage.restart(&replicas)?;
+    note(lineage.told(), &journal).await?;
     let endpoint = endpoint.with_bft(replicas.clone());
     let me = member.peer(endpoint.local_addr()?);
     said.extend(restored(settings, &me).await?);
@@ -1688,28 +1719,19 @@ fn begin(settings: &Settings, store: &Store, me: Peer) -> Result<(), NodeError> 
     Ok(())
 }
 
-/// A BFT shard that a charter names, whose replica started.
-struct Started {
-    shard: ShardId,
-    replica: Arc<oleaph_net::BftReplica>,
-    /// What the replicas of the shards its splits make start like.
-    kin: Kin,
+/// A BFT shard that a charter names.
+struct Seated {
+    seat: Seat,
     /// The space the charter makes, if it makes one.
     chartered: Option<Chartered>,
-    /// What to say of what it started from.
+    /// What to say of what it starts from.
     said: Option<String>,
 }
 
-/// Starts this node's replica of the BFT shard the charter at `path`
-/// names, reaching the committee through `quic`, telling `tidings` what its
-/// heights did, and keeping in memory what `allowance` allows.
-async fn bft(
-    path: &Path,
-    settings: &Settings,
-    credentials: Credentials,
-    quic: Quic,
-    (tidings, allowance): (&Tidings, &Allowance),
-) -> Result<Started, NodeError> {
+/// Seats this node, whose replicas run on `hosting`, at the BFT shard the
+/// charter at `path` names, with the chunks of large objects that lie beside
+/// that.
+async fn seated(path: &Path, settings: &Settings, hosting: Hosting) -> Result<Seated, NodeError> {
     let charter = |error| oleaph_charter::Error::Charter {
         path: path.to_owned(),
         error,
@@ -1721,24 +1743,23 @@ async fn bft(
     let shard = parsed.shard();
     let dir = settings.dir().join(REPLICAS).join(shard.get().to_string());
     let chartered = parsed.chartered();
-    let trail = settings.archive().and(NonZeroU64::new(archive::KEPT));
-    let founding = founding::state_of(&parsed, path, settings.id())?;
+    // One that ran before holds what it started from, or let it go.
+    let founding = if dir.exists() {
+        None
+    } else {
+        founding::state_of(&parsed, path, settings.id())?
+    };
     let said = match &founding {
-        // One that ran before holds what it started from, or let it go.
-        Some(founding) if !dir.exists() => {
+        Some(founding) => {
             let depot = Depot::open(settings.dir().join(bodies::CHUNKS))?;
             let missing = founding::unstash(founding, &parsed, path, &depot).await;
             founding::without(shard, missing.map_err(Unfounded::from)?)
         }
-        Some(_) | None => None,
+        None => None,
     };
-    let seat = Seat::new(parsed, credentials, allowance.clone()).map_err(charter)?;
-    let seat = seat.from(founding).trailing(trail);
-    let (replica, kin) = seat.start(&dir, quic, tidings.clone())?;
-    Ok(Started {
-        shard,
-        replica,
-        kin,
+    let seat = Seat::new(parsed, path.to_owned(), hosting).map_err(charter)?;
+    Ok(Seated {
+        seat,
         chartered,
         said,
     })

@@ -51,6 +51,9 @@ fn a_member_that_lost_its_key_votes_again_once_the_committee_seats_it_under_anot
     let cluster = stopped.again(PLAIN);
     let refused = cluster.replica(4).endorse(&change(&[1, 2, 3, 4]));
     assert_eq!(refused, Err(Rejection::Stranger(NodeId::new(4))));
+    let why = "the committee knows this node by a key it does not hold";
+    assert_eq!(cluster.replica(4).mute().as_deref(), Some(why));
+    assert_eq!(cluster.replica(3).mute(), None);
 
     let next = naming(&change(&[1, 2, 3, 4]), &[(4, said.clone())]);
     cluster.posted(Tenure::Next);
@@ -65,6 +68,7 @@ fn a_member_that_lost_its_key_votes_again_once_the_committee_seats_it_under_anot
         assert_eq!(replica.epoch(), Epoch::new(1), "{node}");
         let seat = replica.vouchers().committee().key(NodeId::new(4)).cloned();
         assert_eq!(seat, Some(said.verifying_key()), "{node}");
+        assert_eq!(replica.mute(), None, "{node}");
     }
     // The others need its votes when another is away.
     cluster.cut(&[3]);

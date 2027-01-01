@@ -99,6 +99,9 @@ impl Proposed {
 pub enum Request {
     /// A command, which is done once it commits.
     Command(Arc<[u8]>),
+    /// A command that others than the shard act on once it commits: a quorum's
+    /// disks hold it then, however the replicas keep their logs.
+    Firm(Arc<[u8]>),
     /// A write on the fast path, done once a superquorum witnessed it.
     Fast(Fast),
 }
@@ -354,11 +357,12 @@ impl Core {
         self.hard.recall()
     }
 
-    /// How much of its log it counts as held: what its disk holds, or
-    /// its whole log while it keeps it loose.
+    /// How much of its log it counts as held: what its disk holds, or,
+    /// while it keeps it loose, all of it before the first firm entry its
+    /// disk does not hold ([`Entry::is_firm`]).
     fn held(&self) -> Index {
         match (self.hard.keeping(), self.tightening) {
-            (Keeping::Loose, None) => self.log.last_index(),
+            (Keeping::Loose, None) => self.disk.loose(self.log.last_index()),
             (Keeping::Synced, _) | (Keeping::Loose, Some(_)) => self.disk.durable(),
         }
     }
@@ -596,6 +600,7 @@ impl Core {
             .into_iter()
             .map(|request| match request {
                 Request::Command(command) => Payload::Command(command),
+                Request::Firm(command) => Payload::Firm(command),
                 Request::Fast(fast) => {
                     self.pool.accept(fast.clone(), term, self.now);
                     testimony.push(Testimony::new(fast.clone(), term));
@@ -711,7 +716,9 @@ impl Core {
             .filter_map(|entry| match entry.payload() {
                 Payload::Fast(fast) => Some(fast.id()),
                 Payload::Drop(id) => Some(*id),
-                Payload::Blank | Payload::Command(_) | Payload::Change(_) => None,
+                Payload::Blank | Payload::Command(_) | Payload::Firm(_) | Payload::Change(_) => {
+                    None
+                }
             })
             .collect()
     }
@@ -772,7 +779,7 @@ impl Core {
                 Payload::Fast(fast) => self.pool.forget(fast.id()),
                 Payload::Drop(id) => self.pool.forget(*id),
                 Payload::Blank => self.pool.forget_before(entry.term()),
-                Payload::Command(_) | Payload::Change(_) => {}
+                Payload::Command(_) | Payload::Firm(_) | Payload::Change(_) => {}
             }
         }
         self.commit = upto;
@@ -824,7 +831,7 @@ impl Core {
         );
         let _index = self.log.push(first.clone());
         self.recount(Index::ZERO);
-        let id = self.disk.write(Index::ZERO, self.log.last_index());
+        let id = self.disk.write(Index::ZERO, std::slice::from_ref(&first));
         step.write(Write::new(id, Index::ZERO, vec![first]));
         Ok(step.close(before, self.hard, self.commit))
     }
@@ -1632,7 +1639,7 @@ impl Core {
         }
         self.recount(keep);
         let end = self.log.last_index();
-        let id = self.disk.write(keep, end);
+        let id = self.disk.write(keep, &entries);
         step.write(Write::new(id, keep, entries));
         end
     }
@@ -1757,18 +1764,18 @@ impl Core {
         if let Merged::Took { keep } = self.log.merge(prev.index(), entries) {
             self.recount(keep);
             self.healing = self.healing.filter(|upto| *upto <= keep);
-            let mut taken = self.log.after(keep).iter();
+            let taken = self.log.after(keep).to_vec();
             // Before anything of it is on disk or acknowledged: the leader
             // counts on nothing that goes.
-            if taken.any(|entry| matches!(entry.payload(), Payload::Change(_)))
+            let changed = |entry: &Entry| matches!(entry.payload(), Payload::Change(_));
+            if taken.iter().any(changed)
                 && let Some(left) = self.returned()
             {
                 let incarnation = own.unnamed().max(self.hard.incarnation());
                 return Some(self.drop_log(held, incarnation, left));
             }
-            let end = self.log.last_index();
-            let id = self.disk.write(keep, end);
-            step.write(Write::new(id, keep, self.log.after(keep).to_vec()));
+            let id = self.disk.write(keep, &taken);
+            step.write(Write::new(id, keep, taken));
         }
         let last = append.last();
         let Role::Follower { verified, .. } = &mut self.role else {

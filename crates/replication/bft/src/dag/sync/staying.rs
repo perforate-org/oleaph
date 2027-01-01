@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use oleaph_consensus::NodeId;
 
-use crate::dag::sync::Supply;
-use crate::dag::{Config, Message, Nonce, Stay};
+use super::{Message, Supply};
+use crate::dag::{Config, Nonce, Stay};
 use crate::view::{Epoch, Time};
 
 /// How long a quorum's word that it decides an epoch still counts. What is
@@ -38,7 +38,7 @@ const HELD: usize = 64;
 /// What a member knows of whether its committee decides its epoch still, and
 /// what others asked it of that.
 #[derive(Debug, Default)]
-pub(super) struct Staying {
+pub(in crate::dag) struct Staying {
     /// What it asked last, and when.
     asked: Option<(Nonce, Time)>,
     /// Who answered that.
@@ -59,27 +59,27 @@ pub(super) struct Staying {
 impl Staying {
     /// Whether the member of `config`, whose own word counts too, may take
     /// in blocks at `now`.
-    pub(super) fn is_checked(&self, now: Time) -> bool {
+    pub(in crate::dag) fn is_checked(&self, now: Time) -> bool {
         self.checked
             .is_some_and(|checked| now <= checked.after(CHECKED_FOR))
     }
 
     /// Whether it is to ask anew at `now`.
-    pub(super) fn is_due(&self, now: Time) -> bool {
+    pub(in crate::dag) fn is_due(&self, now: Time) -> bool {
         self.asked
             .is_none_or(|(_, asked)| now > asked.after(ASKED_FOR))
     }
 
     /// Asks with `nonce`, which nobody could foretell, at `now`: what was
     /// answered before counts no longer toward a quorum.
-    pub(super) fn ask(&mut self, config: &Config, nonce: Nonce, now: Time) {
+    pub(in crate::dag) fn ask(&mut self, config: &Config, nonce: Nonce, now: Time) {
         self.asked = Some((nonce, now));
         self.stay.clear();
         self.count(config);
     }
 
     /// What to send those of `others` that have not answered.
-    pub(super) fn asking(&self, epoch: Epoch, others: &[NodeId]) -> Vec<(NodeId, Message)> {
+    pub(in crate::dag) fn asking(&self, epoch: Epoch, others: &[NodeId]) -> Vec<(NodeId, Message)> {
         let Some((nonce, asked)) = self.asked else {
             return Vec::new();
         };
@@ -97,7 +97,11 @@ impl Staying {
     /// that. Members that start one after the other, as those of the half a
     /// shard gave up do, know of each other as soon as the last of a quorum
     /// started, not a beat later.
-    pub(super) fn returning(&mut self, epoch: Epoch, from: NodeId) -> Vec<(NodeId, Message)> {
+    pub(in crate::dag) fn returning(
+        &mut self,
+        epoch: Epoch,
+        from: NodeId,
+    ) -> Vec<(NodeId, Message)> {
         let asks = self.asking(epoch, &[from]);
         if asks.is_empty() || !self.returned.insert(from) {
             return Vec::new();
@@ -106,7 +110,7 @@ impl Staying {
     }
 
     /// Learns that `from` said `stay`, of the committee of `config`.
-    pub(super) fn hear(&mut self, config: &Config, from: NodeId, stay: &Stay) {
+    pub(in crate::dag) fn hear(&mut self, config: &Config, from: NodeId, stay: &Stay) {
         let sound = |(nonce, _)| stay.verify(from, nonce, config.vouchers()).is_ok();
         if !self.stay.contains(&from) && self.asked.is_some_and(sound) {
             let _new = self.stay.insert(from);
@@ -127,7 +131,7 @@ impl Staying {
     /// Keeps what was `brought` until it may be taken in, as far as there
     /// is room: the blocks that others make meanwhile. Whole bursts and
     /// parcels are long, and come again when it asks for them.
-    pub(super) fn hold(&mut self, brought: Vec<(NodeId, Supply)>) {
+    pub(in crate::dag) fn hold(&mut self, brought: Vec<(NodeId, Supply)>) {
         for (from, load) in brought {
             let short = match &load {
                 Supply::Blocks(blocks) => blocks.len() <= 1,
@@ -142,7 +146,7 @@ impl Staying {
     }
 
     /// What it held back.
-    pub(super) fn release(&mut self) -> Vec<(NodeId, Supply)> {
+    pub(in crate::dag) fn release(&mut self) -> Vec<(NodeId, Supply)> {
         let held = std::mem::take(&mut self.held).into_iter();
         let held = held.flat_map(|(from, loads)| loads.into_iter().map(move |load| (from, load)));
         held.collect()
@@ -150,19 +154,19 @@ impl Staying {
 
     /// Notes that `from` asked with `nonce` whether the member went on from
     /// `epoch`.
-    pub(super) fn asked(&mut self, from: NodeId, epoch: Epoch, nonce: Nonce) {
+    pub(in crate::dag) fn asked(&mut self, from: NodeId, epoch: Epoch, nonce: Nonce) {
         let _before = self.asks.insert(from, (epoch, nonce));
     }
 
     /// Lets the members it answered ask again, and asks those that do.
-    pub(super) fn beat(&mut self) {
+    pub(in crate::dag) fn beat(&mut self) {
         self.answered.clear();
         self.returned.clear();
     }
 
     /// The answers of the member of `config` to those that asked of its
     /// epoch and had none since its last beat.
-    pub(super) fn answers(&mut self, config: &Config) -> Vec<(NodeId, Message)> {
+    pub(in crate::dag) fn answers(&mut self, config: &Config) -> Vec<(NodeId, Message)> {
         let epoch = config.epoch();
         // It says nothing of an epoch it went on from.
         self.asks.retain(|_, (of, _)| *of >= epoch);
@@ -181,7 +185,7 @@ impl Staying {
 
     /// The member goes on to another epoch: nobody said anything of that, and
     /// what others asked of it is still to be answered.
-    pub(super) fn enter(&mut self) {
+    pub(in crate::dag) fn enter(&mut self) {
         let asks = std::mem::take(&mut self.asks);
         *self = Self::default();
         self.asks = asks;
@@ -191,7 +195,6 @@ impl Staying {
 #[cfg(test)]
 mod tests {
     use super::{ASKED_FOR, CHECKED_FOR, HELD, Staying};
-    use crate::dag::member::tests::checks;
     use crate::dag::sync::Supply;
     use crate::dag::{Config, Core, Event, Message, Nonce, Parcel, Stay};
     use crate::fixture::{DOMAIN, key, vouchers};
@@ -217,7 +220,10 @@ mod tests {
 
     /// Whom `sent` is to, all of it of the check.
     fn whom(sent: &[(NodeId, Message)]) -> Vec<u64> {
-        assert!(sent.iter().all(|(_, message)| checks(message)));
+        assert!(
+            sent.iter()
+                .all(|(_, message)| matches!(message, Message::Asks(..) | Message::Stays(_)))
+        );
         sent.iter().map(|(to, _)| to.get()).collect()
     }
 

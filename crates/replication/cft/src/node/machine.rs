@@ -4,6 +4,7 @@ use std::io;
 
 use crate::image::{Image, Imaging, Stage};
 use crate::log::{Fast, FastId};
+use crate::members::Members;
 use crate::position::{Index, Term};
 
 /// The state machine the committed commands go to, in log order.
@@ -20,6 +21,11 @@ pub trait Machine: Send + 'static {
     /// Learns that the entries from now on are of `term`, and those before
     /// of an earlier one. It may be told so again once it started anew.
     fn enter(&mut self, _term: Term) {}
+
+    /// Learns that the change of members committed at `index` names
+    /// `members`. Its state says from then on that it holds the log up to
+    /// there, if it keeps who the members are.
+    fn change(&mut self, _index: Index, _members: &Members) {}
 
     /// Applies the command committed at `index`. The replica that
     /// proposed it hands its proposer what it gives.

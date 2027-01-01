@@ -17,6 +17,7 @@ const COMMAND: u8 = 1;
 const CHANGE: u8 = 2;
 const FAST: u8 = 3;
 const DROP: u8 = 4;
+const FIRM: u8 = 5;
 
 const NO_CHANGE: u8 = 0;
 const SOME_CHANGE: u8 = 1;
@@ -43,6 +44,10 @@ pub enum Payload {
     /// A client's command, which the state machine reads. The log, the
     /// write to the disk and the message to each follower share it.
     Command(Arc<[u8]>),
+    /// A client's command that others than the shard act on once it commits,
+    /// as those that keep track of where its keys are: it is not lost even
+    /// where commands may be (see [`Entry::is_firm`]).
+    Firm(Arc<[u8]>),
     /// A change of members, which a replica takes as soon as its log
     /// holds it, committed or not.
     Change(Members),
@@ -83,11 +88,26 @@ impl Entry {
         &self.payload
     }
 
+    /// Whether a replica counts it, and what follows it, only once its disk
+    /// holds it, even while it keeps its log
+    /// [loose](crate::Keeping::Loose): others act on it, and would go on as
+    /// if it had happened after a power loss took it back.
+    pub(crate) const fn is_firm(&self) -> bool {
+        match self.payload {
+            Payload::Firm(_) | Payload::Change(_) => true,
+            Payload::Blank | Payload::Command(_) | Payload::Fast(_) | Payload::Drop(_) => false,
+        }
+    }
+
     /// The write on the fast path it drops, if it is a drop.
     const fn drops(&self) -> Option<FastId> {
         match self.payload {
             Payload::Drop(id) => Some(id),
-            Payload::Blank | Payload::Command(_) | Payload::Change(_) | Payload::Fast(_) => None,
+            Payload::Blank
+            | Payload::Command(_)
+            | Payload::Firm(_)
+            | Payload::Change(_)
+            | Payload::Fast(_) => None,
         }
     }
 
@@ -96,7 +116,7 @@ impl Entry {
         /// A term, a tag, a length.
         const BESIDES: usize = 16;
         let command = match self.payload() {
-            Payload::Command(command) => command.len(),
+            Payload::Command(command) | Payload::Firm(command) => command.len(),
             Payload::Fast(fast) => fast.command().len(),
             Payload::Blank | Payload::Change(_) | Payload::Drop(_) => 0,
         };
@@ -137,6 +157,10 @@ impl Entry {
                 out.push(COMMAND);
                 put_bytes(out, command).map_err(|_| too_long(command.len()))?;
             }
+            Payload::Firm(command) => {
+                out.push(FIRM);
+                put_bytes(out, command).map_err(|_| too_long(command.len()))?;
+            }
             Payload::Change(members) => {
                 out.push(CHANGE);
                 members.encode(out)?;
@@ -167,6 +191,7 @@ impl Entry {
             CHANGE => Payload::Change(Members::decode(reader)?),
             FAST => Payload::Fast(Fast::decode(reader)?),
             DROP => Payload::Drop(decode_id(reader)?),
+            FIRM => Payload::Firm(reader.bytes()?.into()),
             other => return Err(DecodeError::Tag(other)),
         };
         Ok(Self::new(term, payload))
@@ -553,7 +578,11 @@ impl Log {
             .rev()
             .find_map(|(at, entry)| match entry.payload() {
                 Payload::Change(members) => Some((start.plus(at.checked_add(1)?)?, members)),
-                Payload::Blank | Payload::Command(_) | Payload::Fast(_) | Payload::Drop(_) => None,
+                Payload::Blank
+                | Payload::Command(_)
+                | Payload::Firm(_)
+                | Payload::Fast(_)
+                | Payload::Drop(_) => None,
             });
         found.or_else(|| {
             self.change
@@ -572,7 +601,11 @@ impl Log {
         let held = held.unwrap_or(&self.entries).iter().enumerate();
         let changes = held.filter_map(|(at, entry)| match entry.payload() {
             Payload::Change(members) => Some((start.plus(at.checked_add(1)?)?, members)),
-            Payload::Blank | Payload::Command(_) | Payload::Fast(_) | Payload::Drop(_) => None,
+            Payload::Blank
+            | Payload::Command(_)
+            | Payload::Firm(_)
+            | Payload::Fast(_)
+            | Payload::Drop(_) => None,
         });
         base.chain(changes)
             .fold(Absences::default(), |was, (at, members)| {
