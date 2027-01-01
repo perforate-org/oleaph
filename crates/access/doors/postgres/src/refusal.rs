@@ -42,10 +42,14 @@ impl Spot {
     /// It, where the statement that was read starts at the byte `start` of
     /// `sent`, if it is there.
     fn found_in(self, sent: &str, start: usize) -> Option<Self> {
-        let Self::Read(at) = self else {
-            return Some(self);
-        };
         let (before, read) = sent.split_at_checked(start)?;
+        let at = match self {
+            Self::Read(at) => at,
+            Self::Sent(place) => {
+                let place = place.saturating_add(before.chars().count());
+                return Some(Self::Sent(place));
+            }
+        };
         let above = usize::try_from(at.line()).ok()?.checked_sub(1)?;
         let mut lines = read.split_inclusive('\n');
         let above = lines.by_ref().take(above).map(|line| line.chars().count());

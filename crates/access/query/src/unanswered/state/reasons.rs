@@ -117,7 +117,9 @@ impl From<&PlannerError> for State {
 impl From<&SqlError> for State {
     fn from(why: &SqlError) -> Self {
         match why {
-            SqlError::Unsupported { .. } | SqlError::NoReturning(_) => Self::Unsupported,
+            SqlError::Unsupported { .. }
+            | SqlError::Unreadable { .. }
+            | SqlError::NoReturning(_) => Self::Unsupported,
             SqlError::TooDeep { .. } | SqlError::TooManyTables { .. } => Self::TooDeep,
             SqlError::TooManyColumns { .. } => Self::TooManyColumns,
             SqlError::UnknownColumn { .. } | SqlError::Unjoined { .. } => Self::UndefinedColumn,
@@ -139,33 +141,40 @@ impl From<&SqlError> for State {
             | SqlError::NoArray { .. }
             | SqlError::IntoQuery(_)
             | SqlError::Window {
-                why: Miswindow::NoFunction(_),
+                why: Miswindow::NoFunction(_) | Miswindow::NoOver(_),
                 ..
             } => Self::WrongObject,
             SqlError::Number(_) => Self::OutOfRange,
             SqlError::UngroupedColumn { .. }
             | SqlError::EarlyAggregate { .. }
             | SqlError::NestedAggregate { .. }
+            | SqlError::Window {
+                why: Miswindow::Summed,
+                ..
+            }
             | SqlError::Grouping => Self::Ungrouped,
             SqlError::Misapplied { .. } | SqlError::NoOperator { .. } => Self::UndefinedFunction,
             SqlError::Mistyped { .. }
             | SqlError::Unmatched { .. }
-            | SqlError::Misassigned { .. } => Self::Mistyped,
-            SqlError::Uncastable { .. } => Self::Uncastable,
+            | SqlError::Misassigned { .. }
+            | SqlError::Misdefaulted { .. } => Self::Mistyped,
+            SqlError::Uncastable { .. } | SqlError::Unmade { .. } => Self::Uncastable,
             SqlError::Unread { why, .. } => Self::from(why),
             SqlError::Recursion { .. } => Self::Recursion,
             SqlError::Window { .. } => Self::Window,
             SqlError::Position { .. }
             | SqlError::Unsorted { .. }
             | SqlError::NotUnique { .. }
+            | SqlError::Varying { .. }
             | SqlError::ColumnNames { .. } => Self::BadPosition,
             SqlError::Type { .. }
-            | SqlError::NoType(_)
-            | SqlError::NoWindow(_)
+            | SqlError::NoType { .. }
+            | SqlError::NoWindow { .. }
             | SqlError::NoCondition(_)
             | SqlError::NoConstraint { .. } => Self::NoSetting,
             SqlError::NoSchema(_) => Self::NoSchema,
             SqlError::LabelTwice(_) => Self::Unique,
+            SqlError::ManyKeys { .. } => Self::InvalidTable,
             SqlError::Copy(_) | SqlError::Sequence(_) | SqlError::CrossedBounds => Self::BadSetting,
             SqlError::Plan(why) => Self::from(why),
             _ => Self::Syntax,
@@ -439,7 +448,7 @@ mod tests {
     use leaph_gql_eval::window::WindowError;
     use leaph_gql_eval::wrong::{Undefined, Unknown};
     use leaph_gql_planner::PlannerError;
-    use leaph_sql::{Among, Clause, Flank, Location, Position, SqlError};
+    use leaph_sql::{Among, Clause, Flank, Location, Miswindow, Position, SqlError, Unreadable};
     use oleaph_client::Error as Failure;
     use oleaph_data::PropertyId;
     use oleaph_gql::{
@@ -796,8 +805,6 @@ mod tests {
                 State::Ungrouped,
             ),
             (SqlError::Grouping, State::Ungrouped),
-            (SqlError::NoWindow(some()), State::NoSetting),
-            (SqlError::NoType(some()), State::NoSetting),
             (SqlError::NoCondition(some()), State::NoSetting),
             (SqlError::NoSchema(None), State::NoSchema),
             (SqlError::LabelTwice(some()), State::Unique),
@@ -806,6 +813,56 @@ mod tests {
             (SqlError::Ties, State::Syntax),
             (SqlError::TooManyTables { most: 1 }, State::TooDeep),
             (SqlError::TooManyColumns { most: 1 }, State::TooManyColumns),
+        ]);
+    }
+
+    #[test]
+    fn what_goes_wrong_at_a_place_is_told_by_its_reason() {
+        let at = Location::START;
+        let window = |why| SqlError::Window { at, why };
+        all([
+            (SqlError::NoWindow { name: some(), at }, State::NoSetting),
+            (SqlError::NoType { name: some(), at }, State::NoSetting),
+            (window(Miswindow::NoOver(some())), State::WrongObject),
+            (window(Miswindow::NoFunction(some())), State::WrongObject),
+            (window(Miswindow::Summed), State::Ungrouped),
+            (window(Miswindow::Nested), State::Window),
+            (
+                SqlError::Varying {
+                    place: Position::Limit,
+                    at,
+                },
+                State::BadPosition,
+            ),
+            (
+                SqlError::Unreadable {
+                    what: Unreadable::Subquery,
+                    place: Position::Check,
+                    at,
+                },
+                State::Unsupported,
+            ),
+            (
+                SqlError::Unmade {
+                    among: Among::Case,
+                    of: some(),
+                    target: some(),
+                    at: None,
+                },
+                State::Uncastable,
+            ),
+            (
+                SqlError::Misdefaulted {
+                    column: some(),
+                    declared: some(),
+                    of: some(),
+                },
+                State::Mistyped,
+            ),
+            (
+                SqlError::ManyKeys { table: some(), at },
+                State::InvalidTable,
+            ),
         ]);
     }
 

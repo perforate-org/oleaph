@@ -2,7 +2,7 @@
 //! do instead.
 
 use leaph_gql_eval::scalar::ExprEvaluationError;
-use leaph_gql_eval::wrong::{Undefined, Unknown};
+use leaph_gql_eval::wrong::{Beside, Undefined, Unknown};
 use leaph_sql::SqlError;
 
 /// What may be meant instead by a statement that is refused for `why`.
@@ -31,8 +31,10 @@ pub(super) fn advice(why: &SqlError) -> Option<String> {
             "No operator matches the given name and argument type. \
              You might need to add an explicit type cast."
         }
-        SqlError::Misassigned { .. } => "You will need to rewrite or cast the expression.",
-        _ => return None,
+        SqlError::Misassigned { .. } | SqlError::Misdefaulted { .. } => {
+            "You will need to rewrite or cast the expression."
+        }
+        _ => return why.more(),
     };
     Some(hint.to_owned())
 }
@@ -43,6 +45,11 @@ pub(super) fn more(why: &ExprEvaluationError) -> Option<(u8, String)> {
     if *why == ExprEvaluationError::Undefined(Undefined::EscapeString) {
         let hint = "Escape string must be empty or one character.";
         return Some((b'H', hint.to_owned()));
+    }
+    if let ExprEvaluationError::Misspelt(misspelt) = why {
+        let beside = misspelt.more()?;
+        let letter = if beside == Beside::Order { b'H' } else { b'D' };
+        return Some((letter, beside.to_string()));
     }
     let ExprEvaluationError::Unknown(why) = why else {
         return None;

@@ -17,7 +17,7 @@ use oleaph_system::Labelled;
 use super::copying::Copying;
 use super::explain::{self, Explaining};
 use super::temporary::{Looked, Named, Shown, Side, Temporary};
-use super::weight::{Statements, keep};
+use super::weight::{Place, Statements, keep};
 use crate::frame::{Format, Formats};
 use crate::kind::{Kind, meant, precision};
 use crate::refusal::{Refusal, State};
@@ -116,6 +116,8 @@ enum Statement {
 pub(super) struct Data {
     verb: Verb,
     text: Text,
+    /// The query of the view that it makes, if it makes one.
+    view: Option<String>,
     asks: Asks,
     sets: Vec<Set>,
     locks: Vec<Lock>,
@@ -393,7 +395,9 @@ impl Prepared {
             });
         }
         if let Some(copy) = CopyStatement::of(&text).map_err(|why| place.refused(why))? {
-            return Self::copy(&tables, copy).await.map_err(Refusal::elsewhere);
+            let of = place.of_rest(&text, &copy.query());
+            let copied = Self::copy(&tables, copy).await;
+            return copied.map_err(|why| of.refused(why));
         }
         let data = Self::data(&tables, tables.read(text), told).await;
         data.map_err(|why| place.refused(why))
@@ -540,6 +544,7 @@ impl Prepared {
             statement: Statement::Data(Data {
                 verb: parsed.verb().unwrap_or(Verb::Select),
                 text,
+                view: None,
                 asks: shape.asks,
                 sets: parsed.sets().to_vec(),
                 locks: parsed.locks().to_vec(),
@@ -557,16 +562,22 @@ impl Prepared {
         (defining, text): (&Defining, Text),
         told: &[u32],
     ) -> Result<Self, Refusal> {
-        let mut silent = Self::silent(defining.verb(), text);
+        let mut silent = Self::silent(defining.verb(), text.clone());
         if let (Some(_), Statement::Data(data)) = (defining.likened(), &mut silent.statement) {
             // The system tells what others are like, by where names are looked for.
             data.asks = Asks::Session;
+        }
+        if let (Some(query), Statement::Data(data)) = (defining.viewed(), &mut silent.statement) {
+            data.view = Some(query.to_owned());
         }
         let Some(derived) = defining.derived() else {
             return Ok(silent);
         };
         // It takes what its query does, which may ask about the session by a view.
-        let query = apart(|| Self::data(tables, derived.query(), told)).await?;
+        let asked = derived.query();
+        let place = Place::of(text.as_str()).of_rest(text.as_str(), asked.as_str());
+        let query = apart(|| Self::data(tables, asked, told)).await;
+        let query = query.map_err(|why| place.refused(why))?;
         if let (Statement::Data(data), Some(of)) = (&mut silent.statement, query.about()) {
             data.asks = of.asks;
         }
@@ -580,6 +591,7 @@ impl Prepared {
             verb,
             asks: Asks::of(&text),
             text,
+            view: None,
             sets: Vec::new(),
             locks: Vec::new(),
             recalls: Vec::new(),
@@ -659,6 +671,20 @@ impl Prepared {
             | Statement::Copy(_)
             | Statement::Declare(..)
             | Statement::Explain(..) => None,
+        }
+    }
+
+    /// The words that what goes wrong as it runs is found in, if they came with it.
+    pub(super) fn words(&self) -> Option<&str> {
+        match &self.statement {
+            Statement::Data(data) => data.view.as_deref().or_else(|| Some(data.text.as_str())),
+            Statement::Explain(_, data) => Some(data.text.as_str()),
+            Statement::Session(Session::Prepare { statement, .. }) => Some(statement),
+            Statement::Declare(_, of) => of.words(),
+            Statement::Nothing
+            | Statement::Session(_)
+            | Statement::Copy(_)
+            | Statement::Execute(_) => None,
         }
     }
 

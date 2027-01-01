@@ -287,7 +287,7 @@ impl<'a, S: Shards> Connection<'a, S> {
             let with = (Formats::TEXT, self.load.another());
             let mut portal = Portal::new(Arc::new(prepared), values, with)?;
             let run = apart(|| self.run(&mut portal, company, replies)).await;
-            run.map_err(Refusal::elsewhere)?;
+            run.map_err(|why| statement.refused_about(portal.words(), why))?;
             let _rows = portal.announce(replies);
             portal.send(0, self.settings.zone(), replies).await?;
         }

@@ -61,6 +61,7 @@ fn values_of_other_types_are_refused_as_postgresql_refuses_them() {
                 "UPDATE t SET d = '2020-13-01'",
                 &[
                     "M date/time field value out of range: \"2020-13-01\"",
+                    "H Perhaps you need a different \"DateStyle\" setting.",
                     "P 18",
                 ],
             ),
@@ -180,6 +181,12 @@ fn what_is_wrong_with_a_value_says_what_is_wanted() {
                 None,
             ),
             (
+                "SELECT (ARRAY['{1,2'])[1]::int[]",
+                "22P02",
+                "M malformed array literal: \"{1,2\"",
+                Some("D Unexpected end of input."),
+            ),
+            (
                 "SELECT date '2020-01-01' + 2147483647",
                 "22008",
                 "M date out of range",
@@ -203,5 +210,98 @@ fn what_is_wrong_with_a_value_says_what_is_wanted() {
                 "D Value must be an integer."
             ]
         );
+    });
+}
+
+#[test]
+fn what_is_wrong_is_found_where_it_is_said() {
+    over(182, async |server| {
+        let mut one = Client::of(server).await;
+        let made = one.sql("CREATE TABLE t (a INT PRIMARY KEY)").await;
+        assert!(!made.contains("error"), "{made}");
+        // A `^` is before what is wrong, if anything tells where that is.
+        let column = "M column \"nope\" does not exist";
+        let missing = "M type \"nope\" does not exist";
+        let script = [
+            ("CREATE TABLE z (a ^nope)", missing),
+            ("SELECT 1;\n CREATE TABLE z (a INT,\n b ^nope);", missing),
+            ("ALTER TABLE t ADD b ^nope", missing),
+            ("ALTER TABLE t ALTER a TYPE INT USING ^nope;", column),
+            ("CREATE TABLE z AS SELECT ^nope FROM t;", column),
+            (
+                "CREATE TABLE IF NOT EXISTS z AS\n  SELECT a,\n ^nope FROM t",
+                column,
+            ),
+            ("CREATE MATERIALIZED VIEW z AS SELECT ^nope FROM t", column),
+            ("CREATE VIEW z AS SELECT ^nope FROM t", column),
+            ("EXPLAIN SELECT ^nope FROM t;", column),
+            ("SELECT 1; EXPLAIN ANALYZE SELECT ^nope FROM t;", column),
+            ("PREPARE p AS SELECT ^nope FROM t;", column),
+            (
+                "DECLARE c CURSOR WITH HOLD FOR SELECT ^nope FROM t;",
+                column,
+            ),
+            ("COPY (SELECT ^nope FROM t) TO STDOUT;", column),
+            // The query of it is not written.
+            ("COPY t (nope) TO STDOUT", column),
+        ];
+        for (marked, said) in script {
+            let sql = marked.replace('^', "");
+            let mut wanted = vec![said.to_owned()];
+            if let Some(before) = marked.find('^') {
+                wanted.push(format!("P {}", before + 1));
+            }
+            assert_eq!(one.fields(&sql).await, wanted, "{marked}");
+        }
+    });
+}
+
+#[test]
+fn a_statement_says_what_it_lacks() {
+    over(183, async |server| {
+        let mut one = Client::of(server).await;
+        let script = [
+            (
+                "SELECT 1 +;",
+                "42601",
+                "syntax error at or near \";\"",
+                Some("H SQL has an expression here."),
+            ),
+            (
+                "SELECT CASE WHEN true THEN ARRAY[1] ELSE ARRAY['a'::text] END",
+                "42846",
+                "CASE/WHEN could not convert type integer[] to text[]",
+                None,
+            ),
+            (
+                "SELECT row_number()",
+                "42809",
+                "window function row_number requires an OVER clause",
+                None,
+            ),
+            (
+                "CREATE TABLE z (a INT PRIMARY KEY, PRIMARY KEY (a))",
+                "42P16",
+                "multiple primary keys for table \"z\" are not allowed",
+                None,
+            ),
+            (
+                "CREATE TABLE z (a INT DEFAULT now())",
+                "42804",
+                "column \"a\" is of type integer but default expression is of type timestamp with \
+                 time zone",
+                Some("H You will need to rewrite or cast the expression."),
+            ),
+        ];
+        for (sql, code, said, more) in script {
+            assert_eq!(one.sql(sql).await, format!("error {code}, idle"), "{sql}");
+            let mut fields = one.fields(sql).await;
+            fields.retain(|field| !field.starts_with('P'));
+            let wanted: Vec<_> = [Some(format!("M {said}")), more.map(str::to_owned)]
+                .into_iter()
+                .flatten()
+                .collect();
+            assert_eq!(fields, wanted, "{sql}");
+        }
     });
 }
