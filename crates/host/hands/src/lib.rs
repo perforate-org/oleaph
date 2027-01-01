@@ -61,16 +61,18 @@ pub fn split<T: Send, R: Send, E: Send>(
     spread(helpers(), (tasks, hands), run)
 }
 
-/// Runs `one` and `other` at once, where there are threads for it, and gives
-/// what each came to.
-pub fn both<A: Send, B: Send>(
-    one: impl FnOnce() -> A + Send,
-    other: impl FnOnce() -> B + Send,
-) -> (A, B) {
-    match helpers().as_ref() {
-        Some(pool) => pool.join(one, other),
-        None => (one(), other()),
-    }
+/// Runs `one` in the thread that asks and `other` in another meanwhile, or
+/// after it where there is none, and gives what each came to.
+pub fn both<A, B: Send>(one: impl FnOnce() -> A, mut other: impl FnMut() -> B + Send) -> (A, B) {
+    let mut came = None;
+    let Some(pool) = helpers().as_ref() else {
+        return (one(), other());
+    };
+    let one = pool.in_place_scope(|scope| {
+        scope.spawn(|_| came = Some(other()));
+        one()
+    });
+    (one, came.unwrap_or_else(other))
 }
 
 /// Checks each of `signatures`, or whatever else a message brings that is to
@@ -133,13 +135,34 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
+    use std::sync::Barrier;
     use std::sync::mpsc::{Receiver, channel};
+    use std::thread;
     use std::time::Duration;
 
     use super::{both, check, cores, most, shares, split};
 
     fn hands(hands: usize) -> NonZeroUsize {
         NonZeroUsize::new(hands).unwrap()
+    }
+
+    #[test]
+    fn one_runs_beside_the_thread_that_asks() {
+        let soon = Duration::from_secs(10);
+        let meets = Barrier::new(2);
+        let (ended, ends) = channel();
+        let asks = thread::current().id();
+        thread::scope(|scope| {
+            let _ended = scope.spawn(move || ends.recv_timeout(soon).expect("both met"));
+            let own = || {
+                let _leads = meets.wait();
+                thread::current().id()
+            };
+            let (own, other) = both(own, own);
+            ended.send(()).unwrap();
+            assert_eq!(own, asks);
+            assert_ne!(other, asks);
+        });
     }
 
     #[test]
@@ -198,7 +221,7 @@ mod tests {
         let (busy, begun) = channel();
         let (held, let_go): (Vec<_>, Vec<_>) = (0..every.get()).map(|_| channel()).unzip();
         let tasks = let_go.into_iter().map(|own| (busy.clone(), own)).collect();
-        let shard = std::thread::spawn(move || {
+        let shard = thread::spawn(move || {
             split(tasks, every, |(began, own)| {
                 began.send(()).map_err(|_gone| ())?;
                 comes(&own).then_some(()).ok_or(())
@@ -230,7 +253,7 @@ mod tests {
 
     #[test]
     fn no_more_threads_than_cores_are_asked_for() {
-        let cores = std::thread::available_parallelism().unwrap();
+        let cores = thread::available_parallelism().unwrap();
         assert_eq!(super::cores(), cores);
         assert_eq!(most(), cores.min(hands(4)));
     }

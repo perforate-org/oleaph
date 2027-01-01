@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::{Bound, RangeBounds};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use lara_graph::NodeLabel;
 use oleaph_codec::Order;
@@ -139,8 +139,30 @@ impl Tried {
 pub struct Trials<H> {
     holding: H,
     now: Deadline,
+    /// What calls that are to apply before all of them wrote.
+    before: Left,
     /// What the calls wrote, last.
     written: Written,
+}
+
+/// What calls that ran before their turn wrote, each key's last, for those
+/// whose turn comes after to find.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Left(Arc<BTreeMap<Vec<u8>, Option<Held>>>);
+
+impl Left {
+    /// The same, with what was `written` after it.
+    #[must_use]
+    pub fn then(mut self, written: Self) -> Self {
+        if self.0.is_empty() {
+            return written;
+        }
+        if !written.0.is_empty() {
+            let written = Arc::unwrap_or_clone(written.0);
+            Arc::make_mut(&mut self.0).extend(written);
+        }
+        self
+    }
 }
 
 /// Why a call does not run before its turn: what it is to find is not known
@@ -149,11 +171,13 @@ pub struct Trials<H> {
 struct Untold;
 
 impl<H: Holding + Copy + Send> Trials<H> {
-    /// For calls that run at `now` on `holding`.
-    const fn new(holding: H, now: Deadline) -> Self {
+    /// For calls that run at `now` on `holding`, once what is `before` them
+    /// was written.
+    const fn new(holding: H, now: Deadline, before: Left) -> Self {
         Self {
             holding,
             now,
+            before,
             written: RwLock::new(BTreeMap::new()),
         }
     }
@@ -174,6 +198,7 @@ impl<H: Holding + Copy + Send> Trials<H> {
         let now = self.now;
         let mut asking = Asking {
             holding: self.holding,
+            before: &self.before,
             written: &self.written,
             found: Vec::new(),
         };
@@ -209,7 +234,12 @@ where
     /// To run calls at `moment` on the keys as they are, before their turn:
     /// nothing changes.
     pub fn trials(&self, moment: Deadline) -> Trials<&Self> {
-        Trials::new(self, self.clock.now().max(moment))
+        self.trials_after(moment, Left::default())
+    }
+
+    /// The same on the keys as they are once what is `before` was written.
+    pub fn trials_after(&self, moment: Deadline, before: Left) -> Trials<&Self> {
+        Trials::new(self, self.clock.now().max(moment), before)
     }
 }
 
@@ -217,6 +247,12 @@ impl<M: Medium + Sync> Trials<&KvStateOn<M>>
 where
     KvStateOn<M>: Sync,
 {
+    /// What the calls that ran here wrote.
+    pub fn into_left(self) -> Left {
+        let written = self.written.into_inner();
+        Left(Arc::new(written.unwrap_or_else(PoisonError::into_inner)))
+    }
+
     /// Runs `call`, as it runs on the shard of the state, whose keys are
     /// `held`, on what the calls that ran here before left: what
     /// [`KvStateOn::apply_tried`] takes with it, or `None` when it is not to
@@ -240,6 +276,7 @@ type Written = RwLock<BTreeMap<Vec<u8>, Option<Held>>>;
 /// The keys as a call finds them, and what it found.
 struct Asking<'trials, H> {
     holding: H,
+    before: &'trials Left,
     written: &'trials Written,
     found: Vec<Found>,
 }
@@ -250,6 +287,7 @@ impl<H> Asking<'_, H> {
         let written = self.written.read().unwrap_or_else(PoisonError::into_inner);
         if written
             .keys()
+            .chain(self.before.0.keys())
             .any(|key| RangeBounds::<[u8]>::contains(&(start, end), key.as_slice()))
         {
             return Err(Untold);
@@ -266,7 +304,7 @@ impl<H: Holding> Holding for Asking<'_, H> {
         let written = self.written.read().unwrap_or_else(PoisonError::into_inner);
         let wrote = written.get(key).cloned();
         drop(written);
-        let held = match wrote {
+        let held = match wrote.or_else(|| self.before.0.get(key).cloned()) {
             Some(wrote) => wrote,
             None => self.holding.held(key).map_err(|_unread| Untold)?,
         };
@@ -391,7 +429,7 @@ mod tests {
 
     use oleaph_codec::Order;
 
-    use super::{Asking, Found, Unmet};
+    use super::{Asking, Found, Left, Unmet};
     use crate::command::Command;
     use crate::command::script::Holding as _;
     use crate::command::script::graphing::Graphing as _;
@@ -417,6 +455,7 @@ mod tests {
         let written = RwLock::new(BTreeMap::new());
         let mut asking = Asking {
             holding: &state,
+            before: &Left::default(),
             written: &written,
             found: Vec::new(),
         };
@@ -462,6 +501,7 @@ mod tests {
         let written = RwLock::new(BTreeMap::from([(b"c".to_vec(), None)]));
         let mut asking = Asking {
             holding: &state,
+            before: &Left::default(),
             written: &written,
             found: Vec::new(),
         };

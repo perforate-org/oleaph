@@ -30,12 +30,13 @@ use oleaph_storage::{
 
 use self::brought::Shares as _;
 pub(crate) use self::course::Course;
-use self::group::{Becomes, Group, Tries};
+pub(crate) use self::group::Tries;
+use self::group::{Becomes, Group, Hurry, Trying as _};
 pub(crate) use self::haul::{Haul, Load, Owns, Paged, Placed, Spool, Spooled, in_memory};
 pub use self::parted::Parted;
 use self::parted::issued;
 use self::rehearsal::Upkeep;
-pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
+pub(crate) use self::rehearsal::{Coming, Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
 use self::runs::Received;
 pub use self::settled::Settled;
@@ -49,7 +50,6 @@ use super::rules::apps::{
     Apps, Arrival, Brought, Handler, Incoming, Letter, Logged, Owed, Posted, Question, Rollouts,
     Shown, Sitting, Turn, Unbrought,
 };
-use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
 use super::rules::shared::timetable;
 use super::rules::shared::{Grown, Quota, Tenant};
@@ -465,6 +465,19 @@ impl Ledger {
         dockets: impl IntoIterator<Item = &'a Docket>,
         vouchers: &Vouchers,
     ) -> Result<Vec<Settled>, Fault> {
+        let dockets: Vec<&Docket> = dockets.into_iter().collect();
+        let began = self.open((time, &dockets), vouchers)?;
+        self.close((time, dockets), vouchers, began)
+    }
+
+    /// Goes on to its next height, of a block made at `time` that holds
+    /// `dockets`, up to where the first of them is to apply, and runs their
+    /// calls before their turn: returns the version it began at.
+    fn open(
+        &mut self,
+        (time, dockets): (Time, &[&Docket]),
+        vouchers: &Vouchers,
+    ) -> Result<Version, Fault> {
         let began = self.state.kv().version();
         self.height = self.height.next().unwrap_or(self.height);
         self.kept = self.keeping.take().unwrap_or(self.kept);
@@ -495,8 +508,20 @@ impl Ledger {
         if self.commands.quota().is_some() {
             timetable::fire(self, moment(self.receipts.now()))?;
         }
-        let dockets: Vec<&Docket> = dockets.into_iter().collect();
-        self.tries = self.try_calls(&dockets, time);
+        let foreseen = mem::take(&mut self.tries);
+        let tries = self.try_calls((time, dockets), (&foreseen, Hurry::Now));
+        self.tries = foreseen.join(tries);
+        Ok(began)
+    }
+
+    /// Applies `dockets`, those of the height it [opened](Ledger::open) at
+    /// the version `began`, and ends it.
+    fn close(
+        &mut self,
+        (time, dockets): (Time, Vec<&Docket>),
+        vouchers: &Vouchers,
+        began: Version,
+    ) -> Result<Vec<Settled>, Fault> {
         let becoming = dockets
             .into_iter()
             .map(|docket| self.settle(docket, time, vouchers))
@@ -1808,46 +1833,6 @@ impl Ledger {
             self.keep(id, expiry, &receipt);
         }
         Ok(())
-    }
-
-    /// Runs the calls that `dockets`, those of a height in a block made at
-    /// `time`, ask of apps, before their turn: nothing changes.
-    fn try_calls(&self, dockets: &[&Docket], time: Time) -> Tries {
-        if self.hands == NonZeroUsize::MIN || self.commands != Commands::KeyValue {
-            return Tries::default();
-        }
-        let gists = dockets.iter().filter_map(|docket| {
-            let gist = docket.read(&self.callers).ok()?;
-            matches!(**gist, Order::Command(_) | Order::Batch(_)).then_some(gist)
-        });
-        let gists: Vec<_> = gists.collect();
-        let spoken = gists.iter().filter_map(|gist| {
-            let spoken = gist.spoken((self.state.shard(), &self.callers), time, &self.trust);
-            spoken.ok()
-        });
-        let asks: Vec<_> = spoken
-            .flatten()
-            .filter_map(|(ingress, asked)| Some((ingress, asked, asked.call()?)))
-            .collect();
-        let calls = asks.iter().map(|(ingress, _, call)| (ingress.id(), *call));
-        let trials = self.state.kv().trials(moment(self.receipts.now()));
-        Tries::of(&calls.collect::<Vec<_>>(), self.hands, |place| {
-            let (ingress, asked, call) = asks.get(place)?;
-            let open = self.is_open_to((ingress, asked), call);
-            open.then(|| self.state.try_call(&trials, call))?
-        })
-    }
-
-    /// Whether `call`, which `ingress` carries, which asks `asked`, is likely
-    /// to run in its turn: it did not before, and its sender may ask it.
-    fn is_open_to(&self, (ingress, asked): (&Ingress, &Asked), call: &Call) -> bool {
-        let sender = ingress.sender();
-        let now = moment(self.receipts.now());
-        let credence = self.credence(asked).owing(self.shard(), &self.apps);
-        let vouched = |asks: &Call| credence.takes(self.state.kv(), asks, (sender, now));
-        self.writers.admit(sender) != Admit::Forbidden
-            && self.fresh(ingress).is_ok()
-            && may(call, sender, vouched).is_ok()
     }
 
     /// Applies `command` at the version after the last command's, with the
