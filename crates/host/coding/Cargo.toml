@@ -16,7 +16,7 @@ bytes = "1"
 http-body-util.workspace = true
 hyper.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 zstd.workspace = true
 
 [dev-dependencies]

@@ -1,7 +1,5 @@
 /** The key a page signs with: ML-DSA-65, which stands against a quantum computer. */
 
-import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
-
 import type { Bytes } from "./bytes.ts";
 import type { PublicKey } from "./public.ts";
 
@@ -54,9 +52,9 @@ export class SessionKey {
   }
 
   /** The key FIPS 204 derives from `seed`, 32 random bytes, signed with by the page. */
-  static ofSeed(seed: Bytes): SessionKey {
-    const { publicKey } = ml_dsa65.keygen(seed);
-    return new SessionKey(new Uint8Array(publicKey), { held: "page", seed });
+  static async ofSeed(seed: Bytes): Promise<SessionKey> {
+    const { publicOf } = await import("./seed.ts");
+    return new SessionKey(publicOf(seed), { held: "page", seed });
   }
 
   /**
@@ -86,7 +84,7 @@ export class SessionKey {
       const signature = await crypto.subtle.sign({ name: NATIVE }, this.secret.key, message);
       return new Uint8Array(signature);
     }
-    const { secretKey } = ml_dsa65.keygen(this.secret.seed);
-    return new Uint8Array(ml_dsa65.sign(message, secretKey, { extraEntropy: false }));
+    const { signedBy } = await import("./seed.ts");
+    return signedBy(this.secret.seed, message);
   }
 }

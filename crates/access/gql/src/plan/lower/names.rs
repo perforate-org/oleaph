@@ -128,6 +128,11 @@ impl Scope {
         }
     }
 
+    /// Whether `slot` is the place of a name.
+    pub(super) fn is_named(&self, slot: Slot) -> bool {
+        self.names.iter().any(|(_, named)| *named == slot)
+    }
+
     /// Leaves only `names` in sight.
     pub(super) fn keep(&mut self, names: &[Arc<str>]) {
         self.names.retain(|(known, _)| names.contains(known));

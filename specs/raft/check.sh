@@ -258,6 +258,9 @@ if runs replay; then
   # m4-awaits-disk.itf.json a loose replica that forgot takes a change,
   # which counts only from its disk, and remembers once that holds it: it
   # came of `progress` with little else than the steps to that.
+  # m4-before-start.itf.json came the same way, of the steps that
+  # `aPieceBeforeTheSnapshotsEndTellsNothingTest` takes: n4 starts again from
+  # its snapshot, and the first append it takes ends before that.
   record_step=progress record_traces "$spec" n3
   record_step=progress record_init=ledInit record_traces "$spec" m4
   record_step=progress record_init=leftInit record_name=m4-left record_traces "$spec" m4

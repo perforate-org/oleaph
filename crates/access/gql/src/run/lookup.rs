@@ -4,6 +4,7 @@
 mod closing;
 mod gathered;
 pub(super) mod near;
+pub(super) mod nearest;
 pub(super) mod paged;
 pub(super) mod parted;
 pub(super) mod scored;

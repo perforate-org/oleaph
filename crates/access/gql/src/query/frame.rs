@@ -9,6 +9,8 @@
 
 use std::io;
 
+use leaph_gql::Value;
+
 use crate::query::answer::Answer;
 use oleaph_codec::put_count;
 
@@ -20,16 +22,47 @@ use oleaph_codec::put_count;
 ///
 /// When there are more than a frame can count, or a value has no bytes.
 pub fn answer(answer: &Answer) -> io::Result<Vec<u8>> {
+    let mut out = columns(answer)?;
+    put_count(&mut out, answer.rows().len())?;
+    rows(answer).try_for_each(|row| row.put(&mut out))?;
+    Ok(out)
+}
+
+/// What [`fn@answer`] says of the columns of `answer`.
+///
+/// # Errors
+///
+/// As [`fn@answer`].
+pub fn columns(answer: &Answer) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     put_count(&mut out, answer.columns().len())?;
     for column in answer.columns() {
         column.encode(&mut out)?;
     }
-    put_count(&mut out, answer.rows().len())?;
-    for value in answer.rows().iter().flatten() {
-        out.extend(value.to_binary_bytes().map_err(io::Error::other)?);
-    }
     Ok(out)
+}
+
+/// The rows of `answer`.
+pub fn rows(answer: &Answer) -> impl Iterator<Item = Row<'_>> {
+    answer.rows().iter().map(|row| Row(row))
+}
+
+/// A row of an answer.
+#[derive(Debug, Clone, Copy)]
+pub struct Row<'answer>(&'answer [Value]);
+
+impl Row<'_> {
+    /// Appends its values to `out`, as [`fn@answer`] lays them.
+    ///
+    /// # Errors
+    ///
+    /// When a value has no bytes.
+    pub fn put(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        self.0.iter().try_for_each(|value| {
+            out.extend(value.to_binary_bytes().map_err(io::Error::other)?);
+            Ok(())
+        })
+    }
 }
 
 #[cfg(test)]

@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use oleaph_shard::{ShardId, SpaceId};
-use oleaph_storage::{Abort, Failure, KeyValue, Limit, Order, Quota, Span, Window};
+use oleaph_storage::{
+    Abort, Failure, KeyValue, Lifetime, Limit, Order, Quota, Span, Stored, Window,
+};
 
 use super::misrouted;
 use crate::across::glance::glance;
@@ -15,6 +17,9 @@ use crate::shards::{Error, Shards};
 /// How many times as much a range is said to hold when it holds more than
 /// was asked for.
 const MORE: u64 = 4;
+
+/// A value, and how long it lives.
+pub(super) type Lasting = (Vec<u8>, Lifetime);
 
 /// Reads of the newest values that `shards` hold, no more than `quota` of
 /// them.
@@ -130,6 +135,22 @@ impl<'shards, S: Shards> Newest<'shards, S> {
             return None;
         };
         <[Option<Vec<u8>>; 1]>::try_from(read).ok()
+    }
+
+    /// What `key` holds on the Byzantine fault tolerant shard `shard`, and how
+    /// long that lives, in one round, as [`Newest::proven`]. `None` when no
+    /// member proved it.
+    pub(super) async fn lasting(self, shard: ShardId, key: &[u8]) -> Option<[Option<Lasting>; 1]> {
+        let call = Call::Stored(key.to_vec());
+        let Ok(Reply::Values(_, read)) = glance(self.shards, shard, call).await else {
+            return None;
+        };
+        let [held] = <[Option<Vec<u8>>; 1]>::try_from(read).ok()?;
+        let Some(stored) = held else {
+            return Some([None]);
+        };
+        let stored = Stored::read(&stored)?;
+        Some([Some((stored.value().to_vec(), stored.lifetime()))])
     }
 }
 

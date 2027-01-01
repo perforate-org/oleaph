@@ -194,6 +194,12 @@ impl Space {
         self.answers.answer(id, self.here.get(key));
     }
 
+    /// The value `key` holds, after how much longer it is there, or nothing.
+    #[napi]
+    pub fn get_expiring(&self, id: u32, key: &[u8]) {
+        self.answers.answer(id, self.here.get_expiring(key));
+    }
+
     /// The values the keys of the frame `keys` hold, as a frame.
     #[napi]
     pub fn get_many(&self, id: u32, keys: &[u8]) {

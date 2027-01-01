@@ -1,10 +1,16 @@
 /** Joining a cluster from Node, by the native half. */
 
+import { Temporal } from "@oleaph/data";
+import { holdTemporal } from "@oleaph/data/wire";
+
 import * as native from "../native/binding.cjs";
 import { Calls } from "./calls.ts";
 import { answered, returned } from "./error.ts";
 import { type CallOptions, unlessAborted } from "./options.ts";
 import { Cluster } from "./space.ts";
+
+// On disk it is at hand: nothing is saved by loading it later.
+holdTemporal(Temporal);
 
 /** How often the timer that holds the program open fires: never, in effect. */
 const NEVER = 2 ** 31 - 1;

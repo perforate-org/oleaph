@@ -14,6 +14,14 @@
     ".": "./ts/index.ts",
     "./http": "./ts/http/index.ts"
   },
+  "imports": {
+    "#wasm": {
+      "workerd": "./ts/http/wasm/edge.ts",
+      "browser": "./ts/http/wasm/fetched.ts",
+      "node": "./ts/http/wasm/file.ts",
+      "default": "./ts/http/wasm/fetched.ts"
+    }
+  },
   "engines": {
     "node": ">=22.18"
   },
@@ -23,6 +31,8 @@
   "scripts": {
     "build": "napi build --platform --release --no-const-enum --output-dir native --js binding.cjs --dts binding.d.cts",
     "build:debug": "napi build --platform --no-const-enum --output-dir native --js binding.cjs --dts binding.d.cts",
+    "build:web": "scripts/web.sh web",
+    "build:web:debug": "scripts/web.sh dev",
     "pack": "node scripts/pack.ts",
     "check": "tsc --noEmit && tsc --noEmit -p tsconfig.http.json",
     "test": "node --test test/*.test.ts",

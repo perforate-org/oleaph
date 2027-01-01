@@ -37,7 +37,7 @@
 //! An index of [contents](super::Finds::Contents) has one for each [`Term`] of what
 //! something has, the bytes of which are the `value`, as many have the same.
 //!
-//! Those of [words](super::Finds::Words) say only which vertices have a text
+//! Those of [texts and vectors](super::Finds::Read) say only which vertices have a text
 //! there. Each replica of a shard makes of the texts what a search needs, by
 //! itself and a little later: how that is laid out is nothing that all of them
 //! must agree on.
@@ -51,7 +51,7 @@ use leaph_gql::{
     Value, range_bounds, read_index_key, text_prefix_range_bounds, value_to_index_key_bytes,
 };
 use oleaph_data::{
-    NodeId, PropertyId, Record, Worded, WordedAs, edge_index_partition, edge_index_prefix,
+    NodeId, PropertyId, Reading, Record, Worded, WordedAs, edge_index_partition, edge_index_prefix,
     partition_beside,
 };
 use oleaph_graph::{Ends, GlobalVertexId, Vgp};
@@ -146,22 +146,23 @@ impl Place {
         }
     }
 
-    /// That of a text, in an index of words whose number is `id`: `None` where
-    /// what is kept under `property` is none. A value that is `beside` it and too
+    /// That of a text or a vector, in an index whose number is `id` that has such
+    /// a `reading`: `None` where what is kept under `property` is none. A value that is `beside` it and too
     /// long to tell anything by is left out.
     pub(super) fn of_text(
-        id: IndexId,
+        (id, reading): (IndexId, Reading),
         (property, kept): (PropertyId, Option<&[u8]>),
         beside: &Beside<'_>,
     ) -> Option<Self> {
         let values = beside.values.iter();
         let values = values.filter(|(_, value)| value.len() <= MOST_BESIDE);
         let told = || WordedAs {
+            reading,
             property,
             labels: beside.labels.iter().map(|label| label.id()).collect(),
             beside: values.map(|(of, value)| (*of, value.to_vec())).collect(),
         };
-        is_text(kept).then(|| Self {
+        is_read(reading, kept).then(|| Self {
             id,
             value: told().to_bytes(),
             layout: Layout::Words,
@@ -655,10 +656,14 @@ fn bounds(sought: &Sought) -> Option<(Vec<u8>, Vec<u8>)> {
     }
 }
 
-/// Whether what is `kept` under a property is a text.
-fn is_text(kept: Option<&[u8]>) -> bool {
+/// Whether what is `kept` under a property may be what a `reading` is of. Whether
+/// a vector is one of the index is for whoever makes that to see.
+fn is_read(reading: Reading, kept: Option<&[u8]>) -> bool {
     let value = kept.and_then(|kept| Value::from_binary_bytes(kept).ok());
-    matches!(value, Some(Value::Text(_)))
+    match reading {
+        Reading::Words | Reading::Meaning => matches!(value, Some(Value::Text(_))),
+        Reading::Vector(_) => matches!(value, Some(Value::List(_) | Value::Bytes(_))),
+    }
 }
 
 /// As much of `value` as an entry has, and what tells it from the others
@@ -727,7 +732,7 @@ mod tests {
     use leaph_gql::Value;
     use leaph_gql::ast::CmpOp;
     use leaph_gql_eval::scalar::compare_property_values;
-    use oleaph_data::{PropertyId, Record, edge_index_partition};
+    use oleaph_data::{PropertyId, Reading, Record, edge_index_partition};
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
     use proptest::prelude::*;
 
@@ -979,7 +984,7 @@ mod tests {
             made.map(|(indexes, _)| indexes)
         };
         let of_values = of(by.clone(), Sharing::Many.into()).unwrap();
-        let indexes = of(by, Finds::Words).unwrap();
+        let indexes = of(by, Finds::Read(Reading::Words)).unwrap();
         let kept = |value: &Value| value.to_binary_bytes().unwrap();
         let text = |text: &str| kept(&Value::Text(text.to_owned()));
         let record = |more: &[(PropertyId, &Vec<u8>)]| {
@@ -1012,12 +1017,13 @@ mod tests {
 
     #[test]
     fn an_index_of_words_says_which_vertices_have_a_text() {
-        let (indexes, id) = indexed(Finds::Words);
+        let (indexes, id) = indexed(Finds::Read(Reading::Words));
         let text = |text: &str| record(&Value::Text(text.to_owned()));
         let (key, held) = entry(&indexes, vertex(9), &Value::Text("a b".to_owned()));
         let (index, node) = (id.get(), node_of(vertex(9)));
         assert_eq!(Worded::told_by(&key), Some(Worded { index, node }));
         let bare = WordedAs {
+            reading: Reading::Words,
             property: PROPERTY,
             labels: vec![LABEL.id()],
             beside: Vec::new(),

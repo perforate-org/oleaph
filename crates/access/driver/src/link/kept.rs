@@ -5,17 +5,19 @@ use std::sync::Arc;
 use std::thread::available_parallelism;
 
 use futures_util::FutureExt as _;
+use futures_util::future::AbortHandle;
 use oleaph_client::{Shards, Snapshot};
 use oleaph_live::{Found, Keeper, Listening, Source, Unfound};
-use oleaph_query::Statement;
+use oleaph_query::{Statement, frame as answered};
 use oleaph_sdk::Raw;
 use oleaph_shard::SpaceId;
-use tokio::task::AbortHandle;
 
-use crate::asker::Asker;
-use crate::asker::{Names, Reached};
 use crate::failure::{Code, Failure};
 use crate::frame;
+use crate::ground;
+use crate::link::asker::Asker;
+use crate::link::asker::{Names, Reached};
+use crate::link::told::Rows;
 
 /// The questions that one loop of a program follows, by their places.
 pub(crate) type Session = oleaph_live::Session<Reached, Reader, usize>;
@@ -65,9 +67,11 @@ impl Ask {
     ///
     /// # Errors
     ///
-    /// As [`Self::values`], and when the statement changes the graph.
+    /// As [`Self::values`], and when the statement does not read or
+    /// changes the graph.
     pub(crate) fn graph(space: SpaceId, asker: Asker, frame: &[u8]) -> Result<Self, Failure> {
-        if !Statement::decode(frame)?.only_reads() {
+        let changes = Statement::decode(frame)?.changes();
+        if changes.map_err(|unfit| Failure::of_query(unfit.into()))? {
             let why = "only what reads can be followed: this changes the graph";
             return Err(Failure::new(Code::InvalidArgument, &why));
         }
@@ -79,20 +83,27 @@ impl Ask {
         Self { space, of, frame }
     }
 
-    /// What it comes to by what `shards` hold as of their moment, as a frame.
-    async fn answer<S: Shards>(&self, shards: &S, names: &Names) -> Result<Vec<u8>, Failure> {
+    /// What it comes to by what `shards` hold as of their moment.
+    async fn answer<S: Shards>(&self, shards: &S, names: &Names) -> Result<Rows, Failure> {
         let snapshot = Snapshot::now(shards, self.space);
         Ok(match self.of {
             Of::Values => {
                 let keys = frame::keys(&self.frame)?;
                 let keys = keys.iter().map(Raw::as_bytes).map(<[u8]>::to_vec);
                 let held = snapshot.values(keys).await;
-                frame::values(&held.map_err(Failure::of_read)?)?
+                let held = held.map_err(Failure::of_read)?;
+                let mut held = held.iter().map(Option::as_deref);
+                held.try_fold(Rows::default(), |rows, held| {
+                    rows.and(|out| frame::put_held(out, held))
+                })?
             }
             Of::Entries => {
                 let window = frame::window(&self.frame)?;
                 let entries = snapshot.window(&window).await;
-                frame::entries(&entries.map_err(Failure::of_read)?)?
+                let entries = entries.map_err(Failure::of_read)?;
+                entries.iter().try_fold(Rows::default(), |rows, entry| {
+                    rows.and(|out| frame::put_entry(out, entry))
+                })?
             }
             Of::Graph(asker) => {
                 let statement = Statement::decode(&self.frame)?;
@@ -103,7 +114,9 @@ impl Ask {
                     let answer = queries.read(self.space, text, parameters).boxed();
                     answer.await.map_err(Failure::of_query)
                 });
-                oleaph_query::frame::answer(&answer.await?)?
+                let answer = answer.await?;
+                let none = Rows::new(answered::columns(&answer)?);
+                answered::rows(&answer).try_fold(none, |rows, row| rows.and(|out| row.put(out)))?
             }
         })
     }
@@ -118,7 +131,7 @@ pub(crate) struct Reader {
 
 impl Source<Reached> for Reader {
     type Ask = Ask;
-    type Answer = Result<Vec<u8>, Failure>;
+    type Answer = Result<Arc<Rows>, Failure>;
 
     async fn answer(
         &self,
@@ -126,7 +139,7 @@ impl Source<Reached> for Reader {
         shards: &Listening<'_, Reached>,
     ) -> Result<Found<Self::Answer>, Unfound> {
         let answer = match ask.answer(shards, &self.names).await {
-            Ok(answer) => Ok(answer),
+            Ok(answer) => Ok(Arc::new(answer)),
             Err(failure) => Err(failure.explained(&self.client).await),
         };
         if answer.as_ref().is_err_and(Failure::is_passing) {
@@ -160,7 +173,7 @@ impl Kept {
         let keeper = Keeper::new(Arc::clone(client), reader, cores);
         let keeper = Arc::new(keeper.map_err(|error| Failure::new(Code::Io, &error))?);
         let heard = Arc::clone(&keeper);
-        let listening = tokio::spawn(async move { heard.listen().await }).abort_handle();
+        let listening = ground::go_on(async move { heard.listen().await });
         Ok(Self { keeper, listening })
     }
 

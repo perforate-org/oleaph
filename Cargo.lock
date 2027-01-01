@@ -2287,6 +2287,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a"
 dependencies = [
  "cfg-if",
+ "futures-core",
  "futures-util",
  "wasm-bindgen",
 ]
@@ -2342,12 +2343,12 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 [[package]]
 name = "leaph-decimal"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
+source = "git+https://github.com/perforate-org/leaph?rev=fc03ac54c6f01196197c7f36ba94bcec9915b116#fc03ac54c6f01196197c7f36ba94bcec9915b116"
 
 [[package]]
 name = "leaph-gql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
+source = "git+https://github.com/perforate-org/leaph?rev=fc03ac54c6f01196197c7f36ba94bcec9915b116#fc03ac54c6f01196197c7f36ba94bcec9915b116"
 dependencies = [
  "ethnum",
  "half",
@@ -2364,7 +2365,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-eval"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
+source = "git+https://github.com/perforate-org/leaph?rev=fc03ac54c6f01196197c7f36ba94bcec9915b116#fc03ac54c6f01196197c7f36ba94bcec9915b116"
 dependencies = [
  "base64 0.23.1",
  "half",
@@ -2379,12 +2380,12 @@ dependencies = [
 [[package]]
 name = "leaph-gql-keywords"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
+source = "git+https://github.com/perforate-org/leaph?rev=fc03ac54c6f01196197c7f36ba94bcec9915b116#fc03ac54c6f01196197c7f36ba94bcec9915b116"
 
 [[package]]
 name = "leaph-gql-macros"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
+source = "git+https://github.com/perforate-org/leaph?rev=fc03ac54c6f01196197c7f36ba94bcec9915b116#fc03ac54c6f01196197c7f36ba94bcec9915b116"
 dependencies = [
  "leaph-gql-keywords",
  "proc-macro2",
@@ -2395,7 +2396,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-planner"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
+source = "git+https://github.com/perforate-org/leaph?rev=fc03ac54c6f01196197c7f36ba94bcec9915b116#fc03ac54c6f01196197c7f36ba94bcec9915b116"
 dependencies = [
  "leaph-gql",
  "rapidhash",
@@ -2404,7 +2405,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-value"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
+source = "git+https://github.com/perforate-org/leaph?rev=fc03ac54c6f01196197c7f36ba94bcec9915b116#fc03ac54c6f01196197c7f36ba94bcec9915b116"
 dependencies = [
  "ethnum",
  "half",
@@ -2419,7 +2420,7 @@ dependencies = [
 [[package]]
 name = "leaph-sql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
+source = "git+https://github.com/perforate-org/leaph?rev=fc03ac54c6f01196197c7f36ba94bcec9915b116#fc03ac54c6f01196197c7f36ba94bcec9915b116"
 dependencies = [
  "leaph-decimal",
  "leaph-gql",
@@ -2430,7 +2431,7 @@ dependencies = [
 [[package]]
 name = "leaph-tsearch"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
+source = "git+https://github.com/perforate-org/leaph?rev=fc03ac54c6f01196197c7f36ba94bcec9915b116#fc03ac54c6f01196197c7f36ba94bcec9915b116"
 dependencies = [
  "rust-stemmers 1.3.0",
  "rust-stemmers 2.0.0",
@@ -3427,9 +3428,10 @@ dependencies = [
  "oleaph-codec",
  "oleaph-crypto",
  "oleaph-data",
- "oleaph-doors",
  "oleaph-graph",
  "oleaph-join",
+ "oleaph-js",
+ "oleaph-letters",
  "oleaph-live",
  "oleaph-meta",
  "oleaph-net",
@@ -3442,6 +3444,7 @@ dependencies = [
  "parking_lot",
  "proptest",
  "tempfile",
+ "thiserror",
  "tokio",
 ]
 
@@ -3725,6 +3728,7 @@ dependencies = [
  "base64 0.22.1",
  "oleaph-crypto",
  "proptest",
+ "ring",
  "serde",
  "serde_json",
  "thiserror",
@@ -3751,6 +3755,21 @@ dependencies = [
  "thiserror",
  "tokio",
  "zeroize",
+]
+
+[[package]]
+name = "oleaph-js"
+version = "0.0.1"
+dependencies = [
+ "futures-util",
+ "getrandom 0.4.3",
+ "js-sys",
+ "oleaph-client",
+ "oleaph-letters",
+ "oleaph-storage",
+ "send_wrapper",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -3815,6 +3834,26 @@ dependencies = [
  "postcard",
  "proptest",
  "serde",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "oleaph-letters"
+version = "0.0.1"
+dependencies = [
+ "futures-channel",
+ "futures-util",
+ "getrandom 0.4.3",
+ "oleaph-client",
+ "oleaph-codec",
+ "oleaph-consensus",
+ "oleaph-crypto",
+ "oleaph-release",
+ "oleaph-shard",
+ "oleaph-storage",
+ "parking_lot",
+ "sha2 0.11.2",
  "thiserror",
  "tokio",
 ]
@@ -3960,6 +3999,7 @@ name = "oleaph-net"
 version = "0.0.1"
 dependencies = [
  "criterion",
+ "futures-util",
  "oleaph-aside",
  "oleaph-bft",
  "oleaph-client",
@@ -3970,6 +4010,7 @@ dependencies = [
  "oleaph-gql",
  "oleaph-graph",
  "oleaph-idle",
+ "oleaph-letters",
  "oleaph-meta",
  "oleaph-net",
  "oleaph-raft",
@@ -4026,7 +4067,6 @@ dependencies = [
  "oleaph-data",
  "oleaph-deploy",
  "oleaph-doors",
- "oleaph-driver",
  "oleaph-edge",
  "oleaph-fetch",
  "oleaph-filecoin",
@@ -4366,11 +4406,17 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "hyper",
+ "oleaph-client",
  "oleaph-codec",
+ "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-doors",
  "oleaph-driver",
  "oleaph-edge",
+ "oleaph-letters",
  "oleaph-meta",
+ "oleaph-net",
+ "oleaph-query",
  "oleaph-storage",
  "parking_lot",
  "sha2 0.11.2",
@@ -4741,6 +4787,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-web-client"
+version = "0.0.1"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "oleaph-driver",
+ "oleaph-js",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
 name = "oleaph-words"
 version = "0.0.1"
 dependencies = [
@@ -4754,6 +4812,7 @@ dependencies = [
  "oleaph-gql",
  "oleaph-graph",
  "oleaph-index",
+ "oleaph-infer",
  "oleaph-net",
  "oleaph-raft",
  "oleaph-shard",
@@ -5768,6 +5827,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "send_wrapper"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd0b0ec5f1c1ca621c432a25813d8d60c88abe6d3e08a3eb9cf37d97a0fe3d73"
+dependencies = [
+ "futures-core",
+]
+
+[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6745,6 +6813,17 @@ dependencies = [
  "rustversion",
  "wasm-bindgen-macro",
  "wasm-bindgen-shared",
+]
+
+[[package]]
+name = "wasm-bindgen-futures"
+version = "0.4.80"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e14e0327cb5368ad60ccb22d04a9827a693c95a926d8d125e9fa39e0baec501"
+dependencies = [
+ "js-sys",
+ "tokio",
+ "wasm-bindgen",
 ]
 
 [[package]]

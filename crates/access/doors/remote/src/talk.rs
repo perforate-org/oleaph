@@ -16,19 +16,11 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::MOST;
-use crate::act::Coming;
 use crate::pass::Shown;
 
 /// How long a client has to say who it is, and to go on: as long as its
 /// function may do something else between two reads.
 const IDLE: Duration = Duration::from_secs(60);
-
-/// The tags of what is asked of a transaction.
-const VALUES: u8 = 0;
-const RANGE: u8 = 1;
-const QUERY: u8 = 2;
-const COMMIT: u8 = 3;
-const VERIFY: u8 = 4;
 
 /// Who opens the connection, by its first message: the token, length prefixed,
 /// then the grant.
@@ -37,24 +29,6 @@ pub(crate) fn opening(message: &[u8]) -> Result<Shown, DecodeError> {
     let token = reader.bytes()?;
     let grant = reader.take(reader.remaining())?;
     Ok(Shown::new(token, Some(grant.to_vec())))
-}
-
-/// What `message` asks of `begun`: the call's number, what it does, the writes
-/// before it, length prefixed, and what it asks for.
-fn asked(begun: &Transaction, message: &[u8]) -> Result<(u32, Coming), DecodeError> {
-    let mut reader = Reader::new(message);
-    let (id, act) = (reader.read()?, reader.read::<u8>()?);
-    let writes = reader.bytes()?;
-    let rest = reader.take(reader.remaining())?;
-    let coming: Coming = match act {
-        VALUES => Box::pin(begun.get_many(writes, rest)),
-        RANGE => Box::pin(begun.range(writes, rest)),
-        QUERY => Box::pin(begun.query(writes, rest)),
-        COMMIT => Box::pin(begun.commit(writes)),
-        VERIFY => Box::pin(begun.verify()),
-        other => return Err(DecodeError::Tag(other)),
-    };
-    Ok((id, coming))
 }
 
 /// The next message that says something, if one comes.
@@ -110,7 +84,7 @@ where
         tokio::select! {
             message = timeout(IDLE, heard(&mut socket)) => {
                 let asked = match message {
-                    Ok(Some(message)) => asked(&begun, &message),
+                    Ok(Some(message)) => begun.asked(&message),
                     Err(_) if !under_way.is_empty() => continue,
                     Ok(None) | Err(_) => break,
                 };

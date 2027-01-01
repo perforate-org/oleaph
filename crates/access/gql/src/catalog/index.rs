@@ -21,14 +21,16 @@ pub(crate) mod fence;
 mod id;
 pub(crate) mod part;
 pub(crate) mod readable;
+pub(crate) mod scoring;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_count};
-use oleaph_data::{PropertyId, Record};
+use oleaph_data::{PropertyId, Reading, Record};
 use oleaph_graph::{GlobalVertexId, Vgp};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use self::by::By;
 use self::called::Called;
@@ -63,17 +65,54 @@ pub enum Sharing {
 pub enum Finds {
     /// By their values, each of which so many may have.
     Values(Sharing),
-    /// By the words of the text that they have under its property: these are
-    /// vertices, and it is one property.
-    Words,
+    /// By how well what it reads under its property goes with something: these
+    /// are vertices, and it is one property.
+    Read(Reading),
     /// By what is in the arrays and documents that they have.
     Contents(Contents),
+}
+
+impl Finds {
+    /// Whether a statement that drops an index calls one that finds things so as
+    /// it calls one that finds them as `other`.
+    pub(super) const fn is_called_as(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Values(Sharing::Many), Self::Values(Sharing::Many))
+            | (Self::Values(Sharing::One), Self::Values(Sharing::One))
+            | (Self::Values(Sharing::Alone), Self::Values(Sharing::Alone))
+            | (Self::Contents(_), Self::Contents(_)) => true,
+            (Self::Read(one), Self::Read(other)) => {
+                matches!(one, Reading::Words) == matches!(other, Reading::Words)
+            }
+            (Self::Values(_) | Self::Contents(_) | Self::Read(_), _) => false,
+        }
+    }
 }
 
 impl From<Sharing> for Finds {
     fn from(sharing: Sharing) -> Self {
         Self::Values(sharing)
     }
+}
+
+impl From<Reading> for Finds {
+    fn from(reading: Reading) -> Self {
+        Self::Read(reading)
+    }
+}
+
+/// An index that tells which vertices are nearest to something.
+#[derive(Debug, Clone)]
+pub(crate) struct Nearing {
+    /// Its number.
+    pub index: IndexId,
+    /// The label of those that it is of.
+    pub label: NodeLabel,
+    /// What it reads of them.
+    pub reading: Reading,
+    /// What else it has of each that whoever asks sees of all: these alone may
+    /// say which it is to tell of.
+    pub beside: Arc<[PropertyId]>,
 }
 
 /// What a query may look for in an index.
@@ -357,7 +396,7 @@ impl Index {
         let only = self.only.iter().flat_map(Clause::properties);
         let beside = match self.finds {
             Finds::Values(_) | Finds::Contents(_) => &[],
-            Finds::Words => self.by().beside(),
+            Finds::Read(_) => self.by().beside(),
         };
         by.chain(only).chain(beside.iter().copied()).collect()
     }
@@ -397,7 +436,7 @@ impl Index {
     pub const fn sharing(&self) -> Sharing {
         match self.finds {
             Finds::Values(sharing) => sharing,
-            Finds::Words | Finds::Contents(_) => Sharing::Many,
+            Finds::Read(_) | Finds::Contents(_) => Sharing::Many,
         }
     }
 
@@ -412,7 +451,7 @@ impl Index {
         match self.finds {
             Finds::Values(_) => true,
             Finds::Contents(_) => !matches!(self.of, Carriers::EdgesAt(..)),
-            Finds::Words => matches!(self.of, Carriers::Nodes(_)) && self.text().is_some(),
+            Finds::Read(_) => matches!(self.of, Carriers::Nodes(_)) && self.text().is_some(),
         }
     }
 
@@ -462,13 +501,16 @@ impl Index {
         entry::stretches(id, self.layout(), partitions)
     }
 
-    /// Appends `called | carriers u8 | label u16 | use u8 | purpose u8 |
+    /// Appends `called | carriers u8 | label u16 | use u8 | reading? | purpose u8 |
     /// phase u8 | since u64 | is partial u8 | clause? | count u32 | called * count`.
     fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         self.called.encode(out)?;
         out.push(self.of.tag());
         out.extend_from_slice(&self.of.number().to_le_bytes());
         out.push(self.use_tag());
+        if let Finds::Read(reading) = self.finds {
+            out.extend_from_slice(&reading.to_bytes());
+        }
         out.push(match self.purpose {
             Purpose::Asked => 0,
             Purpose::Referring => 1,
@@ -487,7 +529,13 @@ impl Index {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let called = Called::decode(reader)?;
         let of = Carriers::of(reader.read()?, reader.read()?).ok_or(DecodeError::Invalid)?;
-        let (finds, sought) = Self::use_of(reader.read()?).ok_or(DecodeError::Invalid)?;
+        let (finds, sought) = match reader.read()? {
+            Self::READ => {
+                let reading = Reading::from_bytes(reader.read()?).ok_or(DecodeError::Invalid)?;
+                (Finds::Read(reading), Sought::Any)
+            }
+            tag => Self::use_of(tag).ok_or(DecodeError::Invalid)?,
+        };
         let mut index = Self {
             called,
             others: Vec::new(),
@@ -530,13 +578,16 @@ impl Index {
         }
     }
 
+    /// The number of that of one that reads something, which comes after it.
+    const READ: u8 = 3;
+
     /// The number of what it can be used for.
     const fn use_tag(&self) -> u8 {
         match (self.finds, self.sought) {
             (Finds::Values(Sharing::Many), Sought::Any | Sought::One) => 0,
             (Finds::Values(Sharing::One), Sought::Any) => 1,
             (Finds::Values(Sharing::One), Sought::One) => 2,
-            (Finds::Words, _) => 3,
+            (Finds::Read(_), _) => Self::READ,
             (Finds::Values(_), Sought::Seen) => 4,
             (Finds::Values(Sharing::Alone), Sought::Any) => 5,
             (Finds::Values(Sharing::Alone), Sought::One) => 6,
@@ -545,13 +596,12 @@ impl Index {
         }
     }
 
-    /// What `tag` says it can be used for.
+    /// What `tag` says it can be used for, where that says all.
     const fn use_of(tag: u8) -> Option<(Finds, Sought)> {
         match tag {
             0 => Some((Finds::Values(Sharing::Many), Sought::Any)),
             1 => Some((Finds::Values(Sharing::One), Sought::Any)),
             2 => Some((Finds::Values(Sharing::One), Sought::One)),
-            3 => Some((Finds::Words, Sought::Any)),
             4 => Some((Finds::Values(Sharing::Many), Sought::Seen)),
             5 => Some((Finds::Values(Sharing::Alone), Sought::Any)),
             6 => Some((Finds::Values(Sharing::Alone), Sought::One)),
@@ -577,9 +627,16 @@ impl Index {
             others: self.others.iter().map(showing).collect(),
             ..self.clone()
         };
-        if let (Finds::Words, Some(text)) = (self.finds, self.text()) {
+        if let (Finds::Read(_), Some(text)) = (self.finds, self.text()) {
             let has_some = visible.has_nodes(label) && visible.nodes_may_show(label, text);
-            return has_some.then(seen);
+            let mut beside = self.by().beside().iter();
+            // What is hidden of some would tell by what is found that it is there.
+            let sought = if beside.all(|property| visible.nodes_show(label, *property)) {
+                Sought::Any
+            } else {
+                Sought::One
+            };
+            return has_some.then(|| Self { sought, ..seen() });
         }
         let mut read = self.properties().into_iter();
         let is_read = read.all(|property| visible.nodes_show(label, property));
@@ -591,10 +648,29 @@ impl Index {
         is_read.then(|| Self { sought, ..seen() })
     }
 
+    /// It as one that tells which vertices are nearest to something, where its
+    /// number is `id`, if queries read it for that.
+    pub(crate) fn nearing(&self, id: IndexId) -> Option<Nearing> {
+        let (Finds::Read(reading), Carriers::Nodes(label)) = (self.finds, self.of) else {
+            return None;
+        };
+        let is_so = reading != Reading::Words && self.phase == Phase::Ready;
+        let beside = match self.sought {
+            Sought::Any => self.by().beside(),
+            Sought::One | Sought::Seen => &[],
+        };
+        is_so.then(|| Nearing {
+            index: id,
+            label,
+            reading,
+            beside: beside.into(),
+        })
+    }
+
     /// How its entries lie.
-    fn layout(&self) -> Layout {
+    const fn layout(&self) -> Layout {
         match self.of {
-            _ if self.finds == Finds::Words => Layout::Words,
+            _ if matches!(self.finds, Finds::Read(_)) => Layout::Words,
             Carriers::Nodes(_) | Carriers::Edges(_) => Layout::Whole(self.sharing()),
             Carriers::EdgesAt(end, _) => Layout::At(end),
         }
@@ -642,7 +718,7 @@ impl Index {
         reckons: &R,
     ) -> Result<Vec<Place>, R::Error> {
         let record = seen.record();
-        if let (Finds::Words, Some(text)) = (self.finds, self.text()) {
+        if let (Finds::Read(reading), Some(text)) = (self.finds, self.text()) {
             let beside = self.by().beside().iter();
             let beside = Beside {
                 labels: seen.labels(),
@@ -650,7 +726,7 @@ impl Index {
                     .filter_map(|under| Some((*under, record.get(*under)?)))
                     .collect(),
             };
-            let place = Place::of_text(id, (text, record.get(text)), &beside);
+            let place = Place::of_text((id, reading), (text, record.get(text)), &beside);
             return Ok(place.into_iter().collect());
         }
         let Some(kept) = self.kept(record, reckons)? else {
@@ -673,7 +749,7 @@ impl Index {
     /// Whether it has the same of each of these, as they say the same of all that
     /// this is up to.
     fn is_same_of(&self, [one, other]: [Seen<'_>; 2]) -> bool {
-        let is_labelled = self.finds != Finds::Words || one.labels() == other.labels();
+        let is_labelled = !matches!(self.finds, Finds::Read(_)) || one.labels() == other.labels();
         let [one, other] = [one, other].map(Seen::record);
         let mut read = self.properties().into_iter();
         is_labelled && read.all(|property| one.get(property) == other.get(property))
@@ -698,9 +774,9 @@ pub enum Unindexed {
     /// edges without a word to any index.
     #[error("the label {0} is one that a program numbered: what has it is not indexed")]
     Foreign(u16),
-    /// It is to be of words, and of something else than one property of
-    /// vertices.
-    #[error("the index {0} is of words, which are those of one property of vertices")]
+    /// It is to read texts or vectors, and of something else than one property
+    /// of vertices.
+    #[error("the index {0} reads texts or vectors, which are those of one property of vertices")]
     Wordless(Name),
     /// There is no such index.
     #[error("there is no index {0}")]
@@ -988,7 +1064,7 @@ impl Indexes {
         property: PropertyId,
     ) -> impl Iterator<Item = (NodeLabel, IndexId)> {
         self.iter().filter_map(move |(id, index)| {
-            let is_so = index.finds == Finds::Words
+            let is_so = index.finds == Finds::Read(Reading::Words)
                 && index.phase == Phase::Ready
                 && index.text() == Some(property);
             if let Carriers::Nodes(label) = index.of {
@@ -1051,7 +1127,7 @@ impl Indexes {
             // A value that no index can tell of has no entry to lose.
             let was = was.and_then(|was| places(was).ok()).unwrap_or_default();
             let is = is.map(places).transpose()?.unwrap_or_default();
-            if index.finds == Finds::Words && !was.is_empty() && !is.is_empty() {
+            if matches!(index.finds, Finds::Read(_)) && !was.is_empty() && !is.is_empty() {
                 // It has another text now, or something else besides: what reads
                 // the texts hears so by the entry, which is put again.
                 upkeep.gained.extend(is);
@@ -1257,7 +1333,7 @@ mod tests {
     use lara_graph::{EdgeLabel, NodeLabel};
     use leaph_gql::Value;
     use oleaph_codec::{DecodeError, Reader};
-    use oleaph_data::{PropertyId, Record};
+    use oleaph_data::{Likeness, PropertyId, Reading, Record, Shape};
     use proptest::collection::vec;
     use proptest::prelude::*;
 
@@ -1467,18 +1543,20 @@ mod tests {
         let called = name("w");
         let words = |of: Carriers, by: By| {
             let (_, [_, ready, ..]) = life();
-            ready.with(asked(&called), (of, by), Finds::Words)
+            ready.with(asked(&called), (of, by), Finds::Read(Reading::Words))
         };
         let by = || By::from(OF.1);
         let (both, id) = words(OF.0, by()).unwrap();
         let both = both.advanced(id, Phase::Ready).unwrap();
         let index = both.get(id).unwrap();
-        assert_eq!(index.finds(), Finds::Words);
+        assert_eq!(index.finds(), Finds::Read(Reading::Words));
         assert_eq!(index.sharing(), Sharing::Many);
         assert_eq!(both.readable(OF.0).count(), 1, "the other");
         assert_eq!(both.serving(OF.0, &by()).count(), 1);
         assert_eq!(both.iter().count(), 2);
-        let (again, same) = both.with(asked(&name("x")), OF, Finds::Words).unwrap();
+        let (again, same) = both
+            .with(asked(&name("x")), OF, Finds::Read(Reading::Words))
+            .unwrap();
         assert_eq!((same, again.iter().count()), (id, 2), "it is kept once");
         let more = [OF.1, PropertyId::new(1)].map(Sorted::from);
         let several = words(OF.0, By::new(more).unwrap());
@@ -1565,9 +1643,22 @@ mod tests {
         assert!(!broken(&|index| index.purpose = Purpose::Referring));
     }
 
+    #[test]
+    fn a_statement_drops_an_index_as_it_calls_it() {
+        let shape = Shape::new(3, Likeness::Dot).unwrap();
+        let vector = Finds::Read(Reading::Vector(shape));
+        let [words, meaning] = [Reading::Words, Reading::Meaning].map(Finds::Read);
+        let [many, one] = [Sharing::Many, Sharing::One].map(Finds::Values);
+        assert!(vector.is_called_as(meaning) && words.is_called_as(words));
+        assert!(!vector.is_called_as(words) && !words.is_called_as(meaning));
+        assert!(one.is_called_as(one) && !many.is_called_as(one) && !many.is_called_as(words));
+        let [keyed, valued] = [Contents::Keyed, Contents::Valued].map(Finds::Contents);
+        assert!(keyed.is_called_as(valued) && !keyed.is_called_as(many));
+    }
+
     /// Something to do to some indexes: to have another, or one go on.
     fn change() -> impl Strategy<Value = (u8, u16, u32)> {
-        (0..8_u8, 0..3_u16, 0..4_u32)
+        (0..10_u8, 0..3_u16, 0..4_u32)
     }
 
     proptest! {
@@ -1577,27 +1668,34 @@ mod tests {
             for (what, of, id) in changes {
                 let id = IndexId::new(id);
                 let next = match what {
-                    0..=2 => {
-                        let finds = [Sharing::Many.into(), Sharing::One.into(), Finds::Words];
+                    0..=4 => {
+                        let shape = Shape::new(of.saturating_add(1), Likeness::Dot).unwrap();
+                        let finds = [
+                            Sharing::Many.into(),
+                            Sharing::One.into(),
+                            Finds::Read(Reading::Words),
+                            Finds::Read(Reading::Meaning),
+                            Finds::Read(Reading::Vector(shape)),
+                        ];
                         let finds = finds[usize::from(what)];
                         let of = (OF.0, PropertyId::new(of));
                         let name = name(&format!("i{id}"));
                         indexes.with(asked(&name), of, finds).map(|(next, _)| next)
                     }
-                    3 => indexes.advanced(id, Phase::Ready),
-                    4 => indexes.advanced(id, Phase::Leaving),
-                    5 => indexes.advanced(id, Phase::Gone),
-                    6 => {
+                    5 => indexes.advanced(id, Phase::Ready),
+                    6 => indexes.advanced(id, Phase::Leaving),
+                    7 => indexes.advanced(id, Phase::Gone),
+                    8 => {
                         let unnamed = indexes.unnamed(id, &name(&format!("i{of}")));
                         Ok(unnamed.unwrap_or_else(|| indexes.clone()))
                     }
                     _ => indexes.without(id),
                 };
                 if let Ok(next) = next {
-                    let is_named = next.next > indexes.next || what == 6;
-                    let is_same = next == indexes || is_named || what == 7;
+                    let is_named = next.next > indexes.next || what == 8;
+                    let is_same = next == indexes || is_named || what == 9;
                     prop_assert!(is_same || next.mark() > indexes.mark());
-                    prop_assert!(what != 7 || next.mark() == indexes.mark());
+                    prop_assert!(what != 9 || next.mark() == indexes.mark());
                     indexes = next;
                 }
                 let bytes = encoded(&indexes);

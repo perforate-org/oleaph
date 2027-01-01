@@ -40,7 +40,7 @@ lara-graph.workspace = true
 openraft-rt-sim.workspace = true
 openraft-rt-tokio.workspace = true
 proptest.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 
 [lints]
 workspace = true

@@ -7,6 +7,7 @@ from oleaph import (
     DELETE,
     Batch,
     Cluster,
+    Expiring,
     Map,
     Space,
     connect,
@@ -151,6 +152,13 @@ async def test_a_value_that_expires_is_gone_and_an_update_keeps_its_end(
         await db.update(
             codes, "renewed", lambda held: held, expires_in=timedelta(minutes=1)
         )
+        renewed = await db.get_with_expiry(codes, "renewed")
+        assert renewed is not None
+        assert renewed.value == 1
+        assert renewed.expires_in is not None
+        assert timedelta(seconds=30) < renewed.expires_in <= timedelta(minutes=1)
+        assert await db.get_with_expiry(codes, "lasts") == Expiring(2, None)
+        assert await db.get_with_expiry(codes, "none") is None
         await db.put(codes, "updated", 1, expires_in=brief)
         assert await db.update(codes, "updated", lambda held: (held or 0) + 1) == 2
         await db.update(codes, "made", lambda _: 1)
