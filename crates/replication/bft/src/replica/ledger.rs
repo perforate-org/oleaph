@@ -314,7 +314,8 @@ impl Ledger {
     /// Whom it believes about who made the call that `asked` makes, or one
     /// that no ingress carries if it asks nothing.
     pub(crate) fn credence<'ledger>(&'ledger self, asked: &'ledger Asked) -> Credence<'ledger> {
-        Credence::new(&self.trust, self.name.as_deref(), asked)
+        let hearing = (self.state.shard(), &self.apps);
+        Credence::new(&self.trust, self.name.as_deref(), hearing, asked)
     }
 
     /// The same ledger, which starts on `terms`, as the charter sets
@@ -763,8 +764,12 @@ impl Ledger {
     /// it would not.
     pub(crate) fn takes(&self, carried: &[u8]) -> Result<(), Unbrought> {
         let mut nothing = Disallowed::new("it shows nothing").into();
-        for shown in Apps::open(self.standing(), carried)?.into_iter().rev() {
-            match self.apps.brought(self.standing(), shown) {
+        let now = moment(self.receipts.now());
+        for shown in Apps::open(self.standing(), (carried, now))?
+            .into_iter()
+            .rev()
+        {
+            match self.apps.brought(self.standing(), (shown, now)) {
                 Ok(_) => return Ok(()),
                 Err(why) => nothing = why,
             }
@@ -1642,7 +1647,8 @@ impl Ledger {
     /// What becomes of `carried`, a proof from another shard: messages for
     /// apps here, or the replies to some that apps here sent.
     fn carry(&mut self, carried: &[u8]) -> Result<Settled, Fault> {
-        let shown = match Apps::open(self.standing(), carried) {
+        let now = moment(self.receipts.now());
+        let shown = match Apps::open(self.standing(), (carried, now)) {
             Ok(shown) => shown,
             Err(disallowed) => return Ok(Settled::Disallowed(disallowed)),
         };
@@ -1651,7 +1657,8 @@ impl Ledger {
 
     /// What becomes of what a proof from another shard has `shown`.
     fn bring(&mut self, shown: Shown) -> Result<Settled, Fault> {
-        let brought = match self.apps.brought(self.standing(), shown) {
+        let now = moment(self.receipts.now());
+        let brought = match self.apps.brought(self.standing(), (shown, now)) {
             Ok(brought) => brought,
             Err(why) => return Ok(Settled::Disallowed(why.told())),
         };
@@ -1660,12 +1667,18 @@ impl Ledger {
                 "the height has no fuel left for it",
             )));
         }
-        let now = moment(self.receipts.now());
         let (sent, call) = match brought {
             Brought::Known => return Ok(Settled::Carried),
             Brought::Reply(reply) => {
                 let told = self.tell(reply)?;
                 return Ok(told.map_or(Settled::Exhausted, |()| Settled::Carried));
+            }
+            Brought::Word(heard) => {
+                return Ok(if self.apps.hear(heard) {
+                    Settled::Carried
+                } else {
+                    Settled::Disallowed(Disallowed::new("there is no room for another word"))
+                });
             }
             Brought::Message(sent, call) => (sent, call),
         };

@@ -156,6 +156,8 @@ exclude_re = [
     "replace Disk::close( -> Result<\\(\\), Stopped>)? with (\\(\\)|Ok\\(\\(\\)\\))",
     # The same for its imager's thread, which waits for images to take.
     "replace Imager<T>::close with \\(\\)",
+    # And for its shelf's, which waits for what to do next.
+    "replace Shelver::close with \\(\\)",
     # How long the disk's thread looks for a job before it sleeps, or whether
     # it sleeps at all, changes only when it wakes, never what it takes: the
     # same jobs come either way.
@@ -411,6 +413,12 @@ exclude_re = [
     # Nothing is told of the columns of tables where only their keys are asked
     # for: Vec::new() and vec![] are the same empty list.
     "replace <impl PropertySchema for Keyed<'_>>::(node|edge)_property_types",
+    # An image that is a list of chunks is parted nowhere: the same empty list.
+    "image/listed.rs.*::parts -> .* with Ok\\(vec!\\[\\]\\)",
+    # Pages that lie elsewhere are checkpointed as they move home, before an
+    # image of them is taken: one begun sooner comes to nothing then, and is
+    # taken again, the same but later.
+    "replace match guard inner.lies != Lies::AtHome with false in <impl Machine for ShardMachine>::hold",
     # Nor is a fold that comes in no order asked for keys to put it in one.
     "replace <impl Operands for Given>::sort_keys",
     # So many rows or one more are as good to look at which of them is read later.

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 use oleaph_data::{Format, Formats};
-use oleaph_logs::{Entry, Lines, Outcome, RequestId};
+use oleaph_logs::{Entry, Level, Lines, Outcome, RequestId};
 use oleaph_rates::Rules;
 use oleaph_turns::Whose;
 
@@ -26,7 +26,7 @@ use crate::command::script::library::Library;
 use crate::command::script::seek::Searched;
 use crate::command::script::worked::{Recalled, Worked};
 use crate::command::script::{Entries, Holding, Session, Unread};
-use crate::command::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
+use crate::command::txn::{KvOp, ReadSet, WriteBatch};
 use crate::error::{Error, Result};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
@@ -35,8 +35,13 @@ use crate::span::{Spans, Window};
 pub(crate) mod keeping;
 pub(crate) mod leaving;
 pub(crate) mod log;
+mod touches;
 
 use self::log::{Logged, Logging};
+use self::touches::Reading;
+pub use self::touches::Touches;
+pub use crate::command::outcall::awaited::UNSENT;
+use crate::command::outcall::awaited::{Answers, Wanted};
 
 /// The body of a script or component a call runs, with its digest, and
 /// what it may use as it runs.
@@ -104,6 +109,13 @@ impl<'body> Body<'body> {
         self.allowance.fuel()
     }
 
+    /// The same, of a call whose runs before this one burned `spent`.
+    #[must_use]
+    pub const fn having_burned(self, spent: u64) -> Self {
+        let allowance = self.allowance.having_burned(spent);
+        Self { allowance, ..self }
+    }
+
     /// How much memory it may hold: one that asks for more is refused it.
     #[must_use]
     pub const fn heap(&self) -> Heap {
@@ -146,6 +158,14 @@ pub struct Kept {
     index: Searched,
     /// Where results of its calls are kept.
     worked: Worked,
+    tracing: Tracing,
+}
+
+/// Whether what a call touches is noted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tracing {
+    Untold,
+    Told,
 }
 
 impl Kept {
@@ -179,6 +199,7 @@ impl Kept {
             noting: None,
             index: Searched::NONE,
             worked: Worked::NOWHERE,
+            tracing: Tracing::Untold,
         }
     }
 
@@ -282,6 +303,26 @@ impl Kept {
         Self { worked, ..self }
     }
 
+    /// The same, where what the call comes to tells what it touched.
+    #[must_use]
+    pub fn tracing(self) -> Self {
+        let tracing = Tracing::Told;
+        Self { tracing, ..self }
+    }
+
+    /// What is to be logged of `call` of an app that runs with this at `now`, to
+    /// warn whoever wrote it of `text`.
+    #[must_use]
+    pub fn warning(&self, (call, now): (&Call, Deadline), text: &str) -> Option<Entry> {
+        let logging = Logging::begun(self.digest()?, now)?;
+        let (trigger, asked) = call.asked();
+        let mut lines = Lines::NONE;
+        lines.push(Level::Warn, text);
+        let left = (Outcome::Done, lines, 0);
+        let logged = logging.ended((trigger, &asked), left, || call.number(now));
+        logged.entry().cloned()
+    }
+
     /// Whose results a call `of` an app that runs with this finds and leaves:
     /// those of the same version of the app, which may read as much. `None` for
     /// a call of no app.
@@ -320,6 +361,14 @@ impl Kept {
     /// The body that a call which carries none runs.
     fn script(&self) -> Result<&[u8], Abort> {
         self.body().ok_or(Abort::Unscripted)
+    }
+
+    /// Notes what `call` reads, if anyone asks for that.
+    fn reading(&self, call: &Call) -> Reading {
+        match (call.duty(), self.tracing) {
+            (None, Tracing::Untold) => Reading::default(),
+            (Some(_), _) | (None, Tracing::Told) => Reading::noted(),
+        }
     }
 
     /// What a call of an app runs, if it is one's and its body is kept.
@@ -434,22 +483,16 @@ impl Kept {
             },
         };
         let here = call.duty().and_then(|_| graph.keys().cloned());
-        let mut declared = Declared::new(call, here.clone(), holding);
+        let mut declared = Declared::new(call, here.clone(), (holding, self.reading(call)));
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
         let mut session = self.open(Session::new(now, keys), graph, call.access());
         let logging = call.app_name();
         let logging = logging.and_then(|_app| Logging::begun(digest, now));
-        let running = self.body_of(digest, &script);
+        let spent = call.answers().map_or(0, Answers::burned);
+        let running = self.body_of(digest, &script).having_burned(spent);
         let came = Came::of(call, (language, running), &mut session);
         let burned = session.burned();
-        let (batch, mut asked, mut by_graph, stopped, printed) = session.into_parts();
-        let (outcome, (interpreted, effect)) =
-            came.noted(self, (digest, now, || call.number(now)), &printed);
-        let logged = logging.map(|logging| {
-            let (trigger, wanted) = call.asked();
-            let left = (outcome, printed, burned);
-            logging.ended((trigger, &wanted), left, || call.number(now))
-        });
+        let (batch, mut asked, mut by_graph, stopped, printed, wanted) = session.into_parts();
         let (failed, strayed, mut read) = declared.into_parts();
         if let Some(error) = failed {
             return Err(error);
@@ -458,8 +501,27 @@ impl Kept {
         let undeclared = written
             .find(|key| !is_here(here.as_ref(), key) || !call.declares(key))
             .map(<[u8]>::to_vec);
+        let astray = strayed.or(undeclared);
+        let wanted = wanted.filter(|_| call.answers().is_some());
+        if let (Some(wanted), None, None) = (wanted, &astray, &stopped) {
+            let batch = by_graph.written_with(batch);
+            read.add(&by_graph.into_read());
+            let drawn = call.draws(now).unwrap_or_default();
+            let touches = Touches::of(read, &batch);
+            return Ok(Ok(Ran::stopped_for(
+                wanted.of((drawn, now), burned),
+                touches,
+            )));
+        }
+        let (outcome, (interpreted, effect)) =
+            came.noted(self, (digest, now, || call.number(now)), &printed);
+        let logged = logging.map(|logging| {
+            let (trigger, what) = call.asked();
+            let left = (outcome, printed, burned);
+            logging.ended((trigger, &what), left, || call.number(now))
+        });
         // One it does declare is on another shard.
-        let astray = |key: Vec<u8>| {
+        let barred = |key: Vec<u8>| {
             if call.declares(&key) {
                 Abort::Ungraphed
             } else {
@@ -474,6 +536,10 @@ impl Kept {
             }
         };
         read.add(&by_graph.into_read());
+        let touches = match self.tracing {
+            Tracing::Told => Touches::of(read.clone(), &writes),
+            Tracing::Untold => Touches::default(),
+        };
         let mut keeps = None;
         match (call.body(), beside) {
             (Some(body), true) => keeps = Some(body.into()),
@@ -484,11 +550,13 @@ impl Kept {
             reply: interpreted,
             writes,
             keeps,
-            stopped: strayed.or(undeclared).map(astray).or(stopped),
+            stopped: astray.map(barred).or(stopped),
             asked,
             burned,
             read,
             logged: logged.unwrap_or_default(),
+            touches,
+            wanted: None,
         }))
     }
 }
@@ -507,9 +575,42 @@ pub struct Ran {
     read: ReadSet,
     /// What is to be logged of it.
     logged: Logged,
+    touches: Touches,
+    /// The requests whose answers it stopped for.
+    wanted: Option<Wanted>,
 }
 
 impl Ran {
+    /// One that stopped for the answers to `wanted` and had touched `touches`.
+    fn stopped_for(wanted: Wanted, touches: Touches) -> Self {
+        Self {
+            reply: Interpreted::Failed(UNSENT.to_vec()),
+            writes: WriteBatch::new(),
+            keeps: None,
+            stopped: Some(Abort::Wanting),
+            asked: Asked::default(),
+            burned: wanted.burned(),
+            read: ReadSet::default(),
+            logged: Logged::default(),
+            touches,
+            wanted: Some(wanted),
+        }
+    }
+
+    /// The requests whose answers it stopped for, if it did: then it
+    /// [came to](Ran::into_parts) [`Abort::Wanting`].
+    #[must_use]
+    pub const fn wanted(&self) -> Option<&Wanted> {
+        self.wanted.as_ref()
+    }
+
+    /// The keys it touched, also where it stopped for answers: none unless it
+    /// ran with what was to [tell](Kept::tracing) them.
+    #[must_use]
+    pub const fn touches(&self) -> &Touches {
+        &self.touches
+    }
+
     /// What is to be logged of the call, with [`log`](crate::log), by whoever
     /// takes what it came to: nothing when it is no app's, or there is
     /// nothing to learn from it.
@@ -1043,8 +1144,7 @@ struct Declared<'call, 'held, H: Holding> {
     /// the shard has an app make, which runs though the app's area goes on to
     /// another shard.
     here: Option<Spans>,
-    /// What such a call read.
-    read: Option<ReadSet>,
+    read: Reading,
     holding: &'held mut H,
     failed: Option<H::Error>,
     /// The first key it read that it does not declare, or where the
@@ -1053,11 +1153,15 @@ struct Declared<'call, 'held, H: Holding> {
 }
 
 impl<'call, 'held, H: Holding> Declared<'call, 'held, H> {
-    fn new(call: &'call Call, here: Option<Spans>, holding: &'held mut H) -> Self {
+    fn new(
+        call: &'call Call,
+        here: Option<Spans>,
+        (holding, read): (&'held mut H, Reading),
+    ) -> Self {
         Self {
             call,
             here,
-            read: call.duty().map(|_| ReadSet::default()),
+            read,
             holding,
             failed: None,
             strayed: None,
@@ -1065,18 +1169,15 @@ impl<'call, 'held, H: Holding> Declared<'call, 'held, H> {
     }
 
     /// The error a read failed with, if one did, the first key a read
-    /// strayed to, if one did, and what a call that a shard has an app make
-    /// read.
+    /// strayed to, if one did, and what it read, where that is noted.
     fn into_parts(self) -> (Option<H::Error>, Option<Vec<u8>>, ReadSet) {
-        (self.failed, self.strayed, self.read.unwrap_or_default())
+        (self.failed, self.strayed, self.read.into_set())
     }
 
     /// Whether the call may touch the keys from `start` to `end`, which it is
     /// about to read.
     fn may_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> bool {
-        if let Some(read) = &mut self.read {
-            read.add_range(KeyRange::new(start, end));
-        }
+        self.read.between(start, end);
         let are_here = self.here.as_ref().is_none_or(|here| here.holds(start, end));
         are_here && self.call.declares_between(start, end)
     }
@@ -1105,9 +1206,7 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
         if !is_here(self.here.as_ref(), key) || !self.call.declares(key) {
             return self.stray(Bound::Included(key));
         }
-        if let Some(read) = &mut self.read {
-            read.add_key(key);
-        }
+        self.read.key(key);
         let read = self.holding.held(key);
         self.kept(read)
     }

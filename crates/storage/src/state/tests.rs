@@ -36,6 +36,24 @@ fn a_script_reads_the_newest_keys_of_a_state() {
 }
 
 #[test]
+fn a_state_lets_go_of_the_keys_between_two() {
+    let keys = |after: Option<&[u8]>, until: Option<&[u8]>| {
+        let write = ["a", "b", "c", "d"].into_iter();
+        let write = write.fold(WriteBatch::new(), |batch, key| batch.put(key, "1"));
+        let mut state = KvState::default();
+        let _put = state.apply(Version::new(1), Command::Kv(write)).sure();
+        state.clear(after, until).sure();
+        let left = state.range(Unbounded, Unbounded);
+        left.map(|entry| entry.sure().0.into_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(Some(b"a"), Some(b"c")), [b"a", b"d"]);
+    assert_eq!(keys(None, Some(b"b")), [b"c", b"d"]);
+    assert_eq!(keys(Some(b"b"), None), [b"a", b"b"]);
+    assert!(keys(None, None).is_empty());
+}
+
+#[test]
 fn a_script_reads_a_view_as_the_keys_of_its_version() {
     use crate::command::script::Holding as _;
     let state = state();
@@ -567,12 +585,12 @@ fn malformed_states_are_rejected() {
         out.extend_from_slice(&128_u16.to_le_bytes());
         // Requests hold 2 MiB, responses 4.
         out.extend_from_slice(&[2, 0, 4, 0]);
-        // No destinations an app may call, not searchable, no changes kept, no outcalls
+        // No destinations an app may call, no sign-ins taken, not searchable, no changes kept, no outcalls
         // awaited, no daemon asked, no grants, no messages taken, no daemon heard
         // of, nothing spent, no app curbed, no daemon of another space let in,
         // none configured, none paused, none whose values are to be rewritten, and
         // none that chose how it is read.
-        out.extend_from_slice(&[0; 54]);
+        out.extend_from_slice(&[0; 58]);
         // No span on its way in, nothing left of one, none swept, and none that came.
         out.extend_from_slice(&[0; 17]);
         KvState::decode(&mut Reader::new(&out))
@@ -1512,7 +1530,10 @@ fn cut_checkpoint(checkpoint: &KvStateOn<PagedCheckpoint>, cut: Cut) -> Vec<Vec<
     let mut after = None;
     // Bounded, so that cuts that do not go on fail instead of growing.
     for _ in 0..10_000 {
-        let Some((bytes, last)) = checkpoint.chunk_after(cut, after.as_deref()).unwrap() else {
+        let Some((bytes, last)) = checkpoint
+            .chunk_after(cut, (after.as_deref(), None))
+            .unwrap()
+        else {
             return chunks;
         };
         chunks.push(bytes);
@@ -1649,6 +1670,7 @@ mod handover;
 mod lanes;
 mod leading;
 mod members;
+mod ranking;
 mod telling;
 mod usage;
 mod walked;
@@ -1758,95 +1780,6 @@ fn a_clear_waits_for_a_prepared_transaction_on_a_member() {
     assert!(
         matches!(outcome, Outcome::Aborted(Abort::Locked { ref key, .. }) if key == b"h\0new"),
         "a member it may clear is held: {outcome:?}"
-    );
-}
-
-/// A bound on a one-byte key, from what a strategy drew.
-fn one_byte_bound(drawn: Option<(bool, u8)>) -> Bound<Vec<u8>> {
-    match drawn {
-        None => Unbounded,
-        Some((true, byte)) => Included(vec![byte]),
-        Some((false, byte)) => Excluded(vec![byte]),
-    }
-}
-
-proptest! {
-    /// Counting the stored keys of a span, and finding the one at a rank,
-    /// read what a walk of them reads: at the newest version from the
-    /// medium's tally, at older ones by walking.
-    #[test]
-    fn counts_and_ranks_read_as_a_walk_does(
-        batches in prop::collection::vec(prop::collection::btree_map(0_u8..24, any::<bool>(), 1..12), 1..8),
-        start in proptest::option::of((any::<bool>(), 0_u8..26)),
-        end in proptest::option::of((any::<bool>(), 0_u8..26)),
-    ) {
-        let mut state = KvState::default();
-        for (version, batch) in (1_u64..).zip(&batches) {
-            let batch = batch.iter().fold(WriteBatch::new(), |batch, (&key, &put)| {
-                if put { batch.put(vec![key], "v") } else { batch.delete(vec![key]) }
-            });
-            let _outcome = state.apply(Version::new(version), Command::Kv(batch));
-        }
-        let (start, end) = (one_byte_bound(start), one_byte_bound(end));
-        let (start, end) = (start.as_ref().map(Vec::as_slice), end.as_ref().map(Vec::as_slice));
-        for version in 1..=u64::try_from(batches.len()).unwrap() {
-            let view = state.view(Version::new(version)).unwrap();
-            let walked: Vec<Vec<u8>> = view
-                .stored_range(start, end)
-                .map(|record| record.sure().0.into_owned())
-                .collect();
-            prop_assert_eq!(view.count_stored(start, end).sure(), u64::try_from(walked.len()).unwrap());
-            for index in 0..=walked.len() {
-                let found = view.nth_stored(start, end, u64::try_from(index).unwrap()).sure();
-                prop_assert_eq!(found.map(Cow::into_owned), walked.get(index).cloned(), "#{} at {}", index, version);
-            }
-        }
-    }
-}
-
-/// A start and an end.
-type Bounds<'a> = (Bound<&'a [u8]>, Bound<&'a [u8]>);
-
-#[test]
-fn pages_count_and_rank_as_memory_does() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut memory, mut pages) = (KvState::default(), paged(dir.path(), 16));
-    let batches = [
-        WriteBatch::new()
-            .put("a", "1")
-            .put("b", "2")
-            .put("c", "3")
-            .put("d", "4"),
-        WriteBatch::new().delete("b").put("e", "5"),
-        WriteBatch::new().delete("e").put("b", "6").delete("c"),
-    ];
-    for (version, batch) in (1_u64..).zip(batches) {
-        let _memory = memory.apply(Version::new(version), Command::Kv(batch.clone()));
-        let _pages = pages.apply(Version::new(version), Command::Kv(batch));
-    }
-    let bounds: [Bounds<'_>; 3] = [
-        (Unbounded, Unbounded),
-        (Excluded(b"a"), Included(b"d")),
-        (Included(b"b"), Excluded(b"d")),
-    ];
-    for (start, end) in bounds {
-        let (memory, pages) = (memory.latest(), pages.latest());
-        let count = memory.count_stored(start, end).sure();
-        assert_eq!(pages.count_stored(start, end).unwrap(), count);
-        for index in 0..=count {
-            assert_eq!(
-                pages.nth_stored(start, end, index).unwrap(),
-                memory.nth_stored(start, end, index).sure()
-            );
-        }
-    }
-    assert_eq!(memory.latest().count_stored(Unbounded, Unbounded).sure(), 3);
-    assert_eq!(
-        memory
-            .latest()
-            .nth_stored(Excluded(b"a"), Unbounded, 1)
-            .sure(),
-        Some(Cow::Borrowed(&b"d"[..]))
     );
 }
 

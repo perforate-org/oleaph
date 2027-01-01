@@ -29,6 +29,7 @@ const DELIVERY: u8 = 4;
 const TAKEN: u8 = 4;
 const REFUSED: u8 = 5;
 const HISTORY: u8 = 6;
+const HEARD: u8 = 7;
 
 const NONE: u8 = 0;
 const SOME: u8 = 1;
@@ -116,6 +117,9 @@ pub enum Noted {
     Taken,
     /// It was not taken, for this reason, and never is as things are.
     Refused(String),
+    /// The shard heard the word of an app that was asked of, and takes requests
+    /// under it.
+    Heard,
 }
 
 impl Noted {
@@ -148,6 +152,7 @@ impl Noted {
                 }
             }
             Self::Taken => out.push(TAKEN),
+            Self::Heard => out.push(HEARD),
             Self::Refused(why) => {
                 out.push(REFUSED);
                 put_bytes(out, why.as_bytes())?;
@@ -167,6 +172,7 @@ impl Noted {
             HISTORY => Self::History(utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)?),
             LACKING => Self::Lacking(maybe(reader, |reader| read_all(reader, Lacked::decode))?),
             TAKEN => Self::Taken,
+            HEARD => Self::Heard,
             REFUSED => Self::Refused(utf8(reader)?),
             other => return Err(DecodeError::Tag(other)),
         })
@@ -175,7 +181,10 @@ impl Noted {
     /// Whether every member that is up to date says the same.
     #[cfg(feature = "bft")]
     pub(crate) const fn is_of_all(&self) -> bool {
-        matches!(self, Self::Publishers(_) | Self::Turn(_) | Self::History(_))
+        matches!(
+            self,
+            Self::Publishers(_) | Self::Turn(_) | Self::History(_) | Self::Heard
+        )
     }
 }
 

@@ -10,7 +10,7 @@ use oleaph_storage::{Incoming, Response};
 
 use super::hosted::{at, hosted};
 use super::hosted::{beside, tried};
-use super::{Echo, exchange, request_with, signer_of, soon};
+use super::{Echo, GAMES, exchange, request_with, signer_of, soon};
 use crate::asked::{Domains, Visit};
 use crate::pages::Address;
 use crate::{LISTED, Names as Served, Untold};
@@ -183,6 +183,40 @@ async fn a_server_with_no_origins_of_apps_serves_no_domains() {
     let answer = exchange(&apps, &at("shop.example", "GET", "/notes", "")).await;
     assert!(answer.starts_with("HTTP/1.1 404 "), "{answer}");
     assert_eq!(apps.names.asked(), 0);
+}
+
+#[tokio::test]
+async fn a_server_tells_which_app_is_at_a_host() {
+    let apps = shop();
+    let asks = [
+        ("shop.example", "", "200 OK"),
+        ("site.games.apps.example", "", "200 OK"),
+        ("site.games.apps.example", "?host=shop.example", "200 OK"),
+        (
+            "shop.example",
+            "?host=SITE.games.apps.example:443",
+            "200 OK",
+        ),
+        // No record names an app there.
+        ("shop.example", "?host=evil.example", "404 Not Found"),
+        ("shop.example", "?host=", "404 Not Found"),
+        // There is no such space.
+        (
+            "shop.example",
+            "?host=site.nowhere.apps.example",
+            "404 Not Found",
+        ),
+    ];
+    for (host, query, status) in asks {
+        let path = format!("/.well-known/oleaph-place{query}");
+        let told = exchange(&apps, &at(host, "GET", &path, "")).await;
+        assert!(
+            told.starts_with(&format!("HTTP/1.1 {status}\r\n")),
+            "{told}"
+        );
+        let place = format!("\r\n\r\n{}/site", GAMES.get());
+        assert_eq!(told.ends_with(&place), status == "200 OK", "{told}");
+    }
 }
 
 #[tokio::test]

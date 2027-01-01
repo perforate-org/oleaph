@@ -20,7 +20,7 @@ use super::names::Scope;
 use crate::catalog::table::Rows;
 use crate::catalog::table::preset::{Giving, Mint};
 use crate::plan::change::{Apart, Change, Fresh, Leaving, Left, Merge, Met, Rewrite};
-use crate::plan::expr::{Expr, Property};
+use crate::plan::expr::{Expr, Property, Told};
 use crate::plan::{Landing, Slot, Step};
 
 /// Places that are to have something made for the row before they are asked
@@ -468,7 +468,15 @@ fn presets(
         let Rewrite::Label(label) = rewrite else {
             continue;
         };
-        for (property, filler) in terms.presets(Rows::Nodes(*label))? {
+        let is_map =
+            |(place, other): &(Slot, Rewrite)| place == slot && matches!(other, Rewrite::Map(..));
+        let of_label = terms.presets(Rows::Nodes(*label))?;
+        if !of_label.is_empty() && written.iter().any(is_map) {
+            return Err(Refused::unsupported(
+                "SET of a label with columns that have a default, and of a map, at once",
+            ));
+        }
+        for (property, filler) in of_label {
             let says = |(place, other): &(Slot, Rewrite)| place == slot && other.says(property);
             let is_whole = |(place, other): &(Slot, Rewrite)| {
                 place == slot && matches!(other, Rewrite::Properties(_))
@@ -500,6 +508,42 @@ fn presets(
     Ok((presets, mints))
 }
 
+/// A map of properties.
+enum Fields {
+    /// What is under each name, where the query says its names.
+    Told(Vec<(PropertyId, Expr)>),
+    /// What tells the map.
+    Of(Expr),
+}
+
+/// The map that `value` is.
+fn fields(terms: &mut Terms<'_>, value: &ast::Expr, scope: &mut Scope) -> Result<Fields, Refused> {
+    if let ExprKind::RecordLiteral(fields) | ExprKind::RecordConstructor(fields) = &value.kind {
+        let fields = fields.iter().map(|(name, field)| {
+            let field = terms.expr(field, scope)?;
+            Ok((terms.new_property(name)?, field))
+        });
+        return fields.collect::<Result<_, Refused>>().map(Fields::Told);
+    }
+    let mut map = terms.expr(value, scope)?;
+    // That of a parameter is as good as written out.
+    if let Expr::Told(Told::Properties, _, of) = &map
+        && matches!(**of, Expr::Given(_) | Expr::Constant(_))
+    {
+        map = (**of).clone();
+    }
+    terms.settle(&mut map);
+    let Expr::Constant(Value::Record(fields)) = map else {
+        return Ok(Fields::Of(map));
+    };
+    let fields = fields.into_iter();
+    let fields = fields.map(|(name, field)| {
+        let property = terms.new_property(&name)?;
+        Ok((property, Expr::Constant(field)))
+    });
+    fields.collect::<Result<_, Refused>>().map(Fields::Told)
+}
+
 /// What `item` of a `SET` writes.
 fn set(
     terms: &mut Terms<'_>,
@@ -521,23 +565,16 @@ fn set(
             value,
             write,
         } => {
-            let (ExprKind::RecordLiteral(fields) | ExprKind::RecordConstructor(fields)) =
-                &value.kind
-            else {
-                return Err(Refused::unsupported("SET of properties not written out"));
-            };
-            let fields = fields.iter().map(|(name, field)| {
-                let field = terms.expr(field, scope)?;
-                Ok((terms.new_property(name)?, field))
-            });
-            let fields = fields.collect::<Result<Vec<_>, Refused>>()?;
-            let rewrites = match write {
-                PropertyMapWrite::Replace => vec![Rewrite::Properties(fields)],
-                PropertyMapWrite::Merge => {
+            let rewrites = match (fields(terms, value, scope)?, write) {
+                (Fields::Told(fields), PropertyMapWrite::Replace) => {
+                    vec![Rewrite::Properties(fields)]
+                }
+                (Fields::Told(fields), PropertyMapWrite::Merge) => {
                     let fields = fields.into_iter();
                     let property = |(property, field)| Rewrite::Property(property, field);
                     fields.map(property).collect()
                 }
+                (Fields::Of(map), write) => vec![Rewrite::Map(*write, map, terms.by_field()?)],
             };
             (variable, rewrites)
         }

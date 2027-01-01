@@ -52,7 +52,8 @@ use crate::command::body::{Access, Digest, Release, Writing};
 use crate::command::call::{Call, Duty, Language};
 use crate::command::install::{
     Allowance, Config, Curb, DaemonName, Daemons, Debut, Destinations, Editions, Grants, Install,
-    Pauses, Pausing, Readings, Reads, Recording, Revision, Searchable, Settings, Start, Writers,
+    Pauses, Pausing, Readings, Reads, Recording, Revision, Searchable, Settings, SignIns, Start,
+    Writers,
 };
 use crate::command::outcall::cause::{Cause, Once};
 use crate::command::outcall::heard::Heard;
@@ -500,6 +501,11 @@ impl Procedures {
         self.settings.daemons()
     }
 
+    /// The apps whose sign-ins the shard's apps take.
+    pub(crate) const fn sign_ins(&self) -> &SignIns {
+        self.settings.sign_ins()
+    }
+
     /// Whether the shard's replicas index its values for search.
     pub(crate) const fn searchable(&self) -> Searchable {
         self.settings.searchable()
@@ -740,6 +746,7 @@ impl Procedures {
             | Install::Bodies(_)
             | Install::Destinations(_)
             | Install::Daemons(_)
+            | Install::SignIns(_)
             | Install::Searchable(_)
             | Install::Recording(_)
             | Install::Grants { .. }
@@ -844,6 +851,7 @@ impl Procedures {
             | Install::Bodies(_)
             | Install::Destinations(_)
             | Install::Daemons(_)
+            | Install::SignIns(_)
             | Install::Searchable(_)
             | Install::Recording(_)) => self.settings.set(setting),
         }

@@ -9,9 +9,9 @@ use parking_lot::Mutex;
 
 use self::layers::Layers;
 use crate::reads::{Reads, Recorded, Recorder};
+use crate::results::underway::{self, Whose};
 use crate::results::{Look, Made, Other};
 use crate::room::Name;
-use crate::underway::{self, Whose};
 use crate::watches::{Keeping, Watches};
 
 mod layers;

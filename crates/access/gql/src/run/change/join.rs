@@ -40,7 +40,8 @@ pub(super) async fn join<G: Graph>(
     let (graph, facts) = known.parts();
     let every = Taken::Fitting(Labels::Any);
     let beside = facts.edges(graph, &gone, Along::Either, &every).await?;
-    let edges: BTreeSet<_> = beside.into_values().flatten().collect();
+    let (edges, _lease) = beside.all();
+    let edges: BTreeSet<_> = edges.collect();
     let values = facts.values(graph, &edges).await?;
     let moved = Moved::of(&edges, &into, &values);
     known.hand_down(&into).await?;

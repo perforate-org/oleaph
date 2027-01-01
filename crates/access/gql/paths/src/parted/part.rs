@@ -5,6 +5,7 @@ use std::hash::Hash;
 use std::iter;
 
 use crate::Side;
+use crate::held::bytes_of;
 
 /// Whether two ways that differ only in the vertex that ends a part are two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +38,9 @@ pub trait Seen: Clone + Ord + Hash {
     /// Whether a way goes on from here with this wherever it does with `other`,
     /// which has as much in common with it as [`Self::like`] says.
     fn serves_for(&self, other: &Self) -> bool;
+
+    /// How many bytes it takes beside itself, which those cloned of it share.
+    fn bytes(&self) -> usize;
 }
 
 /// Whether a part may end at a vertex.
@@ -164,6 +168,11 @@ impl<V: Copy, S> At<V, S> {
         self.side
     }
 
+    /// How many bytes it takes beside itself, but for what is read.
+    pub(super) const fn beside(&self) -> usize {
+        bytes_of::<(usize, S)>(self.kept.len())
+    }
+
     /// The part it is about, counted from 0.
     #[must_use]
     pub const fn part(&self) -> usize {
@@ -211,6 +220,11 @@ impl<S: Clone> Along<S> {
 
     pub(super) const fn part(&self) -> usize {
         self.part
+    }
+
+    /// How many bytes it takes, but for what is read.
+    pub(super) const fn bytes(&self) -> usize {
+        bytes_of::<(usize, S)>(self.kept.len()).saturating_add(size_of::<Self>())
     }
 
     /// The question about `vertex` for one so far along.

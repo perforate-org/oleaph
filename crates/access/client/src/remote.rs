@@ -58,9 +58,9 @@ use oleaph_meta::{Left, Registry};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Access, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock,
-    MessageId, Outcome, Parcel, ParcelDigest, Prefix, Prepare, Quota, Readiness, Shown, Span,
-    Stage, TxnId, Unsettled, Version, Window, WriteBatch,
+    Abort, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock, MessageId,
+    Outcome, Parcel, ParcelDigest, Prefix, Quota, Readiness, Shown, Span, Stage, TxnId, Unsettled,
+    Version, Window, WriteBatch,
 };
 use oleaph_turns::Sender;
 
@@ -75,9 +75,10 @@ mod places;
 mod procedure;
 mod search;
 
+pub use self::answering::as_of::history::Since;
+use self::answering::as_of::history::{put_history, read_history};
 pub use self::answering::as_of::unsettled;
-pub use self::answering::history::Since;
-use self::answering::history::{put_history, read_history};
+pub use self::answering::hearing::Hearing;
 #[cfg(feature = "bft")]
 pub(crate) use self::answering::live::Ground;
 pub use self::answering::live::{
@@ -93,6 +94,7 @@ pub use self::answering::query::{Faced, Query};
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 use self::answering::shown;
 pub use self::answering::status::Status;
+pub use self::answering::tried::stopped::Stopped;
 pub use self::answering::{answer, answer_indexed};
 #[cfg(feature = "bft")]
 pub(crate) use self::answering::{propose, query};
@@ -168,6 +170,7 @@ const MAILS: u8 = 47;
 const LIVE: u8 = 48;
 const HISTORY: u8 = 49;
 const STORED: u8 = 50;
+const HEARING: u8 = 51;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -221,6 +224,7 @@ const ROLLED: u8 = 50;
 const NOTED: u8 = 51;
 const TOLD: u8 = 52;
 const TRACED: u8 = 53;
+const STOPPED: u8 = 54;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -506,6 +510,10 @@ pub enum Call {
     /// What the jobs that put versions of apps need of a Byzantine fault
     /// tolerant shard: a [`Reply::Noted`]. Its members answer.
     Publish(Publishing),
+    /// What a node asks about an app's word on whom a key speaks for, of a
+    /// member of the app's Byzantine fault tolerant shard, or of the one that
+    /// is to hear it.
+    Hearing(Hearing),
     /// A [`Call::Face`], a [`Call::Editions`] or a [`Call::Parting`] of the apps
     /// of this area of the shard, not of the shard's own: those of one of the
     /// spaces that share it.
@@ -659,6 +667,9 @@ pub enum Reply {
     Parted(Parted),
     /// The answer to [`Call::Publish`].
     Noted(Noted),
+    /// The call of an app that was proposed did nothing yet, and is to be made
+    /// again.
+    Stopped(Stopped),
     /// The answer to [`Call::Run`]: what became of the query, as
     /// `oleaph-query` writes it.
     Ran(Vec<u8>),
@@ -870,6 +881,7 @@ impl Call {
             | Self::Readiness(_)
             | Self::Parting(_)
             | Self::Publish(_)
+            | Self::Hearing(_)
             | Self::Within(..)
             | Self::Run(_)
             | Self::Rehearse(_)
@@ -896,7 +908,7 @@ impl Call {
     /// How long the call may take where it runs.
     pub(crate) fn takes(&self) -> Takes {
         if matches!(self, Self::Query(_) | Self::Live(_))
-            || matches!(self, Self::Propose(command) if is_long(command))
+            || matches!(self, Self::Propose(command) if answering::calling::is_long(command))
         {
             Takes::Long
         } else {
@@ -947,6 +959,7 @@ impl Call {
             Self::Readiness(digest) => query::put_asked(out, *digest),
             Self::Parting(asked) => asked.encode(out)?,
             Self::Publish(asked) => asked.encode(out)?,
+            Self::Hearing(asked) => asked.encode(out)?,
             Self::Within(area, asked) => put_within(out, area, asked)?,
             Self::Run(asked) => put_tagged(out, RUN, asked)?,
             Self::Share(sharing) => {
@@ -977,7 +990,7 @@ impl Call {
             }
             Self::Deliver(ids, proof) => shown::put_delivered(out, ids, proof)?,
             Self::Grounded(command, proofs) => shown::put_grounded(out, command, proofs)?,
-            Self::Listed(windows, since) => put_listed(out, windows, *since)?,
+            Self::Listed(windows, since) => shown::put_listed(out, windows, *since)?,
             Self::Mails(sought) => sought.put(out)?,
             Self::Successions(epoch) => {
                 out.push(SUCCEED);
@@ -1043,6 +1056,7 @@ impl Call {
             | Self::Readiness(_)
             | Self::Parting(_)
             | Self::Publish(_)
+            | Self::Hearing(_)
             | Self::Within(..)
             | Self::Run(_)
             | Self::Rehearse(_)
@@ -1124,6 +1138,7 @@ impl Call {
             READINESS => Ok(Self::Readiness(Digest::decode(reader)?)),
             PARTING => Parting::decode(reader).map(Self::Parting),
             PUBLISH => Publishing::decode(reader).map(Self::Publish),
+            HEARING => Hearing::decode(reader).map(Self::Hearing),
             RUN => Ok(Self::Run(reader.bytes()?.to_vec())),
             SHARED => Ok(Self::Share(Sharing::decode(reader)?)),
             SCAN => Ok(Self::Scan {
@@ -1145,7 +1160,7 @@ impl Call {
             DELIVER => shown::read_delivered(reader).map(|(ids, proof)| Self::Deliver(ids, proof)),
             GROUNDED => shown::read_grounded(reader)
                 .map(|(command, proofs)| Self::Grounded(Box::new(command), proofs)),
-            LIST => read_listed(reader),
+            LIST => shown::read_listed(reader).map(|(windows, since)| Self::Listed(windows, since)),
             MAILS => Sought::read(reader).map(Self::Mails),
             SUCCEED => Ok(Self::Successions(reader.read()?)),
             PARCEL => Ok(Self::Parcel {
@@ -1232,6 +1247,7 @@ impl Reply {
             | Self::Readiness(_)
             | Self::Parted(_)
             | Self::Noted(_)
+            | Self::Stopped(_)
             | Self::Ran(_)
             | Self::Rehearsed(_)
             | Self::Held(_)
@@ -1338,6 +1354,10 @@ impl Reply {
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
             Self::Parted(told) => told.encode(&mut out)?,
             Self::Noted(told) => told.encode(&mut out)?,
+            Self::Stopped(stopped) => {
+                out.push(STOPPED);
+                stopped.encode(&mut out)?;
+            }
             Self::Ran(report) => put_tagged(&mut out, RAN, report)?,
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Held(name) => chunk::put_name(&mut out, HELD, *name),
@@ -1446,6 +1466,7 @@ impl Reply {
             READIED => Self::Readiness(query::read_readiness(&mut reader)?),
             PARTED => Self::Parted(Parted::decode(&mut reader)?),
             NOTED => Self::Noted(Noted::decode(&mut reader)?),
+            STOPPED => Self::Stopped(Stopped::decode(&mut reader)?),
             RAN => Self::Ran(reader.bytes()?.to_vec()),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             HELD => Self::Held(ChunkName::decode(&mut reader)?),
@@ -1481,14 +1502,6 @@ fn put_shares(out: &mut Vec<u8>, shares: &[Share]) -> io::Result<()> {
 fn read_shares(reader: &mut Reader<'_>) -> Result<Vec<Share>, DecodeError> {
     let count: u8 = reader.read()?;
     (0..count).map(|_| Share::decode(reader)).collect()
-}
-
-/// Appends [`Call::Listed`] of `windows`, as of `since` or later.
-fn put_listed(out: &mut Vec<u8>, windows: &[Window], since: Deadline) -> io::Result<()> {
-    out.push(LIST);
-    out.extend_from_slice(&since.nanos().to_le_bytes());
-    put_count(out, windows.len())?;
-    windows.iter().try_for_each(|window| window.encode(out))
 }
 
 /// Appends where a call was asked for `from`, which is no part of the command
@@ -1559,20 +1572,6 @@ fn read_latest_slice(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
 fn read_txn(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
     let id = TxnId::new(reader.read()?);
     Ok(Call::Txn(id, Progress::of(reader.read()?)?))
-}
-
-/// A [`Call::Listed`], after its tag.
-fn read_listed(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
-    let since = Deadline::from_nanos(reader.read()?);
-    let count = reader.read::<u32>()?;
-    if usize::try_from(count).map_or(true, |count| count > MAX_WINDOWS) {
-        return Err(DecodeError::Invalid);
-    }
-    let mut windows = Vec::new();
-    for _ in 0..count {
-        windows.push(Window::decode(reader)?);
-    }
-    Ok(Call::Listed(windows, since))
 }
 
 /// Writes a [`Call::Watch`] of `ingresses`, tagged.
@@ -1928,21 +1927,6 @@ pub(crate) const fn bounds(span: &Span) -> (Bound<&[u8]>, Bound<&[u8]>) {
         End::Unbounded | _ => Bound::Unbounded,
     };
     (Bound::Included(span.start()), end)
-}
-
-/// How many writes a transaction makes at least that takes long. The most that
-/// fit in one entry of a log take about two seconds on one machine, and longer
-/// where others keep the shard too: hardly less than a client waits for what
-/// takes moments.
-const MANY: usize = 1 << 16;
-
-/// Whether `command` takes long where it runs: a call that only reads, or a
-/// transaction of many writes.
-fn is_long(command: &Command) -> bool {
-    let many = |prepare: &Prepare| prepare.transaction().writes().ops().len() >= MANY;
-    matches!(command, Command::Call(call) if call.access() == Access::Read)
-        || matches!(command, Command::Whole(whole) if many(whole.prepare()))
-        || matches!(command, Command::Prepare(prepare) if many(prepare))
 }
 
 impl From<oleaph_consensus::Error> for Reply {

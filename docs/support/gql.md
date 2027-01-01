@@ -53,7 +53,7 @@ CREATE VECTOR INDEX bios FOR (p:Person) ON (p.bio);
 | `YIELD` after a pattern | yes | `MATCH (n:Person) YIELD n RETURN n.name` |
 
 Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore ends the query after
-`(a)`: write `(a)->(b)`.
+`(a)`: write `(a)->(b)`, or begin the query with the word `CYPHER` to write [Cypher](cypher.md).
 
 ## Statements
 
@@ -130,8 +130,8 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | Lists: `TRIM` | yes | `RETURN TRIM([1, 2, 3], 1)` |
 | Paths: `PATH_LENGTH` and `ELEMENTS` | yes | `MATCH p = (a:Person)-[:KNOWS]->{1,3}(b) RETURN PATH_LENGTH(p), ELEMENTS(p)` |
 | Dates and times: the current ones, and from a text | yes | `RETURN CURRENT_DATE, CURRENT_TIMESTAMP, LOCAL_TIMESTAMP` `RETURN CAST('2026-12-28' AS DATE), CAST('2026-12-28T01:02:03' AS TIMESTAMP), CAST('P1D' AS DURATION)` |
-| Dates and times: literals and constructors | no | `RETURN DATE '2026-12-28'` `RETURN DURATION 'P1D'` `RETURN DATE('2026-12-28')` |
-| `DURATION_BETWEEN` | no | `RETURN DURATION_BETWEEN(CAST('2026-12-28' AS DATE), CAST('2026-12-01' AS DATE))` |
+| Dates and times: literals and constructors | yes | `RETURN DATE '2026-12-28'` `RETURN DURATION 'P1D'` `RETURN DATE('2026-12-28')` `RETURN ZONED_DATETIME({year: 2026, month: 12, hour: 9})` `RETURN DATE()` |
+| `DURATION_BETWEEN`, from the first to the second | yes | `RETURN DURATION_BETWEEN(DATE '2026-12-01', DATE '2026-12-28')` `RETURN DURATION_BETWEEN(DATE '2025-12-01', DATE '2026-12-28') YEAR TO MONTH` |
 | Adding a duration | yes | `RETURN CAST('2026-12-28' AS DATE) + CAST('P1D' AS DURATION)` |
 | Reading inside a `JSON` value | yes | `LET doc = CAST('{"title": "x"}' AS JSON) RETURN doc.title` |
 | `UUID` | yes | `RETURN CAST('00000000-0000-0000-0000-000000000001' AS UUID)` |
@@ -150,7 +150,7 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | `MERGE` | yes | `MERGE (n:Person {name: 'Ada'}) RETURN n.name` |
 | [Making two nodes one](../queries.md#making-two-nodes-one) with `merge_nodes` | yes | `MATCH (a {name: 'Ada'}), (b {name: 'Bo'}) CALL merge_nodes(a, b)` |
 | [Edges that close no cycle](../queries.md#edges-that-close-no-cycle) | yes | `MATCH (a {name: 'Cy'}), (b {name: 'Di'}) OPTIONAL MATCH back = ANY SHORTEST (b)-[:KNOWS]->*(a) CALL refuse_cycle(back) INSERT (a)-[:KNOWS]->(b)` |
-| `CREATE`, as in Cypher | no | `CREATE (n:Person {name: 'Di'})` |
+| `CREATE`, without the word [`CYPHER`](cypher.md) | no | `CREATE (n:Person {name: 'Di'})` |
 
 ## Definitions and sessions
 
@@ -167,6 +167,7 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | `SESSION SET` | no | `SESSION SET TIME ZONE 'UTC'` |
 | `START TRANSACTION` and `COMMIT` around one text | yes | `START TRANSACTION READ ONLY MATCH (n) RETURN n COMMIT` |
 | `CREATE VECTOR INDEX` and `DROP VECTOR INDEX` (not in the standard) | yes | `CREATE VECTOR INDEX said FOR (p:Person) ON (p.says) WITH [p.age]` `DROP VECTOR INDEX likes` |
+| `text_snippet` and `text_highlights`, which show where a text has some words (not in the standard) | yes | `MATCH (p:Person) RETURN text_snippet(p.says, '"red boat" sale', 80), text_highlights(p.says, 'boat')` |
 | `SEARCH` by a vector index (not in the standard) | yes | `MATCH (p:Person) SEARCH p IN (VECTOR INDEX likes FOR [1, 0.5] WHERE p.age < $age LIMIT 10) SCORE AS s RETURN p, s` |
 | `SEARCH` with `TEXT INDEX` or `RERANK` | yes | `MATCH (p:Person) SEARCH p IN (VECTOR INDEX likes FOR [1, 0.5], TEXT INDEX bio FOR 'chess' WEIGHT 0.3 FUSE BY RANK LIMIT 10) SCORE AS s RETURN p, s` `MATCH (p:Person) SEARCH p IN (VECTOR INDEX likes FOR [1, 0.5] LIMIT 10) RERANK FOR 'chess' ON p.bio SCORE AS s RETURN p, s` |
 | `SEARCH` with `EXPAND TO` | yes | `MATCH (p:Person) SEARCH p IN (VECTOR INDEX likes FOR [1, 0.5] LIMIT 10) EXPAND TO (q:Person) LIMIT 5 SCORE AS s RETURN q, s` |

@@ -110,7 +110,7 @@ The Oleaph platform is Oleaph DB and the services on it, which keep their state 
 - Packages: the clients are not on npm or PyPI, and there are no binaries to download.
 - Streams for Redis clients.
   What works is listed for [SQL](docs/support/sql.md), [GQL](docs/support/gql.md),
-  [Redis](docs/support/redis.md) and [S3](docs/support/s3.md).
+  [Cypher](docs/support/cypher.md), [Redis](docs/support/redis.md) and [S3](docs/support/s3.md).
 - Independent operators for `bft`, and an audit.
 
 ## Documentation

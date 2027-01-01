@@ -213,7 +213,8 @@ impl Outline {
             Ends::new(ends.from(), edge.label(), ends.to())
         });
         let there = known.facts().between(graph, &between.collect()).await?;
-        let there: BTreeSet<_> = there.into_values().flatten().collect();
+        let (there, _lease) = there.all();
+        let there: BTreeSet<_> = there.collect();
         if !edges.is_subset(&there) {
             return Err(Fault::Gone.into());
         }

@@ -338,6 +338,27 @@ fn a_strict_table_has_nothing_but_its_columns() {
     assert_eq!(asked.sql("SELECT colour FROM painted"), [[text("red")]]);
 }
 
+#[test]
+fn a_label_with_defaults_is_not_set_along_with_a_map_that_is_computed() {
+    let mut asked = Asked::default();
+    asked.does(PERSON);
+    asked.writes("INSERT (:one {no: 1, name: 'Ann'}), (:other {no: 2, name: 'Bob'})");
+    let both = "CYPHER MATCH (n:one), (m:other) SET n:person, ";
+    asked.gql_fails(
+        &format!("{both}n += properties(m)"),
+        "columns that have a default, and of a map",
+    );
+    asked.writes(&format!("{both}m += properties(n)"));
+    let rows = "MATCH (n) RETURN n.no, n.name, n.age ORDER BY n.age";
+    let ann = |age| vec![Value::Int32(1), text("Ann"), age];
+    let rows = asked.gql(rows);
+    assert!(rows.contains(&ann(Value::Int16(18))), "{rows:?}");
+    assert_eq!(rows.len(), 2);
+    // No column of this one has a default.
+    asked.writes("CYPHER MATCH (n:one), (m:other) SET m:plain, m += properties(n)");
+    assert_eq!(asked.gql("MATCH (n:plain) RETURN n.name"), [[text("Ann")]]);
+}
+
 /// The one whole number in each row that `text` in GQL comes to.
 fn numbers(asked: &Asked, text: &str) -> Vec<i64> {
     let rows = asked.gql(text);

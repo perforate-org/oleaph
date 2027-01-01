@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use futures_util::future::{try_join, try_join_all};
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
+use leaph_gql::ast::PropertyMapWrite;
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{Ends, GlobalVertexId};
 
@@ -38,7 +39,9 @@ use super::facts::deeds::{Asked, Deed};
 use super::fault::Fault;
 use super::graph::Graph;
 use super::{Broken, group};
+use crate::catalog::Catalog;
 use crate::catalog::index::entry::Seen;
+use crate::catalog::name::Name;
 use crate::catalog::numbers::Form;
 use crate::catalog::table::Orphan;
 use crate::catalog::table::preset::Mint;
@@ -550,7 +553,7 @@ impl Doomed {
         )
         .await?;
         known.facts_mut().learn(read)?;
-        let of = |vertex| beside.get(vertex).into_iter().flatten().copied();
+        let of = |vertex| beside.get(vertex).iter().copied();
         edges.extend(detached.iter().flat_map(of));
         let goes_too = |edge: &Edge| known.facts().orphans(edge.label()) == Orphan::Goes;
         edges.extend(bare.iter().flat_map(of).filter(goes_too));
@@ -733,9 +736,13 @@ impl Rewriting {
                 }
             }
             Rewrite::Properties(all) => {
-                let whole = assigned(sight, all, row)?;
-                if self.whole.get_or_insert_with(|| whole.clone()) != &whole {
-                    return Err(Fault::Clash);
+                self.replace(assigned(sight, all, row)?)?;
+            }
+            Rewrite::Map(write, map, by) => {
+                let fields = by_property(sight, (map, by), row)?;
+                match write {
+                    PropertyMapWrite::Replace => self.replace(fields)?,
+                    PropertyMapWrite::Merge => self.merge(fields)?,
                 }
             }
             Rewrite::Label(label) | Rewrite::Enlist(label) => {
@@ -746,6 +753,21 @@ impl Rewriting {
             }
         }
         Ok(())
+    }
+
+    /// Has `whole` be all of the properties.
+    fn replace(&mut self, whole: Assigned) -> Result<(), Fault> {
+        if self.whole.as_ref().is_some_and(|other| *other != whole) {
+            return Err(Fault::Clash);
+        }
+        self.whole = Some(whole);
+        Ok(())
+    }
+
+    /// Has `some` be among the properties.
+    fn merge(&mut self, some: Assigned) -> Result<(), Fault> {
+        let mut some = some.into_iter();
+        some.try_for_each(|(property, value)| assign(&mut self.properties, property, value))
     }
 
     /// What `owner` is to be; `None` when a trigger leaves it as it is.
@@ -922,6 +944,24 @@ fn assigned(
     Ok(all)
 }
 
+/// What `map` has for `row`, by the properties that go by its names in `by`.
+fn by_property(
+    sight: &Sight<'_>,
+    (map, by): (&Expr, &Catalog),
+    row: &Row,
+) -> Result<Assigned, Fault> {
+    let Value::Record(fields) = sight.eval(map, row)? else {
+        return Err(Fault::NoProperties);
+    };
+    let mut all = Assigned::new();
+    for (name, value) in fields {
+        let known = Name::new(&name).ok().and_then(|name| by.property(&name));
+        let property = known.ok_or(Fault::Unheard(name))?;
+        assign(&mut all, property, kept_for(sight, &value)?)?;
+    }
+    Ok(all)
+}
+
 /// Has `property` be `value`, unless it is to be something else already.
 fn assign(all: &mut Assigned, property: PropertyId, value: Option<Vec<u8>>) -> Result<(), Fault> {
     match all.entry(property) {
@@ -937,7 +977,12 @@ fn assign(all: &mut Assigned, property: PropertyId, value: Option<Vec<u8>>) -> R
 /// The bytes that keep what `value` comes to for `row`, as [`kept`] says, if there
 /// is room for them.
 fn wanted(sight: &Sight<'_>, value: &Expr, row: &Row) -> Result<Option<Vec<u8>>, Fault> {
-    let bytes = kept(&sight.eval(value, row)?)?;
+    kept_for(sight, &sight.eval(value, row)?)
+}
+
+/// The bytes that keep `value`, if there is room for them.
+fn kept_for(sight: &Sight<'_>, value: &Value) -> Result<Option<Vec<u8>>, Fault> {
+    let bytes = kept(value)?;
     // They lie here, and in the record that is made of them.
     sight.making(bytes.as_ref().map_or(0, Vec::len).saturating_mul(2))?;
     Ok(bytes)

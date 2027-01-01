@@ -23,6 +23,7 @@ use super::{Left, Op, ran};
 use crate::across::Deadline;
 use crate::command::body::Access;
 use crate::command::outcall::Outcall;
+use crate::command::outcall::awaited::{UNSENT, Wanted};
 use crate::command::txn::{KeyRange, KvOp, WriteBatch};
 use crate::outcome::{Abort, Answer, Failure};
 use crate::span::Window;
@@ -31,9 +32,16 @@ use crate::span::Window;
 type Values = Vec<Option<Vec<u8>>>;
 
 /// What a session leaves: what it wrote, what else it asked for, what it did
-/// beside the graph, why it cannot go on, if it cannot, and what its program
-/// printed.
-type Ended = (WriteBatch, Asked, Beside, Option<Abort>, Lines);
+/// beside the graph, why it cannot go on, if it cannot, what its program
+/// printed, and the requests whose answers it awaits.
+type Ended = (
+    WriteBatch,
+    Asked,
+    Beside,
+    Option<Abort>,
+    Lines,
+    Option<Wanted>,
+);
 
 /// Operations run at one moment on the keys a [`Holding`] holds.
 ///
@@ -56,6 +64,8 @@ pub struct Session<'held, H: ?Sized> {
     worked: &'held Worked,
     /// The toll before each result that the call works out now.
     tolls: Vec<u64>,
+    /// The requests whose answers it awaits, if it stopped for some.
+    wanted: Option<Wanted>,
 }
 
 impl<H: ?Sized> std::fmt::Debug for Session<'_, H> {
@@ -81,6 +91,7 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
             index: &Searched::NONE,
             worked: &Worked::NOWHERE,
             tolls: Vec::new(),
+            wanted: None,
         }
     }
 
@@ -546,6 +557,13 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         self.printed = printed;
     }
 
+    /// Stops for the answers to `wanted`: the call comes to nothing now, and is
+    /// made again with them. This is why it fails where nobody sends them.
+    pub fn want(&mut self, wanted: Wanted) -> Vec<u8> {
+        self.wanted = Some(wanted);
+        UNSENT.to_vec()
+    }
+
     /// The fuel the session burned so far: what the interpreter that runs it
     /// did, and its [`toll`](Session::toll).
     #[must_use]
@@ -559,6 +577,7 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
     pub(crate) fn into_parts(self) -> Ended {
         let stopped = self.graph.and_then(Bounded::into_stopped);
         let batch = self.keys.into_batch();
-        (batch, self.asked, self.beside, stopped, self.printed)
+        let (asked, printed) = (self.asked, self.printed);
+        (batch, asked, self.beside, stopped, printed, self.wanted)
     }
 }

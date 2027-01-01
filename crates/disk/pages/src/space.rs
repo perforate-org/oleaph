@@ -83,6 +83,8 @@ impl Frozen {
 enum Standing {
     /// It is: it takes its checkpoints there.
     Own,
+    /// It is, and is being [filled](Pages::fill).
+    Filling,
     /// It is a copy, and takes none.
     Copy,
 }
@@ -219,6 +221,22 @@ impl Pages {
             frozen: Frozen::default(),
             delta: Delta::default(),
             cache: Cache::new(DEFAULT_PAGES),
+        })
+    }
+
+    /// Opens the space in `dir`, as [`Pages::open`] does, to be filled: most
+    /// pages are written once, with few of those before them written again.
+    /// Folding what it holds into a new base time and again as it grows would
+    /// write each page several times. So its overlays pile up, squashed only
+    /// where they would be too many, until whoever opens it next folds them.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Pages::open`].
+    pub fn fill(dir: &Path) -> Result<Self, PagesError> {
+        Ok(Self {
+            standing: Standing::Filling,
+            ..Self::open(dir)?
         })
     }
 
@@ -581,20 +599,10 @@ impl Pages {
     /// into one overlay, so that there are few of them and each page is
     /// rewritten a few times. `None` while none is due, in a copy, in a fork
     /// before its first checkpoint, whose files no list names yet, or
-    /// while the newest checkpoint is staged.
+    /// while the newest checkpoint is staged. While it is being
+    /// [filled](Self::fill), only many overlays are merged, into one.
     pub fn merging(&mut self) -> Option<Merging> {
-        let staged = self.files.prior.is_some();
-        if self.standing == Standing::Copy || self.seq() == 0 || staged {
-            return None;
-        }
-        let base = self.files.base.as_ref();
-        let base = base.map_or(0, |base| base.file.count());
-        let overlays = &self.files.overlays;
-        let sizes: Vec<u64> = overlays
-            .iter()
-            .map(|overlay| overlay.file.count())
-            .collect();
-        let (into, from) = match merge::plan(base, &sizes)? {
+        let (into, from) = match self.due()? {
             Plan::Fold => (Into::Base(self.files.base.clone()), 0),
             Plan::Squash(from) => (Into::Overlay, from),
         };
@@ -602,6 +610,23 @@ impl Pages {
         let merged = self.files.overlays.get(from..).unwrap_or_default();
         let place = (self.dir.clone(), number);
         Some(Merging::new(place, into, merged.to_vec()))
+    }
+
+    /// What is to be merged now.
+    fn due(&self) -> Option<Plan> {
+        if self.seq() == 0 || self.files.prior.is_some() {
+            return None;
+        }
+        let overlays = self.files.overlays.iter();
+        let sizes: Vec<u64> = overlays.map(|overlay| overlay.file.count()).collect();
+        match self.standing {
+            Standing::Copy => None,
+            Standing::Filling => merge::plan_filling(&sizes),
+            Standing::Own => {
+                let base = self.files.base.as_ref();
+                merge::plan(base.map_or(0, |base| base.file.count()), &sizes)
+            }
+        }
     }
 
     /// The list that puts what `merged` wrote in the place of the files it

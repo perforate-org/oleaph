@@ -25,7 +25,7 @@ use futures_util::future::BoxFuture;
 use leaph_gql::Value;
 use leaph_gql::ast::SetOp;
 use leaph_gql_planner::plan::PathEnds;
-use oleaph_graph::GlobalVertexId;
+use oleaph_graph::{GlobalVertexId, Refusal};
 
 use self::branch::Marked;
 use self::eval::Sight;
@@ -82,7 +82,7 @@ pub enum Broken<E> {
     Unread(E),
     /// Why the graph read nothing of a vertex.
     #[error("the graph refused: {0}")]
-    Graph(#[from] oleaph_graph::Refusal),
+    Graph(#[source] Refusal),
     /// What something was computed of does not have it.
     #[error(transparent)]
     Fault(#[from] Fault),
@@ -107,6 +107,17 @@ pub enum Broken<E> {
     /// It has others told of something where nobody can listen.
     #[error("nobody can be notified from here")]
     Unheard,
+}
+
+impl<E> From<Refusal> for Broken<E> {
+    fn from(refusal: Refusal) -> Self {
+        if refusal == Refusal::TooMuch {
+            // More than is read at once is more than there is room for.
+            Self::Fault(Fault::Crowded)
+        } else {
+            Self::Graph(refusal)
+        }
+    }
 }
 
 impl<E> From<Full> for Broken<E> {

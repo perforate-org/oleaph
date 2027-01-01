@@ -33,6 +33,10 @@ const EDGES: [(usize, &str, usize); 8] = [
 
 /// Queries, and their rows in the order of the text they come to.
 const ANSWERS: &[(&str, &str)] = &[
+    (
+        "MATCH (n:Person) LET k = n.age + 1 RETURN * NEXT FILTER k > 30 RETURN n.name, k",
+        "Ada, 32; Cyd, 41",
+    ),
     // It is asked for nothing.
     ("MATCH (n:Person) FINISH", ""),
     // What to begin with.
@@ -780,6 +784,36 @@ const VALUES: &[(&str, &str)] = &[
           + (CAST('2020-02-29' AS DATE) - CAST('2020-02-28' AS DATE)) AS STRING)",
         "2020-03-02",
     ),
+    ("DATE '2026-01-02' < DATE('2026-01-03')", "true"),
+    ("CAST(DATE '2026-01-02' AS STRING)", "2026-01-02"),
+    (
+        "CAST(DATE({year: 2026, month: 1 + 1}) AS STRING)",
+        "2026-02-01",
+    ),
+    ("CAST(DATE(NULL) AS STRING)", "NULL"),
+    ("CAST(LOCAL_TIME('12:30') AS STRING)", "12:30:00"),
+    (
+        "CAST(ZONED_DATETIME('2026-01-02T03:04:05+09:00') AS STRING)",
+        "2026-01-02T03:04:05+09:00",
+    ),
+    (
+        "CAST(DATE '2026-01-31' + DURATION 'P1M' AS STRING)",
+        "2026-02-28",
+    ),
+    ("DURATION({days: 1, hours: 2}) = DURATION 'P1DT2H'", "true"),
+    (
+        "DURATION_BETWEEN(DATE '2026-12-01', DATE '2026-12-28') = DURATION 'P27D'",
+        "true",
+    ),
+    (
+        "DURATION_BETWEEN(DATE '2026-12-28', DATE '2026-12-01') = DURATION 'P-27D'",
+        "true",
+    ),
+    (
+        "DURATION_BETWEEN(DATE '2024-02-29', DATE '2026-03-01') YEAR TO MONTH = DURATION 'P2Y'",
+        "true",
+    ),
+    ("DURATION_BETWEEN(DATE '2026-12-28', NULL)", "NULL"),
     ("sqrt(CAST(9 AS FLOAT64))", "3"),
     ("exp(CAST(0 AS FLOAT64))", "1"),
     ("ln(CAST(1 AS FLOAT64))", "0"),
@@ -857,6 +891,15 @@ const ORDERED: &[(&str, &str)] = &[
 const FAILING: &[(&str, &str)] = &[
     ("RETURN TRIM([1], 2)", "invalid operand"),
     ("RETURN 'a'[0]", "invalid operand"),
+    // In Cypher it is a property.
+    (
+        "MATCH (a:Admin) LET name = 'name' RETURN a[name]",
+        "invalid operand",
+    ),
+    (
+        "CYPHER RETURN properties(1)",
+        "only a node or a record has properties",
+    ),
     (
         "MATCH (a:Admin)-[e:LIVES]->(c), (b:Person {name: 'Dan'}) RETURN PATH[b, e, c]",
         "invalid operand",
@@ -927,6 +970,162 @@ const REFUSED: &[(&str, &str)] = &[
     (
         "CALL something(1) YIELD x RETURN x",
         "a call of a procedure",
+    ),
+];
+
+/// Queries in Cypher, and their rows in the order of the text they come to.
+const CYPHER: &[(&str, &str)] = &[
+    (
+        "CYPHER MATCH (a:Person {name: 'Ada'})-->(b) RETURN b.name",
+        "Bob; Cyd; Rome",
+    ),
+    (
+        "CYPHER MATCH (a:Person {name: 'Ada'})--(b) RETURN b.name",
+        "Bob; Cyd; Cyd; Rome",
+    ),
+    (
+        "CYPHER MATCH (a:Person)-[:KNOWS|:LIVES]->(b:City) RETURN a.name, b.name",
+        "Ada, Rome; Bob, Rome; Cyd, Oslo",
+    ),
+    (
+        "CYPHER MATCH (a {name: 'Ada'})-[:KNOWS*2]->(b) RETURN b.name",
+        "Ada; Cyd; Dan",
+    ),
+    (
+        "CYPHER MATCH (a {name: 'Ada'})-[r:KNOWS*1..2]->(b {name: 'Cyd'}) RETURN size(r)",
+        "1; 2",
+    ),
+    (
+        "CYPHER MATCH p = shortestPath((a {name: 'Bob'})-[:KNOWS*]->(b {name: 'Dan'})) RETURN length(p), [n IN nodes(p) | n.name]",
+        "2, [Bob Cyd Dan]",
+    ),
+    (
+        "CYPHER MATCH p = (a {name: 'Ada'})-[:KNOWS]->({name: 'Cyd'}) RETURN [r IN relationships(p) | type(r)]",
+        "[KNOWS]",
+    ),
+    (
+        "CYPHER MATCH (a {name: 'Ada'})-[:LIVES]->(c)<-[:LIVES]-(b) RETURN b.name",
+        "Bob",
+    ),
+    (
+        "CYPHER MATCH (a)-[r:LIVES]->(c) MATCH (x)-[r]->(y) RETURN count(*)",
+        "3",
+    ),
+    (
+        "CYPHER MATCH (n:Person) WHERE (n)-[:LIVES]->() RETURN n.name",
+        "Ada; Bob; Cyd",
+    ),
+    (
+        "CYPHER MATCH (n:Person) WHERE NOT (n)-[:KNOWS]->(:Person) RETURN n.name",
+        "Dan",
+    ),
+    (
+        "CYPHER MATCH (n:Person) RETURN n.name, size([(n)-[:KNOWS]->(m) | m.name])",
+        "Ada, 2; Bob, 1; Cyd, 2; Dan, 0",
+    ),
+    (
+        "CYPHER MATCH (n:Person) WITH n.name AS name WHERE n.age > 30 RETURN name",
+        "Ada; Cyd",
+    ),
+    (
+        "CYPHER MATCH (n:Person) WITH *, n.age + 1 AS next WHERE next > 30 RETURN n.name, next",
+        "Ada, 32; Cyd, 41",
+    ),
+    (
+        "CYPHER MATCH (n:Person)-[:KNOWS]->(m) WITH n, count(m) AS c WHERE c > 1 MATCH (n)-[:LIVES]->(t) RETURN n.name, t.name, c",
+        "Ada, Rome, 2; Cyd, Oslo, 2",
+    ),
+    (
+        "CYPHER UNWIND [3, 1, 2] AS x WITH x ORDER BY x SKIP 1 LIMIT 1 RETURN x",
+        "2",
+    ),
+    (
+        "CYPHER MATCH (n:City) WITH n.name AS name RETURN name UNION MATCH (n:Admin) WITH n.name AS name RETURN name",
+        "Ada; Oslo; Rome",
+    ),
+    (
+        "CYPHER MATCH (n:Person) WITH collect(n.age) AS ages RETURN size(ages), ages[0] IN ages",
+        "3, true",
+    ),
+    (
+        "CYPHER MATCH (n:Admin) RETURN labels(n), keys(n), properties(n).name, n['na' + 'me']",
+        "[Person Admin], [name age], Ada, Ada",
+    ),
+    (
+        "CYPHER MATCH (a {name: 'Bob'})-[r:KNOWS]->(b) RETURN type(r), startNode(r).name, endNode(r).name",
+        "KNOWS, Bob, Cyd",
+    ),
+    (
+        "CYPHER MATCH (n) WHERE n:Admin OR n:City RETURN n.name",
+        "Ada; Oslo; Rome",
+    ),
+    (
+        "CYPHER RETURN 7 / 2, 7 % 4, 2 ^ 3, -7 / 2",
+        "3, 3, Float64(8), -3",
+    ),
+    (
+        "CYPHER RETURN 1 < 2 < 3, 1 < 3 < 2, 1 = '1', 1 < 'a'",
+        "true, false, false, -",
+    ),
+    (
+        "CYPHER RETURN [1] + [2] + 3, 'a' + 1, [1, NULL] = [1, 2]",
+        "[1 2 3], a1, -",
+    ),
+    (
+        "CYPHER RETURN 2 IN [1, NULL], 1 IN [1, NULL], 1 IN []",
+        "-, true, false",
+    ),
+    (
+        "CYPHER RETURN toInteger('12'), toInteger('x'), toString(3), toBoolean('true'), sign(-3)",
+        "12, -, 3, true, -1",
+    ),
+    (
+        "CYPHER RETURN [x IN range(1, 4) WHERE x % 2 = 0 | x * x], reduce(s = 0, x IN [1, 2, 3] | s + x)",
+        "[4 16], 6",
+    ),
+    (
+        "CYPHER RETURN all(x IN [1, 2] WHERE x > 0), any(x IN [] WHERE x > 0), none(x IN [1] WHERE x > 1), single(x IN [1, 1] WHERE x = 1)",
+        "true, false, true, false",
+    ),
+    (
+        "CYPHER RETURN head([1, 2]), last([1, 2]), tail([1, 2]), [1, 2, 3][1..], [1, 2, 3][-1]",
+        "1, 2, [2], [2 3], 3",
+    ),
+    (
+        "CYPHER RETURN {a: 1, b: {c: 2}}.b.c, {a: 1}['a'], keys({a: 1})",
+        "2, 1, [a]",
+    ),
+    (
+        "CYPHER RETURN CASE 2 WHEN 1 THEN 'a' ELSE 'b' END, coalesce(NULL, 1)",
+        "b, 1",
+    ),
+    (
+        "CYPHER MATCH (n:Person) WHERE n.name =~ '(?i)a.*|B' OR n.name =~ 'C' + 'y.' RETURN n.name",
+        "Ada; Cyd",
+    ),
+    (
+        "CYPHER RETURN 'ab' =~ 'a', 'a\\nb' =~ 'a.b', 'a\\nb' =~ '(?s)a.b', null =~ 'a'",
+        "false, false, true, -",
+    ),
+    (
+        "CYPHER WITH 1 AS second, 2 AS path RETURN second + path",
+        "3",
+    ),
+    (
+        "CYPHER WITH date('2026-02-28') AS d RETURN toString(d + duration('P1D')), d.year, d.week, d.dayOfWeek",
+        "2026-03-01, 2026, 9, 6",
+    ),
+    (
+        "CYPHER RETURN toString(date.truncate('month', date('2026-02-28'))), duration.inDays(date('2026-02-01'), date('2026-02-28')).days",
+        "2026-02-01, 27",
+    ),
+    (
+        "CYPHER RETURN toString(duration({hours: 25})), toString(datetime('2026-01-02T03:04+09:00')), localtime('12:30').minute",
+        "P1DT1H, 2026-01-02T03:04:00+09:00, 30",
+    ),
+    (
+        "CYPHER UNWIND [1, 'Ada'] AS x MATCH (n:Person) WHERE n.name = x RETURN n.name",
+        "Ada",
     ),
 ];
 
@@ -1018,7 +1217,7 @@ fn check(ask: Ask) {
         ("nothing".to_owned(), Value::Null),
     ]);
     let mut wrong = Vec::new();
-    let sorted = ANSWERS.iter().map(|asked| (asked, true));
+    let sorted = ANSWERS.iter().chain(CYPHER).map(|asked| (asked, true));
     for ((text, wanted), is_sorted) in sorted.chain(ORDERED.iter().map(|asked| (asked, false))) {
         let answer = match ask(&held, text, &parameters) {
             Ok(answer) => answer,
@@ -1326,6 +1525,11 @@ fn the_time_and_the_user_are_given() {
         ("CURRENT_DATE", "2026-01-02"),
         ("CURRENT_TIME", "23:30:00.5+02:00"),
         ("LOCAL_TIME", "23:30:00.5"),
+        ("DATE()", "2026-01-02"),
+        ("LOCAL_TIME()", "23:30:00.5"),
+        ("ZONED_TIME()", "23:30:00.5+02:00"),
+        ("LOCAL_DATETIME()", "2026-01-02T23:30:00.5"),
+        ("ZONED_DATETIME()", "2026-01-02T23:30:00.5+02:00"),
         ("SESSION_USER", "ann"),
     ] {
         let answer = held
@@ -1333,9 +1537,13 @@ fn the_time_and_the_user_are_given() {
             .unwrap();
         assert_eq!(answer.rows()[0][0].to_string(), said, "{asked}");
     }
+    let month = held.gql("CYPHER RETURN date.truncate('month') AS value", &given);
+    assert_eq!(month.unwrap().rows()[0][0].to_string(), "2026-01-01");
     for (text, asks) in [
+        ("CYPHER RETURN date.truncate('month') AS a", true),
         ("RETURN current_Date AS a", true),
         ("RETURN 1 AS now", false),
+        ("RETURN DATE() AS a", true),
         ("SELECT now()", true),
         ("SELECT clock_timestamp()", true),
         ("RETURN 1 AS a", false),

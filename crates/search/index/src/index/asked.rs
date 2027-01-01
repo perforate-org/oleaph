@@ -7,6 +7,9 @@
 //! words few edits away. A CJK character by itself asks for the pairs it
 //! starts, as text is indexed by pairs.
 //!
+//! Words in quotes ask for a [`Phrase`], whose terms are as they are written. Its
+//! documents have all of them: here they only tell which are better.
+//!
 //! The words asked for as one share its weight by how many documents have
 //! each, and none weighs more than the commonest of them: a rare misspelling
 //! in a document must not outweigh the word that was meant.
@@ -24,11 +27,10 @@ use std::num::NonZeroU16;
 use concorde_segment::{
     CorruptSegment, Edits, Expansions, Fuzzy, Matched, Term, View, Word, terms_matching,
 };
+use oleaph_terms::{Common, Phrase, Quoted, Unit, Words, stem, units};
 
 use super::part::{STEMS, SURFACES};
 use super::stored::Section;
-use crate::analyze::{Unit, stem, units};
-use crate::words::{Common, Words};
 
 /// What a term that counts whole counts.
 const WHOLE: u32 = 1 << 20;
@@ -67,6 +69,8 @@ pub(super) struct Asked {
     words: usize,
     /// The words that are a CJK character by itself, by their number.
     lone: BTreeMap<usize, char>,
+    /// Those that are a phrase, by their number.
+    phrases: BTreeMap<usize, Phrase>,
 }
 
 /// A term and what it counts.
@@ -86,8 +90,10 @@ type Guess = (String, u64);
 
 impl Asked {
     /// What `query` asks of the documents in `views`.
-    pub(super) fn of(query: &str, views: &[View<'_, Section>]) -> Result<Self, CorruptSegment> {
+    pub(super) fn of(query: &Quoted, views: &[View<'_, Section>]) -> Result<Self, CorruptSegment> {
         let mut asked = Self::default();
+        asked.just_so(query.phrases());
+        let query = query.rest();
         let mut units = units(query).into_iter().peekable();
         let mut corrected = 0;
         while let Some(unit) = units.next() {
@@ -104,9 +110,7 @@ impl Asked {
                 }
             };
             let own = stem(&word);
-            let exact = Word::Exact(own.as_bytes());
-            let has = terms_matching(views, STEMS, exact, Expansions::default())?;
-            let df = has.first().map_or(0, Matched::df);
+            let df = having_of(views, &own)?;
             // A space ends the last word.
             let completed = if units.peek().is_none() && !query.ends_with(char::is_whitespace) {
                 completions(views, &word, &own)?
@@ -129,11 +133,12 @@ impl Asked {
     /// What `words` ask of the documents in `views`, each as it is written:
     /// they are all typed, and none is mistyped.
     pub(super) fn exactly(
-        words: &str,
+        words: &Quoted,
         views: &[View<'_, Section>],
     ) -> Result<Self, CorruptSegment> {
         let mut asked = Self::default();
-        for unit in units(words) {
+        asked.just_so(words.phrases());
+        for unit in units(words.rest()) {
             asked.words = asked.words.saturating_add(1);
             match unit {
                 Unit::Word(word) => asked.whole(stem(&word)),
@@ -174,16 +179,34 @@ impl Asked {
             let having = pairs.next().map_or(0, |pair| pair.common);
             words.add_lone(one, word, Common::new(having, of));
         }
+        for (&word, phrase) in &self.phrases {
+            // No more have it than have the rarest of its words.
+            let mut having = of;
+            for stem in phrase.stems() {
+                having = having.min(having_of(views, stem)?);
+            }
+            words.add_phrase(phrase.clone(), word, Common::new(having, of));
+        }
         // The pairs that a character by itself asks for are more than it.
-        let whole = |wanted: &&Wanted| !self.lone.contains_key(&wanted.word);
+        let whole = |wanted: &&Wanted| {
+            !self.lone.contains_key(&wanted.word) && !self.phrases.contains_key(&wanted.word)
+        };
         for wanted in self.terms.iter().filter(whole) {
-            let stem = Word::Exact(wanted.stem.as_bytes());
-            let has = terms_matching(views, STEMS, stem, Expansions::default())?;
-            let df = has.first().map_or(0, Matched::df);
-            let having = df.max(wanted.common);
+            let having = having_of(views, &wanted.stem)?.max(wanted.common);
             words.add_stem(wanted.stem.clone(), wanted.word, Common::new(having, of));
         }
         Ok(words)
+    }
+
+    /// Asks for `phrases`, each as if it were a word.
+    fn just_so(&mut self, phrases: &[Phrase]) {
+        for phrase in phrases {
+            self.words = self.words.saturating_add(1);
+            for stem in phrase.stems() {
+                self.whole(stem.clone());
+            }
+            let _new = self.phrases.insert(self.words, phrase.clone());
+        }
     }
 
     /// Asks for the pairs that `one`, a character by itself, starts.
@@ -224,6 +247,13 @@ impl Asked {
         }
         self.terms.append(&mut asked);
     }
+}
+
+/// How many documents of `views` have `stem`.
+fn having_of(views: &[View<'_, Section>], stem: &str) -> Result<u64, CorruptSegment> {
+    let stem = Word::Exact(stem.as_bytes());
+    let has = terms_matching(views, STEMS, stem, Expansions::default())?;
+    Ok(has.first().map_or(0, Matched::df))
 }
 
 /// The word `matched`, by what `stem` makes of it.
@@ -325,7 +355,7 @@ fn portion(counts: u32, part: u64, whole: u64) -> u32 {
 mod tests {
     use blake3::Hash;
 
-    use super::{Asked, COMPLETED, CORRECTED, WHOLE, portion};
+    use super::{Asked, COMPLETED, CORRECTED, Quoted, WHOLE, portion};
     use crate::facts::Facts;
     use crate::index::held::Held;
     use crate::index::part::{Cut, Part};
@@ -348,7 +378,7 @@ mod tests {
     /// each stem, what it counts and as how common.
     fn asked(texts: &[(u16, &str)], query: &str) -> Vec<(String, u32, u64)> {
         let held = held(texts);
-        let asked = Asked::of(query, &[held.documents_among(None)]).unwrap();
+        let asked = Asked::of(&Quoted::of(query), &[held.documents_among(None)]).unwrap();
         asked
             .terms
             .into_iter()
@@ -466,7 +496,7 @@ mod tests {
         let texts = [(1, "teapot"), (40, "teapots"), (1, "team"), (2, "猫舌")];
         let exactly = |words| {
             let held = held(&texts);
-            let asked = Asked::exactly(words, &[held.documents_among(None)]).unwrap();
+            let asked = Asked::exactly(&Quoted::of(words), &[held.documents_among(None)]).unwrap();
             let terms = asked.terms.into_iter();
             let terms = terms.map(|wanted| (wanted.stem, wanted.counts, wanted.common));
             terms.collect::<Vec<_>>()
@@ -478,6 +508,16 @@ mod tests {
             [("猫舌".to_owned(), WHOLE, 2), whole("猫舌")]
         );
         assert_eq!(exactly("!"), []);
+    }
+
+    #[test]
+    fn words_in_quotes_ask_for_themselves_alone() {
+        let texts = [(1, "teapot"), (1, "teapots"), (11, "green tea")];
+        let phrase = asked(&texts, "taepot \"green tea\"");
+        let both = [whole("green"), whole("tea")];
+        assert_eq!(phrase[..2], both);
+        assert_eq!(phrase.len(), 4, "and what taepot was meant to be");
+        assert_eq!(asked(&texts, "\"green tea\""), both, "tea starts teapot");
     }
 
     #[test]

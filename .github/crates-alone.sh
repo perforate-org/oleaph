@@ -15,7 +15,7 @@ parts="${1#*/}"
 shift
 
 if [ "$#" -gt 0 ]; then
-  names="$(.github/mutated-crates.sh "$@")"
+  names="$(.github/mutated-crates.sh "$@" | cut -f 1)"
 else
   names="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name')"
 fi

@@ -2,7 +2,7 @@
 
 import { sha224 } from "@noble/hashes/sha2.js";
 
-import { type Bytes, concat, hex, prefixed, utf8 } from "./bytes.ts";
+import { type Bytes, concat, hex, prefixed, unhex, utf8 } from "./bytes.ts";
 
 /** What each algorithm is called by, and how its keys lie. */
 const ALGORITHMS = {
@@ -30,9 +30,21 @@ export function tagged(algorithm: Algorithm, bytes: Uint8Array): Bytes {
   return concat(Uint8Array.of(ALGORITHMS[algorithm].id), prefixed(bytes));
 }
 
-/** The bytes that `text`, in hex, spells. */
-export function unhex(text: string): Bytes {
-  return Uint8Array.from(text.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
+/** `key` as an app takes it and keeps it. */
+export function encodeKey({ algorithm, bytes }: PublicKey): Bytes {
+  return tagged(algorithm, bytes);
+}
+
+/** The key that [`encodeKey`] encoded as `encoded`. */
+export function decodeKey(encoded: Bytes): PublicKey {
+  const named = (Object.keys(ALGORITHMS) as Algorithm[]).find((each) => {
+    const { id, length } = ALGORITHMS[each];
+    return encoded[0] === id && encoded.length === length + 5;
+  });
+  if (named === undefined) {
+    throw new TypeError("a public key of no algorithm known here");
+  }
+  return { algorithm: named, bytes: encoded.slice(5) };
 }
 
 /** `key` as a DER `SubjectPublicKeyInfo`. */
@@ -110,16 +122,32 @@ export function principalOfUser(id: string): string {
   return principalText(concat(sha224(concat(PROGRAMS, utf8(id))), Uint8Array.of(DERIVED)));
 }
 
-/** Whether `text` is that of a principal: it holds a checksum, and dashes where they belong. */
-export function isPrincipal(text: string): boolean {
-  const symbols = Array.from(text.replaceAll("-", ""), (symbol) => BASE32.indexOf(symbol));
-  if (symbols.length < 7 || symbols.includes(-1)) return false;
-  const bits = symbols.map((five) => five.toString(2).padStart(5, "0")).join("");
-  const bytes = Uint8Array.from(bits.match(/.{8}/g) ?? [], (byte) => Number.parseInt(byte, 2));
-  return principalText(bytes.slice(4)) === text;
+/** What a principal made of an app's name and the number it gave someone starts with. */
+const ISSUERS = utf8("\u000doleaph issuer");
+
+/** The text of the principal of whom the app `issuer` names gave the number `person`. */
+export function principalOfPerson(issuer: Bytes, person: Bytes): string {
+  return principalText(concat(sha224(concat(ISSUERS, issuer, person)), Uint8Array.of(DERIVED)));
 }
 
+/** Whether `text` is that of a principal: it holds a checksum, and dashes where they belong. */
+export function isPrincipal(text: string): boolean {
+  const symbols = text.replaceAll("-", "");
+  if (symbols.length < 7 || [...symbols].some((symbol) => !BASE32.includes(symbol))) return false;
+  return principalText(principalIn(text)) === text;
+}
+
+/** The text of the principal whose bytes are `principal`. */
 function principalText(principal: Bytes): string {
   const text = base32(concat(crc32(principal), principal));
   return (text.match(/.{1,5}/g) ?? []).join("-");
+}
+
+/** The bytes of the principal whose text is `text`. */
+export function principalIn(text: string): Bytes {
+  const symbols = Array.from(text.replaceAll("-", ""), (symbol) => BASE32.indexOf(symbol));
+  const bits = symbols.map((five) => five.toString(2).padStart(5, "0")).join("");
+  const bytes = bits.match(/.{8}/g) ?? [];
+  // A checksum comes first.
+  return Uint8Array.from(bytes, (byte) => Number.parseInt(byte, 2)).slice(4);
 }

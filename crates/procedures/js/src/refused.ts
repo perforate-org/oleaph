@@ -4,6 +4,7 @@
 
 import type { Fault } from "oleaph:db/objects@0.1.0";
 import type { Refusal as Unsearched } from "oleaph:db/search@0.1.0";
+import type { Fault as Ungiven } from "oleaph:db/words@0.1.0";
 
 /** Why the host refused a read or a write. */
 export type Refusal =
@@ -14,7 +15,8 @@ export type Refusal =
   | "misnamed"
   | "too-large"
   | Fault
-  | Unsearched;
+  | Unsearched
+  | Ungiven;
 
 /** A read or a write the host refused. */
 export class Refused extends Error {

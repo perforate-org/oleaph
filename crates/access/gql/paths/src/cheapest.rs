@@ -20,13 +20,15 @@ mod ranked;
 mod tree;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::convert::Infallible;
 use std::hash::Hash;
 
 pub use self::cost::Cost;
 use self::ordered::Ordered;
 use self::tree::Tree;
+use super::held::bytes_of;
 use super::parted::{Chosen, Once};
-use super::{Kept, Side, Taking};
+use super::{Held, Kept, Side, Taking};
 
 /// The edges that lead from each vertex, what each costs, and the vertices at their other ends.
 pub type Priced<V, E> = HashMap<V, Vec<(E, Cost, V)>>;
@@ -184,6 +186,8 @@ pub struct Cheapest<V, E> {
     trees: BTreeMap<Root<V>, Tree<V, E>>,
     /// The edges that are known, on each side.
     known: BTreeMap<Side, Priced<V, E>>,
+    /// How many edges these are, and what they take.
+    told: Held,
     open: BTreeSet<Pair<V>>,
     /// What the cheapest way of each costs that there is one of so far.
     best: BTreeMap<Pair<V>, Cost>,
@@ -215,6 +219,7 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Cheapest<V, E> {
             wanted,
             trees: trees.collect(),
             known: BTreeMap::new(),
+            told: Held::default(),
             open,
             best: BTreeMap::new(),
             around,
@@ -222,7 +227,7 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Cheapest<V, E> {
             reading: BTreeMap::new(),
             ordered: Ordered::new(wanted),
         };
-        search.settle();
+        let Ok(()) = search.settle(|_| Ok::<_, Infallible>(()));
         search
     }
 
@@ -242,21 +247,30 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Cheapest<V, E> {
         self.reading.is_empty()
     }
 
-    /// How many vertices and edges it holds, those in several trees as often.
+    /// How much it holds, what is in several trees as often.
     #[must_use]
-    pub fn held(&self) -> usize {
-        let places = self.trees.values().map(Tree::len);
-        let edges = self.known.values().flat_map(HashMap::values).map(Vec::len);
+    pub fn held(&self) -> Held {
+        let trees = self.trees.values().map(Tree::held);
+        let known = self.known.values();
+        let known = known.map(|known| bytes_of::<(V, Vec<(E, Cost, V)>)>(known.capacity()));
+        let known = known.map(|bytes| Held::new(0, bytes));
         let ways = self.ordered.iter().map(Ordered::held);
-        places
-            .chain(edges)
-            .chain(ways)
-            .fold(0, usize::saturating_add)
+        trees.chain(known).chain(ways).fold(self.told, Held::and)
     }
 
     /// Goes on with the edges that lead from each vertex that was wanted on each side, what each
-    /// costs, and the vertices at their other ends.
-    pub fn found(&mut self, begin: Priced<V, E>, end: Priced<V, E>) {
+    /// costs, and the vertices at their other ends. As it goes on it asks over and over whether
+    /// what it holds `fits`.
+    ///
+    /// # Errors
+    ///
+    /// What `fits` says. The search is of no use then.
+    pub fn found<F>(
+        &mut self,
+        begin: Priced<V, E>,
+        end: Priced<V, E>,
+        mut fits: impl FnMut(Held) -> Result<(), F>,
+    ) -> Result<(), F> {
         for (side, mut told) in [(Side::Begin, begin), (Side::End, end)] {
             let wanted = self.wanted(side).into_iter();
             let edges = wanted.map(|vertex| (vertex, told.remove(&vertex).unwrap_or_default()));
@@ -264,18 +278,26 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Cheapest<V, E> {
             if let Some(ordered) = &mut self.ordered {
                 ordered.add(side, &edges);
             }
+            let many = edges.values().map(Vec::len);
+            let room = edges.values().map(Vec::capacity);
+            let many = many.fold(0, usize::saturating_add);
+            let room = bytes_of::<(E, Cost, V)>(room.fold(0, usize::saturating_add));
+            self.told = self.told.and(Held::new(many, room));
             self.known.entry(side).or_default().extend(edges);
         }
+        fits(self.held())?;
         self.batch = self.batch.saturating_mul(MORE);
         // On as far as the edges that are known lead.
-        while self.read() == Went::On {
-            self.settle();
+        while self.read(&mut fits)? == Went::On {
+            self.settle(&mut fits)?;
         }
+        Ok(())
     }
 
     /// Goes on with those of the trees from which all edges are known that it needs next.
-    fn read(&mut self) -> Went {
+    fn read<F>(&mut self, mut fits: impl FnMut(Held) -> Result<(), F>) -> Result<Went, F> {
         let mut went = Went::Nowhere;
+        let mut held = self.held();
         for (root, vertices) in &self.reading {
             let Some(known) = self.known.get(&root.0) else {
                 continue;
@@ -283,16 +305,18 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Cheapest<V, E> {
             let tree = self.trees.get_mut(root);
             let is_known = vertices.iter().all(|vertex| known.contains_key(vertex));
             if let Some(tree) = tree.filter(|_| is_known) {
-                tree.read(vertices, known);
+                let others = held.without(tree.held());
+                tree.read(vertices, known, |tree| fits(others.and(tree)))?;
+                held = others.and(tree.held());
                 went = Went::On;
             }
         }
-        went
+        Ok(went)
     }
 
     /// Takes the cheapest ways that the trees meet for now, ends the searches that find none
     /// cheaper, and says which vertices are read next for the others.
-    fn settle(&mut self) {
+    fn settle<F>(&mut self, mut fits: impl FnMut(Held) -> Result<(), F>) -> Result<(), F> {
         for pair in &self.open {
             if let Some(cost) = self.meeting(pair) {
                 let best = self.best.entry(*pair).or_insert(cost);
@@ -302,9 +326,11 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Cheapest<V, E> {
         for tree in self.trees.values_mut() {
             tree.seen();
         }
+        let held = self.held();
         if let Some(ordered) = &mut self.ordered {
+            let others = held.without(ordered.held());
             let met = self.open.iter().filter(|pair| self.best.contains_key(pair));
-            ordered.look(met.map(ends));
+            ordered.look(met.map(ends), |ordered| fits(others.and(ordered)))?;
         }
         let enough: BTreeMap<_, _> = self
             .open
@@ -341,8 +367,9 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Cheapest<V, E> {
         });
         self.reading = reading.collect();
         if self.reading.is_empty() {
-            self.look_around();
+            self.look_around(fits)?;
         }
+        Ok(())
     }
 
     /// What is enough for the ways of `pair` to cost, as far as that is known.
@@ -354,14 +381,17 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Cheapest<V, E> {
 
     /// Looks for the ways in order to all that were come to from where searches begin that end
     /// anywhere, if they are wanted so. All edges around are known.
-    fn look_around(&mut self) {
+    fn look_around<F>(&mut self, mut fits: impl FnMut(Held) -> Result<(), F>) -> Result<(), F> {
+        let held = self.held();
         if let Some(ordered) = &mut self.ordered {
-            let trees = self.around.iter().map(|start| (start, ahead(*start)));
-            for (start, root) in trees {
-                let near = self.trees.get(&root).into_iter();
-                near.for_each(|near| ordered.look_around(*start, near));
+            let others = held.without(ordered.held());
+            let starts = self.around.iter();
+            let trees = starts.filter_map(|start| Some((*start, self.trees.get(&ahead(*start))?)));
+            for (start, near) in trees {
+                ordered.look_around(start, near, |ordered| fits(others.and(ordered)))?;
             }
         }
+        Ok(())
     }
 
     /// What the cheapest of the ways of `pair` costs by a vertex that either tree came to just

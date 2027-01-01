@@ -127,6 +127,14 @@ impl Role {
         }
     }
 
+    /// What it knows of the others, as the leader.
+    pub(crate) const fn peers(&self) -> Option<&Peers> {
+        match self {
+            Self::Leader { peers, .. } => Some(peers),
+            Self::Follower { .. } | Self::PreCandidate { .. } | Self::Candidate { .. } => None,
+        }
+    }
+
     pub(crate) const fn follower(leader: Option<NodeId>, wait: Wait) -> Self {
         Self::Follower {
             leader,
@@ -136,4 +144,14 @@ impl Role {
             stamp: None,
         }
     }
+}
+
+/// What a replica made of a message from a leader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Heard {
+    /// It follows the sender in the sender's term.
+    Followed,
+    /// The sender's term is over, or it is the sender's rival: it takes
+    /// nothing from it.
+    Stale,
 }

@@ -2,6 +2,7 @@
 
 use std::hash::Hash;
 
+use super::held::{Held, bytes_of};
 use super::reached::Reached;
 use super::{Kept, Lead};
 
@@ -44,7 +45,7 @@ impl<V: Copy + Ord + Hash, E: Copy> Tree<V, E> {
             let steps = lead.get(near).into_iter().flatten();
             steps.map(|(edge, far)| (*edge, *near, *far))
         });
-        let layer = self.reached.grow(kept, steps);
+        let layer = self.reached.grow(kept, steps, |_| true);
         self.layers.push(layer);
     }
 
@@ -53,9 +54,11 @@ impl<V: Copy + Ord + Hash, E: Copy> Tree<V, E> {
         self.reached.ways(vec![(Vec::new(), vertex)], most)
     }
 
-    /// How many vertices it has.
-    pub(super) fn len(&self) -> usize {
-        self.reached.len()
+    /// How much it holds.
+    pub(super) fn held(&self) -> Held {
+        let reached = self.reached.held();
+        // Each is in a layer as well.
+        reached.and(Held::new(0, bytes_of::<V>(reached.vertices())))
     }
 
     /// Whether it reaches `vertex`.

@@ -16,11 +16,16 @@
 //! [`MOST`] overlays the newest are squashed whatever their tiers.
 
 /// How many overlays of a tier are squashed into one of the next.
-const FANOUT: usize = 4;
+const FANOUT: u8 = 4;
 
 /// The most overlays there are before the newest are squashed whatever
 /// their tiers.
 const MOST: usize = 24;
+
+/// How many overlays of about one size are squashed into one while a space is
+/// being filled: up to 4 GiB of a snapshot, put in pages 64 MiB at a time, is
+/// written once, and 256 GiB twice.
+const FILLING_FANOUT: u8 = 64;
 
 /// What to merge next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,27 +49,38 @@ pub(crate) fn plan(base: u64, overlays: &[u64]) -> Option<Plan> {
     if total >= base >> 1 {
         return Some(Plan::Fold);
     }
-    let from = overlays.len().checked_sub(FANOUT)?;
-    let newest = overlays.get(from..)?;
-    let first = tier(*newest.first()?);
-    let tiered = newest.iter().all(|&pages| tier(pages) == first);
-    (tiered || overlays.len() > MOST).then_some(Plan::Squash(from))
+    tiered(overlays, FANOUT).or_else(|| {
+        let from = overlays.len().checked_sub(usize::from(FANOUT))?;
+        (overlays.len() > MOST).then_some(Plan::Squash(from))
+    })
 }
 
-/// The tier of an overlay of `pages` pages.
-const fn tier(pages: u64) -> u32 {
-    // FANOUT is 4: two bits a tier.
-    match pages.checked_ilog2() {
-        Some(log) => log >> 1,
-        None => 0,
-    }
+/// What to merge in a space that is being filled, given the pages of each
+/// overlay, `overlays`, oldest first.
+pub(crate) fn plan_filling(overlays: &[u64]) -> Option<Plan> {
+    tiered(overlays, FILLING_FANOUT)
+}
+
+/// The squash of the newest `fanout` overlays, if they are all of a tier.
+fn tiered(overlays: &[u64], fanout: u8) -> Option<Plan> {
+    let from = overlays.len().checked_sub(usize::from(fanout))?;
+    let newest = overlays.get(from..)?;
+    let first = tier(*newest.first()?, fanout);
+    let all = newest.iter().all(|&pages| tier(pages, fanout) == first);
+    all.then_some(Plan::Squash(from))
+}
+
+/// The tier of an overlay of `pages` pages, where `fanout` of one tier make one
+/// of the next.
+fn tier(pages: u64, fanout: u8) -> u32 {
+    pages.checked_ilog(u64::from(fanout)).unwrap_or(0)
 }
 
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
 
-    use super::{Plan, plan};
+    use super::{FANOUT, Plan, plan, plan_filling};
 
     /// The overlays after `plan` is carried out, with squashed ones as
     /// large as the sum of theirs, and the base after a fold as large as
@@ -120,10 +136,22 @@ mod tests {
             "too many, mixed"
         );
         assert_eq!(plan(1000, &mixed[2..]), None, "not too many, mixed");
-        assert_eq!(super::tier(0), 0, "an empty overlay");
-        assert_eq!(super::tier(3), 0, "below four");
-        assert_eq!(super::tier(4), 1, "four");
-        assert_eq!(super::tier(16), 2, "sixteen");
+        assert_eq!(super::tier(0, FANOUT), 0, "an empty overlay");
+        assert_eq!(super::tier(3, FANOUT), 0, "below four");
+        assert_eq!(super::tier(4, FANOUT), 1, "four");
+        assert_eq!(super::tier(16, FANOUT), 2, "sixteen");
+    }
+
+    #[test]
+    fn overlays_of_a_space_being_filled_are_squashed_once_they_are_many() {
+        let mut overlays = vec![100_u64; 63];
+        assert_eq!(plan_filling(&overlays), None, "few");
+        overlays.push(4095);
+        assert_eq!(plan_filling(&overlays), Some(Plan::Squash(0)), "of a tier");
+        overlays.push(4096);
+        assert_eq!(plan_filling(&overlays), None, "the newest is larger");
+        overlays.extend([64; 64]);
+        assert_eq!(plan_filling(&overlays), Some(Plan::Squash(65)), "again");
     }
 
     proptest! {
@@ -151,7 +179,7 @@ mod tests {
             }
             // Each page is folded a few times as the base grows by half,
             // and squashed about once a tier.
-            let tiers = u64::from(super::tier(written)).saturating_add(2);
+            let tiers = u64::from(super::tier(written, FANOUT)).saturating_add(2);
             prop_assert!(merged <= written.saturating_mul(tiers.saturating_add(4)), "{merged} {written}");
         }
     }

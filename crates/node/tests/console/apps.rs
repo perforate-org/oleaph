@@ -22,16 +22,12 @@ use super::{
     principal_of, split_ledger,
 };
 
-#[path = "apps/calls.rs"]
-mod calls;
 #[path = "apps/deploying.rs"]
 mod deploying;
 #[path = "apps/four.rs"]
 mod four;
 #[path = "apps/go.rs"]
 mod go;
-#[path = "apps/ledger.rs"]
-mod ledger;
 #[path = "apps/live.rs"]
 mod live;
 #[path = "apps/logs.rs"]
@@ -39,10 +35,14 @@ mod logs;
 pub(super) use logs::{Running, files, sent_to};
 #[path = "apps/migrations.rs"]
 mod migrations;
+#[path = "apps/paying.rs"]
+mod paying;
 #[path = "apps/rollout.rs"]
 mod rollout;
 #[path = "apps/searching.rs"]
 mod searching;
+#[path = "apps/vouched.rs"]
+mod vouched;
 
 pub(super) use self::committee::{committee_of_one, committee_with, on_ledger};
 pub(super) use self::deploying::{answers, built};

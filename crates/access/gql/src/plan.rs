@@ -630,11 +630,35 @@ pub(crate) struct Beside {
     pub fills: Vec<Slot>,
     /// Where a row, and one of these, hold what is equal in both.
     pub on: Vec<[Slot; 2]>,
+    /// What becomes of two that do not compare.
+    pub misfit: Misfit,
     /// What becomes of those that a row is joined to, once for all rows that are
     /// joined by the same.
     pub then: Vec<Step>,
     /// What becomes of a row where nothing is found.
     pub unmatched: Unmatched,
+}
+
+/// What becomes of two rows that are joined where they are equal, if they hold values of kinds that
+/// do not compare.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Misfit {
+    /// It is wrong to ask, as for `=` in GQL and SQL.
+    #[default]
+    Refused,
+    /// They are not equal, as for `=` in Cypher.
+    Unequal,
+}
+
+impl Misfit {
+    /// That of two of which `fact` says that they are equal.
+    pub(crate) const fn of(fact: &Expr) -> Self {
+        if matches!(fact, Expr::Apply(expr::Function::Operator(_), _)) {
+            Self::Unequal
+        } else {
+            Self::Refused
+        }
+    }
 }
 
 /// A change that is made beside the rest of a query.
@@ -1177,7 +1201,7 @@ mod tests {
 
     use super::{
         Along, Around, Asked, Beside, Branch, Chosen, Expr, Fixpoint, Hop, Landing, Leading,
-        Listed, Measure, Once, Reach, Repeats, Slot, Step, Taken, Told, Unmatched, Walks,
+        Listed, Measure, Misfit, Once, Reach, Repeats, Slot, Step, Taken, Told, Unmatched, Walks,
     };
 
     /// What makes a step of the steps of its two parts.
@@ -1196,6 +1220,7 @@ mod tests {
                 steps,
                 fills: Vec::new(),
                 on: Vec::new(),
+                misfit: Misfit::Refused,
                 then,
                 unmatched: Unmatched::Dropped,
             }))

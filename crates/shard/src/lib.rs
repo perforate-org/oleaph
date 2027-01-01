@@ -62,6 +62,6 @@ pub use reading::{Reading, Source};
 pub use shard::{Halves, Handover, Shard, Split};
 pub use sketch::{Look, Sketch};
 pub use state::{
-    Admission, Applied, FieldedShard, Mark, Opened, ShardCheckpoint, ShardState, ShardStateOn,
-    Taken, Unheld, Unopened, Unsplit,
+    Admission, Applied, Begun, FieldedShard, Mark, Marked, Opened, ShardCheckpoint, ShardState,
+    ShardStateOn, Taken, Unheld, Unopened, Unsplit,
 };

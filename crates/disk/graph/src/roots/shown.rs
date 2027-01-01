@@ -25,7 +25,7 @@ use crate::found::Finding;
 use crate::id::{GlobalVertexId, Tract};
 use crate::partitions::Partitions;
 use crate::partitions::memory::{PAGE, SharedMemory};
-use crate::partitions::reads::{Unread, read_in};
+use crate::partitions::reads::{Allowance, Unread, read_in};
 use crate::partitions::tract::names::View;
 use crate::read::GraphRead;
 use crate::refusal::{Failure, Refusal};
@@ -176,7 +176,7 @@ fn run<M: Memory>(
             return Err(Unshown::Node(*vertex, *at));
         }
     }
-    match read_in(view, read) {
+    match read_in(view, read, &mut Allowance::default()) {
         Ok(found) => Ok(Ok(found)),
         Err(Unread::Refused(error)) => Ok(Err(error.into())),
         Err(Unread::Untold) => Err(Unshown::Untold),
