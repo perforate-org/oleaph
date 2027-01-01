@@ -749,8 +749,8 @@ Each may ask `times` at once. After that, it may ask again once in every `per / 
 `retry-after`, and the app does not run for it.
 
 - **What is limited is a path of the app,** after a method if only that one counts. `:id` stands for
-  any one part of a path, and `*` at the end for all that follows (`{id}` and `/` in Go). `GET` counts `HEAD` too. The path
-  of a procedure is its name: `POST /buy`.
+  any one part of a path, and `*` at the end for all that follows (`{id}` and `/` in Go). `GET`
+  counts `HEAD` too. The path of a procedure is its name: `POST /buy`.
 - **A path that is written another way counts too,** such as `/Login/` or `/%6Cogin`, as some apps
   take these for `/login`.
 - **`address`** is an IPv4 address, or an IPv6 network (`/64`). Behind a proxy, tell the node

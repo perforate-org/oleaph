@@ -168,12 +168,13 @@ writes. A message gets there at most once: what must not be lost is written too.
 oleaph.Cache(w, oleaph.Caching{}) // in a GET, before the page is written
 ```
 
-A node serves the page again without a call of the app until anything changes that the call read. Give
-it a `MaxAge` too if it shows the time. With `Tags: []string{"item:" + id}` it is drawn anew only after
-`oleaph.Invalidate("item:" + id)`, which suits a page that reads much which it does not show.
+A node serves the page again without a call of the app until anything changes that the call read.
+Give it a `MaxAge` too if it shows the time. With `Tags: []string{"item:" + id}` it is drawn anew
+only after `oleaph.Invalidate("item:" + id)`, which suits a page that reads much which it does not
+show.
 
-A node has the page drawn from a request without the visitor's cookies and headers, so none is shown to
-another visitor, and keeps none that sets a cookie.
+A node has the page drawn from a request without the visitor's cookies and headers, so none is shown
+to another visitor, and keeps none that sets a cookie.
 
 ## The graph, in GQL and SQL
 
@@ -195,11 +196,11 @@ are the columns by name, or the type of the only column. In a call that writes, 
 graph, and that applies with the call's other writes. `oleaph.ForCaller.GQL` sees only what whoever
 [signed](../../../docs/apps.md#who-calls) the call [may see](../../../docs/queries.md#permissions).
 
-Unlike the reads of a map, these return an `error`, an `*oleaph.GraphError`: whether there is an answer
-depends on the data. `errors.Is(err, oleaph.ErrAlreadyExists)` tells one from another.
+Unlike the reads of a map, these return an `error`, an `*oleaph.GraphError`: whether there is an
+answer depends on the data. `errors.Is(err, oleaph.ErrAlreadyExists)` tells one from another.
 
-An app that asks the graph carries the engine that answers. It adds 13 MB, which a node keeps once for all
-such apps.
+An app that asks the graph carries the engine that answers. It adds 13 MB, which a node keeps once
+for all such apps.
 
 ## Search
 
@@ -226,9 +227,9 @@ A bucket is files in [Oleaph Storage](../../../docs/storage.md). A call puts and
 
 ## Setup, changes of the data, and limits
 
-`main` also says how the app is [set up](../../../docs/apps.md#set-an-app-up-once) (`oleaph.Setup`), what
-[changed in its data](../../../docs/apps.md#change-the-data-an-app-keeps) (`oleaph.Migrate`), and
-[how often each may ask it](../../../docs/apps.md#limit-how-often-each-may-ask)
+`main` also says how the app is [set up](../../../docs/apps.md#set-an-app-up-once) (`oleaph.Setup`),
+what [changed in its data](../../../docs/apps.md#change-the-data-an-app-keeps) (`oleaph.Migrate`),
+and [how often each may ask it](../../../docs/apps.md#limit-how-often-each-may-ask)
 (`oleaph.LimitRequests`, `oleaph.LimitFuel`).
 
 A test writes data as an older version did, and has it migrated:
