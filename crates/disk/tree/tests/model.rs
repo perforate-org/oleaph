@@ -35,6 +35,8 @@ enum Op {
         from: Vec<u8>,
         to: Vec<u8>,
     },
+    /// Sets many keys at once, as [`Tree::update_all`] does.
+    All(Vec<(Vec<u8>, Vec<u8>)>),
     Remove {
         key: Vec<u8>,
     },
@@ -79,6 +81,25 @@ fn value() -> impl Strategy<Value = Vec<u8>> {
         .prop_map(|(fill, len)| bytes(fill, len, fill.wrapping_add(1)))
 }
 
+/// Keys with values: in their order, or as they come, some of them twice.
+fn run() -> impl Strategy<Value = Vec<(Vec<u8>, Vec<u8>)>> {
+    let pairs = proptest::collection::vec((key(), value()), 0..40);
+    (pairs, any::<bool>()).prop_map(|(mut pairs, sorted)| {
+        if sorted {
+            pairs.sort();
+        }
+        pairs
+    })
+}
+
+/// Has `tree` set the keys of `run` at once, each to all of its value.
+fn set_all(tree: &mut Tree, run: &[(Vec<u8>, Vec<u8>)]) {
+    let changes = run
+        .iter()
+        .map(|(key, value)| Ok::<_, TreeError>((key.clone(), Change::whole(value.clone()))));
+    tree.update_all(changes).unwrap();
+}
+
 fn bound() -> impl Strategy<Value = Bound<Vec<u8>>> {
     prop_oneof![
         Just(Bound::Unbounded),
@@ -97,6 +118,7 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
         10 => (key(), 0..9000_usize, value(), prop::sample::select(&LIVES[..]), prop::sample::select(&UPKEEPS[..]))
             .prop_map(|(key, first, put, life, upkeep)| Op::Front { key, first, put, life, upkeep }),
         1 => (key(), key()).prop_map(|(from, to)| Op::Bury { from, to }),
+        3 => run().prop_map(Op::All),
         5 => key().prop_map(|key| Op::Remove { key }),
         2 => (bound(), bound()).prop_map(|(from, to)| Op::Range { from, to }),
         1 => (key(), value()).prop_map(|(key, value)| Op::TakeOver { key, value }),
@@ -273,6 +295,13 @@ proptest! {
                         let _was = (dead.insert(key.clone()), due.remove(key));
                     }
                 }
+                Op::All(run) => {
+                    set_all(&mut tree, &run);
+                    for (key, value) in run {
+                        let _was = (dead.remove(&key), due.remove(&key));
+                        let _old = model.insert(key, value);
+                    }
+                }
                 Op::Remove { key } => {
                     let removed = tree.remove(&key).unwrap();
                     let _was = (dead.remove(&key), due.remove(&key));
@@ -365,6 +394,40 @@ proptest! {
         prop_assert_eq!(&opened.unwrap(), &model, "each value opened by itself");
         reaches_as_the_map(&model, |weight, target| tree.reaching(weight, target))?;
     }
+}
+
+/// Keys set at once in their order fill their leaves as they do one by one,
+/// and those before one that fails are set.
+#[test]
+fn keys_set_at_once_take_the_pages_they_do_one_by_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = |name| Tree::open(Pages::open(&dir.path().join(name)).unwrap()).unwrap();
+    let (mut single, mut whole) = (open("single"), open("whole"));
+    let keys = || (0..3000_u32).map(|n| n.to_be_bytes().to_vec());
+    // Some lie past them, and some before, when they come.
+    for tree in [&mut single, &mut whole] {
+        for key in [0_u32, 5000, 6000] {
+            let _stored = tree.insert(&key.to_be_bytes(), &[1; 900]).unwrap();
+        }
+    }
+    for key in keys() {
+        let _stored = single.insert(&key, &[7; 40]).unwrap();
+    }
+    let changes = keys().map(|key| Ok((key, Change::whole(vec![7; 40]))));
+    let failed = [
+        Err(TreeError::TooLong(1)),
+        Ok((vec![9], Change::whole(Vec::new()))),
+    ];
+    let ended = whole.update_all(changes.chain(failed));
+    assert!(matches!(ended, Err(TreeError::TooLong(1))), "{ended:?}");
+    assert_eq!(whole.tally(), single.tally());
+    let all = |tree: &Tree| -> Vec<_> {
+        let range = tree.range(Bound::Unbounded, Bound::Unbounded);
+        range.map(Result::unwrap).collect()
+    };
+    assert_eq!(all(&whole), all(&single));
+    let [whole, single] = [whole, single].map(|tree| tree.into_pages().unwrap().end());
+    assert_eq!(whole, single, "pages");
 }
 
 /// Removing every key gives every page back: inserting them again uses
@@ -627,6 +690,10 @@ proptest! {
                     let want = fronted(was.as_deref(), first, &put);
                     let _stored = put_front(&mut tree, &key, was.as_deref(), (first, put), (life, upkeep));
                     let _old = model.insert(key, want);
+                }
+                Op::All(run) => {
+                    set_all(&mut tree, &run);
+                    model.extend(run);
                 }
                 Op::Remove { key } => {
                     let _removed = tree.remove(&key).unwrap();

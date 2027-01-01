@@ -35,7 +35,7 @@ use oleaph_shard::{
     Admission, Applied, Halves, Reading, Shard, ShardId, ShardState, ShardStateOn, Split,
 };
 use oleaph_storage::{
-    AnyMedium, Cause, Command, Deadline, Decision, Restrata, Room, Span, Spans, WriteBatch,
+    AnyMedium, Cause, Command, Deadline, Decision, Entered, Restrata, Room, Span, Spans, WriteBatch,
 };
 use oleaph_turns::Whose;
 use oleaph_wal::Protection;
@@ -651,6 +651,23 @@ impl<C: Config> Replica<C> {
             self.handle.renew();
         }
         Ok(restrata)
+    }
+
+    /// Brings into memory some of the keys that are to lie there by `paged`
+    /// and `room`, as [`Self::restrata`] does, but reads them while entries
+    /// apply: settled once memory holds them all, whatever else is left for
+    /// [`Self::restrata`]. Where its pages change meanwhile, it takes such
+    /// a step instead. It blocks while it reads them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::restrata`].
+    pub fn bring_back(&self, paged: &Spans, room: Room) -> Result<Restrata> {
+        match self.machine.bring_back((paged, room))? {
+            None => Ok(Restrata::Settled),
+            Some(Entered::Taken) => Ok(Restrata::Going),
+            Some(Entered::Stale) => self.restrata(paged, room),
+        }
     }
 
     /// Lets go from memory of pages of this replica's graph that were not

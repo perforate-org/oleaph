@@ -17,12 +17,12 @@ use oleaph_graph::{
 };
 use oleaph_storage::group::{beside, holds_partitions, partitions};
 use oleaph_storage::{
-    Abort, Adopted, AnyMedium, Call, Checkpoints, Command, Cut, Deadline, Fielded, Footprint,
-    Freezing, Gathered, Gathering, Gathers, Hand, Handing, Housing, InMemory, Interpreted, Keys,
-    KvStateOn, Lanes, Layering, Medium, Memory, Modules, Noted, Notes, Outcome, PagedCheckpoint,
-    PagedError, PagesError, Passage, Piece, Refresh, Restrata, Shelf, Shelved, Shelving, Spans,
-    Stratified, Sure as _, TreeError, Trials, Tried, TxnId, Uncut, Unhanded, Version, Way,
-    WriteBatch, Writers,
+    Abort, Adopted, AnyMedium, Call, Checkpoints, Command, Cut, Deadline, Entered, Fielded,
+    Footprint, Freezing, Gathered, Gathering, Gathers, Hand, Handing, Housing, InMemory,
+    Interpreted, Keys, KvStateOn, Lanes, Layering, Medium, Memory, Modules, Noted, Notes, Outcome,
+    PagedCheckpoint, PagedError, PagesError, Passage, Piece, Refresh, Restrata, Returning, Shelf,
+    Shelved, Shelving, Spans, Stratified, Stretch, Sure as _, TreeError, Trials, Tried, TxnId,
+    Uncut, Unhanded, Version, Way, WriteBatch, Writers,
 };
 
 /// How many pages of its graph a state lets go of while it is held: writing
@@ -85,18 +85,6 @@ pub enum Applied {
     /// yet, whose keys could straddle the halves. Nothing changed; the
     /// split may apply once the transaction is decided.
     Locked,
-}
-
-impl Work {
-    /// The work, with what the command made of the graph as it applied.
-    fn drafted(self, drafted: Drafted) -> Self {
-        let drafted = Box::new(drafted);
-        if let Self::Edges(edges) = self {
-            Self::Whole(drafted, edges)
-        } else {
-            Self::Drafted(drafted)
-        }
-    }
 }
 
 /// How much of a graph written afresh a command writes, by the vertices and
@@ -1713,6 +1701,23 @@ impl<M: Keys> ShardStateOn<M> {
         self.kv.restrata(layering)
     }
 
+    /// The keys that memory is to hold next, as [`KvStateOn::returning`] gives
+    /// them.
+    pub fn returning(&mut self, layering: Layering<'_>) -> Option<Returning>
+    where
+        M: Stratified,
+    {
+        self.kv.returning(layering)
+    }
+
+    /// Has memory hold what was read ahead, as [`KvStateOn::enter`] does.
+    pub fn enter(&mut self, stretch: Stretch) -> Entered
+    where
+        M: Stratified,
+    {
+        self.kv.enter(stretch)
+    }
+
     /// How many bytes of its graph it holds in memory.
     #[must_use]
     pub fn graph_in_memory(&self) -> u64 {
@@ -1897,7 +1902,10 @@ impl<M: Keys> ShardStateOn<M> {
 
     /// Puts the chunk `chunk` in after `after`, which ends at `end`, in place of
     /// the keys it has between them: the chunks of a state may come in any
-    /// order, but for the graph's pages, which come in theirs.
+    /// order, but for the graph's pages, which come in theirs. They come from
+    /// one whose entries this state applies as they are, over a channel that
+    /// lets nothing change them: as in [`Self::assemble_kept`], its graph is not
+    /// checked whole again.
     ///
     /// # Errors
     ///
@@ -1912,7 +1920,7 @@ impl<M: Keys> ShardStateOn<M> {
         M: Medium,
     {
         self.clear(after, Some(end))?;
-        let taken = self.take_chunk(chunk, Some(after))?;
+        let taken = self.take(chunk, Some(after), Checking::Header)?;
         Ok(taken.and_then(|mark| (mark == *end).then_some(()).ok_or(DecodeError::Invalid)))
     }
 

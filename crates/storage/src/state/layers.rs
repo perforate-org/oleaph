@@ -1,7 +1,9 @@
 //! A state whose keys may lie in memory over pages: where they go, and copies
 //! that share them.
 
-use super::{AnyMedium, InMemory, KvStateOn, Layering, Restrata, Stratified};
+use super::{
+    AnyMedium, Entered, InMemory, KvStateOn, Layering, Restrata, Returning, Stratified, Stretch,
+};
 
 impl KvStateOn<AnyMedium> {
     /// A copy as it is now, that shares its keys ([`AnyMedium::share`]).
@@ -57,5 +59,17 @@ impl<M: Stratified> KvStateOn<M> {
     /// When the medium fails; the keys then read as they did.
     pub fn restrata(&mut self, layering: Layering<'_>) -> Result<Restrata, M::Error> {
         self.keys.restrata(layering, self.version)
+    }
+
+    /// The keys that memory is to hold next by `layering`, to read without a
+    /// lock on the state; see [`Stratified::returning`].
+    pub fn returning(&mut self, layering: Layering<'_>) -> Option<Returning> {
+        self.keys.returning(layering, self.version)
+    }
+
+    /// Has memory hold what was read of the keys [returning](Self::returning). What the state
+    /// holds and how it reads do not change.
+    pub fn enter(&mut self, stretch: Stretch) -> Entered {
+        self.keys.enter(stretch)
     }
 }

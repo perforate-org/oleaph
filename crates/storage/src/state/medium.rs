@@ -26,8 +26,8 @@ pub use self::history::History;
 pub use self::leaf::{Forgotten, KeyLeaf, Older, Past, Unshown};
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::strata::{
-    Adopted, AnyMedium, AnyRange, Budget, InMemory, Layering, Outgrown, Refresh, Refreshed,
-    Restrata, Room, Strata, StrataRange, Stratified, Trailing,
+    Adopted, AnyMedium, AnyRange, Budget, Entered, InMemory, Layering, Outgrown, Refresh,
+    Refreshed, Restrata, Returning, Room, Strata, StrataRange, Stratified, Stretch, Trailing,
 };
 pub use self::versions::{Depth, Footprint, Versions};
 use super::Version;
@@ -452,6 +452,24 @@ pub trait Medium: Keys {
         change: impl FnOnce(&mut Versions),
     ) -> Result<(), Self::Error>;
 
+    /// Keeps the versions of each key of `run` in place of any it has. The
+    /// keys come in their order, each once, for a medium that keeps several at
+    /// once in less time than one by one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Medium::write`]: the keys before may be kept then.
+    fn set_all(
+        &mut self,
+        newest: Version,
+        run: impl Iterator<Item = (Vec<u8>, Versions)>,
+    ) -> Result<(), Self::Error> {
+        for (key, held) in run {
+            self.write(&key, newest, |versions| *versions = held)?;
+        }
+        Ok(())
+    }
+
     /// Puts a version, with the value it wrote or none for a removal, over
     /// those of `key`, if it keeps them where that costs less than to
     /// [change](Medium::write) them: on disk, where the older ones are
@@ -788,6 +806,37 @@ impl Memory {
         Self(self.0.split_off(at))
     }
 
+    /// The keys of `run`, which are in their order, each once.
+    fn build(run: impl IntoIterator<Item = (Vec<u8>, Versions)>) -> Self {
+        Self(CowMap::build(run))
+    }
+
+    /// Takes the keys of `under` between two bounds, which hold all of them,
+    /// but those it has there itself.
+    fn lay_under(&mut self, between: (&[u8], Option<&[u8]>), under: Self) {
+        self.replace(between, |own| under.with(own));
+    }
+
+    /// Its keys and those of `over`, which has a key that both have.
+    fn with(mut self, over: Self) -> Self {
+        if self.0.is_empty() {
+            return over;
+        }
+        for (key, versions) in over.0.into_entries() {
+            self.keep(&key, versions);
+        }
+        self
+    }
+
+    /// Takes what `change` makes of its keys between two bounds in their
+    /// place: keys between the two again.
+    fn replace(&mut self, (start, end): (&[u8], Option<&[u8]>), change: impl FnOnce(Self) -> Self) {
+        let mut own = self.part_off(start);
+        let above = end.map(|end| own.part_off(end));
+        self.0.join(change(own).0);
+        self.0.join(above.unwrap_or_default().0);
+    }
+
     /// Keeps `versions` as the versions of `key`.
     pub(super) fn keep(&mut self, key: &[u8], versions: Versions) {
         self.0.update(key, |kept| *kept = versions);
@@ -802,6 +851,21 @@ impl Medium for Memory {
         change: impl FnOnce(&mut Versions),
     ) -> Result<(), Infallible> {
         self.0.update(key, change);
+        Ok(())
+    }
+
+    fn set_all(
+        &mut self,
+        _: Version,
+        run: impl Iterator<Item = (Vec<u8>, Versions)>,
+    ) -> Result<(), Infallible> {
+        let mut last = None;
+        let run = Self::build(run.inspect(|(key, _)| last = Some(key.clone())));
+        let first = run.first((Bound::Unbounded, Bound::Unbounded), 1).pop();
+        if let (Some(first), Some(last)) = (first, last) {
+            let end = [last.as_slice(), &[0]].concat();
+            self.replace((&first, Some(&end)), |own| own.with(run));
+        }
         Ok(())
     }
 

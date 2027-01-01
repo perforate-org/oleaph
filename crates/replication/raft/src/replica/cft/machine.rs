@@ -11,9 +11,13 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::iter;
 use std::mem;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::thread;
 
 use oleaph_cft::{
     Base, Fast, FastId, Footprint, Imaged, Imaging, Index, Machine, Members, Position, Sprout, Term,
@@ -23,14 +27,15 @@ use oleaph_feed::{Acts, Age, Done, Followed, Followers, Following, History, Reco
 use oleaph_graph::Swap;
 use oleaph_shard::{Applied, Begun, Mark, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{
-    Abort, AnyMedium, Command, Deadline, Notes as _, Outcome, Restrata, Room, Spans, Version,
+    Abort, AnyMedium, Command, Deadline, Entered, Notes as _, Outcome, Restrata, Room, Spans,
+    Version,
 };
 use oleaph_wal::{Flusher, disk};
 use oleaph_watches::{Noting, Watches};
 use parking_lot::{Mutex, RwLock};
 
 use crate::error::{Error, Result, SnapshotDamage};
-use crate::keys::{empty, keys_at, paged_at, restrata};
+use crate::keys::{ReadOut, empty, enter, keys_at, paged_at, read_out, restrata, returning};
 use crate::layout::{Home, Layout, Origin, Planted, Sown};
 use crate::snapshot::codec::Meta;
 use crate::snapshot::{Drafted, Pieces, SnapshotDir};
@@ -95,6 +100,17 @@ pub(crate) enum Birth {
     /// This shard split, and each of its replicas starts one of the new
     /// shard.
     Split(ShardId),
+}
+
+/// How many stretches of keys are read at most before memory takes them.
+const READ_AHEAD: usize = 4;
+
+/// How many threads read keys that return to memory: half of those there are,
+/// for the replicas go on, and no more than the thread that takes them keeps
+/// up with.
+fn readers() -> NonZeroUsize {
+    let all = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    NonZeroUsize::new(all.div_ceil(2).min(4)).unwrap_or(NonZeroUsize::MIN)
 }
 
 const UNFOUNDED: u8 = 0;
@@ -609,6 +625,46 @@ impl ShardMachine {
         let restrata = restrata(state, home, layers);
         drop(inner);
         restrata
+    }
+
+    /// Brings a span of keys into memory that it is to hold by `layers` (see
+    /// [`Self::restrata`]) and does not, if there is one. They are read while
+    /// entries apply, which wait only while memory takes some: as many as
+    /// were read while those waited for entries, which leave little time
+    /// between one and the next when a replica has many to catch up on.
+    ///
+    /// # Errors
+    ///
+    /// When the keys cannot be read.
+    pub(crate) fn bring_back(&self, layers: (&Spans, Room)) -> Result<Option<Entered>> {
+        let begun = returning(&mut self.0.write().state, layers);
+        let Some(begun) = begun else {
+            return Ok(None);
+        };
+        let parts = begun.parts(readers()).map_err(Error::Medium)?;
+        let (reads, read) = sync_channel(READ_AHEAD);
+        thread::scope(|scope| {
+            for part in parts {
+                let reads = reads.clone();
+                let _reader = scope.spawn(move || read_out(part, &reads));
+            }
+            drop(reads);
+            // Dropped before the readers are waited for, which end by that.
+            let read = read;
+            self.take_back(&read).map(Some)
+        })
+    }
+
+    /// Has memory hold what is `read`, until one is stale.
+    fn take_back(&self, read: &Receiver<ReadOut>) -> Result<Entered> {
+        while let Ok(first) = read.recv() {
+            let mut inner = self.0.write();
+            let read_by_now = iter::once(first).chain(read.try_iter().take(READ_AHEAD));
+            if enter(&mut inner.state, read_by_now)? == Entered::Stale {
+                return Ok(Entered::Stale);
+            }
+        }
+        Ok(Entered::Taken)
     }
 
     /// Lets pages of its graph go to `swap`, down to `room` bytes, as
