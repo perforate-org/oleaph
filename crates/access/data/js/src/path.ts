@@ -13,6 +13,12 @@ export const PLOT = 0xff;
 /** The first byte of every scope, which no text has. */
 export const SCOPE = 0xfe;
 
+/**
+ * How many pages of a volume, a journal or a queue lie on one shard whatever
+ * happens: 16 MiB of them. See `oleaph-data`'s constant of the same name.
+ */
+export const TOGETHER = 4096;
+
 /** What a step of a scope's path is. */
 export const Step = { name: 1, text: 2, integer: 3, bytes: 4, kind: 5 } as const;
 
@@ -36,6 +42,25 @@ export function locate(key: Uint8Array): Located {
   }
   const reader = new Reader(key.subarray(1));
   return { plot: readEscaped(reader).slice(), ...unsplit(reader.rest()) };
+}
+
+/** Where what is named `name` in no plot and split by nothing lies that `key` is of. */
+export function pathIn(key: Uint8Array, name: Uint8Array): Uint8Array {
+  const reader = new Reader(key);
+  if (key[0] === PLOT) {
+    reader.byte();
+    readEscaped(reader);
+  }
+  const left = new Writer().byte(reader.byte());
+  const same = (bytes: Uint8Array) => bytes.length === name.length && bytes.every((byte, at) => byte === name[at]);
+  while (!same(left.frame)) {
+    const tag = reader.byte();
+    const named = readEscaped(reader);
+    if (tag === Step.name || tag === Step.kind) {
+      putEscaped(named, left.byte(tag));
+    }
+  }
+  return key.slice(0, key.length - reader.rest().length);
 }
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });

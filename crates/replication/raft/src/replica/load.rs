@@ -10,10 +10,12 @@
 //! requests, each counting how many later requests fell wholly before
 //! it, wholly from it on, or across it.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use oleaph_storage::group::Whole;
 use oleaph_storage::{Reach, Spans, group};
 use parking_lot::Mutex;
 
@@ -208,7 +210,7 @@ impl Samples {
             candidate.count(reach);
         }
         self.offered = self.offered.saturating_add(1);
-        let key = splittable(reach.first()).to_vec();
+        let key = splittable(reach.first()).into_owned();
         let candidate = Candidate {
             key,
             before: 0,
@@ -258,8 +260,8 @@ impl Samples {
 /// Where a shard holding `key` could split so that the right half starts
 /// at or before it: the start of its group of keys, such as a Redis key's
 /// slot or an app's plot, or the key itself.
-fn splittable(key: &[u8]) -> &[u8] {
-    group::whole(key).unwrap_or(key)
+fn splittable(key: &[u8]) -> Cow<'_, [u8]> {
+    group::whole(key).map_or(Cow::Borrowed(key), Whole::into_start)
 }
 
 impl Load {

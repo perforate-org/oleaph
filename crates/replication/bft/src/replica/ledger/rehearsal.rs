@@ -11,7 +11,7 @@ use std::mem;
 
 use oleaph_storage::Notes as _;
 
-use super::group::{Hurry, Tries, Trying as _};
+use super::group::{Tries, Trying as _};
 use super::{Brink, Ledger, Settled, Spaces, StateTree, Touched};
 use crate::checkpoint::Height;
 use crate::committee::Vouchers;
@@ -106,9 +106,10 @@ impl Rehearsing {
     }
 
     /// Runs the next height, as [`Ledger::run`] does, of which the calls
-    /// `foreseen` ran before. Meanwhile it runs the calls of the one `after` it,
-    /// if that is known, and returns them. It leaves out the chain of seconds,
-    /// which takes the tree: the ledger's goes on from its own.
+    /// `foreseen` run already, or ran. Meanwhile it has those of the one `after`
+    /// it run, if that is known, and returns them: they may take longer. It
+    /// leaves out the chain of seconds, which takes the tree: the ledger's goes
+    /// on from its own.
     ///
     /// # Errors
     ///
@@ -122,21 +123,16 @@ impl Rehearsing {
         let mut ledger = self.0;
         ledger.tries = foreseen;
         let began = ledger.open((time, &dockets), vouchers, None)?;
-        let beside = after.and_then(|after| Some((after, Self::of(&ledger)?)));
-        let earlier = Tries::after(&ledger.tries);
-        let close = || ledger.close((time, dockets), vouchers, began);
-        let (settled, tries) = match beside {
-            None => (close(), None),
-            Some(((later, coming), copy)) => oleaph_hands::both(close, || {
-                let tries = copy.0.try_calls((later, &coming), (&earlier, Hurry::Later));
-                Some(tries)
-            }),
-        };
+        let beside = after.and_then(|(later, coming)| {
+            let coming = coming.into_iter().cloned().collect();
+            Some(Self::of(&ledger)?.0.foresee((later, coming), &ledger.tries))
+        });
+        let settled = ledger.close((time, dockets), vouchers, began)?;
         let ran = Rehearsed {
             after: ledger,
-            settled: settled?,
+            settled,
         };
-        Ok((ran, tries.unwrap_or_default()))
+        Ok((ran, beside.unwrap_or_default()))
     }
 }
 

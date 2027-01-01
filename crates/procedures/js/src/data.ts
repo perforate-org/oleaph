@@ -8,19 +8,16 @@ import * as keysHost from "oleaph:db/keys@0.1.0";
 
 import type { JsonValue } from "@oleaph/data";
 import { hosted } from "./build.ts";
+import { askedFor } from "./formats.ts";
 import { type Data, define } from "./migrations.ts";
 import { asking } from "./refused.ts";
 
 const formats = hosted(formatsHost);
 const keys = hosted(keysHost);
 
-/** The format the app is to write: each call has an instance of its own. */
-let asked: number | undefined;
-
 /** The number of the format that the app is to write. */
 export function writing(): number {
-  asked ??= asking(() => formats.writing()) ?? Infinity;
-  return asked;
+  return askedFor(() => asking(() => formats.writing()));
 }
 
 /**

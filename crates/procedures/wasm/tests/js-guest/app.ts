@@ -4,7 +4,7 @@
 
 import { randomInt } from "node:crypto";
 import { Hono } from "hono";
-import { Card, change, db, defineCache, defineCell, defineData, defineJournal, defineLimit, defineMap, defineQueue, defineSet, defineType, defineVolume, every, Failed, fired, GraphError, limitRequests, type NodeId, procedures, Refused, sockets, t } from "@oleaph/app";
+import { Card, change, db, defineCache, defineCell, defineData, defineJournal, defineLimit, defineMap, defineQueue, defineSet, defineType, defineVolume, every, Failed, fired, GraphError, limitRequests, type NodeId, procedures, Refused, sockets, t, upgrade } from "@oleaph/app";
 import { cachedPage, invalidate } from "@oleaph/app/cache";
 import { serve } from "@oleaph/app/hono";
 
@@ -13,6 +13,15 @@ const counts = defineMap("counts", t.text, t.i64);
 
 /** How long each waits, once in seconds and now in milliseconds. */
 const waits = defineMap("waits", t.text, t.u64);
+/** Pages, each of which begins with one more since the change 3. */
+const dump = defineVolume("dump");
+
+/** How many came of each, and since the version 2 of it twice as many. */
+const tally = defineType("tally", (scope) => scope.map("of", t.text, t.u64), {
+  2: (scope) => change(scope.map("of", t.text, t.u64), { up: (one: bigint) => one * 2n, down: (two) => two / 2n }),
+});
+const guests = tally("guests");
+
 defineData<{ count: number } | undefined>({
   /** The count begins at the one of the config. */
   setup(config) {
@@ -20,7 +29,18 @@ defineData<{ count: number } | undefined>({
     db.put(counts, "count", BigInt(config.count));
     if (config.count < 0) throw new Failed("a count is not negative");
   },
-  migrations: { 2: change(waits, { up: (seconds: bigint) => seconds * 1000n, down: (ms) => ms / 1000n }) },
+  migrations: {
+    2: change(waits, { up: (seconds: bigint) => seconds * 1000n, down: (ms) => ms / 1000n }),
+    3: change(dump, {
+      up(volume) {
+        // Many pages at once, as to ask for each alone is most of the work.
+        const all = volume.read(0, volume.size * 4096);
+        for (let at = 0; at < all.length; at += 4096) all[at] = (all[at] ?? 0) + 1;
+        volume.write(0, all);
+      },
+    }),
+    4: upgrade(guests, 2),
+  },
 });
 
 /** Who likes each post, and how often it was seen. */
@@ -149,6 +169,12 @@ app.post("/list", (c) => {
 app.post("/waits", (c) => {
   const was = db.put(waits, "ann", (db.get(waits, "ann") ?? 0n) * 2n);
   return c.text(`${was} ${db.range(waits).map(([, is]) => is)}`);
+});
+/** What changed of what was there: of the dump its ends, and how many came of ann. A post writes it. */
+app.on(["GET", "POST"], "/changed", (c) => {
+  if (c.req.method === "POST") dump.write(1, Uint8Array.of(1));
+  const ends = [dump.read(0, 2), dump.read((dump.size - 1) * 4096, 2)].map((bytes) => [...bytes]);
+  return c.text(`${ends.join()} ${db.get(guests, "ann")}`);
 });
 app.post("/waits/more", (c) => {
   try {

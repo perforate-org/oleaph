@@ -22,8 +22,9 @@ use oleaph_crypto::NodeSecret;
 use oleaph_shard::SpaceId;
 use oleaph_shard::{Applied, ShardId, Source};
 use oleaph_storage::{
-    Collect, Command, Deadline, Decide, Decision, Draft, Install, KvStateOn, Lineup, Prepare,
-    Primary, Restrata, Revision, Room, Span, Spans, TxnId, WriteBatch,
+    Call, Collect, Command, DaemonCall, DaemonName, DaemonTurn, Deadline, Decide, Decision, Draft,
+    Install, KvStateOn, Lineup, Prepare, Primary, Restrata, Revision, Room, Span, Spans, TxnId,
+    WriteBatch,
 };
 use oleaph_turns::Whose;
 use openraft_rt::AsyncRuntime as _;
@@ -784,6 +785,7 @@ fn what_another_shard_goes_by_binds() {
         decide(Decision::Abort),
         Command::Collect(Collect::Fence(at)),
         Command::Collect(Collect::Forget(at)),
+        Command::Tick,
     ];
     for step in binding {
         assert!(matches!(Effect::of(&step), Effect::Binds), "{step:?}");
@@ -834,6 +836,46 @@ fn a_leader_kept_so_answers_a_write_it_alone_holds() {
             matches!(once(outside.as_mut()).await, Some(Ok(_))),
             "and the next"
         );
+    });
+}
+
+#[test]
+fn what_a_replica_made_firm_is_on_its_disk() {
+    SimRuntime::with_seed(14).block_on(async {
+        let cluster = Cluster::founded(&[1]);
+        let _started = cluster.start(1);
+        let leader = cluster.leader().await;
+        leader.set_flush(Flush::Every(Duration::from_secs(3600)));
+        let on_disk = || {
+            let core = leader.core().unwrap();
+            core.durable() >= core.commit()
+        };
+        let _written = leader.replicate(put("a")).await.unwrap();
+        assert!(!on_disk(), "it is synced in an hour");
+        leader.firm().await.unwrap();
+        assert!(on_disk());
+        let commit = || leader.core().unwrap().commit();
+        let at = commit();
+        leader.firm().await.unwrap();
+        assert_eq!(commit(), at, "it is still");
+        let _another = leader.replicate(put("b")).await.unwrap();
+        leader.firm().await.unwrap();
+        assert!(on_disk(), "and what came since");
+
+        // What delivers a message is, as another shard forgets it then.
+        let call = Call::app(
+            "shop".parse().unwrap(),
+            b"take".to_vec(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let _plain = leader.replicate(Command::Call(call.clone())).await;
+        assert!(!on_disk(), "nobody else goes by it");
+        let daemon: DaemonName = "bot".parse().unwrap();
+        let turn = DaemonCall::new(daemon.clone(), DaemonTurn::new(1, 1, 1), [0; 32]);
+        let served = call.from_daemon(daemon, Some(turn));
+        let _served = leader.replicate(Command::Call(served)).await;
+        assert!(on_disk(), "the daemon goes by the answer");
     });
 }
 

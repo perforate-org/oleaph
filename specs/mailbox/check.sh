@@ -20,9 +20,13 @@ if runs mutants; then
     "bringing a mail before the last arrived|s/unheard.forall\(other => mail.id <= other.id\)/true/"
     "one line for both halves|s/lines.set\(1, lineCount\)/lines.set(1, lines.get(0))/"
     "handing back what the app was told|s/if \(outbox.get\(shard\).contains\(mail\)\) all/if (true) all/"
-    "forgetting before the app was told|s/not\(outbox.get\(holder.get\(mail.key\)\).contains\(mail\)\)/true/"
-    "a runner that takes an outbox for the last word|s/not\(outbox.get\(holder.get\(mail.key\)\).contains\(mail\)\)/shown.exists(those => not(those.contains(mail)))/"
+    "forgetting before the app was told|s/not\(keptSides.outbox.get\(holder.get\(mail.key\)\).contains\(mail\)\)/true/"
+    "a runner that takes an outbox for the last word|s/not\(keptSides.outbox.get\(holder.get\(mail.key\)\).contains\(mail\)\)/shown.exists(those => not(those.contains(mail)))/"
     "a split that leaves the mails behind|s/filter\(mail => Upper.contains\(mail.key\)\)/filter(_ => false)/"
+    "bringing a mail that no disk holds|s/keptSides.outbox.get\(shard\).contains\(mail\)/true/"
+    "hearing of an arrival that no disk holds|s/isKnown\(keptDesk.arrived/isKnown(arrived/"
+    "telling an end that no disk holds|s/keptDesk.over.contains\(mail\)/true/"
+    "forgetting while no disk holds that the app was told|s/not\(keptSides.outbox/not(outbox/"
   )
   check_mutants "$spec" b4
 fi

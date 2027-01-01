@@ -857,6 +857,22 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
+    /// Returns once no power loss takes back what the shard of `key` of
+    /// `space` told of before, however often its disks are synced.
+    ///
+    /// # Errors
+    ///
+    /// Without an answer from the shard.
+    pub async fn firm(self, space: SpaceId, key: &[u8]) -> Result<(), Error> {
+        // The members of a Byzantine fault tolerant one sync what they order.
+        if self.shards.assurance(space) != Some(Assurance::Cft) {
+            return Ok(());
+        }
+        let shard = self.locate(space, key)?;
+        let ticked = self.propose(shard, Command::Tick, committed).await?;
+        ticked.map(drop).map_err(Error::Refused)
+    }
+
     /// Applies `batch` to `space`, as [`Direct::write`] does, without
     /// telling the version: so a batch that only sets or removes keys,
     /// none for a while, on one shard of a space that takes writes on

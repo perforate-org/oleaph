@@ -31,7 +31,7 @@ use oleaph_storage::{
 use self::brought::Shares as _;
 pub(crate) use self::course::Course;
 pub(crate) use self::group::Tries;
-use self::group::{Becomes, Flushes as _, Group, Hurry, Trying as _};
+use self::group::{Becomes, Flushes as _, Group, Trying as _};
 pub(crate) use self::haul::{Haul, Load, Owns, Paged, Placed, Spool, Spooled, in_memory};
 pub use self::parted::Parted;
 use self::parted::issued;
@@ -551,9 +551,9 @@ impl Ledger {
         if self.commands.quota().is_some() {
             timetable::fire(self, moment(self.receipts.now()))?;
         }
-        let foreseen = mem::take(&mut self.tries);
-        let tries = self.try_calls((time, dockets), (&foreseen, Hurry::Now));
-        self.tries = foreseen.join(tries);
+        if !self.tries.are_running() {
+            self.tries = self.try_calls((time, dockets));
+        }
         Ok(began)
     }
 

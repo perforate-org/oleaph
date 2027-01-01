@@ -25,6 +25,7 @@
  */
 
 import { DecodeError, mark, split, type TypedMap, type ValueLayout, type ValueType } from "@oleaph/data";
+import type { Scope } from "./scope.ts";
 
 /** The format from before every change. */
 export const FIRST = 1;
@@ -42,8 +43,21 @@ export type Changes<Before, After> = {
   from?: ValueType<Before>;
 };
 
-/** What keeps values that may change: a map, or a cell. */
-export type Changing<K, V> = TypedMap<K, V> | { readonly held: TypedMap<true, V> };
+/** What keeps values a key at a time: a map, or a cell. */
+export type Keyed<K, V> = TypedMap<K, V> | { readonly held: TypedMap<true, V> };
+
+/** What keeps values in pages: a journal, a queue or a volume. */
+export interface Paged<V> {
+  /** @internal The map of its pages, which says what its values are. */
+  readonly held: TypedMap<number, V>;
+  /** @internal The one of the same kind over `scope`. */
+  over(scope: Scope): Paged<V>;
+  /**
+   * @internal Has what `page` holds, or what lies beside the pages for none, be
+   * in the format that an app keeps it in which writes the format `writing`.
+   */
+  rewrite(page: number | undefined, writing: number): void;
+}
 
 /** A change of the values of a map, and the format that it made. */
 export type Step = {
@@ -65,8 +79,20 @@ export function stepsOf(map: TypedMap<never, unknown>, steps: Step[]): void {
   changed.set(nameOf(map), new Changed(steps));
 }
 
+/** How the values of a map lie in each format that they may be in. */
+export interface Formats<V> {
+  /** The format of what is written as the app writes the one that `writing` tells. */
+  at(writing: () => number): number;
+  /** The changes of a value in `format` until now, the first one first. */
+  since(format: number): readonly Step[];
+  /** The value that `bytes` are in `format`. */
+  read(format: number, bytes: Uint8Array): V;
+  /** The bytes of `value` in `format`. */
+  lay(value: V, format: number): Uint8Array;
+}
+
 /** The values of a map that changed. */
-class Changed<V> {
+class Changed<V> implements Formats<V> {
   readonly #steps: Step[];
 
   constructor(steps: Step[]) {
@@ -86,36 +112,79 @@ class Changed<V> {
     return this.#steps.findLastIndex((step) => step.format <= format);
   }
 
-  fromBytes(kept: Uint8Array): V {
-    const [format, bytes] = split(kept);
+  at(writing: () => number): number {
+    return this.#steps[this.#at(writing())]?.format ?? FIRST;
+  }
+
+  since(format: number): readonly Step[] {
     const at = this.#at(format);
     const steps = this.#steps.slice(at + 1);
     if (format !== (this.#steps[at]?.format ?? FIRST) || steps.some(({ how }) => how === "settled")) {
-      throw new DecodeError(`the map does not know format ${format}`);
+      throw unknown(format);
     }
-    const newer = (value: unknown, { how }: Step) => (typeof how === "object" ? how.up(value) : value);
-    return steps.reduce(newer, this.#layout(at).fromBytes(bytes)) as V;
+    return steps;
   }
 
-  /** The bytes that keep `value` while the app writes `writing`. */
-  toBytes(value: V, writing: number): Uint8Array {
-    const at = this.#at(writing);
+  read(format: number, bytes: Uint8Array): V {
+    const newer = (value: unknown, { how }: Step) => (typeof how === "object" ? how.up(value) : value);
+    return this.since(format).reduce(newer, this.#layout(this.#at(format)).fromBytes(bytes)) as V;
+  }
+
+  lay(value: V, format: number): Uint8Array {
+    const at = this.#at(format);
     const older = this.#steps.slice(at + 1).reduceRight((value: unknown, { how }) => {
       if (how === "same") {
         return value;
       }
       if (how === "settled" || how.down === undefined) {
-        throw new Error(`a change since format ${writing} has no way back`);
+        throw new Error(`a change since format ${format} has no way back`);
       }
       return how.down(value);
     }, value);
-    return mark(this.#steps[at]?.format ?? FIRST, this.#layout(at).toBytes(older));
+    return this.#layout(at).toBytes(older);
   }
 }
+
+/** The values of a map that never changed. */
+class Unchanged<V> implements Formats<V> {
+  readonly #layout: ValueLayout<V>;
+
+  constructor(layout: ValueLayout<V>) {
+    this.#layout = layout;
+  }
+
+  at(): number {
+    return FIRST;
+  }
+
+  since(format: number): readonly Step[] {
+    if (format !== FIRST) {
+      throw unknown(format);
+    }
+    return [];
+  }
+
+  read(format: number, bytes: Uint8Array): V {
+    this.since(format);
+    return this.#layout.fromBytes(bytes);
+  }
+
+  lay(value: V): Uint8Array {
+    return this.#layout.toBytes(value);
+  }
+}
+
+const unknown = (format: number) => new DecodeError(`the map does not know format ${format}`);
 
 /** Whether a change made the values of `map` what they are. */
 export function isChanged<K, V>(map: TypedMap<K, V>): boolean {
   return changed.size > 0 && changed.has(nameOf(map));
+}
+
+/** The formats that the values of `map` may be in. */
+export function formatsOf<K, V>(map: TypedMap<K, V>): Formats<V> {
+  const known = changed.size > 0 ? (changed.get(nameOf(map)) as Changed<V> | undefined) : undefined;
+  return known ?? new Unchanged(map.value);
 }
 
 /**
@@ -127,18 +196,26 @@ export function keptOf<K, V>(map: TypedMap<K, V>, writing: () => number): ValueL
     // Every key there is, or pages: a value is all of its bytes.
     return map.value;
   }
-  const values = changed.size > 0 ? (changed.get(nameOf(map)) as Changed<V> | undefined) : undefined;
-  if (values !== undefined) {
-    return { toBytes: (value) => values.toBytes(value, writing()), fromBytes: (kept) => values.fromBytes(kept) };
-  }
+  const formats = formatsOf(map);
   return {
-    toBytes: (value) => mark(FIRST, map.value.toBytes(value)),
-    fromBytes(kept) {
-      const [format, bytes] = split(kept);
-      if (format !== FIRST) {
-        throw new DecodeError(`the map does not know format ${format}`);
-      }
-      return map.value.fromBytes(bytes);
+    toBytes(value) {
+      const format = formats.at(writing);
+      return mark(format, formats.lay(value, format));
     },
+    fromBytes: (kept) => formats.read(...split(kept)),
   };
+}
+
+/** The format that the app is to write, once it asked: each call has an instance of its own. */
+let asked: number | undefined;
+
+/** The format that the app is to write, which `ask` asks the host for: the newest for none. */
+export function askedFor(ask: () => number | undefined): number {
+  asked ??= ask() ?? Infinity;
+  return asked;
+}
+
+/** Forgets what the host said, as for another call. */
+export function forgetAsked(): void {
+  asked = undefined;
 }

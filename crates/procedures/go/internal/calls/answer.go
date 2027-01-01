@@ -29,6 +29,7 @@ func Of(handler http.Handler, r *http.Request) (a *Answer) {
 			http.Error(a, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		}
 	}()
+	start()
 	if r.Body != nil {
 		r.Body = &body{from: r.Body}
 	}

@@ -13,7 +13,7 @@ use std::vec::IntoIter;
 use oleaph_shard::Applied;
 use oleaph_storage::{Command, Version};
 
-pub(super) use self::tries::Hurry;
+use self::tries::Hurry;
 pub(crate) use self::tries::Tries;
 pub(super) use self::trying::Trying;
 use super::{Ledger, Settled, telling};
@@ -24,6 +24,7 @@ use crate::replica::receipts::Receipt;
 use crate::replica::rules::shared::Grown;
 use crate::view::Time;
 
+mod running;
 mod tries;
 mod trying;
 

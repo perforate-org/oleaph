@@ -39,7 +39,7 @@ use std::time::Duration;
 use oleaph_beacon::{Dealer, Value};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Trust;
-use oleaph_hands::Patience;
+use oleaph_idle::Patience;
 use oleaph_shard::Shard;
 use oleaph_storage::Deadline;
 

@@ -35,6 +35,10 @@ impl Format {
     /// The format of data that no change made.
     pub const FIRST: Self = Self(1);
 
+    /// What stands for the format of a change whose number the app has yet to
+    /// say. Nothing is read or written that such a change is of.
+    pub const UNSAID: Self = Self(u32::MAX);
+
     /// The format that the change `number` made.
     #[must_use]
     pub const fn new(number: u32) -> Self {
