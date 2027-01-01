@@ -16,10 +16,6 @@ pub enum Reading {
     Vector(Shape),
 }
 
-/// How much of how near a vector is rounding may lose, as an index works with numbers of
-/// 24 bits.
-const ROUNDED: f64 = 1e-6;
-
 /// How the vectors of an index are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Shape {
@@ -37,51 +33,6 @@ pub enum Likeness {
     Dot,
     /// How far apart they are.
     Euclidean,
-}
-
-#[expect(
-    clippy::float_arithmetic,
-    reason = "how near a vector is, is a fraction"
-)]
-impl Likeness {
-    /// How far a vector is that an index gives the `score`, which is the greater the
-    /// nearer it is.
-    ///
-    /// - By the angle, the score is its cosine, and it is so much less than 1 away.
-    /// - By the dot product, that is the score, and it is less than zero away.
-    /// - By how far they are apart, the score is `1 / (1 + d²)`.
-    #[must_use]
-    pub fn distance(self, score: f64) -> f64 {
-        match self {
-            Self::Cosine => 1.0 - score,
-            Self::Dot => -score,
-            Self::Euclidean => (score.recip() - 1.0).max(0.0).sqrt(),
-        }
-    }
-
-    /// How far a vector is at least that an index has after one that it gives the
-    /// `score`. An index tells how near a vector is but for what rounding loses, and so
-    /// two that are about as far may come either way.
-    #[must_use]
-    pub fn from_there_on(self, score: f64) -> f64 {
-        match self {
-            Self::Cosine => self.distance(score) - ROUNDED,
-            Self::Dot | Self::Euclidean => {
-                let distance = self.distance(score);
-                ROUNDED.mul_add(-distance.abs(), distance)
-            }
-        }
-    }
-
-    /// The score of a vector that is `near` another by what is compared of them: their
-    /// dot product, or the square of how far they are apart, less than zero.
-    #[must_use]
-    pub fn score(self, near: f64) -> f64 {
-        match self {
-            Self::Cosine | Self::Dot => near,
-            Self::Euclidean => (1.0 - near).recip(),
-        }
-    }
 }
 
 impl Shape {
@@ -217,35 +168,6 @@ mod tests {
         assert_eq!(apart.fit(vec![0.0, 0.0]), Some(vec![0.0, 0.0]));
         let long = cosine.fit(vec![f32::MAX, f32::MAX]).unwrap();
         assert!((long[0] - 0.5_f32.sqrt()).abs() < 1e-6, "{long:?}");
-    }
-
-    #[test]
-    fn what_comes_later_is_no_nearer_but_for_rounding() {
-        for (likeness, score, least) in [
-            (Likeness::Cosine, 0.25, 0.749_999),
-            (Likeness::Cosine, 1.0, -0.000_001),
-            (Likeness::Dot, 11.0, -11.000_011),
-            (Likeness::Dot, -11.0, 10.999_989),
-            (Likeness::Euclidean, 0.1, 2.999_997),
-            (Likeness::Euclidean, 1.0, 0.0),
-        ] {
-            let told = likeness.from_there_on(score);
-            assert!((told - least).abs() < 1e-9, "{likeness:?}: {told}");
-        }
-    }
-
-    #[test]
-    fn a_score_says_how_far_a_vector_is() {
-        for (likeness, near, score, distance) in [
-            (Likeness::Cosine, 0.25, 0.25, 0.75),
-            (Likeness::Dot, 11.0, 11.0, -11.0),
-            (Likeness::Euclidean, -9.0, 0.1, 3.0),
-            (Likeness::Euclidean, 0.0, 1.0, 0.0),
-        ] {
-            let told = likeness.score(near);
-            assert!((told - score).abs() < 1e-12, "{likeness:?}: {told}");
-            assert!((likeness.distance(told) - distance).abs() < 1e-12);
-        }
     }
 
     proptest! {

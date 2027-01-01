@@ -8,7 +8,7 @@ use std::sync::Arc;
 use oleaph_client::{Fit, Fits, Wording};
 use oleaph_data::{Likeness, Reading};
 use oleaph_feed::{Followable, Followed, Following, Legible, Unread};
-use oleaph_gql::{Among, Look, Population, Scoring, Topic};
+use oleaph_gql::{Among, Look, Population, Scoring, Topic, score_of};
 use oleaph_graph::GlobalVertexId;
 use oleaph_index::{Counting, Embedded, Encoder, Filter, Glimpse, Index, IndexError, Measure};
 use oleaph_net::Told;
@@ -312,7 +312,7 @@ impl Kept {
             )?;
             let near = near.into_iter();
             Ok(near
-                .map(|(name, near)| (name, likeness.score(near)))
+                .map(|(name, near)| (name, score_of(likeness, near)))
                 .collect())
         };
         let embedded = |text| {

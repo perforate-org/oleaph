@@ -147,7 +147,7 @@ pub(crate) struct Again {
 pub(crate) enum Nearness {
     /// By a number that is greater the nearer it is.
     Score,
-    /// By [how far](Likeness::distance) it is, by what they are near.
+    /// By [how far](crate::catalog::index::farness::distance) it is, by what they are near.
     Distance(Likeness),
 }
 
