@@ -968,7 +968,7 @@ async fn try_protect(
     }
     let key = signing::key(space.id());
     match protection {
-        Protection::Signature => txn.put(key, signing::record()),
+        Protection::Signature => txn.put(key, signing::RECORD),
         Protection::Checksum | _ => txn.delete(key),
     }
     let _version = txn.commit().await?;

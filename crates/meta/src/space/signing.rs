@@ -3,9 +3,9 @@
 //! at any time.
 //!
 //! The meta shard records a space whose replicas sign, and only such
-//! a one, under `signed/<id u32 BE>`, its value a [`record`]: a space without a record, the default among
-//! them, checksums each entry. Each node keeps the replicas it holds as
-//! their space's record says.
+//! a one, under `signed/<id u32 BE>`, its value a [`RECORD`]: a space
+//! without a record, the default among them, checksums each entry. Each
+//! node keeps the replicas it holds as their space's record says.
 
 use std::io;
 
@@ -56,11 +56,9 @@ pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Protection, DecodeError>
 }
 
 /// The record that a space's replicas sign.
-pub(crate) fn record() -> Vec<u8> {
-    vec![SIGNATURE]
-}
+pub(crate) const RECORD: &[u8] = &[SIGNATURE];
 
-/// Checks that `value` is a [`record`].
+/// Checks that `value` is a [`RECORD`].
 pub(crate) fn check(value: &[u8]) -> Result<(), DecodeError> {
     let mut reader = Reader::new(value);
     match reader.read::<u8>()? {
@@ -171,7 +169,7 @@ pub(crate) mod tests {
             Err(DecodeError::Tag(2)),
             "other tags"
         );
-        assert_eq!(super::check(&super::record()), Ok(()), "a record");
+        assert_eq!(super::check(super::RECORD), Ok(()), "a record");
         assert_eq!(
             super::check(&[0]),
             Err(DecodeError::Tag(0)),
