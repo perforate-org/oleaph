@@ -2,7 +2,7 @@
 
 use std::ops::Bound;
 
-use oleaph_client::Results;
+use oleaph_client::{Drawn, Later, Results, Work};
 use oleaph_storage::{Command, Duty, End, Install, Recalled, Span};
 
 use super::*;
@@ -149,6 +149,27 @@ impl Shop<'_> {
     }
 }
 
+/// Keeps results as others do, and the last that was worked out, by what.
+#[derive(Debug)]
+struct Last {
+    results: Worked<Arc<World>, Arc<Asked>>,
+    last: Mutex<Option<(Work, Drawn)>>,
+}
+
+impl Results for Last {
+    fn kept(&self, work: &Work) -> Option<Drawn> {
+        self.results.kept(work)
+    }
+
+    fn drawn(&self, work: Work) -> Later<'_, Option<Drawn>> {
+        Box::pin(async move {
+            let drawn = self.results.drawn(work.clone()).await?;
+            *self.last.lock() = Some((work, drawn.clone()));
+            Some(drawn)
+        })
+    }
+}
+
 /// Runs `does` where the app is installed.
 fn shop(hearing: Hearing, does: impl AsyncFnOnce(&Shop<'_>)) {
     follower(hearing, async |follower| {
@@ -192,6 +213,46 @@ fn those_who_ask_at_once_have_it_worked_out_once() {
         let all = futures_util::future::join_all((0..8).map(|_| shop.sum(""))).await;
         assert!(all.iter().all(|sum| sum == "11"), "{all:?}");
         assert_eq!(ADDER.count(), 1);
+    });
+}
+
+#[test]
+fn what_is_told_to_have_changed_is_kept_no_more() {
+    shop(Hearing::Listens, async |shop| {
+        let last = Arc::new(Last {
+            results: Worked::new(Arc::clone(&shop.follower.keeper)),
+            last: Mutex::default(),
+        });
+        let shop = Shop {
+            follower: shop.follower,
+            results: Arc::<Last>::clone(&last),
+        };
+        shop.set(&["a", "z"], "1").await;
+        assert_eq!(shop.sum("").await, "11");
+        let (work, drawn) = last.last.lock().take().unwrap();
+        assert!(format!("{drawn:?}").contains("Resting(Rest"), "{drawn:?}");
+        assert!(last.kept(&work).is_some());
+        shop.set(&["z"], "2").await;
+        SimRuntime::sleep(secs(1)).await;
+        assert!(last.kept(&work).is_none(), "nobody has to be asked");
+    });
+}
+
+#[test]
+fn one_that_is_worked_out_is_known_until_nobody_waits_for_it() {
+    shop(Hearing::Listens, async |shop| {
+        // Whoever looks at a shard first may not know of its changes yet.
+        let _first = (shop.sum("").await, ADDER.count());
+        shop.set(&["a", "z"], "1").await;
+        let sums = ["", "a", ""].map(|question| shop.sum(question));
+        let sums = futures_util::future::join_all(sums).await;
+        assert_eq!(
+            (sums, ADDER.count()),
+            (["11", "1", "11"].map(String::from).into(), 2)
+        );
+        assert_eq!(shop.sum("z").await, "1");
+        let shown = format!("{:?}", shop.results);
+        assert!(shown.contains("working: 1,"), "{shown}");
     });
 }
 

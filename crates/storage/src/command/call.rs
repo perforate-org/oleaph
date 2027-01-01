@@ -1486,8 +1486,10 @@ fn tells(caller: &Caller, headers: &[Header], body: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{CONNECTION_ID, CONNECTION_MESSAGE, connection_of};
-    use crate::{Call, Caller, Incoming, Method};
+    use crate::{Call, Caller, Incoming, Method, Prefix};
+    use oleaph_codec::Reader;
     use oleaph_crypto::Principal;
+    use oleaph_turns::Sender;
 
     fn principal(name: &[u8]) -> Principal {
         Principal::from_bytes(name).unwrap()
@@ -1550,5 +1552,36 @@ mod tests {
         assert!(told(Caller::Anonymous, other, b""), "another header");
         let call = Call::app("shop".parse().unwrap(), b"buy".to_vec(), vec![], vec![]);
         assert!(call.is_its_to_tell(), "no handler's");
+    }
+
+    #[test]
+    fn a_result_is_worked_out_where_the_call_for_it_is_but_for_no_one() {
+        let app: crate::AppName = "shop".parse().unwrap();
+        let asks = |caller, name: &str| {
+            Call::app(app.clone(), name.into(), vec![b"a".to_vec()], vec![])
+                .with_shared(vec![b"all/".to_vec()])
+                .within(Prefix::new("area/"))
+                .sent_from(Some(Sender::at("there")))
+                .by(caller)
+        };
+        let ann = asks(Caller::Principal(principal(b"ann")), "buy");
+        let works = ann.working_out(b"top".to_vec()).unwrap();
+        assert_eq!(works.place(), ann.place());
+        assert_eq!(works.shared(), [b"area/all/"]);
+        assert_eq!(works.sender(), ann.sender());
+        assert!(ann.spans().eq(works.spans()), "{works:?}");
+        assert_eq!(works.args(), [b"top"]);
+        assert_eq!(works.caller(), Caller::Anonymous);
+        let other = asks(Caller::Anonymous, "sell").working_out(b"top".to_vec());
+        assert_eq!(Some(works), other, "whoever asks");
+    }
+
+    #[test]
+    fn a_call_is_told_as_it_is_written() {
+        let call = Call::app("shop".parse().unwrap(), b"buy".to_vec(), vec![], vec![]);
+        let told = call.told().unwrap();
+        let mut reader = Reader::new(&told);
+        assert_eq!(Call::decode(&mut reader), Ok(call));
+        assert_eq!(reader.finish(), Ok(()));
     }
 }

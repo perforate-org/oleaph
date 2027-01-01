@@ -40,7 +40,9 @@ type Shelf = Mutex<Room<u64, Drawn>>;
 
 impl<S, Q: Source<S>> fmt::Debug for Worked<S, Q> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Worked").finish_non_exhaustive()
+        let working = self.working.lock().len();
+        let mut shown = f.debug_struct("Worked");
+        shown.field("working", &working).finish_non_exhaustive()
     }
 }
 
