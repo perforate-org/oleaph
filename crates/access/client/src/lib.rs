@@ -456,7 +456,11 @@ mod fixture {
             }
             b"pay" => sent(Method::Post),
             b"tip" => sent(Method::Put),
-            b"bet" => Request::new(Method::Post, &format!("http://s/{:?}", body.chance()), 1),
+            b"bet" => {
+                let mut drawn = Vec::new();
+                body.chance().encode(&mut drawn);
+                Request::new(Method::Post, &format!("http://s/{drawn:x?}"), 1)
+            }
             _ => sent(Method::Get),
         };
         let mut asking = Asking::new(call.answers().cloned());
