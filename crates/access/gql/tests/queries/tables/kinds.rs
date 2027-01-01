@@ -194,5 +194,8 @@ fn an_address_is_what_it_is_in_postgresql() {
         "does not meet host_ip_check",
     );
     asked.change_fails("INSERT INTO net VALUES ('10.0.0.0/8')", "only one may");
-    asked.change_fails("INSERT INTO net VALUES ('10.0.0.1/8')", "of another type");
+    asked.change_fails(
+        "INSERT INTO net VALUES ('10.0.0.1/8')",
+        "invalid input syntax for type cidr: \"10.0.0.1/8\"",
+    );
 }
