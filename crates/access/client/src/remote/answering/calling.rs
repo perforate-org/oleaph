@@ -407,3 +407,36 @@ pub(in crate::remote) fn is_long(command: &Command) -> bool {
         || matches!(command, Command::Whole(whole) if many(whole.prepare()))
         || matches!(command, Command::Prepare(prepare) if many(prepare))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use oleaph_logs::RequestId;
+    use oleaph_storage::Touches;
+    use oleaph_watches::{Claim, Holds, Patience};
+
+    use super::{Next, Tracing, Tried, Turn, Way};
+
+    #[tokio::test(start_paused = true)]
+    async fn one_who_was_tried_as_another_began_to_pay_is_tried_again() {
+        let holds = Arc::new(Holds::default());
+        let seat = || Touches::new([b"seat".to_vec()], [b"seat".to_vec()]);
+        let claim = holds.hold(RequestId::hashed([1; 16]), &seat());
+        assert!(matches!(claim, Claim::Settling(_)));
+        let turn = Turn {
+            number: RequestId::hashed([2; 16]),
+            holds,
+            way: Way::Tried,
+            patience: Patience::of(Duration::from_secs(1)),
+        };
+        let untold = turn.next(Tried::Writes(Touches::default()), &Tracing::Untold);
+        assert!(
+            matches!(untold, Next::Trace),
+            "nobody knows what it touches"
+        );
+        let told = turn.next(Tried::Writes(seat()), &Tracing::Told(None));
+        assert!(matches!(told, Next::Wait(_)));
+    }
+}

@@ -305,12 +305,18 @@ const fn code(why: Unanswered) -> ErrorCode {
 
 #[cfg(test)]
 mod tests {
+    use std::task::{Context, Waker};
+
+    use futures_util::StreamExt as _;
+    use futures_util::stream::{iter, pending};
+    use http_body_util::{BodyExt as _, StreamBody};
+    use hyper::body::{Bytes, Frame};
     use oleaph_storage::Method;
     use wasmtime_wasi_http::FieldMap;
     use wasmtime_wasi_http::p2::bindings::http::types;
     use wasmtime_wasi_http::p2::types::HostOutgoingRequest;
 
-    use super::asked;
+    use super::{Written, asked};
 
     fn sends(method: types::Method, names: &[&'static str]) -> HostOutgoingRequest {
         let mut headers = FieldMap::new_mutable(1 << 10);
@@ -351,5 +357,24 @@ mod tests {
         let headers = writing.request.headers().iter();
         let kept: Vec<_> = headers.map(|(name, _)| name.as_ref()).collect();
         assert_eq!(kept, ["x-a", "x-b"]);
+    }
+
+    #[test]
+    fn one_who_writes_a_body_is_waited_for_only_after_it_wrote_something() {
+        let part = Ok(Frame::data(Bytes::from_static(b"part")));
+        let body = StreamBody::new(iter([part]).chain(pending()));
+        let mut request = sends(types::Method::Post, &[]);
+        request.body = Some(body.boxed_unsync());
+        let Ok(writing) = asked(request) else {
+            panic!("it is known");
+        };
+        let mut context = Context::from_waker(Waker::noop());
+        let Written::Wrote(more) = writing.read_on(&mut context) else {
+            panic!("it wrote a part");
+        };
+        let Written::Waits(more) = more.read_on(&mut context) else {
+            panic!("it wrote no more");
+        };
+        assert_eq!(more.read, b"part");
     }
 }
