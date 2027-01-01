@@ -161,7 +161,7 @@ impl Lending {
 
     /// Someone asks for more blocks at `now`, as one does that has such a state
     /// and goes on with those after it.
-    pub(in crate::dag::member) fn goes_on(&mut self, now: Time) {
+    pub(in crate::dag::member) const fn goes_on(&mut self, now: Time) {
         if let Some(lent) = &mut self.lent {
             lent.asked = now;
         } else if let Some(asked) = &mut self.asked {

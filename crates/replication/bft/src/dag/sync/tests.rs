@@ -560,7 +560,7 @@ fn climbs_for_as_long(took: u32, last: u64) {
     bring(&mut table, last);
     assert!(!waits.is_brought_on(&table.cores[3]));
     // Once it is near the others it does.
-    for round in last + 1..=114 {
+    for round in (last..=114).skip(1) {
         bring(&mut table, round);
     }
     assert!(!table.cores[3].lags());

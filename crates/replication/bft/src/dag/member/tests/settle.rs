@@ -436,23 +436,18 @@ fn the_blocks_after_a_state_someone_takes_stay_for_a_while() {
         assert!(holds(&table, height), "whoever took it goes on");
     }
     // Whoever has the state asks for more of the blocks after it.
-    let member = &mut table.members[0];
-    let more = Told::Heard(NodeId::new(4), Message::more(&member.core));
-    let _done = member
-        .handle(at.after(Duration::from_secs(25)), more)
-        .unwrap();
-    let _done = member.beat(at.after(Duration::from_secs(50))).unwrap();
-    for height in [third, last] {
-        assert!(holds(&table, height), "it still goes on");
-    }
-    let late = at.after(Duration::from_secs(60));
-    for _ in 0..2 {
-        // After the first, it finds that its node stood still.
-        let _done = table.members[0].beat(late).unwrap();
-    }
-    for height in [third, last] {
-        assert!(!holds(&table, height), "nobody takes it");
-    }
+    let more = Told::Heard(NodeId::new(4), Message::more(&table.members[0].core));
+    let asked = at.after(Duration::from_secs(25));
+    assert!(table.members[0].handle(asked, more).is_ok());
+    let mut beat = |secs| {
+        let now = at.after(Duration::from_secs(secs));
+        assert!(table.members[0].beat(now).is_ok());
+        [third, last].map(|height| holds(&table, height))
+    };
+    assert_eq!(beat(50), [true, true], "it still goes on");
+    // After one beat so late it finds that its node stood still.
+    let _still = beat(60);
+    assert_eq!(beat(60), [false, false], "nobody takes it");
 }
 
 #[test]

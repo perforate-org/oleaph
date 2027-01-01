@@ -98,8 +98,8 @@ Until then it counts as one that failed: of four members, stop the next only onc
 `--metrics` page says `oleaph_committee_member_behind{shard="<id>"} 0` from then on.
 
 A member that holds nothing of a shard, or was away for long, takes its data from the others, while
-the shard goes on. One that stops meanwhile goes on with what it has. A shard of 4 GiB took one to two
-minutes, and up to 1.3 GiB of memory, with four members on one machine of four cores.
+the shard goes on. One that stops meanwhile goes on with what it has. A shard of 4 GiB took one to
+two minutes, and up to 1.3 GiB of memory, with four members on one machine of four cores.
 
 Leave room on the disk: a member has the data of a shard about twice, as it is and as of its last
 checkpoint, and up to three times for a while after a split.
