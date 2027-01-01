@@ -1,0 +1,47 @@
+// Copyright 2026 The Oleaph authors. Licensed under MIT or Apache-2.0.
+
+package json
+
+import (
+	"reflect"
+	"strings"
+	"unsafe"
+)
+
+//go:linkname oleaphOwnTypes runtime.oleaphOwnTypes
+func oleaphOwnTypes() []unsafe.Pointer
+
+// oleaphPlan makes the plans of the app's own types that say how they are in JSON, as the app is built: each
+// call would make those it needs again.
+//
+//go:linkname oleaphPlan
+func oleaphPlan() {
+	for _, own := range oleaphOwnTypes() {
+		held := struct{ typ, data unsafe.Pointer }{typ: own}
+		t := reflect.TypeOf(*(*any)(unsafe.Pointer(&held)))
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		if saysJSON(t) {
+			planOf(t)
+		}
+	}
+}
+
+// saysJSON is whether t is a struct with a tag for this package, or holds such structs.
+func saysJSON(t reflect.Type) bool {
+	for range 4 {
+		switch t.Kind() {
+		case reflect.Slice, reflect.Array, reflect.Map, reflect.Pointer:
+			t = t.Elem()
+		case reflect.Struct:
+			for i := range t.NumField() {
+				if strings.Contains(string(t.Field(i).Tag), `json:"`) {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	return false
+}

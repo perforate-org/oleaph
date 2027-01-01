@@ -15,7 +15,7 @@ use std::time::Duration;
 use oleaph_client::{Reach, Reply, Request, Sharing};
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{Duty, Replicated};
-use oleaph_crypto::{NodeSecret, VerifyingKey};
+use oleaph_crypto::{NodeSecret, ResistantKey, VerifyingKey};
 use oleaph_feed::Followable;
 use oleaph_meta::{Answer, Call, Meta, Placement};
 use oleaph_raft::{Backup, Message, NodeId, Peer, Refusal, Response, Said};
@@ -125,8 +125,8 @@ fn tuned() -> io::Result<quinn::TransportConfig> {
 pub struct Endpoint {
     socket: quinn::Endpoint,
     identity: Identity,
-    bootstrap: BTreeMap<NodeId, VerifyingKey>,
-    clients: Vec<VerifyingKey>,
+    bootstrap: BTreeMap<NodeId, ResistantKey>,
+    clients: Vec<ResistantKey>,
     transport: Arc<quinn::TransportConfig>,
     cramped: Option<Cramped>,
     #[cfg(feature = "bft")]
@@ -146,7 +146,7 @@ impl Endpoint {
     pub fn bind(
         addr: SocketAddr,
         secret: &NodeSecret,
-        bootstrap: BTreeMap<NodeId, VerifyingKey>,
+        bootstrap: BTreeMap<NodeId, ResistantKey>,
     ) -> Result<Self, NetError> {
         let identity = Identity::new(secret)?;
         let (socket, cramped) = socket::bound(addr)?;
@@ -179,7 +179,7 @@ impl Endpoint {
     /// Serves the clients that hold `clients` too, as clients: they may
     /// read and write, but not take part in replication.
     #[must_use]
-    pub fn with_clients(self, clients: Vec<VerifyingKey>) -> Self {
+    pub fn with_clients(self, clients: Vec<ResistantKey>) -> Self {
         Self { clients, ..self }
     }
 
@@ -474,7 +474,7 @@ async fn connection(
     let Some(connection) = knock.shake(incoming).await else {
         return;
     };
-    let Some(key) = peer_key(&connection).map(Arc::new) else {
+    let Some(key) = peer_key(&connection).map(|key| Arc::new(key.into_key())) else {
         connection.close(quinn::VarInt::from_u32(1), b"no key");
         return;
     };

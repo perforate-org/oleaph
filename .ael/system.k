@@ -299,6 +299,11 @@ ael.Component("rollout") {
     statement = "The steps by which a new version of an app goes to everybody, and the evidence that it fails more people than the version before, told by what it is given alone."
 }
 
+ael.Component("makings") {
+    title = "What an app was built with"
+    statement = "Reads what an app says of its build, and which vulnerabilities a version of Go has by the database of Go, so that an app is built again for a fix and goes back behind none."
+}
+
 ael.Component("web") {
     title = "Requests to apps"
     statement = "Which call of an app a request over HTTP asks for, told alike to the node that takes it in and to every member that checks its caller's signature."
@@ -585,6 +590,7 @@ impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/procedures/lua/**")]
 impl.Bind(ref.component("wasm")) { owns = [impl.glob("crates/procedures/wasm/**")] }
 impl.Bind(ref.component("cohort")) { owns = [impl.glob("crates/procedures/cohort/**")] }
 impl.Bind(ref.component("rollout")) { owns = [impl.glob("crates/procedures/rollout/**")] }
+impl.Bind(ref.component("makings")) { owns = [impl.glob("crates/procedures/makings/**")] }
 impl.Bind(ref.component("web")) { owns = [impl.glob("crates/procedures/web/**")] }
 impl.Bind(ref.component("infer")) { owns = [impl.glob("crates/search/infer/**")] }
 impl.Bind(ref.component("fuse")) { owns = [impl.glob("crates/search/fuse/**")] }

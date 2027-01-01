@@ -22,6 +22,7 @@ oleaph-doors.workspace = true
 oleaph-edge.workspace = true
 oleaph-fetch.workspace = true
 oleaph-jobs.workspace = true
+oleaph-makings.workspace = true
 oleaph-meta.workspace = true
 oleaph-objects.workspace = true
 oleaph-rollout.workspace = true

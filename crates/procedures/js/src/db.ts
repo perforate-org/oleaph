@@ -25,7 +25,7 @@ import { asking, Refused } from "./refused.ts";
 import type { Said } from "./socket.ts";
 import { type DaemonRequest, handled, type Message, type Request, type Timer } from "./outcalls.ts";
 
-export { forCaller, gql, GraphError, sql } from "./gql.ts";
+export { cached, forCaller, gql, GraphError, sql } from "./gql.ts";
 export { graph } from "./graph.ts";
 export { bucket } from "./objects.ts";
 export { type Refusal, Refused } from "./refused.ts";

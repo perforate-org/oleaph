@@ -5,6 +5,7 @@ package pages
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"math"
 	"slices"
 
@@ -14,6 +15,9 @@ import (
 // Size is how many bytes a page is.
 const Size = 4096
 
+// layout is which one the pages, and what is kept beside them, are in: the first byte of the latter.
+const layout = 1
+
 // Pages is the pages under a prefix. What it gives is not to be written to.
 type Pages struct{ prefix []byte }
 
@@ -21,10 +25,24 @@ type Pages struct{ prefix []byte }
 func Under(prefix []byte) Pages { return Pages{prefix} }
 
 // Extent is what is kept beside the pages, under the bare prefix.
-func (p Pages) Extent() []byte { return p.held(extent, p.prefix) }
+func (p Pages) Extent() []byte {
+	held := p.held(extent, p.prefix)
+	if len(held) == 0 {
+		return nil
+	}
+	if held[0] != layout {
+		panic(fmt.Sprintf("oleaph: it is kept in layout %d, which this version of the SDK does not know", held[0]))
+	}
+	return held[1:]
+}
 
 // SetExtent has held be kept beside the pages.
-func (p Pages) SetExtent(held []byte) { p.set(extent, p.prefix, held, host.Lasts) }
+func (p Pages) SetExtent(held []byte) {
+	if held = bytes.TrimRight(held, "\x00"); len(held) > 0 {
+		held = append([]byte{layout}, held...)
+	}
+	p.set(extent, p.prefix, held, host.Lasts)
+}
 
 // Get is what page holds, up to the zeros it ends in.
 func (p Pages) Get(page uint32) []byte { return p.held(int64(page), p.key(page)) }

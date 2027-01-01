@@ -19,9 +19,7 @@
 
 use std::fmt;
 
-use oleaph_crypto::{
-    Algorithm, KeyPurpose, NodeSecret, Resistance, Signature, SigningKey, VerifyingKey,
-};
+use oleaph_crypto::{Algorithm, Signature, SigningKey, VerifyingKey};
 
 /// The most bytes a seal adds to a record.
 pub(crate) const MAX_SEAL_LEN: usize = signed_len(Algorithm::MAX_SIGNATURE_LEN);
@@ -76,13 +74,12 @@ pub enum Integrity {
     /// were changed, removed or reordered, and shows which node wrote them.
     Signed(SigningKey),
     /// Either, segment by segment, as [`Wal::protect`](crate::Wal::protect)
-    /// last chose, signed by either key of the ring: both keys check the
-    /// signed segments, and the log goes on as its newest segment is
-    /// written, checksummed when it is new. Signed stretches chain across
-    /// the checksummed ones between them, and the oldest signed segment's
-    /// anchor is taken on trust, so only the records of signed segments
-    /// are proof against changes.
-    Keyed(Keyring),
+    /// last chose, signed by this key: the log goes on as its newest
+    /// segment is written, checksummed when it is new. Signed stretches
+    /// chain across the checksummed ones between them, and the oldest
+    /// signed segment's anchor is taken on trust, so only the records of
+    /// signed segments are proof against changes.
+    Keyed(SigningKey),
 }
 
 impl Integrity {
@@ -91,128 +88,28 @@ impl Integrity {
     pub const fn protection(&self) -> Protection {
         match self {
             Self::Checksum | Self::Keyed(_) => Protection::Checksum,
-            Self::Signed(key) => Protection::Signature(Signer::of(key.algorithm())),
+            Self::Signed(_) => Protection::Signature,
         }
     }
 }
 
-/// The two keys a log whose protection may change signs with: one whose
-/// algorithm stands against a quantum computer, and one that signs fast.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Keyring {
-    post_quantum: SigningKey,
-    classical: SigningKey,
-}
-
-impl Keyring {
-    /// The ring of `post_quantum` and `classical`, if their algorithms are
-    /// what [`Signer::of`] calls them.
-    #[must_use]
-    pub fn new(post_quantum: SigningKey, classical: SigningKey) -> Option<Self> {
-        let right = (
-            Signer::of(post_quantum.algorithm()),
-            Signer::of(classical.algorithm()),
-        ) == (Signer::PostQuantum, Signer::Classical);
-        right.then_some(Self {
-            post_quantum,
-            classical,
-        })
-    }
-
-    /// The node's own ring: the keys of [`KeyPurpose::WalSigning`], its
-    /// composite and its Ed25519 key.
-    #[must_use]
-    pub fn of(secret: &NodeSecret) -> Self {
-        Self {
-            post_quantum: secret.signing_key(KeyPurpose::WalSigning),
-            classical: secret.ed25519_key(KeyPurpose::WalSigning),
-        }
-    }
-
-    /// The key `signer` names.
-    pub(crate) const fn key(&self, signer: Signer) -> &SigningKey {
-        match signer {
-            Signer::PostQuantum => &self.post_quantum,
-            Signer::Classical => &self.classical,
-        }
-    }
-
-    /// The keys that check what the ring signed.
-    pub(crate) fn verifying_keys(&self) -> Vec<VerifyingKey> {
-        vec![
-            self.post_quantum.verifying_key(),
-            self.classical.verifying_key(),
-        ]
-    }
-}
-
-/// Which kind of key signs a log's batches.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Signer {
-    /// A key that stands against a quantum computer, such as the
-    /// composite of ML-DSA-65 and Ed25519: about half a millisecond a
-    /// batch.
-    #[default]
-    PostQuantum,
-    /// A classical key, Ed25519: tens of microseconds a batch, but a
-    /// quantum computer could forge the log.
-    Classical,
-}
-
-impl Signer {
-    /// The signer whose keys are of `algorithm`.
-    #[must_use]
-    pub const fn of(algorithm: Algorithm) -> Self {
-        match algorithm.resistance() {
-            Resistance::Classical => Self::Classical,
-            Resistance::PostQuantum | _ => Self::PostQuantum,
-        }
-    }
-}
-
-/// How the records of a log are protected from now on.
+/// How the records of a log are protected from now on, or those of a
+/// segment are, as its header says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Protection {
     /// See [`Integrity::Checksum`].
     #[error("checksummed")]
     Checksum,
-    /// Signed batches, as [`Integrity::Signed`]'s, by the key the signer
-    /// names: `signed` for [`Signer::PostQuantum`], `signed-ed25519` for
-    /// [`Signer::Classical`].
-    #[error("{}", match .0 { Signer::PostQuantum => "signed", Signer::Classical => "signed-ed25519" })]
-    Signature(Signer),
-}
-
-impl Protection {
-    /// How a segment written with this protection is sealed.
-    #[must_use]
-    pub const fn sealing(self) -> Sealing {
-        match self {
-            Self::Checksum => Sealing::Checksum,
-            Self::Signature(_) => Sealing::Signature,
-        }
-    }
-}
-
-/// How the records of a segment are sealed, as its header says: whatever
-/// key signed them, which each signature names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum Sealing {
-    /// A checksum per record.
-    #[error("checksummed")]
-    Checksum,
-    /// A chain of digests, signed batch by batch.
+    /// Signed batches, as [`Integrity::Signed`]'s.
     #[error("signed")]
     Signature,
 }
 
-/// A protection that is not `checksummed`, `signed` or `signed-ed25519`.
+/// A protection that is not `checksummed` or `signed`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-#[error("the protection is `checksummed`, `signed` or `signed-ed25519`")]
+#[error("the protection is `checksummed` or `signed`")]
 pub struct BadProtection;
 
 /// What [`Protection`]'s `Display` writes.
@@ -222,8 +119,7 @@ impl std::str::FromStr for Protection {
     fn from_str(text: &str) -> Result<Self, BadProtection> {
         match text.trim() {
             "checksummed" => Ok(Self::Checksum),
-            "signed" => Ok(Self::Signature(Signer::PostQuantum)),
-            "signed-ed25519" => Ok(Self::Signature(Signer::Classical)),
+            "signed" => Ok(Self::Signature),
             _ => Err(BadProtection),
         }
     }
@@ -325,7 +221,7 @@ impl Head {
     /// vouches for it.
     pub(crate) fn open<'a>(
         self,
-        keys: &[VerifyingKey],
+        key: &VerifyingKey,
         lsn: u64,
         record: &'a [u8],
     ) -> Result<(Opened<'a>, Self), SealDamage> {
@@ -336,9 +232,7 @@ impl Head {
         let digest = record_digest(lsn, split.prev, split.payload);
         let opened = match split.signature {
             None => Opened::Linked(split.payload),
-            Some(signature) if keys.iter().any(|key| key.verify(&digest.0, &signature)) => {
-                Opened::Signed(split.payload)
-            }
+            Some(signature) if key.verify(&digest.0, &signature) => Opened::Signed(split.payload),
             Some(_) => return Err(SealDamage::Signature),
         };
         Ok((opened, Self(digest)))
@@ -477,12 +371,9 @@ mod proofs {
 mod tests {
     use proptest::prelude::*;
 
-    use oleaph_crypto::{Algorithm, NodeSecret, SigningKey};
+    use oleaph_crypto::{Algorithm, SigningKey};
 
-    use super::{
-        Digest, Head, Integrity, Keyring, LINKED_LEN, Opened, Protection, SealDamage, Signer,
-        signed_len,
-    };
+    use super::{Digest, Head, Integrity, LINKED_LEN, Opened, Protection, SealDamage, signed_len};
 
     fn key() -> SigningKey {
         SigningKey::from_seed(Algorithm::Ed25519, [7; 32])
@@ -509,12 +400,12 @@ mod tests {
         assert_eq!(second.get(second.len() - 2), Some(&1), "Ed25519 id");
         let verifying = key().verifying_key();
         assert_eq!(
-            head.open(std::slice::from_ref(&verifying), 1, &first),
+            head.open(&verifying, 1, &first),
             Ok((Opened::Linked(b"first".as_slice()), middle)),
             "linked"
         );
         assert_eq!(
-            middle.open(std::slice::from_ref(&verifying), 2, &second),
+            middle.open(&verifying, 2, &second),
             Ok((Opened::Signed(b"second".as_slice()), last)),
             "signed"
         );
@@ -537,7 +428,7 @@ mod tests {
         let (record, _) = linked(Head::new(Digest::GENESIS), 1, b"payload");
         let other = Head::new(Digest::from_bytes([1; 32]));
         assert_eq!(
-            other.open(&[key().verifying_key()], 1, &record),
+            other.open(&key().verifying_key(), 1, &record),
             Err(SealDamage::Chain),
             "chain"
         );
@@ -548,13 +439,13 @@ mod tests {
         let head = Head::new(Digest::GENESIS);
         let (record, _) = signed(head, 1, b"payload");
         assert_eq!(
-            head.open(&[key().verifying_key()], 2, &record),
+            head.open(&key().verifying_key(), 2, &record),
             Err(SealDamage::Signature),
             "position"
         );
         let stranger = SigningKey::from_seed(Algorithm::Ed25519, [8; 32]).verifying_key();
         assert_eq!(
-            head.open(std::slice::from_ref(&stranger), 1, &record),
+            head.open(&stranger, 1, &record),
             Err(SealDamage::Signature),
             "key"
         );
@@ -567,14 +458,14 @@ mod tests {
         let (record, _) = signed(head, 1, b"");
         let short = &record[1..];
         assert_eq!(
-            head.open(std::slice::from_ref(&verifying), 1, short),
+            head.open(&verifying, 1, short),
             Err(SealDamage::Missing),
             "short"
         );
         let mut unknown = record.clone();
         *unknown.last_mut().unwrap() = 2;
         assert_eq!(
-            head.open(std::slice::from_ref(&verifying), 1, &unknown),
+            head.open(&verifying, 1, &unknown),
             Err(SealDamage::Missing),
             "kind"
         );
@@ -582,12 +473,12 @@ mod tests {
         let at = algorithm.len() - 2;
         algorithm[at] = 0;
         assert_eq!(
-            head.open(std::slice::from_ref(&verifying), 1, &algorithm),
+            head.open(&verifying, 1, &algorithm),
             Err(SealDamage::Algorithm(0)),
             "algorithm"
         );
         assert_eq!(
-            head.open(std::slice::from_ref(&verifying), 1, &[]),
+            head.open(&verifying, 1, &[]),
             Err(SealDamage::Missing),
             "empty"
         );
@@ -603,53 +494,33 @@ mod tests {
         );
         assert_eq!(
             Integrity::Signed(key()).protection(),
-            Protection::Signature(Signer::Classical),
-            "signed by Ed25519"
+            Protection::Signature,
+            "signed"
         );
-        let post_quantum = SigningKey::from_seed(Algorithm::MlDsa65Ed25519, [7; 32]);
         assert_eq!(
-            Integrity::Signed(post_quantum.clone()).protection(),
-            Protection::Signature(Signer::PostQuantum),
-            "signed by the composite"
-        );
-        let ring = Keyring::new(post_quantum.clone(), key()).unwrap();
-        assert_eq!(
-            Integrity::Keyed(ring).protection(),
+            Integrity::Keyed(key()).protection(),
             Protection::Checksum,
             "keyed"
-        );
-        assert_eq!(Keyring::new(key(), post_quantum), None, "the keys swapped");
-        let node = Keyring::of(&NodeSecret::from_seed([7; 32]));
-        assert_eq!(
-            Keyring::new(node.post_quantum.clone(), node.classical.clone()),
-            Some(node),
-            "a node's own ring is a ring"
         );
     }
 
     #[test]
     fn a_protection_reads_back_as_it_is_written() {
-        for protection in [
-            Protection::Checksum,
-            Protection::Signature(Signer::PostQuantum),
-            Protection::Signature(Signer::Classical),
-        ] {
+        for protection in [Protection::Checksum, Protection::Signature] {
             assert_eq!(
                 protection.to_string().parse(),
                 Ok(protection),
                 "{protection}"
             );
         }
-        assert_eq!(
-            " signed ".parse(),
-            Ok(Protection::Signature(Signer::PostQuantum)),
-            "trimmed"
-        );
-        assert_eq!(
-            "sign".parse::<Protection>(),
-            Err(super::BadProtection),
-            "other"
-        );
+        assert_eq!(" signed ".parse(), Ok(Protection::Signature), "trimmed");
+        for other in ["sign", "signed-ed25519"] {
+            assert_eq!(
+                other.parse::<Protection>(),
+                Err(super::BadProtection),
+                "{other}"
+            );
+        }
     }
 
     #[test]
@@ -668,7 +539,7 @@ mod tests {
             record[byte] ^= 1_u8.rotate_left(bit);
             // Even a kind byte flipped to "linked" fails: the chain then
             // reads the signature as the previous digest.
-            prop_assert!(head.open(&[key().verifying_key()], 3, &record).is_err(), "flipped bit {bit} of byte {byte}");
+            prop_assert!(head.open(&key().verifying_key(), 3, &record).is_err(), "flipped bit {bit} of byte {byte}");
         }
     }
 }

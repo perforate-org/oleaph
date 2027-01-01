@@ -6,6 +6,7 @@
 //!
 //! ```text
 //! GET  /_publish/<space>/<publisher>
+//! GET  /_publish/<space>/<publisher>/live
 //! POST /_publish/<space>/<publisher>?<ask>
 //! POST /_publish/<space>/<publisher>/files?<ask>
 //! GET  /_publish/<space>/<publisher>/files/<name>?<ask>
@@ -34,6 +35,12 @@
 //! ([`oleaph_storage::AppName::stand_in`]), which has data of its own, and for which `turn`
 //! says nothing. `close-12` removes that app with its data: the hashes are
 //! zeros, and the `POST` brings nothing.
+//!
+//! The second is for a job that builds the live version again. It needs no token, and answers
+//! `{"turn": 3, "built": {"go": "go1.27.5", "sdk": "v0.3.1", "commit": "72e1…"}, "kept":
+//! ["3fa85f64a1b2", ...]}`: what that version says it was built with and from
+//! ([`oleaph_makings::Makings`]), or `null`, and the versions that the space keeps of the
+//! app, tried ones and those before too.
 //!
 //! If the version has files, they go first:
 //!
@@ -86,7 +93,7 @@ mod keys;
 mod ledger;
 
 use std::fmt::Display;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use http_body_util::Full;
 use hyper::body::{Body, Bytes};
@@ -99,13 +106,13 @@ use oleaph_edge::{Arriving, Asker};
 use oleaph_jobs::{Ask, Contents, PublisherId, Right, Token, Unvouched};
 use oleaph_meta::{Admission, Consignment, SpaceName, Standing};
 use oleaph_rollout::Plan;
-use oleaph_storage::Debut;
+use oleaph_storage::{Debut, Editions};
 
 use crate::answer::Answer;
-pub use crate::courier::{Courier, Line, Pass, Spread, Unsent, Wanted};
+pub use crate::courier::{Courier, Line, Live, Pass, Spread, Unsent, Wanted};
 use crate::files::Files;
 pub use crate::keys::{Keys, Pages, Unlisted, Web};
-pub use crate::ledger::{Came, Ledger, Unpublished, Warrant};
+pub use crate::ledger::{Came, Ledger, Running, Unpublished, Warrant};
 
 /// What the paths begin with that are asked of this.
 pub const PATH: &str = "/_publish/";
@@ -117,6 +124,11 @@ const KEY: &str = "oleaph-key";
 /// The most bytes a request may bring: [`oleaph_storage::Sizes::MOST`] lets
 /// no app have as many.
 const LONGEST: usize = 128 << 20;
+
+/// How often the shards are looked at for a version that is being put in place,
+/// and how long after a look the next one is: for five seconds.
+const LOOKS: u32 = 50;
+const APART: Duration = Duration::from_millis(100);
 
 /// Answers the jobs that ask to put versions of apps.
 #[derive(Debug)]
@@ -158,6 +170,7 @@ impl<L: Ledger, P: Pages> Intake<L, P> {
         let standing = standing.ok_or_else(Answer::elsewhere)?;
         let asked = match asked {
             Asked::Standing => return Ok(Answer::standing(&standing)),
+            Asked::Live => return self.live(&space, id).await,
             Asked::Version => None,
             Asked::Files(asked) => Some(asked),
         };
@@ -202,6 +215,35 @@ impl<L: Ledger, P: Pages> Intake<L, P> {
         Ok(Answer::published(&came, wish.right))
     }
 
+    /// What the live version was built with and from of the app whose publisher
+    /// is called `id`, and which versions there are. Whoever knows the publisher's number reads the repository
+    /// that says it, and knows as much.
+    ///
+    /// A version that was only just recorded is not on the space's shards yet: they are
+    /// asked again until it is, so that nobody takes the one before for it.
+    async fn live(&self, space: &SpaceName, id: PublisherId) -> Result<Answer, Answer> {
+        let unasked = |error| Answer::unasked(&error);
+        for _look in 0..LOOKS {
+            let standing = self.ledger.standing(space, id).await.map_err(unasked)?;
+            let standing = standing.ok_or_else(Answer::elsewhere)?;
+            let app = standing.enrolment().app();
+            let running = self.ledger.running(space, app).await.map_err(unasked)?;
+            let kept = self.ledger.editions(space, app).await.map_err(unasked)?;
+            let live = running.as_ref().map(Running::digest);
+            let is_kept = live.is_none_or(|live| {
+                let mut kept = kept.iter().flat_map(Editions::all);
+                kept.any(|digest| digest == live)
+            });
+            if is_kept && standing.live().is_none_or(|wanted| live == Some(wanted)) {
+                let built = running.and_then(Running::into_makings);
+                return Ok(Answer::live(&standing, built.as_ref(), kept.as_ref()));
+            }
+            tokio::time::sleep(APART).await;
+        }
+        let why = "the live version is still being put in place";
+        Err(Answer::why(StatusCode::SERVICE_UNAVAILABLE, why))
+    }
+
     /// That the job which asks as `from` and showed `warrant` may have what it asks by
     /// that, as the publisher that is `standing`.
     async fn admitted(
@@ -229,6 +271,8 @@ impl<L: Ledger, P: Pages> Intake<L, P> {
 enum Asked {
     /// How the publisher stands.
     Standing,
+    /// What the live version was built with and from.
+    Live,
     /// To put a version.
     Version,
     /// Something of the version's files.
@@ -253,6 +297,7 @@ fn addressed(parts: &Parts) -> Option<Result<(SpaceName, PublisherId, Asked), An
             let key = key.map(str::parse).transpose().ok()?;
             files::Asked::of(&parts.method, key).map(Asked::Files)
         }
+        (Some("live"), None) => (parts.method == Method::GET).then_some(Asked::Live),
         (Some(_), _) => return None,
     };
     let refused = || Answer::why(StatusCode::METHOD_NOT_ALLOWED, "ask with another method");

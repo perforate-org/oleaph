@@ -17,7 +17,9 @@ use oleaph_bft::{
 };
 use oleaph_consensus::{NodeId, Peer};
 
-use oleaph_crypto::{Algorithm, DualKey, DualSecret, DualSignature, Principal, SigningKey};
+use oleaph_crypto::{
+    Algorithm, DualKey, DualSecret, DualSignature, Principal, ResistantKey, SigningKey,
+};
 use oleaph_meta::global::{Listings, Mutation, Pledge, PledgeCertificate};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 
@@ -89,7 +91,10 @@ pub(crate) fn pledging(
     signer: &SigningKey,
     domain: Domain,
 ) -> Mutation {
-    let pledge = Pledge::new(NodeId::new(node), with.verifying_key());
+    let pledge = Pledge::new(
+        NodeId::new(node),
+        ResistantKey::new(with.verifying_key()).unwrap(),
+    );
     let signature = signer.sign(&pledge.statement(domain));
     Mutation::Pledge(PledgeCertificate::new(pledge, signature))
 }
@@ -175,7 +180,7 @@ pub(crate) fn change(epoch: u64, members: &[u64]) -> Change {
             let addr = SocketAddr::from(([127, 0, 0, 1], port));
             (
                 NodeId::new(*node),
-                Peer::new(addr, key(*node).verifying_key()),
+                Peer::new(addr, ResistantKey::new(key(*node).verifying_key()).unwrap()),
             )
         })
         .collect();

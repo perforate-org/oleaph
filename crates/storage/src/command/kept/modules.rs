@@ -166,7 +166,7 @@ pub fn keep(digest: Digest, body: Arc<[u8]>) {
 /// snapshot then rarely waits on them in its apps' first calls. One that is
 /// not to be had for long is given up: a state of long ago may name some that
 /// are recorded no more.
-pub(crate) fn expect(digests: impl IntoIterator<Item = Digest>) {
+fn expect(digests: impl IntoIterator<Item = Digest>) {
     let lacking: Vec<Digest> = digests
         .into_iter()
         .filter(|&digest| had(digest).is_none())
@@ -203,8 +203,10 @@ pub fn body(digest: Digest) -> Option<Arc<[u8]>> {
     taken(digest, SOURCE.get()?.fetch(digest))
 }
 
-/// The body of `digest`, if this process or its source has it at hand.
-fn found(digest: Digest) -> Option<Arc<[u8]>> {
+/// The body of `digest`, if this process or its source has it at hand: it waits
+/// for none.
+#[must_use]
+pub fn found(digest: Digest) -> Option<Arc<[u8]>> {
     had(digest).or_else(|| taken(digest, SOURCE.get()?.find(digest)))
 }
 

@@ -44,7 +44,8 @@ it, so there is no password. Signing out has the browser forget the key.
   in this epoch. How many of them may fail stands above.
 - **Apps**: the apps of a space. Each has the version that is live, those kept to try or to go
   back to, its [publishers](apps.md#let-a-ci-service-publish-an-app), and its history: what was
-  published, when, by whom, and from which commit. While
+  published, when, by whom, and from which commit. **Outdated Go** marks one in Go that [has to be
+  built again](apps.md#take-the-fixes-of-go). While
   [some people get a new version first](apps.md#give-a-new-version-to-some-people-first), its page
   shows how far that is and whom it failed. For a BFT space it is the word of one member, the node
   you opened, which may be behind. [`oleaph apps`](apps.md#see-who-published-what) asks enough

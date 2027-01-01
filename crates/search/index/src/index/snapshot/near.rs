@@ -12,7 +12,7 @@ use crate::index::part::measure::Measure;
 /// apart they are, and in all of them among the first 64.
 const LEAST: usize = 16;
 
-/// See [`Glimpse::near`](super::glimpse::Glimpse::near).
+/// See [`crate::Glimpse::near`].
 pub(in crate::index) fn near(
     snapshot: &Snapshot,
     (vector, measure): (&[f32], Measure),

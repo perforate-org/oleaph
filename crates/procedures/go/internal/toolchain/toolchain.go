@@ -269,6 +269,16 @@ func (t *Toolchain) Module(ctx context.Context, pkg string) (string, error) {
 	return t.output(ctx, "list", "-f", "{{with .Module}}{{.Path}}{{end}}", pkg)
 }
 
+// Sources is where the module of pkg lies, and the version that it has of the module sdk: none, when
+// another is in its place.
+func (t *Toolchain) Sources(ctx context.Context, pkg, sdk string) (dir, version string, err error) {
+	if dir, err = t.output(ctx, "list", "-f", "{{with .Module}}{{.Dir}}{{end}}", pkg); err != nil {
+		return "", "", err
+	}
+	version, err = t.output(ctx, "list", "-m", "-f", "{{if not .Replace}}{{.Version}}{{end}}", sdk)
+	return dir, version, err
+}
+
 // Standard says whether pkg is of the standard library. What an app uses of it past the base is told
 // by its path, which has no dot ahead of the first slash.
 func (t *Toolchain) Standard(pkg string) bool {

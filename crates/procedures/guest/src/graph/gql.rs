@@ -24,7 +24,7 @@ pub use oleaph_gql::{
     Why, numbered,
 };
 
-use crate::__bindings::oleaph::db::engine as host;
+use crate::__bindings::oleaph::db::{engine as host, results};
 use crate::error::{Failed, Refusal};
 
 /// Why a query has no answer.
@@ -135,6 +135,51 @@ pub fn read_for_caller(statement: &Statement) -> Result<Answer, Error> {
         let allowed = seen(within, allowed()?);
         find_out_for(allowed.as_ref(), &Parsed::of(text)?, parameters)
     })
+}
+
+/// The name of the results that are answers of queries, which no [`Cache`] of an
+/// app has.
+///
+/// [`Cache`]: crate::Cache
+pub(crate) const KEPT: &str = "oleaph:gql";
+
+/// As [`read`], as the node keeps the answer for other calls, if it does: what
+/// [`Cached`](crate::Cached) asks.
+///
+/// # Errors
+///
+/// As [`read`].
+pub(crate) fn read_kept(text: &Text, parameters: Parameters) -> Result<Answer, Error> {
+    let recalled = asking(text, &parameters).and_then(|asked| results::get(KEPT, &asked).ok());
+    let answer = recalled.and_then(|kept| Answer::decode(&mut Reader::new(&kept)).ok());
+    // What has no answer that may be kept, as what asks the time, has one for
+    // this call. Any other is told why it has none.
+    answer.map_or_else(|| read(&Statement::new(text.clone(), parameters)), Ok)
+}
+
+/// The query of `text` and `parameters` as an argument; `None` for one that is
+/// too large to be.
+fn asking(text: &Text, parameters: &Parameters) -> Option<Vec<u8>> {
+    let mut asked = Vec::new();
+    text.encode(&mut asked).ok()?;
+    let fields = parameters.clone().into_iter().collect();
+    asked.extend(Value::Record(fields).to_binary_bytes().ok()?);
+    Some(asked)
+}
+
+/// The answer to the query that [`read_kept`] `asked`, to be kept.
+pub(crate) fn answer_to_keep(asked: &[u8]) -> Result<Vec<u8>, Failed> {
+    let misread = |_| Failed::with("it is no query");
+    let mut reader = Reader::new(asked);
+    let text = Text::decode(&mut reader).map_err(misread)?;
+    let Ok(Value::Record(fields)) = Value::from_binary_bytes(reader.rest()) else {
+        return Err(Failed::with("its parameters are none"));
+    };
+    let answer = read(&Statement::new(text, fields.into_iter().collect()))?;
+    let mut kept = Vec::new();
+    let encoded = answer.encode(&mut kept);
+    encoded.map_err(|error| Failed::with(error.to_string()))?;
+    Ok(kept)
 }
 
 /// As [`write()`], of what whoever made the call may see and change: what
@@ -273,7 +318,7 @@ fn found<G: Graph<Error = Refusal>>(
     catalog: &Catalog,
     graph: &G,
 ) -> Result<Answer, Error> {
-    let parameters = &*parsed.timed(parameters, now);
+    let parameters = &*parsed.timed_by(catalog, parameters, now);
     let query = oleaph_gql::Query::new(parsed, catalog, parameters)?;
     let answered = async { query.run(graph).await?.answer(catalog).await };
     let answered = answered.now_or_never().ok_or(Refusal::Declined)??;

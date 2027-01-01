@@ -305,6 +305,14 @@ impl Query<'_> {
         }
     }
 
+    /// Queries whose answers the node keeps in memory for later calls, until
+    /// something that they were made from changes.
+    #[cfg(feature = "gql")]
+    #[must_use]
+    pub const fn cached(&self) -> Cached<'_> {
+        Cached { _call: PhantomData }
+    }
+
     /// The moment the call runs at, in milliseconds since the Unix epoch:
     /// the shard's, the same on every replica.
     #[must_use]
@@ -317,6 +325,51 @@ impl Query<'_> {
     #[must_use]
     pub fn caller(&self) -> Caller {
         Caller::current()
+    }
+}
+
+/// Queries whose answers the node keeps in memory, for this call and others.
+///
+/// An answer is kept for its text and parameters, and is dropped with the first
+/// change to anything that it was made from: it is never older than what
+/// [`Query::gql`] answers. Answers are found in calls that only read. In one
+/// that writes, and for a query that asks the time or for something random, the
+/// query runs each time.
+///
+/// The app has to have [`procedures!`](crate::procedures), as the database has
+/// it answer the query to be kept in an instance of its own.
+#[cfg(feature = "gql")]
+#[derive(Debug, Clone, Copy)]
+pub struct Cached<'call> {
+    _call: PhantomData<&'call Call>,
+}
+
+#[cfg(feature = "gql")]
+impl Cached<'_> {
+    /// The answer to the GQL query `text`, as [`Query::gql`] gives it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Query::gql`].
+    pub fn gql<K: Into<String>>(
+        &self,
+        text: &str,
+        parameters: impl IntoIterator<Item = (K, gql::Value)>,
+    ) -> Result<gql::Answer, gql::Error> {
+        gql::read_kept(&gql::Text::gql(text), gql::named(parameters))
+    }
+
+    /// The same in SQL, as [`Query::sql`] has it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Query::gql`].
+    pub fn sql(
+        &self,
+        text: &str,
+        parameters: impl IntoIterator<Item = gql::Value>,
+    ) -> Result<gql::Answer, gql::Error> {
+        gql::read_kept(&gql::Text::sql(text), gql::numbered(parameters))
     }
 }
 

@@ -52,8 +52,8 @@ const NORMALIZE = join(root, "node", "normalize.mjs");
 /** Where an app's module says it lies: in the working directory, `/`. */
 const APP_URL = "file:///app.js";
 
-/** What an app that asks GQL or SQL imports, and the engine that answers it. */
-const GQL = "oleaph:db/gql@0.1.0";
+/** What an app that asks GQL or SQL imports any of, and the engine that answers it. */
+const ASKING = ["oleaph:db/gql@0.1.0", "oleaph:db/cached@0.1.0"];
 const ENGINE = join(root, "engine.wasm");
 /** The custom section of an app's component that carries its engine. */
 const ENGINE_SECTION = "oleaph:gql";
@@ -305,13 +305,13 @@ async function build({ entry, out, directories, languages }) {
       },
       external: [/^oleaph:/, /^wasi:/],
       // An app that never asks the graph is not to carry the engine.
-      treeshake: { moduleSideEffects: [{ test: /^oleaph:db\/gql@/, sideEffects: false }] },
+      treeshake: { moduleSideEffects: [{ test: /^oleaph:db\/(gql|cached)@/, sideEffects: false }] },
       plugins: [start, engineCompatPlugin(), mimeDb, temporal, normalize, localized, generated(LOCALES, () => locales), generated(NORMAL, normalModule), files(await gathered(directories)), nativeAddons(asked)],
     });
     const bundled = join(scratch, "app.js");
     const { output } = await bundle.write({ file: bundled, format: "esm", minify: true, codeSplitting: false });
     await bundle.close();
-    const asks = output.some((chunk) => chunk.type === "chunk" && chunk.imports.includes(GQL));
+    const asks = output.some((chunk) => chunk.type === "chunk" && ASKING.some((name) => chunk.imports.includes(name)));
     for (const addon of asked) {
       console.warn(`oleaph-js: ${addon} asks for a native addon, which fails when it loads`);
     }

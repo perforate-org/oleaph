@@ -73,7 +73,8 @@ pub use command::kept::area::mails::Posting;
 pub use command::kept::area::requests::Inquiry;
 pub use command::kept::area::timers::{Letter, Timer};
 pub use command::kept::modules::{
-    Held as HeldModules, Modules, body as module, fetch_modules_with, keep as keep_module,
+    Held as HeldModules, Modules, body as module, fetch_modules_with, found as found_module,
+    keep as keep_module,
 };
 pub use command::kept::rewriting::{Rewriting, Snag, Stopped};
 pub use command::kept::running::keeping::{
@@ -83,7 +84,7 @@ pub use command::kept::running::leaving::Leaving;
 pub use command::kept::running::log::{Scribe, log, log_with, place_of};
 pub use command::kept::running::{
     Awaited, Body, Calling, Face, Interpret, Kept, Readiness, Unadmitted, Uncatalogued,
-    Unregistered, admit, catalog, face, formats, interpret_with, limits, prepare, readiness,
+    Unregistered, admit, built, catalog, face, formats, interpret_with, limits, prepare, readiness,
     register,
 };
 pub use command::kept::shadow::{Shadowing, Trying};
@@ -129,6 +130,7 @@ pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Metered, Outcome, Stale, Unhanded};
 
 pub use command::script::seek::{Hit, MOST_HITS, Searched, Seek, Seeking};
+pub use command::script::worked::{Recalled, Recalling, Worked, Working};
 pub use lifetime::{Ends, Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;
 pub use oleaph_cow::Packed as KeyRow;

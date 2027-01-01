@@ -384,7 +384,8 @@ mod tests {
         let [keys, told] = both.map(|following| taken(followers.of(following)));
         assert_eq!(keys, Followed::Keys(vec![b"a".to_vec(), words.to_vec()]));
         assert_eq!(told, Followed::Keys(vec![words.to_vec()]));
-        followers.of(Following::Keys).stop();
+        followers.stop(Following::Keys);
+        followers.noted(Noted::Key(b"b", None));
         assert_eq!(
             taken(followers.of(Following::Words)),
             Followed::Keys(vec![])

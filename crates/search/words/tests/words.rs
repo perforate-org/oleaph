@@ -543,6 +543,16 @@ async fn a_vector_is_found_by_how_near_it_is() {
     );
     assert_eq!(fits(&words, &replica, &these).len(), 2);
 
+    let longer = Topic::Vector(vec![1.0, 0.0, 0.0].into());
+    let longer = about(SAID + 1, longer, Among::Best(1), Population::all());
+    let why = told_now(&words, &replica, &longer).unwrap_err();
+    assert!(why.contains("another length"), "{why}");
+    assert_eq!(
+        near(SAID + 1, 1, Population::all()),
+        [(coffee, 10.0)],
+        "nothing is wrong with the index"
+    );
+
     let changed = having(WriteBatch::new(), dot, (TEA, 1), &list(&[20.0, 0.0]));
     write(&replica, changed).await;
     assert_eq!(
@@ -847,14 +857,10 @@ async fn what_a_node_cannot_tell_of_it_says() {
     words.keep_up(&held(&replica));
     let tea = best(SAID, "tea", 9);
     let forgotten = told_then(&words, &replica, &tea, before).unwrap();
-    let why = Unsettled::Forgotten;
-    assert_eq!(forgotten, Told::Unsettled { why, held: None });
+    let unsettled = |why| Told::Unsettled { why, held: None };
+    assert_eq!(forgotten, unsettled(Unsettled::Forgotten));
     let ahead = Deadline::from_nanos(u64::MAX);
     let open = told_then(&words, &replica, &tea, ahead).unwrap();
     let closed = clock(&replica);
-    let is_open = Told::Unsettled {
-        why: Unsettled::Open { closed },
-        held: None,
-    };
-    assert_eq!(open, is_open);
+    assert_eq!(open, unsettled(Unsettled::Open { closed }));
 }

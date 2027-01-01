@@ -1187,7 +1187,7 @@ fn a_call_that_only_reads_burns_more_where_only_its_caller_waits() {
         let call = runs(Access::Read);
         super::answering::unwritten_call(
             state,
-            oleaph_storage::Searched::NONE,
+            &super::answering::Beside::default(),
             &call,
             Deadline::ZERO,
         )
@@ -1241,7 +1241,7 @@ fn a_call_that_only_reads_is_answered_beside_a_prepared_transaction() {
         let on_the_state = replica.read(move |state| {
             super::answering::unwritten_call(
                 state,
-                oleaph_storage::Searched::NONE,
+                &super::answering::Beside::default(),
                 &call,
                 Deadline::ZERO,
             )
@@ -1445,6 +1445,15 @@ fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
         .read_by(Reads::OneNode)
         .paused("/login@9".parse().unwrap());
     assert_eq!(faced(&handler), Reply::Face(digest, paused));
+}
+
+#[test]
+fn a_replica_tells_what_an_app_was_built_of() {
+    let bodies = oleaph_storage::Bodies::DEFAULT;
+    let silent = crate::Faced::new(oleaph_storage::Face::Handler, bodies);
+    assert_eq!(silent.built(), None);
+    let made = silent.made(Some(b"{}".to_vec()));
+    assert_eq!(made.built(), Some(b"{}".as_slice()));
 }
 
 #[test]
