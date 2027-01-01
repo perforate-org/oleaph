@@ -160,10 +160,32 @@ type Came = Vec<(usize, Version, Outcome)>;
 /// Where a command applies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Place {
-    /// In the lanes of these numbers, among the others.
-    Lanes(BTreeSet<usize>),
+    /// In these lanes, among the others.
+    Lanes(Lie),
     /// On the keys of them all, after the lanes.
     After,
+}
+
+/// The lanes, by their numbers, that hold something.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Lie {
+    first: Option<usize>,
+    /// Those after it: most lie in one, for which nothing is allocated.
+    others: BTreeSet<usize>,
+}
+
+impl Lie {
+    /// Adds `lane`.
+    fn add(&mut self, lane: usize) {
+        if *self.first.get_or_insert(lane) != lane {
+            let _new = self.others.insert(lane);
+        }
+    }
+
+    /// Whether there are several.
+    fn is_wide(&self) -> bool {
+        !self.others.is_empty()
+    }
 }
 
 /// What a lane came to.
@@ -606,15 +628,15 @@ fn allotted(coming: Vec<(Version, Coming)>, cuts: &[Vec<u8>]) -> (Vec<Vec<Placed
     for ((at, place), (version, one)) in places.into_iter().enumerate().zip(coming) {
         let own = match place {
             Place::Lanes(own) => own,
-            Place::After => BTreeSet::new(),
+            Place::After => Lie::default(),
         };
-        for lane in own.iter().skip(1) {
+        for lane in &own.others {
             let share = of_lanes.get_mut(*lane).zip(one.share());
             if let Some((queue, share)) = share {
                 queue.push((at, version, share));
             }
         }
-        let first = own.first().and_then(|lane| of_lanes.get_mut(*lane));
+        let first = own.first.and_then(|lane| of_lanes.get_mut(lane));
         first.unwrap_or(&mut waiting).push((at, version, one));
     }
     (of_lanes, waiting)
@@ -643,19 +665,20 @@ fn places(coming: &[(Version, Coming)], cuts: &[Vec<u8>]) -> Vec<Place> {
 /// that holds every key it names, if one does, and a call that was tried in each
 /// that holds some, if each of the stretches it read lies in one. The first for
 /// one that names none.
-fn lanes_for(one: &Coming, spans: &[Span], cuts: &[Vec<u8>]) -> Option<BTreeSet<usize>> {
-    let mut lanes: BTreeSet<_> = one.points().map(|point| lane_of(cuts, point)).collect();
+fn lanes_for(one: &Coming, spans: &[Span], cuts: &[Vec<u8>]) -> Option<Lie> {
+    let mut lanes = Lie::default();
+    for point in one.points() {
+        lanes.add(lane_of(cuts, point));
+    }
     for span in spans {
         let (from, to) = lanes_of(cuts, span);
         if from != to {
             return None;
         }
-        let _new = lanes.insert(from);
+        lanes.add(from);
     }
-    if lanes.is_empty() {
-        let _first = lanes.insert(0);
-    }
-    (lanes.len() == 1 || matches!(one, Coming::Tried(_))).then_some(lanes)
+    let _first: &mut _ = lanes.first.get_or_insert(0);
+    (!lanes.is_wide() || matches!(one, Coming::Tried(_))).then_some(lanes)
 }
 
 /// The first and the last lane that hold keys of `span`, with lanes parted at
@@ -805,7 +828,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::ops::Bound::{self, Excluded, Included, Unbounded};
 
-    use super::{Coming, Place, apart, cuts, lanes_for, places, sampled};
+    use super::{Coming, Lie, Place, apart, cuts, lanes_for, places, sampled};
     use crate::command::Command;
     use crate::command::txn::{KeyRange, ReadSet, Transaction, WriteBatch};
     use crate::version::Version;
@@ -829,7 +852,7 @@ mod tests {
     fn a_command_is_of_the_lane_that_holds_all_it_names() {
         let lane = |command: Command| {
             let one = Coming::Command(command);
-            lanes_for(&one, &one.spans(), &parted())?.pop_first()
+            lanes_for(&one, &one.spans(), &parted())?.first
         };
         assert_eq!(lane(put(&[])), Some(0));
         assert_eq!(lane(put(&["a", "g"])), Some(0));
@@ -855,7 +878,11 @@ mod tests {
             scan(Included(b"q"), Excluded(b"x")),
         ];
         let commands = commands.map(|command| (Version::ZERO, Coming::Command(command)));
-        let lane = |lane| Place::Lanes([lane].into());
+        let lane = |lane| {
+            let mut lanes = Lie::default();
+            lanes.add(lane);
+            Place::Lanes(lanes)
+        };
         let after = || Place::After;
         assert_eq!(
             places(&commands, &parted()),
