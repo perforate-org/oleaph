@@ -178,7 +178,7 @@ impl Visible {
     }
 
     /// Whether `node` is seen.
-    pub(crate) fn has_node(&self, node: &Node) -> bool {
+    pub(crate) const fn has_node(&self, node: &Node) -> bool {
         let is_open = self.has_open_nodes() && matches!(node.carries, Carries::Nothing);
         is_open || !node.labels.is_empty()
     }
