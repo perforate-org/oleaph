@@ -6,10 +6,12 @@ use oleaph_shard::Applied;
 use oleaph_storage::{Call, Command, Interpreted, Outcome, WriteBatch};
 use proptest::prelude::*;
 
-use super::{FEW, turns};
+use super::{FEW, Hurry, Tries, turns};
 use crate::fixture::{tick, vouchers};
 use crate::order::Docket;
 use crate::replica::Ledger;
+use crate::replica::ledger::group::Trying as _;
+use crate::replica::ledger::tests::rehearsals::rehearsed;
 use crate::replica::rules::calls::HEIGHT_FUEL;
 use crate::replica::rules::fixture::{installed, runs, shop};
 use crate::view::Time;
@@ -42,7 +44,8 @@ fn tried(ledger: &Ledger, commands: Vec<Command>) -> usize {
         .map(|order| Docket::new(order.to_vec()))
         .collect();
     let dockets: Vec<&Docket> = dockets.iter().collect();
-    ledger.try_calls(&dockets, Time::new(1)).0.len()
+    let tries = ledger.try_calls((Time::new(1), &dockets), (&Tries::default(), Hurry::Now));
+    tries.tried.len()
 }
 
 /// What each of `commands` replied in the next height of `ledger`.
@@ -114,6 +117,19 @@ fn calls_that_meet_find_what_those_before_left() {
 }
 
 #[test]
+fn threads_beside_a_height_wake_for_fewer_calls() {
+    let hands = |hurry: Hurry, most: usize, beside: usize| {
+        let most = NonZeroUsize::new(most).unwrap();
+        hurry.hands(most, beside).map(NonZeroUsize::get)
+    };
+    let now = [0, 31, 32, 64, 500].map(|beside| hands(Hurry::Now, 4, beside));
+    assert_eq!(now, [None, None, Some(2), Some(3), Some(4)]);
+    let later = [0, 7, 8, 12, 500].map(|beside| hands(Hurry::Later, 4, beside));
+    assert_eq!(later, [None, None, Some(2), Some(3), Some(3)]);
+    assert_eq!(hands(Hurry::Later, 1, 500), None, "no other");
+}
+
+#[test]
 fn threads_wake_for_enough_calls_alone() {
     let calls = adds(&ids("few"));
     let fewer = calls.iter().skip(1).cloned().collect();
@@ -151,6 +167,34 @@ fn calls_run_before_as_far_as_a_height_may_burn() {
     assert!((1..=2).contains(&tried(&ledger, burning(HEIGHT_FUEL))));
     let fits = HEIGHT_FUEL >> 6;
     assert_eq!(tried(&ledger, burning(fits)), ids.len());
+}
+
+#[test]
+fn calls_run_once_while_the_height_before_theirs_applies() {
+    let [first, second] = ["soon-a", "soon-b"].map(ids);
+    let heights = [adds(&first), adds(&second)];
+    let ticks = [1, 85].into_iter().zip(heights);
+    let ticks = ticks.map(|(nonce, asks)| tick(nonce, asks));
+    let ran = rehearsed(&threads(4), &ticks.collect::<Vec<_>>());
+    assert_eq!(ran.len(), 2);
+    let runs: Vec<_> = first.iter().chain(&second).map(|id| runs(id)).collect();
+    assert_eq!(runs, vec![1; runs.len()]);
+}
+
+#[test]
+fn calls_find_what_the_height_before_theirs_is_to_write() {
+    let ids = ids("chain");
+    let heights = [1, 41, 81, 121, 161].map(|nonce| tick(nonce, adds(&ids)));
+    let mut ledger = threads(4);
+    for ran in rehearsed(&ledger, &heights) {
+        let _settled = ran.adopted_by(&mut ledger).unwrap();
+    }
+    let ran: Vec<_> = ids.iter().map(|id| runs(id)).collect();
+    assert_eq!(ran, vec![5; ids.len()], "none ran again in its turn");
+    assert_eq!(
+        replies(&mut ledger, 201, adds(&ids)),
+        vec![b"6 "; ids.len()]
+    );
 }
 
 /// What one ingress asks: which keys to add to, of which it declares the
@@ -202,5 +246,14 @@ proptest! {
             });
             prop_assert_eq!(same.milestone(), own.milestone());
         }
+        // The same heights, each beside the calls of the one after it.
+        let mut beside = threads(4);
+        let ticks = (1..).step_by(84).zip(&heights);
+        let ticks = ticks.map(|(nonce, asks)| tick(nonce, asks.iter().map(command).collect()));
+        for ran in rehearsed(&beside, &ticks.collect::<Vec<_>>()) {
+            prop_assert!(ran.adopted_by(&mut beside).is_some());
+        }
+        beside.name().unwrap();
+        prop_assert_eq!(beside.attested(), one.attested());
     }
 }
