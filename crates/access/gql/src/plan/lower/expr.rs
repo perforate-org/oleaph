@@ -348,9 +348,9 @@ impl<'q> Terms<'q> {
     pub(super) fn by_field(&mut self) -> Result<Arc<Catalog>, Refused> {
         let mut fields = self.fields.clone();
         for (parameter, value) in self.parameters {
-            let before = fields.len();
             fields_in(value, &mut fields);
-            if fields.len() > before {
+            // Another of its kind may have other names.
+            if matches!(value, Value::List(_) | Value::Record(_)) {
                 self.go_by(parameter);
             }
         }
