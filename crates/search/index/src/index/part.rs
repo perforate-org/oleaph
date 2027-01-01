@@ -15,18 +15,18 @@ use std::sync::Arc;
 
 use blake3::Hash;
 use concorde_segment::{
-    CorruptSegment, Deletions, Document, FieldId, FieldSpec, Frequencies, Key, LengthNorms,
-    LiveDocs, Schema, Segment, SegmentWriter, View,
+    Analyzer, CorruptSegment, Deletions, Document, FieldId, FieldSpec, Frequencies, Key,
+    LengthNorms, LiveDocs, Schema, Segment, SegmentWriter, View,
 };
 use oleaph_codec::DecodeError;
 use oleaph_storage::Span;
+use oleaph_terms::{READING, Unit, units};
 use sextant_index::U4Row;
 
 use super::docids::Docids;
 use super::error::IndexError;
 use super::key;
 use super::stored::{Section, Stored};
-use crate::analyze::{ANALYZER, Unit, units};
 use crate::facts::{TermSpan, Way};
 use crate::filter::Filter;
 use columns::{Columns, Merging};
@@ -36,6 +36,9 @@ pub(super) use image::Record;
 use image::{Layout, Segments};
 use runs::Runs;
 use vectors::{Vector, Vectors};
+
+/// How the texts of its segments were read.
+const ANALYZER: Analyzer = Analyzer::new(1, READING);
 
 /// The stems of a text: of a passage in the segment of those, of all its
 /// document's in the segment of documents.

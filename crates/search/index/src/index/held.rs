@@ -33,25 +33,47 @@ struct Gone {
 /// What a search looks among in a part: some documents, and all of their
 /// passages.
 #[derive(Debug)]
-pub(super) enum Among {
-    /// Live documents here and there. What the other live ones hold still
-    /// tells how rare a word is.
-    Matching { documents: Docids, passages: Docids },
-    /// Documents that follow one another, deleted ones too. The search is as
-    /// if there were no others.
-    Alone {
-        documents: Range<u32>,
-        passages: Range<u32>,
-    },
+pub(super) struct Among {
+    alone: Option<Stretch>,
+    some: Option<Chosen>,
+}
+
+/// Documents that follow one another, deleted ones too. The search is as if
+/// there were no others.
+#[derive(Debug)]
+struct Stretch {
+    documents: Range<u32>,
+    passages: Range<u32>,
+}
+
+/// Live documents here and there. What the other live ones hold still tells how
+/// rare a word is.
+#[derive(Debug)]
+struct Chosen {
+    documents: Docids,
+    passages: Docids,
 }
 
 impl Among {
+    const fn chosen(some: Chosen) -> Self {
+        Self {
+            alone: None,
+            some: Some(some),
+        }
+    }
+
     /// Whether the document `docid` is one of them.
     fn has(&self, docid: u32) -> bool {
-        match self {
-            Self::Matching { documents, .. } => documents.contains(docid),
-            Self::Alone { documents, .. } => documents.contains(&docid),
-        }
+        let (alone, some) = (self.alone.as_ref(), self.some.as_ref());
+        alone.is_none_or(|alone| alone.documents.contains(&docid))
+            && some.is_none_or(|some| some.documents.contains(docid))
+    }
+
+    /// Whether the passage `docid` is of one of them.
+    fn has_passage(&self, docid: u32) -> bool {
+        let (alone, some) = (self.alone.as_ref(), self.some.as_ref());
+        alone.is_none_or(|alone| alone.passages.contains(&docid))
+            && some.is_none_or(|some| some.passages.contains(docid))
     }
 }
 
@@ -135,10 +157,9 @@ impl Held {
     /// The words of its live passages, to choose from in a search `among` its
     /// documents.
     pub(super) fn words_among(&self, among: Option<&Among>) -> View<'_, Section> {
-        match among {
-            Some(Among::Alone { passages, .. }) => self.words().within(passages),
-            Some(Among::Matching { .. }) | None => self.words(),
-        }
+        let alone = among.and_then(|among| among.alone.as_ref());
+        let words = self.words();
+        alone.map_or(words, |alone| words.within(&alone.passages))
     }
 
     /// The words of its live documents, or of those `among` them. The deleted
@@ -146,11 +167,10 @@ impl Held {
     /// whatever was deleted from each and however they merged since.
     pub(super) fn documents_among<'a>(&'a self, among: Option<&'a Among>) -> View<'a, Section> {
         let live = self.part.documents(&self.gone.documents);
-        match among {
-            Some(Among::Matching { documents, .. }) => live.hiding(documents),
-            Some(Among::Alone { documents, .. }) => live.within(documents),
-            None => live,
-        }
+        let alone = among.and_then(|among| among.alone.as_ref());
+        let live = alone.map_or(live, |alone| live.within(&alone.documents));
+        let some = among.and_then(|among| among.some.as_ref());
+        some.map_or(live, |some| live.hiding(&some.documents))
     }
 
     /// The documents whose keys lie in `span`, alone.
@@ -159,10 +179,28 @@ impl Held {
         let of = |docid| self.passages_of(docid);
         let first = documents.clone().next().map_or(0, |first| of(first).start);
         let end = documents.clone().last().map_or(first, |last| of(last).end);
-        Ok(Among::Alone {
-            documents,
-            passages: first..end,
+        Ok(Among {
+            alone: Some(Stretch {
+                documents,
+                passages: first..end,
+            }),
+            some: None,
         })
+    }
+
+    /// Only those of `among`, or of all, that are `documents`, which are live.
+    pub(super) fn only(&self, documents: Docids, among: Option<Among>) -> Among {
+        let mut passages = Docids::none(self.part.count());
+        for docid in documents.iter().flat_map(|docid| self.passages_of(docid)) {
+            passages.insert(docid);
+        }
+        Among {
+            alone: among.and_then(|among| among.alone),
+            some: Some(Chosen {
+                documents,
+                passages,
+            }),
+        }
     }
 
     /// [`Self::documents_among`], as if there were no documents but those
@@ -173,15 +211,10 @@ impl Held {
         counted: Option<&'a Among>,
     ) -> View<'a, Section> {
         let documents = self.documents_among(among);
-        match counted {
-            None => documents,
-            Some(Among::Matching {
-                documents: only, ..
-            }) => documents.without(only),
-            Some(Among::Alone {
-                documents: only, ..
-            }) => documents.within(only),
-        }
+        let alone = counted.and_then(|counted| counted.alone.as_ref());
+        let documents = alone.map_or(documents, |alone| documents.within(&alone.documents));
+        let some = counted.and_then(|counted| counted.some.as_ref());
+        some.map_or(documents, |some| documents.without(&some.documents))
     }
 
     /// The live documents `filter` holds of.
@@ -194,10 +227,10 @@ impl Held {
                 documents.insert(docid);
             }
         }
-        Ok(Among::Matching {
+        Ok(Among::chosen(Chosen {
             documents,
             passages,
-        })
+        }))
     }
 
     /// The live documents at `keys`.
@@ -229,18 +262,12 @@ impl Held {
     /// The live documents at `keys`, or those `among` them.
     fn at_among(&self, keys: &BTreeSet<&[u8]>, among: Option<&Among>) -> Result<Among, IndexError> {
         let mut documents = Docids::none(self.part.document_count());
-        let mut passages = Docids::none(self.part.count());
         for (_, docid) in self.part.documents_at(keys)? {
             if self.is_live(docid) && among.is_none_or(|among| among.has(docid)) {
                 documents.insert(docid);
-                self.passages_of(docid)
-                    .for_each(|passage| passages.insert(passage));
             }
         }
-        Ok(Among::Matching {
-            documents,
-            passages,
-        })
+        Ok(self.only(documents, None))
     }
 
     /// The first passage of each of its live documents, or of those `among`
@@ -334,13 +361,9 @@ impl Held {
         among: Option<&'a Among>,
     ) -> impl Iterator<Item = ((u32, f32), U4Row<'a>)> {
         let live = |docid| !self.gone.passages.is_deleted(docid);
-        self.part
-            .codes()
-            .filter(move |&((docid, _), _)| match among {
-                Some(Among::Matching { passages, .. }) => passages.contains(docid),
-                Some(Among::Alone { passages, .. }) => passages.contains(&docid) && live(docid),
-                None => live(docid),
-            })
+        self.part.codes().filter(move |&((docid, _), _)| {
+            live(docid) && among.is_none_or(|among| among.has_passage(docid))
+        })
     }
 
     /// The keys of the documents of its first `most` live passages that are

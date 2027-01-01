@@ -88,7 +88,10 @@ impl Later {
 /// The sides of `condition` if it says that one is less than the other, each with
 /// which values are better there.
 const fn compared(condition: &Expr) -> Option<[(&Expr, Better); 2]> {
-    let Expr::Apply(Function::Compare(op) | Function::Meets(op), sides) = condition else {
+    let Expr::Apply(function, sides) = condition else {
+        return None;
+    };
+    let (Function::Compare(op) | Function::Meets(op)) = function.in_gql() else {
         return None;
     };
     let [left, right] = sides.as_slice() else {

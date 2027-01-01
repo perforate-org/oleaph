@@ -33,6 +33,9 @@
 //! # Ok::<(), oleaph_sim::SimError>(())
 //! ```
 
+// Whether a future may go from thread to thread is told through all that a query is made of.
+#![recursion_limit = "256"]
+
 mod assembly;
 mod clock;
 mod cluster;
