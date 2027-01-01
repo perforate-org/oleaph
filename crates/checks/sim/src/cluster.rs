@@ -889,6 +889,15 @@ impl Cluster {
         }
     }
 
+    /// Has the leader of `shard` wait until no power loss takes back what it
+    /// applied: whether it did.
+    pub async fn firm(&self, shard: ShardId) -> bool {
+        match self.leader_replica(shard) {
+            Some(leader) => leader.firm().await.is_ok(),
+            None => false,
+        }
+    }
+
     /// Moves the keys of every replica that is up, of every shard but the
     /// meta shard, a few steps towards keeping the keys of `paged` in
     /// pages alone and the rest in memory as far as each has `room`, as the

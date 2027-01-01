@@ -178,6 +178,18 @@ target = "docs/cluster.md#durability"
 quote = "a write that only sets or removes keys, which no other touched for a while, takes one round trip"
 
 [[spec]]
+target = "docs/cluster.md#durability"
+quote = "a power loss never leaves it applied in only some of them"
+
+[[spec]]
+target = "docs/cluster.md#durability"
+quote = "a power loss never leaves a message that ran though nobody sent it"
+
+[[spec]]
+target = "docs/cluster.md#durability"
+quote = "an answer to one that did not run"
+
+[[spec]]
 target = "docs/cluster.md#transactions-across-spaces"
 quote = "One transaction may span spaces of the same kind freely."
 

@@ -179,6 +179,10 @@ impl Outbox for Post {
         settled.await.map_err(|_| Error::Uncertain)
     }
 
+    async fn firm(&self) -> Result<(), Error> {
+        self.replica.firm().await.map_err(|_| Error::Uncertain)
+    }
+
     async fn tell(&self, sent: Sent, outcalled: Outcalled) -> Told {
         let of = (&*self.replica, self.space());
         hand(&self.client, of, (sent, outcalled), None).await
