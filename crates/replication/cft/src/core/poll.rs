@@ -41,9 +41,13 @@ impl Poll {
         poll
     }
 
-    /// `me` alone, which votes for itself, and recalls as `recall` says.
-    pub(crate) fn stood(me: NodeId, recall: Recall) -> Self {
-        let mut poll = Self::default();
+    /// `me` alone, which votes for itself, and recalls as `recall` says, once
+    /// those that `asked` met said that they would vote for it.
+    pub(crate) fn stood(me: NodeId, recall: Recall, asked: &Self) -> Self {
+        let mut poll = Self {
+            met: asked.met.clone(),
+            ..Self::default()
+        };
         poll.take(me, Verdict::Granted(recall.disk()));
         poll
     }
@@ -82,9 +86,16 @@ impl Poll {
         members.quorum(&self.granted)
     }
 
-    /// Whether no quorum of `members` is left that may vote for it.
+    /// Whether no quorum is left among the voters of `members` that answered
+    /// it, before it stood or since. One that never did may be gone, as the
+    /// leader before is.
     pub(crate) fn failed(&self, members: &Members) -> bool {
-        members.blocks(&self.refused)
+        let silent =
+            |voter: &NodeId| !self.met.contains_key(voter) && !self.granted.contains(voter);
+        let wanting = members
+            .voters()
+            .filter(|voter| self.refused.contains(voter) || silent(voter));
+        members.blocks(&wanting.collect())
     }
 
     /// Whether they carry a revival: every voter of `members` answered,
