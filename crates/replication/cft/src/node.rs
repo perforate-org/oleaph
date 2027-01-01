@@ -36,6 +36,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::Bound;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -814,6 +815,15 @@ struct Shared<L, M: Machine> {
     failure: Mutex<Option<Stopped>>,
 }
 
+/// Does `task`, of which a panic only stops the replica: whichever thread
+/// comes first applies what others proposed too, one that serves a client or
+/// the network, say, which has more to do than this shard. Nothing looks at
+/// what the panic left half done: the core stays poisoned, and stopping only
+/// empties it.
+fn contained(task: impl FnOnce() -> Result<(), Stopped>) -> Result<(), Stopped> {
+    panic::catch_unwind(AssertUnwindSafe(task)).unwrap_or(Err(Stopped::Panicked))
+}
+
 /// `mutex`'s guard, or `None` once a thread panicked holding it.
 fn lock<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
     mutex.lock().ok()
@@ -927,55 +937,63 @@ impl<L: Link, M: Machine> Shared<L, M> {
     /// Does `task` with the core, waiting for it, then hands it what
     /// queued up.
     fn work(&self, task: impl FnOnce(&mut Driver<L, M>) -> Result<(), Stopped>) {
-        if self.stopped() {
-            return;
+        match contained(|| self.work_held(task)) {
+            Ok(()) => self.combine(),
+            Err(failure) => self.fail(failure),
         }
-        let Some(mut driver) = lock(&self.driver) else {
-            return self.fail(Stopped::Panicked);
-        };
+    }
+
+    fn work_held(
+        &self,
+        task: impl FnOnce(&mut Driver<L, M>) -> Result<(), Stopped>,
+    ) -> Result<(), Stopped> {
+        if self.stopped() {
+            return Ok(());
+        }
+        let mut driver = lock(&self.driver).ok_or(Stopped::Panicked)?;
         // It may have stopped while this thread waited for the core.
         if self.stopped() {
-            return;
+            return Ok(());
         }
         let done = task(&mut driver).and_then(|()| self.hand_over(&mut driver));
         driver.tell_leader();
         driver.tell_change();
-        driver.link.flush();
-        self.members
-            .update(|published| driver.core.members_unlike(published));
-        drop(driver);
-        match done {
-            Ok(()) => self.combine(),
-            Err(failure) => self.fail(failure),
-        }
+        self.let_go(driver);
+        done
     }
 
     /// Hands what queued up to the core for as long as no other thread
     /// holds it. One that does looks again once it lets the core go, so
     /// nothing waits for the next message.
     fn combine(&self) {
+        if let Err(failure) = contained(|| self.combine_held()) {
+            self.fail(failure);
+        }
+    }
+
+    fn combine_held(&self) -> Result<(), Stopped> {
         while !self.stopped() && self.queued() {
             let mut driver = match self.driver.try_lock() {
                 Ok(driver) => driver,
-                Err(TryLockError::WouldBlock) => return,
-                Err(TryLockError::Poisoned(poisoned)) => {
-                    // The error holds the core, which stopping takes.
-                    drop(poisoned);
-                    return self.fail(Stopped::Panicked);
-                }
+                Err(TryLockError::WouldBlock) => return Ok(()),
+                Err(TryLockError::Poisoned(_)) => return Err(Stopped::Panicked),
             };
             if self.stopped() {
-                return;
+                return Ok(());
             }
             let done = self.hand_over(&mut driver);
-            driver.link.flush();
-            self.members
-                .update(|published| driver.core.members_unlike(published));
-            drop(driver);
-            if let Err(failure) = done {
-                return self.fail(failure);
-            }
+            self.let_go(driver);
+            done?;
         }
+        Ok(())
+    }
+
+    /// Sends what the core left to send, and tells of its members, before
+    /// another thread has it.
+    fn let_go(&self, mut driver: MutexGuard<'_, Driver<L, M>>) {
+        driver.link.flush();
+        self.members
+            .update(|published| driver.core.members_unlike(published));
     }
 
     fn queued(&self) -> bool {

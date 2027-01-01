@@ -11,12 +11,12 @@ use std::task::{Context, Poll, Wake, Waker};
 use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
-use super::{Post, Record, Wire, node};
+use super::{Fragile, Post, Record, Wire, node};
 use crate::core::{Config, Patience, Time};
 use crate::journal::Journal;
 use crate::log::{Fast, FastId, Payload};
 use crate::members::Part;
-use crate::node::{Clock, Handle, Node, Outcome, Pace, Start, Trail, Trailed};
+use crate::node::{Clock, Handle, Node, Outcome, Pace, Start, Stopped, Syncs, Trail, Trailed};
 use crate::position::Index;
 
 /// A clock that moves only when the test moves it.
@@ -333,9 +333,7 @@ fn a_loose_paced_replica_that_crashes_keeps_what_it_wrote_and_comes_back_forgetf
     assert!(paced.until(&founding, 100).is_some(), "founded");
     paced
         .handle(1)
-        .keep(crate::node::Syncs::Every(std::time::Duration::from_secs(
-            3600,
-        )));
+        .keep(Syncs::Every(std::time::Duration::from_secs(3600)));
     // Its pace syncs once at once, then not for an hour.
     paced.turn();
     let status = paced.handle(1).status().unwrap();
@@ -404,9 +402,7 @@ fn a_loose_paced_replica_syncs_once_its_period_is_up() {
     assert!(paced.until(&founding, 100).is_some(), "founded");
     paced
         .handle(1)
-        .keep(crate::node::Syncs::Every(std::time::Duration::from_millis(
-            20,
-        )));
+        .keep(Syncs::Every(std::time::Duration::from_millis(20)));
     paced.turn();
     let loose = paced.handle(1).propose(b"loose".to_vec());
     assert!(paced.until(&loose, 100).is_some(), "committed");
@@ -554,9 +550,7 @@ fn a_leader_answers_a_write_on_the_fast_path_once_its_disk_holds_it_and_its_reco
     let applied = led(&mut paced);
     paced
         .handle(1)
-        .keep(crate::node::Syncs::Every(std::time::Duration::from_secs(
-            3600,
-        )));
+        .keep(Syncs::Every(std::time::Duration::from_secs(3600)));
     // Its pace syncs once at once, then not for an hour.
     take(&paced);
     let fast = Fast::new(FastId::new(1, 1), [b"k".to_vec()], vec![1]);
@@ -566,7 +560,7 @@ fn a_leader_answers_a_write_on_the_fast_path_once_its_disk_holds_it_and_its_reco
         accepted.try_take().is_none(),
         "not answered before its disk holds it"
     );
-    paced.handle(1).keep(crate::node::Syncs::EachWrite);
+    paced.handle(1).keep(Syncs::EachWrite);
     take(&paced);
     let term = paced.handle(1).status().unwrap().term();
     let Some(Outcome::Held(place, _)) = accepted.try_take() else {
@@ -631,6 +625,43 @@ fn trailing(dir: &std::path::Path, machine: Record, clock: Manual) -> (Node, Pac
     let start = Start::new(config, opened, wire, machine).trailing(trail.clone());
     let (started, pace) = Node::paced(start, clock).unwrap();
     (started, pace, trail)
+}
+
+/// Whoever works for a replica applies what others proposed: one that
+/// serves a client, or other shards, outlives a machine that panics.
+#[test]
+fn a_machine_that_panics_breaks_no_thread_that_works_for_its_replica() {
+    let hour = std::time::Duration::from_secs(3600);
+    // The proposer applies what no disk is waited for, and who syncs the
+    // disk the rest.
+    for syncs in [Syncs::Every(hour), Syncs::EachWrite] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::new(node(1), Patience::new(30, 60), 10, 1);
+        let opened = Journal::open(dir.path().to_path_buf(), Options::default()).unwrap();
+        let (post, _posts) = mpsc::channel();
+        let wire = Wire { me: node(1), post };
+        let clock = Manual::default();
+        let start = Start::new(config, opened, wire, Fragile(Arc::default(), None));
+        let (lone, pace) = Node::paced(start, clock.clone()).unwrap();
+        let handle = lone.handle();
+        let _founding = handle.found([node(1)].into());
+        for _ in 0..40 {
+            clock.pass(5);
+            let _next = pace.tick();
+            pace.sync();
+        }
+        handle.keep(syncs);
+        let boom = handle.propose(b"boom".to_vec());
+        if syncs == Syncs::EachWrite {
+            assert_eq!(handle.broke(), None, "not applied yet");
+            pace.sync();
+        }
+        let why = "a thread of the replica panicked";
+        assert_eq!(handle.broke().as_deref(), Some(why), "{syncs:?}");
+        assert_eq!(boom.wait(), None, "its ticket learns of it at once");
+        assert_eq!(pace.tick(), None, "it runs no more");
+        assert!(matches!(lone.stop(), Err(Stopped::Panicked)));
+    }
 }
 
 /// The commands and other payloads `trail` keeps after `index`.
