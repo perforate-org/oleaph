@@ -25,7 +25,7 @@ use criterion::{
     BenchmarkGroup, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main,
 };
 use oleaph_client::{Client, Coordinator, Transacted};
-use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
+use oleaph_crypto::{NodeSecret, ResistantKey};
 use oleaph_net::{Endpoint, Quic, Replica, Server, Store, Wall};
 use oleaph_raft::{Flush, Member, NodeId, Peer, Role, Settings};
 use oleaph_shard::{ShardId, SpaceId};
@@ -57,8 +57,8 @@ fn secret(id: u64) -> NodeSecret {
     NodeSecret::from_seed([u8::try_from(id).unwrap(); 32])
 }
 
-fn key(id: u64) -> VerifyingKey {
-    secret(id).public_key(KeyPurpose::Transport)
+fn key(id: u64) -> ResistantKey {
+    secret(id).transport_key()
 }
 
 fn start(id: u64, ids: &[u64]) -> Node {

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use oleaph_bft::{Change, Committee, Domain, Epoch};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::{SigningKey, VerifyingKey};
+use oleaph_crypto::{ResistantKey, SigningKey, VerifyingKey};
 use oleaph_meta::global::{Mutation, Node, Pledge, Refusal, Registry, Standby};
 use oleaph_shard::ShardId;
 
@@ -48,7 +48,10 @@ fn a_node_pledges_each_key_once_and_a_seat_redeems_it() {
         assert_eq!(meta.make(&mutation), refused(&refusal), "{refusal}");
     }
     let awaits = |registry: &Meta, node: u64, by: u64, enrolment: u64| {
-        let pledge = Pledge::new(NodeId::new(node), key(by).verifying_key());
+        let pledge = Pledge::new(
+            NodeId::new(node),
+            ResistantKey::new(key(by).verifying_key()).unwrap(),
+        );
         let standby = proved(registry, &Standby::pledging(&pledge));
         let enrolment = key(enrolment).verifying_key();
         standby.awaits(&pledge, &enrolment).unwrap()
@@ -121,7 +124,12 @@ fn a_change_seats_a_newcomer_under_a_key_it_pledged() {
 fn a_pledge_names_its_node_and_key() {
     let domain = super::meta().domain();
     let elsewhere = Domain::of(ShardId::new(40), &committee(&[1, 2, 3, 4]));
-    let pledge = |id: u64, with: u64| Pledge::new(NodeId::new(id), key(with).verifying_key());
+    let pledge = |id: u64, with: u64| {
+        Pledge::new(
+            NodeId::new(id),
+            ResistantKey::new(key(with).verifying_key()).unwrap(),
+        )
+    };
     let signed = pledge(41, 91).statement(domain);
     assert_ne!(signed, pledge(42, 91).statement(domain), "another node");
     assert_ne!(signed, pledge(41, 92).statement(domain), "another key");
@@ -132,7 +140,7 @@ fn a_pledge_names_its_node_and_key() {
     );
     let node = Node::new(
         NodeId::new(41),
-        key(91).verifying_key(),
+        ResistantKey::new(key(91).verifying_key()).unwrap(),
         operator(5).principal(),
         declared(8),
     );

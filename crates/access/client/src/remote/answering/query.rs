@@ -49,6 +49,7 @@ pub struct Faced {
     limits: Rules,
     pauses: Pauses,
     reads: Reads,
+    built: Option<Vec<u8>>,
 }
 
 impl Faced {
@@ -62,6 +63,7 @@ impl Faced {
             limits: Rules::default(),
             pauses: Pauses::NONE,
             reads: Reads::Agreed,
+            built: None,
         }
     }
 
@@ -80,6 +82,7 @@ impl Faced {
             },
             pauses: Pauses::NONE,
             reads: Reads::Agreed,
+            built: oleaph_storage::built(Language::Wasm, body.bytes()),
         }
     }
 
@@ -105,6 +108,18 @@ impl Faced {
     #[must_use]
     pub fn read_by(self, reads: Reads) -> Self {
         Self { reads, ..self }
+    }
+
+    /// The same, that says `built` of what it was built with and from.
+    #[must_use]
+    pub fn made(self, built: Option<Vec<u8>>) -> Self {
+        Self { built, ..self }
+    }
+
+    /// What it says it was built with and from, if it does.
+    #[must_use]
+    pub fn built(&self) -> Option<&[u8]> {
+        self.built.as_deref()
     }
 
     /// How many nodes answer its calls that only read.
@@ -488,7 +503,7 @@ pub(in crate::remote) fn put_face(
     put_bytes(out, faced.limits.to_string().as_bytes())?;
     put_bytes(out, faced.pauses.to_string().as_bytes())?;
     faced.reads.encode(out);
-    Ok(())
+    put_bytes(out, faced.built().unwrap_or_default())
 }
 
 /// Appends the question how ready the body of `digest` is, tagged.
@@ -560,8 +575,10 @@ pub(in crate::remote) fn read_face(
     let faced = Faced::new(face, Bodies::decode(reader)?);
     let faced = faced.limited(Rules::read(&utf8(reader)?));
     let pauses = utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)?;
-    let faced = faced.paused(pauses);
-    Ok((digest, faced.read_by(Reads::decode(reader)?)))
+    let faced = faced.paused(pauses).read_by(Reads::decode(reader)?);
+    // An app that says nothing says as much as one of before.
+    let built = Some(reader.bytes()?.to_vec()).filter(|said| !said.is_empty());
+    Ok((digest, faced.made(built)))
 }
 
 #[cfg(test)]

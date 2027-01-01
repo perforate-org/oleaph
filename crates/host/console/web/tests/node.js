@@ -93,6 +93,10 @@ const main = { kind: "branch", name: "main" };
 const change = (back, what, version, by) => ({ at: overview.asOf - back * hour, change: what, version, by });
 const storefront = {
   live: "3fa85f64a1b2",
+  built: {
+    go: "go1.27.5", sdk: "v0.3.1", commit: "6dcb09b5b57875f334f61aebed695e2e4193db5e", fix: "go1.27.6",
+    flaws: [{ id: "GO-2026-1234", summary: "Excessive memory use in net/http", fixed: "go1.27.6" }],
+  },
   before: ["0b9c2d7e44f1", "71aa90e5c2d8"],
   tried: ["e2407bb1956c"],
   rollout: {
@@ -117,15 +121,15 @@ const storefront = {
 const apps = {
   storefront,
   "storefront-pr-12": {
-    live: "5b82fd3e07b1", before: [], tried: [], rollout: null, publishers: [],
+    live: "5b82fd3e07b1", built: null, before: [], tried: [], rollout: null, publishers: [],
     history: [change(5, "live", "5b82fd3e07b1", job("8d5e02", { kind: "pull", name: "12" }, "a91f0020d4c5f1b8d3310e07b1c944d0a87f20b7", "1301"))],
   },
-  mailer: { live: null, before: [], tried: [], rollout: null, publishers: [], history: [] },
+  mailer: { live: null, built: null, before: [], tried: [], rollout: null, publishers: [], history: [] },
 };
 // Those of the space that a committee keeps, whose controllers alone let others in.
 const accounts = {
   accounts: {
-    live: "c41d09be7f52", before: ["1f6e83d0a975"], tried: ["aa07d5e3b618"], rollout: null, publishers: [],
+    live: "c41d09be7f52", built: null, before: ["1f6e83d0a975"], tried: ["aa07d5e3b618"], rollout: null, publishers: [],
     history: [
       change(2, "tried", "aa07d5e3b618", { kind: "controller", principal: "xkbqi-2qaaa-aaaah-qbpqq-cai" }),
       change(30, "live", "c41d09be7f52", { kind: "controller", principal: "xkbqi-2qaaa-aaaah-qbpqq-cai" }),

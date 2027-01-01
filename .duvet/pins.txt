@@ -341,7 +341,7 @@ e26e774d38e954e3 crates/host/shares/src/lib.rs whoever_holds_much_leaves_as_much
 615249f4d83c94f4 crates/host/turns/src/line/tests.rs whoever_has_much_under_way_leaves_room
 35d960e17cd5f164 crates/meta/src/apps/bodies/tests.rs a_body_is_sent_in_the_parts_said_to_be_lacking
 56c9a6baf8cafe63 crates/meta/src/apps/bodies/tests.rs a_version_goes_over_the_one_before
-fa94fc04cf8145bb crates/meta/src/apps/controllers/tests.rs a_controller_installs_what_guards_no_machine
+d6688616635ccb37 crates/meta/src/apps/controllers/tests.rs a_controller_installs_what_guards_no_machine
 837a0e4790c67a92 crates/meta/src/apps/data/tests.rs a_change_waits_for_the_version_that_some_people_get
 8c840219e22258d6 crates/meta/src/apps/data/tests.rs a_version_without_a_way_back_writes_its_format_at_once
 7879998142e28bdf crates/meta/src/apps/data/tests.rs after_it_the_last_version_runs_once_all_is_written_back
@@ -417,6 +417,7 @@ ee54f33b079c42eb crates/net/src/endpoint/knocks.rs one_that_goes_on_with_nothing
 8adc3db30215aa39 crates/net/src/endpoint/knocks.rs that_a_key_is_not_trusted_goes_on_record
 ead9693541171f3c crates/net/src/endpoint/knocks.rs those_of_one_place_leave_room_to_shake_hands_to_others
 cc25b577dc3b9bba crates/net/src/tls.rs a_classical_key_exchange_is_refused
+9dfaaa2d07d61fce crates/net/src/tls.rs a_classical_key_shakes_no_hands
 3fcb05f4d78b5028 crates/net/src/tls.rs replicas_agree_on_the_post_quantum_key_exchange
 128ed7950f3dd031 crates/net/tests/quic.rs a_trusted_client_writes_and_reads_through_the_leader
 b0cbd0f6d6c6c5a1 crates/net/tests/quic.rs only_trusted_keys_get_through_and_only_as_themselves
@@ -697,7 +698,7 @@ ee824a75656876f7 crates/replication/bft/src/vertex/lanes.rs what_waited_for_too_
 2c7b178958c0bd65 crates/replication/cft/src/core/tests.rs the_leader_commits_with_two_follower_disks_before_its_own
 66e381ad2a011d9e crates/replication/cft/src/core/tests.rs the_leader_sends_before_its_disk_holds_the_entry
 ebc8f8c3679d08d2 crates/replication/cft/src/core/tests/fast.rs random_runs_with_fast_writes_in_which_disks_lose_what_they_held_keep_what_is_done
-45c37191c75264b1 crates/replication/cft/src/core/tests/losing.rs random_runs_in_which_disks_lose_what_they_held_lose_nothing_written
+98726067a835f8af crates/replication/cft/src/core/tests/losing.rs random_runs_in_which_disks_lose_what_they_held_lose_nothing_written
 dccd96236c5399be crates/replication/cft/src/node/tests.rs a_machine_that_cannot_apply_an_entry_stops_the_replica_before_it
 b6008d378241fd0f crates/replication/cft/src/node/tests.rs another_replica_leads_once_the_leader_stops
 b68974aba329af97 crates/replication/keeper/src/keeper/archiving/tests.rs a_file_that_is_gone_or_damaged_fails_the_copy

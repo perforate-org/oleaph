@@ -65,3 +65,14 @@ func oleaphTypelinks(md *moduledata) []*_type {
 	}
 	return own
 }
+
+// oleaphOwnTypes are the app's own types that have no name, such as a pointer to one that has.
+//
+//go:linkname oleaphOwnTypes
+func oleaphOwnTypes() []unsafe.Pointer {
+	var own []unsafe.Pointer
+	for _, typ := range oleaphTypelinks(&firstmoduledata) {
+		own = append(own, unsafe.Pointer(typ))
+	}
+	return own
+}
