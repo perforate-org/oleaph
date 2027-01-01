@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
-    "build": "rolldown src/main.ts --file dist/id.js --minify",
+    "build": "rolldown src/main.ts --file dist/id.js --minify --no-codeSplitting",
     "test": "node --test test/*.test.ts",
     "test:browser": "node --test test/*.browser.ts"
   },
