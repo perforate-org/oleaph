@@ -27,10 +27,11 @@ use crate::command::outcall::mail::Mailed;
 use crate::command::outcall::message::Delivery;
 use crate::command::script::{Op, Script};
 use crate::command::two_phase::{Collect, Decide, Prepare, Whole};
-use crate::command::txn::{Telling, Transaction, WriteBatch};
+use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
 use crate::span::{Prefix, Reach, SpaceId, Spans};
+use crate::telling::Telling;
 
 /// Everything that can be written to the log.
 ///
@@ -179,7 +180,7 @@ impl Command {
     /// itself: neither the graph, nor what is installed, prepared or awaited,
     /// and it tells nothing.
     #[must_use]
-    pub const fn is_of_keys(&self) -> bool {
+    pub fn is_of_keys(&self) -> bool {
         self.of_keys().is_some()
     }
 
@@ -199,7 +200,7 @@ impl Command {
     }
 
     /// What it reads and changes, if that is [keys alone](Self::is_of_keys).
-    pub(crate) const fn of_keys(&self) -> Option<OfKeys<'_>> {
+    pub(crate) fn of_keys(&self) -> Option<OfKeys<'_>> {
         match self.keyed() {
             // What it tells comes in the order of the log.
             Some(OfKeys::Txn(transaction)) if transaction.tells().is_some() => None,
@@ -307,7 +308,7 @@ impl Command {
     /// alone: `None` for a step of one across shards too, which tells only as
     /// that is decided.
     #[must_use]
-    pub const fn tells(&self) -> Option<&Telling> {
+    pub fn tells(&self) -> Option<&Telling> {
         match self {
             Self::Txn(transaction) => transaction.tells(),
             Self::Whole(whole) => whole.prepare().transaction().tells(),
@@ -617,10 +618,11 @@ mod tests {
     use crate::across::{Deadline, Moments, Primary, TxnId};
     use crate::command::script::{Script, Watch};
     use crate::command::two_phase::{Collect, Decide, Decision, Part, Prepare, Whole};
-    use crate::command::txn::{KeyRange, KvOp, ReadSet, Telling, Transaction, WriteBatch};
+    use crate::command::txn::{KeyRange, KvOp, ReadSet, Transaction, WriteBatch};
     use crate::error::Error;
     use crate::lifetime::Ends;
     use crate::span::SpaceId;
+    use crate::telling::Telling;
     use crate::version::Version;
     use oleaph_codec::DecodeError;
 

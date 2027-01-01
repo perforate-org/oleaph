@@ -236,7 +236,7 @@ impl Listener {
             match self.stream.read(&mut buffer) {
                 Ok(0) => self.stream = Self::connect(&self.addr, self.space),
                 Ok(length) => {
-                    self.told.extend_from_slice(&buffer[..length]);
+                    self.told.extend_from_slice(buffer.get(..length).unwrap());
                     continue;
                 }
                 Err(_) => {}

@@ -725,7 +725,7 @@ fn whoever_was_granted_a_part_has_nobody_told_of_anything() {
         let _added = theirs.ask(HERE, silent, &none).await.unwrap();
         let heard = Text::sql(add(2, telling));
         let answer = queries.ask(HERE, heard, &none).await.unwrap();
-        assert_eq!(answer.notices().len(), 1);
+        assert_eq!(answer.notices().count(), 1);
     });
 }
 

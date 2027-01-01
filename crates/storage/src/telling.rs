@@ -52,12 +52,12 @@ impl Telling {
     }
 
     /// Whether the shard of the keys in `held` tells it.
-    pub(super) fn fits(&self, held: &Spans) -> bool {
+    pub(crate) fn fits(&self, held: &Spans) -> bool {
         held.contains(&self.home)
     }
 
     /// The same, at the key of `area`.
-    pub(super) fn under(self, area: &Prefix) -> Self {
+    pub(crate) fn under(self, area: &Prefix) -> Self {
         Self {
             home: area.key(&self.home),
             ..self
@@ -66,7 +66,7 @@ impl Telling {
 
     /// Appends a 0 for no `telling`, or a 1, its home and its message, both
     /// length prefixed.
-    pub(super) fn put(telling: Option<&Self>, out: &mut Vec<u8>) -> Result<()> {
+    pub(crate) fn put(telling: Option<&Self>, out: &mut Vec<u8>) -> Result<()> {
         out.push(u8::from(telling.is_some()));
         let parts = telling.map(|telling| [telling.home(), telling.message()]);
         for part in parts.iter().flatten() {
@@ -76,7 +76,7 @@ impl Telling {
     }
 
     /// Reads what [`Telling::put`] wrote.
-    pub(super) fn read(reader: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
+    pub(crate) fn read(reader: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
         match reader.read::<u8>()? {
             0 => Ok(None),
             1 => {
@@ -109,8 +109,8 @@ mod tests {
             let mut reader = Reader::new(&out);
             prop_assert_eq!(Telling::read(&mut reader), Ok(telling));
             prop_assert!(reader.finish().is_ok());
-            let cut = cut.index(out.len());
-            prop_assert!(Telling::read(&mut Reader::new(out.get(..cut).unwrap())).is_err());
+            out.truncate(cut.index(out.len()));
+            prop_assert!(Telling::read(&mut Reader::new(&out)).is_err());
         }
     }
 

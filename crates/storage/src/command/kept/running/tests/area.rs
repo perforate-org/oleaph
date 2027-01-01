@@ -26,12 +26,13 @@ use crate::command::outcall::{
 use crate::command::script::asked::{Published, Said};
 use crate::command::script::{Script, When};
 use crate::command::two_phase::{Decide, Decision};
-use crate::command::txn::{Telling, WriteBatch};
-use crate::draft::{Draft, Finished};
+use crate::command::txn::WriteBatch;
+use crate::db::draft::{Draft, Finished};
 use crate::group;
 use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::span::{Prefix, SpaceId};
 use crate::state::{KvState, Noted, fits_in_area};
+use crate::telling::Telling;
 use crate::version::Version;
 
 /// Two areas side by side.

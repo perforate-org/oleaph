@@ -366,7 +366,7 @@ impl Web {
                 () = changing => {}
                 () = look(&looks.client, |_| {}) => {}
                 () = looks.keep_faces() => {}
-                () = broadcasting.apps.believing(&looks.client) => {}
+                () = broadcasting.believing(&looks.client) => {}
             }
         });
         Ok(Self { task, origin, door })
@@ -1199,7 +1199,7 @@ impl<C: Attends> Attending<C> {
 }
 
 /// Channels on which clients hear what committees tell.
-trait Attends {
+trait Attends: Send + Sync {
     /// The space of `channel`, as nodes name it to each other.
     fn whose(channel: &[u8]) -> Option<SpaceId>;
 
@@ -1341,6 +1341,12 @@ impl Broadcasting {
     ) {
         let channels = Arc::clone(&self.channels);
         oleaph_http::serve_with(entrance, apps, (channels, pages, Some(live))).await;
+    }
+
+    /// Goes by what `client` learns of who keeps the spaces, to believe what
+    /// their apps publish, and never returns.
+    async fn believing(&self, client: &Client<Near, Wall>) {
+        self.apps.believing(client).await;
     }
 
     /// Spreads to the other nodes `client` learns of from now on, until
@@ -1487,6 +1493,7 @@ async fn publish(mut publisher: Publisher, mut receiver: mpsc::Receiver<Spreadin
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
+    use std::sync::Arc;
 
     use oleaph_bft::Prices;
     use oleaph_consensus::NodeId;

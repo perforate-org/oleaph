@@ -1475,7 +1475,7 @@ fn first<'parts>(
     parts: impl Iterator<Item = (&'parts ShardId, &'parts Part)> + Clone,
 ) -> Option<(ShardId, Primary)> {
     let at = |id: &ShardId, part: &Part, key: &[u8]| (*id, Primary::new(part.shard.space(), key));
-    let told = |(id, part): (&ShardId, &Part)| Some(at(id, part, part.draft.tells()?.home()));
+    let told = |(id, part): (&ShardId, &Part)| Some(at(id, part, part.draft.told_at()?));
     let written = |(id, part): (&ShardId, &Part)| Some(at(id, part, part.draft.first_write()?));
     let first = parts.clone().find_map(told);
     let first = first.or_else(|| parts.clone().find_map(written));

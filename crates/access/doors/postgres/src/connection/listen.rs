@@ -241,17 +241,17 @@ impl Listens {
         }
     }
 
-    /// Tells others of `notices`, which are of one transaction that is done,
+    /// Tells others of the notices `given`, which are of one transaction that is done,
     /// the same only once. Where its `voice` is not that of who asked, others are
     /// told already: then it waits, but not for longer than `patience`, until it
     /// heard those itself that it listens for, as whoever tells something hears
     /// that before anything else.
     pub(super) async fn tell(
         &mut self,
-        (voice, notices): (Voice, Vec<Notice>),
+        (voice, given): (Voice, Vec<Notice>),
         patience: impl Future<Output = ()>,
     ) {
-        let Some(bulletin) = Bulletin::new(self.process, notices) else {
+        let Some(bulletin) = Bulletin::new(self.process, given) else {
             return;
         };
         let (process, notices) = bulletin.into_parts();
@@ -281,12 +281,10 @@ impl Listens {
                     Either::Right(_) => return,
                 }
             };
-            if let Some(said) = self.kept(heard) {
-                if said.process == self.process {
-                    let _was = missing.remove(&said.notice);
-                }
-                self.heard.push(said);
-            }
+            let said = self.kept(heard);
+            let own = said.as_ref().filter(|said| said.process == self.process);
+            let _was = own.is_some_and(|own| missing.remove(&own.notice));
+            self.heard.extend(said);
         }
     }
 

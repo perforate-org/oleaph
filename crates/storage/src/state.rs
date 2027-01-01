@@ -23,11 +23,12 @@ use crate::command::script::Graphing;
 use crate::command::script::graphing::Graphless;
 use crate::command::script::scout::{Scout, holds_just};
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare, Way, Whole};
-use crate::command::txn::{KvOp, ReadOnly, ReadSet, Telling, Transaction, WriteBatch};
+use crate::command::txn::{KvOp, ReadOnly, ReadSet, Transaction, WriteBatch};
 use crate::group;
 use crate::lifetime::{Lifetime, Stored};
 use crate::outcome::{Abort, Outcome, Stale};
 use crate::span::Spans;
+use crate::telling::Telling;
 use crate::version::{HistoryLimit, Lookback, Retention, Unreadable, Unsettled, Version};
 
 pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
@@ -46,7 +47,7 @@ pub use self::medium::{
     Shelving, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Trailing, Unlisted,
     Unshown, Versions, Written,
 };
-use self::medium::{Due, Forgetting};
+use self::medium::{Due, Forgetting, left_behind};
 pub use self::noted::{Noted, Witness};
 pub use self::parcel::Export;
 pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
@@ -68,10 +69,6 @@ mod view;
 
 /// The most keys that one command erases of an app.
 const MOST_ERASED: usize = 1024;
-
-/// About how many bytes a version that is kept takes beside its value: what it is
-/// filed under, and its share of the pages and boxes around it.
-const TRACE: usize = 64;
 
 /// The key-value state, versioned: each key keeps the values it had at
 /// every version its [`Retention`] still reads.
@@ -1996,17 +1993,6 @@ pub struct Expired {
 
 /// A key and what a write records there: its value, or none for a removal.
 type Recorded = (Vec<u8>, Option<Vec<u8>>);
-
-/// About how many bytes a write to `key` leaves to be kept for reads at older
-/// versions, where it `held` a value: that value, and what it is found by. A key
-/// that is removed would be gone but for them, whatever its value took.
-fn left_behind(key: &[u8], held: Option<&[u8]>) -> u64 {
-    let Some(value) = held else {
-        return 0;
-    };
-    let kept = value.len().saturating_add(key.len()).saturating_add(TRACE);
-    u64::try_from(kept).unwrap_or(u64::MAX)
-}
 
 #[cfg(test)]
 mod tests;

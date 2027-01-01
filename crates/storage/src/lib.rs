@@ -41,7 +41,6 @@
 mod across;
 mod command;
 mod db;
-mod draft;
 mod error;
 pub mod group;
 
@@ -49,6 +48,7 @@ mod lifetime;
 mod outcome;
 mod span;
 mod state;
+mod telling;
 mod version;
 
 pub use across::{Deadline, Moments, Primary, Stamp, TxnId};
@@ -114,10 +114,10 @@ pub use command::two_phase::{
     Author, Collect, Contents, Decide, Decided, Decision, Decisions, Handing, MAX_PARTS, Outline,
     OutlineDigest, Part, PartDigest, Prepare, Way, Whole,
 };
-pub use command::txn::{KvOp, ReadOnly, Telling, Transaction, WriteBatch};
+pub use command::txn::{KvOp, ReadOnly, Transaction, WriteBatch};
 pub use command::{Command, Encoded};
+pub use db::draft::{Draft, Finished, KeyValue};
 pub use db::{Db, Options, Txn};
-pub use draft::{Draft, Finished, KeyValue};
 pub use error::{Error, Result, SnapshotDamage};
 pub use oleaph_codec::DecodeError;
 pub use oleaph_cohort::{BadShare, Cohort, Failed, Failing, Person, Share};
@@ -127,6 +127,7 @@ pub use oleaph_rates::Asked as Requests;
 pub use oleaph_tree::{Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Metered, Outcome, Stale, Unhanded};
+pub use telling::Telling;
 
 pub use command::script::seek::{Hit, MOST_HITS, Searched, Seek, Seeking};
 pub use lifetime::{Ends, Lifetime, Parcel, ParcelDigest, Stored};

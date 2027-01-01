@@ -2,12 +2,13 @@
 
 use crate::across::{Deadline, Moments, Primary, TxnId};
 use crate::command::Command;
-use crate::command::two_phase::{Decide, Decision, Part, Prepare, Whole};
-use crate::command::txn::{Telling, WriteBatch};
-use crate::draft::{Draft, Finished};
+use crate::command::two_phase::{Decide, Decision, Prepare, Whole};
+use crate::command::txn::WriteBatch;
+use crate::db::draft::{Draft, Finished};
 use crate::outcome::Outcome;
 use crate::span::{End, Prefix, SpaceId, Span};
 use crate::state::{KvState, Noted, Sure as _};
+use crate::telling::Telling;
 use crate::version::Version;
 
 /// A transaction that read `k` at the first version, writes `writes` there
@@ -40,22 +41,16 @@ fn state() -> KvState {
 /// What came of `command`, at the next version, and what was told, each with
 /// whether the write of `k` was told before.
 fn apply(state: &mut KvState, command: Command) -> (Outcome, Vec<(String, bool)>) {
-    let version = Version::new(state.version().get() + 1);
+    let version = Version::new(state.version().get().saturating_add(1));
     let (mut told, mut wrote) = (Vec::new(), false);
     let outcome = state
-        .apply_noting(
-            version,
-            Deadline::from_millis(1),
-            command,
-            |noted| match noted {
-                Noted::Told(telling) => {
-                    let said = [telling.home(), telling.message()].concat();
-                    told.push((String::from_utf8(said).unwrap(), wrote));
-                }
-                Noted::Put(_, b"k", _) => wrote = true,
-                _ => {}
-            },
-        )
+        .apply_noting(version, Deadline::from_millis(1), command, |noted| {
+            if let Noted::Told(telling) = noted {
+                let said = [telling.home(), telling.message()].concat();
+                told.push((String::from_utf8(said).unwrap(), wrote));
+            }
+            wrote |= matches!(noted, Noted::Put(_, b"k", _));
+        })
         .sure();
     (outcome, told)
 }
@@ -92,9 +87,9 @@ fn one_that_only_tells_is_logged_and_writes_nothing() {
 #[test]
 fn one_that_forgets_what_it_writes_tells_nothing() {
     let mut draft = telling(Some("1"), "!");
-    assert_eq!(draft.tells().map(Telling::message), Some(&b"!"[..]));
+    assert_eq!(draft.told_at(), Some(&b"home"[..]));
     draft.forget_writes();
-    assert_eq!(draft.tells(), None);
+    assert_eq!(draft.told_at(), None);
     assert!(matches!(draft.finish(), Finished::Reads(_)));
 }
 

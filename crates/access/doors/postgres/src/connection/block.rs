@@ -348,7 +348,7 @@ impl<'a, S: Shards> Block<'a, S> {
                 asked.await?
             };
             self.memory.keep(answer.recalled(), Whose::Shared);
-            self.say(answer.notices().to_vec()).await?;
+            self.say(answer.notices().collect()).await?;
             return Ok(answer);
         }
         let now = self.now();
@@ -366,8 +366,7 @@ impl<'a, S: Shards> Block<'a, S> {
                 if open.begun != Begun::Unsaid || !open.saves.is_empty() {
                     entry.unless_stopped(transaction.claim()).await?;
                 }
-                open.words
-                    .extend(answer.notices().iter().cloned().map(Word::Tell));
+                open.words.extend(answer.notices().map(Word::Tell));
                 self.memory.keep(answer.recalled(), Whose::Shared);
                 Ok(answer)
             }
@@ -880,20 +879,19 @@ impl<'a, S: Shards> Block<'a, S> {
             self.listens.expect(by, &words);
         }
         let done = async {
-            let voice = voice?;
+            let _voice = voice?;
             self.temporary.finish().await?;
             let said = (&self.queries, self.space, notices.clone());
-            open.commit(&self.locks, said).await?;
-            Ok(voice)
+            open.commit(&self.locks, said).await
         };
-        let done: Result<Voice, Refusal> = done.await;
+        let done: Result<(), Refusal> = done.await;
         if done.is_err() {
             self.temporary.back(0);
         }
         self.temporary.release(0);
         match done {
-            Ok(voice) => {
-                self.listens.heed(voice, words);
+            Ok(()) => {
+                self.listens.heed(by, words);
                 self.say(notices).await
             }
             Err(refusal) => {

@@ -12,7 +12,7 @@ use crate::graph::HERE;
 async fn told(queries: &Queries<'_, Cluster>, text: &str) -> Vec<(String, String)> {
     let answer = queries.ask(HERE, Text::sql(text), &BTreeMap::new()).await;
     let answer = answer.unwrap_or_else(|error| panic!("{text}: {error}"));
-    let notices = answer.notices().iter();
+    let notices = answer.notices();
     notices
         .map(|notice| (notice.channel().to_owned(), notice.payload().to_owned()))
         .collect()

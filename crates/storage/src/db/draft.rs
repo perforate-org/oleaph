@@ -5,10 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 use crate::command::two_phase::Part;
-use crate::command::txn::{KeyRange, ReadOnly, ReadSet, Telling, Transaction, WriteBatch};
+use crate::command::txn::{KeyRange, ReadOnly, ReadSet, Transaction, WriteBatch};
 use crate::lifetime::Ends;
 use crate::span::{SpaceId, Span, Spans};
 use crate::state::{KvStateOn, Medium};
+use crate::telling::Telling;
 use crate::version::Unreadable;
 use crate::version::Version;
 
@@ -227,10 +228,10 @@ impl Draft {
         self.telling = Some(Box::new(telling));
     }
 
-    /// What it tells when it commits.
+    /// The key that it tells something at when it commits, if it does.
     #[must_use]
-    pub fn tells(&self) -> Option<&Telling> {
-        self.telling.as_deref()
+    pub fn told_at(&self) -> Option<&[u8]> {
+        self.telling.as_deref().map(Telling::home)
     }
 
     /// Has all that it read be as it was since `at` too, if that is earlier
@@ -268,8 +269,7 @@ impl Draft {
     }
 
     /// The transaction to commit: one to log when it writes or tells,
-    /// otherwise one
-    /// to confirm where it read.
+    /// otherwise one to confirm where it read.
     #[must_use]
     pub fn finish(self) -> Finished {
         let read_only = self.writes.is_empty() && self.telling.is_none();

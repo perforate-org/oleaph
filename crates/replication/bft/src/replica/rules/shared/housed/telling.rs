@@ -5,7 +5,7 @@ use oleaph_storage::{Abort, Command, Draft, Finished, Telling, Version};
 
 use super::{both, ran, sharing, tenancy, told};
 use crate::replica::rules::apps::Posting;
-use crate::replica::{Ledger, Quota, Tenant};
+use crate::replica::{Quota, Tenant};
 
 use super::{GAME, SHOP};
 
@@ -67,7 +67,7 @@ fn a_space_tells_nothing_as_another() {
 #[test]
 fn a_space_pays_for_what_every_member_tells_every_node() {
     let used = |message: Vec<u8>| {
-        let mut ledger: Ledger = both();
+        let mut ledger = both();
         let ended = ran(&mut ledger, 0, vec![telling(SHOP, message)]);
         assert_eq!(told(&ended), [None]);
         tenancy(&ledger, SHOP).usage().total()

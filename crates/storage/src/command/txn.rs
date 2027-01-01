@@ -22,8 +22,6 @@
 //! that applies the same log decides the same way, and recovery replays
 //! the same decisions.
 
-mod telling;
-
 use std::collections::BTreeSet;
 use std::ops::Bound;
 
@@ -33,9 +31,8 @@ use crate::across::Deadline;
 use crate::error::{Error, Result};
 use crate::lifetime::Ends;
 use crate::span::{Prefix, Reach, Span, Spans};
+use crate::telling::Telling;
 use crate::version::Version;
-
-pub use self::telling::Telling;
 
 const OP_PUT: u8 = 1;
 const OP_DELETE: u8 = 2;
@@ -278,11 +275,8 @@ impl Transaction {
 
     /// What it tells if it commits.
     #[must_use]
-    pub const fn tells(&self) -> Option<&Telling> {
-        match &self.telling {
-            Some(telling) => Some(telling),
-            None => None,
-        }
+    pub fn tells(&self) -> Option<&Telling> {
+        self.telling.as_deref()
     }
 
     /// The version its reads saw.
@@ -304,8 +298,8 @@ impl Transaction {
     }
 
     /// The first key it writes, or else the one it tells at, or one it reads
-    /// or a range it scans starts at; `None` when it touches nothing, or only scans from the
-    /// first key there is.
+    /// or a range it scans starts at; `None` when it touches nothing, or only
+    /// scans from the first key there is.
     #[must_use]
     pub fn first_key(&self) -> Option<&[u8]> {
         let written = self.writes.ops().first().map(KvOp::key);
@@ -379,8 +373,8 @@ impl Transaction {
 
     /// Appends `read_at u64 | keys u32 | key* | ranges u32 | (start bound |
     /// end bound)*`, then the writes as [`WriteBatch`] encodes them, and
-    /// what it tells as [`Telling::put`] does. A bound is tag 0 unbounded, 1 with an included key, 2 with an
-    /// excluded one; keys are length prefixed.
+    /// what it tells as [`Telling::put`] does. A bound is tag 0 unbounded, 1
+    /// with an included key, 2 with an excluded one; keys are length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(&self.read_at.get().to_le_bytes());
         let keys = u32::try_from(self.reads.keys.len()).map_err(|_| Error::BatchTooLarge)?;

@@ -13,9 +13,9 @@ use super::Versions;
 use crate::across::{Deadline, TxnId};
 use crate::command::app::AppName;
 use crate::command::script::asked::Published;
-use crate::command::txn::Telling;
 use crate::lifetime::Stored;
 use crate::span::Span;
+use crate::telling::Telling;
 use crate::version::Version;
 
 /// What applying a command changed, as

@@ -235,8 +235,7 @@ impl<'shards, S: Shards> Access<'shards, S> {
             return Ok(());
         }
         if let Some(bulletin) = Bulletin::new(self.process, notices) {
-            let message = bulletin.encode();
-            basis.tell(message.map_err(|_| Error::TooLarge)?);
+            basis.tell(&bulletin)?;
         }
         Ok(())
     }

@@ -165,6 +165,23 @@ fn a_change_that_is_sent_is_counted_where_it_is_asked_if_that_is_a_node() {
     });
 }
 
+impl Led<'_> {
+    /// What is told once `command` applied, if the transaction that it is of
+    /// commits by that: what one across shards tells is known from before.
+    fn tells(&self, command: &Command) -> Option<Vec<u8>> {
+        if let Command::Decide(decide) = command {
+            return self.to_tell.lock().unwrap().remove(&decide.id());
+        }
+        if let Command::Prepare(prepare) = command {
+            let told = prepare.transaction().tells();
+            let told = told.map(|told| (prepare.id(), told.message().to_vec()));
+            self.to_tell.lock().unwrap().extend(told);
+        }
+        // A step of one across shards tells nothing itself.
+        command.tells().map(|told| told.message().to_vec())
+    }
+}
+
 impl Shards for Led<'_> {
     fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
         self.cluster.locate(space, key)
@@ -185,18 +202,10 @@ impl Shards for Led<'_> {
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
         let _before = self.calls.fetch_add(1, Ordering::Relaxed);
         let Call::Run(queries) = call else {
-            let told = match &call {
-                Call::Propose(Command::Prepare(prepare)) => {
-                    let told = prepare.transaction().tells();
-                    let told = told.map(|told| (prepare.id(), told.message().to_vec()));
-                    self.to_tell.lock().unwrap().extend(told);
-                    None
-                }
-                Call::Propose(Command::Decide(decide)) => {
-                    self.to_tell.lock().unwrap().remove(&decide.id())
-                }
-                Call::Propose(command) => command.tells().map(|told| told.message().to_vec()),
-                _ => None,
+            let told = if let Call::Propose(command) = &call {
+                self.tells(command)
+            } else {
+                None
             };
             let reply = self.cluster.call(shard, call).await;
             if let Some(Reply::Applied(Outcome::Committed(_) | Outcome::Decided(_))) = reply {
@@ -685,9 +694,9 @@ fn whoever_keeps_a_space_tells_what_its_queries_say() {
         let mut led = Led::new(&cluster, Way::Clear);
         let voice = Queries::new(&led).heeded(7).voice(HERE).await.unwrap();
         assert_eq!(voice, Voice::Asker);
-        let queries = Queries::new(&led).heeded(7);
-        let answer = queries.ask(HERE, notify(), &none).await.unwrap();
-        assert_eq!((answer.notices().len(), bulletins(&led)), (2, vec![]));
+        let asking = Queries::new(&led).heeded(7);
+        let answer = asking.ask(HERE, notify(), &none).await.unwrap();
+        assert_eq!((answer.notices().count(), bulletins(&led)), (2, vec![]));
 
         led.assurance = Some(Assurance::Bft);
         let queries = Queries::new(&led).heeded(7);

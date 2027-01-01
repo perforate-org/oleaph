@@ -252,7 +252,7 @@ mod tests {
         assert!(matches!(app.posting(), Posting::App(..)));
         let said = Posting::Told(b"\x01\0\0\0b\x01\0\0\0a".to_vec());
         assert_eq!((told.posting(), told.area()), (&said, None));
-        let _settled = ledger.apply(&tick(4, Vec::new()), &vouchers());
+        let _later = ledger.apply(&tick(4, Vec::new()), &vouchers());
         assert_eq!(ledger.take_posted(), [], "of that height alone");
     }
 

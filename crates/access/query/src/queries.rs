@@ -578,7 +578,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             let mut transaction = self.begin(space);
             let made = async {
                 let answer = transaction.ask(text.clone(), parameters).await?;
-                transaction.tell(answer.notices().to_vec())?;
+                transaction.tell(answer.notices().collect())?;
                 transaction.commit().await.map(|()| answer)
             };
             match Box::pin(made).await {

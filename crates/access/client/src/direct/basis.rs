@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{
-    Beginning, Carrying, Catalog, Changes, Graph, Listing, Mark, Newcomers, Numbers, Page, Paged,
-    RecordOf, Scored, Scoring, Sequence, Settled, Stretch, Unkept, Uuids,
+    Beginning, Bulletin, Carrying, Catalog, Changes, Graph, Listing, Mark, Newcomers, Numbers,
+    Page, Paged, RecordOf, Scored, Scoring, Sequence, Settled, Stretch, Unkept, Uuids,
 };
 use oleaph_graph::{Ask, EdgeIntents, GlobalVertexId, GraphRead, Refusal, Roster, Vgp};
 use oleaph_shard::{Shard, SpaceId};
@@ -148,11 +148,17 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         self.left.lock().push((key, value, lifetime));
     }
 
-    /// Has whoever hears what the space is told hear `message`, and nothing
+    /// Has whoever hears what the space is told hear `bulletin`, and nothing
     /// that it was to hear before, from when changes are made on, and with
     /// them: also when there are none, as with [`Self::leave`].
-    pub fn tell(&self, message: Vec<u8>) {
+    ///
+    /// # Errors
+    ///
+    /// [`Error::TooLarge`], when no message holds it.
+    pub fn tell(&self, bulletin: &Bulletin) -> Result<(), Error> {
+        let message = bulletin.encode().map_err(|_| Error::TooLarge)?;
         *self.told.lock() = Some(message);
+        Ok(())
     }
 
     /// Has changes be made in the transaction `beside`, and only with all that

@@ -161,7 +161,7 @@ mod tests {
         let notice = (Plane::Postgres, &b"news"[..], &b"hi"[..]);
         assert_eq!(decode(&notified), Some(notice));
         let committed = encode((Plane::Transactions, b"news"), b"hi").unwrap();
-        let told = (Plane::Transactions, &b"news"[..], &b"hi"[..]);
-        assert_eq!(decode(&committed), Some(told));
+        let heard = (Plane::Transactions, &b"news"[..], &b"hi"[..]);
+        assert_eq!(decode(&committed), Some(heard));
     }
 }

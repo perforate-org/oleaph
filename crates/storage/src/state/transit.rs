@@ -692,7 +692,7 @@ mod tests {
     use crate::command::script::asked::Asked;
     use crate::command::two_phase::{Contents, Decided, Record};
     use crate::command::txn::WriteBatch;
-    use crate::draft::Draft;
+    use crate::db::draft::Draft;
     use crate::lifetime::{Lifetime, Parcel, Stored};
     use crate::outcome::Interpreted;
     use crate::span::{End, SpaceId, Span, Spans};

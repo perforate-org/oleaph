@@ -5,7 +5,7 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use super::Notice;
+use crate::run::graph::Notice;
 
 /// The notices of one transaction, and who gave them: what a committee hands
 /// on to those who listen, as one message.

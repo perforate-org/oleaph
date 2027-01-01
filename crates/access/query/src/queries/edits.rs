@@ -372,7 +372,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
             let answers = placed(answers, &numbers);
             self.leave(&basis, &answers);
             let notices = answers.iter().flat_map(Answer::notices);
-            self.access.have_told(&basis, notices.cloned().collect())?;
+            self.access.have_told(&basis, notices.collect())?;
             let _numbers = basis.commit(&changes, tries).await?;
             Ok(answers)
         };

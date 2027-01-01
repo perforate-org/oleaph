@@ -1809,7 +1809,7 @@ impl Ledger {
     /// it tells something.
     fn area(&self, command: &Command) -> Option<Prefix> {
         let told = || {
-            let telling = self.commands.quota().and(command.tells())?;
+            let telling = self.commands.quota().and_then(|_| command.tells())?;
             let (tenant, _own) = Tenant::split(telling.home())?;
             Some(tenant.prefix())
         };
