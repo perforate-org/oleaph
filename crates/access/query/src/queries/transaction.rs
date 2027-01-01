@@ -263,9 +263,10 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         let shape = self.access.parsed(&derived.query())?.shape(own.latest())?;
         let steps = derived.steps(&shape, own.latest());
         let steps = steps.map_err(Unfit::from)?;
+        let skipped = derived.skipped(own.latest());
         let is_made = !steps.is_empty();
         self.so_far = Some(SoFar::of(written, Names::Own(own, counts)));
-        let mut answer = Answer::default();
+        let mut answer = Answer::declaring(skipped.into_iter().collect());
         for step in steps {
             answer = Box::pin(self.ask(step, parameters)).await?;
         }
@@ -329,10 +330,10 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let (written, own, counts) = self.owned(so_far).await?;
-        let is_done = likened.is_done(own.latest());
+        let skipped = likened.skipped(own.latest());
         self.so_far = Some(SoFar::of(written, Names::Own(own, counts)));
-        if is_done {
-            return Ok(Answer::default());
+        if let Some(skipped) = skipped {
+            return Ok(Answer::declaring(vec![skipped]));
         }
         let mut columns = Vec::new();
         for query in likened.columns() {
@@ -374,25 +375,26 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             return Ok(Answer::default());
         }
         let site = Within::new(self.access.numbering(&self.basis), held);
+        let mut remarks = Vec::new();
         let site = match change {
             Change::Grants(_) => site,
             Change::Indexes(changes) => {
                 let mut indexing = Indexing::new(site);
                 for one in changes {
-                    Box::pin(indexing.change(one)).await?;
+                    let _skipped = Box::pin(indexing.change(one)).await?;
                 }
                 indexing.into_site()
             }
             Change::Tables(defining, occasion) => {
                 let mut tabling = Tabling::new(site, occasion);
                 let definition = tabling.definition(defining).await?;
-                Box::pin(tabling.change(&definition)).await?;
+                remarks = Box::pin(tabling.change(&definition)).await?;
                 tabling.into_site()
             }
         };
         let (edited, declared, counts) = site.into_parts();
         self.so_far = Some(SoFar::of(edited, Names::Own(declared, counts)));
-        Ok(Answer::default())
+        Ok(Answer::declaring(remarks))
     }
 
     /// The answer to `parsed` with `parameters` after what is `written`, by the

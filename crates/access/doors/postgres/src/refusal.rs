@@ -1,14 +1,16 @@
 //! Why something was not done, as `PostgreSQL` says it: a state of five
 //! letters that programs go by, and words for people.
 
-use leaph_sql::SqlError;
-use oleaph_gql::Unfit;
+use leaph_sql::{Location, SqlError};
+use oleaph_gql::{Remark, Unfit};
 pub(crate) use oleaph_query::State;
 use oleaph_query::{Broken, Fault, Unanswered};
 
 mod blame;
+mod declared;
 
 use self::blame::Blame;
+use self::declared::{Told, remarked};
 
 /// How bad it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,12 +27,43 @@ enum Severity {
     Info,
 }
 
+/// Where in what the client sent something is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spot {
+    /// Here in the statement that was read.
+    Read(Location),
+    /// At this character of the whole text, from 1.
+    Sent(usize),
+}
+
+impl Spot {
+    /// It, where the statement that was read starts at the byte `start` of
+    /// `sent`, if it is there.
+    fn found_in(self, sent: &str, start: usize) -> Option<Self> {
+        let Self::Read(at) = self else {
+            return Some(self);
+        };
+        let (before, read) = sent.split_at_checked(start)?;
+        let above = usize::try_from(at.line()).ok()?.checked_sub(1)?;
+        let mut lines = read.split_inclusive('\n');
+        let above = lines.by_ref().take(above).map(|line| line.chars().count());
+        let above = above.fold(before.chars().count(), usize::saturating_add);
+        let column = usize::try_from(at.column()).ok()?;
+        // What ends there is just before the end.
+        let width = lines.next().map_or(0, |line| line.chars().count());
+        let place = above.saturating_add(column);
+        (column <= width.saturating_add(1)).then_some(Self::Sent(place))
+    }
+}
+
 /// Why something was not done, or what there is to say of what was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Refusal {
     severity: Severity,
     state: State,
     said: String,
+    /// Where in the text that was sent it is, if that is known.
+    spot: Option<Spot>,
     /// Where it was, if there is more to say of that than which statement.
     place: Option<String>,
     /// What of a table it is about, each by the letter that a client knows it
@@ -45,6 +78,7 @@ impl Refusal {
             severity: Severity::Error,
             state,
             said: said.into(),
+            spot: None,
             place: None,
             blamed: Vec::new(),
         }
@@ -74,6 +108,28 @@ impl Refusal {
         }
     }
 
+    /// It, where the statement that it is about starts at the byte `start` of
+    /// `sent`.
+    pub(crate) fn found_in(self, sent: &str, start: usize) -> Self {
+        let spot = self.spot.and_then(|spot| spot.found_in(sent, start));
+        Self { spot, ..self }
+    }
+
+    /// It, where so many more characters were sent `before` what it was found
+    /// in.
+    pub(crate) fn after(self, before: usize) -> Self {
+        let spot = self.spot.map(|spot| match spot {
+            Spot::Sent(place) => Spot::Sent(place.saturating_add(before)),
+            Spot::Read(_) => spot,
+        });
+        Self { spot, ..self }
+    }
+
+    /// It, where it was found in something else than what the client sent.
+    pub(crate) fn elsewhere(self) -> Self {
+        Self { spot: None, ..self }
+    }
+
     /// It, where the connection ends with it.
     pub(crate) fn fatal(self) -> Self {
         Self {
@@ -96,6 +152,19 @@ impl Refusal {
             severity: Severity::Notice,
             ..Self::new(State::Unsupported, said)
         }
+    }
+
+    /// It, with `more` to say, each by the letter that a client knows it by.
+    fn with(self, more: Vec<(u8, String)>) -> Self {
+        Self {
+            blamed: more,
+            ..self
+        }
+    }
+
+    /// What there is to say of what a statement did, by `remark`.
+    pub(crate) fn remarks(remark: &Remark) -> Vec<Self> {
+        remarked(remark)
     }
 
     /// The same, where it is what the client wants to know.
@@ -141,6 +210,9 @@ impl Refusal {
         ];
         let blamed = self.blamed.iter();
         fields.extend(blamed.map(|(letter, said)| (*letter, said.clone())));
+        if let Some(Spot::Sent(place)) = self.spot {
+            fields.push((b'P', place.to_string()));
+        }
         let place = self.place.iter();
         fields.extend(place.map(|place| (b'W', place.clone())));
         fields
@@ -150,6 +222,14 @@ impl Refusal {
 impl From<Unanswered> for Refusal {
     fn from(why: Unanswered) -> Self {
         let state = State::from(&why);
+        if let Unanswered::Unfit(Unfit::Sql(why)) = &why {
+            return Self::from(why);
+        }
+        if let Unanswered::Unchanged(unchanged) = &why
+            && let Some(told) = Told::unchanged(unchanged)
+        {
+            return Self::new(state, told.said).with(told.fields);
+        }
         let blame = if let Unanswered::Taken(about) = &why {
             Blame::taken(about)
         } else if let Unanswered::Breach { why, about, .. } = &why {
@@ -168,12 +248,42 @@ impl From<Unanswered> for Refusal {
 
 impl From<SqlError> for Refusal {
     fn from(why: SqlError) -> Self {
-        Self::new(State::from(&why), why.to_string())
+        Self::from(&why)
     }
+}
+
+impl From<&SqlError> for Refusal {
+    fn from(why: &SqlError) -> Self {
+        let hint = advice(why).map(|hint| (b'H', hint));
+        Self {
+            spot: why.at().map(Spot::Read),
+            ..Self::new(State::from(why), why.to_string()).with(hint.into_iter().collect())
+        }
+    }
+}
+
+/// What may be meant instead by a statement that is refused for `why`.
+fn advice(why: &SqlError) -> Option<String> {
+    if let SqlError::NoTable {
+        alias: Some(alias), ..
+    } = why
+    {
+        let hint = format!("Perhaps you meant to reference the table alias \"{alias}\".");
+        return Some(hint);
+    }
+    let SqlError::Misapplied { .. } = why else {
+        return None;
+    };
+    let hint = "No function matches the given name and argument types. \
+                You might need to add explicit type casts.";
+    Some(hint.to_owned())
 }
 
 impl From<Unfit> for Refusal {
     fn from(why: Unfit) -> Self {
+        if let Unfit::Sql(why) = &why {
+            return Self::from(why);
+        }
         Self::new(State::from(&why), why.to_string())
     }
 }

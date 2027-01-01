@@ -12,7 +12,10 @@ fn tables_are_made_in_schemas_and_found_there() {
             &[
                 ("CREATE SCHEMA shop", "CREATE SCHEMA, idle"),
                 ("CREATE SCHEMA SHOP", "error 42P06, idle"),
-                ("CREATE SCHEMA IF NOT EXISTS shop", "CREATE SCHEMA, idle"),
+                (
+                    "CREATE SCHEMA IF NOT EXISTS shop",
+                    "note 00000, CREATE SCHEMA, idle",
+                ),
                 ("CREATE SCHEMA pg_shop", "error 0A000, idle"),
                 ("CREATE TABLE gone.item (id INT)", "error 3F000, idle"),
                 (
@@ -178,16 +181,19 @@ fn what_is_in_a_schema_goes_and_moves() {
                     "gives [pg_get_serial_sequence:25], (back.item_id_seq), SELECT 1, idle",
                 ),
                 ("DROP SCHEMA store", "error 2BP01, idle"),
-                ("DROP SCHEMA store CASCADE", "DROP SCHEMA, idle"),
+                ("DROP SCHEMA store CASCADE", "note 00000, DROP SCHEMA, idle"),
                 ("ALTER TABLE back.item DROP COLUMN m", "error 42703, idle"),
                 ("DROP SCHEMA store", "error 3F000, idle"),
                 ("DROP SCHEMA store", "error 3F000, idle"),
-                ("DROP SCHEMA IF EXISTS store", "DROP SCHEMA, idle"),
+                (
+                    "DROP SCHEMA IF EXISTS store",
+                    "note 00000, DROP SCHEMA, idle",
+                ),
                 (
                     "DELETE FROM back.part; DELETE FROM back.item",
                     "DELETE 1, DELETE 2, idle",
                 ),
-                ("DROP SCHEMA back CASCADE", "DROP SCHEMA, idle"),
+                ("DROP SCHEMA back CASCADE", "note 00000, DROP SCHEMA, idle"),
                 ("SELECT id FROM back.item", "error 42P01, idle"),
                 ("DROP SCHEMA public", "error 0A000, idle"),
                 ("BEGIN", "BEGIN, within"),

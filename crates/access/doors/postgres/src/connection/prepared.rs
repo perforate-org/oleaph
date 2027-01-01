@@ -226,7 +226,8 @@ impl<'b, 'a, S: Shards> Tables<'b, 'a, S> {
             return Ok(None);
         }
         let query = self.read(format!("SELECT {}", types.join(", ")));
-        let shape = self.shape(&self.parsed(&query)?, Side::Shared).await?;
+        let shape = self.shape(&self.parsed(&query)?, Side::Shared).await;
+        let shape = shape.map_err(Refusal::elsewhere)?;
         Ok(Some(Shown::new(0, &shape.columns)))
     }
 
@@ -250,7 +251,8 @@ impl<'b, 'a, S: Shards> Tables<'b, 'a, S> {
         let mut all = Vec::new();
         for (place, named) in looked.shown().enumerate() {
             let rows = self.read(format!("SELECT * FROM {}", named.spelt()));
-            let shape = self.shape(&self.parsed(&rows)?, elsewhere).await?;
+            let shape = self.shape(&self.parsed(&rows)?, elsewhere).await;
+            let shape = shape.map_err(Refusal::elsewhere)?;
             let shown = Shown::new(place, &shape.columns);
             text = shown.beside(text, named);
             all.push((named, shown));
@@ -272,16 +274,19 @@ impl Prepared {
         told: &[u32],
     ) -> Result<Self, Refusal> {
         let mut statements = Statements::of(sent, &tables.temporary.room())?;
-        let Some(text) = statements.next() else {
+        let Some(one) = statements.next() else {
             return Ok(Self::bare(Statement::Nothing));
         };
         if statements.next().is_some() {
             let said = "cannot insert multiple commands into a prepared statement";
             return Err(Refusal::new(State::Syntax, said));
         }
-        if let Some(session) = Session::of(&text)? {
+        let (text, place) = one.placed(sent);
+        if let Some(session) = Session::of(&text).map_err(|why| place.refused(why))? {
             if let Session::Declare { name, held, query } = session {
-                let query = Self::data(&tables, tables.read(query), told).await?;
+                let of = place.of_rest(&text, &query);
+                let query = Self::data(&tables, tables.read(query), told).await;
+                let query = query.map_err(|why| of.refused(why))?;
                 return Self::declare((name, held), query);
             }
             if let Session::Explain {
@@ -290,7 +295,9 @@ impl Prepared {
                 statement,
             } = session
             {
-                let of = Self::data(&tables, tables.read(statement), told).await?;
+                let rest = place.of_rest(&text, &statement);
+                let of = Self::data(&tables, tables.read(statement), told).await;
+                let of = of.map_err(|why| rest.refused(why))?;
                 return Self::explain(Explaining::new(outcome, format), of);
             }
             let columns = if let Session::Show(name) = &session {
@@ -307,10 +314,11 @@ impl Prepared {
                 ..Self::bare(Statement::Session(session))
             });
         }
-        if let Some(copy) = CopyStatement::of(&text)? {
-            return Self::copy(&tables, copy).await;
+        if let Some(copy) = CopyStatement::of(&text).map_err(|why| place.refused(why))? {
+            return Self::copy(&tables, copy).await.map_err(Refusal::elsewhere);
         }
-        Self::data(&tables, tables.read(text), told).await
+        let data = Self::data(&tables, tables.read(text), told).await;
+        data.map_err(|why| place.refused(why))
     }
 
     /// What keeps the rows of `query` as `name`.

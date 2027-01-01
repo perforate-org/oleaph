@@ -22,8 +22,8 @@ use oleaph_client::{Moment, Shards, Tries, Unmade};
 use oleaph_crypto::Principal;
 use oleaph_gql::{
     Answer, Catalog, Changes, Defining, Explained, Fault, IndexChange, Notice, Occasion, Pace,
-    Parsed, Permission, Permitting, Query, Room, Sequence, Shape, Statement, SubGraph, Tallied,
-    Text, USER, Unfit, Value, Verb, apart, numbered,
+    Parsed, Permission, Permitting, Query, Remark, Room, Sequence, Shape, Statement, SubGraph,
+    Tallied, Text, USER, Unfit, Value, Verb, apart, numbered,
 };
 use oleaph_logs::RequestId;
 use oleaph_shard::SpaceId;
@@ -303,8 +303,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 let newer = self.access.catalog(space).await;
                 match (made, newer) {
                     (Err(error), _) => Err(error),
-                    (Ok(()), Err(error)) => Err(error.into()),
-                    (Ok(()), Ok(_)) => Ok(Answer::default()),
+                    (Ok(_), Err(error)) => Err(error.into()),
+                    (Ok(remarks), Ok(_)) => Ok(Answer::declaring(remarks)),
                 }
             }
             Err(Unfit::Granting(permitting)) => {
@@ -598,16 +598,16 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         &self,
         space: SpaceId,
         (defining, parameters): (&Defining, &BTreeMap<String, Value>),
-    ) -> Result<(), Unanswered> {
+    ) -> Result<Vec<Remark>, Unanswered> {
         let occasion = Occasion::new(self.access.now(), parameters.get(USER));
         let mut tabling = Tabling::new(self.access.live(space), occasion.clone());
         let definition = tabling.definition(defining).await?;
         if definition.pace() == Pace::Staged {
-            apart(|| tabling.change(&definition)).await?;
+            let remarks = apart(|| tabling.change(&definition)).await?;
             // The change is made. What is left of a table goes on being cleared away.
             let mut site = tabling.into_site();
             let _cleared = apart(|| site.clear_away(Clearing::Some)).await;
-            return Ok(());
+            return Ok(remarks);
         }
         let mut tries = Tries::default();
         loop {
@@ -628,7 +628,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         &self,
         space: SpaceId,
         (defining, occasion): (&Defining, &Occasion),
-    ) -> Result<(), Unanswered> {
+    ) -> Result<Vec<Remark>, Unanswered> {
         let basis = self.access.basis(space);
         let own = Own::of(&basis).await?;
         let mut tabling = Tabling::new(
@@ -636,10 +636,11 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             occasion.clone(),
         );
         let definition = tabling.definition(defining).await?;
-        apart(|| tabling.change(&definition)).await?;
+        let remarks = apart(|| tabling.change(&definition)).await?;
         let within = tabling.into_site();
         let live = self.access.live(space);
-        apart(|| within.commit((&basis, Tries::default()), live)).await
+        let commit = apart(|| within.commit((&basis, Tries::default()), live));
+        commit.await.map(|()| remarks)
     }
 
     /// Makes `changes` to the indexes of `space`, one after another.
@@ -648,7 +649,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut made = Ok(());
         for change in &changes {
             if made.is_ok() {
-                made = indexing.change(change).await;
+                made = indexing.change(change).await.map(|_| ());
             }
         }
         // One that was not made may have left its marks as well.
