@@ -1,6 +1,7 @@
 //! Ways to find the vertices of a place in a row, by what is true of them.
 
 pub(crate) mod implied;
+pub(crate) mod ranked;
 pub(super) mod seek;
 mod start;
 mod told;
@@ -341,7 +342,7 @@ impl Clues<'_> {
 }
 
 /// `facts`, each by itself.
-fn apart<'f>(facts: impl IntoIterator<Item = &'f Expr>) -> Vec<&'f Expr> {
+pub(super) fn apart<'f>(facts: impl IntoIterator<Item = &'f Expr>) -> Vec<&'f Expr> {
     let mut each = Vec::new();
     let mut ahead: Vec<_> = facts.into_iter().collect();
     ahead.reverse();

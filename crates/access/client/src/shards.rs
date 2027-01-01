@@ -722,6 +722,11 @@ mod tests {
             BTreeSet::from([NodeId::new(4)])
         }
 
+        fn inside(&self) -> Option<NodeId> {
+            self.note("inside");
+            Some(NodeId::new(4))
+        }
+
         fn finished(&self, _write: &Witnesses, _end: Ended) {
             self.note("finished");
         }
@@ -763,6 +768,7 @@ mod tests {
         assert_eq!(noted.holders(shard).map(|nodes| nodes.len()), Some(1));
         assert_eq!(*noted.layouts(), Layouts::default());
         assert_eq!(noted.nodes(), BTreeSet::from([NodeId::new(4)]));
+        assert_eq!(noted.inside(), Some(NodeId::new(4)));
         let on = Request::Shard(shard, call());
         let said = noted.ask_one(NodeId::new(2), on).now_or_never();
         assert_eq!(said, Some(Some(Reply::NoReplica)));
@@ -787,6 +793,7 @@ mod tests {
                 "holders",
                 "layouts",
                 "nodes",
+                "inside",
                 "ask_one",
                 "finished",
                 "untold",

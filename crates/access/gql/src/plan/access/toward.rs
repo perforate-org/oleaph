@@ -126,7 +126,7 @@ mod tests {
     use super::soonest;
     use crate::plan::expr::Expr;
     use crate::plan::{
-        Along, Chosen, Hop, Landing, Listed, Once, Reach, Slot, Step, Taken, Told, Walks,
+        Along, Chosen, Hop, Landing, Listed, Measure, Once, Reach, Slot, Step, Taken, Told, Walks,
     };
 
     /// The place `at`.
@@ -165,6 +165,7 @@ mod tests {
             most: Some(2),
             once: Once::Nothing,
             chosen: Chosen::All,
+            measure: Measure::Length,
             asked: Vec::new(),
             told: Told::Each,
             near: None,

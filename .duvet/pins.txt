@@ -145,6 +145,7 @@ d7d8a3e9b11ad12f crates/access/gql/tests/queries/declared/views.rs what_a_view_r
 aa984edb96fa8d34 crates/access/gql/tests/queries/edits.rs a_value_that_has_no_place_in_an_index_is_not_kept
 84ef14e546a57226 crates/access/gql/tests/queries/lookups.rs edges_of_a_value_are_found_in_their_index_with_both_ends
 3c079b4e94ee0389 crates/access/gql/tests/queries/lookups/beside.rs a_few_edges_of_a_node_are_read_and_no_others
+d9e8b1a179865a1f crates/access/gql/tests/queries/made_up/cheapest.rs made_up_cheapest_paths_are_the_cheapest_there_are
 67f9a7a77402c80a crates/access/gql/tests/queries/made_up/parted.rs a_search_chooses_among_whole_paths_of_several_parts
 6c5d4f90d6ee00d7 crates/access/gql/tests/queries/made_up/shortest.rs made_up_shortest_paths_are_the_shortest_there_are
 67d7fa523cc5c5e9 crates/access/gql/tests/queries/made_up/viewed.rs a_vertex_shows_only_the_labels_that_are_seen
@@ -174,7 +175,7 @@ d06e34f4c0e71e1e crates/access/http/src/pages/tests/watched.rs a_page_is_served_
 47240a48662833b3 crates/access/http/src/socket/live/tests.rs a_client_follows_a_hundred_at_most
 fe6cfb510847f515 crates/access/http/src/socket/live/tests.rs a_page_of_another_origin_brings_nobody
 3943679d7dd29087 crates/access/http/src/socket/live/tests.rs a_signed_request_is_followed_until_its_signature_expires
-67e5643d4677f60e crates/access/http/src/socket/live/tests.rs a_space_that_believes_only_callers_is_given_what_they_signed
+f2116aeb0aa7f02c crates/access/http/src/socket/live/tests.rs a_space_that_believes_only_callers_is_given_what_they_signed
 f8d8b6815101e530 crates/access/http/src/socket/live/tests.rs an_answer_that_is_too_long_says_so
 d96288e95665959e crates/access/http/src/socket/live/tests.rs what_is_everybodys_is_asked_once_for_all_until_it_is_not
 392477f0a9e71311 crates/access/http/src/tests.rs a_body_that_would_be_read_in_vain_is_not_waited_for
@@ -541,8 +542,8 @@ be65104ff643ad7c crates/node/tests/console/doors/edge.rs what_nodes_share_is_sea
 d41dedbad7765807 crates/node/tests/console/doors/jobs.rs a_linked_repository_deploys_with_no_more_said
 a6b7aac6a2a9e57e crates/node/tests/console/doors/redis.rs a_redis_client_hears_once_that_what_it_read_changed
 c84aa051728a0dfe crates/node/tests/console/doors/redis.rs a_redis_client_selects_a_space_by_its_number
-5eda1b9fb33ce6c3 crates/node/tests/console/gql.rs a_node_finds_the_nearest_of_what_a_graph_has
-d33539aaa452f8b4 crates/node/tests/console/gql.rs the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors
+2b563ed79e30be4c crates/node/tests/console/gql.rs a_node_finds_the_nearest_of_what_a_graph_has
+d1218ce0f2eb7583 crates/node/tests/console/gql.rs the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors
 9beab1b4595fc01a crates/node/tests/console/lasting.rs a_bft_space_comes_back_from_copies_of_its_archive
 885366ba6818d1cc crates/node/tests/console/lasting.rs a_cluster_comes_back_from_copies_of_its_archive
 68d56877b6c11a11 crates/node/tests/console/ledger.rs a_ledger_whose_files_are_damaged_keeps_no_other_from_anything

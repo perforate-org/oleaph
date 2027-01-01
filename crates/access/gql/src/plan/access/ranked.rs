@@ -7,21 +7,23 @@
 //! words are taken so of the index of the words, and only where these are too few,
 //! the others.
 
+mod near;
+
 use std::collections::BTreeSet;
 
 use lara_graph::NodeLabel;
 use oleaph_data::PropertyId;
 
-use super::access::{beside, labeled, property_of};
-use super::early::mentions;
-use super::expr::reads;
-use super::expr::{Expr, Order, is_down};
-use super::{
-    Along, Best, Hop, Leading, Listed, Lookup, Paging, Reading, Repeats, Score, Slot, Step, Worded,
-};
+use self::near::Near;
+use super::{beside, labeled, property_of};
 use crate::catalog::Catalog;
 use crate::catalog::index::readable::Readable;
 use crate::catalog::source::Clause;
+use crate::plan::early::mentions;
+use crate::plan::expr::{Expr, Order, is_down, reads};
+use crate::plan::{
+    Along, Best, Hop, Leading, Listed, Lookup, Paging, Reading, Repeats, Score, Slot, Step, Worded,
+};
 
 /// The most rows that are looked for so: more take more than one page of an
 /// index for a vertex that has as many edges.
@@ -54,7 +56,7 @@ pub(crate) fn sliced(step: &Step) -> Option<usize> {
 /// `steps`, where the first few rows of each sort by a property of an edge are
 /// found by an index in `catalog`, if it has one that is of the edges of each
 /// vertex.
-pub(super) fn ranked(mut steps: Vec<Step>, catalog: &Catalog) -> Vec<Step> {
+pub(in crate::plan) fn ranked(mut steps: Vec<Step>, catalog: &Catalog) -> Vec<Step> {
     let mut mentioned = BTreeSet::new();
     for step in &mut steps {
         mentions(step, &mut mentioned);
@@ -144,6 +146,9 @@ impl Ranks<'_> {
                 steps = self.led(steps, ranked);
             } else if let Some(fitting) = self.fitting(&steps, sort) {
                 steps = fitting.led(steps);
+            } else if let Some(near) = Near::of(self.catalog, (&steps, sort), self.next) {
+                let _rest = self.fresh();
+                steps = near.led(steps);
             }
         }
         steps

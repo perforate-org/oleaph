@@ -1435,20 +1435,29 @@ async fn publish(mut publisher: Publisher, mut receiver: mpsc::Receiver<Spreadin
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
     use std::net::SocketAddr;
+    use std::sync::Arc;
 
     use oleaph_bft::Prices;
+    use oleaph_client::{Client, Faced, Time as _};
     use oleaph_consensus::NodeId;
+    use oleaph_crypto::{NodeSecret, Trust};
+    use oleaph_logs::{Limits, Logs};
     use oleaph_meta::Gateway;
+    use oleaph_net::{Endpoint, Store, Wall};
+    use oleaph_raft::{Member, Settings};
     use oleaph_resp::Cluster;
     use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
+    use oleaph_statements::Statements;
     use oleaph_storage::group::{Slot, Slots};
-    use oleaph_storage::{End, Span};
+    use oleaph_storage::{Bodies, Call, End, Face, Reads, Span};
 
     use super::Relay as _;
     use super::{
-        Aiming, Broadcasting, Buckets, Channels, Credits, Duration, Hearers, Inside, Notice, Plane,
-        Published, Scheme, Spread, Standing, Till, Web, mpsc, outlook, seen, stays, writes,
+        Aiming, Apps, Broadcasting, Buckets, Channels, Credits, Duration, Hearers, Inside, Notice,
+        Plane, Published, Records, Scheme, Serving, Spread, Standing, Till, Web, mpsc, outlook,
+        seen, stays, writes,
     };
 
     #[test]
@@ -1491,7 +1500,7 @@ mod tests {
     #[test]
     fn a_queue_stays_while_its_node_is_reached_the_same_way() {
         let peer = |seed: u8, port: u16| {
-            let key = oleaph_crypto::NodeSecret::from_seed([seed; 32]).transport_key();
+            let key = NodeSecret::from_seed([seed; 32]).transport_key();
             oleaph_consensus::Peer::new(SocketAddr::from(([127, 0, 0, 1], port)), key)
         };
         let here = peer(1, 7001);
@@ -1503,11 +1512,11 @@ mod tests {
 
     #[tokio::test]
     async fn what_apps_publish_spreads_to_each_node_aimed_at() {
-        let secret = oleaph_crypto::NodeSecret::from_seed([3; 32]);
-        let endpoint = oleaph_net::Endpoint::bind(
+        let secret = NodeSecret::from_seed([3; 32]);
+        let endpoint = Endpoint::bind(
             SocketAddr::from(([127, 0, 0, 1], 0)),
             &secret,
-            std::collections::BTreeMap::new(),
+            BTreeMap::new(),
         )
         .unwrap();
         let spread = Spread::new(Plane::Apps, endpoint.transport());
@@ -1557,12 +1566,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_app_is_read_as_its_shards_say_once_they_told() {
+        let me = Member::new(NodeId::new(1), NodeSecret::from_seed([5; 32]));
+        let any = SocketAddr::from(([127, 0, 0, 1], 0));
+        let endpoint = Endpoint::bind(any, me.secret(), BTreeMap::new()).unwrap();
+        let peer = me.peer(endpoint.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let (located, settings) = (me.at(peer.addr()), Settings::default());
+        let quic = endpoint.transport();
+        let store = Store::open(located, dir.path(), settings, quic.clone()).unwrap();
+        let near = endpoint.serve(store.inbox()).unwrap().near(NodeId::new(1));
+        let members = BTreeMap::from([(NodeId::new(1), peer)]);
+        let client = Arc::new(Client::new(near, Wall::default(), members, 1));
+        let records = Records::new(store.inbox(), quic, Arc::clone(&client));
+        let logs = Arc::new(Logs::open(dir.path().join("logs"), Limits::default()).unwrap());
+        let statements = Arc::new(Statements::open(dir.path(), &logs).unwrap());
+        let serving = Serving::new(
+            Trust::keys_only(),
+            (None, None),
+            BTreeSet::new(),
+            (records, oleaph_publish::Web::new().unwrap()),
+            (Arc::default(), statements),
+        );
+        let apps = Apps::new(client, serving.unwrap());
+
+        let call = Call::app(
+            "bank".parse().unwrap(),
+            b"a".to_vec(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let (space, shown) = (SpaceId::new(3), call.shown().unwrap());
+        assert_eq!(apps.reads(space, &call), Reads::Agreed, "untold");
+        let faced = Faced::new(Face::Procedures, Bodies::DEFAULT).read_by(Reads::OneNode);
+        apps.told.tell((space, shown), faced, Wall::default().now());
+        assert_eq!(apps.reads(space, &call), Reads::OneNode);
+        let elsewhere = apps.reads(SpaceId::new(4), &call);
+        assert_eq!(elsewhere, Reads::Agreed, "of another space");
+    }
+
+    #[tokio::test]
     async fn apps_broadcast_to_every_node_but_their_own() {
-        let secret = oleaph_crypto::NodeSecret::from_seed([4; 32]);
-        let endpoint = oleaph_net::Endpoint::bind(
+        let secret = NodeSecret::from_seed([4; 32]);
+        let endpoint = Endpoint::bind(
             SocketAddr::from(([127, 0, 0, 1], 0)),
             &secret,
-            std::collections::BTreeMap::new(),
+            BTreeMap::new(),
         )
         .unwrap();
         let hearers = Hearers::default();

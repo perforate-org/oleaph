@@ -266,10 +266,22 @@ fn vectors(options: &[(String, Value)]) -> Result<Reading, Refused> {
         }
     }
     let likeness = match similarity {
-        None => Likeness::Cosine,
-        Some(Value::Text(text)) if text.eq_ignore_ascii_case("cosine") => Likeness::Cosine,
-        Some(Value::Text(text)) if text.eq_ignore_ascii_case("dot") => Likeness::Dot,
-        Some(_) => return refuse("a similarity that is not 'cosine' or 'dot'".to_owned()),
+        None => Some(Likeness::Cosine),
+        Some(Value::Text(text)) => {
+            let known = [
+                ("cosine", Likeness::Cosine),
+                ("dot", Likeness::Dot),
+                ("euclidean", Likeness::Euclidean),
+            ];
+            let known = known
+                .into_iter()
+                .find(|(name, _)| text.eq_ignore_ascii_case(name));
+            known.map(|(_, likeness)| likeness)
+        }
+        Some(_) => None,
+    };
+    let Some(likeness) = likeness else {
+        return refuse("a similarity that is not 'cosine', 'dot' or 'euclidean'".to_owned());
     };
     let Some(dimensions) = dimensions else {
         return if similarity.is_none() {
@@ -396,13 +408,17 @@ mod tests {
             read("OPTIONS {dimensions: 8, similarity: 'cosine'}"),
             vectors(8, Likeness::Cosine)
         );
+        assert_eq!(
+            read("OPTIONS {dimensions: 8, similarity: 'Euclidean'}"),
+            vectors(8, Likeness::Euclidean)
+        );
         for (options, why) in [
             ("{dimensions: 0}", "from 1 to 16000"),
             ("{dimensions: 16001}", "from 1 to 16000"),
             ("{dimensions: 'a'}", "from 1 to 16000"),
             (
-                "{dimensions: 3, similarity: 'euclidean'}",
-                "'cosine' or 'dot'",
+                "{dimensions: 3, similarity: 'manhattan'}",
+                "'cosine', 'dot' or 'euclidean'",
             ),
             ("{similarity: 'cosine'}", "similarity of texts"),
             ("{dimensions: 3, lists: 4}", "the option lists"),

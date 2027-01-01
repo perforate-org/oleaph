@@ -117,7 +117,8 @@ impl Index {
         match self.made.finds() {
             Finds::Values(_) => Method::Btree,
             Finds::Read(Reading::Words) => Method::Words,
-            Finds::Read(Reading::Meaning | Reading::Vector(_)) => Method::Vector,
+            Finds::Read(Reading::Vector(_)) => Method::Nearest,
+            Finds::Read(Reading::Meaning) => Method::Vector,
             Finds::Contents(_) => Method::Gin,
         }
     }

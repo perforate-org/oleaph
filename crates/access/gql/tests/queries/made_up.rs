@@ -1,6 +1,7 @@
 //! Queries made up at random over graphs made up at random, answered as
 //! the model answers them.
 
+mod cheapest;
 mod edits;
 pub(crate) mod model;
 mod model_of_edits;

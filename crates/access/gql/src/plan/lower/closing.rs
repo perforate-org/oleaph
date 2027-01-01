@@ -86,7 +86,7 @@ mod tests {
     use lara_graph::EdgeLabel;
 
     use super::{Closing, Hop, Landing, Reach, Slot, Step, Taken, closing};
-    use crate::plan::{Along, Branch, Chosen, Once, Told, Walks};
+    use crate::plan::{Along, Branch, Chosen, Measure, Once, Told, Walks};
 
     const LABEL: EdgeLabel = EdgeLabel::new(1);
 
@@ -121,6 +121,7 @@ mod tests {
             most: None,
             once: Once::Edges,
             chosen: Chosen::All,
+            measure: Measure::Length,
             asked: Vec::new(),
             told: Told::Each,
             near: None,
