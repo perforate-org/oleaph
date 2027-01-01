@@ -12,6 +12,7 @@ categories.workspace = true
 
 [dependencies]
 base64.workspace = true
+futures-util.workspace = true
 leaph-gql.workspace = true
 leaph-gql-eval.workspace = true
 getrandom.workspace = true
@@ -33,7 +34,6 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
 [dev-dependencies]
-futures-util.workspace = true
 oleaph-data.workspace = true
 oleaph-logs.workspace = true
 oleaph-raft.workspace = true
