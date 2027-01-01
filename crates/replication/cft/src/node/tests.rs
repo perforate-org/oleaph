@@ -885,8 +885,8 @@ fn a_machine_that_cannot_apply_an_entry_stops_the_replica_before_it() {
 #[test]
 fn a_replica_whose_machine_panicked_under_another_thread_says_so_when_stopped() {
     // A replica that learns of a commit from a message applies it on the
-    // network's thread, which panics with it: only the replica itself can
-    // tell that it broke.
+    // network's thread, which goes on: only the replica itself can tell
+    // that it broke.
     let handles = Handles::default();
     let post = network(Arc::clone(&handles));
     let dir = tempfile::tempdir().unwrap();

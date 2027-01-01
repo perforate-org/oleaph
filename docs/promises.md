@@ -774,6 +774,9 @@ below are covered so far.
 | No shard that was started `like` it may be left. | Test: [`a_shard_goes_after_those_that_were_founded_beside_it`](../crates/meta/tests/global/founding.rs) |
 | is given up with the same command | Test: [`a_shard_that_is_only_asked_for_is_asked_for_no_longer`](../crates/meta/tests/global/founding.rs); Test: [`a_shard_that_never_ran_is_waited_for_no_longer_once_it_is_removed`](../crates/meta/tests/global/founding.rs) |
 | The id of a removed shard cannot be used again. | Model: [`goneForGood`](../specs/founding/founding.qnt) |
+| The space then holds what it held at that moment | Model: [`kept`](../specs/tenants/tenants.qnt); Test: [`the_owner_takes_a_space_back_to_a_moment_and_forward_again`](../crates/node/tests/console/tenants.rs) |
+| the other spaces on its shard stay as they are | Model: [`kept`](../specs/tenants/tenants.qnt); Test: [`the_owner_takes_a_space_back_to_a_moment_and_forward_again`](../crates/node/tests/console/tenants.rs) |
+| If its nodes are not the ones that keep the archive, they need the keys of those with `--client`, as [above](shared-shards.md#set-it-up). | Test: [`a_space_comes_back_on_other_nodes_from_the_one_archive_there_is`](../crates/node/tests/console/tenants.rs) |
 | Only that principal can tell the shard what was paid. | Test: [`a_ledger_takes_what_was_paid_from_the_cashier_alone`](../crates/replication/bft/src/replica/rules/shared.rs) |
 | telling it twice does not count twice | Model: [`credited`](../specs/tenants/tenants.qnt); Test: [`paying_as_much_again_pays_nothing`](../crates/replication/bft/src/replica/rules/shared/account.rs) |
 | When what is left covers only `<days>` more of storing what is there, writes are refused. | Model: [`lasting`](../specs/tenants/tenants.qnt); Test: [`a_space_writes_for_what_was_paid_and_keeps_some`](../crates/replication/bft/src/replica/rules/shared/meter.rs) |

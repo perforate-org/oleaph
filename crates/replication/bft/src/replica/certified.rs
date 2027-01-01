@@ -70,6 +70,8 @@ use oleaph_storage::{
     Stored, TxnId, Unreadable, Unshown, Version, Window,
 };
 
+pub use self::before::Eve;
+pub(crate) use self::before::{Before, Lookback};
 pub(crate) use self::cuts::Cuts;
 pub(crate) use self::near::{Between, Near};
 pub(crate) use self::offshoot::{Offshoot, Sapling};
@@ -87,6 +89,7 @@ use crate::vertex::attest::Certificate;
 use crate::view::Time;
 use crate::wire::read_count;
 
+mod before;
 mod cuts;
 mod known;
 mod near;
@@ -258,20 +261,20 @@ pub struct Summary {
     retention: Retention,
     clock: Time,
     terms: Digest,
-    kept: Milestone,
+    before: Before,
 }
 
 impl Summary {
     /// The summary of `state` with the ledger's clock at `clock`, on
-    /// `terms`, the last state kept before it `kept`.
-    pub(crate) fn of(state: &FieldedShard, clock: Time, terms: &Terms, kept: Milestone) -> Self {
+    /// `terms`, of whose states before it `before` tells.
+    pub(crate) fn of(state: &FieldedShard, clock: Time, terms: &Terms, before: Before) -> Self {
         Self {
             shard: state.shard().clone(),
             version: state.kv().version(),
             retention: state.kv().retention(),
             clock,
             terms: terms.digest(),
-            kept,
+            before,
         }
     }
 
@@ -279,13 +282,24 @@ impl Summary {
     /// ledger's height.
     #[must_use]
     pub const fn kept(&self) -> Milestone {
-        self.kept
+        self.before.kept()
+    }
+
+    /// The last link of the chain of the states the shard was in as each second
+    /// of its clock began.
+    pub(crate) const fn seconds(&self) -> Digest {
+        self.before.seconds()
     }
 
     /// The shard as it is.
     #[must_use]
     pub const fn shard(&self) -> &Shard {
         &self.shard
+    }
+
+    /// Whether it is a state of `shard`.
+    pub(crate) fn is_of(&self, shard: ShardId) -> bool {
+        self.shard.id() == shard
     }
 
     /// Its newest version.
@@ -313,8 +327,8 @@ impl Summary {
     }
 
     /// Writes the summary: the shard, then the version, the retention and
-    /// the clock, `u64` each, then the digest of the terms and the state
-    /// last kept.
+    /// the clock, `u64` each, then the digest of the terms, the state
+    /// last kept, and the last link of the chain of seconds.
     ///
     /// # Errors
     ///
@@ -325,7 +339,7 @@ impl Summary {
         out.write_all(&self.retention.get().get().to_le_bytes())?;
         out.write_all(&self.clock.get().to_le_bytes())?;
         out.write_all(self.terms.as_bytes())?;
-        self.kept.encode(out)
+        self.before.encode(out)
     }
 
     /// Reads a summary [`Summary::encode`] wrote.
@@ -339,14 +353,14 @@ impl Summary {
         let retention = std::num::NonZeroU64::new(reader.read()?).ok_or(DecodeError::Invalid)?;
         let clock = Time::new(reader.read()?);
         let terms = Digest::new(reader.read()?);
-        let kept = Milestone::decode(reader)?;
+        let before = Before::decode(reader)?;
         Ok(Self {
             shard,
             version,
             retention: Retention::new(retention),
             clock,
             terms,
-            kept,
+            before,
         })
     }
 
@@ -1296,6 +1310,16 @@ impl Certified {
             root: self.certificate.applied().root(),
             time: self.certificate.time(),
         })
+    }
+
+    /// The proof, to check against `root`, the attested root of a state that the
+    /// reader knows otherwise: nothing checks the certificate.
+    pub(crate) fn within(&self, root: Digest) -> Vouched<'_> {
+        Vouched {
+            proof: &self.proof,
+            root,
+            time: self.certificate.time(),
+        }
     }
 
     /// The shard it says it is from, before anything checked it: whose
