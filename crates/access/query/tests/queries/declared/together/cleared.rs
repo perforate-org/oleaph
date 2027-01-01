@@ -108,8 +108,8 @@ fn a_shard_rests_after_the_edges_of_what_it_clears_away_too() {
         let pauses = waited.pauses.into_inner().unwrap();
         // No vertex has more than two, one of which may have gone with the other end.
         let rested: Duration = pauses.iter().sum();
-        let rows = u32::try_from(left + left / 2).unwrap();
-        assert!(rested >= Duration::from_micros(100) * rows, "{pauses:?}");
+        let halves = u32::try_from(3 * left).unwrap();
+        assert!(rested >= Duration::from_micros(50) * halves, "{pauses:?}");
     });
 }
 

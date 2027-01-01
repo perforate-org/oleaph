@@ -394,8 +394,8 @@ fn what_is_left_of_a_large_table_is_there_for_nobody() {
         queries.clear_away(HERE).await.unwrap();
         asked.does("DROP TABLE person").await;
         assert_eq!(held(cluster).await, 1);
-        let latest = Catalogs::new(cluster).read(HERE).await.unwrap();
-        assert!(!latest.has_left(), "a small one goes whole");
+        let whole = Catalogs::new(cluster).read(HERE).await.unwrap();
+        assert!(!whole.has_left(), "a small one goes whole");
     });
 }
 
