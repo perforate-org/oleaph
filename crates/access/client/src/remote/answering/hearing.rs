@@ -32,7 +32,7 @@ pub enum Hearing {
     /// it, or does not check out.
     Told(Vec<u8>),
     /// Whether the shard that is asked takes requests under this word, encoded as
-    /// that of [`Hearing::Said`]: a [`Noted::Taken`](crate::remote::Noted::Taken)
+    /// that of [`Hearing::Said`]: a [`Noted::Heard`](crate::remote::Noted::Heard)
     /// if it does, and as it refuses such a request if not.
     Stands(Vec<u8>),
 }

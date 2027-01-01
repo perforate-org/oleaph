@@ -1098,6 +1098,7 @@ fn noted() -> impl Strategy<Value = Reply> {
         Just(Noted::History(history())),
         proptest::option::of(lacked).prop_map(Noted::Lacking),
         Just(Noted::Taken),
+        Just(Noted::Heard),
         ".{0,16}".prop_map(Noted::Refused),
     ]
     .prop_map(Reply::Noted)

@@ -107,7 +107,7 @@ pub(super) async fn stands(client: &impl Takes, shard: ShardId, word: &Word) -> 
     let is_refused: fn(&Reply) -> bool = is_unheard;
     let first = asked().await;
     let came = heard(client, (shard, word), (first, is_refused), asked).await;
-    matches!(came, Some(Reply::Noted(Noted::Taken)))
+    matches!(came, Some(Reply::Noted(Noted::Heard)))
 }
 
 /// What members answer that have not heard the word they are asked of.

@@ -26,7 +26,7 @@ fn stands<H: Host>(replica: &Replica<H>, word: &[u8]) -> Reply {
         return Reply::Failed("not a word".to_owned());
     };
     match replica.stands(&word) {
-        Ok(()) => Reply::Noted(Noted::Taken),
+        Ok(()) => Reply::Noted(Noted::Heard),
         Err(why) => unvouched(&why),
     }
 }

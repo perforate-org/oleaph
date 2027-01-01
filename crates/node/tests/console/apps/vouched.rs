@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use oleaph_client::Time as _;
-use oleaph_crypto::{Algorithm, Chain, Delegation, Principal, Root, Said, SigningKey, Word};
+use oleaph_crypto::{Algorithm, Chain, Delegation, Principal, Root, Said, SigningKey};
 use oleaph_http::Signer;
 use oleaph_storage::{Deadline, Given, SignInApp, SpaceId, Whereabouts};
 
