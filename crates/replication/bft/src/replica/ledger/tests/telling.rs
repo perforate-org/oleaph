@@ -186,7 +186,7 @@ proptest! {
                 prop_assert_eq!(reign, all);
                 let stood = Stood::of(&ledger);
                 if copied {
-                    let ran = ahead.next().unwrap().adopted_by(&mut ledger);
+                    let ran = ahead.next().unwrap().adopted_by(&mut ledger).unwrap();
                     prop_assert!(ran.is_some());
                 } else {
                     let _settled = pass(&mut ledger, tick);

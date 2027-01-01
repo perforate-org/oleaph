@@ -544,6 +544,7 @@ d524112fda51cd44 crates/node/tests/console/objects/pieces.rs the_members_of_a_co
 5c6c5ccdb7f4c333 crates/node/tests/console/tenants.rs a_node_erases_a_space_that_nobody_pays_for_by_itself
 2236767d9c5a2416 crates/node/tests/console/tenants.rs a_node_founds_a_shard_for_a_space_and_brings_it_there
 582e20e7b4776fea crates/node/tests/console/tenants.rs a_node_moves_the_spaces_off_a_shard_that_is_to_be_empty
+9d190a3a40ffd665 crates/node/tests/console/tenants.rs a_space_comes_back_on_other_nodes_from_the_one_archive_there_is
 90a5674d57a9ff0e crates/node/tests/console/tenants.rs a_space_that_is_not_paid_for_is_read_and_not_written
 17bcdaae0707dd08 crates/node/tests/console/tenants.rs a_steward_moves_a_space_and_its_owner_finds_it
 3421416353575428 crates/node/tests/console/tenants.rs a_value_that_expired_costs_its_space_nothing_more
@@ -555,6 +556,7 @@ d8c1e5103190dab8 crates/node/tests/console/tenants.rs an_app_of_a_space_that_sha
 2d2aaec5e5b1c975 crates/node/tests/console/tenants.rs the_directory_s_charter_leads_to_shards_whose_committees_changed
 515c7155edce7a59 crates/node/tests/console/tenants.rs the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged
 a0256bde633d1607 crates/node/tests/console/tenants.rs the_owner_reads_what_an_app_logged_before_its_space_moved
+fc0402702ed2a0de crates/node/tests/console/tenants.rs the_owner_takes_a_space_back_to_a_moment_and_forward_again
 f39b9cb14fdc991b crates/node/tests/console/tenants.rs what_an_app_logged_is_sent_on_when_its_space_moves
 4079509042417cfe crates/node/tests/console/tenants.rs what_an_app_of_a_space_that_shares_a_shard_publishes_reaches_its_space_alone
 317e72e1d942aa0e crates/node/tests/console/tenants.rs where_openers_are_named_only_they_open_spaces
@@ -858,7 +860,7 @@ b0f54c7e40722853 specs/settle/settle.qnt helped
 e4f5abf3d9f62275 specs/tables/tables.qnt eachKeepsToIt
 357c569acb8c0e22 specs/tables/tables.qnt noneIsLeft
 cc0cbbf719d82027 specs/tables/tables.qnt noneIsSeen
-08ac8f525852cede specs/tenants/tenants.qnt alone
+a73fdb83acdff92e specs/tenants/tenants.qnt alone
 5c77f1ad8b84b196 specs/tenants/tenants.qnt asOwnersAsked
 f2ed48f1b7aacfc0 specs/tenants/tenants.qnt credited
 068fd35f6b8ac065 specs/tenants/tenants.qnt found

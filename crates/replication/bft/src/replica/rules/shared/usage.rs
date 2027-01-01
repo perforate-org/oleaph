@@ -136,6 +136,17 @@ impl Usage {
         }
     }
 
+    /// The same, once it holds from `second` on what it once `stored`, in place
+    /// of what it holds.
+    pub(super) fn holding(self, stored: Stored, second: u64) -> Self {
+        let held = self.stored.grown(Growth::default(), second);
+        let stored = Stored {
+            bytes: stored.bytes,
+            ..held
+        };
+        Self { stored, ..self }
+    }
+
     /// Writes what it spent of its share, then past it, then the total,
     /// `u64`, then what it holds.
     pub(super) fn encode(self, out: &mut dyn Write) -> io::Result<()> {

@@ -236,7 +236,7 @@ const MOST_GIVEN_UP: u64 = FastId::WINDOW;
 
 /// The most windows one [`Call::Listed`] names: as many proofs as a
 /// listing holds.
-const MAX_WINDOWS: usize = 16;
+pub(crate) const MAX_WINDOWS: usize = 16;
 
 /// The most ingresses one [`Call::Watch`] watches: as many as one signed
 /// batch carries.
