@@ -5,6 +5,7 @@ use crate::home::Home;
 use crate::kind::Kind;
 use crate::object::Oid;
 use crate::scalar::Scalar;
+use oleaph_data::{Likeness, Reading};
 use oleaph_gql::{Contents, Finds, Sheet, Value};
 
 /// A class.
@@ -69,6 +70,21 @@ const OF_PATHS: Class = class(10091, "jsonb_path_ops", 4037, 3802);
 const OF_VECTORS: Class = class(10071, "tsvector_ops", 3626, 3614);
 const OF_WORDS: Class = class(10073, "tsvector_ops", 3659, 3614);
 
+/// The ones of indexes of vectors, by what these are near. The first is what goes without
+/// saying.
+const BY_FAR: Class = class(16_370, "vector_l2_ops", 16_373, 16_376);
+const BY_PRODUCT: Class = class(16_371, "vector_ip_ops", 16_374, 16_376);
+const BY_ANGLE: Class = class(16_372, "vector_cosine_ops", 16_375, 16_376);
+
+/// The class of an index of vectors that are near by such a `likeness`.
+const fn near(likeness: Likeness) -> Class {
+    match likeness {
+        Likeness::Euclidean => BY_FAR,
+        Likeness::Dot => BY_PRODUCT,
+        Likeness::Cosine => BY_ANGLE,
+    }
+}
+
 /// The class of an index of such `contents` of values of `kind`.
 fn holding(kind: Kind, contents: Contents) -> Class {
     match (kind.scalar(), kind.element(), contents) {
@@ -81,16 +97,20 @@ fn holding(kind: Kind, contents: Contents) -> Class {
 
 /// The class of an index that `finds` values of `kind`.
 pub(super) fn by(kind: Kind, finds: Finds) -> Oid {
-    if let Finds::Contents(contents) = finds {
-        holding(kind, contents).id
-    } else {
-        of(kind)
+    match finds {
+        Finds::Contents(contents) => holding(kind, contents).id,
+        Finds::Read(Reading::Vector(shape)) => near(shape.likeness()).id,
+        Finds::Read(Reading::Words | Reading::Meaning) | Finds::Values(_) => of(kind),
     }
 }
 
 /// What a statement has to say after a column of `kind` for an index that `finds` it so.
 pub(super) fn said(kind: Kind, finds: Finds) -> Option<&'static str> {
-    (by(kind, finds) == OF_PATHS.id).then_some(OF_PATHS.name)
+    let by = by(kind, finds);
+    let all = [OF_PATHS, BY_PRODUCT, BY_ANGLE];
+    all.iter()
+        .find(|class| class.id == by)
+        .map(|class| class.name)
 }
 
 /// The class of an index of values of `kind`.
@@ -112,6 +132,12 @@ fn of(kind: Kind) -> Oid {
     own.unwrap_or(&OF_TEXTS).id
 }
 
+/// Whether an index has `class` where nothing says which.
+fn is_first(class: Class) -> bool {
+    let others = [OF_PATHS, BY_PRODUCT, BY_ANGLE];
+    !others.iter().any(|other| other.id == class.id)
+}
+
 /// The rows of `pg_opclass`: each is what an index has that says nothing.
 pub(crate) fn rows(owner: Oid) -> Sheet {
     let classes = CLASSES.into_iter();
@@ -125,6 +151,8 @@ pub(crate) fn rows(owner: Oid) -> Sheet {
         (OF_WORDS, 25),
     ];
     let opened = opened.map(|(class, keeps)| (class, super::Method::Gin, Oid::new(keeps)));
+    let near = [BY_FAR, BY_PRODUCT, BY_ANGLE];
+    let near = near.map(|class| (class, super::Method::Nearest, Oid::NONE));
     let row = |(class, method, keeps): (Class, super::Method, Oid)| -> [(&'static str, Value); 9] {
         [
             ("oid", class.id.cell()),
@@ -134,9 +162,9 @@ pub(crate) fn rows(owner: Oid) -> Sheet {
             ("opcowner", owner.cell()),
             ("opcfamily", class.of.0.cell()),
             ("opcintype", class.of.1.cell()),
-            ("opcdefault", (class.id != OF_PATHS.id).cell()),
+            ("opcdefault", is_first(class).cell()),
             ("opckeytype", keeps.cell()),
         ]
     };
-    sorted.chain(opened).map(row).collect()
+    sorted.chain(opened).chain(near).map(row).collect()
 }

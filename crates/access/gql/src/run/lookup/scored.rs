@@ -9,7 +9,7 @@ use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
 use crate::catalog::index::IndexId;
-use crate::catalog::index::scoring::{Among, Population, Scored, Scoring, Topic};
+use crate::catalog::index::scoring::{Among, Look, Population, Scored, Scoring, Told, Topic};
 use crate::plan::Score;
 use crate::row::Row;
 use crate::row::element::Element;
@@ -63,12 +63,11 @@ pub(super) fn words(
     is_null.then_some(None).ok_or(Fault::NoWords)
 }
 
-/// The vertices that each of `scorings` finds, and how well their texts go with
-/// the words.
+/// What each look of each of `scorings` finds.
 pub(super) async fn told<G: Graph>(
     known: &Known<'_, G>,
     scorings: &[Scoring],
-) -> Result<Vec<Vec<(GlobalVertexId, f64)>>, Broken<G::Error>> {
+) -> Result<Vec<Vec<Told>>, Broken<G::Error>> {
     if scorings.is_empty() {
         return Ok(Vec::new());
     }
@@ -80,6 +79,21 @@ pub(super) async fn told<G: Graph>(
         Scored::Never => Err(Fault::Unscorable.into()),
     });
     told.collect()
+}
+
+/// What each of `looks` finds of the vertices beside it, and of no others, by
+/// itself.
+pub(super) async fn each_told<G: Graph>(
+    known: &Known<'_, G>,
+    looks: impl Iterator<Item = (Look, Among)>,
+) -> Result<Vec<Told>, Broken<G::Error>> {
+    let scorings = looks.map(|(look, among)| Scoring {
+        looks: vec![look],
+        among,
+        counted: Population::all(),
+    });
+    let told = told(known, &scorings.collect::<Vec<_>>()).await?;
+    Ok(told.into_iter().flatten().collect())
 }
 
 /// `rows`, each with its `score`: zero for a vertex in whose text there is none
@@ -102,22 +116,21 @@ pub(crate) async fn score<G: Graph>(
             let _new = same.or_default().insert(*vertex);
         }
     }
-    let mut scorings = Vec::with_capacity(together.len());
-    for ((index, words), vertices) in together {
-        scorings.push(Scoring {
-            index,
-            topic: Topic::Words(words),
-            among: Among::These(vertices.into_iter().collect()),
-            counted: Population::all(),
-        });
-    }
-    let answers = told(known, &scorings).await?;
+    let looks = together.iter().map(|((index, words), vertices)| {
+        let topic = Topic::Words(Arc::clone(words));
+        let these = Among::These(vertices.iter().copied().collect());
+        (
+            Look {
+                index: *index,
+                topic,
+            },
+            these,
+        )
+    });
+    let answers = each_told(known, looks).await?;
     let mut fits = BTreeMap::new();
-    for (scoring, found) in scorings.iter().zip(answers) {
-        let Topic::Words(words) = &scoring.topic else {
-            continue;
-        };
-        let by = (scoring.index, &**words);
+    for ((index, words), found) in together.keys().zip(answers) {
+        let by = (*index, &**words);
         fits.extend(found.into_iter().map(|(vertex, fit)| ((by, vertex), fit)));
     }
     for (row, of) in rows.iter_mut().zip(&asked) {

@@ -1118,6 +1118,16 @@ fn a_committee_s_read_holds_once_f_plus_one_agree() {
     assert_eq!(client.reach.calls(), unproved(1, &[1, 2]), "f + 1 asked");
 }
 
+#[test]
+fn a_client_tells_the_node_it_is_in() {
+    let outside = client(Nodes::new(&[], registry(&[])), &[1]);
+    assert_eq!(outside.inside(), None);
+    assert_eq!(
+        outside.beside(NodeId::new(3)).inside(),
+        Some(NodeId::new(3))
+    );
+}
+
 #[cfg(feature = "bft")]
 #[test]
 fn a_client_in_a_node_asks_that_node_first_and_the_next_after() {
