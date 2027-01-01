@@ -302,7 +302,8 @@ test("a program goes by its environment", async () => {
     const joined = await connect(undefined, { charters: [node.charter] });
     const [usual, other] = await Promise.all([joined.space(), joined.space("default")]);
     await usual.put(notes, "environment", "the URL's space");
-    assert.equal(await ledger.get(notes, "environment"), "the URL's space");
+    // A proof may show another client a state from just before.
+    await node.until(async () => (await ledger.get(notes, "environment")) === "the URL's space");
     assert.equal(await other.get(notes, "environment"), undefined);
     joined.close();
   } finally {

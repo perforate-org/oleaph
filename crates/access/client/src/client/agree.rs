@@ -1088,6 +1088,9 @@ mod tests {
         let mut tally = committee_of(4);
         let turn = || Reply::Noted(Noted::Turn(3));
         assert_eq!([(); 2].map(|()| tally.add(turn())), [None, Some(turn())]);
+        // Or no Byzantine fault tolerant shard would take the word of an app.
+        let heard = || Reply::Noted(Noted::Heard);
+        assert_eq!([(); 2].map(|()| tally.add(heard())), [None, Some(heard())]);
         for own in [Noted::Taken, Noted::Lacking(None)] {
             let told = [(); 2].map(|()| tally.add(Reply::Noted(own.clone())));
             assert_eq!(told, [None, None], "{own:?}");

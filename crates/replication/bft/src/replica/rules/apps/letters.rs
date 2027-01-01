@@ -32,13 +32,15 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cow::{Lasting, Lasts};
+use oleaph_crypto::{Signature, Word};
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Call, Deadline, Delivery, FieldedState, MessageId, OutcallId, Outcalled, Outcome, Replied,
-    Sent, Span, Unanswered, Version,
+    Call, Deadline, Delivery, FieldedState, Given, MessageId, OutcallId, Outcalled, Outcome,
+    Replied, Sent, Span, Unanswered, Version,
 };
 
 use super::answers::whole;
+use super::words::{self, Heard};
 use super::{Sitting, Turn};
 use crate::replica::certified::Certified;
 use crate::replica::pieces::{Handed, Piece};
@@ -62,16 +64,77 @@ pub(crate) enum Carried {
     Sent(BTreeSet<OutcallId>, Certified),
     /// What these messages, sent to apps of the shard, came to.
     Taken(BTreeSet<MessageId>, Certified),
+    /// That an app there [gave](Given) these words, or took them back.
+    Words(Vec<Word>, Certified),
+    /// The same of an app of the shard itself, whose keys say so.
+    Own(Vec<Word>),
+    /// That the key of this word says with this signature that it speaks no more.
+    Farewell(Box<Word>, Signature),
+}
+
+/// What tells a shard what became of an app's word that a key speaks for
+/// someone: whoever brings it may be anyone, as the shard checks it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hearsay(Carried);
+
+impl Hearsay {
+    /// What the app that `word` is of says of it, as `certified` proves, which a
+    /// [member](crate::dag::Hears::said) of its shard made of it.
+    #[must_use]
+    pub fn proven(word: Word, certified: Certified) -> Self {
+        Self(Carried::Words(vec![word], certified))
+    }
+
+    /// What the app says of `word` that is on the very shard which is told.
+    #[must_use]
+    pub fn own(word: Word) -> Self {
+        Self(Carried::Own(vec![word]))
+    }
+
+    /// That `word` lets its key speak no more, as that key says itself with
+    /// `signature`, of the word's [farewell](Word::farewell).
+    #[must_use]
+    pub fn farewell(word: Word, signature: Signature) -> Self {
+        Self(Carried::Farewell(Box::new(word), signature))
+    }
+
+    /// Reads what [`Hearsay::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When `bytes` are of no word.
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        match Carried::decode(bytes)? {
+            told @ (Carried::Words(..) | Carried::Own(_) | Carried::Farewell(..)) => Ok(Self(told)),
+            Carried::Sent(..) | Carried::Taken(..) => Err(DecodeError::Invalid),
+        }
+    }
+
+    /// Its bytes, as [`Replica::carry`](crate::dag::Replica::carry) takes them.
+    ///
+    /// # Errors
+    ///
+    /// When a part of a proof is too long for its prefix.
+    pub fn encode(&self) -> io::Result<Vec<u8>> {
+        self.0.encode()
+    }
 }
 
 /// The tag of [`Carried::Sent`].
 const SENT: u8 = 0;
 /// The tag of [`Carried::Taken`].
 const TAKEN: u8 = 1;
+/// The tag of [`Carried::Words`].
+const WORDS: u8 = 2;
+/// The tag of [`Carried::Own`].
+const OWN: u8 = 3;
+/// The tag of [`Carried::Farewell`].
+const FAREWELL: u8 = 4;
 
 impl Carried {
-    /// Its bytes: `0 | count u32 | id*` or `1 | count u32 | id [20]*`, the
-    /// ids in order, then the proof.
+    /// Its bytes: `0 | count u32 | id*`, `1 | count u32 | id [20]*`, the
+    /// ids in order, or `2 | count u32 | word*`, then the proof; or
+    /// `3 | count u32 | word*`, or `4 | word | signature`.
     ///
     /// # Errors
     ///
@@ -79,6 +142,22 @@ impl Carried {
     pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
         let certified = match self {
+            Self::Words(words, certified) => {
+                out.push(WORDS);
+                put_words(&mut out, words)?;
+                certified
+            }
+            Self::Own(words) => {
+                out.push(OWN);
+                put_words(&mut out, words)?;
+                return Ok(out);
+            }
+            Self::Farewell(word, signature) => {
+                out.push(FAREWELL);
+                word.encode(&mut out)?;
+                signature.encode(&mut out)?;
+                return Ok(out);
+            }
             Self::Sent(ids, certified) => {
                 out.push(SENT);
                 put_count(&mut out, ids.len())?;
@@ -121,19 +200,43 @@ impl Carried {
                 let ids = read_ids(&mut reader, |reader| Ok(MessageId::new(reader.read()?)))?;
                 Self::Taken(ids, Certified::decode(&mut reader)?)
             }
+            WORDS => {
+                let words = read_words(&mut reader)?;
+                Self::Words(words, Certified::decode(&mut reader)?)
+            }
+            OWN => Self::Own(read_words(&mut reader)?),
+            FAREWELL => {
+                let word = Box::new(Word::decode(&mut reader)?);
+                Self::Farewell(word, Signature::decode(&mut reader)?)
+            }
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
         Ok(carried)
     }
 
-    /// What it shows `here`, on `terms`, in the order of the ids.
+    /// What it shows `here`, on `terms`, whose keys are `kv`, at `now`: in the
+    /// order of the ids, or of the words.
     ///
     /// # Errors
     ///
     /// Why it shows nothing.
-    pub(super) fn open(&self, (here, terms): (&Shard, &Terms)) -> Result<Vec<Shown>, Disallowed> {
-        let (Self::Sent(_, certified) | Self::Taken(_, certified)) = self;
+    pub(super) fn open(
+        &self,
+        (here, terms, kv): (&Shard, &Terms, &FieldedState),
+        now: Deadline,
+    ) -> Result<Vec<Shown>, Disallowed> {
+        let certified = match self {
+            Self::Sent(_, certified) | Self::Taken(_, certified) => certified,
+            Self::Words(words, certified) => {
+                return shown(words, &words::given_there(words, certified, (terms, now))?);
+            }
+            Self::Own(words) => return shown(words, &words::given_here(words, (here, kv))?),
+            Self::Farewell(word, signature) => {
+                let heard = Heard::farewell(word, signature)?;
+                return Ok(vec![Shown::Farewell(word.clone(), heard)]);
+            }
+        };
         let unproved = || Disallowed::new("no peer's committee certified it");
         let Taking::Proven(peers) = terms.taking(here.space()) else {
             return Err(unproved());
@@ -144,6 +247,7 @@ impl Carried {
             return Err(Disallowed::new("it is from another space"));
         }
         let shown: Vec<Shown> = match self {
+            Self::Words(..) | Self::Own(_) | Self::Farewell(..) => Vec::new(),
             Self::Sent(ids, _) => {
                 let sent = ids.iter().filter_map(|id| {
                     let call = vouched.sent(*id).ok().flatten()?;
@@ -161,12 +265,46 @@ impl Carried {
         };
         if shown.is_empty() {
             return Err(Disallowed::new(match self {
-                Self::Sent(..) => "no message",
                 Self::Taken(..) => "no reply",
+                Self::Sent(..) | Self::Words(..) | Self::Own(_) | Self::Farewell(..) => {
+                    "no message"
+                }
             }));
         }
         Ok(shown)
     }
+}
+
+/// What `given` says of each of `words`, in their order.
+///
+/// # Errors
+///
+/// When it says nothing of any.
+fn shown(words: &[Word], given: &[Option<Given>]) -> Result<Vec<Shown>, Disallowed> {
+    let shown = words.iter().zip(given).filter_map(|(word, given)| {
+        let heard = Heard::new(word, (*given)?);
+        Some(Shown::Word(Box::new(word.clone()), heard))
+    });
+    let shown: Vec<Shown> = shown.collect();
+    if shown.is_empty() {
+        return Err(Disallowed::new("no app gave such a word"));
+    }
+    Ok(shown)
+}
+
+/// Writes the count of `words`, `u32`, and then each.
+fn put_words(out: &mut Vec<u8>, words: &[Word]) -> io::Result<()> {
+    put_count(out, words.len())?;
+    words.iter().try_for_each(|word| word.encode(out))
+}
+
+/// Reads what [`put_words`] wrote, if it is of at most [`MOST`].
+fn read_words(reader: &mut Reader<'_>) -> Result<Vec<Word>, DecodeError> {
+    let count = usize::try_from(read_count(reader)?).map_err(|_| DecodeError::Invalid)?;
+    if count > MOST {
+        return Err(DecodeError::Invalid);
+    }
+    (0..count).map(|_| Word::decode(reader)).collect()
 }
 
 /// Reads a count, `u32`, of at most [`MOST`], and as many ids, each larger
@@ -197,6 +335,10 @@ pub(crate) enum Shown {
     Message(Incoming, Box<Call>),
     /// What this message, sent to an app there, came to.
     Reply(MessageId, Outcalled),
+    /// What became of an app's word on whom a key speaks for.
+    Word(Box<Word>, Heard),
+    /// That a word lets its key speak no more, as the key says.
+    Farewell(Box<Word>, Heard),
 }
 
 /// A message an app sent to keys of another shard, for a member to carry.
@@ -317,6 +459,8 @@ pub(crate) enum Brought {
     Known,
     /// The reply to a message, for the app that sent it.
     Reply(Outcalled),
+    /// What became of an app's word, for the shard to keep.
+    Word(Heard),
 }
 
 /// A message from another shard.
@@ -429,6 +573,8 @@ impl Letters {
                     Err(Disallowed::new("no app awaits the reply").into())
                 }
             }
+            // Those are for the words the shard keeps.
+            Shown::Word(_, heard) | Shown::Farewell(_, heard) => Ok(Brought::Word(heard)),
         }
     }
 

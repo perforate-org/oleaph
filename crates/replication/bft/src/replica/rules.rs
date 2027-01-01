@@ -9,11 +9,12 @@
 //! stands, into the key-value changes it makes, or refuses it.
 
 use crate::rejection::{Fault, Undone};
+use crate::view::Time;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_crypto::Principal;
+use oleaph_crypto::{Chain, Principal, Trust};
 use oleaph_storage::{
     Abort, Barred, Call, Collect, Command, Deadline, FieldedState, Hand, Outcome, Part, Prefix,
     Span,
@@ -179,6 +180,15 @@ impl Disallowed {
         }
     }
 
+    /// Disallowed for `reason`, as the shard has not heard the app's word that
+    /// the caller shows.
+    pub(crate) fn unheard(reason: impl fmt::Display) -> Self {
+        Self {
+            abort: Abort::Barred(Barred::Unheard),
+            ..Self::new(reason)
+        }
+    }
+
     /// Disallowed for `reason`, as the time to take it passed.
     pub(crate) fn expired(reason: impl fmt::Display) -> Self {
         Self {
@@ -286,14 +296,20 @@ impl Commands {
         command.place().cloned().or_else(told)
     }
 
-    /// Whether a guest that speaks for `guest`, if it showed whom, may read
-    /// `spans` of `kv`, as [`Rules::shows`] tells.
+    /// Whether a guest may read `spans` of `kv` at `now`, as [`Rules::shows`]
+    /// tells: one who holds the last key of this chain, if it showed whom it
+    /// speaks for, where the shard trusts these signers.
     pub(crate) fn shows(
         &self,
-        kv: &FieldedState,
-        guest: Option<Principal>,
+        (kv, now): (&FieldedState, Time),
+        guest: Option<(&Chain, &Trust)>,
         spans: &[Span],
     ) -> Result<(), Undone<Disallowed>> {
+        let speaking = |(chain, trust): (&Chain, &Trust)| {
+            let session = chain.session(now.get(), trust);
+            session.map(|_key| chain.sender())
+        };
+        let guest = guest.map(speaking).transpose().map_err(Disallowed::new)?;
         match self {
             Self::KeyValue => Err(guestless().into()),
             Self::Ruled(rules) => rules.shows(kv, guest, spans),
@@ -461,7 +477,7 @@ impl Eq for Commands {}
 
 #[cfg(test)]
 mod tests {
-    use oleaph_crypto::{Principal, Trust};
+    use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey, Trust};
     use oleaph_storage::{
         Collect, Command, Contents, Deadline, Digest, Draft, End, FieldedState, Hand, Handing,
         Install, OutcallId, Outcalled, Outline, Part, Passage, Prepare, Primary, SpaceId, Span,
@@ -472,7 +488,8 @@ mod tests {
 
     use super::grounds::Grounds;
     use super::{
-        Arc, Asker, Commands, Credence, DECISIONS_KEPT, Disallowed, Proofs, Rules, Undone, Unread,
+        Arc, Asker, Commands, Credence, DECISIONS_KEPT, Disallowed, Proofs, Rules, Time, Undone,
+        Unread,
     };
     use crate::fixture::ingress;
     use crate::order::Asked;
@@ -499,9 +516,13 @@ mod tests {
 
     #[test]
     fn a_shard_takes_no_guests_unless_its_rules_say_what_they_read() {
-        let kv = FieldedState::default();
+        let (kv, trust) = (FieldedState::default(), Trust::keys_only());
+        let chain =
+            Chain::direct(SigningKey::from_seed(Algorithm::MlDsa65, [1; 32]).verifying_key());
+        assert!(chain.session(0, &trust).is_ok());
         for commands in [Commands::KeyValue, Commands::Ruled(Arc::new(Plain))] {
-            let shown = commands.shows(&kv, Some(sender()), &[]);
+            let guest = Some((&chain, &trust));
+            let shown = commands.shows((&kv, Time::ZERO), guest, &[]);
             assert!(matches!(shown, Err(Undone::Refused(_))), "{shown:?}");
         }
     }
@@ -521,7 +542,12 @@ mod tests {
         let trust = Trust::keys_only();
         let asking = ingress(1, 1, bytes);
         let asked = Asked::of(&asking);
-        let seen = (&kv, None, Credence::new(&trust, None, &asked));
+        let (shard, apps) = (
+            oleaph_shard::ShardState::default().shard().clone(),
+            super::apps::Apps::new(),
+        );
+        let credence = Credence::new(&trust, None, (&shard, &apps), &asked);
+        let seen = (&kv, None, credence);
         let grounds = Grounds::default();
         let proofs = Proofs::new((ShardId::new(1), terms, Deadline::ZERO), &grounds);
         let wanted = Commands::KeyValue.wanted(&asking, &asked);

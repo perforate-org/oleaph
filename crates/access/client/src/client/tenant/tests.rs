@@ -253,6 +253,7 @@ impl Town {
             | Call::Editions(_)
             | Call::Rollout(_)
             | Call::Publish(_)
+            | Call::Hearing(_)
             | Call::Run(_)
             | Call::Rehearse(_)
             | Call::Share(_)

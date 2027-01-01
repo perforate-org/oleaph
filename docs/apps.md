@@ -778,6 +778,7 @@ before reads the data as it is, so keep it in a format that it knows.
 | `limit <name> <app> stores <bytes> burns <fuel>` | what one app stores, and burns a day | none | |
 | `writers <name> apps` | who writes the space: its apps alone, or `anyone` | `anyone` | |
 | `outcalls <name> <host>…` | where its apps may call out to | nowhere | |
+| `sign-ins <name> <app>…` | which apps' word it takes for who signed in, each as `<space number>/<app>` | none | 16 |
 | `daemons <daemon>=<principal>…` | which daemons of other spaces may call its apps; only in a `bft` space, with `oleaph apps` | none | 64 |
 
 A call burns 1 of its fuel for each instruction it runs, 1 for each byte of the values it reads or
@@ -1111,6 +1112,32 @@ caller nor what was asked. The app sees only the headers that the signature cove
 a WebSocket, the node in between can still delay them, for five minutes at most, drop them, or
 reorder them; the `connection-message` header numbers them, so an app can tell. The notice that a
 connection closed is not signed: treat it as a hint.
+
+### Have one app sign people in
+
+An app can sign people in for the apps of other spaces, and for those of its own. It checks who they
+are in its own way, then gives its word that a key of their browser speaks for them, for two days at
+most. The browser signs its requests with that key, as above. [Oleaph ID](oleaph-id.md) is such an
+app, ready to run.
+
+Each space says whose word it takes. Find out which app that is at the app's own origin, then name it:
+
+```sh
+curl https://id.accounts.example.com/.well-known/oleaph-place   # 7/id
+oleaph --connect 127.0.0.1:7100 --execute 'sign-ins shop 7/id'
+```
+
+- The apps of `shop` then see the person as a principal made of the app and the number it gave them.
+  An app that gives each space another number for the same person tells no two spaces that they share
+  a user.
+- `/.well-known/oleaph-place?host=<host>` tells which app the server has at another origin or domain.
+  The app that signs people in asks it where a page is from, rather than believe the page.
+- A person signs out with a `POST` to `/_signout`, and an app may take its word back at any time. The
+  space takes requests signed with that key no more: at once in the first case, and within seconds in
+  the second.
+
+Write the app with [`giveWord`](../crates/procedures/js/README.md#signing-people-in), and the page with
+[`signedIn`](../crates/access/http/js/README.md#an-app-that-signs-people-in).
 
 ## Byzantine fault tolerant spaces
 

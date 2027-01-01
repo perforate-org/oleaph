@@ -21,7 +21,9 @@ use super::{Call, Indexing, Ranking, Reply, Routed, Slicing, bounds, failed, loc
 
 pub(super) mod as_of;
 mod beside;
+pub(super) mod hearing;
 pub(super) mod history;
+pub(super) mod listed;
 pub(super) mod live;
 pub(super) mod mails;
 pub(super) mod parting;
@@ -146,6 +148,7 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         | Call::Deliver(..)
         | Call::Listed(..)
         | Call::Mails(_)
+        | Call::Hearing(_)
         | Call::Successions(_)
         | Call::Reshaped => {
             Reply::Failed("only a Byzantine fault tolerant shard proves its state".to_owned())

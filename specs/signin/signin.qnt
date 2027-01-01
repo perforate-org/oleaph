@@ -4,20 +4,21 @@
 ///
 /// An *issuer* is an app that checks who someone is and then records, in
 /// the state its shard's committee vouches for, that a session key speaks
-/// for one of its people in one space until a moment: a *pass*. The
-/// session key signs requests to the apps of that space, with the pass and
-/// its proof the first time. The shard that takes them
+/// for one of its people in one space until a moment: its *word*. The
+/// session key signs requests to the apps of that space, each with the word
+/// beside it. The shard that takes them
 ///
-/// - takes a pass only from the holder of its session key, of an issuer
-///   that the space trusts, for this space, that has not ended and was not
-///   taken back;
-/// - keeps whom the key speaks for, and asks for no proof again until then;
-/// - is told by the issuer when a key is signed out, and keeps that for as
-///   long as a pass of the key could still be shown.
+/// - keeps a word only once it was brought the proof of it, by whomever, and
+///   only of an issuer that the space trusts, for this space, that has not
+///   ended and was not taken back;
+/// - takes a request only under a word that it keeps, and only if what the
+///   key signed names the caller whom the word does;
+/// - is told that a word was taken back, by the issuer or by the word's own key,
+///   and keeps that for as long as the word could still be brought.
 ///
 /// The last rule is there because a committee vouches for every state its
-/// shard went through: the proof of a pass from before the key was signed
-/// out checks out as well after.
+/// shard went through: the proof of a word from before it was taken back
+/// checks out as well after.
 ///
 /// The model:
 ///
@@ -26,11 +27,11 @@
 ///   it names is someone else than any of the first's, as a caller's
 ///   principal is made of the issuer and the person.
 /// - One space with two shards, of which one at a time holds the keys that
-///   requests are for, and another space for which passes are made too.
-/// - An adversary, who holds a session key of its own, sees every pass and
-///   every proof, and shows them in any order as often as it likes. What it
-///   cannot do is sign with a key it does not hold, or forge a committee's
-///   word.
+///   requests are for, and another space for which words are given too.
+/// - An adversary, who holds a session key of its own, sees every word, every
+///   proof and every request, and sends them in any order as often as it likes,
+///   a request also under another word than it was made with. What it cannot do
+///   is sign with a key it does not hold, or forge a committee's attestation.
 /// - An issuer's clock and a shard's, with any skew between them. The clock
 ///   of the shard the keys go to is not behind that of the one they come
 ///   from, as in `letters/letters.qnt`.
@@ -38,14 +39,14 @@
 /// The properties are that no one speaks as someone else, in either
 /// direction: an adversary not as another person, and no person unawares as
 /// the adversary, who would then read what they write. And that a key
-/// speaks for no one once the shard was told that it is signed out, or its
-/// pass ended, or the space trusts its issuer no more.
+/// speaks for no one once the shard was told that its word was taken back, or
+/// its word ended, or the space trusts its issuer no more.
 module signin {
   // ------------------------------------------------------------------
   // Parameters
   // ------------------------------------------------------------------
 
-  /// How long a pass lasts from when it is made.
+  /// How long a word lasts from when it is given.
   const Life: int
   /// The latest moment a clock reaches.
   const MaxClock: int
@@ -55,14 +56,10 @@ module signin {
   // ------------------------------------------------------------------
 
   /// That `key` speaks for `person` of `issuer` in `space` until `until`.
-  type Pass = { issuer: int, person: int, space: int, key: int, until: int }
+  type Word = { issuer: int, person: int, space: int, key: int, until: int }
 
-  /// That no pass of `key` from `issuer` is to be taken, of which the last
-  /// ends at `until`.
-  type Farewell = { issuer: int, key: int, until: int }
-
-  /// Whom a shard keeps that a key speaks for.
-  type Session = { issuer: int, person: int, until: int }
+  /// What a key signs to make a request, which names whose it is.
+  type Signed = { key: int, issuer: int, person: int }
 
   /// A request a shard ran: whose key signed it, and whom the app was told
   /// called.
@@ -74,9 +71,9 @@ module signin {
   /// The people: the adversary, and two others.
   pure val Mallory = 0
   pure val People = Set(0, 1, 2)
-  /// Each session key's holder: every person has one.
-  pure val Keys = Set(10, 11, 12)
-  pure def holder(key: int): int = key - 10
+  /// Each session key's holder: every person has one, and person 1 another.
+  pure val Keys = Set(10, 11, 12, 21)
+  pure def holder(key: int): int = key % 10
   /// The space of the app, and another.
   pure val Here = 1
   pure val Spaces = Set(1, 2)
@@ -90,41 +87,37 @@ module signin {
   var issuing: int
   /// The clock of the shard that holds the keys.
   var clock: int
-  /// The passes that some state of their issuer's shard attests.
-  var passes: Set[Pass]
-  /// The keys the honest issuer signed out, which it makes no pass for again.
-  var out: Set[int]
-  /// The farewells that some state of their issuer's shard attests.
-  var farewells: Set[Farewell]
+  /// The words that some state of their issuer's shard attests.
+  var words: Set[Word]
+  /// Those of them that a later state says are taken back.
+  var withdrawn: Set[Word]
   /// The issuers the space trusts.
   var trusted: Set[int]
   /// The shard that holds the keys requests are for.
   var home: int
-  /// Whom each shard keeps that each key speaks for.
-  var sessions: int -> (int -> Session)
-  /// The farewells each shard keeps.
-  var ended: int -> Set[Farewell]
-  /// History: the farewells that a shard took while it held the keys.
-  var heard: Set[(int, int)]
-  /// History: what the app was told, and whether a key spoke after the
-  /// shard had heard that the honest issuer signed it out, or while its
-  /// issuer was not trusted. The other may vouch for a key again that it
-  /// signed out.
+  /// The words each shard keeps, and those it keeps that were taken back.
+  var kept: int -> Set[Word]
+  var ended: int -> Set[Word]
+  /// History: the words that a shard heard were taken back while it held the
+  /// keys.
+  var heard: Set[Word]
+  /// History: what the app was told, and whether a key spoke under a word
+  /// after the shard had heard that it was taken back, or while its issuer was
+  /// not trusted.
   var calls: Set[Call]
   var spokeAfter: bool
 
   /// What is as it was unless an action says otherwise.
   action issuerRests: bool = all {
     issuing' = issuing,
-    passes' = passes,
-    out' = out,
-    farewells' = farewells,
+    words' = words,
+    withdrawn' = withdrawn,
   }
   action shardRests: bool = all {
     clock' = clock,
     trusted' = trusted,
     home' = home,
-    sessions' = sessions,
+    kept' = kept,
     ended' = ended,
     heard' = heard,
   }
@@ -138,58 +131,37 @@ module signin {
   // ------------------------------------------------------------------
 
   /// `person` signs in to `space` at the honest issuer, with `key`, which
-  /// signs what asks for it. A key speaks for one person in one space, so
-  /// that no two spaces see the same.
+  /// signs what asks for it. A key gets one word, so that no two spaces see the
+  /// same, and whoever takes the word back is rid of the key.
   action signIn(person: int, space: int, key: int): bool = all {
     holder(key) == person,
-    not(out.contains(key)),
-    passes.forall(pass =>
-      pass.issuer == Honest and pass.key == key implies
-        pass.person == person and pass.space == space),
-    passes' = passes.union(Set({
+    words.forall(word => not(word.issuer == Honest and word.key == key)),
+    words' = words.union(Set({
       issuer: Honest, person: person, space: space, key: key, until: issuing + Life
     })),
     issuing' = issuing,
-    out' = out,
-    farewells' = farewells,
+    withdrawn' = withdrawn,
     shardRests,
     historyRests,
   }
 
-  /// `key` is signed out at the honest issuer, which tells the space.
-  action signOut(key: int): bool = {
-    val made = passes.filter(pass => pass.issuer == Honest and pass.key == key)
-    all {
-      made != Set(),
-      not(out.contains(key)),
-      out' = out.union(Set(key)),
-      farewells' = farewells.union(Set({
-        issuer: Honest, key: key,
-        until: made.map(pass => pass.until).fold(0, (a, b) => if (a > b) a else b)
-      })),
-      passes' = passes,
-      issuing' = issuing,
-      shardRests,
-      historyRests,
-    }
+  /// The issuer of `word` takes it back.
+  action signOut(word: Word): bool = all {
+    words.contains(word),
+    withdrawn' = withdrawn.union(Set(word)),
+    words' = words,
+    issuing' = issuing,
+    shardRests,
+    historyRests,
   }
 
-  /// The other issuer records a pass or a farewell of its own, true or not.
+  /// The other issuer gives a word, true or not.
   action invent(person: int, space: int, key: int, until: int): bool = all {
-    passes' = passes.union(Set({
+    words' = words.union(Set({
       issuer: Other, person: person, space: space, key: key, until: until
     })),
     issuing' = issuing,
-    out' = out,
-    farewells' = farewells,
-    shardRests,
-    historyRests,
-  }
-  action dismiss(key: int, until: int): bool = all {
-    farewells' = farewells.union(Set({ issuer: Other, key: key, until: until })),
-    passes' = passes,
-    issuing' = issuing,
-    out' = out,
+    withdrawn' = withdrawn,
     shardRests,
     historyRests,
   }
@@ -198,27 +170,18 @@ module signin {
   // The shards
   // ------------------------------------------------------------------
 
-  /// The farewells of `kept` that still matter at `moment`.
-  def lasting(kept: Set[Farewell], moment: int): Set[Farewell] =
-    kept.filter(farewell => moment <= farewell.until)
+  /// The words of `some` that still matter at `moment`.
+  def lasting(some: Set[Word], moment: int): Set[Word] =
+    some.filter(word => moment <= word.until)
 
-  /// Whether `kept` takes back the passes of `key` from `issuer`.
-  def takenBack(kept: Set[Farewell], issuer: int, key: int): bool =
-    kept.exists(farewell => farewell.issuer == issuer and farewell.key == key)
-
-  /// `by` sends a request with `pass`, whose proof checks out, signed by the
-  /// key it names. People show what they were given when they signed in.
-  action show(by: int, pass: Pass): bool = all {
-    by != Mallory implies pass.issuer == Honest and pass.person == by,
-    passes.contains(pass),
-    holder(pass.key) == by,
-    pass.space == Here,
-    trusted.contains(pass.issuer),
-    clock <= pass.until,
-    not(takenBack(ended.get(home), pass.issuer, pass.key)),
-    sessions' = sessions.setBy(home, kept => kept.put(pass.key, {
-      issuer: pass.issuer, person: pass.person, until: pass.until
-    })),
+  /// Anyone brings the shard `word`, with the proof that its issuer gave it.
+  action bring(word: Word): bool = all {
+    words.contains(word),
+    word.space == Here,
+    trusted.contains(word.issuer),
+    clock <= word.until,
+    not(ended.get(home).contains(word)),
+    kept' = kept.setBy(home, some => some.union(Set(word))),
     ended' = ended,
     clock' = clock,
     trusted' = trusted,
@@ -228,14 +191,13 @@ module signin {
     historyRests,
   }
 
-  /// The shard is brought `farewell`, with its proof.
-  action hear(farewell: Farewell): bool = all {
-    farewells.contains(farewell),
-    trusted.contains(farewell.issuer),
-    clock <= farewell.until,
-    ended' = ended.setBy(home, kept => lasting(kept, clock).union(Set(farewell))),
-    sessions' = sessions.setBy(home, kept => without(kept, Set(farewell))),
-    heard' = heard.union(Set((farewell.issuer, farewell.key))),
+  /// The shard hears that `word` was taken back.
+  action ends(word: Word): bool = all {
+    trusted.contains(word.issuer),
+    clock <= word.until,
+    ended' = ended.setBy(home, some => some.union(Set(word))),
+    kept' = kept.setBy(home, some => some.exclude(Set(word))),
+    heard' = heard.union(Set(word)),
     clock' = clock,
     trusted' = trusted,
     home' = home,
@@ -243,40 +205,73 @@ module signin {
     historyRests,
   }
 
-  /// `kept` without the sessions that `gone` takes back.
-  def without(kept: int -> Session, gone: Set[Farewell]): int -> Session =
-    kept.keys().filter(key => not(takenBack(gone, kept.get(key).issuer, key)))
-      .mapBy(key => kept.get(key))
+  /// It is brought the proof that the issuer of `word` took it back.
+  action hear(word: Word): bool = all { withdrawn.contains(word), ends(word) }
 
-  /// A request signed by `key` alone: the shard knows whom it speaks for.
-  action speak(key: int): bool = all {
-    sessions.get(home).keys().contains(key),
-    val session = sessions.get(home).get(key)
-    all {
-      clock <= session.until,
-      trusted.contains(session.issuer),
-      calls' = calls.union(Set({
-        key: key, issuer: session.issuer, person: session.person, at: clock
-      })),
-      spokeAfter' = (spokeAfter
-        or session.issuer == Honest and heard.contains((Honest, key))
-        or not(trusted.contains(session.issuer))),
-    },
+  /// `by` says that `word` lets its key speak no more, signed by that key. The
+  /// shard hears so only of words that it knows, or anyone could fill it with
+  /// what nobody ever gave.
+  action leave(by: int, word: Word): bool = all {
+    holder(word.key) == by,
+    kept.get(home).contains(word),
+    ends(word),
+  }
+
+  /// The shard has no room and forgets `word`, which has to be brought again. It
+  /// never forgets one that was taken back.
+  action forget(word: Word): bool = all {
+    kept.get(home).contains(word),
+    kept' = kept.setBy(home, some => some.exclude(Set(word))),
+    ended' = ended,
+    clock' = clock,
+    trusted' = trusted,
+    home' = home,
+    heard' = heard,
+    issuerRests,
+    historyRests,
+  }
+
+  /// What the adversary can show that a key signed: whatever it likes of its own,
+  /// and what people signed, who ask as whom the honest issuer let their key speak
+  /// for.
+  def isSigned(signed: Signed): bool = or {
+    holder(signed.key) == Mallory,
+    words.exists(word => all {
+      word.issuer == Honest,
+      word.key == signed.key,
+      word.issuer == signed.issuer,
+      word.person == signed.person,
+    }),
+  }
+
+  /// Someone sends a request with what a key `signed`, under `word`.
+  action speak(signed: Signed, word: Word): bool = all {
+    isSigned(signed),
+    signed.key == word.key,
+    (signed.issuer, signed.person) == (word.issuer, word.person),
+    kept.get(home).contains(word),
+    clock <= word.until,
+    trusted.contains(word.issuer),
+    calls' = calls.union(Set({
+      key: signed.key, issuer: word.issuer, person: word.person, at: clock
+    })),
+    spokeAfter' = (spokeAfter or heard.contains(word) or not(trusted.contains(word.issuer))),
     issuerRests,
     shardRests,
   }
 
-  /// The keys go to the other shard, whose clock is at `moment`, with the
-  /// farewells. The sessions stay behind: whoever has one shows its pass
-  /// again.
+  /// The keys go to the other shard, whose clock is at `moment`, with the words
+  /// that it keeps. That one may have kept some of them from before.
   action give(moment: int): bool = {
     val other = 3 - home
+    val gone = lasting(ended.get(other).union(ended.get(home)), moment)
     all {
       moment >= clock,
       clock' = moment,
       home' = other,
-      ended' = ended.setBy(other, kept => lasting(kept.union(ended.get(home)), moment)),
-      sessions' = sessions.setBy(other, kept => without(kept, ended.get(home))),
+      ended' = ended.set(other, gone),
+      kept' = kept.setBy(other, some =>
+        lasting(some.union(kept.get(home)), moment).exclude(gone)),
       trusted' = trusted,
       heard' = heard,
       issuerRests,
@@ -284,12 +279,12 @@ module signin {
     }
   }
 
-  /// The space trusts `issuer` no more, or again.
+  /// The space trusts `issuers`, and no others.
   action trust(issuers: Set[int]): bool = all {
     trusted' = issuers,
     clock' = clock,
     home' = home,
-    sessions' = sessions,
+    kept' = kept,
     ended' = ended,
     heard' = heard,
     issuerRests,
@@ -299,9 +294,8 @@ module signin {
   action tickIssuer(moment: int): bool = all {
     moment > issuing,
     issuing' = moment,
-    passes' = passes,
-    out' = out,
-    farewells' = farewells,
+    words' = words,
+    withdrawn' = withdrawn,
     shardRests,
     historyRests,
   }
@@ -311,8 +305,8 @@ module signin {
     clock' = moment,
     trusted' = trusted,
     home' = home,
-    sessions' = sessions,
-    ended' = ended.setBy(home, kept => lasting(kept, moment)),
+    kept' = kept.setBy(home, some => lasting(some, moment)),
+    ended' = ended.setBy(home, some => lasting(some, moment)),
     heard' = heard,
     issuerRests,
     historyRests,
@@ -321,12 +315,11 @@ module signin {
   action init: bool = all {
     issuing' = 0,
     clock' = 0,
-    passes' = Set(),
-    out' = Set(),
-    farewells' = Set(),
+    words' = Set(),
+    withdrawn' = Set(),
     trusted' = Set(Honest, Other),
     home' = 1,
-    sessions' = Shards.mapBy(_ => Map()),
+    kept' = Shards.mapBy(_ => Set()),
     ended' = Shards.mapBy(_ => Set()),
     heard' = Set(),
     calls' = Set(),
@@ -339,27 +332,26 @@ module signin {
     nondet key = Keys.oneOf()
     nondet moment = 0.to(MaxClock).oneOf()
     nondet until = 0.to(MaxClock + Life).oneOf()
+    nondet issuer = Set(Honest, Other).oneOf()
     nondet issuers = Set(Set(Honest), Set(Other), Set(Honest, Other)).oneOf()
     any {
       signIn(person, space, key),
-      signOut(key),
       invent(person, space, key, until),
-      dismiss(key, until),
       all {
-        passes != Set(),
+        words != Set(),
         {
-          nondet pass = passes.oneOf()
-          any { show(person, pass), show(holder(pass.key), pass) }
+          nondet word = words.oneOf()
+          any {
+            signOut(word),
+            bring(word),
+            hear(word),
+            leave(person, word),
+            forget(word),
+            speak({ key: word.key, issuer: word.issuer, person: word.person }, word),
+            speak({ key: key, issuer: issuer, person: person }, word),
+          }
         },
       },
-      all {
-        farewells != Set(),
-        {
-          nondet farewell = farewells.oneOf()
-          hear(farewell)
-        },
-      },
-      speak(key),
       give(moment),
       trust(issuers),
       tickIssuer(moment),
@@ -381,21 +373,21 @@ module signin {
       call.issuer == Honest and call.person == holder(call.key))
 
   /// Each was vouched for, for this space, at the time.
-  val allVouchedFor: bool = calls.forall(call => passes.exists(pass => all {
-    pass.issuer == call.issuer,
-    pass.person == call.person,
-    pass.key == call.key,
-    pass.space == Here,
-    call.at <= pass.until,
+  val allVouchedFor: bool = calls.forall(call => words.exists(word => all {
+    word.issuer == call.issuer,
+    word.person == call.person,
+    word.key == call.key,
+    word.space == Here,
+    call.at <= word.until,
   }))
 
-  /// A key signed out stays so wherever the keys go.
+  /// A word taken back stays so wherever the keys go.
   val outStaysOut: bool = not(spokeAfter)
 
-  /// The honest issuer's keys tell no two spaces of one person.
-  val keysTellNothing: bool = passes.forall(a => passes.forall(b =>
-    a.issuer == Honest and b.issuer == Honest and a.key == b.key implies
-      a.space == b.space and a.person == b.person))
+  /// The honest issuer's keys tell no two spaces of one person, and each has one
+  /// word to take back.
+  val keysTellNothing: bool = words.forall(a => words.forall(b =>
+    a.issuer == Honest and b.issuer == Honest and a.key == b.key implies a == b))
 
   val safety: bool = and {
     noneSpeaksForAnother,
@@ -408,115 +400,114 @@ module signin {
   // Witnesses: a simulation finds a state where each is false.
   val spoken: bool = not(calls.exists(call => call.issuer == Honest))
   val othersSpoken: bool = not(calls.exists(call => call.issuer == Other))
-  val heardOut: bool = not(heard.contains((Honest, 11)))
-  val spokenElsewhere: bool = not(home == 2 and sessions.get(2).keys() != Set())
+  val heardOut: bool = not(heard.exists(word => word.issuer == Honest))
+  val spokenElsewhere: bool = not(home == 2 and kept.get(2) != Set())
 }
 
-/// Passes that last 2.
+/// Words that last 2.
 module s2 {
   import signin(Life = 2, MaxClock = 5).*
 
-  /// What the honest issuer gives person 1, who signs in at 0.
-  pure val mine: Pass = { issuer: Honest, person: 1, space: Here, key: 11, until: 2 }
-  run entered = init.then(signIn(1, Here, 11)).then(show(1, mine))
+  /// What the honest issuer gives person 1, who signs in at 0, and what their key
+  /// signs of a request.
+  pure val mine: Word = { issuer: Honest, person: 1, space: Here, key: 11, until: 2 }
+  pure def asks(word: Word): Signed = { key: word.key, issuer: word.issuer, person: word.person }
+  run entered = init.then(signIn(1, Here, 11)).then(bring(mine))
 
-  /// A pass is shown once, and its key speaks until it ends.
-  run aKeySpeaksUntilItsPassEndsTest =
+  /// A word is brought once, and its key speaks until it ends.
+  run aKeySpeaksUntilItsWordEndsTest =
     entered
-      .then(speak(11))
+      .then(speak(asks(mine), mine))
       .then(tick(2))
-      .then(speak(11))
+      .then(speak(asks(mine), mine))
       .then(all {
         assert(calls.map(call => (call.person, call.at)) == Set((1, 0), (1, 2))),
         tick(3),
       })
-      .then(all { assert(safety), speak(11) })
+      .then(all { assert(safety), speak(asks(mine), mine) })
       .fail()
 
-  /// Its issuer renews it, and the key speaks on.
-  run aPassIsRenewedTest =
+  /// Who stays longer gets another word, for another key.
+  run someoneStaysByAnotherKeyTest =
     entered
       .then(tickIssuer(2))
-      .then(signIn(1, Here, 11))
+      .then(signIn(1, Here, 21))
       .then(tick(3))
-      .then(show(1, { until: 4, ...mine }))
-      .then(speak(11))
+      .then(bring({ until: 4, key: 21, ...mine }))
+      .then(speak(asks({ key: 21, ...mine }), { until: 4, key: 21, ...mine }))
       .then(all { assert(safety), tick(4) })
+  run aKeyGetsOneWordTest = entered.then(tickIssuer(2)).then(signIn(1, Here, 11)).fail()
 
   /// One that ended is not taken.
-  run aPassThatEndedIsNotShownTest = init.then(signIn(1, Here, 11)).then(tick(3)).then(show(1, mine)).fail()
+  run aWordThatEndedIsNotTakenTest = init.then(signIn(1, Here, 11)).then(tick(3)).then(bring(mine)).fail()
 
-  /// Who sees a pass cannot show it.
-  run anotherDoesNotShowAPassTest = init.then(signIn(1, Here, 11)).then(show(Mallory, mine)).fail()
+  /// Nor one that no issuer gave.
+  run nothingUnprovedIsTakenTest = init.then(signIn(2, Here, 12)).then(bring(mine)).fail()
 
-  /// Nor one that no issuer made.
-  run nothingUnprovedIsTakenTest = init.then(signIn(2, Here, 12)).then(show(1, mine)).fail()
+  /// Nor does a word count that nobody brought.
+  run aWordIsHeardFirstTest = init.then(signIn(1, Here, 11)).then(speak(asks(mine), mine)).fail()
 
-  /// Nor can they have a key they do not hold speak for them.
+  /// Who sees a word cannot sign under it.
+  run anotherKeySignsNothingTest = entered.then(speak({ key: 10, ...asks(mine) }, mine)).fail()
+
+  /// Nor can they have a key they do not hold speak for them: the honest issuer
+  /// asks that key, and what it signs names its own caller.
   run aKeyIsSignedInByItsHolderTest = init.then(signIn(Mallory, Here, 11)).fail()
-  run aKeyIsBoundByItsHolderTest =
-    init
+  pure val stealing: Word = { issuer: Other, person: Mallory, space: Here, key: 11, until: 2 }
+  run aRequestIsNotMovedToAnotherWordTest =
+    entered
       .then(invent(Mallory, Here, 11, 2))
-      .then(show(Mallory, { issuer: Other, person: Mallory, space: Here, key: 11, until: 2 }))
+      .then(bring(stealing))
+      .then(speak(asks(mine), stealing))
       .fail()
 
   /// An operator's issuer names its own people, and no one else's.
+  pure val theirs: Word = { issuer: Other, person: 1, space: Here, key: 10, until: 2 }
   run anotherIssuersPersonIsAnotherTest =
     init
       .then(invent(1, Here, 10, 2))
-      .then(show(Mallory, { issuer: Other, person: 1, space: Here, key: 10, until: 2 }))
-      .then(speak(10))
+      .then(bring(theirs))
+      .then(speak(asks(theirs), theirs))
       .then(all { assert(calls.forall(call => call.issuer == Other)), assert(safety), tick(1) })
 
-  /// A pass for another space is not taken, nor one key's for two spaces.
-  run aPassIsForOneSpaceTest =
-    init.then(signIn(1, 2, 11)).then(show(1, { space: 2, ...mine })).fail()
+  /// A word for another space is not taken, nor one key's for two spaces.
+  run aWordIsForOneSpaceTest = init.then(signIn(1, 2, 11)).then(bring({ space: 2, ...mine })).fail()
   run aKeyIsForOneSpaceTest = init.then(signIn(1, 2, 11)).then(signIn(1, Here, 11)).fail()
 
-  /// Once the shard heard a key was signed out, the key speaks no more, and
-  /// its pass is not taken again, there or where the keys go.
-  run aKeySignedOutSpeaksNoMoreTest =
-    entered.then(signOut(11)).then(hear({ issuer: Honest, key: 11, until: 2 })).then(speak(11)).fail()
-  run aPassTakenBackIsNotShownAgainTest =
-    entered.then(signOut(11)).then(hear({ issuer: Honest, key: 11, until: 2 })).then(show(1, mine)).fail()
-  run aPassTakenBackIsNotShownLaterTest =
-    entered
-      .then(signOut(11))
-      .then(hear({ issuer: Honest, key: 11, until: 2 }))
-      .then(tick(2))
-      .then(show(1, mine))
-      .fail()
-  run aPassTakenBackIsNotShownElsewhereTest =
-    entered
-      .then(signOut(11))
-      .then(hear({ issuer: Honest, key: 11, until: 2 }))
-      .then(give(1))
-      .then(show(1, mine))
-      .fail()
-  /// Nor does a session speak that the other shard kept from before.
-  run aSessionLeftBehindEndsTest =
+  /// Once the shard heard that a word was taken back, its key speaks no more, and
+  /// the word is not taken again, there or where the keys go.
+  run out = entered.then(signOut(mine)).then(hear(mine))
+  run aKeySignedOutSpeaksNoMoreTest = out.then(speak(asks(mine), mine)).fail()
+  run aWordTakenBackIsNotBroughtAgainTest = out.then(bring(mine)).fail()
+  run aWordTakenBackIsNotBroughtLaterTest = out.then(tick(2)).then(bring(mine)).fail()
+  run aWordTakenBackIsNotBroughtElsewhereTest = out.then(give(1)).then(bring(mine)).fail()
+  /// Nor does a word count that the other shard kept from before.
+  run aWordLeftBehindEndsTest =
     entered
       .then(give(0))
-      .then(show(1, mine))
-      .then(signOut(11))
-      .then(hear({ issuer: Honest, key: 11, until: 2 }))
+      .then(signOut(mine))
+      .then(hear(mine))
       .then(give(1))
-      .then(speak(11))
+      .then(speak(asks(mine), mine))
       .fail()
 
-  /// It is made no pass again.
-  run aKeySignedOutIsNotSignedInTest = entered.then(signOut(11)).then(signIn(1, Here, 11)).fail()
+  /// Its key takes it back too, without the issuer, and nobody else does.
+  run aKeyLeavesItselfTest = entered.then(leave(1, mine)).then(bring(mine)).fail()
+  run anotherDoesNotSignOutTest = entered.then(leave(Mallory, mine)).fail()
+  run nothingUnheardIsLeftTest = init.then(signIn(1, Here, 11)).then(leave(1, mine)).fail()
 
-  /// An issuer signs out no one of another's.
-  run anotherIssuerSignsNoOneOutTest =
+  /// A word that had to make room is brought again, unless it was taken back.
+  run aWordForgottenIsBroughtAgainTest =
     entered
-      .then(dismiss(11, 2))
-      .then(hear({ issuer: Other, key: 11, until: 2 }))
-      .then(speak(11))
+      .then(forget(mine))
+      .then(bring(mine))
+      .then(speak(asks(mine), mine))
       .then(all { assert(safety), tick(1) })
+  run aWordTakenBackIsNotForgottenTest = out.then(forget(mine)).fail()
 
   /// People of an issuer no longer trusted are not let in, nor stay.
   run anIssuerNotTrustedLetsNoOneInTest =
-    init.then(signIn(1, Here, 11)).then(trust(Set(Other))).then(show(1, mine)).fail()
-  run anIssuerNotTrustedKeepsNoOneInTest = entered.then(trust(Set(Other))).then(speak(11)).fail()
+    init.then(signIn(1, Here, 11)).then(trust(Set(Other))).then(bring(mine)).fail()
+  run anIssuerNotTrustedKeepsNoOneInTest =
+    entered.then(trust(Set(Other))).then(speak(asks(mine), mine)).fail()
 }

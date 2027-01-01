@@ -38,6 +38,7 @@ use self::failures::{failed, misrouted, refused, untaken, unwritten};
 pub use self::foreseen::Foreseen;
 use self::foreseen::Sighted;
 use self::foresight::Foresight;
+pub use self::hearsay::Hears;
 use self::intake::{Charge, Handed, Intake, Listener, Waiter};
 use self::listeners::Listeners;
 pub use self::listeners::Parting;
@@ -1130,12 +1131,19 @@ impl<H: Host> Replica<H> {
     /// has it make a height, as [`Replicated::pledge`] does. `None` when the
     /// replica stops before.
     pub async fn listed_since(&self, windows: &[Window], moment: Deadline) -> Option<Listed> {
+        self.attested_since(moment).await?;
+        self.listed(windows)
+    }
+
+    /// Waits until a quorum vouches for a ledger at `moment` or later: `None`
+    /// when the replica stops before.
+    async fn attested_since(&self, moment: Deadline) -> Option<()> {
         loop {
             // The wait begins before the look, so that it misses no move.
             let moved = self.moves();
             let said = self.attested(Weight::Quorum);
             if said.map_or(Deadline::ZERO, |said| clocked(said.time())) >= moment {
-                return self.listed(windows);
+                return Some(());
             }
             let _closed = self.closing(moment);
             moved.await.ok()?;
@@ -1937,6 +1945,7 @@ mod desk;
 mod failures;
 mod foreseen;
 mod foresight;
+mod hearsay;
 mod intake;
 mod listeners;
 mod moves;

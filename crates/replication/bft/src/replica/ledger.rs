@@ -112,7 +112,7 @@ pub struct Ledger {
     /// The chains of keys its writers sent lately.
     callers: Callers,
     /// The random values that its calls draw of.
-    chances: Chances,
+    chances: Box<Chances>,
     /// The tree over the keys and receipts, which names the state after
     /// every block.
     tree: StateTree,
@@ -196,7 +196,7 @@ impl Ledger {
             imports: Imports::default(),
             apps: Apps::default(),
             callers: Callers::default(),
-            chances: Chances::default(),
+            chances: Box::default(),
             height: Height::ZERO,
             writers: Writers::Anyone,
             trust: Trust::keys_only(),
@@ -321,7 +321,8 @@ impl Ledger {
     /// Whom it believes about who made the call that `asked` makes, or one
     /// that no ingress carries if it asks nothing.
     pub(crate) fn credence<'ledger>(&'ledger self, asked: &'ledger Asked) -> Credence<'ledger> {
-        Credence::new(&self.trust, self.name.as_deref(), asked)
+        let hearing = (self.state.shard(), &self.apps);
+        Credence::new(&self.trust, self.name.as_deref(), hearing, asked)
     }
 
     /// The same ledger, which starts on `terms`, as the charter sets
@@ -403,7 +404,7 @@ impl Ledger {
             imports,
             apps,
             callers,
-            chances: draws.into(),
+            chances: Box::new(draws.into()),
             terms,
             height: held.height(),
             course: self.course.taken(),
@@ -768,7 +769,7 @@ impl Ledger {
     /// The same, whose committee dealt.
     #[cfg(test)]
     pub(crate) fn dealt(mut self, vouchers: &Vouchers) -> Self {
-        self.chances = Chances::dealt(vouchers);
+        *self.chances = Chances::dealt(vouchers);
         self
     }
 
@@ -812,8 +813,12 @@ impl Ledger {
     /// it would not.
     pub(crate) fn takes(&self, carried: &[u8]) -> Result<(), Unbrought> {
         let mut nothing = Disallowed::new("it shows nothing").into();
-        for shown in Apps::open(self.standing(), carried)?.into_iter().rev() {
-            match self.apps.brought(self.standing(), shown) {
+        let now = moment(self.receipts.now());
+        for shown in Apps::open(self.standing(), (carried, now))?
+            .into_iter()
+            .rev()
+        {
+            match self.apps.brought(self.standing(), (shown, now)) {
                 Ok(_) => return Ok(()),
                 Err(why) => nothing = why,
             }
@@ -1024,7 +1029,7 @@ impl Ledger {
         self.imports = imports;
         self.apps = apps;
         self.callers = callers;
-        self.chances = draws.into();
+        *self.chances = draws.into();
         self.terms = terms;
         self.height = height;
         self.course = self.course.taken();
@@ -1045,9 +1050,8 @@ impl Ledger {
     }
 
     /// Applies the next height as [`Ledger::pass`] does, when the shard
-    /// applied it before, with the random value `value`, if it had one:
-    /// `kept` is the state the shard kept there, if a
-    /// checkpoint fell there. The ledger cuts none itself, as it does not
+    /// applied it before, with the random value `value`, if it had one: `kept`
+    /// is the state the shard kept there, if a checkpoint fell there. The ledger cuts none itself, as it does not
     /// know where the committee's consensus starts again, which the state
     /// says. What the shard's apps publish there was published before.
     ///
@@ -1697,7 +1701,8 @@ impl Ledger {
     /// What becomes of `carried`, a proof from another shard: messages for
     /// apps here, or the replies to some that apps here sent.
     fn carry(&mut self, carried: &[u8]) -> Result<Settled, Fault> {
-        let shown = match Apps::open(self.standing(), carried) {
+        let now = moment(self.receipts.now());
+        let shown = match Apps::open(self.standing(), (carried, now)) {
             Ok(shown) => shown,
             Err(disallowed) => return Ok(Settled::Disallowed(disallowed)),
         };
@@ -1706,7 +1711,8 @@ impl Ledger {
 
     /// What becomes of what a proof from another shard has `shown`.
     fn bring(&mut self, shown: Shown) -> Result<Settled, Fault> {
-        let brought = match self.apps.brought(self.standing(), shown) {
+        let now = moment(self.receipts.now());
+        let brought = match self.apps.brought(self.standing(), (shown, now)) {
             Ok(brought) => brought,
             Err(why) => return Ok(Settled::Disallowed(why.told())),
         };
@@ -1715,12 +1721,18 @@ impl Ledger {
                 "the height has no fuel left for it",
             )));
         }
-        let now = moment(self.receipts.now());
         let (sent, call) = match brought {
             Brought::Known => return Ok(Settled::Carried),
             Brought::Reply(reply) => {
                 let told = self.tell(reply)?;
                 return Ok(told.map_or(Settled::Exhausted, |()| Settled::Carried));
+            }
+            Brought::Word(heard) => {
+                return Ok(if self.apps.hear(heard) {
+                    Settled::Carried
+                } else {
+                    Settled::Disallowed(Disallowed::new("there is no room for another word"))
+                });
             }
             Brought::Message(sent, call) => (sent, call),
         };
@@ -1936,14 +1948,8 @@ impl Ledger {
         now: Time,
         spans: &[Span],
     ) -> Result<(), Undone<Disallowed>> {
-        let guest = chain
-            .map(|chain| {
-                let speaking = chain.session(now.get(), &self.trust);
-                speaking.map(|_key| chain.sender())
-            })
-            .transpose()
-            .map_err(Disallowed::new)?;
-        self.commands.shows(self.kv(), guest, spans)
+        let guest = chain.map(|guest| (guest, &self.trust));
+        self.commands.shows((self.kv(), now), guest, spans)
     }
 
     /// What it keeps for its apps.

@@ -23,11 +23,12 @@ use super::apart;
 use super::asks::{Ask, Said, What, bare};
 use super::following::Following;
 use super::reader::{Follows, Keeps, Live, Name, Told};
-use crate::Witness;
 use crate::answer::{Answer, Called};
 use crate::asked::rates::Tab;
 use crate::pages::watched::{Later, Remains, Watcher};
-use crate::tests::{Echo, signer_of, soon};
+use crate::tests::words::SignedIn;
+use crate::tests::{Echo, GAMES, signer_of, soon};
+use crate::{Signer, Witness};
 
 /// What a session was asked for, by the name it is followed as.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -415,6 +416,41 @@ async fn a_signed_request_is_followed_until_its_signature_expires() {
 
     let refused = say(&mut following, signed(soon())).await;
     assert_eq!(refused[0]["status"], 401, "{refused:?}");
+}
+
+/// As [`signed`], by `signer`.
+fn signed_by(signer: &Signer, until: Deadline) -> Value {
+    let line = (&Method::GET, "x", "/games/site/a");
+    let headers = signer.headers(line, b"", until).unwrap();
+    let mut follow = signed(until);
+    follow["headers"] = headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.to_str().unwrap()))
+        .collect();
+    follow
+}
+
+#[tokio::test]
+async fn a_request_is_followed_until_whoever_signed_it_signs_out() {
+    let (apps, ann) = (Arc::new(Echo::default()), SignedIn::new());
+    let (mut following, script) = client(&apps, &[]);
+    let refused = say(&mut following, signed_by(ann.signer(), soon())).await;
+    assert_eq!(refused[0]["status"], 401, "{refused:?}");
+
+    ann.known_to(&apps, GAMES);
+    let follow = signed_by(ann.signer(), soon());
+    assert!(say(&mut following, follow).await.is_empty());
+    let _asked = script.acts();
+    script.answer("a", &[]).await;
+    assert_eq!(following.next().await.len(), 2);
+
+    ann.leaves(&apps);
+    script.answer("a", &[]).await;
+    assert_eq!(
+        lines(&following.next().await),
+        [json!({"ended": "a", "status": 401, "why": "the sign-in ended"})]
+    );
+    assert_eq!(script.acts(), [Act::Leave("a".to_owned())]);
 }
 
 #[tokio::test(start_paused = true)]

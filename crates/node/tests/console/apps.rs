@@ -43,6 +43,8 @@ mod migrations;
 mod rollout;
 #[path = "apps/searching.rs"]
 mod searching;
+#[path = "apps/vouched.rs"]
+mod vouched;
 
 pub(super) use self::committee::{committee_of_one, committee_with, on_ledger};
 pub(super) use self::deploying::{answers, built};

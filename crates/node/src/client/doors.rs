@@ -6,6 +6,7 @@ mod engine;
 mod names;
 mod sealed;
 mod sql;
+mod words;
 
 use std::fmt;
 use std::io::{self, Write as _};
@@ -30,6 +31,7 @@ pub use self::engine::{Engine, Indexed};
 pub(super) use self::names::Names;
 pub(super) use self::sealed::Sealed;
 pub use self::sql::Sql;
+pub(super) use self::words::Words;
 
 /// Where the clients of a node's HTTP server come in.
 #[derive(Debug)]

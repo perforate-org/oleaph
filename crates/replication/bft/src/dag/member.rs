@@ -76,7 +76,7 @@ pub use self::holding::Holding;
 pub use self::keyring::{Keyring, Voter};
 pub use self::restart::Restart;
 
-pub use self::replica::{Foreseen, Host, Parting, Replica, Txn};
+pub use self::replica::{Foreseen, Hears, Host, Parting, Replica, Txn};
 use self::runner::{Due, Leap, Load, Naming, Reached, Went};
 
 mod apart;

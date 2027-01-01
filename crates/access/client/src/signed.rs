@@ -9,6 +9,7 @@ pub use self::introduction::Introduction;
 
 pub(crate) mod apps;
 pub(crate) mod easing;
+mod hearing;
 mod introduction;
 mod publishing;
 mod seclusion;
@@ -35,7 +36,7 @@ use oleaph_storage::{
 use self::apps::{there, told_of};
 use self::seclusion::Tells;
 use crate::proved;
-use crate::remote::{Call, Reply, Sought, Status, answer, put_count};
+use crate::remote::{Call, Hearing, Reply, Sought, Status, answer, put_count};
 use crate::terms::{claim, status, told};
 
 /// How long a client waits before it asks again what became of a write.
@@ -433,6 +434,7 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::Parting(_)
         | Call::Propose(Command::Call(_) | Command::Script(_))) => told_of(replica, apps).await,
         Call::Publish(asked) => publishing::answer(replica, asked).await,
+        Call::Hearing(asked) => hearing::answer(replica, &asked).await,
         other @ (Call::Begin
         | Call::AsOf(_)
         | Call::Get { .. }
@@ -713,7 +715,11 @@ fn patience(call: &Call) -> Option<(Duration, Reply)> {
     };
     let waits = matches!(
         asked,
-        Call::Txn(..) | Call::Deliver(..) | Call::Listed(..) | Call::Mails(_)
+        Call::Txn(..)
+            | Call::Deliver(..)
+            | Call::Listed(..)
+            | Call::Hearing(Hearing::Said(..))
+            | Call::Mails(_)
     );
     waits.then_some((WATCH, Reply::Uncertified))
 }

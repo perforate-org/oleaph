@@ -13,6 +13,7 @@ mod reach;
 pub(crate) mod results;
 mod serve;
 pub(crate) mod standing;
+mod words;
 
 use std::sync::Arc;
 use std::time::Duration;
