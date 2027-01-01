@@ -4,7 +4,8 @@ use std::io;
 use std::ops::RangeInclusive;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_gql::{Among, Criterion, IndexId, Population, Scoring, Topic, Vector};
+use oleaph_data::Likeness;
+use oleaph_gql::{Among, Criterion, IndexId, Look, Population, Scoring, Topic, Vector};
 use oleaph_graph::{GlobalVertexId, Vgp};
 use oleaph_shard::Shard;
 use oleaph_storage::{Deadline, group};
@@ -21,8 +22,14 @@ const BEST: u8 = 1;
 const WORDS: u8 = 0;
 /// The tag of [`Topic::Meaning`].
 const MEANING: u8 = 1;
-/// The tag of [`Topic::Vector`].
-const VECTOR: u8 = 2;
+/// The tag of [`Topic::Answer`].
+const ANSWER: u8 = 2;
+/// The tag of a [`Topic::Vector`] that is looked for by the angle.
+const ANGLE: u8 = 3;
+/// That of one by the dot product.
+const DOT: u8 = 4;
+/// That of one by how far others are from it.
+const APART: u8 = 5;
 
 /// The tag of what a [`Population`] does not say.
 const ABSENT: u8 = 0;
@@ -35,7 +42,7 @@ const UNREAD: u8 = 0;
 const READ: u8 = 1;
 
 /// Asks how well the texts or vectors of vertices in some partitions, which a
-/// node has in one index, go with a topic, as of a moment.
+/// node has in some indexes, go with a topic each, as of a moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wording {
     scoring: Scoring,
@@ -59,23 +66,62 @@ fn read_vertices(reader: &mut Reader<'_>) -> Result<Vec<GlobalVertexId>, DecodeE
     vertices.collect()
 }
 
+/// The tag of a [`Topic::Vector`] that is looked for `by` that.
+const fn tag_by(by: Likeness) -> u8 {
+    match by {
+        Likeness::Cosine => ANGLE,
+        Likeness::Dot => DOT,
+        Likeness::Euclidean => APART,
+    }
+}
+
+/// Writes `u32(index) topic`.
+fn put_look(out: &mut Vec<u8>, look: &Look) -> io::Result<()> {
+    out.extend_from_slice(&look.index.get().to_le_bytes());
+    let (tag, topic) = match &look.topic {
+        Topic::Words(words) => (WORDS, words.as_bytes()),
+        Topic::Meaning(text) => (MEANING, text.as_bytes()),
+        Topic::Vector(vector, by) => (tag_by(*by), vector.as_bytes()),
+        Topic::Answer(text) => (ANSWER, text.as_bytes()),
+    };
+    out.push(tag);
+    put_bytes(out, topic)
+}
+
+/// Reads what [`put_look`] wrote.
+fn read_look(reader: &mut Reader<'_>) -> Result<Look, DecodeError> {
+    let index = IndexId::new(reader.read()?);
+    let (kind, bytes) = (reader.read::<u8>()?, reader.bytes()?);
+    let text = || str::from_utf8(bytes).map_err(|_| DecodeError::Invalid);
+    let vector = |by| {
+        let vector = Vector::from_bytes(bytes).ok_or(DecodeError::Invalid)?;
+        Ok::<_, DecodeError>(Topic::Vector(vector, by))
+    };
+    let topic = match kind {
+        WORDS => Topic::Words(text()?.into()),
+        MEANING => Topic::Meaning(text()?.into()),
+        ANGLE => vector(Likeness::Cosine)?,
+        DOT => vector(Likeness::Dot)?,
+        APART => vector(Likeness::Euclidean)?,
+        ANSWER => Topic::Answer(text()?.into()),
+        tag => return Err(DecodeError::Tag(tag)),
+    };
+    Ok(Look { index, topic })
+}
+
 impl Body for Wording {
     /// ```text
-    /// wording = u32(index) topic among counted u64(moment)
-    /// topic   = 0 bytes(words) | 1 bytes(text) | 2 bytes(f32*)
+    /// wording = count u32 (u32(index) topic)* among counted u64(moment)
+    /// topic   = (0 | 1 | 2) bytes(text) | (3 | 4 | 5) bytes(f32*)
     /// among   = 0 vertices | 1 u32(most) count u32 (u32(first) u32(last))*
     /// counted = (0 | 1 vertices) (0 | 1 criterion)
     /// ```
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         let scoring = &self.scoring;
-        out.extend_from_slice(&scoring.index.get().to_le_bytes());
-        let (tag, topic) = match &scoring.topic {
-            Topic::Words(words) => (WORDS, words.as_bytes()),
-            Topic::Meaning(text) => (MEANING, text.as_bytes()),
-            Topic::Vector(vector) => (VECTOR, vector.as_bytes()),
-        };
-        out.push(tag);
-        put_bytes(out, topic)?;
+        put_count(out, scoring.looks.len())?;
+        for look in &scoring.looks {
+            put_look(out, look)?;
+        }
         match &scoring.among {
             Among::These(vertices) => {
                 out.push(THESE);
@@ -108,15 +154,8 @@ impl Body for Wording {
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let index = IndexId::new(reader.read()?);
-        let (kind, bytes) = (reader.read::<u8>()?, reader.bytes()?);
-        let text = || str::from_utf8(bytes).map_err(|_| DecodeError::Invalid);
-        let topic = match kind {
-            WORDS => Topic::Words(text()?.into()),
-            MEANING => Topic::Meaning(text()?.into()),
-            VECTOR => Topic::Vector(Vector::from_bytes(bytes).ok_or(DecodeError::Invalid)?),
-            tag => return Err(DecodeError::Tag(tag)),
-        };
+        let looks = (0..reader.read::<u32>()?).map(|_| read_look(reader));
+        let looks = looks.collect::<Result<_, _>>()?;
         let mut partitions = Vec::new();
         let among = match reader.read::<u8>()? {
             THESE => Among::These(read_vertices(reader)?),
@@ -142,8 +181,7 @@ impl Body for Wording {
             tag => return Err(DecodeError::Tag(tag)),
         };
         let scoring = Scoring {
-            index,
-            topic,
+            looks,
             among,
             counted,
         };
@@ -232,17 +270,19 @@ impl Fit {
 /// What tells a model that embeds texts from all others.
 pub type ModelDigest = [u8; 32];
 
-/// What the index of a shard tells to a [`Wording`].
+/// What the indexes of a shard tell to a [`Wording`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Fits {
     model: Option<ModelDigest>,
-    each: Vec<Fit>,
+    /// Those of each look, in their order.
+    each: Vec<Vec<Fit>>,
 }
 
 impl Fits {
-    /// Those that are `each`, the best first where these were asked for.
+    /// Those that `each` look found, in their order, the best first where these were
+    /// asked for.
     #[must_use]
-    pub const fn new(each: Vec<Fit>) -> Self {
+    pub const fn new(each: Vec<Vec<Fit>>) -> Self {
         Self { model: None, each }
     }
 
@@ -261,14 +301,14 @@ impl Fits {
         self.model
     }
 
-    /// Each.
+    /// Those of each look.
     #[must_use]
-    pub fn each(&self) -> &[Fit] {
+    pub fn each(&self) -> &[Vec<Fit>] {
         &self.each
     }
 }
 
-/// Writes `0`, or `1 (0 | 1 model) count u32 (u64(vertex) u64(score))*`.
+/// Writes `0`, or `1 (0 | 1 model) count u32 (count u32 (u64(vertex) u64(score))*)*`.
 pub(in crate::remote) fn put_fits(out: &mut Vec<u8>, fits: Option<&Fits>) -> io::Result<()> {
     let Some(fits) = fits else {
         out.push(UNREAD);
@@ -282,11 +322,28 @@ pub(in crate::remote) fn put_fits(out: &mut Vec<u8>, fits: Option<&Fits>) -> io:
         out.push(ABSENT);
     }
     put_count(out, fits.each.len())?;
-    for fit in &fits.each {
-        out.extend_from_slice(&fit.vertex.to_bits().to_le_bytes());
-        out.extend_from_slice(&fit.score.to_le_bytes());
+    for found in &fits.each {
+        put_count(out, found.len())?;
+        for fit in found {
+            out.extend_from_slice(&fit.vertex.to_bits().to_le_bytes());
+            out.extend_from_slice(&fit.score.to_le_bytes());
+        }
     }
     Ok(())
+}
+
+/// Reads what one look found, as [`put_fits`] wrote it.
+fn read_found(reader: &mut Reader<'_>) -> Result<Vec<Fit>, DecodeError> {
+    let fits = (0..reader.read::<u32>()?).map(|_| {
+        let vertex = GlobalVertexId::decode(reader)?;
+        let score = f64::from_bits(reader.read()?);
+        if score.is_finite() {
+            Ok(Fit::new(vertex, score))
+        } else {
+            Err(DecodeError::Invalid)
+        }
+    });
+    fits.collect()
 }
 
 /// Reads what [`put_fits`] wrote.
@@ -299,16 +356,8 @@ pub(in crate::remote) fn read_fits(reader: &mut Reader<'_>) -> Result<Option<Fit
                 PRESENT => Some(reader.read()?),
                 tag => return Err(DecodeError::Tag(tag)),
             };
-            let fits = (0..reader.read::<u32>()?).map(|_| {
-                let vertex = GlobalVertexId::decode(reader)?;
-                let score = f64::from_bits(reader.read()?);
-                if score.is_finite() {
-                    Ok(Fit::new(vertex, score))
-                } else {
-                    Err(DecodeError::Invalid)
-                }
-            });
-            let each = fits.collect::<Result<_, _>>()?;
+            let each = (0..reader.read::<u32>()?).map(|_| read_found(reader));
+            let each = each.collect::<Result<_, _>>()?;
             Ok(Some(Fits { model, each }))
         }
         tag => Err(DecodeError::Tag(tag)),
@@ -319,7 +368,8 @@ pub(in crate::remote) fn read_fits(reader: &mut Reader<'_>) -> Result<Option<Fit
 mod tests {
     use lara_graph::{NodeId, NodeLabel};
     use oleaph_codec::Reader;
-    use oleaph_gql::{Among, Criterion, IndexId, Population, Scoring, Topic};
+    use oleaph_data::Likeness;
+    use oleaph_gql::{Among, Criterion, IndexId, Look, Population, Scoring, Topic};
     use oleaph_graph::{GlobalVertexId, Vgp};
     use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
     use oleaph_storage::{Deadline, End, Span, group};
@@ -338,8 +388,16 @@ mod tests {
         let shard = Shard::new(SpaceId::DEFAULT, ShardId::FIRST, span, Epoch::ZERO);
         let of = |among, counted, runs: &[(u32, u32)]| {
             let scoring = Scoring {
-                index: IndexId::new(0x0102_0304),
-                topic: Topic::Words("a b".into()),
+                looks: vec![
+                    Look {
+                        index: IndexId::new(0x0102_0304),
+                        topic: Topic::Words("a b".into()),
+                    },
+                    Look {
+                        index: IndexId::new(5),
+                        topic: Topic::Meaning("a".into()),
+                    },
+                ],
                 among,
                 counted,
             };
@@ -386,7 +444,7 @@ mod tests {
         let told = [Fit::new(vertex(1, 2), 0.5), Fit::new(vertex(0, 0), 3.0)];
         let scores = told.map(|fit| fit.score().to_bits());
         assert_eq!(scores, [0.5, 3.0].map(f64::to_bits));
-        let told = Fits::new(told.to_vec());
+        let told = Fits::new(vec![told.to_vec(), Vec::new(), told[1..].to_vec()]);
         for fits in [
             None,
             Some(Fits::default()),
@@ -401,7 +459,7 @@ mod tests {
         }
         for score in [f64::NAN, f64::INFINITY] {
             let mut out = Vec::new();
-            let fits = Fits::new(vec![Fit::new(vertex(1, 2), score)]);
+            let fits = Fits::new(vec![vec![Fit::new(vertex(1, 2), score)]]);
             put_fits(&mut out, Some(&fits)).unwrap();
             assert!(read_fits(&mut Reader::new(&out)).is_err(), "{score}");
         }
@@ -417,12 +475,17 @@ mod tests {
         let topics = [
             Topic::Words("a".into()),
             Topic::Meaning("a".into()),
-            Topic::Vector(vec![0.5, -1.0].into()),
+            Topic::Vector(vec![0.5, -1.0].into(), Likeness::Cosine),
+            Topic::Vector(vec![0.5, -1.0].into(), Likeness::Dot),
+            Topic::Vector(vec![0.5, -1.0].into(), Likeness::Euclidean),
+            Topic::Answer("a".into()),
         ];
         for topic in topics {
             let scoring = Scoring {
-                index: IndexId::new(1),
-                topic: topic.clone(),
+                looks: vec![Look {
+                    index: IndexId::new(1),
+                    topic: topic.clone(),
+                }],
                 among: Among::Best(1),
                 counted: Population::all(),
             };
@@ -430,8 +493,8 @@ mod tests {
             let wording = Wording::new(scoring, Vec::new(), Deadline::ZERO);
             wording.encode(&mut out).unwrap();
             let read = Wording::decode(&mut Reader::new(&out)).unwrap();
-            assert_eq!(read.scoring.topic, topic);
-            out[4] = 3;
+            assert_eq!(read, wording);
+            out[8] = 6;
             assert!(
                 Wording::decode(&mut Reader::new(&out)).is_err(),
                 "no such topic"

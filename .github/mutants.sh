@@ -43,6 +43,13 @@ common=(-j 2 --baseline skip)
 own_timeout=(--timeout 600)
 all_timeout=(--timeout 1800)
 
+# One that takes all memory ends by itself, not with the runner, and before
+# what builds or tests the mutant beside it.
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  .github/bound-memory.sh "$$"
+  export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="choom -n 1000 --"
+fi
+
 # Runs `cargo mutants ARG...`, whose output goes to the directory OUTPUT.
 # Its copies of the tree, and what tests that were killed left behind, go to
 # a temporary directory of its own, deleted once it is done: over hours they

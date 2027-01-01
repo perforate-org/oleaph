@@ -137,6 +137,7 @@ pub(super) fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
             | Step::Lookup(..)
             | Step::Worded(_)
             | Step::Nearest(_)
+            | Step::Closest(_)
             | Step::Along(..)
             | Step::Leading(_)
             | Step::Optional(_)

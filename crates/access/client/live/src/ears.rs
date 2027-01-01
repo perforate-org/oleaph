@@ -288,7 +288,11 @@ impl Ears {
         let unheard = unheard.filter(|post| post.standing(moment) == Standing::Unheard);
         let hearing = unheard.map(|post| self.hear_from(shards, post, moment));
         let mut hearing = hearing.collect::<FuturesUnordered<_>>();
-        while watch.standing(moment) == Standing::Unheard && hearing.next().await.is_some() {}
+        while watch.standing(moment) == Standing::Unheard {
+            let Some(()) = hearing.next().await else {
+                return;
+            };
+        }
     }
 
     /// Asks whoever has `post` until it told whether what it watches stands at

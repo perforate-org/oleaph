@@ -36,16 +36,16 @@ use self::facts::changed::Changes;
 use self::fault::{Bounding, Fault};
 use self::group::wanted::{self, Wanted, last};
 use self::lookup::paged::Ahead;
-use self::lookup::{near, nearest, paged, parted, scored, walk, worded};
+use self::lookup::{closest, near, nearest, paged, parted, scored, walk, worded};
 use crate::catalog::Catalog;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::catalog::system::Lore;
+use crate::plan::access::ranked::first_of;
 use crate::plan::change::{Drawing, Merge};
 use crate::plan::expr::{Expr, Fold, Order};
 use crate::plan::given::Given;
 use crate::plan::looking::{self, Lookup};
-use crate::plan::ranked::first_of;
 use crate::plan::{
     Around, Aside, Beside, Branch, Fixpoint, Hop, Landing, Leading, Listed, Repeats, Sets, Slot,
     Step, Unmatched, Unnested,
@@ -389,6 +389,7 @@ impl<'run, G: Graph> Run<'run, G> {
             Step::Score(score) => apart(|| scored::score(&mut self.known, score, rows)).await,
             Step::Worded(texts) => apart(|| worded::worded(&mut self.known, texts, &rows)).await,
             Step::Nearest(asked) => apart(|| nearest::nearest(&mut self.known, asked, &rows)).await,
+            Step::Closest(asked) => apart(|| closest::closest(&mut self.known, asked, &rows)).await,
             Step::Unnest {
                 entry,
                 list,

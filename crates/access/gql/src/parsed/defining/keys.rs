@@ -2,13 +2,14 @@
 //! where it does not say.
 
 use leaph_gql::ast::NullOrder;
+use leaph_gql::value::vector::Distance;
 use leaph_sql::schema::{
     AdoptIndex, Adopted, Checked, Constraint, Contents as Stated, CreateIndex, Direction as Way,
     IndexColumn, IndexKey, Method, Nulls as Alike, Rule, Uniqueness,
 };
-use oleaph_data::Reading;
+use oleaph_data::{Likeness, Reading, Shape};
 
-use super::column::{has_contents, has_documents, is_text};
+use super::column::{dimensions, has_contents, has_documents, is_text};
 use super::conditions::clause;
 use super::{Unmade, beside, free, name, refused};
 use crate::catalog::Catalog;
@@ -183,6 +184,12 @@ pub(super) fn index(
     let table = catalog.called(rows);
     let finds = match (create.method(), create.uniqueness()) {
         (Method::Words, _) => Finds::Read(Reading::Words),
+        (Method::Nearest(distance), _) => {
+            match nearest(create.columns(), distance, (columns, catalog))? {
+                Ok(reading) => Finds::Read(reading),
+                Err(undeclared) => return Ok(Err(undeclared)),
+            }
+        }
         (Method::Contents, _) => Finds::Contents(contents(create.columns(), (columns, catalog))?),
         (_, Uniqueness::Unique(Alike::Distinct)) => Finds::Values(Sharing::One),
         (_, Uniqueness::Unique(Alike::Alike)) => Finds::Values(Sharing::Alone),
@@ -201,6 +208,9 @@ pub(super) fn index(
     }
     if finds == Finds::Read(Reading::Words) && !matches!(of, Labeled::Nodes(_)) {
         return Err(refused("an index of the words of edges"));
+    }
+    if matches!(finds, Finds::Read(Reading::Vector(_))) && !matches!(of, Labeled::Nodes(_)) {
+        return Err(refused("an index of the vectors of edges"));
     }
     if matches!(of, Labeled::EdgesAt(..)) && finds != Finds::Values(Sharing::Many) {
         return Err(refused("a unique index of the edges of each node"));
@@ -261,6 +271,31 @@ pub(super) fn index(
     }))
 }
 
+/// How an index reads the vectors in the one column that is `written`, to find those that
+/// are nearest by `distance`.
+fn nearest(
+    written: &[IndexColumn],
+    distance: Distance,
+    (columns, catalog): (&[Column], &Catalog),
+) -> Result<Result<Reading, Undeclared>, Refused> {
+    let likeness = match distance {
+        Distance::Euclidean => Likeness::Euclidean,
+        Distance::NegativeInner => Likeness::Dot,
+        Distance::Cosine => Likeness::Cosine,
+        Distance::Taxicab => return Err(refused("an index with vector_l1_ops")),
+    };
+    let property = written.iter().find_map(named);
+    let property = name(property.ok_or_else(|| refused("an index of this"))?)?;
+    let Some(column) = column(columns, &property, catalog) else {
+        return Ok(Err(Undeclared::NoColumn(property)));
+    };
+    let dimensions = dimensions(column.kind()).map_err(refused)?;
+    let dimensions = u16::try_from(dimensions).ok();
+    let shape = dimensions.and_then(|dimensions| Shape::new(dimensions, likeness));
+    let shape = shape.ok_or_else(|| refused("an index of vectors of so many numbers"))?;
+    Ok(Ok(Reading::Vector(shape)))
+}
+
 /// What an index of the contents of the `written` has of documents, which is the same for
 /// all of them. Arrays have none, so that one of these says nothing of it.
 fn contents(
@@ -301,6 +336,8 @@ fn plain(
                 Err(refused("an index of the contents of a column of this type"))
             }
         }
+        // It was seen to be one of these.
+        Some(_) if matches!(finds, Finds::Read(Reading::Vector(_))) => Ok(Ok(property)),
         Some(column) if has_documents(column.kind()) => {
             Err(refused("an index of a column of this type"))
         }
@@ -325,9 +362,7 @@ fn included(
         let property = name(written)?;
         match column(columns, &property, catalog) {
             None => return Ok(Err(Undeclared::NoColumn(property))),
-            Some(column)
-                if finds == Finds::Read(Reading::Words) && has_documents(column.kind()) =>
-            {
+            Some(column) if matches!(finds, Finds::Read(_)) && has_documents(column.kind()) => {
                 return Err(refused("an index that includes a column of this type"));
             }
             Some(_) => {}
@@ -336,7 +371,7 @@ fn included(
             .iter()
             .any(|by| by.key == Part::Property(property.clone()));
         if is_by || beside.contains(&property) {
-            if finds != Finds::Read(Reading::Words) {
+            if !matches!(finds, Finds::Read(_)) {
                 continue;
             }
             return Err(refused("an index that includes a column twice"));

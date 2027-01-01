@@ -1,5 +1,8 @@
 # Mutants that no in-process test can observe. Each needs a reason.
 exclude_re = [
+    # Each question to those who tell of changes has a number of its own, past
+    # that of the last that was answered or below it.
+    "live/src/ear.rs.*replace > with >= in State::hear",
     # It gives memory back to the system sooner, which changes nothing else.
     "node/src/main.rs.*replace collect with",
     # `()` is its own default, and no bytes are the same empty list however

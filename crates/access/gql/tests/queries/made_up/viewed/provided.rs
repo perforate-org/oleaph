@@ -467,3 +467,27 @@ fn an_index_of_contents_tells_only_of_what_is_seen() {
         assert_eq!(found, wanted, "{said:?} {who}");
     }
 }
+
+#[test]
+fn the_cheapest_path_takes_no_edge_whose_cost_is_hidden() {
+    let mut held = Held::new(&[], &[], &[]);
+    for edit in [
+        "INSERT (:Stop {no: 1}), (:Stop {no: 2}), (:Stop {no: 3})",
+        "MATCH (a {no: 1}), (b {no: 2}), (c {no: 3}) INSERT (a)-[:TO {km: 1, open: 1}]->(b), \
+         (b)-[:TO {km: 1, open: 0}]->(c), (a)-[:TO {km: 5, open: 1}]->(c)",
+    ] {
+        let _done = held.edit(edit, &BTreeMap::new()).unwrap();
+    }
+    let text = "MATCH ANY CHEAPEST (a {no: 1})-[e:TO COST e.km]->+(b {no: 3}) \
+                RETURN SUM(e.km) AS km";
+    let some = "TRAVERSE ON EDGES TO FOR ()-[e:TO]->() WHERE e.open = 1";
+    for (edges, wanted) in [
+        (["TRAVERSE ON EDGES *", "READ ON EDGES *"], &[2][..]),
+        ([some, "READ ON EDGES *"], &[5]),
+        (["TRAVERSE ON EDGES *", "READ ON EDGES TO {open}"], &[]),
+    ] {
+        let nodes = ["MATCH ON NODES *", "READ ON NODES *"];
+        let allowed = [granted(&nodes, None), granted(&edges, None)].concat();
+        assert_eq!(numbers(&held, &allowed, text), wanted, "{edges:?}");
+    }
+}
