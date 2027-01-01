@@ -165,10 +165,10 @@ impl<T: Time + Clone + Send + 'static> Reach for Mail<T> {
     async fn reach(&self, _node: NodeId, peer: &Peer, request: &Request) -> io::Result<Reply> {
         let request = request.encode()?;
         let introduced = self.office.introduces.load(Ordering::Relaxed);
-        match self.ask(peer.key(), request.clone()).await {
+        match self.ask(peer.key().key(), request.clone()).await {
             Err(Unanswered::Unintroduced) if !introduced => {
                 self.office.introduces.store(true, Ordering::Relaxed);
-                Ok(self.ask(peer.key(), request).await?)
+                Ok(self.ask(peer.key().key(), request).await?)
             }
             answer => Ok(answer?),
         }

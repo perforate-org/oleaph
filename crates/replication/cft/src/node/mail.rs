@@ -6,6 +6,7 @@ use oleaph_codec::DecodeError;
 use oleaph_consensus::NodeId;
 
 use crate::image::Transfer;
+use crate::log::Entry;
 use crate::message::Message;
 
 /// Carries messages to the other replicas of the shard.
@@ -34,6 +35,20 @@ pub enum Mail {
 }
 
 impl Mail {
+    /// About how many bytes it takes of what grows with a log or an image:
+    /// a few more for the rest of it.
+    #[must_use]
+    pub fn weight(&self) -> usize {
+        match self {
+            Self::Core(Message::Append(append)) => {
+                let bytes = append.entries().iter().map(Entry::weight);
+                bytes.fold(0, usize::saturating_add)
+            }
+            Self::Core(_) => 0,
+            Self::Image(transfer) => transfer.weight(),
+        }
+    }
+
     /// Appends its binary form to `out`.
     ///
     /// # Errors

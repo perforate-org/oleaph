@@ -73,7 +73,7 @@ use hyper::http::request::Parts;
 use hyper::upgrade::OnUpgrade;
 use hyper::{HeaderMap, Method, Request, Response, StatusCode};
 use oleaph_client::Client;
-use oleaph_crypto::{Trust, VerifyingKey};
+use oleaph_crypto::{ResistantKey, Trust};
 use oleaph_doors::Load;
 use oleaph_driver::acts::{Asked, Flow, Flowing, Question};
 use oleaph_driver::{
@@ -138,7 +138,7 @@ impl Remote {
     pub fn new(
         (client, way): (Arc<Client<Way, Wall>>, Way),
         known: Known,
-        clients: impl IntoIterator<Item = VerifyingKey>,
+        clients: impl IntoIterator<Item = ResistantKey>,
         trust: Trust,
     ) -> Self {
         let rooms = || Room::sharing(Load::from(None));

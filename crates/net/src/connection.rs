@@ -285,7 +285,7 @@ impl Quic {
     /// Whether `key` is what it connects with itself.
     #[must_use]
     pub fn holds(&self, key: &oleaph_crypto::VerifyingKey) -> bool {
-        self.identity.key().is_some_and(|own| own == *key)
+        self.identity.key().is_some_and(|own| own.key() == key)
     }
 
     /// What `node`, reached as `peer`, answers `bytes` on `channel`, in time.
@@ -354,7 +354,7 @@ impl Quic {
     pub fn introduced(self, signer: &oleaph_client::Signer) -> Self {
         let introduction = self.identity.key().and_then(|key| {
             let mut bytes = Vec::new();
-            let introduction = oleaph_client::Introduction::new(signer, &key);
+            let introduction = oleaph_client::Introduction::new(signer, key.key());
             introduction.encode(&mut bytes).ok().map(|()| bytes)
         });
         Self {

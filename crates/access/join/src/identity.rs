@@ -3,7 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use oleaph_crypto::{KeyPurpose, NodeSecret, VerifyingKey};
+use oleaph_crypto::{NodeSecret, ResistantKey};
 
 use crate::secret::{SecretFile, SecretText};
 
@@ -24,8 +24,8 @@ impl Identity {
     /// # Errors
     ///
     /// When the secret can be neither read nor made.
-    pub fn key(&self) -> io::Result<VerifyingKey> {
-        Ok(self.secret()?.public_key(KeyPurpose::Transport))
+    pub fn key(&self) -> io::Result<ResistantKey> {
+        Ok(self.secret()?.transport_key())
     }
 
     pub(crate) fn secret(&self) -> io::Result<NodeSecret> {

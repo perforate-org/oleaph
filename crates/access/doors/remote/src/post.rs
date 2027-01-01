@@ -56,7 +56,7 @@ impl Postman {
 
     fn note(&self) {
         let nodes = self.client.everyone().into_iter();
-        let nodes = nodes.map(|(id, peer)| (Principal::of(peer.key()), (id, peer)));
+        let nodes = nodes.map(|(id, peer)| (Principal::of(peer.key().key()), (id, peer)));
         *self.nodes.lock() = nodes.collect();
     }
 

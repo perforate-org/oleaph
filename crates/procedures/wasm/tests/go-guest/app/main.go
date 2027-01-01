@@ -84,6 +84,7 @@ func main() {
 	http.HandleFunc("POST /kept/{key}", keep)
 	http.HandleFunc("GET /kept/{key}", kept)
 	http.HandleFunc("GET /work", work)
+	http.HandleFunc("POST /orders", dearer)
 	declare()
 	oleaph.Serve(http.DefaultServeMux)
 }

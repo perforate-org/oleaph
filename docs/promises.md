@@ -202,6 +202,7 @@ below are covered so far.
 | a write signed for one cluster applies in no other | Test: [`a_signed_write_speaks_for_its_key_in_its_shard_alone`](../crates/access/client/src/signed.rs); Test: [`what_is_signed_for_one_cluster_applies_in_no_other`](../crates/replication/bft/src/replica/ledger/tests/replays.rs) |
 | know each other by their public keys | Test: [`only_trusted_keys_get_through_and_only_as_themselves`](../crates/net/tests/quic.rs) |
 | exchange keys with X25519MLKEM768 only | Test: [`a_classical_key_exchange_is_refused`](../crates/net/src/tls.rs); Test: [`replicas_agree_on_the_post_quantum_key_exchange`](../crates/net/src/tls.rs) |
+| A node takes no key of a classical algorithm for another node or a client. | Test: [`a_classical_key_shakes_no_hands`](../crates/net/src/tls.rs) |
 | every replica cuts the state at the same key, and the right half becomes a new shard with the same members | Test: [`both_halves_keep_their_keys_and_take_writes`](../crates/checks/sim/tests/sim/layout/splits.rs) |
 | A node that missed the split opens an empty replica when it hears from the new shard, and gets its state from the leader. | Test: [`a_node_that_missed_the_split_comes_to_hold_both_halves`](../crates/checks/sim/tests/sim/layout/splits.rs) |
 | A replica moves to another node by joining as a learner, catching up, voting, and only then replacing the old one. | Test: [`a_replica_moves_and_the_registry_follows`](../crates/checks/sim/tests/sim/layout/placement.rs) |

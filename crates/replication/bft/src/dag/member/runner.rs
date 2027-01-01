@@ -23,7 +23,7 @@ use crate::order::{Docket, Order};
 use crate::rejection::Rejection;
 #[cfg(test)]
 use crate::replica::Depot;
-use crate::replica::{self, Ledger, Outline, Parted, Rehearsed, Settled};
+use crate::replica::{self, Coming, Ledger, Outline, Parted, Rehearsed, Settled, Tries};
 use crate::vertex::Applied;
 use crate::vertex::Given;
 use crate::view::Time;
@@ -67,8 +67,30 @@ impl Load {
         commands.any(|command| Order::names_change(command.as_bytes()))
     }
 
+    /// It as a ledger takes it.
+    fn coming(&self) -> Coming<'_> {
+        (self.time, self.dockets().collect())
+    }
+
     fn dockets(&self) -> impl Iterator<Item = &Docket> {
         self.commands.iter()
+    }
+}
+
+/// The calls of a height that ran while the one before it applied.
+#[derive(Debug, Default)]
+pub(super) struct Foreseen {
+    load: Option<Arc<Load>>,
+    tries: Tries,
+}
+
+impl Foreseen {
+    /// Those of `load`.
+    fn of(self, load: &Load) -> Tries {
+        match self.load {
+            Some(own) if *own == *load => self.tries,
+            Some(_) | None => Tries::default(),
+        }
     }
 }
 
@@ -80,18 +102,26 @@ pub(super) struct Rehearsing {
 }
 
 impl Rehearsing {
-    /// Runs `load`: `None` when that is not its next height, or cannot run.
-    pub(super) fn run(self, load: &Load) -> Option<Rehearsal> {
+    /// Runs `load`, whose calls `foreseen` ran before, and meanwhile those of
+    /// the one `after` it, if it is known: `None` when that is not its next
+    /// height, or cannot run.
+    pub(super) fn run(
+        self,
+        load: &Load,
+        (foreseen, after): (Foreseen, Option<Arc<Load>>),
+    ) -> Option<(Rehearsal, Foreseen)> {
         let Self { copy, vouchers } = self;
         if copy.height().next() != Some(load.height) {
             return None;
         }
-        let ran = copy.run(load.time, load.dockets(), &vouchers).ok()?;
-        Some(Rehearsal {
+        let calls = (foreseen.of(load), after.as_ref().map(|next| next.coming()));
+        let (ran, tries) = copy.run(load.coming(), &vouchers, calls).ok()?;
+        let rehearsal = Rehearsal {
             load: load.clone(),
             ran,
             vouchers,
-        })
+        };
+        Some((rehearsal, Foreseen { load: after, tries }))
     }
 }
 

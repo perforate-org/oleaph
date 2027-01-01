@@ -13,7 +13,7 @@ use crate::command::script::graphing::Graphless;
 use crate::command::txn::WriteBatch;
 use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::span::{End, Span, Spans};
-use crate::state::{KvState, Tried};
+use crate::state::{KvState, Left, Tried};
 use crate::version::Version;
 
 const NOW: Deadline = Deadline::from_nanos(9);
@@ -138,6 +138,40 @@ fn a_call_finds_what_those_tried_before_it_wrote() {
         stands(&state, as_before, (&lines("read a"), NOW)),
         "one that failed wrote nothing"
     );
+}
+
+#[test]
+fn a_call_finds_what_those_of_the_block_before_left() {
+    let bodies = ["put b 2", "read b", "put b 3\nput c 1", "all"];
+    let state = keeping(&bodies);
+    let [puts, reads, again, all] = bodies.map(lines);
+    let held = Spans::from(Span::FULL);
+    // What is left once `calls` ran after `before`.
+    let left = |before: Left, calls: &[&Call]| {
+        let trials = state.trials_after(NOW, before.clone());
+        for call in calls {
+            assert!(trials.try_call(call, &held).is_some());
+        }
+        before.then(trials.into_left())
+    };
+    // Whether `b` is found to hold `value` after `before`.
+    let finds = |before: &Left, value: &str| {
+        let trials = state.trials_after(NOW, before.clone());
+        let tried = trials.try_call(&reads, &held).unwrap();
+        let mut state = state.clone();
+        let put = Command::Kv(WriteBatch::new().put("b", value));
+        let _put = turn(&mut state, put, None);
+        assert_eq!(trials.try_call(&all, &held), None, "a range over it");
+        stands(&state, &tried, (&reads, NOW))
+    };
+    let once = left(Left::default(), &[&puts]);
+    assert!(finds(&once, "2"));
+    assert!(!finds(&once, "3"));
+    let twice = left(once.clone(), &[&again]);
+    assert!(finds(&twice, "3"), "the last of them");
+    assert_eq!(left(twice.clone(), &[]), twice, "none wrote more");
+    assert_eq!(left(twice.clone(), &[&again]), twice, "the same again");
+    assert!(finds(&once, "2"), "others go on from it as it was");
 }
 
 #[test]

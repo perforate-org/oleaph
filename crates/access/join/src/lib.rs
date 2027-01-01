@@ -143,8 +143,7 @@ mod tests {
 
     #[test]
     fn a_peer_reads_as_its_id_address_and_key() {
-        let key = oleaph_crypto::NodeSecret::from_seed([1; 32])
-            .public_key(oleaph_crypto::KeyPurpose::Transport);
+        let key = oleaph_crypto::NodeSecret::from_seed([1; 32]).transport_key();
         let (id, at) = peer(&format!("3=127.0.0.1:7001,{key}")).unwrap();
         assert_eq!(id, NodeId::new(3), "id");
         assert_eq!(at.addr().port(), 7001, "address");

@@ -346,7 +346,7 @@ mod tests {
     use std::sync::Arc;
 
     use futures_util::FutureExt as _;
-    use oleaph_crypto::{Algorithm, SigningKey};
+    use oleaph_crypto::NodeSecret;
     use oleaph_shard::{Reading, Shard, ShardState};
     use oleaph_storage::{Command, Deadline, KeyValue, Memory, Outcome, Version, WriteBatch};
 
@@ -356,7 +356,7 @@ mod tests {
     use crate::node::{NodeId, Peer};
 
     fn peer(id: u8) -> Peer {
-        let key = SigningKey::from_seed(Algorithm::Ed25519, [id; 32]).verifying_key();
+        let key = NodeSecret::from_seed([id; 32]).transport_key();
         Peer::new(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 7000), key)
     }
 

@@ -16,7 +16,7 @@
 //! oleaph client --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] ((get <key> | put <key> <value> | del <key> | search <query>) [in <name>])...
 //! oleaph apps --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] <change>
 //! oleaph deploy <app> [--preview] [--from <folder>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
-//! oleaph deploy <app> [--preview | --pr <number> [--close]] [--from <folder>] [--audience | --key <dir> [--repository <name>] [--branch <name>]] [--to <https url> --publisher <number> [--space <name>]]
+//! oleaph deploy <app> [--preview | --pr <number> [--close]] [--from <folder>] [--audience | --live | --key <dir> [--repository <name>] [--branch <name>]] [--to <https url> --publisher <number> [--space <name>]] [--after <turn>] [--older-go]
 //! oleaph follow <app> --key <dir> --repository <url> --folder <dir> [--branch <name>] [--signers <file>] [--preview] [--settings <file>] [--every <minutes> | --once] -- <program>...
 //! oleaph radicle <app> --key <dir> --settings <file> [--branch <name>] [--preview] [--storage <dir>] -- <adapter>...
 //! oleaph link <app> --to <https url> [--repository <url>] [--branch <name>] [--candidate|--live] [--bucket <name>] [--build <command>] [--ca <pem>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
@@ -108,6 +108,12 @@
 //! publishers: it asks the node at `--to`, or the one that `oleaph.toml` in
 //! the folder it runs in says, and `--audience`
 //! prints what its token is to be for.
+//! `--live` prints what the live version was built with and from, for a job that
+//! builds it again when Go has fixes: `--after` has that go live only while the
+//! live version is of the turn that this told, and only if the space does not
+//! have it already. A version of an older Go than the live one's is refused if
+//! that has vulnerabilities which the newer does not, unless `--older-go` is
+//! there.
 //!
 //! `oleaph link` has the CI jobs of a repository at GitHub or a GitLab do that
 //! from then on: as one of the space's controllers it adds them to the app's
@@ -447,7 +453,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use oleaph_bft::Credits;
-use oleaph_crypto::{KeyPurpose, Principal, VerifyingKey, from_hex};
+use oleaph_crypto::{KeyPurpose, Principal, ResistantKey, from_hex};
 use oleaph_doors::Proxies;
 use oleaph_infer::ModelFile;
 use oleaph_join::{Entry, HostPort, peer};
@@ -988,7 +994,7 @@ impl S3 {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Callers {
     /// Those it knows, by their keys.
-    clients: Vec<VerifyingKey>,
+    clients: Vec<ResistantKey>,
     /// How many connections it takes of those it does not, if any.
     guests: Option<NonZeroU32>,
     /// How many connections over TCP it takes of those from one network, if
@@ -1113,7 +1119,7 @@ impl Settings {
 
     /// The keys of the clients it serves.
     #[must_use]
-    pub fn clients(&self) -> &[VerifyingKey] {
+    pub fn clients(&self) -> &[ResistantKey] {
         &self.callers.clients
     }
 
@@ -1823,8 +1829,8 @@ pub(crate) fn span(text: &str) -> Option<Span> {
 }
 
 /// A key as `oleaph key` prints it: its algorithm's name, a colon and
-/// the key in hex.
-pub(crate) fn key(text: &str) -> Option<VerifyingKey> {
+/// the key in hex. One of a classical algorithm does not read.
+pub(crate) fn key(text: &str) -> Option<ResistantKey> {
     text.parse().ok()
 }
 

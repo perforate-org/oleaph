@@ -86,6 +86,13 @@ impl Name {
         parts.is_some_and(|(schema, own)| schema.eq_ignore_ascii_case(&self.0) && !own.is_empty())
     }
 
+    /// The name of its schema, if it says one, and its own in that.
+    #[must_use]
+    pub fn halves(&self) -> (Option<&str>, &str) {
+        let parts = self.0.split_once(WITHIN);
+        parts.map_or((None, &self.0), |(schema, own)| (Some(schema), own))
+    }
+
     /// Whether it can be that of a schema: what is in it is told apart by the first
     /// point of a whole name.
     pub(crate) fn is_of_one(&self) -> bool {

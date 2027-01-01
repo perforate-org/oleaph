@@ -20,7 +20,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hyper::header::{AUTHORIZATION, HeaderMap};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_crypto::{Chain, Principal, Signature, Trust, VerifyingKey};
+use oleaph_crypto::{Chain, Principal, ResistantKey, Signature, Trust, VerifyingKey};
 use oleaph_storage::{Deadline, MOST_AHEAD};
 use parking_lot::Mutex;
 use sha2::{Digest as _, Sha256};
@@ -184,7 +184,7 @@ type Tokens = Mutex<HashMap<Hashed, Granted>>;
 /// both show.
 #[derive(Debug)]
 pub(crate) struct Keeper {
-    clients: BTreeMap<Principal, VerifyingKey>,
+    clients: BTreeMap<Principal, ResistantKey>,
     trust: Trust,
     of_clients: Tokens,
     /// Apart, as anybody can make a key: they take no room from clients.
@@ -194,10 +194,10 @@ pub(crate) struct Keeper {
 impl Keeper {
     /// One who lets in who holds any of the keys `clients`, and the users whose
     /// keys speak for them as `trust` checks.
-    pub(crate) fn of(clients: impl IntoIterator<Item = VerifyingKey>, trust: Trust) -> Self {
+    pub(crate) fn of(clients: impl IntoIterator<Item = ResistantKey>, trust: Trust) -> Self {
         let clients = clients.into_iter();
         Self {
-            clients: clients.map(|key| (Principal::of(&key), key)).collect(),
+            clients: clients.map(|key| (Principal::of(key.key()), key)).collect(),
             trust,
             of_clients: Mutex::default(),
             of_users: Mutex::default(),
@@ -233,7 +233,7 @@ impl Keeper {
         let (key, who, tokens) = match &grant.of {
             Signing::Client(of) => {
                 let key = self.clients.get(of).ok_or(Unknown::Stranger)?;
-                (key, Who::Client, &self.of_clients)
+                (key.key(), Who::Client, &self.of_clients)
             }
             Signing::User(chain) => {
                 // It speaks for them until then, and so does it now.
@@ -298,7 +298,7 @@ mod tests {
     }
 
     fn keeper() -> Keeper {
-        Keeper::of([secret(1).public_key(KeyPurpose::Transport)], TRUST)
+        Keeper::of([secret(1).transport_key()], TRUST)
     }
 
     /// The grant of `token` that the user signs for `host` whose key is that of

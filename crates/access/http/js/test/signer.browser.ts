@@ -12,7 +12,7 @@ import { after, before, test } from "node:test";
 import { type Browser, type Page, chromium } from "playwright-core";
 import { rolldown } from "rolldown";
 
-import type { SessionKey, Signer } from "../src/index.ts";
+import type { Algorithm, SessionKey, Signer } from "../src/index.ts";
 import { InternetComputer } from "./internet-computer.ts";
 import { Node } from "./node.ts";
 
@@ -148,7 +148,12 @@ for (const maker of ["browser", "page"] as const) {
   });
 }
 
-test("a passkey signs in for a while, and the app is told of its principal", async () => {
+for (const algorithm of ["ml-dsa-65", "ecdsa-p256"] as const) {
+  test(`an ${algorithm} passkey signs in for a while, and the app is told of its principal`, () =>
+    signsInWithPasskey(algorithm));
+}
+
+async function signsInWithPasskey(algorithm: Algorithm): Promise<void> {
   const page = await opened("browser");
   const devtools = await page.context().newCDPSession(page);
   await devtools.send("WebAuthn.enable");
@@ -162,9 +167,9 @@ test("a passkey signs in for a while, and the app is told of its principal", asy
       automaticPresenceSimulation: true,
     },
   });
-  const said = await page.evaluate(async () => {
+  const said = await page.evaluate(async (each) => {
     const { Passkey, keep, recall } = signing;
-    const made = await Passkey.create({ site: "Notes", user: "ann", algorithms: ["ecdsa-p256"] });
+    const made = await Passkey.create({ site: "Notes", user: "ann", algorithms: [each] });
     const passkey = new Passkey(made.id, made.key);
     const callers: string[] = [];
     // An ECDSA signature's numbers lie in more or fewer bytes, as they come.
@@ -177,13 +182,13 @@ test("a passkey signs in for a while, and the app is told of its principal", asy
     const ended = await passkey.signIn(-1);
     await keep("me", ended);
     return { principal: passkey.principal, callers, ended: await recall("me") };
-  });
+  }, algorithm);
   for (const caller of said.callers) {
     assert.ok(caller.includes(shown(said.principal)), caller);
   }
   assert.equal(said.ended, undefined, "a session that ended is not recalled");
   await page.context().close();
-});
+}
 
 /** Signs in at the Internet Identity at `url` from a click, and asks the app who calls. */
 async function identified(

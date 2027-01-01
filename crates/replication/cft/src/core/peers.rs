@@ -1,8 +1,10 @@
 //! What a leader knows of its followers.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use oleaph_consensus::NodeId;
+
+use super::config::Flow;
 
 use crate::members::Members;
 use crate::message::{Answer, Voice};
@@ -34,8 +36,55 @@ impl Ack {
     }
 }
 
-/// What a leader knows of one follower.
+/// What an append takes besides its entries, about: so that a leader has no
+/// more than so many small ones under way either.
+const BESIDES: usize = 1024;
+
+/// Whether a follower is known to take what it is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pace {
+    /// It holds what it was sent since the leader last went back, as far as
+    /// it told.
+    Streaming,
+    /// It lacked what came before what it was sent, or a snapshot, and did
+    /// not answer since that it holds anything.
+    Probing,
+}
+
+/// When the leader went back to what a follower lacked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rewound {
+    at: Time,
+    /// Where the follower's log ended, as it told.
+    end: Index,
+}
+
+/// The appends under way to a follower.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct UnderWay {
+    /// Where each ends, and what it takes.
+    appends: VecDeque<(Index, usize)>,
+    /// What they take together.
+    bytes: usize,
+}
+
+impl UnderWay {
+    fn sent(&mut self, end: Index, bytes: usize) {
+        self.appends.push_back((end, bytes));
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
+
+    /// Those that end at `upto` or before have come.
+    fn came(&mut self, upto: Index) {
+        while let Some((_, bytes)) = self.appends.front().filter(|(end, _)| *end <= upto) {
+            self.bytes = self.bytes.saturating_sub(*bytes);
+            let _taken = self.appends.pop_front();
+        }
+    }
+}
+
+/// What a leader knows of one follower.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Progress {
     /// The index of the next entry to send.
     next: Index,
@@ -52,6 +101,40 @@ struct Progress {
     /// The latest stamp it echoed: since the leader's clock read it, the
     /// follower has waited for the leader and voted for nobody.
     stamp: Option<Time>,
+    pace: Pace,
+    under_way: UnderWay,
+    /// When it last went back, if it did.
+    rewound: Option<Rewound>,
+}
+
+impl Progress {
+    /// The follower holds the log up to `upto`. If that is more than it held
+    /// when the leader went back, it answers what was sent since.
+    fn came(&mut self, upto: Index) {
+        self.under_way.came(upto);
+        if self.rewound.is_none_or(|rewound| upto > rewound.end) {
+            self.rewound = None;
+            self.pace = Pace::Streaming;
+        }
+    }
+
+    /// Goes back to send from the entry after `end` on, which a follower
+    /// whose log ends there lacks, at `now`: unless the follower answered, in
+    /// its answer to an append stamped `stamp`, something sent before the
+    /// leader last went back. One lost append makes it answer so for each of
+    /// those sent after it.
+    fn rewind(&mut self, end: Index, stamp: Option<Time>, now: Time) -> Told {
+        let late = |rewound: Rewound| stamp <= Some(rewound.at) && end >= rewound.end;
+        if self.rewound.is_some_and(late) {
+            return Told::Nothing;
+        }
+        self.rewound = Some(Rewound { at: now, end });
+        self.pace = Pace::Probing;
+        self.under_way = UnderWay::default();
+        let after = end.next().unwrap_or(end);
+        self.next = self.next.min(after).max(Index::new(1));
+        Told::Lacks
+    }
 }
 
 /// What a follower's answer asks of the leader.
@@ -63,6 +146,8 @@ pub(crate) enum Told {
     Holds,
     /// To send it what it lacks.
     Lacks,
+    /// To send it more, though it does not hold what came yet.
+    Took,
 }
 
 /// Whether a follower's answer is the first of an incarnation that found
@@ -111,6 +196,9 @@ impl Peers {
                 incarnation: dismissed.remove(&peer),
                 since: None,
                 stamp: None,
+                pace: Pace::Streaming,
+                under_way: UnderWay::default(),
+                rewound: None,
             });
         }
     }
@@ -150,10 +238,35 @@ impl Peers {
         self.known.get(&peer).map(|progress| progress.next)
     }
 
-    /// Notes that it sent `peer` every entry before `next`.
-    pub(crate) fn sent(&mut self, peer: NodeId, next: Index) {
+    /// Whether `peer` is to be sent more now, or first to answer what is
+    /// under way to it.
+    pub(crate) fn has_room(&self, peer: NodeId, flow: Flow) -> bool {
+        self.known.get(&peer).is_some_and(|progress| {
+            let most = match progress.pace {
+                Pace::Streaming => flow.window(),
+                Pace::Probing => flow.piece(),
+            };
+            progress.under_way.bytes < most
+        })
+    }
+
+    /// Notes that it sent `peer` an append of entries of `bytes` that end
+    /// before `next`.
+    pub(crate) fn sent(&mut self, peer: NodeId, next: Index, bytes: usize) {
         if let Some(progress) = self.known.get_mut(&peer) {
             progress.next = next;
+            let bytes = bytes.saturating_add(BESIDES);
+            progress.under_way.sent(next.prev(), bytes);
+        }
+    }
+
+    /// Notes that it sent `peer` a snapshot. What follows that in the log,
+    /// which ends before `next`, the follower asks for once it took the
+    /// snapshot, and cannot take before.
+    pub(crate) fn sent_snapshot(&mut self, peer: NodeId, next: Index) {
+        if let Some(progress) = self.known.get_mut(&peer) {
+            progress.next = next;
+            progress.pace = Pace::Probing;
         }
     }
 
@@ -204,8 +317,13 @@ impl Peers {
     }
 
     /// Takes the answer `ack` of `from`, of a leader that appends the entry
-    /// at `next` next.
-    pub(crate) fn hear(&mut self, from: NodeId, ack: &Ack, next: Index) -> (Told, Emptied) {
+    /// at `next` next, at `now`.
+    pub(crate) fn hear(
+        &mut self,
+        from: NodeId,
+        ack: &Ack,
+        (next, now): (Index, Time),
+    ) -> (Told, Emptied) {
         let mut emptied = Emptied::No;
         let Some(progress) = self.known.get_mut(&from) else {
             return (Told::Nothing, emptied);
@@ -240,14 +358,13 @@ impl Peers {
                     progress.matched = progress.matched.max(index);
                 }
                 progress.next = progress.next.max(index.next().unwrap_or(index));
+                progress.came(index);
                 Told::Holds
             }
-            Answer::Lacks(end) => {
-                progress.next = progress
-                    .next
-                    .min(end.next().unwrap_or(end))
-                    .max(Index::new(1));
-                Told::Lacks
+            Answer::Lacks(end) => progress.rewind(end, ack.stamp, now),
+            Answer::Took(index) => {
+                progress.came(index);
+                Told::Took
             }
         };
         (told, emptied)

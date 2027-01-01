@@ -67,6 +67,7 @@ oleaph-seal = { path = "crates/disk/seal" }
 oleaph-changes = { path = "crates/procedures/changes" }
 oleaph-deploy = { path = "crates/procedures/deploy" }
 oleaph-link = { path = "crates/procedures/link" }
+oleaph-makings = { path = "crates/procedures/makings" }
 oleaph-keeper = { path = "crates/replication/keeper" }
 oleaph-release = { path = "crates/disk/release" }
 oleaph-vault = { path = "crates/disk/vault" }
@@ -162,11 +163,11 @@ concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "5051
 # Their default features need a nightly compiler for a 128-bit float. `cypher`
 # adds what Cypher has and GQL lacks: MERGE, `SET +=`. `gleaph` adds what neither
 # has: indexes, GRANT and REVOKE.
-leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "87ffa34905fb8ade4383887a4ebbdc82f0b4abd0", default-features = false, features = ["cypher", "format", "gleaph"] }
-leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "87ffa34905fb8ade4383887a4ebbdc82f0b4abd0", default-features = false, features = ["cypher", "zones", "languages"] }
-leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "87ffa34905fb8ade4383887a4ebbdc82f0b4abd0", default-features = false, features = ["cypher"] }
+leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "e2d08229d57be3827310392d222f569256fa37cb", default-features = false, features = ["cypher", "format", "gleaph"] }
+leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "e2d08229d57be3827310392d222f569256fa37cb", default-features = false, features = ["cypher", "zones", "languages"] }
+leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "e2d08229d57be3827310392d222f569256fa37cb", default-features = false, features = ["cypher"] }
 # SQL as the GQL that means the same. `cypher` is what `LIKE` becomes.
-leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "87ffa34905fb8ade4383887a4ebbdc82f0b4abd0", default-features = false, features = ["cypher"] }
+leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "e2d08229d57be3827310392d222f569256fa37cb", default-features = false, features = ["cypher"] }
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
 lara-graph = { git = "https://github.com/perforate-org/lara", rev = "23f3da8844d208343362e34ddf9fd0518b231067", default-features = false, features = ["std"] }
 leb128fmt = "0.1"
@@ -297,8 +298,11 @@ quinn = { version = "0.11.12", default-features = false, features = [
 # What a congestion controller of quinn hears of round trips.
 quinn-proto = { version = "0.11.19", default-features = false }
 socket2 = "0.6.5"
+# `prefer-post-quantum`: X25519MLKEM768 comes first, where the other side
+# takes it. Without it two that both do settle on X25519.
 rustls = { version = "0.23.46", default-features = false, features = [
     "aws_lc_rs",
+    "prefer-post-quantum",
     "std",
 ] }
 # Verus: the specs and proofs in `verus!` blocks, erased from an ordinary

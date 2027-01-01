@@ -66,8 +66,9 @@
 /// - The network is a pool of every message ever sent. Any replica may
 ///   read any of them, at any time, in any order, or never: delays,
 ///   reordering, duplication and loss.
-/// - A leader sends any suffix of its log, from any index (`sendAppend`),
-///   which covers every choice of the code's next index. Refusals are
+/// - A leader sends any part of its log, from any index (`sendPiece`),
+///   which covers every choice of the code's next index and of how much it
+///   sends at once, and says whether the part runs to the end. Refusals are
 ///   left out: they only tell a leader to send from further back, which it
 ///   may do anyway.
 /// - A shard starts with one replica, which founds it (`found`): it
@@ -260,7 +261,7 @@ module raft {
     | PreVoted({ term: int, from: str, to: str, verdict: Verdict, forgot: bool, damaged: bool, incarnation: int, asked: int })
     // `incarnation`: the follower's latest the leader heard from, once it
     // is `vouched`.
-    | Append({ term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int, stamp: int, incarnation: int })
+    | Append({ term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int, stamp: int, incarnation: int, whole: bool })
     // `empty`: the follower was empty and is not whole yet, so neither the
     // index nor the stamp counts.
     | Ack({ term: int, from: str, to: str, index: int, stamp: int, incarnation: int, empty: bool })
@@ -943,10 +944,16 @@ module raft {
     }
   }
 
-  /// The leader `r` sends `to` its log after the first `prev` entries,
-  /// synced or not, unless it founds the shard. It reads the term of the entry at `prev`, so `prev`
+  /// The leader `r` sends `peer` its log after the first `prev` entries, to
+  /// the end.
+  action sendAppend(r: str, peer: str, prev: int): bool =
+    sendPiece(r, peer, prev, replicas.get(r).log.length())
+
+  /// The leader `r` sends `peer` its log after the first `prev` entries up to
+  /// `upto`, synced or not, unless it founds the shard, and says whether its
+  /// log ends there. It reads the term of the entry at `prev`, so `prev`
   /// is not inside its snapshot.
-  action sendAppend(r: str, peer: str, prev: int): bool = {
+  action sendPiece(r: str, peer: str, prev: int, upto: int): bool = {
     val s = replicas.get(r)
     all {
       s.role == Leader,
@@ -954,17 +961,20 @@ module raft {
       r != peer,
       followed(membersOf(s.log)).contains(peer),
       s.base <= prev,
-      prev <= s.log.length(),
+      prev <= upto,
+      upto > 0,
+      upto <= s.log.length(),
       messages' = messages.union(Set(Append({
         term: s.term,
         from: r,
         to: peer,
         prev: prev,
         prevTerm: termAt(s.log, prev),
-        entries: s.log.slice(prev, s.log.length()),
+        entries: s.log.slice(prev, upto),
         commit: s.commit,
         stamp: now,
         incarnation: vouched(r, s, peer),
+        whole: upto == s.log.length(),
       }))),
       replicas' = replicas,
       elected' = elected,
@@ -977,10 +987,10 @@ module raft {
   }
 
   /// `r` takes entries from the leader of its term, if its log holds the
-  /// entry they follow, in memory only. An append the leader sent once it
-  /// heard from `r`'s latest incarnation runs to the end of the leader's
-  /// log, which holds every entry the leader counted `r` for: `r` no
-  /// longer forgets, once its disk holds as much, or at once while it is
+  /// entry they follow, in memory only. The end of the log of a
+  /// leader that heard from `r`'s latest incarnation holds every entry the
+  /// leader counted `r` for: once an append that runs to it (`whole`) told
+  /// `r` where that is, `r` no longer forgets, once its disk holds as much, or at once while it is
   /// loose and its disk lost nothing. If the leader dismissed `r`, which
   /// never heard, the append names the incarnation it is to answer in: `r`
   /// takes that, on disk, and the dismissal can no longer make it drop its
@@ -989,13 +999,18 @@ module raft {
   /// and drops its log, but waits for the leader, which it heard from. An
   /// append that differs from what `r` knows is committed it does not take
   /// at all: a leader sent it that lacks some of that, and that `r` heard
-  /// from only as its disk lost its term.
-  action receiveAppend(r: str, m: { term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int, stamp: int, incarnation: int }): bool = {
+  /// from only as its disk lost its term. Nor does it take one that cuts its
+  /// log and leaves it ending in an earlier term than the leader's: it would
+  /// vote for a candidate that lacks what it told it held. The code keeps
+  /// such a piece aside, and takes it together with those after it, as the
+  /// one append the leader could have sent, once they reach an entry of the
+  /// leader's term.
+  action receiveAppend(r: str, m: { term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int, stamp: int, incarnation: int, whole: bool }): bool = {
     val s = heard(replicas.get(r), m.term)
     val last = m.prev + m.entries.length()
     val log = merged(s.log, m.prev, m.entries)
     val back = absences(r, log, s.base).back
-    val known = m.incarnation == s.incarnation
+    val known = m.incarnation == s.incarnation and m.whole
     // As far as an earlier append asked of the disk, unless this one cut
     // the log before there.
     val asked = if (common(s.log, log) >= s.healing) s.healing else 0
@@ -1007,6 +1022,7 @@ module raft {
       m.prev <= s.log.length(),
       termAt(s.log, m.prev) == m.prevTerm,
       common(s.log, log) >= s.commit,
+      common(s.log, log) == s.log.length() or lastTerm(log) == m.term,
       replicas' = replicas.set(r, if (back > s.left) {
         ...drops(s, max(unnamed(s), renamed(s, m.incarnation)), back),
         waits: true,
@@ -1623,6 +1639,7 @@ module raft {
     nondet n = 1.to(MaxLog).oneOf()
     nondet new = Replicas.powerset().oneOf()
     nondet learners = Replicas.powerset().oneOf()
+    nondet upto = 0.to(MaxLog).oneOf()
     any {
       found(r),
       seed(r),
@@ -1633,7 +1650,7 @@ module raft {
       retire(r),
       handOver(r, peer),
       inquire(r),
-      sendAppend(r, peer, prev),
+      sendPiece(r, peer, prev, upto),
       compact(r, n),
       sendSnapshot(r, peer),
       sync(r),
@@ -1675,6 +1692,7 @@ module raft {
     nondet learners = Replicas.powerset().oneOf()
     nondet was = Set(Forgetful, Damaged, Empty).oneOf()
     nondet cut = 0.to(replicas.get(r).disk.length()).oneOf()
+    nondet upto = prev.to(replicas.get(r).log.length()).oneOf()
     any {
       found(r),
       seed(r),
@@ -1705,6 +1723,7 @@ module raft {
       // Only a replica some committed change leaves out has a use for it.
       all { not(followed(committedMembers).contains(r)), inquire(r) },
       sendAppend(r, peer, prev),
+      all { rare == 0, sendPiece(r, peer, prev, upto) },
       sync(r),
       ack(r),
       advanceCommit(r, n),
@@ -1924,7 +1943,7 @@ module n3 {
     electN1
       .then(propose("n1", "a"))
       .then(sendAppend("n1", "n2", 0))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1, whole: true }))
 
   /// Both disks hold `a`, and n1 commits it.
   run electAndCommitTest =
@@ -1941,7 +1960,7 @@ module n3 {
   run commitBeforeTheLeadersSyncTest =
     n2TakesA
       .then(sendAppend("n1", "n3", 0))
-      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n2"))
       .then(sync("n3"))
       .then(ack("n2"))
@@ -2002,8 +2021,8 @@ module n3 {
     n2TakesA
       .then(propose("n1", "b"))
       .then(sendAppend("n1", "n2", 3))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 0, stamp: 0, incarnation: -1 }))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 0, stamp: 0, incarnation: -1, whole: true }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .expect(replicas.get("n2").log.length() == 4)
 
   /// n2 voted for n1 in term 1 and grants n3 nothing in it.
@@ -2098,7 +2117,7 @@ module n3 {
       .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(), incarnation: 0 }))
       .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, damaged: false, asked: 0 }))
       .then(receiveSnapshot("n2", { term: 1, from: "n1", to: "n2", base: 1, state: [F] }))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 1, prevTerm: 0, entries: [B1], commit: 1, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 1, prevTerm: 0, entries: [B1], commit: 1, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n2"))
       .then(ack("n2"))
       .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0, incarnation: 0, empty: false }))
@@ -2133,7 +2152,7 @@ module n3 {
       .then(pass)
       .then(pass)
       .then(timeout("n2"))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [], commit: 3, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [], commit: 3, stamp: 0, incarnation: -1, whole: true }))
       .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
       .fail()
 
@@ -2187,7 +2206,7 @@ module n3 {
       .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: false, handed: false, met: Set(), incarnation: 0 }))
       .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, damaged: false, asked: 0 }))
       .then(sendAppend("n2", "n3", 0))
-      .then(receiveAppend("n3", { term: 2, from: "n2", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, A1, { term: 2, payload: Blank }], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n3", { term: 2, from: "n2", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, A1, { term: 2, payload: Blank }], commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n3"))
       .then(ack("n3"))
       .then(receiveAck("n2", { term: 2, from: "n3", to: "n2", index: 4, stamp: 0, incarnation: 0, empty: false }))
@@ -2241,7 +2260,7 @@ module n3 {
       .then(sendSnapshot("n1", "n2"))
       .then(propose("n1", "b"))
       .then(sendAppend("n1", "n2", 3))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n2"))
       .then(receiveSnapshot("n2", { term: 1, from: "n1", to: "n2", base: 3, state: [F, B1, A1] }))
       .expect(and {
@@ -2271,12 +2290,12 @@ module n3 {
       .then(loosen("n1"))
       .then(loosen("n2"))
       .then(sendAppend("n1", "n2", 0))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n1"))
       .then(sync("n2"))
       .then(propose("n1", "a"))
       .then(sendAppend("n1", "n2", 0))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .then(ack("n2"))
       .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
       .then(advanceCommit("n1", 3))
@@ -2291,7 +2310,7 @@ module n3 {
       .then(loosen("n2"))
       .then(propose("n1", "a"))
       .then(sendAppend("n1", "n2", 0))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .expect(held(replicas.get("n2")) == 0)
       .then(sync("n2"))
       .then(ack("n2"))
@@ -2357,11 +2376,11 @@ module n3 {
     looseCommitTest
       .then(propose("n1", "b"))
       .then(sendAppend("n1", "n2", 3))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 3, stamp: 0, incarnation: 0 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 3, stamp: 0, incarnation: 0, whole: true }))
       .then(ack("n2"))
       .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 4, stamp: 0, incarnation: 0, empty: false }))
       .then(crash("n2"))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: 0 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: 0, whole: true }))
       .then(advanceCommit("n1", 4))
       .expect(replicas.get("n2").recall == Forgetful and safety)
 
@@ -2375,12 +2394,21 @@ module n3 {
       .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 4, stamp: 0, incarnation: 0, empty: false }))
       .expect(replicas.get("n1").matched.get("n2") == 3)
 
+  /// An append that stops short of what n1 counted n2 for tells n2 nothing
+  /// of the rest: n2 still forgets.
+  run anAppendThatStopsShortLeavesItForgetfulTest =
+    aNewIncarnationReplacesWhatTheOldToldTest
+      .then(sendPiece("n1", "n2", 2, 3))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1], commit: 4, stamp: 0, incarnation: 2, whole: false }))
+      .expect(messages.contains(Append({ term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1], commit: 4, stamp: 0, incarnation: 2, whole: false })))
+      .expect(replicas.get("n2").recall == Forgetful and replicas.get("n2").log.length() == 3 and safety)
+
   /// An append n1 sends once it heard from n2's new incarnation brings n2
   /// all n1 counted it for: n2 no longer forgets.
   run aForgetfulReplicaCatchesUpTest =
     aNewIncarnationReplacesWhatTheOldToldTest
       .then(sendAppend("n1", "n2", 3))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 4, stamp: 0, incarnation: 2 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 4, stamp: 0, incarnation: 2, whole: true }))
       .expect(replicas.get("n2").recall == Whole and replicas.get("n2").log.length() == 4 and safety)
 
   /// A loose replica keeps its log on disk again only once its disk
@@ -2413,7 +2441,7 @@ module n3 {
       .then(damage("n2", 2))
       .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 0, stamp: 0, incarnation: 2, empty: false }))
       .then(sendAppend("n1", "n2", 2))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1], commit: 3, stamp: 0, incarnation: 2 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1], commit: 3, stamp: 0, incarnation: 2, whole: true }))
       .expect(replicas.get("n2").recall == Damaged and replicas.get("n2").log.length() == 3)
       .then(sync("n2"))
       .expect(replicas.get("n2").recall == Whole and safety)
@@ -2423,10 +2451,10 @@ module n3 {
   run aDamagedReplicaIsWholeOnlyByWhatNamedItTest =
     electAndCommitTest
       .then(damage("n2", 2))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1], commit: 3, stamp: 0, incarnation: 0 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1], commit: 3, stamp: 0, incarnation: 0, whole: true }))
       .then(sync("n2"))
       .expect(replicas.get("n2").recall == Damaged and safety)
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [], commit: 3, stamp: 0, incarnation: 2 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [], commit: 3, stamp: 0, incarnation: 2, whole: true }))
       .expect(replicas.get("n2").recall == Whole and safety)
 
   /// The disks of n1 and n2 lost `a`, and n3 never held it. Every voter
@@ -2449,7 +2477,7 @@ module n3 {
       .then(wipe("n2", 0))
       .expect(replicas.get("n2").recall == Empty and replicas.get("n2").log == [] and safety)
       .then(timeout("n3"))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 3, stamp: 0, incarnation: 0 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 3, stamp: 0, incarnation: 0, whole: true }))
       .then(sync("n2"))
       .then(ack("n2"))
       .expect(messages.contains(Ack({ term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 10, empty: true })))
@@ -2461,7 +2489,7 @@ module n3 {
   run anEmptyReplicaTakesNoIncarnationNamedTest =
     electAndCommitTest
       .then(wipe("n2", 0))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 3, stamp: 0, incarnation: 12 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 3, stamp: 0, incarnation: 12, whole: true }))
       .then(sync("n2"))
       .expect(replicas.get("n2").incarnation == 13 and replicas.get("n2").recall == Empty and safety)
 
@@ -2471,14 +2499,14 @@ module n3 {
     anEmptyReplicaCountsForNothingTest
       .expect(replicas.get("n1").log == [F, B1, A1, B1])
       .then(sendAppend("n1", "n2", 3))
-      .expect(messages.contains(Append({ term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [B1], commit: 3, stamp: 0, incarnation: -1 })))
+      .expect(messages.contains(Append({ term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [B1], commit: 3, stamp: 0, incarnation: -1, whole: true })))
       .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 4, stamp: 0, incarnation: 0, empty: false }))
       .then(sendAppend("n1", "n2", 3))
       .expect(not(messages.exists(m => match m { | Append(a) => a.incarnation == 10 | _ => false })))
       .then(sync("n1"))
       .then(sendAppend("n1", "n2", 3))
-      .expect(messages.contains(Append({ term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [B1], commit: 3, stamp: 0, incarnation: 10 })))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [B1], commit: 3, stamp: 0, incarnation: 10 }))
+      .expect(messages.contains(Append({ term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [B1], commit: 3, stamp: 0, incarnation: 10, whole: true })))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [B1], commit: 3, stamp: 0, incarnation: 10, whole: true }))
       .expect(replicas.get("n2").recall == Empty)
       .then(sync("n2"))
       .expect(replicas.get("n2").recall == Whole and safety)
@@ -2564,9 +2592,9 @@ module n3 {
   run aCutLogHealsNothingTest =
     electAndCommitTest
       .then(damage("n2", 2))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1], commit: 2, stamp: 0, incarnation: 2 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1], commit: 2, stamp: 0, incarnation: 2, whole: true }))
       .expect(replicas.get("n2").healing == 3)
-      .then(receiveAppend("n2", { term: 2, from: "n3", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 2, payload: Blank }, { term: 2, payload: Command("b") }], commit: 2, stamp: 0, incarnation: 0 }))
+      .then(receiveAppend("n2", { term: 2, from: "n3", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 2, payload: Blank }, { term: 2, payload: Command("b") }], commit: 2, stamp: 0, incarnation: 0, whole: true }))
       .then(sync("n2"))
       .expect(replicas.get("n2").recall == Damaged)
 
@@ -2745,25 +2773,25 @@ module n3 {
       .then(receiveVote("n2", { term: 1, from: "n3", to: "n2", verdict: Granted, damaged: false, asked: 0 }))
       .then(sync("n2"))
       .then(sendAppend("n2", "n1", 0))
-      .then(receiveAppend("n1", { term: 1, from: "n2", to: "n1", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 2, incarnation: -1 }))
+      .then(receiveAppend("n1", { term: 1, from: "n2", to: "n1", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 2, incarnation: -1, whole: true }))
       .then(sync("n1"))
       .then(ack("n1"))
       .then(receiveAck("n2", { term: 1, from: "n1", to: "n2", index: 2, stamp: 2, incarnation: 10, empty: true }))
       .then(sync("n2"))
       .then(pass)
       .then(sendAppend("n2", "n3", 0))
-      .then(receiveAppend("n3", { term: 1, from: "n2", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, B1], commit: 0, stamp: 3, incarnation: -1 }))
+      .then(receiveAppend("n3", { term: 1, from: "n2", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, B1], commit: 0, stamp: 3, incarnation: -1, whole: true }))
       .then(sync("n3"))
       .then(ack("n3"))
       .then(receiveAck("n2", { term: 1, from: "n3", to: "n2", index: 3, stamp: 3, incarnation: 10, empty: false }))
       .then(sendAppend("n2", "n1", 2))
-      .then(receiveAppend("n1", { term: 1, from: "n2", to: "n1", prev: 2, prevTerm: 1, entries: [B1], commit: 0, stamp: 3, incarnation: 10 }))
+      .then(receiveAppend("n1", { term: 1, from: "n2", to: "n1", prev: 2, prevTerm: 1, entries: [B1], commit: 0, stamp: 3, incarnation: 10, whole: true }))
       .then(sync("n1"))
       .expect(replicas.get("n1").recall == Whole and safety)
       .then(propose("n2", "a"))
       .then(sync("n2"))
       .then(sendAppend("n2", "n3", 3))
-      .then(receiveAppend("n3", { term: 1, from: "n2", to: "n3", prev: 3, prevTerm: 1, entries: [A1], commit: 0, stamp: 3, incarnation: 10 }))
+      .then(receiveAppend("n3", { term: 1, from: "n2", to: "n3", prev: 3, prevTerm: 1, entries: [A1], commit: 0, stamp: 3, incarnation: 10, whole: true }))
       .then(sync("n3"))
       .then(ack("n3"))
       .then(receiveAck("n2", { term: 1, from: "n3", to: "n2", index: 4, stamp: 3, incarnation: 10, empty: false }))
@@ -2788,18 +2816,18 @@ module n3 {
       .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(), incarnation: 0 }))
       .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, damaged: false, asked: 0 }))
       .then(sendAppend("n1", "n3", 0))
-      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n3"))
       .then(propose("n1", "a"))
       .then(sync("n1"))
       .then(sendAppend("n1", "n2", 0))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n2"))
       .then(ack("n2"))
       .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
       .then(advanceCommit("n1", 3))
       .then(damage("n2", 0))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .expect(replicas.get("n2").recall == Damaged and replicas.get("n2").disk == [] and replicas.get("n2").log.length() == 3)
       .then(crash("n1"))
       .then(pass)
@@ -2844,7 +2872,7 @@ module n3 {
   run n2LeadsEmpty =
     electAndCommitTest
       .then(sendAppend("n1", "n3", 0))
-      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n3"))
       .then(wipe("n2", 3))
       .then(crash("n1"))
@@ -2876,10 +2904,10 @@ module n3 {
   run anEmptyLeaderHoldsNoLeaseTest =
     n2LeadsEmpty
       .then(sendAppend("n2", "n1", 3))
-      .then(receiveAppend("n1", { term: 2, from: "n2", to: "n1", prev: 3, prevTerm: 1, entries: [{ term: 2, payload: Blank }], commit: 0, stamp: 2, incarnation: -1 }))
+      .then(receiveAppend("n1", { term: 2, from: "n2", to: "n1", prev: 3, prevTerm: 1, entries: [{ term: 2, payload: Blank }], commit: 0, stamp: 2, incarnation: -1, whole: true }))
       .then(sync("n1"))
       .then(sendAppend("n2", "n3", 3))
-      .then(receiveAppend("n3", { term: 2, from: "n2", to: "n3", prev: 3, prevTerm: 1, entries: [{ term: 2, payload: Blank }], commit: 0, stamp: 2, incarnation: -1 }))
+      .then(receiveAppend("n3", { term: 2, from: "n2", to: "n3", prev: 3, prevTerm: 1, entries: [{ term: 2, payload: Blank }], commit: 0, stamp: 2, incarnation: -1, whole: true }))
       .then(sync("n3"))
       .then(receiveAck("n2", { term: 2, from: "n1", to: "n2", index: 4, stamp: 2, incarnation: 0, empty: false }))
       .then(receiveAck("n2", { term: 2, from: "n3", to: "n2", index: 4, stamp: 2, incarnation: 0, empty: false }))
@@ -2897,7 +2925,7 @@ module n3 {
     electN1
       .then(sync("n1"))
       .then(sendAppend("n1", "n2", 0))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n2"))
       .then(propose("n1", "a"))
       .then(sync("n1"))
@@ -2921,7 +2949,7 @@ module n3 {
       .then(receiveVote("n1", { term: 3, from: "n3", to: "n1", verdict: Granted, damaged: false, asked: 0 }))
       .then(sync("n1"))
       .then(sendAppend("n1", "n3", 0))
-      .then(receiveAppend("n3", { term: 3, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, A1, B3], commit: 0, stamp: 3, incarnation: -1 }))
+      .then(receiveAppend("n3", { term: 3, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, A1, B3], commit: 0, stamp: 3, incarnation: -1, whole: true }))
       .then(sync("n3"))
       .then(ack("n3"))
       .then(receiveAck("n1", { term: 3, from: "n3", to: "n1", index: 4, stamp: 3, incarnation: 0, empty: false }))
@@ -2937,7 +2965,7 @@ module n3 {
     aLogOfAnEarlierTerm
       .then(sync("n2"))
       .then(sendAppend("n1", "n2", 2))
-      .then(receiveAppend("n2", { term: 3, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1, B3], commit: 4, stamp: 3, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 3, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1, B3], commit: 4, stamp: 3, incarnation: -1, whole: true }))
       .then(crashApplied("n2", 3))
       .expect(replicas.get("n2").disk == [F, B1, A1] and replicas.get("n2").ended == { term: 2, index: 3 })
       .expect(not(eligible("n2", replicas.get("n2"))) and safety)
@@ -2951,13 +2979,27 @@ module n3 {
       .expect(replicas.get("n2").log == [F, B1, A1] and replicas.get("n2").ended == { term: 2, index: 3 })
       .expect(not(eligible("n2", replicas.get("n2"))) and safety)
 
+  /// n2's log ends in term 2. The leader of term 3 sends the entry of term 1
+  /// that takes its place, and nothing of its own yet: n2 does not take it, as
+  /// its log would end in term 1.
+  run aPieceCutsNoLogTest =
+    aSnapshotOfAnEarlierTerm
+      .then(receiveAppend("n2", { term: 3, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1], commit: 4, stamp: 3, incarnation: -1, whole: false }))
+      .fail()
+
+  /// With the entry of term 3 after it, it does.
+  run anEntryOfTheLeadersTermCutsTheLogTest =
+    aSnapshotOfAnEarlierTerm
+      .then(receiveAppend("n2", { term: 3, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1, B3], commit: 4, stamp: 3, incarnation: -1, whole: true }))
+      .expect(replicas.get("n2").log == [F, B1, A1, B3] and safety)
+
   /// The disk of n1 loses its term, and a late append of the leader of
   /// term 2 is not to put another entry in the place of the committed one.
   run aLateAppendCutsNothingCommittedTest =
     aSnapshotOfAnEarlierTerm
       .then(wipe("n1", 3))
       .expect(safety and replicas.get("n1").commit == 3)
-      .then(receiveAppend("n1", { term: 2, from: "n2", to: "n1", prev: 2, prevTerm: 1, entries: [B2], commit: 0, stamp: 3, incarnation: -1 }))
+      .then(receiveAppend("n1", { term: 2, from: "n2", to: "n1", prev: 2, prevTerm: 1, entries: [B2], commit: 0, stamp: 3, incarnation: -1, whole: true }))
       .fail()
 }
 
@@ -3029,7 +3071,7 @@ module m4 {
   run blankCommitted =
     n1Leads
       .then(sendAppend("n1", "n2", 0))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n2"))
       .then(ack("n2"))
       .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0, incarnation: 0, empty: false }))
@@ -3044,12 +3086,12 @@ module m4 {
   run jointHeldByNew =
     joined
       .then(sendAppend("n1", "n4", 0))
-      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 0, prevTerm: 0, entries: [F, B1, J1], commit: 2, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 0, prevTerm: 0, entries: [F, B1, J1], commit: 2, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n4"))
       .then(ack("n4"))
       .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
       .then(sendAppend("n1", "n2", 2))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [J1], commit: 2, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [J1], commit: 2, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n2"))
       .then(ack("n2"))
       .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
@@ -3069,7 +3111,7 @@ module m4 {
   run aChangeWaitsForACommitInTheLeadersTermTest =
     blankCommitted
       .then(sendAppend("n1", "n2", 2))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [], commit: 2, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [], commit: 2, stamp: 0, incarnation: -1, whole: true }))
       .then(pass)
       .then(pass)
       .then(timeout("n2"))
@@ -3157,9 +3199,9 @@ module m4 {
       .then(advanceCommit("n1", 3))
       .then(leave("n1"))
       .then(sendAppend("n1", "n2", 3))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [N1], commit: 3, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [N1], commit: 3, stamp: 0, incarnation: -1, whole: true }))
       .then(sendAppend("n1", "n4", 3))
-      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 3, prevTerm: 1, entries: [N1], commit: 3, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 3, prevTerm: 1, entries: [N1], commit: 3, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n2"))
       .then(sync("n4"))
       .then(ack("n2"))
@@ -3200,12 +3242,12 @@ module m4 {
       .then(change("n1", Two, Set()))
       .then(sync("n1"))
       .then(sendAppend("n1", "n3", 0))
-      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, J2], commit: 2, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, J2], commit: 2, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n3"))
       .then(ack("n3"))
       .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
       .then(sendAppend("n1", "n4", 0))
-      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 0, prevTerm: 0, entries: [F, B1, J2], commit: 2, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 0, prevTerm: 0, entries: [F, B1, J2], commit: 2, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n4"))
       .then(ack("n4"))
       .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
@@ -3218,7 +3260,7 @@ module m4 {
     leftToTwo
       .then(sync("n1"))
       .then(sendAppend("n1", "n4", 3))
-      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 3, prevTerm: 1, entries: [N2], commit: 3, stamp: 0, incarnation: 0 }))
+      .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 3, prevTerm: 1, entries: [N2], commit: 3, stamp: 0, incarnation: 0, whole: true }))
       .then(sync("n4"))
       .then(ack("n4"))
       .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 4, stamp: 0, incarnation: 0, empty: false }))
@@ -3304,7 +3346,7 @@ module m4 {
   /// than it did, and does not stand on its own vote.
   run aReplicaThatDroppedItsLogDoesNotStandOnLessTest =
     n3Dropped
-      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1], commit: 2, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1], commit: 2, stamp: 0, incarnation: -1, whole: true }))
       .then(pass)
       .then(pass)
       .then(timeout("n3"))
@@ -3327,8 +3369,8 @@ module m4 {
   /// n1 takes n3 back, as a learner.
   pure val Again: Entry = { term: 1, payload: Change({ old: Two, new: Two, learners: Set("n3") }) }
   /// n1's whole log then, for n3.
-  pure val Entire: { term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int, stamp: int, incarnation: int } =
-    { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, J2, N2, Again], commit: 4, stamp: 0, incarnation: -1 }
+  pure val Entire: { term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int, stamp: int, incarnation: int, whole: bool } =
+    { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, J2, N2, Again], commit: 4, stamp: 0, incarnation: -1, whole: true }
 
   /// n3 never heard that it was left out, and what brings it back reaches
   /// it: it drops its log, which its old snapshot goes with. The same change
@@ -3417,14 +3459,14 @@ module n2 {
       .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, damaged: true, asked: 0 }))
       .expect(replicas.get("n1").role == Leader and safety)
       .then(sendAppend("n1", "n2", 0))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [First, { term: 1, payload: Blank }], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [First, { term: 1, payload: Blank }], commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n2"))
       .then(ack("n2"))
       .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0, incarnation: 10, empty: true }))
       .then(sync("n1"))
       .then(sendAppend("n1", "n2", 2))
-      .expect(messages.contains(Append({ term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 1, payload: Blank }], commit: 0, stamp: 0, incarnation: 10 })))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 1, payload: Blank }], commit: 0, stamp: 0, incarnation: 10 }))
+      .expect(messages.contains(Append({ term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 1, payload: Blank }], commit: 0, stamp: 0, incarnation: 10, whole: true })))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 1, payload: Blank }], commit: 0, stamp: 0, incarnation: 10, whole: true }))
       .then(sync("n2"))
       .expect(replicas.get("n2").recall == Whole and safety)
 
@@ -3492,13 +3534,13 @@ module n4 {
       .then(receiveVote("n4", { term: 1, from: "n1", to: "n4", verdict: Granted, damaged: false, asked: 0 }))
       .then(receiveVote("n4", { term: 1, from: "n2", to: "n4", verdict: Granted, damaged: false, asked: 0 }))
       .then(sendAppend("n4", "n1", 0))
-      .then(receiveAppend("n1", { term: 1, from: "n4", to: "n1", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n1", { term: 1, from: "n4", to: "n1", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n1"))
       .then(sendAppend("n4", "n2", 0))
-      .then(receiveAppend("n2", { term: 1, from: "n4", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n4", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n2"))
       .then(sendAppend("n4", "n3", 0))
-      .then(receiveAppend("n3", { term: 1, from: "n4", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n3", { term: 1, from: "n4", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n3"))
       .then(pass)
       .then(pass)
@@ -3512,12 +3554,12 @@ module n4 {
       .then(propose("n4", "x"))
       .then(sync("n4"))
       .then(sendAppend("n4", "n1", 2))
-      .then(receiveAppend("n1", { term: 1, from: "n4", to: "n1", prev: 2, prevTerm: 1, entries: [X1], commit: 0, stamp: 2, incarnation: -1 }))
+      .then(receiveAppend("n1", { term: 1, from: "n4", to: "n1", prev: 2, prevTerm: 1, entries: [X1], commit: 0, stamp: 2, incarnation: -1, whole: true }))
       .then(sync("n1"))
       .then(ack("n1"))
       .then(receiveAck("n4", { term: 1, from: "n1", to: "n4", index: 3, stamp: 2, incarnation: 0, empty: false }))
       .then(sendAppend("n4", "n2", 2))
-      .then(receiveAppend("n2", { term: 1, from: "n4", to: "n2", prev: 2, prevTerm: 1, entries: [X1], commit: 0, stamp: 2, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n4", to: "n2", prev: 2, prevTerm: 1, entries: [X1], commit: 0, stamp: 2, incarnation: -1, whole: true }))
       .then(sync("n2"))
       .then(ack("n2"))
       .then(receiveAck("n4", { term: 1, from: "n2", to: "n4", index: 3, stamp: 2, incarnation: 0, empty: false }))
@@ -3533,12 +3575,12 @@ module n4 {
       .then(receivePreVote("n3", { term: 3, from: "n2", lastTerm: 1, lastIndex: 3, founding: false, incarnation: 0 }))
       .then(receivePreVoted("n2", { term: 3, from: "n3", to: "n2", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
       .then(sendAppend("n4", "n1", 0))
-      .then(receiveAppend("n1", { term: 1, from: "n4", to: "n1", prev: 0, prevTerm: 0, entries: [F, B1, X1], commit: 3, stamp: 4, incarnation: 0 }))
+      .then(receiveAppend("n1", { term: 1, from: "n4", to: "n1", prev: 0, prevTerm: 0, entries: [F, B1, X1], commit: 3, stamp: 4, incarnation: 0, whole: true }))
       .then(sync("n1"))
       .then(ack("n1"))
       .then(receiveAck("n4", { term: 1, from: "n1", to: "n4", index: 3, stamp: 4, incarnation: 2, empty: false }))
       .then(sendAppend("n4", "n1", 3))
-      .then(receiveAppend("n1", { term: 1, from: "n4", to: "n1", prev: 3, prevTerm: 1, entries: [], commit: 3, stamp: 4, incarnation: 2 }))
+      .then(receiveAppend("n1", { term: 1, from: "n4", to: "n1", prev: 3, prevTerm: 1, entries: [], commit: 3, stamp: 4, incarnation: 2, whole: true }))
       .then(handOver("n4", "n1"))
       .then(receiveHandover("n1", { term: 1, from: "n4", to: "n1" }))
       .then(receiveVoteRequest("n4", { term: 2, from: "n1", lastTerm: 1, lastIndex: 3, revive: false, handed: true, met: Set(), incarnation: 2 }))
@@ -3555,29 +3597,29 @@ module n4 {
       .then(wipe("n3", 0))
       .then(sync("n1"))
       .then(sendAppend("n1", "n3", 0))
-      .then(receiveAppend("n3", { term: 2, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, X1, B2], commit: 3, stamp: 4, incarnation: -1 }))
+      .then(receiveAppend("n3", { term: 2, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, X1, B2], commit: 3, stamp: 4, incarnation: -1, whole: true }))
       .then(sync("n3"))
       .then(ack("n3"))
       .then(receiveAck("n1", { term: 2, from: "n3", to: "n1", index: 4, stamp: 4, incarnation: 10, empty: true }))
       .then(sync("n1"))
       .then(pass)
       .then(sendAppend("n1", "n4", 0))
-      .then(receiveAppend("n4", { term: 2, from: "n1", to: "n4", prev: 0, prevTerm: 0, entries: [F, B1, X1, B2, B2], commit: 3, stamp: 5, incarnation: -1 }))
+      .then(receiveAppend("n4", { term: 2, from: "n1", to: "n4", prev: 0, prevTerm: 0, entries: [F, B1, X1, B2, B2], commit: 3, stamp: 5, incarnation: -1, whole: true }))
       .then(sync("n4"))
       .then(ack("n4"))
       .then(receiveAck("n1", { term: 2, from: "n4", to: "n1", index: 5, stamp: 5, incarnation: 2, empty: false }))
       .then(sendAppend("n1", "n4", 5))
-      .then(receiveAppend("n4", { term: 2, from: "n1", to: "n4", prev: 5, prevTerm: 2, entries: [], commit: 3, stamp: 5, incarnation: 2 }))
+      .then(receiveAppend("n4", { term: 2, from: "n1", to: "n4", prev: 5, prevTerm: 2, entries: [], commit: 3, stamp: 5, incarnation: 2, whole: true }))
       .then(propose("n1", "y"))
       .then(sync("n1"))
       .then(sendAppend("n1", "n3", 4))
-      .then(receiveAppend("n3", { term: 2, from: "n1", to: "n3", prev: 4, prevTerm: 2, entries: [B2, Y2], commit: 3, stamp: 5, incarnation: 10 }))
+      .then(receiveAppend("n3", { term: 2, from: "n1", to: "n3", prev: 4, prevTerm: 2, entries: [B2, Y2], commit: 3, stamp: 5, incarnation: 10, whole: true }))
       .then(sync("n3"))
       .expect(replicas.get("n3").recall == Whole and replicas.get("n4").recall == Whole)
       .then(ack("n3"))
       .then(receiveAck("n1", { term: 2, from: "n3", to: "n1", index: 6, stamp: 5, incarnation: 10, empty: false }))
       .then(sendAppend("n1", "n4", 5))
-      .then(receiveAppend("n4", { term: 2, from: "n1", to: "n4", prev: 5, prevTerm: 2, entries: [Y2], commit: 3, stamp: 5, incarnation: 2 }))
+      .then(receiveAppend("n4", { term: 2, from: "n1", to: "n4", prev: 5, prevTerm: 2, entries: [Y2], commit: 3, stamp: 5, incarnation: 2, whole: true }))
       .then(sync("n4"))
       .then(ack("n4"))
       .then(receiveAck("n1", { term: 2, from: "n4", to: "n1", index: 6, stamp: 5, incarnation: 2, empty: false }))
@@ -3658,7 +3700,7 @@ module n5 {
       .then(receiveVote("n1", { term: 1, from: "n3", to: "n1", verdict: Granted, damaged: false, asked: 0 }))
       .then(sync("n1"))
       .then(sendAppend("n1", "n2", 0))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: Blanked, commit: 0, stamp: 0, incarnation: -1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: Blanked, commit: 0, stamp: 0, incarnation: -1, whole: true }))
       .then(sync("n2"))
 
   /// n2 stands in term 2, and n3 votes for it, then loses its disk.
@@ -3681,7 +3723,7 @@ module n5 {
   run aLostVoteIsNotForgottenOverAnAnswerTest =
     lostVote
       .then(sendAppend("n1", "n3", 0))
-      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: Blanked, commit: 0, stamp: 2, incarnation: -1 }))
+      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: Blanked, commit: 0, stamp: 2, incarnation: -1, whole: true }))
       .then(sync("n3"))
       .then(ack("n3"))
       .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 2, stamp: 2, incarnation: 10, empty: true }))
@@ -3690,11 +3732,11 @@ module n5 {
       .then(receiveAck("n1", { term: 1, from: "n5", to: "n1", index: 2, stamp: 3, incarnation: 0, empty: false }))
       .then(sync("n1"))
       .then(sendAppend("n1", "n3", 2))
-      .expect(messages.contains(Append({ term: 1, from: "n1", to: "n3", prev: 2, prevTerm: 1, entries: [B1], commit: 0, stamp: 3, incarnation: -1 })))
+      .expect(messages.contains(Append({ term: 1, from: "n1", to: "n3", prev: 2, prevTerm: 1, entries: [B1], commit: 0, stamp: 3, incarnation: -1, whole: true })))
       .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 3, stamp: 3, incarnation: 0, empty: false }))
       .then(sendAppend("n1", "n3", 2))
       .expect(not(messages.exists(m => match m { | Append(a) => a.incarnation == 10 | _ => false })))
       .then(receiveAck("n1", { term: 1, from: "n5", to: "n1", index: 3, stamp: 3, incarnation: 0, empty: false }))
       .then(sendAppend("n1", "n3", 2))
-      .expect(messages.contains(Append({ term: 1, from: "n1", to: "n3", prev: 2, prevTerm: 1, entries: [B1], commit: 0, stamp: 3, incarnation: 10 })))
+      .expect(messages.contains(Append({ term: 1, from: "n1", to: "n3", prev: 2, prevTerm: 1, entries: [B1], commit: 0, stamp: 3, incarnation: 10, whole: true })))
 }

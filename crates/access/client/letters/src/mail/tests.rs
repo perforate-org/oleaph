@@ -51,7 +51,7 @@ fn secret(seed: u8) -> NodeSecret {
 }
 
 fn peer(seed: u8) -> Peer {
-    let key = secret(seed).public_key(KeyPurpose::Transport);
+    let key = secret(seed).transport_key();
     Peer::new("127.0.0.1:1".parse().unwrap(), key)
 }
 
@@ -61,7 +61,7 @@ impl Carrier for Between {
         let letters: Vec<_> = bag.deliveries().collect();
         self.bags.lock().push(letters.len());
         let carried = letters.into_iter().map(|letter| {
-            let to = (2..6).find(|seed| Principal::of(peer(*seed).key()) == *letter.to());
+            let to = (2..6).find(|seed| Principal::of(peer(*seed).key().key()) == *letter.to());
             let carried = to.map_or(Carried::Unknown, |to| {
                 let desk = Desk::new(&secret(to));
                 (self.passes)(&desk, &desk.open(&letter.letter(), NOW).unwrap())

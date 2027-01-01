@@ -39,10 +39,12 @@ fn pull_request(reference: &str) -> Option<Trigger> {
 /// `pull_request_target`, `issue_comment` and `workflow_run` start a job on
 /// the default branch that others had a hand in, and the token does not say
 /// so but by the event's name: they are refused, as is every event not known.
+/// A `schedule` runs the default branch as it stands, by the file that lies
+/// there: nobody has a hand in that who may not push to it.
 pub(super) fn job(claims: &[u8]) -> Result<Job, Untold> {
     let claims: Claims = told(claims).ok_or(Untold::Unclear)?;
     let trigger = match claims.event_name.as_str() {
-        "push" | "workflow_dispatch" | "release" => pushed(&claims.reference),
+        "push" | "workflow_dispatch" | "release" | "schedule" => pushed(&claims.reference),
         "pull_request" => pull_request(&claims.reference),
         _ => return Err(Untold::Event),
     };

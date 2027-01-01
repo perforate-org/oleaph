@@ -126,7 +126,7 @@ mod tests {
             Some(_) => Strangers::Guests,
             None => Strangers::TurnedAway,
         };
-        let client = secret(CLIENT).public_key(KeyPurpose::Transport);
+        let client = secret(CLIENT).transport_key();
         let known = (vec![client], strangers);
         let roster = Roster::new(BTreeMap::new(), store.inbox().memberships(), None, known);
         Letterbox::new(
@@ -164,7 +164,7 @@ mod tests {
         let mail = Mail::new(&secret(seed), &signer, (carrier, Wall::default()))?;
         let node = Peer::new(
             ([127, 0, 0, 1], 1).into(),
-            secret(NODE).public_key(KeyPurpose::Transport),
+            secret(NODE).transport_key(),
         );
         mail.reach(NodeId::new(1), &node, request).await
     }
