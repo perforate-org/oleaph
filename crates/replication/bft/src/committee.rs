@@ -1194,6 +1194,17 @@ mod tests {
     }
 
     #[test]
+    fn every_member_has_a_seat_with_the_key_it_votes_with() {
+        let committee = fixture::committee();
+        let seated: Vec<_> = committee.seats().collect();
+        let nodes: Vec<_> = seated.iter().map(|(node, _)| *node).collect();
+        assert_eq!(nodes, [1, 2, 3, 4].map(NodeId::new));
+        for (node, key) in seated {
+            assert_eq!(committee.key(node), Some(key.key()));
+        }
+    }
+
+    #[test]
     fn a_change_names_where_every_member_is_and_no_one_else() {
         let committee = fixture::committee();
         let change = |members: &[u64]| {
