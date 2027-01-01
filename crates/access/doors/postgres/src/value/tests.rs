@@ -274,6 +274,18 @@ fn a_vector_is_counted_from_nothing() {
 }
 
 #[test]
+fn a_vector_lies_as_in_pgvector() {
+    let (kind, value) = (
+        Kind::One(Scalar::Vector),
+        Value::Vector("[1,-2]".parse().unwrap()),
+    );
+    let mut bytes = Vec::new();
+    assert!(write(kind, Format::Binary, (&value, 0), None, &mut bytes).is_ok());
+    assert_eq!(bytes, [0, 2, 0, 0, 0x3f, 0x80, 0, 0, 0xc0, 0, 0, 0]);
+    assert_eq!(read((kind, None), Format::Binary, &bytes, None), Ok(value));
+}
+
+#[test]
 fn an_address_lies_as_in_postgresql() {
     let long = [&[3, 128, 0, 16][..], &[0; 15], &[1]].concat();
     for (scalar, spelt, wanted) in [

@@ -419,6 +419,8 @@ mod tests {
                 1,
             ),
             ("ZONED TIME(2)", "time(2) with time zone", "timetz", 2),
+            ("VECTOR(3)", "vector(3)", "vector", 3),
+            ("VECTOR", "vector", "vector", -1),
             ("TIMESTAMP", "timestamp without time zone", "timestamp", -1),
         ] {
             let kind = of(declared);

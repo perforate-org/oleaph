@@ -16,6 +16,11 @@ use crate::plan::expr::{Expr, Function, is_down, reads_outside};
 use crate::plan::looking::{Closest, Labeled};
 use crate::plan::{Around, Leading, Listed, Slot, Step};
 
+/// How many more an index is asked for than are wanted. Of two vertices that are about as
+/// far it may tell of either first, so that it is asked again where the last that it told
+/// of is about as far as the last that is wanted: seldom, if some are between them.
+const SPARE: usize = 8;
+
 /// Vertices that an index has in the order of a sort by how far their vectors are from
 /// something.
 pub(super) struct Near {
@@ -140,7 +145,7 @@ impl Near {
             if let Step::Scan(vertex, Listed::With(label)) = step
                 && let Some(far) = far(catalog, &key, (*vertex, *label))
             {
-                let first = u32::try_from(most).unwrap_or(u32::MAX);
+                let first = u32::try_from(most.saturating_add(SPARE)).unwrap_or(u32::MAX);
                 let closest = closest((before, at), &apart, (*vertex, far), (first, rest))?;
                 return Some(Self {
                     at,

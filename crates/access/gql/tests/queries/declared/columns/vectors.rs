@@ -53,81 +53,120 @@ fn told(asked: &Asked, text: &str) -> String {
     listed(&asked.sql(text)).join(" ; ")
 }
 
+/// What the nearest rows are asked for by, and whether an index finds them.
+const NEAREST: [(&str, bool); 23] = [
+    (
+        "SELECT id FROM item ORDER BY v {} '[1,1]', id LIMIT 2",
+        true,
+    ),
+    (
+        "SELECT id FROM item ORDER BY '[1,1]' {} v, id LIMIT 1",
+        true,
+    ),
+    (
+        "SELECT id FROM item ORDER BY v {} '[1,1]', id LIMIT 7",
+        true,
+    ),
+    (
+        "SELECT id, v {} '[2,1]' AS far FROM item ORDER BY far, id LIMIT 3",
+        true,
+    ),
+    (
+        "SELECT id FROM item ORDER BY v {} '[1,1]', id LIMIT 2 OFFSET 3",
+        true,
+    ),
+    (
+        "SELECT id FROM item WHERE owner = 2 ORDER BY v {} '[1,1]', id LIMIT 2",
+        true,
+    ),
+    (
+        "SELECT id FROM item WHERE no = 8 ORDER BY v {} '[1,1]', id LIMIT 2",
+        true,
+    ),
+    (
+        "SELECT i.id, o.name FROM item i JOIN owner o ON o.id = i.owner \
+                 ORDER BY i.v {} '[1,1]', i.id LIMIT 3",
+        true,
+    ),
+    (
+        "SELECT id FROM item WHERE id <> 1 \
+                 ORDER BY v {} (SELECT v FROM item WHERE id = 1), id LIMIT 2",
+        true,
+    ),
+    (
+        "WITH q AS (SELECT '[1,1]'::vector AS e) \
+                 SELECT i.id FROM item i, q ORDER BY i.v {} q.e, i.id LIMIT 2",
+        true,
+    ),
+    // Which of several owners is meant is known of no row of the items.
+    (
+        "SELECT i.id FROM item i, owner o WHERE o.id < 3 \
+                 ORDER BY i.v {} o.likes, i.id, o.id LIMIT 3",
+        false,
+    ),
+    (
+        "SELECT o.id, n.id FROM owner o, LATERAL (SELECT i.id FROM item i \
+                 ORDER BY i.v {} o.likes, i.id LIMIT 2) n ORDER BY o.id, n.id",
+        true,
+    ),
+    // What it is to be near to is found only once the item is.
+    (
+        "SELECT i.id, o.id FROM item i JOIN owner o ON o.id = i.owner \
+                 ORDER BY i.v {} o.likes, i.id LIMIT 3",
+        false,
+    ),
+    (
+        "SELECT i.id, o.id FROM item i LEFT JOIN owner o ON o.id = i.owner \
+                 ORDER BY i.v {} o.likes, i.id LIMIT 3",
+        false,
+    ),
+    (
+        "SELECT i.id, o.id FROM item i LEFT JOIN owner o ON o.id < 3 \
+                 ORDER BY i.v {} '[1,1]', i.id, o.id LIMIT 3",
+        false,
+    ),
+    (
+        "SELECT i.id, o.likes FROM item i, LATERAL (SELECT likes FROM owner \
+                 WHERE id = i.owner) o ORDER BY i.v {} o.likes, i.id LIMIT 3",
+        false,
+    ),
+    (
+        "WITH q AS (SELECT likes FROM owner WHERE id < 3) \
+                 SELECT i.id FROM item i, q ORDER BY i.v {} q.likes, i.id, q.likes LIMIT 3",
+        false,
+    ),
+    (
+        "SELECT id FROM item i ORDER BY v {} \
+                 (SELECT likes FROM owner o WHERE o.id = i.owner), id LIMIT 3",
+        false,
+    ),
+    (
+        "WITH q AS (SELECT max(id) AS id FROM owner WHERE likes IS NOT NULL) \
+                 SELECT i.id FROM item i, q ORDER BY i.v {} '[1,1]', i.id + q.id LIMIT 2",
+        true,
+    ),
+    // From nothing, each is as far as the others.
+    (
+        "SELECT id FROM item ORDER BY v {} NULL::vector, id LIMIT 2",
+        false,
+    ),
+    // These are not in the order of an index.
+    (
+        "SELECT id FROM item ORDER BY v {} '[1,1]' DESC, id LIMIT 2",
+        false,
+    ),
+    (
+        "SELECT id FROM item ORDER BY v {} '[1,1]' NULLS FIRST, id LIMIT 2",
+        false,
+    ),
+    ("SELECT id FROM item ORDER BY v {} '[1,1]', id", false),
+];
+
 #[test]
 fn the_nearest_rows_are_those_of_a_look_at_all() {
     let [plain, indexed] = [&[], &BY[..]].map(items);
     for (operator, _) in BY {
-        for (query, counted) in [
-            (
-                "SELECT id FROM item ORDER BY v {} '[1,1]', id LIMIT 2",
-                true,
-            ),
-            (
-                "SELECT id FROM item ORDER BY '[1,1]' {} v, id LIMIT 1",
-                true,
-            ),
-            (
-                "SELECT id FROM item ORDER BY v {} '[1,1]', id LIMIT 7",
-                true,
-            ),
-            (
-                "SELECT id, v {} '[2,1]' AS far FROM item ORDER BY far, id LIMIT 3",
-                true,
-            ),
-            (
-                "SELECT id FROM item ORDER BY v {} '[1,1]', id LIMIT 2 OFFSET 3",
-                true,
-            ),
-            (
-                "SELECT id FROM item WHERE owner = 2 ORDER BY v {} '[1,1]', id LIMIT 2",
-                true,
-            ),
-            (
-                "SELECT id FROM item WHERE no = 8 ORDER BY v {} '[1,1]', id LIMIT 2",
-                true,
-            ),
-            (
-                "SELECT i.id, o.name FROM item i JOIN owner o ON o.id = i.owner \
-                 ORDER BY i.v {} '[1,1]', i.id LIMIT 3",
-                true,
-            ),
-            (
-                "SELECT id FROM item WHERE id <> 1 \
-                 ORDER BY v {} (SELECT v FROM item WHERE id = 1), id LIMIT 2",
-                true,
-            ),
-            (
-                "WITH q AS (SELECT '[1,1]'::vector AS e) \
-                 SELECT i.id FROM item i, q ORDER BY i.v {} q.e, i.id LIMIT 2",
-                true,
-            ),
-            // Which of several owners is meant is known of no row of the items.
-            (
-                "SELECT i.id FROM item i, owner o WHERE o.id < 3 \
-                 ORDER BY i.v {} o.likes, i.id, o.id LIMIT 3",
-                false,
-            ),
-            (
-                "SELECT o.id, n.id FROM owner o, LATERAL (SELECT i.id FROM item i \
-                 ORDER BY i.v {} o.likes, i.id LIMIT 2) n ORDER BY o.id, n.id",
-                true,
-            ),
-            // From nothing, each is as far as the others.
-            (
-                "SELECT id FROM item ORDER BY v {} NULL::vector, id LIMIT 2",
-                false,
-            ),
-            // These are not in the order of an index.
-            (
-                "SELECT id FROM item ORDER BY v {} '[1,1]' DESC, id LIMIT 2",
-                false,
-            ),
-            (
-                "SELECT id FROM item ORDER BY v {} '[1,1]' NULLS FIRST, id LIMIT 2",
-                false,
-            ),
-            ("SELECT id FROM item ORDER BY v {} '[1,1]', id", false),
-        ] {
+        for (query, counted) in NEAREST {
             let query = query.replace("{}", operator);
             let before = indexed.held().best();
             assert_eq!(told(&indexed, &query), told(&plain, &query), "{query}");
@@ -167,6 +206,33 @@ Limit
 }
 
 #[test]
+fn an_index_is_asked_once_for_a_few_of_many() {
+    let mut asked = items(&BY);
+    for id in 10..90 {
+        let (owner, no) = if id < 50 { (1, 7) } else { (2, id % 2) };
+        asked.changes(&format!(
+            "INSERT INTO item VALUES ({id}, {owner}, {no}, '[{id},{id}]')"
+        ));
+    }
+    for (query, wanted) in [
+        (
+            "SELECT id FROM item ORDER BY v <-> '[1,1]', id LIMIT 2",
+            "1 ; 3",
+        ),
+        // The index tells of none of another owner.
+        (
+            "SELECT id FROM item WHERE owner = 2 AND no = 1 ORDER BY v <-> '[1,1]', id LIMIT 2",
+            "51 ; 53",
+        ),
+    ] {
+        let before = asked.held().best();
+        assert_eq!(told(&asked, query), wanted, "{query}");
+        // It is read once whole, and once a part at a time.
+        assert_eq!(asked.held().best() - before, 2, "{query}");
+    }
+}
+
+#[test]
 fn what_a_transaction_writes_is_among_the_nearest() {
     let mut asked = items(&BY);
     let query = "SELECT id FROM item ORDER BY v <-> '[1,1]', id LIMIT 2";
@@ -177,9 +243,11 @@ fn what_a_transaction_writes_is_among_the_nearest() {
         query,
         "DELETE FROM item WHERE id = 8",
         query,
+        "DELETE FROM item WHERE id = 3",
+        query,
     ]);
     let told: Vec<_> = told.iter().map(|rows| listed(rows).join(" ; ")).collect();
-    assert_eq!(told, ["8 ; 1", "8 ; 3", "3 ; 6"]);
+    assert_eq!(told, ["8 ; 1", "8 ; 3", "3 ; 6", "6 ; 2"]);
 }
 
 #[test]

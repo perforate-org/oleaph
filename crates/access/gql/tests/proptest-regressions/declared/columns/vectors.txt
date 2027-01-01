@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 2fd99216c20c0953b75a74bfc60cde32762d59ec6e4dde5c3ed14b25394a46fa # shrinks to rows = [("'[0,0]'", 0, 1), ("'[0,0]'", 0, 1)], asks = [("'[0,0]'", 2, 1, None, None)]
+cc 60c1c9dffedc470484603b567faab201e9fb37858080981ff26e4b52f498836b # shrinks to rows = [("'[1,0]'", 0, 0), ("'[1,-1]'", 0, 0), ("'[3,3]'", 0, 2)], asks = [("'[1,0]'", 2, 2, None, None)]

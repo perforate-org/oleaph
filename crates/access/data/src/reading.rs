@@ -16,6 +16,10 @@ pub enum Reading {
     Vector(Shape),
 }
 
+/// How much of how near a vector is rounding may lose, as an index works with numbers of
+/// 24 bits.
+const ROUNDED: f64 = 1e-6;
+
 /// How the vectors of an index are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Shape {
@@ -52,6 +56,20 @@ impl Likeness {
             Self::Cosine => 1.0 - score,
             Self::Dot => -score,
             Self::Euclidean => (score.recip() - 1.0).max(0.0).sqrt(),
+        }
+    }
+
+    /// How far a vector is at least that an index has after one that it gives the
+    /// `score`. An index tells how near a vector is but for what rounding loses, and so
+    /// two that are about as far may come either way.
+    #[must_use]
+    pub fn from_there_on(self, score: f64) -> f64 {
+        match self {
+            Self::Cosine => self.distance(score) - ROUNDED,
+            Self::Dot | Self::Euclidean => {
+                let distance = self.distance(score);
+                ROUNDED.mul_add(-distance.abs(), distance)
+            }
         }
     }
 
@@ -199,6 +217,21 @@ mod tests {
         assert_eq!(apart.fit(vec![0.0, 0.0]), Some(vec![0.0, 0.0]));
         let long = cosine.fit(vec![f32::MAX, f32::MAX]).unwrap();
         assert!((long[0] - 0.5_f32.sqrt()).abs() < 1e-6, "{long:?}");
+    }
+
+    #[test]
+    fn what_comes_later_is_no_nearer_but_for_rounding() {
+        for (likeness, score, least) in [
+            (Likeness::Cosine, 0.25, 0.749_999),
+            (Likeness::Cosine, 1.0, -0.000_001),
+            (Likeness::Dot, 11.0, -11.000_011),
+            (Likeness::Dot, -11.0, 10.999_989),
+            (Likeness::Euclidean, 0.1, 2.999_997),
+            (Likeness::Euclidean, 1.0, 0.0),
+        ] {
+            let told = likeness.from_there_on(score);
+            assert!((told - least).abs() < 1e-9, "{likeness:?}: {told}");
+        }
     }
 
     #[test]

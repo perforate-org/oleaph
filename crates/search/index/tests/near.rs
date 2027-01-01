@@ -134,7 +134,7 @@ fn a_text_is_found_once_by_the_nearest_of_its_passages() {
         (key.as_bytes().to_vec(), Some(document))
     };
     let documents = [
-        told("long", &format!("{asked}\n").repeat(200)),
+        told("long", &format!("{asked}\n").repeat(2_000)),
         told("mixed", &long),
         told("same", asked),
         told("other", "is in the brain"),
