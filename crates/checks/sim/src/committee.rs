@@ -826,7 +826,7 @@ impl Host for Wire {
         Parting::new(|parted| parted.tell(Fate::Kept))
     }
 
-    /// No one listens there to what its apps publish.
+    /// No one listens there to what is said on it.
     fn post(&self, _space: SpaceId, _posted: &oleaph_bft::Posted) {}
 
     fn now(&self) -> Time {

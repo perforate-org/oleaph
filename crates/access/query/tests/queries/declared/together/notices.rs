@@ -12,7 +12,7 @@ use crate::graph::HERE;
 async fn told(queries: &Queries<'_, Cluster>, text: &str) -> Vec<(String, String)> {
     let answer = queries.ask(HERE, Text::sql(text), &BTreeMap::new()).await;
     let answer = answer.unwrap_or_else(|error| panic!("{text}: {error}"));
-    let notices = answer.notices().iter();
+    let notices = answer.notices();
     notices
         .map(|notice| (notice.channel().to_owned(), notice.payload().to_owned()))
         .collect()
@@ -35,7 +35,7 @@ fn an_answer_says_what_others_are_told_of() {
         asked
             .does("INSERT INTO t VALUES (1, 'one'), (2, NULL)")
             .await;
-        let queries = Queries::new(cluster).heeded();
+        let queries = Queries::new(cluster).heeded(1);
         let all = told(&queries, "SELECT pg_notify('a', v) FROM t ORDER BY k").await;
         assert_eq!(all, said(&[("a", "one"), ("a", "")]));
         let added = "INSERT INTO t VALUES (3, 'x') RETURNING pg_notify(v, k::text)";

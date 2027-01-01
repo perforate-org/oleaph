@@ -190,6 +190,18 @@ impl Console {
         self.lines.iter().collect()
     }
 
+    /// Adds the node `id`, which listens at `listen` and has `key`, to the
+    /// cluster, once that has a leader.
+    fn adds(&mut self, id: u64, listen: &str, key: &str) {
+        let add = format!("add {id} {listen} {key}");
+        let mut told = String::new();
+        let is_added = self.rounds_until("send", |console| {
+            told = console.ask(&add, 1);
+            told.starts_with("ok")
+        });
+        assert!(is_added, "{told}");
+    }
+
     /// Waits until the node's next round of `chore` is done, which comes soon
     /// as this waits for it, or hears that no round comes because nothing is
     /// left to do.

@@ -129,8 +129,7 @@ impl Answer {
 
     /// What it has others told once what it changed is so, for whoever asked
     /// to tell them, in this order.
-    #[must_use]
-    pub fn notices(&self) -> &[Notice] {
+    pub fn notices(&self) -> impl Iterator<Item = Notice> + '_ {
         self.after.notices()
     }
 
@@ -344,7 +343,7 @@ mod tests {
         let notice = Notice::new("jobs".to_owned(), "done".to_owned()).unwrap();
         let after = Aftermath::new(numbers(), vec![notice.clone()]);
         let counted = Unplaced(whole.clone()).with(after).whole();
-        assert_eq!(counted.notices(), [notice]);
+        assert!(counted.notices().eq([notice]));
         assert_eq!(counted.recalled(), numbers());
         for answer in [whole, counted, Answer::default(), Answer::counting(7)] {
             let mut bytes = Vec::new();
