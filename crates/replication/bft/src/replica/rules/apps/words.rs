@@ -701,16 +701,20 @@ mod tests {
 
     #[test]
     fn a_word_lasts_no_longer_than_it_may() {
-        let longest = oleaph_storage::SignIns::LONGEST;
-        let long = word(&issuer(), &games(), longest + Duration::from_secs(1));
-        let (mut taking, signing) = given(&long);
-        assert!(refused(&mut taking, &proof(&signing, &[long])).contains("two days"));
         let now = Duration::from_secs(10);
-        let as_long = word(&issuer(), &games(), now + longest);
-        let (mut taking, signing) = given(&as_long);
-        let proof = proof(&signing, &[as_long]).encode().unwrap();
-        let tick = Tick::at(Time::at(at(now)), vec![Order::Carry(proof).encode()]);
-        assert_eq!(taking.apply(&tick, &vouchers()), [Settled::Carried]);
+        let longest = now + oleaph_storage::SignIns::LONGEST;
+        let taken = |until| {
+            let word = word(&issuer(), &games(), until);
+            let (mut games, signing) = given(&word);
+            let proof = proof(&signing, &[word]).encode().unwrap();
+            let tick = Tick::at(Time::at(at(now)), vec![Order::Carry(proof).encode()]);
+            games.apply(&tick, &vouchers()).remove(0)
+        };
+        assert_eq!(taken(longest), Settled::Carried);
+        let Settled::Disallowed(why) = taken(longest + Duration::from_nanos(1)) else {
+            panic!("taken");
+        };
+        assert!(why.to_string().contains("two days"), "{why}");
     }
 
     #[test]
@@ -721,13 +725,14 @@ mod tests {
             carry(&mut games, &proof(&signing, slice::from_ref(&short))),
             Settled::Carried
         );
-        let sooner = Time::at(at(Duration::from_secs(59)));
-        let _none = games.apply(&Tick::at(sooner, Vec::new()), &vouchers());
-        assert!(lets_in(&games, &short), "not yet");
         let kept = games.attested();
-        let later = Time::at(at(Duration::from_secs(61)));
-        let _none = games.apply(&Tick::at(later, Vec::new()), &vouchers());
-        assert!(!lets_in(&games, &short), "forgotten");
+        let mut passes = |seconds| {
+            let later = Time::at(at(Duration::from_secs(seconds)));
+            let _none = games.apply(&Tick::at(later, Vec::new()), &vouchers());
+            lets_in(&games, &short)
+        };
+        assert!(passes(59), "not yet");
+        assert!(!passes(61), "forgotten");
         assert_ne!(games.attested(), kept);
     }
 
