@@ -13,12 +13,20 @@ how often a payment is for nothing.
 The code is `crates/shard/watches/src/holds.rs` and `called` in
 `crates/access/client/src/remote/answering.rs`. The model is [`payments.qnt`](payments.qnt).
 
+The keys of a call may lie on several shards, whose leaders know nothing of each other's holds. Then
+the node that the call came to asks each leader to hold its share, and tells them when to let go.
+That is [`spread.qnt`](spread.qnt), and `crates/access/client/src/across/paying.rs`.
+
 ## What it checks
 
 | Invariant | Meaning |
 | --- | --- |
 | `noneForNothing` | a payment is for nothing only when a hold was lost, a call went on for one that waits, or the app read a key before it paid and wrote it only after |
 | `noneStuck` | no calls wait for each other in a ring |
+| `waitsWithNothing` | one that paid nothing holds nothing while it waits, on any shard |
+| `waitsUnprepared` | no shard keeps a part prepared of a call that waits |
+
+The last two are of `spread.qnt` alone.
 
 | Instance | Shows |
 | --- | --- |
@@ -26,6 +34,9 @@ The code is `crates/shard/watches/src/holds.rs` and `called` in
 | `crossed` | two want the same two keys, the other way about: one goes on |
 | `troubled` | the leader changes, or a hold runs out |
 | `unclaimed` | two write the seat after they paid: one payment is for nothing |
+| `trips` | two book a seat and a room, on a shard each: neither keeps half while it waits |
+| `turned` | two want two keys on two shards, the other way about: the later yields |
+| `shaken` | the leader of a shard changes as two book |
 
 ## What it leaves out
 

@@ -38,6 +38,10 @@ quote = "The app does not run it a second time: the program gets the first reply
 
 [[spec]]
 target = "docs/daemons.md#calling-an-app"
+quote = "The app can [await an answer](apps.md#await-the-answer) of another server here too."
+
+[[spec]]
+target = "docs/daemons.md#calling-an-app"
 quote = "A call that only reads is not kept, and reads again."
 
 [[spec]]

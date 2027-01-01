@@ -15,7 +15,6 @@
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::iter;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,33 +27,32 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Failure, Finished, Hit,
-    Interpreted, KeyValue, KvOp, Metered, Op, Order, Outcome, Quota, Random, Reads, Script,
-    Settling, Shown, Span, Version, Window, WriteBatch,
+    Interpreted, KeyValue, KvOp, Metered, Op, Order, Outcome, Quota, Reads, Script, Settling,
+    Shown, Span, Version, Window, WriteBatch,
 };
 
+use self::across::Spread;
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
-use self::fast::{Finishing, Sent, Settled, proposed};
+use self::fast::{Finishing, Sent, Settled, proposed, refused};
 pub use self::held::{Audited, Seats, Stake};
 pub use self::newest::Page;
 use self::newest::{Lasting, Newest, fitting, unfit, whole};
 use self::outcome::{
-    Promised, answer_to, called, committed, graphed, misrouted, outrun, overlaps, promised, ran,
-    settled, spans, strays,
+    answer_to, called, committed, graphed, misrouted, outrun, overlaps, ran, settled, spans, strays,
 };
 use self::removing::{Heard, Removing};
-pub use self::snapshot::{Moment, Snapshot};
-pub use self::watched::Watched;
+pub use self::snapshot::{Moment, Snapshot, Watched};
+use crate::across::ahead::{self, Came};
 use crate::across::glance::glance;
-use crate::across::resolve::clear;
 use crate::across::telling::caught_up_on;
-use crate::across::{Coordinator, Ending, Transacted, ahead, partition_start};
+use crate::across::{Coordinator, Ending, Transacted, partition_start};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Faced, Indexed, Indexing, Judging, MOST_JUDGED, Procedure,
-    Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, Stopped, is_told,
+    Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, is_told,
 };
 pub use crate::shards::fetching::Fetches;
 use crate::shards::fetching::Fetching;
-use crate::shards::pauses::pauses;
+use crate::shards::pauses::{MOST_PAUSE, pauses};
 use crate::shards::results::{Results, Work};
 use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
@@ -72,10 +70,6 @@ pub enum Next {
     /// Removes it.
     Delete,
 }
-
-/// How often a call across shards is run on results that are kept, before it
-/// works them all out itself: one that another write came before each time.
-const WITH_RESULTS: usize = 2;
 
 /// The client as the issuer of commands that each touch one shard.
 #[derive(Debug)]
@@ -117,7 +111,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     }
 
     /// The same, where `fetches` sends the HTTP requests that a call of an app on
-    /// one crash fault tolerant shard awaits the answers to: it fails at them
+    /// crash fault tolerant shards awaits the answers to: it fails at them
     /// anywhere else.
     #[must_use]
     pub const fn fetching(self, fetches: Option<&'shards dyn Fetches>) -> Self {
@@ -1339,7 +1333,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         if let Some(at) = at {
             return Ok((ran.into_reply(), at));
         }
-        let told = self.recall(space, call).await?;
+        let told = self.spread().recall(space, call).await?;
         let (recalled, then) = told.ok_or(Error::Uncertain)?;
         Ok((recalled.into_reply(), then))
     }
@@ -1363,16 +1357,6 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         // No shard runs it alone, and asking one first would cost a write
         // that comes to nothing.
         let held = self.shards.located(space, &key);
-        if call.app_name().is_some() && held.is_some_and(|held| overlaps(call, &key, &held)) {
-            return Ok((self.run_across(space, call).await?, None));
-        }
-        // One that only reads takes no place in the shard's blocks.
-        if self.shards.assurance(space) != Some(Assurance::Cft)
-            && call.access() == Access::Read
-            && is_told(call)
-        {
-            return Ok((self.query(space, call, reads).await?, None));
-        }
         let fetches = self.fetches.filter(|_| {
             call.app_name().is_some() && self.shards.assurance(space) == Some(Assurance::Cft)
         });
@@ -1384,23 +1368,39 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             Ok(Fetching::new(fetches, (call, chance), self.shards.now()))
         });
         let mut fetching = fetching.transpose()?;
+        if call.app_name().is_some() && held.is_some_and(|held| overlaps(call, &key, &held)) {
+            return Ok((self.spread().run(space, call, fetching).await?, None));
+        }
+        // One that only reads takes no place in the shard's blocks.
+        if self.shards.assurance(space) != Some(Assurance::Cft)
+            && call.access() == Access::Read
+            && is_told(call)
+        {
+            return Ok((self.query(space, call, reads).await?, None));
+        }
         let mut pauses = pauses();
         loop {
             let shard = self.locate(space, &key)?;
             let reply = match &mut fetching {
-                Some(fetching) => self.fetched(shard, fetching).await?,
+                Some(fetching) => match self.fetched(shard, fetching).await {
+                    Err(error) if fetching.outlives(&error, self.shards.now()) => {
+                        self.shards.pause(MOST_PAUSE).await;
+                        continue;
+                    }
+                    ended => ended?,
+                },
                 None => proposed(self.shards, shard, Command::Call(call.clone())).await?,
             };
             let error = match settled(reply, called) {
                 Ok(Ok((ran, at))) => return Ok((ran, Some(at.moment()))),
                 Ok(Err(abort)) if strays(call, &abort) => {
-                    return Ok((self.run_across(space, call).await?, None));
+                    return Ok((self.spread().run(space, call, fetching).await?, None));
                 }
                 Ok(Err(abort)) => self.refused(shard, abort).await?,
                 Err(error) => misrouted(error)?,
             };
             if spans(call, &key, &error) {
-                return Ok((self.run_across(space, call).await?, None));
+                return Ok((self.spread().run(space, call, fetching).await?, None));
             }
             let Some(pause) = pauses.next() else {
                 return Err(error);
@@ -1412,20 +1412,17 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// What the leader of `shard` replies to the call that `fetching` makes, as
     /// often as it stops for the answers to requests, which are sent.
     async fn fetched(self, shard: ShardId, fetching: &mut Fetching<'_>) -> Result<Reply, Error> {
-        loop {
-            let reply = proposed(self.shards, shard, Command::Call(fetching.call())).await?;
-            let sent = match reply {
-                Reply::Stopped(Stopped::Wants(wanted, places)) => {
-                    fetching.send(self.shards, (&wanted, &places)).await
-                }
-                // The leader had it wait for the others before it said so.
-                Reply::Stopped(Stopped::InTheWay) if !fetching.is_over(self.shards.now()) => Ok(()),
-                other @ (Reply::Map { .. } | _) => return Ok(fetching.whole(other)),
+        let ended = loop {
+            let call = Command::Call(fetching.call());
+            let stopped = match proposed(self.shards, shard, call).await? {
+                Reply::Stopped(stopped) => stopped,
+                other @ (Reply::Map { .. } | _) => break other,
             };
-            if let Err(refused) = sent {
-                return Ok(fetching.whole(Reply::Applied(refused)));
+            if let Err(ended) = fetching.resume(self.shards, (shard, stopped)).await {
+                break ended;
             }
-        }
+        };
+        Ok(fetching.whole(ended))
     }
 
     /// Runs `call` of an app, which only reads, on a Byzantine fault
@@ -1469,7 +1466,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             let beyond = matches!(&error, Error::Refused(abort) if strays(call, abort));
             if beyond || spans(call, &key, &error) {
-                return self.run_across(space, call).await;
+                return self.spread().run(space, call, None).await;
             }
             let retried = misrouted(error)?;
             let Some(pause) = pauses.next() else {
@@ -1526,8 +1523,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let coordinator = Coordinator::new(self.shards);
         let asked = (work.call(), Settling::default());
         let here = ahead::Place::Here(Box::new(work.kept().clone()), None);
-        let ran = ahead::run(coordinator, work.space(), asked, here).await;
-        let Ok(Ok((came, Ending::Out(Transacted::Committed(_))))) = ran else {
+        let ran = ahead::run(coordinator, (work.space(), None), asked, here).await;
+        let Ok(Ok(Came::Ended(came, Ending::Out(Transacted::Committed(_))))) = ran else {
             return None;
         };
         let burned = came.burned();
@@ -1535,154 +1532,6 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             return None;
         };
         Some((result.into(), burned))
-    }
-
-    /// Runs `call` of an app, whose keys lie on more than one shard of `space`, as
-    /// [`Direct::run_ahead`] does.
-    ///
-    /// No one shard gives it its place among the others, so here it is
-    /// [told apart](oleaph_storage::Call::told_apart), once for every run.
-    ///
-    /// One that draws random values where its shards trust no coordinator comes to
-    /// nothing at first. It then runs with one that the shard of its first key gives,
-    /// whose members run it too: what this client does not learn of is uncertain.
-    async fn run_across(
-        self,
-        space: SpaceId,
-        call: &oleaph_storage::Call,
-    ) -> Result<Metered, Error> {
-        let told;
-        let call = if call.is_like_another() {
-            let hash = self.shards.next_txn().get().to_le_bytes();
-            told = call.clone().told_apart(hash);
-            &told
-        } else {
-            call
-        };
-        let ran = self.run_ahead(space, call).await;
-        let is_undrawn = matches!(ran, Err(Error::Refused(Abort::Undrawn)));
-        if !is_undrawn || call.draw().is_some() {
-            return ran;
-        }
-        let pledge = match self.pledged(space, call).await? {
-            Promised::Ran(came) => return Ok(came),
-            Promised::Pledged(pledge) => pledge,
-        };
-        let given = call.clone().pledged(&pledge);
-        let went_on = self.run_ahead(space, &given).await;
-        went_on.map_err(|_stopped| Error::Uncertain)
-    }
-
-    /// The random value that the shard of the first key of `call`, of `space`, gives
-    /// it, with the pledge that it runs; or what it came to, if it ran before.
-    async fn pledged(self, space: SpaceId, call: &oleaph_storage::Call) -> Result<Promised, Error> {
-        let asks = call.clone().drawing(Some(Random::Wanted));
-        let mut pauses = pauses();
-        loop {
-            let shard = self.locate(space, &call.home())?;
-            let asked = self.propose(shard, Command::Call(asks.clone()), promised);
-            let error = match asked.await {
-                Ok(Ok(promised)) => return Ok(promised),
-                Ok(Err(abort)) => self.refused(shard, abort).await?,
-                Err(error) => {
-                    let error = misrouted(error)?;
-                    let _shards = self.shards.refresh_of(space).await;
-                    error
-                }
-            };
-            let Some(pause) = pauses.next() else {
-                return Err(error);
-            };
-            self.shards.pause(pause).await;
-        }
-    }
-
-    /// Runs `call` of an app, whose keys lie on more than one shard, ahead in a
-    /// transaction across them, and commits what it wrote: what it
-    /// replied. A transaction that a write to a key it read came before
-    /// runs again, on the new value; and one that another took the number of a
-    /// vertex from, with its vertices elsewhere.
-    async fn run_ahead(
-        self,
-        space: SpaceId,
-        call: &oleaph_storage::Call,
-    ) -> Result<Metered, Error> {
-        let Some(app) = call.app_name() else {
-            return Err(Error::Failed(
-                "the keys the call may touch lie on more than one shard".to_owned(),
-            ));
-        };
-        let barred = self.shards.paused(space, app);
-        if let Some(until) = call.paused(&barred, self.shards.now()) {
-            return Err(Error::Refused(Abort::Paused(until)));
-        }
-        let mut settling = self.shards.settling(None);
-        let mut pauses = pauses();
-        // One whose results change all the while does without in the end.
-        let mut results = iter::repeat_n(self.results, WITH_RESULTS);
-        loop {
-            let coordinator = Coordinator::new(self.shards);
-            let place =
-                ahead::Place::of(self.shards, (space, app, call), results.next().flatten())?;
-            let ran = ahead::run(coordinator, space, (call, settling), place).await;
-            let error = match ran {
-                Ok(Ok((ran, Ending::Out(Transacted::Committed(_))))) => return Ok(ran),
-                Ok(Ok((_, Ending::Out(Transacted::Aborted)))) => Error::Contended,
-                Ok(Ok((_, Ending::Out(Transacted::Rejected)))) => {
-                    return Err(Error::TooLarge);
-                }
-                Ok(Ok((_, Ending::Out(Transacted::Barred(why))))) => {
-                    return Err(Error::Refused(why.into()));
-                }
-                Ok(Ok((_, Ending::Out(Transacted::Unknown)))) => return Err(Error::Uncertain),
-                Ok(Ok((_, Ending::Refused(Abort::Delivered)))) => {
-                    match self.recall(space, call).await? {
-                        Some((recalled, _at)) => return Ok(recalled),
-                        None => Error::Contended,
-                    }
-                }
-                Ok(Ok((_, Ending::Refused(abort)))) => {
-                    settling = self.shards.settling(Some((settling, &abort)));
-                    outrun(abort)?
-                }
-                // What stopped it may be what it did itself, as it was
-                // delivered before.
-                Ok(Err(abort)) => {
-                    let before = self.recall(space, call).await?;
-                    let (recalled, _at) = before.ok_or(Error::Refused(abort))?;
-                    return Ok(recalled);
-                }
-                Err(error) => {
-                    let error = misrouted(error)?;
-                    // The call may be the first to hear that its keys moved.
-                    let _shards = self.shards.refresh_of(space).await;
-                    error
-                }
-            };
-            let Some(pause) = pauses.next() else {
-                return Err(error);
-            };
-            self.shards.pause(pause).await;
-        }
-    }
-
-    /// What `call`, across shards, replied when it was made before, as the
-    /// shard of its first key tells: `None` when it is not one that runs
-    /// once, or that shard tells of no such reply. And what that shard's
-    /// clock shows as it tells.
-    async fn recall(
-        self,
-        space: SpaceId,
-        call: &oleaph_storage::Call,
-    ) -> Result<Option<(Metered, Deadline)>, Error> {
-        if call.cause().is_none() {
-            return Ok(None);
-        }
-        let shard = self.locate(space, &call.home())?;
-        let asked = Command::Call(call.clone());
-        let told = self.propose(shard, asked, called).await;
-        let told = told.ok().and_then(Result::ok);
-        Ok(told.map(|(ran, at)| (ran, at.moment())))
     }
 
     /// Changes `key` of `space` as `change` says given its value: the
@@ -1786,17 +1635,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// first, or a lock is in the way, which is cleared if it can be. The
     /// error to give back if no try is left, or now if none could pass.
     async fn refused(self, shard: ShardId, abort: Abort) -> Result<Error, Error> {
-        match abort {
-            Abort::Conflict { .. } | Abort::Unreadable(_) => Ok(Error::Contended),
-            Abort::Crowded | Abort::Starting | Abort::Undrawn => Ok(Error::Refused(abort)),
-            Abort::Locked { .. } | Abort::Held { .. } => {
-                clear(self.shards, shard, &abort).await;
-                Ok(Error::Refused(abort))
-            }
-            Abort::RolledBack(_) | Abort::Fenced(_) | Abort::Unlisted(_) | _ => {
-                Err(Error::Refused(abort))
-            }
-        }
+        refused(self.shards, shard, abort).await
     }
 
     /// The shard as its leader holds it, and the newest version it
@@ -1896,6 +1735,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self.shards.locate(space, key).ok_or(Error::Unmapped(space))
     }
 
+    /// What runs calls whose keys lie on several shards.
+    const fn spread(self) -> Spread<'shards, S> {
+        Spread::new(self.shards, self.results)
+    }
+
     /// The one shard that holds every one of `keys` of `space`, or
     /// `None` when they lie on several.
     fn one_shard<'key>(
@@ -1954,6 +1798,7 @@ enum Pause {
     First,
 }
 
+mod across;
 mod basis;
 mod fast;
 mod held;
@@ -1964,4 +1809,3 @@ mod removing;
 mod snapshot;
 #[cfg(test)]
 mod tests;
-mod watched;

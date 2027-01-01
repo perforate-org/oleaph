@@ -54,14 +54,14 @@ pub use oleaph_storage::{Hit, MOST_HITS};
 pub use remote::json;
 pub use remote::{
     ASKED_PASSAGES, Answered, Applied, AsOf, Ask, Asking, Call, Changes, Chosen, Chunk, ChunkName,
-    Depth, Faced, Findings, Fit, Fits, Hearing, Heed, Indexed, Indexing, JUDGE_PATIENCE, Judging,
-    Kept, Known, Leaf, Live, Look, MOST_CHUNK, MOST_JUDGED, MOST_LATEST, MOST_LEFT,
-    MOST_PROCEDURES, MOST_RANKED, MailPlace, Mind, ModelDigest, Moved, Moving, NotAChunkName,
-    NotAPart, Noted, Part, Parted, Parting, Piece, Place, Placed, Procedure, Progress, Proof,
-    Publishing, Quality, Query, Ranked, Ranking, Read, Rehearsal, Rehearse, Rehearsed, Reply,
-    Request, Routed, Search, Share, Sharing, Sight, Since, Slice, Sliced, Slicing, Sorted, Sought,
-    Standing, Status, Stopped, Swept, Told, UnknownQuality, Until, Walk, Walked, What, Wording,
-    answer, answer_indexed, unsettled,
+    Depth, Faced, Findings, Fit, Fits, Grasp, Hearing, Heed, Holding, Indexed, Indexing,
+    JUDGE_PATIENCE, Judging, Kept, Known, Leaf, Live, Look, MOST_CHUNK, MOST_JUDGED, MOST_LATEST,
+    MOST_LEFT, MOST_PROCEDURES, MOST_RANKED, MailPlace, Mind, ModelDigest, Moved, Moving,
+    NotAChunkName, NotAPart, Noted, Part, Parted, Parting, Piece, Place, Placed, Procedure,
+    Progress, Proof, Publishing, Quality, Query, Ranked, Ranking, Read, Rehearsal, Rehearse,
+    Rehearsed, Reply, Request, Routed, Search, Share, Sharing, Sight, Since, Slice, Sliced,
+    Slicing, Sorted, Sought, Standing, Status, Stopped, Swept, Told, UnknownQuality, Until, Walk,
+    Walked, What, Wording, answer, answer_indexed, unsettled,
 };
 pub use shards::reach::{Mismatch, Reach, Unheard};
 pub use shards::results::{Drawn, Later, Remains, Results, Work};
@@ -112,8 +112,8 @@ mod fixture {
     /// declares, and replies `ok`; `add` adds its argument to what a key of its area counts, and
     /// `tell` replies that; `draw` writes `1` to each key its arguments name, and replies what it may
     /// draw random values from, or stops where that is nothing; `say` publishes, and replies `ok`;
-    /// and `steps` does what its arguments say: `read k`, `write k`, `pay`, `look`, or `free k`,
-    /// which ends the call unless nobody has `k`.
+    /// and `steps` does what its arguments say: `read k`, `write k`, `pay`, `tip`, `bet`, which pays
+    /// what it draws, `look`, or `free k`, which ends the call unless nobody has `k`.
     struct Shop;
 
     impl Interpret for Shop {
@@ -131,7 +131,7 @@ mod fixture {
             match call.procedure_name() {
                 Some(b"steps") => {
                     let mut steps = call.args().iter();
-                    let ended = steps.find_map(|step| step_of(call, session, step));
+                    let ended = steps.find_map(|step| step_of((call, &body), session, step));
                     return ended.unwrap_or_else(|| Interpreted::Replied(b"done".to_vec()));
                 }
                 Some(b"put" | b"cry") => session.write(
@@ -429,13 +429,21 @@ mod fixture {
     }
 
     /// What one `step` of `call` comes to, if the call ends there.
-    fn step_of(call: &Call, session: &mut Calling<'_, '_>, step: &[u8]) -> Option<Interpreted> {
+    fn step_of(
+        (call, body): (&Call, &Body<'_>),
+        session: &mut Calling<'_, '_>,
+        step: &[u8],
+    ) -> Option<Interpreted> {
         let mut words = step.split(|byte| *byte == b' ');
         let (what, name) = (words.next()?, words.next().unwrap_or_default());
         let key = [b"app/shop/", name].concat();
         let asked = match what {
             b"read" => {
                 let _read = session.value(&key).ok()?;
+                return None;
+            }
+            b"recall" => {
+                let _recalled = session.recall(&key).ok()?;
                 return None;
             }
             b"write" => {
@@ -447,6 +455,8 @@ mod fixture {
                 return taken.map(|_| Interpreted::Replied(b"taken".to_vec()));
             }
             b"pay" => sent(Method::Post),
+            b"tip" => sent(Method::Put),
+            b"bet" => Request::new(Method::Post, &format!("http://s/{:?}", body.chance()), 1),
             _ => sent(Method::Get),
         };
         let mut asking = Asking::new(call.answers().cloned());
