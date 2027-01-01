@@ -622,7 +622,7 @@ impl ShardMachine {
     /// Moves the directory of its pages, which is then where `lies` says.
     fn rename(&self, from: &Path, to: &Path, lies: Lies) -> io::Result<()> {
         let mut inner = self.0.write();
-        disk::rename(from, to)?;
+        disk::move_dir(from, to)?;
         inner.state.moved(from, to);
         inner.lies = lies;
         drop(inner);

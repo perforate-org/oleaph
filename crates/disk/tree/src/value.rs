@@ -3,7 +3,7 @@
 use crate::TreeError;
 use crate::payload::Chain;
 use crate::space::Source;
-use crate::tally::Life;
+use crate::tally::{Life, Standing, Upkeep};
 
 /// The value of a key, read as far as it is asked for: a long one lies in
 /// pages one after another, and its first bytes cost no read of the rest.
@@ -56,7 +56,7 @@ impl<'t> Value<'t> {
 pub struct Change {
     first: usize,
     put: Vec<u8>,
-    life: Life,
+    standing: Standing,
 }
 
 impl Change {
@@ -72,20 +72,29 @@ impl Change {
         Self {
             first,
             put,
-            life: Life::Live,
+            standing: Standing::PLAIN,
         }
     }
 
     /// The same, the entry being `life` with it: it is live unless this
     /// says otherwise.
     #[must_use]
-    pub fn being(self, life: Life) -> Self {
-        Self { life, ..self }
+    pub const fn being(mut self, life: Life) -> Self {
+        self.standing = self.standing.living(life);
+        self
     }
 
-    /// How many bytes go and those in their place, and whether the entry
-    /// is live then.
-    pub(crate) fn into_parts(self) -> ((usize, Vec<u8>), Life) {
-        ((self.first, self.put), self.life)
+    /// The same, the entry being in need of `upkeep` with it: of none unless
+    /// this says otherwise.
+    #[must_use]
+    pub const fn needing(mut self, upkeep: Upkeep) -> Self {
+        self.standing = self.standing.needing(upkeep);
+        self
+    }
+
+    /// How many bytes go and those in their place, and how the entry
+    /// stands then.
+    pub(crate) fn into_parts(self) -> ((usize, Vec<u8>), Standing) {
+        ((self.first, self.put), self.standing)
     }
 }
