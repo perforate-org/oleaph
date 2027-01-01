@@ -51,13 +51,13 @@ use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::sequence::Unsequenced;
 use crate::catalog::{Catalog, Named};
 use crate::plan::access::Reads;
+use crate::plan::access::ranked::ranked;
 use crate::plan::access::seek::seek;
 use crate::plan::access::toward::toward;
 use crate::plan::beside::beside;
 use crate::plan::early::early;
 use crate::plan::expr::{Expr, Function, Labels};
 use crate::plan::lower::tables::Told;
-use crate::plan::ranked::ranked;
 use crate::plan::{
     Along, Aside, Branch, Fixpoint, Hop, Landing, Listed, Plan, Reach, Repeats, Sets, Slot, Step,
     Taken, Unmatched, Unnested,
@@ -96,6 +96,9 @@ pub enum Refused {
     /// It looks in an index for what is nearest to something, which there is not.
     #[error("there is no vector index {0} to search, or it is still being built")]
     Unsearchable(String),
+    /// It looks in an index for what has some words, which there is not.
+    #[error("there is no text index {0} to search, or it is still being built")]
+    Wordless(String),
     /// It says when something is checked that is not there or never waits.
     #[error(transparent)]
     Untimed(Untimed),
@@ -1070,7 +1073,7 @@ mod tests {
 
     use super::{Ending, Lower, Lowered, Purpose, Speech, Terms, each_step, lower};
     use crate::catalog::{Catalog, Named};
-    use crate::plan::ranked::sliced;
+    use crate::plan::access::ranked::sliced;
     use crate::plan::{Asked, Landing, Reach, Slot, Step, Unnested};
 
     #[test]

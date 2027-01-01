@@ -6,11 +6,15 @@ use std::net::IpAddr;
 use leaph_gql::value::network::Network;
 use leaph_gql::value::search::{TsQuery, TsVector};
 use leaph_gql::value::uuid::Uuid;
+use leaph_gql::value::vector::Vector;
 use oleaph_gql::{Value, store};
 
 use super::array::{self, Array};
 use super::{from_json, numeric, to_json};
 use crate::kind::{Extent, Kind, Scalar, declared};
+
+/// What a vector has after the count of its numbers.
+const UNUSED: [u8; 2] = [0; 2];
 
 /// The days from 1970 to 2000, where `PostgreSQL` counts from.
 const EPOCH: i32 = 10_957;
@@ -99,6 +103,13 @@ fn one(scalar: Scalar, value: &Value, out: &mut Vec<u8>) -> Option<()> {
         Value::Uuid(uuid) => put(&uuid.into_bytes()),
         Value::TsVector(vector) => put(&vector.sent()),
         Value::TsQuery(query) => put(&query.sent()),
+        Value::Vector(vector) => {
+            put(&u16::try_from(vector.dimensions()).ok()?.to_be_bytes());
+            put(&UNUSED);
+            for number in vector.numbers() {
+                put(&number.to_be_bytes());
+            }
+        }
         Value::Inet(address) => put(&addressed(address, 0)),
         Value::Cidr(network) => put(&addressed(network, 1)),
         Value::Text(text) => put(text.as_bytes()),
@@ -207,6 +218,7 @@ fn value(scalar: Scalar, bytes: &[u8]) -> Option<Value> {
         }
         Scalar::TsVector => Value::TsVector(TsVector::received(bytes)?),
         Scalar::TsQuery => Value::TsQuery(TsQuery::received(bytes)?),
+        Scalar::Vector => Value::Vector(vector(bytes)?),
         Scalar::Json => from_json(&text()?)?,
         Scalar::Jsonb => match bytes.split_first()? {
             (&JSONB, spelt) => from_json(str::from_utf8(spelt).ok()?)?,
@@ -267,6 +279,17 @@ fn address(bytes: &[u8]) -> Option<Network> {
         _ => return None,
     };
     Network::new(address, *bits)
+}
+
+/// The vector that `bytes` are, as `pgvector` has it: `count u16 | 0 u16 | f32*`.
+fn vector(bytes: &[u8]) -> Option<Vector> {
+    let (count, rest) = bytes.split_first_chunk()?;
+    let (unused, rest) = rest.split_first_chunk()?;
+    let (numbers, cut) = rest.as_chunks();
+    let is_whole = numbers.len() == usize::from(u16::from_be_bytes(*count));
+    let is_it = is_whole && cut.is_empty() && *unused == UNUSED;
+    let numbers = numbers.iter().copied().map(f32::from_be_bytes);
+    is_it.then(|| Vector::new(numbers).ok()).flatten()
 }
 
 /// The integer at the start of `bytes`, and what follows it.

@@ -14,6 +14,8 @@ INSERT (a:Person {name: 'Ada', age: 36})-[:KNOWS {since: CAST('2020-01-01' AS DA
 INSERT (:Team {name: 'Math'});
 MATCH (p:Person), (t:Team) WHERE p.age > 30 INSERT (p)-[:IN]->(t);
 CREATE VECTOR INDEX likes FOR (p:Person) ON (p.likes) OPTIONS {dimensions: 2};
+CREATE TEXT INDEX bio FOR (p:Person) ON (p.bio);
+CREATE VECTOR INDEX bios FOR (p:Person) ON (p.bio);
 ```
 
 ## Patterns
@@ -40,6 +42,8 @@ CREATE VECTOR INDEX likes FOR (p:Person) ON (p.likes) OPTIONS {dimensions: 2};
 | `WALK` and `TRAIL` | yes | `MATCH WALK (a)-[:KNOWS]->{1,3}(b) RETURN b.name` `MATCH TRAIL (a)-[:KNOWS]->{1,3}(b) RETURN b.name` |
 | `SIMPLE` and `ACYCLIC` | yes | `MATCH SIMPLE (a)-[:KNOWS]->{1,3}(b) RETURN b.name` `MATCH ACYCLIC (a)-[:KNOWS]->{1,3}(b) RETURN b.name` |
 | [Shortest paths](../queries.md#shortest-paths) | yes | `MATCH ANY SHORTEST (a)-[:KNOWS]->*(b) RETURN b.name` `MATCH ALL SHORTEST (a)-[:KNOWS]->{1,3}(b) RETURN b.name` `MATCH SHORTEST 2 (a)-[:KNOWS]->*(b) RETURN b.name` `MATCH SHORTEST 2 GROUP (a)-[:KNOWS]->{1,3}(b) RETURN b.name` |
+| [Cheapest paths](../queries.md#cheapest-paths), by what each edge costs | yes | `MATCH ANY CHEAPEST (a)-[k:KNOWS COST k.weight]->+(b) RETURN b.name, SUM(k.weight)` `MATCH ALL CHEAPEST (a)-[k:KNOWS WHERE k.weight > 2 COST k.weight]-{1,3}(b) RETURN b.name` `MATCH ANY CHEAPEST TRAIL (a)-[k:KNOWS COST k.weight]-+(a) RETURN a.name` `MATCH CHEAPEST 2 ACYCLIC (a)-[k:KNOWS COST k.weight]-+(b) RETURN b.name` `MATCH CHEAPEST 2 GROUPS (a)-[k:KNOWS COST k.weight]->+(b) RETURN b.name` |
+| Cheapest paths of several parts | no | `MATCH ANY CHEAPEST (a:Person)-[k:KNOWS COST k.weight]->+(b)-[i:IN COST 1]->(t) RETURN t.name` |
 | `ANY` and `ALL` paths | yes | `MATCH ANY (a)-[:KNOWS]->(b) RETURN b.name` `MATCH ALL PATHS (a)-[:KNOWS]->(b) RETURN b.name` |
 | Conditions of each edge of a repetition | yes | `MATCH (a:Person)-[k:KNOWS WHERE k.weight > 0]->{1,3}(b) RETURN b.name` `MATCH (a:Person)((u)-[:KNOWS]->(v) WHERE u.age < v.age){1,3}(b) RETURN b.name` `MATCH ANY SHORTEST (a:Person)((u)-[:KNOWS]->(v) WHERE u.age < v.age)+(b) RETURN b.name` |
 | Repetitions of several edges | no | `MATCH (a:Person)(()-[:KNOWS]->()-[:KNOWS]->()){1,2}(b) RETURN b.name` |
@@ -164,4 +168,5 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | `START TRANSACTION` and `COMMIT` around one text | yes | `START TRANSACTION READ ONLY MATCH (n) RETURN n COMMIT` |
 | `CREATE VECTOR INDEX` and `DROP VECTOR INDEX` (not in the standard) | yes | `CREATE VECTOR INDEX said FOR (p:Person) ON (p.says) WITH [p.age]` `DROP VECTOR INDEX likes` |
 | `SEARCH` by a vector index (not in the standard) | yes | `MATCH (p:Person) SEARCH p IN (VECTOR INDEX likes FOR [1, 0.5] WHERE p.age < $age LIMIT 10) SCORE AS s RETURN p, s` |
-| `SEARCH` with `TEXT INDEX`, `RERANK` or `EXPAND TO` | no | `MATCH (p:Person) SEARCH p IN (VECTOR INDEX likes FOR [1, 0], TEXT INDEX says FOR 'a' LIMIT 10) SCORE AS s RETURN p, s` |
+| `SEARCH` with `TEXT INDEX` or `RERANK` | yes | `MATCH (p:Person) SEARCH p IN (VECTOR INDEX likes FOR [1, 0.5], TEXT INDEX bio FOR 'chess' WEIGHT 0.3 FUSE BY RANK LIMIT 10) SCORE AS s RETURN p, s` `MATCH (p:Person) SEARCH p IN (VECTOR INDEX likes FOR [1, 0.5] LIMIT 10) RERANK FOR 'chess' ON p.bio SCORE AS s RETURN p, s` |
+| `SEARCH` with `EXPAND TO` | yes | `MATCH (p:Person) SEARCH p IN (VECTOR INDEX likes FOR [1, 0.5] LIMIT 10) EXPAND TO (q:Person) LIMIT 5 SCORE AS s RETURN q, s` |

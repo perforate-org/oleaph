@@ -209,9 +209,9 @@ impl Catalog {
         &self.indexes
     }
 
-    /// Each of them, those that nobody asked for too.
-    pub(crate) fn every_index(&self) -> impl Iterator<Item = &Index> {
-        self.indexes.iter().map(|(_, index)| index)
+    /// Each of them by its number, those that nobody asked for too.
+    pub(crate) fn every_index(&self) -> impl Iterator<Item = (IndexId, &Index)> {
+        self.indexes.iter()
     }
 
     /// The one of this `id`, if there is one.

@@ -20,6 +20,7 @@ leaph-gql-planner.workspace = true
 leaph-sql.workspace = true
 oleaph-codec.workspace = true
 oleaph-data.workspace = true
+oleaph-fuse.workspace = true
 oleaph-graph.workspace = true
 oleaph-paths.workspace = true
 oleaph-shares.workspace = true

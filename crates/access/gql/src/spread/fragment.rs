@@ -133,7 +133,7 @@ impl Owing {
         };
         // One that is looked for from both ends may meet in a vertex that is
         // elsewhere, in the middle of a walk.
-        if hop.reach.walks().is_some_and(Walks::are_shortest) {
+        if hop.reach.walks().is_some_and(Walks::are_from_both_ends) {
             return Self::Unsaid;
         }
         match hop.to {
