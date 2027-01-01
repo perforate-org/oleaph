@@ -43,6 +43,8 @@ pub(crate) enum Method {
     Btree,
     /// The words of texts.
     Words,
+    /// What texts mean, and vectors.
+    Vector,
     /// What is in arrays and documents.
     Gin,
 }
@@ -54,8 +56,9 @@ impl Method {
             Self::Heap => 2,
             Self::Btree => 403,
             Self::Gin => 2742,
-            // PostgreSQL has none: the last number that it keeps for itself.
+            // PostgreSQL has none: the last numbers that it keeps for itself.
             Self::Words => 16_383,
+            Self::Vector => 16_382,
         })
     }
 
@@ -65,6 +68,7 @@ impl Method {
             Self::Heap => "heap",
             Self::Btree => "btree",
             Self::Words => "bm25",
+            Self::Vector => "vector",
             Self::Gin => "gin",
         }
     }

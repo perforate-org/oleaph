@@ -292,6 +292,9 @@ impl From<Unanswered> for Failure {
     fn from(unanswered: Unanswered) -> Self {
         let code = match unanswered {
             Unanswered::Catalog(error) => return error.into(),
+            Unanswered::Unchanged(ref unchanged) => {
+                return CatalogError::Undeclared(unchanged.why().clone()).into();
+            }
             Unanswered::Broken(Broken::Unread(error))
             | Unanswered::Ungranted(Ungranted::Client(error)) => return error.into(),
             Unanswered::Broken(ref broken) => broken.why(|_unread| Cause::Damaged).into(),
@@ -314,9 +317,9 @@ impl From<CatalogError> for Failure {
             CatalogError::Client(error) => return error.into(),
             CatalogError::Unnamed(ref unnamed) => Cause::from(unnamed).into(),
             CatalogError::Unindexed(Unindexed::Named(_))
-            | CatalogError::Undeclared(Undeclared::Exists(_) | Undeclared::ColumnExists(_)) => {
-                Code::AlreadyExists
-            }
+            | CatalogError::Undeclared(
+                Undeclared::Exists(_) | Undeclared::ColumnExists(_) | Undeclared::IndexExists(_),
+            ) => Code::AlreadyExists,
             CatalogError::Unindexed(Unindexed::Full) => Code::LimitExceeded,
             CatalogError::Unindexed(Unindexed::Untimely(_))
             | CatalogError::Undeclared(Undeclared::Busy(_)) => Code::Conflict,
@@ -510,6 +513,7 @@ mod tests {
                 Code::TypeMismatch,
             ),
             (Undeclared::Exists(ages()).into(), Code::AlreadyExists),
+            (Undeclared::IndexExists(ages()).into(), Code::AlreadyExists),
             (Undeclared::Busy(ages()).into(), Code::Conflict),
             (
                 Undeclared::Occupied(ages()).into(),

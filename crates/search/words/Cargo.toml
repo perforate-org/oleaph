@@ -29,6 +29,7 @@ thiserror.workspace = true
 [dev-dependencies]
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
+oleaph-infer.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 

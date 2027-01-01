@@ -107,7 +107,7 @@ pub use self::places::{
     Ask, Indexed, Indexing, Known, MOST_RANKED, Place, Ranked, Ranking, Slice, Sliced, Slicing,
     Sorted, Standing,
 };
-pub use self::places::{Fit, Swept, Wording};
+pub use self::places::{Fit, Fits, ModelDigest, Swept, Wording};
 pub use self::procedure::{Asking, Chosen, MOST_PROCEDURES, Procedure, Routed};
 pub use self::search::{
     ASKED_PASSAGES, Answered, Depth, JUDGE_PATIENCE, Judging, MOST_JUDGED, Placed, Quality, Search,
@@ -624,10 +624,9 @@ pub enum Reply {
     /// The answer to [`Call::Search`]: the shard as the replica knows it,
     /// where the next shard's keys start, and the hits, best first.
     Found(Shard, Vec<Hit>),
-    /// The answer to [`Call::Words`]: the vertices in whose texts there is any
-    /// of the words, the best first; `None` while the node still reads the
-    /// texts of the shard.
-    Worded(Option<Vec<Fit>>),
+    /// The answer to [`Call::Words`]: how well the vertices go with the topic;
+    /// `None` while the node still reads the texts of the shard.
+    Worded(Option<Fits>),
     /// The answer to [`Request::Judge`]: the passages as the judge placed
     /// them, best first.
     Judged(Vec<Placed>),
@@ -1314,7 +1313,7 @@ impl Reply {
             }
             Self::Statuses(statuses) => put_statuses(&mut out, statuses)?,
             Self::Found(shard, hits) => search::put_found(&mut out, shard, hits)?,
-            Self::Worded(fits) => put_worded(&mut out, fits.as_deref())?,
+            Self::Worded(fits) => put_worded(&mut out, fits.as_ref())?,
             Self::Judged(placed) => search::put_judged(&mut out, placed)?,
             Self::Routed(routed) => routed.encode(&mut out)?,
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
@@ -1525,7 +1524,7 @@ fn put_fate(out: &mut Vec<u8>, fate: Fate) {
 }
 
 /// Appends [`Reply::Worded`] of `fits`.
-fn put_worded(out: &mut Vec<u8>, fits: Option<&[Fit]>) -> io::Result<()> {
+fn put_worded(out: &mut Vec<u8>, fits: Option<&Fits>) -> io::Result<()> {
     out.push(WORDED);
     places::put_fits(out, fits)
 }

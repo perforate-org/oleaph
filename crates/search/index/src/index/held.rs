@@ -197,10 +197,24 @@ impl Held {
 
     /// The live documents at `keys`.
     pub(super) fn at(&self, keys: &BTreeSet<&[u8]>) -> Result<Among, IndexError> {
+        self.at_among(keys, None)
+    }
+
+    /// Those of them that `filter` holds of.
+    pub(super) fn at_matching(
+        &self,
+        keys: &BTreeSet<&[u8]>,
+        filter: &Filter,
+    ) -> Result<Among, IndexError> {
+        self.at_among(keys, Some(&self.matching(filter)?))
+    }
+
+    /// The live documents at `keys`, or those `among` them.
+    fn at_among(&self, keys: &BTreeSet<&[u8]>, among: Option<&Among>) -> Result<Among, IndexError> {
         let mut documents = Docids::none(self.part.document_count());
         let mut passages = Docids::none(self.part.count());
         for (_, docid) in self.part.documents_at(keys)? {
-            if self.is_live(docid) {
+            if self.is_live(docid) && among.is_none_or(|among| among.has(docid)) {
                 documents.insert(docid);
                 self.passages_of(docid)
                     .for_each(|passage| passages.insert(passage));
@@ -289,6 +303,11 @@ impl Held {
             }
         }
         Ok(cut)
+    }
+
+    /// Whether its embeddings are as long as `vector`.
+    pub(super) fn takes(&self, vector: &[f32]) -> bool {
+        self.part.takes(vector)
     }
 
     /// The docid and the code of the embedding of each of its live passages

@@ -313,6 +313,12 @@ impl Catalog {
         self.indexes.worded(property)
     }
 
+    /// The index called `name` that tells which vertices are nearest to something,
+    /// if queries read it.
+    pub(crate) fn nearing(&self, name: &Name) -> Option<index::Nearing> {
+        self.indexes.nearing(name)
+    }
+
     /// The mark of a partition whose vertices are changed by this catalog.
     #[must_use]
     pub fn mark(&self) -> Mark {
@@ -324,7 +330,7 @@ impl Catalog {
     #[must_use]
     pub fn index_called(&self, name: &Name, finds: Option<Finds>) -> Option<IndexId> {
         let (id, index) = self.indexes.named(name)?;
-        let is_so = finds.is_none_or(|finds| index.finds() == finds);
+        let is_so = finds.is_none_or(|finds| index.finds().is_called_as(finds));
         is_so.then_some(id)
     }
 
@@ -1267,12 +1273,12 @@ impl Catalog {
     /// [`Undeclared::Busy`].
     pub fn narrow(&self, rows: Rows, property: PropertyId) -> Result<Self, Undeclared> {
         let name = self.property_called(property);
+        let tables = self.after(rows, Step::Narrow(property, &name))?;
         self.is_unread(&self.called(rows), Some(&name))?;
         let table = self.table(rows);
         if let Some(column) = table.and_then(|table| table.computed_of(property)) {
             return Err(Undeclared::Computing(self.property_called(column)));
         }
-        let tables = self.after(rows, Step::Narrow(property, &name))?;
         Ok(self.tabled(
             tables,
             &left_by((&self.indexes, &self.tables), rows, Some(property)),

@@ -60,7 +60,7 @@ f296d0a6d94a5de4 crates/access/doors/postgres/src/serve/tests/guarded.rs a_reade
 ec66cdfe32069e77 crates/access/doors/postgres/src/serve/tests/locks.rs what_began_with_a_lock_that_is_gone_is_not_done
 fc7403c56ac95d7a crates/access/doors/postgres/src/serve/tests/locks.rs who_waits_too_long_is_told_so
 88f0c100417f10ac crates/access/doors/postgres/src/serve/tests/numbers.rs a_transaction_that_is_undone_gives_no_number_back
-69eec4532b3bad4d crates/access/doors/postgres/src/serve/tests/tables/enums.rs labels_go_as_texts
+88e528f2486654a2 crates/access/doors/postgres/src/serve/tests/tables/enums.rs labels_go_as_texts
 eec32d1a76db973e crates/access/doors/resp/src/connection/tests.rs a_failing_command_fails_the_whole_transaction
 9f63db409085e55d crates/access/doors/resp/src/connection/tests.rs an_add_out_of_bounds_fails_the_whole_transaction
 41de0b50766e668d crates/access/doors/resp/src/connection/tests.rs an_add_within_bounds_spends_only_what_is_there
@@ -123,6 +123,7 @@ cf30478658168a09 crates/access/gql/tests/queries/declared/enums.rs a_type_stays_
 d654f97ee82091c8 crates/access/gql/tests/queries/declared/gone.rs none_of_it_goes_where_one_of_it_is_needed_or_is_not_there
 2fe95add7fa64ef1 crates/access/gql/tests/queries/declared/keys.rs an_index_comes_to_be_of_a_key
 a70ecb379295588e crates/access/gql/tests/queries/declared/keys.rs the_edges_of_a_node_have_an_index_of_their_own
+b37b97b9391c291c crates/access/gql/tests/queries/declared/nearest.rs a_query_finds_what_is_nearest_to_something
 76f8c160891679f2 crates/access/gql/tests/queries/declared/references.rs a_row_names_only_what_is_there
 54a3287d0df6c9cb crates/access/gql/tests/queries/declared/references.rs a_statement_is_looked_at_as_a_whole
 6e4af760174d2df7 crates/access/gql/tests/queries/declared/references.rs some_wait_until_all_is_over
@@ -139,6 +140,7 @@ aa984edb96fa8d34 crates/access/gql/tests/queries/edits.rs a_value_that_has_no_pl
 67d7fa523cc5c5e9 crates/access/gql/tests/queries/made_up/viewed.rs a_vertex_shows_only_the_labels_that_are_seen
 a072bc3e637a0f46 crates/access/gql/tests/queries/made_up/viewed.rs an_edge_is_seen_with_both_of_its_ends
 ee66eee149af40dc crates/access/gql/tests/queries/made_up/viewed.rs what_is_hidden_is_as_if_it_were_gone
+4b3a6141571b5d52 crates/access/gql/tests/queries/made_up/viewed/nearest.rs the_nearest_are_of_those_seen
 fa88644555ace3ba crates/access/gql/tests/queries/made_up/viewed/provided.rs a_condition_of_what_nobody_named_is_never_met
 b2b364c3a1874459 crates/access/gql/tests/queries/made_up/viewed/provided.rs all_that_one_permit_asks_is_to_be_so_and_one_of_two_is_enough
 0a5ddbc3f78f9ee7 crates/access/gql/tests/queries/made_up/viewed/written.rs what_is_hidden_stays_and_is_as_if_it_were_gone
@@ -519,6 +521,7 @@ be65104ff643ad7c crates/node/tests/console/doors/edge.rs what_nodes_share_is_sea
 d41dedbad7765807 crates/node/tests/console/doors/jobs.rs a_linked_repository_deploys_with_no_more_said
 a6b7aac6a2a9e57e crates/node/tests/console/doors/redis.rs a_redis_client_hears_once_that_what_it_read_changed
 c84aa051728a0dfe crates/node/tests/console/doors/redis.rs a_redis_client_selects_a_space_by_its_number
+1acae5f804ec577b crates/node/tests/console/gql.rs a_node_finds_the_nearest_of_what_a_graph_has
 9beab1b4595fc01a crates/node/tests/console/lasting.rs a_bft_space_comes_back_from_copies_of_its_archive
 885366ba6818d1cc crates/node/tests/console/lasting.rs a_cluster_comes_back_from_copies_of_its_archive
 a7516de178e35cc7 crates/node/tests/console/nodes.rs a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained

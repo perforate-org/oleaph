@@ -1,8 +1,161 @@
 //! Why what is declared stays as it is.
 
+use std::fmt;
+
+use leaph_gql::Value;
+use leaph_gql::postgres::PostgresFunction;
+use leaph_gql_eval::postgres::eval_postgres_function;
+
 use crate::catalog::layout::Unlaid;
-use crate::catalog::name::Name;
+use crate::catalog::name::{Name, TEMPORARY};
 use crate::catalog::table::rows::{Owner, Rows};
+
+/// What sort of thing something is that is declared by a name of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Sort {
+    /// A table.
+    Table,
+    /// One whose rows a query says.
+    Materialized,
+    /// A view.
+    View,
+    /// An index.
+    Index,
+    /// A sequence.
+    Sequence,
+    /// An enumerated type.
+    Type,
+    /// A domain.
+    Domain,
+    /// A schema.
+    Schema,
+}
+
+impl Sort {
+    /// What one of this sort is, in words.
+    #[must_use]
+    pub const fn one(self) -> &'static str {
+        match self {
+            Self::Table => "a table",
+            Self::Materialized => "a materialized view",
+            Self::View => "a view",
+            Self::Index => "an index",
+            Self::Sequence => "a sequence",
+            Self::Type => "a type",
+            Self::Domain => "a domain",
+            Self::Schema => "a schema",
+        }
+    }
+}
+
+impl fmt::Display for Sort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let one = self.one();
+        f.write_str(one.split_once(' ').map_or(one, |(_, sort)| sort))
+    }
+}
+
+/// Something that is declared, by the names that people know it by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Thing {
+    /// What has a name of its own.
+    Whole(Sort, Name),
+    /// The column of the first name, of the table of the second.
+    Column(Name, Name),
+    /// The key, the reference or the condition of the first name, of the table of the
+    /// second.
+    Constraint(Name, Name),
+    /// What the column of the first name has where a row says nothing, of the table of
+    /// the second.
+    Default(Name, Name),
+}
+
+/// `name` as a statement has to have it, with its schema if it says one.
+struct Quoted<'a>(&'a Name);
+
+/// That one thing needs another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reliance {
+    what: Thing,
+    on: Thing,
+}
+
+impl Thing {
+    /// What it is called itself.
+    #[must_use]
+    pub const fn name(&self) -> &Name {
+        let (Self::Whole(_, name)
+        | Self::Column(name, _)
+        | Self::Constraint(name, _)
+        | Self::Default(name, _)) = self;
+        name
+    }
+
+    /// The same, without its schema.
+    #[must_use]
+    pub fn own(&self) -> &str {
+        self.name().halves().1
+    }
+}
+
+impl fmt::Display for Thing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Whole(sort, name) => write!(f, "{sort} {}", Quoted(name)),
+            Self::Column(name, table) => write!(f, "column {name} of table {}", Quoted(table)),
+            Self::Constraint(name, table) => {
+                write!(f, "constraint {name} on table {}", Quoted(table))
+            }
+            Self::Default(name, table) => write!(
+                f,
+                "default value for column {name} of table {}",
+                Quoted(table)
+            ),
+        }
+    }
+}
+
+impl fmt::Display for Quoted<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (schema, own) = self.0.halves();
+        // Whoever has something there does without saying so.
+        let schema = schema.filter(|schema| *schema != TEMPORARY);
+        for (part, end) in schema
+            .map(|schema| (schema, "."))
+            .into_iter()
+            .chain([(own, "")])
+        {
+            let text = Value::Text(part.to_owned());
+            match eval_postgres_function(PostgresFunction::QuoteIdent, &[text]) {
+                Ok(Value::Text(quoted)) => write!(f, "{quoted}{end}")?,
+                // It takes any text.
+                _ => write!(f, "{part}{end}")?,
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Reliance {
+    /// That `what` needs what it is `on`.
+    pub(crate) const fn new(what: Thing, on: Thing) -> Self {
+        Self { what, on }
+    }
+
+    /// What needs something.
+    #[must_use]
+    pub const fn what(&self) -> &Thing {
+        &self.what
+    }
+
+    /// What it needs.
+    #[must_use]
+    pub const fn on(&self) -> &Thing {
+        &self.on
+    }
+}
 
 /// Why the tables do not change. They are as they were.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -88,6 +241,9 @@ pub enum Undeclared {
     /// That view reads what is to go or to be of another type.
     #[error("the view {0} needs that")]
     Viewed(Name),
+    /// What is called so is of the second sort, and what was to go of the first.
+    #[error("\"{0}\" is not {one}", one = .1.one())]
+    Unlike(Name, Sort, Sort),
     /// It is no table whose rows a query says.
     #[error("\"{0}\" is not a materialized view")]
     NoQuery(Name),

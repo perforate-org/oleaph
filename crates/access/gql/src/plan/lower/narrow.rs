@@ -241,6 +241,7 @@ const fn is_widening(step: &Step) -> bool {
         Step::Scan(..)
             | Step::Lookup(..)
             | Step::Worded(_)
+            | Step::Nearest(_)
             | Step::Hop(_)
             | Step::Search(_)
             | Step::Along(..)

@@ -920,10 +920,6 @@ const REFUSED: &[(&str, &str)] = &[
         "CALL something(1) YIELD x RETURN x",
         "a call of a procedure",
     ),
-    (
-        "MATCH (a) SEARCH a IN (VECTOR INDEX near FOR [1.0] LIMIT 2) SCORE AS s RETURN a",
-        "SEARCH",
-    ),
 ];
 
 /// The graph, and the names of its nodes.

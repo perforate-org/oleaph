@@ -1656,7 +1656,8 @@ fn what_a_carrier_asks_and_hears_reads_back() {
 #[test]
 fn how_well_texts_go_with_words_reads_back() {
     let fits = [(7, 2.5), (3, 0.25)].map(|(node, score)| crate::Fit::new(vertex(1, node), score));
-    for told in [None, Some(Vec::new()), Some(fits.to_vec())] {
+    let fits = crate::Fits::new(fits.to_vec());
+    for told in [None, Some(crate::Fits::default()), Some(fits.by([1; 32]))] {
         let reply = Reply::Worded(told);
         assert_eq!(Reply::decode(&reply.encode().unwrap()), Ok(reply));
     }

@@ -4,7 +4,9 @@ mod state;
 
 use oleaph_client::Error::{self, Contended};
 use oleaph_client::Unmade;
-use oleaph_gql::{About, Catalog, Fault, Missing, Undeclared, Unfit, Unindexed, Why};
+use oleaph_gql::{
+    About, Catalog, Fallout, Fault, Missing, Target, Undeclared, Unfit, Unindexed, Why,
+};
 use oleaph_graph::Refusal;
 use oleaph_storage::Abort;
 
@@ -25,6 +27,9 @@ pub enum Unanswered {
     /// The names of the space could not be read.
     #[error(transparent)]
     Catalog(#[from] catalogs::Error),
+    /// What it was to declare stays as it is.
+    #[error(transparent)]
+    Unchanged(#[from] Box<Unchanged>),
     /// Who sees what could not be read, or did not change.
     #[error(transparent)]
     Ungranted(#[from] Ungranted),
@@ -58,6 +63,45 @@ pub enum Unanswered {
     /// on the way here.
     #[error("the changes are made, and the answer was lost")]
     Unheard,
+}
+
+/// Why what a statement was to declare stays as it is.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{why}")]
+pub struct Unchanged {
+    why: Undeclared,
+    target: Target,
+    fallout: Fallout,
+}
+
+impl Unchanged {
+    /// That it does for `why`, where the names in the statement are of `target` and it
+    /// would have had that `fallout`.
+    pub(crate) const fn new(why: Undeclared, target: Target, fallout: Fallout) -> Self {
+        Self {
+            why,
+            target,
+            fallout,
+        }
+    }
+
+    /// Why.
+    #[must_use]
+    pub const fn why(&self) -> &Undeclared {
+        &self.why
+    }
+
+    /// What the names in the statement are of.
+    #[must_use]
+    pub const fn target(&self) -> &Target {
+        &self.target
+    }
+
+    /// What would have gone with what was to go.
+    #[must_use]
+    pub const fn fallout(&self) -> &Fallout {
+        &self.fallout
+    }
 }
 
 /// What someone may not do who sees and does what they were granted.

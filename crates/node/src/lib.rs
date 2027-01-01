@@ -662,7 +662,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut places = rounds(space::Placing::EVERY);
     let mut flushes = space::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
-    let words = Words::new(settings.dir().join(WORDS));
+    let words = Words::new(settings.dir().join(WORDS), encoder.clone());
     server.score_with(words.clone());
     let indexes = index::Indexes::new(encoder, settings.dir().join(INDEXES), words);
     let indexes = match reader(&settings)? {

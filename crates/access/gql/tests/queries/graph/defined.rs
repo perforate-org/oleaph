@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use oleaph_gql::{
     Alteration, Binds, By, Carriers, Catalog, Changes, Column, Condition, Definition, Dependents,
-    Draft, Finds, IndexChange, IndexExtent, IndexId, IndexPart, Key, Labeled, Mark, More, Name,
-    Occasion, Otherwise, Parsed, Part, Phase, Recounting, Reference, Relabelling, Renaming, Rows,
-    Table, TableChange, Text, Undeclared, Unfit, Unindexed, Value, Wanted, Whereabouts, adapt,
-    adopted, ends_from, fill, fill_edges, numbered_edges, unenumerated,
+    Draft, Finds, IndexChange, IndexExtent, IndexId, IndexKey, IndexPart, Key, Labeled, Mark, More,
+    Name, Named, Occasion, Otherwise, Parsed, Part, Phase, Recounting, Reference, Relabelling,
+    Renaming, Rows, Table, TableChange, Text, Undeclared, Unfit, Unindexed, Value, Wanted,
+    Whereabouts, adapt, adopted, ends_from, fill, fill_edges, numbered_edges, unenumerated,
 };
 
 use super::edited::{changed, edit, learn, now};
@@ -43,6 +43,27 @@ pub(super) fn define(held: &mut Held, text: &str) -> Result<(), Failed> {
         }
     }
     *held = after;
+    Ok(())
+}
+
+/// Makes the indexes, or has them gone, that the GQL `text` says.
+pub(super) fn index_as(held: &mut Held, text: &str) -> Result<(), Failed> {
+    let changes = match Parsed::gql(text) {
+        Err(Unfit::Indexing(changes)) => changes,
+        Err(unfit) => return Err(unfit.into()),
+        Ok(_) => return Err(Failed::Undefined),
+    };
+    for change in changes {
+        if let IndexChange::Make { of, by, beside, .. } = &change {
+            let by = by.iter().filter_map(|wanted| match &wanted.key {
+                IndexKey::Property(name) => Some(name),
+                IndexKey::Computed(_) => None,
+            });
+            let named = by.chain(beside).cloned().map(Named::Property);
+            learn(held, &named.chain([of.named()]).collect::<Vec<_>>());
+        }
+        one(held, &TableChange::Index(change), &[])?;
+    }
     Ok(())
 }
 
@@ -95,21 +116,10 @@ fn one(held: &mut Held, change: &TableChange, together: &[TableChange]) -> Resul
             (Err(Failed::Undeclared(Undeclared::Numbering(name))), Dependents::Go) => {
                 held.catalog = held.catalog.unnumber(&name);
             }
-            (Err(Failed::Undeclared(Undeclared::Viewed(name))), Dependents::Go) => {
-                let gone = TableChange::Unshow(name, Dependents::Go, Otherwise::Holds);
-                one(held, &gone, &[])?;
-            }
-            (Err(Failed::Undeclared(Undeclared::Confined(name))), Dependents::Go) => {
-                let gone = TableChange::Unenumerate(name, Dependents::Go, Otherwise::Holds);
-                one(held, &gone, &[])?;
-            }
-            (Err(Failed::Undeclared(Undeclared::Typed(_, of, _))), Dependents::Go) => {
-                let column = held
-                    .catalog
-                    .table(of.0)
-                    .and_then(|table| table.column(of.1));
-                let column = column.unwrap().clone();
-                let gone = TableChange::Narrow(of.0, column, Dependents::Go, Otherwise::Holds);
+            (Err(Failed::Undeclared(why)), Dependents::Go) => {
+                let Some(gone) = change.needing(&why, &held.catalog) else {
+                    return Err(why.into());
+                };
                 one(held, &gone, &[])?;
             }
             (done, _) => return done,
@@ -125,7 +135,24 @@ fn recount(held: &mut Held, recounting: &Recounting) -> Result<(), Failed> {
 /// Makes `change`, unless something else is in its way.
 fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
     let before = held.clone();
-    let (done, otherwise) = match change {
+    let (done, otherwise) = tried(held, change);
+    let is_fine = match &done {
+        Err(Failed::Undeclared(why)) => change.is_fine(why),
+        Err(Failed::Unindexed(Unindexed::Named(_) | Unindexed::Unknown(_))) => {
+            otherwise == Otherwise::Holds
+        }
+        _ => false,
+    };
+    if is_fine {
+        *held = before;
+        return Ok(());
+    }
+    done
+}
+
+/// What comes of making `change`, and what is to be done where it is done already.
+fn tried(held: &mut Held, change: &TableChange) -> (Result<(), Failed>, Otherwise) {
+    match change {
         TableChange::Make(rows, table, otherwise) => (make(held, *rows, table), *otherwise),
         TableChange::Widen(rows, column, more, otherwise) => {
             (widen(held, *rows, (column, more)), *otherwise)
@@ -219,35 +246,7 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
             (turn(held, |catalog| catalog.unhouse(name)), *otherwise)
         }
         TableChange::Astray(error, otherwise) => (Err(error.clone().into()), *otherwise),
-    };
-    let held_off = done.as_ref().is_err_and(is_for_what_is_there);
-    if held_off && otherwise == Otherwise::Holds {
-        *held = before;
-        return Ok(());
     }
-    done
-}
-
-/// Whether `error` is that something is there already, or is not, which a
-/// statement may say to be fine.
-const fn is_for_what_is_there(error: &Failed) -> bool {
-    matches!(
-        error,
-        Failed::Undeclared(
-            Undeclared::Exists(_)
-                | Undeclared::Missing(_)
-                | Undeclared::ColumnExists(_)
-                | Undeclared::NoColumn(_)
-                | Undeclared::NoKey(_)
-                | Undeclared::SequenceExists(_)
-                | Undeclared::NoSequence(_)
-                | Undeclared::NoView(_)
-                | Undeclared::NoType(_)
-                | Undeclared::LabelExists(_)
-                | Undeclared::SchemaExists(_)
-                | Undeclared::NoSchema(_),
-        ) | Failed::Unindexed(Unindexed::Named(_) | Unindexed::Unknown(_))
-    )
 }
 
 /// Has an enumerated type be as `change` says, and the rows that have its labels.

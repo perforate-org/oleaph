@@ -1,5 +1,6 @@
 //! The indexes of a table.
 
+use oleaph_data::Reading;
 use oleaph_gql::{Direction, Finds, Index as Made, Nulls, Phase, Sharing, Value};
 
 use super::Method;
@@ -115,7 +116,8 @@ impl Index {
     pub(super) const fn method(&self) -> Method {
         match self.made.finds() {
             Finds::Values(_) => Method::Btree,
-            Finds::Words => Method::Words,
+            Finds::Read(Reading::Words) => Method::Words,
+            Finds::Read(Reading::Meaning | Reading::Vector(_)) => Method::Vector,
             Finds::Contents(_) => Method::Gin,
         }
     }

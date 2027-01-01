@@ -1,9 +1,10 @@
 //! What a query runs over.
 
+pub(crate) mod scoring;
+
 use std::error::Error;
 use std::future::{Future, ready};
 use std::io;
-use std::sync::Arc;
 
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use leaph_gql::value::uuid::Uuid;
@@ -13,14 +14,13 @@ use oleaph_graph::{
     Ask, Bounds, Degree, Ends, Fans, GlobalVertexId, Neighbors, NodeLabels, Refusal, Vgp,
 };
 
-use crate::catalog::index::IndexId;
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::layout::{Bond, Numbered, node_of};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::as_named;
-use crate::catalog::permit::criterion::Criterion;
 use crate::catalog::table::preset::Uuids;
 use crate::catalog::table::sequence::{Resume, Sequence};
+use crate::run::graph::scoring::{Scored, Scoring};
 
 /// How many bytes the name of a channel has at most, as names have in
 /// `PostgreSQL`.
@@ -273,58 +273,6 @@ pub struct Paged {
     /// The entries, their keys and what they keep, in the order that was
     /// asked for. Fewer than asked for are all there are.
     pub entries: Vec<(Vec<u8>, Vec<u8>)>,
-}
-
-/// What is asked of an index of the words of texts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(clippy::exhaustive_structs, reason = "it says all that tells it")]
-pub struct Scoring {
-    /// The index.
-    pub index: IndexId,
-    /// The words that are looked for.
-    pub words: Arc<str>,
-    /// The texts that they are looked for in.
-    pub among: Among,
-    /// The texts that there are.
-    pub counted: Population,
-}
-
-/// Of which vertices there are texts, to whoever asks how well some go with
-/// words. How rare a word is, and how long a text, is told by these alone: no
-/// other has to do with an answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(clippy::exhaustive_enums, reason = "all are, or it is said which")]
-pub enum Population {
-    /// All that the index has.
-    All,
-    /// None but these, in ascending order.
-    Only(Arc<[GlobalVertexId]>),
-    /// Those of which this is so.
-    Where(Criterion),
-}
-
-/// Which texts words are looked for in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(clippy::exhaustive_enums, reason = "some are known or none")]
-pub enum Among {
-    /// Those of these vertices.
-    These(Vec<GlobalVertexId>),
-    /// All of them, of which no more than so many are told of: the best.
-    Best(u32),
-}
-
-/// What an index of the words of texts makes of a [`Scoring`].
-#[derive(Debug, Clone, PartialEq)]
-#[expect(clippy::exhaustive_enums, reason = "it can tell, not yet, or never")]
-pub enum Scored {
-    /// Nothing yet: it is still to be built where the vertices are.
-    Unbuilt,
-    /// Nothing ever: nobody keeps the words for whoever reads this graph.
-    Never,
-    /// How well the text of each vertex goes with the words, greater than
-    /// zero, the best first where these are asked for; none for one in which
-    /// there is none of them.
-    Told(Vec<(GlobalVertexId, f64)>),
 }
 
 /// How long it takes to hear from a graph.

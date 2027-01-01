@@ -70,7 +70,8 @@ pub use catalog::table::rules::{Breach, Why};
 pub use catalog::table::sequence::{Resume, Separate, Sequence, Unsequenced};
 pub use catalog::table::view::{Instead, Regard, Virtual};
 pub use catalog::table::{
-    Column, More, Need, Openness, Orphan, Rows, Storage, Table, Tables, Undeclared,
+    Column, More, Need, Openness, Orphan, Reliance, Rows, Sort, Storage, Table, Tables, Thing,
+    Undeclared,
 };
 pub use catalog::{Catalog, Named, Unnamed};
 pub use leaph_gql::Value;
@@ -82,11 +83,12 @@ pub use leaph_sql::Verb;
 pub use leaph_sql::catalog::{ColumnType, Namespace, SystemTable};
 pub use oleaph_shares::{Lease, Room};
 pub use parsed::defining::derived::Derived;
+pub use parsed::defining::falling::{Fallout, Remark, Taken};
 pub use parsed::defining::likened::Likened;
 pub use parsed::defining::refreshed::Refill;
 pub use parsed::defining::renames::Renaming;
 pub use parsed::defining::types::Relabelling;
-pub use parsed::defining::{Defining, Definition, Pace, Piece, TableChange};
+pub use parsed::defining::{Defining, Definition, Pace, Piece, TableChange, Target};
 pub use parsed::explaining::Explaining;
 pub use parsed::indexing::{Dependents, IndexChange, Key as IndexKey, Labeled, Otherwise, Wanted};
 pub use parsed::permitting::granting::{Granting, Whom};
@@ -125,9 +127,9 @@ pub use run::facts::changed::{Added, Changes, Linked, Moved, Revised, Rewritten,
 pub use run::facts::claims::Claimed;
 pub use run::facts::gathered::weight::weight;
 pub use run::fault::Fault;
+pub use run::graph::scoring::{Among, Population, Scored, Scoring, Topic, Vector};
 pub use run::graph::{
-    Among, Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, Population,
-    RecordOf, Scored, Scoring, Untellable,
+    Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf, Untellable,
 };
 pub use run::{Broken, apart};
 pub use spread::Parted;

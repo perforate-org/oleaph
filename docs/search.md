@@ -18,7 +18,8 @@ search default red apples         # the passages that match best
 - Each replica builds its own index from the data. The index is not part of consensus, so a new
   value is found a moment after it was written.
 - Properties of the graph's nodes and edges are not searched here. Queries search
-  [words in texts](queries.md#words-in-texts) of nodes.
+  [words in texts](queries.md#words-in-texts) of nodes, and
+  [what is nearest](queries.md#what-is-nearest-to-something) to a vector or a text.
 
 ## Over HTTP
 
