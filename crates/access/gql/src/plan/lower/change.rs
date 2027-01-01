@@ -296,7 +296,7 @@ fn added(
 /// nothing of, of the first table that has one, with the mints for them. It is
 /// up to `overriding` whether they say something of a column that is numbered.
 fn with_presets(
-    terms: &Terms<'_>,
+    terms: &mut Terms<'_>,
     (mut said, overriding): (Vec<(PropertyId, Expr)>, Overriding),
     tables: &[Rows],
     scope: &mut Scope,
@@ -316,6 +316,9 @@ fn with_presets(
         let mut computed = terms.presets(*table)?;
         computed.retain(|(_, filler)| matches!(filler, Filler::Computed));
         let is_computed = |given| computed.iter().any(|(preset, _)| *preset == given);
+        for (_, value) in said.iter_mut().filter(|(given, _)| is_computed(*given)) {
+            terms.settle(value);
+        }
         said.retain(|(given, value)| !(is_nothing(value) && is_computed(*given)));
     }
     // Of a column that two tables have, the second has what the first gives.
@@ -380,7 +383,7 @@ fn sets(
 /// columns of the label that have a default, where it has nothing and
 /// `written` says nothing of them, with the mints for them.
 fn presets(
-    terms: &Terms<'_>,
+    terms: &mut Terms<'_>,
     written: &[(Slot, Rewrite)],
     scope: &mut Scope,
 ) -> Result<(Vec<(Slot, Rewrite)>, Mints), Refused> {

@@ -3,7 +3,7 @@
 import type { TypedMap } from "@oleaph/data";
 import { Writer } from "@oleaph/data/wire";
 
-import type * as native from "../native/binding.cjs";
+import type * as binding from "./binding.ts";
 import { Answer } from "./frame.ts";
 import type { CallOptions } from "./options.ts";
 import type { Traced } from "./trace.ts";
@@ -33,10 +33,10 @@ import { value } from "./window.ts";
  */
 export class CachedSpace {
   readonly #calls: Traced;
-  readonly #space: native.Space;
+  readonly #space: binding.Space;
 
   /** @internal */
-  constructor(calls: Traced, space: native.Space) {
+  constructor(calls: Traced, space: binding.Space) {
     this.#calls = calls;
     this.#space = space;
   }

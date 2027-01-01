@@ -13,7 +13,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use oleaph_bft::dag::{Config, Keyring, Member, Voter};
+use oleaph_bft::dag::{Config, Keyring, Restart, Voter};
 use oleaph_bft::{
     Certified, Change, ChangeCertificate, Committee, Directory, Disallowed, Domain, Epoch, Granted,
     Ingress, LIFETIME, Ledger, Listing, Nonce, Order, Pace, Peers, Rules, Setting, SignedIngress,
@@ -202,14 +202,9 @@ fn started(
         .listed(Arc::new(Itself));
     let options = oleaph_wal::Options::default();
     let bft = home.join("bft");
-    let member = Member::open(
-        bft,
-        options,
-        Voter::new(config, keyring),
-        made(ledger),
-        PACE.rank(),
-    )
-    .unwrap();
+    let member = Restart::new(bft, &options, Voter::new(config, keyring), &made(ledger))
+        .and_then(|restart| restart.member(PACE.rank()))
+        .unwrap();
     let caller = secret(id).signing_key(KeyPurpose::Caller);
     let (births, born) = mpsc::unbounded_channel();
     let replica = Wiring::new(

@@ -381,20 +381,27 @@ impl<'q> Terms<'q> {
     }
 
     /// The columns of the table of `rows` that have a default, with it.
-    pub(super) fn presets(&self, rows: Rows) -> Result<Vec<(PropertyId, Filler)>, Refused> {
+    pub(super) fn presets(&mut self, rows: Rows) -> Result<Vec<(PropertyId, Filler)>, Refused> {
         let table = self.catalog.table(rows);
         let columns = table.into_iter().flat_map(Table::columns);
         let mut presets = Vec::new();
         for column in columns {
             let filler = match (column.mint(rows), column.preset()) {
                 (Some(mint), _) => Filler::Mint(mint, column.giving()),
-                (None, Some(value)) => Filler::Value(preset(value, self.catalog, self.parameters)?),
+                (None, Some(value)) => Filler::Value(self.preset(value)?),
                 (None, None) if column.computed().is_some() => Filler::Computed,
                 (None, None) => continue,
             };
             presets.push((column.property(), filler));
         }
         Ok(presets)
+    }
+
+    /// As [`preset`], heard when these are.
+    fn preset(&mut self, value: &ast::Expr) -> Result<Expr, Refused> {
+        let (preset, settled) = preset_by(value, self.catalog, (self.parameters, self.heard))?;
+        self.settled.extend(settled);
+        Ok(preset)
     }
 
     /// The refusal of a value for `property`, which numbers rows itself, or is
@@ -919,7 +926,7 @@ pub(crate) fn unseen_presets(
     (catalog, seen): (&Catalog, &Catalog),
     parameters: &BTreeMap<String, Value>,
 ) -> Result<BTreeMap<Rows, Vec<(PropertyId, Filler)>>, Refused> {
-    let terms = Terms::new(catalog, parameters)?;
+    let mut terms = Terms::new(catalog, parameters)?;
     let mut unseen = BTreeMap::new();
     for (rows, _) in catalog.tables().iter() {
         let is_seen = |property| {
@@ -943,12 +950,30 @@ pub(crate) fn preset(
     catalog: &Catalog,
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Expr, Refused> {
-    let by = |given| Terms::new(catalog, given)?.expr(preset, &mut Scope::default());
-    match by(parameters) {
+    preset_by(preset, catalog, (parameters, Hearing::Now)).map(|(preset, _)| preset)
+}
+
+/// As [`preset`], where `parameters` are `heard` then, with those whose values it is
+/// made by.
+fn preset_by(
+    preset: &ast::Expr,
+    catalog: &Catalog,
+    (parameters, heard): (&BTreeMap<String, Value>, Hearing),
+) -> Result<(Expr, BTreeMap<String, Option<Value>>), Refused> {
+    let by = |given, when| {
+        let mut terms = Terms::new(catalog, given)?.heard(when);
+        let made = terms.expr(preset, &mut Scope::default())?;
+        Ok((made, terms.settled))
+    };
+    match by(parameters, heard) {
         Err(Refused::Parameter(name)) if name == USER => {
             let mut by_nobody = parameters.clone();
-            let _none = by_nobody.insert(name, Value::Null);
-            by(&by_nobody)
+            let _none = by_nobody.insert(name.clone(), Value::Null);
+            let (made, _) = by(&by_nobody, Hearing::Now)?;
+            // It is made by all of them, so it is for these alone.
+            let all = parameters.iter();
+            let all = all.map(|(given, value)| (given.clone(), Some(value.clone())));
+            Ok((made, all.chain([(name, None)]).collect()))
         }
         lowered => lowered,
     }

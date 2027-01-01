@@ -115,12 +115,20 @@ side_by_side() {
 # passes on a broken spec checks nothing.
 #
 # Usage: check_mutants SPEC INSTANCE... with the global array `mutants`
-# holding "name|Perl substitution that breaks the rule".
+# holding "name|Perl substitution that breaks the rule". It checks those of the
+# shard.
 check_mutants() {
   mutant_spec="$1"
   shift
   mutant_instances=("$@")
-  side_by_side check_mutant "${mutants[@]}"
+  local -a kept=()
+  local position
+  for position in "${!mutants[@]}"; do
+    if mine "$position"; then
+      kept+=("${mutants[position]}")
+    fi
+  done
+  side_by_side check_mutant "${kept[@]}"
 }
 
 # One mutant of `check_mutants`, in a file of its own so that mutants can

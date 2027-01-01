@@ -3,7 +3,7 @@
 import type { QueryParameter, QueryResult, RangeOptions, TypedMap } from "@oleaph/data";
 import { type Ask, asks, type Reader, Writer } from "@oleaph/data/wire";
 
-import type * as native from "../native/binding.cjs";
+import type * as binding from "./binding.ts";
 import type { Calls } from "./calls.ts";
 import { returned } from "./error.ts";
 import { Answer } from "./frame.ts";
@@ -13,7 +13,7 @@ import { encodeWindow, entries, value } from "./window.ts";
 /** What is asked, and how what answers it is read. */
 type Question = {
   /** Asks it of `live`. */
-  readonly ask: (live: native.Live) => void;
+  readonly ask: (live: binding.Live) => void;
   readonly read: (answer: Reader) => unknown;
 };
 
@@ -21,7 +21,7 @@ type Question = {
 type Through = {
   readonly calls: Calls;
   /** What questions are asked of: none yet. */
-  readonly begin: () => native.Live;
+  readonly begin: () => binding.Live;
 };
 
 /**
@@ -114,10 +114,10 @@ export class Live<T> implements AsyncIterable<T> {
 export class LiveView {
   /** @internal */
   protected readonly through: Through;
-  readonly #graph: native.Graph;
+  readonly #graph: binding.Graph;
 
   /** @internal */
-  constructor(calls: Calls, graph: native.Graph) {
+  constructor(calls: Calls, graph: binding.Graph) {
     this.through = { calls, begin: () => graph.live() };
     this.#graph = graph;
   }
@@ -179,10 +179,10 @@ export class LiveView {
 
 /** What a space holds, followed: its maps too. */
 export class LiveSpace extends LiveView {
-  readonly #space: native.Space;
+  readonly #space: binding.Space;
 
   /** @internal */
-  constructor(calls: Calls, space: native.Space) {
+  constructor(calls: Calls, space: binding.Space) {
     super(calls, space.graph());
     this.#space = space;
   }
