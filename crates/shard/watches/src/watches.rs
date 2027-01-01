@@ -11,6 +11,7 @@ use oleaph_storage::{Deadline, Noted, Span, Version};
 use parking_lot::{Mutex, MutexGuard};
 use tokio::sync::Notify;
 
+use crate::holds::Holds;
 use crate::index::{Lookers, WatchId};
 use crate::reads::{Reads, Recorded};
 use crate::recent::{Recent, Touch, Versions};
@@ -194,6 +195,7 @@ pub struct Watches {
     inner: Mutex<Inner>,
     /// The results that calls work out now.
     underway: Arc<Underway>,
+    holds: Arc<Holds>,
 }
 
 #[derive(Debug, Default)]
@@ -360,6 +362,13 @@ impl Watches {
     pub fn lose(&self) {
         self.inner.lock().lose();
         self.underway.lose();
+        self.holds.lose();
+    }
+
+    /// What it holds for calls of apps that await an answer.
+    #[must_use]
+    pub const fn holds(&self) -> &Arc<Holds> {
+        &self.holds
     }
 }
 

@@ -42,7 +42,7 @@ use oleaph_data::Formats;
 use oleaph_rates::Rules;
 use oleaph_storage::{
     Body, Call, Caller, Calling, Card, Deadline, Digest, Duty, Face, Incoming, Interpret,
-    Interpreted, Library, Readiness, Response, Sizes, Unadmitted, Wanted,
+    Interpreted, Library, Readiness, Response, Sizes, UNSENT, Unadmitted, Wanted,
 };
 use wasmtime::{Engine, Store, Trap};
 
@@ -52,7 +52,7 @@ use crate::host::results::{App as _, Question};
 use crate::host::{Host, ProceduresPre};
 use crate::mailbox::{Errand, Mailbox};
 use crate::slots::Slots;
-use crate::web::Visitor;
+use crate::web::{Fetching, Visitor};
 
 /// The interpreter of Wasm procedures: give it to the process with
 /// [`oleaph_storage::interpret_with`] for [`oleaph_storage::Language::Wasm`].
@@ -152,12 +152,13 @@ impl Wasm {
         let errands = (&mailbox, &mut *session);
         let metered = match procedures {
             Procedural::Plain(procedures) => metered(self.store(host), fuel, |store| {
-                drive(store, (procedures, name, call), errands, fuel)
+                drive((store, None), (procedures, name, call), errands, fuel)
             }),
             Procedural::Visited(procedures) => {
-                let visitor = Visitor::new(host, seed, call.heard());
+                let visitor = Visitor::new(host, seed, call.answers());
+                let fetching = Some(visitor.fetching());
                 metered(self.store_visited(visitor), fuel, |store| {
-                    drive(store, (procedures, name, call), errands, fuel)
+                    drive((store, fetching), (procedures, name, call), errands, fuel)
                 })
             }
         };
@@ -165,7 +166,8 @@ impl Wasm {
             Ok((ran, burned)) => {
                 // What ran burned and printed, whatever it came to.
                 session.ran(burned, printed.take());
-                within(session.burned(), fuel).map_or_else(|out| out, |()| ran)
+                let ran = within(session.burned(), fuel).map_or_else(|out| out, |()| ran);
+                ran.awaiting(session)
             }
             Err(refused) => Ran::Refused(refused),
         }
@@ -189,7 +191,7 @@ impl Wasm {
         let Some(working) = working else {
             return Ran::Refused(Refused::NoProcedures);
         };
-        let (answered, work) = match served(working, (&mailbox, session, call), fuel) {
+        let (answered, work) = match served((working, None), (&mailbox, session, call), fuel) {
             Ok(Ok(worked)) => worked,
             Ok(Err(error)) => return Ran::Trapped(error),
             Err(stopped) => return stopped,
@@ -229,7 +231,7 @@ impl Wasm {
         let host =
             Host::new(mailbox.clone(), (session.now(), call.caller()), &body).of(linked.app());
         let printed = host.printed().clone();
-        let visitor = Visitor::new(host, web::seed(call, session.now()), call.heard());
+        let visitor = Visitor::new(host, web::seed(call, session.now()), call.answers());
         let errands = (&mailbox, call, &mut *session);
         let fuel = body.fuel().get();
         let (served, burned) = metered(self.store_visited(visitor), fuel, |store| {
@@ -238,7 +240,8 @@ impl Wasm {
         .map_err(Ran::Refused)?;
         // What ran burned and printed, whatever it came to.
         session.ran(burned, printed.take());
-        within(session.burned(), fuel).and(served)
+        let served = within(session.burned(), fuel).and(served);
+        served.map_err(|ran| ran.awaiting(session))
     }
 
     /// A store of procedures that import the host alone.
@@ -308,9 +311,10 @@ fn say<T: Send + 'static>(
 
 /// Runs the procedure `name` of `procedures`, as `call` asks, in
 /// `store`, doing each errand the host leaves in `mailbox` on `session`
-/// while they are within `fuel`.
+/// while they are within `fuel`, where `fetching` has the HTTP requests that it
+/// sends, if it may send any.
 fn drive<T: Send + 'static>(
-    store: &mut Store<T>,
+    (store, fetching): (&mut Store<T>, Option<Fetching>),
     (procedures, name, call): (&ProceduresPre<T>, &str, &Call),
     (mailbox, session): (&Mailbox, &mut Calling<'_, '_>),
     fuel: u64,
@@ -321,7 +325,7 @@ fn drive<T: Send + 'static>(
             .call_call(&mut *store, name, call.keys(), call.args())
             .await
     };
-    match served(running, (mailbox, session, call), fuel) {
+    match served((running, fetching), (mailbox, session, call), fuel) {
         Ok(Ok(Ok(reply))) => Ran::Replied(reply),
         Ok(Ok(Err(reason))) => Ran::Failed(reason),
         Ok(Err(error)) => Ran::Trapped(error),
@@ -330,13 +334,14 @@ fn drive<T: Send + 'static>(
 }
 
 /// What `running` comes to for `call`, doing each errand the host leaves in the
-/// mailbox on the session while they are within `fuel`.
+/// mailbox on the session while they are within `fuel`, where `fetching` has
+/// the HTTP requests that it sends, if it may send any.
 ///
 /// # Errors
 ///
 /// What the call came to instead, when it went no further.
 fn served<R>(
-    running: impl Future<Output = R>,
+    (running, fetching): (impl Future<Output = R>, Option<Fetching>),
     (mailbox, session, call): (&Mailbox, &mut Calling<'_, '_>, &Call),
     fuel: u64,
 ) -> Result<R, Ran> {
@@ -346,8 +351,15 @@ fn served<R>(
         if let Poll::Ready(came) = running.as_mut().poll(&mut context) {
             return Ok(came);
         }
-        let errand = mailbox.asked().ok_or(Ran::Refused(Refused::Stalled))?;
-        done(errand, (session, call), fuel)?;
+        if let Some(errand) = mailbox.asked() {
+            done(errand, (session, call), fuel)?;
+            continue;
+        }
+        let fetching = fetching.as_ref().ok_or(Ran::Refused(Refused::Stalled))?;
+        if !fetching.moves(&mut context) {
+            let wanted = fetching.wanted();
+            return Err(wanted.map_or(Ran::Refused(Refused::Stalled), Ran::Wants));
+        }
     }
 }
 
@@ -546,15 +558,21 @@ impl Refused {
 }
 
 impl Ran {
+    /// The same, where `session` is told of the answers that it awaits.
+    fn awaiting(self, session: &mut Calling<'_, '_>) -> Self {
+        if let Self::Wants(wanted) = &self {
+            session.want(wanted.clone());
+        }
+        self
+    }
+
     /// What it said: the reply, or why it failed.
     fn said(self) -> Vec<u8> {
         match self {
             Self::Replied(said) | Self::Failed(said) => said,
             Self::Trapped(error) => trapped(&error).into_bytes(),
             Self::Refused(refused) => refused.says().as_bytes().to_vec(),
-            Self::Wants(wanted) => wanted
-                .reply()
-                .unwrap_or_else(|_| b"ERR the handler's requests are too large".to_vec()),
+            Self::Wants(_) => UNSENT.to_vec(),
         }
     }
 }

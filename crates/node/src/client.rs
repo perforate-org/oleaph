@@ -9,6 +9,7 @@ pub mod chunks;
 pub mod daemon;
 mod doors;
 mod faces;
+mod fetching;
 pub(crate) mod gql;
 pub mod installing;
 pub mod keeping;
@@ -480,6 +481,8 @@ pub struct Serving {
     views: Arc<Views>,
     /// Where it counts what statements it is asked.
     statements: Arc<Statements>,
+    /// What sends the HTTP requests that apps await.
+    outside: fetching::Outside,
     /// What answers those who ask the database as its client does, if any may.
     remote: Option<Arc<oleaph_remote::Remote>>,
 }
@@ -494,7 +497,8 @@ impl Serving {
     ///
     /// # Errors
     ///
-    /// When what asks the name server cannot be made.
+    /// When what asks the name server, or what sends the requests of apps,
+    /// cannot be made.
     pub fn new(
         trust: oleaph_crypto::Trust,
         (hosting, domains): (Option<oleaph_http::Hosting>, Option<SocketAddr>),
@@ -510,6 +514,10 @@ impl Serving {
             intake: Intake::new(records, services),
             views,
             statements,
+            outside: fetching::Outside::new(
+                oleaph_http::Sender::new(crate::chores::outcall::PATIENCE)
+                    .map_err(std::io::Error::other)?,
+            ),
             remote: None,
         })
     }
@@ -551,7 +559,6 @@ struct Apps {
     told: Lately<Faced>,
     /// Which version of an app some people get first.
     first: Lately<Option<Candidate>>,
-    sender: oleaph_http::Sender,
     /// What keeps the results of theirs that rest on several shards.
     results: OnceLock<Arc<dyn oleaph_client::Results>>,
 }
@@ -602,7 +609,6 @@ impl Apps {
             faces: Mutex::new(BTreeMap::new()),
             told: Lately::default(),
             first: Lately::default(),
-            sender: oleaph_http::Sender::new(Duration::from_secs(10)).expect("prototype"),
             results: OnceLock::new(),
         }
     }
@@ -829,41 +835,13 @@ impl oleaph_http::Apps for Apps {
         call: oleaph_storage::Call,
     ) -> Result<oleaph_storage::Metered, oleaph_client::Error> {
         let reads = self.reads(space, &call);
-        let direct = Direct::new(&self.client).keeping(self.results.get());
-        // A prototype: the places come from the environment, and nothing is held
-        // for a request that cannot be taken back.
-        let began = Wall::default().now();
-        let mut heard = oleaph_storage::Heard::since(began);
-        let mut burned = 0_u64;
-        loop {
-            let asked = call.clone().hearing(heard.clone());
-            let ran = direct.run_metered(space, &asked, reads).await?;
-            burned = burned.saturating_add(ran.burned());
-            let reply = ran.into_reply();
-            let wanted = match &reply {
-                oleaph_storage::Interpreted::Failed(why) => oleaph_storage::Wanted::of(why),
-                _ => None,
-            };
-            let Some(wanted) = wanted.filter(|_| heard.count() < 16) else {
-                return Ok(oleaph_storage::Metered::new(reply, burned));
-            };
-            let draws = asked.draws(began).unwrap_or_default();
-            let places = std::env::var("OLEAPH_FETCHES").unwrap_or_default();
-            let Ok(places) = places.parse() else {
-                return Ok(oleaph_storage::Metered::new(reply, burned));
-            };
-            let allowed = oleaph_http::Allowed::by_host(places);
-            let sending = wanted.into_requests().into_iter().map(|(want, request)| {
-                let (sender, allowed) = (&self.sender, &allowed);
-                async move {
-                    let fetched = sender.send(&want.name(draws), &request, allowed).await;
-                    (want, Wall::default().now(), fetched)
-                }
-            });
-            for (want, at, fetched) in join_all(sending).await {
-                heard.hear(want, at, fetched);
-            }
-        }
+        let (client, results) = (Arc::clone(&self.client), self.results.get().cloned());
+        let calling = self.serving.outside.calling(|sending| async move {
+            let direct = Direct::new(&client).keeping(results.as_ref());
+            let direct = direct.fetching(Some(&sending));
+            direct.run_metered(space, &call, reads).await
+        });
+        calling.await
     }
 
     async fn search(

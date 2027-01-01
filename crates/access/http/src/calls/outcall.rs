@@ -7,7 +7,8 @@
 //! what the node can but the world cannot: only a place named by its
 //! address may be such an address, and not even that where the space is not of
 //! those who run the node ([`Allowed`]). Each request carries a name of its
-//! own as its `Idempotency-Key`: a new leader may send it again.
+//! own as its `Idempotency-Key`, unless the app gave it one: a new leader may
+//! send it again.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -91,6 +92,9 @@ const fn is_of_the_web(port: u16) -> bool {
     matches!(port, 80 | 443 | 1024..)
 }
 
+/// The header that tells a server which requests are the same one.
+const IDEMPOTENCY_KEY: &str = "idempotency-key";
+
 /// Sends outcalls: see the module docs.
 #[derive(Clone)]
 pub struct Sender {
@@ -124,6 +128,15 @@ impl Sender {
             tls: TlsConnector::from(Arc::new(config)),
             patience,
         })
+    }
+
+    /// The same sender, which waits up to `patience` for each answer.
+    #[must_use]
+    pub fn within(&self, patience: Duration) -> Self {
+        Self {
+            tls: self.tls.clone(),
+            patience,
+        }
     }
 
     /// Sends `outcall`, which no other has the `name` of, if `allowed` names
@@ -251,8 +264,13 @@ fn request(key: &str, outcall: &Asked, uri: &Uri) -> Result<Request<Full<Bytes>>
     let mut request = Request::builder()
         .method(verb(outcall.method()).ok_or(Unanswered::Failed)?)
         .uri(target)
-        .header(HOST, authority)
-        .header("idempotency-key", key);
+        .header(HOST, authority);
+    // A client of a service may name the request itself, the same each time the
+    // app runs.
+    let mut names = outcall.headers().iter().map(|(name, _)| name);
+    if !names.any(|name| name.eq_ignore_ascii_case(IDEMPOTENCY_KEY)) {
+        request = request.header(IDEMPOTENCY_KEY, key);
+    }
     for (name, value) in outcall.headers() {
         let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| Unanswered::Failed)?;
         let value = HeaderValue::from_bytes(value).map_err(|_| Unanswered::Failed)?;

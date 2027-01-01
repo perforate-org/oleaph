@@ -35,6 +35,8 @@ use oleaph_storage::{
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
 use self::fast::{Finishing, Sent};
+pub use self::fetching::Fetches;
+use self::fetching::Fetching;
 pub use self::held::{Audited, Seats, Stake};
 use self::newest::{Newest, fitting, unfit, whole};
 use self::outcome::{called, committed, graphed, ran};
@@ -47,7 +49,7 @@ use crate::across::telling::caught_up_on;
 use crate::across::{Across, Coordinator, Ending, Transacted, ahead, partition_start};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Faced, Indexed, Indexing, Judging, MOST_JUDGED, Procedure,
-    Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, is_told,
+    Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, Stopped, is_told,
 };
 use crate::shards::pauses::pauses;
 use crate::shards::results::{Results, Work};
@@ -120,6 +122,8 @@ pub struct Direct<'shards, S> {
     /// Where the results are kept of the calls that more than one shard's data
     /// go into, if anywhere.
     results: Option<&'shards Arc<dyn Results>>,
+    /// What sends the HTTP requests that apps await, if anything does.
+    fetches: Option<&'shards dyn Fetches>,
 }
 
 impl<S> Clone for Direct<'_, S> {
@@ -138,6 +142,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             shards,
             quota: Quota::MOST,
             results: None,
+            fetches: None,
         }
     }
 
@@ -146,6 +151,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     #[must_use]
     pub const fn keeping(self, results: Option<&'shards Arc<dyn Results>>) -> Self {
         Self { results, ..self }
+    }
+
+    /// The same, where `fetches` sends the HTTP requests that a call of an app on
+    /// one crash fault tolerant shard awaits the answers to: it fails at them
+    /// anywhere else.
+    #[must_use]
+    pub const fn fetching(self, fetches: Option<&'shards dyn Fetches>) -> Self {
+        Self { fetches, ..self }
     }
 
     /// The same, where a read of keys, sets or lists, or the answers of a
@@ -1330,18 +1343,31 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         {
             return Ok((self.query(space, call, reads).await?, None));
         }
+        let fetches = self.fetches.filter(|_| {
+            call.app_name().is_some() && self.shards.assurance(space) == Some(Assurance::Cft)
+        });
+        let mut fetching = fetches.map(|fetches| {
+            // It has to draw the same each time it is made.
+            let hash = self.shards.next_txn().get().to_le_bytes();
+            let call = call.clone().told_apart(hash);
+            Fetching::new(fetches, call, self.shards.now())
+        });
         let mut pauses = pauses();
         loop {
             let shard = self.locate(space, &key)?;
-            let error = match self
-                .propose(shard, Command::Call(call.clone()), called)
-                .await
-            {
+            let reply = match &mut fetching {
+                Some(fetching) => self.fetched(shard, fetching).await?,
+                None => self.proposed(shard, Command::Call(call.clone())).await?,
+            };
+            let error = match settled(reply, called) {
                 Ok(Ok((ran, at))) => return Ok((ran, Some(at.moment()))),
                 Ok(Err(abort)) if strays(call, &abort) => {
                     return Ok((self.run_across(space, call).await?, None));
                 }
                 Ok(Err(abort)) => self.refused(shard, abort).await?,
+                Err(Error::Contended) if !is_late(fetching.as_ref(), self.shards.now()) => {
+                    Error::Contended
+                }
                 Err(error) => misrouted(error)?,
             };
             if spans(call, &key, &error) {
@@ -1351,6 +1377,20 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 return Err(error);
             };
             self.shards.pause(pause).await;
+        }
+    }
+
+    /// What the leader of `shard` replies to the call that `fetching` makes, as
+    /// often as it stops for the answers to requests, which are sent.
+    async fn fetched(self, shard: ShardId, fetching: &mut Fetching<'_>) -> Result<Reply, Error> {
+        loop {
+            let reply = self.proposed(shard, Command::Call(fetching.call())).await?;
+            let Reply::Stopped(Stopped::Wants(wanted)) = reply else {
+                return Ok(fetching.whole(reply));
+            };
+            if let Err(refused) = fetching.send(self.shards, &wanted).await {
+                return Ok(fetching.whole(Reply::Applied(refused)));
+            }
         }
     }
 
@@ -1762,25 +1802,25 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         Ok(value)
     }
 
-    /// What became of `command` on `shard`: what `settled` takes from the
+    /// What became of `command` on `shard`: what `taken` takes from the
     /// outcome, or why it wrote nothing.
     async fn propose<T>(
         self,
         shard: ShardId,
         command: Command,
-        settled: fn(Outcome) -> Result<T, Outcome>,
+        taken: fn(Outcome) -> Result<T, Outcome>,
     ) -> Result<Result<T, Abort>, Error> {
+        settled(self.proposed(shard, command).await?, taken)
+    }
+
+    /// What the leader of `shard` replies to a proposal of `command`.
+    async fn proposed(self, shard: ShardId, command: Command) -> Result<Reply, Error> {
         self.settle_given_up(shard).await?;
         match self.shards.call(shard, Call::Propose(command)).await {
-            Some(Reply::Applied(Outcome::Aborted(abort))) => Ok(Err(abort)),
-            Some(Reply::Applied(outcome)) => match settled(outcome) {
-                Ok(settled) => Ok(Ok(settled)),
-                Err(outcome) => Err(Error::of(Reply::Applied(outcome))),
-            },
             // A new leader dropped it from the log: it may have applied
             // elsewhere, as may one that never answered.
             Some(Reply::Discarded(_)) | None => Err(Error::Uncertain),
-            Some(other) => Err(Error::of(other)),
+            Some(reply) => Ok(reply),
         }
     }
 
@@ -1934,6 +1974,29 @@ fn overlaps(call: &oleaph_storage::Call, home: &[u8], held: &Shard) -> bool {
     held.keys().contains(home) && !call.fits(held.keys())
 }
 
+/// What `reply`, to a proposal, tells became of it: what `taken` takes from the
+/// outcome, or why it wrote nothing.
+fn settled<T>(
+    reply: Reply,
+    taken: fn(Outcome) -> Result<T, Outcome>,
+) -> Result<Result<T, Abort>, Error> {
+    match reply {
+        Reply::Applied(Outcome::Aborted(abort)) => Ok(Err(abort)),
+        Reply::Applied(outcome) => match taken(outcome) {
+            Ok(taken) => Ok(Ok(taken)),
+            Err(outcome) => Err(Error::of(Reply::Applied(outcome))),
+        },
+        Reply::Stopped(_) => Err(Error::Contended),
+        other @ (Reply::Map { .. } | _) => Err(Error::of(other)),
+    }
+}
+
+/// Whether a call, whose requests are sent if it is `fetching`, may be made no
+/// more at `now`.
+fn is_late(fetching: Option<&Fetching<'_>>, now: Deadline) -> bool {
+    fetching.is_none_or(|fetching| fetching.is_over(now))
+}
+
 /// Whether `abort` says that `call` reached for a part of the graph on
 /// another shard than the one that ran it, or asked for what another is to
 /// handle, and may run across them.
@@ -1985,6 +2048,7 @@ fn outrun(abort: Abort) -> Result<Error, Error> {
 
 mod basis;
 mod fast;
+mod fetching;
 mod held;
 pub(crate) mod installs;
 mod newest;

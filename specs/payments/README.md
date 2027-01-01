@@ -10,7 +10,7 @@ So the leader of the shard holds the keys that the call touched, in its memory, 
 The data is right in any case, as the last run reads what the keys hold then. What is checked here is
 how often a payment is for nothing.
 
-The code is `crates/shard/watches/src/awaiting.rs` and `called` in
+The code is `crates/shard/watches/src/holds.rs` and `called` in
 `crates/access/client/src/remote/answering.rs`. The model is [`payments.qnt`](payments.qnt).
 
 ## What it checks

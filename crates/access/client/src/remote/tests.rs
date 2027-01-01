@@ -1185,15 +1185,20 @@ fn a_call_that_only_reads_burns_more_where_only_its_caller_waits() {
     assert_eq!(applied(&replica), logged, "neither writes");
     let on_the_state = replica.read(|state| {
         let call = runs(Access::Read);
-        super::answering::unwritten_call(
+        super::answering::calling::unwritten_call(
             state,
-            &super::answering::Beside::default(),
+            (
+                &super::answering::Beside::default(),
+                &super::answering::calling::Tracing::Untold,
+            ),
             &call,
             Deadline::ZERO,
         )
     });
     let outcome = on_the_state.now_or_never().unwrap().unwrap();
-    let outcome = outcome.sure().unwrap();
+    let super::answering::tried::Tried::Came(outcome) = outcome else {
+        panic!("it only reads");
+    };
     assert_eq!(
         replied(Reply::Applied(outcome)),
         "1000000000 ByShard",
@@ -1239,15 +1244,18 @@ fn a_call_that_only_reads_is_answered_beside_a_prepared_transaction() {
     let is_answered = |access| {
         let call = script_call("get", &["{k}free"]).with_access(access);
         let on_the_state = replica.read(move |state| {
-            super::answering::unwritten_call(
+            super::answering::calling::unwritten_call(
                 state,
-                &super::answering::Beside::default(),
+                (
+                    &super::answering::Beside::default(),
+                    &super::answering::calling::Tracing::Untold,
+                ),
                 &call,
                 Deadline::ZERO,
             )
         });
         let outcome = on_the_state.now_or_never().unwrap().unwrap();
-        outcome.sure().is_some()
+        matches!(outcome, super::answering::tried::Tried::Came(_))
     };
     assert!(is_answered(Access::Read), "without the log");
     assert!(!is_answered(Access::Write), "it may write what is locked");

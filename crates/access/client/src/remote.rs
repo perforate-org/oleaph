@@ -74,6 +74,7 @@ mod moving;
 mod places;
 mod procedure;
 mod search;
+mod stopped;
 
 pub use self::answering::history::Since;
 use self::answering::history::{put_history, read_history};
@@ -113,6 +114,7 @@ pub use self::search::{
     ASKED_PASSAGES, Answered, Depth, JUDGE_PATIENCE, Judging, MOST_JUDGED, Placed, Quality, Search,
     UnknownQuality,
 };
+pub use self::stopped::Stopped;
 
 const MAP: u8 = 1;
 const SHARD: u8 = 2;
@@ -219,6 +221,7 @@ const ROLLED: u8 = 50;
 const NOTED: u8 = 51;
 const TOLD: u8 = 52;
 const TRACED: u8 = 53;
+const STOPPED: u8 = 54;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -652,6 +655,9 @@ pub enum Reply {
     Parted(Parted),
     /// The answer to [`Call::Publish`].
     Noted(Noted),
+    /// The call of an app that was proposed did nothing yet, and is to be made
+    /// again.
+    Stopped(Stopped),
     /// The answer to [`Call::Run`]: what became of the query, as
     /// `oleaph-query` writes it.
     Ran(Vec<u8>),
@@ -1220,6 +1226,7 @@ impl Reply {
             | Self::Readiness(_)
             | Self::Parted(_)
             | Self::Noted(_)
+            | Self::Stopped(_)
             | Self::Ran(_)
             | Self::Rehearsed(_)
             | Self::Held(_)
@@ -1326,6 +1333,10 @@ impl Reply {
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
             Self::Parted(told) => told.encode(&mut out)?,
             Self::Noted(told) => told.encode(&mut out)?,
+            Self::Stopped(stopped) => {
+                out.push(STOPPED);
+                stopped.encode(&mut out)?;
+            }
             Self::Ran(report) => put_tagged(&mut out, RAN, report)?,
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Held(name) => chunk::put_name(&mut out, HELD, *name),
@@ -1434,6 +1445,7 @@ impl Reply {
             READIED => Self::Readiness(query::read_readiness(&mut reader)?),
             PARTED => Self::Parted(Parted::decode(&mut reader)?),
             NOTED => Self::Noted(Noted::decode(&mut reader)?),
+            STOPPED => Self::Stopped(Stopped::decode(&mut reader)?),
             RAN => Self::Ran(reader.bytes()?.to_vec()),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             HELD => Self::Held(ChunkName::decode(&mut reader)?),

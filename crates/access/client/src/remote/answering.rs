@@ -1,25 +1,24 @@
 //! How a node answers a [`Call`] from its replica of a shard.
 
 use std::ops::Bound;
-use std::sync::LazyLock;
 
 use oleaph_consensus::{Accepted, Replicated};
 use oleaph_graph::GraphRead;
-use oleaph_shard::{Reading, Source};
+use oleaph_shard::Reading;
 use oleaph_storage::group::holds_partition;
 use oleaph_storage::{
-    Abort, Access, Command, Cut, Deadline, Export, Graphing, Interpreted, Kept, Keys, KvStateOn,
-    Lock, LogEntry, Medium, Outcome, ParcelDigest, Quota, Script, Searched, Sought, Span, Spans,
-    Stamp, Unreadable, Version, Window,
+    Abort, Command, Cut, Deadline, Export, Keys, KvStateOn, Lock, Medium, Outcome, ParcelDigest,
+    Quota, Script, Searched, Sought, Span, Spans, Unreadable, Version, Window,
 };
 use oleaph_turns::Whose;
 
 pub(super) use self::beside::Beside;
-use self::writers::Writers;
+use self::calling::called;
 use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds, failed, locked};
 
 pub(super) mod as_of;
 mod beside;
+pub(super) mod calling;
 pub(super) mod history;
 pub(super) mod live;
 pub(super) mod mails;
@@ -29,11 +28,8 @@ pub(crate) mod query;
 pub(super) mod rehearse;
 pub(super) mod shown;
 pub(super) mod status;
+pub(super) mod tried;
 mod writers;
-
-/// The scripts whose calls wrote when this process's leaders last tried
-/// them as reads.
-static WRITERS: LazyLock<Writers> = LazyLock::new(Writers::default);
 
 /// Runs `call` on `replica`, this node's replica of the shard, as its
 /// leader would: what a node answers a client.
@@ -273,135 +269,6 @@ fn unwritten<M: Medium>(
         }),
         Err(failure) => Some(Outcome::Aborted(Abort::Failed(failure))),
     })
-}
-
-/// The answer to a proposal of `call`: as a read, when it would write
-/// nothing on the newest values, as [`scripted`] answers a script. A
-/// call that carries its body writes it, so goes through the log; one
-/// whose body the shard lacks is answered so at once, and its gateway
-/// sends the body. A call of a script that wrote when last tried goes
-/// through the log without a try, for a while ([`Writers`]); so does one
-/// that runs once, as one that delivers a message: what it would come to
-/// now is not what it came to when it ran.
-async fn called(replica: &impl Replicated, beside: Beside, call: oleaph_storage::Call) -> Reply {
-    if call.cause().is_some() || !WRITERS.tries(&call) {
-        return propose(replica, Command::Call(call)).await;
-    }
-    let moment = replica.moment();
-    let whose = call.whose(replica.shard().space().get());
-    let read = replica
-        .read_apart(whose, move |state| {
-            let held = state.shard().keys();
-            let fits = call.fits(held);
-            unwritten_call(state, &beside, &state.kv().opened(&call, held), moment)
-                .map(|tried| (tried, fits, call))
-        })
-        .await;
-    match read {
-        Ok(Ok((Some(outcome), true, _))) => Reply::Applied(outcome),
-        Ok(Ok((None, _, tried))) => {
-            // A call that carries its body writes the body, whatever the
-            // script does.
-            if tried.body().is_none() {
-                WRITERS.wrote(&tried);
-            }
-            propose(replica, Command::Call(tried)).await
-        }
-        Ok(Ok((Some(_), _, tried))) => propose(replica, Command::Call(tried)).await,
-        Ok(Err(error)) => failed(oleaph_consensus::Error::Failed(Box::new(error))),
-        Err(error) => failed(error),
-    }
-}
-
-/// What a call that `state` answers runs with, of what it keeps for `call`: a
-/// call that only reads may burn more than one that writes, but not where the
-/// shard's writes wait for it. One that only reads may search the index of `beside`.
-fn answering<M>(
-    state: Reading<'_, M>,
-    beside: &Beside,
-    kept: Kept,
-    call: &oleaph_storage::Call,
-) -> Kept {
-    let kept = match state.source() {
-        Source::Copy => {
-            let whose = call.whose(state.shard().space().get());
-            kept.answering(call.access(), whose)
-        }
-        Source::State | _ => kept,
-    };
-    kept.searching(beside.index())
-}
-
-/// Logs `logged`, what `call` leaves when `state` answers it.
-fn logs<M>(state: Reading<'_, M>, call: &oleaph_storage::Call, logged: Option<LogEntry>) {
-    if let (Some(app), Some(entry)) = (call.app_name(), logged) {
-        let on = (state.shard().space(), state.shard().id().get());
-        oleaph_storage::log(on, (call.place(), app), entry);
-    }
-}
-
-/// What `call` comes to on the newest values of `state`, judged at `moment` or
-/// later, if it writes nothing there: `None` when it would write, or may and
-/// a transaction is prepared there.
-pub(super) fn unwritten_call<M: Medium>(
-    state: Reading<'_, M>,
-    beside: &Beside,
-    call: &oleaph_storage::Call,
-    moment: Deadline,
-) -> Result<Option<Outcome>, M::Error> {
-    let kv = state.kv();
-    if kv.is_locked() && call.access() == Access::Write {
-        return Ok(None);
-    }
-    let moment = moment.max(kv.now());
-    // A result that is kept says nothing of what is in the way of what it was
-    // made from.
-    if beside.keeps(state, call) && kv.is_clear() {
-        let graph = query::Graphed::Version(kv.version());
-        let seen = (kv.latest_by(moment), graph);
-        return query::ran((state, beside), call, seen, moment);
-    }
-    let graph: &mut (dyn Graphing + Send) = &mut state.sketch();
-    let kept = match kv.resolve(call, moment)? {
-        Ok(resolved) => answering(state, beside, resolved, call),
-        Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
-    };
-    let mut holding = kv;
-    Ok(
-        match kept.run_beside(call, moment, (&mut holding, &mut *graph))? {
-            Ok(ran) => {
-                if let Some(abort) = kv.contends(call, &ran, graph.touched()) {
-                    return Ok(Some(Outcome::Aborted(abort)));
-                }
-                let (keeps, burned) = (ran.keeps().is_some(), ran.burned());
-                let logged = ran.logged().cloned();
-                match ran.into_parts() {
-                    (_, _, _, Some(abort)) => Some(Outcome::Aborted(abort)),
-                    // A call that asks for outcalls or publishes goes through
-                    // the log, even when it writes nothing: the log keeps the
-                    // outcalls, and the leader tells what is published as it
-                    // applies the call.
-                    (reply, writes, asked, None)
-                        if writes.is_empty()
-                            && asked.is_empty()
-                            && !keeps
-                            && (graph.touched().is_read_only()
-                                || matches!(reply, Interpreted::Failed(_))) =>
-                    {
-                        kv.answered((call, &kept), &reply, moment.max(kv.now()));
-                        logs(state, call, logged);
-                        Some(Outcome::Called {
-                            at: Stamp::new(kv.version(), kv.now()),
-                            reply,
-                            burned,
-                        })
-                    }
-                    (_, _, _, None) => None,
-                }
-            }
-            Err(abort) => Some(Outcome::Aborted(abort)),
-        },
-    )
 }
 
 /// The answer to [`Call::Latest`] of `keys`: the newest version the

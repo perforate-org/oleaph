@@ -24,7 +24,7 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::{Body as _, Bytes, Frame};
-use oleaph_storage::{Bodies, Call, Calling, Deadline, Header, Heard, Incoming, Response};
+use oleaph_storage::{Answers, Bodies, Call, Calling, Deadline, Header, Incoming, Response};
 use rand::rngs::StdRng;
 use rand::{SeedableRng as _, TryRng};
 use wasmtime::component::{HasData, HasSelf, Linker, Resource, ResourceTable};
@@ -49,7 +49,7 @@ use crate::host::{Host, Hosting, Procedures, charge_log};
 use crate::mailbox::Mailbox;
 use crate::{Ran, Refused, done};
 
-use self::fetch::Fetching;
+pub(crate) use self::fetch::Fetching;
 
 mod fetch;
 
@@ -273,10 +273,11 @@ impl Visitor {
     /// A handler's store data for a call, its host's `host`: WASI that reads
     /// the call's moment and draws randomness from `seed`, that of the call
     /// ([`seed`]), and that writes what it prints where the host says.
-    pub(crate) fn new(host: Host, seed: [u8; 32], heard: Option<&Heard>) -> Self {
-        let began = heard.map_or(host.moment(), Heard::began).nanos();
+    pub(crate) fn new(host: Host, seed: [u8; 32], answers: Option<&Answers>) -> Self {
+        let began = answers.and_then(Answers::began);
+        let began = began.unwrap_or_else(|| host.moment()).nanos();
         let now = Arc::new(AtomicU64::new(began));
-        let fetching = Fetching::new(heard.cloned(), Arc::clone(&now));
+        let fetching = Fetching::new(answers.cloned(), Arc::clone(&now));
         let clock = Frozen {
             began,
             now,
@@ -303,6 +304,11 @@ impl Visitor {
             sealed: Sealed,
             fetching,
         }
+    }
+
+    /// The HTTP requests that it sends.
+    pub(crate) fn fetching(&self) -> Fetching {
+        self.fetching.clone()
     }
 
     /// What limits the store's memory.
@@ -357,7 +363,7 @@ pub(crate) fn serve(
     fuel: u64,
 ) -> Result<Response, Ran> {
     let set = Set::default();
-    let fetching = store.data().fetching.clone();
+    let fetching = store.data().fetching();
     let Ok((incoming, out)) = handed(store.data_mut(), request, Arc::clone(&set)) else {
         return Err(Ran::Refused(Refused::Unasked));
     };

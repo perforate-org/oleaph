@@ -235,6 +235,7 @@ fn settled(reply: Reply) -> Sent {
         | Reply::Editions(..)
         | Reply::Rollout(_)
         | Reply::Told(_)
+        | Reply::Stopped(_)
         | Reply::Readiness(_)
         | Reply::Parted(_)
         | Reply::Noted(_)

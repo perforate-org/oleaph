@@ -12,7 +12,7 @@ use std::task::{Context, Poll, Waker};
 
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::{Body as _, Bytes};
-use oleaph_storage::{Fetched, Heard, Method, Request, Unanswered, Want, Wanted};
+use oleaph_storage::{Answers, Fetched, Method, Request, Unanswered, Want, Wanted};
 use wasmtime::StoreContextMut;
 use wasmtime::component::Resource;
 use wasmtime_wasi::p2::{DynPollable, Pollable, subscribe as pollable_of};
@@ -34,11 +34,13 @@ const MOST_SENT: usize = 2 << 20;
 
 /// What a handler sent, and what the call carries of the answers.
 #[derive(Clone)]
-pub(super) struct Fetching(Arc<Mutex<Inner>>);
+pub(crate) struct Fetching(Arc<Mutex<Inner>>);
 
 struct Inner {
-    heard: Option<Heard>,
+    heard: Option<Answers>,
     clock: Arc<AtomicU64>,
+    /// How many requests the handler sent.
+    count: usize,
     /// By the number of the future that the handler has of each.
     sent: BTreeMap<u32, Sent>,
     /// In the order that their bodies ended in.
@@ -50,17 +52,109 @@ struct Inner {
 
 enum Sent {
     /// The handler may still be writing its body.
-    Writing(Request, Option<HyperOutgoingBody>, Vec<u8>),
+    Writing(Writing),
     /// It awaits an answer that the call does not carry.
     Awaiting,
     Answered(u64, Fetched),
 }
 
+/// A request whose body a handler writes.
+struct Writing {
+    request: Request,
+    body: Option<HyperOutgoingBody>,
+    read: Vec<u8>,
+}
+
+/// How far a handler is with the body of a request.
+enum Written {
+    /// It has more to write, and wrote nothing since.
+    Waits(Writing),
+    /// It wrote something, and may write more.
+    Wrote(Writing),
+    All(Request),
+    TooMuch,
+}
+
+impl Writing {
+    /// Reads what the handler wrote since.
+    fn read_on(mut self, context: &mut Context<'_>) -> Written {
+        let before = self.read.len();
+        while let Some(body) = &mut self.body {
+            match Pin::new(body).poll_frame(context) {
+                Poll::Ready(Some(Ok(frame))) => {
+                    let data = frame.into_data().unwrap_or_default();
+                    self.read.extend_from_slice(&data);
+                }
+                Poll::Ready(Some(Err(_)) | None) => self.body = None,
+                Poll::Pending if self.read.len() == before => return Written::Waits(self),
+                Poll::Pending => return Written::Wrote(self),
+            }
+            if self.read.len() > MOST_SENT {
+                return Written::TooMuch;
+            }
+        }
+        Written::All(self.request.with_body(self.read))
+    }
+}
+
+impl Inner {
+    /// What `request` awaits, whose body is there.
+    fn ask(&mut self, request: Request) -> Sent {
+        let Ok(first) = Want::of(&request, 0) else {
+            return Sent::Answered(0, Err(Unanswered::TooLarge));
+        };
+        let times = self.times.entry(first).or_default();
+        let want = Want::of(&request, *times).unwrap_or(first);
+        *times = times.saturating_add(1);
+        let answer = self.heard.as_ref().and_then(|heard| heard.to(want));
+        if let Some((at, fetched)) = answer {
+            return Sent::Answered(at.nanos(), fetched.clone());
+        }
+        self.wanted.push((want, request));
+        Sent::Awaiting
+    }
+
+    /// See [`Fetching::moves`].
+    fn moves(&mut self, context: &mut Context<'_>) -> bool {
+        let mut moved = false;
+        for (number, sent) in std::mem::take(&mut self.sent) {
+            let sent = match sent {
+                Sent::Writing(writing) => {
+                    let written = writing.read_on(context);
+                    moved |= !matches!(written, Written::Waits(_));
+                    match written {
+                        Written::Waits(more) | Written::Wrote(more) => Sent::Writing(more),
+                        Written::All(request) => self.ask(request),
+                        Written::TooMuch => Sent::Answered(0, Err(Unanswered::TooLarge)),
+                    }
+                }
+                Sent::Awaiting | Sent::Answered(..) => sent,
+            };
+            let _none = self.sent.insert(number, sent);
+        }
+        if moved {
+            self.waiting.drain(..).for_each(Waker::wake);
+        }
+        moved
+    }
+
+    /// Whether the request of this `number` has its answer. If not, `context`
+    /// is woken once anything moved.
+    fn answered(&mut self, number: u32, context: &Context<'_>) -> Poll<()> {
+        if let Some(Sent::Writing(..) | Sent::Awaiting) = self.sent.get(&number) {
+            self.waiting.push(context.waker().clone());
+            return Poll::Pending;
+        }
+        Poll::Ready(())
+    }
+}
+
 impl Fetching {
-    pub(super) fn new(heard: Option<Heard>, clock: Arc<AtomicU64>) -> Self {
+    pub(super) fn new(heard: Option<Answers>, clock: Arc<AtomicU64>) -> Self {
         Self(Arc::new(Mutex::new(Inner {
             heard,
             clock,
+            count: 0,
             sent: BTreeMap::new(),
             wanted: Vec::new(),
             times: BTreeMap::new(),
@@ -74,62 +168,12 @@ impl Fetching {
 
     /// Reads on what the handler writes as the bodies of its requests:
     /// whether there was anything.
-    pub(super) fn moves(&self, context: &mut Context<'_>) -> bool {
-        let mut inner = self.inner();
-        let inner = &mut *inner;
-        let mut moved = false;
-        for sent in inner.sent.values_mut() {
-            let Sent::Writing(request, body, read) = sent else {
-                continue;
-            };
-            let ended = loop {
-                let Some(writing) = body else { break true };
-                match Pin::new(writing).poll_frame(context) {
-                    Poll::Ready(Some(Ok(frame))) => {
-                        moved = true;
-                        if let Ok(data) = frame.into_data() {
-                            read.extend_from_slice(&data);
-                        }
-                        if read.len() > MOST_SENT {
-                            break true;
-                        }
-                    }
-                    Poll::Ready(Some(Err(_)) | None) => break true,
-                    Poll::Pending => break false,
-                }
-            };
-            if !ended {
-                continue;
-            }
-            moved = true;
-            if read.len() > MOST_SENT {
-                *sent = Sent::Answered(0, Err(Unanswered::TooLarge));
-                continue;
-            }
-            let request = request.clone().with_body(std::mem::take(read));
-            let Ok(first) = Want::of(&request, 0) else {
-                *sent = Sent::Answered(0, Err(Unanswered::TooLarge));
-                continue;
-            };
-            let times = inner.times.entry(first).or_default();
-            let want = Want::of(&request, *times).unwrap_or(first);
-            *times = times.saturating_add(1);
-            let answer = inner.heard.as_ref().and_then(|heard| heard.answer(want));
-            *sent = if let Some((at, fetched)) = answer {
-                Sent::Answered(at.nanos(), fetched.clone())
-            } else {
-                inner.wanted.push((want, request));
-                Sent::Awaiting
-            };
-        }
-        if moved {
-            inner.waiting.drain(..).for_each(Waker::wake);
-        }
-        moved
+    pub(crate) fn moves(&self, context: &mut Context<'_>) -> bool {
+        self.inner().moves(context)
     }
 
     /// The requests whose answers the call does not carry, if there are any.
-    pub(super) fn wanted(&self) -> Option<Wanted> {
+    pub(crate) fn wanted(&self) -> Option<Wanted> {
         let wanted = std::mem::take(&mut self.inner().wanted);
         (!wanted.is_empty()).then(|| Wanted::new(wanted))
     }
@@ -141,15 +185,7 @@ struct Awaited(Fetching, u32);
 #[wasmtime_wasi::async_trait]
 impl Pollable for Awaited {
     async fn ready(&mut self) {
-        std::future::poll_fn(|context| {
-            let mut inner = self.0.inner();
-            if let Some(Sent::Writing(..) | Sent::Awaiting) = inner.sent.get(&self.1) {
-                inner.waiting.push(context.waker().clone());
-                return Poll::Pending;
-            }
-            Poll::Ready(())
-        })
-        .await;
+        std::future::poll_fn(|context| self.0.inner().answered(self.1, context)).await;
     }
 }
 
@@ -166,18 +202,23 @@ pub(super) fn handle(
     if let Some(options) = options {
         let _options = visitor.table.delete(options)?;
     }
-    let (asked, body) = match asked(request) {
-        Ok(asked) => asked,
+    let writing = match asked(request) {
+        Ok(writing) => writing,
         Err(code) => return Ok((Err(code),)),
     };
+    let mut inner = visitor.fetching.inner();
+    if inner.count >= Wanted::MOST {
+        return Ok((Err(ErrorCode::ConnectionLimitReached),));
+    }
+    inner.count = inner.count.saturating_add(1);
     let future = visitor.table.push(HostFutureIncomingResponse::Consumed)?;
-    let sent = Sent::Writing(asked, body, Vec::new());
-    let _none = visitor.fetching.inner().sent.insert(future.rep(), sent);
+    let _none = inner.sent.insert(future.rep(), Sent::Writing(writing));
+    drop(inner);
     Ok((Ok(future),))
 }
 
 /// `request` as a shard keeps one, and the body that the handler writes.
-fn asked(request: HostOutgoingRequest) -> Result<(Request, Option<HyperOutgoingBody>), ErrorCode> {
+fn asked(request: HostOutgoingRequest) -> Result<Writing, ErrorCode> {
     let method = match request.method {
         types::Method::Get => Method::Get,
         types::Method::Head => Method::Head,
@@ -186,7 +227,10 @@ fn asked(request: HostOutgoingRequest) -> Result<(Request, Option<HyperOutgoingB
         types::Method::Patch => Method::Patch,
         types::Method::Delete => Method::Delete,
         types::Method::Other(name) if name == "QUERY" => Method::Query,
-        _ => return Err(ErrorCode::HttpRequestMethodInvalid),
+        types::Method::Connect
+        | types::Method::Options
+        | types::Method::Trace
+        | types::Method::Other(_) => return Err(ErrorCode::HttpRequestMethodInvalid),
     };
     let scheme = match request.scheme {
         Some(types::Scheme::Http) => "http",
@@ -204,7 +248,11 @@ fn asked(request: HostOutgoingRequest) -> Result<(Request, Option<HyperOutgoingB
         .collect();
     headers.sort();
     let asked = Request::new(method, &url, MOST_ANSWERED).with_headers(headers);
-    Ok((asked, request.body))
+    Ok(Writing {
+        request: asked,
+        body: request.body,
+        read: Vec::new(),
+    })
 }
 
 /// What becomes ready once the answer of a request is there.
@@ -236,11 +284,11 @@ pub(super) fn get(
     }
     drop(inner);
     if let Some(Sent::Answered(_, fetched)) = answered {
-        let response = match fetched {
-            Ok(response) => response,
+        let kept = match fetched {
+            Ok(kept) => kept,
             Err(why) => return Ok((Some(Ok(Err(code(why)))),)),
         };
-        let (status, headers, body) = response.into_parts();
+        let (status, headers, body) = kept.into_parts();
         let mut built = http::Response::builder().status(status);
         for (name, value) in headers {
             built = built.header(name.as_ref(), value);
@@ -259,11 +307,11 @@ pub(super) fn get(
 }
 
 /// What a handler is told when nothing came back.
-fn code(why: Unanswered) -> ErrorCode {
+const fn code(why: Unanswered) -> ErrorCode {
     match why {
         Unanswered::Forbidden => ErrorCode::HttpRequestDenied,
         Unanswered::TimedOut => ErrorCode::ConnectionTimeout,
         Unanswered::TooLarge => ErrorCode::HttpResponseBodySize(None),
-        _ => ErrorCode::DestinationUnavailable,
+        Unanswered::Failed | _ => ErrorCode::DestinationUnavailable,
     }
 }

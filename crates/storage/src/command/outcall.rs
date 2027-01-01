@@ -83,6 +83,12 @@ impl Method {
         }
     }
 
+    /// Whether a request by it changes nothing at the server.
+    #[must_use]
+    pub const fn only_reads(self) -> bool {
+        matches!(self, Self::Get | Self::Head | Self::Query)
+    }
+
     /// Its tag: its place in [`Method::ALL`].
     const fn tag(self) -> u8 {
         match self {

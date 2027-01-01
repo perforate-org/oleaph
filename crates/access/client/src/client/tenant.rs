@@ -488,6 +488,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Procedures(_)
         | Reply::Rehearsed(_)
         | Reply::Held(_)
+        | Reply::Stopped(_)
         | Reply::Shares(_)
         | Reply::Proof(_)
         | Reply::Certified(_)
