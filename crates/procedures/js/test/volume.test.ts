@@ -62,7 +62,14 @@ test("a page is kept as its bytes, whatever it begins with", () => {
   // What a value that says its format begins with, in the page and in how many there are.
   volume.write(0, Uint8Array.of(0xc1, 9));
   const kept = db.range(wholeMap(t.raw, t.bytes), { gte: pages.prefix }).map(([, value]) => value);
-  assert.deepEqual(kept, [Uint8Array.of(0xc1), Uint8Array.of(0xc1, 9)]);
+  assert.deepEqual(kept, [Uint8Array.of(1, 0xc1), Uint8Array.of(0xc1, 9)]);
+});
+
+test("a layout of a later version is not read as if it were this one", () => {
+  const beside = new TypedMap(volume.prefix, t.empty.key, t.bytes.value, new Uint8Array());
+  db.put(beside, true, Uint8Array.of(2, 1));
+  assert.throws(() => volume.size, /layout 2/);
+  assert.throws(() => volume.grow(1), /layout 2/);
 });
 
 test("nothing is read or written out of bounds", () => {

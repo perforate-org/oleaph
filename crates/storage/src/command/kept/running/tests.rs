@@ -29,11 +29,12 @@ use crate::command::script::graphing::Graphless;
 use crate::command::script::library::{Library, Registered, Writes};
 use crate::command::script::scout::Scout;
 use crate::command::script::seek::tests::{echo, tea};
+use crate::command::script::worked::{Recalled, Working};
 use crate::command::script::{Holding as _, Lives, Op, Session, When};
 use crate::command::txn::{KeyRange, ReadSet, WriteBatch};
 use crate::group::{self, Slot};
 use crate::outcome::{Abort, Answer, Interpreted, Outcome};
-use crate::span::{End, Limit, Span, Spans, Window};
+use crate::span::{End, Limit, Prefix, Span, Spans, Window};
 use crate::state::KvState;
 use crate::version::Version;
 
@@ -121,7 +122,7 @@ fn due<'line>(line: &'line [u8], call: &Call) -> Option<&'line [u8]> {
     match call.duty() {
         Some(Duty::Setup) => own(b"setup "),
         Some(Duty::Change) => own(&[b"once ", call.args().concat().as_slice(), b" "].concat()),
-        Some(Duty::Rewriting) => None,
+        Some(Duty::Rewriting | Duty::Result) => None,
         None => {
             let is_own = [b"setup ".as_slice(), b"once ", b"formats "];
             (!is_own.iter().any(|of| line.starts_with(of))).then_some(line)
@@ -172,6 +173,14 @@ impl Interpret for Lines {
                     .iter()
                     .chain(call.args())
                     .for_each(|word| reply.extend_from_slice(word));
+                continue;
+            }
+            if let Some(question) = line.strip_prefix(b"recall ") {
+                let found = session.recall(question).map(|recalled| match recalled {
+                    Recalled::Kept(result) => result.to_vec(),
+                    Recalled::Begun | Recalled::First(_) | Recalled::Nowhere => b"none".to_vec(),
+                });
+                reply.extend(found.unwrap_or_default());
                 continue;
             }
             // Where the body it runs lies.
@@ -1071,6 +1080,96 @@ fn a_call_that_only_reads_searches_the_index_it_runs_with() {
     };
     assert!(found(Access::Read).is_some());
     assert_eq!(found(Access::Write), None);
+}
+
+/// Keeps what comes to it.
+#[derive(Debug, Default)]
+struct Results(Mutex<Vec<Ended>>);
+
+/// The question, the result and the fuel it took.
+type Ended = (Vec<u8>, Option<(Arc<[u8]>, u64)>);
+
+impl Working for Results {
+    fn recall(&self, question: &[u8]) -> Recalled {
+        let results = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut of = results.iter().filter(|(of, _)| of == question);
+        let found =
+            of.find_map(|(_, worked)| worked.as_ref().map(|(result, _)| Arc::clone(result)));
+        drop(results);
+        found.map_or(Recalled::Begun, Recalled::Kept)
+    }
+
+    fn end(&self, question: &[u8], worked: Option<(Arc<[u8]>, u64)>) {
+        let mut results = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        results.push((question.to_vec(), worked));
+    }
+}
+
+#[test]
+fn a_call_that_only_reads_keeps_results_where_it_runs() {
+    let results = Arc::new(Results::default());
+    let none = Kept::new(None, Allowance::DEFAULT);
+    let kept = none.clone().keeping(Arc::clone(&results).into());
+    assert_ne!(kept, none);
+    assert_eq!(kept, none.clone().keeping(Arc::clone(&results).into()));
+    let another = none.keeping(Arc::new(Results::default()).into());
+    assert!(kept.is(&kept.clone()) && !kept.is(&another), "elsewhere");
+    let indexed = kept.clone().searching(echo());
+    assert!(!kept.is(&indexed), "with an index");
+
+    let (state, result) = (KvState::default(), || Arc::from(b"3".as_slice()));
+    let works = |access| {
+        let (mut graph, mut holding) = (Graphless, &state);
+        let session = Session::new(Deadline::from_millis(1), &mut holding);
+        let mut session = kept.open(session, &mut graph, access);
+        let Ok(recalled) = session.recall(b"sum");
+        if recalled == Recalled::Begun {
+            session.write(WriteBatch::new().put("before", "0123456789"));
+            assert_eq!(session.recall(b"part"), Ok(Recalled::Begun));
+            session.write(WriteBatch::new().put("within", "01234"));
+            session.end_work(b"part", None);
+            session.end_work(b"sum", Some((result(), 7)));
+        }
+        (recalled, session.toll())
+    };
+    assert_eq!(works(Access::Write), (Recalled::Nowhere, 0));
+    assert_eq!(works(Access::Read), (Recalled::Begun, 0), "told apart");
+    assert_eq!(works(Access::Read), (Recalled::Kept(result()), 0));
+    let left = results.0.lock().unwrap().split_off(0);
+    let [part, (sum, Some((of, burned)))] = left.as_slice() else {
+        panic!("two ended: {left:?}");
+    };
+    assert_eq!(part, &(b"part".to_vec(), None));
+    assert_eq!((sum.as_slice(), of), (b"sum".as_slice(), &result()));
+    assert_eq!(*burned, 7 + 10, "with what it moved, but for its part");
+}
+
+#[test]
+fn results_are_of_a_version_of_an_app_and_of_what_it_may_read() {
+    let app = |prefixes: &[&str]| {
+        let shared = prefixes.iter().map(|prefix| prefix.as_bytes().to_vec());
+        Call::app("shop".parse().unwrap(), Vec::new(), Vec::new(), Vec::new())
+            .with_shared(shared.collect())
+    };
+    let of = |version| Kept::installed(None, Allowance::DEFAULT, digest(version));
+    let owner = |kept: &Kept, call: &Call| kept.worker(call).unwrap();
+    let own = owner(&of(1), &app(&[]));
+    assert_eq!(owner(&of(1), &app(&[])), own);
+    let others = [
+        owner(&of(2), &app(&[])),
+        owner(&of(1).reaching(Some(Access::Read)), &app(&[])),
+        owner(&of(1), &app(&["ab", "c"])),
+        owner(&of(1), &app(&["a", "bc"])),
+        owner(&of(1), &app(&[]).within(Prefix::new(b"1"))),
+        owner(&of(1), &app(&[]).within(Prefix::new(b"2"))),
+    ];
+    for (nth, other) in others.iter().enumerate() {
+        assert_ne!(*other, own);
+        assert!(!others.iter().skip(nth + 1).any(|later| later == other));
+    }
+    let none = Kept::new(None, Allowance::DEFAULT);
+    assert_eq!(none.worker(&app(&[])), None, "of no version");
+    assert_eq!(of(1).worker(&procedure(None)), None, "of no app");
 }
 
 /// A transaction that holds what it read beside the graph holds it back.

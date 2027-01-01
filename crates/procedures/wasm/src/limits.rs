@@ -168,9 +168,12 @@ const LEAST_CALLS: usize = 16;
 /// The calls that run at once on any machine, however little each may hold.
 const LEAST_INSTANCES: usize = 64;
 
+/// How deep a call works out results within each other.
+pub(crate) const RESULTS_WITHIN: u8 = 3;
 /// The components one call runs at most, each on a stack of its own: its
-/// app's, and the engine the app carries.
-const COMPONENTS_PER_CALL: u32 = 2;
+/// app's, and the engine the app carries, for the call itself and for each
+/// result within another.
+const COMPONENTS_PER_CALL: u32 = 8;
 /// What one component instance may hold of each kind: a component made
 /// by `wasm-tools component new` from one core module holds a few core
 /// instances (the module and its adapters' shims), one memory and a few

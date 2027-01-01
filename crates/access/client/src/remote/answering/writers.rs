@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use oleaph_storage::{Call, Callee, Target};
+use oleaph_storage::{Access, Call, Callee, Target};
 
 /// How many calls of a script that wrote are proposed without a try.
 const SKIPS: u8 = 15;
@@ -19,8 +19,14 @@ const SKIPS: u8 = 15;
 /// How many scripts it remembers before it forgets them all.
 const KEPT: usize = 4096;
 
-/// What a script, and the function of it a call names, is known by.
-type Script = (Target, Callee);
+/// What a script, and the function of it a call names, is known by. The calls
+/// of an app's handler that may only read are known apart from the others: a
+/// `POST` says nothing of whether a `GET` writes.
+type Script = (Target, Callee, Access);
+
+fn script(call: &Call) -> Script {
+    (call.target().clone(), call.callee().clone(), call.access())
+}
 
 /// The scripts that wrote when last tried, and how many of their calls
 /// are yet to be proposed without a try.
@@ -31,7 +37,7 @@ impl Writers {
     /// Whether to try `call` as a read: not when its script wrote when
     /// last tried, until [`SKIPS`] of its calls went untried.
     pub(super) fn tries(&self, call: &Call) -> bool {
-        let script = (call.target().clone(), call.callee().clone());
+        let script = script(call);
         let mut writers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(left) = writers.get_mut(&script) else {
             return true;
@@ -47,7 +53,7 @@ impl Writers {
 
     /// Notes that `call` wrote when tried.
     pub(super) fn wrote(&self, call: &Call) {
-        let script = (call.target().clone(), call.callee().clone());
+        let script = script(call);
         let mut writers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if writers.len() >= KEPT {
             writers.clear();
@@ -58,7 +64,7 @@ impl Writers {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::{Call, Digest};
+    use oleaph_storage::{Access, AppName, Call, Digest, Incoming, Method};
 
     use super::{SKIPS, Writers};
 
@@ -77,6 +83,20 @@ mod tests {
         assert!(writers.tries(&call(1)), "tried again");
         assert!(writers.tries(&call(1)), "and forgotten until it writes");
         assert!(writers.tries(&call(2)), "another script is tried");
+    }
+
+    #[test]
+    fn a_handler_that_wrote_for_one_request_is_tried_for_one_that_only_reads() {
+        let writers = Writers::default();
+        let asks = |method| {
+            let incoming = Incoming::new(method, "/", Vec::new(), Vec::new());
+            Call::web("shop".parse::<AppName>().unwrap(), &incoming).unwrap()
+        };
+        let (post, get) = (asks(Method::Post), asks(Method::Get));
+        assert_eq!(get.access(), Access::Read);
+        writers.wrote(&post);
+        assert!(writers.tries(&get));
+        assert!(!writers.tries(&post));
     }
 
     #[test]

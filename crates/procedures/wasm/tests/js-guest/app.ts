@@ -3,8 +3,8 @@
 // tests/js-guest.wasm by build.sh.
 
 import { Hono } from "hono";
-import { Card, change, db, defineCell, defineData, defineJournal, defineLimit, defineMap, defineQueue, defineSet, defineVolume, every, Failed, fired, GraphError, limitRequests, type NodeId, procedures, Refused, sockets, t } from "@oleaph/app";
-import { cached, invalidate } from "@oleaph/app/cache";
+import { Card, change, db, defineCache, defineCell, defineData, defineJournal, defineLimit, defineMap, defineQueue, defineSet, defineType, defineVolume, every, Failed, fired, GraphError, limitRequests, type NodeId, procedures, Refused, sockets, t } from "@oleaph/app";
+import { cachedPage, invalidate } from "@oleaph/app/cache";
 import { serve } from "@oleaph/app/hono";
 
 /** The count, under the key `count` of the app's area. */
@@ -30,6 +30,26 @@ const journal = defineJournal("journal", t.text, { maxLength: 4 });
 const queue = defineQueue("queue", t.text);
 const limit = defineLimit("limit", { times: 2, per: 1_000 });
 limitRequests("POST /limited/:who", { each: "address", times: 100, per: 60_000 });
+
+/** Which call the instance runs, as far as a variable tells. */
+let instance = "another";
+
+/** Those who like a post, and which instance found them. */
+const fans = defineCache("fans", t.json<unknown>(), (post: string, from: bigint) => [
+  instance,
+  typeof from,
+  likes.of(post).range(),
+]);
+/** Caches that fail: one asks who called, and one the time in each way there is. */
+const callers = defineCache("callers", t.text, () => db.caller().kind);
+const times = defineCache("times", t.text, (how: string) =>
+  String(how === "Date" ? Date.now() : how === "Math" ? Math.random() : how === "uuid" ? crypto.randomUUID() : db.now()));
+const likers = defineCache("likers", t.bool, (post: string) => likes.of(post).add("cid"));
+/** Lists whose length is kept, each by itself. */
+const lists = defineType("list", (scope) => {
+  const items = scope.set("items", t.text);
+  return { add: (item: string) => items.add(item), many: scope.cache("many", t.u32, () => items.range().length) };
+})("lists");
 
 /** A job that adds the moment it was due to the count, every second. */
 const ticking = every("tick", 1_000, ({ at }) => {
@@ -199,11 +219,11 @@ app.get("/users/:id", (c) => c.json({ id: c.req.param("id"), q: c.req.query("q")
 app.post("/echo", async (c) => c.text(await c.req.text()));
 /** A page that says while what it may be kept. */
 app.get("/kept", (c) => {
-  if (Object.keys(c.req.query()).length === 0) return c.text("page", 200, cached());
+  if (Object.keys(c.req.query()).length === 0) return c.text("page", 200, cachedPage());
   const until = c.req.query("until") === "changed" ? { until: "changed" as const } : {};
   const seconds = (name: string) => c.req.query(name) === undefined ? {} : { [name]: Number(c.req.query(name)) };
   const caching = { ...until, tags: c.req.queries("tag") ?? [], ...seconds("maxAge"), ...seconds("swr") };
-  return c.text("page", 200, cached(caching));
+  return c.text("page", 200, cachedPage(caching));
 });
 app.post("/kept", (c) => {
   invalidate(c.req.queries("tag") ?? []);
@@ -292,6 +312,35 @@ export const { call, catalog } = procedures(
     ask(call) {
       const { columns, rows } = db.gql(call.text(0), { name: call.text(1), at: 7n });
       return shown({ columns, rows });
+    },
+    /** What caches come to within a call that writes, which sets a variable. */
+    cached() {
+      instance = "this";
+      likes.of("post").add("ann");
+      lists.of(1).add("a");
+      const why = (work: () => unknown) => {
+        try {
+          return work();
+        } catch (error) {
+          return (error as Error).message.split(": ").pop();
+        }
+      };
+      return shown({
+        fans: fans.get("post", 1n),
+        lists: [lists.many(), lists.of(1).many()],
+        caller: why(() => callers.get()),
+        times: ["Date", "Math", "uuid", "now"].map((how) => why(() => times.get(how))),
+        writes: why(() => likers.get("post")),
+      });
+    },
+    /** The rows of the query of the first argument, twice, whose answers may be kept, and what SQL counts so. */
+    kept(call) {
+      const ask = () => db.cached.gql(call.text(0)).rows;
+      try {
+        return shown([ask(), ask(), db.cached.sql("SELECT count(*) AS n FROM person").rows]);
+      } catch (error) {
+        return shown((error as GraphError).code);
+      }
     },
     /** The same of what the caller may see, and what SQL counts of it. */
     seen(call) {

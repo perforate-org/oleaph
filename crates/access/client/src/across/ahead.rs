@@ -2,8 +2,9 @@
 //! members of one of them, and prepared by each shard from what the call
 //! read ([`Claim`]).
 
+use std::sync::Arc;
+
 use futures_util::future::join;
-use oleaph_meta::Assurance;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Ahead, Claim, Command, Deadline, Kept, Metered, Primary, Release, Scout,
@@ -14,6 +15,7 @@ use super::passing::{locked, pass};
 use super::telling::caught_up;
 use super::{Across, Coordinator, Ending, MOST_RUNS, Outgoing, Touched, Transacted, lock_ttl};
 use crate::remote::{Call, Rehearsal, Rehearse, Rehearsed, Reply};
+use crate::shards::results::{Finds, Results};
 use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
 
@@ -23,27 +25,37 @@ use crate::shards::{Error, Shards};
 ///
 /// The vertices it adds go where `settling` says.
 ///
-/// On crash fault tolerant shards it runs here, with the version of the
-/// app `kept` finds; on others, at their members.
+/// It runs where `place` says.
 pub(crate) async fn run<S: Shards>(
     coordinator: Coordinator<'_, S>,
     space: SpaceId,
     (call, settling): (&oleaph_storage::Call, Settling),
-    kept: impl FnOnce() -> Result<Kept, Error>,
+    place: Place<'_>,
 ) -> Result<Result<(Metered, Ending), Abort>, Error> {
-    if coordinator.shards.assurance(space) == Some(Assurance::Cft) {
+    if let Place::Here(kept, results) = place {
         let mut txn = coordinator.begin_for(space, call).await;
         // Each shard finds whether the app may do what it did in the graph.
-        let kept = kept()?
+        let kept = kept
             .aside(call.whose(space.get()))
             .reaching(Some(Access::Write));
+        let finds = Finds::of(results, (space, call), &kept);
+        let mut scout = Scout::new(settling);
+        if let Some(finds) = &finds {
+            scout = scout.finding(Arc::<Finds>::clone(finds));
+        }
         let ran = txn
-            .run_on(Scout::new(settling), (space, call), &kept)
+            .run_on(scout, (space, call), (&kept, finds.as_deref()))
             .await?;
         return Ok(match ran {
             Ok(came) => {
                 let logged = txn.take_logged();
-                let ending = txn.settle().await;
+                let mut ending = txn.settle().await;
+                // A result that is right no more is as a key that was written.
+                if let (Ending::Out(Transacted::Committed(_)), Some(finds)) = (&ending, &finds)
+                    && !finds.remain().await
+                {
+                    ending = Ending::Out(Transacted::Aborted);
+                }
                 // One that did not commit runs again, or says why not.
                 if let (Ending::Out(Transacted::Committed(_)), Some(app), Some((shard, entry))) =
                     (&ending, call.app_name(), logged)
@@ -89,6 +101,18 @@ pub(crate) async fn run<S: Shards>(
     )
     .await;
     Ok(Ok((came, ending)))
+}
+
+/// Where a call across shards runs ahead.
+pub(crate) enum Place<'shelf> {
+    /// Here, with this version of its app, on what is read of the shards. If it
+    /// only reads, it finds the results it asks for among these.
+    ///
+    /// Byzantine fault tolerant shards take no client's word for what a call of
+    /// an app writes, so there this is for one that only reads.
+    Here(Box<Kept>, Option<&'shelf Arc<dyn Results>>),
+    /// At the members of the shard that holds its first key.
+    Home,
 }
 
 /// A call that ran ahead.

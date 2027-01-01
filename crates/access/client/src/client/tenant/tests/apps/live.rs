@@ -157,3 +157,28 @@ fn a_member_takes_no_node_s_word_for_who_reads() {
     let refused = Reply::Failed("who calls has to have signed it".to_owned());
     assert_eq!(told(&member(&town, EAST), live), refused);
 }
+
+#[test]
+fn a_member_keeps_what_the_app_of_a_space_comes_to_for_that_space_alone() {
+    let town = Town::new();
+    let ann = guest(&town, 1);
+    let shop = opens(&ann, "shop").unwrap();
+    installs(&ann, shop, b"counts").unwrap();
+    let member = member(&town, EAST);
+    let has = || {
+        let call = oleaph_storage::Call::app(counter(), b"kept".to_vec(), Vec::new(), Vec::new());
+        let live = live(call.with_access(Access::Read));
+        let Reply::Told(kept) = told(&member, live.under(&SHOP.prefix()).unwrap()) else {
+            panic!("the space is there");
+        };
+        let (_reign, What::Kept(kept)) = kept.into_parts() else {
+            panic!("it was read");
+        };
+        let Findings::Outcome(outcome) = kept.findings else {
+            panic!("an app was called");
+        };
+        replied(outcome)
+    };
+    let replied = |said: &str| Interpreted::Replied(said.into());
+    assert_eq!([(); 2].map(|()| has()), ["made ", "kept "].map(replied));
+}

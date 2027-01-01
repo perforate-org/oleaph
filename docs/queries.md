@@ -301,6 +301,25 @@ SELECT id, ts_headline('english', says, q)
   those of PostgreSQL 18, and `simple`, which takes words as they are. Japanese is none of them:
   use `bm25` for it.
 
+## Answers that are kept
+
+An app has a node keep the answer to a query with `db.cached.gql(…)` and `db.cached.sql(…)`, and in
+Rust with `query.cached().gql(…)` and `.sql(…)`:
+
+```ts
+const { rows } = db.cached.gql("MATCH (p:Person) RETURN p.city AS city, COUNT(*) AS people");
+```
+
+- The next one who asks the same with the same parameters gets it from memory. The first change to
+  anything that the query read drops it, so an answer is as new as without `cached`.
+- It pays where a query looks at much more than it answers, as a sum or a count does, and is asked
+  more often than that changes.
+- Answers are kept for calls that only read. A query that asks for the time runs each time, and one
+  that changes the graph fails.
+- It asks as the app, never as the caller.
+
+A [`Cache`](app-data.md#cache) keeps what a function of the app makes of several queries or maps.
+
 ## See what costs time
 
 `oleaph statements` tells, as a controller of the space, how often each statement was asked on all

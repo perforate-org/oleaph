@@ -20,11 +20,11 @@ use oleaph_shard::{Glance, Reading};
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Editions,
     Face, Graphing, KvStateOn, Language, Medium, Outcome, Pauses, Prefix, Readiness, Reads,
-    Searched, Shown, Stamp, Uncatalogued, Unreadable, Unsettled, Version, View,
+    Searched, Shown, Stamp, Uncatalogued, Unreadable, Unsettled, Version, View, Worked,
 };
-use oleaph_watches::Recorder;
 
-use super::as_of::{noted, waiting};
+use super::as_of::waiting;
+use super::beside::Beside;
 use super::{answering, failed, held_apart, logs, told};
 use crate::remote::procedure::{spelled, utf8};
 use crate::remote::{FACED, KEPT, QUERY, READIED, READINESS, ROLLED, Reply};
@@ -257,6 +257,7 @@ impl Query {
         if !self.now.is_near(clock) {
             return Reply::Failed("the client's clock is wrong".to_owned());
         }
+        let beside = Beside::of(replica, index);
         let whose = self.call.whose(replica.shard().space().get());
         let query = Arc::new(self);
         let asked = Arc::clone(&query);
@@ -266,7 +267,7 @@ impl Query {
             replied,
             move |state| {
                 let opened = state.kv().opened(&query.call, state.shard().keys());
-                query.run(state, index, &opened)
+                query.run(state, &beside, &opened)
             },
         )
         .await
@@ -277,34 +278,57 @@ impl Query {
     fn run<M: Medium>(
         &self,
         state: Reading<'_, M>,
-        index: Searched,
+        beside: &Beside,
         call: &oleaph_storage::Call,
     ) -> Result<Result<Option<Outcome>, Unreadable>, M::Error> {
         let view = match state.kv().view(self.at) {
             Ok(view) => view,
             Err(unreadable) => return Ok(Err(unreadable)),
         };
-        let seen = (view, state.look(self.at));
-        ran((state, index), call, seen, self.now).map(Ok)
+        let seen = (view, Graphed::Version(self.at));
+        ran((state, beside), call, seen, self.now).map(Ok)
+    }
+}
+
+/// What of a shard's graph a call that only reads sees.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Graphed {
+    /// The graph as of a version.
+    Version(Version),
+    /// The graph as of a moment.
+    Moment(Deadline),
+}
+
+impl Graphed {
+    /// That of `state`.
+    fn of<'s, M: Medium>(self, state: Reading<'s, M>) -> Box<dyn Graphing + Send + 's> {
+        match self {
+            Self::Version(at) => Box::new(state.look(at)),
+            Self::Moment(moment) => Box::new(Glance::new(state, moment)),
+        }
     }
 }
 
 /// What `call`, told that it is `now` or later, comes to on the keys of `view`
-/// and the graph of `look`, both of `state`: `None` when it asks for outcalls
-/// or publishes, which only a command does.
-fn ran<M: Medium>(
-    (state, index): (Reading<'_, M>, Searched),
+/// and on `graph`, both of `state`: `None` when it asks for
+/// outcalls or publishes, which only a command does.
+pub(super) fn ran<M: Medium>(
+    (state, beside): (Reading<'_, M>, &Beside),
     call: &oleaph_storage::Call,
-    (mut view, mut look): (View<'_, M>, impl Graphing + Send),
+    (view, graph): (View<'_, M>, Graphed),
     now: Deadline,
 ) -> Result<Option<Outcome>, M::Error> {
     let (kv, at) = (state.kv(), view.at());
     let now = now.max(view.moment());
     let kept = match kv.resolve(call, now)? {
-        Ok(kept) => answering(state, index, kept, call),
+        Ok(kept) => answering(state, beside, kept, call),
         Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
     };
-    let ran = match kept.run_beside(call, now, (&mut view, &mut look))? {
+    let shelf = beside.shelf(state, (&kept, call), (at, now));
+    let witness = beside.witness(shelf.as_ref());
+    let (mut view, mut look) = (view.witnessed(witness), graph.of(state.witnessed(witness)));
+    let kept = kept.keeping(shelf.clone().map_or_else(Worked::default, Worked::from));
+    let ran = match kept.run_beside(call, now, (&mut view, look.as_mut()))? {
         Ok(ran) => ran,
         Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
     };
@@ -337,22 +361,16 @@ fn replied(outcome: Option<Outcome>) -> Reply {
 /// The answer of `replica`, which leads its shard, to `call` of an app, which
 /// only reads, as of the moment and told that it is then: when only the
 /// shard's clock is short of the moment, it pledges that nothing more commits
-/// by then. The call may search `index`, and `recorder` notes what it looks at.
+/// by then. The call may use `beside`, which notes what it looks at.
 pub(super) async fn lead(
     replica: &impl Replicated,
-    index: Searched,
+    beside: Beside,
     (moment, call): (Deadline, oleaph_storage::Call),
-    recorder: &Arc<Recorder>,
 ) -> Reply {
     let call = Arc::new(call);
     let asked = |pledged| {
         let asked = (moment, Arc::clone(&call));
-        as_of(
-            replica,
-            index.clone(),
-            asked,
-            (pledged, Arc::clone(recorder)),
-        )
+        as_of(replica, beside.clone(), asked, pledged)
     };
     let reply = asked(Deadline::ZERO).await;
     if !matches!(reply, Reply::Unsettled(Unsettled::Open { .. })) {
@@ -367,9 +385,9 @@ pub(super) async fn lead(
 /// The same, of a replica that pledged that nothing more commits by `pledged`.
 async fn as_of(
     replica: &impl Replicated,
-    index: Searched,
+    beside: Beside,
     (moment, call): (Deadline, Arc<oleaph_storage::Call>),
-    (pledged, recorder): (Deadline, Arc<Recorder>),
+    pledged: Deadline,
 ) -> Reply {
     let whose = call.whose(replica.shard().space().get());
     let read = replica.read_apart(whose, move |state| {
@@ -377,14 +395,14 @@ async fn as_of(
         if !call.fits(held) {
             return Ok(Reply::Misrouted(state.shard().clone()));
         }
-        let state = noted(state.pledged(pledged), Some(&recorder));
+        let state = state.pledged(pledged);
         let view = match state.as_of(moment) {
             Ok(view) => view,
             Err(unsettled) => return Ok(waiting(state, moment, unsettled)),
         };
         let opened = state.kv().opened(&call, held);
-        let seen = (view, Glance::new(state, moment));
-        ran((state, index), &opened, seen, moment).map(replied)
+        let seen = (view, Graphed::Moment(moment));
+        ran((state, &beside), &opened, seen, moment).map(replied)
     });
     told(read.await)
 }

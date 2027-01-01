@@ -1,9 +1,11 @@
+mod cached;
 mod edits;
 mod engine;
 mod fuel;
 mod graph;
 mod logs;
 mod packed;
+mod results;
 
 use std::borrow::Cow;
 use std::num::NonZeroU32;
