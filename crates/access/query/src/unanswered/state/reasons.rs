@@ -298,6 +298,7 @@ impl From<&Fault> for State {
             Fault::NotACount
             | Fault::Weightless
             | Fault::Costless
+            | Fault::Overlong(_)
             | Fault::Shareless
             | Fault::Untellable(_) => Self::BadSetting,
             Fault::HasEdges | Fault::NoEnd | Fault::NoRow => Self::ForeignKey,
@@ -439,6 +440,7 @@ impl From<&Unknown> for State {
             }
             Unknown::Label(..) => Self::Unreadable,
             Unknown::Figure(..) | Unknown::Word(..) | Unknown::Hour(_) => Self::UnreadableTime,
+            Unknown::Label(..) => Self::Unreadable,
             Unknown::Zone(_)
             | Unknown::Unit(..)
             | Unknown::Encoding(_)

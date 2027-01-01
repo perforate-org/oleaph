@@ -59,6 +59,11 @@ impl<V: Copy + Ord + Hash, S: Seen> Both<V, S> {
         ahead.saturating_add(self.back.places().len())
     }
 
+    /// How many bytes it takes.
+    pub(super) fn bytes(&self) -> usize {
+        self.ahead.bytes().saturating_add(self.back.bytes())
+    }
+
     /// Has it tell no more before it holds somewhat more than it does, as what it
     /// told last was in vain and had something hold `had`. So there is an end to
     /// how often anything is looked at in vain. That is a few times, as to read

@@ -45,10 +45,11 @@ impl Told {
 
 /// The two sides of `fact`, if it compares something, either first.
 pub(super) fn sides(fact: &Expr) -> Vec<(&Expr, CmpOp, &Expr)> {
-    if let Expr::Apply(Function::Compare(op), sides) = fact
+    if let Expr::Apply(function, sides) = fact
+        && let Function::Compare(op) = function.in_gql()
         && let [one, other] = sides.as_slice()
     {
-        vec![(one, *op, other), (other, flipped(*op), one)]
+        vec![(one, op, other), (other, flipped(op), one)]
     } else {
         Vec::new()
     }
@@ -68,7 +69,9 @@ const fn flipped(op: CmpOp) -> CmpOp {
 
 /// What `fact` says to be one of others, and of which.
 pub(super) fn among(fact: &Expr) -> Option<(&Expr, Alike)> {
-    if let Expr::Apply(Function::In, all) = fact {
+    if let Expr::Apply(function, all) = fact
+        && function.in_gql() == Function::In
+    {
         let (of, others) = all.split_first()?;
         return Some((of, Alike::of(others.to_vec())));
     }

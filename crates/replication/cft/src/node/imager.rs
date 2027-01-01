@@ -5,7 +5,7 @@
 use std::io;
 use std::sync::mpsc::{Receiver, Sender};
 
-use crate::image::{Image, Imaged, Imaging, Named};
+use crate::image::{Imaged, Imaging};
 
 use super::Stopped;
 
@@ -28,7 +28,7 @@ pub(super) enum Busy {
 /// What became of handing the imager an image to take.
 pub(super) enum Handed<I> {
     /// It took it: here it is.
-    Taken(Imaged<Named<I>>),
+    Taken(Imaged<I>),
     /// Its thread takes it, or one before it, or it closed: the replica
     /// hears of it when it is taken.
     Later,
@@ -44,9 +44,7 @@ impl<T: Imaging> Imager<T> {
     /// Hands it `imaging`.
     pub(super) fn hand(&mut self, imaging: T) -> Result<Handed<T::Image>, Stopped> {
         match self {
-            Self::AtOnce => Ok(Handed::Taken(
-                named(imaging.take()).map_err(Stopped::Machine)?,
-            )),
+            Self::AtOnce => Ok(Handed::Taken(imaging.take().map_err(Stopped::Machine)?)),
             Self::Thread(None, _) => Ok(Handed::Later),
             Self::Thread(Some(images), busy) => {
                 images.send(imaging).map_err(|_| Stopped::Panicked)?;
@@ -75,17 +73,9 @@ impl<T: Imaging> Imager<T> {
 /// `imaged` tell the replica, until the replica closes the way to it.
 pub(super) fn serve<T: Imaging>(
     handed: &Receiver<T>,
-    mut imaged: impl FnMut(io::Result<Imaged<Named<T::Image>>>),
+    mut imaged: impl FnMut(io::Result<Imaged<T::Image>>),
 ) {
     while let Ok(imaging) = oleaph_idle::next(handed) {
-        imaged(named(imaging.take()));
+        imaged(imaging.take());
     }
-}
-
-/// `imaged`, named chunk by chunk.
-fn named<I: Image>(imaged: io::Result<Imaged<I>>) -> io::Result<Imaged<Named<I>>> {
-    Ok(match imaged? {
-        Imaged::At(at, image) => Imaged::At(at, Named::of(image)?),
-        Imaged::Overtaken => Imaged::Overtaken,
-    })
 }

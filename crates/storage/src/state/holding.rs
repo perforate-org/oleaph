@@ -38,7 +38,7 @@ use crate::command::call::{Call, Duty};
 use crate::command::install::{Allowance, Config, Grants, Reads, Writers};
 use crate::command::install::{
     Curb, DaemonName, Daemons, Destinations, Editions, Install, Pauses, Recording, Revision,
-    Searchable,
+    Searchable, SignIns,
 };
 use crate::command::kept::area::asks::Asks;
 use crate::command::kept::area::mails::{Mails, Posting};
@@ -446,6 +446,12 @@ impl<M> KvStateOn<M> {
     #[must_use]
     pub const fn outsiders(&self) -> &Daemons {
         self.procedures.outsiders()
+    }
+
+    /// The apps whose sign-ins the shard's apps take.
+    #[must_use]
+    pub const fn sign_ins(&self) -> &SignIns {
+        self.procedures.sign_ins()
     }
 
     /// Whether a call that `cause` brought may run now: `None` when it may,

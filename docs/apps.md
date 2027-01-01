@@ -778,6 +778,7 @@ before reads the data as it is, so keep it in a format that it knows.
 | `limit <name> <app> stores <bytes> burns <fuel>` | what one app stores, and burns a day | none | |
 | `writers <name> apps` | who writes the space: its apps alone, or `anyone` | `anyone` | |
 | `outcalls <name> <host>…` | where its apps may call out to | nowhere | |
+| `sign-ins <name> <app>…` | which apps' word it takes for who signed in, each as `<space number>/<app>` | none | 16 |
 | `daemons <daemon>=<principal>…` | which daemons of other spaces may call its apps; only in a `bft` space, with `oleaph apps` | none | 64 |
 
 A call burns 1 of its fuel for each instruction it runs, 1 for each byte of the values it reads or
@@ -1112,6 +1113,32 @@ a WebSocket, the node in between can still delay them, for five minutes at most,
 reorder them; the `connection-message` header numbers them, so an app can tell. The notice that a
 connection closed is not signed: treat it as a hint.
 
+### Have one app sign people in
+
+An app can sign people in for the apps of other spaces, and for those of its own. It checks who they
+are in its own way, then gives its word that a key of their browser speaks for them, for two days at
+most. The browser signs its requests with that key, as above. [Oleaph ID](oleaph-id.md) is such an
+app, ready to run.
+
+Each space says whose word it takes. Find out which app that is at the app's own origin, then name it:
+
+```sh
+curl https://id.accounts.example.com/.well-known/oleaph-place   # 7/id
+oleaph --connect 127.0.0.1:7100 --execute 'sign-ins shop 7/id'
+```
+
+- The apps of `shop` then see the person as a principal made of the app and the number it gave them.
+  An app that gives each space another number for the same person tells no two spaces that they share
+  a user.
+- `/.well-known/oleaph-place?host=<host>` tells which app the server has at another origin or domain.
+  The app that signs people in asks it where a page is from, rather than believe the page.
+- A person signs out with a `POST` to `/_signout`, and an app may take its word back at any time. The
+  space takes requests signed with that key no more: at once in the first case, and within seconds in
+  the second.
+
+Write the app with [`giveWord`](../crates/procedures/js/README.md#signing-people-in), and the page with
+[`signedIn`](../crates/access/http/js/README.md#an-app-that-signs-people-in).
+
 ## Byzantine fault tolerant spaces
 
 - A call that may write goes through consensus, and every member runs it at the same height. One
@@ -1158,6 +1185,77 @@ about half the CPU time.
 
 ## Call out over HTTP
 
+An app calls other servers in one of two ways. It [awaits the answer](#await-the-answer) as any
+program does, or it [takes the answer in another call](#take-the-answer-in-another-call), which also
+works where it cannot wait. Either way:
+
+- Requests go only to the places that `outcalls` lists. A name that resolves to a private address
+  is refused; to call one, list the address itself.
+- Each request carries an `Idempotency-Key`. A new leader sends again what the last one may have
+  sent, so the receiver should drop repeats by that key.
+- A response has 10 seconds.
+
+### Await the answer
+
+In Go an app uses `net/http`, and so do the libraries built on it. In JavaScript it uses `fetch`.
+
+```go
+http.HandleFunc("POST /seats/{seat}", func(w http.ResponseWriter, r *http.Request) {
+    seat := r.PathValue("seat")
+    if _, taken := seats.Get(seat); taken {
+        http.Error(w, "taken", http.StatusConflict)
+        return
+    }
+    seats.Put(seat, r.FormValue("name")) // first take the seat, then pay for it
+    paid, err := http.Post("https://pay.example/charges", "application/json", order(seat))
+    if err != nil || paid.StatusCode != http.StatusOK {
+        http.Error(w, "not paid", http.StatusBadGateway) // an answer of 500 to 599 writes nothing
+        return
+    }
+    fmt.Fprintln(w, "yours")
+})
+```
+
+```ts
+app.post("/seats/:seat", async (c) => {
+  const seat = c.req.param("seat");
+  if (db.get(seats, seat) !== undefined) return c.text("taken", 409);
+  db.put(seats, seat, await c.req.text()); // first take the seat, then pay for it
+  const paid = await fetch("https://pay.example/charges", { method: "POST", body: order(seat) });
+  return paid.ok ? c.text("yours") : c.text("not paid", 502);
+});
+```
+
+The app stops where it waits. Once the answer is there, it runs again from its start, draws the same
+random numbers and gets the answer at once. Nothing that it writes applies before it is done.
+
+**Write first, then pay.** While a `POST`, `PUT`, `PATCH` or `DELETE` is under way, no other call
+writes a key that this one read or wrote, and none that may write reads a key that this one wrote.
+They wait. So of all who want the same seat above, one pays. An app that pays before it writes may
+find the seat gone when it runs again. The logs warn of that.
+
+The app can still find other data once it has paid, if the leader changed meanwhile, if two calls
+wait for each other, or if another client or the graph is what changed. What it reads in its last run
+is right, so check there, as the example does, and pay back if need be.
+
+If the node stops while it waits, the request may have been sent and the call wrote nothing. Set an
+`Idempotency-Key` of your own, such as the number of the order, for whoever asks again not to pay
+twice. A payment that must never be lost track of belongs in
+[another call](#take-the-answer-in-another-call).
+
+- It works only while the app answers an HTTP request, on one shard of a `cft` space. Elsewhere, as
+  in a task or a `bft` space, the call fails and says so.
+- A call sends at most 16 requests, and waits at most 30 seconds in all. Those sent at once, by
+  goroutines or `Promise.all`, are waited for at once.
+- A request and its response may have 2 MiB each.
+- All runs of a call share the fuel of one.
+- The app's clock goes on to when each answer came.
+- A request that the app does not wait for is not sent.
+- `net/http` goes where a redirect sends it. `fetch` in JavaScript does not: the app gets the `302`
+  and can send a request to its `location` itself.
+
+### Take the answer in another call
+
 A procedure that writes can ask for an HTTP request to be sent. The request is stored together with
 what the call writes, sent afterwards, and its response is handed to a procedure that the request
 names. All replicas see the same response. In Go:
@@ -1171,11 +1269,7 @@ req, _ := http.NewRequest("POST", "https://pay.example/charges", body)
 paid.Send(req, id)
 ```
 
-- Requests go only to the places that `outcalls` lists. A name that resolves to a private address
-  is refused; to call one, list the address itself.
-- Each request carries an `Idempotency-Key`. A new leader sends again what the last one may have
-  sent, so the receiver should drop repeats by that key.
-- A response has 10 seconds, and as many bytes as the request allows.
+- A response has as many bytes as the request allows.
 - In a `bft` space no single member is believed. `f + 1` members send the same request and the
   app gets the response that `f + 1` of them agree on, or `Disagreed` after 30 seconds. Only the
   status, the body and `content-type` are compared, so a response that holds the time or a random

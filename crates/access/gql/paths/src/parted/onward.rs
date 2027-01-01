@@ -10,6 +10,7 @@ use super::left::Left;
 use super::part::{Along, May, Part, Parts, Seen};
 use super::tally::Tally;
 use super::{Once, Sought, Turn};
+use crate::held::bytes_of;
 
 /// The end of the ways that a knot stands for.
 #[derive(Debug)]
@@ -120,6 +121,26 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord, S: Seen> Onward<V, E, S> {
     /// How much it holds, in knots and the steps between them.
     pub(super) const fn held(&self) -> usize {
         self.lattice.len()
+    }
+
+    /// How many bytes it takes, but for what is read of where parts ended.
+    pub(super) fn bytes(&self) -> usize {
+        let along = |all: &[Along<S>]| all.iter().map(Along::bytes).fold(0, usize::saturating_add);
+        let tips = self.tips.iter();
+        let tips = tips.map(|tip| size_of::<Tip<V, S>>().saturating_add(along(&tip.along)));
+        let arrivals = self.arrivals.iter();
+        let arrivals =
+            arrivals.map(|one| size_of::<Arrival<V, E, S>>().saturating_add(along(&one.along)));
+        let whole = bytes_of::<(V, Vec<Knot>, Knot)>(self.whole.len());
+        let all = [
+            self.lattice.bytes(),
+            bytes_of::<V>(self.vertices.capacity()),
+            self.tally.bytes(),
+            whole,
+            self.left.as_ref().map_or(0, Left::bytes),
+        ];
+        let all = all.into_iter().chain(tips).chain(arrivals);
+        all.fold(0, usize::saturating_add)
     }
 
     /// The vertices that a way was found to, in order.

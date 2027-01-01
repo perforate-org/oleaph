@@ -5,6 +5,7 @@ use std::hash::Hash;
 
 use super::ball::{Ball, Place};
 use super::part::{Along, Parts, Seen};
+use crate::held::bytes_of;
 
 /// How far it is at least from a place to where the ways end, for ways of some
 /// length.
@@ -18,6 +19,8 @@ pub(super) struct Left<V, S> {
     /// From those that were come to from the end, as far along as they are from
     /// there.
     back: HashMap<V, Vec<(Along<S>, usize)>>,
+    /// How many these are.
+    places: usize,
 }
 
 impl<V: Copy + Ord + Hash, S: Seen> Left<V, S> {
@@ -28,6 +31,7 @@ impl<V: Copy + Ord + Hash, S: Seen> Left<V, S> {
             most: None,
             ahead: HashMap::new(),
             back: HashMap::new(),
+            places: 0,
         }
     }
 
@@ -40,6 +44,7 @@ impl<V: Copy + Ord + Hash, S: Seen> Left<V, S> {
     ) -> Self {
         let mut left = Self {
             most,
+            places: back.places().len(),
             ..Self::nowhere(end)
         };
         for ((vertex, along), far) in back.places() {
@@ -48,6 +53,14 @@ impl<V: Copy + Ord + Hash, S: Seen> Left<V, S> {
         }
         left.spread(parts, ahead);
         left
+    }
+
+    /// How many bytes it takes.
+    pub(super) fn bytes(&self) -> usize {
+        let ahead = bytes_of::<(Place<V, S>, usize)>(self.ahead.capacity());
+        let back = bytes_of::<(V, Vec<(Along<S>, usize)>)>(self.back.capacity());
+        let places = bytes_of::<(Along<S>, usize)>(self.places);
+        ahead.saturating_add(back).saturating_add(places)
     }
 
     /// Whether there may be longer ways than it is told for.

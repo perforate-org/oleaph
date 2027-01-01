@@ -1,0 +1,176 @@
+//! Apps that ask another server and await its answer before they reply.
+
+use std::collections::BTreeMap;
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
+use std::time::Duration;
+
+use super::super::{ANSWER_TIMEOUT, Console};
+use super::{WEB_GUEST, ask_for, committee_of_one, http, on_ledger, took};
+
+/// A request for a payment, which waits for its answer.
+struct Order {
+    /// What the app sent, head and body.
+    asked: String,
+    stream: TcpStream,
+}
+
+impl Order {
+    /// Reads the request that comes on `stream`.
+    fn read(mut stream: TcpStream) -> Self {
+        let (mut asked, mut buffer) = (String::new(), [0; 1024]);
+        while asked
+            .split_once("\r\n\r\n")
+            .is_none_or(|(_, body)| body.is_empty())
+        {
+            let read = stream.read(&mut buffer).unwrap();
+            asked.push_str(std::str::from_utf8(buffer.get(..read).unwrap()).unwrap());
+        }
+        Self { asked, stream }
+    }
+
+    /// Says that it is paid.
+    fn pay(mut self) {
+        let paid = b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\npaid";
+        let _sent = self.stream.write_all(paid);
+    }
+}
+
+/// A server on this machine that is asked for payments: its port, and each
+/// request as it comes.
+fn till() -> (u16, Receiver<Order>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (told, asked) = channel();
+    let _serving = thread::spawn(move || {
+        for stream in listener.incoming() {
+            let (stream, told) = (stream.unwrap(), told.clone());
+            let _reading = thread::spawn(move || told.send(Order::read(stream)));
+        }
+    });
+    (port, asked)
+}
+
+/// The next `count` requests, none of them answered yet.
+fn orders(asked: &Receiver<Order>, count: usize) -> Vec<Order> {
+    let next = || asked.recv_timeout(ANSWER_TIMEOUT).unwrap();
+    std::iter::repeat_with(next).take(count).collect()
+}
+
+/// A node whose default space has the handler as the app `web`, which may ask
+/// the server at `port`, and where it serves HTTP.
+fn selling(dir: &std::path::Path, port: u16) -> (Console, String) {
+    let args = "--id 1 --listen 127.0.0.1:0 --http 127.0.0.1:0 --found";
+    let args: Vec<_> = args.split(' ').collect();
+    let mut console = Console::start(&args, dir);
+    let calling = console.read(1);
+    let addr = calling.strip_prefix("calling apps over HTTP at http://");
+    let addr = addr.unwrap_or_else(|| panic!("calling: {calling:?}"));
+    let install = format!("install default web {WEB_GUEST}");
+    let installs = "ok: default's shards install it";
+    drop(ask_for(&mut console, &install, 1, installs));
+    let calls = format!("outcalls default 127.0.0.1:{port}");
+    drop(ask_for(&mut console, &calls, 1, "ok"));
+    // See `an_app_calls_out_where_its_space_lets_it_and_takes_the_answer`.
+    console.after("keep");
+    console.after("keep");
+    let greeted = super::http_until(
+        &mut console,
+        (addr, "GET", "/default/web/"),
+        "HTTP/1.1 200 ",
+    );
+    assert!(greeted.ends_with("hello"), "{greeted}");
+    (console, addr.to_owned())
+}
+
+//= docs/apps.md#await-the-answer
+//# So of all who want the same seat above, one pays.
+#[test]
+fn of_all_who_want_a_seat_only_one_pays() {
+    let dir = tempfile::tempdir().unwrap();
+    let (port, asked) = till();
+    let (console, addr) = selling(dir.path(), port);
+    let url = format!("http://127.0.0.1:{port}/pay");
+    let buys = |seat: u32| http(&addr, "POST", &format!("/default/web/buy/{seat}"), &url);
+    let came: Vec<(u32, String)> = thread::scope(|all| {
+        let (buys, mut buyers) = (&buys, Vec::new());
+        for buyer in 0..12 {
+            let seat = buyer % 3;
+            buyers.push(all.spawn(move || (seat, buys(seat))));
+        }
+        let first = orders(&asked, 3);
+        let more = asked.recv_timeout(Duration::from_millis(300));
+        assert!(more.is_err(), "nobody pays for what another is buying");
+        let head = first[0].asked.to_ascii_lowercase();
+        assert!(head.starts_with("post /pay http/1.1\r\n"), "{head}");
+        assert!(head.contains("idempotency-key: "), "{head}");
+        first.into_iter().for_each(Order::pay);
+        let buyers = buyers.into_iter().map(|buyer| buyer.join().unwrap());
+        buyers.collect()
+    });
+    let mut sold = BTreeMap::<u32, u32>::new();
+    for (seat, reply) in &came {
+        if reply.starts_with("HTTP/1.1 200 ") {
+            assert!(reply.ends_with("\r\n\r\npaid"), "{reply}");
+            *sold.entry(*seat).or_default() += 1;
+        } else {
+            assert!(reply.starts_with("HTTP/1.1 409 "), "{reply}");
+        }
+    }
+    assert_eq!(sold, [(0, 1), (1, 1), (2, 1)].into(), "{came:?}");
+    assert_eq!(asked.try_iter().count(), 0, "nobody paid for nothing");
+
+    // Both are asked before either answers.
+    let urls = format!("{url}\n{url}2");
+    let both = thread::scope(|all| {
+        let both = all.spawn(|| http(&addr, "POST", "/default/web/both", &urls));
+        orders(&asked, 2).into_iter().for_each(Order::pay);
+        both.join().unwrap()
+    });
+    assert!(both.ends_with("\r\n\r\npaid paid"), "{both}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn who_leaves_after_they_paid_has_their_seat() {
+    let dir = tempfile::tempdir().unwrap();
+    let (port, asked) = till();
+    let (mut console, addr) = selling(dir.path(), port);
+    let url = format!("http://127.0.0.1:{port}/pay");
+    let mut buyer = TcpStream::connect(&addr).unwrap();
+    let length = url.len();
+    let head =
+        format!("POST /default/web/buy/1 HTTP/1.1\r\nhost: oleaph\r\ncontent-length: {length}");
+    write!(buyer, "{head}\r\n\r\n{url}").unwrap();
+    let order = orders(&asked, 1);
+    drop(buyer);
+    order.into_iter().for_each(Order::pay);
+    let mut read = String::new();
+    let is_written = console.rounds_until("keep", |_| {
+        read = http(&addr, "POST", "/default/web/buy/1", &url);
+        read.starts_with("HTTP/1.1 409 ")
+    });
+    assert!(is_written, "{read}");
+    assert_eq!(asked.try_iter().count(), 0, "nobody else paid");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// What the members of a committee would each be answered may differ.
+//= docs/apps.md#await-the-answer
+//# It works only while the app answers an HTTP request, on one shard of a
+//# `cft` space.
+#[test]
+fn an_app_on_a_bft_space_is_told_to_ask_for_a_reply_instead() {
+    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let keys = (client_dir.path(), client_dir.path());
+    let (console, addr, charter) = committee_of_one(dir.path(), keys);
+    let ours = ("apps", client_dir.path(), charter.as_str());
+    let installed = on_ledger(ours, &["install", "web", WEB_GUEST]);
+    assert_eq!(installed, took("web", WEB_GUEST));
+    let url = "http://127.0.0.1:1/pay";
+    let refused = http(&addr, "POST", "/ledger/web/buy/1", url);
+    assert!(refused.starts_with("HTTP/1.1 500 "), "{refused}");
+    assert!(console.quit().is_empty(), "nothing more");
+}

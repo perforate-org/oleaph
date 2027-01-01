@@ -69,7 +69,7 @@ fn untold(id: OutcallId, why: Unanswered) -> Vec<u8> {
     told(&ledger).unwrap()
 }
 
-//= docs/apps.md#call-out-over-http
+//= docs/apps.md#take-the-answer-in-another-call
 //# the app gets the response that `f + 1` of them agree on
 #[test]
 fn an_app_is_told_what_one_more_than_the_faults_say_alike() {
@@ -124,7 +124,7 @@ fn an_app_is_told_at_once_when_no_answer_can_reach_enough() {
     assert_eq!(told(&ledger), Some(untold(id, Unanswered::Disagreed)));
 }
 
-//= docs/apps.md#call-out-over-http
+//= docs/apps.md#take-the-answer-in-another-call
 //# or `Disagreed` after 30 seconds
 #[test]
 fn an_app_waits_for_the_silent_only_so_long() {

@@ -160,20 +160,19 @@ impl Catalog {
         self.properties.name(property.get())
     }
 
-    /// The labels of nodes with their names, in the order of their
-    /// numbers.
+    /// The labels of nodes with their names, in the order of their numbers.
     pub fn node_labels(&self) -> impl Iterator<Item = (NodeLabel, &Name)> {
-        self.node_labels
-            .iter()
-            .map(|(number, name)| (NodeLabel::new(number), name))
+        self.node_labels.called(NodeLabel::new)
     }
 
-    /// The labels of edges with their names, in the order of their
-    /// numbers.
+    /// The labels of edges with their names, in the order of their numbers.
     pub fn edge_labels(&self) -> impl Iterator<Item = (EdgeLabel, &Name)> {
-        self.edge_labels
-            .iter()
-            .map(|(number, name)| (EdgeLabel::new(number), name))
+        self.edge_labels.called(EdgeLabel::new)
+    }
+
+    /// The properties with their names, in the order of their numbers.
+    pub(crate) fn properties(&self) -> impl Iterator<Item = (PropertyId, &Name)> {
+        self.properties.called(PropertyId::new)
     }
 
     /// The next catalog, in which each of `names` has a number; this one

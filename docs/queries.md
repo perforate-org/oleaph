@@ -2,7 +2,8 @@
 
 A space holds one graph of nodes and edges, with labels and properties. GQL and SQL ask the same
 graph: what one writes, the other reads. In SQL each label is a table. What of each language works
-is listed for [GQL](support/gql.md) and for [SQL](support/sql.md).
+is listed for [GQL](support/gql.md) and for [SQL](support/sql.md). A query that begins with the word
+`CYPHER` is read as [Cypher](support/cypher.md), wherever GQL is taken.
 
 ## Where to ask from
 
@@ -290,6 +291,13 @@ MATCH (n:note)-[:BY]->(p) WHERE text_score(n.says, 'red boat') > 0 RETURN n.id, 
   the score.
 - Ask for `> 0` to keep only the texts with some of the words. Such a query, and one that takes the
   first few in the order of the score, looks at the index and not at all nodes.
+- Words in double quotes are a phrase, which a text must have as it is written: its words next to
+  one another, in that order, each in the same form. So `text_score(n.says, '"red boat" sale') > 0`
+  keeps only the texts with `red boat`, and those that have `sale` too score higher. Capitals,
+  accents, and what stands between two words do not matter. `SEARCH` with a `TEXT INDEX` takes
+  phrases the same way.
+- `text_snippet(n.says, 'red boat')` gives the piece of a text that says the most of the words, and
+  `text_highlights(n.says, 'red boat')` where a text has them, as [below](#words-shown-in-a-text).
 - A text counts as soon as it is written. To the transaction that writes it, its score is 0.
 - A property without an index of its words, or one that is not complete yet, is an error.
 - To someone who does not see every text, the score is as if there were none but those they see: it
@@ -301,6 +309,26 @@ MATCH (n:note)-[:BY]->(p) WHERE text_score(n.says, 'red boat') > 0 RETURN n.id, 
   the same.
 - An app has no such index to ask.
 - Only nodes have scores, not edges. The score cannot be used inside `SET`.
+
+### Words shown in a text
+
+`text_snippet(text, words)` cuts an excerpt out of a text around some words, and
+`text_highlights(text, words)` tells where in the whole text they are:
+
+```text
+MATCH (n:note) LET s = text_snippet(n.says, 'red boat')
+RETURN n.id, s.text, s.highlights ORDER BY text_score(n.says, 'red boat') DESC LIMIT 10
+SELECT id, text_snippet(says, 'red boat', 80) FROM note WHERE text_score(says, 'red boat') > 0
+```
+
+- An excerpt is a record of its `text` and its `highlights`; in SQL it is a `jsonb`. It has at most
+  160 characters, or as many as a third argument says, up to 1000, and a `…` where the text goes on.
+- Each highlight is a list of two numbers: the character where it starts, from 0, and the one after
+  its end. A character is a Unicode code point, as in Python, and not a unit of a JavaScript string:
+  `[...text].slice(start, end)` is right there.
+- The words are read as `text_score` reads them, with phrases in double quotes. So `boats` in a text
+  is marked for `boat`.
+- No index is needed, and any text will do. So both work in apps and in BFT spaces too.
 
 ### What is nearest to something
 

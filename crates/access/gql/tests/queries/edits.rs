@@ -377,6 +377,73 @@ const EDITS: &[(&str, &str, &str, &str)] = &[
         "MATCH (n:Person) RETURN sum(n.age) AS sum",
         "4",
     ),
+    // In Cypher.
+    (
+        "CYPHER CREATE (n:Robot {name: 'R1'})-[:MADE]->(m:Robot {name: 'R2'}) RETURN m.name",
+        "R2",
+        "MATCH (a)-[:MADE]->(b) RETURN a.name, b.name",
+        "R1, R2",
+    ),
+    (
+        "CYPHER CREATE p = (:Robot {name: 'R1'})-[:MADE]->(:Robot {name: 'R2'}) RETURN length(p), [n IN nodes(p) | n.name]",
+        "1, [R1 R2]",
+        "MATCH (n:Robot) RETURN COUNT(*)",
+        "2",
+    ),
+    (
+        "CYPHER MATCH (a:Person {name: 'Ada'}) WITH a AS b MERGE (b)-[:OWNS]->(c:Robot {name: 'R'}) RETURN c.name",
+        "R",
+        "MATCH (n:Person)-[:OWNS]->(c) RETURN n.name",
+        "Ada",
+    ),
+    (
+        "CYPHER MERGE (n:Person {name: 'Bob'}) ON MATCH SET n.age = n.age + 1 ON CREATE SET n.age = 0 RETURN n.age",
+        "26",
+        "MATCH (n:Person) RETURN COUNT(*)",
+        "4",
+    ),
+    (
+        "CYPHER UNWIND ['Eve', 'Bob', 'Eve'] AS name MERGE (n:Person {name: name}) RETURN n.name",
+        "Bob; Eve; Eve",
+        "MATCH (n:Person) RETURN COUNT(*)",
+        "5",
+    ),
+    (
+        "CYPHER MATCH (n:Admin) SET n += {age: 32, rank: 1}, n:Robot RETURN n.name, labels(n)",
+        "Ada, [Person Admin Robot]",
+        "MATCH (n:Robot) RETURN n.name, n.age, n.rank",
+        "Ada, 32, 1",
+    ),
+    (
+        "CYPHER MATCH (n:Admin), (b {name: 'Bob'}) SET n = properties(b)",
+        "",
+        "MATCH (n:Person) RETURN n.name, n.age",
+        "Bob, 25; Bob, 25; Cyd, 40; Dan, -",
+    ),
+    (
+        "CYPHER MATCH (n:Admin) REMOVE n.age, n:Admin",
+        "",
+        "MATCH (n {name: 'Ada'}) RETURN n.age, LABELS(n)",
+        "-, [Person]",
+    ),
+    (
+        "CYPHER MATCH (:Person)-[r:LIVES]->(c) WITH collect(r) AS all DELETE all[0]",
+        "",
+        "MATCH ()-[r:LIVES]->() RETURN COUNT(*)",
+        "2",
+    ),
+    (
+        "CYPHER MATCH (n:City) DETACH DELETE n",
+        "",
+        "MATCH ()-[r]->() RETURN COUNT(*)",
+        "5",
+    ),
+    (
+        "CYPHER CREATE (n:Robot {model: 1}) WITH n.model AS model CREATE (:Tool {model: model + 1})",
+        "",
+        "MATCH (n:Tool|Robot) RETURN n.model",
+        "1; 2",
+    ),
 ];
 
 /// Edits that fail, and why.
@@ -558,6 +625,101 @@ fn edits_come_to_what_is_written() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A map may be given by whoever asks, and have names that nothing went by before.
+#[test]
+fn what_is_written_may_be_a_map_that_is_given() {
+    let record = |fields: &[(&str, Value)]| {
+        let fields = fields.iter().cloned();
+        Value::Record(
+            fields
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect(),
+        )
+    };
+    let word = |word: &str| Value::Text(word.to_owned());
+    let eve = record(&[("name", word("Eve")), ("rank", Value::Int64(1))]);
+    let fay = record(&[("name", word("Fay")), ("pet", word("Cat"))]);
+    let given = BTreeMap::from([
+        ("one".to_owned(), eve.clone()),
+        ("all".to_owned(), Value::List(vec![eve, fay])),
+        (
+            "ada".to_owned(),
+            record(&[("age", Value::Null), ("rank", Value::Int64(3))]),
+        ),
+    ]);
+    let whole = "MATCH (n:Person|Robot) WHERE n.name IN ['Ada', 'Eve', 'Fay'] \
+                 RETURN n.name, n.age, n.rank, n.pet";
+    let ada = "Ada, 31, -, -";
+    for (text, query, after) in [
+        (
+            "CYPHER CREATE (:Robot $one)",
+            whole,
+            "Ada, 31, -, -; Eve, -, 1, -",
+        ),
+        (
+            "CYPHER UNWIND $all AS row CREATE (n:Robot) SET n = row",
+            whole,
+            "Ada, 31, -, -; Eve, -, 1, -; Fay, -, -, Cat",
+        ),
+        (
+            "CYPHER UNWIND $all AS row CREATE (n:Robot {name: 'X'}) SET n += {pet: row.name}",
+            "MATCH (n:Robot) RETURN n.name, n.pet",
+            "X, Eve; X, Fay",
+        ),
+        (
+            "CYPHER UNWIND $all AS row MERGE (n:Robot {name: row.name}) SET n += row",
+            whole,
+            "Ada, 31, -, -; Eve, -, 1, -; Fay, -, -, Cat",
+        ),
+        ("MATCH (n:Admin) SET n += $ada", whole, "Ada, -, 3, -"),
+        (
+            "CYPHER MATCH (n:Admin) SET n = $ada",
+            "MATCH (n:Admin) RETURN n.name, n.age, n.rank",
+            "-, -, 3",
+        ),
+        (
+            "CYPHER MATCH (a:Admin)-[r:LIVES]->(c) CREATE (a)-[k:KNOWS $one]->(c)",
+            "MATCH (:Admin)-[k:KNOWS]->(:City) RETURN k.name, k.rank",
+            "Eve, 1",
+        ),
+        (
+            "CYPHER UNWIND $all AS row MATCH (n:Admin) SET n += {}",
+            whole,
+            ada,
+        ),
+    ] {
+        let (mut held, known) = people();
+        if let Err(error) = held.edit(text, &given) {
+            panic!("{text}: {error}");
+        }
+        let found = held.gql(query, &BTreeMap::new());
+        let found = found.map_or_else(|error| error.to_string(), |found| rows(&found, &known));
+        assert_eq!(found, after, "{text}");
+    }
+    for (text, why) in [
+        (
+            "CYPHER UNWIND [1] AS row MATCH (n:Admin) SET n += row",
+            "only a node or a record has properties",
+        ),
+        (
+            "CYPHER UNWIND $all AS row MATCH (n:Admin) SET n += row",
+            "a property is set to two values at once",
+        ),
+        (
+            "MATCH (n:Admin) SET n += 1",
+            "only a node or a record has properties",
+        ),
+        (
+            "MATCH (n:Admin) SET n += text_snippet(n.name, 'a')",
+            "no property goes by the name text that a map has: say it in the query",
+        ),
+    ] {
+        let (mut held, _known) = people();
+        let said = held.edit(text, &given).map_err(|error| error.to_string());
+        assert_eq!(said.err().as_deref(), Some(why), "{text}");
+    }
 }
 
 #[test]

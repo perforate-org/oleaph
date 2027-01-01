@@ -115,12 +115,16 @@ impl Entry {
     pub(crate) fn weight(&self) -> usize {
         /// A term, a tag, a length.
         const BESIDES: usize = 16;
-        let command = match self.payload() {
+        self.carries().saturating_add(BESIDES)
+    }
+
+    /// How many bytes its command takes.
+    fn carries(&self) -> usize {
+        match self.payload() {
             Payload::Command(command) | Payload::Firm(command) => command.len(),
             Payload::Fast(fast) => fast.command().len(),
             Payload::Blank | Payload::Change(_) | Payload::Drop(_) => 0,
-        };
-        command.saturating_add(BESIDES)
+        }
     }
 
     /// Appends `entries`, with their count in front, to `out`, for which it
@@ -173,6 +177,23 @@ impl Entry {
                 out.push(DROP);
                 encode_id(*id, out);
             }
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Entry::encode_all`] appended off the front of `reader`,
+    /// and adds it to `entries`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Entry::decode`].
+    pub(crate) fn decode_all(
+        reader: &mut Reader<'_>,
+        entries: &mut Vec<Self>,
+    ) -> Result<(), DecodeError> {
+        let count: u32 = reader.read()?;
+        for _ in 0..count {
+            entries.push(Self::decode(reader)?);
         }
         Ok(())
     }
@@ -285,47 +306,65 @@ pub(crate) struct Log {
     snapshotted: Index,
     /// How much of it every member's disk is known to hold.
     everywhere: Index,
+    /// The bytes of commands past its snapshot that it let go of.
+    shed: u64,
     start: Position,
     change: Option<(Index, Members)>,
     entries: Vec<Entry>,
-    /// How many of `entries` drop each write on the fast path: a leader
-    /// asks for each such write it is given, so it must not scan them.
-    dropped: Dropped,
+    /// What `entries` come to.
+    tally: Tally,
 }
 
-/// The writes on the fast path that entries drop, and how many drop each.
+/// What a replica asks of its entries often, so that it need not scan them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Dropped(BTreeMap<FastId, usize>);
+struct Tally {
+    /// The writes on the fast path that entries drop, and how many drop each:
+    /// a leader asks for each such write it is given.
+    dropped: BTreeMap<FastId, usize>,
+    /// How many bytes their commands take.
+    carried: u64,
+}
 
-impl Dropped {
-    /// The writes `entries` drop.
+impl Tally {
+    /// That of `entries`.
     fn of(entries: &[Entry]) -> Self {
-        let mut dropped = Self::default();
-        dropped.add(entries);
-        dropped
+        let mut tally = Self::default();
+        tally.add(entries);
+        tally
     }
 
     fn add(&mut self, entries: &[Entry]) {
+        self.carried = self.carried.saturating_add(carried(entries));
         for id in entries.iter().filter_map(Entry::drops) {
-            let count = self.0.entry(id).or_insert(0);
+            let count = self.dropped.entry(id).or_insert(0);
             *count = count.saturating_add(1);
         }
     }
 
     fn remove(&mut self, entries: &[Entry]) {
+        self.carried = self.carried.saturating_sub(carried(entries));
         for id in entries.iter().filter_map(Entry::drops) {
-            let left = self.0.get(&id).map_or(0, |count| count.saturating_sub(1));
+            let left = self
+                .dropped
+                .get(&id)
+                .map_or(0, |count| count.saturating_sub(1));
             if left == 0 {
-                let _gone = self.0.remove(&id);
+                let _gone = self.dropped.remove(&id);
             } else {
-                let _before = self.0.insert(id, left);
+                let _before = self.dropped.insert(id, left);
             }
         }
     }
 
-    fn holds(&self, id: FastId) -> bool {
-        self.0.contains_key(&id)
+    fn drops(&self, id: FastId) -> bool {
+        self.dropped.contains_key(&id)
     }
+}
+
+/// How many bytes the commands of `entries` take.
+fn carried(entries: &[Entry]) -> u64 {
+    let bytes = entries.iter().map(Entry::carries);
+    u64::try_from(bytes.fold(0, usize::saturating_add)).unwrap_or(u64::MAX)
 }
 
 /// When the changes of members a log names left a node out.
@@ -400,9 +439,10 @@ impl Log {
         Self {
             snapshotted: start.index(),
             everywhere: Index::ZERO,
+            shed: 0,
             start,
             change,
-            dropped: Dropped::of(&entries),
+            tally: Tally::of(&entries),
             entries,
         }
     }
@@ -410,7 +450,14 @@ impl Log {
     /// Whether one of its entries in memory drops the write `id` on the
     /// fast path.
     pub(crate) fn drops(&self, id: FastId) -> bool {
-        self.dropped.holds(id)
+        self.tally.drops(id)
+    }
+
+    /// How many bytes the commands past its snapshot take, with those it
+    /// [let go](Self::shed) of: what its machine made of them is in memory
+    /// until the next.
+    pub(crate) const fn grew(&self) -> u64 {
+        self.shed.saturating_add(self.tally.carried)
     }
 
     /// The base of a snapshot that ends where it starts.
@@ -564,6 +611,29 @@ impl Log {
         start.plus(blank).unwrap_or(start)
     }
 
+    /// The members its first `upto` entries name, and the index of the change
+    /// that did: nobody, and 0, if none does.
+    pub(crate) fn members_at(&self, upto: Index) -> (Index, Members) {
+        self.last_change(upto)
+            .map_or_else(|| (Index::ZERO, Members::none()), |(at, m)| (at, m.clone()))
+    }
+
+    /// The writes on the fast path it holds or drops, of those it holds in
+    /// memory.
+    pub(crate) fn fast(&self) -> BTreeSet<FastId> {
+        let ids = self
+            .entries
+            .iter()
+            .filter_map(|entry| match entry.payload() {
+                Payload::Fast(fast) => Some(fast.id()),
+                Payload::Drop(id) => Some(*id),
+                Payload::Blank | Payload::Command(_) | Payload::Firm(_) | Payload::Change(_) => {
+                    None
+                }
+            });
+        ids.collect()
+    }
+
     /// The last change of members among the first `upto` entries, and its
     /// index.
     pub(crate) fn last_change(&self, upto: Index) -> Option<(Index, &Members)> {
@@ -615,7 +685,7 @@ impl Log {
 
     /// Appends `entry` and returns its index.
     pub(crate) fn push(&mut self, entry: Entry) -> Index {
-        self.dropped.add(std::slice::from_ref(&entry));
+        self.tally.add(std::slice::from_ref(&entry));
         self.entries.push(entry);
         self.last_index()
     }
@@ -646,27 +716,38 @@ impl Log {
             return Merged::Held;
         };
         let keep = start.saturating_add(fresh);
-        self.dropped
+        self.tally
             .remove(self.entries.get(keep..).unwrap_or_default());
         self.entries.truncate(keep);
-        self.dropped.add(new);
+        self.tally.add(new);
         self.entries.extend_from_slice(new);
         Merged::Took {
             keep: base.plus(keep).unwrap_or(base),
         }
     }
 
-    /// Puts a snapshot in place of the entries up to `upto`. Returns its
-    /// base and the entries after it, or `None` if a snapshot holds as much
+    /// Puts a snapshot in place of the entries up to `upto`, and hands them
+    /// back. Returns `None`, and changes nothing, if a snapshot holds as much
     /// already, it no longer has the entries after `upto` in memory, or
     /// `upto` is past the end.
-    pub(crate) fn compact(&mut self, upto: Index) -> Option<(Base, Vec<Entry>)> {
+    pub(crate) fn compact(&mut self, upto: Index) -> Option<Vec<Entry>> {
         if upto <= self.snapshotted {
             return None;
         }
-        self.start_after(upto)?;
+        let gone = self.start_after(upto)?;
         self.snapshotted = upto;
-        Some((self.snapshot(), self.entries.clone()))
+        self.shed = 0;
+        Some(gone)
+    }
+
+    /// Its base and the entries after it.
+    pub(crate) fn to_parts(&self) -> (Base, Vec<Entry>) {
+        (self.snapshot(), self.entries.clone())
+    }
+
+    /// The entries in memory.
+    pub(crate) fn into_entries(self) -> Vec<Entry> {
+        self.entries
     }
 
     /// Learns that every member's disk holds it up to `upto`.
@@ -684,33 +765,36 @@ impl Log {
     /// needs as it comes back, and none if it [may not end](Self::may_end)
     /// there. It waits until they are half of
     /// those it has, so that each entry after them moves once at most for
-    /// each that goes.
-    pub(crate) fn shed(&mut self, upto: Index, node: oleaph_consensus::NodeId) {
+    /// each that goes. Hands back those that went.
+    pub(crate) fn shed(&mut self, upto: Index, node: oleaph_consensus::NodeId) -> Vec<Entry> {
         let upto = upto.min(self.everywhere);
         let count = upto.since(self.start());
         let left = self.entries.len().saturating_sub(count);
-        let gone = self.absences(node, upto).gone();
-        if count == 0 || count < left || gone.is_some() || !self.may_end(upto) {
-            return;
+        let left_out = self.absences(node, upto).gone();
+        if count == 0 || count < left || left_out.is_some() || !self.may_end(upto) {
+            return Vec::new();
         }
-        if self.start_after(upto).is_some() {
+        let gone = self.start_after(upto).unwrap_or_default();
+        self.shed = self.shed.saturating_add(carried(&gone));
+        if !gone.is_empty() {
             self.entries.shrink_to(left.saturating_mul(2));
         }
+        gone
     }
 
-    /// Drops the entries up to `upto` from memory: `None`, and it drops
-    /// nothing, if it starts after it or ends before.
-    fn start_after(&mut self, upto: Index) -> Option<()> {
+    /// Drops the entries up to `upto` from memory and hands them back:
+    /// `None`, and it drops nothing, if it starts after it or ends before.
+    fn start_after(&mut self, upto: Index) -> Option<Vec<Entry>> {
         let start = self.start();
         let last = self.position(upto)?;
         let change = self
             .last_change(upto)
             .map(|(at, members)| (at, members.clone()));
         let gone: Vec<Entry> = self.entries.drain(..upto.since(start)).collect();
-        self.dropped.remove(&gone);
+        self.tally.remove(&gone);
         self.start = last;
         self.change = change;
-        Some(())
+        Some(gone)
     }
 
     /// Puts the snapshot `base` in place of the whole log.
@@ -949,7 +1033,7 @@ mod tests {
                     Change::Compact(upto) => drop(held.compact(Index::new(upto))),
                     Change::Shed(upto) => {
                         held.spread(Index::new(upto));
-                        held.shed(Index::new(upto), oleaph_consensus::NodeId::new(1));
+                        drop(held.shed(Index::new(upto), oleaph_consensus::NodeId::new(1)));
                     }
                     Change::Reset => held.reset(held.snapshot()),
                 }
@@ -958,7 +1042,7 @@ mod tests {
                     let scanned = entries.iter().any(|entry| entry.payload() == &Payload::Drop(id));
                     prop_assert_eq!(held.drops(id), scanned, "{:?}", id);
                 }
-                prop_assert_eq!(&held.dropped, &Dropped::of(entries));
+                prop_assert_eq!(&held.tally, &Tally::of(entries));
             }
         }
     }
@@ -982,26 +1066,29 @@ mod tests {
         let one = oleaph_consensus::NodeId::new(1);
         let entries = [1, 2, 3, 4, 5].map(|value| entry(1, value));
         let mut held = log(&entries);
-        held.shed(Index::new(5), one);
+        drop(held.shed(Index::new(5), one));
         assert_eq!(held.tail(), entries, "no other disk is known to hold any");
         held.spread(Index::new(4));
         held.spread(Index::new(3));
         assert_eq!(held.everywhere(), Index::new(4), "it goes no way back");
-        held.shed(Index::new(2), one);
+        drop(held.shed(Index::new(2), one));
         assert_eq!(held.tail(), entries, "fewer than stay");
-        held.shed(Index::new(3), one);
+        drop(held.shed(Index::new(3), one));
         assert_eq!(held.tail(), [entry(1, 4), entry(1, 5)], "no more than told");
-        held.shed(Index::new(5), one);
+        drop(held.shed(Index::new(5), one));
         assert_eq!(held.tail(), [entry(1, 5)], "nor than every disk holds");
         assert_eq!(held.start(), Index::new(4));
+        assert_eq!(held.grew(), 5, "its machine has what went");
         assert_eq!(held.snapshotted(), Index::ZERO, "which is no snapshot");
         assert_eq!(held.compact(Index::new(3)), None, "a gap would follow");
         assert_eq!(held.compact(Index::new(6)), None, "past the end");
         assert_eq!(held.snapshotted(), Index::ZERO, "nor did it take one");
-        let (base, tail) = held.compact(Index::new(4)).unwrap();
+        drop(held.compact(Index::new(4)).unwrap());
+        let (base, tail) = held.to_parts();
         assert_eq!(base.last(), Position::new(Index::new(4), Term::new(1)));
         assert_eq!(tail, [entry(1, 5)]);
         assert_eq!(held.snapshotted(), Index::new(4));
+        assert_eq!(held.grew(), 1);
         assert_eq!(held.compact(Index::new(4)), None, "it has one there");
     }
 
@@ -1010,7 +1097,7 @@ mod tests {
         let entries = vec![entry(1, 1); 1000];
         let mut held = log(&entries);
         held.spread(Index::new(990));
-        held.shed(Index::new(990), oleaph_consensus::NodeId::new(1));
+        drop(held.shed(Index::new(990), oleaph_consensus::NodeId::new(1)));
         assert_eq!(held.tail().len(), 10);
         assert!(held.entries.capacity() < 100, "{}", held.entries.capacity());
         assert!(held.entries.capacity() >= 20, "with room for as many more");
@@ -1021,16 +1108,17 @@ mod tests {
         let (gone, stays) = (2, 1);
         let mut held = log(&[change(1, gone), change(1, stays), entry(1, 3)]);
         held.spread(Index::new(3));
-        held.shed(Index::new(3), oleaph_consensus::NodeId::new(gone));
+        drop(held.shed(Index::new(3), oleaph_consensus::NodeId::new(gone)));
         assert_eq!(held.tail().len(), 3, "it needs that as it comes back");
-        held.shed(Index::new(3), oleaph_consensus::NodeId::new(stays));
+        drop(held.shed(Index::new(3), oleaph_consensus::NodeId::new(stays)));
         assert_eq!(held.tail(), [], "the others do not");
     }
 
     #[test]
     fn a_snapshot_takes_the_place_of_the_first_entries() {
         let mut held = log(&[change(1, 7), entry(1, 2), entry(2, 3)]);
-        let (base, tail) = held.compact(Index::new(2)).unwrap();
+        drop(held.compact(Index::new(2)).unwrap());
+        let (base, tail) = held.to_parts();
         assert_eq!(tail, vec![entry(2, 3)], "the entries after it");
         assert_eq!(
             base.last(),
@@ -1077,7 +1165,7 @@ mod tests {
         assert_eq!(held.last_change(Index::ZERO), None, "none before it");
         assert_eq!(held.compact(Index::new(2)), None, "held already");
         assert_eq!(held.compact(Index::new(4)), None, "past the end");
-        let _base = held.compact(Index::new(3)).unwrap();
+        drop(held.compact(Index::new(3)).unwrap());
         assert_eq!(
             held.last(),
             Position::new(Index::new(3), Term::new(2)),
@@ -1088,7 +1176,7 @@ mod tests {
     #[test]
     fn entries_inside_the_snapshot_are_held() {
         let mut held = log(&[entry(1, 1), entry(1, 2), entry(1, 3)]);
-        let _base = held.compact(Index::new(2)).unwrap();
+        drop(held.compact(Index::new(2)).unwrap());
         assert_eq!(
             held.merge(Index::new(1), &[entry(1, 2)]),
             Merged::Held,
@@ -1132,7 +1220,7 @@ mod tests {
     #[test]
     fn what_differs_from_a_committed_entry_contradicts_the_log() {
         let mut held = log(&[entry(1, 1), entry(2, 2), entry(2, 3), entry(2, 4)]);
-        let _base = held.compact(Index::new(2)).unwrap();
+        drop(held.compact(Index::new(2)).unwrap());
         let contradicts =
             |prev, entries: &[Entry]| held.contradicts(Index::new(prev), entries, Index::new(3));
         assert!(contradicts(0, &[entry(3, 9)]), "before the end of the base");

@@ -105,6 +105,8 @@ const REDRAWN: u8 = 33;
 const DELIVERED: u8 = 34;
 /// The tag of [`Abort::Barred`].
 const BARRED: u8 = 35;
+/// The tag of [`Abort::Wanting`].
+const WANTING: u8 = 44;
 /// The tag of [`Abort::Unheard`].
 const UNHEARD: u8 = 36;
 /// The tag of [`Abort::Overcalled`].
@@ -565,6 +567,11 @@ pub enum Abort {
     /// space.
     #[error("the shard believes no proof from {0}, where the transaction would be decided")]
     Unheard(SpaceId),
+    /// The call of an app awaits the answer to an HTTP request, which it does
+    /// not carry ([`Answers`](crate::Answers)): it did nothing. Running it again
+    /// with the answer may succeed.
+    #[error("the call awaits the answer to an HTTP request")]
+    Wanting,
     /// A transaction across shards commits at a moment too far past the
     /// shard's clock to move it there: the shard keeps the part prepared.
     /// Deciding it again once the clock is closer may succeed.
@@ -719,6 +726,7 @@ impl Abort {
             | Self::Unrecalled
             | Self::Delivered
             | Self::Unheard(_)
+            | Self::Wanting
             | Self::Skewed(_)
             | Self::Crowded
             | Self::Starting
@@ -819,6 +827,7 @@ impl Abort {
                 out.push(BARRED);
                 why.encode(out);
             }
+            Self::Wanting => out.push(WANTING),
             Self::Unheard(space) => {
                 out.push(UNHEARD);
                 out.extend_from_slice(&space.get().to_le_bytes());
@@ -892,6 +901,7 @@ impl Abort {
             UNRECALLED => Self::Unrecalled,
             DELIVERED => Self::Delivered,
             BARRED => Self::Barred(Barred::decode(reader)?),
+            WANTING => Self::Wanting,
             UNHEARD => Self::Unheard(SpaceId::new(reader.read()?)),
             UNDECLARED => Self::Undeclared(reader.bytes()?.to_vec()),
             HELD => Self::Held {
@@ -1158,16 +1168,22 @@ pub enum Barred {
     /// succeed.
     #[error("too little is left of what was paid for the space")]
     Unpaid,
+    /// Whoever calls shows an app's word that their key speaks for them, which
+    /// the shard has not heard, or takes no more. Sending it again once the
+    /// shard heard the app say so may succeed.
+    #[error("the shard has not heard the app say whom the key speaks for")]
+    Unheard,
 }
 
 impl Barred {
-    /// Appends 1, 2, 3 or 4, in the order above.
+    /// Appends 1, 2, 3, 4 or 5, in the order above.
     fn encode(self, out: &mut Vec<u8>) {
         out.push(match self {
             Self::Unallowed => 1,
             Self::Spent => 2,
             Self::Full => 3,
             Self::Unpaid => 4,
+            Self::Unheard => 5,
         });
     }
 
@@ -1178,6 +1194,7 @@ impl Barred {
             2 => Ok(Self::Spent),
             3 => Ok(Self::Full),
             4 => Ok(Self::Unpaid),
+            5 => Ok(Self::Unheard),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -1347,6 +1364,8 @@ mod tests {
             Just(Abort::Barred(Barred::Spent)),
             Just(Abort::Barred(Barred::Full)),
             Just(Abort::Barred(Barred::Unpaid)),
+            Just(Abort::Barred(Barred::Unheard)),
+            Just(Abort::Wanting),
             any::<u32>().prop_map(|id| Abort::Unheard(SpaceId::new(id))),
         ]
     }

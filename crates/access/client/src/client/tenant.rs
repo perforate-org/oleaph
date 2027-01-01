@@ -426,6 +426,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Deliver(..)
         | Call::Grounded(..)
         | Call::Listed(..)
+        | Call::Hearing(_)
         | Call::Mails(_)
         | Call::Successions(_)
         | Call::Reshaped
@@ -495,6 +496,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Procedures(_)
         | Reply::Rehearsed(_)
         | Reply::Held(_)
+        | Reply::Stopped(_)
         | Reply::Shares(_)
         | Reply::Proof(_)
         | Reply::Certified(_)

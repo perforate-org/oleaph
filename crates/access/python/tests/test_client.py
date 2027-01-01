@@ -310,9 +310,10 @@ async def test_a_program_goes_by_its_environment(
     async with connect(charters=[node.charter]) as cluster:
         usual, other = await cluster.space(), await cluster.space("default")
         await usual.put(notes, "environment", "the URL's space")
+        # Another client may read the space as it was a moment before.
+        same = await cluster.space("ledger")
+        assert await same.get(notes, "environment") == "the URL's space"
         assert await other.get(notes, "environment") is None
-    async with opened(node, "ledger") as ledger:
-        assert await ledger.get(notes, "environment") == "the URL's space"
 
 
 def test_a_key_made_is_known_by_its_public_half() -> None:

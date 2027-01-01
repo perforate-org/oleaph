@@ -31,7 +31,7 @@ use super::early::mentions;
 use super::expr::reads;
 use super::expr::{Expr, Function};
 use super::looking::Alike;
-use super::{Around, Beside, Hop, Landing, Reach, Repeats, Slot, Step, Unmatched};
+use super::{Around, Beside, Hop, Landing, Misfit, Reach, Repeats, Slot, Step, Unmatched};
 
 /// `steps`, with a [`Step::Beside`] for what finds the same for each of several
 /// rows. None within another may change anything, which is for the caller to see to.
@@ -185,6 +185,7 @@ impl Pass {
                 steps: marked.steps,
                 fills: std::mem::take(fills),
                 on: vec![[mark, mark]],
+                misfit: Misfit::Refused,
                 then,
                 unmatched: *unmatched,
             }));
@@ -218,6 +219,7 @@ impl Pass {
             steps,
             fills: same.own.into_iter().collect(),
             on,
+            misfit: free.misfit.max(same.misfit),
             then: free.then,
             unmatched: same.unmatched,
         })));
@@ -244,6 +246,7 @@ struct Same {
     own: BTreeSet<Slot>,
     /// What is equal: something of it and something of the row around.
     keys: Vec<[Expr; 2]>,
+    misfit: Misfit,
     /// What else is true of both.
     rest: Vec<Expr>,
     /// How many steps after the source these are.
@@ -263,6 +266,7 @@ impl Same {
             steps: Vec::new(),
             own: source.places().into_iter().collect(),
             keys: Vec::new(),
+            misfit: Misfit::Refused,
             rest: Vec::new(),
             taken: 0,
             unmatched: Unmatched::Dropped,
@@ -319,6 +323,7 @@ impl Same {
         }
         if let Some(key) = self.key(fact, held) {
             self.keys.push(key);
+            self.misfit = self.misfit.max(Misfit::of(fact));
         } else {
             self.rest.push(fact.clone());
         }
@@ -362,6 +367,7 @@ struct Free {
     /// Where each row that it finds has what is equal to something of the row
     /// around it.
     keys: Vec<(Slot, Expr)>,
+    misfit: Misfit,
     /// The steps for those with the same keys apart from others.
     then: Vec<Step>,
 }
@@ -424,6 +430,7 @@ impl Free {
                 let place = fresh();
                 keys.push(Step::Let(place, within));
                 self.keys.push((place, around));
+                self.misfit = self.misfit.max(Misfit::of(fact));
             }
         }
         if !own.is_empty() {
@@ -511,9 +518,12 @@ fn reads_of(steps: &[Step], held: &BTreeSet<Slot>) -> bool {
 /// The sides of `fact`, if it says that two values are equal, in the order in which
 /// `is_apart` is true of them.
 fn equal(fact: &Expr, is_apart: impl Fn(&Expr, &Expr) -> bool) -> Option<[Expr; 2]> {
-    let Expr::Apply(Function::Compare(CmpOp::Eq), sides) = fact else {
+    let Expr::Apply(function, sides) = fact else {
         return None;
     };
+    if function.in_gql() != Function::Compare(CmpOp::Eq) {
+        return None;
+    }
     let [left, right] = sides.as_slice() else {
         return None;
     };

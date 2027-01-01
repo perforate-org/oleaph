@@ -35,6 +35,18 @@ pub(super) struct Following<A> {
     told: Instant,
 }
 
+/// The `questions` of those whom the app that signed them in signs in no more, as
+/// `apps` hear.
+async fn unheard(apps: &impl Apps, questions: &BTreeMap<Name, Asked>) -> Vec<Name> {
+    let mut unheard = Vec::new();
+    for (name, asked) in questions {
+        if !asked.question.is_heard(apps).await {
+            unheard.push(name.clone());
+        }
+    }
+    unheard
+}
+
 /// A question, as it is asked now.
 struct Asked {
     question: Question,
@@ -125,6 +137,11 @@ impl<A: Apps> Following<A> {
     /// What the client is to be told next, once there is something. Nothing is
     /// lost if this is dropped before.
     pub(super) async fn next(&mut self) -> Vec<String> {
+        // Nothing came yet that would be lost if this is dropped.
+        let unheard = unheard(self.apps.as_ref(), &self.questions).await;
+        if !unheard.is_empty() {
+            return self.end(&unheard, "the sign-in ended");
+        }
         let until = self.told.checked_add(BEAT).unwrap_or(self.told);
         let news = if self.questions.is_empty() {
             None
@@ -168,9 +185,14 @@ impl<A: Apps> Following<A> {
         let expired = self.questions.iter();
         let expired = expired.filter(|(_, asked)| !asked.question.stands(checking));
         let expired: Vec<_> = expired.map(|(name, _)| name.clone()).collect();
-        let lines = expired.iter().map(|name| {
+        self.end(&expired, "the signature expired")
+    }
+
+    /// Ends the questions called `names`, and says `why`.
+    fn end(&mut self, names: &[Name], why: &str) -> Vec<String> {
+        let lines = names.iter().map(|name| {
             self.leave(name);
-            ended(name, (StatusCode::UNAUTHORIZED, "the signature expired"))
+            ended(name, (StatusCode::UNAUTHORIZED, why))
         });
         lines.collect()
     }

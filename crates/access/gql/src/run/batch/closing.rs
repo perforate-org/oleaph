@@ -6,6 +6,7 @@
 
 use lara_graph::EdgeLabel;
 use oleaph_graph::GlobalVertexId;
+use oleaph_shares::Lease;
 
 use super::column::Batch;
 use super::nodes::Nodes;
@@ -15,7 +16,11 @@ use crate::run::graph::{Distance, Graph};
 use crate::run::lookup::MOST_FOR_EACH;
 
 /// Where the rows of a batch may be led to, as far as it is known.
-pub(super) struct Closed<'r>(Vec<Neighbors<'r>>);
+pub(super) struct Closed<'r> {
+    each: Vec<Neighbors<'r>>,
+    /// What they take, for as long as they are held.
+    lease: Lease,
+}
 
 /// What rows are led to only as a neighbor of the vertex that they have.
 struct Neighbors<'r> {
@@ -26,31 +31,46 @@ struct Neighbors<'r> {
 
 impl<'r> Closed<'r> {
     /// Where `hop` may lead `rows`, each of which it leads to as many places as
-    /// `places` says. What is not worth its reading is not known.
+    /// `places` says. What is not worth its reading, or has no room in what `lease`
+    /// is of, is not known.
     pub(super) async fn of<G: Graph>(
-        graph: &G,
+        (graph, lease): (&G, Lease),
         hop: &Hop,
         (rows, places): (&'r Batch, impl Fn(usize) -> usize + Send + Sync),
     ) -> Result<Self, G::Error> {
-        let mut closed = Vec::new();
+        let mut closed = Self {
+            each: Vec::new(),
+            lease,
+        };
         // From afar, a look at how many edges there are costs a trip.
         if matches!(G::DISTANCE, Distance::Far) {
-            return Ok(Self(closed));
+            return Ok(closed);
         }
         for closing in &hop.closing {
             let Some(nodes) = rows.nodes(closing.with) else {
                 continue;
             };
             let taken = (closing.label, closing.along);
-            let each = neighbors(graph, (nodes, &places), taken).await?;
-            closed.extend(each.map(|each| Neighbors { nodes, each }));
+            let source = (graph, closed.lease.beside());
+            let each = neighbors(source, (nodes, &places), taken).await?;
+            let Some(each) = each else {
+                continue;
+            };
+            let ends = each
+                .iter()
+                .flatten()
+                .map(|ends| size_of_val(ends.as_slice()));
+            let bytes = ends.fold(0, usize::saturating_add);
+            if closed.lease.add(bytes).is_ok() {
+                closed.each.push(Neighbors { nodes, each });
+            }
         }
-        Ok(Self(closed))
+        Ok(closed)
     }
 
     /// Whether the row at `row` may be led to `end`.
     pub(super) fn has(&self, row: usize, end: GlobalVertexId) -> bool {
-        self.0.iter().all(|neighbors| {
+        self.each.iter().all(|neighbors| {
             let each = neighbors.each.get(neighbors.nodes.distinct().place(row));
             let ends = each.and_then(Option::as_ref);
             ends.is_none_or(|ends| ends.binary_search(&end).is_ok())
@@ -61,7 +81,7 @@ impl<'r> Closed<'r> {
 /// The neighbors of those of `nodes` that have few edges, of those `taken`, for
 /// the places that their rows are led to.
 async fn neighbors<G: Graph>(
-    graph: &G,
+    (graph, lease): (&G, Lease),
     (nodes, places): (&Nodes, &(impl Fn(usize) -> usize + Send + Sync)),
     taken: (EdgeLabel, Along),
 ) -> Result<Option<Vec<Option<Vec<GlobalVertexId>>>>, G::Error> {
@@ -82,7 +102,7 @@ async fn neighbors<G: Graph>(
     let few = distinct.vertices().iter().zip(&are_few);
     let few = few.filter(|(_, is_few)| **is_few);
     let few: Vec<_> = few.map(|(vertex, _)| *vertex).collect();
-    let Some(sides) = Sides::of(graph, &few, taken).await? else {
+    let Some(sides) = Sides::of((graph, lease), &few, taken).await? else {
         return Ok(None);
     };
     let mut read = few.into_iter().enumerate().map(|at| {

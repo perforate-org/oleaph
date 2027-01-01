@@ -453,7 +453,7 @@ mod tests {
     use crate::plan::change::Drawing;
     use crate::plan::expr::{Expr, Fold, Order, Property};
     use crate::plan::window::{Made, Window};
-    use crate::plan::{Around, Beside, Listed, Repeats, Slot, Step, Unmatched};
+    use crate::plan::{Around, Beside, Listed, Misfit, Repeats, Slot, Step, Unmatched};
 
     /// `of`, put where they are.
     fn as_is(of: &[Slot]) -> Step {
@@ -712,6 +712,7 @@ mod tests {
             steps: vec![Step::Scan(b, Listed::Every), Step::Let(there, read(b))],
             fills: vec![b],
             on: vec![[here, there]],
+            misfit: Misfit::Refused,
             then,
             unmatched: Unmatched::Dropped,
         };

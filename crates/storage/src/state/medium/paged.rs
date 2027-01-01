@@ -9,7 +9,7 @@ use oleaph_codec::{DecodeError, Order, Reader};
 use oleaph_cow::Weight;
 use oleaph_field::FieldError;
 use oleaph_graph::{Partitions, Stored as StoredGraph, StoredError};
-use oleaph_pages::Pages;
+use oleaph_pages::{Pages, PagesError};
 use oleaph_tree::{Change, Checkpointed, Life, Tally, Tree, TreeError, Upkeep, Value, Values};
 
 use super::checkpoints::GRAPH;
@@ -45,7 +45,22 @@ impl Paged {
     /// When the pages cannot be read, or the keys' checkpoint names no
     /// checkpoint of the graph that the graph's pages hold.
     pub fn open(dir: &Path) -> Result<Self, PagedError> {
-        let tree = Tree::open(Pages::open(dir).map_err(TreeError::from)?)?;
+        Self::over(Pages::open(dir), dir)
+    }
+
+    /// As [`Self::open`], to be filled with many keys before it is opened to
+    /// be read and written: see [`Pages::fill`].
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::open`].
+    pub fn fill(dir: &Path) -> Result<Self, PagedError> {
+        Self::over(Pages::fill(dir), dir)
+    }
+
+    /// The keys kept in `pages`, which are those in `dir`.
+    fn over(pages: Result<Pages, PagesError>, dir: &Path) -> Result<Self, PagedError> {
+        let tree = Tree::open(pages.map_err(TreeError::from)?)?;
         let seq = match tree.checkpointed() {
             None => 0,
             Some(meta) => split(meta).ok_or(PagedError::Unpaired)?.1,
@@ -538,6 +553,9 @@ impl<'a> Iterator for PagedRange<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use oleaph_graph::Partitions;
     use oleaph_tree::Upkeep;
 
     use super::{Change, Front, Keys as _, Medium as _, Paged, PagedError, encode, laid_over};
@@ -564,6 +582,33 @@ mod tests {
         let _laid = pages.overlay(b"key", row, |_| {}).unwrap();
         let last = pages.versions(b"key", Depth::last(later)).unwrap();
         assert_eq!(last.unwrap().value(), row.1, "it is the last one");
+    }
+
+    /// Whether the keys were folded into a base after two checkpoints of the
+    /// pages that `opened` gives.
+    fn folds(opened: impl Fn(&Path) -> Result<Paged, PagedError>) -> bool {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pages = opened(dir.path()).unwrap();
+        for version in [1, 2].map(Version::new) {
+            let mut versions = Versions::default();
+            versions.write(version, Some(Box::from([1; 100])));
+            pages.put(b"key", &versions).unwrap();
+            let mut checkpoints = pages.checkpoints().unwrap();
+            let freezing = checkpoints.freeze(Vec::new(), &Partitions::default());
+            let written = freezing.unwrap().unwrap().write().unwrap();
+            checkpoints.install(written).unwrap();
+            if let Some(merging) = checkpoints.merging() {
+                checkpoints.install_merge(merging.write().unwrap()).unwrap();
+            }
+        }
+        let mut names = dir.path().read_dir().unwrap();
+        names.any(|entry| entry.unwrap().path().extension() == Some("base".as_ref()))
+    }
+
+    #[test]
+    fn keys_that_are_filled_in_are_not_folded_meanwhile() {
+        assert!(folds(Paged::open));
+        assert!(!folds(Paged::fill));
     }
 
     #[test]

@@ -11,9 +11,9 @@ use oleaph_meta::{Left, Registry};
 use oleaph_rollout::{Plan, Rollout, Underway};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Command, Deadline, Digest, Edition, Editions, End, KvState, Lifetime, Limit, Moments,
-    Order, Outcome, ParcelDigest, Prefix, Quota, Scout, Shown, Span, Unsettled, Version, Window,
-    WriteBatch,
+    Abort, Answers, Asking, Command, Deadline, Destinations, Digest, Edition, Editions, End,
+    KvState, Lifetime, Limit, Method, Moments, Order, Outcome, ParcelDigest, Prefix, Quota, Scout,
+    Shown, Span, Unsettled, Version, Window, WriteBatch,
 };
 use oleaph_turns::Sender;
 use proptest::prelude::*;
@@ -29,9 +29,10 @@ use super::super::{
 };
 use super::super::{Chunk, ChunkName, Part, Proof, Share, Sharing};
 use super::super::{Depth, Hit, Search};
+use super::super::{Hearing, Noted, Parted, Parting, Publishing, Sought};
 use super::super::{Known, Slicing};
-use super::super::{Noted, Parted, Parting, Publishing, Sought};
 use super::{left, neighbors_of, vertex};
+use crate::remote::Stopped;
 
 fn depth() -> impl Strategy<Value = Depth> {
     prop_oneof![Just(Depth::Found), Just(Depth::Reranked)]
@@ -539,6 +540,18 @@ fn appended() -> impl Strategy<Value = Reply> {
         })
 }
 
+fn stopped() -> impl Strategy<Value = Stopped> {
+    let wants = "[a-z]{1,4}".prop_map(|name| {
+        let mut asking = Asking::new(Some(Answers::default()));
+        let request = oleaph_storage::Request::new(Method::Post, &format!("http://{name}/"), 1);
+        assert!(matches!(asking.ask(request), Ok(None)));
+        let wanted = Box::new(asking.wanted().unwrap());
+        let place = format!("{name}.example").parse().unwrap();
+        Stopped::Wants(wanted, Destinations::new([place]))
+    });
+    prop_oneof![wants, Just(Stopped::InTheWay)]
+}
+
 fn prepared() -> impl Strategy<Value = Reply> {
     any::<[u64; 3]>().prop_map(|[at, first, end]| {
         let moments = Moments::since(Deadline::from_millis(first));
@@ -1005,10 +1018,16 @@ proptest! {
 
     // Too few of the calls and replies above are of these, too.
     #[test]
-    fn what_is_asked_for_jobs_and_told_roundtrips(call in publishing(), told in noted()) {
+    fn what_is_asked_for_jobs_and_told_roundtrips(call in prop_oneof![publishing(), hearing()], told in noted()) {
         let request = Request::Shard(ShardId::new(2), call);
         prop_assert_eq!(Request::decode(&request.encode().unwrap()), Ok(request));
         prop_assert_eq!(Reply::decode(&told.encode().unwrap()), Ok(told));
+    }
+
+    #[test]
+    fn why_a_call_stopped_roundtrips(stopped in stopped()) {
+        let reply = Reply::Stopped(stopped);
+        prop_assert_eq!(Reply::decode(&reply.encode().unwrap()), Ok(reply));
     }
 
     #[test]
@@ -1080,6 +1099,17 @@ fn publishing() -> impl Strategy<Value = Call> {
     .prop_map(Call::Publish)
 }
 
+/// Asks about the words of apps.
+fn hearing() -> impl Strategy<Value = Call> {
+    prop_oneof![
+        (bytes(), any::<u64>())
+            .prop_map(|(word, since)| Hearing::Said(word, Deadline::from_nanos(since))),
+        bytes().prop_map(Hearing::Told),
+        bytes().prop_map(Hearing::Stands),
+    ]
+    .prop_map(Call::Hearing)
+}
+
 /// The answers to those.
 fn noted() -> impl Strategy<Value = Reply> {
     let github = "shop bucket:site github https://token.actions.githubusercontent.com 1 2 \
@@ -1099,6 +1129,7 @@ fn noted() -> impl Strategy<Value = Reply> {
         Just(Noted::History(history())),
         proptest::option::of(lacked).prop_map(Noted::Lacking),
         Just(Noted::Taken),
+        Just(Noted::Heard),
         ".{0,16}".prop_map(Noted::Refused),
     ]
     .prop_map(Reply::Noted)

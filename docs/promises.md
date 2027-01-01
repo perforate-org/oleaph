@@ -184,6 +184,12 @@ below are covered so far.
 | A `cft` space has no such choice: the leader of a shard answers its reads alone. | Test: [`a_controller_installs_what_guards_no_machine`](../crates/meta/src/apps/controllers/tests.rs) |
 | A name that resolves to a private address is refused; to call one, list the address itself. | Test: [`only_places_named_are_called_and_a_name_may_not_lead_inside`](../crates/access/http/src/calls/outcall/tests.rs) |
 | Each request carries an `Idempotency-Key`. | Test: [`an_outcall_brings_back_the_answer_and_names_itself`](../crates/access/http/src/calls/outcall/tests.rs) |
+| Nothing that it writes applies before it is done. | Test: [`a_call_that_awaits_an_answer_writes_nothing_and_runs_again_with_it`](../crates/storage/src/command/kept/running/tests/awaiting.rs) |
+| no other call writes a key that this one read or wrote, and none that may write reads a key that this one wrote | Test: [`who_wants_what_one_pays_for_waits_until_it_is_written`](../crates/access/client/src/remote/tests/paying.rs) |
+| So of all who want the same seat above, one pays. | Test: [`of_all_who_want_a_seat_only_one_pays`](../crates/node/tests/console/apps/paying.rs) |
+| It works only while the app answers an HTTP request, on one shard of a `cft` space. | Test: [`a_call_carries_answers_only_where_they_are_sent_for`](../crates/access/client/src/direct/tests/fetching.rs); Test: [`an_app_on_a_bft_space_is_told_to_ask_for_a_reply_instead`](../crates/node/tests/console/apps/paying.rs) |
+| A call sends at most 16 requests, and waits at most 30 seconds in all. | Test: [`a_call_sends_no_more_requests_than_it_may`](../crates/access/client/src/direct/tests/fetching.rs); Test: [`a_request_waits_no_longer_than_its_call_may_take`](../crates/access/client/src/direct/tests/fetching.rs) |
+| All runs of a call share the fuel of one. | Test: [`the_runs_of_a_call_share_its_fuel`](../crates/storage/src/command/kept/running/tests/awaiting.rs) |
 | the app gets the response that `f + 1` of them agree on | Test: [`an_app_is_told_what_one_more_than_the_faults_say_alike`](../crates/replication/bft/src/replica/rules/apps/answers/tests.rs) |
 | or `Disagreed` after 30 seconds | Test: [`an_app_waits_for_the_silent_only_so_long`](../crates/replication/bft/src/replica/rules/apps/answers/tests.rs) |
 | Only the status, the body and `content-type` are compared | Test: [`a_plain_response_keeps_the_kind_of_its_body_and_no_other_header`](../crates/node/src/chores/outcall/shared.rs) |
@@ -434,7 +440,7 @@ below are covered so far.
 | Every machine that runs the daemon signs as the same one | Test: [`a_daemon_signs_as_the_same_one_forever`](../crates/access/lenticel/src/secret.rs) |
 | Calls run once here too, and the app sees the daemon by its name. | Test: [`a_daemon_calls_once_where_its_principal_is_let_in`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
 | Until the daemon is let in, the app's space refuses its calls. | Test: [`no_one_else_calls_as_a_daemon`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
-| replaces the whole list, of 64 at most | Test: [`a_space_lets_in_so_many`](../crates/storage/src/command/install/daemons.rs) |
+| replaces the whole list, of 64 at most | Test: [`a_space_lets_in_so_many`](../crates/storage/src/command/install/parties/daemons.rs) |
 | What the program stored with `--redis` and the calls it made to apps are not repeated, and the app gets one answer. | **Nothing yet.** The tests check this for chat messages, whose turns run as those of requests do, and a trial that is run by hand kills the machines during requests. |
 | the app gets one answer | Test: [`a_mail_answered_unnoticed_is_forgotten_too`](../crates/access/lenticel/tests/plot/courier.rs) |
 | Requests come one at a time, those of one shard in the order the app sent them. | Test: [`many_mails_come_in_order_and_while_answers_are_lost`](../crates/access/lenticel/tests/plot/courier.rs) |
@@ -545,6 +551,7 @@ below are covered so far.
 | **So does what a connection keeps between its requests** | Test: [`a_client_keeps_as_many_statements_as_there_is_room_for`](../crates/access/doors/postgres/src/serve/tests/crowded.rs); Test: [`what_temporary_tables_hold_finds_room_or_is_not_added`](../crates/access/doors/postgres/src/serve/tests/crowded.rs); Test: [`what_a_connection_keeps_counts`](../crates/access/doors/resp/src/serve/tests/crowded.rs) |
 | **What a query holds while it runs counts too**: its rows, what it read, and what its transaction changed so far. | Test: [`what_a_query_holds_while_it_runs_finds_room_or_it_fails`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
 | One query holds at most 512 MiB, and so does one transaction. | Test: [`one_takes_half_a_gibibyte_at_most`](../crates/host/shares/src/room.rs) |
+| The edges that a query goes along count as well, and it reads at most 256 MiB of them at a time. | Test: [`edges_that_are_read_count`](../crates/access/gql/tests/queries/graph/crowded.rs); Test: [`no_more_edges_are_read_at_once_than_there_is_memory_for`](../crates/disk/graph/src/partitions/reads.rs) |
 | One that finds no room fails with `53200` over PostgreSQL and `503` over HTTP, and the others go on. | Test: [`what_a_query_holds_while_it_runs_finds_room_or_it_fails`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
 | What a node works out for the queries of other nodes has 512 MiB of its own, and one space takes at most half of it. | Test: [`one_space_takes_half_of_what_there_is_for_all_of_them`](../crates/access/client/src/remote/answering/as_of.rs) |
 | **To read a query takes memory as well**: 512 bytes for each word and sign, and 12 KiB more for each query within it. | Test: [`a_statement_that_there_is_no_room_to_read_is_refused`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
@@ -607,6 +614,7 @@ below are covered so far.
 | reads only as many edges as the answer needs | Test: [`a_few_edges_of_a_node_are_read_and_no_others`](../crates/access/gql/tests/queries/lookups/beside.rs) |
 | With a uniqueness constraint, a statement that makes a second node with the same value fails. | Model: [`oneEach`](../specs/indexes/indexes.qnt); Test: [`a_value_that_only_one_may_have_is_given_once`](../crates/access/query/tests/queries/indexes.rs) |
 | An infinite number, and a value without an order, such as NaN, cannot be written to an indexed property. | Test: [`a_value_that_has_no_place_in_an_index_is_not_kept`](../crates/access/gql/tests/queries/edits.rs) |
+| Words in double quotes are a phrase, which a text must have as it is written: its words next to one another, in that order, each in the same form. | Test: [`a_phrase_is_told_of_as_its_texts_are`](../crates/search/index/tests/fits.rs) |
 | A text counts as soon as it is written. | Test: [`a_text_is_found_as_soon_as_it_is_written_and_until_it_is_gone`](../crates/search/words/tests/words.rs) |
 | In a BFT space each member scores the texts itself, and a score holds once `f + 1` of them give the same. | Test: [`the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors`](../crates/node/tests/console/gql.rs) |
 | The 10 above are the nearest 10 of those with that owner. | Test: [`a_query_finds_what_is_nearest_to_something`](../crates/access/gql/tests/queries/declared/indexes/nearest.rs) |

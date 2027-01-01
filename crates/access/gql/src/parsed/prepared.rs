@@ -81,7 +81,8 @@ mod tests {
     use leaph_gql::Value;
 
     use super::Prepared;
-    use crate::catalog::Catalog;
+    use crate::catalog::name::Name;
+    use crate::catalog::{Catalog, Named};
     use crate::parsed::Parsed;
     use crate::plan::given::{NOW, USER, ZONE};
     use crate::plan::lower::Purpose;
@@ -166,6 +167,22 @@ mod tests {
         let one = change(text, &catalog, &[("x", Value::Int64(1))]);
         let other = change(text, &catalog, &[("x", Value::Int64(2))]);
         assert!(Arc::ptr_eq(&one, &other));
+    }
+
+    #[test]
+    fn the_plan_of_a_change_goes_by_the_names_in_a_map_and_by_no_other_value() {
+        let known = ["x", "y", "z"].map(|name| Named::Property(Name::new(name).unwrap()));
+        let catalog = Catalog::default().learn(&known).unwrap();
+        let asked = "CYPHER UNWIND $maps AS map MATCH (kept) WHERE kept.x = $x SET kept = map";
+        let set = |x, names: &[&str]| {
+            let map = |name: &&str| Value::Record(vec![((*name).to_owned(), Value::Int64(1))]);
+            let maps = Value::List(names.iter().map(map).collect());
+            change(asked, &catalog, &[("maps", maps), ("x", Value::Int64(x))])
+        };
+        let one = set(1, &["y"]);
+        assert!(Arc::ptr_eq(&one, &set(2, &["y"])), "another value of x");
+        assert!(!Arc::ptr_eq(&one, &set(1, &["z"])), "another name");
+        assert!(!Arc::ptr_eq(&set(1, &[]), &set(1, &["z"])), "no name");
     }
 
     #[test]

@@ -106,8 +106,18 @@ job goes on with its next period. What is set outlives a new version of the app,
 
 ## Asking others
 
-No call waits for a server: `http.Client` fails in an app. A request is sent once the call applies,
-and its answer comes in another call, to a reply that the app declares.
+While an app answers a request, it may call other servers with `net/http` and
+[await the answer](../../../docs/apps.md#await-the-answer), where the space lets its apps. Write
+before you pay:
+
+```go
+seats.Put(seat, name) // others who want this seat now wait
+paid, err := http.Post("https://pay.example/charges", "application/json", order)
+```
+
+A task, a job or an app of a `bft` space cannot wait so. There, and where no payment may be lost track
+of, a request is sent once the call applies, and its answer comes in another call, to a reply that
+the app declares.
 
 ```go
 var paid = oleaph.NewReply("paid", func(o Order, res *http.Response, err error) {
@@ -118,8 +128,7 @@ req, _ := http.NewRequest("POST", "https://pay.example/charges", body)
 paid.Send(req, order) // order is handed back with the answer
 ```
 
-- `paid.Send` calls [out over HTTP](../../../docs/apps.md#call-out-over-http), where the space lets
-  its apps.
+- `paid.Send` sends the request, to be [answered in another call](../../../docs/apps.md#take-the-answer-in-another-call).
 - `paid.AskDaemon("mailer", req, order)` asks the program of a
   [daemon](../../../docs/apps.md#ask-a-daemon). `oleaph.AskDaemon("mailer", req)` needs no answer.
 - `oleaph.NewMessage` calls a procedure of another app of the space, and takes what it returns.
@@ -234,6 +243,18 @@ covers.Vouch(id, oleaph.Voucher{Prefix: "u/ann/", Access: oleaph.ToWrite, Until:
 A bucket is files in [Oleaph Storage](../../../docs/storage.md). A call puts and reads files of up to
 16 KiB. For larger ones it vouches for a page, which then puts or reads them itself, and
 `covers.Open(key, until)` lets anyone read one.
+
+## Signing people in
+
+```go
+word := oleaph.Word{Audience: "9", Person: person, Key: key, Until: time.Now().Add(time.Hour)}
+id := word.Give()
+id.Withdraw() // as they sign out, or lose the device
+```
+
+An app can [sign people in](../../../docs/apps.md#have-one-app-sign-people-in) for the apps of other
+spaces. Once it knows who someone is, it gives its word that a key of their browser speaks for them.
+`Person` is a number that it draws at random for that person and that space.
 
 ## Setup, changes of the data, and limits
 

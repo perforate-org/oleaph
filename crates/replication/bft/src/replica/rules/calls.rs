@@ -225,6 +225,7 @@ pub(super) fn install_within(install: Install) -> Result<Install, Disallowed> {
         | Install::Bodies(_)
         | Install::Destinations(_)
         | Install::Daemons(_)
+        | Install::SignIns(_)
         | Install::Reads { .. }
         | Install::Part(_)
         | Install::Assembly { .. }
@@ -277,7 +278,8 @@ pub(super) const NOT_LET_IN: &str =
 /// writer's to deliver, nor an answer, but for one `vouched` knows the shard
 /// owes its handler; a signed request says itself how it is. A daemon that
 /// the space lets in is known by whom its call is signed as. Of a
-/// WebSocket that has an owner, an app's handler is told by the owner alone.
+/// WebSocket that has an owner, an app's handler is told by the owner alone. What
+/// other servers answered is nobody's to tell.
 pub(super) fn call(
     call: Call,
     sender: Principal,
@@ -296,6 +298,8 @@ pub(crate) fn may(
         "a call runs an app the shard has installed"
     } else if !call.is_its_to_tell() {
         NOT_OWNED
+    } else if call.answers().is_some() {
+        UNHEARD
     } else if claims(call) {
         return vouched(call);
     } else if !is_made_by(call, sender) {
@@ -317,6 +321,8 @@ pub(super) fn ahead(
 ) -> Result<Command, Disallowed> {
     if !ahead.call().is_its_to_tell() {
         Err(Disallowed::new(NOT_OWNED))
+    } else if ahead.call().answers().is_some() {
+        Err(Disallowed::new(UNHEARD))
     } else if claims(ahead.call()) {
         vouched(ahead.call()).map(|()| Command::Ahead(ahead))
     } else if is_made_by(ahead.call(), sender) {
@@ -332,6 +338,10 @@ const ANOTHER_S: &str = "a call is made by its sender or by no one";
 /// Why a call that tells of what another said on their `WebSocket` is
 /// refused.
 const NOT_OWNED: &str = "only its owner speaks on a WebSocket";
+
+/// Why a call that brings what other servers answered is refused: its sender
+/// may have made that up.
+const UNHEARD: &str = "a call does not say what others answered it";
 
 /// Whether `call` says more of who makes it than that its sender does, or no
 /// one: who signed the request it carries, what brought it, or the daemon.

@@ -56,7 +56,7 @@ fn a_column_has_labels_of_its_type_alone() {
         "UPDATE person SET m = 'nope'",
         "INSERT INTO person (id, each) VALUES (4, '{ok,nope}')",
     ] {
-        asked.change_fails(change, "invalid input value for enum mood");
+        asked.change_fails(change, "invalid input value for enum mood: \"nope\"");
     }
     asked.changes("INSERT INTO person (id) VALUES (4)");
     asked.changes("UPDATE person SET m = 'happy' WHERE m = 'sad'");

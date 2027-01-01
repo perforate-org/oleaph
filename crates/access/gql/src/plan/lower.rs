@@ -175,6 +175,8 @@ pub(crate) enum Ending {
 pub(crate) enum Speech {
     /// GQL. A list within a list is no entry of the type that a cast says.
     Gql,
+    /// Cypher, which GQL has most of, and whose operators are its own.
+    Cypher,
     /// SQL of a graph. The type of an array does not say how many dimensions
     /// there are, so a list within a list is one more. What functions of the
     /// system say is given to it, as a [`Call`] has it.

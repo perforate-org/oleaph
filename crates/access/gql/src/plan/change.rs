@@ -1,10 +1,14 @@
 //! What a step changes of the graph.
 
+use std::sync::Arc;
+
 use lara_graph::{EdgeLabel, NodeLabel};
+use leaph_gql::ast::PropertyMapWrite;
 use oleaph_data::PropertyId;
 
 use super::Slot;
 use super::expr::Expr;
+use crate::catalog::Catalog;
 use crate::catalog::table::preset::{Mint, Uuids};
 use crate::catalog::table::sequence::Sequence;
 
@@ -143,6 +147,8 @@ pub(crate) enum Rewrite {
     Preset(PropertyId, Expr),
     /// All of its properties: it keeps no others.
     Properties(Vec<(PropertyId, Expr)>),
+    /// What a map has by these names: all of its properties, or some.
+    Map(PropertyMapWrite, Expr, Arc<Catalog>),
     /// A label it has from now on.
     Label(NodeLabel),
     /// The same, of a vertex that is to be there: a row that has none is
@@ -158,7 +164,7 @@ impl Rewrite {
         match self {
             Self::Property(given, _) | Self::Preset(given, _) => *given == property,
             Self::Properties(all) => all.iter().any(|(given, _)| *given == property),
-            Self::Label(_) | Self::Enlist(_) | Self::Unlabel(_) => false,
+            Self::Map(..) | Self::Label(_) | Self::Enlist(_) | Self::Unlabel(_) => false,
         }
     }
 }

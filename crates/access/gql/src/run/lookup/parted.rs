@@ -14,8 +14,10 @@ use std::sync::Arc;
 use futures_util::future::try_join_all;
 use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
+use oleaph_paths::Held as Holds;
 use oleaph_paths::Side;
 use oleaph_paths::parted::{At, Parted, Read, Sought, Told as Apart, Way};
+use oleaph_shares::{Full, Lease};
 
 use self::shown::Shown;
 use super::walk::{chosen, look_for_another, once};
@@ -78,18 +80,24 @@ pub(in crate::run) async fn search<G: Graph>(
     while !searches.iter().all(Parted::is_over) {
         let wanted = asked(&searches, Parted::wanted);
         let doubted = asked(&searches, Parted::doubted);
-        let mut leads = leads(known, search, &origins, &wanted).await?;
+        let (mut leads, counted) = leads(known, search, &origins, &wanted).await?;
         let mut ends = ends(known, search, &origins, &doubted).await?;
+        // The searches keep them, and count them from now on.
+        drop(counted);
+        let mut held = searches
+            .iter()
+            .map(Parted::held)
+            .fold(Holds::default(), Holds::and);
         for (of, one) in searches.iter_mut().enumerate() {
             let leads = leads.remove(&of).unwrap_or_default();
+            held = held.without(one.held());
             one.found(leads, ends.remove(&of).unwrap_or_default());
+            held = held.and(one.held());
+            if !is_within_bounds(held.vertices()) {
+                return Err(Broken::TooMany);
+            }
+            lease.hold(held.bytes())?;
         }
-        let held = searches.iter().map(Parted::held);
-        let held = held.fold(0, usize::saturating_add);
-        if !is_within_bounds(held) {
-            return Err(Broken::TooMany);
-        }
-        lease.hold(held.saturating_mul(size_of::<(Place, Edge)>()))?;
     }
     let mut found = known.facts().gather();
     for (origin, paths) in origins.iter().zip(&searches) {
@@ -234,14 +242,15 @@ async fn shown<G: Graph>(
     Ok(shown.collect())
 }
 
-/// The edges that are taken where `wanted` says, by the search that wants them.
+/// The edges that are taken where `wanted` says, by the search that wants them,
+/// and what counts them.
 async fn leads<G: Graph>(
     known: &mut Known<'_, G>,
     search: &Search,
     origins: &[Origin<'_>],
     wanted: &BTreeMap<usize, Vec<Asked>>,
-) -> Result<HashMap<usize, Leads>, Broken<G::Error>> {
-    let mut leads: HashMap<_, Leads> = HashMap::new();
+) -> Result<(HashMap<usize, Leads>, Vec<Lease>), Broken<G::Error>> {
+    let (mut leads, mut leases) = (HashMap::<_, Leads>::new(), Vec::new());
     let each = {
         let (graph, facts) = known.parts();
         let each = wanted.iter().flat_map(|(nth, asked)| {
@@ -263,33 +272,41 @@ async fn leads<G: Graph>(
             let edges = facts
                 .edges(graph, &vertices, along, &part.hop.taken)
                 .await?;
+            let mut lease = facts.lease();
             let steps = asked.into_iter().map(|(of, at)| {
-                let edges = edges.get(&at.vertex()).map_or(&[][..], Vec::as_slice);
-                (*of, at, leading(at.vertex(), along, edges))
+                let edges = edges.get(&at.vertex());
+                let bytes = size_of::<(Edge, GlobalVertexId)>();
+                let bytes = edges.len().saturating_mul(bytes);
+                lease.add(bytes.saturating_add(size_of::<(Place, Steps)>()))?;
+                Ok((*of, at, leading(at.vertex(), along, edges)))
             });
-            Ok::<_, Broken<G::Error>>((nth, steps.collect::<Vec<_>>()))
+            let steps = steps.collect::<Result<Vec<_>, Full>>()?;
+            Ok::<_, Broken<G::Error>>((nth, steps, lease))
         });
         try_join_all(each).await?
     };
-    for (nth, mut all) in each {
+    for (nth, mut all, lease) in each {
+        leases.push(lease);
         allowed(known, (search, nth), origins, &mut all).await?;
         for (of, at, steps) in all {
             let _none = leads.entry(of).or_default().insert(at.clone(), steps);
         }
     }
-    Ok(leads)
+    Ok((leads, leases))
 }
 
 /// Those of `edges` that lead on from `vertex`, when they are taken `along`, each
 /// with where it leads.
 fn leading(vertex: GlobalVertexId, along: Along, edges: &[Edge]) -> Steps {
-    let steps = edges.iter().filter_map(|edge| {
+    // Most have few, for which one that grows has too much room.
+    let mut steps = Vec::with_capacity(edges.len());
+    steps.extend(edges.iter().filter_map(|edge| {
         let (_, far) = along
             .ways((edge.from(), edge.to()))
             .find(|(near, _)| *near == vertex)?;
         Some((*edge, far))
-    });
-    steps.collect()
+    }));
+    steps
 }
 
 /// Leaves in `all` the steps of which all is true that the part `nth` of `search`

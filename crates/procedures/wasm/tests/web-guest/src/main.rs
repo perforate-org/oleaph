@@ -149,6 +149,14 @@ impl Procedures for Replies {
                 wasip2::clocks::monotonic_clock::subscribe_duration(1).block();
                 Ok(b"waited".to_vec())
             }
+            // What the server its argument names answers to an order.
+            "pays" => {
+                let url = call.args().first().map(|url| String::from_utf8_lossy(url));
+                let url = url.unwrap_or_default().into_owned();
+                let paid = wstd::runtime::block_on(posted(&url, "order".to_owned()));
+                paid.map(String::into_bytes)
+                    .map_err(|status| Failed::with(status.to_string()))
+            }
             _ => Err(Failed::with("no such procedure")),
         }
     }
@@ -170,6 +178,58 @@ async fn left(
     } else {
         Err((StatusCode::NOT_FOUND, [("oleaph-earlier", "ask")]))
     }
+}
+
+/// What the server at `url` answers to a `POST` of `body`.
+async fn posted(url: &str, body: String) -> Result<String, StatusCode> {
+    let request = wstd::http::Request::post(url)
+        .body(wstd::http::Body::from(body))
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let answer = wstd::http::Client::new().send(request).await;
+    let mut answer = answer.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let said = answer.body_mut().str_contents().await;
+    let said = said.map_err(|_| StatusCode::BAD_GATEWAY)?.to_owned();
+    if answer.status().is_success() {
+        Ok(said)
+    } else {
+        Err(StatusCode::PAYMENT_REQUIRED)
+    }
+}
+
+/// Buys the seat `seat` with the server at `url`, by a number drawn for it,
+/// unless somebody has the seat.
+async fn buys(seat: u64, url: String) -> Result<String, (StatusCode, String)> {
+    let failed = |status: StatusCode| (status, "no seat".to_owned());
+    let broken = |_| failed(StatusCode::INTERNAL_SERVER_ERROR);
+    let _price = count().map_err(failed)?;
+    if handling()
+        .get(&notes(), &(seat, 0))
+        .map_err(broken)?
+        .is_some()
+    {
+        return Err((StatusCode::CONFLICT, "taken".to_owned()));
+    }
+    let _wrote = wrote((seat, 0), &url).map_err(failed)?;
+    let mut order = [0_u8; 8];
+    let _filled = wstd::rand::get_random_bytes(&mut order);
+    let order = format!("{seat} {order:02x?}");
+    posted(&url, order).await.map_err(failed)
+}
+
+/// What the server at `url` answers to a body of `len` bytes, and when that came,
+/// by the clock that counts from when the call ran.
+async fn bulk(len: usize, url: String) -> Result<String, StatusCode> {
+    let said = posted(&url, "x".repeat(len)).await?;
+    let now = wasip2::clocks::monotonic_clock::now();
+    Ok(format!("{said} at {now}"))
+}
+
+/// What two servers at `urls`, a line each, answer when asked at once.
+async fn both(urls: String) -> Result<String, StatusCode> {
+    let mut urls = urls.lines();
+    let mut next = || posted(urls.next().unwrap_or_default(), "both".to_owned());
+    let (one, other) = futures_lite::future::zip(next(), next()).await;
+    Ok(format!("{} {}", one?, other?))
 }
 
 /// The name of [`FILE`], on a page that a node may keep for a minute.
@@ -301,6 +361,22 @@ fn main() -> Router {
                     Err(_) => Err(StatusCode::BAD_GATEWAY),
                 }
             }),
+        )
+        .route(
+            "/buy/{seat}",
+            axum::routing::post(|Path(seat): Path<u64>, url: String| async move {
+                buys(seat, url).await
+            }),
+        )
+        .route(
+            "/bulk/{len}",
+            axum::routing::post(|Path(len): Path<usize>, url: String| async move {
+                bulk(len, url).await
+            }),
+        )
+        .route(
+            "/both",
+            axum::routing::post(|urls: String| async move { both(urls).await }),
         )
         .route(
             "/later",
