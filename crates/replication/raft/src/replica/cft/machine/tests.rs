@@ -799,6 +799,23 @@ fn the_right_half_opens_before_its_seed_is_written() {
 }
 
 #[test]
+fn a_right_half_opens_early_only_where_its_home_has_room_for_it() {
+    let replica = Replica::new(Keys::InMemory);
+    let _left = split_unseeded(&replica);
+    let shard = ShardId::new(9);
+    let home = replica.layout.home(shard);
+    assert!(replica.nursery.opens(shard, &home));
+    let other = ShardId::new(10);
+    let empty = replica.layout.home(other);
+    assert!(!replica.nursery.opens(other, &empty), "none is kept for it");
+    replica.layout.keep_in_pages(shard).unwrap();
+    assert!(
+        !replica.nursery.opens(shard, &home),
+        "it waits for its seed"
+    );
+}
+
+#[test]
 fn an_image_of_its_own_stands_in_for_a_seed_not_written_yet() {
     for kept in [Keys::InMemory, Keys::InPages] {
         let replica = Replica::new(kept);

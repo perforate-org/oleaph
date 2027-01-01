@@ -725,6 +725,44 @@ fn a_sweep_changes_each_key_once_wherever_it_lies() {
     assert_eq!(read(&paged, 5), one_version(77));
 }
 
+/// The keys with versions to forget are listed wherever they lie, as memory
+/// holds them where it does, and no other is.
+#[test]
+fn the_keys_with_versions_to_forget_are_listed() {
+    let written = |of: &[u64]| {
+        let mut versions = Versions::default();
+        for &version in of {
+            versions.write(Version::new(version), Some(Box::from([1])));
+        }
+        versions
+    };
+    let mut removed = written(&[1]);
+    removed.write(Version::new(4), None);
+    let _forgot = removed.forget(Version::new(4));
+    let dir = tempfile::tempdir().unwrap();
+    let mut paged = pages(dir.path());
+    for (key, versions) in [(1, written(&[1])), (2, written(&[1, 3])), (3, removed)] {
+        paged.set(&[key], Some(&versions)).unwrap();
+    }
+    paged.set(&[4], Some(&written(&[1, 2, 3]))).unwrap();
+    let mut strata = Strata::from(paged);
+    let listed = |of: &Strata| {
+        let mut listed = of.listed().unwrap().unwrap();
+        listed.sort_unstable();
+        listed
+            .iter()
+            .map(|(key, at)| (key[0], at.get()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&strata), [(2, 3), (3, 4), (4, 2)], "in pages");
+    for (key, versions) in [(1, written(&[1, 5])), (4, written(&[5]))] {
+        strata
+            .write(&[key], Version::new(5), |held| *held = versions)
+            .unwrap();
+    }
+    assert_eq!(listed(&strata), [(1, 5), (2, 3), (3, 4)], "in memory too");
+}
+
 /// While pages are refreshed nothing goes into those of the keys, and what
 /// memory is to let go of waits; a refresh begun before another is stale.
 #[test]

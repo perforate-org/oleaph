@@ -26,7 +26,7 @@ const WRITTEN: u8 = 2;
 const LEFT: u8 = 3;
 
 /// How many changes a shard may still have ahead of whoever copies a
-/// space when it lets it go: as many as one more chunk brings.
+/// space when it lets it go: fewer than one more chunk brings.
 const NEAR: u64 = 1024;
 
 /// A space that leaves its shard, which its writers write to until the

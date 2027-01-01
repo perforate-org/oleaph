@@ -1679,6 +1679,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// Has the machine take an image of the entries applied.
     fn take_image(&mut self) -> Result<(), Stopped> {
         let imaging = self.machine.hold(self.applied).map_err(Stopped::Machine)?;
+        self.backlog.imaging();
         match self.imager.hand(imaging)? {
             Handed::Taken(imaged) => self.imaged(imaged),
             Handed::Later => Ok(()),
@@ -1827,6 +1828,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         self.comparing = Comparing::from(at, self.machine.footprint());
         let image = self.machine.image(self.applied).map_err(Stopped::Machine)?;
         self.held = Some(Held::name(base.clone(), image).map_err(Stopped::Machine)?);
+        self.backlog.imaging();
         self.backlog.imaged();
         let machine = &self.machine;
         self.core.sweep(|id| machine.holds(id));
