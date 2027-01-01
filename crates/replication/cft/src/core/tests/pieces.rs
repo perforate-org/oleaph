@@ -255,7 +255,7 @@ fn a_follower_far_behind_catches_up() {
 /// end: a piece that stops before says nothing of the rest.
 #[test]
 fn a_piece_that_stops_short_heals_nothing() {
-    let mut cluster = super::loose_commit();
+    let mut cluster = super::loose::loose_commit();
     cluster.flight.clear();
     cluster.crash(node(2));
     let core = &mut cluster.replicas.get_mut(&node(2)).unwrap().core;

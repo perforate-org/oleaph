@@ -5,7 +5,7 @@ use super::*;
 
 /// n1 elected, n1 and n2 loose, their disks with the founding entry and the
 /// blank one: they commit a command from memory.
-fn loose_commit() -> Cluster {
+pub(super) fn loose_commit() -> Cluster {
     let mut cluster = elected();
     cluster.keep(node(1), Keeping::Loose);
     cluster.keep(node(2), Keeping::Loose);
