@@ -1,7 +1,8 @@
 //! Statements in GQL, asked from the console.
 
+use super::apps::Four;
 use super::search::EMBEDDER;
-use super::{Console, ask_for};
+use super::{Console, ask_for, key_of, principal_of};
 
 #[test]
 fn an_operator_asks_gql_and_makes_an_index() {
@@ -37,8 +38,8 @@ fn an_operator_asks_gql_and_makes_an_index() {
     );
 }
 
-/// Asks `question` of the space `notes` until the answer is `rows`, as a vector index
-/// follows the graph a moment later.
+/// Asks `question` of the space `notes` until the answer is `rows`, as a node first
+/// reads every text and vector of a shard, and its model each text.
 fn finds(console: &mut Console, question: &str, rows: &str) {
     let wanted = format!("\"rows\":{rows}}}");
     let mut told = String::new();
@@ -50,8 +51,8 @@ fn finds(console: &mut Console, question: &str, rows: &str) {
 }
 
 //= docs/queries.md#what-is-nearest-to-something
-//# The index follows the graph a moment later, and a text once the model has
-//# read it.
+//# A vector of your own is found as soon as it is written, and a text once the
+//# model has read it.
 #[test]
 fn a_node_finds_the_nearest_of_what_a_graph_has() {
     let dir = tempfile::tempdir().unwrap();
@@ -114,6 +115,82 @@ fn a_node_finds_the_nearest_of_what_a_graph_has() {
     let told = console.ask(&format!("gql notes {own}"), 1);
     assert!(told.contains("there is no vector index face"), "{told}");
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+//= docs/queries.md#words-in-texts
+//# In a BFT space each member scores the texts itself, and a score holds once `f + 1` of them give
+//# the same.
+//= docs/queries.md#what-is-nearest-to-something
+//# In a BFT space `SEARCH` finds vectors of your own, but no texts by what they mean: the members may
+//# have different models.
+/// Each member has indexes of its own, and the client believes what enough of them
+/// tell alike.
+#[test]
+fn the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors() {
+    let (four, keys) = (Four::new(), tempfile::tempdir().unwrap());
+    let controller = principal_of(keys.path());
+    let lines = format!("shard 40\nspace 7 notes\ncontroller {controller}\n");
+    let none = [const { Vec::new() }; 4];
+    let mut consoles = four.start(&lines, &key_of(keys.path()), none);
+    let statements = [
+        "INSERT (:note {no: 1, says: 'a red boat on a red lake', face: [1.0, 0.0]})",
+        "CREATE TEXT INDEX said FOR (n:note) ON (n.says)",
+        "CREATE VECTOR INDEX face FOR (n:note) ON (n.face) OPTIONS {dimensions: 2}",
+        "INSERT (:note {no: 2, says: 'the boat of someone else', face: [0.6, 0.8]})",
+        "INSERT (:note {no: 3, says: 'green tea', face: [0.0, 1.0]})",
+        "INSERT (:note {no: 4, says: 'one more red thing'})",
+    ];
+    for (statement, at) in statements.iter().zip([0, 1, 2, 3, 0, 1]) {
+        let line = format!("gql notes {statement}");
+        drop(ask_for(&mut consoles[at], &line, 1, "ok"));
+    }
+    let worded =
+        "MATCH (n:note) RETURN n.no AS no ORDER BY text_score(n.says, 'red boat') DESC LIMIT 3";
+    finds(&mut consoles[0], worded, "[[1],[2],[4]]");
+    let near = "MATCH (n:note) SEARCH n IN (VECTOR INDEX face FOR [0.5, 0.9] LIMIT 2) SCORE AS s \
+                RETURN n.no AS no ORDER BY s DESC";
+    finds(&mut consoles[1], near, "[[2],[3]]");
+
+    // What a write changed is seen by whoever asks after it, and the same by all.
+    let scores = "gql notes MATCH (n:note) WHERE text_score(n.says, 'red boat') > 0 \
+                  RETURN n.no AS no, text_score(n.says, 'red boat') AS score ORDER BY no";
+    let mut before = String::new();
+    for (statement, left) in [
+        ("MATCH (n:note {no: 4}) DELETE n", "[1,"),
+        (
+            "MATCH (n:note {no: 1}) SET n.says = 'green tea, too'",
+            "[2,",
+        ),
+        ("INSERT (:note {no: 5, says: 'boat'})", "[5,"),
+    ] {
+        drop(ask_for(
+            &mut consoles[2],
+            &format!("gql notes {statement}"),
+            1,
+            "ok",
+        ));
+        let told: Vec<_> = consoles.iter_mut().map(|one| one.ask(scores, 1)).collect();
+        assert!(told.iter().all(|one| *one == told[0]), "{told:?}");
+        assert!(told[0].contains(left), "{}", told[0]);
+        assert!(!told[0].contains("[4,"), "it is gone: {}", told[0]);
+        assert_ne!(told[0], before);
+        before.clone_from(&told[0]);
+    }
+
+    let says = "gql notes CREATE VECTOR INDEX meant FOR (n:note) ON (n.says)";
+    drop(ask_for(&mut consoles[0], says, 1, "ok"));
+    let meant = "gql notes MATCH (n:note) SEARCH n IN (VECTOR INDEX meant FOR 'tea' LIMIT 1) \
+                 SCORE AS s RETURN n.no AS no";
+    let told = consoles[0].ask(meant, 1);
+    assert!(told.contains("SEARCH by what texts mean"), "{told}");
+
+    // One may be down.
+    let down = consoles.pop().unwrap();
+    assert!(down.quit().is_empty(), "nothing more");
+    assert_eq!(consoles[0].ask(scores, 1), before);
+    for console in consoles {
+        assert!(console.quit().is_empty(), "nothing more");
+    }
 }
 
 #[test]

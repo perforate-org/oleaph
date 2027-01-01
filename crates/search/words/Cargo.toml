@@ -16,6 +16,7 @@ leaph-gql.workspace = true
 oleaph-client.workspace = true
 oleaph-consensus.workspace = true
 oleaph-data.workspace = true
+oleaph-feed.workspace = true
 oleaph-gql.workspace = true
 oleaph-graph.workspace = true
 oleaph-index.workspace = true

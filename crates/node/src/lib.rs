@@ -842,7 +842,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                         turns.end(Chore::Index);
                         let indexes = indexes.clone();
                         let held = store.replicas();
-                        indexing = Some(tokio::task::spawn_blocking(move || indexes.keep_up(held)));
+                        let committees = replicas.all().into_values();
+                        indexing = Some(tokio::task::spawn_blocking(move || {
+                            indexes.keep_up(held, committees.map(|member| member as Arc<_>))
+                        }));
                         turns.begin(Chore::Index);
                     }
                     // Merging takes longer still, so the rounds go on beside it.

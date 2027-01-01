@@ -339,11 +339,7 @@ pub(super) fn waiting<M: Keys>(
     moment: Deadline,
     unsettled: Unsettled,
 ) -> Reply {
-    let held = match unsettled {
-        Unsettled::Open { .. } => state.kv().held_before(moment),
-        Unsettled::Forgotten | _ => None,
-    };
-    held.map_or(Reply::Unsettled(unsettled), Reply::Refused)
+    Reply::waiting(unsettled, state.kv().held_before(moment))
 }
 
 #[cfg(test)]

@@ -453,8 +453,9 @@ pub enum Call {
     /// [`Reply::NoReplica`].
     Search(Search),
     /// How well texts that this node read beside its replica go with some
-    /// words: a [`Reply::Worded`]. The shard's leader answers, of what every
-    /// write that ended before left; a node that reads no texts answers
+    /// words, as of a moment: a [`Reply::Worded`], or, as [`Call::AsOf`] is
+    /// answered, why the shard cannot tell of that. Its leader answers, or each
+    /// member of its committee; a node that reads no texts answers
     /// [`Reply::NoReplica`].
     Words(Wording),
     /// Where this node routes a question asked in words, among the
@@ -625,7 +626,9 @@ pub enum Reply {
     /// where the next shard's keys start, and the hits, best first.
     Found(Shard, Vec<Hit>),
     /// The answer to [`Call::Words`]: how well the vertices go with the topic;
-    /// `None` while the node still reads the texts of the shard.
+    /// `None` while the node still reads the texts of the shard. What goes by
+    /// words or by a vector is a function of what the shard held at the moment,
+    /// so that the members of a committee tell the same.
     Worded(Option<Fits>),
     /// The answer to [`Request::Judge`]: the passages as the judge placed
     /// them, best first.
@@ -1173,6 +1176,15 @@ impl Call {
 }
 
 impl Reply {
+    /// The answer to what was asked as of a moment that the shard cannot tell of
+    /// yet, or no more, which is `why`. `held` is the transaction that it is to
+    /// have decided before it can, if there is one.
+    #[must_use]
+    pub fn waiting(why: Unsettled, held: Option<Abort>) -> Self {
+        let held = held.filter(|_| matches!(why, Unsettled::Open { .. }));
+        held.map_or(Self::Unsettled(why), Self::Refused)
+    }
+
     /// Where to ask instead, when this reply is not the answer: `Some`
     /// with the leader the node named, if it named one, when the node
     /// does not lead, dropped the command for a new leader, or holds no

@@ -19,7 +19,7 @@ use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
 use oleaph_gql::{
     Among, Beginning, Carried, Fragment, Mark, Page, Population, Question, Scored, Scoring,
-    Sequence, Stretch, Uuids,
+    Sequence, Stretch, Topic, Uuids,
 };
 use oleaph_graph::{
     Ask, Common, Finding, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
@@ -666,14 +666,9 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         self.sweep(marks.collect(), Sweeping::paged(pages)).await
     }
 
-    /// What the nodes that lead the shards make of each of `scorings`, in their
-    /// order. They go by the texts that there are now, not by those of the
-    /// moment.
+    /// What the nodes that hold the shards make of each of `scorings`, in their
+    /// order, of the texts and vectors as of the moment.
     pub(super) async fn scored(&self, scorings: &[Scoring]) -> Result<Vec<Scored>, Error> {
-        if self.shards.assurance(self.space) == Some(Assurance::Bft) {
-            // No member of a committee has an index that the others vouch for.
-            return Ok(vec![Scored::Never; scorings.len()]);
-        }
         let told = join_all(scorings.iter().map(|scoring| self.score(scoring)));
         told.await.into_iter().collect()
     }
@@ -681,6 +676,13 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// What they make of `scoring`, once each has read the texts of its shard;
     /// [`Scored::Unbuilt`] when that takes long.
     async fn score(&self, scoring: &Scoring) -> Result<Scored, Error> {
+        if matches!(scoring.topic, Topic::Meaning(_))
+            && self.shards.assurance(self.space) == Some(Assurance::Bft)
+        {
+            // Each member of a committee may have another model, or none, and
+            // embeds the texts in its own time: no others vouch for what it finds.
+            return Ok(Scored::Never);
+        }
         let mut pauses = pauses();
         loop {
             let untold = match self.told(scoring).await? {
@@ -765,7 +767,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
                 among,
                 counted: there,
             };
-            Some((shard, Wording::new(of_shard, partitions)))
+            Some((shard, Wording::new(of_shard, partitions, self.moment)))
         };
         match &scoring.among {
             Among::These(vertices) => {
