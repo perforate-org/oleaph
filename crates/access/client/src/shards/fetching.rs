@@ -85,7 +85,10 @@ impl<'call> Fetching<'call> {
     pub(crate) fn outlives(&self, error: &Error, now: Deadline) -> bool {
         self.footing == Footing::Paid
             && self.call.cause().is_some()
-            && matches!(error, Error::Uncertain | Error::Unanswered | Error::Contended)
+            && matches!(
+                error,
+                Error::Uncertain | Error::Unanswered | Error::Contended
+            )
             && now < self.until
     }
 

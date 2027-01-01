@@ -185,6 +185,9 @@ fn who_leaves_after_they_paid_has_their_seat() {
 
 /// The firing of a timer is a call too: it adds to the count, which the buyer
 /// read.
+//= docs/apps.md#await-the-answer
+//# no other call writes a key that this one read or wrote, and none that may
+//# write reads a key that this one wrote
 #[test]
 fn a_timer_waits_for_who_pays() {
     let dir = tempfile::tempdir().unwrap();

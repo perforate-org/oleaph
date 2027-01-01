@@ -3,7 +3,9 @@
 use futures_util::future::{join, join3};
 use oleaph_consensus::Watched as _;
 use oleaph_logs::RequestId;
-use oleaph_storage::{Asking, DaemonCall, DaemonTurn, Destinations, Fetched, Level, Method, Reads, Request, Response};
+use oleaph_storage::{
+    Asking, DaemonCall, DaemonTurn, Destinations, Fetched, Level, Method, Reads, Request, Response,
+};
 
 use crate::Fetches;
 use crate::remote::Stopped;

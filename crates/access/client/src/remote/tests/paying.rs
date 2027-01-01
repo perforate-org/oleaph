@@ -6,10 +6,11 @@ use std::time::Duration;
 use futures_util::future::join;
 use oleaph_consensus::Route;
 use oleaph_logs::RequestId;
-use oleaph_shard::SpaceId;
+use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Answers, Call as Called, Command, Deadline, Delivery, Destinations, Draft, Interpreted, Level,
-    MessageId, Outcome, Outline, Part, Prepare, Primary, Response, TxnId, UNSENT, WriteBatch,
+    Answers, Call as Called, Command, Deadline, Delivery, Destinations, Draft, End, Interpreted,
+    Level, MessageId, Outcome, Outline, Part, Prepare, Primary, Response, Span, TxnId, UNSENT,
+    WriteBatch,
 };
 use oleaph_watches::Footing;
 use tokio::time::Instant;
@@ -235,14 +236,13 @@ async fn one_is_tried_once_however_much_is_held() {
 
 #[tokio::test(start_paused = true)]
 async fn what_a_call_awaits_that_the_shard_does_not_hold_all_of_is_not_sent() {
-    let fake = leader();
-    // To the shard, which ends before it, z1 is free whatever another has there.
-    let args = ["free z1", "write z1", "pay"].map(|step| step.as_bytes().to_vec());
-    let elsewhere = vec![b"z".to_vec()];
-    let buys = Called::app(fixture::shop(), b"steps".to_vec(), elsewhere, args.into());
-    let buys = buys.numbered(RequestId::hashed([1; 16]));
-    let told = make(&fake, buys.hearing(Answers::default())).await;
-    assert_eq!(told, Reply::Misrouted(left()));
+    know();
+    let span = Span::new("", End::Before(b"app/shop/m".to_vec())).unwrap();
+    let shard = Shard::new(SpaceId::DEFAULT, ShardId::new(5), span, Epoch::new(1));
+    let fake = with_app(Fake::of(shard.clone(), Route::Here).watching(), b"shop");
+    // To the shard z1 is free, whatever another has there.
+    let told = make(&fake, call(1, &["free z1", "write z1", "pay"])).await;
+    assert_eq!(told, Reply::Misrouted(shard));
 }
 
 #[tokio::test(start_paused = true)]
