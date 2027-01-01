@@ -583,9 +583,12 @@ below are covered so far.
 | reads only as many edges as the answer needs | Test: [`a_few_edges_of_a_node_are_read_and_no_others`](../crates/access/gql/tests/queries/lookups/beside.rs) |
 | With a uniqueness constraint, a statement that makes a second node with the same value fails. | Model: [`oneEach`](../specs/indexes/indexes.qnt); Test: [`a_value_that_only_one_may_have_is_given_once`](../crates/access/query/tests/queries/indexes.rs) |
 | An infinite number, and a value without an order, such as NaN, cannot be written to an indexed property. | Test: [`a_value_that_has_no_place_in_an_index_is_not_kept`](../crates/access/gql/tests/queries/edits.rs) |
+| A text counts as soon as it is written. | Test: [`a_text_is_found_as_soon_as_it_is_written_and_until_it_is_gone`](../crates/search/words/tests/words.rs) |
+| In a BFT space each member scores the texts itself, and a score holds once `f + 1` of them give the same. | Test: [`the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors`](../crates/node/tests/console/gql.rs) |
 | The 10 above are the nearest 10 of those with that owner. | Test: [`a_query_finds_what_is_nearest_to_something`](../crates/access/gql/tests/queries/declared/nearest.rs) |
-| The index follows the graph a moment later, and a text once the model has read it. | Test: [`a_node_finds_the_nearest_of_what_a_graph_has`](../crates/node/tests/console/gql.rs) |
+| A vector of your own is found as soon as it is written, and a text once the model has read it. | Test: [`a_node_finds_the_nearest_of_what_a_graph_has`](../crates/node/tests/console/gql.rs) |
 | Someone finds the nearest of the nodes they see, and as many as if there were no others. | Test: [`the_nearest_are_of_those_seen`](../crates/access/gql/tests/queries/made_up/viewed/nearest.rs) |
+| In a BFT space `SEARCH` finds vectors of your own, but no texts by what they mean: the members may have different models. | Test: [`the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors`](../crates/node/tests/console/gql.rs) |
 | how often each statement was asked on all nodes together | Test: [`what_all_nodes_counted_is_one_line_for_each_statement`](../crates/node/src/client/watch/statements.rs) |
 | Statements that differ in values alone are one, with a `?` for each value. | Test: [`statements_that_differ_in_values_alone_are_the_same`](../crates/disk/statements/src/shape.rs) |
 | Those of a pipeline share its time evenly | Test: [`commands_are_counted_by_name_with_an_even_share_of_the_time`](../crates/access/doors/resp/src/serve/tests.rs) |

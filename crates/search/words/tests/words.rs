@@ -615,7 +615,7 @@ async fn history(asked: Asked) -> Vec<[Vec<Fit>; 2]> {
     let replica = alone.replica().await;
     let words = alone.words();
     words.keep_up(&held(&replica));
-    let water = NodeId::new(3, 3);
+    let (water, face) = (NodeId::new(3, 3), NodeId::new(4, 4));
     let faces = (
         SAID + 1,
         Reading::Vector(Shape::new(2, Likeness::Dot).unwrap()),
@@ -625,11 +625,11 @@ async fn history(asked: Asked) -> Vec<[Vec<Fit>; 2]> {
         saying(WriteBatch::new(), SAID, COFFEE, "coffee, and no tea at all"),
         saying(WriteBatch::new(), SAID, TEA, "only water"),
         saying(WriteBatch::new(), SAID, water, "tea").delete(entry(SAID, COFFEE).0),
-        having(WriteBatch::new(), faces, (TEA, 1), &list(&[3.0, 0.0])),
-        having(WriteBatch::new(), faces, (TEA, 1), &list(&[1.0, 0.0])),
+        having(WriteBatch::new(), faces, (face, 1), &list(&[3.0, 0.0])),
+        having(WriteBatch::new(), faces, (face, 1), &list(&[1.0, 0.0])),
         WriteBatch::new()
             .delete(entry(SAID, water).0)
-            .delete(entry(SAID + 1, TEA).0),
+            .delete(entry(SAID + 1, face).0),
     ];
     let tea = best(SAID, "tea", 9);
     let near = Topic::Vector(vec![1.0, 0.0].into());

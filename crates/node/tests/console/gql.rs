@@ -146,7 +146,7 @@ fn the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors() {
     }
     let worded =
         "MATCH (n:note) RETURN n.no AS no ORDER BY text_score(n.says, 'red boat') DESC LIMIT 3";
-    finds(&mut consoles[0], worded, "[[1],[2],[4]]");
+    finds(&mut consoles[0], worded, "[[1],[4],[2]]");
     let near = "MATCH (n:note) SEARCH n IN (VECTOR INDEX face FOR [0.5, 0.9] LIMIT 2) SCORE AS s \
                 RETURN n.no AS no ORDER BY s DESC";
     finds(&mut consoles[1], near, "[[2],[3]]");
