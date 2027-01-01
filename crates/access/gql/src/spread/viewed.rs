@@ -10,7 +10,7 @@ mod rules;
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use futures_util::future::{join, try_join, try_join_all};
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
@@ -25,6 +25,7 @@ pub(crate) use self::rules::{Held, Judge};
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::index::fence::{Fences, Made};
+use crate::catalog::index::scoring::{Population, Scored, Scoring};
 use crate::catalog::index::{Carriers, Index, IndexId, Indexes};
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
@@ -41,8 +42,7 @@ use crate::run::facts::changed::is_new;
 use crate::run::facts::{Facts, number};
 use crate::run::fault::Fault;
 use crate::run::graph::{
-    Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, Population,
-    RecordOf, Scored, Scoring, counted,
+    Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf, counted,
 };
 use crate::spread::apart::Apart;
 
@@ -256,11 +256,6 @@ enum Telling {
     Shortest,
     /// By each of these.
     Each,
-}
-
-/// No text at all.
-fn nothing() -> Population {
-    Population::Only(Arc::default())
 }
 
 /// How a graph says that it is not all there is.
@@ -853,29 +848,28 @@ impl<'v, G: Graph> Viewed<'v, G> {
     /// seen, as `telling` says them.
     async fn counted(&self, id: IndexId, telling: Telling) -> Result<Population, G::Error> {
         let Some(((label, text), beside)) = self.names.text_of(id) else {
-            return Ok(nothing());
+            return Ok(Population::only([]));
         };
         let visible = self.visible;
         if visible.always_has_nodes(label) && visible.nodes_show(label, text) {
-            return Ok(Population::All);
+            return Ok(Population::all());
         }
         let told = visible.texts((label, text), beside);
         if let Some(told) = told.filter(|_| telling == Telling::Shortest) {
-            return Ok(Population::Where(told));
+            return Ok(Population::whose(told));
         }
         let mut listed = self.carrying(label).await?;
-        listed.sort_unstable();
         self.look(listed.iter().copied().collect()).await?;
         let shown = |met: &mut Met| {
             let shows = |node: &Node| visible.node_shows(node, text);
             listed.retain(|vertex| met.node(*vertex).is_some_and(shows));
             Ok(listed)
         };
-        Ok(Population::Only(self.met(shown)?.into()))
+        Ok(Population::only(self.met(shown)?))
     }
 
-    /// `scorings`, where there are no texts but those that are seen, as `telling`
-    /// says them.
+    /// `scorings`, where there are no texts but those that are seen of those that
+    /// there were, as `telling` says them.
     async fn counting(
         &self,
         scorings: &[Scoring],
@@ -890,7 +884,7 @@ impl<'v, G: Graph> Viewed<'v, G> {
         let shown = scorings.iter().map(|scoring| Scoring {
             counted: indexes
                 .get(&scoring.index)
-                .map_or_else(nothing, Population::clone),
+                .map_or_else(|| Population::only([]), |shown| shown.and(&scoring.counted)),
             ..scoring.clone()
         });
         Ok(shown.collect())
@@ -904,8 +898,8 @@ impl<'v, G: Graph> Viewed<'v, G> {
     ) -> Result<bool, G::Error> {
         let by_index = told.filter_map(|(asked, scored)| {
             let (of, _) = self.names.text_of(asked.index)?;
-            match (&asked.counted, scored) {
-                (Population::Where(_), Scored::Told(scores)) => Some((of, scores)),
+            match (asked.counted.criterion(), scored) {
+                (Some(_), Scored::Told(scores)) => Some((of, scores)),
                 _ => None,
             }
         });

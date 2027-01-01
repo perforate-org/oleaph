@@ -9,6 +9,7 @@ import {
   hex,
   prefixed,
   principalBytes,
+  publicDerived,
   SessionKey,
   spki,
   tagged,
@@ -44,6 +45,25 @@ const SPARE_USER = 2 * 60_000;
 /** A new secret of a client, as text. */
 export function drawn(): string {
   return MARK + hex(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+/** What the key is derived from of the client whose secret is `text`. */
+function seedOf(text: string): Bytes {
+  const given = text.trim();
+  if (!TEXT.test(given)) {
+    const why = `the key of a client is \`${MARK}\` and 64 hex digits, as \`generateKey\` makes it`;
+    throw new OleaphError("invalid-argument", why);
+  }
+  const secret = unhex(given.slice(MARK.length));
+  return new Uint8Array(blake3(secret, { context: CONTEXT }));
+}
+
+/**
+ * The public half of the key of the client whose secret is `text`, as `--client`
+ * takes it. Nothing else here makes keys in JavaScript, which is large.
+ */
+export function publicText(text: string): string {
+  return `ml-dsa-65:${hex(publicDerived(seedOf(text)))}`;
 }
 
 /** What a client shows who it is by, at one host, for a while. */
@@ -109,25 +129,20 @@ export class User implements Shows {
 
 /** The key that a node lets a client in by. */
 export class ClientKey implements Shows {
+  readonly #text: string;
   /** What the key is derived from. */
   readonly #seed: Bytes;
   #held: SessionKey | undefined;
 
   /** The one whose secret is `text`. */
   constructor(text: string) {
-    const given = text.trim();
-    if (!TEXT.test(given)) {
-      const why = `the key of a client is \`${MARK}\` and 64 hex digits, as \`generateKey\` makes it`;
-      throw new OleaphError("invalid-argument", why);
-    }
-    const secret = unhex(given.slice(MARK.length));
-    this.#seed = new Uint8Array(blake3(secret, { context: CONTEXT }));
+    this.#seed = seedOf(text);
+    this.#text = text.trim();
   }
 
-  /** Its public half, as `--client` takes it. */
-  get public(): string {
-    const { algorithm, bytes } = SessionKey.ofSeed(this.#seed).public;
-    return `${algorithm}:${hex(bytes)}`;
+  /** Its secret, as text. */
+  get secret(): string {
+    return this.#text;
   }
 
   async pass(host: string): Promise<Pass> {

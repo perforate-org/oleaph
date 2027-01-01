@@ -1,0 +1,27 @@
+[package]
+name = "oleaph-js"
+description = "What the Oleaph DB client stands on where JavaScript runs it as WebAssembly: the clock, tasks, and requests that JavaScript sends"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+# There is nothing in it for other targets.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-util.workspace = true
+getrandom = { workspace = true, features = ["wasm_js"] }
+js-sys.workspace = true
+oleaph-client.workspace = true
+oleaph-letters.workspace = true
+oleaph-storage.workspace = true
+send_wrapper.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+
+[lints]
+workspace = true

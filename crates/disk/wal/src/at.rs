@@ -2,6 +2,8 @@
 
 use std::io;
 
+#[cfg(not(any(unix, windows)))]
+mod none;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]

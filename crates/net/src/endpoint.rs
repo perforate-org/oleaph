@@ -26,6 +26,8 @@ use crate::Inbox;
 #[cfg(feature = "bft")]
 use crate::bft::guests::{self, Guests, Hosting, spoken_for};
 #[cfg(feature = "bft")]
+use crate::bft::letterbox::Letterbox;
+#[cfg(feature = "bft")]
 use crate::bft::{Replicas, Share};
 use crate::connection::losses::Tolerant;
 use crate::connection::{Channel, Quic};
@@ -132,6 +134,9 @@ pub struct Endpoint {
     /// How it takes guests, if it does.
     #[cfg(feature = "bft")]
     guests: Option<Arc<Guests>>,
+    /// What opens the letters to the node, and signs the answers.
+    #[cfg(feature = "bft")]
+    desk: oleaph_letters::Desk,
 }
 
 impl Endpoint {
@@ -165,6 +170,8 @@ impl Endpoint {
             committees: Replicas::default(),
             #[cfg(feature = "bft")]
             guests: None,
+            #[cfg(feature = "bft")]
+            desk: oleaph_letters::Desk::new(secret),
         })
     }
 
@@ -261,6 +268,12 @@ impl Endpoint {
             quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
         let _configured = server.transport_config(transport);
         self.socket.set_server_config(Some(server));
+        #[cfg(feature = "bft")]
+        let letterbox = Arc::new(Letterbox::new(
+            (self.desk, Arc::clone(&roster)),
+            self.committees.clone(),
+            self.guests.clone(),
+        ));
         let serving = Serving {
             inbox,
             quic,
@@ -277,6 +290,8 @@ impl Endpoint {
             committees: self.committees,
             #[cfg(feature = "bft")]
             guests: self.guests,
+            #[cfg(feature = "bft")]
+            letterbox,
         };
         let task = tokio::spawn(accept(self.socket.clone(), roster, serving.clone()));
         Ok(Server {
@@ -377,6 +392,20 @@ pub struct Near {
 }
 
 impl Near {
+    /// What `node`, reached as `peer`, answers to `letter`, which a client wrote
+    /// to it.
+    ///
+    /// # Errors
+    ///
+    /// When it does not answer in time.
+    #[cfg(feature = "bft")]
+    pub async fn pass_on(&self, node: NodeId, peer: &Peer, letter: &[u8]) -> io::Result<Vec<u8>> {
+        if node == self.me {
+            return Ok(self.serving.letterbox.answer(letter).await);
+        }
+        self.serving.quic.pass_on(node, peer, letter).await
+    }
+
     /// What this node answers to `request`, as a task of its own, which
     /// ends with the asking: a client that asks this node and others at once
     /// would otherwise send the others nothing until this one is through.
@@ -444,6 +473,9 @@ struct Serving {
     /// How it takes guests, if it does.
     #[cfg(feature = "bft")]
     guests: Option<Arc<Guests>>,
+    /// What answers the letters to this node.
+    #[cfg(feature = "bft")]
+    letterbox: Arc<Letterbox>,
 }
 
 /// Accepts connections until the endpoint closes.
@@ -675,6 +707,9 @@ async fn stream(
             let request = guests::introduced(bytes).map(|(_, request)| request);
             client(request.unwrap_or_default(), &serving).await
         }
+        // Whoever passes it on, it is its writer who asks.
+        #[cfg(feature = "bft")]
+        (Some((Channel::Letter, letter)), _) => serving.letterbox.answer(letter).await,
         (Some((Channel::Raft, message)), Caller::Node(sender)) => {
             raft(sender, message, &serving.inbox)
         }
@@ -711,7 +746,9 @@ async fn stream(
             refused.encode().unwrap_or_default()
         }
         #[cfg(not(feature = "bft"))]
-        (Some((Channel::Introduced, _)), _) => Response::Refused(Refusal::Malformed).encode(),
+        (Some((Channel::Introduced | Channel::Letter, _)), _) => {
+            Response::Refused(Refusal::Malformed).encode()
+        }
         // Published and BFT messages are posted, never asked.
         (Some((Channel::Publish | Channel::Bft, _)) | None, _) => {
             Response::Refused(Refusal::Malformed).encode()

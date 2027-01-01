@@ -16,8 +16,8 @@ import { OleaphError } from "../error.ts";
 import { SpaceView } from "../graph.ts";
 import { Cluster } from "../space.ts";
 import { Traced } from "../trace.ts";
-import { Door } from "./door.ts";
-import { ClientKey, drawn, User } from "./key.ts";
+import { ClientKey, drawn, publicText, User } from "./key.ts";
+import { Posted } from "./posted.ts";
 import { Cluster as Reached } from "./space.ts";
 
 export * from "../shared.ts";
@@ -29,7 +29,16 @@ export type KeyOptions = {
 };
 
 /** How to join a cluster. */
-export type ConnectOptions = KeyOptions;
+export type ConnectOptions = KeyOptions & {
+  /**
+   * The charters of Byzantine fault tolerant spaces to use, or of the registry
+   * that finds them by name: each the text of the file that
+   * a member was given by `--bft`. With them the client checks itself what the
+   * members of committees sign, so it need not trust the node behind the URL, and
+   * it uses only the spaces that they lead to.
+   */
+  charters?: readonly string[];
+};
 
 /** What {@link generateKey} returns. */
 export type GeneratedKey = {
@@ -50,7 +59,7 @@ export function generateKey(): GeneratedKey {
  * the one that {@link connect} joins as, given the same options.
  */
 export function publicKey(options: KeyOptions = {}): string {
-  return keyOf(options).public;
+  return publicText(secretOf(options));
 }
 
 /**
@@ -85,7 +94,14 @@ const HERE = ["localhost", "127.0.0.1", "[::1]"];
 export async function connect(url?: string, options: ConnectOptions = {}): Promise<Cluster> {
   const { base, space } = located(url ?? environment("OLEAPH_URL"));
   const calls = new Calls();
-  const door = new Door(base, keyOf(options), calls);
+  const key = new ClientKey(secretOf(options));
+  const { charters = [] } = options;
+  if (charters.length === 0) {
+    return new Cluster(new Reached(new Posted(base, key, calls), space), calls);
+  }
+  // Only who needs it loads it.
+  const { Letters } = await import("./letters.ts");
+  const door = await Letters.behind(base, key.secret, charters, calls);
   return new Cluster(new Reached(door, space), calls);
 }
 
@@ -113,7 +129,8 @@ export type ViewOptions = {
  * minutes. Nodes answer it for the spaces that `--http-gql` opens. As with
  * `Space.forUser`, what the user may not see is not there, a change that was not
  * granted fails as `"rejected"`, and until the space grants anything, users see
- * all of the graph and change none of it.
+ * all of the graph and change none of it. Of a Byzantine fault tolerant space they
+ * read the graph, and change it through an app.
  *
  * It asks nothing yet. Once someone else signs in, make another.
  */
@@ -123,17 +140,18 @@ export function view(space: string, options: ViewOptions = {}): SpaceView {
     throw unfit("no URL was given, and there is no page whose origin it is");
   }
   const calls = new Calls();
-  const door = new Door(baseOf(String(url)), signer && new User(signer), calls);
+  const door = new Posted(baseOf(String(url)), signer && new User(signer), calls);
   const reached = new Reached(door, space);
   calls.cluster = reached;
   return new SpaceView(reached.at(space).graph(), new Traced(calls, space));
 }
 
-function keyOf({ key = environment("OLEAPH_KEY") }: KeyOptions): ClientKey {
+/** The secret key of a client. */
+function secretOf({ key = environment("OLEAPH_KEY") }: KeyOptions): string {
   if (key === undefined) {
     throw unfit("the client has no key: give one, or set OLEAPH_KEY");
   }
-  return new ClientKey(key);
+  return key;
 }
 
 /** The variable `name`, where there is an environment that has it. */

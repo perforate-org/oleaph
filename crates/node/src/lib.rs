@@ -660,7 +660,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut places = rounds(space::Placing::EVERY);
     let mut flushes = space::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
-    let words = Words::new(settings.dir().join(WORDS));
+    let words = Words::new(settings.dir().join(WORDS), encoder.clone());
     server.score_with(words.clone());
     let indexes = index::Indexes::new(encoder, settings.dir().join(INDEXES), words);
     let indexes = match reader(&settings)? {
@@ -1311,9 +1311,9 @@ async fn http(
         ),
         (Arc::clone(&views), Arc::clone(statements)),
     )?;
-    let near = oleaph_net::Way::Beside(server.near(settings.id()));
-    let near = nearby(settings.id(), entries(settings, me), near, starts)?;
-    let serving = serving.programs(near, settings.clients());
+    let way = oleaph_net::Way::Beside(server.near(settings.id()));
+    let near = nearby(settings.id(), entries(settings, me), way.clone(), starts)?;
+    let serving = serving.programs((near, way), settings.clients());
     let kept = http.pages().keeping(settings.dir().join(PAGES));
     let web = client::Web::start(doors, client, (serving, kept), broadcasting)?;
     Ok((Some(web), views))

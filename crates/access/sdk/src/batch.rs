@@ -261,8 +261,11 @@ impl Guarded {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use oleaph_data::Value as _;
     use oleaph_shard::SpaceId;
-    use oleaph_storage::Bounds;
+    use oleaph_storage::{Bounds, Ends, Lives, Op, Script, When};
 
     use super::{Batch, Guarded};
     use crate::error::Error;
@@ -328,5 +331,36 @@ mod tests {
             matches!(Batch::new().into_parts(), Ok(None)),
             "nothing to write"
         );
+    }
+
+    #[test]
+    fn each_put_says_how_long_its_value_lives() {
+        let map: Map<u32, String> = Map::named(SpaceId::DEFAULT, "a");
+        let (key, value) = (1, "x".to_owned());
+        let brief = Duration::from_secs(9);
+        let put = |lives| Op::Put {
+            key: map.key(&key),
+            value: value.to_bytes(),
+            when: When::Always,
+            lives,
+        };
+        let ending = || put(Lives::Ending(Ends::After(brief)));
+        let refuse = Op::Refuse { key: map.key(&key) };
+        for (guarded, script) in [
+            (
+                Guarded::new().put_expiring(&map, &key, &value, brief),
+                Script::new().then(ending()),
+            ),
+            (
+                Guarded::new().replace(&map, &key, &value),
+                Script::new().then(put(Lives::AsBefore)),
+            ),
+            (
+                Guarded::new().insert_expiring(&map, &key, &value, brief),
+                Script::new().then(refuse).then(ending()),
+            ),
+        ] {
+            assert_eq!(guarded.script, script);
+        }
     }
 }

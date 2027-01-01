@@ -11,8 +11,8 @@ use oleaph_storage::{KeyValue, Window};
 
 use crate::failure::Failure;
 use crate::frame::{self, Answer, Writes};
+use crate::ground::stop::Stop;
 use crate::link::{Joined, Link};
-use crate::stop::Stop;
 use crate::transaction::Transaction;
 
 /// About how many bytes of keys and values a page holds.
@@ -69,6 +69,15 @@ impl Space {
         let key = Raw::new(key);
         self.answer(move |here, joined| async move {
             Ok(joined.db().get(&frame::whole(here), &key).await?)
+        })
+    }
+
+    /// The value `key` holds, after how much longer it is there, or nothing.
+    pub fn get_expiring(&self, key: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
+        let key = Raw::new(key);
+        self.answer(move |here, joined| async move {
+            let held = joined.db().get_expiring(&frame::whole(here), &key).await?;
+            Ok(held.map(|(value, left)| frame::expiring(&value, left)))
         })
     }
 

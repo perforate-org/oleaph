@@ -18,6 +18,22 @@ pub enum Way {
     Beside(Near),
 }
 
+#[cfg(feature = "bft")]
+impl Way {
+    /// What `node`, reached as `peer`, answers to `letter`, which a client wrote
+    /// to it.
+    ///
+    /// # Errors
+    ///
+    /// When it does not answer in time.
+    pub async fn pass_on(&self, node: NodeId, peer: &Peer, letter: &[u8]) -> io::Result<Vec<u8>> {
+        match self {
+            Self::Far(quic) => quic.pass_on(node, peer, letter).await,
+            Self::Beside(near) => near.pass_on(node, peer, letter).await,
+        }
+    }
+}
+
 impl Reach for Way {
     async fn reach(&self, node: NodeId, peer: &Peer, request: &Request) -> io::Result<Reply> {
         match self {

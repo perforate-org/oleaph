@@ -23,7 +23,7 @@ rcgen.workspace = true
 rustls.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 x509-parser.workspace = true
 
 [dev-dependencies]

@@ -18,15 +18,16 @@ use oleaph_storage::{
 use oleaph_turns::Sender;
 use proptest::prelude::*;
 
+use super::super::DIGESTED;
 #[cfg(feature = "bft")]
 use super::super::STATUSED;
+use super::super::moving::MAX_DIGESTS;
 use super::super::{AsOf, Look, Sight, Swept};
 use super::super::{
     Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Rehearsal, Rehearse,
     Rehearsed, Reply, Request, Status,
 };
 use super::super::{Chunk, ChunkName, Part, Proof, Share, Sharing};
-use super::super::{DIGESTED, MAX_DIGESTS};
 use super::super::{Depth, Hit, Search};
 use super::super::{Known, Slicing};
 use super::super::{Noted, Parted, Parting, Publishing, Sought};
@@ -357,6 +358,7 @@ fn call() -> impl Strategy<Value = Call> {
         }),
         (proptest::collection::vec(bytes(), 0..4), any::<u64>())
             .prop_map(|(keys, quota)| Call::Latest(keys, Quota::of(quota))),
+        bytes().prop_map(Call::Stored),
         (proptest::collection::vec(bytes(), 0..4), any::<u32>()).prop_map(|(keys, millis)| {
             Call::Await {
                 keys,
