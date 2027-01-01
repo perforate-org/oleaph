@@ -15,8 +15,9 @@ use super::rule::{Fact, Rule};
 /// tell it by.
 const LONGEST: usize = 256;
 
-/// How far one lies within another at most: no permits come to more.
-const DEEPEST: usize = 6;
+/// How far one lies within another at most: no permits come to more, nor what a
+/// query adds to them.
+const DEEPEST: usize = 7;
 
 /// What has to be so of a vertex, by its labels and by what is kept beside its
 /// text ([`By::beside`](crate::By::beside)).
@@ -43,6 +44,16 @@ impl Criterion {
         let facts = rule.own().iter();
         let facts = facts.map(|fact| is_told(fact, beside).then(|| Self::Fact(fact.clone())));
         facts.collect::<Option<_>>().map(Self::All)
+    }
+
+    /// That both this and `other` are so.
+    pub(crate) fn and(self, other: Self) -> Self {
+        let [mut all, others] = [self, other].map(|one| match one {
+            Self::All(all) => all,
+            one @ (Self::Label(_) | Self::Fact(_) | Self::Any(_)) => vec![one],
+        });
+        all.extend(others);
+        Self::All(all)
     }
 
     /// Appends `0 label u16 | 1 fact | 2 count u32 criterion* | 3 count u32

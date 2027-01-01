@@ -4714,6 +4714,7 @@ dependencies = [
  "oleaph-gql",
  "oleaph-graph",
  "oleaph-index",
+ "oleaph-infer",
  "oleaph-net",
  "oleaph-raft",
  "oleaph-shard",

@@ -1,8 +1,10 @@
 //! The statements that make and drop indexes.
 
+use leaph_gql::Value;
 use leaph_gql::ast::{CreateIndex, DropIndex, IndexKind, IndexStatement, IndexedElements};
 use leaph_gql::parser;
 use leaph_gql::types::EdgeDirection;
+use oleaph_data::{Likeness, Reading, Shape};
 
 use super::Unfit;
 use crate::catalog::index::by::{Direction, Nulls, Sorted};
@@ -159,6 +161,8 @@ fn change(statement: IndexStatement) -> Result<IndexChange, Refused> {
             if_not_exists,
             elements,
             property,
+            beside,
+            options,
             ..
         }) => {
             let of = match elements {
@@ -180,20 +184,33 @@ fn change(statement: IndexStatement) -> Result<IndexChange, Refused> {
                     Labeled::EdgesAt(end, named(&label)?)
                 }
             };
-            let [property] = property.as_slice() else {
-                return Err(refuse("an index of what lies in a record"));
+            let alone = |path: &[String]| match path {
+                [property] => named(property),
+                _ => Err(refuse("an index of what lies in a record")),
             };
+            let key = Key::Property(alone(&property)?);
+            let beside: Vec<_> = beside
+                .iter()
+                .map(|path| alone(path))
+                .collect::<Result<_, _>>()?;
+            let is_twice = |(at, one): (usize, &Name)| {
+                key == Key::Property(one.clone())
+                    || beside.iter().take(at).any(|other| other == one)
+            };
+            if beside.iter().enumerate().any(is_twice) {
+                return Err(refuse("an index that has a property twice"));
+            }
             Ok(IndexChange::Make {
                 name: named(&name)?,
                 of,
                 by: vec![Wanted {
-                    key: Key::Property(named(property)?),
+                    key,
                     direction: Direction::Ascending,
                     nulls: Nulls::Last,
                 }],
-                beside: Vec::new(),
+                beside,
                 only: None,
-                finds: finds(kind),
+                finds: finds(kind, &options)?,
                 otherwise: if if_not_exists {
                     Otherwise::Holds
                 } else {
@@ -208,7 +225,7 @@ fn change(statement: IndexStatement) -> Result<IndexChange, Refused> {
             ..
         }) => Ok(IndexChange::Drop {
             name: named(&name)?,
-            finds: Some(finds(kind)),
+            finds: Some(finds(kind, &[])?),
             otherwise: if if_exists {
                 Otherwise::Holds
             } else {
@@ -223,18 +240,61 @@ pub(super) fn named(name: &str) -> Result<Name, Refused> {
     Name::new(name).map_err(|error: BadName| Refused::Unsupported(error.to_string()))
 }
 
-const fn finds(kind: IndexKind) -> Finds {
-    match kind {
+fn finds(kind: IndexKind, options: &[(String, Value)]) -> Result<Finds, Refused> {
+    Ok(match kind {
         IndexKind::Index => Finds::Values(Sharing::Many),
         IndexKind::Unique => Finds::Values(Sharing::One),
-        IndexKind::Text => Finds::Words,
+        IndexKind::Text => Finds::Read(Reading::Words),
+        IndexKind::Vector => Finds::Read(vectors(options)?),
+    })
+}
+
+/// What a vector index reads that is declared with such `options`: the vectors
+/// that are there, where they say of how many numbers these are, and otherwise
+/// texts.
+fn vectors(options: &[(String, Value)]) -> Result<Reading, Refused> {
+    let refuse = |what: String| Err(Refused::Unsupported(what));
+    let (mut dimensions, mut similarity) = (None, None);
+    for (name, value) in options {
+        let is = |known: &str| name.eq_ignore_ascii_case(known);
+        if is("dimensions") && dimensions.is_none() {
+            dimensions = Some(value);
+        } else if is("similarity") && similarity.is_none() {
+            similarity = Some(value);
+        } else {
+            return refuse(format!("the option {name} here"));
+        }
+    }
+    let likeness = match similarity {
+        None => Likeness::Cosine,
+        Some(Value::Text(text)) if text.eq_ignore_ascii_case("cosine") => Likeness::Cosine,
+        Some(Value::Text(text)) if text.eq_ignore_ascii_case("dot") => Likeness::Dot,
+        Some(_) => return refuse("a similarity that is not 'cosine' or 'dot'".to_owned()),
+    };
+    let Some(dimensions) = dimensions else {
+        return if similarity.is_none() {
+            Ok(Reading::Meaning)
+        } else {
+            refuse("a similarity of texts, which the model has its own of".to_owned())
+        };
+    };
+    let length = dimensions
+        .as_i128()
+        .and_then(|length| length.try_into().ok());
+    match length.and_then(|length| Shape::new(length, likeness)) {
+        Some(shape) => Ok(Reading::Vector(shape)),
+        None => refuse(format!(
+            "a number of dimensions that is not from 1 to {}",
+            Shape::LONGEST
+        )),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Direction, End, Finds, IndexChange, Key, Labeled, Name, Nulls, Otherwise, Sharing, Wanted,
+        Direction, End, Finds, IndexChange, Key, Labeled, Likeness, Name, Nulls, Otherwise,
+        Reading, Shape, Sharing, Wanted,
     };
     use crate::catalog::Catalog;
     use crate::catalog::index::Carriers;
@@ -287,12 +347,72 @@ mod tests {
             edges("e", &Labeled::Edges(name("L"))),
             edges("o", &Labeled::EdgesAt(End::From, name("L"))),
             edges("t", &Labeled::EdgesAt(End::To, name("L"))),
-            make("w", &nodes, "p", Finds::Words, Otherwise::Fails),
+            make(
+                "w",
+                &nodes,
+                "p",
+                Finds::Read(Reading::Words),
+                Otherwise::Fails,
+            ),
             drop("i", MANY, Otherwise::Holds),
             drop("c", ONE, Otherwise::Fails),
-            drop("w", Finds::Words, Otherwise::Fails),
+            drop("w", Finds::Read(Reading::Words), Otherwise::Fails),
         ];
         assert_eq!(changes(text), wanted);
+    }
+
+    #[test]
+    fn a_vector_index_reads_texts_or_vectors() {
+        let read = |options: &str| {
+            let text =
+                format!("CREATE VECTOR INDEX v FOR (n:L) ON (n.p) WITH [n.q, n.r] {options}");
+            match Parsed::gql(&text) {
+                Err(Unfit::Indexing(changes)) => match changes.as_slice() {
+                    [IndexChange::Make { beside, finds, .. }] => {
+                        assert_eq!(
+                            beside.iter().map(Name::as_str).collect::<Vec<_>>(),
+                            ["q", "r"]
+                        );
+                        Ok(*finds)
+                    }
+                    other => panic!("{other:?}"),
+                },
+                Err(Unfit::Refused(refused)) => Err(refused.to_string()),
+                other => panic!("{other:?}"),
+            }
+        };
+        let vectors = |length, likeness| {
+            let shape = Shape::new(length, likeness).unwrap();
+            Ok(Finds::Read(Reading::Vector(shape)))
+        };
+        assert_eq!(read(""), Ok(Finds::Read(Reading::Meaning)));
+        assert_eq!(
+            read("OPTIONS {dimensions: 3}"),
+            vectors(3, Likeness::Cosine)
+        );
+        assert_eq!(
+            read("OPTIONS {similarity: 'DOT', dimensions: 16000}"),
+            vectors(16_000, Likeness::Dot)
+        );
+        assert_eq!(
+            read("OPTIONS {dimensions: 8, similarity: 'cosine'}"),
+            vectors(8, Likeness::Cosine)
+        );
+        for (options, why) in [
+            ("{dimensions: 0}", "from 1 to 16000"),
+            ("{dimensions: 16001}", "from 1 to 16000"),
+            ("{dimensions: 'a'}", "from 1 to 16000"),
+            (
+                "{dimensions: 3, similarity: 'euclidean'}",
+                "'cosine' or 'dot'",
+            ),
+            ("{similarity: 'cosine'}", "similarity of texts"),
+            ("{dimensions: 3, lists: 4}", "the option lists"),
+            ("{dimensions: 3, dimensions: 4}", "the option dimensions"),
+        ] {
+            let refused = read(&format!("OPTIONS {options}")).unwrap_err();
+            assert!(refused.contains(why), "{options}: {refused}");
+        }
     }
 
     #[test]
@@ -317,6 +437,9 @@ mod tests {
         for text in [
             "CREATE INDEX i FOR (n)-[e:L]->() ON (n, e.p.q)",
             "CREATE INDEX i FOR (n:L) ON (n.p.q)",
+            "CREATE TEXT INDEX i FOR (n:L) ON (n.p) WITH [n.q.r]",
+            "CREATE TEXT INDEX i FOR (n:L) ON (n.p) WITH [n.p]",
+            "CREATE TEXT INDEX i FOR (n:L) ON (n.p) WITH [n.q, n.q]",
         ] {
             let parsed = Parsed::gql(text);
             assert!(matches!(parsed, Err(Unfit::Refused(_))), "{text}");

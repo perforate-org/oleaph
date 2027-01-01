@@ -16,7 +16,8 @@ use crate::run::eval::Sight;
 use crate::run::eval::known::Known;
 use crate::run::facts::changed::is_new;
 use crate::run::fault::Fault;
-use crate::run::graph::{Among, Graph, Population, Scored, Scoring};
+use crate::run::graph::Graph;
+use crate::run::graph::scoring::{Among, Population, Scored, Scoring, Topic};
 
 /// What the score of a row is asked for by.
 enum Asked {
@@ -103,15 +104,18 @@ pub(crate) async fn score<G: Graph>(
     for ((index, words), vertices) in together {
         scorings.push(Scoring {
             index,
-            words,
+            topic: Topic::Words(words),
             among: Among::These(vertices.into_iter().collect()),
-            counted: Population::All,
+            counted: Population::all(),
         });
     }
     let answers = told(known, &scorings).await?;
     let mut fits = BTreeMap::new();
     for (scoring, found) in scorings.iter().zip(answers) {
-        let by = (scoring.index, &*scoring.words);
+        let Topic::Words(words) = &scoring.topic else {
+            continue;
+        };
+        let by = (scoring.index, &**words);
         fits.extend(found.into_iter().map(|(vertex, fit)| ((by, vertex), fit)));
     }
     for (row, of) in rows.iter_mut().zip(&asked) {

@@ -2,7 +2,7 @@
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::DecodeError;
-use oleaph_data::PropertyId;
+use oleaph_data::{PropertyId, Reading};
 use proptest::collection::vec;
 use proptest::prelude::*;
 
@@ -130,7 +130,7 @@ fn a_stretch_of_an_index_that_is_not_seen_is_none() {
 
 #[test]
 fn an_index_shows_only_what_may_be_read() {
-    shows_only_what_may_be_read(Finds::Words);
+    shows_only_what_may_be_read(Finds::Read(Reading::Words));
     shows_only_what_may_be_read(Sharing::Many.into());
 }
 

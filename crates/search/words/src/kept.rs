@@ -5,16 +5,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use oleaph_client::{Fit, Wording};
-use oleaph_gql::{Among, Population};
+use oleaph_client::{Fit, Fits, Wording};
+use oleaph_data::Reading;
+use oleaph_gql::{Among, Scoring, Topic};
 use oleaph_graph::GlobalVertexId;
-use oleaph_index::{Counting, Encoder, Index, IndexError};
+use oleaph_index::{Counting, Embedded, Index, IndexError};
 use oleaph_net::{Replica, Told};
 use oleaph_raft::Following;
 use oleaph_shard::Shard;
 use oleaph_storage::{End, Span, Version};
 use parking_lot::{Mutex, MutexGuard};
 
+use crate::model::Model;
 use crate::read::{Documents, Round, Unread, document_of, documents, filter, round, vertex_of};
 
 /// Why it is not told how well texts go with words.
@@ -23,6 +25,12 @@ pub(crate) enum Unscored {
     /// This node still reads the texts of the shard.
     #[error("the texts of the shard are still being read")]
     Unbuilt,
+    /// This node has no model to tell what texts mean.
+    #[error("this node has no model that embeds texts (--embedder)")]
+    Modelless,
+    /// The model makes nothing of what is asked for.
+    #[error("the model could not embed the text that is searched for")]
+    Meaningless,
     /// The state or the index could not be read. The next round starts over.
     #[error("the words of the texts of the shard could not be read")]
     Failed,
@@ -33,6 +41,7 @@ pub(crate) enum Unscored {
 pub(crate) struct Kept {
     /// Where each is saved, by its number.
     dir: PathBuf,
+    model: Arc<Model>,
     /// Held while they take what the replica changed, which is told once.
     turn: Mutex<()>,
     shelf: Mutex<Shelf>,
@@ -41,8 +50,11 @@ pub(crate) struct Kept {
 #[derive(Debug, Default)]
 struct Shelf {
     standing: Standing,
-    /// Those that have a text, by their number.
+    /// Those that have a text or a vector, by their number.
     indexes: BTreeMap<u32, Arc<Index>>,
+    /// Those of them that were once embedded to the end. What is written since is
+    /// found when it is its turn.
+    embedded: BTreeSet<u32>,
 }
 
 /// Whether the indexes know of every text of the shard.
@@ -68,9 +80,10 @@ impl From<IndexError> for Unscored {
 }
 
 impl Kept {
-    pub(crate) fn new(dir: PathBuf) -> Self {
+    pub(crate) fn new(dir: PathBuf, model: Arc<Model>) -> Self {
         Self {
             dir,
+            model,
             turn: Mutex::default(),
             shelf: Mutex::default(),
         }
@@ -94,38 +107,85 @@ impl Kept {
         let Some(scoring) = wording.asked_of(&shard) else {
             return Ok(Told::Elsewhere(shard));
         };
-        let held = self.shelf.lock().indexes.get(&scoring.index.get()).cloned();
+        let model = match &scoring.topic {
+            Topic::Words(_) | Topic::Vector(_) => None,
+            Topic::Meaning(_) => Some(self.model.digest().ok_or(Unscored::Modelless)?),
+        };
+        let fits = Fits::new(self.fits(scoring)?);
+        Ok(Told::Fits(match model {
+            Some(model) => fits.by(model),
+            None => fits,
+        }))
+    }
+
+    /// How well those that `scoring` asks about go with its topic.
+    fn fits(&self, scoring: &Scoring) -> Result<Vec<Fit>, Unscored> {
+        let id = scoring.index.get();
+        let shelf = self.shelf.lock();
+        let (held, is_embedded) = (
+            shelf.indexes.get(&id).cloned(),
+            shelf.embedded.contains(&id),
+        );
+        drop(shelf);
         let Some(held) = held else {
-            return Ok(Told::Fits(Vec::new()));
+            return Ok(Vec::new());
         };
-        let words = &scoring.words;
-        let (seen, only, is_so);
-        let counting = match &scoring.counted {
-            Population::All => Counting::All,
-            Population::Only(vertices) => {
-                seen = documents_of(vertices);
-                only = keys(&seen);
-                Counting::These(&only)
-            }
-            Population::Where(criterion) => {
-                is_so = filter(criterion).ok_or(Unscored::Failed)?;
-                Counting::Where(&is_so)
-            }
+        let seen = scoring.counted.vertices().map(documents_of);
+        let only = seen.as_deref().map(keys);
+        let is_so = scoring.counted.criterion();
+        let is_so = is_so.map(|is_so| filter(is_so).ok_or(Unscored::Failed));
+        let is_so = is_so.transpose()?;
+        let counting = match (&only, &is_so) {
+            (None, None) => Counting::All,
+            (Some(only), None) => Counting::These(only),
+            (None, Some(is_so)) => Counting::Where(is_so),
+            (Some(only), Some(is_so)) => Counting::Both(only, is_so),
         };
-        let fits = |among| held.fits(words, among, counting);
-        let fits = match &scoring.among {
-            Among::Best(most) => {
-                let most = usize::try_from(*most).unwrap_or(usize::MAX);
-                fits(oleaph_index::Among::Best(most))
+        let fits = match &scoring.topic {
+            Topic::Words(words) => {
+                let fits = |among| held.fits(words, among, counting);
+                match &scoring.among {
+                    Among::Best(most) => fits(oleaph_index::Among::Best(many(*most))),
+                    Among::These(vertices) => {
+                        let these = documents_of(vertices);
+                        fits(oleaph_index::Among::These(&keys(&these)))
+                    }
+                }
             }
-            Among::These(vertices) => {
-                let these = documents_of(vertices);
-                fits(oleaph_index::Among::These(&keys(&these)))
+            Topic::Meaning(_) if !is_embedded => return Err(Unscored::Unbuilt),
+            Topic::Meaning(text) => {
+                let sought = self.model.embed(text).ok_or(Unscored::Meaningless)?;
+                held.near(&sought, most_of(scoring), counting)
             }
+            Topic::Vector(vector) => held.near(&vector.numbers(), most_of(scoring), counting),
         };
-        let fits = self.read(scoring.index.get(), &held, fits)?.into_iter();
+        let fits = self.read(id, &held, fits)?.into_iter();
         let fits = fits.filter_map(|(name, score)| Some(Fit::new(vertex_of(&name)?, score)));
-        Ok(Told::Fits(fits.collect()))
+        Ok(fits.collect())
+    }
+
+    /// Embeds some of the texts that are still to be.
+    pub(crate) fn embed(&self) -> Embedded {
+        let mut embedded = Embedded::All;
+        for (id, index) in self.indexes() {
+            match index.embed() {
+                Ok(Embedded::Some) => embedded = Embedded::Some,
+                Ok(Embedded::All) => self.end_embedding(id, &index),
+                Err(error) if error.is_damage() => self.lose(id, &index),
+                // It is tried again on the next round.
+                Err(_) => {}
+            }
+        }
+        embedded
+    }
+
+    /// Says that `index`, whose number is `id`, was embedded to the end.
+    fn end_embedding(&self, id: u32, index: &Arc<Index>) {
+        let mut shelf = self.shelf.lock();
+        let held = shelf.indexes.get(&id);
+        if held.is_some_and(|held| Arc::ptr_eq(held, index)) {
+            let _first = shelf.embedded.insert(id);
+        }
     }
 
     /// Has the indexes take what `replica` changed since the last round, unless
@@ -187,6 +247,7 @@ impl Kept {
             .is_some_and(|held| Arc::ptr_eq(held, index))
         {
             drop(made.indexes.remove(&id));
+            let _was = made.embedded.remove(&id);
             made.standing = Standing::Behind;
         }
         drop(made);
@@ -230,7 +291,10 @@ impl Kept {
         _turn: &MutexGuard<'_, ()>,
     ) -> Result<(), Unscored> {
         for (id, changes) in documents {
-            let index = self.index(id)?;
+            let Some(index) = self.index(id, changes.reading())? else {
+                continue;
+            };
+            let changes = changes.into_each();
             let _applied = self.read(id, &index, index.apply(at, changes))?;
             self.clear(id, &index);
         }
@@ -261,8 +325,12 @@ impl Kept {
             let _none = all.entry(id).or_default();
         }
         for (id, documents) in all {
-            let index = self.index(id)?;
-            let there = documents.into_iter();
+            let Some(index) = self.index(id, documents.reading())? else {
+                // Nothing is left of it, or nothing can be made of it here.
+                drop(fs::remove_dir_all(self.dir_of(id)));
+                continue;
+            };
+            let there = documents.into_each();
             let there = there.filter_map(|(name, document)| Some((name, document?)));
             self.read(id, &index, index.settle(at, there))?;
             self.clear(id, &index);
@@ -271,26 +339,49 @@ impl Kept {
         Ok(())
     }
 
-    /// The index whose number is `id`: the one that is held or saved, or an
-    /// empty one.
-    fn index(&self, id: u32) -> Result<Arc<Index>, Unscored> {
+    /// The index whose number is `id`: the one that is held, or the one of such a
+    /// `reading` that is saved, or an empty one. `None` where it is not held and
+    /// nothing tells how it reads, or that takes a model that is not here.
+    fn index(&self, id: u32, reading: Option<Reading>) -> Result<Option<Arc<Index>>, Unscored> {
         if let Some(held) = self.shelf.lock().indexes.get(&id) {
-            return Ok(Arc::clone(held));
+            return Ok(Some(Arc::clone(held)));
         }
-        let opened = Index::open(Encoder::Lexical, &self.dir.join(id.to_string()))?;
-        let index = Arc::new(opened);
+        let Some(encoder) = reading.and_then(|reading| self.model.encoder(reading)) else {
+            return Ok(None);
+        };
+        let index = Arc::new(Index::open(encoder, &self.dir_of(id))?);
         drop(self.shelf.lock().indexes.insert(id, Arc::clone(&index)));
-        Ok(index)
+        Ok(Some(index))
+    }
+
+    /// Where the index whose number is `id` is saved.
+    fn dir_of(&self, id: u32) -> PathBuf {
+        self.dir.join(id.to_string())
     }
 
     /// Drops `index`, whose number is `id`, if there is no word in it.
     fn clear(&self, id: u32, index: &Index) {
         if index.is_empty() {
-            drop(self.shelf.lock().indexes.remove(&id));
+            let mut shelf = self.shelf.lock();
+            drop(shelf.indexes.remove(&id));
+            let _was = shelf.embedded.remove(&id);
+            drop(shelf);
             // What stays is empty when it is opened again, or settled then.
             drop(index.remove());
         }
     }
+}
+
+/// How many `scoring` asks about at most.
+fn most_of(scoring: &Scoring) -> usize {
+    match &scoring.among {
+        Among::Best(most) => many(*most),
+        Among::These(vertices) => vertices.len(),
+    }
+}
+
+fn many(most: u32) -> usize {
+    usize::try_from(most).unwrap_or(usize::MAX)
 }
 
 /// What the documents of `vertices` are called.
@@ -312,11 +403,16 @@ fn saved(dir: &Path) -> BTreeSet<u32> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use oleaph_index::Encoder;
+
     use super::{Kept, Unscored};
+    use crate::model::Model;
 
     #[test]
     fn who_asks_before_every_text_was_read_does_not_wait_for_it() {
-        let kept = Kept::new("nowhere".into());
+        let kept = Kept::new("nowhere".into(), Arc::new(Model::new(Encoder::Lexical)));
         assert_eq!(kept.standing(), Err(Unscored::Unbuilt));
     }
 }

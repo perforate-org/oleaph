@@ -124,9 +124,9 @@ pub use run::facts::changed::{Added, Changes, Linked, Moved, Revised, Rewritten,
 pub use run::facts::claims::Claimed;
 pub use run::facts::gathered::weight::weight;
 pub use run::fault::Fault;
+pub use run::graph::scoring::{Among, Population, Scored, Scoring, Topic, Vector};
 pub use run::graph::{
-    Among, Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, Population,
-    RecordOf, Scored, Scoring, Untellable,
+    Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf, Untellable,
 };
 pub use run::{Broken, apart};
 pub use spread::Parted;

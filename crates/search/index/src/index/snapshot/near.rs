@@ -2,8 +2,6 @@
 
 use std::collections::BTreeSet;
 
-use oleaph_codec::DecodeError;
-
 use super::fits::Counting;
 use super::{PICKED, Snapshot};
 use crate::index::error::IndexError;
@@ -17,7 +15,7 @@ pub(in crate::index) fn near(
 ) -> Result<Vec<(Vec<u8>, f64)>, IndexError> {
     let within = counted.within(snapshot)?;
     if !snapshot.parts.iter().all(|held| held.takes(vector)) {
-        return Err(DecodeError::Invalid.into());
+        return Err(IndexError::Unlike);
     }
     let mut wanted = most;
     loop {

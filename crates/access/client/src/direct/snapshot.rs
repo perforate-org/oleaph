@@ -11,7 +11,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::ops::RangeInclusive;
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join_all;
@@ -67,6 +66,10 @@ enum Untold {
     /// A shard answered nothing, for this.
     Met(Error),
 }
+
+/// Why nothing is told where nodes tell it by several models, as they do while
+/// one takes the place of another.
+const MODELS: &str = "the nodes of the cluster embed texts with different models";
 
 /// What calls made at once came to.
 struct Round<K> {
@@ -682,12 +685,19 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
             let waits = self.waits(shard, Error::of(reply)).await?;
             Ok(Err(Untold::Met(waits)))
         });
-        let mut told = Vec::new();
+        let (mut told, mut models) = (Vec::new(), BTreeSet::new());
         for fits in join_all(asked).await {
             match fits? {
-                Ok(fits) => told.extend(fits.into_iter().map(|fit| (fit.vertex(), fit.score()))),
+                Ok(fits) => {
+                    models.extend(fits.model());
+                    let each = fits.each().iter();
+                    told.extend(each.map(|fit| (fit.vertex(), fit.score())));
+                }
                 Err(untold) => return Ok(Err(untold)),
             }
+        }
+        if models.len() > 1 {
+            return Ok(Err(Untold::Met(Error::Failed(MODELS.to_owned()))));
         }
         if let Among::Best(most) = scoring.among {
             told.sort_unstable_by(|(one, better), (other, worse)| {
@@ -713,19 +723,23 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
 
     /// What each shard is to be asked for `scoring`.
     fn wordings(&self, scoring: &Scoring) -> Result<Vec<(ShardId, Wording)>, Error> {
-        let mut counted = match &scoring.counted {
-            Population::All | Population::Where(_) => None,
-            Population::Only(vertices) => Some(self.vertices_by_shard(vertices)?),
-        };
+        let counted = scoring.counted.vertices();
+        let mut counted = counted
+            .map(|vertices| self.vertices_by_shard(vertices))
+            .transpose()?;
         // Where there is no text to whoever asks, there is nothing to ask.
         let mut wording = |shard, among, partitions| {
             let there = match &mut counted {
                 None => scoring.counted.clone(),
-                Some(counted) => Population::Only(counted.remove(&shard)?.into()),
+                Some(counted) => {
+                    let here = Population::only(counted.remove(&shard)?);
+                    let criterion = scoring.counted.criterion().cloned();
+                    criterion.map_or(here.clone(), |is_so| here.and(&Population::whose(is_so)))
+                }
             };
             let of_shard = Scoring {
                 index: scoring.index,
-                words: Arc::clone(&scoring.words),
+                topic: scoring.topic.clone(),
                 among,
                 counted: there,
             };

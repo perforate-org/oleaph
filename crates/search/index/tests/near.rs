@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use leaph_gql::Value;
 use leaph_gql::ast::CmpOp;
-use oleaph_index::{Counting, Document, Embedded, Encoder, Filter, Index};
+use oleaph_index::{Counting, Document, Embedded, Encoder, Filter, Index, IndexError};
 use oleaph_infer::{Digest, Embedder, ModelFile};
 use oleaph_storage::Version;
 use proptest::prelude::*;
@@ -72,7 +72,8 @@ fn the_nearest_of_those_that_count_come_first() {
         ["west", "northeast"],
         "one went, one moved, and one is too long now"
     );
-    assert!(index.near(&[1.0], 1, Counting::All).is_err(), "too short");
+    let short = index.near(&[1.0], 1, Counting::All).unwrap_err();
+    assert!(matches!(short, IndexError::Unlike) && !short.is_damage());
 }
 
 #[test]

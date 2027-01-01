@@ -443,8 +443,7 @@ impl Index {
     ///
     /// # Errors
     ///
-    /// A part of the index reads back damaged, or `vector` has another length
-    /// than those of the index.
+    /// A part of the index reads back damaged, or [`IndexError::Unlike`].
     pub fn near(
         &self,
         vector: &[f32],

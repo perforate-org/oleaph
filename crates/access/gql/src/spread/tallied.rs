@@ -9,9 +9,9 @@ use oleaph_graph::{Ask, Bounds, Fans, GlobalVertexId, Refusal, Vgp};
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::table::preset::Uuids;
 use crate::catalog::table::sequence::{Resume, Sequence};
+use crate::run::graph::scoring::{Scored, Scoring};
 use crate::run::graph::{
-    Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf, Scored,
-    Scoring,
+    Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf,
 };
 
 /// A graph, and how many vertices and edges were read of it: those that it
@@ -216,9 +216,9 @@ mod tests {
     use crate::catalog::table::alteration::tests::done;
     use crate::catalog::table::preset::Uuids;
     use crate::catalog::table::sequence::{Resume, Sequence};
+    use crate::run::graph::scoring::{Among, Population, Scored, Scoring, Topic};
     use crate::run::graph::{
-        Among, Beginning, Counted, Graph, Heeded, Listing, Notice, Page, Paged, Population,
-        RecordOf, Scored, Scoring,
+        Beginning, Counted, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf,
     };
 
     /// Says of each thing what no graph does that was not asked, and of the
@@ -347,9 +347,9 @@ mod tests {
         assert_eq!(entries, 5);
         let scoring = Scoring {
             index: IndexId::new(1),
-            words: Arc::from("a"),
+            topic: Topic::Words("a".into()),
             among: Among::Best(7),
-            counted: Population::All,
+            counted: Population::all(),
         };
         let scorings = [scoring];
         let scored = both!(graph => graph.scored(&scorings).now_or_never().unwrap());

@@ -4,6 +4,7 @@ use std::num::NonZero;
 use std::sync::Arc;
 use std::thread;
 
+use super::error::IndexError;
 use oleaph_infer::{EmbedError, Embedder, Embedding, LateVectors, Query};
 
 /// How an index embeds its passages.
@@ -78,6 +79,30 @@ impl Encoder {
             Self::Lexical => Vec::new(),
             Self::Given(length) => [&b"given"[..], &length.to_le_bytes()].concat(),
             Self::Embedded(embedder) => embedder.digest().to_bytes().to_vec(),
+        }
+    }
+
+    /// The digest that names the model, if there is one.
+    #[must_use]
+    pub fn model(&self) -> Option<[u8; 32]> {
+        match self {
+            Self::Lexical | Self::Given(_) => None,
+            Self::Embedded(embedder) => Some(embedder.digest().to_bytes()),
+        }
+    }
+
+    /// The embedding of `text`, if there is a model: what [`Index::near`] finds the
+    /// passages by that mean the same.
+    ///
+    /// # Errors
+    ///
+    /// The model failed on it.
+    ///
+    /// [`Index::near`]: crate::Index::near
+    pub fn embed(&self, text: &str) -> Result<Option<Vec<f32>>, IndexError> {
+        match self {
+            Self::Lexical | Self::Given(_) => Ok(None),
+            Self::Embedded(embedder) => Ok(Some(embedder.embed(text)?.as_slice().to_vec())),
         }
     }
 
