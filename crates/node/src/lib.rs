@@ -647,6 +647,19 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             Ok::<_, NodeError>(archive::Archiving::new(archive, kept.kept(), births).with(bodies))
         })
         .transpose()?;
+    let _returns = settings
+        .archive()
+        .map(|kept| {
+            let client = within(&settings, me.clone(), (&store, &server), starts)?;
+            let client = client.signing(oleaph_client::Signer::key(credentials.caller().clone()));
+            let from = (settings.charters(), settings.dir().as_path());
+            Ok::<_, NodeError>(archive::returns::Returns::start(
+                client,
+                kept.place().open()?,
+                from,
+            )?)
+        })
+        .transpose()?;
     let mut reaping = reap::Reaping::default();
     let mut balancing = balance::Balancing::default();
     let mut discarding = install::discard::Discarding::default();
@@ -660,7 +673,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut places = rounds(space::Placing::EVERY);
     let mut flushes = space::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
-    let words = Words::new(settings.dir().join(WORDS));
+    let words = Words::new(settings.dir().join(WORDS), encoder.clone());
     server.score_with(words.clone());
     let indexes = index::Indexes::new(encoder, settings.dir().join(INDEXES), words);
     let indexes = match reader(&settings)? {
@@ -846,7 +859,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                         turns.end(Chore::Index);
                         let indexes = indexes.clone();
                         let held = store.replicas();
-                        indexing = Some(tokio::task::spawn_blocking(move || indexes.keep_up(held)));
+                        let committees = replicas.clone();
+                        indexing = Some(tokio::task::spawn_blocking(move || {
+                            indexes.keep_up(held, &committees)
+                        }));
                         turns.begin(Chore::Index);
                     }
                     // Merging takes longer still, so the rounds go on beside it.
@@ -1311,9 +1327,9 @@ async fn http(
         ),
         (Arc::clone(&views), Arc::clone(statements)),
     )?;
-    let near = oleaph_net::Way::Beside(server.near(settings.id()));
-    let near = nearby(settings.id(), entries(settings, me), near, starts)?;
-    let serving = serving.programs(near, settings.clients());
+    let way = oleaph_net::Way::Beside(server.near(settings.id()));
+    let near = nearby(settings.id(), entries(settings, me), way.clone(), starts)?;
+    let serving = serving.programs((near, way), settings.clients());
     let kept = http.pages().keeping(settings.dir().join(PAGES));
     let web = client::Web::start(doors, client, (serving, kept), broadcasting)?;
     Ok((Some(web), views))

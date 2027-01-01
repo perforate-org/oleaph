@@ -65,7 +65,7 @@ fn a_column_says_something_else_of_rows_that_say_nothing() {
     assert_eq!(all(&asked, "name"), names, "what was there stays");
     asked.sql_fails(
         "ALTER TABLE item ALTER COLUMN much SET DEFAULT 'many'",
-        "default",
+        "invalid input syntax for type smallint: \"many\"",
     );
 }
 

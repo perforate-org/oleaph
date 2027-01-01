@@ -179,10 +179,10 @@ impl Restored {
 }
 
 /// The state of `me`'s replica of `shard` on `ground`, whose journal is
-/// `journal`. A state that the disk lost, or that does not go with the
-/// journal, is set aside, and the journal starts over: the others have both.
-/// The only member of a shard has nobody to take them from, and keeps what
-/// there is. Tells, too, why the state was set aside, if it was.
+/// `journal`. A state that the disk lost, that does not go with the journal,
+/// or that is not the one the others came to, is set aside, and the journal
+/// starts over: the others have both. The only member of a shard has nobody
+/// to take them from, and keeps what there is. Tells, too, why the state was set aside, if it was.
 pub(super) fn opened(
     me: NodeId,
     shard: ShardId,
@@ -192,7 +192,9 @@ pub(super) fn opened(
     let alone = recovered
         .members()
         .is_some_and(|members| members.everyone() == BTreeSet::from([me]));
-    let machine = if !alone && ground.home().is_spoilt()? {
+    let machine = if !alone && ground.home().is_astray() {
+        Err(Error::Astray)
+    } else if !alone && ground.home().is_spoilt()? {
         Err(Error::Spoilt)
     } else {
         ShardMachine::open(ground.clone(), shard)
@@ -208,6 +210,7 @@ pub(super) fn opened(
     ground.home().set_aside()?;
     recovered.forget_log();
     journal.rewrite(recovered).map_err(failed)?;
+    ground.home().strayed()?;
     Ok((ShardMachine::open(ground.clone(), shard)?, unread))
 }
 

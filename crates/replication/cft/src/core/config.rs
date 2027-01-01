@@ -61,6 +61,10 @@ pub(super) const fn xorshift(mut x: u64) -> u64 {
 /// its machine's place answers nothing meanwhile.
 pub(super) const AWAY: u64 = 60_000;
 
+/// How long after it last heard from a follower a leader takes it to be up, in
+/// milliseconds: many heartbeats, each of which it answers.
+pub(super) const PRESENT: u64 = 1_000;
+
 /// How much of its log a leader sends a follower at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Flow {

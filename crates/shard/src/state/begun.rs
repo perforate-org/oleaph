@@ -1,10 +1,34 @@
 //! A state that is being taken, between when it was held and when it is written.
 
-use oleaph_graph::Partitions;
-use oleaph_storage::{Freezing, KvStateOn, Medium, PagesError, Refresh};
+use std::io;
 
-use super::Unheld;
+use oleaph_codec::DecodeError;
+use oleaph_graph::{Partitions, StoredError};
+use oleaph_storage::{Freezing, KvStateOn, Medium, PagesError, Refresh, TreeError};
+
 use super::cursor::Cursor;
+
+/// Why a state was not cut while entries went on applying: see
+/// [`ShardStateOn::cut`](super::ShardStateOn::cut).
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unheld {
+    /// A key, value or lock is too long for its prefix.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    /// The pages the keys are kept in were not checkpointed.
+    #[error(transparent)]
+    Pages(#[from] PagesError),
+    /// Their checkpoint cannot be read.
+    #[error(transparent)]
+    Tree(#[from] TreeError),
+    /// Their checkpoint's meta does not decode.
+    #[error(transparent)]
+    Damaged(#[from] DecodeError),
+    /// The graph kept beside them was not checkpointed.
+    #[error(transparent)]
+    Graph(#[from] StoredError),
+}
 
 /// A state that is being taken: see
 /// [`ShardStateOn::begin_cut`](super::ShardStateOn::begin_cut).

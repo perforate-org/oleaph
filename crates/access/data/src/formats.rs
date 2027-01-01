@@ -9,7 +9,7 @@ use std::str::FromStr;
 use crate::format::Format;
 use crate::key::Key;
 use crate::map::Map;
-use crate::path::Located;
+use crate::map::path::Located;
 use crate::steps::{Steps, Way};
 use crate::value::Value;
 
@@ -269,7 +269,7 @@ mod tests {
     use super::{BadFormats, Formats};
     use crate::format::Format;
     use crate::map::Map;
-    use crate::path::{Path, Standard};
+    use crate::map::path::{Path, Standard};
 
     fn kept(name: &str) -> Map<u32, String> {
         Map::named(name)

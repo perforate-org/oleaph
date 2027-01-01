@@ -12,20 +12,18 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::mem;
-use std::ops::Bound;
 use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_cft::{
-    Base, Fast, FastId, Imaged, Imaging, Index, Machine, Members, Position, Sprout, Term,
+    Base, Fast, FastId, Footprint, Imaged, Imaging, Index, Machine, Members, Position, Sprout, Term,
 };
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_feed::{Acts, Age, Done, History, Recorder};
+use oleaph_feed::{Acts, Age, Done, Followed, Followers, Following, History, Recorder};
 use oleaph_graph::Swap;
 use oleaph_shard::{Applied, Begun, Mark, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{
-    Abort, AnyMedium, Command, Deadline, Notes as _, Outcome, Restrata, Room, Span, Spans, Version,
-    group,
+    Abort, AnyMedium, Command, Deadline, Notes as _, Outcome, Restrata, Room, Spans, Version,
 };
 use oleaph_wal::{Flusher, disk};
 use oleaph_watches::{Noting, Watches};
@@ -38,8 +36,6 @@ use crate::snapshot::codec::Meta;
 use crate::snapshot::{Drafted, Pieces, SnapshotDir};
 use crate::types::{NodeId, Peer};
 
-use self::feed::Feeds;
-pub use self::feed::{Followed, Following, Looked};
 pub(crate) use self::gates::{Gates, Passage};
 use self::herald::Announcing;
 pub use self::herald::Herald;
@@ -48,23 +44,25 @@ use self::image::{ShardImage, ShardStage, Taking};
 pub use self::imprint::Footing;
 pub(crate) use self::imprint::Imprint;
 use self::nursery::{InPages, Start};
+use self::steps::Steps;
 use super::order::Logged;
 use super::pledge::Pledge;
 
-mod feed;
 mod gates;
 pub(crate) mod herald;
 mod image;
 mod imprint;
 mod nursery;
 mod staging;
+mod steps;
 
 /// What a replica's state holds besides its keys: how far it holds the
 /// log and who the members were there, where they are reached and, for the
 /// first state of a shard, where its log starts.
 ///
 /// ```text
-/// held   = base | count u32 (node u64 | peer)* | origin | gates
+/// held   = base | count u32 (node u64 | peer)* | origin | gates | pledge
+///        | footprint u128
 /// origin = 0 | 1 base | 2 base shard u64     (none, founded, split of a shard)
 /// ```
 ///
@@ -85,6 +83,8 @@ pub(crate) struct Held {
     gates: Gates,
     /// How far its leaders may answer past the shard's clock.
     pledge: Pledge,
+    /// What the entries it applied did, in short.
+    footprint: Footprint,
 }
 
 /// How a shard began.
@@ -101,10 +101,6 @@ const UNFOUNDED: u8 = 0;
 const FOUNDED: u8 = 1;
 const SPLIT: u8 = 2;
 
-/// How many slots, and how many keys, one look for [`Following::Words`] goes
-/// through: no command applies meanwhile.
-const AT_ONCE: usize = 1024;
-
 impl Held {
     /// The first state of a shard whose log starts after `index`, with the
     /// members `members`, reached at `peers`.
@@ -118,15 +114,17 @@ impl Held {
             founding: Some((Base::new(last, Some((index, members))), Birth::Founded)),
             gates: Gates::new(),
             pledge: Pledge::new(),
+            footprint: Footprint::NONE,
         }
     }
 
     /// As the first state of a shard that a split made of `parent`, whose
-    /// leaders may answer as `pledge` says.
-    fn split_off(self, parent: ShardId, pledge: Pledge) -> Self {
+    /// leaders may answer as `pledge` says, and whose footprint is `footprint`.
+    fn split_off(self, parent: ShardId, pledge: Pledge, footprint: Footprint) -> Self {
         Self {
             founding: self.founding.map(|(base, _)| (base, Birth::Split(parent))),
             pledge,
+            footprint,
             ..self
         }
     }
@@ -170,6 +168,7 @@ impl Meta for Held {
         }
         self.gates.put(out);
         self.pledge.put(out);
+        out.extend_from_slice(&self.footprint.get().to_le_bytes());
     }
 
     fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
@@ -198,6 +197,7 @@ impl Meta for Held {
             founding,
             gates: Gates::read(reader)?,
             pledge: Pledge::read(reader)?,
+            footprint: Footprint::new(reader.read()?),
         })
     }
 }
@@ -223,11 +223,13 @@ struct Inner {
     /// taken and stored outside the state's lock, so this has its own.
     snapshots: Arc<Mutex<Stored>>,
     /// The keys it changed, while something follows them.
-    feeds: Feeds,
+    followers: Followers,
     /// What it watches for the nodes that keep answers up to date.
     watches: Arc<Watches>,
     /// What each version changed, while its space has that kept.
     recorder: Mutex<Recorder>,
+    /// What the entry being applied did so far.
+    steps: Steps,
     /// What the last command published.
     announcing: Announcing,
     /// The term of the entries from the next one it applies on, if it has
@@ -465,9 +467,10 @@ impl ShardMachine {
             home,
             nursery,
             snapshots,
-            feeds: Feeds::default(),
+            followers: Followers::default(),
             watches: Arc::default(),
             recorder,
+            steps: Steps::default(),
             announcing: Announcing::through(Heralds::default()),
             entering: None,
             lies,
@@ -504,6 +507,25 @@ impl ShardMachine {
         self.0.try_write().is_some()
     }
 
+    /// Has this replica alone hold what `wrote` does and nothing else, which
+    /// no entry says: what a fault of its computer may do.
+    pub(crate) fn errs(&self, wrote: oleaph_storage::WriteBatch) -> Result<()> {
+        let mut inner = self.0.write();
+        let before = inner.state.kv().version();
+        let now = (before, inner.state.kv().now());
+        let start = (Held::default(), empty(inner.state.shard().id()));
+        let keys = AnyMedium::default();
+        let (_, state, _) =
+            ShardStateOn::open(keys, start, Held::read, checkpointed).map_err(Error::from)?;
+        inner.state = state;
+        inner.begin();
+        let _done = inner.noted(now, Command::Kv(wrote), (None, Version::ZERO))?;
+        let applied = inner.held.applied;
+        inner.end(applied);
+        drop(inner);
+        Ok(())
+    }
+
     /// Runs `follow` against the state as this replica has applied it,
     /// with the keys of `following` it changed since who follows those last
     /// did (see [`Followed`]). The state does not change while `follow` runs.
@@ -513,10 +535,10 @@ impl ShardMachine {
         follow: impl FnOnce(&ShardStateOn<AnyMedium>, Followed) -> R,
     ) -> R {
         let mut inner = self.0.write();
-        let Inner { state, feeds, .. } = &mut *inner;
-        let followed = feeds
-            .of(following)
-            .take(|handed| keys_in(state, handed, following).ok());
+        let Inner {
+            state, followers, ..
+        } = &mut *inner;
+        let followed = followers.take(following, state);
         let took = follow(state, followed);
         drop(inner);
         took
@@ -539,16 +561,10 @@ impl ShardMachine {
         })
     }
 
-    /// Some of the keys of [`Following::Words`] in `span` that the state has as
-    /// this replica applied it.
-    pub(crate) fn words_in(&self, span: &Span) -> Result<Looked> {
-        words_in(&self.0.read().state, span, AT_ONCE)
-    }
-
     /// Stops keeping the keys of `following` it changes, until something
     /// follows them again.
     pub(crate) fn unfollow(&self, following: Following) {
-        self.0.write().feeds.of(following).stop();
+        self.0.write().followers.stop(following);
     }
 
     /// Runs `read` against the state as this replica has applied it, and
@@ -772,55 +788,6 @@ impl ShardMachine {
     }
 }
 
-/// The keys of `following` in `spans` with a value in `state`, whether or not
-/// its shard holds them.
-fn keys_in(
-    state: &ShardStateOn<AnyMedium>,
-    spans: &Spans,
-    following: Following,
-) -> Result<Vec<Vec<u8>>> {
-    let mut keys = Vec::new();
-    for span in spans.iter() {
-        match following {
-            Following::Words => keys.extend(words_in(state, &span, usize::MAX)?.keys),
-            Following::Keys => {
-                let (start, end) = (Bound::Included(span.start()), span.end().bound());
-                for entry in state.kv().range(start, end) {
-                    keys.push(entry.map_err(Error::Medium)?.0.into_owned());
-                }
-            }
-        }
-    }
-    Ok(keys)
-}
-
-/// The keys of [`Following::Words`] in `span` with a value in `state`, as far
-/// as it gets with a look at `most` partitions and as many keys.
-fn words_in(state: &ShardStateOn<AnyMedium>, span: &Span, most: usize) -> Result<Looked> {
-    let toward = |key: &[u8]| group::toward_words(key).filter(|from| span.end().is_after(from));
-    let mut keys = Vec::new();
-    let mut next = toward(span.start());
-    for _ in 0..most {
-        let Some(from) = next.take() else { break };
-        let range = state.kv().range(Bound::Included(&from), span.end().bound());
-        for entry in range {
-            let key = entry.map_err(Error::Medium)?.0.into_owned();
-            if keys.len() >= most {
-                return Ok(Looked {
-                    keys,
-                    next: toward(&key),
-                });
-            }
-            if !group::tells_words(&key) {
-                next = toward(&key);
-                break;
-            }
-            keys.push(key);
-        }
-    }
-    Ok(Looked { keys, next })
-}
-
 /// Whether a checkpoint is as new as a stored image: always, as a
 /// replica that takes a checkpoint removes its stored image after, and
 /// one that keeps its keys in pages stores no image.
@@ -832,6 +799,7 @@ impl Inner {
     /// The next entry begins.
     fn begin(&mut self) {
         self.announcing.begin();
+        self.steps.begin();
         if let Some(term) = self.entering.take() {
             self.held.pledge.enter(term);
             self.held.term = term;
@@ -843,6 +811,7 @@ impl Inner {
     fn end(&mut self, index: Index) {
         self.held.applied = index;
         self.held.founding = None;
+        self.held.footprint = self.steps.after(self.held.footprint, index);
     }
 
     /// What a copy of the state as it is now is of.
@@ -904,12 +873,14 @@ impl Inner {
         let age = self.age();
         self.recorder.get_mut().ready(&self.state, age)?;
         let mut acts = Acts::of(&self.state);
-        let (feeds, announcing) = (&mut self.feeds, &mut self.announcing);
+        let (followers, announcing) = (&mut self.followers, &mut self.announcing);
+        let steps = &mut self.steps;
         let applied = self
             .state
             .apply_noting(version, moment, command, |noted| {
-                feeds.noted(noted);
+                followers.noted(noted);
                 announcing.noted(noted);
+                steps.noted(noted);
                 if let Some(acts) = &mut acts {
                     acts.note(noted);
                 }
@@ -930,7 +901,7 @@ impl Inner {
 
     /// Has whoever follows the changes start over: the state is replaced.
     fn lose(&mut self) {
-        self.feeds.lose();
+        self.followers.lose();
         self.watches.lose();
     }
 
@@ -961,8 +932,11 @@ impl Inner {
     ) -> Result<Applied> {
         // The follower's index holds keys the left half no longer does.
         self.lose();
-        let seed = Held::founding(index, members, self.held.peers.clone())
-            .split_off(self.state.shard().id(), self.held.pledge.parted(moment));
+        let seed = Held::founding(index, members, self.held.peers.clone()).split_off(
+            self.state.shard().id(),
+            self.held.pledge.parted(moment),
+            steps::split_off(self.held.footprint, index, split.right()),
+        );
         let layout = self.home.layout().clone();
         // A replica in pages forks them for the right half, copying no key.
         let paged = self.state.has_pages();
@@ -1126,6 +1100,10 @@ impl Machine for ShardMachine {
 
     fn applied(&self) -> Index {
         self.0.read().held.applied
+    }
+
+    fn footprint(&self) -> Footprint {
+        self.0.read().held.footprint
     }
 
     fn noted(&self) -> io::Result<Index> {

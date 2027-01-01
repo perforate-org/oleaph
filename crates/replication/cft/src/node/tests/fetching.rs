@@ -1,7 +1,7 @@
 //! A replica whose image another fetches.
 
 use super::*;
-use crate::image::Transfer;
+use crate::image::{Footprint, Transfer};
 use crate::log::Base;
 use crate::node::Clock;
 use crate::node::compaction::{Backlog, FETCHES};
@@ -37,6 +37,7 @@ fn a_replica_keeps_its_image_while_another_fetches_it() {
     let want = Transfer::Want {
         term: Term::new(4),
         at: crate::position::Position::new(Index::new(5), Term::new(4)),
+        footprint: Footprint::NONE,
         span: all(),
         holds: Vec::new(),
     };
@@ -118,6 +119,7 @@ fn give(driver: &mut Driver<Wire, Record>, base: &Base) {
     let want = Transfer::Want {
         term,
         at: base.last(),
+        footprint: Footprint::NONE,
         span: all(),
         holds: Vec::new(),
     };

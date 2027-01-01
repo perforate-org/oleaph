@@ -6,11 +6,11 @@ use std::io;
 use oleaph_consensus::NodeId;
 use proptest::prelude::*;
 
-use super::assembly::{ASK_AGAIN, SPAN_AGAIN};
+use super::assembly::{ASK_AGAIN, Assembled, Assembly, Offered, SPAN_AGAIN};
 use super::held::LOT;
+use super::sources::Sources;
 use super::{
-    Assembled, Assembly, CHUNKS, Chunk, Hash, Held, Image, Mark, Next, Offered, Rest, Sources,
-    Span, Stage, Transfer, hash,
+    CHUNKS, Chunk, Footprint, Hash, Held, Image, Mark, Next, Rest, Span, Stage, Transfer, hash,
 };
 use crate::log::Base;
 use crate::position::{Index, Position, Term, Time};
@@ -68,6 +68,10 @@ fn mark(key: u8) -> Mark {
 }
 
 impl Image for Keys {
+    fn footprint(&self) -> Footprint {
+        Footprint::NONE
+    }
+
     fn size(&self) -> u64 {
         u64::try_from(self.pairs.len().saturating_mul(2)).unwrap()
     }
@@ -132,7 +136,12 @@ fn offer<I: Image>(held: &Held<I>) -> Offered {
     else {
         panic!("an offer")
     };
-    Offered::new((term, base), 0, parts, Sources::new(LEADER, []))
+    Offered::new(
+        (term, base, Footprint::NONE),
+        0,
+        parts,
+        Sources::new(LEADER, []),
+    )
 }
 
 fn asks<S>(assembled: Assembled<S>) -> Vec<Transfer> {
@@ -289,6 +298,7 @@ fn the_first_chunk_comes_alone_and_then_every_span_at_once() {
             Transfer::Offer { .. }
             | Transfer::Chunk { .. }
             | Transfer::Take { .. }
+            | Transfer::Free { .. }
             | Transfer::Lacks { .. } => panic!("a want"),
         })
         .collect();
@@ -456,7 +466,7 @@ fn what_a_member_lacks_of_this_image_is_asked_of_another() {
     };
     let at = base.last();
     let sources = Sources::new(LEADER, [other]);
-    let offered = Offered::new((term, base), 0, parts, sources);
+    let offered = Offered::new((term, base, Footprint::NONE), 0, parts, sources);
     let begun = assembly.offered(offered, none, || Ok(Keys::new([], &[])), NOW);
     let head = answer(&leader, asks(begun.unwrap()).remove(0)).remove(0);
     let Assembled::Asks(spans) = hand(&mut assembly, head, none, NOW) else {
@@ -624,7 +634,12 @@ fn an_image_goes_on_from_the_next_leader() {
         let Transfer::Offer { base, parts, .. } = leader.offer(term).unwrap() else {
             panic!("an offer")
         };
-        Offered::new((term, base), 0, parts, Sources::new(node, []))
+        Offered::new(
+            (term, base, Footprint::NONE),
+            0,
+            parts,
+            Sources::new(node, []),
+        )
     };
     let first = assembly.offered(by(LEADER, Term::new(1)), none, || Ok(Keys::default()), NOW);
     assert_eq!(asks(first.unwrap()).len(), 1);
@@ -639,11 +654,50 @@ fn an_image_goes_on_from_the_next_leader() {
     assert_eq!((*of, *term), (next, Term::new(2)));
 }
 
+/// What came of the image of a leader whose machine went wrong is not taken for
+/// that of the next leader, at the same place.
+#[test]
+fn an_image_of_another_footprint_is_taken_anew() {
+    let leader = held(9, Keys::new(some(0..10, 1), &[]));
+    let none = None::<&Held<Keys>>;
+    let mut assembly = Assembly::default();
+    let by = |footprint| {
+        let Transfer::Offer { base, parts, .. } = leader.offer(Term::new(1)).unwrap() else {
+            panic!("an offer")
+        };
+        let sources = Sources::new(LEADER, []);
+        Offered::new((Term::new(1), base, footprint), 0, parts, sources)
+    };
+    let wrong = by(Footprint::new(7));
+    let begun = assembly.offered(wrong, none, || Ok(Keys::default()), NOW);
+    let head = answer(&leader, asks(begun.unwrap()).remove(0)).remove(0);
+    drop(hand(&mut assembly, head, None, NOW));
+    let right = by(Footprint::new(8));
+    let mut stages = 0;
+    let stage = || {
+        stages += 1;
+        Ok(Keys::default())
+    };
+    let anew = asks(assembly.offered(right, none, stage, NOW).unwrap());
+    let [
+        Transfer::Want {
+            footprint, span, ..
+        },
+    ] = anew.as_slice()
+    else {
+        panic!("one: {anew:?}")
+    };
+    assert_eq!(*footprint, Footprint::new(8));
+    assert_eq!(*span, Span::new(Mark::START, None), "from its start");
+    assert_eq!(stages, 1);
+}
+
 /// Asks for all of the image of `base(1)`.
 fn want(holds: Vec<[u8; 32]>) -> Transfer {
     Transfer::Want {
         term: Term::new(1),
         at: base(1).last(),
+        footprint: Footprint::NONE,
         span: Span::new(Mark::START, None),
         holds,
     }
@@ -677,6 +731,7 @@ fn rest(chunk: &Transfer) -> Option<Rest> {
         | Transfer::Offer { .. }
         | Transfer::Want { .. }
         | Transfer::Take { .. }
+        | Transfer::Free { .. }
         | Transfer::Lacks { .. } => None,
     }
 }
@@ -694,6 +749,7 @@ fn transfers_go_over_the_wire_and_back() {
     let wants = [None, Some(mark(9))].map(|until| Transfer::Want {
         term,
         at,
+        footprint: Footprint::NONE,
         span: Span::new(mark(4), until),
         holds: vec![[1; 32], [2; 32]],
     });
@@ -708,7 +764,11 @@ fn transfers_go_over_the_wire_and_back() {
         term,
         at: at.index(),
     };
-    let said = [offer, take, Transfer::Lacks { at }];
+    let free = Transfer::Free {
+        term,
+        at: at.index(),
+    };
+    let said = [offer, take, free, Transfer::Lacks { at }];
     for transfer in wants.into_iter().chain(chunks).chain(said) {
         let mut out = Vec::new();
         transfer.encode(&mut out).unwrap();
@@ -818,7 +878,7 @@ impl World {
                     })
                 };
                 let sources = Sources::new(node, [2, 3].map(NodeId::new));
-                let offered = Offered::new((term, base), 0, parts, sources);
+                let offered = Offered::new((term, base, Footprint::NONE), 0, parts, sources);
                 self.assembly.offered(offered, own, stage, self.now)
             }
             Transfer::Want {
@@ -834,7 +894,7 @@ impl World {
                 .assembly
                 .chunk((node, at), (&after, &next), own, self.now),
             Transfer::Lacks { at } => self.assembly.lacks(node, at, own, self.now),
-            Transfer::Take { .. } => return None,
+            Transfer::Take { .. } | Transfer::Free { .. } => return None,
         };
         match assembled.unwrap() {
             Assembled::Asks(asks) => {

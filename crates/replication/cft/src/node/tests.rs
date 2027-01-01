@@ -15,17 +15,17 @@ use super::compaction::Backlog;
 use super::compaction::Plan;
 use super::disk::{self, Disk, Restart};
 use super::imager::{Busy, Imager};
-use super::images::Images;
+use super::likeness::Comparing;
 use super::status::Status;
 use super::{
-    Compaction, Driver, Fence, Handle, Link, Machine, Mail, Node, Outcome, Reads, Start, Stopped,
-    Ticket, Waiting, Wall,
+    Compaction, Driver, Fence, Handle, Likeness, Link, Machine, Mail, Node, Outcome, Reads, Start,
+    Stopped, Ticket, Waiting, Wall,
 };
 use crate::core::{
     ChangeError, Config, Core, Event, Flow, FoundError, HandError, NotLeader, Patience, Recall,
     Time, Until, Write, WriteId,
 };
-use crate::image::{Chunk, Held, Mark, Next, Ready, Rest, Span, Transfer};
+use crate::image::{Chunk, Footprint, Held, Images, Mark, Next, Ready, Rest, Span, Transfer};
 use crate::journal::{Journal, Left};
 use crate::log::{Entry, Fast, FastId, Payload};
 use crate::members::{Edit, Members};
@@ -215,6 +215,17 @@ impl Machine for Record {
 
     fn applied(&self) -> Index {
         Index::new(self.at.load(Ordering::SeqCst))
+    }
+
+    /// Of the bytes of every command, each times a power for its place.
+    fn footprint(&self) -> Footprint {
+        let applied = self.applied.lock().unwrap().clone();
+        let digits = applied.iter().flat_map(|(_, command)| command);
+        Footprint::new(digits.fold(1, |before, byte| {
+            before
+                .wrapping_mul(1_000_003)
+                .wrapping_add(u128::from(*byte))
+        }))
     }
 
     fn noted(&self) -> io::Result<Index> {
@@ -833,6 +844,10 @@ impl Machine for Fragile {
         Index::ZERO
     }
 
+    fn footprint(&self) -> Footprint {
+        Footprint::NONE
+    }
+
     fn noted(&self) -> io::Result<Index> {
         Ok(Index::ZERO)
     }
@@ -897,8 +912,8 @@ fn a_machine_that_cannot_apply_an_entry_stops_the_replica_before_it() {
 #[test]
 fn a_replica_whose_machine_panicked_under_another_thread_says_so_when_stopped() {
     // A replica that learns of a commit from a message applies it on the
-    // network's thread, which panics with it: only the replica itself can
-    // tell that it broke.
+    // network's thread, which goes on: only the replica itself can tell
+    // that it broke.
     let handles = Handles::default();
     let post = network(Arc::clone(&handles));
     let dir = tempfile::tempdir().unwrap();
@@ -1064,6 +1079,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         imaging: None,
         trail: None,
         retained: (Index::ZERO, Index::ZERO),
+        comparing: Comparing::from(Index::ZERO, Footprint::NONE),
     }
 }
 
@@ -1078,8 +1094,8 @@ fn bare_driver() -> Driver<Wire, Record> {
 #[test]
 fn whoever_saw_a_replica_stand_otherwise_hears_how_it_stands() {
     let mut driver = bare_driver();
-    let now = Status::of(&driver.core, driver.applied);
-    let earlier = Status::of(&driver.core, Index::new(9));
+    let now = driver.status();
+    let earlier = Status::of(&driver.core, Index::new(9), &driver.comparing);
     let [stale, current] = [earlier, now.clone()].map(|seen| {
         let (answer, ticket) = channel(&asleep());
         driver.watching.push((seen, answer));
@@ -1415,7 +1431,8 @@ fn caught_up(cluster: &Cluster, id: NodeId, count: usize) -> Vec<Vec<u8>> {
 
 #[test]
 fn a_replica_behind_the_leaders_snapshot_catches_up_from_its_image() {
-    let mut cluster = Cluster::compacting(Compaction::every(4));
+    // The leader soon has too long a log to wait for the one that is away.
+    let mut cluster = Cluster::compacting(Compaction::every(4).within(16));
     let mut commands = vec![b"first".to_vec()];
     let _first = cluster.commit(&commands[0]);
     let back = after(cluster.leader());
@@ -1511,9 +1528,13 @@ fn mail_goes_over_the_wire_and_back() {
         Mail::Image(Transfer::Want {
             term: Term::new(2),
             at: base.last(),
+            footprint: Footprint::NONE,
             span: all(),
             holds: Vec::new(),
         }),
+        Mail::Likeness(Likeness::Asks(Index::new(7))),
+        Mail::Likeness(Likeness::Tells(Index::new(7), Footprint::new(1 << 100))),
+        Mail::Likeness(Likeness::Astray(Index::new(8), Footprint::new(9))),
     ] {
         let mut out = Vec::new();
         mail.encode(&mut out).unwrap();
@@ -1578,7 +1599,7 @@ fn transfers(posts: &mpsc::Receiver<Post>) -> Vec<Transfer> {
         .try_iter()
         .filter_map(|(_, _, mail)| match mail {
             Mail::Image(transfer) => Some(transfer),
-            Mail::Core(_) => None,
+            Mail::Core(_) | Mail::Likeness(_) => None,
         })
         .collect()
 }
@@ -1646,6 +1667,11 @@ fn a_replica_takes_an_image_of_its_term_or_later_and_tells_its_proposals() {
     assert_eq!(driver.machine.restores.load(Ordering::SeqCst), 1);
     assert_eq!(driver.applied, Index::new(5));
     assert_eq!(driver.machine.applied.lock().unwrap().len(), 5);
+    let asks = (node(2), Likeness::Asks(Index::new(5)));
+    let told = driver.comparing.hears(asks, node(1));
+    let footprint = driver.machine.footprint();
+    let tells = Likeness::Tells(Index::new(5), footprint);
+    assert_eq!(told.unwrap(), [(node(2), tells)], "alike from then on");
     assert_eq!(
         ticket.try_take(),
         Some(Outcome::Unknown),
@@ -1682,18 +1708,26 @@ fn a_replica_sends_chunks_only_of_its_image_in_its_term() {
     let (mut driver, posts) = wired(4);
     hold_leaders_image(&mut driver);
     let at = crate::position::Position::new(Index::new(5), Term::new(4));
+    let (like, unlike) = (Footprint::NONE, Footprint::new(1));
     let elsewhere = crate::position::Position::new(Index::new(6), Term::new(4));
-    let want = |term, image| Transfer::Want {
+    let want = |term, image, footprint| Transfer::Want {
         term: Term::new(term),
         at: image,
+        footprint,
         span: all(),
         holds: Vec::new(),
     };
-    driver.transfer(node(2), want(3, at)).unwrap();
-    driver.transfer(node(2), want(4, elsewhere)).unwrap();
-    let lacks = [at, elsewhere].map(|at| Transfer::Lacks { at });
-    assert_eq!(transfers(&posts), lacks, "another term, another image");
-    driver.transfer(node(2), want(4, at)).unwrap();
+    driver.transfer(node(2), want(3, at, like)).unwrap();
+    driver.transfer(node(2), want(4, elsewhere, like)).unwrap();
+    let other = want(4, at, unlike);
+    driver.transfer(node(2), other).unwrap();
+    let lacks = [at, elsewhere, at].map(|at| Transfer::Lacks { at });
+    assert_eq!(
+        transfers(&posts),
+        lacks,
+        "another term, another image, that of a state unlike its own"
+    );
+    driver.transfer(node(2), want(4, at, like)).unwrap();
     assert!(matches!(
         transfers(&posts).as_slice(),
         [Transfer::Chunk { .. }, ..]

@@ -42,6 +42,10 @@ target = "docs/cluster.md#what-happened-to-the-nodes"
 quote = "Each is told once, and once more when it is over."
 
 [[spec]]
+target = "docs/cluster.md#what-happened-to-the-nodes"
+quote = "a `cft` shard no majority of whose replicas holds the same"
+
+[[spec]]
 target = "docs/cluster.md#add-and-remove-nodes"
 quote = "`cannot vote yet` until the node has caught up."
 
@@ -64,6 +68,10 @@ quote = "The replicas on it stop, and the others go on."
 [[spec]]
 target = "docs/cluster.md#when-a-node-or-a-disk-fails"
 quote = "The node tries them again after a second, then less and less often, up to every 30 seconds."
+
+[[spec]]
+target = "docs/cluster.md#when-a-node-or-a-disk-fails"
+quote = "One that came to something else than most of the others stops, and takes what it lacks from them"
 
 [[spec]]
 target = "docs/cluster.md#what-a-failure-costs"
@@ -91,7 +99,7 @@ quote = "no write that `sync` or `fast` answered is lost as long as the disks of
 
 [[spec]]
 target = "docs/cluster.md#when-a-disk-loses-data"
-quote = "A state that did not read is kept in `shards/<n>/damaged` until the replica is whole."
+quote = "A state that did not read, or that was not the others', is kept in `shards/<n>/damaged` until the replica is whole."
 
 [[spec]]
 target = "docs/cluster.md#when-a-disk-loses-data"

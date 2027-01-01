@@ -251,7 +251,7 @@ proptest! {
         let ticks = (1..).step_by(84).zip(&heights);
         let ticks = ticks.map(|(nonce, asks)| tick(nonce, asks.iter().map(command).collect()));
         for ran in rehearsed(&beside, &ticks.collect::<Vec<_>>()) {
-            prop_assert!(ran.adopted_by(&mut beside).is_some());
+            prop_assert!(ran.adopted_by(&mut beside).unwrap().is_some());
         }
         beside.name().unwrap();
         prop_assert_eq!(beside.attested(), one.attested());

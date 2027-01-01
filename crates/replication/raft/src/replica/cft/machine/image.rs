@@ -4,7 +4,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use oleaph_cft::{Chunk, Image, Index, Span, Stage};
+use oleaph_cft::{Chunk, Footprint, Image, Index, Span, Stage};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_shard::{Mark, ShardState};
 use oleaph_storage::Sure as _;
@@ -25,6 +25,7 @@ const IN_MEMORY: u64 = 64 << 20;
 #[derive(Debug)]
 pub(crate) struct ShardImage {
     meta: Vec<u8>,
+    footprint: Footprint,
     pieces: Pieces,
     size: u64,
 }
@@ -34,7 +35,12 @@ impl ShardImage {
         let mut meta = Vec::new();
         held.put(&mut meta);
         let size = pieces.size()?;
-        Ok(Self { meta, pieces, size })
+        Ok(Self {
+            meta,
+            footprint: held.footprint,
+            pieces,
+            size,
+        })
     }
 }
 
@@ -51,6 +57,10 @@ fn placed(mark: &oleaph_cft::Mark) -> io::Result<Mark> {
 }
 
 impl Image for ShardImage {
+    fn footprint(&self) -> Footprint {
+        self.footprint
+    }
+
     fn size(&self) -> u64 {
         self.size
     }

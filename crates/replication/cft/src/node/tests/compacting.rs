@@ -231,4 +231,10 @@ fn a_replica_that_comes_back_gets_the_log_from_the_leaders_shelf() {
 fn the_log_past_an_image_has_as_much_room_as_it_may_be_long() {
     assert_eq!(Compaction::every(1).within(5).room(), 5);
     assert_eq!(Compaction::every(1).room(), u64::MAX);
+    // Those that an image is taken of, and as many that come meanwhile.
+    let state = Compaction::with_state(1, 3);
+    assert_eq!(state.enough(2).room(), 6);
+    assert_eq!(state.enough(4).room(), 8);
+    assert_eq!(state.enough(2).within(5).room(), 5);
+    assert_eq!(state.within(50).room(), 50, "it waits for more entries");
 }

@@ -2,6 +2,7 @@
 
 use std::io;
 
+use super::footprint::Footprint;
 use super::{Chunk, Image, Mark, Span, Stage};
 
 /// Chunks in memory, as a small machine might keep its image, each marked by
@@ -10,6 +11,10 @@ impl Image for Vec<Vec<u8>> {
     fn size(&self) -> u64 {
         let sizes = self.iter().map(Vec::len);
         u64::try_from(sizes.fold(0, usize::saturating_add)).unwrap_or(u64::MAX)
+    }
+
+    fn footprint(&self) -> Footprint {
+        Footprint::NONE
     }
 
     fn first(&self, span: &Span) -> io::Result<Option<Chunk>> {

@@ -1,6 +1,9 @@
 //! When a replica compacts its log.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
+
+use oleaph_consensus::NodeId;
 
 use crate::core::Time;
 use crate::position::Index;
@@ -113,6 +116,11 @@ impl Backlog {
         self.fetching(now) && self.compaction.put_off((self.since.logged, size))
     }
 
+    /// Whether the commands since its last image take as much as they may.
+    pub(super) const fn full(&self) -> bool {
+        self.compaction.fills(self.since.logged)
+    }
+
     /// Whether `applied` is far enough past `base`, whose image took `size`
     /// bytes, for the next.
     pub(super) const fn due(&self, base: Index, applied: Index, size: u64) -> bool {
@@ -127,12 +135,21 @@ impl Backlog {
 /// says so at once, unless it is far ahead.
 pub(super) const LEADS: u64 = 250;
 
+/// How long a leader waits for those that take their last image yet before it
+/// says where the next ends, in milliseconds: one that is still at it would not
+/// take that, and a replica that lacks it would have it from fewer.
+pub(super) const FOLLOWS: u64 = 10_000;
+
 /// Where a replica takes its next image, as its leader has it.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Plan {
     at: Option<Index>,
-    /// Since when it waits for the leader to say so.
+    /// Since when it waits to take it: for the leader to say so, or, as the
+    /// leader, for the others.
     since: Option<Time>,
+    /// As the leader, where it had the others take the last one, and those that
+    /// did not say yet that they are done with it.
+    taking: (Index, BTreeSet<NodeId>),
 }
 
 impl Plan {
@@ -141,6 +158,28 @@ impl Plan {
     pub(super) const fn agreed(&mut self, at: Index) {
         self.at = Some(at);
         self.since = None;
+    }
+
+    /// As the leader, it told the others so, of whom `taking` are to say when
+    /// they are done.
+    pub(super) fn told(&mut self, at: Index, taking: BTreeSet<NodeId>) {
+        self.agreed(at);
+        self.taking = (at, taking);
+    }
+
+    /// `node`, which applied the log up to `at`, takes no image any more.
+    pub(super) fn free(&mut self, node: NodeId, at: Index) {
+        let (told, taking) = &mut self.taking;
+        if at >= *told {
+            let _was = taking.remove(&node);
+        }
+    }
+
+    /// Whether those `abreast` of it are done with the last image that it, as
+    /// the leader, had them take, or had `FOLLOWS` at `now` since it has enough
+    /// applied for the next.
+    pub(super) fn all_follow(&mut self, abreast: &BTreeSet<NodeId>, now: Time) -> bool {
+        self.taking.1.is_disjoint(abreast) || self.waited(now, FOLLOWS)
     }
 
     /// Whether it is past `applied` in a log that ends at `last`.
@@ -157,8 +196,14 @@ impl Plan {
     /// The replica has enough applied at `now` for its next image: whether it
     /// waited long enough to take it where it is.
     pub(super) fn ripe(&mut self, now: Time) -> bool {
+        self.waited(now, LEADS)
+    }
+
+    /// Whether at `now` it waited as long as `most`, from the first time it
+    /// was asked.
+    fn waited(&mut self, now: Time, most: u64) -> bool {
         let since = *self.since.get_or_insert(now);
-        now >= since.after(LEADS)
+        now >= since.after(most)
     }
 
     /// It takes an image.
@@ -264,12 +309,24 @@ impl Compaction {
         Self::every(u64::MAX)
     }
 
-    /// The most bytes the commands it keeps past an image take. A replica that
-    /// is to catch up takes no more of them until the next.
-    pub(super) const fn room(self) -> u64 {
+    /// The most bytes of commands past an image that a replica that is to
+    /// catch up has in memory: it takes no more until the next. They are those
+    /// that call for an image whatever it has of entries, and as many that come
+    /// while it is taken. Each takes its bytes several times until then: in the
+    /// log, in the state and in the pages on their way to the disk.
+    pub(super) fn room(self) -> u64 {
+        let limit = self.limit.unwrap_or(u64::MAX);
+        match (self.growth, self.enough) {
+            (Growth::State { most }, Some(enough)) => limit.min(most.max(enough).saturating_mul(2)),
+            (Growth::Entries, _) | (Growth::State { .. }, None) => limit,
+        }
+    }
+
+    /// Whether commands of `logged` bytes come to the limit.
+    const fn fills(self, logged: u64) -> bool {
         match self.limit {
-            Some(limit) => limit,
-            None => u64::MAX,
+            Some(limit) => logged >= limit,
+            None => false,
         }
     }
 
@@ -280,10 +337,7 @@ impl Compaction {
     /// replica that is to catch up at all has fetched it, or come to the
     /// limit.
     pub(super) const fn put_off(self, (logged, imaged): (u64, u64)) -> bool {
-        match self.limit {
-            Some(limit) if logged >= limit => false,
-            Some(_) | None => logged < imaged,
-        }
+        !self.fills(logged) && logged < imaged
     }
 
     /// Whether the commands applied since the last image, which took `imaged`
@@ -303,9 +357,7 @@ impl Compaction {
         applied: Index,
         (logged, imaged): (u64, u64),
     ) -> bool {
-        if let Some(limit) = self.limit
-            && logged >= limit
-        {
+        if self.fills(logged) {
             return true;
         }
         let few = applied.get().saturating_sub(base.get()) < self.entries;

@@ -368,7 +368,7 @@ exclude_re = [
     "replace < with <= in Round<'_>::shard",
     # A record that ends before the moment asked for ends so from whichever
     # of its states it is played: trying the ones before only takes longer.
-    "replace match guard !matches!\\(error, Unfounded::Short\\(_\\)\\) with true in Chronicle::rewind",
+    "replace match guard !matches!\\(error, Unfounded::Short\\(_\\)\\) with true in Chronicle::played",
     # A round that is told of more heights to record when there are none asks
     # for them forever: a timeout, not a failure.
     "delete ! in Line::record",
@@ -378,7 +378,7 @@ exclude_re = [
     "replace Trail::drop_first -> bool with true",
     # A page that ends at the height a replay starts from holds none after
     # it, and the replay passes over those it has.
-    "replace > with >= in Chronicle::play",
+    "replace > with >= in Chronicle::(play|recollect)",
     # The thread that answers a daemon's program ends as the sender in its
     # handle drops; joining it only waits for that.
     "replace <impl Drop for Serving>::drop with ",
@@ -388,9 +388,9 @@ exclude_re = [
     "replace <impl Shards for Cluster>::located -> Option<Shard> with None",
     # A rewind to a moment past the record's end that tries every older state
     # as well comes to the same answer, later.
-    "replace match guard !matches!\\(error, Unfounded::Short\\(_\\)\\) with true in Chronicle::rewind",
+    "replace match guard !matches!\\(error, Unfounded::Short\\(_\\)\\) with true in Chronicle::played",
     # Heights up to the one a state is at change nothing played on it.
-    "replace > with >= in Chronicle::play",
+    "replace > with >= in Chronicle::(play|recollect)",
     # A record that asks its replica for the same heights again never ends:
     # a timeout, not a failure.
     "delete ! in Line::record",

@@ -330,7 +330,7 @@ fn what_the_shelf_took_leaves_memory_and_what_is_read_next_comes_back() {
     assert!(put.iter().all(|(job, _)| *job == 'p'));
     for (_, name) in &put {
         assert!(matches!(arrears.after(Index::ZERO), Some(Kept::Here(_))));
-        arrears.stowed(*name);
+        arrears.stowed(*name, Ok(()));
     }
     assert_eq!(
         jobs(&arrears.settle(Some(Index::ZERO), &[], flow)),
@@ -365,7 +365,7 @@ fn a_stretch_that_comes_back_other_than_it_went_is_lost_with_all_before_it() {
         let (mut arrears, stows) = unread(4, flow);
         let names: Vec<Lot> = jobs(&stows).into_iter().map(|(_, name)| name).collect();
         for name in &names {
-            arrears.stowed(*name);
+            arrears.stowed(*name, Ok(()));
         }
         drop(arrears.settle(Some(Index::ZERO), &[], flow));
         let _gets = arrears.settle(Some(Index::ZERO), &[Index::new(1)], flow);
@@ -405,7 +405,7 @@ fn what_no_shelf_takes_stays_in_memory_as_far_as_it_may() {
     let flow = Flow::USUAL.shelving(100, 200);
     let (mut arrears, stows) = unread(4, flow);
     for (_, name) in jobs(&stows) {
-        arrears.refused(name);
+        arrears.stowed(name, Err(Unshelved));
     }
     assert_eq!(
         jobs(&arrears.settle(Some(Index::ZERO), &[], flow)),
@@ -435,7 +435,7 @@ fn more_than_may_stay_goes_to_the_shelf_if_that_keeps_up() {
     let mut slow = unread(4, flow).0;
     // As much as may stay is on its way yet, and no more.
     for (_, name) in jobs(&stows).into_iter().take(2) {
-        arrears.stowed(name);
+        arrears.stowed(name, Ok(()));
     }
     for either in [&mut arrears, &mut slow] {
         either.take(base(4), vec![write(100)], Some(Index::ZERO), flow);

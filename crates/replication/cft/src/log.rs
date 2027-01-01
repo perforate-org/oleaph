@@ -306,6 +306,8 @@ pub(crate) struct Log {
     snapshotted: Index,
     /// How much of it every member's disk is known to hold.
     everywhere: Index,
+    /// The bytes of commands past its snapshot that it let go of.
+    shed: u64,
     start: Position,
     change: Option<(Index, Members)>,
     entries: Vec<Entry>,
@@ -437,6 +439,7 @@ impl Log {
         Self {
             snapshotted: start.index(),
             everywhere: Index::ZERO,
+            shed: 0,
             start,
             change,
             tally: Tally::of(&entries),
@@ -450,9 +453,11 @@ impl Log {
         self.tally.drops(id)
     }
 
-    /// How many bytes the commands of its entries in memory take.
-    pub(crate) const fn carries(&self) -> u64 {
-        self.tally.carried
+    /// How many bytes the commands past its snapshot take, with those it
+    /// [let go](Self::shed) of: what its machine made of them is in memory
+    /// until the next.
+    pub(crate) const fn grew(&self) -> u64 {
+        self.shed.saturating_add(self.tally.carried)
     }
 
     /// The base of a snapshot that ends where it starts.
@@ -731,6 +736,7 @@ impl Log {
         }
         let gone = self.start_after(upto)?;
         self.snapshotted = upto;
+        self.shed = 0;
         Some(gone)
     }
 
@@ -769,6 +775,7 @@ impl Log {
             return Vec::new();
         }
         let gone = self.start_after(upto).unwrap_or_default();
+        self.shed = self.shed.saturating_add(carried(&gone));
         if !gone.is_empty() {
             self.entries.shrink_to(left.saturating_mul(2));
         }
@@ -1071,6 +1078,7 @@ mod tests {
         drop(held.shed(Index::new(5), one));
         assert_eq!(held.tail(), [entry(1, 5)], "nor than every disk holds");
         assert_eq!(held.start(), Index::new(4));
+        assert_eq!(held.grew(), 5, "its machine has what went");
         assert_eq!(held.snapshotted(), Index::ZERO, "which is no snapshot");
         assert_eq!(held.compact(Index::new(3)), None, "a gap would follow");
         assert_eq!(held.compact(Index::new(6)), None, "past the end");
@@ -1080,6 +1088,7 @@ mod tests {
         assert_eq!(base.last(), Position::new(Index::new(4), Term::new(1)));
         assert_eq!(tail, [entry(1, 5)]);
         assert_eq!(held.snapshotted(), Index::new(4));
+        assert_eq!(held.grew(), 1);
         assert_eq!(held.compact(Index::new(4)), None, "it has one there");
     }
 

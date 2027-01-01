@@ -36,6 +36,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::Bound;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -48,10 +49,10 @@ use oleaph_consensus::NodeId;
 use oleaph_wal::Protection;
 
 use crate::core::{
-    ChangeError, CompactError, Config, Core, Event, FoundError, HandError, NotLeader, Proposed,
-    Request, Snapshot, Sprout, Step, Time, Until, Witnessed, Witnesses, Write, WriteId,
+    ChangeError, CompactError, Config, Core, Event, HandError, Proposed, Request, Snapshot, Sprout,
+    Standing, Step, Time, Until, Witnessed, Write, WriteId,
 };
-use crate::image::{Imaged, Transfer};
+use crate::image::{Heard, Here, Imaged, Images, Transfer};
 use crate::journal::{Journal, JournalError, Record, Recovered};
 use crate::log::{Base, Fast, Payload, Testimony};
 use crate::members::{Edit, Members};
@@ -59,13 +60,16 @@ use crate::message::Message;
 use crate::position::{Index, Position, Term};
 
 use self::answer::{Answer, Lookout};
-pub use self::answer::{Ticket, Waiting};
-pub use self::clock::{Clock, Wall};
+pub use self::answer::{Outcome, Stopped, Ticket, Waiting};
+use self::clock::Paced;
+pub use self::clock::{Clock, Pace, Wall};
 pub use self::compaction::Compaction;
 use self::compaction::{Backlog, Plan};
+pub use self::disk::Syncs;
 use self::disk::{Disk, Paces, Restart, Told};
 use self::imager::{Busy, Handed, Imager};
-use self::images::{Heard, Here, Images};
+use self::likeness::Comparing;
+pub use self::likeness::Likeness;
 pub use self::machine::Machine;
 pub use self::mail::{Link, Mail};
 use self::reads::{Fence, Reads};
@@ -79,98 +83,13 @@ mod clock;
 mod compaction;
 mod disk;
 mod imager;
-mod images;
+mod likeness;
 mod machine;
 mod mail;
 mod reads;
 mod shelf;
 mod status;
 mod trail;
-
-/// What became of a proposed command or change of members, where a
-/// command's machine gives `O` for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Outcome<O = ()> {
-    /// The command committed at this index, and the machine applied it,
-    /// which gave this.
-    Applied(Index, O),
-    /// The founding entry or the change committed at this index.
-    Committed(Index),
-    /// Another leader's entry committed where it was: it will never
-    /// commit.
-    Lost,
-    /// This replica does not lead its term.
-    Refused(NotLeader),
-    /// The leader made no change of members.
-    Declined(ChangeError),
-    /// This replica founded no shard.
-    NotFounded(FoundError),
-    /// This replica stopped leading before it learned what became of it,
-    /// and may never learn it: it was left out of the members, or knew of
-    /// no leader for long. It may commit or not.
-    Unknown,
-    /// The leader appended the command at this place in its log, in its
-    /// term, in memory: see [`Handle::append`].
-    Appended(Position),
-    /// The leader's disk holds the write on the fast path at this place in
-    /// its log, in its term, and the write is done once enough of these
-    /// recorded it: see [`Handle::accept`].
-    Held(Position, Witnesses),
-    /// A read may go to the machine: when it was asked, this replica led
-    /// and no other leader could have committed anything, and its machine
-    /// has applied the log up to this index, which holds every write
-    /// committed before.
-    Readable(Index),
-}
-
-/// Why a replica stopped.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum Stopped {
-    /// Its journal failed: it cannot promise anything it has not synced.
-    #[error("the journal failed: {0}")]
-    Journal(#[from] JournalError),
-    /// The disk's thread ended before the replica did.
-    #[error("the disk's thread ended")]
-    DiskLost,
-    /// A thread panicked, maybe while it held the core.
-    #[error("a thread of the replica panicked")]
-    Panicked,
-    /// The machine failed to apply an entry, or to take, stage or restore
-    /// an image.
-    #[error("the machine failed: {0}")]
-    Machine(#[source] io::Error),
-    /// The machine holds less than the journal's snapshot, which dropped
-    /// the entries between.
-    #[error("the machine holds the log up to {machine}, short of the snapshot at {snapshot}")]
-    Behind {
-        /// Where the machine's state ends.
-        machine: Index,
-        /// Where the journal's snapshot ends.
-        snapshot: Index,
-    },
-    /// The members left it out, as their leader said, and it dropped its
-    /// log: its journal holds only what it must not forget. The driver of
-    /// its machine removes the machine's state, and opens the replica
-    /// again once mail comes for it.
-    #[error("the members left the replica out")]
-    Dropped,
-}
-
-/// How often a replica syncs its journal, and so what it counts as held.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum Syncs {
-    /// After each write, before it counts it: an entry a quorum holds is
-    /// on a quorum's disks ([`Keeping::Synced`](crate::Keeping::Synced)).
-    #[default]
-    EachWrite,
-    /// At most this long after a write: it counts its log in memory, and
-    /// an entry a quorum holds may be on no disk yet ([`Keeping::Loose`](crate::Keeping::Loose)).
-    /// A change of members or a [firm](Handle::firm) command it syncs at once.
-    Every(Duration),
-}
 
 /// Hands proposals and messages to a running replica whose machine
 /// gives `O` for a command. Cheap to clone.
@@ -428,6 +347,13 @@ impl<O> Handle<O> {
         self.0.dropped()
     }
 
+    /// Whether it stopped as most of the others came to another state
+    /// ([`Stopped::Astray`]).
+    #[must_use]
+    pub fn astray(&self) -> bool {
+        self.0.astray()
+    }
+
     /// What broke it, if it stopped by itself: neither a replica that was
     /// told to stop nor one that the members left out broke.
     #[must_use]
@@ -495,6 +421,7 @@ trait Inbox<O>: Send + Sync {
     fn lookout(&self) -> &Lookout;
     fn runs(&self) -> bool;
     fn dropped(&self) -> bool;
+    fn astray(&self) -> bool;
     fn broke(&self) -> Option<String>;
     /// Stops taking work and lets the disk's thread go.
     fn close(&self);
@@ -606,48 +533,6 @@ struct Threads {
     ring: Sender<()>,
 }
 
-/// Paces a replica that runs on no threads of its own.
-///
-/// Whoever holds it tells the replica the time and syncs its disk, as a
-/// simulation does with a clock and disks of its own. Every call does its
-/// work before it returns.
-#[derive(Clone)]
-pub struct Pace(Arc<dyn Paced>);
-
-impl std::fmt::Debug for Pace {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Pace")
-    }
-}
-
-impl Pace {
-    /// Tells the replica its clock's time. Returns how long to wait before
-    /// the next call, [`Config::pulse`] at most, or `None` once the replica
-    /// stopped.
-    #[must_use = "a replica told the time later than this may lead or stand late"]
-    pub fn tick(&self) -> Option<Duration> {
-        self.0.tick()
-    }
-
-    /// Syncs every write the replica queued, and tells its core.
-    pub fn sync(&self) {
-        self.0.sync();
-    }
-
-    /// Stops the replica as a crash would: what it did not sync is lost.
-    /// Its handle takes no more work.
-    pub fn crash(&self) {
-        self.0.crash();
-    }
-}
-
-/// What a [`Pace`] reaches, whatever the link and machine.
-trait Paced: Send + Sync {
-    fn tick(&self) -> Option<Duration>;
-    fn sync(&self);
-    fn crash(&self);
-}
-
 impl<O: Send + 'static> Node<O> {
     /// Starts the replica of `parts` from what its journal held and what
     /// its machine holds, on threads of its own: a ticker, one that syncs
@@ -718,7 +603,7 @@ impl<O: Send + 'static> Node<O> {
             (Disk::paced(journal), None)
         })?;
         let paced: Arc<dyn Paced> = Arc::<Shared<L, M>>::clone(&shared);
-        let pace = Pace(paced);
+        let pace = Pace::new(paced);
         Ok((
             Self {
                 handle: Handle(shared),
@@ -821,6 +706,15 @@ struct Shared<L, M: Machine> {
     failure: Mutex<Option<Stopped>>,
 }
 
+/// Does `task`, of which a panic only stops the replica: whichever thread
+/// comes first applies what others proposed too, one that serves a client or
+/// the network, say, which has more to do than this shard. Nothing looks at
+/// what the panic left half done: the core stays poisoned, and stopping only
+/// empties it.
+fn contained(task: impl FnOnce() -> Result<(), Stopped>) -> Result<(), Stopped> {
+    panic::catch_unwind(AssertUnwindSafe(task)).unwrap_or(Err(Stopped::Panicked))
+}
+
 /// `mutex`'s guard, or `None` once a thread panicked holding it.
 fn lock<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
     mutex.lock().ok()
@@ -876,6 +770,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
         }
         let noted = machine.noted().map_err(Stopped::Machine)?;
         let (disk, journal) = disk(journal);
+        let comparing = Comparing::from(applied, machine.footprint());
         let mut driver = Driver {
             core,
             link,
@@ -899,6 +794,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
             imaging: None,
             trail,
             retained: (Index::ZERO, Index::ZERO),
+            comparing,
         };
         driver.apply(noted.min(driver.core.last().index()))?;
         driver.core.resume(driver.applied);
@@ -943,55 +839,65 @@ impl<L: Link, M: Machine> Shared<L, M> {
     /// Does `task` with the core, waiting for it, then hands it what
     /// queued up.
     fn work(&self, task: impl FnOnce(&mut Driver<L, M>) -> Result<(), Stopped>) {
-        if self.stopped() {
-            return;
+        match contained(|| self.work_held(task)) {
+            Ok(()) => self.combine(),
+            Err(failure) => self.fail(failure),
         }
-        let Some(mut driver) = lock(&self.driver) else {
-            return self.fail(Stopped::Panicked);
-        };
+    }
+
+    fn work_held(
+        &self,
+        task: impl FnOnce(&mut Driver<L, M>) -> Result<(), Stopped>,
+    ) -> Result<(), Stopped> {
+        if self.stopped() {
+            return Ok(());
+        }
+        let mut driver = lock(&self.driver).ok_or(Stopped::Panicked)?;
         // It may have stopped while this thread waited for the core.
         if self.stopped() {
-            return;
+            return Ok(());
         }
         let done = task(&mut driver).and_then(|()| self.hand_over(&mut driver));
         driver.tell_leader();
         driver.tell_change();
-        driver.link.flush();
-        self.members
-            .update(|published| driver.core.members_unlike(published));
+        self.leave(&mut driver);
         drop(driver);
-        match done {
-            Ok(()) => self.combine(),
-            Err(failure) => self.fail(failure),
-        }
+        done
     }
 
     /// Hands what queued up to the core for as long as no other thread
     /// holds it. One that does looks again once it lets the core go, so
     /// nothing waits for the next message.
     fn combine(&self) {
+        if let Err(failure) = contained(|| self.combine_held()) {
+            self.fail(failure);
+        }
+    }
+
+    fn combine_held(&self) -> Result<(), Stopped> {
         while !self.stopped() && self.queued() {
             let mut driver = match self.driver.try_lock() {
                 Ok(driver) => driver,
-                Err(TryLockError::WouldBlock) => return,
-                Err(TryLockError::Poisoned(poisoned)) => {
-                    // The error holds the core, which stopping takes.
-                    drop(poisoned);
-                    return self.fail(Stopped::Panicked);
-                }
+                Err(TryLockError::WouldBlock) => return Ok(()),
+                Err(TryLockError::Poisoned(_)) => return Err(Stopped::Panicked),
             };
             if self.stopped() {
-                return;
+                return Ok(());
             }
             let done = self.hand_over(&mut driver);
-            driver.link.flush();
-            self.members
-                .update(|published| driver.core.members_unlike(published));
+            self.leave(&mut driver);
             drop(driver);
-            if let Err(failure) = done {
-                return self.fail(failure);
-            }
+            done?;
         }
+        Ok(())
+    }
+
+    /// Sends what the core left to send, and tells of its members, before
+    /// another thread has it.
+    fn leave(&self, driver: &mut Driver<L, M>) {
+        driver.link.flush();
+        self.members
+            .update(|published| driver.core.members_unlike(published));
     }
 
     fn queued(&self) -> bool {
@@ -1112,6 +1018,7 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
                 self.work(|driver| driver.step(Event::Received { from, message }));
             }
             Mail::Image(transfer) => self.work(|driver| driver.transfer(from, transfer)),
+            Mail::Likeness(likeness) => self.work(|driver| driver.hears((from, likeness))),
         }
     }
 
@@ -1129,7 +1036,7 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
             return None;
         }
         let driver = lock(&self.driver)?;
-        Some(Status::of(&driver.core, driver.applied))
+        Some(driver.status())
     }
 
     fn runs(&self) -> bool {
@@ -1138,6 +1045,10 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
 
     fn dropped(&self) -> bool {
         lock(&self.failure).is_some_and(|failure| matches!(*failure, Some(Stopped::Dropped)))
+    }
+
+    fn astray(&self) -> bool {
+        lock(&self.failure).is_some_and(|failure| matches!(*failure, Some(Stopped::Astray(_))))
     }
 
     fn broke(&self) -> Option<String> {
@@ -1270,6 +1181,8 @@ struct Driver<L, M: Machine> {
     /// How much of the log the disk held, and how far it had applied, when
     /// its machine was last told.
     retained: (Index, Index),
+    /// Its part in the comparison of the replicas' states.
+    comparing: Comparing,
 }
 
 impl<L: Link, M: Machine> Driver<L, M> {
@@ -1287,7 +1200,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         if self.watching.is_empty() {
             return;
         }
-        let now = Status::of(&self.core, self.applied);
+        let now = self.status();
         let (told, waiting) = std::mem::take(&mut self.watching)
             .into_iter()
             .partition(|(seen, _)| *seen != now);
@@ -1328,7 +1241,38 @@ impl<L: Link, M: Machine> Driver<L, M> {
 
     fn tick(&mut self) -> Result<(), Stopped> {
         let now = self.now();
-        self.step(Event::Tick(now))
+        self.step(Event::Tick(now))?;
+        self.compare(now);
+        Ok(())
+    }
+
+    fn status(&self) -> Status {
+        Status::of(&self.core, self.applied, &self.comparing)
+    }
+
+    /// As the leader, asks the others `now` and then whether their states are
+    /// its own.
+    fn compare(&mut self, now: Time) {
+        if self.core.standing() != Standing::Leader {
+            return self.comparing.follows();
+        }
+        if self.comparing.is_due(now) {
+            let members = self.core.members().clone();
+            let asks = self.comparing.asks(self.core.me(), members, now);
+            self.say(asks);
+        }
+    }
+
+    fn hears(&mut self, heard: (NodeId, Likeness)) -> Result<(), Stopped> {
+        let says = self.comparing.hears(heard, self.core.me())?;
+        self.say(says);
+        Ok(())
+    }
+
+    fn say(&mut self, says: impl IntoIterator<Item = (NodeId, Likeness)>) {
+        for (to, likeness) in says {
+            self.link.send(to, Mail::Likeness(likeness));
+        }
     }
 
     fn now(&self) -> Time {
@@ -1630,13 +1574,19 @@ impl<L: Link, M: Machine> Driver<L, M> {
     }
 
     /// Puts a snapshot in place of the entries applied, once there are
-    /// enough of them and, unless it leads, its leader did not say in a while
-    /// where.
+    /// enough of them: as the leader, once the others took their last one, or
+    /// had a while to; otherwise once its leader did not say in a while where.
     fn compact_if_due(&mut self) -> Result<(), Stopped> {
-        if !self.due() || !self.leads() && !self.plan.ripe(self.clock.now()) {
+        if !self.due() {
             return Ok(());
         }
-        self.compact()
+        let now = self.clock.now();
+        let waited = if self.leads() {
+            self.backlog.full() || self.plan.all_follow(&self.core.abreast(), now)
+        } else {
+            self.plan.ripe(now)
+        };
+        if waited { self.compact() } else { Ok(()) }
     }
 
     /// Whether enough entries are applied for a snapshot, and no replica
@@ -1683,8 +1633,17 @@ impl<L: Link, M: Machine> Driver<L, M> {
             let take = Transfer::Take { term, at };
             self.link.send(peer, Mail::Image(take));
         }
-        self.plan.agreed(at);
+        self.plan.told(at, self.core.abreast());
         self.reach(self.applied)
+    }
+
+    /// Tells its leader, if it has another, that it takes no image any more.
+    fn free(&mut self) {
+        if let Some(leader) = self.core.leader().filter(|_| !self.leads()) {
+            let (term, at) = (self.core.term(), self.applied);
+            self.link
+                .send(leader, Mail::Image(Transfer::Free { term, at }));
+        }
     }
 
     /// Whether it leads its term.
@@ -1762,6 +1721,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// core still lets it; or the image in place of the last snapshot's.
     fn imaged(&mut self, imaged: Imaged<M::Image>) -> Result<(), Stopped> {
         self.imager.done();
+        self.free();
         let Imaged::At(at, image) = imaged else {
             return Ok(());
         };
@@ -1818,7 +1778,14 @@ impl<L: Link, M: Machine> Driver<L, M> {
         let sends = match heard.map_err(Stopped::Machine)? {
             Heard::Takes(at) => {
                 self.plan.agreed(at);
+                if at < self.applied && self.takes_none() {
+                    self.free();
+                }
                 return self.reach(self.applied);
+            }
+            Heard::Frees(at) => {
+                self.plan.free(from, at);
+                return Ok(());
             }
             Heard::Serves(sends) => {
                 self.backlog.fetched(now);
@@ -1850,6 +1817,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         self.machine.relinquish().map_err(Stopped::Machine)?;
         self.machine.restore(stage, at).map_err(Stopped::Machine)?;
         self.applied = at;
+        self.comparing = Comparing::from(at, self.machine.footprint());
         let image = self.machine.image(self.applied).map_err(Stopped::Machine)?;
         self.images.renew(base.clone(), image);
         self.backlog.restored();
@@ -1934,6 +1902,8 @@ impl<L: Link, M: Machine> Driver<L, M> {
             };
             self.applied = index;
             self.decide(index, term, output);
+            let asked = self.comparing.applied(index, self.machine.footprint());
+            self.say(asked);
         }
         Ok(())
     }

@@ -12,8 +12,8 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_graph::{
     Answer, Change, Checking, Checkpointed, Deed, Drafted, EdgeIntent, EdgeIntents, Effect,
-    Error as GraphError, Keeping, PAGE, Partitions, Past, Removal, Spots, StoredError, Swap, Tract,
-    Vgp, Writing,
+    Error as GraphError, Keeping, Made, PAGE, Partitions, Past, Removal, Spots, StoredError, Swap,
+    Tract, Vgp, Writing,
 };
 use oleaph_storage::group::{beside, holds_partitions, partitions};
 use oleaph_storage::{
@@ -57,7 +57,7 @@ mod cursor;
 mod mark;
 mod work;
 
-pub use self::begun::Begun;
+pub use self::begun::{Begun, Unheld};
 use self::begun::{BesideKeys, PagedKeys, Start};
 use self::cursor::{Cursor, PAGES, paged};
 pub use self::mark::{Mark, Marked};
@@ -120,28 +120,6 @@ pub enum Unsplit {
     /// A transaction across shards is prepared and not decided yet, or there
     /// is no room to cut its graph.
     Locked,
-}
-
-/// Why a state was not cut while entries went on applying: see
-/// [`ShardStateOn::cut`].
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum Unheld {
-    /// A key, value or lock is too long for its prefix.
-    #[error(transparent)]
-    Io(#[from] io::Error),
-    /// The pages the keys are kept in were not checkpointed.
-    #[error(transparent)]
-    Pages(#[from] PagesError),
-    /// Their checkpoint cannot be read.
-    #[error(transparent)]
-    Tree(#[from] TreeError),
-    /// Their checkpoint's meta does not decode.
-    #[error(transparent)]
-    Damaged(#[from] DecodeError),
-    /// The graph kept beside them was not checkpointed.
-    #[error(transparent)]
-    Graph(#[from] StoredError),
 }
 
 /// A state taken to be sent: see [`ShardStateOn::cut`].
@@ -596,19 +574,19 @@ impl<M: Keys> ShardStateOn<M> {
                 // A change that failed took back what it made, but may have
                 // left a bare ghost: its partitions are noted either way.
                 change.vgps().for_each(&mut touched);
-                let answer = self.change(at, &change, touched);
+                let answer = self.change(at, &change, &mut noted);
                 Outcome::Graphed { at, answer }
             }
             (Work::Edges(edges), Outcome::Decided(at)) => {
-                self.carry_out(at.version(), &edges);
                 edges.vgps().for_each(touched);
+                self.carry_out(at.version(), &edges, &mut noted);
                 Outcome::Decided(at)
             }
             (Work::Whole(drafted, edges), Outcome::Decided(at)) => {
                 // The numbers of the vertices it adds, then all it changes.
                 let _numbered = drafted.adopt_into(&mut self.graph);
-                self.carry_out(at.version(), &edges);
                 edges.vgps().for_each(touched);
+                self.carry_out(at.version(), &edges, &mut noted);
                 Outcome::Decided(at)
             }
             (Work::Edges(edges), outcome @ Outcome::Aborted(Abort::RolledBack(_))) => {
@@ -650,7 +628,7 @@ impl<M: Keys> ShardStateOn<M> {
                 };
                 if let Some(at) = made.filter(|_| !drafted.is_empty()) {
                     drafted.vgps().for_each(touched);
-                    self.adopt(at, *drafted);
+                    self.adopt(at, *drafted, &mut noted);
                 }
                 outcome
             }
@@ -944,13 +922,24 @@ impl<M: Keys> ShardStateOn<M> {
         self.graph.make_beside(change, &promised)
     }
 
-    /// Applies `change` to the graph at `version`, telling `touched` each
-    /// partition it changed that it does not name: what it answers.
-    fn change(&mut self, version: Version, change: &Change, touched: impl FnMut(Vgp)) -> Answer {
+    /// Keeps that this was `made` of the graph at `version`, and tells `noted`.
+    fn made(past: &mut Past, version: Version, made: Made<'_>, noted: &mut impl FnMut(Noted<'_>)) {
+        past.note(version.get(), made);
+        noted(Noted::Graphed(made));
+    }
+
+    /// Applies `change` to the graph at `version`, telling `noted` of it and of
+    /// each partition it changed that it does not name: what it answers.
+    fn change(
+        &mut self,
+        version: Version,
+        change: &Change,
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Answer {
         let changed = self.change_graph(change);
         if let Ok(effect) = &changed {
-            self.past.note(version.get(), change, effect);
-            effect.vgps().for_each(touched);
+            Self::made(&mut self.past, version, Made::change(change, effect), noted);
+            effect.vgps().for_each(|vgp| noted(Noted::Partition(vgp)));
         }
         let answer = Answer::from(changed.map(|effect| effect.applied()));
         self.past.forget(self.kv.horizon().get());
@@ -971,16 +960,27 @@ impl<M: Keys> ShardStateOn<M> {
         self.past.deeds(&self.graph, version.get())
     }
 
-    /// Takes in what a call made of the graph, at `version`.
-    fn adopt(&mut self, version: Version, drafted: Drafted) {
+    /// Takes in what a call made of the graph, at `version`, telling `noted`.
+    fn adopt(&mut self, version: Version, drafted: Drafted, noted: &mut impl FnMut(Noted<'_>)) {
         for (change, effect) in drafted.adopt_into(&mut self.graph) {
-            self.past.note(version.get(), &change, &effect);
+            Self::made(
+                &mut self.past,
+                version,
+                Made::change(&change, &effect),
+                noted,
+            );
         }
         self.past.forget(self.kv.horizon().get());
     }
 
-    /// Carries out `edges`, of a part that committed, at `version`.
-    fn carry_out(&mut self, version: Version, edges: &EdgeIntents) {
+    /// Carries out `edges`, of a part that committed, at `version`, telling
+    /// `noted` what it does.
+    fn carry_out(
+        &mut self,
+        version: Version,
+        edges: &EdgeIntents,
+        noted: &mut impl FnMut(Noted<'_>),
+    ) {
         for vertex in edges.additions() {
             // Its number was kept as the part was prepared.
             if let Ok(effect) = self.graph.fill(vertex) {
@@ -988,13 +988,13 @@ impl<M: Keys> ShardStateOn<M> {
                     vgp: vertex.vgp(),
                     labels: Vec::new(),
                 };
-                self.past.note(version.get(), &bare, &effect);
+                Self::made(&mut self.past, version, Made::change(&bare, &effect), noted);
             }
         }
         for removal in edges.removals() {
             // Checked as the part was prepared too.
             if let Ok(effect) = self.graph.remove(removal) {
-                self.past.note_removal(version.get(), &effect);
+                Self::made(&mut self.past, version, Made::removal(&effect), noted);
             }
         }
         // Checked as the part was prepared, with room for each edge beside
@@ -1002,12 +1002,12 @@ impl<M: Keys> ShardStateOn<M> {
         // is damaged refuses one now.
         let past = &mut self.past;
         self.graph.carry_out_edges(edges, |edge, effect| {
-            past.note_edge(version.get(), edge, effect);
+            Self::made(past, version, Made::edge(edge, effect), noted);
         });
         for owned in edges.owned() {
             // Checked as the part was prepared too.
             if let Ok(effect) = self.graph.make(owned) {
-                self.past.note(version.get(), owned, &effect);
+                Self::made(&mut self.past, version, Made::change(owned, &effect), noted);
             }
         }
         self.past.forget(self.kv.horizon().get());

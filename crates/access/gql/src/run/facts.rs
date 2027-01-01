@@ -484,15 +484,9 @@ impl Facts {
         rules::unsaid(&self.tables, after, said)
     }
 
-    /// Whether a table is on its way out.
-    pub(super) fn some_go(&self) -> bool {
-        self.tables.some_go()
-    }
-
-    /// Nothing, unless what carries `labels` goes with tables that are on their way
-    /// out.
-    pub(super) fn stays(&self, labels: &[NodeLabel]) -> Result<(), Breach> {
-        rules::stays(&self.tables, labels)
+    /// The tables, if one of them is on its way out.
+    pub(super) fn going(&self) -> Option<&Tables> {
+        Some(&self.tables).filter(|tables| tables.some_go())
     }
 
     /// Whether something is declared of the edges of `label`.
@@ -1045,7 +1039,7 @@ impl Facts {
     ) -> Result<(), Broken<G::Error>> {
         let mut part = Part::default();
         while !missing.is_empty() {
-            let last = missing.iter().nth(part.most()).copied();
+            let last = missing.iter().nth(part.most().get()).copied();
             let later = last.map(|next| missing.split_off(&next));
             let read = self.look(graph, missing).await?;
             part = part.after(read.weight());

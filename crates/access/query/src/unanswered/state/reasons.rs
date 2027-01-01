@@ -1,11 +1,12 @@
 //! Which state each reason is.
 
 use super::State;
-use crate::{Broken, Error as Uncataloged, Fault, Unanswered, Ungranted};
+use crate::{Bounding, Broken, Error as Uncataloged, Fault, Unanswered, Ungranted};
 use leaph_gql_eval::aggregate::AggregateError;
 use leaph_gql_eval::postgres::NotSearched;
 use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::window::WindowError;
+use leaph_gql_eval::wrong::{Misreading, Undefined, Unknown};
 use leaph_gql_planner::PlannerError;
 use leaph_sql::{Miswindow, SqlError};
 use oleaph_client::Error as Failure;
@@ -73,13 +74,15 @@ impl From<&Failure> for State {
 impl From<&Unfit> for State {
     fn from(why: &Unfit) -> Self {
         match why {
-            Unfit::Sql(why) => Self::from(why),
+            Unfit::Sql(why) | Unfit::Spoiling(why) => Self::from(why),
             Unfit::Unplanned(why) => Self::from(why),
             Unfit::Refused(Refused::Parameter(_)) => Self::Protocol,
             Unfit::Refused(Refused::Unbound(_)) => Self::UndefinedColumn,
             Unfit::Refused(Refused::Given(_)) => Self::Generated,
             Unfit::Refused(Refused::NoSequence(_)) => Self::UndefinedTable,
-            Unfit::Refused(Refused::Untimed(Untimed::Unknown(_))) => Self::NoSetting,
+            Unfit::Refused(Refused::Untimed(Untimed::Unknown(_)) | Refused::Unsearchable(_)) => {
+                Self::NoSetting
+            }
             Unfit::Refused(Refused::Untimed(Untimed::Fixed(_)) | Refused::Kept(_)) => {
                 Self::WrongObject
             }
@@ -114,14 +117,18 @@ impl From<&PlannerError> for State {
 impl From<&SqlError> for State {
     fn from(why: &SqlError) -> Self {
         match why {
-            SqlError::Unsupported { .. } | SqlError::NoReturning(_) => Self::Unsupported,
+            SqlError::Unsupported { .. }
+            | SqlError::Unreadable { .. }
+            | SqlError::NoReturning(_) => Self::Unsupported,
             SqlError::TooDeep { .. } | SqlError::TooManyTables { .. } => Self::TooDeep,
             SqlError::TooManyColumns { .. } => Self::TooManyColumns,
-            SqlError::UnknownColumn { .. } => Self::UndefinedColumn,
+            SqlError::UnknownColumn { .. } | SqlError::Unjoined { .. } => Self::UndefinedColumn,
             SqlError::NoTable { .. } | SqlError::UnknownTable(_) | SqlError::NoColumns { .. } => {
                 Self::UndefinedTable
             }
-            SqlError::AmbiguousColumn { .. } | SqlError::AmbiguousName(_) => Self::AmbiguousColumn,
+            SqlError::AmbiguousColumn { .. }
+            | SqlError::JoinedTwice { .. }
+            | SqlError::AmbiguousName(_) => Self::AmbiguousColumn,
             SqlError::DuplicateTable(_) | SqlError::NamedTwice { .. } => Self::DuplicateAlias,
             SqlError::TableExists(_) => Self::DuplicateTable,
             SqlError::DuplicateColumn(_)
@@ -131,28 +138,44 @@ impl From<&SqlError> for State {
             SqlError::MissingEndpoint(_) => Self::NullValue,
             SqlError::UndirectedEdgeTable(_)
             | SqlError::NotLabel(_)
+            | SqlError::NoArray { .. }
             | SqlError::IntoQuery(_)
             | SqlError::Window {
-                why: Miswindow::NoFunction(_),
+                why: Miswindow::NoFunction(_) | Miswindow::NoOver(_),
                 ..
             } => Self::WrongObject,
             SqlError::Number(_) => Self::OutOfRange,
-            SqlError::UngroupedColumn { .. } | SqlError::Grouping => Self::Ungrouped,
-            SqlError::Misapplied { .. } => Self::UndefinedFunction,
+            SqlError::UngroupedColumn { .. }
+            | SqlError::EarlyAggregate { .. }
+            | SqlError::NestedAggregate { .. }
+            | SqlError::Window {
+                why: Miswindow::Summed,
+                ..
+            }
+            | SqlError::Grouping => Self::Ungrouped,
+            SqlError::Misapplied { .. } | SqlError::NoOperator { .. } => Self::UndefinedFunction,
+            SqlError::Mistyped { .. }
+            | SqlError::Unmatched { .. }
+            | SqlError::Misassigned { .. }
+            | SqlError::Misdefaulted { .. } => Self::Mistyped,
+            SqlError::Uncastable { .. } | SqlError::Unmade { .. } => Self::Uncastable,
+            SqlError::Unread { why, .. } => Self::from(why),
             SqlError::Recursion { .. } => Self::Recursion,
             SqlError::Window { .. } => Self::Window,
             SqlError::Position { .. }
             | SqlError::Unsorted { .. }
             | SqlError::NotUnique { .. }
+            | SqlError::Varying { .. }
             | SqlError::ColumnNames { .. } => Self::BadPosition,
             SqlError::Type { .. }
-            | SqlError::NoType(_)
-            | SqlError::NoWindow(_)
+            | SqlError::NoType { .. }
+            | SqlError::NoWindow { .. }
             | SqlError::NoCondition(_)
             | SqlError::NoConstraint { .. } => Self::NoSetting,
             SqlError::NoSchema(_) => Self::NoSchema,
             SqlError::LabelTwice(_) => Self::Unique,
-            SqlError::Copy(_) | SqlError::Sequence(_) => Self::BadSetting,
+            SqlError::ManyKeys { .. } => Self::InvalidTable,
+            SqlError::Copy(_) | SqlError::Sequence(_) | SqlError::CrossedBounds => Self::BadSetting,
             SqlError::Plan(why) => Self::from(why),
             _ => Self::Syntax,
         }
@@ -230,7 +253,7 @@ impl From<&Fault> for State {
     fn from(why: &Fault) -> Self {
         match why {
             Fault::Value(why) | Fault::Aggregate(AggregateError::Arithmetic(why)) => {
-                Self::from(*why)
+                Self::from(why)
             }
             Fault::Aggregate(
                 AggregateError::FractionNotFinite
@@ -240,6 +263,8 @@ impl From<&Fault> for State {
             | Fault::Beyond(..) => Self::OutOfRange,
             Fault::Window(why) => Self::from(why),
             Fault::Spent(_) => Self::Spent,
+            Fault::Negative(Bounding::Limit) => Self::Limit,
+            Fault::Negative(Bounding::Offset) => Self::Offset,
             Fault::NotACount | Fault::Untellable(_) => Self::BadSetting,
             Fault::HasEdges | Fault::NoEnd | Fault::NoRow => Self::ForeignKey,
             Fault::Crowded => Self::OutOfMemory,
@@ -282,7 +307,7 @@ impl From<&WindowError> for State {
 impl From<&Untold> for State {
     fn from(why: &Untold) -> Self {
         match why {
-            Untold::Value(why) => Self::from(*why),
+            Untold::Value(why) => Self::from(why),
             Untold::Missing(Missed::Relation, _) => Self::UndefinedTable,
             Untold::Missing(Missed::Function, _) => Self::UndefinedFunction,
             Untold::Missing(Missed::Schema, _) => Self::NoSchema,
@@ -308,20 +333,31 @@ impl From<Why> for State {
     }
 }
 
-impl From<ExprEvaluationError> for State {
-    fn from(why: ExprEvaluationError) -> Self {
+impl From<&ExprEvaluationError> for State {
+    fn from(why: &ExprEvaluationError) -> Self {
         match why {
             ExprEvaluationError::DivisionByZero => Self::DivisionByZero,
             ExprEvaluationError::MoreThanOne | ExprEvaluationError::Repeated => Self::Twice,
+            ExprEvaluationError::Beyond(why) if why.is_time() => Self::NoSuchTime,
             ExprEvaluationError::NumericOverflow
             | ExprEvaluationError::NumericPrecisionOverflow
-            | ExprEvaluationError::NonFiniteNumeric => Self::OutOfRange,
+            | ExprEvaluationError::NonFiniteNumeric
+            | ExprEvaluationError::Beyond(_) => Self::OutOfRange,
             ExprEvaluationError::OutsideDomain => Self::Check,
             ExprEvaluationError::NullInDomain => Self::NullValue,
-            ExprEvaluationError::UnknownTimeZone => Self::BadSetting,
-            ExprEvaluationError::Search(why) => Self::from(why),
-            ExprEvaluationError::Misspelt => Self::Unreadable,
-            ExprEvaluationError::MisspeltTime => Self::UnreadableTime,
+            ExprEvaluationError::Search(why) => Self::from(*why),
+            ExprEvaluationError::Misspelt(why) => match why.how() {
+                Misreading::Malformed => Self::Unreadable,
+                Misreading::MalformedTime => Self::UnreadableTime,
+                Misreading::MalformedSearch => Self::Syntax,
+                Misreading::TooGreat => Self::OutOfRange,
+                Misreading::NoSuchTime => Self::NoSuchTime,
+                Misreading::TooLong => Self::TooLongInterval,
+            },
+            ExprEvaluationError::NoOperator(_) => Self::UndefinedFunction,
+            ExprEvaluationError::Uncastable(..) => Self::Uncastable,
+            ExprEvaluationError::Undefined(why) => Self::from(*why),
+            ExprEvaluationError::Unknown(why) => Self::from(&**why),
             ExprEvaluationError::InvalidValue
             | ExprEvaluationError::IncomparableValues
             | ExprEvaluationError::UnsupportedNumericConversion => Self::Mistyped,
@@ -329,10 +365,56 @@ impl From<ExprEvaluationError> for State {
     }
 }
 
+impl From<Undefined> for State {
+    fn from(why: Undefined) -> Self {
+        match why {
+            Undefined::NegativeRoot | Undefined::ComplexPower | Undefined::ZeroToNegative => {
+                Self::Power
+            }
+            Undefined::LogarithmOfZero | Undefined::LogarithmOfNegative => Self::Logarithm,
+            Undefined::NegativeFactorial | Undefined::OutsideDomain => Self::OutOfRange,
+            Undefined::EqualBounds
+            | Undefined::InfiniteBounds
+            | Undefined::NoNumber
+            | Undefined::NoBuckets => Self::Buckets,
+            Undefined::NegativeLength => Self::Part,
+            Undefined::RomanNumeral => Self::Unreadable,
+            Undefined::EscapeString => Self::Escape,
+            Undefined::NullLetter => Self::TooLarge,
+            Undefined::NullLength => Self::NoValue,
+            Undefined::PartZero
+            | Undefined::NegativeLetter
+            | Undefined::TooFewArguments
+            | Undefined::HalfByte
+            | Undefined::BrokenBase64 => Self::BadSetting,
+        }
+    }
+}
+
+impl From<&Unknown> for State {
+    fn from(why: &Unknown) -> Self {
+        match why {
+            Unknown::Unsupported(..) => Self::Unsupported,
+            Unknown::Pattern(_) => Self::Pattern,
+            Unknown::Letter(_) => Self::TooLarge,
+            Unknown::Day(_) | Unknown::Clock(_) | Unknown::Moment(_) | Unknown::Great(_) => {
+                Self::NoSuchTime
+            }
+            Unknown::Figure(..) | Unknown::Word(..) | Unknown::Hour(_) => Self::UnreadableTime,
+            Unknown::Zone(_)
+            | Unknown::Unit(..)
+            | Unknown::Encoding(_)
+            | Unknown::Digit(_)
+            | Unknown::Placeholder(_)
+            | Unknown::Flag(_)
+            | Unknown::Global(_) => Self::BadSetting,
+        }
+    }
+}
+
 impl From<NotSearched> for State {
     fn from(why: NotSearched) -> Self {
         match why {
-            NotSearched::Vector | NotSearched::Query => Self::Syntax,
             NotSearched::Configuration => Self::NoSetting,
             NotSearched::TooLong => Self::TooLarge,
             NotSearched::Word => Self::NoValue,
@@ -355,13 +437,18 @@ impl From<NotStored> for State {
 #[cfg(test)]
 mod tests {
     use super::State;
-    use crate::{Broken, Error as Uncataloged, Fault, Unanswered};
+    use crate::{Bounding, Broken, Error as Uncataloged, Fault, Unanswered};
+    use leaph_gql::Value;
+    use leaph_gql::ast::{BinaryOp, Keyword, ValueType};
+    use leaph_gql::spelling::Kind;
     use leaph_gql_eval::aggregate::AggregateError;
+    use leaph_gql_eval::cast::eval_cast_expr;
     use leaph_gql_eval::postgres::NotSearched;
-    use leaph_gql_eval::scalar::ExprEvaluationError as Wrong;
+    use leaph_gql_eval::scalar::{ExprEvaluationError as Wrong, eval_binary_expr};
     use leaph_gql_eval::window::WindowError;
+    use leaph_gql_eval::wrong::{Undefined, Unknown};
     use leaph_gql_planner::PlannerError;
-    use leaph_sql::{Clause, Location, SqlError};
+    use leaph_sql::{Among, Clause, Flank, Location, Miswindow, Position, SqlError, Unreadable};
     use oleaph_client::Error as Failure;
     use oleaph_data::PropertyId;
     use oleaph_gql::{
@@ -412,14 +499,174 @@ mod tests {
         for (why, state) in [
             (Wrong::OutsideDomain, State::Check),
             (Wrong::NullInDomain, State::NullValue),
-            (Wrong::Search(NotSearched::Vector), State::Syntax),
             (Wrong::Search(NotSearched::Configuration), State::NoSetting),
             (Wrong::Search(NotSearched::TooLong), State::TooLarge),
             (Wrong::Search(NotSearched::Word), State::NoValue),
             (Wrong::Search(NotSearched::Letter), State::BadSetting),
         ] {
-            assert_eq!(State::from(why), state, "{why:?}");
+            assert_eq!(State::from(&why), state, "{why:?}");
         }
+    }
+
+    #[test]
+    fn what_a_function_makes_nothing_of_is_told_by_its_reason() {
+        for (why, state) in [
+            (Undefined::NegativeRoot, State::Power),
+            (Undefined::ComplexPower, State::Power),
+            (Undefined::ZeroToNegative, State::Power),
+            (Undefined::LogarithmOfZero, State::Logarithm),
+            (Undefined::LogarithmOfNegative, State::Logarithm),
+            (Undefined::NegativeFactorial, State::OutOfRange),
+            (Undefined::OutsideDomain, State::OutOfRange),
+            (Undefined::EqualBounds, State::Buckets),
+            (Undefined::InfiniteBounds, State::Buckets),
+            (Undefined::NoNumber, State::Buckets),
+            (Undefined::NoBuckets, State::Buckets),
+            (Undefined::NegativeLength, State::Part),
+            (Undefined::RomanNumeral, State::Unreadable),
+            (Undefined::EscapeString, State::Escape),
+            (Undefined::NullLetter, State::TooLarge),
+            (Undefined::NullLength, State::NoValue),
+            (Undefined::PartZero, State::BadSetting),
+            (Undefined::NegativeLetter, State::BadSetting),
+            (Undefined::TooFewArguments, State::BadSetting),
+            (Undefined::HalfByte, State::BadSetting),
+            (Undefined::BrokenBase64, State::BadSetting),
+        ] {
+            assert_eq!(State::from(&Wrong::Undefined(why)), state, "{why:?}");
+        }
+    }
+
+    #[test]
+    fn what_nothing_goes_by_is_told_by_its_reason() {
+        let kind = Kind::of(&Value::Bool(true));
+        for (why, state) in [
+            (Unknown::Zone(some()), State::BadSetting),
+            (Unknown::Unit(some(), kind), State::BadSetting),
+            (Unknown::Unsupported(some(), kind), State::Unsupported),
+            (Unknown::Encoding(some()), State::BadSetting),
+            (Unknown::Digit('z'), State::BadSetting),
+            (Unknown::Placeholder('z'), State::BadSetting),
+            (Unknown::Flag('z'), State::BadSetting),
+            (Unknown::Global("some"), State::BadSetting),
+            (Unknown::Pattern(some()), State::Pattern),
+            (Unknown::Letter(-1), State::TooLarge),
+            (Unknown::Day(some()), State::NoSuchTime),
+            (Unknown::Clock(some()), State::NoSuchTime),
+            (Unknown::Moment(some()), State::NoSuchTime),
+            (Unknown::Great(some()), State::NoSuchTime),
+            (Unknown::Figure(some(), some()), State::UnreadableTime),
+            (Unknown::Word(some(), some()), State::UnreadableTime),
+            (Unknown::Hour(13), State::UnreadableTime),
+        ] {
+            let why = Wrong::Unknown(Box::new(why));
+            assert_eq!(State::from(&why), state, "{why:?}");
+        }
+        let uncastable = Wrong::Uncastable(kind, kind);
+        assert_eq!(State::from(&uncastable), State::Uncastable);
+    }
+
+    #[test]
+    fn a_text_that_says_no_value_is_told_by_its_reason() {
+        let date = || ValueType::Date;
+        let int = || ValueType::Int32 {
+            keyword: Keyword::new("INT32"),
+        };
+        for (text, target, state) in [
+            ("zz", int(), State::Unreadable),
+            ("99999999999", int(), State::OutOfRange),
+            ("zz", date(), State::UnreadableTime),
+            ("2020-13-01", date(), State::NoSuchTime),
+            (
+                "99999999999999 years",
+                ValueType::Duration,
+                State::TooLongInterval,
+            ),
+            ("a b", ValueType::TsQuery, State::Syntax),
+        ] {
+            let why = eval_cast_expr(Value::Text(text.to_owned()), &target).unwrap_err();
+            assert_eq!(State::from(&why), state, "{why:?}");
+        }
+        let why = eval_binary_expr(Value::Bool(true), BinaryOp::Add, Value::Int32(1));
+        let why = why.unwrap_err();
+        assert_eq!(State::from(&why), State::UndefinedFunction, "{why:?}");
+    }
+
+    #[test]
+    fn a_statement_of_types_that_do_not_go_together_is_told_by_its_reason() {
+        let at = Location::START;
+        let place = Position::Where;
+        let among = Among::Case;
+        let side = Flank::Left;
+        all([
+            (
+                SqlError::NoOperator {
+                    left: None,
+                    sign: "-".to_owned(),
+                    right: some(),
+                    at,
+                },
+                State::UndefinedFunction,
+            ),
+            (SqlError::NoArray { at }, State::WrongObject),
+            (
+                SqlError::Mistyped {
+                    place,
+                    of: some(),
+                    at,
+                },
+                State::Mistyped,
+            ),
+            (
+                SqlError::Unmatched {
+                    among,
+                    one: some(),
+                    other: some(),
+                    at: Some(at),
+                },
+                State::Mistyped,
+            ),
+            (
+                SqlError::Misassigned {
+                    column: some(),
+                    declared: some(),
+                    of: some(),
+                    at: None,
+                },
+                State::Mistyped,
+            ),
+            (SqlError::EarlyAggregate { place, at }, State::Ungrouped),
+            (SqlError::NestedAggregate { at }, State::Ungrouped),
+            (
+                SqlError::Uncastable {
+                    of: some(),
+                    target: some(),
+                    at,
+                },
+                State::Uncastable,
+            ),
+            (
+                SqlError::Unread {
+                    why: Wrong::Unknown(Box::new(Unknown::Digit('z'))),
+                    at,
+                },
+                State::BadSetting,
+            ),
+            (
+                SqlError::Unjoined {
+                    column: some(),
+                    side,
+                },
+                State::UndefinedColumn,
+            ),
+            (
+                SqlError::JoinedTwice {
+                    column: some(),
+                    side,
+                },
+                State::AmbiguousColumn,
+            ),
+        ]);
     }
 
     #[test]
@@ -464,7 +711,7 @@ mod tests {
             ),
             (
                 SqlError::Misapplied {
-                    name: "sum",
+                    name: some(),
                     of: some(),
                     at: Location::START,
                 },
@@ -481,8 +728,13 @@ mod tests {
             (Unfit::Sql(SqlError::SchemaStatement), State::Syntax),
             (Unfit::Unplanned(planned()), State::Unsupported),
             (Refused::Parameter(some()).into(), State::Protocol),
+            (
+                Unfit::Spoiling(SqlError::UnknownTable(some())),
+                State::UndefinedTable,
+            ),
             (Refused::Unbound(some()).into(), State::UndefinedColumn),
             (Refused::Given(some()).into(), State::Generated),
+            (Refused::Unsearchable(some()).into(), State::NoSetting),
             (Refused::Unsupported(some()).into(), State::Unsupported),
             (Refused::Unlearned(Vec::new()).into(), State::Unsupported),
             (Unfit::Indexing(Vec::new()), State::Within),
@@ -553,8 +805,6 @@ mod tests {
                 State::Ungrouped,
             ),
             (SqlError::Grouping, State::Ungrouped),
-            (SqlError::NoWindow(some()), State::NoSetting),
-            (SqlError::NoType(some()), State::NoSetting),
             (SqlError::NoCondition(some()), State::NoSetting),
             (SqlError::NoSchema(None), State::NoSchema),
             (SqlError::LabelTwice(some()), State::Unique),
@@ -563,6 +813,56 @@ mod tests {
             (SqlError::Ties, State::Syntax),
             (SqlError::TooManyTables { most: 1 }, State::TooDeep),
             (SqlError::TooManyColumns { most: 1 }, State::TooManyColumns),
+        ]);
+    }
+
+    #[test]
+    fn what_goes_wrong_at_a_place_is_told_by_its_reason() {
+        let at = Location::START;
+        let window = |why| SqlError::Window { at, why };
+        all([
+            (SqlError::NoWindow { name: some(), at }, State::NoSetting),
+            (SqlError::NoType { name: some(), at }, State::NoSetting),
+            (window(Miswindow::NoOver(some())), State::WrongObject),
+            (window(Miswindow::NoFunction(some())), State::WrongObject),
+            (window(Miswindow::Summed), State::Ungrouped),
+            (window(Miswindow::Nested), State::Window),
+            (
+                SqlError::Varying {
+                    place: Position::Limit,
+                    at,
+                },
+                State::BadPosition,
+            ),
+            (
+                SqlError::Unreadable {
+                    what: Unreadable::Subquery,
+                    place: Position::Check,
+                    at,
+                },
+                State::Unsupported,
+            ),
+            (
+                SqlError::Unmade {
+                    among: Among::Case,
+                    of: some(),
+                    target: some(),
+                    at: None,
+                },
+                State::Uncastable,
+            ),
+            (
+                SqlError::Misdefaulted {
+                    column: some(),
+                    declared: some(),
+                    of: some(),
+                },
+                State::Mistyped,
+            ),
+            (
+                SqlError::ManyKeys { table: some(), at },
+                State::InvalidTable,
+            ),
         ]);
     }
 
@@ -643,6 +943,8 @@ mod tests {
             (Fault::Window(WindowError::Shift), State::Mistyped),
             (Fault::Window(WindowError::TooMany), State::TooLarge),
             (Fault::NotACount, State::BadSetting),
+            (Fault::Negative(Bounding::Limit), State::Limit),
+            (Fault::Negative(Bounding::Offset), State::Offset),
             (Fault::Untellable(Untellable::Channel), State::BadSetting),
             (Fault::HasEdges, State::ForeignKey),
             (Fault::NoEnd, State::ForeignKey),
@@ -672,14 +974,11 @@ mod tests {
             (Wrong::NumericOverflow, State::OutOfRange),
             (Wrong::NumericPrecisionOverflow, State::OutOfRange),
             (Wrong::NonFiniteNumeric, State::OutOfRange),
-            (Wrong::UnknownTimeZone, State::BadSetting),
-            (Wrong::Misspelt, State::Unreadable),
-            (Wrong::MisspeltTime, State::UnreadableTime),
             (Wrong::InvalidValue, State::Mistyped),
             (Wrong::IncomparableValues, State::Mistyped),
             (Wrong::UnsupportedNumericConversion, State::Mistyped),
         ] {
-            assert_eq!(State::from(why), state, "{why:?}");
+            assert_eq!(State::from(&why), state, "{why:?}");
         }
         let property = PropertyId::new(1);
         for (why, state) in [

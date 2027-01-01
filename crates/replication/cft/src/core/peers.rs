@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use oleaph_consensus::NodeId;
 
-use super::config::{AWAY, Flow};
+use super::config::{AWAY, Flow, PRESENT};
 use crate::log::Base;
 use crate::members::Members;
 use crate::message::{Answer, Voice};
@@ -344,6 +344,16 @@ impl Peers {
             .filter(|progress| progress.taking.is_none())
             .map(|progress| progress.next.prev())
             .collect()
+    }
+
+    /// Those heard from within [`PRESENT`] before `now` that hold the log up
+    /// to `base`.
+    pub(crate) fn abreast(&self, now: Time, base: Index) -> impl Iterator<Item = NodeId> {
+        let all = self.known.iter();
+        let here = all.filter(move |(_, progress)| {
+            now.since(progress.heard) < PRESENT && progress.matched >= base
+        });
+        here.map(|(peer, _)| *peer)
     }
 
     /// Those that echoed a stamp `fresh` lets pass.

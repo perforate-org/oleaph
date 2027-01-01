@@ -2,7 +2,7 @@
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::DecodeError;
-use oleaph_data::PropertyId;
+use oleaph_data::{PropertyId, Reading};
 use proptest::collection::vec;
 use proptest::prelude::*;
 
@@ -130,7 +130,7 @@ fn a_stretch_of_an_index_that_is_not_seen_is_none() {
 
 #[test]
 fn an_index_shows_only_what_may_be_read() {
-    shows_only_what_may_be_read(Finds::Words);
+    shows_only_what_may_be_read(Finds::Read(Reading::Words));
     shows_only_what_may_be_read(Sharing::Many.into());
 }
 
@@ -198,6 +198,41 @@ fn a_key_comes_after_its_index_and_goes_with_it() {
     assert_eq!(bound.leaving(a), []);
     let without = begun(&bound, "ALTER TABLE a DROP CONSTRAINT k").0.unwrap();
     assert_eq!(without.leaving(a), [its]);
+}
+
+#[test]
+fn what_is_left_of_a_table_is_what_had_its_label_and_what_is_in_its_indexes() {
+    let (both, [_, b]) = two_tables();
+    let (with, its) = indexed(&both, "b_pkey", b, "x");
+    assert!(!with.has_left());
+    let leaving = with.leave(b).unwrap();
+    let since = leaving.table(b).unwrap().since();
+    let gone = leaving.undeclare(b, since).unwrap();
+    assert_eq!(gone.leaving(b), [its]);
+    let discarded: Vec<_> = gone.discarded().collect();
+    let indexed = gone.cleared(&discarded);
+    assert!(indexed.discarded().next().is_none() && indexed.has_left());
+    let labelled = gone.advance(its, Phase::Gone).unwrap().forget(its).unwrap();
+    assert!(labelled.ending().is_empty() && labelled.has_left());
+    assert!(!labelled.cleared(&discarded).has_left());
+}
+
+#[test]
+fn what_edges_of_a_label_carry_goes_once_there_are_none() {
+    let (one, _) = two_tables();
+    let (both, edges) = done(
+        &one,
+        "CREATE EDGE TABLE e (FROM a TO b, n INT STORAGE INLINE)",
+    );
+    let Rows::Edges(label) = edges else {
+        panic!("{edges:?}")
+    };
+    let leaving = both.leave(edges).unwrap();
+    let since = leaving.table(edges).unwrap().since();
+    let gone = leaving.undeclare(edges, since).unwrap();
+    assert!(gone.layouts().get(label).is_some(), "some may be there");
+    let discarded: Vec<_> = gone.discarded().collect();
+    assert!(gone.cleared(&discarded).layouts().get(label).is_none());
 }
 
 #[test]

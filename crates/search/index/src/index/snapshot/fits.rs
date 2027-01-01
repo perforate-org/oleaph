@@ -29,27 +29,43 @@ pub enum Counting<'a> {
     These(&'a BTreeSet<&'a [u8]>),
     /// Those that this is true of.
     Where(&'a Filter),
+    /// Those at these keys that this is true of.
+    Both(&'a BTreeSet<&'a [u8]>, &'a Filter),
 }
 
-/// See [`crate::index::Index::fits`].
+impl Counting<'_> {
+    /// What of each part of `snapshot` they are.
+    pub(super) fn within(self, snapshot: &Snapshot) -> Result<Within, IndexError> {
+        match self {
+            Self::All => snapshot.within(Scope::Everything),
+            Self::These(keys) => at(snapshot, keys),
+            Self::Where(filter) => snapshot.within(Scope::Matching(filter)),
+            Self::Both(keys, filter) => {
+                let parts = snapshot.parts.iter();
+                let both = parts.map(|held| held.at_matching(keys, filter).map(Some));
+                both.collect()
+            }
+        }
+    }
+}
+
+/// The documents at `keys`.
+fn at(snapshot: &Snapshot, keys: &BTreeSet<&[u8]>) -> Result<Within, IndexError> {
+    let parts = snapshot.parts.iter();
+    parts.map(|held| held.at(keys).map(Some)).collect()
+}
+
+/// See [`crate::Glimpse::fits`].
 pub(in crate::index) fn fits(
     snapshot: &Snapshot,
     words: &str,
     among: Among<'_>,
     counted: Counting<'_>,
 ) -> Result<Vec<(Vec<u8>, f64)>, IndexError> {
-    let at = |keys| -> Result<Within, IndexError> {
-        let parts = snapshot.parts.iter();
-        parts.map(|held| held.at(keys).map(Some)).collect()
-    };
-    let counted = match counted {
-        Counting::All => snapshot.within(Scope::Everything)?,
-        Counting::These(keys) => at(keys)?,
-        Counting::Where(filter) => snapshot.within(Scope::Matching(filter))?,
-    };
+    let counted = counted.within(snapshot)?;
     let (these, most) = match among {
         Among::Best(most) => (snapshot.within(Scope::Everything)?, most),
-        Among::These(keys) => (at(keys)?, keys.len()),
+        Among::These(keys) => (at(snapshot, keys)?, keys.len()),
     };
     let parts = || snapshot.each(&counted);
     let documents = parts()

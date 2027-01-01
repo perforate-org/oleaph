@@ -3,10 +3,10 @@
 
 use super::fetching::{Stopped, leading};
 use super::*;
-use crate::image::Chunk;
+use crate::image::{Chunk, Footprint};
 use crate::log::Base;
 use crate::message::Append;
-use crate::node::compaction::{Backlog, LEADS, Plan};
+use crate::node::compaction::{Backlog, FOLLOWS, LEADS, Plan};
 use crate::position::Position;
 
 /// The leader of term 4 has the replica, n1, apply up to `commit` of a log in
@@ -110,6 +110,101 @@ fn a_follower_whose_leader_says_nothing_takes_its_image_by_itself() {
     assert_eq!(driver.core.snapshotted(), Index::new(4));
 }
 
+#[test]
+fn a_follower_says_when_it_is_done_with_its_image() {
+    let (mut driver, posts) = wired(4);
+    let free = |at| Transfer::Free {
+        term: Term::new(4),
+        at: Index::new(at),
+    };
+    told(&mut driver, 6, 4);
+    synced(&mut driver);
+    assert_eq!(transfers(&posts), []);
+    driver.transfer(node(2), take(4, 6)).unwrap();
+    assert_eq!(transfers(&posts), [], "it is not there yet");
+    told(&mut driver, 6, 6);
+    assert_eq!(images(&driver), 1);
+    assert_eq!(transfers(&posts), [free(6)]);
+    driver.transfer(node(2), take(4, 5)).unwrap();
+    assert_eq!(transfers(&posts), [free(6)], "it went past there");
+    told(&mut driver, 6, 7);
+    assert_eq!(transfers(&posts), []);
+    driver.transfer(node(2), take(4, 7)).unwrap();
+    assert_eq!(images(&driver), 2, "it stands there, and takes one");
+    assert_eq!(transfers(&posts), [free(7)], "once it is done");
+    driver.imaging = Some((Index::new(6), driver.machine.hold(Index::new(6)).unwrap()));
+    driver.transfer(node(2), take(4, 5)).unwrap();
+    assert_eq!(transfers(&posts), [], "it takes one");
+}
+
+#[test]
+fn a_leader_waits_for_those_that_take_their_last_image() {
+    let mut plan = Plan::default();
+    let (start, at) = (Time::from_millis(10_000), Index::new(4));
+    let both = BTreeSet::from([node(2), node(3)]);
+    let follow = |made: &mut Plan, now| made.all_follow(&both, now);
+    assert!(follow(&mut plan, start), "nobody takes one");
+    plan.told(at, both.clone());
+    assert!(plan.lies_in(Index::new(3), at));
+    assert!(!follow(&mut plan, start));
+    plan.free(node(2), at);
+    plan.free(node(3), Index::new(3));
+    assert!(!follow(&mut plan, start), "n3 has yet to take it");
+    assert!(
+        plan.all_follow(&BTreeSet::from([node(2)]), start),
+        "n3 went"
+    );
+    assert!(!follow(&mut plan, start.after(FOLLOWS - 1)));
+    assert!(follow(&mut plan, start.after(FOLLOWS)), "it waited enough");
+    plan.free(node(3), Index::new(5));
+    assert!(follow(&mut plan, start));
+}
+
+/// A leader that takes images as `compaction` says, and had n2 take one.
+fn awaiting(compaction: Compaction) -> Driver<Wire, Record> {
+    let (mut driver, _posts) = leading();
+    driver.clock = Box::new(Stopped::at(driver.clock.now()));
+    driver.backlog = Backlog::new(compaction);
+    driver.plan.told(Index::ZERO, BTreeSet::from([node(2)]));
+    driver
+}
+
+fn write(driver: &mut Driver<Wire, Record>) {
+    let (_, step) = driver.core.propose([b"write".to_vec()]).unwrap();
+    let written = step.writes().last().unwrap().id();
+    driver.carry(step).unwrap();
+    driver.step(Event::Synced(written)).unwrap();
+}
+
+#[test]
+fn a_leader_goes_on_to_its_next_image_once_the_others_have_the_last() {
+    let mut driver = awaiting(Compaction::every(1));
+    write(&mut driver);
+    assert!(driver.due());
+    assert_eq!(images(&driver), 0, "n2 takes the last");
+    let (term, at) = (driver.core.term(), Index::ZERO);
+    let past = Transfer::Free {
+        term: Term::ZERO,
+        at,
+    };
+    driver.transfer(node(2), past).unwrap();
+    driver.compact_if_due().unwrap();
+    assert_eq!(images(&driver), 0, "it said so in another term");
+    let free = Transfer::Free { term, at };
+    driver.transfer(node(2), free).unwrap();
+    driver.compact_if_due().unwrap();
+    assert_eq!(images(&driver), 1);
+}
+
+#[test]
+fn a_leader_waits_for_no_other_once_its_log_is_as_long_as_it_may_be() {
+    let mut driver = awaiting(Compaction::every(1).within(10));
+    write(&mut driver);
+    assert_eq!(images(&driver), 0, "n2 takes the last");
+    write(&mut driver);
+    assert_eq!(images(&driver), 1);
+}
+
 /// The image comes from the leader and from the other members that the
 /// snapshot names, whom the replica may not know yet.
 #[test]
@@ -122,6 +217,7 @@ fn a_replica_asks_every_member_for_parts_of_an_image() {
     let offer = Transfer::Offer {
         term,
         base: Base::new(at, Some((Index::new(1), members))),
+        footprint: Footprint::NONE,
         size: 8,
         parts: (1..8).map(mark).collect(),
     };
@@ -129,7 +225,7 @@ fn a_replica_asks_every_member_for_parts_of_an_image() {
     let asked = || {
         let asked = posts.try_iter().filter_map(|(to, _, mail)| match mail {
             Mail::Image(Transfer::Want { .. }) => Some(to),
-            Mail::Image(_) | Mail::Core(_) => None,
+            Mail::Image(_) | Mail::Core(_) | Mail::Likeness(_) => None,
         });
         asked.collect::<BTreeSet<NodeId>>()
     };
@@ -153,6 +249,7 @@ fn a_replica_lets_go_of_an_image_once_it_takes_a_later_one() {
     let offer = Transfer::Offer {
         term,
         base: Base::new(at, None),
+        footprint: Footprint::NONE,
         size: 8,
         parts: (1..8).map(mark).collect(),
     };

@@ -5,13 +5,14 @@ use std::io;
 
 use oleaph_consensus::NodeId;
 
-use crate::core::Time;
-use crate::image::{Assembled, Assembly, Held, Image, Offered, Sources, Stage, Transfer};
+use super::assembly::{Assembled, Assembly, Offered};
+use super::sources::Sources;
+use super::{Held, Image, Stage, Transfer};
 use crate::log::Base;
-use crate::position::{Index, Position, Term};
+use crate::position::{Index, Position, Term, Time};
 
 /// The images a replica holds, and the one it is being sent.
-pub(super) struct Images<I, S> {
+pub(crate) struct Images<I, S> {
     /// That of the core's snapshot, once the replica took or was sent one
     /// since it started.
     held: Option<Held<I>>,
@@ -32,7 +33,7 @@ impl<I, S> Default for Images<I, S> {
 }
 
 /// Where a replica stands as it hears of an image.
-pub(super) struct Here {
+pub(crate) struct Here {
     me: NodeId,
     others: BTreeSet<NodeId>,
     term: Term,
@@ -43,7 +44,7 @@ pub(super) struct Here {
 impl Here {
     /// `me` among `others`, in `term`, with its log applied up to `applied` at
     /// `now`.
-    pub(super) fn new(
+    pub(crate) fn new(
         (me, others): (NodeId, BTreeSet<NodeId>),
         term: Term,
         (applied, now): (Index, Time),
@@ -66,9 +67,11 @@ impl Here {
 }
 
 /// What a transfer comes to.
-pub(super) enum Heard<S> {
+pub(crate) enum Heard<S> {
     /// The replica is to take its next image there.
     Takes(Index),
+    /// The sender, which applied its log up to there, takes none any more.
+    Frees(Index),
     /// It sends these, some of an image it holds.
     Serves(Vec<(NodeId, Transfer)>),
     /// It sends these, if there are any.
@@ -82,31 +85,31 @@ pub(super) enum Heard<S> {
 
 impl<I: Image, S: Stage> Images<I, S> {
     /// The bytes of the image it holds, none if it holds none.
-    pub(super) fn size(&self) -> u64 {
+    pub(crate) fn size(&self) -> u64 {
         self.held.as_ref().map_or(0, Held::size)
     }
 
     /// The image it holds of the snapshot that ends at `at`.
-    pub(super) fn at(&self, at: Position) -> Option<&Held<I>> {
+    pub(crate) fn at(&self, at: Position) -> Option<&Held<I>> {
         let mut held = self.held.iter().chain(&self.former);
         held.find(|held| held.ends_at(at))
     }
 
     /// Holds `image` of the snapshot `base`, and no longer the one it held.
-    pub(super) fn renew(&mut self, base: Base, image: I) {
+    pub(crate) fn renew(&mut self, base: Base, image: I) {
         self.held = Some(Held::new(base, image));
     }
 
     /// Holds `image` of the snapshot `base`, which takes the place of the last,
     /// whose image others may be taking still.
-    pub(super) fn follow(&mut self, base: Base, image: I) {
+    pub(crate) fn follow(&mut self, base: Base, image: I) {
         let before = self.held.replace(Held::new(base, image));
         self.former.extend(before);
     }
 
     /// Lets go of the images before its own but those that end where `awaited`
     /// says.
-    pub(super) fn shed(&mut self, awaited: impl FnOnce() -> Vec<Position>) {
+    pub(crate) fn shed(&mut self, awaited: impl FnOnce() -> Vec<Position>) {
         if !self.former.is_empty() {
             let awaited = awaited();
             let awaits = |former: &Held<I>| awaited.iter().any(|at| former.ends_at(*at));
@@ -116,13 +119,13 @@ impl<I: Image, S: Stage> Images<I, S> {
 
     /// Lets go of the image on its way in if the machine holds the log up to
     /// `applied`, where it ends or later.
-    pub(super) fn overtaken(&mut self, applied: Index) -> io::Result<()> {
+    pub(crate) fn overtaken(&mut self, applied: Index) -> io::Result<()> {
         self.assembly.overtaken(applied)
     }
 
     /// Takes `transfer` from another replica, `here`. What is offered goes into
     /// what `stage` makes for an image of that size that ends there.
-    pub(super) fn hear(
+    pub(crate) fn hear(
         &mut self,
         (from, transfer): (NodeId, Transfer),
         here: &Here,
@@ -131,13 +134,16 @@ impl<I: Image, S: Stage> Images<I, S> {
         let (own, now, in_term) = (self.held.as_ref(), here.now, here.term);
         let assembled = match transfer {
             Transfer::Take { term, at } if term == in_term => return Ok(Heard::Takes(at)),
+            Transfer::Free { term, at } if term == in_term => return Ok(Heard::Frees(at)),
             Transfer::Want {
                 term,
                 at,
+                footprint,
                 span,
                 holds,
             } => {
-                let Some(held) = self.at(at).filter(|_| term == in_term) else {
+                let held = self.at(at).filter(|held| held.is_like(footprint));
+                let Some(held) = held.filter(|_| term == in_term) else {
                     return Ok(Heard::Asks(vec![(from, Transfer::Lacks { at })]));
                 };
                 let chunks = held.chunks(term, span, &holds)?.into_iter();
@@ -147,6 +153,7 @@ impl<I: Image, S: Stage> Images<I, S> {
             Transfer::Offer {
                 term,
                 base,
+                footprint,
                 size,
                 parts,
             } if term >= in_term => {
@@ -155,7 +162,7 @@ impl<I: Image, S: Stage> Images<I, S> {
                     return Ok(Heard::Has((from, term), base));
                 }
                 let sources = here.sources(from, &base);
-                let offered = Offered::new((term, base), size, parts, sources);
+                let offered = Offered::new((term, base, footprint), size, parts, sources);
                 self.assembly
                     .offered(offered, own, || stage(size, at), now)?
             }
@@ -166,9 +173,10 @@ impl<I: Image, S: Stage> Images<I, S> {
                 next,
             } if term >= in_term => self.assembly.chunk((from, at), (&after, &next), own, now)?,
             // From before the leader that it knows.
-            Transfer::Take { .. } | Transfer::Offer { .. } | Transfer::Chunk { .. } => {
-                Assembled::Asks(Vec::new())
-            }
+            Transfer::Take { .. }
+            | Transfer::Free { .. }
+            | Transfer::Offer { .. }
+            | Transfer::Chunk { .. } => Assembled::Asks(Vec::new()),
         };
         Ok(match assembled {
             Assembled::Asks(asks) => Heard::Asks(asks),

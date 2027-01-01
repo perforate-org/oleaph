@@ -21,6 +21,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`raft`](raft/README.md) | Do the replicas of a `cft` shard agree on one log, and never lose a committed write? |
 | [`curp`](curp/README.md) | Can a `cft` write be complete after one round trip, before the log commits it? |
 | [`early`](early/README.md) | When may a leader answer a write before a majority has it? |
+| [`alike`](alike/README.md) | Do the replicas of a `cft` shard find one that went wrong, and never stop one that did not? |
 | [`dag`](dag/README.md) | Do the honest members of a `bft` shard agree, though some members lie, and do they always go on to decide? |
 | [`attest`](attest/README.md) | When can a client believe what one `bft` member says about the shard's state? |
 | [`tenure`](tenure/README.md) | Can keys stolen from an old `bft` committee be used to rewrite history? |

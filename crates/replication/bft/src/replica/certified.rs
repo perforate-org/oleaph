@@ -70,6 +70,8 @@ use oleaph_storage::{
     Stored, TxnId, Unreadable, Unshown, Version, Window,
 };
 
+pub use self::before::Eve;
+pub(crate) use self::before::{Before, Lookback};
 pub(crate) use self::cuts::Cuts;
 pub(crate) use self::near::{Between, Near};
 pub(crate) use self::offshoot::{Offshoot, Sapling};
@@ -87,6 +89,7 @@ use crate::vertex::attest::Certificate;
 use crate::view::Time;
 use crate::wire::read_count;
 
+mod before;
 mod cuts;
 mod known;
 mod near;
@@ -258,20 +261,20 @@ pub struct Summary {
     retention: Retention,
     clock: Time,
     terms: Digest,
-    kept: Milestone,
+    before: Before,
 }
 
 impl Summary {
     /// The summary of `state` with the ledger's clock at `clock`, on
-    /// `terms`, the last state kept before it `kept`.
-    pub(crate) fn of(state: &FieldedShard, clock: Time, terms: &Terms, kept: Milestone) -> Self {
+    /// `terms`, of whose states before it `before` tells.
+    pub(crate) fn of(state: &FieldedShard, clock: Time, terms: &Terms, before: Before) -> Self {
         Self {
             shard: state.shard().clone(),
             version: state.kv().version(),
             retention: state.kv().retention(),
             clock,
             terms: terms.digest(),
-            kept,
+            before,
         }
     }
 
@@ -279,13 +282,24 @@ impl Summary {
     /// ledger's height.
     #[must_use]
     pub const fn kept(&self) -> Milestone {
-        self.kept
+        self.before.kept()
+    }
+
+    /// The last link of the chain of the states the shard was in as each second
+    /// of its clock began.
+    pub(crate) const fn seconds(&self) -> Digest {
+        self.before.seconds()
     }
 
     /// The shard as it is.
     #[must_use]
     pub const fn shard(&self) -> &Shard {
         &self.shard
+    }
+
+    /// Whether it is a state of `shard`.
+    pub(crate) fn is_of(&self, shard: ShardId) -> bool {
+        self.shard.id() == shard
     }
 
     /// Its newest version.
@@ -313,8 +327,8 @@ impl Summary {
     }
 
     /// Writes the summary: the shard, then the version, the retention and
-    /// the clock, `u64` each, then the digest of the terms and the state
-    /// last kept.
+    /// the clock, `u64` each, then the digest of the terms, the state
+    /// last kept, and the last link of the chain of seconds.
     ///
     /// # Errors
     ///
@@ -325,7 +339,7 @@ impl Summary {
         out.write_all(&self.retention.get().get().to_le_bytes())?;
         out.write_all(&self.clock.get().to_le_bytes())?;
         out.write_all(self.terms.as_bytes())?;
-        self.kept.encode(out)
+        self.before.encode(out)
     }
 
     /// Reads a summary [`Summary::encode`] wrote.
@@ -339,14 +353,14 @@ impl Summary {
         let retention = std::num::NonZeroU64::new(reader.read()?).ok_or(DecodeError::Invalid)?;
         let clock = Time::new(reader.read()?);
         let terms = Digest::new(reader.read()?);
-        let kept = Milestone::decode(reader)?;
+        let before = Before::decode(reader)?;
         Ok(Self {
             shard,
             version,
             retention: Retention::new(retention),
             clock,
             terms,
-            kept,
+            before,
         })
     }
 
@@ -879,9 +893,43 @@ impl Proof {
     /// [`Unproved`] when the proof is not of that state, or does not show
     /// each of `keys` or its absence.
     pub fn newest(&self, root: Digest, keys: &BTreeSet<Vec<u8>>) -> Result<Keys, Unproved> {
+        Ok(match self.alive(root, keys)? {
+            Ok(live) => Keys::Read(
+                live.into_iter()
+                    .map(|(key, value, _)| (key, value))
+                    .collect(),
+            ),
+            Err(astray) => astray,
+        })
+    }
+
+    /// What `key` holds at the newest version, as the state whose attested
+    /// root is `root` stores it ([`Stored`]), if anything; or, as
+    /// [`Proof::newest`] says it, that the shard does not hold the key.
+    ///
+    /// # Errors
+    ///
+    /// As [`Proof::newest`].
+    pub fn stored_newest(
+        &self,
+        root: Digest,
+        key: &[u8],
+    ) -> Result<Result<Option<Vec<u8>>, Keys>, Unproved> {
+        let live = self.alive(root, &BTreeSet::from([key.to_vec()]))?;
+        let stored = |(_, value, lifetime): Kept| Stored::new(&value, lifetime).encode();
+        Ok(live.map(|mut live| live.pop().map(stored)))
+    }
+
+    /// What of `keys` is there at the newest version, in order, with how long
+    /// each lives; or that the shard does not hold them all.
+    fn alive(
+        &self,
+        root: Digest,
+        keys: &BTreeSet<Vec<u8>>,
+    ) -> Result<Result<Vec<Kept>, Keys>, Unproved> {
         let summary = self.state(root)?;
         if let Some(astray) = summary.lacks(keys) {
-            return Ok(astray);
+            return Ok(Err(astray));
         }
         let Shows::Newest(each, _) = &self.shows else {
             return Err(Unproved::Content);
@@ -894,11 +942,10 @@ impl Proof {
             for (label, content) in shown.leaves(self.roots.tree, range)? {
                 let kept =
                     summary.kept_in((&label, content), summary.version, &mut iter::empty())?;
-                let live = kept.filter(|(_, _, lifetime)| lifetime.lives_at(now));
-                read.extend(live.map(|(key, value, _)| (key, value)));
+                read.extend(kept.filter(|(_, _, lifetime)| lifetime.lives_at(now)));
             }
         }
-        Ok(Keys::Read(read))
+        Ok(Ok(read))
     }
 
     /// What `read` found, as the state whose attested
@@ -1265,6 +1312,16 @@ impl Certified {
         })
     }
 
+    /// The proof, to check against `root`, the attested root of a state that the
+    /// reader knows otherwise: nothing checks the certificate.
+    pub(crate) fn within(&self, root: Digest) -> Vouched<'_> {
+        Vouched {
+            proof: &self.proof,
+            root,
+            time: self.certificate.time(),
+        }
+    }
+
     /// The shard it says it is from, before anything checked it: whose
     /// committee to check it against.
     #[must_use]
@@ -1380,6 +1437,16 @@ impl Vouched<'_> {
     /// As [`Proof::newest`].
     pub fn newest(&self, keys: &BTreeSet<Vec<u8>>) -> Result<Keys, Unproved> {
         self.proof.newest(self.root, keys)
+    }
+
+    /// What `key` holds at the newest version, as it is stored, as
+    /// [`Proof::stored_newest`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Proof::newest`].
+    pub fn stored_newest(&self, key: &[u8]) -> Result<Result<Option<Vec<u8>>, Keys>, Unproved> {
+        self.proof.stored_newest(self.root, key)
     }
 
     /// What the shard held at `at` of what `window` asks for, with what it

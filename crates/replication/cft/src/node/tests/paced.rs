@@ -13,12 +13,15 @@ use std::time::Duration;
 use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
-use super::{Post, Record, Wire, node};
+use super::{Fragile, Post, Record, Wire, node};
 use crate::core::{Config, Flow, Patience, Time};
 use crate::journal::Journal;
 use crate::log::{Fast, FastId, Payload};
 use crate::members::Part;
-use crate::node::{Clock, Compaction, Handle, Node, Outcome, Pace, Start, Trail, Trailed};
+use crate::node::{
+    Clock, Compaction, Handle, Link, Mail, Node, Outcome, Pace, Start, Stopped, Syncs, Trail,
+    Trailed,
+};
 use crate::position::Index;
 
 /// A clock that moves only when the test moves it.
@@ -42,6 +45,7 @@ impl Clock for Manual {
 struct Paced {
     clock: Manual,
     nodes: BTreeMap<NodeId, (Node, Pace)>,
+    machines: BTreeMap<NodeId, Record>,
     posts: mpsc::Receiver<Post>,
     /// Every message delivered, in order.
     delivered: Vec<String>,
@@ -64,7 +68,7 @@ impl Paced {
         let dir = tempfile::tempdir().unwrap();
         let clock = Manual::default();
         let (post, posts) = mpsc::channel();
-        let mut nodes = BTreeMap::new();
+        let (mut nodes, mut machines) = (BTreeMap::new(), BTreeMap::new());
         for id in (1..=voters).map(node) {
             let config = Config::new(id, Patience::new(30, 60), 10, id.get());
             let journal = dir.path().join(id.get().to_string());
@@ -73,13 +77,15 @@ impl Paced {
                 me: id,
                 post: post.clone(),
             };
-            let start = Start::new(config, opened, wire, Record::default());
+            let machine = machines.entry(id).or_insert_with(Record::default).clone();
+            let start = Start::new(config, opened, wire, machine);
             let start = started(id, start, dir.path());
             let _none = nodes.insert(id, Node::paced(start, clock.clone()).unwrap());
         }
         Self {
             clock,
             nodes,
+            machines,
             posts,
             delivered: Vec::new(),
             away: None,
@@ -351,7 +357,7 @@ fn a_loose_paced_replica_that_crashes_keeps_what_it_wrote_and_comes_back_forgetf
     assert!(paced.until(&founding, 100).is_some(), "founded");
     paced
         .handle(1)
-        .keep(crate::node::Syncs::Every(Duration::from_secs(3600)));
+        .keep(Syncs::Every(Duration::from_secs(3600)));
     // Its pace syncs once at once, then not for an hour.
     paced.turn();
     let status = paced.handle(1).status().unwrap();
@@ -420,7 +426,7 @@ fn a_loose_paced_replica_syncs_once_its_period_is_up() {
     assert!(paced.until(&founding, 100).is_some(), "founded");
     paced
         .handle(1)
-        .keep(crate::node::Syncs::Every(Duration::from_millis(20)));
+        .keep(Syncs::Every(Duration::from_millis(20)));
     paced.turn();
     let loose = paced.handle(1).propose(b"loose".to_vec());
     assert!(paced.until(&loose, 100).is_some(), "committed");
@@ -568,7 +574,7 @@ fn a_leader_answers_a_write_on_the_fast_path_once_its_disk_holds_it_and_its_reco
     let applied = led(&mut paced);
     paced
         .handle(1)
-        .keep(crate::node::Syncs::Every(Duration::from_secs(3600)));
+        .keep(Syncs::Every(Duration::from_secs(3600)));
     // Its pace syncs once at once, then not for an hour.
     take(&paced);
     let fast = Fast::new(FastId::new(1, 1), [b"k".to_vec()], vec![1]);
@@ -578,7 +584,7 @@ fn a_leader_answers_a_write_on_the_fast_path_once_its_disk_holds_it_and_its_reco
         accepted.try_take().is_none(),
         "not answered before its disk holds it"
     );
-    paced.handle(1).keep(crate::node::Syncs::EachWrite);
+    paced.handle(1).keep(Syncs::EachWrite);
     take(&paced);
     let term = paced.handle(1).status().unwrap().term();
     let Some(Outcome::Held(place, _)) = accepted.try_take() else {
@@ -643,6 +649,84 @@ fn trailing(dir: &Path, machine: Record, clock: Manual) -> (Node, Pace, Trail) {
     let start = Start::new(config, opened, wire, machine).trailing(trail.clone());
     let (started, pace) = Node::paced(start, clock).unwrap();
     (started, pace, trail)
+}
+
+/// A link that counts what it has yet to send.
+struct Queue(Arc<AtomicUsize>);
+
+impl Link for Queue {
+    fn send(&mut self, _to: NodeId, _mail: Mail) {
+        let _before = self.0.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn flush(&mut self) {
+        self.0.store(0, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn whoever_lets_the_core_go_leaves_nothing_to_send_or_tell() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config::new(node(1), Patience::new(30, 60), 10, 1);
+    let opened = Journal::open(dir.path().to_path_buf(), Options::default()).unwrap();
+    let queued = Arc::<AtomicUsize>::default();
+    let clock = Manual::default();
+    let link = Queue(Arc::clone(&queued));
+    let start = Start::new(config, opened, link, Record::default());
+    let (lone, pace) = Node::paced(start, clock.clone()).unwrap();
+    let handle = lone.handle();
+    let turn = || {
+        clock.pass(5);
+        let _next = pace.tick();
+        pace.sync();
+        assert_eq!(queued.load(Ordering::SeqCst), 0, "all sent");
+    };
+    let _founding = handle.found([node(1)].into());
+    (0..40).for_each(|_| turn());
+    let _change = handle.change([node(1)].into(), [node(2)].into());
+    let named = handle.members().unwrap().everyone();
+    assert_eq!(named, [1, 2].map(node).into(), "its log names n2");
+    let _proposed = handle.propose(b"a".to_vec());
+    assert_eq!(queued.load(Ordering::SeqCst), 0, "the proposer sent it");
+    (0..40).for_each(|_| turn());
+    lone.stop().unwrap();
+}
+
+/// Whoever works for a replica applies what others proposed: one that
+/// serves a client, or other shards, outlives a machine that panics.
+#[test]
+fn a_machine_that_panics_breaks_no_thread_that_works_for_its_replica() {
+    let hour = Duration::from_secs(3600);
+    // The proposer applies what no disk is waited for, and who syncs the
+    // disk the rest.
+    for syncs in [Syncs::Every(hour), Syncs::EachWrite] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::new(node(1), Patience::new(30, 60), 10, 1);
+        let opened = Journal::open(dir.path().to_path_buf(), Options::default()).unwrap();
+        let (post, _posts) = mpsc::channel();
+        let wire = Wire { me: node(1), post };
+        let clock = Manual::default();
+        let start = Start::new(config, opened, wire, Fragile(Arc::default(), None));
+        let (lone, pace) = Node::paced(start, clock.clone()).unwrap();
+        let handle = lone.handle();
+        let _founding = handle.found([node(1)].into());
+        for _ in 0..40 {
+            clock.pass(5);
+            let _next = pace.tick();
+            pace.sync();
+        }
+        handle.keep(syncs);
+        let boom = handle.propose(b"boom".to_vec());
+        if syncs == Syncs::EachWrite {
+            assert_eq!(handle.broke(), None, "not applied yet");
+            pace.sync();
+        }
+        let why = "a thread of the replica panicked";
+        assert_eq!(handle.broke().as_deref(), Some(why), "{syncs:?}");
+        assert_eq!(boom.wait(), None, "its ticket learns of it at once");
+        assert_eq!(pace.tick(), None, "it runs no more");
+        assert!(matches!(lone.stop(), Err(Stopped::Panicked)));
+    }
 }
 
 /// The commands and other payloads `trail` keeps after `index`.
@@ -764,4 +848,88 @@ fn a_write_on_the_fast_path_is_done_once_the_others_hold_it() {
         matches!(outcome, Some(Outcome::Applied(..))),
         "whatever its leader's disk holds: {outcome:?}"
     );
+}
+
+/// Founds a shard of `voters` led by n1, and commits a command: the shard,
+/// and where the command is.
+fn commits_one(voters: u64) -> (Paced, Index) {
+    let mut paced = Paced::new(voters);
+    let founding = paced.handle(1).found((1..=voters).map(node).collect());
+    assert!(paced.until(&founding, 200).is_some(), "founded");
+    let index = commits(&mut paced, b"a");
+    for _ in 0..200 {
+        paced.turn();
+    }
+    (paced, index)
+}
+
+/// Commits `command` through n1: where it is.
+fn commits(paced: &mut Paced, command: &[u8]) -> Index {
+    let proposed = paced.handle(1).propose(command.to_vec());
+    match paced.until(&proposed, 200) {
+        Some(Outcome::Applied(index, ())) => index,
+        other => panic!("it came to {other:?}"),
+    }
+}
+
+/// Has the memory of `id` lose a bit of the first command it applied.
+fn loses_a_bit(paced: &Paced, id: u64) {
+    let applied = Arc::clone(&paced.machines[&node(id)].applied);
+    applied.lock().unwrap()[0].1[0] ^= 1;
+}
+
+#[test]
+fn a_replica_whose_state_is_not_that_of_the_majority_stops() {
+    for (astray, others) in [(3, [1, 2]), (1, [2, 3])] {
+        let (mut paced, _) = commits_one(3);
+        for id in 1..=3 {
+            assert_eq!(paced.handle(id).broke(), None, "n{id} is as the others");
+        }
+        loses_a_bit(&paced, astray);
+        let index = commits(&mut paced, b"b");
+        for _ in 0..200 {
+            paced.turn();
+        }
+        let why = format!(
+            "its state at {index} is not that of a majority of the voters, though their log is one"
+        );
+        assert_eq!(paced.handle(astray).broke(), Some(why), "n{astray}");
+        let found = [astray, others[0], others[1]].map(|id| paced.handle(id).astray());
+        assert_eq!(found, [true, false, false]);
+        let leader = paced.handle(2).status().unwrap().leader().unwrap();
+        assert!(others.map(node).contains(&leader), "the others go on");
+        for id in others {
+            let status = paced.handle(id).status().unwrap();
+            assert!(status.unlike().is_empty(), "n{id} knows who was wrong");
+        }
+    }
+}
+
+#[test]
+fn replicas_that_differ_go_on_where_none_is_a_majority() {
+    let (mut paced, _) = commits_one(2);
+    loses_a_bit(&paced, 2);
+    let _index = commits(&mut paced, b"b");
+    for _ in 0..200 {
+        paced.turn();
+    }
+    let [leader, other] = [1, 2].map(|id| paced.handle(id).status().unwrap());
+    assert_eq!(*leader.unlike(), BTreeSet::from([node(2)]));
+    assert!(other.unlike().is_empty(), "the leader alone tells");
+}
+
+#[test]
+fn replicas_that_all_went_the_same_way_go_on() {
+    let (mut paced, _) = commits_one(3);
+    loses_a_bit(&paced, 1);
+    for id in 2..=3 {
+        loses_a_bit(&paced, id);
+    }
+    let _index = commits(&mut paced, b"b");
+    for _ in 0..200 {
+        paced.turn();
+    }
+    for id in 1..=3 {
+        assert_eq!(paced.handle(id).broke(), None, "n{id} did as the others");
+    }
 }

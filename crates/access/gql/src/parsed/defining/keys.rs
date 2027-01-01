@@ -6,6 +6,7 @@ use leaph_sql::schema::{
     AdoptIndex, Adopted, Checked, Constraint, Contents as Stated, CreateIndex, Direction as Way,
     IndexColumn, IndexKey, Method, Nulls as Alike, Rule, Uniqueness,
 };
+use oleaph_data::Reading;
 
 use super::column::{has_contents, has_documents, is_text};
 use super::conditions::clause;
@@ -181,7 +182,7 @@ pub(super) fn index(
 ) -> Result<Result<IndexChange, Undeclared>, Refused> {
     let table = catalog.called(rows);
     let finds = match (create.method(), create.uniqueness()) {
-        (Method::Words, _) => Finds::Words,
+        (Method::Words, _) => Finds::Read(Reading::Words),
         (Method::Contents, _) => Finds::Contents(contents(create.columns(), (columns, catalog))?),
         (_, Uniqueness::Unique(Alike::Distinct)) => Finds::Values(Sharing::One),
         (_, Uniqueness::Unique(Alike::Alike)) => Finds::Values(Sharing::Alone),
@@ -198,7 +199,7 @@ pub(super) fn index(
             "an index of the contents of the edges of each node",
         ));
     }
-    if finds == Finds::Words && !matches!(of, Labeled::Nodes(_)) {
+    if finds == Finds::Read(Reading::Words) && !matches!(of, Labeled::Nodes(_)) {
         return Err(refused("an index of the words of edges"));
     }
     if matches!(of, Labeled::EdgesAt(..)) && finds != Finds::Values(Sharing::Many) {
@@ -303,7 +304,7 @@ fn plain(
         Some(column) if has_documents(column.kind()) => {
             Err(refused("an index of a column of this type"))
         }
-        Some(column) if finds == Finds::Words && !is_text(column.kind()) => {
+        Some(column) if finds == Finds::Read(Reading::Words) && !is_text(column.kind()) => {
             Err(refused("an index of the words of a column of no texts"))
         }
         Some(_) => Ok(Ok(property)),
@@ -324,7 +325,9 @@ fn included(
         let property = name(written)?;
         match column(columns, &property, catalog) {
             None => return Ok(Err(Undeclared::NoColumn(property))),
-            Some(column) if finds == Finds::Words && has_documents(column.kind()) => {
+            Some(column)
+                if finds == Finds::Read(Reading::Words) && has_documents(column.kind()) =>
+            {
                 return Err(refused("an index that includes a column of this type"));
             }
             Some(_) => {}
@@ -333,7 +336,7 @@ fn included(
             .iter()
             .any(|by| by.key == Part::Property(property.clone()));
         if is_by || beside.contains(&property) {
-            if finds != Finds::Words {
+            if finds != Finds::Read(Reading::Words) {
                 continue;
             }
             return Err(refused("an index that includes a column twice"));

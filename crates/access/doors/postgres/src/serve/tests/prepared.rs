@@ -163,7 +163,7 @@ fn a_dump_says_whose_things_are_and_that_they_stay() {
             (
                 "SELECT set_config(name, 'dump', false) AS was FROM pg_settings \
                  WHERE name = 'application_name'",
-                "application_name = dump, gives [was:25], (dump), SELECT 1, idle",
+                "gives [was:25], (dump), SELECT 1, application_name = dump, idle",
             ),
             (
                 "SELECT acldefault('r', relowner) AS r, acldefault('d', 10) AS d, \

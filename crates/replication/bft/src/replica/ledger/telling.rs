@@ -4,7 +4,7 @@
 use std::mem::take;
 use std::num::NonZeroUsize;
 
-use oleaph_feed::{Acts, Done};
+use oleaph_feed::{Acts, Done, Followers};
 use oleaph_shard::{Applied, FieldedShard, Shard};
 use oleaph_storage::{
     Command, Deadline, Noted, Notes, Outcome, PagedError, Prefix, Tried, Version,
@@ -59,6 +59,19 @@ impl Stood {
         let since = moment(ledger.receipts.now());
         noting.settle(ledger.state.touched(self.version), since);
     }
+
+    /// Tells `followers` which keys of `ledger` changed since it stood so, as
+    /// [`Self::announce`] tells of them. They start over when it gave keys away or
+    /// took some.
+    pub(crate) fn tell(&self, ledger: &Ledger, followers: &mut Followers) {
+        if *ledger.shard() != self.shard {
+            followers.lose();
+            return;
+        }
+        for key in ledger.touched.written() {
+            followers.noted(Noted::Wrote(key));
+        }
+    }
 }
 
 /// What in a ledger is told of all that a command changes.
@@ -99,6 +112,7 @@ impl<'ledger> Hearers<'ledger> {
             | Noted::Txn(_)
             | Noted::Moment(_)
             | Noted::Partition(_)
+            | Noted::Graphed(_)
             | Noted::Handed(_)
             | _ => self.touched.note(change),
         }

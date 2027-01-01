@@ -9,6 +9,7 @@ use crate::error::Malformed;
 use crate::key::{KeyPart as _, KeyReader, put_escaped};
 use crate::map::Range;
 use crate::node::NodeId;
+use crate::reading::Reading;
 use crate::record::{PropertyId, Record};
 use crate::value::Value;
 
@@ -157,13 +158,15 @@ impl Worded {
 /// what some of the texts are told from others without a look at their nodes.
 ///
 /// ```text
-/// property u16 | count u16 | label u16 * count | (property u16 | len u16 | value)*
+/// reading | property u16 | count u16 | label u16 * count | (property u16 | len u16 | value)*
 /// ```
 ///
-/// with every integer big-endian.
+/// with every integer big-endian, and a [`Reading`] as bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(clippy::exhaustive_structs, reason = "an entry says nothing else")]
 pub struct WordedAs {
+    /// What the index reads there.
+    pub reading: Reading,
     /// Where it has the text.
     pub property: PropertyId,
     /// The labels that it carries.
@@ -177,7 +180,8 @@ impl WordedAs {
     /// so are the labels past as many.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = self.property.get().to_be_bytes().to_vec();
+        let mut out = self.reading.to_bytes().to_vec();
+        out.extend_from_slice(&self.property.get().to_be_bytes());
         let count = u16::try_from(self.labels.len()).unwrap_or(u16::MAX);
         out.extend_from_slice(&count.to_be_bytes());
         let labels = self.labels.iter().take(count.into());
@@ -195,6 +199,7 @@ impl WordedAs {
     /// The one that `bytes` are; `None` when they are none.
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let (reading, bytes) = bytes.split_first_chunk()?;
         let (property, bytes) = bytes.split_first_chunk()?;
         let (count, bytes) = bytes.split_first_chunk()?;
         let labeled = usize::from(u16::from_be_bytes(*count)).checked_mul(2)?;
@@ -212,6 +217,7 @@ impl WordedAs {
             return None;
         }
         Some(Self {
+            reading: Reading::from_bytes(*reading)?,
             property: PropertyId::new(u16::from_be_bytes(*property)),
             labels: labels.iter().copied().map(u16::from_be_bytes).collect(),
             beside,
@@ -362,6 +368,7 @@ mod tests {
     };
     use crate::error::Malformed;
     use crate::node::NodeId;
+    use crate::reading::Reading;
     use crate::record::{PropertyId, Record};
 
     #[test]
@@ -462,11 +469,12 @@ mod tests {
     fn what_tells_a_text_from_others_is_kept_as_bytes() {
         let property = PropertyId::new;
         let bare = || WordedAs {
+            reading: Reading::Meaning,
             property: property(0x0607),
             labels: Vec::new(),
             beside: Vec::new(),
         };
-        assert_eq!(bare().to_bytes(), *b"\x06\x07\0\0");
+        assert_eq!(bare().to_bytes(), *b"\x01\0\0\x06\x07\0\0");
         let long = vec![0; usize::from(u16::MAX)];
         let told = WordedAs {
             labels: vec![1, 0x0203],
@@ -474,14 +482,16 @@ mod tests {
             ..bare()
         };
         let bytes = told.to_bytes();
-        assert!(bytes.starts_with(b"\x06\x07\0\x02\0\x01\x02\x03\0\x08\0\x02ab\0\x09\xFF\xFF"));
+        assert!(
+            bytes.starts_with(b"\x01\0\0\x06\x07\0\x02\0\x01\x02\x03\0\x08\0\x02ab\0\x09\xFF\xFF")
+        );
         for whole in [&bare(), &told] {
             assert_eq!(
                 WordedAs::from_bytes(&whole.to_bytes()).as_ref(),
                 Some(whole)
             );
         }
-        for at in (0..8).chain(9..14).chain(15..20) {
+        for at in (0..11).chain(12..17).chain(18..23) {
             assert_eq!(WordedAs::from_bytes(&bytes[..at]), None, "{at} bytes");
         }
         let longer = WordedAs {

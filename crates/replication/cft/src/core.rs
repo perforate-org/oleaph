@@ -458,8 +458,7 @@ impl Core {
         if upto <= self.snapshotted() {
             return Err(CompactError::Held);
         }
-        let absences = self.log.absences(self.config.me(), upto);
-        if absences.gone().is_some() {
+        if self.log.absences(self.config.me(), upto).gone().is_some() {
             return Err(CompactError::Left);
         }
         if !self.log.may_end(upto) {
@@ -517,10 +516,7 @@ impl Core {
 
     /// Hears what came of `Stow::Put` of the stretch `name`.
     pub(crate) fn stowed(&mut self, name: Lot, put: Result<(), Unshelved>) {
-        match put {
-            Ok(()) => self.arrears.stowed(name),
-            Err(Unshelved) => self.arrears.refused(name),
-        }
+        self.arrears.stowed(name, put);
     }
 
     /// Hears what came of `Stow::Get` of the stretch `name`, and sends it to
@@ -553,6 +549,14 @@ impl Core {
     pub fn awaited(&self) -> Vec<Position> {
         let peers = self.role.peers().into_iter();
         peers.flat_map(Peers::awaited).collect()
+    }
+
+    /// As the leader, those up now that hold its log past its last snapshot, and
+    /// so take their images as it does.
+    #[must_use]
+    pub fn abreast(&self) -> BTreeSet<NodeId> {
+        let abreast = |peers: &Peers| peers.abreast(self.now, self.snapshotted()).collect();
+        self.role.peers().map(abreast).unwrap_or_default()
     }
 
     /// Takes one event.
@@ -1644,12 +1648,8 @@ impl Core {
         };
         let incarnation = peers.addressed(own, &self.members, peer);
         let to = (incarnation, self.config.flow());
-        let sending = Sending::new(
-            (&self.log, &self.arrears),
-            (term, self.now),
-            self.commit,
-            to,
-        );
+        let logs = (&self.log, &self.arrears);
+        let sending = Sending::new(logs, (term, self.now), self.commit, to);
         sending.send(peers, peer, prompt, step);
     }
 
@@ -1765,7 +1765,8 @@ impl Core {
         };
         // Before its log's start it cannot tell whether the entries are its
         // own, unless the leader appended the last of them.
-        if last >= self.log.start() || append.last_term() == term {
+        let tells = last >= self.log.start() || append.last_term() == term;
+        if tells {
             *verified = (*verified).max(last);
         }
         // The end of the log of a leader that heard from this incarnation:
@@ -1775,6 +1776,12 @@ impl Core {
         self.commit_to(append.commit().min(last));
         self.log.spread(append.everywhere());
         self.tell_unheard(from, term, step);
+        if !tells {
+            // It learnt nothing of what it holds, but the leader is to go on
+            // to where its log starts.
+            self.answer(from, Answer::Took(last), append.stamp(), step);
+            return None;
+        }
         let prompt = if entries.is_empty() {
             Prompt::Heartbeat
         } else {
@@ -1825,8 +1832,7 @@ impl Core {
     /// [room](Config::within) for more, it tells of no more than before.
     fn acknowledge(&mut self, prompt: Prompt, step: &mut Step) {
         let held = self.held();
-        let term = self.hard.term();
-        let incarnation = self.hard.incarnation();
+        let (term, incarnation) = (self.hard.term(), self.hard.incarnation());
         let voice = self.hard.recall().voice();
         let Role::Follower {
             leader: Some(leader),
@@ -1839,9 +1845,9 @@ impl Core {
             return;
         };
         let holds = (*verified).min(held);
-        // Its leader sends more only as it learns that what it sent came. Of
-        // what is committed a quorum holds all without this replica.
-        let full = self.log.carries() >= self.config.room();
+        // Its leader sends more only as it learns that what it sent came. What
+        // is committed needs this replica for no quorum.
+        let full = self.log.grew() >= self.config.room();
         let holds = if full && holds <= self.commit {
             holds.min(*acked)
         } else {

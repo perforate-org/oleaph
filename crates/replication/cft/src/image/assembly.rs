@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::ops::Bound;
 
+use super::footprint::Footprint;
 use super::sources::Sources;
 use super::{
     CHUNKS, Chunk, Hash, Held, Image, Mark, Next, Rest, SPANS, Span, Stage, Transfer, hash,
@@ -55,6 +56,7 @@ impl<S> Default for Assembly<S> {
 pub(crate) struct Offered {
     term: Term,
     base: Base,
+    footprint: Footprint,
     size: u64,
     parts: Vec<Mark>,
     sources: Sources,
@@ -62,9 +64,10 @@ pub(crate) struct Offered {
 
 impl Offered {
     /// The image of the snapshot `base`, of about `size` bytes, which `parts`
-    /// part, as the leader of `term` offers it, from `sources`.
+    /// part, as the leader of `term`, whose machine has that footprint there,
+    /// offers it, from `sources`.
     pub(crate) fn new(
-        (term, base): (Term, Base),
+        (term, base, footprint): (Term, Base, Footprint),
         size: u64,
         parts: Vec<Mark>,
         sources: Sources,
@@ -72,6 +75,7 @@ impl Offered {
         Self {
             term,
             base,
+            footprint,
             size,
             parts,
             sources,
@@ -94,10 +98,11 @@ impl<S: Stage> Assembly<S> {
         let taken = match self.partial.take() {
             // Another leader offers the image that those before it did, parted
             // as it will: what is under way goes on.
-            Some(partial) if partial.base == offered.base => Ok(partial.offered_by(offered)),
-            // The versions of an older image's keys may be past those of the
-            // new one's, never the other way round.
-            Some(partial) if partial.base.last().index() <= offered.base.last().index() => {
+            Some(partial) if partial.is(&offered) => Ok(partial.offered_by(offered)),
+            // No version of a key in an older image is past those in a newer one.
+            // What a machine has that made something else of the same log, nobody
+            // knows.
+            Some(partial) if partial.base.last().index() < offered.base.last().index() => {
                 partial.over(offered, now)
             }
             Some(_) | None => stage().map(|stage| Partial::new(offered, stage, now)),
@@ -284,6 +289,7 @@ impl Staged {
 struct Partial<S> {
     term: Term,
     base: Base,
+    footprint: Footprint,
     sources: Sources,
     stage: S,
     /// The chunks in the stage, by where they end: of this image, and of the
@@ -316,12 +322,18 @@ impl<S: Stage> Partial<S> {
         Self {
             term: offered.term,
             base: offered.base,
+            footprint: offered.footprint,
             lanes: lanes(&offered.parts),
             sources: offered.sources,
             stage,
             staged: Staged::default(),
             heard: now,
         }
+    }
+
+    /// Whether it is the image `offered`.
+    fn is(&self, offered: &Offered) -> bool {
+        (&self.base, self.footprint) == (&offered.base, offered.footprint)
     }
 
     /// The same image, as its leader `offered` it last.
@@ -504,6 +516,7 @@ impl<S: Stage> Partial<S> {
             let want = Transfer::Want {
                 term: self.term,
                 at: self.base.last(),
+                footprint: self.footprint,
                 span: lane.span.clone(),
                 holds: lane.holds(&self.staged, held)?,
             };

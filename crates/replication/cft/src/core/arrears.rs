@@ -240,16 +240,18 @@ impl Arrears {
         self.stretches.is_empty() && self.stows.is_empty()
     }
 
-    /// The shelf holds the stretch `name`.
-    pub(crate) fn stowed(&mut self, name: Lot) {
-        let _was = self.went(name, Place::Back);
-    }
-
-    /// The driver has no room on its shelf for the stretch `name`, or none at
-    /// all.
-    pub(crate) fn refused(&mut self, name: Lot) {
-        if self.went(name, Place::Here) {
-            self.shelf = Shelf::Refuses;
+    /// The shelf holds the stretch `name`, or the driver has no room on it for
+    /// that, or none at all.
+    pub(crate) fn stowed(&mut self, name: Lot, put: Result<(), Unshelved>) {
+        match put {
+            Ok(()) => {
+                let _was = self.went(name, Place::Back);
+            }
+            Err(Unshelved) => {
+                if self.went(name, Place::Here) {
+                    self.shelf = Shelf::Refuses;
+                }
+            }
         }
     }
 

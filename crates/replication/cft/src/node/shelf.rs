@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -54,6 +54,8 @@ struct Held {
 pub(super) struct Shelf {
     /// Where the files go, if there may be any.
     dir: Option<PathBuf>,
+    /// The room of the disk that a directory is on.
+    room: fn(&Path) -> Option<Room>,
     held: BTreeMap<Lot, Held>,
     /// How many bytes they take.
     bytes: u64,
@@ -76,6 +78,7 @@ impl Shelf {
     pub(super) const fn new(dir: Option<PathBuf>) -> Self {
         Self {
             dir,
+            room: Room::of,
             held: BTreeMap::new(),
             bytes: 0,
             file: None,
@@ -108,7 +111,7 @@ impl Shelf {
         let mut bytes = Vec::new();
         Entry::encode_all(log.after(log.start()), &mut bytes)?;
         let after = self.bytes.saturating_add(wide(bytes.len()));
-        if after > most || Room::of(dir).is_some_and(scarce) {
+        if after > most || (self.room)(dir).is_some_and(scarce) {
             return Err(io::ErrorKind::StorageFull.into());
         }
         let (file, had) = match self.file.take().filter(|(_, had)| *had < FILE) {
@@ -215,6 +218,14 @@ mod tests {
         Entry::new(Term::new(1), Payload::Command(vec![fill; bytes].into()))
     }
 
+    /// An empty one in `dir`, on a disk with room, whatever that has here.
+    fn roomy(dir: &tempfile::TempDir) -> Shelf {
+        Shelf {
+            room: |_| None,
+            ..Shelf::new(Some(dir.path().to_owned()))
+        }
+    }
+
     fn put(shelf: &mut Shelf, name: Lot, entry: Entry, most: u64) -> bool {
         let log = Arc::new(Log::new(Base::default(), vec![entry]));
         match shelf.serve(Stow::Put(name, log), most) {
@@ -238,7 +249,7 @@ mod tests {
     #[test]
     fn a_shelf_gives_back_what_it_took_until_that_is_dropped() {
         let dir = tempfile::tempdir().unwrap();
-        let mut shelf = Shelf::new(Some(dir.path().to_owned()));
+        let mut shelf = roomy(&dir);
         let names: [Lot; 4] = names();
         for (name, fill) in names.into_iter().zip(1..) {
             assert!(put(&mut shelf, name, entry(fill, 100), 0));
@@ -256,7 +267,7 @@ mod tests {
     #[test]
     fn a_shelf_gives_nothing_back_that_its_file_changed() {
         let dir = tempfile::tempdir().unwrap();
-        let mut shelf = Shelf::new(Some(dir.path().to_owned()));
+        let mut shelf = roomy(&dir);
         let [name, next] = names();
         assert!(put(&mut shelf, name, entry(1, 100), 0));
         assert!(put(&mut shelf, next, entry(2, 100), 0));
@@ -269,7 +280,7 @@ mod tests {
     #[test]
     fn a_shelf_takes_no_more_than_it_may() {
         let dir = tempfile::tempdir().unwrap();
-        let mut shelf = Shelf::new(Some(dir.path().to_owned()));
+        let mut shelf = roomy(&dir);
         let [name, next] = names();
         assert!(put(&mut shelf, name, entry(1, 100), 0));
         let one = std::mem::replace(&mut shelf.bytes, LEAST);
@@ -291,12 +302,18 @@ mod tests {
     fn a_shelf_leaves_a_tenth_of_the_disk() {
         assert!(!scarce(Room::new(100, 1_000)));
         assert!(scarce(Room::new(99, 1_000)));
+        let dir = tempfile::tempdir().unwrap();
+        let mut shelf = roomy(&dir);
+        let [name, next] = names();
+        assert!(put(&mut shelf, name, entry(1, 100), 0));
+        shelf.room = |_| Some(Room::new(99, 1_000));
+        assert!(!put(&mut shelf, next, entry(1, 100), 0));
     }
 
     #[test]
     fn a_thread_keeps_the_shelf_until_nobody_can_ask_it() {
         let dir = tempfile::tempdir().unwrap();
-        let shelf = Shelf::new(Some(dir.path().to_owned()));
+        let shelf = roomy(&dir);
         let [name, _next] = names();
         let log = Arc::new(Log::new(Base::default(), vec![entry(1, 100)]));
         let (jobs, handed) = mpsc::channel();

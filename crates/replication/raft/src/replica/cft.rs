@@ -28,12 +28,15 @@ use oleaph_consensus::{
     Watched, Witnessed,
 };
 use oleaph_crypto::VerifyingKey;
+use oleaph_feed::{Followable, Followed, Following, Legible, Looked, Unread};
 use oleaph_graph::Swap;
 use oleaph_metrics::{Exposition, Histogram, Label};
 use oleaph_shard::{
     Admission, Applied, Halves, Reading, Shard, ShardId, ShardState, ShardStateOn, Split,
 };
-use oleaph_storage::{AnyMedium, Command, Deadline, Restrata, Room, Span, Spans, WriteBatch};
+use oleaph_storage::{
+    AnyMedium, Command, Deadline, Decision, Restrata, Room, Span, Spans, WriteBatch,
+};
 use oleaph_turns::Whose;
 use oleaph_wal::Protection;
 
@@ -51,7 +54,7 @@ use crate::replica::txn::{Holder, Txn, misrouted, version};
 use crate::replica::{COMMITS, FLUSH, Member, expose_shard, size};
 use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
 
-use self::machine::{Followed, Following, Footing, Looked, Picture, ShardMachine};
+use self::machine::{Footing, Picture, ShardMachine};
 pub(crate) use self::opening::Loaded;
 use self::order::Order;
 use self::pledge::Answered;
@@ -291,6 +294,7 @@ impl<C: Config> Replica<C> {
         let ticket = self.stamped(command, seen, |order| match effect {
             Effect::Writes => self.handle.propose(order),
             Effect::Reshapes => self.handle.fence(order),
+            Effect::Binds => self.handle.firm(order),
         })?;
         let ordered = self.ordered(ticket, started).await?;
         self.waiters.wrote(&touched);
@@ -779,17 +783,6 @@ impl<C: Config> Replica<C> {
         self.machine.follow(following, follow)
     }
 
-    /// Some of the keys of [`Following::Words`] in `span` that have a value in
-    /// the state as this replica applied it, whether or not its shard holds
-    /// them. A command may apply between two looks.
-    ///
-    /// # Errors
-    ///
-    /// When the state cannot be read.
-    pub fn words_in(&self, span: &Span) -> Result<Looked> {
-        self.machine.words_in(span)
-    }
-
     /// Stops keeping the keys of `following` this replica changes for a
     /// follower.
     pub fn unfollow_changes(&self, following: Following) {
@@ -948,6 +941,31 @@ impl<C: Config> Replica<C> {
     /// log: its state is to be removed.
     pub(crate) fn dropped(&self) -> bool {
         self.handle.dropped()
+    }
+
+    /// Has it alone hold what `wrote` does and nothing else, which nobody
+    /// wrote, as memory that fails may: only a simulation does so.
+    ///
+    /// # Errors
+    ///
+    /// When `wrote` cannot be written.
+    pub fn errs(&self, wrote: WriteBatch) -> Result<()> {
+        self.machine.errs(wrote)
+    }
+
+    /// Whether it stopped as it came to another state than most of the
+    /// others, which it is to take theirs for.
+    #[must_use]
+    pub fn astray(&self) -> bool {
+        self.handle.astray()
+    }
+
+    /// As the leader, those whose state is not its own, while no majority
+    /// holds the same one: nobody can tell then which is right.
+    #[must_use]
+    pub fn unlike(&self) -> BTreeSet<NodeId> {
+        let status = self.handle.status();
+        status.map_or_else(BTreeSet::new, |status| status.unlike().clone())
     }
 
     /// What broke it, if it stopped by itself: its disk failed, say, or
@@ -1266,6 +1284,29 @@ impl<C: Config> Recorded for Replica<C> {
     }
 }
 
+impl<C: Config> Followable for Replica<C> {
+    fn of(&self) -> Shard {
+        self.shard()
+    }
+
+    fn follow(&self, following: Following, follow: &mut dyn FnMut(&dyn Legible, Followed)) {
+        self.follow_changes(following, |state, followed| follow(state, followed));
+    }
+
+    fn look(&self, look: &mut dyn FnMut(&dyn Legible)) {
+        self.read_local(|state| look(state));
+    }
+
+    fn words_in(&self, span: &Span) -> std::result::Result<Looked, Unread> {
+        self.read_local(|state| Looked::at(state, span))
+            .map_err(|_| Unread)
+    }
+
+    fn unfollow(&self, following: Following) {
+        self.unfollow_changes(following);
+    }
+}
+
 impl<C: Config> Watched for Replica<C> {
     fn watches(&self) -> Option<Arc<Watches>> {
         Some(self.machine.watches())
@@ -1371,10 +1412,13 @@ fn data(applied: Applied) -> oleaph_consensus::Result<oleaph_storage::Outcome> {
 enum Effect {
     /// Nothing: whether a write applies stays as it was.
     Writes,
-    /// It may change whether a write applies: it splits the shard,
-    /// prepares a transaction across shards that locks keys, or changes
-    /// who may write the shard.
+    /// It may change whether a write applies: it splits the shard, or
+    /// changes who may write the shard.
     Reshapes,
+    /// Another shard goes by it: it is a step of a transaction across
+    /// shards, which may lock keys, or of handing keys over. Were it taken
+    /// back by a power loss, the two would hold a transaction by half.
+    Binds,
 }
 
 impl Effect {
@@ -1383,16 +1427,26 @@ impl Effect {
             Command::Kv(_)
             | Command::Txn(_)
             | Command::Whole(_)
-            | Command::Decide(_)
-            | Command::Collect(_)
             | Command::Script(_)
             | Command::Call(_)
             | Command::Outcalled(_)
             | Command::Mailed(_)
             | Command::Graph(_)
             | Command::Tick => Self::Writes,
+            // The primary keeps what it decided until a step to collect it,
+            // which binds, came after this on every shard: a shard that a
+            // power loss takes this from still holds its part prepared, and
+            // learns again how the transaction came out.
+            Command::Decide(decide) if matches!(decide.decision(), Decision::Committed(_)) => {
+                Self::Writes
+            }
+            Command::Prepare(_)
+            | Command::Ahead(_)
+            | Command::Decide(_)
+            | Command::Collect(_)
+            | Command::Hand(_) => Self::Binds,
             // A command this does not know may lock keys too.
-            Command::Prepare(_) | Command::Install(_) | _ => Self::Reshapes,
+            Command::Install(_) | _ => Self::Reshapes,
         }
     }
 }

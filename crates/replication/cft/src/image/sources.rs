@@ -2,10 +2,10 @@
 //! took an image of the same state.
 //!
 //! Replicas take their images where the leader says, so what one holds of an
-//! image another holds too. The replica spreads what it asks for over them, by
-//! how much each still owes it, and leaves the leader less than its share: that
-//! has the writes to see to. It always asks the leader for some, which keeps its
-//! image and the log after it while it is asked.
+//! image another holds too. The replica spreads what it asks for over the others,
+//! by how much each still owes it: the leader has the writes to see to. It asks
+//! that for one span at a time all the same, which keeps its image and the log
+//! after it while it is asked, and for all if no other has the image.
 
 use std::collections::BTreeMap;
 
@@ -15,10 +15,6 @@ use oleaph_consensus::NodeId;
 /// How long a replica does not ask a member that did not have the image, or
 /// did not answer.
 const AWAY: u64 = 10_000;
-
-/// How many more asks the leader is taken to have under way than it does, once
-/// it has one.
-const SPARED: usize = 2;
 
 /// The members that may hold an image.
 pub(crate) struct Sources {
@@ -61,18 +57,13 @@ impl Sources {
     /// Whom to ask next at `now`, where `owes` says how many asks each has yet
     /// to answer.
     pub(super) fn next(&self, owes: impl Fn(NodeId) -> usize, now: Time) -> NodeId {
-        let leads = match owes(self.leader) {
-            0 => return self.leader,
-            behind => behind.saturating_add(SPARED),
-        };
+        if owes(self.leader) == 0 {
+            return self.leader;
+        }
         let here = self.others.iter();
         let here = here.filter(|(_, away)| away.is_none_or(|until| now >= until));
-        let least = here
-            .map(|(other, _)| (owes(*other), *other))
-            .min_by_key(|(owed, _)| *owed);
-        least
-            .filter(|(owed, _)| *owed <= leads)
-            .map_or(self.leader, |(_, other)| other)
+        let least = here.min_by_key(|(other, _)| owes(**other));
+        least.map_or(self.leader, |(other, _)| *other)
     }
 }
 
@@ -96,11 +87,11 @@ mod tests {
     }
 
     #[test]
-    fn the_leader_has_some_and_the_others_more() {
+    fn the_leader_has_one_and_the_others_the_rest() {
         let [one, two, three] = [1, 2, 3].map(NodeId::new);
         assert_eq!(asked(&Sources::new(one, [one]), NOW), [1; 8]);
         let both = Sources::new(one, [one, two]);
-        assert_eq!(asked(&both, NOW), [1, 2, 2, 2, 2, 1, 2, 1]);
+        assert_eq!(asked(&both, NOW), [1, 2, 2, 2, 2, 2, 2, 2]);
         let all = Sources::new(one, [two, three]);
         assert_eq!(asked(&all, NOW), [1, 2, 3, 2, 3, 2, 3, 2]);
     }
@@ -113,7 +104,7 @@ mod tests {
         sources.lacks(one, NOW);
         let sources = Sources::new(one, [two, three]).knowing(&sources);
         let soon = NOW.after(AWAY - 1);
-        assert_eq!(asked(&sources, soon), [1, 3, 3, 3, 3, 1, 3, 1]);
+        assert_eq!(asked(&sources, soon), [1, 3, 3, 3, 3, 3, 3, 3]);
         assert!(asked(&sources, NOW.after(AWAY)).contains(&2));
     }
 }

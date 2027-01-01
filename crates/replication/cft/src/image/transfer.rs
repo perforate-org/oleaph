@@ -1,12 +1,13 @@
 //! What replicas send each other to carry an image.
 //!
 //! ```text
-//! offer = 16 | term u64 | base | size u64 | parts u32 | bytes(mark)*
-//! want  = 17 | term u64 | index u64 | term u64 | bytes(after) | until
-//!            | holds u32 | hash [32]*
+//! offer = 16 | term u64 | base | footprint u128 | size u64 | parts u32 | bytes(mark)*
+//! want  = 17 | term u64 | index u64 | term u64 | footprint u128 | bytes(after)
+//!            | until | holds u32 | hash [32]*
 //! chunk = 18 | term u64 | index u64 | term u64 | bytes(after) | what
 //! take  = 19 | term u64 | index u64
 //! lacks = 20 | index u64 | term u64
+//! free  = 21 | term u64 | index u64
 //! until = 0 | 1 bytes(mark)
 //! what  = 0 bytes(end) bytes(chunk) more u8 | 1 bytes(end) hash [32] more u8 | 2
 //! ```
@@ -15,6 +16,7 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+use super::footprint::Footprint;
 use super::{Chunk, Mark, Span};
 use crate::log::{Base, put_u64s, too_long};
 use crate::position::{Index, Position, Term};
@@ -24,6 +26,7 @@ const WANT: u8 = 17;
 const CHUNK: u8 = 18;
 const TAKE: u8 = 19;
 const LACKS: u8 = 20;
+const FREE: u8 = 21;
 
 /// What replicas send each other to carry an image.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +40,14 @@ pub enum Transfer {
         /// Where the image will end.
         at: Index,
     },
+    /// The sender, which applied its log up to `at`, takes no image any more:
+    /// it is free to take the next where the leader of `term` says.
+    Free {
+        /// The leader's term.
+        term: Term,
+        /// How far it applied its log.
+        at: Index,
+    },
     /// The sender has no image that ends at `at`.
     Lacks {
         /// Where the image it was asked for ends.
@@ -48,6 +59,8 @@ pub enum Transfer {
         term: Term,
         /// Where the snapshot ends.
         base: Base,
+        /// What its machine had made of the log there.
+        footprint: Footprint,
         /// About how many bytes the image takes.
         size: u64,
         /// The marks that part it.
@@ -59,6 +72,9 @@ pub enum Transfer {
         term: Term,
         /// Where the image's snapshot ends.
         at: Position,
+        /// The footprint it was offered with: an image of a machine that made
+        /// something else of the log will not do.
+        footprint: Footprint,
         /// The span, less what it has.
         span: Span,
         /// The hashes of chunks it has at hand.
@@ -157,6 +173,10 @@ impl Next {
     }
 }
 
+fn put_footprint(out: &mut Vec<u8>, footprint: Footprint) {
+    out.extend_from_slice(&footprint.get().to_le_bytes());
+}
+
 fn put_span(out: &mut Vec<u8>, span: &Span) -> io::Result<()> {
     put_bytes(out, span.after.as_bytes())?;
     match &span.until {
@@ -209,7 +229,7 @@ fn several<'a, T>(
 impl Transfer {
     /// Whether `tag` starts a transfer rather than a core's message.
     pub(crate) const fn tags(tag: u8) -> bool {
-        matches!(tag, OFFER | WANT | CHUNK | TAKE | LACKS)
+        matches!(tag, OFFER | WANT | CHUNK | TAKE | LACKS | FREE)
     }
 
     /// How many bytes of the image it carries.
@@ -220,6 +240,7 @@ impl Transfer {
                 ..
             } => chunk.bytes.len(),
             Self::Take { .. }
+            | Self::Free { .. }
             | Self::Lacks { .. }
             | Self::Offer { .. }
             | Self::Want { .. }
@@ -240,6 +261,11 @@ impl Transfer {
                 put_u64s(out, [term.get(), at.get()]);
                 Ok(())
             }
+            Self::Free { term, at } => {
+                out.push(FREE);
+                put_u64s(out, [term.get(), at.get()]);
+                Ok(())
+            }
             Self::Lacks { at } => {
                 out.push(LACKS);
                 put_u64s(out, [at.index().get(), at.term().get()]);
@@ -248,12 +274,14 @@ impl Transfer {
             Self::Offer {
                 term,
                 base,
+                footprint,
                 size,
                 parts,
             } => {
                 out.push(OFFER);
                 put_u64s(out, [term.get()]);
                 base.encode(out)?;
+                put_footprint(out, *footprint);
                 put_u64s(out, [*size]);
                 put_count(out, parts.len())?;
                 parts
@@ -263,11 +291,13 @@ impl Transfer {
             Self::Want {
                 term,
                 at,
+                footprint,
                 span,
                 holds,
             } => {
                 out.push(WANT);
                 put_at(out, *term, *at);
+                put_footprint(out, *footprint);
                 put_span(out, span)?;
                 put_count(out, holds.len())?;
                 for hash in holds {
@@ -310,15 +340,21 @@ impl Transfer {
                 term,
                 at: Index::new(reader.read()?),
             },
+            FREE => Self::Free {
+                term,
+                at: Index::new(reader.read()?),
+            },
             OFFER => Self::Offer {
                 term,
                 base: Base::decode(&mut reader)?,
+                footprint: Footprint::new(reader.read()?),
                 size: reader.read()?,
                 parts: several(&mut reader, mark)?,
             },
             WANT => Self::Want {
                 term,
                 at: position(&mut reader)?,
+                footprint: Footprint::new(reader.read()?),
                 span: span(&mut reader)?,
                 holds: several(&mut reader, Reader::read)?,
             },

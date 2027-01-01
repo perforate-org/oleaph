@@ -1,5 +1,8 @@
 //! Why a value could not be computed.
 
+use std::fmt;
+
+use leaph_gql::Value;
 use leaph_gql::value::ValueBinaryError;
 use leaph_gql_eval::aggregate::AggregateError;
 use leaph_gql_eval::scalar::ExprEvaluationError;
@@ -22,6 +25,40 @@ fn outside(domain: &str, rule: Option<&str>) -> String {
         || format!("domain {domain} does not allow null values"),
         |rule| format!("value for domain {domain} violates check constraint \"{rule}\""),
     )
+}
+
+/// What says how many of the rows there are to come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "each is told by a code of its own")]
+pub enum Bounding {
+    /// At most so many.
+    Limit,
+    /// Those after so many.
+    Offset,
+}
+
+impl fmt::Display for Bounding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Limit => "LIMIT",
+            Self::Offset => "OFFSET",
+        })
+    }
+}
+
+impl Bounding {
+    /// The number of rows that `value` is.
+    ///
+    /// # Errors
+    ///
+    /// When it is none.
+    pub(crate) fn rows(self, value: &Value) -> Result<usize, Fault> {
+        let number = value.as_i128().ok_or(Fault::NotACount)?;
+        if number.is_negative() {
+            return Err(Fault::Negative(self));
+        }
+        usize::try_from(number).map_err(|_| Fault::NotACount)
+    }
 }
 
 /// Why something could not be computed.
@@ -63,17 +100,28 @@ pub enum Fault {
     #[error("TEXT_SCORE wants a text of the words to look for")]
     NoWords,
     /// Scores by an index that is still to be built where a vertex is.
-    #[error("the index of these words is still being built: ask again in a moment")]
+    #[error("the index is still being built: ask again in a moment")]
     Unscored,
-    /// Scores where nobody keeps the words of texts.
-    #[error("TEXT_SCORE is neither for an app nor for a BFT space")]
+    /// Scores where nobody keeps an index that can tell them.
+    #[error(
+        "TEXT_SCORE and SEARCH are not for an app, nor is SEARCH by what texts mean for a BFT space"
+    )]
     Unscorable,
+    /// A search for the meaning of what is no text.
+    #[error("SEARCH wants a text to look for in an index of texts")]
+    Meaningless,
+    /// A search for what no vector of an index can be compared with.
+    #[error("SEARCH wants a vector of {0} numbers to look for in this index, not all of them zero")]
+    Unlike(u16),
     /// Entries of what is no list.
     #[error("only a list has entries")]
     NotAList,
     /// A number of rows that is none.
     #[error("LIMIT and OFFSET want a number of rows")]
     NotACount,
+    /// The same, which is less than none.
+    #[error("{0} must not be negative")]
+    Negative(Bounding),
     /// Something of a vertex or an edge that the query deleted.
     #[error("it was deleted")]
     Gone,

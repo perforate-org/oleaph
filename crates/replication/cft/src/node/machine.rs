@@ -2,7 +2,7 @@
 
 use std::io;
 
-use crate::image::{Image, Imaging, Stage};
+use crate::image::{Footprint, Image, Imaging, Stage};
 use crate::log::{Fast, FastId};
 use crate::members::Members;
 use crate::position::{Index, Term};
@@ -73,6 +73,13 @@ pub trait Machine: Send + 'static {
     /// before the journal's snapshot: the machine keeps its last image
     /// durable.
     fn applied(&self) -> Index;
+
+    /// What all it applied did to its state, up to [`Machine::applied`], in
+    /// short. It keeps it in its state, so that an image holds it, and takes
+    /// into it nothing that two replicas may do in different ways and be right,
+    /// as how they keep what they hold: a replica stops once its footprint is
+    /// not that of a majority of the voters.
+    fn footprint(&self) -> Footprint;
 
     /// How far it applied the log before the replica stopped, or
     /// [`Index::ZERO`] if it did not note so beside its state, for entries

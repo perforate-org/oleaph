@@ -2,6 +2,7 @@
 
 use std::io;
 
+use super::footprint::Footprint;
 use super::{CHUNKS, Chunk, Hash, Image, Next, Rest, SPANS, Span, Transfer, hash};
 use crate::log::Base;
 use crate::position::{Position, Term};
@@ -38,11 +39,17 @@ impl<I: Image> Held<I> {
         self.base.last() == at
     }
 
+    /// Whether its machine's state had that footprint.
+    pub(crate) fn is_like(&self, footprint: Footprint) -> bool {
+        self.image.footprint() == footprint
+    }
+
     /// The offer of it, from the leader of `term`.
     pub(crate) fn offer(&self, term: Term) -> io::Result<Transfer> {
         Ok(Transfer::Offer {
             term,
             base: self.base.clone(),
+            footprint: self.image.footprint(),
             size: self.image.size(),
             parts: self.image.parts(SPANS.saturating_sub(1))?,
         })

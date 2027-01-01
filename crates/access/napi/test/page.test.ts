@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { after, afterEach, before, test } from "node:test";
 
 import { SessionKey, Signer } from "@oleaph/signer";
@@ -120,8 +121,6 @@ test("a page is shown no space but those that are open, and nothing but graphs",
     await assert.rejects(Array.fromAsync(shut.live.gql("RETURN 1 AS one")), failing("rejected"));
     await assert.rejects(Array.fromAsync(shut.stream.gql("RETURN 1 AS one")), failing("rejected"));
   }
-  const ledger = view("ledger", { url: node.origin });
-  await assert.rejects(ledger.gql("RETURN 1 AS one"), failing("invalid-argument", /bft/));
 
   // As a page asks that is not made with this package.
   const asked = async (act: string, headers: Record<string, string> = {}) => {
@@ -133,6 +132,35 @@ test("a page is shown no space but those that are open, and nothing but graphs",
   }
   const { principal } = alice;
   assert.match(await asked("query", { "oleaph-user": principal }), /rejected.*for themselves alone/);
+});
+
+test("a page reads a Byzantine fault tolerant space, and changes it through apps alone", async () => {
+  const charters = [readFileSync(node.charter, "utf8")];
+  const checked = await connect(`${node.origin}/ledger`, { key: secretOf(node.client), charters });
+  const ledger = await checked.space();
+  await ledger.gql("INSERT (:Post {title: 'news', owner: $alice})", { alice: alice.principal });
+  await ledger.gql(
+    "GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Post FOR (p:Post) WHERE p.owner = MSG_CALLER() TO PUBLIC",
+  );
+  await ledger.gql("GRANT READ ON GRAPH CURRENT_GRAPH NODES Post {title} TO PUBLIC");
+
+  const shown = (signer?: Signer) => view("ledger", { url: node.origin, ...(signer && { signer }) });
+  const mine = shown(alice);
+  const news = [{ title: "news" }];
+  assert.deepEqual((await mine.gql(TITLES)).rows, news);
+  assert.deepEqual((await shown().gql(TITLES)).rows, []);
+  assert.deepEqual((await mine.graph.snapshot().gql(TITLES)).rows, news);
+  assert.deepEqual(await Array.fromAsync(mine.stream.gql(TITLES)), news);
+  await assert.rejects(mine.gql("MATCH (p:Post) SET p.title = 'mine'"), failing("rejected"));
+
+  const told: unknown[] = [];
+  for await (const { rows } of mine.live.gql(TITLES)) {
+    told.push(rows[0]?.["title"]);
+    if (told.length === 2) break;
+    await ledger.gql("MATCH (p:Post) SET p.title = 'old news'");
+  }
+  assert.deepEqual(told, ["news", "old news"]);
+  checked.close();
 });
 
 test("a session that ended asks nothing, and a page needs an origin", async () => {

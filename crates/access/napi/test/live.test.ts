@@ -16,13 +16,16 @@ import {
 import { Node } from "./node.ts";
 
 const scores = defineMap("scores", t.text, t.u32);
+const shelves = defineMap("shelves", t.text, t.u32);
 const rooms = defineMap("rooms", t.text, t.text);
 
 let node: Node;
 let cluster: Cluster;
 /** The same over HTTP, whose space is one of its own. */
 let remote: Cluster;
-const spaces: Partial<Record<"plain" | "ledger" | "http", Space>> = {};
+/** The same, which checks itself what the node says. */
+let checking: Cluster;
+const spaces: Partial<Record<"plain" | "ledger" | "http" | "letters", Space>> = {};
 
 before(async () => {
   node = await Node.start();
@@ -30,12 +33,15 @@ before(async () => {
   cluster = await join();
   [spaces.plain, spaces.ledger] = await Promise.all([cluster.space(), cluster.space("ledger")]);
   remote = await node.web();
+  checking = await node.letters();
   spaces.http = await remote.space();
+  spaces.letters = await checking.space();
 });
 
 after(async () => {
   cluster?.close();
   remote?.close();
+  checking?.close();
   await node?.[Symbol.asyncDispose]();
 });
 
@@ -53,7 +59,7 @@ function following<T>(live: Live<T>): () => Promise<T> {
   };
 }
 
-for (const kind of ["plain", "ledger", "http"] as const) {
+for (const kind of ["plain", "ledger", "http", "letters"] as const) {
   const db = () => spaces[kind] as Space;
 
   test(`${kind}: a loop is told each answer that is another`, async () => {
@@ -86,7 +92,64 @@ for (const kind of ["plain", "ledger", "http"] as const) {
     const table = db().live.sql('SELECT n FROM "Order" WHERE n > $1', [1]);
     assert.deepEqual((await following(table)()).rows, [{ n: 2n }]);
   });
+
+  test(`${kind}: what became of each row is told`, async () => {
+    const cups = db().live.gql("MATCH (c:Cup) RETURN c.id AS id, c.n AS n ORDER BY n");
+    const next = following(cups.as({ id: t.text, n: t.number }).changes("id"));
+    assert.deepEqual(await next(), { rows: [], changes: [] });
+    await db().gql("INSERT (:Cup {id: 'a', n: 1}), (:Cup {id: 'b', n: 2}), (:Cup {id: 'c', n: 3})");
+    const first = await next();
+    const [a, b, c] = [{ id: "a", n: 1 }, { id: "b", n: 2 }, { id: "c", n: 3 }];
+    const added = [a, b, c].map((row) => ({ type: "added", row }));
+    assert.deepEqual(first, { rows: [a, b, c], changes: added });
+    await db().gql("MATCH (c:Cup) WHERE c.id = 'a' SET c.n = 9");
+    const second = await next();
+    const larger = { id: "a", n: 9 };
+    const modified = [{ type: "modified", row: larger, before: a }];
+    assert.deepEqual(second, { rows: [b, c, larger], changes: modified });
+    assert.equal(second.rows[0], first.rows[1], "a row that is as before is the same object");
+    await db().gql("MATCH (c:Cup) WHERE c.id = 'b' DELETE c");
+    assert.deepEqual(await next(), { rows: [c, larger], changes: [{ type: "removed", row: b }] });
+  });
+
+  test(`${kind}: what became of each entry is told`, async () => {
+    const next = following(db().live.range(shelves, { lt: "m" }).changes());
+    assert.deepEqual(await next(), { rows: [], changes: [] });
+    await db().write(new Batch().put(shelves, "a", 1).put(shelves, "b", 1));
+    const added = (["a", "b"] as const).map((key) => ({ type: "added", row: [key, 1] }));
+    assert.deepEqual((await next()).changes, added);
+    await db().write(new Batch().delete(shelves, "a").put(shelves, "b", 2).put(shelves, "c", 1));
+    assert.deepEqual(await next(), {
+      rows: [["b", 2], ["c", 1]],
+      changes: [
+        { type: "removed", row: ["a", 1] },
+        { type: "modified", row: ["b", 2], before: ["b", 1] },
+        { type: "added", row: ["c", 1] },
+      ],
+    });
+  });
 }
+
+test("without a key a row with another value is another row", async () => {
+  const db = spaces.plain as Space;
+  await db.gql("INSERT (:Jar {n: 1}), (:Jar {n: 2})");
+  const jars = db.live.gql("MATCH (j:Jar) RETURN j.n AS n ORDER BY n");
+  const next = following(db.live.all([jars.changes(), jars, db.live.get(scores, "jar")]));
+  const [, before] = await next();
+  await db.put(scores, "jar", 1);
+  const [still, same] = await next();
+  assert.deepEqual(still.changes, [], "another answer of the three changed");
+  assert.equal(same, before);
+  await db.gql("MATCH (j:Jar {n: 1}) SET j.n = 3");
+  const [{ changes }] = await next();
+  const became = [{ type: "removed", row: { n: 1n } }, { type: "added", row: { n: 3n } }];
+  assert.deepEqual(changes, became);
+});
+
+test("a key that is no column is refused", async () => {
+  const jars = (spaces.plain as Space).live.gql("MATCH (j:Jar) RETURN j.n AS n");
+  await assert.rejects(following(jars.changes("id"))(), /there is no id/);
+});
 
 test("a slow loop is told the newest answer, and none that is the same", async () => {
   const db = spaces.plain as Space;
@@ -136,7 +199,9 @@ test("a user follows what they may see, until they may not", async () => {
 
 test("a question that has no answer ends the loop", async () => {
   const db = spaces.plain as Space;
-  await assert.rejects(following(db.live.gql("MATCH"))(), failing("invalid-argument"));
+  await assert.rejects(following(db.live.gql("MATCH"))(), (error) => {
+    return failing("invalid-argument")(error) && !/changes/.test(String(error));
+  });
   await assert.rejects(following(db.live.gql("INSERT (:Order)"))(), failing("invalid-argument"));
   await assert.rejects(following(db.live.sql("SELECT 1 / 0 AS x"))(), failing("query-failed"));
 });

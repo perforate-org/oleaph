@@ -351,6 +351,7 @@ mod tests {
                     Just(oleaph_cft::Mail::Image(Transfer::Want {
                         term,
                         at,
+                        footprint: oleaph_cft::Footprint::NONE,
                         span: Span::new(Mark::START, Some(Mark::new(bytes.clone()))),
                         holds: vec![[3; 32]],
                     })),

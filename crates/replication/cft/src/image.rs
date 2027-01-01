@@ -3,7 +3,9 @@
 //!
 //! Replicas take their images where their leader says, so that each holds the
 //! same one, and the replica that is behind has it from several of them: see
-//! [`sources`].
+//! [`sources`]. One whose state is not the leader's any more, though it applied
+//! the same log, has another image there. It tells by the [`Footprint`] that the
+//! leader offers the image with, and sends none of it.
 //!
 //! The leader reads nothing of an image before it is asked for some: it
 //! offers it by its size and the marks that part it into spans of about the
@@ -21,14 +23,16 @@
 
 use std::io;
 
-pub(crate) use self::assembly::{Assembled, Assembly, Offered};
+pub use self::footprint::Footprint;
 pub(crate) use self::held::Held;
-pub(crate) use self::sources::Sources;
+pub(crate) use self::images::{Heard, Here, Images};
 pub use self::transfer::{Next, Rest, Transfer};
 use crate::position::Index;
 
 mod assembly;
+mod footprint;
 mod held;
+mod images;
 mod listed;
 mod sources;
 mod transfer;
@@ -144,6 +148,9 @@ impl Span {
 pub trait Image: Send + 'static {
     /// About how many bytes it takes, without reading it.
     fn size(&self) -> u64;
+
+    /// What all that its machine had applied did to the state, in short.
+    fn footprint(&self) -> Footprint;
 
     /// The first chunk of `span`, none past its last. Where it ends follows
     /// from its own content, the span's end aside. The first of an image comes

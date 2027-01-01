@@ -811,11 +811,11 @@ async fn heeded(
             Err(Unsettled::Open { closed }) => closed,
             Err(Unsettled::Forgotten | _) => Deadline::ZERO,
         };
-        let open = state.kv().held_before(past.after(MOMENT));
-        let applied = open.map_or_else(
-            || Applied::Through(KvStateOn::version(state.kv())),
-            |_| Applied::Open(past),
-        );
+        let applied = if state.kv().may_change_before(past.after(MOMENT)) {
+            Applied::Open(past)
+        } else {
+            Applied::Through(KvStateOn::version(state.kv()))
+        };
         let words = watches.words(holder, heed.heard, replica.moment());
         Told::changes(words, (quiet, applied))
     });

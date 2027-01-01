@@ -110,7 +110,7 @@ fn a_condition_says_what_is_written_of_a_column_of_another_type() {
     asked.changes("UPDATE item SET was = 7, price = 5");
     asked.sql_fails(
         "ALTER TABLE item ALTER COLUMN price TYPE TEXT",
-        "incomparable",
+        "operator does not exist: text > integer",
     );
     asked.does("ALTER TABLE item ALTER COLUMN was TYPE DOUBLE PRECISION");
     asked.changes("UPDATE item SET was = 7.5");
