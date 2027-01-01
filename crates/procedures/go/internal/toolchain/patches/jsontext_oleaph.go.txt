@@ -5,6 +5,7 @@
 package jsontext
 
 import (
+	"bytes"
 	"io"
 	"math"
 )
@@ -99,27 +100,36 @@ func (d *decoderState) takeWhole(take func([]byte) bool, most int, last bool) bo
 	from, to := int(start-d.baseOffset), int(end-d.baseOffset)
 	d.peekPos = 0
 	if !take(d.buf[from:to:to]) {
-		return false
+		return d.again(err)
 	}
 	d.Tokens.Last.Increment()
 	d.prevStart, d.prevEnd = from, to
 	return true
 }
 
-// again is false, and has what reads next come to err where this did, if err is one of the reader.
+// again is false, and has what reads next come to err where this did, if err is the reader's: one that has
+// ended or failed may not be asked again.
 func (d *decoderState) again(err error) bool {
 	d.peekPos = 0 // the buffer may have moved
 	if failed, ok := err.(*ioError); ok {
-		if from, ok := d.rd.(*failedReader); ok {
-			from.err = failed.err
-		} else {
-			d.rd = &failedReader{failed.err, d.rd}
-		}
+		err = failed.err
+	} else if err == io.ErrUnexpectedEOF {
+		err = io.EOF
+	}
+	if err == nil {
+		return false
+	}
+	switch from := d.rd.(type) {
+	case nil, *bytes.Buffer: // they end as often as they are asked
+	case *failedReader:
+		from.err = err
+	default:
+		d.rd = &failedReader{err, from}
 	}
 	return false
 }
 
-// failedReader is a reader that failed with err, which nobody was told yet.
+// failedReader is a reader that ended or failed with err, which nobody was told yet.
 type failedReader struct {
 	err error
 	io.Reader

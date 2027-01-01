@@ -418,7 +418,7 @@ fn json_is_read_and_written_as_go_does() {
         shard.at(1, (Method::Post, "/orders", ORDERS)),
         answers(200, &format!("{said}\n"))
     );
-    let wrong = "json: cannot unmarshal string into Go struct field order.id of type int64\n";
+    let wrong = "json: cannot unmarshal string into Go struct field .0.id of type int64\n";
     assert_eq!(
         shard.at(2, (Method::Post, "/orders", r#"[{"id":"1"}]"#)),
         answers(400, wrong)

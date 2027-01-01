@@ -152,8 +152,9 @@ func same[T any](t *testing.T, in []byte, opts [2][]Options) (planned bool) {
 		t.Fatalf("%T from %q:\n%+v, %v\nwithout a plan:\n%+v, %v", by, in, by, err, without, want)
 	}
 	var streamed, streams T
-	err, want = UnmarshalRead(&slowly{text: in}, &streamed, opts[0]...), UnmarshalRead(&slowly{text: in}, &streams, opts[1]...)
-	if said(err) != said(want) || !reflect.DeepEqual(streamed, streams) {
+	byPlan, byGo := &slowly{text: in}, &slowly{text: in}
+	err, want = UnmarshalRead(byPlan, &streamed, opts[0]...), UnmarshalRead(byGo, &streams, opts[1]...)
+	if byPlan.ends > max(byGo.ends, 1) || said(err) != said(want) || !reflect.DeepEqual(streamed, streams) {
 		t.Fatalf("%T read from %q:\n%+v, %v\nwithout a plan:\n%+v, %v", by, in, streamed, err, streams, want)
 	}
 	if err != nil {
@@ -188,17 +189,19 @@ func said(err error) string {
 
 var quoted = regexp.MustCompile("(?s)[`\"].*[`\"]")
 
-// slowly gives a text in pieces of any size.
+// slowly gives a text in pieces of any size, and counts how often it is asked at its end.
 type slowly struct {
 	text []byte
 	n    int
 	err  error
+	ends int
 }
 
 var errAway = errors.New("gone away")
 
 func (s *slowly) Read(b []byte) (int, error) {
 	if len(s.text) == 0 {
+		s.ends++
 		return 0, cmp.Or(s.err, io.EOF)
 	}
 	s.n = s.n*5%97 + 1
