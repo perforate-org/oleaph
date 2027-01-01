@@ -166,7 +166,8 @@ can still help refuses.
 In a space that syncs its disks every so often ([`interval`](#durability)), a power loss of a
 majority can do the same, as it takes what no disk held yet. It never takes back the split of a
 shard or the removal of a node: a majority of the disks hold those before they count, so a node that
-you removed may stop as soon as the console says that it left.
+you removed may stop as soon as the console says that it left. Nor does it leave a transaction
+across shards applied in one shard and not in another.
 
 ## Where replicas are
 
@@ -251,6 +252,11 @@ A `cft` space syncs every write to the disks of a majority before it answers. Th
 | `interval <ms>` | a majority hold it in memory; disks are synced at most `<ms>` later, and a power loss of a majority in between loses it |
 | `leader <ms>` | the leader's log holds it; as `interval` otherwise |
 | `fast` | as safe as `sync`, and a write that only sets or removes keys, which no other touched for a while, takes one round trip |
+
+Whatever the setting, a transaction across shards waits for the disks of a majority of each, so that
+a power loss never leaves it applied in only some of them. Under `interval` and `leader` it is
+therefore not much faster than under `sync`, and the other writes of these shards wait behind it
+while the disks are at it.
 
 ### Transactions across spaces
 
