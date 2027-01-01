@@ -123,6 +123,19 @@ fn a_node_finds_the_nearest_of_what_a_graph_has() {
     ));
     let told = console.ask(&format!("gql notes {own}"), 1);
     assert!(told.contains("there is no vector index face"), "{told}");
+    // An order by how far vectors are apart goes by an index of that.
+    for statement in [
+        "INSERT (:spot {no: 1, at: CAST('[1,0]' AS VECTOR)})",
+        "CREATE VECTOR INDEX spots FOR (s:spot) ON (s.at) \
+         OPTIONS {dimensions: 2, similarity: 'euclidean'}",
+        "INSERT (:spot {no: 2, at: CAST('[5,5]' AS VECTOR)})",
+    ] {
+        let line = format!("gql notes {statement}");
+        drop(ask_for(&mut console, &line, 1, "ok"));
+    }
+    let sorted = "MATCH (s:spot) LET far = l2_distance(s.at, CAST('[5,2]' AS VECTOR)) \
+                  RETURN s.no AS no, far ORDER BY far LIMIT 1";
+    finds(&mut console, sorted, "[[2,3.0]]");
     assert!(console.quit().is_empty(), "nothing more");
 }
 

@@ -56,6 +56,16 @@ impl One {
         why.after(self.before)
     }
 
+    /// The same where it was found in `about`, a part of this statement, if that is there.
+    pub(super) fn refused_about(&self, about: Option<&str>, why: Refusal) -> Refusal {
+        self.refused(match about {
+            Some(about) => Place::of(&self.text)
+                .of_rest(&self.text, about)
+                .refused(why),
+            None => why.elsewhere(),
+        })
+    }
+
     /// What it says, and where in `sent`, the whole text, that is.
     pub(super) fn placed(self, sent: &str) -> (String, Place<'_>) {
         let start = Some(self.start);
@@ -71,10 +81,17 @@ pub(super) struct Place<'t> {
     start: Option<usize>,
 }
 
-impl Place<'_> {
-    /// Where the statement `rest` is, which the one here, `text`, is about.
+impl<'t> Place<'t> {
+    /// Where `sent` itself is.
+    pub(super) const fn of(sent: &'t str) -> Self {
+        let start = Some(0);
+        Self { sent, start }
+    }
+
+    /// Where the statement `rest` is, which the one here, `text`, is about: the last thing that it
+    /// says of any length.
     pub(super) fn of_rest(self, text: &str, rest: &str) -> Self {
-        let before = text.strip_suffix(rest).map(str::len);
+        let before = text.rfind(rest);
         let start = self.start.zip(before);
         let start = start.map(|(start, length)| start.saturating_add(length));
         Self { start, ..self }
@@ -157,7 +174,7 @@ mod tests {
         let split = Statements::of(&text, &Room::default()).unwrap();
         let split = split.map(|one| (one.text, one.start, one.before));
         let split = split.collect::<Vec<_>>();
-        let (first, second) = ("SELECT 'é'".to_owned(), "SELECT 2".to_owned());
+        let (first, second) = ("SELECT 'é';".to_owned(), "SELECT 2;".to_owned());
         assert_eq!(split, [(first, 0, 0), (second, 13, 12)]);
 
         let room = Room::for_most(5_000 * EACH);

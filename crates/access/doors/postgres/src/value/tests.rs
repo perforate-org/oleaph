@@ -504,10 +504,15 @@ fn an_array_may_be_of_arrays_as_long_as_each_other() {
     let mut bytes = Vec::new();
     let _filled = write(integers, Format::Binary, (&deep(7), 0), None, &mut bytes).unwrap();
     assert!(read((integers, None), Format::Binary, &bytes, None).is_err());
-    for spelt in ["{{1,2},{3}}", "{{1},NULL}", "{NULL,{1}}"] {
+    let all = |numbers: &[i32]| Value::List(numbers.iter().copied().map(Value::Int32).collect());
+    for uneven in [
+        Value::List(vec![all(&[1, 2]), all(&[3])]),
+        Value::List(vec![all(&[1]), Value::Null]),
+        Value::List(vec![Value::Null, all(&[1])]),
+    ] {
         for format in [Format::Text, Format::Binary] {
-            let refused = write(integers, format, (&of(spelt), 0), None, &mut Vec::new());
-            assert!(is_for(&refused, "2202E"), "{spelt}");
+            let refused = write(integers, format, (&uneven, 0), None, &mut Vec::new());
+            assert!(is_for(&refused, "2202E"), "{uneven:?}");
         }
     }
 }

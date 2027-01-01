@@ -543,7 +543,7 @@ async fn a_vector_is_found_by_how_near_it_is() {
     );
     assert_eq!(fits(&words, &replica, &these).len(), 2);
 
-    let longer = Topic::Vector(vec![1.0, 0.0, 0.0].into());
+    let longer = Topic::Vector(vec![1.0, 0.0, 0.0].into(), Likeness::Dot);
     let longer = about(SAID + 1, longer, Among::Best(1), Population::all());
     let why = told_now(&words, &replica, &longer).unwrap_err();
     assert!(why.contains("another length"), "{why}");

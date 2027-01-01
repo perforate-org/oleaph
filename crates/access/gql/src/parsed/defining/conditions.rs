@@ -1,9 +1,9 @@
 //! What the rows of a table are declared to meet.
 
-use leaph_sql::Lowered;
 use leaph_sql::schema::{
     Binding, Constraint, DomainChange, Formula, Rule, SchemaChange, TableChange as Altered,
 };
+use leaph_sql::{Lowered, SqlError};
 use oleaph_data::PropertyId;
 
 use super::free;
@@ -19,6 +19,7 @@ use crate::catalog::table::condition::{Binds, Condition};
 use crate::catalog::table::reference::Reference;
 use crate::catalog::table::reference::key::Key;
 use crate::catalog::table::{Column, More, Need, Rows, Table};
+use crate::parsed::Unfit;
 use crate::parsed::text::Text;
 use crate::parsed::views::{self, by, spelt};
 use crate::plan::lower::{self, Refused};
@@ -136,7 +137,7 @@ pub(super) fn retyped(
     alteration: Alteration,
     (rows, table): (Rows, &Table),
     catalog: &Catalog,
-) -> Result<Alteration, Refused> {
+) -> Result<Alteration, Unfit> {
     let property = alteration.after().property();
     if !alteration.is_worked() && alteration.before().kind() == alteration.after().kind() {
         return Ok(alteration);
@@ -156,10 +157,11 @@ pub(super) fn retyped(
     let saying = reads.map(|before| {
         let unread = || refused(&format!("a type that {} does not go with", before.name()));
         let says = checked(&called, before.says().written(), &after);
-        let says = says.and_then(|formula| clause(&formula, &after).ok());
-        Ok([before.clone(), before.saying(says.ok_or_else(unread)?)])
+        let says = says.map_err(|why| why.map_or_else(|| unread().into(), Unfit::Spoiling))?;
+        let says = clause(&says, &after).map_err(|_| unread())?;
+        Ok([before.clone(), before.saying(says)])
     });
-    let saying = saying.collect::<Result<_, Refused>>()?;
+    let saying = saying.collect::<Result<_, Unfit>>()?;
     Ok(alteration.saying(saying))
 }
 
@@ -192,38 +194,42 @@ fn is_computed_of(
 /// `clause` of the table of `rows`, as it is written, by what `catalog` has now.
 pub(super) fn again(catalog: &Catalog, rows: Rows, before: &Clause) -> Option<Clause> {
     let table = catalog.called(rows);
-    let formula = checked(&table, before.written(), catalog)?;
+    let formula = checked(&table, before.written(), catalog).ok()?;
     clause(&formula, catalog).ok()
 }
 
 /// What `sql` changes, by what `catalog` has.
-pub(super) fn change(sql: &str, catalog: &Catalog) -> Option<SchemaChange> {
-    let parsed = by(&Text::sql(sql), catalog).ok()?;
-    let lowered = parsed.lower(&Schema::new(catalog)).ok()?;
+fn change(sql: &str, catalog: &Catalog) -> Result<SchemaChange, Option<SqlError>> {
+    let parsed = by(&Text::sql(sql), catalog)?;
+    let lowered = parsed.lower(&Schema::new(catalog))?;
     if let Lowered::Schema(change) = lowered {
-        Some(change)
+        Ok(change)
     } else {
-        None
+        Err(None)
     }
 }
 
 /// What is `written` so, a condition or anything else, of a row of the table called
 /// `table` in `catalog`.
-fn checked(table: &Name, written: &str, catalog: &Catalog) -> Option<Formula> {
+///
+/// # Errors
+///
+/// What is wrong with it, if that is known.
+fn checked(table: &Name, written: &str, catalog: &Catalog) -> Result<Formula, Option<SqlError>> {
     let sql = format!(
         "ALTER TABLE {} ADD CHECK ({written}\n)",
         spelt(table, catalog)
     );
     let SchemaChange::AlterTable(alter) = change(&sql, catalog)? else {
-        return None;
+        return Err(None);
     };
     let [Altered::AddConstraint(constraint)] = alter.changes() else {
-        return None;
+        return Err(None);
     };
     let Rule::Check(check) = constraint.rule() else {
-        return None;
+        return Err(None);
     };
-    Some(check.clone())
+    Ok(check.clone())
 }
 
 /// How the column for `property` goes by the domain called `name` in `catalog`.
@@ -259,7 +265,7 @@ pub(super) fn confined(catalog: &Catalog, name: &Name, property: PropertyId) -> 
 fn kept(catalog: &Catalog, name: &Name) -> Option<Formula> {
     let of = spelt(name, catalog);
     let sql = format!("ALTER DOMAIN {of} ADD CHECK ((VALUE::{of} IS NULL) IS NOT NULL)");
-    let SchemaChange::AlterDomain(alter) = change(&sql, catalog)? else {
+    let SchemaChange::AlterDomain(alter) = change(&sql, catalog).ok()? else {
         return None;
     };
     let DomainChange::AddCheck(check) = alter.change() else {

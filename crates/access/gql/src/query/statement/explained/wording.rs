@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    AggregateFunc, ListQuantifier, StringPredicateKind, TruthValue, WindowFunction,
+    AggregateFunc, ListQuantifier, StringPredicateKind, TruthValue, ValueType, WindowFunction,
 };
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
@@ -108,6 +108,7 @@ impl<'c> Wording<'c> {
             Expr::And(both) => self.between(&**both, "AND"),
             Expr::Or(either) => self.between(&**either, "OR"),
             Expr::Apply(function, args) => self.applied(*function, args),
+            Expr::Cast(of, to) if is_checked(of, to) => self.expr(of),
             Expr::Cast(of, to) => {
                 let to = type_name(to).unwrap_or_else(|| "?".to_owned());
                 format!("({})::{to}", self.expr(of))
@@ -312,9 +313,34 @@ impl<'c> Wording<'c> {
     }
 }
 
+/// Whether `to` is but what an integer, which `of` makes of others, has to have
+/// room in: SQL says it nowhere.
+const fn is_checked(of: &Expr, to: &ValueType) -> bool {
+    let is_integer = matches!(
+        to,
+        ValueType::Int16 { .. } | ValueType::Int32 { .. } | ValueType::Int64 { .. }
+    );
+    let Expr::Apply(function, _) = of else {
+        return false;
+    };
+    let makes = matches!(
+        function,
+        Function::Binary(_)
+            | Function::Unary(_)
+            | Function::Abs
+            | Function::Postgres(
+                PostgresFunction::Quotient
+                    | PostgresFunction::CommonDivisor
+                    | PostgresFunction::CommonMultiple
+            )
+    );
+    is_integer && makes
+}
+
 /// How SQL writes a `function` of what is in documents and arrays, between these.
 fn operator(function: Function) -> Option<&'static str> {
     let all = [
+        (Function::Postgres(PostgresFunction::Quotient), "/"),
         (Function::Json(JsonFunction::Get), "->"),
         (Function::Json(JsonFunction::GetText), "->>"),
         (Function::Json(JsonFunction::Extract), "#>"),

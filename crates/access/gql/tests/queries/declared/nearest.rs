@@ -457,7 +457,7 @@ fn what_cannot_be_searched_for_is_refused() {
     }
     let many = "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [1, 0] LIMIT -1) \
                 SCORE AS near RETURN p.no";
-    asked.gql_fails(many, "");
+    asked.gql_fails(many, "LIMIT must not be negative");
     asked.held_mut().unbuild("face");
     let text = search("VECTOR INDEX face FOR [1, 0]", "SCORE");
     asked.gql_fails(&text, "still being built");

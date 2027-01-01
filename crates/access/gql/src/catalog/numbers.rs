@@ -513,6 +513,31 @@ mod tests {
     }
 
     #[test]
+    fn only_numbers_that_had_a_name_are_discarded_and_each_once() {
+        let mut numbers = Numbers::new(Kind::EdgeLabel);
+        for one in ["a", "b", "c"] {
+            assert_eq!(numbers.learn(&name(one)), Ok(true));
+        }
+        numbers.discard(0x8000, 7);
+        numbers.discard(0x8004, 7);
+        let mut bytes = Vec::new();
+        numbers.encode(&mut bytes).unwrap();
+        let read = |held: &[u8]| Numbers::decode(Kind::EdgeLabel, &mut Reader::new(held));
+        assert_eq!(read(&bytes), Ok(numbers));
+        // None is to spare, and each is followed by when it was discarded.
+        let at = bytes.len() - 14;
+        for (second, why) in [
+            (0x8000_u16, "one twice"),
+            (0x8008, "one that has a name"),
+            (0x800C, "one that was not given yet"),
+        ] {
+            let mut other = bytes.clone();
+            other[at..at + 2].copy_from_slice(&second.to_le_bytes());
+            assert_eq!(read(&other), Err(DecodeError::Invalid), "{why}");
+        }
+    }
+
+    #[test]
     fn only_some_numbers_are_kept_to_be_given_again() {
         let mut numbers = Numbers::new(Kind::NodeLabel);
         for number in 0..300 {

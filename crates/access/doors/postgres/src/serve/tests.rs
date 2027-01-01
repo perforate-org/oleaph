@@ -428,7 +428,10 @@ fn rows_meet_conditions() {
                      CHECK (k > 0) NOT VALID; ALTER TABLE t VALIDATE CONSTRAINT more; COMMIT",
                     "BEGIN, ALTER TABLE, ALTER TABLE, ALTER TABLE, COMMIT, idle",
                 ),
-                ("ALTER TABLE t ADD CHECK (v < now())", "error 0A000, idle"),
+                (
+                    "ALTER TABLE t ADD CHECK (now() > '2020-01-01')",
+                    "error 0A000, idle",
+                ),
                 (
                     "BEGIN; ALTER TABLE t DROP CONSTRAINT few; INSERT INTO t VALUES (9, 'x'); \
                      COMMIT",
@@ -451,7 +454,7 @@ fn what_fails_says_why_and_leaves_nothing() {
                 ("SELECT FROM WHERE", "error 42601, idle"),
                 ("INSERT INTO t VALUES (1, 'again')", "error 23505, idle"),
                 ("INSERT INTO t (k) VALUES (3)", "error 23502, idle"),
-                ("INSERT INTO t VALUES ('x', 'y')", "error 42804, idle"),
+                ("INSERT INTO t VALUES ('x', 'y')", "error 22P02, idle"),
                 ("SELECT nothing FROM t", "error 42703, idle"),
                 ("SELECT FROM t", "error 0A000, idle"),
                 (

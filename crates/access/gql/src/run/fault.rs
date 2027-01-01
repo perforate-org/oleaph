@@ -1,5 +1,8 @@
 //! Why a value could not be computed.
 
+use std::fmt;
+
+use leaph_gql::Value;
 use leaph_gql::value::ValueBinaryError;
 use leaph_gql_eval::aggregate::AggregateError;
 use leaph_gql_eval::scalar::ExprEvaluationError;
@@ -22,6 +25,40 @@ fn outside(domain: &str, rule: Option<&str>) -> String {
         || format!("domain {domain} does not allow null values"),
         |rule| format!("value for domain {domain} violates check constraint \"{rule}\""),
     )
+}
+
+/// What says how many of the rows there are to come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "each is told by a code of its own")]
+pub enum Bounding {
+    /// At most so many.
+    Limit,
+    /// Those after so many.
+    Offset,
+}
+
+impl fmt::Display for Bounding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Limit => "LIMIT",
+            Self::Offset => "OFFSET",
+        })
+    }
+}
+
+impl Bounding {
+    /// The number of rows that `value` is.
+    ///
+    /// # Errors
+    ///
+    /// When it is none.
+    pub(crate) fn rows(self, value: &Value) -> Result<usize, Fault> {
+        let number = value.as_i128().ok_or(Fault::NotACount)?;
+        if number.is_negative() {
+            return Err(Fault::Negative(self));
+        }
+        usize::try_from(number).map_err(|_| Fault::NotACount)
+    }
 }
 
 /// Why something could not be computed.
@@ -91,6 +128,9 @@ pub enum Fault {
     /// A number of rows that is none.
     #[error("LIMIT and OFFSET want a number of rows")]
     NotACount,
+    /// The same, which is less than none.
+    #[error("{0} must not be negative")]
+    Negative(Bounding),
     /// Something of a vertex or an edge that the query deleted.
     #[error("it was deleted")]
     Gone,

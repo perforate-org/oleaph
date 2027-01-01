@@ -12,7 +12,7 @@ use crate::plan::expr::Expr;
 use crate::plan::looking::{Again, Alike, Asked, Counts, Nearest, Wanted};
 use crate::row::Row;
 use crate::run::eval::Sight;
-use crate::run::fault::Fault;
+use crate::run::fault::{Bounding, Fault};
 
 /// How many of the best by each of two rankings are put together, or ranked again,
 /// at least: as many as Oleaph Search takes.
@@ -203,9 +203,7 @@ impl Question {
         let again = again
             .map(|again| Closer::of(sight, again, row))
             .transpose()?;
-        let most = sight.eval(&nearest.most, row)?.as_i128();
-        let most = most.and_then(|most| usize::try_from(most).ok());
-        let most = most.ok_or(Fault::NotACount)?;
+        let most = Bounding::Limit.rows(&sight.eval(&nearest.most, row)?)?;
         // Nothing is near to NULL, nor goes with it.
         let is_null = again.as_ref().is_some_and(Option::is_none);
         let looks = looks.into_iter().collect::<Option<Vec<_>>>();

@@ -277,7 +277,7 @@ unknown one is refused with `0A000`.
 | `ts_parse`, `ts_token_type`, `ts_debug`, `ts_stat`, `ts_rewrite`, `unnest` of a `tsvector` | no | `SELECT ts_rewrite('a & b', 'a', 'c')` `SELECT * FROM ts_parse('default', 'a b')` |
 | `CREATE TEXT SEARCH CONFIGURATION` and the like | no | `CREATE TEXT SEARCH CONFIGURATION mine (COPY = english)` |
 | [`vector`](../queries.md#vectors-in-columns) of pgvector, its operators and functions | yes | `SELECT '[1,2]'::vector <-> '[3,4]', '[1,2]'::vector <=> '[3,4]', '[1,2]'::vector <#> '[3,4]'` `CREATE TABLE face (id INT PRIMARY KEY, likes vector(2)); SELECT id FROM face ORDER BY likes <-> '[1,2]' LIMIT 5` `SELECT vector_dims('[1,2]'), l2_normalize('[3,4]'), ARRAY[1, 2]::vector + '[1,1]'` |
-| `halfvec`, `sparsevec`, `bit` vectors and arrays of vectors | no | `SELECT '[1,2]'::halfvec` `SELECT '{1:1}/3'::sparsevec` `CREATE TABLE face (id INT PRIMARY KEY, likes vector(2)[])` |
+| `halfvec`, `sparsevec` and the distances of `bit` | no | `SELECT '[1,2]'::halfvec` `SELECT '{1:1}/3'::sparsevec` |
 | `citext`, `hstore` | no | `SELECT 'a'::citext` `SELECT 'a=>1'::hstore` |
 
 ## Transactions and sessions
