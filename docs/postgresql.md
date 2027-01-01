@@ -130,6 +130,19 @@ default=> EXPLAIN SELECT name FROM person WHERE city = 3 ORDER BY age LIMIT 10;
 - An interval does not tell a day from 24 hours. Adding whole days to a `timestamptz` keeps the
   time of day across a change to summer time, as `interval '1 day'` does in PostgreSQL.
 
+## Settings
+
+- `SET LOCAL` and `set_config(…, true)` last until the transaction ends, and `SET` is undone with
+  the transaction or the savepoint that is rolled back. `RESET` goes back to what the client asked
+  for as it connected.
+- A name with a dot, as in `app.user`, is for the client to set and to read with
+  `current_setting`. Another name that PostgreSQL does not have fails with `42704`.
+- `statement_timeout` stops a statement that runs longer with `57014`, as Ctrl-C in `psql` does, and
+  nothing of it is changed. One that is busy with many rows stops once it is through with them. A
+  `CREATE` or `ALTER` outside of a transaction goes on to its end. `COPY` is not timed.
+- The settings by which PostgreSQL plans and logs, such as `work_mem`, are taken with a notice that
+  they change nothing.
+
 ## Locks
 
 - `pg_advisory_lock`, `pg_try_advisory_lock`, their `_shared` and `_xact` forms and
@@ -213,7 +226,17 @@ cursors of psycopg. All rows are read when the cursor is declared, and
 - Every node of the cluster is sent every notice, whether or not anyone listens there.
 - A client that leaves 32 MiB of notices unread is disconnected.
 - Only those can listen or notify to whom the whole space is open: nobody who was granted a part of
-  it, and nobody in a space of kind `bft`, where what a single node says is not to be believed.
+  it.
+
+On a space of kind `bft`, a single node is not to be believed, so the members of its shard tell the
+others. That changes three things:
+
+- A notice is part of its transaction. `NOTIFY` by itself is one too, and takes as long as a write.
+  The notices of one transaction come to at most 1 MiB, or the transaction fails.
+- Everyone hears the notices of all connections, not just of one, in the same order: the one in
+  which their transactions were committed.
+- A node passes a notice on once `f + 1` members tell the same, one more than may lie. So a member
+  that lies cannot make up a notice. It can have one lost, as a broken connection can.
 
 ## Not supported yet
 

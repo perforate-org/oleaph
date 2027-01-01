@@ -54,6 +54,22 @@ target = "docs/postgresql.md#time"
 quote = "`SET TimeZone = 'Asia/Tokyo'` changes how a connection shows and reads `timestamptz`."
 
 [[spec]]
+target = "docs/postgresql.md#settings"
+quote = "`SET LOCAL` and `set_config(…, true)` last until the transaction ends"
+
+[[spec]]
+target = "docs/postgresql.md#settings"
+quote = "`SET` is undone with the transaction or the savepoint that is rolled back"
+
+[[spec]]
+target = "docs/postgresql.md#settings"
+quote = "`statement_timeout` stops a statement that runs longer with `57014`"
+
+[[spec]]
+target = "docs/postgresql.md#settings"
+quote = "nothing of it is changed"
+
+[[spec]]
 target = "docs/postgresql.md#locks"
 quote = "hold across all nodes"
 

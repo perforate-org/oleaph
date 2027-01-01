@@ -41,7 +41,6 @@
 mod across;
 mod command;
 mod db;
-mod draft;
 mod error;
 pub mod group;
 
@@ -49,6 +48,7 @@ mod lifetime;
 mod outcome;
 mod span;
 mod state;
+mod telling;
 mod version;
 
 pub use across::{Deadline, Moments, Primary, Stamp, TxnId};
@@ -117,8 +117,8 @@ pub use command::two_phase::{
 };
 pub use command::txn::{KvOp, ReadOnly, Transaction, WriteBatch};
 pub use command::{Command, Encoded};
+pub use db::draft::{Draft, Finished, KeyValue};
 pub use db::{Db, Options, Txn};
-pub use draft::{Draft, Finished, KeyValue};
 pub use error::{Error, Result, SnapshotDamage};
 pub use oleaph_codec::DecodeError;
 pub use oleaph_cohort::{BadShare, Cohort, Failed, Failing, Person, Share};
@@ -128,19 +128,20 @@ pub use oleaph_rates::Asked as Requests;
 pub use oleaph_tree::{Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Metered, Outcome, Stale, Unhanded};
+pub use telling::Telling;
 
 pub use command::script::seek::{Hit, MOST_HITS, Searched, Seek, Seeking};
 pub use command::script::worked::{Recalled, Recalling, Worked, Working};
-pub use lifetime::{Ends, Lifetime, Parcel, ParcelDigest, Stored};
+pub use lifetime::{Ends, Expired, Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;
 pub use oleaph_cow::Packed as KeyRow;
 pub use span::{End, Limit, Prefix, Reach, SpaceId, Span, Spans, Window};
 pub use state::InMemory;
 pub use state::{
     Adopted, AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, ChunkBytes, Chunks, Cut,
-    Depth, Earlier, Entry, Expired, Export, Fate, Fielded, FieldedRange, FieldedState, Folded,
-    Folding, Footprint, Forgotten, Freezing, Gathered, Gathering, Gathers, Held, History, Housing,
-    Keeping, KeyLeaf, Keys, KvState, KvStateOn, Laid, Lanes, Layering, Left, Lock, Medium, Memory,
+    Depth, Earlier, Entry, Export, Fate, Fielded, FieldedRange, FieldedState, Folded, Folding,
+    Footprint, Forgotten, Freezing, Gathered, Gathering, Gathers, Held, History, Housing, Keeping,
+    KeyLeaf, Keys, KvState, KvStateOn, Laid, Lanes, Layering, Left, Lock, Medium, Memory,
     MemoryRange, Mend, Mending, Merged, Merging, Moving, Named, Naming, Noted, Notes, Older,
     Outgrown, Paged, PagedCheckpoint, PagedError, PagedRange, PagedState, Parted, Parting, Past,
     Record, Refresh, Refreshed, Restrata, Room, Shelf, Shelved, Shelving, Sought, Stage, Standing,

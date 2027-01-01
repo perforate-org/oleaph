@@ -9,12 +9,15 @@ use futures_util::future::join_all;
 use oleaph_client::{Call, Error, Reply, Shards, Snapshot};
 use oleaph_logs::{Limits, Logs};
 use oleaph_meta::Assurance;
-use oleaph_query::{Answer, Broken, Denial, Known, Queries, Statement, Text, Unanswered, Value};
+use oleaph_query::{
+    Answer, Broken, Bulletin, Denial, Known, Notice, Queries, Statement, Text, Unanswered, Value,
+    Voice,
+};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_sim::Cluster;
 use oleaph_statements::Statements;
-use oleaph_storage::{Deadline, Delivery, TxnId};
+use oleaph_storage::{Command, Deadline, Delivery, Outcome, TxnId};
 use openraft_rt_sim::SimRuntime;
 
 use crate::counted::{Noting, counted};
@@ -85,6 +88,10 @@ struct Led<'cluster> {
     known: Arc<Known>,
     /// The queries that were on their way for too long.
     late: Mutex<Vec<Vec<u8>>>,
+    /// What was told by the transactions that came to pass.
+    told: Mutex<Vec<Vec<u8>>>,
+    /// What those are to tell that are prepared, and not decided yet.
+    to_tell: Mutex<BTreeMap<TxnId, Vec<u8>>>,
 }
 
 impl<'cluster> Led<'cluster> {
@@ -96,6 +103,8 @@ impl<'cluster> Led<'cluster> {
             calls: AtomicUsize::new(0),
             known: Arc::new(Known::nothing()),
             late: Mutex::new(Vec::new()),
+            told: Mutex::new(Vec::new()),
+            to_tell: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -156,6 +165,23 @@ fn a_change_that_is_sent_is_counted_where_it_is_asked_if_that_is_a_node() {
     });
 }
 
+impl Led<'_> {
+    /// What is told once `command` applied, if the transaction that it is of
+    /// commits by that: what one across shards tells is known from before.
+    fn tells(&self, command: &Command) -> Option<Vec<u8>> {
+        if let Command::Decide(decide) = command {
+            return self.to_tell.lock().unwrap().remove(&decide.id());
+        }
+        if let Command::Prepare(prepare) = command {
+            let told = prepare.transaction().tells();
+            let told = told.map(|told| (prepare.id(), told.message().to_vec()));
+            self.to_tell.lock().unwrap().extend(told);
+        }
+        // A step of one across shards tells nothing itself.
+        command.tells().map(|told| told.message().to_vec())
+    }
+}
+
 impl Shards for Led<'_> {
     fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
         self.cluster.locate(space, key)
@@ -176,7 +202,16 @@ impl Shards for Led<'_> {
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
         let _before = self.calls.fetch_add(1, Ordering::Relaxed);
         let Call::Run(queries) = call else {
-            return self.cluster.call(shard, call).await;
+            let told = if let Call::Propose(command) = &call {
+                self.tells(command)
+            } else {
+                None
+            };
+            let reply = self.cluster.call(shard, call).await;
+            if let Some(Reply::Applied(Outcome::Committed(_) | Outcome::Decided(_))) = reply {
+                self.told.lock().unwrap().extend(told);
+            }
+            return reply;
         };
         match self.way {
             Way::Clear => Some(Reply::Ran(self.ran(&queries).await)),
@@ -634,16 +669,92 @@ fn new_nodes_go_where_they_are_run() {
     });
 }
 
+/// What the committee told of `led`, one transaction after another.
+fn bulletins(led: &Led<'_>) -> Vec<(u32, Vec<String>)> {
+    let told = std::mem::take(&mut *led.told.lock().unwrap());
+    let read = told.iter().map(|message| {
+        let (process, notices) = Bulletin::decode(message).unwrap().into_parts();
+        let payloads = notices.iter().map(|notice| notice.payload().to_owned());
+        (process, payloads.collect())
+    });
+    read.collect()
+}
+
+fn said(process: u32, payloads: &[&str]) -> (u32, Vec<String>) {
+    let payloads = payloads.iter().map(|payload| (*payload).to_owned());
+    (process, payloads.collect())
+}
+
 #[test]
-fn notices_are_only_of_a_space_that_one_operator_keeps() {
+fn whoever_keeps_a_space_tells_what_its_queries_say() {
     SimRuntime::with_seed(79).block_on(async {
         let cluster = cluster(79).await;
+        let none = BTreeMap::new();
+        let notify = || Text::sql("SELECT pg_notify('a', 'x'), pg_notify('a', 'x')");
         let mut led = Led::new(&cluster, Way::Clear);
-        Queries::new(&led).heeded().may_notify(HERE).unwrap();
+        let voice = Queries::new(&led).heeded(7).voice(HERE).await.unwrap();
+        assert_eq!(voice, Voice::Asker);
+        let asking = Queries::new(&led).heeded(7);
+        let answer = asking.ask(HERE, notify(), &none).await.unwrap();
+        assert_eq!((answer.notices().count(), bulletins(&led)), (2, vec![]));
+
         led.assurance = Some(Assurance::Bft);
-        let refused = Queries::new(&led).heeded().may_notify(HERE);
-        let unheard = matches!(refused, Err(Unanswered::Broken(Broken::Unheard)));
-        assert!(unheard, "{refused:?}");
+        let queries = Queries::new(&led).heeded(7);
+        assert_eq!(queries.voice(HERE).await.unwrap(), Voice::Committee);
+        let _answer = queries.ask(HERE, notify(), &none).await.unwrap();
+        assert_eq!(bulletins(&led), [said(7, &["x"])], "the same once");
+        let table = "CREATE TABLE t (k INT PRIMARY KEY)";
+        let _made = queries.ask(HERE, Text::sql(table), &none).await.unwrap();
+        let add = Text::sql("INSERT INTO t VALUES (1), (2) RETURNING pg_notify('a', k::text)");
+        let _added = queries.ask(HERE, add, &none).await.unwrap();
+        let more = "CREATE TABLE u AS SELECT k, pg_notify('b', 'u') AS n FROM t WHERE k = 1";
+        let _filled = queries.ask(HERE, Text::sql(more), &none).await.unwrap();
+        let expected = [said(7, &["1", "2"]), said(7, &["u"])];
+        assert_eq!(bulletins(&led), expected);
+
+        let unheard = Queries::new(&led).voice(HERE).await;
+        let unheard = matches!(unheard, Err(Unanswered::Broken(Broken::Unheard)));
+        assert!(unheard, "nobody sees to it");
+    });
+}
+
+#[test]
+fn a_transaction_tells_something_only_if_it_commits() {
+    SimRuntime::with_seed(81).block_on(async {
+        let cluster = cluster(81).await;
+        let none = BTreeMap::new();
+        let led = Led::kept_by_a_committee(&cluster);
+        let queries = Queries::new(&led).heeded(8);
+        let notice = |payload: &str| Notice::new("a".to_owned(), payload.to_owned()).unwrap();
+
+        let alone = queries.begin(HERE);
+        alone.tell(vec![notice("alone")]).unwrap();
+        alone.commit().await.unwrap();
+        assert_eq!(bulletins(&led), [said(8, &["alone"])]);
+
+        let count = Text::gql("MATCH (a:Seen) RETURN count(*)");
+        let mut late = queries.begin(HERE);
+        let _seen = late.ask(count, &none).await.unwrap();
+        late.tell(vec![notice("before")]).unwrap();
+        late.tell(vec![notice("late")]).unwrap();
+        let _made = led.gql("INSERT (a:Seen)").await.unwrap();
+        let contended = late.commit().await;
+        let is_contended = matches!(
+            contended,
+            Err(Unanswered::Broken(Broken::Unread(Error::Contended)))
+        );
+        assert!(is_contended, "{contended:?}");
+        assert_eq!(bulletins(&led), []);
+
+        let many = (0..200).map(|at| notice(&format!("{at:07000}"))).collect();
+        let crowded = queries.begin(HERE);
+        crowded.tell(many).unwrap();
+        let refused = crowded.commit().await;
+        let is_large = matches!(
+            refused,
+            Err(Unanswered::Broken(Broken::Unread(Error::TooLarge)))
+        );
+        assert!(is_large, "{refused:?}");
     });
 }
 

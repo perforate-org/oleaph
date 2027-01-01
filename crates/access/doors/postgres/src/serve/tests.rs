@@ -1033,6 +1033,10 @@ fn a_connection_begins_as_it_is_asked_to() {
     });
 }
 
+//= docs/postgresql.md#settings
+//# `SET LOCAL` and `set_config(…, true)` last until the transaction ends
+//= docs/postgresql.md#settings
+//# `SET` is undone with the transaction or the savepoint that is rolled back
 #[test]
 fn what_a_transaction_sets_is_set_as_it_is_done() {
     over(184, async |server| {
@@ -1110,7 +1114,7 @@ fn what_is_set_is_told_of() {
             ),
             ("SET search_path = public", "SET, idle"),
             ("SET nothing.known = 1", "SET, idle"),
-            ("SET statement_timeout = 1", "note 00000, SET, idle"),
+            ("SET work_mem = 1", "note 00000, SET, idle"),
             ("SET nothing = 1", "error 42704, idle"),
             ("SET a.\"b c\" = 1", "error 42602, idle"),
             (

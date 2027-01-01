@@ -4,6 +4,7 @@
 
 pub(crate) mod apart;
 pub(crate) mod asked;
+pub(crate) mod bulletin;
 pub(crate) mod carried;
 mod details;
 pub(crate) mod fragment;

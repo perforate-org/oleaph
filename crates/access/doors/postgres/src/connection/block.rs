@@ -11,17 +11,18 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use leaph_sql::{Access, Lock, LockAct, Next, Recall, Session, Term, Turn, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Answer, Asks, Explained, Memory, Sequence, Whose, apart};
 use oleaph_query::{
-    Denial, Path, Queries, Room, Saved, Text, Timing, Transaction, Unanswered, Value,
+    Denial, Notice, Path, Queries, Room, Saved, Text, Timing, Transaction, Unanswered, Value, Voice,
 };
 use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
 
 use self::aside::Aside;
-use super::listen::{Listens, Word};
+use super::listen::{Listens, Word, told};
 use super::locks::{self, Locks, Taking, Wish};
 use super::prepared::{Data, Over, Prepared, Tables};
 use super::settings::{Presence, Settings};
@@ -30,6 +31,10 @@ use crate::cancel::Entry;
 use crate::guests::Rights;
 use crate::refusal::{Refusal, State};
 use crate::reply::Standing;
+
+/// How long a connection waits at most, once a committee told what it said, to
+/// hear of that itself.
+const ECHO: Duration = Duration::from_secs(1);
 
 /// Whether a statement comes by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -336,15 +341,13 @@ impl<'a, S: Shards> Block<'a, S> {
         let parameters = &*settings.placed(self.told((text, asks), parameters, settings));
         let queries = &self.queries;
         if self.open.is_none() && company == Company::Alone {
-            let asked = apart(|| queries.ask(self.space, text.clone(), parameters));
-            let answer = if verb == Verb::Select {
-                // It may change something on the way to its rows.
-                entry.unless_stopped(asked).await?
-            } else {
-                asked.await?
+            let text = text.clone();
+            let asked = |stop| -> BoxFuture<'_, _> {
+                apart(|| queries.ask_until(self.space, text, parameters, stop))
             };
+            let answer = entry.until_stopped(asked).await?;
             self.memory.keep(answer.recalled(), Whose::Shared);
-            self.listens.heed(told(&answer).collect());
+            self.say(answer.notices().collect()).await?;
             return Ok(answer);
         }
         let now = self.now();
@@ -362,7 +365,7 @@ impl<'a, S: Shards> Block<'a, S> {
                 if open.begun != Begun::Unsaid || !open.saves.is_empty() {
                     entry.unless_stopped(transaction.claim()).await?;
                 }
-                open.words.extend(told(&answer));
+                open.words.extend(answer.notices().map(Word::Tell));
                 self.memory.keep(answer.recalled(), Whose::Shared);
                 Ok(answer)
             }
@@ -410,6 +413,11 @@ impl<'a, S: Shards> Block<'a, S> {
         };
         entry.unless_stopped(transaction.heed(timing)).await?;
         Ok(None)
+    }
+
+    /// Waits `length`.
+    pub(super) fn pause(&self, length: Duration) -> impl Future<Output = ()> + Send + use<'a, S> {
+        self.shards.pause(length)
     }
 
     /// What time it is.
@@ -557,7 +565,7 @@ impl<'a, S: Shards> Block<'a, S> {
         let together = self.open.take_if(|open| open.begun == Begun::Unsaid);
         match together {
             Some(open) => {
-                let done = self.end(open).await;
+                let done = apart(|| self.end(open)).await;
                 self.locks.end(Term::Transaction).await?;
                 done
             }
@@ -831,34 +839,70 @@ impl<'a, S: Shards> Block<'a, S> {
     /// # Errors
     ///
     /// When whoever asks may not do that, or nobody hears it.
-    pub(super) fn heed(&mut self, word: Word, company: Company) -> Result<(), Refusal> {
+    pub(super) async fn heed(&mut self, word: Word, company: Company) -> Result<(), Refusal> {
         self.check()?;
-        // Whoever may hear nothing leaves nothing.
-        if !matches!(word, Word::Leave(_)) {
-            self.queries.may_notify(self.space)?;
-        }
-        if self.open.is_none() && company == Company::Alone {
-            self.listens.heed(vec![word]);
+        let _voice = self.voice(std::slice::from_ref(&word)).await?;
+        let is_alone = self.open.is_none() && company == Company::Alone;
+        let now = self.now();
+        let new = || Open::new((Begun::Unsaid, now), Access::Unsaid);
+        self.open.get_or_insert_with(new).words.push(word);
+        if is_alone {
+            apart(|| self.settle()).await
         } else {
-            let now = self.now();
-            let new = || Open::new((Begun::Unsaid, now), Access::Unsaid);
-            self.open.get_or_insert_with(new).words.push(word);
+            Ok(())
+        }
+    }
+
+    /// Who tells others of what `words` say, and whom it hears by them.
+    async fn voice(&self, words: &[Word]) -> Result<Voice, Refusal> {
+        // Whoever may hear nothing leaves nothing.
+        if words.iter().all(|word| matches!(word, Word::Leave(_))) {
+            return Ok(Voice::Asker);
+        }
+        Ok(self.queries.voice(self.space).await?)
+    }
+
+    /// Has others told of `notices`, which are of a transaction that is done.
+    async fn say(&mut self, notices: Vec<Notice>) -> Result<(), Refusal> {
+        if !notices.is_empty() {
+            let voice = self.queries.voice(self.space).await?;
+            let patience = self.shards.pause(ECHO);
+            self.listens.tell((voice, notices), patience).await;
         }
         Ok(())
     }
 
-    /// Makes the changes of `open`, and then says what it has others told.
-    async fn end(&mut self, open: Open<'_, S>) -> Result<(), Refusal> {
-        let done = match self.temporary.finish().await {
-            Ok(()) => open.commit(&self.locks).await,
-            Err(refusal) => Err(refusal),
+    /// Makes the changes of `open`, and has others told what it says.
+    async fn end(&mut self, mut open: Open<'_, S>) -> Result<(), Refusal> {
+        let words = std::mem::take(&mut open.words);
+        let notices = told(&words);
+        let voice = self.voice(&words).await;
+        // Nobody hears by words that nobody may say.
+        let by = voice.as_ref().copied().unwrap_or(Voice::Asker);
+        if voice.is_ok() {
+            self.listens.expect(by, &words);
+        }
+        let done = async {
+            let _voice = voice?;
+            self.temporary.finish().await?;
+            let said = (&self.queries, self.space, notices.clone());
+            open.commit(&self.locks, said).await
         };
+        let done: Result<(), Refusal> = done.await;
         if done.is_err() {
             self.temporary.back(0);
         }
         self.temporary.release(0);
-        self.listens.heed(done?);
-        Ok(())
+        match done {
+            Ok(()) => {
+                self.listens.heed(by, words);
+                self.say(notices).await
+            }
+            Err(refusal) => {
+                self.listens.withdraw(by, words);
+                Err(refusal)
+            }
+        }
     }
 
     async fn commit(&mut self) -> Result<(&'static str, Option<Refusal>), Refusal> {
@@ -870,9 +914,9 @@ impl<'a, S: Shards> Block<'a, S> {
                 self.temporary.back(0);
                 Ok(("ROLLBACK", None))
             }
-            Begun::Said => self.end(open).await.map(|()| ("COMMIT", None)),
+            Begun::Said => apart(|| self.end(open)).await.map(|()| ("COMMIT", None)),
             Begun::Unsaid => {
-                let done = self.end(open).await;
+                let done = apart(|| self.end(open)).await;
                 done.map(|()| ("COMMIT", Some(nothing_open())))
             }
         }
@@ -987,26 +1031,26 @@ impl<'a, S: Shards> Open<'a, S> {
         })
     }
 
-    /// Makes its changes, if it still holds the `locks` that it began with:
-    /// what is to be done about channels then.
-    async fn commit(self, locks: &Locks<'_, S>) -> Result<Vec<Word>, Refusal> {
+    /// Makes its changes, if it still holds the `locks` that it began with, and
+    /// has the committee of `space` tell `notices` with them, if one keeps it.
+    async fn commit(
+        self,
+        locks: &Locks<'_, S>,
+        (queries, space, notices): (&Queries<'a, S>, SpaceId, Vec<Notice>),
+    ) -> Result<(), Refusal> {
         match self.work {
             Work::Changes(transaction) => {
                 locks.check()?;
                 for key in locks.keys(&self.relies) {
                     transaction.rely(&key)?;
                 }
+                transaction.tell(notices)?;
                 transaction.commit().await?;
             }
-            Work::Nothing(_) | Work::Reads(..) => {}
+            Work::Nothing(_) | Work::Reads(..) => apart(|| queries.tell(space, notices)).await?,
         }
-        Ok(self.words)
+        Ok(())
     }
-}
-
-/// The words by which others are told of what `answer` has them told.
-fn told(answer: &Answer) -> impl Iterator<Item = Word> {
-    answer.notices().iter().cloned().map(Word::Tell)
 }
 
 fn nothing_open() -> Refusal {

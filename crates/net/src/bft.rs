@@ -94,9 +94,10 @@ impl Birth {
     }
 }
 
-/// Who hands out what the apps of the BFT shards a node keeps publish.
+/// Who hands out what is said on the BFT shards a node keeps: what their apps
+/// publish, and what their transactions tell.
 pub trait Posts: Send + Sync + fmt::Debug {
-    /// Hands out `posted`, which an app of `space` published on the
+    /// Hands out `posted`, which was said in `space` on the
     /// shard `notice` names. A replica calls it as it applies a height,
     /// in the order of the messages: it does not wait.
     fn post(&self, notice: Notice, space: SpaceId, posted: &Posted);
@@ -125,13 +126,13 @@ impl Births for mpsc::UnboundedSender<Birth> {
 pub struct Tidings {
     /// Where they hand on the shards their splits made.
     births: Arc<dyn Births>,
-    /// Who hands out what their apps publish, if anyone.
+    /// Who hands out what is said on them, if anyone.
     posts: Option<Arc<dyn Posts>>,
 }
 
 impl Tidings {
-    /// The shards their splits make go to `births`, and what their apps
-    /// publish to no one.
+    /// The shards their splits make go to `births`, and what is said on them
+    /// to no one.
     #[must_use]
     pub fn new(births: Arc<dyn Births>) -> Self {
         Self {
@@ -140,7 +141,7 @@ impl Tidings {
         }
     }
 
-    /// The same, with what their apps publish handed to `posts`.
+    /// The same, with what is said on them handed to `posts`.
     #[must_use]
     pub fn posting(mut self, posts: Arc<dyn Posts>) -> Self {
         self.posts = Some(posts);

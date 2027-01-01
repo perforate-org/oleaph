@@ -31,6 +31,7 @@ use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
 use crate::span::{Prefix, Reach, SpaceId, Spans};
+use crate::telling::Telling;
 
 /// Everything that can be written to the log.
 ///
@@ -176,9 +177,10 @@ impl Command {
     }
 
     /// Whether it reads and changes keys alone, and what it does shows in
-    /// itself: neither the graph, nor what is installed, prepared or awaited.
+    /// itself: neither the graph, nor what is installed, prepared or awaited,
+    /// and it tells nothing.
     #[must_use]
-    pub const fn is_of_keys(&self) -> bool {
+    pub fn is_of_keys(&self) -> bool {
         self.of_keys().is_some()
     }
 
@@ -187,16 +189,28 @@ impl Command {
     /// keys take only shrinks.
     #[must_use]
     pub fn only_removes(&self) -> bool {
-        match self.of_keys() {
+        match self.keyed() {
             Some(OfKeys::Writes(batch)) => batch.only_removes(),
-            Some(OfKeys::Txn(transaction)) => transaction.writes().only_removes(),
+            Some(OfKeys::Txn(transaction)) => {
+                transaction.tells().is_none() && transaction.writes().only_removes()
+            }
             Some(OfKeys::Script(script)) => script.ops().iter().all(Op::only_removes),
             None => false,
         }
     }
 
     /// What it reads and changes, if that is [keys alone](Self::is_of_keys).
-    pub(crate) const fn of_keys(&self) -> Option<OfKeys<'_>> {
+    pub(crate) fn of_keys(&self) -> Option<OfKeys<'_>> {
+        match self.keyed() {
+            // What it tells comes in the order of the log.
+            Some(OfKeys::Txn(transaction)) if transaction.tells().is_some() => None,
+            keyed => keyed,
+        }
+    }
+
+    /// What it reads and changes of keys, if it changes nothing else: it may
+    /// tell something.
+    pub(crate) const fn keyed(&self) -> Option<OfKeys<'_>> {
         match self {
             Self::Kv(batch) => Some(OfKeys::Writes(batch)),
             Self::Txn(transaction) => Some(OfKeys::Txn(transaction)),
@@ -287,6 +301,30 @@ impl Command {
             Some(area)
         } else {
             self.call().and_then(Call::place)
+        }
+    }
+
+    /// What it tells at once if it commits, as a transaction on this shard
+    /// alone: `None` for a step of one across shards too, which tells only as
+    /// that is decided.
+    #[must_use]
+    pub fn tells(&self) -> Option<&Telling> {
+        match self {
+            Self::Txn(transaction) => transaction.tells(),
+            Self::Whole(whole) => whole.prepare().transaction().tells(),
+            Self::Kv(_)
+            | Self::Prepare(_)
+            | Self::Ahead(_)
+            | Self::Decide(_)
+            | Self::Collect(_)
+            | Self::Script(_)
+            | Self::Call(_)
+            | Self::Install(_)
+            | Self::Outcalled(_)
+            | Self::Mailed(_)
+            | Self::Graph(_)
+            | Self::Hand(_)
+            | Self::Tick => None,
         }
     }
 
@@ -584,6 +622,7 @@ mod tests {
     use crate::error::Error;
     use crate::lifetime::Ends;
     use crate::span::SpaceId;
+    use crate::telling::Telling;
     use crate::version::Version;
     use oleaph_codec::DecodeError;
 
@@ -654,13 +693,12 @@ mod tests {
             proptest::collection::btree_set(bytes(), 0..4),
             proptest::collection::vec(range, 0..4),
             proptest::collection::vec(op(), 1..4),
+            proptest::option::of((bytes(), bytes())),
         )
-            .prop_map(|(read_at, keys, ranges, ops)| {
-                Transaction::new(
-                    Version::new(read_at),
-                    ReadSet::new(keys, ranges),
-                    batch(ops),
-                )
+            .prop_map(|(read_at, keys, ranges, ops, told)| {
+                let reads = ReadSet::new(keys, ranges);
+                let transaction = Transaction::new(Version::new(read_at), reads, batch(ops));
+                transaction.telling(told.and_then(|(home, message)| Telling::new(home, message)))
             })
     }
 
@@ -753,6 +791,7 @@ mod tests {
                 &[1, 0, 0, 0, 1, 0, 0, 0, b'k'],
                 &[1, 0, 0, 0, 1, 1, 0, 0, 0, b'a', 2, 1, 0, 0, 0, b'b'],
                 &[1, 0, 0, 0, 2, 1, 0, 0, 0, b'k'],
+                &[0],
             ]
             .concat(),
             "layout"
