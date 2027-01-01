@@ -94,7 +94,7 @@ fn a_node_finds_the_nearest_of_what_a_graph_has() {
                 SCORE AS s RETURN n.no AS no, s > 0.99 AS same";
     finds(&mut console, says, "[[2,true]]");
 
-    let changed = "MATCH (p:photo {no: 3}) SET p.face = [1.0, 0.1]";
+    let changed = "MATCH (p:photo {no: 3}) SET p.face = [1.0, -0.1]";
     drop(ask_for(
         &mut console,
         &format!("gql notes {changed}"),
@@ -104,7 +104,7 @@ fn a_node_finds_the_nearest_of_what_a_graph_has() {
     finds(&mut console, own, "[[1]]");
     let gone = "MATCH (p:photo {no: 2}) DELETE p";
     drop(ask_for(&mut console, &format!("gql notes {gone}"), 1, "ok"));
-    finds(&mut console, nearest, "[[3],[1]]");
+    finds(&mut console, nearest, "[[1],[3]]");
     drop(ask_for(
         &mut console,
         "gql notes DROP VECTOR INDEX face",
@@ -114,11 +114,24 @@ fn a_node_finds_the_nearest_of_what_a_graph_has() {
     let told = console.ask(&format!("gql notes {own}"), 1);
     assert!(told.contains("there is no vector index face"), "{told}");
     assert!(console.quit().is_empty(), "nothing more");
+}
 
-    // A node without the model says so, and answers what needs none.
-    let start = ["--id", "1", "--listen", "127.0.0.1:0"];
+#[test]
+fn a_node_without_a_model_says_that_it_finds_no_texts_by_what_they_mean() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = ["--id", "1", "--listen", "127.0.0.1:0", "--found"];
     let mut console = Console::start(&start, dir.path());
-    let told = console.ask(&format!("gql notes {says}"), 1);
-    assert!(told.contains("model"), "{told}");
+    drop(ask_for(&mut console, "space notes cft", 1, "ok"));
+    for statement in [
+        "CREATE VECTOR INDEX said FOR (n:note) ON (n.says)",
+        "INSERT (:note {says: 'a'})",
+    ] {
+        let told = format!("gql notes {statement}");
+        drop(ask_for(&mut console, &told, 1, "ok"));
+    }
+    let search = "gql notes MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 1) \
+                  SCORE AS s RETURN s";
+    let told = console.ask(search, 1);
+    assert!(told.contains("no model that embeds texts"), "{told}");
     assert!(console.quit().is_empty(), "nothing more");
 }
