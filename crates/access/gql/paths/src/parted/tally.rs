@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 use super::part::{Along, Like, Seen};
+use crate::held::bytes_of;
 
 /// Which ways are wanted of those between two vertices, the short before the
 /// long.
@@ -48,6 +49,8 @@ type Alike<S> = Vec<(Along<S>, Had)>;
 pub(super) struct Tally<V, S: Seen> {
     chosen: Chosen,
     had: HashMap<(V, Like<S>), Alike<S>>,
+    /// How many bytes these take beside the places for them.
+    beside: usize,
 }
 
 impl<V: Eq + Hash, S: Seen> Tally<V, S> {
@@ -55,7 +58,14 @@ impl<V: Eq + Hash, S: Seen> Tally<V, S> {
         Self {
             chosen,
             had: HashMap::new(),
+            beside: 0,
         }
+    }
+
+    /// How many bytes it takes.
+    pub(super) fn bytes(&self) -> usize {
+        let had = bytes_of::<((V, Like<S>), Alike<S>)>(self.had.capacity());
+        had.saturating_add(self.beside)
     }
 
     /// Whether another way of `length` that is so far `along` at `vertex`, no
@@ -70,9 +80,13 @@ impl<V: Eq + Hash, S: Seen> Tally<V, S> {
 
     /// Counts `ways` more of `length` that are so far `along` at `vertex`.
     pub(super) fn add(&mut self, vertex: V, along: &Along<S>, (ways, length): (usize, usize)) {
-        let all = self.had.entry((vertex, along.like())).or_default();
+        let all = self.had.entry((vertex, along.like()));
+        // Most are as far along as no other.
+        let all = all.or_insert_with(|| Vec::with_capacity(1));
         let had = all.iter().position(|(one, _)| one == along);
         let had = had.unwrap_or_else(|| {
+            let bytes = along.bytes().saturating_add(size_of::<Had>());
+            self.beside = self.beside.saturating_add(bytes);
             all.push((along.clone(), Had::default()));
             all.len().saturating_sub(1)
         });

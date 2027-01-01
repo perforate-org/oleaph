@@ -12,6 +12,7 @@ use futures_util::future::try_join;
 use leaph_gql::Value;
 use oleaph_codec::{Order as Way, Reader};
 use oleaph_graph::GlobalVertexId;
+use oleaph_shares::{Full, Lease};
 
 use super::Entries;
 use super::near::{held, page};
@@ -26,7 +27,6 @@ use crate::row::element::Edge;
 use crate::run::Broken;
 use crate::run::eval::function;
 use crate::run::eval::known::Known;
-use crate::run::facts::Facts;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 use crate::run::lookup::walk::{self, by_edge};
@@ -253,7 +253,7 @@ pub(in crate::run) async fn paged<G: Graph>(
     };
     let read_of = |turn: &Turn| held.get(&turn.stretch, turn.most);
     let bare = turns.iter().filter(|turn| turn.has_nulls(read_of(turn)));
-    let nulls = nulls(known, hop, reading, bare).await?;
+    let (nulls, _lease) = nulls(known, hop, reading, bare).await?;
     let mut found = known.facts().gather();
     for turn in &turns {
         let entries = read_of(turn);
@@ -278,33 +278,37 @@ pub(in crate::run) async fn paged<G: Graph>(
 /// The edges that `hop` takes for each of `turns` and that have no value where
 /// `reading` has the others in order, by where the entries of those lie: those
 /// that the index says so of and, unless they are to be alike in anything, those
-/// without any property.
+/// without any property. With them comes what counts them.
 async fn nulls<'t, G: Graph>(
     known: &Known<'_, G>,
     hop: &Hop,
     reading: &Reading,
     turns: impl Iterator<Item = &'t Turn>,
-) -> Result<BTreeMap<Stretch, Vec<Edge>>, Broken<G::Error>> {
+) -> Result<(BTreeMap<Stretch, Vec<Edge>>, Lease), Broken<G::Error>> {
+    let (graph, facts) = known.parts();
+    let mut lease = facts.lease();
     let lie = turns.filter_map(|turn| Some((turn.shelf.nulls()?, turn.vertex)));
     let lie: BTreeMap<_, _> = lie.collect();
     if lie.is_empty() {
-        return Ok(BTreeMap::new());
+        return Ok((BTreeMap::new(), lease));
     }
-    let (graph, _) = known.parts();
     let pages = lie.iter();
     let pages = pages.map(|(at, vertex)| page(*vertex, at.clone(), Way::Ascending, u32::MAX));
     let pages: Vec<_> = pages.collect();
     let read = async { graph.paged(&pages).await.map_err(Broken::Unread) };
     let vertices = lie.values().copied();
     let vertices: BTreeSet<_> = vertices.filter(|_| reading.alike.is_empty()).collect();
-    let (read, bare) = try_join(read, Facts::bare_edges(graph, &vertices, hop)).await?;
+    let (read, bare) = try_join(read, facts.bare_edges(graph, &vertices, hop)).await?;
     let nulls = lie.into_iter().zip(read).map(|((lie, vertex), page)| {
         let told = reading.index.edges(&page.entries);
         let told = told.map(|edge| Edge::new(edge.ends, edge.number));
-        let bare = bare.get(&vertex).into_iter().flatten().copied();
-        (lie, bare.chain(told).collect())
+        let bare = bare.get(&vertex).iter().copied();
+        let edges: Vec<_> = bare.chain(told).collect();
+        lease.add(size_of_val(edges.as_slice()))?;
+        Ok((lie, edges))
     });
-    Ok(nulls.collect())
+    let nulls = nulls.collect::<Result<_, Full>>()?;
+    Ok((nulls, lease))
 }
 
 /// Where rows ended that others may come after.

@@ -105,7 +105,8 @@ pub async fn adapt<G: Graph>(
         Part::Edges(ends) => {
             let ends = ends.iter().copied().collect();
             let edges = known.facts().between(graph, &ends).await?;
-            edges.into_values().flatten().map(Owner::Edge).collect()
+            let (edges, _lease) = edges.all();
+            edges.map(Owner::Edge).collect()
         }
     };
     let greatest = adapt_all(&mut known, (catalog, rows), &owners).await?;
@@ -190,10 +191,9 @@ pub async fn ends_from<G: Graph>(
     let taken = Taken::Of(label);
     let facts = Facts::default();
     let edges = facts.edges(graph, &vertices, Along::Out, &taken).await?;
-    let ends = edges.into_values().flatten();
-    Ok(ends
-        .map(|edge| Ends::new(edge.from(), label, edge.to()))
-        .collect())
+    let (edges, _lease) = edges.all();
+    let ends = edges.map(|edge| Ends::new(edge.from(), label, edge.to()));
+    Ok(ends.collect())
 }
 
 /// What is made for those of `owners` which are rows of the table of `rows`

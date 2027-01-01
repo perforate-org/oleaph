@@ -106,8 +106,18 @@ job goes on with its next period. What is set outlives a new version of the app,
 
 ## Asking others
 
-No call waits for a server: `http.Client` fails in an app. A request is sent once the call applies,
-and its answer comes in another call, to a reply that the app declares.
+While an app answers a request, it may call other servers with `net/http` and
+[await the answer](../../../docs/apps.md#await-the-answer), where the space lets its apps. Write
+before you pay:
+
+```go
+seats.Put(seat, name) // others who want this seat now wait
+paid, err := http.Post("https://pay.example/charges", "application/json", order)
+```
+
+A task, a job or an app of a `bft` space cannot wait so. There, and where no payment may be lost track
+of, a request is sent once the call applies, and its answer comes in another call, to a reply that
+the app declares.
 
 ```go
 var paid = oleaph.NewReply("paid", func(o Order, res *http.Response, err error) {
@@ -118,8 +128,7 @@ req, _ := http.NewRequest("POST", "https://pay.example/charges", body)
 paid.Send(req, order) // order is handed back with the answer
 ```
 
-- `paid.Send` calls [out over HTTP](../../../docs/apps.md#call-out-over-http), where the space lets
-  its apps.
+- `paid.Send` sends the request, to be [answered in another call](../../../docs/apps.md#take-the-answer-in-another-call).
 - `paid.AskDaemon("mailer", req, order)` asks the program of a
   [daemon](../../../docs/apps.md#ask-a-daemon). `oleaph.AskDaemon("mailer", req)` needs no answer.
 - `oleaph.NewMessage` calls a procedure of another app of the space, and takes what it returns.

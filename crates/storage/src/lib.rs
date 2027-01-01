@@ -83,13 +83,14 @@ pub use command::kept::running::keeping::{
 pub use command::kept::running::leaving::Leaving;
 pub use command::kept::running::log::{Scribe, log, log_with, place_of};
 pub use command::kept::running::{
-    Awaited, Body, Calling, Face, Interpret, Kept, Readiness, Unadmitted, Uncatalogued,
-    Unregistered, admit, built, catalog, face, formats, interpret_with, limits, prepare, readiness,
-    register,
+    Awaited, Body, Calling, Face, Interpret, Kept, Readiness, Touches, UNSENT, Unadmitted,
+    Uncatalogued, Unregistered, admit, built, catalog, face, formats, interpret_with, limits,
+    prepare, readiness, register,
 };
 pub use command::kept::shadow::{Shadowing, Trying};
 pub use command::kept::usage::Spent;
 pub use command::kept::usage::charge::{Charge, ENTRIES, OBJECTS};
+pub use command::outcall::awaited::{Answers, Asking, Want, Wanted};
 pub use command::outcall::cause::Cause;
 pub use command::outcall::daemon::{DaemonCall, DaemonTurn};
 pub use command::outcall::inbound::Incoming;

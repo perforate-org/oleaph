@@ -9,8 +9,9 @@ use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_gql_planner::plan::PathEnds;
 use oleaph_graph::GlobalVertexId;
 use oleaph_paths::{Cheapest, Cost, Priced, Side, Wanted};
+use oleaph_shares::Full;
 
-use super::shortest::{Ends, back, goal, is_ring, kept, lead, rows};
+use super::shortest::{Ends, back, goal, hold, is_ring, kept, lead, rows};
 use super::walks::asking;
 use super::{chosen, once};
 use crate::plan::{Asked, Hop, Landing, Once, Price, Walks};
@@ -18,7 +19,7 @@ use crate::row::Row;
 use crate::row::element::{Edge, Element};
 use crate::run::Broken;
 use crate::run::eval::known::Known;
-use crate::run::facts::gathered::is_within_bounds;
+use crate::run::facts::gathered::weight::Weigh as _;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 
@@ -70,13 +71,11 @@ pub(super) async fn cheapest<G: Graph>(
     };
     let ends = ends.into_iter().filter(may_be);
     let mut search = Cheapest::new(wanted, ends, around);
+    let mut lease = known.facts().lease();
     while !search.is_over() {
         let sides = [Side::Begin, Side::End].map(|side| search.wanted(side));
         let [begin, end] = priced(known, (hop, walks, price), &sides).await?;
-        search.found(begin, end);
-        if !is_within_bounds(search.held()) {
-            return Err(Broken::TooMany);
-        }
+        search.found(begin, end, |held| hold(&mut lease, held))?;
     }
     let reached = |start| search.reached(start);
     let ways = |between, most| search.ways(between, most);
@@ -90,7 +89,8 @@ async fn priced<G: Graph>(
     (hop, walks, price): (&Hop, &Walks, &Price),
     [begin, end]: &[BTreeSet<GlobalVertexId>; 2],
 ) -> Result<[Led; 2], Broken<G::Error>> {
-    let (ahead, back) = {
+    let mut lease = known.facts().lease();
+    let ((ahead, _ahead), (back, _back)) = {
         let source = known.parts();
         let ahead = lead(source, (hop, hop.along), begin);
         try_join(ahead, lead(source, (hop, hop.along.back()), end)).await?
@@ -101,17 +101,23 @@ async fn priced<G: Graph>(
         row.put(price.edge, Element::Edge(edge));
         row
     };
-    let each = |lead: &[Steps], side| {
+    let mut each = |lead: &[Steps], side| {
         let steps = lead
             .iter()
             .flat_map(|(at, steps)| steps.iter().map(move |step| (*at, *step)));
-        let taken = steps.map(|(at, (edge, far))| match side {
-            Side::Begin => edged(edge, [at, far]),
-            Side::End => edged(edge, [far, at]),
+        let taken = steps.map(|(at, (edge, far))| {
+            let row = match side {
+                Side::Begin => edged(edge, [at, far]),
+                Side::End => edged(edge, [far, at]),
+            };
+            // What the edge costs, and what there is of it then, are held beside the row.
+            let beside = size_of::<(Option<Value>, Edge, Cost, GlobalVertexId)>();
+            lease.add(row.weight().saturating_add(beside))?;
+            Ok(row)
         });
-        taken.collect::<Vec<_>>()
+        taken.collect::<Result<Vec<_>, Full>>()
     };
-    let rows = [each(&ahead, Side::Begin), each(&back, Side::End)];
+    let rows = [each(&ahead, Side::Begin)?, each(&back, Side::End)?];
     let costs = known.settle(|sight| {
         let costs = rows.iter().flatten().map(|row| {
             let mut asked = walks.asked.iter();
@@ -125,12 +131,13 @@ async fn priced<G: Graph>(
     let mut costs = costs.await?.into_iter();
     let mut with_costs = |lead: Vec<Steps>| -> Result<Led, Fault> {
         let all = lead.into_iter().map(|(vertex, steps)| {
-            let steps = steps.into_iter().filter_map(|(edge, far)| {
+            let mut priced = Vec::with_capacity(steps.len());
+            for (edge, far) in steps {
                 let value = costs.next().flatten();
-                let cost = value.and_then(|value| cost(value).transpose());
-                cost.map(|cost| Ok::<_, Fault>((edge, cost?, far)))
-            });
-            Ok((vertex, steps.collect::<Result<_, _>>()?))
+                let cost = value.map(cost).transpose()?.flatten();
+                priced.extend(cost.map(|cost| (edge, cost, far)));
+            }
+            Ok((vertex, priced))
         });
         all.collect()
     };

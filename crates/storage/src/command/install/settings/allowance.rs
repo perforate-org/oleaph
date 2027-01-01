@@ -170,6 +170,12 @@ impl Allowance {
         Self { fuel, ..self }
     }
 
+    /// The same, where `burned` of the fuel is gone.
+    #[must_use]
+    pub(crate) const fn having_burned(self, burned: u64) -> Self {
+        self.burning(Fuel::new(self.fuel.get().saturating_sub(burned)))
+    }
+
     /// The same, but for `read_fuel` to run where a call only reads.
     #[must_use]
     pub const fn reading(self, read_fuel: ReadFuel) -> Self {
