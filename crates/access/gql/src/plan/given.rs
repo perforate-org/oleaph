@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use leaph_gql::Value;
 
-use crate::catalog::table::column::preset::Occasion;
+use crate::catalog::table::preset::Occasion;
 
 /// The values of a query's parameters, by their names. All that carry the
 /// query out share them.

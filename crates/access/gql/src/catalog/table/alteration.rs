@@ -9,7 +9,7 @@ pub(crate) mod tests;
 
 use oleaph_data::{PropertyId, Record};
 
-use super::condition::Condition;
+use super::constraint::condition::Condition;
 use super::rows::Owner;
 use super::sequence::Sequence;
 use super::{Column, Rows, Tables, Undeclared};

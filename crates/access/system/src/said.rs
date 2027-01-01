@@ -111,16 +111,19 @@ pub(crate) fn default(expression: &Expr, written: &str, kind: Kind) -> String {
 /// What a function takes of `kind`, which a statement has as `spoken`, where a call says
 /// nothing and it is `written` so in SQL.
 pub(crate) fn told(written: &str, spoken: &str, kind: Kind) -> String {
-    if let Some(text) = quote(written) {
+    let bare = || {
+        if written.eq_ignore_ascii_case("null") {
+            format!("NULL::{spoken}")
+        } else if ["true", "false"].contains(&&*written.to_ascii_lowercase()) {
+            written.to_ascii_lowercase()
+        } else {
+            called(written)
+        }
+    };
+    quote(written).map_or_else(bare, |text| {
         let text = kind.settled(&text).unwrap_or(text);
         format!("{}::{spoken}", literal(&text))
-    } else if written.eq_ignore_ascii_case("null") {
-        format!("NULL::{spoken}")
-    } else if ["true", "false"].contains(&&*written.to_ascii_lowercase()) {
-        written.to_ascii_lowercase()
-    } else {
-        called(written)
-    }
+    })
 }
 
 /// The text that `written` is the quote of, if it is one.

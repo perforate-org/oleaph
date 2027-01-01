@@ -9,12 +9,13 @@ use super::{Unmade, known};
 use crate::catalog::Catalog;
 use crate::catalog::index::Phase;
 use crate::catalog::name::{Name, Path};
-use crate::catalog::table::column::preset::Filling;
+use crate::catalog::source::{Callee, Clause};
 use crate::catalog::table::domain::{Check, Domain};
+use crate::catalog::table::preset::Filling;
 use crate::catalog::table::undeclared::Caller;
-use crate::catalog::table::view::routine::{Callee, Function};
+use crate::catalog::table::view::routine::Function;
 use crate::catalog::table::view::{Instead, Virtual, taught, untaught as without};
-use crate::catalog::table::{Rows, Undeclared};
+use crate::catalog::table::{Rows, Table, Undeclared};
 use crate::parsed::defining::conditions::{again, meaning};
 use crate::parsed::defining::{TableChange, dependents, missing, name, refused};
 use crate::parsed::views::{calls, read, types};
@@ -36,14 +37,14 @@ pub(in crate::parsed::defining) fn made(
     }
     let query = read(&text).map_err(Unfit::from)?;
     let path = Path::default();
-    let (mut named, mut called) = (types(&query, &path), calls(&query, &path, catalog));
+    let (mut of, mut needs) = (types(&query, &path), calls(&query, &path, catalog));
     for default in routine.params().iter().filter_map(Param::default) {
         let default = read(&Text::sql(format!("SELECT {default}"))).map_err(Unfit::from)?;
-        named.append(&mut types(&default, &path));
-        called.append(&mut calls(&default, &path, catalog));
+        of.append(&mut types(&default, &path));
+        needs.append(&mut calls(&default, &path, catalog));
     }
     let query = Virtual::new(routine.query(), Vec::new(), known(&query, catalog)?);
-    let query = query.typed(named).calling(called);
+    let query = query.typed(of).calling(needs);
     let said = (create.volatility(), create.written());
     let function = Function::new(routine, said, query);
     let function = function.ok_or_else(|| refused("a function of values of these types"))?;
@@ -123,10 +124,8 @@ pub(in crate::parsed::defining) fn meant(
 /// knows what it does only for as long as that is there.
 pub fn untaught(held: &Catalog, callee: &Callee) -> Result<Catalog, Undeclared> {
     let next = without(held, callee)?;
-    match shaken(held, &next, callee.name()) {
-        Some(caller) => Err(Undeclared::Calling(caller)),
-        None => Ok(next),
-    }
+    let needs = shaken(held, &next, callee.name());
+    needs.map_or(Ok(next), |by| Err(Undeclared::Calling(by)))
 }
 
 /// The first of what `held` has that calls a function called `name`, and means something
@@ -137,80 +136,98 @@ pub(in crate::parsed::defining) fn shaken(
     next: &Catalog,
     name: &Name,
 ) -> Option<Caller> {
-    let is_other = |means: &dyn Fn(&Catalog) -> Option<String>| {
-        let before = means(held);
-        before.is_none() || before != means(next)
-    };
-    let names = |written: &str| names(written, name, held);
+    let change = Change { held, next, name };
     let mut queries = held.queries();
     let query = queries.find(|(_, query)| {
         query.calls().any(|called| called == name)
-            && is_other(&|catalog| meaning(query.query(), catalog))
+            && change.is_felt(|catalog| meaning(query.query(), catalog))
     });
-    if let Some((query, _)) = query {
-        return Some(Caller::Query(query.clone()));
-    }
-    let clause = |rows: Rows, clause: &_| {
-        is_other(&|catalog| again(catalog, rows, clause).map(|now| format!("{now:?}")))
+    let query = query.map(|(query, _)| Caller::Query(query.clone()));
+    let index = || {
+        let index = held.each_index().find(|(_, index)| {
+            let rows = Rows::under(index.carriers());
+            let mut clauses = index.clauses();
+            index.phase() < Phase::Leaving && clauses.any(|says| change.is_in(rows, says))
+        });
+        index.map(|(_, index)| Caller::Index(index.name().clone()))
     };
-    for (rows, table) in held.each_table() {
+    let table = || held.each_table().find_map(|of| change.of_table(of));
+    let domain = || held.confined().find_map(|of| change.of_domain(of));
+    query.or_else(table).or_else(index).or_else(domain)
+}
+
+/// What a function that comes or goes may be to what there is.
+struct Change<'c> {
+    held: &'c Catalog,
+    next: &'c Catalog,
+    /// What the function is called.
+    name: &'c Name,
+}
+
+impl Change<'_> {
+    /// Whether what `means` something means something else by now, or nothing.
+    fn is_felt(&self, means: impl Fn(&Catalog) -> Option<String>) -> bool {
+        let before = means(self.held);
+        before.is_none() || before != means(self.next)
+    }
+
+    /// Whether what is `written` calls one of that name.
+    fn is_called(&self, written: &str) -> bool {
+        called(written, self.held).contains(self.name)
+    }
+
+    /// Whether `clause` of `rows` calls it, and is another by that.
+    fn is_in(&self, rows: Rows, clause: &Clause) -> bool {
+        let means = |catalog: &Catalog| Some(format!("{:?}", again(catalog, rows, clause)?));
+        self.is_called(clause.written()) && self.is_felt(means)
+    }
+
+    /// Whether the default that is `written` so does.
+    fn is_default(&self, written: &str) -> bool {
+        let means = |catalog: &Catalog| meaning(&format!("SELECT {written}"), catalog);
+        self.is_called(written) && self.is_felt(means)
+    }
+
+    /// The first of `table` that does.
+    fn of_table(&self, (rows, table): (Rows, &Table)) -> Option<Caller> {
         let mut rules = table.conditions().iter();
-        let rule = rules.find(|rule| names(rule.says().written()) && clause(rows, rule.says()));
-        if let Some(rule) = rule {
+        if let Some(rule) = rules.find(|rule| self.is_in(rows, rule.says())) {
             return Some(Caller::Rule(rows, rule.name().clone()));
         }
-        for column in table.columns() {
+        table.columns().iter().find_map(|column| {
             let of = (rows, column.property());
             match column.own_filling() {
-                Some(Filling::Computed(says)) if names(says.written()) && clause(rows, says) => {
-                    return Some(Caller::Column(of));
+                Some(Filling::Computed(says)) if self.is_in(rows, says) => Some(Caller::Column(of)),
+                Some(Filling::Written(_, written)) if self.is_default(written) => {
+                    Some(Caller::Default(of))
                 }
-                Some(Filling::Written(_, written))
-                    if names(written)
-                        && is_other(&|catalog| meaning(&format!("SELECT {written}"), catalog)) =>
-                {
-                    return Some(Caller::Default(of));
-                }
-                _ => {}
+                _ => None,
             }
-        }
+        })
     }
-    let index = held.each_index().find(|(_, index)| {
-        let rows = Rows::under(index.carriers());
-        let mut clauses = index.clauses();
-        index.phase() < Phase::Leaving
-            && clauses.any(|says| names(says.written()) && clause(rows, says))
-    });
-    if let Some((_, index)) = index {
-        return Some(Caller::Index(index.name().clone()));
-    }
-    for (domain, of) in held.confined() {
-        let mut rules = of.checks().iter();
+
+    /// The first of the domain called `name` that does.
+    fn of_domain(&self, (name, domain): (&Name, &Domain)) -> Option<Caller> {
+        let mut rules = domain.checks().iter();
         let rule = rules.find(|rule| {
-            rule.calls().contains(name) && is_other(&|catalog| ruling(of, rule, catalog))
+            rule.calls().contains(self.name)
+                && self.is_felt(|catalog| ruling(domain, rule, catalog))
         });
         if let Some(rule) = rule {
-            return Some(Caller::Rules(domain.clone(), rule.name().clone()));
+            return Some(Caller::Rules(name.clone(), rule.name().clone()));
         }
-        if let Some(Filling::Written(_, written)) = of.filling()
-            && names(written)
-            && is_other(&|catalog| meaning(&format!("SELECT {written}"), catalog))
-        {
-            return Some(Caller::Domain(domain.clone()));
-        }
+        let Some(Filling::Written(_, written)) = domain.filling() else {
+            return None;
+        };
+        let is_default = self.is_default(written);
+        is_default.then(|| Caller::Domain(name.clone()))
     }
-    None
 }
 
 /// What the `rule` of `domain` comes to by `catalog`, for a value of that.
 fn ruling(domain: &Domain, rule: &Check, catalog: &Catalog) -> Option<String> {
     let probe = catalog.confine(&Name::new(PROBE).ok()?, &domain.alone(vec![rule.clone()]));
     meaning(&format!("SELECT CAST(NULL AS \"{PROBE}\")"), &probe.ok()?)
-}
-
-/// Whether what is `written` so calls a function of `catalog` that is called `name`.
-fn names(written: &str, name: &Name, catalog: &Catalog) -> bool {
-    called(written, catalog).contains(name)
 }
 
 /// What the functions of `catalog` are called that what is `written` so calls.

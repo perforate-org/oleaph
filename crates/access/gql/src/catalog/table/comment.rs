@@ -6,9 +6,9 @@ use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_data::PropertyId;
 
 use super::Rows;
-use super::view::routine::Callee;
 use crate::catalog::index::IndexId;
 use crate::catalog::name::Name;
+use crate::catalog::source::Callee;
 
 /// What something may be said of.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -192,8 +192,8 @@ mod tests {
     use super::{Comments, Subject};
     use crate::catalog::index::IndexId;
     use crate::catalog::name::Name;
+    use crate::catalog::source::Callee;
     use crate::catalog::table::Rows;
-    use crate::catalog::table::view::routine::Callee;
 
     /// What reads as an index that has `number`.
     fn index(number: u32) -> IndexId {

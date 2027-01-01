@@ -17,7 +17,7 @@ use crate::catalog::Catalog;
 use crate::catalog::index::by::By;
 use crate::catalog::permit::visible::Visible;
 use crate::catalog::source::Clause;
-use crate::catalog::table::reference::{Action, Reference};
+use crate::catalog::table::constraint::reference::{Action, Reference};
 use crate::catalog::table::{Orphan, Rows, Table};
 use crate::row::element::Owner;
 

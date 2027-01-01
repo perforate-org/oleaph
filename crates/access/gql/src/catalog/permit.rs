@@ -5,7 +5,6 @@ pub(crate) mod condition;
 pub(crate) mod criterion;
 pub(crate) mod recalled;
 pub(crate) mod rule;
-pub(in crate::catalog) mod seen;
 pub(crate) mod sub_graph;
 pub(crate) mod visible;
 pub(crate) mod writable;

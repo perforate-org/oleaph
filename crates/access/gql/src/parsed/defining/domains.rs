@@ -12,8 +12,8 @@ use super::views::functions;
 use super::{TableChange, Unmade, column, free, missing, name, plain, refused, types};
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
-use crate::catalog::table::column::preset::Preset;
 use crate::catalog::table::domain::{Check, Domain};
+use crate::catalog::table::preset::Preset;
 use crate::catalog::table::{Need, Sort, Undeclared};
 
 /// What `create` makes, by what `catalog` has.
@@ -119,11 +119,13 @@ fn turned(name: &Name, domain: Domain, catalog: &Catalog) -> Result<TableChange,
 
 /// What takes the `rule` of the domain `called` away by what `catalog` has; `None` when it
 /// has no such one.
-pub(super) fn unruled(called: &Name, rule: &Name, catalog: &Catalog) -> Option<TableChange> {
+pub(super) fn unruled(called: &Name, rule: &Name, catalog: &Catalog) -> Option<Relabelling> {
     let (called, there) = found(called, catalog).ok()?;
     let mut checks = there.checks().to_vec();
     checks.retain(|check| check.name() != rule);
-    turned(called, there.clone().checking(checks), catalog).ok()
+    let domain = there.clone().checking(checks);
+    // What the others say holds as it did.
+    Some(Relabelling::confine(called.clone(), domain))
 }
 
 /// `domain`, which is called `called`, with `check` as well.

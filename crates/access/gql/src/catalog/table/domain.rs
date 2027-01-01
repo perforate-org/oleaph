@@ -7,8 +7,8 @@ use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
 use super::choice;
 use super::column::Need;
-use super::column::preset::{Filling, Preset};
 use super::kind::{Enumerations, Kind};
+use super::preset::{Filling, Preset};
 use super::undeclared::Undeclared;
 use crate::catalog::name::Name;
 use crate::catalog::source::text;

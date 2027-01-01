@@ -13,7 +13,7 @@ use crate::catalog::Catalog;
 use crate::catalog::index::entry::Seen;
 use crate::catalog::index::part::Reckons as _;
 use crate::catalog::table::alteration::Alteration;
-use crate::catalog::table::column::preset::Mint;
+use crate::catalog::table::preset::Mint;
 use crate::catalog::table::rules::worked;
 use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::{Rows, Table};

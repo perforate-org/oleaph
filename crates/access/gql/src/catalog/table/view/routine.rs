@@ -5,83 +5,18 @@
 //! that is read.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
 use leaph_gql::ast::ValueType;
 use leaph_sql::schema::Volatility;
 use leaph_sql::{OnNull, Param, Routine, type_name};
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
-use super::Virtual;
+use super::{Regard, Virtual};
 use crate::catalog::name::Name;
-use crate::catalog::source::text;
+use crate::catalog::source::{Callee, text};
 use crate::catalog::table::choice;
 use crate::catalog::table::kind::{Enumerations, Kind};
-use crate::catalog::table::undeclared::{Quoted, Undeclared};
-
-/// What tells a function from all others: what it is called, and the types of the values
-/// that it takes.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Callee {
-    name: Name,
-    /// As PostgreSQL writes them.
-    takes: Vec<Box<str>>,
-}
-
-impl Callee {
-    /// The function called `name` that takes values of the types `takes`; `None` when one
-    /// of them has no name.
-    pub(crate) fn new<'t>(
-        name: Name,
-        takes: impl IntoIterator<Item = &'t ValueType>,
-    ) -> Option<Self> {
-        let takes = takes.into_iter().map(|of| Some(type_name(of)?.into()));
-        let takes = takes.collect::<Option<_>>()?;
-        Some(Self { name, takes })
-    }
-
-    /// What it is called.
-    #[must_use]
-    pub const fn name(&self) -> &Name {
-        &self.name
-    }
-
-    /// The types of what it takes, as PostgreSQL writes them.
-    #[must_use]
-    pub fn takes(&self) -> &[Box<str>] {
-        &self.takes
-    }
-
-    /// The one called `now` that takes the same.
-    pub(crate) fn recalled(&self, now: Name) -> Self {
-        Self {
-            name: now,
-            takes: self.takes.clone(),
-        }
-    }
-
-    /// Appends `name | count u32 | text*`.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        self.name.encode(out)?;
-        put_count(out, self.takes.len())?;
-        let mut takes = self.takes.iter();
-        takes.try_for_each(|of| put_bytes(out, of.as_bytes()))
-    }
-
-    /// Takes what [`Self::encode`] appended off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let name = Name::decode(reader)?;
-        let takes = (0..reader.read::<u32>()?).map(|_| Ok(text(reader)?.into()));
-        let takes = takes.collect::<Result<_, DecodeError>>()?;
-        Ok(Self { name, takes })
-    }
-}
-
-impl fmt::Display for Callee {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}({})", Quoted(&self.name), self.takes.join(","))
-    }
-}
+use crate::catalog::table::undeclared::Undeclared;
 
 /// One of the values that a function takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,8 +70,8 @@ impl Function {
     pub(crate) fn routine(&self, name: &Name, types: &Enumerations) -> Option<Routine> {
         let of = |kind: &Kind| Some(kind.by(types).ok()?.says().clone());
         let params = self.takes.iter().map(|taken| {
-            let name = taken.name.as_deref().map(str::to_owned);
-            let param = Param::new(name, of(&taken.kind)?);
+            let own = taken.name.as_deref().map(str::to_owned);
+            let param = Param::new(own, of(&taken.kind)?);
             Some(match &taken.default {
                 Some(default) => param.or(default.to_string()),
                 None => param,
@@ -212,6 +147,16 @@ impl Function {
     /// The query that it is.
     pub(crate) const fn query(&self) -> &Virtual {
         &self.query
+    }
+
+    /// What the query names, as [`Virtual::sources`] says.
+    pub(super) fn sources(&self) -> impl Iterator<Item = (&Name, &[(Name, Regard)])> {
+        self.query.sources()
+    }
+
+    /// Whether the query and the defaults call only functions whose names `is_so`.
+    pub(super) fn calls_only(&self, is_so: impl Fn(&Name) -> bool) -> bool {
+        self.query.calls().all(is_so)
     }
 
     /// Nothing, if it may take the place of `before`, which is called `callee`.
@@ -299,7 +244,7 @@ pub(crate) struct Functions(BTreeMap<Callee, Function>);
 
 impl Functions {
     /// Each, with what tells it from the others.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&Callee, &Function)> {
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&Callee, &Function)> {
         self.0.iter()
     }
 
@@ -311,18 +256,8 @@ impl Functions {
     }
 
     /// Those that are called `name`.
-    pub(crate) fn called(&self, name: &Name) -> impl Iterator<Item = (&Callee, &Function)> {
-        self.iter().filter(move |(callee, _)| callee.name == *name)
-    }
-
-    /// Whether one is called `name`.
-    pub(crate) fn has(&self, name: &Name) -> bool {
-        self.called(name).next().is_some()
-    }
-
-    /// The one that `callee` tells from the others.
-    pub(crate) fn get(&self, callee: &Callee) -> Option<&Function> {
-        self.0.get(callee)
+    pub(super) fn called(&self, name: &Name) -> impl Iterator<Item = (&Callee, &Function)> {
+        self.iter().filter(move |(callee, _)| callee.name() == name)
     }
 
     /// These and `function`, which `callee` tells from them, of the catalog of `version`.
@@ -366,7 +301,9 @@ impl Functions {
 
     /// These, where `others` are all that there are by their names.
     pub(super) fn borrowing(&self, others: &Self) -> Self {
-        let own = self.iter().filter(|(callee, _)| !others.has(&callee.name));
+        let own = self
+            .iter()
+            .filter(|(callee, _)| others.called(callee.name()).next().is_none());
         let all = own.chain(others.iter());
         Self(
             all.map(|(callee, one)| (callee.clone(), one.clone()))

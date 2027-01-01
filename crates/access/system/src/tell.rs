@@ -195,16 +195,11 @@ impl Told {
     /// Whether `routine` is the first of those that are called so and take the same.
     fn is_found(&self, routine: &Routine) -> bool {
         let routines = self.schema.routines();
-        let (own, takes) = (routine.placed(), routine.callee().takes());
         let first = self.schema.searched().homes().find(|home| {
             let mut all = routines.iter();
-            all.any(|one| {
-                let placed = one.placed();
-                let is_so = placed.home() == *home && placed.name() == own.name();
-                is_so && one.callee().takes() == takes
-            })
+            all.any(|one| one.is_called_as(routine, home))
         });
-        first == Some(own.home())
+        first.is_some_and(|home| routine.is_called_as(routine, home))
     }
 
     /// The function known by `id`.

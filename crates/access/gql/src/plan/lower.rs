@@ -46,7 +46,7 @@ use self::walking::Walked;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
-use crate::catalog::table::reference::timing::Untimed;
+use crate::catalog::table::constraint::timing::Untimed;
 use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::sequence::Unsequenced;
 use crate::catalog::{Catalog, Named};

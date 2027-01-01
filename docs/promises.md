@@ -602,11 +602,11 @@ below are covered so far.
 | An infinite number, and a value without an order, such as NaN, cannot be written to an indexed property. | Test: [`a_value_that_has_no_place_in_an_index_is_not_kept`](../crates/access/gql/tests/queries/edits.rs) |
 | A text counts as soon as it is written. | Test: [`a_text_is_found_as_soon_as_it_is_written_and_until_it_is_gone`](../crates/search/words/tests/words.rs) |
 | In a BFT space each member scores the texts itself, and a score holds once `f + 1` of them give the same. | Test: [`the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors`](../crates/node/tests/console/gql.rs) |
-| The 10 above are the nearest 10 of those with that owner. | Test: [`a_query_finds_what_is_nearest_to_something`](../crates/access/gql/tests/queries/declared/nearest.rs) |
+| The 10 above are the nearest 10 of those with that owner. | Test: [`a_query_finds_what_is_nearest_to_something`](../crates/access/gql/tests/queries/declared/indexes/nearest.rs) |
 | A vector of your own is found as soon as it is written, and a text once the model has read it. | Test: [`a_node_finds_the_nearest_of_what_a_graph_has`](../crates/node/tests/console/gql.rs) |
 | Someone finds the nearest of the nodes they see, and as many as if there were no others. | Test: [`the_nearest_are_of_those_seen`](../crates/access/gql/tests/queries/made_up/viewed/nearest.rs) |
 | In a BFT space `SEARCH` finds vectors of your own, but no texts by what they mean: the members may have different models. | Test: [`the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors`](../crates/node/tests/console/gql.rs) |
-| A node is found by either. | Test: [`a_query_finds_what_is_nearest_to_something`](../crates/access/gql/tests/queries/declared/nearest.rs) |
+| A node is found by either. | Test: [`a_query_finds_what_is_nearest_to_something`](../crates/access/gql/tests/queries/declared/indexes/nearest.rs) |
 | The first change to anything that the query read drops it | Test: [`a_result_is_made_of_what_was_read_for_it`](../crates/shard/watches/src/shelf/tests.rs) |
 | A query that asks for the time runs each time | Test: [`what_is_of_the_call_alone_is_not_kept`](../crates/procedures/wasm/src/tests/cached.rs) |
 | how often each statement was asked on all nodes together | Test: [`what_all_nodes_counted_is_one_line_for_each_statement`](../crates/node/src/client/watch/statements.rs) |
@@ -856,6 +856,9 @@ below are covered so far.
 | What it reads cannot be dropped, nor change its type, unless the statement says `CASCADE`, which drops the view. | Test: [`what_a_view_reads_stays_as_long_as_it_does`](../crates/access/gql/tests/queries/declared/views.rs) |
 | To whoever may not see one of the tables or columns that it reads, the view itself is not there. | Test: [`views_and_types_are_told_to_whoever_sees_what_they_are_of`](../crates/access/gql/tests/queries/declared/comments.rs); Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
 | `CREATE OR REPLACE VIEW` keeps the columns that there are and may add more after them. | Test: [`a_view_may_take_the_place_of_another`](../crates/access/gql/tests/queries/declared/views.rs) |
+| A function is called wherever an expression may be, and does what its query says. | Test: [`a_call_is_what_the_query_of_the_function_says`](../crates/access/gql/tests/queries/declared/functions.rs) |
+| A function opens nothing up: whoever calls it needs the permissions that the tables ask for. | Test: [`whoever_may_not_see_what_a_function_reads_has_no_such_function`](../crates/access/gql/tests/queries/declared/functions.rs) |
+| A function that something calls stays. | Test: [`a_function_that_something_calls_stays_or_takes_that_along`](../crates/access/gql/tests/queries/declared/functions.rs); Test: [`rows_on_every_shard_go_by_functions`](../crates/access/query/tests/queries/declared/together/functions.rs) |
 | show it to those who may see what it is on | Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
 | Values outside are kept apart, as are those of a second edge that has the same ends and the same value. | Test: [`what_does_not_fit_is_kept_apart`](../crates/access/gql/tests/queries/declared/columns/inline.rs) |
 | Rows written at the same time neither repeat nor fail. | Test: [`what_queries_at_once_insert_conflicts_with_what_the_others_did`](../crates/access/query/tests/queries/edits.rs) |

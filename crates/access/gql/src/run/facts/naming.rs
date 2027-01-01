@@ -13,8 +13,8 @@ use oleaph_data::{PropertyId, Record};
 use crate::catalog::index::by::By;
 use crate::catalog::index::part::Unordered;
 use crate::catalog::table::Rows;
-use crate::catalog::table::reference::timing::Timed;
-use crate::catalog::table::reference::{Checked, Reference};
+use crate::catalog::table::constraint::reference::{Checked, Reference};
+use crate::catalog::table::constraint::timing::Timed;
 
 /// Values as they compare: those that are alike have the same.
 type Told = Vec<Vec<u8>>;

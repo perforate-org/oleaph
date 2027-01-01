@@ -112,10 +112,8 @@ fn function(
         let own = own.filter(|_| takes.is_none()).map(|(_, id)| id);
         declared.chain(own).collect::<Vec<_>>()
     };
-    let found: Vec<_> = match place {
-        Some(home) => in_home(home),
-        None => schema.searched().homes().flat_map(in_home).collect(),
-    };
+    let anywhere = || schema.searched().homes().flat_map(in_home).collect();
+    let found: Vec<_> = place.map_or_else(anywhere, in_home);
     match found.as_slice() {
         [] => Ok(None),
         [one] => Ok(Some(*one)),
@@ -236,23 +234,24 @@ impl Asked {
                 let home = schema.homes().iter().find(|home| home.oid() == id);
                 home.map(|home| home.name().to_owned())
             }
-            Self::Function | Self::Signature => {
-                let found = functions().find(|(_, known)| *known == id);
-                let declared = || {
-                    let mut routines = schema.routines().iter();
-                    let found = routines.find(|one| one.id() == id)?;
-                    let name = schema.searched().spoken(found.placed());
-                    Some(if self == Self::Signature {
-                        format!("{name}({})", found.types())
-                    } else {
-                        name
-                    })
-                };
-                found.map(|(name, _)| name.to_owned()).or_else(declared)
-            }
+            Self::Function => called(id, schema).map(|(name, _)| name),
+            Self::Signature => called(id, schema).map(|(name, takes)| name + &takes),
         };
         name.unwrap_or_else(|| id.get().to_string())
     }
+}
+
+/// What the function known by `id` is called, and in parentheses what it takes where that
+/// is known.
+fn called(id: Oid, schema: &Schema) -> Option<(String, String)> {
+    let own = functions().find(|(_, known)| *known == id);
+    let own = own.map(|(name, _)| (name.to_owned(), String::new()));
+    own.or_else(|| {
+        let mut routines = schema.routines().iter();
+        let routine = routines.find(|one| one.id() == id)?;
+        let name = schema.searched().spoken(routine.placed());
+        Some((name, format!("({})", routine.types())))
+    })
 }
 
 /// The type known by `id`, whose values are as `modifier` says.

@@ -227,10 +227,8 @@ fn tried(held: &mut Held, change: &TableChange) -> (Result<(), Failed>, Otherwis
             (turn(held, |catalog| catalog.unshow(name)), *otherwise)
         }
         TableChange::Teach(callee, function, instead) => {
-            let next = turn(held, |catalog| {
-                taught(catalog, (callee, function), *instead)
-            });
-            (next, Otherwise::Fails)
+            let next = |catalog: &Catalog| taught(catalog, (callee, function), *instead);
+            (turn(held, next), Otherwise::Fails)
         }
         TableChange::Unteach(callee, _, otherwise) => {
             (turn(held, |catalog| untaught(catalog, callee)), *otherwise)

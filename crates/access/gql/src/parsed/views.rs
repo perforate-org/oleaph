@@ -14,8 +14,8 @@ use super::text::{Language, Text};
 use crate::catalog::Catalog;
 use crate::catalog::name::{Name, PUBLIC, Path, TEMPORARY};
 use crate::catalog::table::Need;
+use crate::catalog::table::view::Virtuals;
 use crate::catalog::table::view::lent::Lent;
-use crate::catalog::table::view::{Virtual, Virtuals};
 
 /// The views and the enumerated types of a catalog, for a statement that looks for
 /// names in the schemas of a path.
@@ -110,7 +110,7 @@ impl Views for Named<'_> {
         if let Some(view) = self.text.views().view(&name) {
             return Some(view);
         }
-        let view = self.catalog.view(&name).map(|(_, view)| told(view));
+        let view = self.catalog.view(&name).map(|(_, view)| view.told());
         view.or_else(|| counted(&name, self.catalog))
     }
 
@@ -222,16 +222,6 @@ pub(super) fn by(text: &Text, catalog: &Catalog) -> Result<Parsed, SqlError> {
     Ok(match text.language() {
         Language::Counted => parsed.by_row(),
         Language::Gql | Language::Sql => parsed,
-    })
-}
-
-/// `view` for whoever reads a statement.
-fn told(view: &Virtual) -> View {
-    let columns = view.columns().iter().map(ToString::to_string);
-    let told = View::new(view.query().to_owned(), columns.collect());
-    view.sources().fold(told, |told, (source, known)| {
-        let known = known.iter().map(|(column, _)| column.to_string());
-        told.knowing(source.to_string(), known)
     })
 }
 
@@ -349,8 +339,8 @@ pub fn lending(text: &Text, catalog: &Catalog) -> io::Result<Lending> {
     };
     let path = text.path();
     let lent = Lent::of(catalog, &types(&parsed, path), called(&parsed, path))?;
-    let is_there = |name| {
-        let names = placed(iter::once(name), path);
+    let is_there = |called| {
+        let names = placed(iter::once(called), path);
         names.iter().any(|name| catalog.has_functions(name))
     };
     Ok(if parsed.mentions().routines().all(is_there) {

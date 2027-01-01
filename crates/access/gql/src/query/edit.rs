@@ -16,7 +16,7 @@ use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
 use crate::catalog::table::Rows;
 use crate::catalog::table::alteration::{Alteration, Moving};
-use crate::catalog::table::reference::timing::Timed;
+use crate::catalog::table::constraint::timing::Timed;
 use crate::catalog::table::sequence::Sequence;
 use crate::parsed::indexing::Dependents;
 use crate::parsed::prepared::Prepared;

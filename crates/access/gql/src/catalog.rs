@@ -36,22 +36,22 @@ use self::name::{BadName, Name, PUBLIC, Path, Schemas};
 use self::numbers::{Form, Kind, Numbers, as_named, is_given};
 pub use self::numbers::{Named, Unnamed};
 use self::permit::Allowed;
-use self::permit::seen::seen;
 use self::permit::visible::Visible;
 use self::permit::writable::{Heard, Writable};
-use self::source::Clause;
+use self::source::{Callee, Clause};
+use self::spelled::seen;
 use self::table::alteration::Alteration;
-use self::table::column::preset::{Filling, Occasion};
 use self::table::comment::{Comments, Subject};
-use self::table::condition::{Binds, Condition};
+use self::table::constraint::condition::{Binds, Condition};
+use self::table::constraint::key::Key;
+use self::table::constraint::reference::{Reference, left_by, serving};
 use self::table::domain::{Domain, Domains};
 use self::table::kind::Enumerated;
-use self::table::reference::key::Key;
-use self::table::reference::{Reference, left_by, serving};
+use self::table::preset::{Filling, Occasion};
 use self::table::rows::{Discarded, Owner};
 use self::table::sequence::{Separate, Sequence, Unsequenced};
-use self::table::view::routine::{Callee, Function};
-use self::table::view::{Instead, Virtual, Virtuals, is_readable};
+use self::table::view::routine::Function;
+use self::table::view::{Instead, Virtual, Virtuals};
 use self::table::{Column, More, Openness, Rows, Step, Storage, Table, Tables, Teller, Undeclared};
 
 /// Which number each name of a space's graph goes by: its node labels,
@@ -835,7 +835,7 @@ impl Catalog {
             Subject::View(name) => self.views.get(name).is_some(),
             Subject::Type(name) => self.has_type(name),
             Subject::Schema(name) => name.as_str() == PUBLIC || self.schemas.called(name).is_some(),
-            Subject::Function(callee) => self.views.functions().get(callee).is_some(),
+            Subject::Function(callee) => self.views.functions().any(|(there, _)| there == callee),
         }
     }
 
@@ -1081,20 +1081,23 @@ impl Catalog {
 
     /// The functions, with what tells each from the others.
     pub fn functions(&self) -> impl Iterator<Item = (&Callee, &Function)> {
-        self.views.functions().iter()
+        self.views.functions()
     }
 
     /// Those that are called `name`, and how a statement calls each.
     pub(crate) fn routines(&self, name: &Name) -> impl Iterator<Item = (&Callee, Routine)> {
-        let functions = self.views.functions().called(name);
-        functions.filter_map(|(callee, function)| {
+        let functions = self.views.functions();
+        let called = functions.filter(move |(callee, _)| callee.name() == name);
+        called.filter_map(|(callee, function)| {
             Some((callee, function.routine(name, self.tables.enumerations())?))
         })
     }
 
     /// Whether any function is called `name`.
     pub(crate) fn has_functions(&self, name: &Name) -> bool {
-        self.views.functions().has(name)
+        self.views
+            .functions()
+            .any(|(callee, _)| callee.name() == name)
     }
 
     /// The next catalog, with `view`, called `name`, where `instead` is what
@@ -1113,7 +1116,7 @@ impl Catalog {
         if self.sequence(name.as_str()).is_some() {
             return Err(Undeclared::SequenceExists(name.clone()));
         }
-        is_readable(self, view)?;
+        self.is_readable(view)?;
         let version = self.version.saturating_add(1);
         let views = self.views.with((name, view), instead, version)?;
         // Whoever asked for the label till now, or for the view as it was, is to
@@ -1122,6 +1125,27 @@ impl Catalog {
             || self.node_label(name).is_some()
             || self.edge_label(name).is_some();
         Ok(self.viewed(views, is_read.then_some(())))
+    }
+
+    /// Nothing, unless `view` reads what is not in this or does not hold there.
+    fn is_readable(&self, view: &Virtual) -> Result<(), Undeclared> {
+        for (source, columns) in view.sources() {
+            if self.view(source).is_some() {
+                continue;
+            }
+            let rows = self.rows_called(source);
+            let table = rows.and_then(|rows| self.table(rows));
+            let table = table.ok_or_else(|| Undeclared::Missing(source.clone()))?;
+            if !table.is_settled() {
+                return Err(Undeclared::Busy(source.clone()));
+            }
+            let mut names = columns.iter().map(|(column, _)| column);
+            let gone = names.find(|column| self.column_called(source, column).is_none());
+            if let Some(gone) = gone {
+                return Err(Undeclared::NoColumn(gone.clone()));
+            }
+        }
+        Ok(())
     }
 
     /// What fills the table of `rows`, if a query does: what is in it is what that
@@ -1137,7 +1161,7 @@ impl Catalog {
     ///
     /// As [`Self::show`] for what it reads.
     pub fn fill(&self, rows: Rows, view: &Virtual) -> Result<Self, Undeclared> {
-        is_readable(self, view)?;
+        self.is_readable(view)?;
         let version = self.version.saturating_add(1);
         let view = (&self.called(rows), &view.clone().filling());
         let views = self.views.with(view, Instead::Stays, version)?;

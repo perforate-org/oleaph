@@ -272,7 +272,7 @@ impl Schema {
             }
             Subject::Function(callee) => {
                 let mut routines = self.routines.iter();
-                let found = routines.find(|one| one.callee() == callee)?;
+                let found = routines.find(|one| one.is_told_by(callee))?;
                 Some((Shelf::Routines, (found.id(), 0)))
             }
             Subject::Schema(name) => {

@@ -18,7 +18,7 @@ use crate::catalog::index::{Contents, End, Finds, Index, Phase, Sharing};
 use crate::catalog::name::Name;
 use crate::catalog::source::Clause;
 use crate::catalog::source::called;
-use crate::catalog::table::reference::key::{Key, Rank};
+use crate::catalog::table::constraint::key::{Key, Rank};
 use crate::catalog::table::{Column, Rows, Undeclared};
 use crate::parsed::indexing::{IndexChange, Key as Part, Labeled, Wanted};
 use crate::plan::lower::Refused;

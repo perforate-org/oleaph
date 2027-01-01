@@ -160,3 +160,15 @@ quote = "With `NOT VALID`, a check or a foreign key binds the rows that are writ
 [[spec]]
 target = "docs/tables.md#changing-a-table-that-is-in-use"
 quote = "With `USING INDEX`, a unique index that is there becomes a key of its table, as in `ALTER TABLE task ADD PRIMARY KEY USING INDEX task_id`."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "A function is called wherever an expression may be, and does what its query says."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "A function opens nothing up: whoever calls it needs the permissions that the tables ask for."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "A function that something calls stays."

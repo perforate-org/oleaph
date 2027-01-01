@@ -2,7 +2,7 @@
 
 use leaph_sql::Heeded;
 
-use super::Checked;
+use super::reference::Checked;
 use crate::catalog::Catalog;
 use crate::catalog::name::{Name, PUBLIC, Path};
 use crate::catalog::table::Rows;

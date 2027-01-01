@@ -100,7 +100,7 @@ fn what_is_as_it_was_to_be_is_told_as_skipped() {
                     "V NOTICE",
                     "M table \"no\" does not exist, skipping",
                     "V NOTICE",
-                    "M table \"nor\" does not exist, skipping",
+                    "M schema \"s\" does not exist, skipping",
                 ],
             ),
             ("DROP INDEX no", &["M index \"no\" does not exist"]),

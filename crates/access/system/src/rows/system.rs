@@ -2,7 +2,9 @@
 
 use oleaph_gql::{Sheet, Value};
 
-use super::fixed::{function, functions};
+use super::fixed::{
+    ARRAY_INPUT, DOMAIN_INPUT, LABEL_INPUT, ROW_INPUT, function, functions, public,
+};
 use crate::cell::Cell as _;
 use crate::home::Home;
 use crate::kind::Kind;
@@ -13,20 +15,8 @@ use crate::schema::constraint::Constraint;
 use crate::schema::domain::{Domain, Ruled};
 use crate::schema::enumerated::{Enumerated, Labels};
 use crate::schema::relation::{Company, Relation, Shape};
-use crate::schema::roles::{KEEPER, KEEPER_NAME, OWNER, Roles};
+use crate::schema::roles::{KEEPER, OWNER, Roles};
 use crate::schema::view::View;
-
-/// What reads an array.
-pub(super) const ARRAY_INPUT: (&str, Oid) = ("array_in", Oid::new(750));
-
-/// What reads a label.
-pub(super) const LABEL_INPUT: (&str, Oid) = ("enum_in", Oid::new(3504));
-
-/// What reads a value of a domain.
-pub(super) const DOMAIN_INPUT: (&str, Oid) = ("domain_in", Oid::new(2597));
-
-/// What reads a row of a table.
-pub(super) const ROW_INPUT: (&str, Oid) = ("record_in", Oid::new(2290));
 
 /// The rows of `table`, if it is of what is declared.
 pub(super) fn rows(table: &str, schema: &Schema, roles: &Roles) -> Option<Sheet> {
@@ -98,13 +88,6 @@ pub(super) fn rows(table: &str, schema: &Schema, roles: &Roles) -> Option<Sheet>
         }
         _ => return None,
     })
-}
-
-/// What may be done in the schema `public`: all may see it.
-pub(super) fn public() -> Value {
-    let whom = [format!("{KEEPER_NAME}=UC"), "=U".to_owned()];
-    let granted = whom.map(|whom| Value::Text(format!("{whom}/{KEEPER_NAME}")));
-    Value::List(granted.into())
 }
 
 /// The rows of `pg_namespace` for `homes`.

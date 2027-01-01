@@ -505,7 +505,9 @@ mod tests {
     use leaph_gql_eval::window::WindowError;
     use leaph_gql_eval::wrong::{Undefined, Unknown};
     use leaph_gql_planner::PlannerError;
-    use leaph_sql::{Among, Clause, Flank, Location, Miswindow, Position, SqlError, Unreadable};
+    use leaph_sql::{
+        Among, Clause, Flank, Location, Misroutine, Miswindow, Position, SqlError, Unreadable,
+    };
     use oleaph_client::Error as Failure;
     use oleaph_data::PropertyId;
     use oleaph_gql::{
@@ -935,6 +937,43 @@ mod tests {
     }
 
     #[test]
+    fn what_a_function_is_wrong_in_is_told_by_its_reason() {
+        let at = Location::START;
+        let routine = |why| SqlError::Routine { at, why };
+        let (name, of) = (some(), some());
+        all([
+            (
+                SqlError::Overloaded { name, of, at },
+                State::AmbiguousFunction,
+            ),
+            (
+                SqlError::NoParameter { name: some(), at },
+                State::NoParameter,
+            ),
+            (routine(Misroutine::Twice), State::Syntax),
+            (routine(Misroutine::Language(some())), State::NoSetting),
+            (routine(Misroutine::NoBody), State::InvalidFunction),
+            (routine(Misroutine::NoLanguage), State::InvalidFunction),
+            (routine(Misroutine::Named(some())), State::InvalidFunction),
+            (routine(Misroutine::Needed), State::InvalidFunction),
+            (
+                routine(Misroutine::Defaulted {
+                    declared: some(),
+                    of: some(),
+                }),
+                State::Mistyped,
+            ),
+            (
+                routine(Misroutine::Returned {
+                    declared: some(),
+                    of: None,
+                }),
+                State::InvalidFunction,
+            ),
+        ]);
+    }
+
+    #[test]
     fn a_change_to_a_table_is_told_by_its_reason() {
         let name = || Name::new("some").unwrap();
         all([
@@ -970,6 +1009,8 @@ mod tests {
             (Undeclared::Queried(name()), State::WrongObject),
             (Undeclared::Reshaped(name()), State::InvalidTable),
             (Undeclared::Endless(name()), State::Recursion),
+            (Undeclared::Uncallable(name()), State::UndefinedFunction),
+            (Undeclared::Several(name()), State::AmbiguousFunction),
         ]);
         let missing = Uncataloged::Undeclared(Undeclared::Missing(name()));
         all([(Unanswered::Catalog(missing), State::UndefinedTable)]);

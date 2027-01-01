@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Allowed, Catalog, Extent, Permit, Right, Selected, Text};
+use oleaph_codec::Reader;
+use oleaph_gql::{Allowed, Catalog, Extent, Lending, Lent, Permit, Right, Selected, Text, lending};
 
 use crate::graph::asked::{Asked, listed};
 use crate::graph::name;
@@ -371,5 +372,121 @@ fn nothing_goes_from_a_schema_that_there_is_none_of() {
     ] {
         asked.sql_fails(&format!("DROP {sort} gone.item"), "no schema called gone");
         asked.does(&format!("DROP {sort} IF EXISTS gone.item"));
+    }
+}
+
+/// A catalog with a function that calls another, a type and a domain in a schema, and
+/// more than what a text may ask for.
+fn lender() -> Asked {
+    let mut asked = there();
+    for text in [
+        "CREATE SCHEMA shop",
+        "CREATE TYPE shop.mood AS ENUM ('ok', 'sad')",
+        "CREATE DOMAIN small AS INT CHECK (plus(VALUE) < 10)",
+        "CREATE FUNCTION shop.sadder(a shop.mood) RETURNS shop.mood LANGUAGE sql \
+         AS $$ SELECT 'sad'::shop.mood $$",
+        "CREATE TYPE other AS ENUM ('x')",
+    ] {
+        asked.does(text);
+    }
+    asked
+}
+
+fn lent(asked: &Asked, text: &str) -> Lending {
+    lending(&Text::sql(text), asked.held().catalog()).unwrap()
+}
+
+#[test]
+fn what_is_lent_is_what_a_text_calls_and_names() {
+    let lender = lender();
+    let Lending::Whole(all) = lent(
+        &lender,
+        "SELECT twice(3), shop.sadder('ok'), most(), 3::small",
+    ) else {
+        panic!("each of them is there");
+    };
+    assert!(!all.is_empty());
+    let sources: Vec<_> = all.sources().into_iter().map(ToString::to_string).collect();
+    assert_eq!(sources, ["item"]);
+
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE own (no INT PRIMARY KEY)");
+    asked.does("CREATE FUNCTION twice(a INT) RETURNS INT RETURN a");
+    asked.does("CREATE FUNCTION mine() RETURNS INT RETURN 7");
+    asked.changes("INSERT INTO own VALUES (4)");
+    let held = asked.held().catalog();
+    let taken = all.taken_by(held);
+    assert!(taken.version() > held.version());
+    assert_eq!(all.taken_by(&taken), taken, "nothing is left to take");
+    let functions: Vec<_> = taken.functions().map(|(one, _)| one.to_string()).collect();
+    assert_eq!(
+        functions,
+        [
+            "mine()",
+            "most()",
+            "plus(integer,integer)",
+            "plus(text)",
+            "shop.sadder(shop.mood)",
+            "twice(integer)",
+        ]
+    );
+    let schemas: Vec<_> = taken.schemas().map(|(name, _)| name.to_string()).collect();
+    assert_eq!(schemas, ["shop"]);
+    // As it is for others, whose bytes these are.
+    assert_eq!(
+        Catalog::decode(&taken.encode().unwrap()).as_ref(),
+        Ok(&taken)
+    );
+
+    let told = |text: &Text| {
+        let answer = asked
+            .held()
+            .seen(&Allowed::default(), text, &BTreeMap::new());
+        answer.map(|answer| listed(answer.rows()).join(" ; "))
+    };
+    let text = Text::sql("SELECT twice(4), shop.sadder('ok'), 8::small");
+    assert!(told(&text).is_err(), "there is no such type");
+    assert_eq!(told(&text.borrowing(all)).unwrap(), "8 | sad | 8");
+}
+
+#[test]
+fn what_a_text_calls_and_is_not_there_may_be_told_by_a_newer_catalog() {
+    let lender = lender();
+    let nothing = |lending: Lending| match lending {
+        Lending::Whole(lent) => Some(lent.is_empty()),
+        Lending::Part(_) => None,
+    };
+    for text in ["SELECT abs(1)", "SELECT no", "SELEC"] {
+        assert_eq!(nothing(lent(&lender, text)), Some(true), "{text}");
+    }
+    for text in ["SELECT 'x'::other", "SELECT 1::small", "SELECT plus(1)"] {
+        assert_eq!(nothing(lent(&lender, text)), Some(false), "{text}");
+    }
+    let Lending::Part(part) = lent(&lender, "SELECT nope(1), plus(1)") else {
+        panic!("one of them is not there");
+    };
+    assert!(!part.is_empty());
+}
+
+#[test]
+fn a_text_keeps_what_is_lent_to_it() {
+    let lender = lender();
+    let text = Text::sql("SELECT twice(3)");
+    let (Lending::Whole(all) | Lending::Part(all)) = lent(&lender, text.as_str());
+    let (Lending::Whole(other) | Lending::Part(other)) = lent(&lender, "SELECT most()");
+    assert_eq!(text, text.clone().borrowing(Lent::default()));
+    let borrowed = text.clone().borrowing(all.clone());
+    assert_ne!(borrowed, text);
+    assert_ne!(borrowed, text.borrowing(other.clone()));
+    assert_ne!(all, other);
+    assert_eq!(all.cmp(&other), other.cmp(&all).reverse());
+    let mut bytes = Vec::new();
+    borrowed.encode(&mut bytes).unwrap();
+    let mut reader = Reader::new(&bytes);
+    assert_eq!(Text::decode(&mut reader), Ok(borrowed));
+    reader.finish().unwrap();
+    for end in 0..bytes.len() {
+        let read = Text::decode(&mut Reader::new(&bytes[..end]));
+        assert!(read.is_err(), "{end}");
     }
 }

@@ -3,7 +3,6 @@
 use oleaph_gql::{Sheet, Value};
 
 use super::DATABASE;
-use super::system::{ARRAY_INPUT, DOMAIN_INPUT, LABEL_INPUT, ROW_INPUT, public};
 use crate::cell::Cell as _;
 use crate::home::Home;
 use crate::object::Oid;
@@ -21,6 +20,18 @@ pub(crate) const UTF8: i32 = 6;
 
 /// How texts are compared.
 const COMPARED: &str = "C.UTF-8";
+
+/// What reads an array.
+pub(super) const ARRAY_INPUT: (&str, Oid) = ("array_in", Oid::new(750));
+
+/// What reads a label.
+pub(super) const LABEL_INPUT: (&str, Oid) = ("enum_in", Oid::new(3504));
+
+/// What reads a value of a domain.
+pub(super) const DOMAIN_INPUT: (&str, Oid) = ("domain_in", Oid::new(2597));
+
+/// What reads a row of a table.
+pub(super) const ROW_INPUT: (&str, Oid) = ("record_in", Oid::new(2290));
 
 /// The functions that a table names, by what they are known by.
 pub(crate) fn functions() -> impl Iterator<Item = (&'static str, Oid)> {
@@ -55,6 +66,13 @@ pub(super) fn rows(table: &str, roles: &Roles, session: &Session) -> Option<Shee
         ]]),
         _ => return None,
     })
+}
+
+/// What may be done in the schema `public`: all may see it.
+pub(super) fn public() -> Value {
+    let whom = [format!("{KEEPER_NAME}=UC"), "=U".to_owned()];
+    let granted = whom.map(|whom| Value::Text(format!("{whom}/{KEEPER_NAME}")));
+    Value::List(granted.into())
 }
 
 fn methods() -> Sheet {

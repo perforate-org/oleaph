@@ -8,9 +8,7 @@ mod domains;
 mod emptying;
 pub(crate) mod falling;
 mod keys;
-pub(crate) mod likened;
 mod references;
-pub(crate) mod refreshed;
 pub(crate) mod renames;
 mod sequences;
 pub(crate) mod types;
@@ -29,11 +27,11 @@ use leaph_sql::{Lowered, SqlError, Verb};
 
 use self::conditions::Requiring;
 use self::derived::Derived;
+use self::derived::likened::Likened;
+use self::derived::refreshed::{self, Refill};
 use self::falling::Fallout;
 use self::keys::Keys;
-use self::likened::Likened;
 use self::references::Referring;
-use self::refreshed::Refill;
 use self::renames::Renaming;
 use self::types::Relabelling;
 use self::views::functions;
@@ -44,18 +42,19 @@ use super::text::Text;
 use super::views::by;
 use crate::catalog::layout::{Layout, Unlaid};
 use crate::catalog::name::{Name, PUBLIC};
+use crate::catalog::source::Callee;
 use crate::catalog::table::alteration::Alteration;
 use crate::catalog::table::alteration::recounting::Recounting;
 use crate::catalog::table::alteration::renaming::unenumerated;
 use crate::catalog::table::comment::Subject;
-use crate::catalog::table::condition::Condition;
+use crate::catalog::table::constraint::condition::Condition;
+use crate::catalog::table::constraint::key::Key;
+use crate::catalog::table::constraint::reference::Reference;
 use crate::catalog::table::domain::Domain;
-use crate::catalog::table::reference::Reference;
-use crate::catalog::table::reference::key::Key;
 use crate::catalog::table::rows::Owner;
 use crate::catalog::table::sequence::{Separate, Sequence};
 use crate::catalog::table::undeclared::Caller;
-use crate::catalog::table::view::routine::{Callee, Function};
+use crate::catalog::table::view::routine::Function;
 use crate::catalog::table::view::{Instead, Virtual};
 use crate::catalog::table::{
     Column, More, Openness, Orphan, Rows, Sort, Storage, Table, Undeclared,
@@ -221,8 +220,10 @@ impl TableChange {
     #[must_use]
     pub fn goes_first(&self, why: &Undeclared, catalog: &Catalog) -> bool {
         match (self, why) {
-            (Self::Unshow(gone, ..), Undeclared::Viewed(name))
-            | (Self::Unshow(gone, ..), Undeclared::Calling(Caller::Query(name)))
+            (
+                Self::Unshow(gone, ..),
+                Undeclared::Viewed(name) | Undeclared::Calling(Caller::Query(name)),
+            )
             | (
                 Self::Unenumerate(gone, ..),
                 Undeclared::Confined(name)
@@ -433,7 +434,7 @@ impl TableChange {
                 Some(Self::Unenumerate(name.clone(), goes, holds))
             }
             (Undeclared::Calling(Caller::Rules(domain, rule)), _) => {
-                domains::unruled(domain, rule, catalog)
+                domains::unruled(domain, rule, catalog).map(Self::Relabel)
             }
             (Undeclared::Typed(_, of, _) | Undeclared::Calling(Caller::Column(of)), _) => {
                 Self::losing(*of, catalog)
@@ -841,18 +842,7 @@ impl Piece<'_> {
                     name => TableChange::House(name?, otherwise),
                 })
             }
-            SchemaChange::DropSchema(drop) => {
-                let name = self.named(drop)?;
-                if name.as_str() == PUBLIC {
-                    return Err(refused("a graph without the schema public").into());
-                }
-                let dependents = dependents(drop.dependents());
-                Ok(TableChange::Unhouse(
-                    name,
-                    dependents,
-                    missing(drop.missing()),
-                ))
-            }
+            SchemaChange::DropSchema(drop) => self.unhoused(drop),
             SchemaChange::Rename(rename) => {
                 if let Some(rule) = domains::renames(rename) {
                     return domains::recalled(rename, rule, catalog);
@@ -869,24 +859,34 @@ impl Piece<'_> {
         }
     }
 
+    /// What `drop` takes away, which is of schemas.
+    fn unhoused(&self, drop: &Dropped) -> Result<TableChange, Unmade> {
+        let name = self.named(drop)?;
+        if name.as_str() == PUBLIC {
+            return Err(refused("a graph without the schema public").into());
+        }
+        let (dependents, otherwise) = (dependents(drop.dependents()), missing(drop.missing()));
+        Ok(TableChange::Unhouse(name, dependents, otherwise))
+    }
+
     /// That there is no such schema in `catalog` as what goes is said to be in, if there is
     /// none.
     fn homeless(&self, catalog: &Catalog) -> Result<Option<TableChange>, Unmade> {
-        let (named, otherwise) = match self.whole {
-            SchemaChange::DropTable(drop)
-            | SchemaChange::DropIndex(drop)
-            | SchemaChange::DropSequence(drop)
-            | SchemaChange::DropView(drop)
-            | SchemaChange::DropMaterializedView(drop)
-            | SchemaChange::DropType(drop)
-            | SchemaChange::DropDomain(drop) => (self.named(drop)?, drop.missing()),
-            SchemaChange::DropFunction(drop) => {
-                let Some(signature) = drop.functions().get(self.place) else {
-                    return Ok(None);
-                };
-                (name(signature.name())?, drop.missing())
-            }
-            _ => return Ok(None),
+        let (named, otherwise) = if let SchemaChange::DropTable(drop)
+        | SchemaChange::DropIndex(drop)
+        | SchemaChange::DropSequence(drop)
+        | SchemaChange::DropView(drop)
+        | SchemaChange::DropMaterializedView(drop)
+        | SchemaChange::DropType(drop)
+        | SchemaChange::DropDomain(drop) = self.whole
+        {
+            (self.named(drop)?, drop.missing())
+        } else if let SchemaChange::DropFunction(drop) = self.whole
+            && let Some(signature) = drop.functions().get(self.place)
+        {
+            (name(signature.name())?, drop.missing())
+        } else {
+            return Ok(None);
         };
         let schema = named.halves().0.map(Name::new).transpose();
         let schema = schema.ok().flatten();

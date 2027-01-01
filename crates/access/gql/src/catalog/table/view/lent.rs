@@ -56,10 +56,7 @@ impl Lent {
         calls: BTreeSet<Name>,
     ) -> io::Result<Self> {
         let read = catalog.views_read([BTreeSet::new(), types.clone(), calls]);
-        let views = Virtuals {
-            functions: read.functions,
-            ..Virtuals::default()
-        };
+        let views = Virtuals::default().borrowing(&read);
         let named = views.types().chain(types);
         let tables = catalog
             .tables
@@ -107,13 +104,7 @@ impl Lent {
     /// names, and these types where it has none that are called so.
     #[must_use]
     pub fn taken_by(&self, held: &Catalog) -> Catalog {
-        let views = Virtuals {
-            functions: held
-                .views
-                .functions
-                .borrowing(&self.catalog.views.functions),
-            ..held.views.as_ref().clone()
-        };
+        let views = held.views.borrowing(&self.catalog.views);
         let mut version = held.version.saturating_add(1);
         let tables = held.tables.borrowing(&self.catalog.tables, &mut version);
         let is_used = |name: &Name| self.catalog.within(name).next().is_some();

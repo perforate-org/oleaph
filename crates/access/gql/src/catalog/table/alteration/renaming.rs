@@ -17,7 +17,7 @@ use crate::catalog::permit::Selected;
 use crate::catalog::permit::recalled::Recall;
 use crate::catalog::source::Clause;
 use crate::catalog::table::comment::Subject;
-use crate::catalog::table::reference::key::Key;
+use crate::catalog::table::constraint::key::Key;
 use crate::catalog::table::rows::Owner;
 use crate::catalog::table::view::recalling;
 use crate::catalog::table::{Column, Rows, Table, Tables, Teller, Undeclared, alteration};
@@ -601,7 +601,7 @@ mod tests {
     use crate::catalog::numbers::Named;
     use crate::catalog::permit::{Extent, Permit, Right};
     use crate::catalog::table::alteration::tests::{KNOWS, PERSON, begun, counting, done};
-    use crate::catalog::table::column::preset::Filling;
+    use crate::catalog::table::preset::Filling;
 
     fn name(text: &str) -> Name {
         Name::new(text).unwrap()

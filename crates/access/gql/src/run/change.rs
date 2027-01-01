@@ -41,7 +41,7 @@ use super::{Broken, group};
 use crate::catalog::index::entry::Seen;
 use crate::catalog::numbers::Form;
 use crate::catalog::table::Orphan;
-use crate::catalog::table::column::preset::Mint;
+use crate::catalog::table::preset::Mint;
 use crate::plan::change::{Apart, Change, Fresh, Leaving, Merge, Met, Rewrite};
 use crate::plan::expr::{Expr, Labels};
 use crate::plan::{Along, Slot, Taken};

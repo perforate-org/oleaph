@@ -238,13 +238,16 @@ other types.
   permissions that the tables ask for.
 - **What calls it keeps it.** A function that something calls stays. What calls it may be a view, a
   default, a `CHECK`, a computed column, an index or a domain. `DROP FUNCTION … CASCADE` drops that
-  too, but for a domain.
+  too. A domain whose `CHECK` calls it goes on without that `CHECK`.
 - **A new one changes nothing that is there.** A function is refused if a view or a table that is
   there would call it from then on instead of another of the same name.
 
 `CREATE OR REPLACE FUNCTION` changes what it does. Values that are kept, as those of computed columns
 and indexes, stay as they were until their rows are written, so an index should call only functions
 that are `IMMUTABLE`. Oleaph does not check that they are.
+
+A statement that changes a temporary table may call functions as well. What a default of a temporary
+table calls is the function as it was when the table was made, and may not read a table.
 
 Functions in other languages, those that return rows, and triggers are not supported.
 

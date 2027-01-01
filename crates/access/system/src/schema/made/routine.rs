@@ -7,7 +7,7 @@ use oleaph_gql::{Callee, Function, Value};
 
 use super::Ground;
 use crate::cell::{Cell as _, NO, YES};
-use crate::home::Placed;
+use crate::home::{Home, Placed};
 use crate::kind::Kind;
 use crate::object::Oid;
 use crate::said::{quoted, told};
@@ -58,13 +58,13 @@ impl Routine {
         ground: Ground<'_>,
     ) -> Option<Self> {
         let takes = (1..).zip(function.takes());
-        let takes = takes.map(|(number, (name, of, default))| {
-            let taken = value(number, name.unwrap_or_default(), of, ground);
+        let takes = takes.map(|(number, (own, of, default))| {
+            let one = value(number, own.unwrap_or_default(), of, ground);
             let says = default.map(|default| {
                 let default = ground.searched.expressed(default);
-                Filling::Default(Oid::NONE, told(&default, &spoken(&taken), taken.kind()))
+                Filling::Default(Oid::NONE, told(&default, &spoken(&one), one.kind()))
             });
-            taken.filled(says)
+            one.filled(says)
         });
         Some(Self {
             id: Oid::since(function.since())?,
@@ -83,9 +83,17 @@ impl Routine {
         self.id
     }
 
-    /// What tells it from the others in the catalog.
-    pub(crate) const fn callee(&self) -> &Callee {
-        &self.callee
+    /// Whether `callee` tells it from the others in the catalog.
+    pub(crate) fn is_told_by(&self, callee: &Callee) -> bool {
+        self.callee == *callee
+    }
+
+    /// Whether it is in `home`, called as `other` is there and taking the same.
+    pub(crate) fn is_called_as(&self, other: &Self, home: &Home) -> bool {
+        let (placed, own) = (&self.placed, &other.placed);
+        placed.home() == home
+            && placed.name() == own.name()
+            && self.callee.takes() == other.callee.takes()
     }
 
     /// Where it is, and its name there.
@@ -183,7 +191,7 @@ impl Routine {
         let takes = self.takes.iter().map(|taken| taken.type_id().0);
         let names = self.takes.iter().map(Column::name);
         let is_named = names.clone().any(|name| !name.is_empty());
-        let count = |takes: usize| i16::try_from(takes).ok().cell();
+        let count = |many: usize| i16::try_from(many).ok().cell();
         let presets = self.takes.iter().filter_map(Column::preset);
         let presets: Vec<_> = presets.collect();
         let volatility = match self.volatility {
@@ -306,8 +314,7 @@ impl Routine {
     /// The rows of `pg_depend` for the types that are declared and that it goes by, where
     /// functions are known by `functions` and types by `types`.
     pub(crate) fn needs(&self, (functions, types): (Oid, Oid)) -> Vec<[(&'static str, Value); 7]> {
-        let mut needed: Vec<_> = [&self.returns]
-            .into_iter()
+        let mut needed: Vec<_> = std::iter::once(&self.returns)
             .chain(&self.takes)
             .filter_map(|value| Some(value.of_declared()?.oid()))
             .collect();

@@ -56,7 +56,7 @@ fn a_column_has_labels_of_its_type_alone() {
         "UPDATE person SET m = 'nope'",
         "INSERT INTO person (id, each) VALUES (4, '{ok,nope}')",
     ] {
-        asked.change_fails(change, "is none of the labels of its type");
+        asked.change_fails(change, "invalid input value for enum mood");
     }
     asked.changes("INSERT INTO person (id) VALUES (4)");
     asked.changes("UPDATE person SET m = 'happy' WHERE m = 'sad'");
@@ -109,7 +109,10 @@ fn a_label_may_be_another() {
         ),
         ("SELECT id FROM person WHERE m = 'happier'", "2"),
     ]);
-    asked.change_fails("UPDATE person SET m = 'sad'", "none of the labels");
+    asked.change_fails(
+        "UPDATE person SET m = 'sad'",
+        "invalid input value for enum mood",
+    );
     asked.sql_fails("ALTER TYPE mood RENAME VALUE 'sad' TO 'x'", "sad");
     asked.sql_fails("ALTER TYPE mood RENAME VALUE 'fine' TO 'happy'", "happy");
 }
@@ -200,7 +203,7 @@ fn a_column_may_become_one_of_labels() {
     asked.agrees(&[("SELECT * FROM t ORDER BY m", "1 | sad ; 2 | happy")]);
     asked.sql_fails(
         "ALTER TABLE t ALTER COLUMN m SET DEFAULT 'nope'",
-        "another type",
+        "invalid input value for enum mood",
     );
     asked.sql_fails("CREATE TABLE u (m nothing)", "of this type");
 }
@@ -239,7 +242,10 @@ fn a_type_is_made_anew_with_fewer_labels() {
         ),
         ("SELECT enum_range(NULL::mood)", "{happy,sad}"),
     ]);
-    asked.change_fails("UPDATE person SET m = 'ok'", "is none of the labels");
+    asked.change_fails(
+        "UPDATE person SET m = 'ok'",
+        "invalid input value for enum mood",
+    );
 }
 
 #[test]

@@ -5,10 +5,10 @@ use oleaph_data::PropertyId;
 use super::Alteration;
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
-use crate::catalog::table::column::preset::Occasion;
-use crate::catalog::table::condition::{Binds, Condition};
-use crate::catalog::table::reference::Reference;
-use crate::catalog::table::reference::key::Key;
+use crate::catalog::table::constraint::condition::{Binds, Condition};
+use crate::catalog::table::constraint::key::Key;
+use crate::catalog::table::constraint::reference::Reference;
+use crate::catalog::table::preset::Occasion;
 use crate::catalog::table::{Column, Openness, Table};
 
 /// What is declared of a new column, or of several.

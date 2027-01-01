@@ -8,7 +8,7 @@ use oleaph_graph::{Ask, Bounds, Fans, GlobalVertexId, Refusal, Vgp};
 
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::index::scoring::{Scored, Scoring};
-use crate::catalog::table::column::preset::Uuids;
+use crate::catalog::table::preset::Uuids;
 use crate::catalog::table::sequence::{Resume, Sequence};
 use crate::run::graph::{
     Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf,
@@ -214,7 +214,7 @@ mod tests {
     use crate::catalog::index::scoring::{Among, Look, Population, Scored, Scoring, Topic};
     use crate::catalog::mark::Mark;
     use crate::catalog::table::alteration::tests::done;
-    use crate::catalog::table::column::preset::Uuids;
+    use crate::catalog::table::preset::Uuids;
     use crate::catalog::table::sequence::{Resume, Sequence};
     use crate::run::graph::{
         Beginning, Counted, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf,

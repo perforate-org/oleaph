@@ -2,14 +2,10 @@
 
 use std::fmt;
 
-use leaph_gql::Value;
-use leaph_gql::postgres::PostgresFunction;
-use leaph_gql_eval::postgres::eval_postgres_function;
-
 use crate::catalog::layout::Unlaid;
-use crate::catalog::name::{Name, TEMPORARY};
+use crate::catalog::name::Name;
+use crate::catalog::source::{Callee, Quoted};
 use crate::catalog::table::rows::{Owner, Rows};
-use crate::catalog::table::view::routine::Callee;
 
 /// What sort of thing something is that is declared by a name of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,9 +93,6 @@ pub enum Caller {
     Domain(Name),
 }
 
-/// `name` as a statement has to have it, with its schema if it says one.
-pub(super) struct Quoted<'a>(pub(super) &'a Name);
-
 /// That one thing needs another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reliance {
@@ -131,40 +124,19 @@ impl Thing {
 impl fmt::Display for Thing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Whole(sort, name) => write!(f, "{sort} {}", Quoted(name)),
-            Self::Column(name, table) => write!(f, "column {name} of table {}", Quoted(table)),
+            Self::Whole(sort, name) => write!(f, "{sort} {}", Quoted::new(name)),
+            Self::Column(name, table) => write!(f, "column {name} of table {}", Quoted::new(table)),
             Self::Constraint(name, table) => {
-                write!(f, "constraint {name} on table {}", Quoted(table))
+                write!(f, "constraint {name} on table {}", Quoted::new(table))
             }
             Self::Default(name, table) => write!(
                 f,
                 "default value for column {name} of table {}",
-                Quoted(table)
+                Quoted::new(table)
             ),
             Self::Rule(name) => write!(f, "constraint {name}"),
             Self::Function(callee) => write!(f, "function {callee}"),
         }
-    }
-}
-
-impl fmt::Display for Quoted<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (schema, own) = self.0.halves();
-        // Whoever has something there does without saying so.
-        let schema = schema.filter(|schema| *schema != TEMPORARY);
-        for (part, end) in schema
-            .map(|schema| (schema, "."))
-            .into_iter()
-            .chain([(own, "")])
-        {
-            let text = Value::Text(part.to_owned());
-            match eval_postgres_function(PostgresFunction::QuoteIdent, &[text]) {
-                Ok(Value::Text(quoted)) => write!(f, "{quoted}{end}")?,
-                // It takes any text.
-                _ => write!(f, "{part}{end}")?,
-            }
-        }
-        Ok(())
     }
 }
 
