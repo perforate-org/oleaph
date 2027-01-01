@@ -162,10 +162,7 @@ mod tests {
         let signer = Signer::key(secret(seed).signing_key(KeyPurpose::Caller));
         let carrier = Arc::new(Dropped(Arc::new(letterbox)));
         let mail = Mail::new(&secret(seed), &signer, (carrier, Wall::default()))?;
-        let node = Peer::new(
-            ([127, 0, 0, 1], 1).into(),
-            secret(NODE).transport_key(),
-        );
+        let node = Peer::new(([127, 0, 0, 1], 1).into(), secret(NODE).transport_key());
         mail.reach(NodeId::new(1), &node, request).await
     }
 

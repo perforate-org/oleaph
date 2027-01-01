@@ -565,7 +565,8 @@ impl Carrier for Between {
         Box::pin(stream::iter(letters).then(move |letter| {
             let (way, members) = (way.clone(), members.clone());
             async move {
-                let to = |(_, peer): &(&NodeId, &Peer)| Principal::of(peer.key().key()) == *letter.to();
+                let to =
+                    |(_, peer): &(&NodeId, &Peer)| Principal::of(peer.key().key()) == *letter.to();
                 let (node, peer) = members.iter().find(to).unwrap();
                 let answer = way.pass_on(*node, peer, &letter.letter()).await?;
                 Ok(Carried::Answered(answer).encode(letter.place()))
