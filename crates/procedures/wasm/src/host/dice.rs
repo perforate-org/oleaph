@@ -100,3 +100,19 @@ pub(crate) struct Rolling;
 impl HasData for Rolling {
     type Data<'a> = &'a mut Dice;
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_storage::{Call, Chance, Deadline, Digest};
+
+    use super::Seeds;
+
+    #[test]
+    fn what_is_not_to_be_trusted_tells_nothing_of_the_rest() {
+        let call = Call::procedure(Digest::of(b"app"), "p".into(), Vec::new(), Vec::new());
+        let seeds = |millis| Seeds::of(&call, Deadline::from_millis(millis), Chance::Call);
+        let one = seeds(1);
+        assert_ne!(Some(one.insecure()), one.secure);
+        assert_ne!(one.insecure(), seeds(2).insecure(), "another moment");
+    }
+}
