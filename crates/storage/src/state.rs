@@ -5,7 +5,6 @@ use std::borrow::Cow;
 use std::convert::Infallible;
 use std::io::{self, Write};
 use std::ops::{Bound, RangeInclusive};
-use std::path::Path;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::merkle::Digest;
@@ -35,7 +34,6 @@ use crate::version::{
 
 pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
 use self::chunks::{HeldAt, cut_after, put_record, read_record};
-pub use self::clock::Expired;
 use self::clock::{Clock, Stamped};
 use self::holding::charges::Charges;
 pub use self::holding::{Left, Notes, Trials, Tried, fits_in_area};
@@ -143,46 +141,6 @@ impl<M: PartialEq> PartialEq for KvStateOn<M> {
 }
 
 impl<M: Eq> Eq for KvStateOn<M> {}
-
-impl<M: Housing> Housing for KvStateOn<M> {
-    fn house(&mut self, dir: &Path) -> Result<(), PagedError> {
-        self.keys.house(dir)
-    }
-
-    fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
-        self.keys.extent(first, last)
-    }
-
-    fn shelving(&mut self) -> Option<Shelving> {
-        self.keys.shelving()
-    }
-
-    fn shelved(&mut self, shelved: &Shelved) {
-        self.keys.shelved(shelved);
-    }
-
-    fn tidy(&mut self, kept: &[&Shelf]) -> Result<(), PagedError> {
-        self.keys.tidy(kept)
-    }
-}
-
-impl<M: Gathers> Gathers for KvStateOn<M> {
-    fn changed(&self) -> Footprint {
-        self.keys.changed()
-    }
-
-    fn waiting(&self) -> usize {
-        self.keys.waiting()
-    }
-
-    fn gathering(&self) -> Option<Gathering> {
-        self.keys.gathering()
-    }
-
-    fn install(&mut self, gathered: &Gathered) -> Result<(), PagedError> {
-        self.keys.install(gathered)
-    }
-}
 
 impl KvStateOn<Fielded> {
     /// The leaves of its keys, as [`Fielded::digests`] gives them.
