@@ -1318,7 +1318,7 @@ fn a_query_draws_of_what_whoever_asks_it_chose() {
     let chosen = oleaph_storage::Chance::Drawn([7; 32]);
     assert_eq!(drawn(chosen), Ok(b"Drawn".to_vec()));
     let none = oleaph_storage::Chance::Missing;
-    assert_eq!(drawn(none), Err(oleaph_storage::Abort::Undrawn));
+    assert_eq!(drawn(none), Err(Abort::Undrawn));
 }
 
 #[test]
