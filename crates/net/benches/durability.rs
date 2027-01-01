@@ -292,19 +292,21 @@ async fn move_across(client: &App, key: &[u8]) -> bool {
     matches!(txn.commit().await, Transacted::Committed(_))
 }
 
+/// Makes the transactions of client `id` in `round`, each until it commits.
+async fn transact(client: Arc<App>, id: u64, round: u64) {
+    for i in 0..TRANSACTIONS_PER_CLIENT {
+        let key = [round.to_be_bytes(), id.to_be_bytes(), i.to_be_bytes()].concat();
+        while !move_across(&client, &key).await {}
+    }
+}
+
 /// How long `clients` clients take to make their transactions across both
 /// shards, each on keys of its own.
 async fn across_round(client: &Arc<App>, clients: u64, round: u64) -> Duration {
     let started = Instant::now();
     let mut tasks = tokio::task::JoinSet::new();
     for id in 0..clients {
-        let client = Arc::clone(client);
-        drop(tasks.spawn(async move {
-            for i in 0..TRANSACTIONS_PER_CLIENT {
-                let key = [round.to_be_bytes(), id.to_be_bytes(), i.to_be_bytes()].concat();
-                while !move_across(&client, &key).await {}
-            }
-        }));
+        drop(tasks.spawn(transact(Arc::clone(client), id, round)));
     }
     while let Some(done) = tasks.join_next().await {
         done.unwrap();
@@ -320,37 +322,46 @@ fn across(c: &mut Criterion) {
         ("sync", Flush::EachAppend),
         ("interval-1s", Flush::Every(Duration::from_secs(1))),
     ] {
-        let (nodes, replicas) = runtime.block_on(cluster(flush));
-        let client = runtime.block_on(halved(&nodes, flush));
-        let mut rounds = 0_u64;
-        for clients in [1_u64, 16] {
-            let id = BenchmarkId::new(name, format!("{clients} clients"));
-            let _: &mut _ = group.throughput(Throughput::Elements(
-                clients.saturating_mul(TRANSACTIONS_PER_CLIENT),
-            ));
-            let _: &mut _ = group.bench_function(id, |bench| {
-                bench.iter_custom(|iterations| {
-                    let mut total = Duration::ZERO;
-                    for _ in 0..iterations {
-                        rounds = rounds.saturating_add(1);
-                        let took = runtime.block_on(across_round(&client, clients, rounds));
-                        total = total.saturating_add(took);
-                    }
-                    total
-                });
-            });
-        }
-        let _: &mut _ = group.throughput(Throughput::Elements(WRITES_PER_WRITER));
-        let _: &mut _ = group.bench_function(BenchmarkId::new(name, "a write beside 4"), |bench| {
-            bench.iter_custom(|iterations| {
-                rounds = rounds.saturating_add(1);
-                runtime.block_on(beside(&client, &replicas, iterations, &mut rounds))
-            });
-        });
-        drop((client, replicas));
-        shutdown(nodes);
+        measure_across(&mut group, &runtime, name, flush);
     }
     group.finish();
+}
+
+/// Transactions across two shards that sync as `flush` says, alone and
+/// beside the writes of one writer, as the benches `name`.
+fn measure_across(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    runtime: &Runtime,
+    name: &str,
+    flush: Flush,
+) {
+    let (nodes, replicas) = runtime.block_on(cluster(flush));
+    let client = runtime.block_on(halved(&nodes, flush));
+    let mut rounds = 0_u64;
+    for clients in [1_u64, 16] {
+        let id = BenchmarkId::new(name, format!("{clients} clients"));
+        let _: &mut _ = group.throughput(Throughput::Elements(
+            clients.saturating_mul(TRANSACTIONS_PER_CLIENT),
+        ));
+        let _: &mut _ = group.bench_function(id, |bench| {
+            bench.iter_custom(|iterations| {
+                let first = rounds.saturating_add(1);
+                rounds = rounds.saturating_add(iterations);
+                (first..=rounds)
+                    .map(|round| runtime.block_on(across_round(&client, clients, round)))
+                    .sum()
+            });
+        });
+    }
+    let _: &mut _ = group.throughput(Throughput::Elements(WRITES_PER_WRITER));
+    let _: &mut _ = group.bench_function(BenchmarkId::new(name, "a write beside 4"), |bench| {
+        bench.iter_custom(|iterations| {
+            rounds = rounds.saturating_add(1);
+            runtime.block_on(beside(&client, &replicas, iterations, &mut rounds))
+        });
+    });
+    drop((client, replicas));
+    shutdown(nodes);
 }
 
 /// How long `iterations` rounds of one writer take while four clients make
