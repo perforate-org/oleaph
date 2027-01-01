@@ -867,6 +867,32 @@ fn a_snapshot_asks_again_for_the_vertices_of_partitions_that_moved() {
 }
 
 #[test]
+fn a_snapshot_has_each_shard_find_the_vertices_that_have_an_edge() {
+    let page = |found| Reply::AsOf(vec![crate::Sight::Vertices(found)]);
+    let shards = Scripted {
+        second: Some(HALF),
+        ..Scripted::new([page(vec![vertex(2, 8); FULL]), page(vec![vertex(6, 1)])])
+    };
+    let label = Some(lara_graph::NodeLabel::new(3));
+    let snapshot = crate::Snapshot::now(&shards, SpaceId::DEFAULT);
+    let all = [crate::Snapshot::<Scripted>::roster(label)];
+    let tied = snapshot.tied(&all).now_or_never().expect("ready");
+    let (listed, rest) = tied.expect("listed");
+    let listed: Vec<_> = listed.into_iter().map(|(_, found)| found.len()).collect();
+    assert_eq!(
+        (listed, rest.len()),
+        (vec![FULL, 1], 1),
+        "one is left to go on with"
+    );
+    for call in shards.calls.lock().iter() {
+        let Call::AsOf(asked) = call else {
+            panic!("{call:?} asks for something else");
+        };
+        assert!(matches!(asked.looks(), [crate::Look::Tied(_)]), "{asked:?}");
+    }
+}
+
+#[test]
 fn a_snapshot_adds_up_what_every_shard_counts() {
     let count = |count| Reply::AsOf(vec![crate::Sight::Count(count)]);
     let label = Some(lara_graph::NodeLabel::new(3));

@@ -60,22 +60,30 @@ async fn labeled<G: Graph>(
 }
 
 /// Whether an edge would be left behind by one of `vertices`, or of those that are
-/// written, once `label`, whose table is on its way out, is discarded in `catalog`
-/// as well: one that does not go with what it is at.
+/// written or got an edge, once the labels of `going` are discarded in `catalog` as well: one that
+/// goes with none of them, nor with what it is at.
 pub(crate) async fn is_tied<G: Graph>(
     known: &mut Known<'_, G>,
-    (catalog, label): (&Catalog, NodeLabel),
+    (catalog, going): (&Catalog, &BTreeSet<Rows>),
     vertices: &[GlobalVertexId],
 ) -> Result<bool, Broken<G::Error>> {
-    let vertices = known.facts().vertices(Some(label), vertices.to_vec());
-    labeled(known, &vertices).await?;
+    let mut all = BTreeSet::new();
     let mut gone = discarded(catalog);
-    let _new = gone.insert(label);
-    let lost = lost(known, &gone, &vertices).collect();
+    for rows in going {
+        if let Rows::Nodes(label) = rows {
+            let _new = gone.insert(*label);
+            all.extend(known.facts().vertices(Some(*label), vertices.to_vec()));
+        }
+    }
+    all.extend(known.facts().changing().0);
+    let such: Vec<_> = all.into_iter().collect();
+    labeled(known, &such).await?;
+    let lost = lost(known, &gone, &such).collect();
     let every = Taken::Fitting(Labels::Any);
     let (graph, facts) = known.parts();
     let edges = facts.edges(graph, &lost, Along::Either, &every).await?;
-    let discarded: BTreeSet<_> = catalog.discarded().map(Discarded::rows).collect();
+    let discarded = catalog.discarded().map(Discarded::rows);
+    let discarded: BTreeSet<_> = discarded.chain(going.iter().copied()).collect();
     let stays = |edge: &Edge| {
         let of = edge.label();
         !discarded.contains(&Rows::Edges(of)) && facts.orphans(of) == Orphan::Holds

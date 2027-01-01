@@ -100,29 +100,11 @@ func (uintValue) Take(from []byte, v reflect.Value) error {
 	return nil
 }
 
-// marked is what a value begins with that says which format it is in. One of the first format does so
-// only if it would begin with this byte itself.
-const (
-	marked      = 0xc1
-	firstFormat = 1
-)
-
 type bytesValue struct{}
 
-func (bytesValue) Put(v reflect.Value) ([]byte, error) {
-	if held := v.Bytes(); len(held) > 0 && held[0] == marked {
-		return append([]byte{marked, firstFormat}, held...), nil
-	}
-	return v.Bytes(), nil
-}
+func (bytesValue) Put(v reflect.Value) ([]byte, error) { return v.Bytes(), nil }
 
 func (bytesValue) Take(from []byte, v reflect.Value) error {
-	if len(from) > 0 && from[0] == marked {
-		if len(from) < 2 || from[1] != firstFormat {
-			return errors.New("it is in a later format")
-		}
-		from = from[2:]
-	}
 	v.SetBytes(from)
 	return nil
 }

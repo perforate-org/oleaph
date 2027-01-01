@@ -7,7 +7,7 @@
 //! look      = 1 graph-read | 2 roster | 3 bytes(key) | 4 bytes(fragment)
 //!           | 5 u32(vgp) | 6 walk | 7 common
 //!           | 8 sweep | 9 roster | 10 bytes(question)
-//!           | 11 span count u32 bytes(key)*
+//!           | 11 span count u32 bytes(key)* | 12 roster
 //! found     = count u32 sight*
 //! walk      = count u32 step* count u32 vertex*
 //! sight     = 1 finding | 2 page | 3 value | 4 bytes(carried)
@@ -48,6 +48,7 @@ const QUERY: u8 = 10;
 const MIND: u8 = 11;
 const LIFETIME: u8 = 12;
 const GONE: u8 = 13;
+const TIED: u8 = 14;
 
 const OPEN: u8 = 1;
 const FORGOTTEN: u8 = 2;
@@ -86,6 +87,10 @@ pub enum Look {
     /// Of what a whole query comes to, all of whose space the shard holds: a
     /// [`Sight::Rows`]. The bytes are of a [`Question`](oleaph_gql::Question).
     Query(Vec<u8>),
+    /// Of which vertices of those that the roster lists have an edge: a
+    /// [`Sight::Vertices`], a page of them. What was changed since may count or
+    /// not.
+    Tied(Roster),
     /// Of nothing that a span holds: whoever has it watched hears once any of
     /// that changes. A [`Sight::Minded`].
     Mind(Mind),
@@ -302,6 +307,10 @@ impl Look {
                 out.push(QUERY);
                 put_bytes(out, question)?;
             }
+            Self::Tied(roster) => {
+                out.push(TIED);
+                roster.encode(out);
+            }
             Self::Mind(mind) => {
                 out.push(MIND);
                 mind.encode(out)?;
@@ -324,6 +333,7 @@ impl Look {
             COUNT => Ok(Self::Count(Roster::decode(reader)?)),
             QUERY => Ok(Self::Query(reader.bytes()?.to_vec())),
             MIND => Ok(Self::Mind(Mind::decode(reader)?)),
+            TIED => Ok(Self::Tied(Roster::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }

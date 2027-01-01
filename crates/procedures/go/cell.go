@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/perforate-org/oleaph-go/internal/formats"
 	"github.com/perforate-org/oleaph-go/internal/host"
 	"github.com/perforate-org/oleaph-go/internal/layout"
 )
@@ -31,14 +32,16 @@ func (c Cell[V]) Of[P Part](key P) Cell[V] { return Cell[V]{scopeOf(c.scope, key
 func (c Cell[V]) InPlot[P any](plot P) Cell[V] { return Cell[V]{c.scope.in(plot), c.held} }
 
 // Get is the value it holds, and whether it holds one.
-func (c Cell[V]) Get() (V, bool) { return c.held.get(c.scope.keys(aCell)) }
+func (c Cell[V]) Get() (V, bool) { return c.held.get(c.scope.keys(layout.ACell)) }
 
 // Set has it hold value.
-func (c Cell[V]) Set(value V, options ...PutOption) { c.held.put(c.scope.keys(aCell), value, options) }
+func (c Cell[V]) Set(value V, options ...PutOption) {
+	c.held.put(c.scope.keys(layout.ACell), value, options)
+}
 
 // Delete has it hold nothing, and says whether it held a value.
 func (c Cell[V]) Delete() bool {
-	_, had := host.DB.Take(c.scope.keys(aCell))
+	_, had := host.DB.Take(c.scope.keys(layout.ACell))
 	return had
 }
 
@@ -60,15 +63,15 @@ func (c Counter) InPlot[P any](plot P) Counter { return Counter{c.scope.in(plot)
 
 // Get is what it stands at.
 func (c Counter) Get() int64 {
-	at, _ := heldAs[int64]().get(c.scope.keys(aCell))
+	at, _ := heldAs[int64]().get(c.scope.keys(layout.ACell))
 	return at
 }
 
 // Add adds by, which may be negative, and returns the sum.
-func (c Counter) Add(by int64) int64 { return host.DB.Add(c.scope.keys(aCell), by) }
+func (c Counter) Add(by int64) int64 { return host.DB.Add(c.scope.keys(layout.ACell), by) }
 
 // Reset has it stand at zero again.
-func (c Counter) Reset() { host.DB.Take(c.scope.keys(aCell)) }
+func (c Counter) Reset() { host.DB.Take(c.scope.keys(layout.ACell)) }
 
 // PutOption says how a value is put.
 type PutOption func(millis *uint64)
@@ -95,7 +98,7 @@ func heldAs[V any]() held[V] { return held[V]{layout.ValueOf(reflect.TypeFor[V](
 func (h held[V]) get(key []byte) (value V, ok bool) {
 	kept, ok := host.DB.Get(key)
 	if ok {
-		value = h.read(key, kept)
+		value = h.taken(key, kept)
 	}
 	return value, ok
 }
@@ -105,10 +108,40 @@ func (h held[V]) put(key []byte, value V, options []PutOption) (had bool) {
 	for _, option := range options {
 		option(&millis)
 	}
-	return host.DB.Put(key, h.bytes(value), millis)
+	return host.DB.Put(key, h.kept(key, value), millis)
 }
 
-// bytes is what is kept of value.
+// kept is what key, which is of a map or a cell, holds of value: it says which format that is in.
+func (h held[V]) kept(key []byte, value V) []byte {
+	of, _ := formats.Of(key)
+	if of == nil {
+		return layout.Mark(layout.FirstFormat, h.bytes(value))
+	}
+	held, err := of.Write(reflect.ValueOf(&value).Elem(), formats.Writing())
+	if err != nil {
+		host.Refuse(fmt.Sprintf("cannot keep a %v: %v", reflect.TypeFor[V](), err))
+	}
+	return held
+}
+
+// taken is the value of which key holds what [held.kept] made.
+func (h held[V]) taken(key, held []byte) V {
+	of, _ := formats.Of(key)
+	if of == nil {
+		format, laid, err := layout.Unmark(held)
+		if err != nil || format != layout.FirstFormat {
+			host.Refuse(fmt.Sprintf("the value at %q is in a format that the app does not know", key))
+		}
+		return h.read(key, laid)
+	}
+	value, err := of.Read(held)
+	if err != nil {
+		host.Refuse(fmt.Sprintf("the value at %q is not a %v: %v", key, reflect.TypeFor[V](), err))
+	}
+	return asOf[V](value)
+}
+
+// bytes is value as it is laid out.
 func (h held[V]) bytes(value V) []byte {
 	kept, err := h.Put(reflect.ValueOf(&value).Elem())
 	if err != nil {
@@ -117,10 +150,16 @@ func (h held[V]) bytes(value V) []byte {
 	return kept
 }
 
-// read is the value that kept, which lies at key, is of.
+// read is the value that is laid out as kept, which lies at key.
 func (h held[V]) read(key, kept []byte) (value V) {
 	if err := h.Take(kept, reflect.ValueOf(&value).Elem()); err != nil {
 		host.Refuse(fmt.Sprintf("the value at %q is not a %v: %v", key, reflect.TypeFor[V](), err))
 	}
 	return value
+}
+
+// asOf is what v holds, a V: nil, if V is an interface and v holds none.
+func asOf[V any](v reflect.Value) V {
+	held, _ := v.Interface().(V)
+	return held
 }

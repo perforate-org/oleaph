@@ -21,7 +21,7 @@ type Set[T any] struct {
 func NewSet[T any](name string) Set[T] { return setIn[T](scopeNamed(name)) }
 
 func setIn[T any](s Scope) Set[T] {
-	items := mapUnder[T, struct{}](s.keys(aSet))
+	items := mapUnder[T, struct{}](s.keys(layout.ASet))
 	items.held = held[struct{}]{layout.Empty{}}
 	return Set[T]{s, items}
 }
@@ -33,7 +33,7 @@ func (s Set[T]) Of[P Part](key P) Set[T] { return s.at(scopeOf(s.scope, key)) }
 func (s Set[T]) InPlot[P any](plot P) Set[T] { return s.at(s.scope.in(plot)) }
 
 func (s Set[T]) at(scope Scope) Set[T] {
-	s.scope, s.items.prefix = scope, scope.keys(aSet)
+	s.scope, s.items.prefix = scope, scope.keys(layout.ASet)
 	return s
 }
 

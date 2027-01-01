@@ -24,7 +24,7 @@ impl Nowhere {
     fn sight(look: &Look) -> Option<Sight> {
         Some(match look {
             Look::Vertex(read) => Sight::Vertex(Err(Refusal::Unheld(read.vgp()))),
-            Look::Vertices(_) => Sight::Vertices(Vec::new()),
+            Look::Vertices(_) | Look::Tied(_) => Sight::Vertices(Vec::new()),
             Look::Count(_) => Sight::Count(0),
             Look::Value(_) => Sight::Value(None),
             Look::Lifetime(_) => Sight::Lifetime(None),

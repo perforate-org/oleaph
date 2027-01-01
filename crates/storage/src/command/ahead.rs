@@ -108,7 +108,7 @@ impl Afar<'_> {
         let drawn = self.call.draws(self.now);
         // One too large to write down never came here.
         let drawn = drawn.map_err(|_too_large| Abort::Ungraphed)?;
-        let (seed, _) = drawn.bytes().split_first_chunk().unwrap_or((&[0; 8], &[]));
+        let (seed, _) = drawn.split_first_chunk().unwrap_or((&[0; 8], &[]));
         Ok(Vgp::drawn(u64::from_le_bytes(*seed)))
     }
 }

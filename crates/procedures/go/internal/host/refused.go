@@ -12,7 +12,10 @@ const (
 	ReadOnly     = "the call only reads: write in a POST, PUT, PATCH or DELETE"
 	NotAnInteger = "the key holds no integer"
 	Overflow     = "the sum does not fit in 64 bits"
+	TooLarge     = "the request takes more than 128 KiB"
 )
 
 // Refuse panics with why.
 func Refuse(why string) { panic(&Refused{why}) }
+
+func misnamed(what, name string) string { return "no " + what + ` may have the name "` + name + `"` }
