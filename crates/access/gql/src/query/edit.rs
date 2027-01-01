@@ -202,7 +202,7 @@ impl<'q, G: Graph> Draft<'q, G> {
     pub fn by(mut self, catalog: &Catalog) -> Self {
         let facts = self.run.known().facts_mut();
         facts.go_by(catalog);
-        facts.react_by(reacted(catalog));
+        *facts = std::mem::take(facts).reacting(reacted(catalog));
         self
     }
 

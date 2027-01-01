@@ -85,6 +85,12 @@ pub(super) fn remarked(remark: &Remark) -> Vec<Refusal> {
         }
         Remark::Skipped(why, target) => {
             let told = found(why, target).map_or_else(|| why.to_string(), |told| told.said);
+            let told = if matches!(why, Undeclared::NoTrigger(..)) {
+                // What is refused says it of a table.
+                told.replace(" for table ", " for relation ")
+            } else {
+                told
+            };
             vec![Refusal::notice(format!("{told}, skipping"))]
         }
         Remark::Fell(fallout) => fell(fallout),

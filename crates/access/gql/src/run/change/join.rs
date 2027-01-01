@@ -54,11 +54,8 @@ pub(super) async fn join<G: Graph>(
     }
     known.facts_mut().note(|| Deed::Rewrite(noted));
     moved.add(known.facts_mut(), records);
-    done(
-        Doomed::these(gone, edges)
-            .delete(known, Triggers::Fire)
-            .await?,
-    )
+    let doomed = Doomed::these(gone, edges);
+    done(&doomed.delete(known, Triggers::Fire).await?)
 }
 
 /// Moves the edge in place `edge` of each of `rows` as [`join`] does, and
@@ -92,11 +89,11 @@ pub(super) async fn carry<G: Graph>(
     let records = known.settle(|sight| moved.records(sight)).await?;
     moved.add(known.facts_mut(), records);
     let doomed = Doomed::these(BTreeSet::new(), edges);
-    done(doomed.delete(known, Triggers::Fire).await?)
+    done(&doomed.delete(known, Triggers::Fire).await?)
 }
 
 /// Nothing, unless something was `left` that was to go.
-fn done<E>(left: BTreeSet<Owner>) -> Result<(), Broken<E>> {
+fn done<E>(left: &BTreeSet<Owner>) -> Result<(), Broken<E>> {
     if left.is_empty() {
         Ok(())
     } else {

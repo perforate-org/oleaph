@@ -18,7 +18,7 @@ use crate::catalog::index::by::By;
 use crate::catalog::permit::visible::Visible;
 use crate::catalog::source::Clause;
 use crate::catalog::table::constraint::reference::{Action, Reference};
-use crate::catalog::table::constraint::trigger::reactions::Reactions;
+use crate::catalog::table::view::reactions::Reactions;
 use crate::catalog::table::{Orphan, Rows, Table};
 use crate::row::element::Owner;
 
@@ -58,8 +58,8 @@ pub(super) fn reacts(
         let had = had.map(Vec::as_slice).unwrap_or_default();
         let mut tables = match owner {
             Owner::Node(_) => {
-                let labels = touched.labels(had).into_iter().chain(had.iter().copied());
-                labels.map(Rows::Nodes).collect()
+                let of = touched.labels(had).into_iter().chain(had.iter().copied());
+                of.map(Rows::Nodes).collect()
             }
             Owner::Edge(edge) => vec![Rows::Edges(edge.label())],
         };

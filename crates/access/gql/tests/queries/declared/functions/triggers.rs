@@ -57,7 +57,7 @@ fn a_row_is_what_its_triggers_make_of_it() {
 }
 
 //= docs/tables.md#triggers
-//# Nothing is done to a row of which one returns NULL.
+//# Nothing is done to a row of which one returns `NULL`.
 #[test]
 fn a_row_is_left_out_where_a_trigger_returns_nothing() {
     let mut asked = there();
@@ -89,6 +89,47 @@ fn a_row_in_conflict_is_changed_as_its_triggers_have_it() {
     );
     assert_eq!(listed(&asked.returned(&put(1, -4))), ["9 | 1 | 2"]);
     asked.agrees(&[(ALL, "1 | A | 2 | 0 | 4 ; 9 | Z | 1 | 2 | 2")]);
+}
+
+//= docs/tables.md#triggers
+//# Whether a row is there already goes by what the triggers make of the new one.
+#[test]
+fn a_row_is_there_already_by_what_its_triggers_make_of_it() {
+    let mut asked = Asked::default();
+    for text in [
+        "CREATE TABLE person (email TEXT UNIQUE, name TEXT, at INT, \
+         no BIGINT GENERATED ALWAYS AS IDENTITY, low TEXT GENERATED ALWAYS AS (lower(name)) STORED)",
+        "CREATE UNIQUE INDEX named ON person (lower(name)) WHERE at > 50",
+        "CREATE FUNCTION kept() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+           IF TG_OP = 'UPDATE' THEN NEW.at := NEW.at + 100; RETURN NEW; END IF; \
+           NEW.email := lower(NEW.email); NEW.at := coalesce(NEW.at, 0) + 1; \
+           IF NEW.email = '-' THEN RETURN NULL; END IF; \
+           RETURN NEW; END $$",
+        "CREATE TRIGGER kept BEFORE INSERT OR UPDATE ON person \
+         FOR EACH ROW EXECUTE FUNCTION kept()",
+    ] {
+        asked.does(text);
+    }
+    let put = |rows: &str| {
+        format!(
+            "INSERT INTO person (email, name) VALUES {rows} ON CONFLICT (email) DO UPDATE \
+             SET name = excluded.name || excluded.low || excluded.at RETURNING email, name, at, no"
+        )
+    };
+    let told = asked.returned(&put("('A', 'Ann')"));
+    assert_eq!(listed(&told), ["a | Ann | 1 | 1"]);
+    // The number of a row that is left out is drawn all the same.
+    let told = asked.returned(&put("('-', 'Bob'), ('a', 'Cy'), ('B', 'Di')"));
+    assert_eq!(listed(&told), ["a | Cycy1 | 101 | 1", "b | Di | 1 | 3"]);
+    assert!(asked.returned(&put("('-', 'Bob')")).is_empty());
+    let text = "INSERT INTO person (email, name, at) VALUES ('C', 'CYCY1', 90), ('D', 'E', 90) \
+                ON CONFLICT DO NOTHING RETURNING email, at";
+    assert_eq!(listed(&asked.returned(text)), ["d | 91"]);
+    let text = "INSERT INTO person (email, name, at) VALUES ('F', 'e', 50) \
+                ON CONFLICT (lower(name)) WHERE at > 50 DO UPDATE SET email = old.email || 'x' \
+                RETURNING email, at, no";
+    let text = text.replace("old.email", "person.email");
+    assert_eq!(listed(&asked.returned(&text)), ["dx | 191 | 2"]);
 }
 
 //= docs/tables.md#triggers
@@ -233,7 +274,7 @@ fn a_trigger_is_one_of_its_table() {
         ),
         (
             format!("CREATE {}", mark("nowhere")),
-            "no table nowhere is declared",
+            "relation \"nowhere\" does not exist",
         ),
         (
             "DROP FUNCTION marked".to_owned(),

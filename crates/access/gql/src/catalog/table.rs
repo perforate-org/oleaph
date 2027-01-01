@@ -33,7 +33,6 @@ pub use self::column::{Column, Need, Storage};
 use self::constraint::condition::{Binds, Condition};
 use self::constraint::key::{Key, Rank};
 use self::constraint::reference::Reference;
-use self::constraint::trigger::Trigger;
 use self::domain::{Domain, Domains};
 use self::kind::{Enumerated, Enumerations, Kind};
 use self::preset::{Filling, Mint, Occasion};
@@ -42,6 +41,7 @@ pub use self::rows::Rows;
 pub use self::rules::Openness;
 use self::sequence::{Separate, Sequence, Sequences};
 pub use self::undeclared::{Reliance, Sort, Thing, Undeclared};
+use self::view::trigger::Trigger;
 use super::columns::Fixed;
 use super::index::End;
 use super::index::by::By;
@@ -1079,7 +1079,7 @@ impl Tables {
         self.is_unneeded(rows, |key| key.by().has(property))?;
         self.is_uncounted(rows, Some(property))?;
         if let Some(trigger) = held.triggers.iter().find(|one| one.has(property)) {
-            return Err(Undeclared::Firing(trigger.name().clone(), table.clone()));
+            return Err(Undeclared::Firing(trigger.name(), table.clone()));
         }
         let mut narrower = held.clone();
         narrower

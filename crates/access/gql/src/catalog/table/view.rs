@@ -1,7 +1,9 @@
 //! Queries that SQL reads as if they were tables, and that it calls.
 
 pub(crate) mod lent;
+pub(crate) mod reactions;
 pub(crate) mod routine;
+pub(crate) mod trigger;
 
 use std::collections::{BTreeMap, BTreeSet};
 

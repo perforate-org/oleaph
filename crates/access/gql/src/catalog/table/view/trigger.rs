@@ -1,11 +1,9 @@
 //! What is made of the rows of a table before they are written.
 //!
 //! A trigger calls a function of steps, as SQL has it. What that comes to is one
-//! expression of what the row was and is to be ([`reactions`]), which goes by what the
+//! expression of what the row was and is to be ([`super::reactions`]), which goes by what the
 //! function and the columns are when a row is written: so the table keeps what was
 //! declared, and whoever writes makes the rest of it.
-
-pub(crate) mod reactions;
 
 use std::fmt::Write as _;
 use std::io;
@@ -93,20 +91,18 @@ impl Trigger {
 
     /// What it is called: no other of its table is.
     #[must_use]
-    pub const fn name(&self) -> &Name {
-        &self.name
+    pub fn name(&self) -> Name {
+        self.name.clone()
     }
 
     /// What is done to the rows that it is for.
-    #[must_use]
-    pub fn events(&self) -> &[TriggerEvent] {
-        &self.events
+    pub fn events(&self) -> impl Iterator<Item = TriggerEvent> {
+        self.events.iter().copied()
     }
 
     /// The columns of which an update is to say something, or any if these are none.
-    #[must_use]
-    pub fn of(&self) -> &[PropertyId] {
-        &self.of
+    pub fn of(&self) -> impl Iterator<Item = PropertyId> {
+        self.of.iter().copied()
     }
 
     /// The condition of the rows that it is for, in SQL.
@@ -117,8 +113,8 @@ impl Trigger {
 
     /// The function that it calls.
     #[must_use]
-    pub const fn function(&self) -> &Name {
-        &self.function
+    pub fn function(&self) -> Name {
+        self.function.clone()
     }
 
     /// What that is told.
@@ -151,8 +147,8 @@ impl Trigger {
     ) -> Result<Self, leaph_sql::SqlError> {
         let mut moved = self.clone();
         let all = moved.of.iter_mut();
-        let when = moved.when.iter_mut();
-        for read in all.chain(when.flat_map(|when| &mut when.reads)) {
+        let conditions = moved.when.iter_mut();
+        for read in all.chain(conditions.flat_map(|when| &mut when.reads)) {
             if *read == from {
                 *read = to;
             }

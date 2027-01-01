@@ -16,6 +16,7 @@ pub(crate) mod typed;
 pub(crate) mod view;
 
 pub(crate) use self::made::routine::{Routine, listed_language};
+pub(crate) use self::made::trigger::Trigger;
 
 use std::sync::LazyLock;
 
@@ -186,6 +187,7 @@ pub(crate) struct Schema {
     domains: Vec<Domain>,
     declared: Vec<Relation>,
     routines: Vec<Routine>,
+    triggers: Vec<Trigger>,
     constraints: Vec<Constraint>,
     comments: Vec<Comment>,
     searched: Searched,
@@ -212,12 +214,14 @@ impl Schema {
         let routines = catalog.functions();
         let routines = routines.filter_map(|function| Routine::new(function, ground));
         let routines = routines.collect();
+        let triggers = made::trigger::triggers(ground);
         let mut made = Self {
             homes,
             enumerated,
             domains,
             declared,
             routines,
+            triggers,
             constraints,
             comments: Vec::new(),
             searched,
@@ -325,6 +329,11 @@ impl Schema {
     /// The functions that are declared.
     pub(crate) fn routines(&self) -> &[Routine] {
         &self.routines
+    }
+
+    /// What is done before rows of the tables are written.
+    pub(crate) fn triggers(&self) -> &[Trigger] {
+        &self.triggers
     }
 
     /// That, and the tables of the system.

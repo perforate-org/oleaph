@@ -14,15 +14,19 @@ use crate::catalog::index::entry::Seen;
 use crate::catalog::index::part::Reckons;
 use crate::catalog::source::Clause;
 use crate::catalog::table::Rows;
-use crate::catalog::table::constraint::trigger::reactions::Does;
+use crate::catalog::table::view::reactions::{Does, Reaction};
 use crate::plan::Slot;
+use crate::plan::change::Made;
 use crate::plan::expr::Expr;
 use crate::plan::lower;
 use crate::row::Row;
 use crate::row::element::Owner;
+use crate::run::Broken;
 use crate::run::eval::Sight;
+use crate::run::eval::known::Known;
 use crate::run::facts::Facts;
 use crate::run::fault::Fault;
+use crate::run::graph::Graph;
 
 /// A clause as rows are held against it: each column is in the place beside its
 /// property.
@@ -33,7 +37,7 @@ type Lowered = Rc<(Expr, Vec<(PropertyId, Slot)>)>;
 type Reacting = Rc<(Expr, Vec<(Version, PropertyId, Slot)>)>;
 
 /// What the triggers of its tables make of a row that something is to be done to.
-enum Fate {
+pub(super) enum Fate {
     /// It is as it was to be.
     Same,
     /// It is this.
@@ -42,12 +46,80 @@ enum Fate {
     Left,
 }
 
+impl Fate {
+    /// That of something that is to be `other`, if that is not what it is.
+    pub(super) fn of(other: Option<Record>) -> Self {
+        other.map_or(Self::Same, Self::Other)
+    }
+}
+
+/// What something was that is there, and what it is to be.
+type Versions<'v> = (Option<Seen<'v>>, Option<Seen<'v>>);
+
 /// Something new, as its tables have it.
 pub(super) struct Added {
     /// What it was to keep before the triggers saw it.
     pub asked: Record,
     /// What it keeps, where that is something else.
     pub kept: Option<Record>,
+}
+
+impl Added {
+    /// What `row` has of it, where triggers `made` it before.
+    pub(super) fn before(made: &Made, row: &Row) -> Result<Self, Fault> {
+        Ok(Self {
+            asked: of_row(made, row, made.asked)?,
+            kept: Some(of_row(made, row, made.kept)?),
+        })
+    }
+}
+
+/// The record that the place `slot` of `row` has of something to be `made`.
+fn of_row(made: &Made, row: &Row, slot: Slot) -> Result<Record, Fault> {
+    let value = row.held(slot).value();
+    let Value::Record(fields) = &*value else {
+        return Err(Fault::NotKept);
+    };
+    let column = |name: &String| made.columns.iter().find(|(known, _)| known == name);
+    let fields = fields.iter().filter_map(|(name, field)| {
+        let (_, column) = column(name)?;
+        Some(kept(field).map(|bytes| (*column, bytes)))
+    });
+    recorded(fields.collect::<Result<_, _>>()?)
+}
+
+/// `rows`, each with what the triggers of its table make of what it is to add, but for those that
+/// they leave out.
+pub(super) async fn react<G: Graph>(
+    known: &mut Known<'_, G>,
+    made: &Made,
+    rows: Vec<Row>,
+) -> Result<Vec<Row>, Broken<G::Error>> {
+    let labels = [made.label];
+    let all = known
+        .settle(|sight| {
+            let reckoner = Reckoner::default();
+            let one = |row: &Row| {
+                let asked = of_row(made, row, made.asked)?;
+                let Some(added) = reckoner.added(sight, Seen::Node(&labels, &asked))? else {
+                    return Ok(None);
+                };
+                let record = added.kept.unwrap_or(added.asked);
+                let field = |(name, column): &(String, PropertyId)| {
+                    Ok::<_, Fault>((name.clone(), value_of(Some(&record), *column)?))
+                };
+                let fields = made.columns.iter().map(field).collect::<Result<_, _>>()?;
+                Ok(Some(Value::Record(fields)))
+            };
+            rows.iter().map(one).collect::<Result<Vec<_>, Fault>>()
+        })
+        .await?;
+    let rows = rows.into_iter().zip(all);
+    let rows = rows.filter_map(|(mut row, record)| {
+        row.put(made.kept, record?);
+        Some(row)
+    });
+    Ok(rows.collect())
 }
 
 /// Whoever works out what clauses come to, each of which is made out once.
@@ -93,51 +165,61 @@ impl Reckoner {
     fn fate(
         &self,
         sight: &Sight<'_>,
-        (was, is): (Option<Seen<'_>>, Option<Seen<'_>>),
+        (was, is): Versions<'_>,
         written: &BTreeSet<PropertyId>,
     ) -> Result<Fate, Fault> {
-        let facts = sight.facts();
+        let declared = sight.facts().reactions();
+        let tables = declared.iter();
+        let tables = tables.filter_map(|(rows, all)| Some((event(rows, (was, is), written)?, all)));
+        let reactions = tables.flat_map(|(event, all)| {
+            let is_written = |column| written.contains(&column);
+            all.iter().filter(move |one| one.is_for(event, is_written))
+        });
         let mut other = None;
-        for (rows, all) in facts.reactions().iter() {
-            let Some(event) = event(rows, (was, is), written) else {
-                continue;
-            };
-            for reaction in all {
-                if !reaction.is_for(event, |column| written.contains(&column)) {
-                    continue;
-                }
-                let does = reaction.does();
-                let does = does.map_err(|why| Fault::Misfired(why.clone()))?;
-                let lowered = self.reacting(does, facts)?;
-                let (says, reads) = &*lowered;
-                let now = other.as_ref().or_else(|| is.map(Seen::record));
-                let values = reads.iter().map(|(version, property, slot)| {
-                    let record = match version {
-                        Version::Old => was.map(Seen::record),
-                        Version::New => now,
-                    };
-                    let value = record.and_then(|record| record.get(*property));
-                    let value = value.map_or(Ok(Value::Null), Value::from_binary_bytes);
-                    Ok::<_, Fault>((*slot, value?))
-                });
-                let row = Row::of(values.collect::<Result<Vec<_>, _>>()?);
-                let Value::Record(says) = sight.eval(says, &row)? else {
-                    return Ok(Fate::Left);
-                };
-                if let Some(now) = now.filter(|_| !says.is_empty()) {
-                    other = Some(having(now, does, &says)?);
-                }
+        for reaction in reactions {
+            let now = other.as_ref().or_else(|| is.map(Seen::record));
+            match self.reacted(sight, reaction, (was.map(Seen::record), now))? {
+                Fate::Left => return Ok(Fate::Left),
+                Fate::Same => {}
+                Fate::Other(made) => other = Some(made),
             }
         }
-        Ok(other.map_or(Fate::Same, Fate::Other))
+        Ok(Fate::of(other))
+    }
+
+    /// What `reaction` makes of a row that has the record `was` and is to have `now`.
+    fn reacted(
+        &self,
+        sight: &Sight<'_>,
+        reaction: &Reaction,
+        (was, now): (Option<&Record>, Option<&Record>),
+    ) -> Result<Fate, Fault> {
+        let does = reaction.does().map_err(Fault::Misfired)?;
+        let lowered = self.reacting(&does, sight.facts())?;
+        let (value, reads) = &*lowered;
+        let values = reads.iter().map(|(version, property, slot)| {
+            let record = match version {
+                Version::Old => was,
+                Version::New => now,
+            };
+            Ok::<_, Fault>((*slot, value_of(record, *property)?))
+        });
+        let row = Row::of(values.collect::<Result<Vec<_>, _>>()?);
+        let Value::Record(says) = sight.eval(value, &row)? else {
+            return Ok(Fate::Left);
+        };
+        Ok(match now.filter(|_| !says.is_empty()) {
+            Some(now) => Fate::Other(having(now, &does, &says)?),
+            None => Fate::Same,
+        })
     }
 
     /// What is added where `seen` is asked for, once its tables and their triggers had their
     /// say; `None` when a trigger leaves it out.
     pub(super) fn added(&self, sight: &Sight<'_>, seen: Seen<'_>) -> Result<Option<Added>, Fault> {
         let facts = sight.facts();
-        let typed = facts.typed(None, seen)?;
-        let asked = typed.unwrap_or_else(|| seen.record().clone());
+        let fitting = facts.typed(None, seen)?;
+        let asked = fitting.unwrap_or_else(|| seen.record().clone());
         let fate = self.fate(sight, (None, Some(seen.keeping(&asked))), &BTreeSet::new())?;
         let other = match fate {
             Fate::Left => return Ok(None),
@@ -153,22 +235,19 @@ impl Reckoner {
         Ok(Some(Added { asked, kept }))
     }
 
-    /// What the triggers make of what `was` and `is` to be, of which `written` are written:
-    /// what it keeps then, if that is something else, or `None` when it is left as it was.
+    /// What the triggers make of what `was` and `is` to be, of which `written` are written.
     pub(super) fn changed(
         &self,
         sight: &Sight<'_>,
         (was, is): (Seen<'_>, Seen<'_>),
         written: &BTreeSet<PropertyId>,
-    ) -> Result<Option<Option<Record>>, Fault> {
-        Ok(match self.fate(sight, (Some(was), Some(is)), written)? {
-            Fate::Left => None,
-            Fate::Same => Some(None),
-            Fate::Other(record) => {
-                let typed = sight.facts().typed(Some(was), is.keeping(&record))?;
-                Some(Some(typed.unwrap_or(record)))
-            }
-        })
+    ) -> Result<Fate, Fault> {
+        let fate = self.fate(sight, (Some(was), Some(is)), written)?;
+        if let Fate::Other(record) = fate {
+            let typed = sight.facts().typed(Some(was), is.keeping(&record))?;
+            return Ok(Fate::Other(typed.unwrap_or(record)));
+        }
+        Ok(fate)
     }
 
     /// Whether a trigger has `owner` stay that is to go.
@@ -187,22 +266,28 @@ impl Reckoner {
 /// `written` are written, if that is anything.
 fn event(
     rows: Rows,
-    (was, is): (Option<Seen<'_>>, Option<Seen<'_>>),
+    (was, is): Versions<'_>,
     written: &BTreeSet<PropertyId>,
 ) -> Option<TriggerEvent> {
-    let [was, is] = [was, is].map(|one| {
+    let is_one = |one: Option<Seen<'_>>| {
         one.is_some_and(|one| match (rows, one) {
             (Rows::Nodes(label), Seen::Node(labels, _)) => labels.contains(&label),
             (Rows::Edges(label), Seen::Edge(of, _)) => label == of,
             (Rows::Nodes(_), Seen::Edge(..)) | (Rows::Edges(_), Seen::Node(..)) => false,
         })
-    });
-    match (was, is) {
+    };
+    match (is_one(was), is_one(is)) {
         (false, true) => Some(TriggerEvent::Insert),
         (true, true) if !written.is_empty() => Some(TriggerEvent::Update),
         (true, false) => Some(TriggerEvent::Delete),
         (true, true) | (false, false) => None,
     }
+}
+
+/// What `record` has under `property`; NULL where there is none of that.
+fn value_of(record: Option<&Record>, property: PropertyId) -> Result<Value, Fault> {
+    let value = record.and_then(|record| record.get(property));
+    Ok(value.map_or(Ok(Value::Null), Value::from_binary_bytes)?)
 }
 
 /// `record`, which has what `says` of the columns that `does` knows.

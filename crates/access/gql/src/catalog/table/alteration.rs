@@ -10,9 +10,9 @@ pub(crate) mod tests;
 use oleaph_data::{PropertyId, Record};
 
 use super::constraint::condition::Condition;
-use super::constraint::trigger;
 use super::rows::Owner;
 use super::sequence::Sequence;
+use super::view::trigger;
 use super::{Column, Rows, Tables, Undeclared};
 use crate::catalog::Catalog;
 use crate::catalog::index::by::By;
@@ -226,11 +226,11 @@ pub(in crate::catalog) fn moved(
 ) -> Result<Tables, Undeclared> {
     let mut own = tables.settled_one(moving.rows(), names.1)?.clone();
     let [from, to] = moving.properties();
-    let mut recalled = Vec::new();
+    let mut pairs = Vec::new();
     for column in &mut own.columns {
         if column.property() == from {
             let moved = column.moved(to, since);
-            recalled.push([std::mem::replace(column, moved.clone()), moved]);
+            pairs.push([std::mem::replace(column, moved.clone()), moved]);
         }
     }
     for key in &mut own.keys {
@@ -241,15 +241,15 @@ pub(in crate::catalog) fn moved(
     let mut next = tables.having(moving.rows(), own);
     for (rows, other) in &mut next.held {
         for reference in &mut other.references {
-            let named = Rows::Nodes(reference.to());
-            let [by, key] = [(*rows, reference.by()), (named, reference.key())];
+            let there = Rows::Nodes(reference.to());
+            let [by, key] = [(*rows, reference.by()), (there, reference.key())];
             *reference = reference.over(moving.by_of(by), moving.by_of(key));
         }
     }
     next.sequences = next
         .sequences
         .handed([from, to].map(|property| (moving.rows(), property)));
-    recalled.iter().try_fold(next, |next, both| {
+    pairs.iter().try_fold(next, |next, both| {
         next.counting_on(moving.rows(), both.each_ref())
     })
 }

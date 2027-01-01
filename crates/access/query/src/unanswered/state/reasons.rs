@@ -218,6 +218,7 @@ impl From<&Mistrigger> for State {
         match why {
             Mistrigger::Twice => Self::Syntax,
             Mistrigger::Called => Self::Unsupported,
+            Mistrigger::OnView(_) => Self::WrongObject,
             Mistrigger::Query | Mistrigger::Takes => Self::InvalidFunction,
             Mistrigger::NoField { .. } => Self::UndefinedColumn,
             _ => Self::InvalidObject,
@@ -534,9 +535,10 @@ mod tests {
     use leaph_gql_eval::window::WindowError;
     use leaph_gql_eval::wrong::{Undefined, Unknown};
     use leaph_gql_planner::PlannerError;
+    use leaph_sql::schema::{TriggerEvent, Version};
     use leaph_sql::{
-        Among, Clause, Flank, Location, Misroutine, Misrow, Miswindow, Position, SqlError,
-        Unreadable,
+        Among, Clause, Flank, Location, Misroutine, Misrow, Mistrigger, Miswindow, Position,
+        SqlError, Unreadable,
     };
     use oleaph_client::Error as Failure;
     use oleaph_data::PropertyId;
@@ -1011,6 +1013,30 @@ mod tests {
                     why: Misrow::Few,
                 }),
                 State::InvalidFunction,
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_trigger_is_told_by_its_reason() {
+        let at = Location::START;
+        let trigger = |why| SqlError::Trigger { at, why };
+        let (event, record) = (TriggerEvent::Delete, Version::New);
+        let field = some();
+        all([
+            (trigger(Mistrigger::Twice), State::Syntax),
+            (trigger(Mistrigger::Called), State::Unsupported),
+            (trigger(Mistrigger::OnView(some())), State::WrongObject),
+            (trigger(Mistrigger::Query), State::InvalidFunction),
+            (trigger(Mistrigger::Takes), State::InvalidFunction),
+            (
+                trigger(Mistrigger::NoField { record, field }),
+                State::UndefinedColumn,
+            ),
+            (trigger(Mistrigger::Other(some())), State::InvalidObject),
+            (
+                trigger(Mistrigger::Absent { event, record }),
+                State::InvalidObject,
             ),
         ]);
     }

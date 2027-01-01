@@ -2,14 +2,16 @@
 
 use std::sync::Arc;
 
-use leaph_sql::schema::{CreateTrigger, DropTrigger, Reaction as Says, SchemaChange, recalled};
+use leaph_sql::schema::{
+    CreateTrigger, DropTrigger, Firing, Reaction as Says, SchemaChange, recalled,
+};
 use leaph_sql::{Lowered, SqlError};
 use oleaph_data::PropertyId;
 
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
-use crate::catalog::table::constraint::trigger::reactions::{Reaction, Reactions, reactions};
-use crate::catalog::table::constraint::trigger::{Trigger, When};
+use crate::catalog::table::view::reactions::{Reaction, Reactions, reactions};
+use crate::catalog::table::view::trigger::{Trigger, When};
 use crate::catalog::table::{Column, Rows, Table, Undeclared};
 use crate::parsed::defining::{
     Schema, TableChange, Unmade, absent, dependents, is_changed_by_hand, missing, name, refused,
@@ -34,9 +36,9 @@ pub(in crate::parsed::defining) fn made(
     if !called.is_of_one() {
         return Err(refused("a trigger of this name").into());
     }
-    let events = create.firings().iter().map(|firing| firing.event());
+    let events = create.firings().iter().map(Firing::event);
     let events: Vec<_> = events.collect();
-    let columns = create.firings().iter().flat_map(|firing| firing.columns());
+    let columns = create.firings().iter().flat_map(Firing::columns);
     let columns = columns.map(|column| {
         let property = catalog.property(&name(column)?);
         property.ok_or_else(|| refused("a column whose name has no number"))
@@ -55,7 +57,7 @@ pub(in crate::parsed::defining) fn made(
     let trigger = trigger.meeting(when).telling(arguments);
     // It is read again whenever a row is written by what there is then.
     let again = told(&trigger, rows, catalog).map_err(Unfit::from)?;
-    for does in again.firings().iter().map(|firing| firing.does()) {
+    for does in again.firings().iter().map(Firing::does) {
         let variables = does.reads().iter();
         let variables = variables.map(|(version, column)| Says::variable(*version, column));
         let variables: Vec<_> = variables.collect();
@@ -101,9 +103,11 @@ pub fn statement(trigger: &Trigger, rows: Rows, catalog: &Catalog) -> String {
 /// What `trigger`, one of the table of `rows`, is by what there is in `catalog`.
 fn told(trigger: &Trigger, rows: Rows, catalog: &Catalog) -> Result<Box<CreateTrigger>, SqlError> {
     let text = Text::sql(statement(trigger, rows, catalog));
-    match by(&text, catalog)?.lower(&Schema::new(catalog))? {
-        Lowered::Schema(SchemaChange::CreateTrigger(create)) => Ok(create),
-        _ => Err(SqlError::SchemaStatement),
+    let lowered = by(&text, catalog)?.lower(&Schema::new(catalog))?;
+    if let Lowered::Schema(SchemaChange::CreateTrigger(create)) = lowered {
+        Ok(create)
+    } else {
+        Err(SqlError::SchemaStatement)
     }
 }
 
@@ -118,8 +122,8 @@ fn reacting(trigger: &Trigger, (rows, table): (Rows, &Table), catalog: &Catalog)
         }
         Err(why) => {
             let why = Arc::new(why);
-            let events = trigger.events().iter();
-            let lost = events.map(|event| Reaction::lost(trigger, *event, Arc::clone(&why)));
+            let events = trigger.events();
+            let lost = events.map(|event| Reaction::lost(trigger, event, Arc::clone(&why)));
             lost.collect()
         }
     }

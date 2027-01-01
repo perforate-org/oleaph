@@ -90,6 +90,12 @@ pub(super) fn rows(
             });
             rows.collect()
         }
+        "triggers" => {
+            let triggers = schema.triggers().iter();
+            let searched = schema.searched();
+            let rows = triggers.flat_map(|one| one.information(database, searched));
+            rows.collect()
+        }
         "routines" => {
             let routines = schema.routines().iter();
             routines.map(|one| one.information(database)).collect()

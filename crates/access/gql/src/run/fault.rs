@@ -13,9 +13,9 @@ use crate::catalog::index::entry::Doubled;
 use crate::catalog::index::part::Unordered;
 use crate::catalog::permit::writable::Act;
 use crate::catalog::system::Untold;
-use crate::catalog::table::constraint::trigger::reactions::Misfired;
 use crate::catalog::table::rules::Breach;
 use crate::catalog::table::sequence::Sequence;
+use crate::catalog::table::view::reactions::Misfired;
 use crate::run::graph::Untellable;
 use oleaph_shares::Full;
 

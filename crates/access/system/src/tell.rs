@@ -256,6 +256,14 @@ impl Told {
             (CatalogFunction::RuleDefinition, [rule, others @ ..]) => {
                 Ok(self.rule(object(rule)?, naming(others)).cell())
             }
+            (CatalogFunction::TriggerDefinition, [id, others @ ..]) => {
+                let id = object(id)?;
+                let mut triggers = self.schema.triggers().iter();
+                let found = triggers.find(|trigger| trigger.id() == id);
+                let (naming, searched) = (naming(others), self.schema.searched());
+                let said = found.map(|trigger| trigger.definition(naming, searched));
+                Ok(said.cell())
+            }
             (CatalogFunction::SerialSequence, [table, Value::Text(column)]) => {
                 Ok(self.sequence(table, column)?.cell())
             }

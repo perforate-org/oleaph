@@ -199,8 +199,8 @@ impl Writer {
         }
         // What a trigger makes of what they do not see is nothing to answer.
         if self.unseen == Unseen::Secret && edit.returns() {
-            let shows = |rows: Rows, property| rows.are_shown(self.view.visible(), property);
-            if unwitting::reacts(facts.reactions(), (&wrote, &labels), shows) {
+            let is_open = |rows: Rows, property| rows.are_shown(self.view.visible(), property);
+            if unwitting::reacts(&facts.reactions(), (&wrote, &labels), is_open) {
                 return Err(Fault::Unwitting.into());
             }
         }

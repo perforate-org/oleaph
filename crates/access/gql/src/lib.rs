@@ -66,7 +66,6 @@ pub use catalog::table::constraint::condition::{Binds, Condition};
 pub use catalog::table::constraint::key::{Key, Rank};
 pub use catalog::table::constraint::reference::{Action, Actions, Checked, Reference};
 pub use catalog::table::constraint::timing::{Timed, Timing, Untimed};
-pub use catalog::table::constraint::trigger::{Trigger, triggered, untriggered};
 pub use catalog::table::domain::{Check, Domain};
 pub use catalog::table::kind::Enumerated;
 pub use catalog::table::preset::{Filling, Giving, Occasion, Uuids};
@@ -76,6 +75,7 @@ pub use catalog::table::rules::{Breach, Why};
 pub use catalog::table::sequence::{Resume, Separate, Sequence, Unsequenced};
 pub use catalog::table::view::lent::Lent;
 pub use catalog::table::view::routine::Function;
+pub use catalog::table::view::trigger::{Trigger, triggered, untriggered};
 pub use catalog::table::view::{Instead, Regard, Virtual, taught};
 pub use catalog::table::{
     Column, More, Need, Openness, Orphan, Reliance, Rows, Sort, Storage, Table, Tables, Thing,

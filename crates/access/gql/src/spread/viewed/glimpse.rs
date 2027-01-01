@@ -82,7 +82,7 @@ impl<G: Graph> Viewed<'_, G> {
         });
         if !since.reactions().is_empty() {
             let shows = |rows: Rows, property| rows.are_shown(visible, property);
-            seen.react_by(Arc::new(since.reactions().seen(shows)));
+            seen = seen.reacting(Arc::new(since.reactions().seen(shows)));
         }
         Ok(seen)
     }

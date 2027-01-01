@@ -53,8 +53,8 @@ use crate::catalog::system::{Lore, Untold, names};
 use crate::catalog::table::alteration::Moving;
 use crate::catalog::table::constraint::reference::Reference;
 use crate::catalog::table::constraint::timing::Timed;
-use crate::catalog::table::constraint::trigger::reactions::Reactions;
 use crate::catalog::table::rules::{self, Breach, Doubt, Rule, Why};
+use crate::catalog::table::view::reactions::Reactions;
 use crate::catalog::table::{Orphan, Rows, Table, Tables};
 use crate::plan::given::Given;
 use crate::plan::{Along, Hop, Taken};
@@ -172,14 +172,14 @@ impl Facts {
         self.given.all()
     }
 
-    /// Has the triggers do what `reactions` say from here on.
-    pub(crate) fn react_by(&mut self, reactions: Arc<Reactions>) {
-        self.reactions = reactions;
+    /// These, where the triggers do what `reactions` say.
+    pub(crate) fn reacting(self, reactions: Arc<Reactions>) -> Self {
+        Self { reactions, ..self }
     }
 
     /// What the triggers of the tables do to what is changed.
-    pub(crate) fn reactions(&self) -> &Reactions {
-        &self.reactions
+    pub(crate) fn reactions(&self) -> Arc<Reactions> {
+        Arc::clone(&self.reactions)
     }
 
     /// These, for a query that takes its memory of `room`.

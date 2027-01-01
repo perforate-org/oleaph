@@ -373,9 +373,9 @@ fn preset(
     catalog: &Catalog,
 ) -> Result<Preset, Refused> {
     let refuse = |why: &dyn std::fmt::Display| refused(&format!("a default that is {why}"));
-    let given = some();
+    let parameters = some();
     let made = |expression: &Expr| {
-        let made = constant(&lower::preset(expression, catalog, &given)?);
+        let made = constant(&lower::preset(expression, catalog, &parameters)?);
         made.map_err(|fault| refuse(&fault))
     };
     let given = made(value)?;

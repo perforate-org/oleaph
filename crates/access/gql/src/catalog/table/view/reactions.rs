@@ -8,7 +8,7 @@ use leaph_sql::SqlError;
 use leaph_sql::schema::{Firing, Reaction as Says, TriggerEvent, Version};
 use oleaph_data::PropertyId;
 
-use super::Trigger;
+use super::trigger::Trigger;
 use crate::catalog::Catalog;
 use crate::catalog::name::{Name, Schemas};
 use crate::catalog::numbers::Numbers;
@@ -108,14 +108,12 @@ impl Reaction {
 
     /// What `trigger` does on `event`, which is nothing for `why`.
     pub(crate) fn lost(trigger: &Trigger, event: TriggerEvent, why: Arc<SqlError>) -> Self {
-        let named = trigger.name().clone();
+        let trigger_of = trigger.of().collect();
+        let trigger = trigger.name();
         Self {
             event,
-            of: trigger.of().to_vec(),
-            does: Err(Misfired {
-                trigger: named,
-                why,
-            }),
+            of: trigger_of,
+            does: Err(Misfired { trigger, why }),
         }
     }
 
@@ -156,8 +154,8 @@ impl Reaction {
     /// # Errors
     ///
     /// [`Misfired`].
-    pub(crate) fn does(&self) -> Result<&Arc<Does>, &Misfired> {
-        self.does.as_ref()
+    pub(crate) fn does(&self) -> Result<Arc<Does>, Misfired> {
+        self.does.clone()
     }
 }
 
@@ -167,17 +165,6 @@ impl Reaction {
 pub(crate) struct Reactions(BTreeMap<Rows, Vec<Reaction>>);
 
 impl Reactions {
-    /// What `of` says that each table of `catalog` does which has a trigger.
-    fn of(catalog: &Catalog, of: impl Fn(Rows, &Table) -> Vec<Reaction>) -> Self {
-        let tables = catalog.each_table();
-        let triggered = tables.filter(|(_, table)| !table.triggers().is_empty());
-        Self(
-            triggered
-                .map(|(rows, table)| (rows, of(rows, table)))
-                .collect(),
-        )
-    }
-
     /// Whether there are none.
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -186,14 +173,14 @@ impl Reactions {
     /// Those of someone who sees of a table what `shows` says: one that reads what is hidden is
     /// not theirs, and nobody tells them of a hidden column that it sets.
     pub(crate) fn seen(&self, shows: impl Fn(Rows, PropertyId) -> bool) -> Self {
-        let seen = self.iter().map(|(rows, all)| {
-            let shown = all
+        let told = self.iter().map(|(rows, all)| {
+            let theirs = all
                 .iter()
                 .filter(|one| !one.reads_hidden(|of| shows(rows, of)));
-            let shown = shown.map(|one| one.without(|of| !shows(rows, of)));
-            (rows, shown.collect())
+            let theirs = theirs.map(|one| one.without(|of| !shows(rows, of)));
+            (rows, theirs.collect())
         });
-        Self(seen.collect())
+        Self(told.collect())
     }
 
     /// Whether one of the table of `rows` reads a column that is none of those that `shows`
@@ -219,25 +206,10 @@ struct Basis {
 }
 
 impl Basis {
-    /// That of `catalog`.
-    fn of(catalog: &Catalog) -> Self {
-        let names = [
-            &catalog.node_labels,
-            &catalog.edge_labels,
-            &catalog.properties,
-        ];
-        Self {
-            names: names.map(Arc::clone),
-            tables: Arc::clone(&catalog.tables),
-            views: Arc::clone(&catalog.views),
-            schemas: Arc::clone(&catalog.schemas),
-        }
-    }
-
     /// Whether `other` shares all of it: what is told apart may still be the same.
     fn is(&self, other: &Self) -> bool {
         let mut names = self.names.iter().zip(&other.names);
-        names.all(|(one, other)| Arc::ptr_eq(one, other))
+        names.all(|(one, theirs)| Arc::ptr_eq(one, theirs))
             && Arc::ptr_eq(&self.tables, &other.tables)
             && Arc::ptr_eq(&self.views, &other.views)
             && Arc::ptr_eq(&self.schemas, &other.schemas)
@@ -246,7 +218,23 @@ impl Basis {
 
 /// What was made last of the triggers of a catalog, which all that come of it share.
 #[derive(Debug, Clone, Default)]
-pub(in crate::catalog) struct Made(Arc<Mutex<Option<(Basis, Arc<Reactions>)>>>);
+pub(in crate::catalog) struct Made(Arc<Mutex<Option<Last>>>);
+
+impl Made {
+    /// What is made of `basis`: what `make` says, unless that was made last.
+    fn of(&self, basis: Basis, make: impl FnOnce() -> Reactions) -> Arc<Reactions> {
+        let mut made = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, there)) = made.as_ref().filter(|(made_of, _)| made_of.is(&basis)) {
+            return Arc::clone(there);
+        }
+        let reactions = Arc::new(make());
+        let _before = made.replace((basis, Arc::clone(&reactions)));
+        reactions
+    }
+}
+
+/// What was made, and of what.
+type Last = (Basis, Arc<Reactions>);
 
 impl PartialEq for Made {
     /// It says nothing that the catalog does not.
@@ -263,20 +251,26 @@ pub(crate) fn reactions(
     catalog: &Catalog,
     of: impl Fn(Rows, &Table) -> Vec<Reaction>,
 ) -> Arc<Reactions> {
-    let mut tables = catalog.each_table();
-    if tables.all(|(_, table)| table.triggers().is_empty()) {
+    let tables = || {
+        let all = catalog.each_table();
+        all.filter(|(_, table)| !table.triggers().is_empty())
+    };
+    if tables().next().is_none() {
         return Arc::default();
     }
-    let basis = Basis::of(catalog);
-    let mut made = catalog
-        .made
-        .0
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, there)) = made.as_ref().filter(|(of, _)| of.is(&basis)) {
-        return Arc::clone(there);
-    }
-    let reactions = Arc::new(Reactions::of(catalog, of));
-    let _before = made.replace((basis, Arc::clone(&reactions)));
-    reactions
+    let names = [
+        &catalog.node_labels,
+        &catalog.edge_labels,
+        &catalog.properties,
+    ];
+    let basis = Basis {
+        names: names.map(Arc::clone),
+        tables: Arc::clone(&catalog.tables),
+        views: Arc::clone(&catalog.views),
+        schemas: Arc::clone(&catalog.schemas),
+    };
+    catalog.made.of(basis, || {
+        let all = tables().map(|(rows, table)| (rows, of(rows, table)));
+        Reactions(all.collect())
+    })
 }

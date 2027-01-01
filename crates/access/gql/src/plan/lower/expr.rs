@@ -28,9 +28,9 @@ use super::{Refused, Speech, each_step};
 use crate::catalog::name::{Name, Path};
 use crate::catalog::source::Clause;
 use crate::catalog::table::preset::{Giving, Mint};
-use crate::catalog::table::{Openness, Rows, Table};
+use crate::catalog::table::{Column, Openness, Rows, Table};
 use crate::catalog::{Catalog, Named};
-use crate::plan::change::Left;
+use crate::plan::change::{Left, Made};
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property};
 use crate::plan::given::{INTERVALS, NOW, USER, ZONE};
 use crate::plan::{Repeats, Score, Slot, Step};
@@ -97,6 +97,8 @@ pub(super) struct Terms<'q> {
     blank: Option<Name>,
     /// The functions of the system whose answers are not given.
     calls: Vec<Call>,
+    /// The rows that triggers see before something else does.
+    made: Vec<Made>,
 }
 
 /// The zone that `parameters` set the clocks to, and how intervals are written
@@ -140,6 +142,7 @@ impl<'q> Terms<'q> {
             unlearned: BTreeSet::new(),
             blank: None,
             calls: Vec::new(),
+            made: Vec::new(),
         })
     }
 
@@ -388,6 +391,36 @@ impl<'q> Terms<'q> {
         );
         now.map(Expr::Constant)
             .map_err(|_| Refused::unsupported("a time that is none"))
+    }
+
+    /// The row of the vertices with `label` that is in the place `asked` and, once their
+    /// triggers saw it, in the place `kept`.
+    pub(super) fn making(&mut self, (asked, kept): (Slot, Slot), label: NodeLabel) -> Made {
+        let table = self.catalog.table(Rows::Nodes(label));
+        let columns = table.into_iter().flat_map(Table::columns);
+        let columns = columns.map(Column::property).filter_map(|column| {
+            let name = self.catalog.property_name(column)?;
+            Some((name.to_string(), column))
+        });
+        let made = Made {
+            asked,
+            kept,
+            label,
+            columns: columns.collect(),
+        };
+        self.made.push(made.clone());
+        made
+    }
+
+    /// What triggers made already of a row that says `properties`: each is then read of that.
+    pub(super) fn made(&self, properties: &[(PropertyId, Expr)]) -> Option<Made> {
+        let (_, Expr::Property(of, _)) = properties.first()? else {
+            return None;
+        };
+        let Expr::Bound(slot) = **of else {
+            return None;
+        };
+        self.made.iter().find(|made| made.kept == slot).cloned()
     }
 
     /// Whether the table of `rows` has triggers.

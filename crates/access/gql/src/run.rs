@@ -41,7 +41,7 @@ use crate::catalog::Catalog;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::catalog::system::Lore;
-use crate::catalog::table::constraint::trigger::reactions::Reactions;
+use crate::catalog::table::view::reactions::Reactions;
 use crate::plan::access::ranked::first_of;
 use crate::plan::change::{Drawing, Merge};
 use crate::plan::expr::{Expr, Fold, Order};
@@ -222,9 +222,7 @@ impl<'run, G: Graph> Run<'run, G> {
     /// One that is to change `graph`, and to keep the entries of the indexes
     /// in `catalog` and keep to its tables as it does, whose triggers do what `reactions` say.
     pub(crate) fn changing(graph: &'run G, catalog: &Catalog, reactions: Arc<Reactions>) -> Self {
-        let mut facts = Facts::keeping(catalog);
-        facts.react_by(reactions);
-        Self::resumed(graph, facts)
+        Self::resumed(graph, Facts::keeping(catalog).reacting(reactions))
     }
 
     /// One of `graph` that goes on from `facts`.
@@ -444,8 +442,7 @@ impl<'run, G: Graph> Run<'run, G> {
             }
             Step::Change(change, left) => {
                 self.known.facts_mut().catch_up();
-                let change = (change, *left);
-                apart(|| change::change(&mut self.known, change, rows.into_owned())).await
+                apart(|| change::change(&mut self.known, (change, *left), rows.into_owned())).await
             }
             Step::Merge(pattern, merge) => {
                 apart(|| self.merge(within, (pattern, merge), rows.into_owned())).await

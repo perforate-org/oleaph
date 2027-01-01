@@ -869,6 +869,10 @@ below are covered so far.
 | A function that gives the rows of a table goes with the table. | Test: [`the_rows_of_a_table_need_that`](../crates/access/gql/tests/queries/declared/functions/rows.rs) |
 | A function in PL/pgSQL gives what its steps come to, one after another. | Test: [`a_call_is_what_the_steps_come_to`](../crates/access/gql/tests/queries/declared/functions/steps.rs) |
 | What one raises fails the statement, with the message that it says. | Test: [`what_a_function_raises_fails_the_statement_where_it_is_reached`](../crates/access/gql/tests/queries/declared/functions/steps.rs) |
+| A trigger sees each row before it is written, and what it makes of the row is what is written. | Test: [`a_row_is_what_its_triggers_make_of_it`](../crates/access/gql/tests/queries/declared/functions/triggers.rs) |
+| Nothing is done to a row of which one returns `NULL`. | Test: [`a_row_is_left_out_where_a_trigger_returns_nothing`](../crates/access/gql/tests/queries/declared/functions/triggers.rs) |
+| The triggers of a table see it in the order of their names, each as the one before left it. | Test: [`triggers_see_a_row_in_the_order_of_their_names`](../crates/access/gql/tests/queries/declared/functions/triggers.rs) |
+| Whether a row is there already goes by what the triggers make of the new one. | Test: [`a_row_is_there_already_by_what_its_triggers_make_of_it`](../crates/access/gql/tests/queries/declared/functions/triggers.rs) |
 | show it to those who may see what it is on | Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
 | Values outside are kept apart, as are those of a second edge that has the same ends and the same value. | Test: [`what_does_not_fit_is_kept_apart`](../crates/access/gql/tests/queries/declared/columns/inline.rs) |
 | Rows written at the same time neither repeat nor fail. | Test: [`what_queries_at_once_insert_conflicts_with_what_the_others_did`](../crates/access/query/tests/queries/edits.rs) |

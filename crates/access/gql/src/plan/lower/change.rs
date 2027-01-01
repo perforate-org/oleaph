@@ -9,8 +9,9 @@ use leaph_gql::ast::{self, ExprKind, PropertyMapWrite};
 use leaph_gql::types::EdgeDirection;
 use leaph_gql_planner::plan::{
     KeyPart, MergeBy, OnConflict, Overriding, PlanOp, PropertyAssignment, RemovePlanItem, RowKey,
-    SetPlanItem, Str,
+    SetPlanItem, Str, YieldColumn,
 };
+use leaph_sql::schema::BEFORE_INSERT;
 use oleaph_data::PropertyId;
 
 use super::Refused;
@@ -55,12 +56,8 @@ pub(super) fn change(
                 None => scope.fresh(),
             };
             let (mut change, mints) = added(terms, op, (slot, properties), scope)?;
-            know_ends(&mut change, |end| {
-                let mut steps = steps.iter();
-                steps.any(|step| {
-                    matches!(step, Step::Change(Change::Node { slot, .. }, _) if *slot == end)
-                })
-            });
+            let is_of = |step: &Step, end| matches!(step, Step::Change(Change::Node { slot: new, .. }, _) if *new == end);
+            know_ends(&mut change, |end| steps.iter().any(|step| is_of(step, end)));
             mint(mints, steps);
             change
         }
@@ -98,8 +95,8 @@ fn left(terms: &Terms<'_>, op: &PlanOp, rest: &[PlanOp]) -> Left {
     };
     let is_it =
         |one: &ast::Expr| matches!(&one.kind, ExprKind::Variable(name) if **name == **variable);
-    let is_among = |op: &PlanOp| {
-        let PlanOp::For { list, .. } = op else {
+    let is_among = |after: &PlanOp| {
+        let PlanOp::For { list, .. } = after else {
             return false;
         };
         matches!(&list.kind, ExprKind::ListLiteral(all) if all.iter().any(is_it))
@@ -126,14 +123,18 @@ pub(super) fn is_made(
     };
     let first = scope.slot(first)?;
     let mut steps = steps.iter();
-    let rows = steps.find_map(|step| match step {
-        Step::Change(Change::Node { slot, labels, .. }, _) if *slot == first => {
-            Some(labels.iter().copied().map(Rows::Nodes).collect())
+    let rows = steps.find_map(|step| {
+        if let Step::Change(Change::Node { slot, labels, .. }, _) = step
+            && *slot == first
+        {
+            return Some(labels.iter().copied().map(Rows::Nodes).collect());
         }
-        Step::Change(Change::Edge { slot, label, .. }, _) if *slot == first => {
-            Some(vec![Rows::Edges(*label)])
+        if let Step::Change(Change::Edge { slot, label, .. }, _) = step
+            && *slot == first
+        {
+            return Some(vec![Rows::Edges(*label)]);
         }
-        _ => None,
+        None
     });
     let mut rows = rows.unwrap_or_else(Vec::new).into_iter();
     let has_triggers = rows.any(|rows| terms.has_triggers(rows));
@@ -161,9 +162,11 @@ fn mint(mints: Mints, steps: &mut Vec<Step>) {
             Change::Mint(all) => return all.extend(mints),
             // It neither adds rows nor takes any away.
             Change::Node { .. } | Change::Edge { .. } => {}
-            Change::Rewrite(_) | Change::Delete(_) | Change::Join(..) | Change::Close(_) => {
-                break;
-            }
+            Change::React(_)
+            | Change::Rewrite(_)
+            | Change::Delete(_)
+            | Change::Join(..)
+            | Change::Close(_) => break,
         }
     }
     steps.push(Step::Change(Change::Mint(mints), Left::Kept));
@@ -215,7 +218,9 @@ pub(super) fn merge(
             ends.extend(between.into_iter().flatten());
         }
         let (mut change, mints) = added(terms, op, (slot, properties), scope)?;
-        know_ends(&mut change, |end| made.iter().any(|(slot, _)| *slot == end));
+        know_ends(&mut change, |end| {
+            made.iter().any(|(there, _)| *there == end)
+        });
         let mints = mints.into_iter();
         let mints = mints.map(|(place, of)| (place, Change::Mint(vec![(place, of)])));
         made.extend(mints.chain([(slot, change)]));
@@ -308,11 +313,13 @@ fn added(
         let labels = labels.iter().map(|label| terms.new_node_label(label));
         let labels: Vec<_> = labels.collect::<Result<_, _>>()?;
         let tables: Vec<_> = labels.iter().copied().map(Rows::Nodes).collect();
+        let made = terms.made(&properties);
         let (properties, mints) = with_presets(terms, (properties, *overriding), &tables, scope)?;
         let node = Change::Node {
             slot,
             labels,
             properties,
+            made,
         };
         return Ok((node, mints));
     }
@@ -594,7 +601,7 @@ fn called(op: &PlanOp) -> Option<&str> {
         return None;
     };
     match &**name {
-        [name] if [JOIN, CLOSE].contains(&&**name) => Some(&**name),
+        [name] if [JOIN, CLOSE, BEFORE_INSERT].contains(&&**name) => Some(&**name),
         _ => None,
     }
 }
@@ -613,12 +620,21 @@ pub(super) fn call(
 ) -> Result<(), Refused> {
     let PlanOp::CallProcedure {
         args,
-        yield_columns: None,
+        yield_columns,
         ..
     } = op
     else {
         return Err(super::refused(op));
     };
+    if let (Some(BEFORE_INSERT), [label, row]) = (called(op), &**args) {
+        let alias = |one: &YieldColumn| one.alias.clone();
+        let gives = yield_columns.as_deref().and_then(<[_]>::first);
+        let gives = gives.and_then(alias);
+        return react(terms, (label, row, gives), scope, steps);
+    }
+    if yield_columns.is_some() {
+        return Err(super::refused(op));
+    }
     let mut place = |of| -> Result<Slot, Refused> {
         let of = terms.expr(of, scope)?;
         if let Expr::Bound(slot) = of {
@@ -637,6 +653,30 @@ pub(super) fn call(
         _ => return Err(Refused::unsupported("a call with these arguments")),
     };
     steps.push(Step::Change(change, Left::Kept));
+    Ok(())
+}
+
+/// Adds the steps that have the triggers of the table `label` see the record `row`, which is to be
+/// added to it, and bind what they make of it to the variable that it `gives`.
+fn react(
+    terms: &mut Terms<'_>,
+    (label, row, gives): (&ast::Expr, &ast::Expr, Option<Str>),
+    scope: &mut Scope,
+    steps: &mut Vec<Step>,
+) -> Result<(), Refused> {
+    let ExprKind::Literal(Value::Text(label)) = &label.kind else {
+        return Err(Refused::unsupported("a call with these arguments"));
+    };
+    let label = terms.new_node_label(label)?;
+    let row = terms.expr(row, scope)?;
+    let asked = scope.fresh();
+    steps.push(Step::Let(asked, row));
+    let kept = match gives {
+        Some(name) => scope.bind(&name),
+        None => scope.fresh(),
+    };
+    let made = terms.making((asked, kept), label);
+    steps.push(Step::Change(Change::React(made), Left::Dropped));
     Ok(())
 }
 

@@ -121,7 +121,7 @@ impl Relation {
     }
 
     /// Its row of `pg_class`, where it belongs to `owner` and has `indexes`,
-    /// `ties` to other tables, and so many `checks`.
+    /// `ties` to other tables or triggers, and so many `checks`.
     pub(crate) fn row(
         &self,
         owner: Oid,

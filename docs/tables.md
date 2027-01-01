@@ -288,7 +288,46 @@ Steps may declare variables and give them values, choose by `IF` and `CASE`, rea
 `SELECT … INTO`, and end with `RETURN` or `RAISE EXCEPTION`. Loops, `EXCEPTION` and statements that
 write are not supported in functions yet.
 
-Functions in other languages, `OUT` parameters, procedures and triggers are not supported.
+Functions in other languages, `OUT` parameters and procedures are not supported.
+
+## Triggers
+
+```sql
+CREATE TABLE post (id INT PRIMARY KEY, title TEXT, changed TIMESTAMPTZ);
+CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF trim(NEW.title) = '' THEN
+    RAISE EXCEPTION 'a post needs a title';
+  END IF;
+  NEW.changed := now();
+  RETURN NEW;
+END $$;
+CREATE TRIGGER touch BEFORE INSERT OR UPDATE ON post
+  FOR EACH ROW EXECUTE FUNCTION touch();
+```
+
+A trigger sees each row before it is written, and what it makes of the row is what is written.
+Nothing is done to a row of which one returns `NULL`. The triggers of a table see it in the order of
+their names, each as the one before left it. Whether a row is there already goes by what the
+triggers make of the new one. `ON CONFLICT` looks for that, and `excluded` has it.
+
+What the triggers of a table do is worked out as rows are written, as defaults and computed columns
+are, so a trigger costs no more trips to the graph. Triggers see what GQL writes too, and the
+rows that a foreign key has go or change with others.
+
+- **They go by what there is.** A trigger is read again as rows are written, by the function and the
+  columns that are there by then. Once one of them has another name or is gone, writing rows is
+  refused until the function says so too.
+- **They tell nothing that is hidden.** Someone may write a row of which a trigger reads more than they
+  may see. It is written as the trigger has it, but `RETURNING` is refused then.
+- **They do not see what is done to a table at once.** That is `TRUNCATE`, `DROP TABLE` and
+  `ALTER TABLE`. Programs that change the graph without a query do not meet triggers either.
+- **The rows of `INSERT … ON CONFLICT` in GQL are looked for first.** There the triggers see a row
+  once it is known to be new.
+
+`WHEN (…)`, `UPDATE OF …`, arguments and `TG_OP` and its like work as in PostgreSQL. Only triggers
+`BEFORE … FOR EACH ROW` are supported, whose functions do nothing but work out the row: one that asks
+or changes tables, or draws a number or a UUID, is refused.
 
 ## Schemas
 

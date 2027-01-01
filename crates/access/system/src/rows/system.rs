@@ -9,7 +9,6 @@ use crate::cell::Cell as _;
 use crate::home::Home;
 use crate::kind::Kind;
 use crate::object::Oid;
-use crate::schema::Schema;
 use crate::schema::comment::{Comment, Shelf};
 use crate::schema::constraint::Constraint;
 use crate::schema::domain::{Domain, Ruled};
@@ -17,6 +16,7 @@ use crate::schema::enumerated::{Enumerated, Labels};
 use crate::schema::relation::{Company, Relation, Shape};
 use crate::schema::roles::{KEEPER, OWNER, Roles};
 use crate::schema::view::View;
+use crate::schema::{Schema, Trigger};
 
 /// The rows of `table`, if it is of what is declared.
 pub(super) fn rows(table: &str, schema: &Schema, roles: &Roles) -> Option<Sheet> {
@@ -81,6 +81,7 @@ pub(super) fn rows(table: &str, schema: &Schema, roles: &Roles) -> Option<Sheet>
             let own = functions().map(|(name, id)| function(name, id).into());
             own.chain(declared).collect()
         }
+        "pg_trigger" => schema.triggers().iter().map(Trigger::row).collect(),
         "pg_policy" => {
             let policies = privileges.policies().enumerate();
             let rows = policies.map(|(nth, (of, policy))| policy.row((nth, of), roles));
@@ -107,7 +108,7 @@ fn namespaces(homes: &[Home]) -> Sheet {
     homes.collect()
 }
 
-/// Whether `relation` has indexes, and ties to other tables, and how many
+/// Whether `relation` has indexes, and triggers or ties to other tables, and how many
 /// conditions its rows meet.
 pub(super) fn company(relation: &Relation, schema: &Schema) -> (Company, (Company, i16)) {
     let indexes = schema.declared().iter().filter(|other| {
@@ -117,10 +118,13 @@ pub(super) fn company(relation: &Relation, schema: &Schema) -> (Company, (Compan
     });
     let ties = schema.constraints().iter();
     let ties = ties.filter(|constraint| constraint.ties(relation.id()));
+    let triggers = schema.triggers().iter();
+    let triggers = triggers.filter(|trigger| trigger.table() == relation.id());
+    let seen = ties.map(|_| ()).chain(triggers.map(|_| ()));
     let checks = schema.constraints().iter();
     let checks = checks.filter(|constraint| constraint.checks(relation.id()));
     let checks = i16::try_from(checks.count()).unwrap_or(i16::MAX);
-    (Company::of(indexes), (Company::of(ties), checks))
+    (Company::of(indexes), (Company::of(seen), checks))
 }
 
 /// The views among `relations`.

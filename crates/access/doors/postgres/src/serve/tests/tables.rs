@@ -9,4 +9,5 @@ mod noted;
 mod placed;
 mod searched;
 mod temporary;
+mod triggers;
 mod vectors;

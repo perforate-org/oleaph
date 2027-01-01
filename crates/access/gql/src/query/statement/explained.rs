@@ -981,6 +981,11 @@ impl Telltale<'_> {
                 }
                 return from;
             }
+            Change::React(made) => {
+                self.0.hold(made.asked, "proposed".to_owned());
+                self.0.hold(made.kept, "excluded".to_owned());
+                return from;
+            }
             Change::Node { .. } | Change::Edge { .. } => ("Insert", self.made(change)),
             Change::Rewrite(all) => {
                 let slots = all.iter().map(|(slot, _)| *slot);
@@ -1031,6 +1036,7 @@ impl Telltale<'_> {
                 )
             }
             Change::Mint(_)
+            | Change::React(_)
             | Change::Rewrite(_)
             | Change::Delete(_)
             | Change::Join(..)

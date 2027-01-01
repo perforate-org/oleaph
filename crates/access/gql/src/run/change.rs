@@ -29,7 +29,7 @@ use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{Ends, GlobalVertexId};
 
 use self::draw::minted;
-use self::reckon::{Added, Reckoner};
+use self::reckon::{Added, Fate, Reckoner};
 use super::branch::filled;
 use super::eval::Sight;
 use super::eval::known::Known;
@@ -42,7 +42,7 @@ use crate::catalog::index::entry::Seen;
 use crate::catalog::numbers::Form;
 use crate::catalog::table::Orphan;
 use crate::catalog::table::preset::Mint;
-use crate::plan::change::{Apart, Change, Fresh, Leaving, Left, Merge, Met, Rewrite};
+use crate::plan::change::{Apart, Change, Fresh, Leaving, Left, Made, Merge, Met, Rewrite};
 use crate::plan::expr::{Expr, Labels};
 use crate::plan::{Along, Slot, Taken};
 use crate::row::Row;
@@ -99,11 +99,16 @@ pub(super) async fn change<G: Graph>(
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     match change {
         Change::Mint(all) => mint(known, all, rows).await,
+        Change::React(made) => reckon::react(known, made, rows).await,
         Change::Node {
             slot,
             labels,
             properties,
-        } => add_nodes(known, (*slot, left), (labels, properties), rows).await,
+            made,
+        } => {
+            let new = (labels.as_slice(), properties, made.as_ref());
+            add_nodes(known, (*slot, left), new, rows).await
+        }
         Change::Edge {
             slot,
             from,
@@ -335,11 +340,12 @@ fn beside(row: &Row) -> impl Iterator<Item = GlobalVertexId> {
     elements.filter_map(Element::vertex)
 }
 
-/// A new vertex in `slot` of each of `rows`, of these labels and properties.
+/// A new vertex in `slot` of each of `rows`, of these labels and properties, or as triggers
+/// `made` it before.
 async fn add_nodes<G: Graph>(
     known: &mut Known<'_, G>,
     (slot, left): (Slot, Left),
-    (labels, properties): (&[NodeLabel], &Fresh),
+    (labels, properties, before): (&[NodeLabel], &Fresh, Option<&Made>),
     rows: Vec<Row>,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let labels: BTreeSet<_> = labels.iter().copied().collect();
@@ -348,6 +354,9 @@ async fn add_nodes<G: Graph>(
         .settle(|sight| {
             let reckoner = Reckoner::default();
             let made = |row| {
+                if let Some(before) = before {
+                    return Added::before(before, row).map(Some);
+                }
                 let record = recorded(fresh(sight, properties, row)?)?;
                 reckoner.added(sight, Seen::Node(&carried, &record))
             };
@@ -397,8 +406,8 @@ async fn add_edges<G: Graph>(
         .settle(|sight| {
             let reckoner = Reckoner::default();
             let made = |row: &Row| {
-                let mut ends = ends.iter();
-                if ends.any(|end| *row.held(*end).value() == Value::Null) {
+                let is_left = |end: &Slot| *row.held(*end).value() == Value::Null;
+                if ends.iter().any(is_left) {
                     return Ok(None);
                 }
                 let record = recorded(fresh(sight, properties, row)?)?;
@@ -422,10 +431,10 @@ async fn add_edges<G: Graph>(
             let vertex = row.held(place).vertex().ok_or(Fault::NoEnd)?;
             facts.is_there(vertex).map(|()| vertex)
         };
-        let ends = Ends::new(end(from)?, label, end(to)?);
+        let between = Ends::new(end(from)?, label, end(to)?);
         let to_note = facts.noted(|| asked.clone());
         let record = of_edge(label, kept.unwrap_or(asked))?;
-        let edge = facts.add_edge(ends, record, None);
+        let edge = facts.add_edge(between, record, None);
         if let Some(noted) = to_note {
             let presets = presets.clone();
             facts.note(|| Deed::Edge {
@@ -533,18 +542,18 @@ impl Doomed {
         detached.retain(goes);
         bare.retain(goes);
         let vertices: BTreeSet<_> = detached.union(&bare).copied().collect();
-        let nodes = vertices.iter().copied().map(Owner::Node);
+        let going = vertices.iter().copied().map(Owner::Node);
         let (graph, facts) = known.parts();
         let (beside, read) = try_join(
             facts.edges(graph, &vertices, Along::Either, &every),
-            facts.look(graph, facts.unindexed(nodes)),
+            facts.look(graph, facts.unindexed(going)),
         )
         .await?;
         known.facts_mut().learn(read)?;
         let of = |vertex| beside.get(vertex).into_iter().flatten().copied();
         edges.extend(detached.iter().flat_map(of));
-        let goes = |edge: &Edge| known.facts().orphans(edge.label()) == Orphan::Goes;
-        edges.extend(bare.iter().flat_map(of).filter(goes));
+        let goes_too = |edge: &Edge| known.facts().orphans(edge.label()) == Orphan::Goes;
+        edges.extend(bare.iter().flat_map(of).filter(goes_too));
         if !bare.iter().flat_map(of).all(|edge| edges.contains(&edge)) {
             return Err(Fault::HasEdges.into());
         }
@@ -777,17 +786,19 @@ impl Rewriting {
         });
         let record = record.transpose()?;
         let to_be = (labels.as_deref(), record);
-        let Some(record) = whole((sight, reckoner), owner, to_be, (&said, &written))? else {
-            return Ok(None);
+        let kept = match whole((sight, reckoner), owner, to_be, (&said, &written))? {
+            Fate::Left => return Ok(None),
+            Fate::Same => None,
+            Fate::Other(kept) => Some(kept),
         };
-        let record = record.map(|record| match owner {
-            Owner::Node(_) => Ok(record),
-            Owner::Edge(edge) => of_edge(edge.label(), record),
+        let kept = kept.map(|kept| match owner {
+            Owner::Node(_) => Ok(kept),
+            Owner::Edge(edge) => of_edge(edge.label(), kept),
         });
         Ok(Some(Outcome {
             owner,
             labels,
-            record: record.transpose()?,
+            record: kept.transpose()?,
             asked,
         }))
     }
@@ -844,18 +855,17 @@ impl Rewriting {
 /// What `owner` keeps once its values are of the types that its tables
 /// declare, with those that they have computed, where it is to have these labels
 /// and this record, or what it has of them, and the triggers of those saw that these are
-/// `written`; `None` in it when that is what it has, and `None` when a trigger leaves it as
-/// it is. It may have `said` nothing of what is computed.
+/// `written`. It may have `said` nothing of what is computed.
 fn whole(
     (sight, reckoner): (&Sight<'_>, &Reckoner),
     owner: Owner,
     (labels, record): (Option<&[NodeLabel]>, Option<Record>),
     (said, written): (&BTreeSet<PropertyId>, &BTreeSet<PropertyId>),
-) -> Result<Option<Option<Record>>, Fault> {
+) -> Result<Fate, Fault> {
     let facts = sight.facts();
     // What is not known yet is asked for, and this is done again.
     let Some((_, now)) = facts.shift(owner) else {
-        return Ok(Some(record));
+        return Ok(Fate::of(record));
     };
     let after = match now {
         Seen::Node(carries, holds) => {
@@ -867,12 +877,14 @@ fn whole(
     facts.unsaid(after, said)?;
     let typed = facts.typed(Some(now), after)?;
     let after = typed.as_ref().map_or(after, |typed| after.keeping(typed));
-    let Some(other) = reckoner.changed(sight, (now, after), written)? else {
-        return Ok(None);
+    let other = match reckoner.changed(sight, (now, after), written)? {
+        Fate::Left => return Ok(Fate::Left),
+        Fate::Same => None,
+        Fate::Other(other) => Some(other),
     };
     let after = other.as_ref().map_or(after, |other| after.keeping(other));
     let computed = facts.computed(after, reckoner)?;
-    Ok(Some(computed.or(other).or(typed).or(record)))
+    Ok(Fate::of(computed.or(other).or(typed).or(record)))
 }
 
 /// `all`, and what `fill` has where that has nothing.

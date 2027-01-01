@@ -50,12 +50,12 @@ use crate::catalog::table::comment::Subject;
 use crate::catalog::table::constraint::condition::Condition;
 use crate::catalog::table::constraint::key::Key;
 use crate::catalog::table::constraint::reference::Reference;
-use crate::catalog::table::constraint::trigger::{Trigger, untriggered};
 use crate::catalog::table::domain::Domain;
 use crate::catalog::table::rows::Owner;
 use crate::catalog::table::sequence::{Separate, Sequence};
 use crate::catalog::table::undeclared::Caller;
 use crate::catalog::table::view::routine::Function;
+use crate::catalog::table::view::trigger::{Trigger, untriggered};
 use crate::catalog::table::view::{Instead, Virtual};
 use crate::catalog::table::{
     Column, More, Openness, Orphan, Rows, Sort, Storage, Table, Undeclared,

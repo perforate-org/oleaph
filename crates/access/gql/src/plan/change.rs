@@ -1,5 +1,7 @@
 //! What a step changes of the graph.
 
+use std::sync::Arc;
+
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_data::PropertyId;
 
@@ -44,6 +46,9 @@ pub(crate) enum Change {
     /// Something of its own for each row in each of these places, as beside
     /// it.
     Mint(Vec<(Slot, Mint)>),
+    /// What the triggers of a table make of a row that is to be added to it. A row goes that
+    /// they leave out.
+    React(Made),
     /// A new vertex for each row.
     Node {
         /// Where the row has it from now on.
@@ -52,6 +57,8 @@ pub(crate) enum Change {
         labels: Vec<NodeLabel>,
         /// Its properties.
         properties: Fresh,
+        /// What triggers made of it before, where they did.
+        made: Option<Made>,
     },
     /// A new edge for each row.
     Edge {
@@ -79,6 +86,19 @@ pub(crate) enum Change {
     /// None, unless there is something in this place: a path that an edge to
     /// add would close to a cycle.
     Close(Slot),
+}
+
+/// A row of a table that its triggers see before it is added.
+#[derive(Debug, Clone)]
+pub(crate) struct Made {
+    /// Where the record is of what it was to have.
+    pub asked: Slot,
+    /// And of what it has by them.
+    pub kept: Slot,
+    /// The label of the table.
+    pub label: NodeLabel,
+    /// The columns, by what the records call them.
+    pub columns: Arc<[(String, PropertyId)]>,
 }
 
 /// What becomes of a row for which a trigger has a change not be done.
@@ -191,7 +211,11 @@ impl Change {
     pub(super) fn places(&self) -> Vec<Slot> {
         match self {
             Self::Mint(all) => all.iter().map(|(slot, _)| *slot).collect(),
-            Self::Node { slot, .. } => vec![*slot],
+            Self::React(Made { asked, kept, .. }) => vec![*asked, *kept],
+            Self::Node { slot, made, .. } => {
+                let made = made.iter().flat_map(|made| [made.asked, made.kept]);
+                made.chain([*slot]).collect()
+            }
             Self::Edge { slot, from, to, .. } => vec![*slot, *from, *to],
             Self::Rewrite(all) => all.iter().map(|(slot, _)| *slot).collect(),
             Self::Delete(all) => all.iter().map(|(slot, _)| *slot).collect(),

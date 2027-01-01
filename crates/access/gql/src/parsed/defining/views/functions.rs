@@ -10,11 +10,11 @@ use crate::catalog::Catalog;
 use crate::catalog::index::Phase;
 use crate::catalog::name::{Name, Path};
 use crate::catalog::source::{Callee, Clause};
-use crate::catalog::table::constraint::trigger;
 use crate::catalog::table::domain::{Check, Domain};
 use crate::catalog::table::preset::Filling;
 use crate::catalog::table::undeclared::Caller;
 use crate::catalog::table::view::routine::Function;
+use crate::catalog::table::view::trigger;
 use crate::catalog::table::view::{Instead, Regard, Virtual, taught, untaught as without};
 use crate::catalog::table::{Rows, Table, Undeclared};
 use crate::parsed::defining::conditions::{again, meaning};
@@ -226,7 +226,7 @@ pub(in crate::parsed::defining) fn shaken(
             routines.any(|routine| *routine.returns().row() == Row::Trigger)
         };
         let (rows, trigger) = trigger::calling(held, name).filter(|_| !calls(next))?;
-        Some(Caller::Trigger(rows, trigger.name().clone()))
+        Some(Caller::Trigger(rows, trigger.name()))
     };
     let clause = query.or_else(table).or_else(index).or_else(domain);
     clause.or_else(trigger)

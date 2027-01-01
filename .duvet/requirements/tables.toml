@@ -184,3 +184,19 @@ quote = "A function in PL/pgSQL gives what its steps come to, one after another.
 [[spec]]
 target = "docs/tables.md#functions"
 quote = "What one raises fails the statement, with the message that it says."
+
+[[spec]]
+target = "docs/tables.md#triggers"
+quote = "A trigger sees each row before it is written, and what it makes of the row is what is written."
+
+[[spec]]
+target = "docs/tables.md#triggers"
+quote = "Nothing is done to a row of which one returns `NULL`."
+
+[[spec]]
+target = "docs/tables.md#triggers"
+quote = "The triggers of a table see it in the order of their names, each as the one before left it."
+
+[[spec]]
+target = "docs/tables.md#triggers"
+quote = "Whether a row is there already goes by what the triggers make of the new one."
