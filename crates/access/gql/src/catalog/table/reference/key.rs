@@ -2,7 +2,7 @@
 
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::catalog::by::By;
+use crate::catalog::index::by::By;
 use crate::catalog::index::{Index, Sharing};
 use crate::catalog::name::Name;
 

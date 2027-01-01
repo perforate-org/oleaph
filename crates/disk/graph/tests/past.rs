@@ -6,14 +6,16 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use lara_graph::{Direction, EdgeLabel, NodeId, NodeLabel};
 use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
-    AnyProperty, Applied, Ask, Bounds, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected,
-    Ends, Failure, Fans, Finding, Found, GlobalVertexId, GraphRead, Incident, Neighbors,
-    NodeLabels, Partitions, Past, PropertiesOf, PropertyOf, PropertyType, PropertyValue, Refusal,
-    Roster, Spot, Spots, Vgp,
+    AnyProperty, Applied, Ask, Bounds, Change, Deed, Degree, EdgeValue, EdgesBetween,
+    EdgesDirected, Ends, Failure, Fans, Finding, Found, GlobalVertexId, GraphRead, Incident,
+    Neighbors, NodeLabels, Partitions, Past, PropertiesOf, PropertyOf, PropertyType, PropertyValue,
+    Refusal, Roster, Spot, Spots, Vgp,
 };
 use oleaph_pages as _;
 use proptest::prelude::*;
@@ -563,7 +565,116 @@ fn found_at(graph: &Partitions) -> Vec<(Vec<Spots>, Seen)> {
     found.chain(listed).chain(sifted).collect()
 }
 
+/// A copy of a graph to which only the deeds of its versions are done.
+#[derive(Debug, Default)]
+struct Copied {
+    vertices: BTreeMap<GlobalVertexId, (BTreeSet<NodeLabel>, BTreeMap<u16, PropertyValue>)>,
+    edges: Vec<(Ends, Option<EdgeValue>)>,
+}
+
+impl Copied {
+    fn undergo(&mut self, deed: Deed) {
+        match deed {
+            Deed::Changed(row) => {
+                let vertex = row.vertex;
+                let values = row.values.iter().map(|(of, value)| (of.id(), *value));
+                let row = (row.labels.iter().copied().collect(), values.collect());
+                let _was = self.vertices.insert(vertex, row);
+            }
+            Deed::Gone(vertex) => {
+                let _had = self.vertices.remove(&vertex);
+                let mut edges = self.edges.iter();
+                let at = |ends: Ends| ends.from() == vertex || ends.to() == vertex;
+                assert!(!edges.any(|(ends, _)| at(*ends)), "its edges went first");
+            }
+            Deed::Linked(ends, value) => {
+                assert!(self.vertices.contains_key(&ends.from()), "where from");
+                assert!(self.vertices.contains_key(&ends.to()), "where to");
+                self.edges.push((ends, value));
+            }
+            Deed::Unlinked(ends, value) => {
+                let mut edges = self.edges.iter();
+                let at = edges.position(|edge| *edge == (ends, value)).unwrap();
+                let _went = self.edges.swap_remove(at);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Checks that `graph` holds just the same, of all of `vertices` there
+    /// ever were.
+    fn check(&self, graph: &Partitions, vertices: &[GlobalVertexId]) {
+        let mut edges = 0;
+        for vertex in vertices {
+            let Some((labels, values)) = self.vertices.get(vertex) else {
+                assert!(graph.node_labels(*vertex).is_err(), "{vertex} is gone");
+                continue;
+            };
+            let labeled: BTreeSet<_> = graph.node_labels(*vertex).unwrap().into_iter().collect();
+            assert_eq!(labels, &labeled, "{vertex}");
+            for property in 0..2 {
+                let value = graph.property(*vertex, AnyProperty::new(property));
+                assert_eq!(value, Ok(values.get(&property).copied()), "{vertex}");
+            }
+            for label in (0..3).map(EdgeLabel::new) {
+                let read = EdgesDirected::new(Neighbors::new(*vertex, label, Direction::Outgoing));
+                let found = EdgesDirected::found(graph.read(&read.read()).unwrap()).unwrap();
+                let here = self
+                    .edges
+                    .iter()
+                    .filter(|(ends, _)| ends.from() == *vertex && ends.label() == label);
+                let mut here: Vec<_> = here.map(|(ends, value)| (ends.to(), *value)).collect();
+                edges = here.len().saturating_add(edges);
+                here.sort_unstable();
+                assert_eq!(sorted(Ok(found)), Ok(here), "{vertex}");
+            }
+        }
+        assert_eq!(edges, self.edges.len(), "each of a vertex there is");
+    }
+}
+
+#[test]
+fn what_versions_forgotten_did_is_not_told() {
+    let mut shard = Shard::new();
+    let [_, b] = [1, 2].map(|vgp| shard.vertex(vgp));
+    shard.past.forget(1);
+    let deeds = |version| shard.past.deeds(&shard.graph, version);
+    assert_eq!(deeds(0), None);
+    let [Deed::Changed(row)] = &deeds(1).unwrap()[..] else {
+        panic!("{:?}", deeds(1));
+    };
+    assert_eq!(row.vertex, b, "not the first");
+    assert_eq!(deeds(2), Some(Vec::new()));
+}
+
 proptest! {
+    /// Whoever does what the versions did has what they made.
+    #[test]
+    fn a_copy_that_does_the_deeds_is_the_same(
+        ops in proptest::collection::vec(op(), 1..60),
+        at_once in 1_usize..6,
+    ) {
+        let mut shard = Shard::new();
+        let mut vertices = Vec::new();
+        let mut copied = Copied::default();
+        for some in ops.chunks(at_once) {
+            let version = shard.version;
+            for op in some {
+                if let Op::Vertex(vgp) = op {
+                    vertices.push(shard.vertex(*vgp));
+                } else if let Some(change) = op.clone().change(&vertices)
+                    && shard.takes(&change)
+                {
+                    let _applied = shard.apply(&change);
+                }
+            }
+            for deed in shard.past.deeds(&shard.graph, version).unwrap() {
+                copied.undergo(deed);
+            }
+            copied.check(&shard.graph, &vertices);
+        }
+    }
+
     /// Whatever a read finds changes only when a change shows where it looks.
     #[test]
     fn a_change_shows_where_the_reads_it_changes_look(

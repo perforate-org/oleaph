@@ -1280,6 +1280,7 @@ impl<R: Reach, T: Time> Client<R, T> {
     async fn route(&self, shard: ShardId, request: &Request) -> Option<Reply> {
         let mut named = None;
         let mut turns = Turns::default();
+        let begin = Request::Shard(shard, Call::Begin);
         for _ in 0..ROUTE_TRIES {
             let target = named
                 .take()
@@ -1288,7 +1289,8 @@ impl<R: Reach, T: Time> Client<R, T> {
             if let Some((id, peer)) = target {
                 let others = || self.known.lock().others(shard, id);
                 let reached = (&self.reach, &self.time);
-                let asked = (request, self.ask(shard, id, &peer, request));
+                let ask = |what| self.ask(shard, id, &peer, what);
+                let asked = (request, ask(&begin), ask(request));
                 // In a place of its own: what makes several calls keeps room
                 // for each.
                 let answer = Box::pin(self.silent.outlast(reached, (shard, id), others, asked));
@@ -1772,7 +1774,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         peer: &Peer,
         request: &Request,
     ) -> Result<Reply, Passed> {
-        let once = matches!(request, Request::Shard(_, call) if !call.is_repeatable());
+        let once = request.is_once();
         let reply = match self.reach.reach(id, peer, request).await {
             Ok(reply) => reply,
             Err(error) => {

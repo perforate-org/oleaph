@@ -27,6 +27,7 @@ impl Nowhere {
             Look::Vertices(_) | Look::Tied(_) => Sight::Vertices(Vec::new()),
             Look::Count(_) => Sight::Count(0),
             Look::Value(_) => Sight::Value(None),
+            Look::Lifetime(_) => Sight::Lifetime(None),
             Look::Sweep(_) => Sight::Swept(Swept::new(Vec::new(), None)),
             Look::Start(_) => Sight::Start {
                 shard: Shard::whole(SpaceId::DEFAULT, ShardId::FIRST),

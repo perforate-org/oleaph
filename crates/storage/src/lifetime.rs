@@ -63,7 +63,7 @@ impl Lifetime {
     }
 
     /// Appends `0` for lasting, `1 | deadline u64` for until.
-    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+    pub fn encode(self, out: &mut Vec<u8>) {
         match self {
             Self::Lasting => out.push(LASTING),
             Self::Until(deadline) => {
@@ -74,7 +74,11 @@ impl Lifetime {
     }
 
     /// Reads what [`Lifetime::encode`] wrote.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    ///
+    /// # Errors
+    ///
+    /// When it is not that.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             LASTING => Ok(Self::Lasting),
             UNTIL => Ok(Self::Until(Deadline::decode(reader)?)),

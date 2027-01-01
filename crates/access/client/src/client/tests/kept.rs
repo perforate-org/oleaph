@@ -153,6 +153,39 @@ fn a_write_a_silent_node_may_have_applied_is_not_made_again() {
     assert_eq!(asked, [1, 2], "one is asked who leads, not to write");
 }
 
+/// A write that comes while a node is silent is not given to it, so that it
+/// need not end without anyone knowing whether it was applied.
+#[cfg(feature = "bft")]
+#[test]
+fn a_write_waits_for_the_next_leader_while_a_node_is_silent() {
+    let nodes = Nodes::new(
+        &[(1, Node::Leads), (2, Node::Leads), (3, Node::Leads)],
+        registry(&[Shard::first()]),
+    );
+    let client = client(nodes, &[1, 2, 3]);
+    let call = |call| client.call(ShardId::FIRST, call).now_or_never().flatten();
+    let write = || Call::Propose(Command::Kv(WriteBatch::new()));
+    let set = |id, now| drop(client.reach.behaviour.lock().insert(node(id), now));
+    assert!(call(Call::Begin).is_some(), "node 1 led");
+    set(1, Node::Hangs);
+    for id in [2, 3] {
+        set(id, Node::Follows(None));
+    }
+    assert_eq!(call(Call::Begin), None, "no other leads yet");
+    let before = client.reach.asked.lock().len();
+    assert_eq!(call(write()), None, "still none");
+    set(3, Node::Leads);
+    // As one was asked a moment ago.
+    *client.time.moved.lock() = 1_000;
+    assert!(call(write()).is_some(), "the next leader answers");
+    let asked = client.reach.asked.lock().split_off(before);
+    let writes = asked
+        .iter()
+        .filter(|(_, request)| request.is_once())
+        .map(|(id, _)| *id);
+    assert_eq!(writes.collect::<Vec<_>>(), [node(3)], "{asked:?}");
+}
+
 #[cfg(feature = "bft")]
 #[test]
 fn an_app_that_runs_on_a_silent_node_is_waited_for() {

@@ -1,8 +1,10 @@
+use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use oleaph_consensus::NodeId;
+use oleaph_feed::Recorder;
 use oleaph_shard::ShardState;
 use tempfile::TempDir;
 
@@ -52,7 +54,8 @@ fn holding(dir: &TempDir) -> Holding {
     let config = Config::new(NodeId::new(1), key(1), vouchers());
     let ledger = Ledger::new(ShardState::default());
     let archive = Archive::new(depot, None);
-    Holding::new(Runner::new(ledger, archive, Consents::default(), config))
+    let runner = Runner::new(ledger, archive, Consents::default(), config);
+    Holding::new(runner, Recorder::at(PathBuf::new()))
 }
 
 /// The height `height`, whose one command, `tag`, nobody can read.

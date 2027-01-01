@@ -11,7 +11,7 @@ use oleaph_graph::{
 use oleaph_shard::{Reading, Shard, Source};
 use oleaph_storage::group::{holds_partition, holds_partitions, roster};
 use oleaph_storage::{
-    Deadline, End, KeyRow, KeyValue, Keys, Limit, Order, Span, Unsettled, Version, Window,
+    Deadline, End, KeyRow, KeyValue, Keys, Lifetime, Limit, Order, Span, Unsettled, Version, Window,
 };
 
 use super::sweep::sweep;
@@ -194,6 +194,14 @@ impl<'s, M: Keys> Part<'s, M> {
         let view = self.state.as_of(self.moment)?;
         let value = view.get(key).map_err(Unread::Medium)?;
         Ok(value.map(Cow::into_owned))
+    }
+
+    /// How long what `key` held is there, unless it held nothing.
+    pub(super) fn lifetime(&self, key: &[u8]) -> Result<Option<Lifetime>, Unread<M::Error>> {
+        let view = self.state.as_of(self.moment)?;
+        let stored = view.stored(key).map_err(Unread::Medium)?;
+        let lifetime = stored.map(|(_, lifetime)| lifetime);
+        Ok(lifetime.filter(|lifetime| lifetime.lives_at(self.moment)))
     }
 
     /// The entries where `page` is, all of which the shard holds.

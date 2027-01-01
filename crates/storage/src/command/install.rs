@@ -23,6 +23,7 @@ use crate::span::Prefix;
 mod bucket;
 mod config;
 mod daemons;
+mod destinations;
 mod editions;
 mod grants;
 mod limits;
@@ -34,6 +35,7 @@ mod steer;
 pub use bucket::{BadBucketName, BucketName};
 pub use config::{BadConfig, Config};
 pub use daemons::{BadDaemonName, BadDaemons, DaemonName, Daemons};
+pub use destinations::{BadDestination, Destination, Destinations};
 pub use editions::{BadEdition, BadShown, Candidate, Debut, Edition, Editions, Role, Shown, Start};
 pub use grants::{BadGrant, Grant, Grants};
 pub(crate) use limits::Readings;
@@ -46,8 +48,7 @@ pub use parts::{
 };
 pub(crate) use settings::Settings;
 pub use settings::{
-    Allowance, BadBodies, BadDestination, BadHeap, BadSearchable, Bodies, Destination,
-    Destinations, Heap, Searchable,
+    Allowance, BadBodies, BadHeap, BadRecording, BadSearchable, Bodies, Heap, Recording, Searchable,
 };
 pub use steer::Steer;
 
@@ -299,6 +300,8 @@ pub enum Install {
     /// Whether the shard's replicas index its values for search from now
     /// on.
     Searchable(Searchable),
+    /// Whether the shard's replicas keep what each write changed from now on.
+    Recording(Recording),
     /// The keys outside its area the app may reach from now on, in place
     /// of those it was granted before.
     Grants {
@@ -557,6 +560,8 @@ const DAEMONS: u8 = 30;
 const READS: u8 = 31;
 /// The tag of [`Install::Pause`].
 const PAUSE: u8 = 32;
+/// The tag of [`Install::Recording`].
+const RECORDING: u8 = 33;
 
 /// Appends `tag | app`, which what is about one app begins with.
 fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
@@ -682,6 +687,7 @@ impl Install {
             | Self::Bodies(_)
             | Self::Destinations(_)
             | Self::Searchable(_)
+            | Self::Recording(_)
             | Self::Daemons(_)
             | Self::Grants { .. }
             | Self::Config { .. }
@@ -759,6 +765,7 @@ impl Install {
             Self::Searchable(searchable) => {
                 put_setting(out, SEARCHABLE, |out| searchable.encode(out));
             }
+            Self::Recording(recording) => put_setting(out, RECORDING, |out| recording.encode(out)),
             Self::Grants { app, grants } => {
                 put_app(out, GRANTS, app)?;
                 grants.encode(out)?;
@@ -859,6 +866,7 @@ impl Install {
             DESTINATIONS => Ok(Self::Destinations(Destinations::decode(reader)?)),
             DAEMONS => Ok(Self::Daemons(Daemons::decode(reader)?)),
             SEARCHABLE => Ok(Self::Searchable(Searchable::decode(reader)?)),
+            RECORDING => Ok(Self::Recording(Recording::decode(reader)?)),
             GRANTS => Ok(Self::Grants {
                 app: AppName::decode(reader)?,
                 grants: Grants::decode(reader)?,

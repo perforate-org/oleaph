@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 use oleaph_consensus::{
-    Duty, FastPath, Members, NodeId, Reads, Replicated, Route, Transaction, Watched,
+    Duty, FastPath, Members, NodeId, Reads, Recorded, Replicated, Route, Transaction, Watched,
 };
 use oleaph_shard::{Applied, Shard, ShardState};
 use oleaph_storage::{
@@ -93,6 +93,8 @@ impl Transaction for Writes<'_> {
 }
 
 impl FastPath for Alone {}
+
+impl Recorded for Alone {}
 
 impl Watched for Alone {}
 

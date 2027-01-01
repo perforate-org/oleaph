@@ -63,6 +63,16 @@ pub fn edge_record_key(from: NodeId, number: u64) -> Vec<u8> {
     key
 }
 
+/// The node that the edge leaves whose record lies under `key`, and what tells it
+/// from the others that do ([`edge_record_key`]); `None` when it is not one's.
+#[must_use]
+pub fn edge_recorded(key: &[u8]) -> Option<(NodeId, u64)> {
+    let (partition, rest) = key.strip_prefix(&MARK)?.split_first_chunk()?;
+    let (node, number) = rest.strip_prefix(&[EDGES])?.split_first_chunk()?;
+    let node = NodeId::new(u32::from_be_bytes(*partition), u32::from_be_bytes(*node));
+    Some((node, u64::from_be_bytes(number.try_into().ok()?)))
+}
+
 /// What the keys of the entries begin with that `index` has of the edges of
 /// `node`: beside the node, so that one shard holds them all.
 ///
@@ -403,6 +413,9 @@ mod tests {
     fn the_record_of_an_edge_lies_beside_the_node_it_leaves() {
         let node = NodeId::new(0x0102, 3);
         let key = edge_record_key(node, 0x0405);
+        assert_eq!(super::edge_recorded(&key), Some((node, 0x0405)));
+        assert_eq!(super::edge_recorded(&key[..key.len() - 1]), None);
+        assert_eq!(super::edge_recorded(&Beside::records().key(node)), None);
         assert_eq!(
             key,
             *b"\xFF\xFE\x00\x00\x01\x02E\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x04\x05"

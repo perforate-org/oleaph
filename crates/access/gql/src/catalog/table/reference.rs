@@ -10,7 +10,7 @@ use oleaph_data::PropertyId;
 use super::choice;
 use super::condition::Binds;
 use super::{Rows, Table, Tables};
-use crate::catalog::by::By;
+use crate::catalog::index::by::By;
 use crate::catalog::index::{Index, Indexes, Phase, Purpose};
 use crate::catalog::name::Name;
 
@@ -270,7 +270,7 @@ pub(in crate::catalog) fn left_by(
 
 #[cfg(test)]
 mod tests {
-    use crate::catalog::by::{By, Sorted};
+    use crate::catalog::index::by::{By, Sorted};
     use crate::catalog::index::{IndexId, Phase, Purpose, Sharing};
     use crate::catalog::table::alteration::tests::{begun, done};
     use crate::catalog::table::{Rows, Undeclared};

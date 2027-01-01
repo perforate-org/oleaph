@@ -5,17 +5,23 @@ use std::collections::BTreeMap;
 
 use oleaph_consensus::NodeId;
 
-use super::{Cluster, Crashes, Draws, Handovers, Memory, committed_at_1000, deliver, node};
-use crate::core::Witnessed;
-use crate::core::{Event, ReadError, Standing, Time};
+use super::{Cluster, Crashes, Draws, Handovers, Memory, committed_at_1000, deliver, losing, node};
+use crate::core::{Core, Event, ReadError, Standing, Time, Witnessed, Witnesses};
 use crate::log::Payload;
 use crate::log::{Fast, FastId, Testimony};
-use crate::members::superquorum;
-use crate::message::Message;
-use crate::position::{Index, Term};
+use crate::message::{Answer, Message, Voice};
+use crate::position::{Incarnation, Index, Term};
 
 fn write(seq: u64, key: &[u8]) -> Fast {
     Fast::new(FastId::new(9, seq), [key.to_vec()], vec![42])
+}
+
+/// What `core` answers of a write it recorded in `term`.
+fn recorded(core: &Core, term: Term) -> Witnessed {
+    Witnessed::Recorded {
+        term,
+        incarnation: core.hard().incarnation(),
+    }
 }
 
 /// The writes on the fast path in `id`'s log, in order.
@@ -74,7 +80,7 @@ fn a_write_a_superquorum_recorded_survives_its_leader() {
     cluster.carry(node(1), step);
     for id in [2, 3] {
         let core = &mut cluster.replicas.get_mut(&node(id)).unwrap().core;
-        assert_eq!(core.witness(write(1, b"k")), Witnessed::Recorded(term));
+        assert_eq!(core.witness(write(1, b"k")), recorded(core, term));
     }
     // Three of three recorded it in n1's term: it is done, though no
     // follower's log holds it.
@@ -95,7 +101,7 @@ fn a_write_a_superquorum_recorded_survives_its_leader() {
     assert_eq!(cluster.replicas[&node(3)].core.commit(), leader.commit());
     let core = &mut cluster.replicas.get_mut(&node(3)).unwrap().core;
     let now = core.term();
-    assert_eq!(core.witness(write(2, b"k")), Witnessed::Recorded(now));
+    assert_eq!(core.witness(write(2, b"k")), recorded(core, now));
 }
 
 #[test]
@@ -135,7 +141,7 @@ fn a_record_of_a_write_never_done_goes_once_a_new_leaders_blank_commits() {
     assert!(swept.testimony().is_empty(), "the record went");
     assert!(!swept.drops(FastId::new(9, 1)), "not dropped: swept");
     let now = swept.term();
-    assert_eq!(swept.witness(write(2, b"k")), Witnessed::Recorded(now));
+    assert_eq!(swept.witness(write(2, b"k")), recorded(swept, now));
 }
 
 /// Ticks every replica every heartbeat from `from` to `to`, delivering
@@ -187,7 +193,7 @@ fn the_leader_drops_a_write_a_witness_held_for_long_that_it_never_heard_of() {
     let term = witness.term();
     assert_eq!(
         witness.witness(write(2, b"k")),
-        Witnessed::Recorded(term),
+        recorded(witness, term),
         "the key is free"
     );
 }
@@ -284,7 +290,7 @@ fn a_record_made_after_the_vote_is_in_the_new_term() {
     assert!(after > before);
     // n1's write, recorded late by a voter of n2's term, does not count
     // for n1's term.
-    assert_eq!(core.witness(write(1, b"k")), Witnessed::Recorded(after));
+    assert_eq!(core.witness(write(1, b"k")), recorded(core, after));
 }
 
 #[test]
@@ -293,7 +299,7 @@ fn the_leader_and_learners_witness_nothing() {
     let core = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
     assert_eq!(core.standing(), Standing::Leader);
     assert_eq!(core.witness(write(1, b"k")), Witnessed::Leads);
-    let mut stranger = crate::core::Core::new(super::config(4, 4));
+    let mut stranger = Core::new(super::config(4, 4));
     assert_eq!(stranger.witness(write(1, b"k")), Witnessed::Outside);
 }
 
@@ -310,32 +316,38 @@ fn a_witness_turns_down_a_clash_until_the_first_write_commits() {
     cluster.carry(node(1), step);
     let core = &mut cluster.replicas.get_mut(&node(2)).unwrap().core;
     let term = core.term();
-    assert_eq!(core.witness(write(1, b"k")), Witnessed::Recorded(term));
+    assert_eq!(core.witness(write(1, b"k")), recorded(core, term));
     assert_eq!(
         core.witness(write(2, b"k")),
         Witnessed::Clashes(FastId::new(9, 1))
     );
     replicate(&mut cluster, 1, Time::from_millis(1000));
     let witness = &mut cluster.replicas.get_mut(&node(2)).unwrap().core;
-    assert_eq!(witness.witness(write(2, b"k")), Witnessed::Recorded(term));
+    assert_eq!(witness.witness(write(2, b"k")), recorded(witness, term));
     assert_eq!(term, Term::new(1));
 }
 
 /// The writers of random runs: each write goes to the leader and to every
 /// other replica as a witness, which hears it at some step, or never; it
-/// is done once the leader appended it and a superquorum recorded it in
-/// that leader's term, or once it committed.
+/// is done once the leader answered, as its disk holds it, and enough of the
+/// witnesses that the leader names recorded it in that leader's term, or
+/// once it committed.
 #[derive(Default)]
 struct Writers {
     sent: u64,
-    /// The term of the leader that appended each write.
-    appended: BTreeMap<FastId, Term>,
-    /// The terms each write was recorded in, by replica.
-    recorded: BTreeMap<FastId, BTreeMap<NodeId, Term>>,
+    /// The writes that no leader answered yet: who appended each, where,
+    /// and in which term.
+    appended: BTreeMap<FastId, (NodeId, Index, Term)>,
+    /// What the leader answered: its term, and whose records count.
+    answered: BTreeMap<FastId, (Term, Witnesses)>,
+    /// The terms each write was recorded in, by replica and incarnation.
+    recorded: BTreeMap<FastId, BTreeMap<(NodeId, Incarnation), Term>>,
     /// Writes on their way to witnesses.
     asks: Vec<(NodeId, Fast)>,
     /// The writes done, in the order they were done.
     done: Vec<FastId>,
+    /// How many of them were done before they committed.
+    early: usize,
     /// How many writes were done when each was sent.
     after: BTreeMap<FastId, usize>,
 }
@@ -361,17 +373,32 @@ impl Writers {
             [Testimony::new(fast.clone(), proposed.term())],
             "the leader's record goes with the entry"
         );
-        let _first = self.appended.insert(id, proposed.term());
-        let _own = self
-            .recorded
-            .entry(id)
-            .or_default()
-            .insert(leader, proposed.term());
+        let at = core.last().index();
+        let _first = self.appended.insert(id, (leader, at, proposed.term()));
         cluster.carry(leader, step);
         for other in cluster.replicas.keys().filter(|other| **other != leader) {
             self.asks.push((*other, fast.clone()));
         }
-        self.tally(cluster, id);
+    }
+
+    /// Each leader answers the writers of what its disk holds, if it still
+    /// leads and can tell whose records count.
+    fn answer(&mut self, cluster: &Cluster) {
+        let answers: Vec<(FastId, Term, Witnesses)> = self
+            .appended
+            .iter()
+            .filter_map(|(id, (leader, at, term))| {
+                let core = &cluster.replicas[leader].core;
+                let held = core.term() == *term && core.durable() >= *at;
+                let witnesses = core.witnesses().filter(|_| held)?;
+                Some((*id, *term, witnesses))
+            })
+            .collect();
+        for (id, term, witnesses) in answers {
+            let _gone = self.appended.remove(&id);
+            let _first = self.answered.insert(id, (term, witnesses));
+            self.tally(id);
+        }
     }
 
     /// A witness hears one write on its way, which may be lost.
@@ -385,26 +412,28 @@ impl Writers {
         }
         let id = fast.id();
         let replica = cluster.replicas.get_mut(&to).unwrap();
-        if let Witnessed::Recorded(term) = replica.core.witness(fast.clone()) {
+        if let Witnessed::Recorded { term, incarnation } = replica.core.witness(fast.clone()) {
             replica.testimony.push(Testimony::new(fast, term));
-            let _earlier = self.recorded.entry(id).or_default().insert(to, term);
-            self.tally(cluster, id);
+            let records = self.recorded.entry(id).or_default();
+            let _earlier = records.insert((to, incarnation), term);
+            self.tally(id);
         }
     }
 
-    fn tally(&mut self, cluster: &Cluster, id: FastId) {
-        let Some(appended) = self.appended.get(&id) else {
+    fn tally(&mut self, id: FastId) {
+        let Some((term, witnesses)) = self.answered.get(&id) else {
             return;
         };
-        let voters = cluster.committed_voters();
         let records = self.recorded.get(&id).map_or(0, |records| {
-            records
+            witnesses
+                .voters()
                 .iter()
-                .filter(|(by, term)| voters.contains(by) && *term == appended)
+                .filter(|(by, incarnation)| records.get(&(**by, **incarnation)) == Some(term))
                 .count()
         });
-        if records >= superquorum(voters.len()) && !self.done.contains(&id) {
+        if records >= witnesses.needed() && !self.done.contains(&id) {
             self.done.push(id);
+            self.early = self.early.saturating_add(1);
         }
     }
 
@@ -505,19 +534,54 @@ fn run_fast_handing(voters: u64, seed: u64, (crashes, handovers): (Crashes, Hand
     let mut cluster = Cluster::new(voters, seed);
     cluster.handovers = handovers;
     cluster.memory = Memory::of(seed);
+    let draws = Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let _done = run_writers((cluster, draws), crashes, |_, _| {});
+}
+
+/// Runs writers in `cluster`, with `mishap` after each step. How many writes
+/// were done before they committed.
+fn run_writers(
+    (mut cluster, mut draws): (Cluster, Draws),
+    crashes: Crashes,
+    mut mishap: impl FnMut(&mut Cluster, &mut Draws),
+) -> usize {
     let mut writers = Writers::default();
-    let mut draws = Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     for _ in 0..3000 {
         match draws.below(10) {
             0 => writers.send(&mut cluster, &mut draws),
             1 | 2 => writers.ask(&mut cluster, &mut draws),
             _ => cluster.step(&mut draws, crashes),
         }
+        mishap(&mut cluster, &mut draws);
+        writers.answer(&cluster);
         writers.check(&cluster);
     }
     cluster.settle();
     writers.check(&cluster);
     writers.check_order(&cluster);
+    writers.early
+}
+
+//= docs/cluster.md#when-a-disk-loses-data
+//# no write that `sync` or `fast` answered is lost as long as the disks of a
+//# majority hold what they held.
+#[test]
+fn random_runs_with_fast_writes_in_which_disks_lose_what_they_held_keep_what_is_done() {
+    let (mut early, mut times) = (0_usize, 0_usize);
+    for seed in 0..60 {
+        for voters in [3, 4, 5] {
+            let done = run_writers(
+                losing::begun(voters, seed),
+                Crashes::Some,
+                |cluster, draws| {
+                    times = times.saturating_add(losing::mishap(cluster, draws));
+                },
+            );
+            early = early.saturating_add(done);
+        }
+    }
+    assert!(times > 200, "only {times} disks lost something");
+    assert!(early > 100, "only {early} writes were done early");
 }
 
 #[test]
@@ -550,10 +614,10 @@ fn a_witness_tells_its_records_and_takes_them_back_as_it_starts() {
     let mut cluster = committed_at_1000();
     let core = &mut cluster.replicas.get_mut(&node(2)).unwrap().core;
     let term = core.term();
-    assert_eq!(core.witness(write(1, b"k")), Witnessed::Recorded(term));
+    assert_eq!(core.witness(write(1, b"k")), recorded(core, term));
     let testimony = core.testimony();
     assert_eq!(testimony, [Testimony::new(write(1, b"k"), term)]);
-    let mut restarted = crate::core::Core::new(super::config(2, 2));
+    let mut restarted = Core::new(super::config(2, 2));
     restarted.remember(testimony);
     assert_eq!(
         restarted.testimony(),
@@ -574,4 +638,156 @@ fn a_witness_forgets_the_records_its_machine_holds() {
         core.testimony(),
         [Testimony::new(write(2, &[b'k', 2]), term)]
     );
+}
+
+/// What a replica in `incarnation` tells `leader` that holds all of its log.
+fn holds(leader: &Core, incarnation: u64) -> Message {
+    Message::Ack {
+        term: leader.term(),
+        answer: Answer::Holds(leader.last().index()),
+        stamp: None,
+        incarnation: Incarnation::new(incarnation),
+        voice: Voice::Counts,
+    }
+}
+
+/// Has `from` tell `cluster`'s n1, in `incarnation`, that it holds all of
+/// n1's log.
+fn acknowledge(cluster: &mut Cluster, from: u64, incarnation: u64) {
+    let message = holds(&cluster.replicas[&node(1)].core, incarnation);
+    let from = node(from);
+    cluster.handle(node(1), Event::Received { from, message });
+}
+
+#[test]
+fn a_leader_names_no_witness_that_lacks_all_of_its_log() {
+    let mut cluster = committed_at_1000();
+    let message = Message::Ack {
+        term: cluster.replicas[&node(1)].core.term(),
+        answer: Answer::Lacks(Index::ZERO),
+        stamp: None,
+        incarnation: Incarnation::new(2),
+        voice: Voice::Counts,
+    };
+    let from = node(3);
+    cluster.handle(node(1), Event::Received { from, message });
+    assert_eq!(named(&cluster), None, "n2 alone is too few");
+    acknowledge(&mut cluster, 3, 2);
+    assert_eq!(named(&cluster), Some(vec![(node(2), 0), (node(3), 2)]));
+}
+
+#[test]
+fn a_leader_names_no_learner_as_a_witness() {
+    let mut cluster = committed_at_1000();
+    begin_change(&mut cluster, &[1, 2], &[3]);
+    for _ in 0..4 {
+        deliver(&mut cluster);
+        for id in 1..=3 {
+            cluster.sync(node(id));
+        }
+    }
+    acknowledge(&mut cluster, 3, 0);
+    let core = &cluster.replicas[&node(1)].core;
+    assert!(core.matched()[&node(3)] > Index::ZERO, "n3 holds the log");
+    let witnesses = core.witnesses().unwrap();
+    assert_eq!(witnesses.voters().keys().collect::<Vec<_>>(), [&node(2)]);
+    assert_eq!(witnesses.needed(), 1);
+}
+
+/// Has n1 append a change of the members to `voters` and `learners`.
+fn begin_change(cluster: &mut Cluster, voters: &[u64], learners: &[u64]) {
+    let [voters, learners] = [voters, learners].map(|ids| ids.iter().copied().map(node).collect());
+    let core = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
+    let (_, step) = core.change(voters, learners).unwrap();
+    cluster.carry(node(1), step);
+}
+
+/// Has n1 change the voters to `voters`, which it and n2 commit. What n1 and
+/// n3 send each other is lost.
+fn change(cluster: &mut Cluster, voters: &[u64]) {
+    begin_change(cluster, voters, &[]);
+    for _ in 0..4 {
+        cluster
+            .flight
+            .retain(|(from, to, _)| ![*from, *to].contains(&node(3)));
+        deliver(cluster);
+        for id in [1, 2] {
+            cluster.sync(node(id));
+        }
+        let settled = cluster.replicas.get_mut(&node(1)).unwrap().core.settle();
+        cluster.carry(node(1), settled);
+    }
+}
+
+/// Whose records n1 says count.
+fn named(cluster: &Cluster) -> Option<Vec<(NodeId, u64)>> {
+    let witnesses = cluster.replicas[&node(1)].core.witnesses()?;
+    assert_eq!(witnesses.needed(), 2, "of three voters");
+    let voters = witnesses.voters().iter();
+    Some(voters.map(|(id, heard)| (*id, heard.get())).collect())
+}
+
+#[test]
+fn a_leader_names_each_witness_in_the_incarnation_it_heard_from() {
+    let mut cluster = committed_at_1000();
+    assert_eq!(named(&cluster), Some(vec![(node(2), 0), (node(3), 0)]));
+    assert_eq!(cluster.replicas[&node(2)].core.witnesses(), None, "no lead");
+    acknowledge(&mut cluster, 3, 2);
+    assert_eq!(
+        named(&cluster),
+        Some(vec![(node(2), 0), (node(3), 2)]),
+        "n3 lost its disk and came back"
+    );
+    acknowledge(&mut cluster, 3, 1);
+    assert_eq!(
+        named(&cluster),
+        Some(vec![(node(2), 0), (node(3), 2)]),
+        "what n3 told before comes too late"
+    );
+}
+
+#[test]
+fn a_leader_names_no_witnesses_while_its_members_change_or_before_an_entry_of_its_own_commits() {
+    let mut cluster = committed_at_1000();
+    begin_change(&mut cluster, &[1, 2], &[]);
+    assert_eq!(
+        cluster.replicas[&node(1)].core.witnesses(),
+        None,
+        "changing"
+    );
+    n2_takes_over(&mut cluster);
+    assert_eq!(cluster.replicas[&node(2)].core.witnesses(), None, "too new");
+}
+
+#[test]
+fn a_witness_that_joins_again_does_not_count_in_an_earlier_incarnation() {
+    let mut cluster = committed_at_1000();
+    acknowledge(&mut cluster, 3, 5);
+    change(&mut cluster, &[1, 2]);
+    change(&mut cluster, &[1, 2, 3]);
+    acknowledge(&mut cluster, 3, 4);
+    assert_eq!(
+        named(&cluster),
+        None,
+        "a late answer, from before n3 lost its disk"
+    );
+    acknowledge(&mut cluster, 3, 5);
+    assert_eq!(named(&cluster), Some(vec![(node(2), 0), (node(3), 5)]));
+}
+
+#[test]
+fn a_leader_names_no_witnesses_until_it_leaves_the_old_voters_behind() {
+    let mut cluster = committed_at_1000();
+    begin_change(&mut cluster, &[1, 2], &[]);
+    deliver(&mut cluster);
+    for id in [1, 2] {
+        cluster.sync(node(id));
+    }
+    cluster.flight.clear();
+    let core = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
+    let joint = core.last().index();
+    let (from, message) = (node(2), holds(core, 0));
+    let _step = core.handle(Event::Received { from, message });
+    assert_eq!(core.commit(), joint, "the old voters and the new hold it");
+    assert_eq!(core.witnesses(), None, "yet to leave the old behind");
 }

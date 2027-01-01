@@ -27,6 +27,9 @@ source = "docs/browser.md"
 source = "docs/cluster.md"
 
 [[specification]]
+source = "docs/changes.md"
+
+[[specification]]
 source = "docs/copies.md"
 
 [[specification]]
@@ -70,11 +73,22 @@ pattern = "crates/**/*.rs"
 type = "test"
 
 [[source]]
+pattern = "crates/procedures/go/*_test.go"
+type = "test"
+# As gofmt leaves them.
+comment-style = { meta = "// =", content = "// #" }
+
+[[source]]
 pattern = "specs/*/*.qnt"
 type = "test"
 
 [[source]]
 pattern = "lean/Dag/*.lean"
+type = "test"
+comment-style = { meta = "--=", content = "--#" }
+
+[[source]]
+pattern = "lean/Raft/*.lean"
 type = "test"
 comment-style = { meta = "--=", content = "--#" }
 

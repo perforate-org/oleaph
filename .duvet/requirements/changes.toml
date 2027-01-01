@@ -1,0 +1,34 @@
+# What docs/changes.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/changes.md#what-it-promises"
+quote = "**Nothing is missed**, though shards split, move or change their leaders."
+
+[[spec]]
+target = "docs/changes.md#what-it-promises"
+quote = "**The lines are in the order of their moments, and a transaction is on one line**, whichever shards it wrote to."
+
+[[spec]]
+target = "docs/changes.md#what-it-promises"
+quote = "**The first copy fits what follows.** It is read in parts while others go on writing."
+
+[[spec]]
+target = "docs/changes.md#what-it-promises"
+quote = "The first line without it says that you have all that the space held at that moment."
+
+[[spec]]
+target = "docs/changes.md#go-on-after-a-stop"
+quote = "start again with `--from` and that moment"
+
+[[spec]]
+target = "docs/changes.md#go-on-after-a-stop"
+quote = "If you were away for longer than that, `oleaph changes` says so and stops."
+
+[[spec]]
+target = "docs/changes.md#what-it-costs"
+quote = "A space keeps nothing until you say `changes <name> kept`"
+
+[[spec]]
+target = "docs/changes.md#what-it-promises"
+quote = "One that lies can neither make a change up nor hide one."

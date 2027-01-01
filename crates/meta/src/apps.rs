@@ -12,6 +12,7 @@
 //! outcalls/<id u32 BE>    where its apps may call out to, as text
 //! searchable/<id u32 BE>  1 when its replicas index values' text, 2
 //!                         when they also judge searches unless asked
+//! recording/<id u32 BE>     `kept` when its replicas keep what writes changed
 //! grants/<id u32 BE><name> the keys outside its area the app may
 //!                         reach, and the graph, as text, such as
 //!                         `read:users/ write:orders/ read-graph`
@@ -35,7 +36,8 @@
 //! without a `fuel` record gives each call [`Fuel::DEFAULT`], one
 //! without a `readfuel` record each that only reads [`ReadFuel::DEFAULT`], one
 //! without an `outcalls` record lets its apps call nowhere, and one
-//! without a `searchable` record is not indexed for search, and an app
+//! without a `searchable` record is not indexed for search, one without a
+//! `recording` record keeps no changes, and an app
 //! without a `grants` record reaches nothing outside its area, one
 //! without a `limits` record may spend without limit. Each node
 //! has the shards it leads install what their space's records say,
@@ -55,8 +57,8 @@ use oleaph_data::Format;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
     Allowance, AppName, Bodies, Config, Curb, Debut, Destinations, Digest, Edition, Editions, Fuel,
-    Grants, Heap, Install, KvStateOn, Lacked, Limits, Manifest, Medium, Pauses, ReadFuel, Revision,
-    Searchable, Sizes, Spent, Start, Unadmitted, Writers,
+    Grants, Heap, Install, KvStateOn, Lacked, Limits, Manifest, Medium, Pauses, ReadFuel,
+    Recording, Revision, Searchable, Sizes, Spent, Start, Unadmitted, Writers,
 };
 
 use self::data::stand_ins::{Leaving, STANDS, STANDS_END};
@@ -118,6 +120,10 @@ const OUTCALLS_END: &[u8] = b"outcalls0";
 const SEARCHABLE: &[u8] = b"searchable/";
 /// The first key after every space's searchable record's.
 const SEARCHABLE_END: &[u8] = b"searchable0";
+/// The prefix of every space's recording record's key.
+const RECORDING: &[u8] = b"recording/";
+/// The first key after every space's recording record's.
+const RECORDING_END: &[u8] = b"recording0";
 /// The prefix of every app's grants' key.
 const GRANTS: &[u8] = b"grants/";
 /// The first key after every app's grants'.
@@ -150,6 +156,7 @@ pub(crate) struct Apps {
     bodies: BTreeMap<SpaceId, Bodies>,
     destinations: BTreeMap<SpaceId, Destinations>,
     searchable: BTreeMap<SpaceId, Searchable>,
+    recording: BTreeMap<SpaceId, Recording>,
     grants: BTreeMap<SpaceId, BTreeMap<AppName, Grants>>,
     /// What each app spent on all the space's shards together.
     spent: BTreeMap<SpaceId, BTreeMap<AppName, Spent>>,
@@ -233,6 +240,12 @@ impl Apps {
     #[must_use]
     pub(crate) fn searchable(&self, space: SpaceId) -> Searchable {
         self.searchable.get(&space).copied().unwrap_or_default()
+    }
+
+    /// Whether the replicas of `space` keep what each write changed.
+    #[must_use]
+    pub(crate) fn recording(&self, space: SpaceId) -> Recording {
+        self.recording.get(&space).copied().unwrap_or_default()
     }
 
     /// What each app of `space` granted any keys outside its area
@@ -370,6 +383,7 @@ impl Apps {
                 .searchable
                 .insert(installs(id_of(&key, SEARCHABLE)?)?, searchable_of(*record)?);
         }
+        apps.recording = spelled_of(kv, (RECORDING, RECORDING_END), &installs)?;
         apps.grants = named_of(kv, (GRANTS, GRANTS_END), &installs, granted)?;
         for entry in kv.range(Bound::Included(SPENT), Bound::Excluded(SPENT_END)) {
             let (key, value) = entry.map_err(Unread::Medium)?;
@@ -467,6 +481,11 @@ impl Apps {
             out.extend_from_slice(&id.get().to_le_bytes());
             out.push(record_of(*searchable));
         }
+        put_count(out, self.recording.len())?;
+        for (id, recording) in &self.recording {
+            out.extend_from_slice(&id.get().to_le_bytes());
+            put_bytes(out, recording.to_string().as_bytes())?;
+        }
         put_named(out, &self.grants, spelt)?;
         put_count(out, self.spent.len())?;
         for (id, apps) in &self.spent {
@@ -547,6 +566,7 @@ impl Apps {
                 Ok(named)
             })?,
             searchable: by_space(reader, &installs, |reader| searchable_of(reader.read()?))?,
+            recording: by_space(reader, &installs, |reader| spelled(reader.bytes()?))?,
             grants: by_space(reader, &installs, |reader| {
                 filled(decode_named(reader, granted)?)
             })?,
@@ -1138,6 +1158,13 @@ pub(crate) fn record(
                 txn.put(searchable_key(space), [record_of(*searchable)]);
             }
         }
+        Install::Recording(recording) => {
+            if *recording == Recording::Nothing {
+                txn.delete(recording_key(space));
+            } else {
+                txn.put(recording_key(space), recording.to_string().into_bytes());
+            }
+        }
         Install::Grants { app, grants } => {
             if *grants == Grants::NONE {
                 txn.delete(grants_key(space, app));
@@ -1389,6 +1416,11 @@ const fn record_of(searchable: Searchable) -> u8 {
 /// The key of whether the space `space` is indexed for search.
 fn searchable_key(space: SpaceId) -> Vec<u8> {
     [SEARCHABLE, &space.get().to_be_bytes()].concat()
+}
+
+/// The key of whether the space `space` keeps what writes changed.
+fn recording_key(space: SpaceId) -> Vec<u8> {
+    [RECORDING, &space.get().to_be_bytes()].concat()
 }
 
 /// The destinations a record spells: some place, since a space that

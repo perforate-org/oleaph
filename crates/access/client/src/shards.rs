@@ -555,6 +555,7 @@ impl Error {
             | Reply::Graph(_)
             | Reply::AsOf(_)
             | Reply::Moved(_)
+            | Reply::History(_)
             | Reply::Beside(..)
             | Reply::Fate(_)
             | Reply::Locked(_)

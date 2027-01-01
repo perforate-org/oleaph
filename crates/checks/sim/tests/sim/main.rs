@@ -3,13 +3,12 @@
 //! ten times as long to build. They share no state, as nextest runs each
 //! test in a process of its own.
 
+mod answering;
 mod assembly;
 mod byzantine;
 mod direct;
-mod fast;
 mod isolation;
 mod layout;
-mod leases;
 mod live;
 mod locks;
 mod simulation;
