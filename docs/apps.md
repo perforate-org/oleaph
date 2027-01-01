@@ -1195,6 +1195,8 @@ twice. A payment that must never be lost track of belongs in
 - All runs of a call share the [fuel](#limits) of one.
 - The app's clock goes on to when each answer came.
 - A request that the app does not wait for is not sent.
+- `net/http` goes where a redirect sends it. `fetch` in JavaScript does not: the app gets the `302`
+  and can send a request to its `location` itself.
 
 ### Take the answer in another call
 

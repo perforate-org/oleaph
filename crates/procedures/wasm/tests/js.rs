@@ -1276,15 +1276,22 @@ fn an_app_calls_other_servers_with_fetch() {
     let one = (Method::Get, "/one?at=http://s");
     let came = fetched((&mut state, 2), one, echoed);
     assert_eq!(came.said(), (200, "200 /hello?b=2&a=%2F1 250".to_owned()));
+    let there = |_: &Request| {
+        let there = vec![("location".into(), b"http://s/there".to_vec())];
+        Ok(Response::new(302, there, Vec::new()))
+    };
+    let moved = fetched((&mut state, 3), one, there);
+    assert_eq!((moved.counts(), moved.said().0), (vec![1], 200));
+    assert!(moved.said().1.starts_with("302 "), "{}", moved.said().1);
     let all = (Method::Get, "/all?at=http://s");
-    let many = fetched((&mut state, 3), all, echoed);
+    let many = fetched((&mut state, 4), all, echoed);
     let said = r#"["/n/0","/n/1","/n/2","/n/3","/n/4"]"#;
     assert_eq!(
         (many.counts(), many.said()),
         (vec![5], (200, said.to_owned()))
     );
     let refused = (Method::Get, "/refused?at=http://s");
-    let failed = fetched((&mut state, 4), refused, |_| Err(Unanswered::Forbidden));
+    let failed = fetched((&mut state, 5), refused, |_| Err(Unanswered::Forbidden));
     assert!(
         failed.said().1.starts_with("TypeError"),
         "{}",
@@ -1292,7 +1299,7 @@ fn an_app_calls_other_servers_with_fetch() {
     );
     let incoming = Incoming::new(Method::Get, one.1, Vec::new(), Vec::new());
     let unsent = Call::web(js(), &incoming).unwrap();
-    let reply = called(&mut state, (5, 1_000), unsent);
+    let reply = called(&mut state, (6, 1_000), unsent);
     assert_eq!(reply, Interpreted::Failed(UNSENT.to_vec()));
 }
 
