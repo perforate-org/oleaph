@@ -11,7 +11,6 @@ const ENGLISH = {
   sameAccount: "Continue as the same account",
   otherAccount: "Start a new account",
   sameService: "The same service as",
-  usedAt: "Used at",
   cancel: "Cancel",
   askedByNobody: "Open this window from the page you want to sign in to.",
   unknownPlace: "This page cannot be signed in to.",
@@ -21,7 +20,6 @@ const ENGLISH = {
   thisOne: "This one",
   since: "Since",
   lastUsed: "Last used",
-  signedInAt: "Signed in to",
   signOut: "Sign out",
   signOutEverywhere: "Sign out everywhere",
   remove: "Remove",
@@ -36,6 +34,7 @@ const ENGLISH = {
   kept: "I wrote it down",
   openThere: "Open this link on the other device within 10 minutes.",
   copy: "Copy",
+  done: "Done",
   joinHere: "Add this device to your account",
   join: "Add",
   keepWhich: "Choose what stays. Everything else is removed, and signed out.",
@@ -63,7 +62,6 @@ const JAPANESE: Words = {
   sameAccount: "同じアカウントで続ける",
   otherAccount: "別のアカウントで始める",
   sameService: "次と同じサービス",
-  usedAt: "使っている所",
   cancel: "やめる",
   askedByNobody: "ログインしたいページから開いてください。",
   unknownPlace: "このページにはログインできません。",
@@ -73,7 +71,6 @@ const JAPANESE: Words = {
   thisOne: "今使っている方法",
   since: "登録",
   lastUsed: "最後の利用",
-  signedInAt: "ログイン中",
   signOut: "ログアウト",
   signOutEverywhere: "すべてログアウト",
   remove: "削除",
@@ -88,6 +85,7 @@ const JAPANESE: Words = {
   kept: "書き留めた",
   openThere: "10 分以内に、ほかの端末でこのリンクを開いてください。",
   copy: "コピー",
+  done: "完了",
   joinHere: "この端末をアカウントに追加",
   join: "追加",
   keepWhich: "残すものを選んでください。ほかは削除し、ログアウトします。",
@@ -111,3 +109,8 @@ export function wordsIn(languages: readonly string[]): Words {
 }
 
 export const words = wordsIn(globalThis.navigator?.languages ?? []);
+
+/** `time`, as people write it. */
+export function day(time: number): string {
+  return new Date(time).toLocaleString(words.tongue, { dateStyle: "medium", timeStyle: "short" });
+}

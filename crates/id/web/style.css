@@ -61,8 +61,7 @@ p {
   overflow-wrap: anywhere;
 }
 
-p.quiet,
-span.quiet {
+p.quiet {
   font-size: 13px;
   color: var(--faint);
   overflow-wrap: anywhere;
@@ -141,20 +140,27 @@ label.way {
 header,
 li {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 8px;
+  gap: 8px;
   align-items: center;
+}
+
+li > div,
+header > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 header button,
 li button {
+  flex: none;
   width: auto;
-  margin-left: auto;
+  margin: 0 -8px 0 auto;
   padding: 4px 8px;
   font-size: 14px;
 }
 
 .mark {
+  flex: none;
   padding: 2px 8px;
   border-radius: 999px;
   background: var(--wash);
@@ -164,8 +170,16 @@ li button {
 ul {
   margin: 0;
   padding: 0;
-  border-top: 1px solid var(--line);
   list-style: none;
+}
+
+li {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+li:last-child {
+  padding-bottom: 0;
 }
 
 .code {
@@ -174,6 +188,7 @@ ul {
   background: var(--wash);
   font: 18px/1.8 ui-monospace, monospace;
   text-align: center;
+  text-wrap: balance;
 }
 
 .picture {

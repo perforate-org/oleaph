@@ -1,7 +1,9 @@
 /** A real node with an app that says who calls it, for the tests of what a page does. */
 
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
+import { get, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -51,12 +53,25 @@ export class Node implements AsyncDisposable {
   async install(space: string, name: string, wasm: string): Promise<void> {
     await this.say(`install ${space} ${name} ${wasm}`, `ok: ${space}'s shards install it`);
     const end = Date.now() + 10_000;
-    while (!(await fetch(`${this.origin}/${space}/${name}/`)).ok) {
+    while (!(await this.#answers(new URL(`/${space}/${name}/`, this.origin)))) {
       if (Date.now() > end) {
         throw new Error("the app does not answer");
       }
       await setTimeout(20);
     }
+  }
+
+  /** Whether the app at `url` answers, or the one at the origin that it is sent to. */
+  async #answers(url: URL): Promise<boolean> {
+    const { hostname, port } = new URL(this.origin);
+    // Only browsers find the names below `localhost`.
+    const asked = get({ hostname, port, path: url.pathname, headers: { host: url.host } });
+    const [answer] = (await once(asked, "response")) as [IncomingMessage];
+    answer.resume();
+    const { statusCode = 500, headers } = answer;
+    return headers.location === undefined
+      ? statusCode < 300
+      : this.#answers(new URL(headers.location, url));
   }
 
   /** Says `line` to its console, which answers with what starts with `expected`. */

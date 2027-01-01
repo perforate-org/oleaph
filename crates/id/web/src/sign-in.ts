@@ -7,7 +7,7 @@
 import { NewPasskey, Owner, type Person } from "./account.ts";
 import { button, element, guardClicks, show } from "./page.ts";
 import { type Place, placeAt, shareCookies } from "./place.ts";
-import { words } from "./words.ts";
+import { day, words } from "./words.ts";
 
 /** Who asks. */
 interface Asker {
@@ -151,6 +151,7 @@ function choose(asker: Asker, owner: Owner, persons: readonly Person[]): void {
       "section",
       "choice",
       element("p", "quiet", person.domains.join(", ")),
+      element("p", "quiet", `${words.lastUsed} ${day(person.used)}`),
       going("first", text, person.number),
     );
   show(

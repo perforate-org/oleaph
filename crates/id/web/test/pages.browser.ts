@@ -76,6 +76,7 @@ class Device {
 
   static async new(): Promise<Device> {
     const context = await browser.newContext({ locale: "en-US" });
+    context.setDefaultTimeout(8_000);
     await context.addInitScript(`${script}\nglobalThis.oleaph = oleaph;`);
     return new Device(context);
   }
@@ -138,7 +139,10 @@ class Device {
     }, originOf("id", "default"));
     await page.click("#sign-in");
     const window = await this.equip(await opening);
-    await act(window);
+    await act(window).catch(async (error: unknown) => {
+      const shown = await window.innerText("body").catch(() => "nothing");
+      throw new Error(`the window shows: ${shown}`, { cause: error });
+    });
     const failed = await page.evaluate(async () => {
       const ended: unknown = await (globalThis as unknown as { signing: unknown }).signing;
       return typeof ended === "string" ? ended : undefined;
@@ -247,7 +251,7 @@ test("another device joins an account, and a recovery code brings it back", asyn
   await press(late, "Add");
   await late.getByText("This link is no longer valid.").waitFor();
 
-  await press(account, "Continue");
+  await press(account, "Done");
   await press(account, "Create a recovery code");
   await picture(account, "code");
   const code = await account.locator("output").innerText();

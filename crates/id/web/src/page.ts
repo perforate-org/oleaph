@@ -21,7 +21,7 @@ export type Look = "first" | "second" | "quiet" | "danger";
 
 /**
  * A button that says `text` and does `act`. While it does, no button of the page
- * can be pressed; why it failed is said below it.
+ * can be pressed; why it failed is said below.
  */
 export function button(look: Look, text: string, act: () => Promise<void>): HTMLButtonElement {
   const made = element("button", look, text);
@@ -51,7 +51,12 @@ async function pressed(button: HTMLButtonElement, act: () => Promise<void>): Pro
     if (why !== undefined) {
       const said = element("p", "wrong", why);
       said.role = "alert";
-      button.after(said);
+      // What it did may have shown something else before it failed.
+      if (button.isConnected) {
+        button.after(said);
+      } else {
+        document.querySelector("main")?.append(said);
+      }
     }
   } finally {
     buttons.forEach((each) => (each.disabled = false));

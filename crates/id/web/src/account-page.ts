@@ -8,7 +8,7 @@ import { encode } from "uqr";
 import { type Account, NewPasskey, Owner, type SignIn, type Way } from "./account.ts";
 import { newCode, readCode } from "./code.ts";
 import { button, element, type Part, show } from "./page.ts";
-import { words } from "./words.ts";
+import { day, words } from "./words.ts";
 
 /** What comes before the secret in a link that adds a device. */
 const JOIN = "#join=";
@@ -116,7 +116,7 @@ async function keeping(owner: Owner): Promise<void> {
     box.value = way.principal;
     box.checked = way.principal === owner.principal;
     box.disabled = box.checked;
-    const label = element("label", "way", box, element("span", "", ...nameOf(way)));
+    const label = element("label", "way", box, element("div", "", ...nameOf(way), timesOf(way)));
     return { box, label };
   });
   show(
@@ -131,11 +131,17 @@ async function keeping(owner: Owner): Promise<void> {
   );
 }
 
-const day = (time: number): string =>
-  new Date(time).toLocaleString(words.tongue, { dateStyle: "medium", timeStyle: "short" });
-
 function nameOf({ kind, name }: Way): readonly Part[] {
   return [element("strong", "", words[kind]), ` ${name}`];
+}
+
+/** Since when there is `way`, and when it was last used. */
+function timesOf({ since, used }: Way): HTMLElement {
+  const times = [`${words.since} ${day(since)}`];
+  if (used !== null) {
+    times.push(`${words.lastUsed} ${day(used)}`);
+  }
+  return element("p", "quiet", times.join(" · "));
 }
 
 /** Shows `owner` their account. */
@@ -171,10 +177,6 @@ function wayOf(owner: Owner, account: Account, way: Way): HTMLElement {
     await by.remove(way.principal);
     await (isOwn ? begin() : listing(by));
   };
-  const times = [`${words.since} ${day(way.since)}`];
-  if (way.used !== null) {
-    times.push(`${words.lastUsed} ${day(way.used)}`);
-  }
   const removing = isOwn
     ? button("quiet", words.leaveDevice, async () => remove(owner))
     : button("quiet", words.remove, managing(owner, remove));
@@ -189,7 +191,7 @@ function wayOf(owner: Owner, account: Account, way: Way): HTMLElement {
       isOwn ? element("span", "mark", words.thisOne) : undefined,
       isLast ? undefined : removing,
     ),
-    element("p", "quiet", times.join(" · ")),
+    timesOf(way),
     signIns.length > 0
       ? element("ul", "", ...signIns.map((signIn) => placeOf(owner, signIn)))
       : undefined,
@@ -200,8 +202,7 @@ function placeOf(owner: Owner, signIn: SignIn): HTMLElement {
   return element(
     "li",
     "",
-    element("span", "", signIn.domain),
-    element("span", "quiet", day(signIn.since)),
+    element("div", "", signIn.domain, element("p", "quiet", day(signIn.since))),
     button("quiet", words.signOut, async () => {
       await owner.signOut(signIn);
       await listing(owner);
@@ -248,7 +249,7 @@ async function addDevice(owner: Owner): Promise<void> {
     picture(link),
     field,
     button("first", words.copy, async () => navigator.clipboard.writeText(link)),
-    button("quiet", words.goOn, async () => listing(owner)),
+    button("quiet", words.done, async () => listing(owner)),
   );
 }
 
