@@ -183,13 +183,12 @@ impl Rewind {
         Ok(())
     }
 
-    /// Starts `shard` as it was founded: empty, its log starting after
-    /// `founded`.
-    pub fn found(&mut self, shard: Shard, founded: Index) {
+    /// Starts `shard` as it was founded: empty, on `course`, its log starting
+    /// after `founded`.
+    pub fn found(&mut self, shard: Shard, founded: Index, course: Course) {
         let id = shard.id();
         let state = reading(crate::keys::founded(shard), self.modules.clone());
-        let carried = Carried::new(Course::first(Release::OURS));
-        let track = Track::new(state, (founded, carried));
+        let track = Track::new(state, (founded, Carried::new(course)));
         drop(self.tracks.insert(id, track));
     }
 

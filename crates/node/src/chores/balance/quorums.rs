@@ -14,13 +14,25 @@ use super::fare::{Fare, Kept};
 pub(crate) struct Quorums(BTreeMap<ShardId, Kept>);
 
 impl Quorums {
-    /// As `fares` tell, by the node.
+    /// As `fares` tell, by the node. One that does not tell how it fares keeps
+    /// nothing going: while nobody writes, its leaders still think that it lacks
+    /// no entry.
     pub(crate) fn of<'fares>(fares: impl IntoIterator<Item = (NodeId, &'fares Fare)>) -> Self {
+        let mut told = BTreeSet::new();
         let mut quorums = Self::default();
         for (node, fare) in fares {
+            let _new: bool = told.insert(node);
             fare.kept(node).for_each(|kept| quorums.hear(kept));
         }
+        quorums.among(&told);
         quorums
+    }
+
+    /// Only those that `told` how they fare keep up.
+    fn among(&mut self, told: &BTreeSet<NodeId>) {
+        for kept in self.0.values_mut() {
+            kept.abreast.retain(|node| told.contains(node));
+        }
     }
 
     /// Another node tells `kept`.
@@ -88,6 +100,15 @@ mod tests {
         // The third is behind already, so the others are needed.
         assert_eq!(may(&[told(1, &[1, 2])]), nodes(&[3, 4]));
         assert_eq!(may(&[told(1, &[])]), nodes(&[4]), "nobody leads");
+    }
+
+    #[test]
+    fn a_node_that_tells_nothing_keeps_nothing_going() {
+        let mut quorums = Quorums::default();
+        quorums.hear(told(1, &[1, 2, 3]));
+        quorums.among(&nodes(&[1, 2]));
+        assert!(!quorums.without(NodeId::new(1)).is_empty());
+        assert!(quorums.without(NodeId::new(3)).is_empty());
     }
 
     #[test]
