@@ -1523,11 +1523,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// No one shard gives it its place among the others, so here it is
     /// [told apart](oleaph_storage::Call::told_apart), once for every run.
     ///
-    /// One that draws random values where its shards trust no coordinator first
-    /// comes to nothing. It then asks the shard of its first key for one, and runs
-    /// with that. From then on it is no longer this client's to stop: the members
-    /// of the shard run it too, so that what it comes to is uncertain as long as
-    /// this client did not learn it.
+    /// One that draws random values where its shards trust no coordinator comes to
+    /// nothing at first. It then runs with one that the shard of its first key gives,
+    /// whose members run it too: what this client does not learn of is uncertain.
     async fn run_across(
         self,
         space: SpaceId,
@@ -1555,9 +1553,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         went_on.map_err(|_stopped| Error::Uncertain)
     }
 
-    /// The random value that the shard of the first key of `call`, of `space`,
-    /// gives it to draw of, with the pledge that it runs; or what it came to, if
-    /// it ran before.
+    /// The random value that the shard of the first key of `call`, of `space`, gives
+    /// it, with the pledge that it runs; or what it came to, if it ran before.
     async fn pledged(self, space: SpaceId, call: &oleaph_storage::Call) -> Result<Promised, Error> {
         let asks = call.clone().drawing(Some(Random::Wanted));
         let mut pauses = pauses();

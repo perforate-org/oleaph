@@ -38,7 +38,7 @@ pub(super) enum Sent {
     Unsure,
 }
 
-/// What became of a write on the fast path, once that is sure.
+/// What became of a write on the fast path, once that is settled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Settled {
     /// It applied.
