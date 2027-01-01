@@ -659,12 +659,13 @@ mod tests {
         assert_eq!(fare.led().collect::<Vec<_>>(), [led]);
         assert_eq!(Fare::told(b"{}"), None);
     }
+
     #[test]
     fn a_node_tells_who_keeps_its_shards_going_and_which_its_disk_holds_from_before() {
         let shard = |id: u64, replica: serde_json::Value| {
-            let seat = |(id, votes, behind): (u64, &str, Option<u64>)| {
+            let seat = |(node, votes, behind): (u64, &str, Option<u64>)| {
                 serde_json::json!({
-                    "id": id.to_string(), "addr": "a", "votes": votes, "behind": behind,
+                    "id": node.to_string(), "addr": "a", "votes": votes, "behind": behind,
                 })
             };
             let seats = [
@@ -710,8 +711,8 @@ mod tests {
         assert_eq!(fare.before(2), [1, 3].map(ShardId::new).into());
 
         let nodes = |ids: &[u64]| ids.iter().copied().map(NodeId::new).collect();
-        let kept = |shard, round, abreast: &[u64]| Kept {
-            shard: ShardId::new(shard),
+        let kept = |id, round, abreast: &[u64]| Kept {
+            shard: ShardId::new(id),
             round,
             voters: nodes(&[1, 2, 3, 4]),
             needs: 3,
