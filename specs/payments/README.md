@@ -1,0 +1,34 @@
+# `payments`: the keys held while an app awaits a payment
+
+When an app sends a request that cannot be taken back, such as a payment, and awaits the answer, does
+what it read stay as it was until it is done?
+
+A call stops at the request and has written nothing. Once the answer came it runs again from its
+start. If the keys changed meanwhile, it may come to something else, and the payment was for nothing.
+So the leader of the shard holds the keys that the call touched, in its memory, until the call ends.
+
+The data is right in any case, as the last run reads what the keys hold then. What is checked here is
+how often a payment is for nothing.
+
+The code is `crates/shard/watches/src/awaiting.rs` and `called` in
+`crates/access/client/src/remote/answering.rs`. The model is [`payments.qnt`](payments.qnt).
+
+## What it checks
+
+| Invariant | Meaning |
+| --- | --- |
+| `noneForNothing` | a payment is for nothing only when a hold was lost, a call went on for one that waits, or the app read a key before it paid and wrote it only after |
+| `noneStuck` | no calls wait for each other in a ring |
+
+| Instance | Shows |
+| --- | --- |
+| `claims` | two buy one seat and write it before they pay: one waits for the other |
+| `crossed` | two want the same two keys, the other way about: one goes on |
+| `troubled` | the leader changes, or a hold runs out |
+| `unclaimed` | two write the seat after they paid: one payment is for nothing |
+
+## What it leaves out
+
+- What a call touches does not depend on what it reads here. In the code, a call that was tried can
+  touch other keys once it applies, if a key it read changed in between.
+- Writes that are no app's do not wait: those of clients, queries and timers.
