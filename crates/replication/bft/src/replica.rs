@@ -18,9 +18,9 @@ pub use self::imports::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
 pub(crate) use self::ledger::Course;
+pub(crate) use self::ledger::{Coming, Rehearsed, Rehearsing, Stood, Tries, take_done};
 pub(crate) use self::ledger::{Haul, Load, Owns, Paged, Placed, Spool, Spooled};
 pub use self::ledger::{Ledger, Parted, Settled, Unwhole, reunite};
-pub(crate) use self::ledger::{Rehearsed, Rehearsing, Stood, take_done};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
 pub(crate) use self::pieces::{Larder, Portion, read_leaves, write_leaves};
 pub(crate) use self::rules::apps::{Arrival, Owed};
