@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use blake3::Hash;
-use concorde_segment::{CorruptSegment, DeletedDocs, Deletions as _, Key, View, merge};
+use concorde_segment::{CorruptSegment, DeletedDocs, Deletions as _, Key, LiveDocs, View, merge};
 use oleaph_codec::DecodeError;
 use oleaph_storage::Span;
 use sextant_index::U4Row;
@@ -23,9 +23,10 @@ use crate::facts::{TermSpan, Way};
 use crate::filter::Filter;
 
 /// What was deleted from a part: documents, and all their passages.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 struct Gone {
-    documents: DeletedDocs,
+    /// Those that are left.
+    documents: LiveDocs,
     passages: DeletedDocs,
 }
 
@@ -33,8 +34,8 @@ struct Gone {
 /// passages.
 #[derive(Debug)]
 pub(super) enum Among {
-    /// Live documents here and there. What the others hold still tells how
-    /// rare a word is.
+    /// Live documents here and there. What the other live ones hold still
+    /// tells how rare a word is.
     Matching { documents: Docids, passages: Docids },
     /// Documents that follow one another, deleted ones too. The search is as
     /// if there were no others.
@@ -65,9 +66,13 @@ pub(super) struct Held {
 
 impl Held {
     pub(super) fn new(part: Part) -> Self {
+        let gone = Gone {
+            documents: part.all_documents(),
+            passages: DeletedDocs::new(),
+        };
         Self {
             part: Arc::new(part),
-            gone: Arc::default(),
+            gone: Arc::new(gone),
             file: None,
         }
     }
@@ -85,7 +90,7 @@ impl Held {
 
     /// What a save lists of it; `None` while it is in memory alone.
     pub(super) fn listed(&self) -> Option<Listed> {
-        Some((self.file?, runs(&self.gone.documents)))
+        Some((self.file?, runs(self.gone.documents.deleted())))
     }
 
     pub(super) const fn is_filed(&self) -> bool {
@@ -136,11 +141,13 @@ impl Held {
         }
     }
 
-    /// The words of its live documents, or of those `among` them.
+    /// The words of its live documents, or of those `among` them. The deleted
+    /// ones leave no trace: two indexes of the same texts answer the same,
+    /// whatever was deleted from each and however they merged since.
     pub(super) fn documents_among<'a>(&'a self, among: Option<&'a Among>) -> View<'a, Section> {
         let live = self.part.documents(&self.gone.documents);
         match among {
-            Some(Among::Matching { documents, .. }) => self.part.documents(documents),
+            Some(Among::Matching { documents, .. }) => live.hiding(documents),
             Some(Among::Alone { documents, .. }) => live.within(documents),
             None => live,
         }
@@ -272,7 +279,7 @@ impl Held {
 
     /// Whether the document `docid` is live.
     fn is_live(&self, docid: u32) -> bool {
-        !self.gone.documents.is_deleted(docid)
+        !self.gone.documents.deleted().is_deleted(docid)
     }
 
     /// The live documents at `keys` it holds, each with the hash of its value.
@@ -358,7 +365,7 @@ impl Held {
         let mut gone = Arc::clone(&self.gone);
         for docid in docids {
             let gone = Arc::make_mut(&mut gone);
-            gone.documents.insert(docid);
+            self.part.delete(&mut gone.documents, docid);
             for passage in self.passages_of(docid) {
                 gone.passages.insert(passage);
             }
@@ -475,7 +482,7 @@ mod tests {
             documents.add(&[n], &value, (String::new(), passages));
         }
         let held = Held::new(Part::of(documents).unwrap().unwrap());
-        let gone = |of: &Held| [&of.gone.documents, &of.gone.passages].map(super::runs);
+        let gone = |of: &Held| [of.gone.documents.deleted(), &of.gone.passages].map(super::runs);
         assert_eq!(gone(&held), [vec![], vec![]]);
         let some = gone(&held.less([0, 1, 4, 7]));
         assert_eq!(some[0], [0..2, 4..5, 7..8]);

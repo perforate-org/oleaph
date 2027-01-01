@@ -17,6 +17,7 @@ use oleaph_crypto::NodeSecret;
 use oleaph_data::{
     Beside, Likeness, NodeId, PropertyId, Reading, Record, Shape, Value as _, Worded, WordedAs,
 };
+use oleaph_feed::Followable;
 use oleaph_gql::{Among, Criterion, IndexId, Population, Scoring, Topic};
 use oleaph_graph::{GlobalVertexId, Vgp};
 use oleaph_index::{Embedded, Encoder, Index};
@@ -24,7 +25,7 @@ use oleaph_infer::{Digest, Embedder, ModelFile};
 use oleaph_net::{Endpoint, Replica, Scoring as _, Server, Store, Told};
 use oleaph_raft::{Member, Peer, Role, Settings};
 use oleaph_shard::ShardId;
-use oleaph_storage::WriteBatch;
+use oleaph_storage::{Deadline, Unsettled, WriteBatch};
 use oleaph_words::Words;
 
 const LOOPBACK: &str = "127.0.0.1:0";
@@ -138,29 +139,61 @@ async fn write(replica: &Replica, batch: WriteBatch) {
 }
 
 /// Asks an index how well the texts of some vertices go with `sought`.
-fn asking(index: u32, sought: &str, among: Among, counted: Population) -> Wording {
+fn asking(index: u32, sought: &str, among: Among, counted: Population) -> Scoring {
     about(index, Topic::Words(sought.into()), among, counted)
 }
 
 /// Asks an index how well some vertices go with `topic`.
-fn about(index: u32, topic: Topic, among: Among, counted: Population) -> Wording {
-    let scoring = Scoring {
+const fn about(index: u32, topic: Topic, among: Among, counted: Population) -> Scoring {
+    Scoring {
         index: IndexId::new(index),
         topic,
         among,
         counted,
-    };
-    Wording::new(scoring, vec![EVERYWHERE])
+    }
+}
+
+/// `replica`, for words to follow.
+fn held(replica: &Arc<Replica>) -> [Arc<dyn Followable>; 1] {
+    [Arc::<Replica>::clone(replica)]
+}
+
+/// The clock of the shard of `replica`.
+fn clock(replica: &Replica) -> Deadline {
+    let mut clock = Deadline::ZERO;
+    replica.look(&mut |state| clock = state.clock());
+    clock
+}
+
+/// What `words` tells of `scoring` as of `moment`, where nothing more commits by now.
+fn told_then(
+    words: &Words,
+    replica: &Replica,
+    scoring: &Scoring,
+    moment: Deadline,
+) -> Result<Told, String> {
+    let wording = Wording::new(scoring.clone(), vec![EVERYWHERE], moment);
+    words.score(replica, &wording, clock(replica))
+}
+
+/// What `words` tells of `scoring` now.
+fn told_now(words: &Words, replica: &Replica, scoring: &Scoring) -> Result<Told, String> {
+    told_then(words, replica, scoring, clock(replica))
 }
 
 /// Asks for the `most` texts that go with `sought` best.
-fn best(index: u32, sought: &str, most: u32) -> Wording {
+fn best(index: u32, sought: &str, most: u32) -> Scoring {
     asking(index, sought, Among::Best(most), Population::all())
 }
 
-/// What `words` tells to `wording`.
-fn fits(words: &Words, replica: &Replica, wording: &Wording) -> Vec<Fit> {
-    let told = words.score(replica, wording).unwrap();
+/// How well those go with the topic of `scoring` now that `words` tells of.
+fn fits(words: &Words, replica: &Replica, scoring: &Scoring) -> Vec<Fit> {
+    fits_then(words, replica, scoring, clock(replica))
+}
+
+/// How well those went with it as of `moment`.
+fn fits_then(words: &Words, replica: &Replica, scoring: &Scoring, moment: Deadline) -> Vec<Fit> {
+    let told = told_then(words, replica, scoring, moment).unwrap();
     assert!(
         matches!(told, Told::Fits(_)),
         "it has read all, and one shard holds all: {told:?}"
@@ -188,6 +221,8 @@ fn indexes(dir: &Path) -> usize {
     std::fs::read_dir(shard).map_or(0, Iterator::count)
 }
 
+//= docs/queries.md#words-in-texts
+//# A text counts as soon as it is written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_text_is_found_as_soon_as_it_is_written_and_until_it_is_gone() {
     let alone = Alone::start().await;
@@ -198,11 +233,11 @@ async fn a_text_is_found_as_soon_as_it_is_written_and_until_it_is_gone() {
         saying(WriteBatch::new(), SAID, TEA, "green tea and more tea"),
     )
     .await;
-    let scored = |wording: &Wording| fits(&words, &replica, wording);
+    let scored = |scoring: &Scoring| fits(&words, &replica, scoring);
     let best = |most| best(SAID, "tea", most);
-    let unread = words.score(&replica, &best(10)).unwrap();
+    let unread = told_now(&words, &replica, &best(10)).unwrap();
     assert_eq!(unread, Told::Unread, "before any round");
-    let held = [Arc::clone(&replica)];
+    let held = held(&replica);
     words.keep_up(&held);
     assert_eq!(found(&words, &replica, SAID, "tea"), [TEA]);
     assert_eq!(found(&words, &replica, SAID + 1, "tea"), [], "another");
@@ -237,7 +272,7 @@ async fn a_text_is_found_as_soon_as_it_is_written_and_until_it_is_gone() {
 async fn what_was_saved_makes_up_for_what_changed_since() {
     let alone = Alone::start().await;
     let replica = alone.replica().await;
-    let held = [Arc::clone(&replica)];
+    let held = held(&replica);
     let batch = saying(WriteBatch::new(), SAID, TEA, "tea");
     write(&replica, saying(batch, SAID + 1, COFFEE, "coffee")).await;
     {
@@ -273,7 +308,7 @@ async fn what_the_rounds_left_is_merged_and_saved() {
     let alone = Alone::start().await;
     let replica = alone.replica().await;
     let words = alone.words();
-    let held = [Arc::clone(&replica)];
+    let held = held(&replica);
     for number in 1..=24 {
         let node = NodeId::new(number, 1);
         write(&replica, saying(WriteBatch::new(), SAID, node, "tea")).await;
@@ -296,7 +331,7 @@ async fn a_damaged_index_is_made_anew() {
     let alone = Alone::start().await;
     let replica = alone.replica().await;
     let words = alone.words();
-    let held = [Arc::clone(&replica)];
+    let held = held(&replica);
     write(&replica, saying(WriteBatch::new(), SAID, TEA, "tea")).await;
     write(&replica, saying(WriteBatch::new(), SAID, COFFEE, "coffee")).await;
     let damage = || {
@@ -310,8 +345,8 @@ async fn a_damaged_index_is_made_anew() {
     };
     damage();
     let best = best(SAID, "tea", 9);
-    drop(words.score(&replica, &best).unwrap_err());
-    assert_eq!(words.score(&replica, &best).unwrap(), Told::Unread);
+    drop(told_now(&words, &replica, &best).unwrap_err());
+    assert_eq!(told_now(&words, &replica, &best).unwrap(), Told::Unread);
     // Whoever writes finds it damaged too.
     damage();
     write(&replica, saying(WriteBatch::new(), SAID, COFFEE, "tea too")).await;
@@ -325,7 +360,7 @@ async fn a_text_that_could_not_be_taken_in_is_read_again() {
     let alone = Alone::start().await;
     let replica = alone.replica().await;
     let words = alone.words();
-    let held = [Arc::clone(&replica)];
+    let held = held(&replica);
     write(&replica, saying(WriteBatch::new(), SAID, TEA, "tea")).await;
     words.keep_up(&held);
     // Something else is where the next index is to be.
@@ -334,8 +369,8 @@ async fn a_text_that_could_not_be_taken_in_is_read_again() {
     let coffee = saying(WriteBatch::new(), SAID + 1, COFFEE, "coffee");
     write(&replica, coffee).await;
     let asked = best(SAID, "tea", 9);
-    drop(words.score(&replica, &asked).unwrap_err());
-    assert_eq!(words.score(&replica, &asked).unwrap(), Told::Unread);
+    drop(told_now(&words, &replica, &asked).unwrap_err());
+    assert_eq!(told_now(&words, &replica, &asked).unwrap(), Told::Unread);
     std::fs::remove_file(there).unwrap();
     words.keep_up(&held);
     assert_eq!(found(&words, &replica, SAID + 1, "coffee"), [COFFEE]);
@@ -379,7 +414,7 @@ async fn texts_are_told_apart_by_what_is_kept_beside_them() {
         batch = saying(batch, SAID, *node, "tea").put(key, value);
     }
     write(&replica, batch).await;
-    words.keep_up(&[Arc::clone(&replica)]);
+    words.keep_up(&held(&replica));
     let label = |number| Criterion::Label(NodeLabel::new(number));
     let [equal, less, at_least] = [0, 2, 5];
     let ada = || text("ada");
@@ -460,7 +495,7 @@ async fn a_vector_is_found_by_how_near_it_is() {
         batch = having(batch, dot, (node, label), &value);
     }
     write(&replica, batch).await;
-    words.keep_up(&[Arc::clone(&replica)]);
+    words.keep_up(&held(&replica));
     let near = |index, most, counted| {
         let topic = Topic::Vector(vec![1.0, 0.0].into());
         let fits = fits(
@@ -498,6 +533,16 @@ async fn a_vector_is_found_by_how_near_it_is() {
     );
     assert_eq!(fits(&words, &replica, &these).len(), 2);
 
+    let longer = Topic::Vector(vec![1.0, 0.0, 0.0].into());
+    let longer = about(SAID + 1, longer, Among::Best(1), Population::all());
+    let why = told_now(&words, &replica, &longer).unwrap_err();
+    assert!(why.contains("another length"), "{why}");
+    assert_eq!(
+        near(SAID + 1, 1, Population::all()),
+        [(coffee, 10.0)],
+        "nothing is wrong with the index"
+    );
+
     let changed = having(WriteBatch::new(), dot, (TEA, 1), &list(&[20.0, 0.0]));
     write(&replica, changed).await;
     assert_eq!(
@@ -511,7 +556,7 @@ async fn a_vector_is_found_by_how_near_it_is() {
 async fn a_text_is_found_by_what_it_means_once_it_is_embedded() {
     let alone = Alone::start().await;
     let replica = alone.replica().await;
-    let held = [Arc::clone(&replica)];
+    let held = held(&replica);
     let said = (SAID, Reading::Meaning);
     let texts = [(TEA, "the ship opened"), (COFFEE, "which nerve signal")];
     let batch = texts.iter().fold(WriteBatch::new(), |batch, (node, text)| {
@@ -526,7 +571,7 @@ async fn a_text_is_found_by_what_it_means_once_it_is_embedded() {
     let modelless = alone.words();
     modelless.keep_up(&held);
     assert_eq!(modelless.embed(), Embedded::All);
-    let why = modelless.score(&replica, &asked("the ship")).unwrap_err();
+    let why = told_now(&modelless, &replica, &asked("the ship")).unwrap_err();
     assert!(why.contains("--embedder"), "{why}");
 
     let model = concat!(env!("CARGO_MANIFEST_DIR"), "/../infer/tests/tiny.glevemb1");
@@ -534,12 +579,12 @@ async fn a_text_is_found_by_what_it_means_once_it_is_embedded() {
     let model = Arc::new(Embedder::open(&ModelFile::new(model, digest)).unwrap());
     let words = Words::new(alone.saved(), Encoder::Embedded(model));
     words.keep_up(&held);
-    let unread = words.score(&replica, &asked("the ship")).unwrap();
+    let unread = told_now(&words, &replica, &asked("the ship")).unwrap();
     assert_eq!(unread, Told::Unread, "nothing is embedded");
     let embed = || while words.embed() == Embedded::Some {};
     embed();
     for (node, text) in texts {
-        let Told::Fits(fits) = words.score(&replica, &asked(text)).unwrap() else {
+        let Told::Fits(fits) = told_now(&words, &replica, &asked(text)).unwrap() else {
             panic!("it is embedded");
         };
         assert_eq!(fits.model(), Some(digest.to_bytes()));
@@ -562,4 +607,118 @@ async fn a_text_is_found_by_what_it_means_once_it_is_embedded() {
     );
     embed();
     assert!(matches!(scored().as_slice(), [fit] if fit.score() > 0.999));
+}
+
+/// When an index is asked of each of several moments.
+#[derive(Clone, Copy)]
+enum Asked {
+    /// As each comes, so that it takes each change by itself.
+    AsTheyCome,
+    /// After them all, so that it takes all changes at once.
+    AfterAll,
+}
+
+/// What the words "tea" and the vector (1, 0) find in a shard after each of some
+/// changes, the first before any: the same whichever way it is `asked`.
+async fn history(asked: Asked) -> Vec<[Vec<Fit>; 2]> {
+    let alone = Alone::start().await;
+    let replica = alone.replica().await;
+    let words = alone.words();
+    words.keep_up(&held(&replica));
+    let (water, face) = (NodeId::new(3, 3), NodeId::new(4, 4));
+    let faces = (
+        SAID + 1,
+        Reading::Vector(Shape::new(2, Likeness::Dot).unwrap()),
+    );
+    let steps = [
+        saying(WriteBatch::new(), SAID, TEA, "green tea and more tea"),
+        saying(WriteBatch::new(), SAID, COFFEE, "coffee, and no tea at all"),
+        saying(WriteBatch::new(), SAID, TEA, "only water"),
+        saying(WriteBatch::new(), SAID, water, "tea").delete(entry(SAID, COFFEE).0),
+        having(WriteBatch::new(), faces, (face, 1), &list(&[3.0, 0.0])),
+        having(WriteBatch::new(), faces, (face, 1), &list(&[1.0, 0.0])),
+        WriteBatch::new()
+            .delete(entry(SAID, water).0)
+            .delete(entry(SAID + 1, face).0),
+    ];
+    let tea = best(SAID, "tea", 9);
+    let near = Topic::Vector(vec![1.0, 0.0].into());
+    let near = about(SAID + 1, near, Among::Best(9), Population::all());
+    let both = |moment| [&tea, &near].map(|scoring| fits_then(&words, &replica, scoring, moment));
+    let mut moments = vec![clock(&replica)];
+    let mut told = Vec::new();
+    for step in steps {
+        if let (Asked::AsTheyCome, Some(moment)) = (asked, moments.last()) {
+            told.push(both(*moment));
+        }
+        write(&replica, step).await;
+        moments.push(clock(&replica));
+    }
+    let after: Vec<_> = moments.iter().map(|moment| both(*moment)).collect();
+    assert!(after.starts_with(&told), "{after:?}, and not {told:?}");
+    after
+}
+
+/// What is asked as of a moment is told of what was there then, whatever was
+/// written since and whichever rounds took it in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_is_told_whenever_the_changes_were_taken() {
+    let told = history(Asked::AsTheyCome).await;
+    assert_eq!(history(Asked::AfterAll).await, told);
+    let nodes = told.iter().map(|[by_words, _]| {
+        let nodes = by_words.iter().map(|fit| fit.vertex());
+        nodes.collect::<Vec<_>>()
+    });
+    let water = vertex(NodeId::new(3, 3));
+    let (tea, coffee) = (vertex(TEA), vertex(COFFEE));
+    assert_eq!(
+        nodes.collect::<Vec<_>>(),
+        [
+            vec![],
+            vec![tea],
+            vec![tea, coffee],
+            vec![coffee],
+            vec![water],
+            vec![water],
+            vec![water],
+            vec![]
+        ]
+    );
+    let scores = told.iter().map(|[_, by_vector]| {
+        let scores = by_vector.iter().map(|fit| fit.score());
+        scores.collect::<Vec<_>>()
+    });
+    let none = Vec::new;
+    assert_eq!(
+        scores.collect::<Vec<_>>(),
+        [
+            none(),
+            none(),
+            none(),
+            none(),
+            none(),
+            vec![3.0],
+            vec![1.0],
+            none()
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_node_cannot_tell_of_it_says() {
+    let alone = Alone::start().await;
+    let replica = alone.replica().await;
+    let before = clock(&replica);
+    write(&replica, saying(WriteBatch::new(), SAID, TEA, "tea")).await;
+    // It reads everything only now, and does not know what was before.
+    let words = alone.words();
+    words.keep_up(&held(&replica));
+    let tea = best(SAID, "tea", 9);
+    let forgotten = told_then(&words, &replica, &tea, before).unwrap();
+    let unsettled = |why| Told::Unsettled { why, held: None };
+    assert_eq!(forgotten, unsettled(Unsettled::Forgotten));
+    let ahead = Deadline::from_nanos(u64::MAX);
+    let open = told_then(&words, &replica, &tea, ahead).unwrap();
+    let closed = clock(&replica);
+    assert_eq!(open, unsettled(Unsettled::Open { closed }));
 }

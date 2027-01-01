@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use blake3::Hash;
 use concorde_segment::{
-    CorruptSegment, Deletions, Document, FieldId, FieldSpec, Frequencies, Key, LengthNorms, Schema,
-    Segment, SegmentWriter, View,
+    CorruptSegment, Deletions, Document, FieldId, FieldSpec, Frequencies, Key, LengthNorms,
+    LiveDocs, Schema, Segment, SegmentWriter, View,
 };
 use oleaph_codec::DecodeError;
 use oleaph_storage::Span;
@@ -198,9 +198,19 @@ impl Part {
         self.words.doc_count()
     }
 
-    /// The words of its documents, less those in `deleted`.
-    pub(super) fn documents<'a>(&'a self, deleted: &'a dyn Deletions) -> View<'a, Section> {
-        View::new(&self.documents, deleted)
+    /// The words of its `live` documents, as if there were no others.
+    pub(super) const fn documents<'a>(&'a self, live: &'a LiveDocs) -> View<'a, Section> {
+        View::of_live(&self.documents, live)
+    }
+
+    /// Its documents, all of them live.
+    pub(super) fn all_documents(&self) -> LiveDocs {
+        LiveDocs::all_of(&self.documents)
+    }
+
+    /// Takes the document `docid` from `live`, its live ones.
+    pub(super) fn delete(&self, live: &mut LiveDocs, docid: u32) {
+        live.delete(&self.documents, docid);
     }
 
     /// How many documents its passages are of.

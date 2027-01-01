@@ -65,8 +65,10 @@ pub enum Fault {
     /// Scores by an index that is still to be built where a vertex is.
     #[error("the index is still being built: ask again in a moment")]
     Unscored,
-    /// Scores where nobody keeps the words of texts.
-    #[error("TEXT_SCORE and SEARCH are neither for an app nor for a BFT space")]
+    /// Scores where nobody keeps an index that can tell them.
+    #[error(
+        "TEXT_SCORE and SEARCH are not for an app, nor is SEARCH by what texts mean for a BFT space"
+    )]
     Unscorable,
     /// A search for the meaning of what is no text.
     #[error("SEARCH wants a text to look for in an index of texts")]
