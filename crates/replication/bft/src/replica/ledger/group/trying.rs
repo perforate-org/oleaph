@@ -24,7 +24,10 @@ pub(in crate::replica::ledger) trait Trying {
     /// Has other threads run those of the height after on this, a copy of what
     /// the one before it began from, once the calls of that, `earlier`, ran.
     fn foresee(self, height: (Time, Vec<Docket>), earlier: &Tries) -> Tries;
+}
 
+/// How they run there.
+trait Calls {
     /// Runs the calls of a height as fast as is asked, on what those before it
     /// left, and tells `board` of each: gives what they left.
     fn run_on(&self, height: (Time, &[&Docket]), pace: (Left, Hurry), board: &Board) -> Left;
@@ -48,7 +51,9 @@ impl Trying for Ledger {
             self.run_on((time, &dockets), (left, Hurry::Later), board)
         })
     }
+}
 
+impl Calls for Ledger {
     fn run_on(
         &self,
         (time, dockets): (Time, &[&Docket]),
