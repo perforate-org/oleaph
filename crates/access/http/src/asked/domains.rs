@@ -221,7 +221,7 @@ impl Domains {
                     None => Some((space, shown.app().clone())),
                     Some(host) => self.served_at(apps, hosting, &host).await,
                 };
-                Some(placed(apps, site).await)
+                Some(placed(&**apps, site).await)
             }
             _ => None,
         }

@@ -63,6 +63,11 @@ A browser tells a passkey's public key only as it is made. Keep
 such as in the app, and make `new Passkey(id, key)` of them there. Neither
 is secret.
 
+Where the user is not known yet, `Passkey.choose(keyOf)` lets them pick any
+passkey of theirs for the site, and asks `keyOf` for the key of the one picked.
+`encodeKey` and `decodeKey` turn a key into the bytes that an app keeps, and
+back.
+
 A node takes only keys that stand against a quantum computer, unless it is
 run with `--http-callers classical`, and few authenticators have such keys
 yet: `create` then fails. On a node run so, pass

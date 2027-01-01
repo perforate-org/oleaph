@@ -30,6 +30,23 @@ export function tagged(algorithm: Algorithm, bytes: Uint8Array): Bytes {
   return concat(Uint8Array.of(ALGORITHMS[algorithm].id), prefixed(bytes));
 }
 
+/** `key` as an app takes it and keeps it. */
+export function encodeKey({ algorithm, bytes }: PublicKey): Bytes {
+  return tagged(algorithm, bytes);
+}
+
+/** The key that [`encodeKey`] encoded as `encoded`. */
+export function decodeKey(encoded: Bytes): PublicKey {
+  const named = (Object.keys(ALGORITHMS) as Algorithm[]).find((each) => {
+    const { id, length } = ALGORITHMS[each];
+    return encoded[0] === id && encoded.length === length + 5;
+  });
+  if (named === undefined) {
+    throw new TypeError("a public key of no algorithm known here");
+  }
+  return { algorithm: named, bytes: encoded.slice(5) };
+}
+
 /** `key` as a DER `SubjectPublicKeyInfo`. */
 export function spki({ algorithm, bytes }: PublicKey): Bytes {
   return concat(unhex(ALGORITHMS[algorithm].spki), bytes);

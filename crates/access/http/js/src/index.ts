@@ -8,7 +8,14 @@ export { type Identifying, InternetIdentity } from "./internet-identity.ts";
 export { SessionKey } from "./key.ts";
 export { forget, keep, recall } from "./keep.ts";
 export { type Creating, Passkey } from "./passkey.ts";
-export { type Algorithm, type PublicKey, principalOf } from "./public.ts";
+export {
+  type Algorithm,
+  type PublicKey,
+  decodeKey,
+  encodeKey,
+  principalBytes,
+  principalOf,
+} from "./public.ts";
 export { Signer } from "./signer.ts";
 export { SignedSocket } from "./socket.ts";
 export { encodedKey, signedIn, signOut, type Word } from "./word.ts";

@@ -4,7 +4,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 
 import { type Bytes, concat, prefixed, u32, u64, unhex, utf8 } from "./bytes.ts";
 import type { SessionKey } from "./key.ts";
-import { principalOfPerson, tagged } from "./public.ts";
+import { encodeKey, principalOfPerson, tagged } from "./public.ts";
 import { Signer } from "./signer.ts";
 
 /** The tag of a chain that starts at an app's word. */
@@ -49,7 +49,7 @@ function placeOf(text: string): Bytes {
 
 /** The public key of `session`, as an app that gives a word on it takes it. */
 export function encodedKey(session: SessionKey): Bytes {
-  return tagged(session.public.algorithm, session.public.bytes);
+  return encodeKey(session.public);
 }
 
 /** Who signs with `session`, once the app gave `word` on it. */
