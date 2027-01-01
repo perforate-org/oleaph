@@ -263,6 +263,86 @@ const { rows } = await db.forUser(owner).gql("MATCH (p:Post) RETURN p.title AS t
 [Permissions](https://github.com/perforate-org/oleaph/blob/main/docs/queries.md#permissions)
 says what can be granted.
 
+## Answers of any length
+
+`gql` and `sql` answer with all rows at once, up to about a million of them.
+`db.stream` gives them to a loop as they come, however many there are:
+
+```ts
+for await (const row of db.stream.gql("MATCH (o:Order) RETURN o.id AS id, o.item AS item")) {
+  file.write(`${row.id},${row.item}\n`);
+}
+```
+
+- It has `gql` and `sql`, for queries that change nothing, and
+  `db.forUser(...).stream` has them too.
+- `.as({ id: t.number, item: t.text })` checks and types the rows, as it does those
+  of a `QueryResult`.
+- All rows are of the moment at which the loop began, whatever others change
+  meanwhile.
+- `break` ends it, and so does a `signal`. The rest is not read then.
+- Rows are read ahead, about 16 MiB of them. Shards remember a moment for a while
+  only, so a loop that takes much longer than that fails with
+  `"snapshot-expired"` if the space changes a lot. Then write the rows down first,
+  and work on them after.
+- What a query has to gather before its first row, for `ORDER BY`, `DISTINCT` or
+  a sum, still has to fit into the [memory of one query](https://github.com/perforate-org/oleaph/blob/main/docs/protection.md).
+
+## Copies of what is read often
+
+`db.cached` reads maps as `db` does, and keeps a copy of what it read in the
+program. The next read of the same key takes microseconds, and asks no node:
+
+```ts
+const settings = await db.cached.get(tenants, tenantId);
+```
+
+- A copy goes as soon as the shard tells that somebody wrote the key, wherever
+  they did. Word of that takes about as long as an answer does, so a read in that
+  moment may still get the value before. While a shard cannot be reached, its
+  copies are good for 20 seconds.
+- What your program wrote through the same `cluster`, it reads at once.
+- `db.get`, `update` and `transact` never use a copy. Use those where you write by
+  what you read.
+- The copies of a cluster take up to 16 MiB, or the `cacheBytes` that `connect` is
+  given. Past that, those go that are used the least for their size.
+
+It has `get` and `getMany`. Read what changes about as often as it is read with
+`db.get`: a copy that is never used only costs.
+
+## Answers that keep up
+
+`db.live` asks the same as the methods of `db`, and gives the answer again
+whenever it changes:
+
+```ts
+for await (const { rows } of db.live.gql("MATCH (o:Order {open: true}) RETURN o.item AS item")) {
+  show(rows); // first as it is now, then each time it is another
+}
+```
+
+- It has `get`, `getMany`, `range`, `gql` and `sql`, and `db.forUser(...).live`
+  has the queries.
+- No change is missed, wherever it is made: the shards tell of it, and nothing
+  is asked again and again. A loop that takes longer than the changes do goes on
+  with the newest answer.
+- `break` ends it, and so does a `signal`, also while the loop waits. While no
+  node can be reached it waits; a question that has no answer throws.
+
+`live.all` follows several questions as one. Their answers are always of the same
+moment, so they fit together:
+
+```ts
+const room = db.live.get(rooms, id);
+const said = db.live.range(messages, { prefix: [id], reverse: true, limit: 50 });
+for await (const [name, last] of db.live.all([room, said])) {
+  draw(name, last);
+}
+```
+
+For web pages there is
+[`@oleaph/live`](https://github.com/perforate-org/oleaph/blob/main/docs/live.md).
+
 ## What it tells OpenTelemetry
 
 Each call is a span, such as `get users`, and its duration goes to the metric
@@ -273,7 +353,8 @@ SDK up, nothing is recorded.
 A call that is tried again is one span. So is each run of the function that
 `transact` or `update` takes, with what it reads and its commit inside. A query's
 text has a `?` for each value that is written in it, and neither keys, values,
-parameters nor the messages of errors are told.
+parameters nor the messages of errors are told. What `live` follows is no call,
+and has no span.
 
 [semconv]: https://opentelemetry.io/docs/specs/semconv/db/database-spans/
 
