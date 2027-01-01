@@ -357,6 +357,36 @@ async for name, last in db.live.all(room, said):
 For web pages there is
 [`@oleaph/live`](https://github.com/perforate-org/oleaph/blob/main/docs/live.md).
 
+## Without asyncio
+
+`oleaph.sync` is the same client for scripts, notebooks, and servers that give
+each request a thread, as Flask and Django do. Its calls return their answers:
+
+```python
+import oleaph
+import oleaph.sync
+from oleaph import Map, t
+
+greetings = Map("greetings", t.text, t.text)
+
+with oleaph.sync.connect() as cluster:
+    db = cluster.space()
+    db.put(greetings, "en", "Hello")
+    for greeting in db.live.get(greetings, "en"):
+        print(greeting)
+```
+
+- Every method is there under the same name: leave out `async` and `await`. Maps,
+  types, batches and errors are those of `oleaph`.
+- Join once and share `cluster` and `db` among the threads. Other threads run
+  while a call waits.
+- `with oleaph.sync.timeout(0.5):` limits the calls of its thread that are within,
+  together, as `asyncio.timeout` does, and they raise a `TimeoutError`. Ctrl-C ends
+  a wait too.
+- Each read in `transact` is a round trip: `get_many` takes one for many keys.
+- Where there is an event loop, as in FastAPI, use `oleaph.connect`. These calls
+  would hold it up.
+
 ## What it tells OpenTelemetry
 
 With `pip install 'oleaph[opentelemetry]'`, or `opentelemetry-api` 1.30 or later
@@ -416,6 +446,10 @@ TypeScript and Python programs read each other's.
 
 ## Working on it
 
+`oleaph/sync` is made of the modules beside it: change those, then run
+`uv run python scripts/sync.py`. Only what the two do each in its own way is
+written twice, `_await.py` and `_connect.py`.
+
 Keys and values become bytes in Python, and a call hands the native half one
 `bytes` and awaits one. `oleaph/_frame.py` and `driver/src/frame.rs`, in the
 crate every language's client shares, are the two sides of those bytes.
@@ -424,6 +458,7 @@ crate every language's client shares, are the two sides of those bytes.
 cargo build -p oleaph-node
 uv sync
 uv run maturin develop   # or with `--release`, for speed
+uv run python scripts/sync.py --check
 uv run ruff format --check && uv run ruff check && uv run pyright
 uv run pytest
 ```

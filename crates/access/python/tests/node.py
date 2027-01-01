@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Self
 
 import oleaph
-from oleaph.client import Connecting
 
 _BUILT = Path(__file__).parents[4] / "target/debug/oleaph"
 
@@ -83,7 +82,7 @@ class Node:
         self._process.stdin.write(f"{line}\n")
         self._hear(expected)
 
-    def connect(self) -> Connecting:
+    def connect(self) -> oleaph.Connecting:
         return oleaph.connect(self.url, key_dir=self.client, charters=[self.charter])
 
     def __enter__(self) -> Self:
