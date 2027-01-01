@@ -31,6 +31,7 @@ oleaph-changes.workspace = true
 oleaph-client = { workspace = true, features = ["bft"] }
 oleaph-codec.workspace = true
 oleaph-console.workspace = true
+oleaph-levels.workspace = true
 oleaph-makings.workspace = true
 oleaph-meta = { workspace = true, features = ["bft"] }
 oleaph-consensus.workspace = true

@@ -2,7 +2,7 @@
 //! takes it.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use oleaph_cft::{Chunk, Footprint, Image, Index, Span, Stage};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -13,6 +13,7 @@ use oleaph_wal::disk;
 use super::Held;
 use super::staging::Staging;
 use crate::error::{Error, Result};
+use crate::layout::Home;
 use crate::snapshot::Pieces;
 use crate::snapshot::codec::Meta as _;
 
@@ -107,8 +108,9 @@ pub(crate) struct ShardStage {
     /// What the image says, from its first chunk.
     held: Option<Held>,
     taking: Taking,
-    /// Where the pages go, if it is put in some.
-    dir: PathBuf,
+    /// Whose it is: where the pages go, if it is put in some, and which
+    /// release goes on from it.
+    home: Home,
 }
 
 /// Where the chunks of the state go.
@@ -121,39 +123,41 @@ pub(super) enum Taking {
 }
 
 impl ShardStage {
-    /// Nothing yet, of an image that goes into new pages in `dir`.
-    pub(super) fn in_pages(dir: PathBuf) -> io::Result<Self> {
-        Self::over(Staging::open(dir.clone()), dir)
+    /// Nothing yet, of an image that goes into new pages beside those of `home`.
+    pub(super) fn in_pages(home: Home) -> io::Result<Self> {
+        Self::over(Staging::open(home.incoming(), home.release()), home)
     }
 
-    /// What is left in the pages in `dir` of an image that the replica was
+    /// What is left in the pages beside those of `home` of an image that the replica was
     /// sent before it started again, for one that holds the log up to `at`:
     /// nothing, if that one went further.
-    pub(super) fn resumed(dir: PathBuf, at: Index) -> io::Result<Self> {
-        let left = Staging::resume(dir.clone(), |held: &Held| held.applied <= at);
-        Self::over(left, dir)
+    pub(super) fn resumed(home: Home, at: Index) -> io::Result<Self> {
+        let left = Staging::resume(home.incoming(), home.release(), |held: &Held| {
+            held.applied <= at
+        });
+        Self::over(left, home)
     }
 
-    fn over(staging: Result<Staging<Held>>, dir: PathBuf) -> io::Result<Self> {
+    fn over(staging: Result<Staging<Held>>, home: Home) -> io::Result<Self> {
         let staging = staging.map_err(Error::into_io)?;
         Ok(Self {
             held: None,
             taking: Taking::Pages(Box::new(staging)),
-            dir,
+            home,
         })
     }
 
     /// For an image of about `size` bytes up to `at`: nothing yet, in memory,
-    /// if it is small, else what is left in the pages in `dir`.
-    pub(super) fn sized(dir: PathBuf, size: u64, at: Index) -> io::Result<Self> {
+    /// if it is small, else what is left in the pages beside those of `home`.
+    pub(super) fn sized(home: Home, size: u64, at: Index) -> io::Result<Self> {
         if size > IN_MEMORY {
-            return Self::resumed(dir, at);
+            return Self::resumed(home, at);
         }
-        disk::clear_dir(&dir)?;
+        disk::clear_dir(&home.incoming())?;
         Ok(Self {
             held: None,
             taking: Taking::InMemory(None),
-            dir,
+            home,
         })
     }
 
@@ -167,7 +171,7 @@ impl ShardStage {
         let mut parts = Reader::new(chunk);
         let mut meta = Reader::new(parts.bytes().map_err(io::Error::other)?);
         let head = parts.rest();
-        let said = Held::read(&mut meta).map_err(io::Error::other)?;
+        let said = Held::read(self.home.release(), &mut meta).map_err(io::Error::other)?;
         meta.finish().map_err(io::Error::other)?;
         match &mut self.taking {
             Taking::InMemory(state) => {
@@ -178,7 +182,7 @@ impl ShardStage {
             }
             Taking::Pages(staging) => {
                 let begun = staging.begin(said.clone(), head);
-                kept(&self.dir, begun)?;
+                kept(&self.home.incoming(), begun)?;
             }
         }
         self.held = Some(said);
@@ -189,7 +193,7 @@ impl ShardStage {
 impl Stage for ShardStage {
     fn begin(&mut self, size: u64) -> io::Result<oleaph_cft::Mark> {
         if matches!(self.taking, Taking::InMemory(_)) && size > IN_MEMORY {
-            *self = Self::in_pages(self.dir.clone())?;
+            *self = Self::in_pages(self.home.clone())?;
         }
         let begun = match &self.taking {
             Taking::InMemory(state) => state.is_some(),
@@ -219,7 +223,7 @@ impl Stage for ShardStage {
             }
             Taking::Pages(staging) => {
                 let put = staging.put(between, chunk.bytes());
-                kept(&self.dir, put)
+                kept(&self.home.incoming(), put)
             }
         }
     }
@@ -239,7 +243,7 @@ impl Stage for ShardStage {
             }
             Taking::Pages(staging) => {
                 let cleared = staging.clear(&after, until.as_ref());
-                kept(&self.dir, cleared)
+                kept(&self.home.incoming(), cleared)
             }
         }
     }
@@ -255,7 +259,7 @@ impl Stage for ShardStage {
             }),
             Taking::Pages(staging) => staging.first(&after, until.as_ref()),
         };
-        let next = kept(&self.dir, next.map_err(Error::from))?;
+        let next = kept(&self.home.incoming(), next.map_err(Error::from))?;
         Ok(next.map(|(bytes, end)| Chunk::new(oleaph_cft::Mark::new(end.to_bytes()), bytes)))
     }
 

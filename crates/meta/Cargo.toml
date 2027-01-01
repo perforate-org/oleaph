@@ -25,6 +25,7 @@ oleaph-consensus.workspace = true
 oleaph-crypto.workspace = true
 oleaph-data.workspace = true
 oleaph-jobs.workspace = true
+oleaph-levels.workspace = true
 oleaph-pieces.workspace = true
 oleaph-rollout.workspace = true
 oleaph-shard.workspace = true

@@ -1,5 +1,6 @@
 //! Stores whose disks lose what they held, or fail.
 
+use oleaph_levels::{Course, Release};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs;
@@ -277,7 +278,7 @@ fn a_replica_that_does_not_open_keeps_no_other_from_it_and_opens_once_it_can() {
         let again = store.found([(id(2), peer(2))]);
         assert!(matches!(again, Err(Error::Initialized)), "it holds two");
         let shard = Shard::whole(SpaceId::new(4), ShardId::FIRST);
-        let founded = store.found_shard(shard, [(id(2), peer(2))]);
+        let founded = store.found_shard(shard, [(id(2), peer(2))], Course::first(Release::OURS));
         assert!(matches!(founded, Err(Error::Down { .. })), "{founded:?}");
         cluster.write(&["k0"]).await;
         fs::remove_file(&log).unwrap();

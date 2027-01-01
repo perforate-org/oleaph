@@ -16,6 +16,7 @@ pub(crate) mod txn;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::Change;
+use oleaph_levels::Level;
 
 use crate::across::Deadline;
 use crate::command::ahead::Ahead;
@@ -98,14 +99,15 @@ pub struct Encoded {
 }
 
 impl Encoded {
-    /// Decodes `payload`, keeping it alongside its command.
+    /// Decodes `payload`, keeping it alongside its command, as
+    /// [`Command::decode`] does.
     ///
     /// # Errors
     ///
-    /// When `payload` is not something [`Command::encode`] wrote.
-    pub fn decode(payload: Vec<u8>) -> Result<Self, DecodeError> {
+    /// Those of [`Command::decode`].
+    pub fn decode(level: Level, payload: Vec<u8>) -> Result<Self, DecodeError> {
         Ok(Self {
-            command: Command::decode(&payload)?,
+            command: Command::decode(level, &payload)?,
             payload,
         })
     }
@@ -129,6 +131,8 @@ impl Encoded {
     }
 }
 
+/// The level that brought the form of an encoding, which is its first byte: who
+/// does commands by an earlier one does not read it.
 const VERSION: u8 = 1;
 /// A command [of keys alone](Command::is_of_keys).
 #[derive(Debug, Clone, Copy)]
@@ -581,17 +585,20 @@ impl Command {
         matches!(payload, [VERSION, KIND_MAILED, ..])
     }
 
-    /// Decodes a payload written by [`Command::encode`].
+    /// Decodes a payload written by [`Command::encode`], where commands are
+    /// done by `level`.
     ///
     /// # Errors
     ///
-    /// When `payload` is truncated, has bytes left over, or names a version,
-    /// kind, operation or bound this build does not know.
-    pub fn decode(payload: &[u8]) -> Result<Self, DecodeError> {
+    /// When `payload` is truncated, has bytes left over, or names a kind,
+    /// operation or bound this build does not know, or is of a form that a
+    /// later level brought.
+    pub fn decode(level: Level, payload: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(payload);
-        match reader.read::<u8>()? {
-            VERSION => {}
-            other => return Err(DecodeError::Version(other)),
+        let version = reader.read()?;
+        let brought = Level::new(u32::from(version)).ok_or(DecodeError::Version(version))?;
+        if brought > level {
+            return Err(DecodeError::Level(brought.get()));
         }
         let command = match reader.read::<u8>()? {
             KIND_KV => Self::Kv(WriteBatch::decode(&mut reader)?),
@@ -653,6 +660,7 @@ mod tests {
     use crate::telling::Telling;
     use crate::version::Version;
     use oleaph_codec::DecodeError;
+    use oleaph_levels::Level;
 
     #[test]
     fn a_command_of_keys_changes_nothing_else() {
@@ -761,7 +769,7 @@ mod tests {
     fn nothing_is_an_empty_batch_that_decodes_back() {
         let nothing = Command::nothing().unwrap();
         assert_eq!(nothing.command(), &Command::Kv(WriteBatch::new()), "empty");
-        let decoded = Encoded::decode(nothing.payload().to_vec()).unwrap();
+        let decoded = Encoded::decode(Level::FIRST, nothing.payload().to_vec()).unwrap();
         assert_eq!(decoded, nothing, "round trip");
     }
 
@@ -782,7 +790,7 @@ mod tests {
         let reads = ReadSet::new(BTreeSet::from([b"k".to_vec()]), Vec::new());
         let checks = Command::Txn(Transaction::new(Version::ZERO, reads, WriteBatch::new()));
         let encoded = checks.clone().encode().unwrap();
-        let decoded = Encoded::decode(encoded.payload().to_vec()).unwrap();
+        let decoded = Encoded::decode(Level::FIRST, encoded.payload().to_vec()).unwrap();
         assert_eq!(decoded.command(), &checks, "one that only checks a read");
         assert!(
             matches!(
@@ -795,7 +803,7 @@ mod tests {
         let watches = Command::Script(Script::new().watching(watch))
             .encode()
             .unwrap();
-        let reread = Encoded::decode(watches.payload().to_vec()).unwrap();
+        let reread = Encoded::decode(Level::FIRST, watches.payload().to_vec()).unwrap();
         assert_eq!(reread, watches, "a script that only watches");
     }
 
@@ -826,7 +834,11 @@ mod tests {
         );
         let mut bad = payload;
         bad[23] = 0xFF;
-        assert_eq!(Command::decode(&bad), Err(DecodeError::Tag(0xFF)), "bound");
+        assert_eq!(
+            Command::decode(Level::FIRST, &bad),
+            Err(DecodeError::Tag(0xFF)),
+            "bound"
+        );
     }
 
     #[test]
@@ -837,16 +849,23 @@ mod tests {
             .payload()
             .to_vec();
         for (at, error) in [
-            (0, DecodeError::Version(0xFF)),
+            (0, DecodeError::Level(0xFF)),
             (1, DecodeError::Tag(0xFF)),
             (6, DecodeError::Tag(0xFF)),
         ] {
             let mut bad = payload.clone();
             bad[at] = 0xFF;
-            assert_eq!(Command::decode(&bad), Err(error), "byte {at}");
+            assert_eq!(Command::decode(Level::FIRST, &bad), Err(error), "byte {at}");
         }
+        let mut none = payload.clone();
+        none[0] = 0;
         assert_eq!(
-            Command::decode(&payload[..payload.len() - 1]),
+            Command::decode(Level::FIRST, &none),
+            Err(DecodeError::Version(0)),
+            "no level"
+        );
+        assert_eq!(
+            Command::decode(Level::FIRST, &payload[..payload.len() - 1]),
             Err(DecodeError::Truncated),
             "short"
         );
@@ -895,7 +914,10 @@ mod tests {
             vertex(9000),
         )));
         let encoded = edge.clone().encode().unwrap();
-        assert_eq!(Command::decode(encoded.payload()), Ok(edge.clone()));
+        assert_eq!(
+            Command::decode(Level::FIRST, encoded.payload()),
+            Ok(edge.clone())
+        );
         let middle = beside(Vgp::new(8192)).to_vec();
         let left = Span::new("", End::Before(middle.clone())).unwrap();
         let right = Span::new(middle, End::Unbounded).unwrap();
@@ -934,7 +956,10 @@ mod tests {
     fn a_tick_fits_anywhere_and_has_no_body() {
         let encoded = Command::Tick.encode().unwrap();
         assert_eq!(encoded.payload(), [super::VERSION, super::KIND_TICK]);
-        assert_eq!(Command::decode(encoded.payload()), Ok(Command::Tick));
+        assert_eq!(
+            Command::decode(Level::FIRST, encoded.payload()),
+            Ok(Command::Tick)
+        );
         let one = crate::Span::new("a", crate::End::Before(b"b".to_vec())).unwrap();
         assert!(Command::Tick.fits(SpaceId::DEFAULT, &crate::Spans::from(one)));
         assert!(Command::Tick.reach().is_none(), "no key");
@@ -945,15 +970,15 @@ mod tests {
         fn roundtrip(ops in proptest::collection::vec(op(), 1..8)) {
             let command = Command::Kv(batch(ops));
             let encoded = command.clone().encode().unwrap();
-            prop_assert_eq!(Command::decode(encoded.payload()), Ok(command));
-            prop_assert_eq!(Encoded::decode(encoded.payload().to_vec()), Ok(encoded));
+            prop_assert_eq!(Command::decode(Level::FIRST, encoded.payload()), Ok(command));
+            prop_assert_eq!(Encoded::decode(Level::FIRST, encoded.payload().to_vec()), Ok(encoded));
         }
 
         #[test]
         fn transactions_roundtrip(transaction in transaction()) {
             let command = Command::Txn(transaction);
             let encoded = command.clone().encode().unwrap();
-            prop_assert_eq!(Command::decode(encoded.payload()), Ok(command));
+            prop_assert_eq!(Command::decode(Level::FIRST, encoded.payload()), Ok(command));
         }
 
         #[test]
@@ -980,13 +1005,13 @@ mod tests {
                 ),
             ] {
                 let encoded = command.clone().encode().unwrap();
-                prop_assert_eq!(Command::decode(encoded.payload()), Ok(command));
+                prop_assert_eq!(Command::decode(Level::FIRST, encoded.payload()), Ok(command));
             }
         }
 
         #[test]
         fn arbitrary_payloads_never_panic(payload in proptest::collection::vec(any::<u8>(), 0..64)) {
-            drop(Command::decode(&payload));
+            drop(Command::decode(Level::FIRST, &payload));
         }
     }
 }

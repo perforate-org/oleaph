@@ -1,6 +1,7 @@
 //! Calls that stop for the answers to requests they send.
 
 use oleaph_codec::Reader;
+use oleaph_levels::Level;
 use proptest::prelude::*;
 
 use super::interpreting;
@@ -268,6 +269,6 @@ proptest! {
         }
         let command = Command::Call(call().hearing(answers));
         let bytes = command.clone().encode().unwrap();
-        prop_assert_eq!(Command::decode(bytes.payload()).unwrap(), command);
+        prop_assert_eq!(Command::decode(Level::FIRST, bytes.payload()).unwrap(), command);
     }
 }

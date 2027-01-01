@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use oleaph_data::{Format, unmarked};
+use oleaph_levels::Level;
 
 use super::apps::{command, install, prepare, shop, version};
 use super::{called, digest, interpreting};
@@ -474,7 +475,10 @@ fn a_call_and_a_change_of_an_area_round_trip() {
     ];
     for command in calls {
         let encoded = command.clone().encode().unwrap();
-        assert_eq!(Command::decode(encoded.payload()).unwrap(), command);
+        assert_eq!(
+            Command::decode(Level::FIRST, encoded.payload()).unwrap(),
+            command
+        );
         assert_eq!(command.place(), Some(&area));
         assert_eq!(command.under(&area), None, "an area holds no other");
     }
@@ -683,7 +687,7 @@ fn a_change_of_an_area_within_another_does_not_decode() {
         install: Box::new(once),
     };
     let encoded = Command::Install(twice).encode().unwrap();
-    assert!(Command::decode(encoded.payload()).is_err());
+    assert!(Command::decode(Level::FIRST, encoded.payload()).is_err());
 }
 
 #[test]

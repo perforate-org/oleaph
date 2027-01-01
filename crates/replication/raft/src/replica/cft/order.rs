@@ -10,12 +10,14 @@
 //!                                    members the new shard starts with
 //!       | 2 | node u64 | peer        where a member is reached
 //!       | 3 | moment u64             how far the leader may answer
+//!       | 4 | course                 by which level the next ones are done
 //! ```
 //!
 //! `members` are as [`Members::encode`] writes them.
 
 use oleaph_cft::Members;
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_levels::{Course, Level};
 use oleaph_shard::Split;
 use oleaph_storage::{Chance, Command, Deadline};
 
@@ -26,7 +28,8 @@ const COMMAND: u8 = 0;
 const SPLIT: u8 = 1;
 const MEET: u8 = 2;
 const PLEDGE: u8 = 3;
-const DRAWING: u8 = 4;
+const COURSE: u8 = 4;
+const DRAWING: u8 = 5;
 
 /// One command of a shard's log, as its leader puts it there: replicas read
 /// it back as [`Logged`].
@@ -47,6 +50,8 @@ pub(crate) enum Order {
     /// Its leader may answer reads up to a moment past the shard's clock
     /// (see [`super::pledge`]).
     Pledge(Deadline),
+    /// The registry decided on a course, and the shard takes it.
+    Course(Course),
 }
 
 impl Order {
@@ -86,6 +91,10 @@ impl Order {
                 out.push(PLEDGE);
                 out.extend_from_slice(&moment.nanos().to_le_bytes());
             }
+            Self::Course(course) => {
+                out.push(COURSE);
+                course.encode(&mut out);
+            }
         }
         Ok(out)
     }
@@ -120,28 +129,33 @@ pub(crate) enum Logged {
     Meet(NodeId, Peer),
     /// The leader may answer reads up to a moment past the shard's clock.
     Pledge(Deadline),
+    /// The registry decided on a course, and the shard takes it.
+    Course(Course),
+    /// A command of a form that the shard's level does not have: whoever
+    /// proposed it did not know yet that the shard went back. It does
+    /// nothing, on a release that knows the form too.
+    Foreign,
 }
 
 impl Logged {
-    /// Reads what [`Order::encode`] wrote, all of `bytes`.
+    /// Reads what [`Order::encode`] wrote, all of `bytes`, in a shard that does
+    /// commands by `level`.
     ///
     /// # Errors
     ///
     /// When `bytes` hold no order.
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(level: Level, bytes: &[u8]) -> Result<Self, DecodeError> {
         let (&tag, rest) = bytes.split_first().ok_or(DecodeError::Truncated)?;
         let mut reader = Reader::new(rest);
         let order = match tag {
             COMMAND => {
                 let moment = Deadline::from_nanos(reader.read()?);
-                let command = Command::decode(reader.rest())?;
-                return Ok(Self::Command(moment, Chance::Missing, command));
+                return Self::command(level, (moment, Chance::Missing), reader.rest());
             }
             DRAWING => {
                 let moment = Deadline::from_nanos(reader.read()?);
                 let chance = Chance::Drawn(reader.read()?);
-                let command = Command::decode(reader.rest())?;
-                return Ok(Self::Command(moment, chance, command));
+                return Self::command(level, (moment, chance), reader.rest());
             }
             SPLIT => {
                 let moment = Deadline::from_nanos(reader.read()?);
@@ -153,10 +167,25 @@ impl Logged {
                 Self::Meet(id, Peer::decode(&mut reader)?)
             }
             PLEDGE => Self::Pledge(Deadline::from_nanos(reader.read()?)),
+            COURSE => Self::Course(Course::decode(&mut reader)?),
             _ => return Err(DecodeError::Invalid),
         };
         reader.finish()?;
         Ok(order)
+    }
+
+    /// The command of a client that `encoded` holds, with the moment of
+    /// its leader and what it draws of.
+    fn command(
+        level: Level,
+        (moment, chance): (Deadline, Chance),
+        encoded: &[u8],
+    ) -> Result<Self, DecodeError> {
+        match Command::decode(level, encoded) {
+            Ok(command) => Ok(Self::Command(moment, chance, command)),
+            Err(DecodeError::Level(_)) => Ok(Self::Foreign),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -174,6 +203,7 @@ mod tests {
 
     use oleaph_cft::Members;
     use oleaph_codec::DecodeError;
+    use oleaph_levels::{Course, Level, Release, Step};
     use oleaph_shard::{Epoch, ShardId, Split};
     use oleaph_storage::{Chance, Command, Deadline, WriteBatch};
 
@@ -215,6 +245,10 @@ mod tests {
         (Order::Command(proposal), logged)
     }
 
+    fn raised() -> Course {
+        Course::first(Release::OURS).then(Step::Raise).unwrap()
+    }
+
     /// Each kind of order, and what a replica reads of it.
     fn orders() -> Vec<(Order, Logged)> {
         let (third, moment) = (NodeId::new(3), Deadline::from_nanos(1_234));
@@ -230,6 +264,7 @@ mod tests {
             ),
             (Order::Meet(third, peer(3)), Logged::Meet(third, peer(3))),
             (Order::Pledge(moment), Logged::Pledge(moment)),
+            (Order::Course(raised()), Logged::Course(raised())),
         ]
     }
 
@@ -243,7 +278,11 @@ mod tests {
                 None
             };
             assert_eq!(Order::met(&bytes), met, "{bytes:?}");
-            assert_eq!(Logged::decode(&bytes), Ok(logged), "{bytes:?}");
+            assert_eq!(
+                Logged::decode(Level::FIRST, &bytes),
+                Ok(logged),
+                "{bytes:?}"
+            );
         }
     }
 
@@ -268,18 +307,41 @@ mod tests {
 
     #[test]
     fn an_order_with_bytes_missing_or_left_over_is_refused() {
-        assert_eq!(Logged::decode(&[]), Err(DecodeError::Truncated), "nothing");
         assert_eq!(
-            Logged::decode(&[9]),
+            Logged::decode(Level::FIRST, &[]),
+            Err(DecodeError::Truncated),
+            "nothing"
+        );
+        assert_eq!(
+            Logged::decode(Level::FIRST, &[9]),
             Err(DecodeError::Invalid),
             "no such tag"
         );
         for (order, _) in orders() {
             let mut bytes = order.encode().unwrap();
             bytes.push(0);
-            assert!(Logged::decode(&bytes).is_err(), "one byte too many");
+            assert!(
+                Logged::decode(Level::FIRST, &bytes).is_err(),
+                "one byte too many"
+            );
             bytes.truncate(bytes.len().saturating_sub(2));
-            assert!(Logged::decode(&bytes).is_err(), "one byte short");
+            assert!(
+                Logged::decode(Level::FIRST, &bytes).is_err(),
+                "one byte short"
+            );
         }
+    }
+
+    #[test]
+    fn a_command_of_a_later_form_is_foreign_to_the_level() {
+        let order = Order::Command(Proposal::new(Command::Tick, Deadline::ZERO).unwrap());
+        let mut bytes = order.encode().unwrap();
+        bytes[9] = bytes[9].checked_add(1).unwrap();
+        assert_eq!(Logged::decode(Level::FIRST, &bytes), Ok(Logged::Foreign));
+        assert_ne!(
+            Logged::decode(Level::FIRST.next(), &bytes),
+            Ok(Logged::Foreign),
+            "the level after has it"
+        );
     }
 }

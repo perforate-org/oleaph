@@ -1,5 +1,6 @@
 //! A node's replicas on `oleaph-cft`, one per shard, behind one transport.
 
+use oleaph_levels::Course;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
@@ -104,7 +105,7 @@ impl<C: Config, T: Transport> Store<C, T> {
         let me = member.reached().ok_or(Error::Unlocated)?;
         let directory = Directory::default();
         directory.learn(member.id(), &me);
-        let layout = Layout::open(root)?;
+        let layout = Layout::open(root)?.of(settings.release());
         let shards = layout.shards()?;
         let store = Self {
             shared: Arc::new(Shared {
@@ -176,8 +177,9 @@ impl<C: Config, T: Transport> Store<C, T> {
             if down > 0 || !self.shared.replicas.lock().is_empty() {
                 return Err(Error::Initialized);
             }
+            let course = Course::first(self.shared.layout.release());
             for shard in [ShardId::META, ShardId::FIRST] {
-                self.shared.sow_founding(&empty(shard), &voters)?;
+                self.shared.sow_founding(&empty(shard), &voters, course)?;
             }
         }
         self.shared.plant()?;
@@ -186,7 +188,8 @@ impl<C: Config, T: Transport> Store<C, T> {
     }
 
     /// Starts `shard`, the first shard of a new space, holding no key
-    /// yet, with `voters` as its first members. Call it on one of the
+    /// yet, with `voters` as its first members, on `course`, the one the shards
+    /// of the cluster are on. Call it on one of the
     /// voters, once: its replica stands, and the other voters take the
     /// shard from it once it leads.
     ///
@@ -198,8 +201,10 @@ impl<C: Config, T: Transport> Store<C, T> {
         &self,
         shard: Shard,
         voters: impl IntoIterator<Item = (NodeId, Peer)>,
+        course: Course,
     ) -> Result<()> {
-        self.shared.found(shard, &voters.into_iter().collect())
+        self.shared
+            .found(shard, &voters.into_iter().collect(), course)
     }
 
     /// Has `herald` pass on what the apps of the store's shards publish
@@ -474,18 +479,24 @@ impl<C: Config, T: Transport> Shared<C, T> {
     }
 
     /// Sows `state` as the first state of its shard, whose log starts
-    /// with `voters` as its members. The caller holds `opening`.
-    fn sow_founding(&self, state: &ShardState, voters: &BTreeMap<NodeId, Peer>) -> Result<()> {
+    /// with `voters` as its members, and which begins on `course`. The caller
+    /// holds `opening`.
+    fn sow_founding(
+        &self,
+        state: &ShardState,
+        voters: &BTreeMap<NodeId, Peer>,
+        course: Course,
+    ) -> Result<()> {
         if voters.is_empty() {
             return Err(Error::NoVoters);
         }
         let members = Members::new(voters.keys().copied().collect(), BTreeSet::new());
-        let held = Held::founding(Index::new(1), members, voters.clone());
+        let held = Held::founding(course, Index::new(1), members, voters.clone());
         self.layout.sow_state(state.shard().id(), &held, state)
     }
 
     /// Starts `shard` with `voters`, as [`Store::found_shard`] says.
-    fn found(&self, shard: Shard, voters: &BTreeMap<NodeId, Peer>) -> Result<()> {
+    fn found(&self, shard: Shard, voters: &BTreeMap<NodeId, Peer>, course: Course) -> Result<()> {
         let id = shard.id();
         {
             let _opening = self.opening.lock();
@@ -494,7 +505,7 @@ impl<C: Config, T: Transport> Shared<C, T> {
             if held.is_some_and(|replica| replica.is_initialized()) {
                 return Err(Error::Initialized);
             }
-            self.sow_founding(&founded(shard), voters)?;
+            self.sow_founding(&founded(shard), voters, course)?;
         }
         self.plant()?;
         self.stands(id)
@@ -851,8 +862,10 @@ impl<C: Config, T: Transport> Inbox<C, T> {
         &self,
         shard: Shard,
         voters: impl IntoIterator<Item = (NodeId, Peer)>,
+        course: Course,
     ) -> Result<()> {
-        self.shared.found(shard, &voters.into_iter().collect())
+        self.shared
+            .found(shard, &voters.into_iter().collect(), course)
     }
 
     /// [`Store::split`], asked by another node.

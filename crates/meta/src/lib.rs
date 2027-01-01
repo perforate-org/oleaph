@@ -26,6 +26,11 @@
 //!                   where it stands
 //! layouts           the Layouts: which node keeps which piece of which
 //!                   chunk, and before that
+//! course            a Heading: the course every crash fault tolerant shard is
+//!                   to take, which says by which level they do commands
+//! release/<node u64 BE>
+//!                   which release the node runs, by the newest level it
+//!                   knows, and since when
 //! signed/<space u32 BE>
 //!                   that the space's replicas sign their logs, with no
 //!                   value; the others checksum them
@@ -96,13 +101,15 @@ pub use nodes::absence::{Absence, Away};
 pub use nodes::announcement::{Announcement, Gateway, JudgeNode, Model};
 pub use nodes::image::ImageReport;
 pub use nodes::keepers;
+pub use nodes::levels::{Heading, Known, Lacking, PATIENCE, Pace, Ready};
 pub use nodes::place::{BadLabel, BadPlace, Label, Place};
 pub use nodes::placement::{Placement, Reported};
 pub use oleaph_wal::Protection;
 pub use registry::Registry;
 pub use remote::client::{
     Created, Keeping, Mixing, allocate, announce, charter, control, controllers, create, discard,
-    enrol, install, keep, looked, mix, protect, registry, report, seat, spend, started, widen,
+    enrol, head, install, keep, looked, mix, protect, registry, report, seat, spend, started,
+    widen,
 };
 pub use remote::{Answer, Ask, Call, Chartered, Creation, Meta, Outside, answer, answer_client};
 pub use space::durability::{BadDurability, Durability, Period};

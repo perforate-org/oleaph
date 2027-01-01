@@ -15,6 +15,7 @@ lara-graph.workspace = true
 blake3.workspace = true
 brotli.workspace = true
 getrandom.workspace = true
+oleaph-levels.workspace = true
 oleaph-tree.workspace = true
 oleaph-wal.workspace = true
 oleaph-codec.workspace = true

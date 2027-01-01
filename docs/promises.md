@@ -226,9 +226,9 @@ below are covered so far.
 | it checks whether anything read was written since, and commits or aborts | Test: [`a_transaction_aborts_when_a_key_appears_in_a_range_it_scanned`](../crates/storage/src/state/tests.rs); Test: [`a_transaction_aborts_when_a_key_it_read_changed`](../crates/storage/src/state/tests.rs) |
 | Every replica decides alike. | Model: [`stateMachineSafety`](../specs/raft/raft.qnt) |
 | This is the moment the transaction commits. | Model: [`primaryDecides`](../specs/txn/txn.qnt) |
-| If there is no decision yet, the primary aborts the transaction. | Test: [`whoever_runs_into_a_lock_past_its_deadline_resolves_it`](../crates/checks/sim/tests/sim/locks.rs) |
+| If there is no decision yet, the primary aborts the transaction. | Test: [`whoever_runs_into_a_lock_past_its_deadline_resolves_it`](../crates/checks/sim/tests/sim/isolation/locks.rs) |
 | It cannot make shards decide differently. | Model: [`atomic`](../specs/txn/txn.qnt) |
-| Once all shards refuse, they delete the decisions from before that point. | Test: [`every_shard_is_fenced_before_any_forgets`](../crates/access/client/src/across/collect.rs); Test: [`decisions_long_past_their_deadline_are_forgotten`](../crates/checks/sim/tests/sim/locks.rs) |
+| Once all shards refuse, they delete the decisions from before that point. | Test: [`every_shard_is_fenced_before_any_forgets`](../crates/access/client/src/across/collect.rs); Test: [`decisions_long_past_their_deadline_are_forgotten`](../crates/checks/sim/tests/sim/isolation/locks.rs) |
 | A `Prepare` that arrives late is refused, so it cannot bring a lock back. | Test: [`behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten`](../crates/storage/tests/two_phase.rs) |
 | Committed transactions are **serializable**. | Model: [`serializable`](../specs/txn/txn.qnt); Test: [`committed_transactions_are_serializable`](../crates/checks/sim/tests/sim/isolation.rs) |
 | a failure repeats from its seed | Test: [`the_same_seed_replays_the_same_run`](../crates/checks/sim/tests/sim/simulation.rs) |
@@ -356,6 +356,12 @@ below are covered so far.
 | `cannot vote yet` until the node has caught up. | Test: [`a_new_node_votes_only_after_it_caught_up_and_then_counts_in_the_quorum`](../crates/checks/sim/tests/sim/layout/membership.rs) |
 | Once three do, the node takes in `s0` alone, and shards move to it on their own. | Test: [`a_shard_moves_from_a_full_node_to_an_empty_one`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained`](../crates/node/tests/console/nodes.rs) |
 | The other nodes take its replicas over first, so every shard keeps three replicas throughout. | Test: [`a_cluster_settles_with_every_shard_on_nodes_that_stay`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained`](../crates/node/tests/console/nodes.rs) |
+| Of each shard that the node holds, enough other replicas keep up to go on without it. | Test: [`the_console_tells_which_node_may_stop_and_on_which_level_the_cluster_is`](../crates/node/tests/console/nodes.rs) |
+| The shards that it names would wait for it, as one of their other replicas is down or behind. | Test: [`the_console_tells_which_node_may_stop_and_on_which_level_the_cluster_is`](../crates/node/tests/console/nodes.rs) |
+| A day after the last node told that it knows the next level, the shards go to it. | Test: [`shards_go_to_the_next_level_once_every_node_knew_it_for_a_day_and_back`](../crates/node/src/chores/levels.rs) |
+| After `level lower`, a node can go back to the release before once its disk holds the shards as they are since. | Test: [`a_cluster_goes_to_another_release_and_back_while_clients_write`](../crates/checks/sim/tests/sim/levels.rs) |
+| A node whose release does not know the level of a shard stops its replica there, and goes on with it once its release does. | Test: [`a_node_of_the_release_before_waits_and_goes_on_once_it_runs_the_next`](../crates/checks/sim/tests/sim/levels.rs) |
+| It never does a command otherwise than the others. | Model: [`alike`](../specs/levels/levels.qnt); Test: [`a_cluster_goes_to_another_release_and_back_while_clients_write`](../crates/checks/sim/tests/sim/levels.rs) |
 | clients go on to it without waiting for the node. | Test: [`a_call_goes_on_from_a_silent_node_to_the_leader_another_names`](../crates/access/client/src/client/tests/kept.rs) |
 | The replicas on it stop, and the others go on. | Test: [`a_replica_that_does_not_open_keeps_no_other_from_it_and_opens_once_it_can`](../crates/replication/raft/src/replica/cft/store/tests/mending.rs) |
 | The node tries them again after a second, then less and less often, up to every 30 seconds. | Test: [`a_replica_that_fails_again_and_again_is_opened_less_and_less_often`](../crates/replication/raft/src/replica/cft/ward.rs) |

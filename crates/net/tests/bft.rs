@@ -27,6 +27,7 @@ use oleaph_crypto::{Chain, Principal};
 use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey, VoteSecret};
 use oleaph_doors::senders::{Act, Senders};
 use oleaph_letters::{Bag, Carried, Carrier, Coming, Mail};
+use oleaph_levels::Level;
 use oleaph_net::{
     Asker, BftReplica, Birth, Endpoint, Logging, Quic, Replicas, Server, Steer, Steered, Store,
     Taken, Tidings, Wall, Wiring,
@@ -446,7 +447,7 @@ impl Rules for Welcome {
         _signed: (Principal, Deadline),
         command: &[u8],
     ) -> Result<Command, Undone<Disallowed>> {
-        Ok(Command::decode(command).map_err(Disallowed::new)?)
+        Ok(Command::decode(Level::FIRST, command).map_err(Disallowed::new)?)
     }
 
     fn shows(

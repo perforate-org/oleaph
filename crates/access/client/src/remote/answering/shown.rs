@@ -13,7 +13,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::{Command, Deadline, MAX_PARTS, MessageId, Window};
 
-use crate::remote::{DELIVER, GROUNDED, LIST, MAX_WINDOWS, put_count};
+use crate::remote::{ASKED, DELIVER, GROUNDED, LIST, MAX_WINDOWS, put_count};
 
 /// Appends [`Call::Deliver`](crate::remote::Call::Deliver) of the messages `ids`, which `proof` shows.
 pub(in crate::remote) fn put_delivered(
@@ -56,7 +56,7 @@ pub(in crate::remote) fn put_grounded(
 pub(in crate::remote) fn read_grounded(
     reader: &mut Reader<'_>,
 ) -> Result<(Command, Vec<Vec<u8>>), DecodeError> {
-    let command = Command::decode(reader.bytes()?)?;
+    let command = Command::decode(ASKED, reader.bytes()?)?;
     let count = reader.read::<u32>()?;
     if usize::try_from(count).map_or(true, |count| count > MAX_PARTS) {
         return Err(DecodeError::Invalid);
