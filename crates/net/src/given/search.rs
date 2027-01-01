@@ -5,10 +5,9 @@ use std::future::Future;
 use std::pin::Pin;
 
 use oleaph_client::{Fits, Hit, Judging, Placed, Search, Wording};
+use oleaph_feed::Followable;
 use oleaph_shard::{Shard, ShardId};
-use oleaph_storage::Searched;
-
-use crate::Replica;
+use oleaph_storage::{Abort, Deadline, Searched, Unsettled};
 
 /// What answers a client's searches on this node: the indexes the node
 /// keeps of the shards it holds replicas of, outside their histories.
@@ -29,12 +28,18 @@ pub trait Searching: Send + Sync + fmt::Debug {
 /// What tells on this node how well texts and vectors go with a topic, by what it
 /// read of them beside its replicas.
 pub trait Scoring: Send + Sync + fmt::Debug {
-    /// The answer to `wording` as of what `replica` applied.
+    /// The answer to `wording` as of its moment, of what `replica` holds, where
+    /// nothing more commits by `pledged`.
     ///
     /// # Errors
     ///
     /// Why it could not, which the client hears.
-    fn score(&self, replica: &Replica, wording: &Wording) -> Result<Told, String>;
+    fn score(
+        &self,
+        replica: &dyn Followable,
+        wording: &Wording,
+        pledged: Deadline,
+    ) -> Result<Told, String>;
 }
 
 /// What a node tells of how well texts or vectors go with a topic.
@@ -47,6 +52,13 @@ pub enum Told {
     Unread,
     /// Nothing: its shard, which is this one now, does not have them all.
     Elsewhere(Shard),
+    /// Nothing: it cannot tell what was as of the moment.
+    Unsettled {
+        /// Why.
+        why: Unsettled,
+        /// The transaction that is to be decided before.
+        held: Option<Abort>,
+    },
 }
 
 /// Why a node found nothing for a search.

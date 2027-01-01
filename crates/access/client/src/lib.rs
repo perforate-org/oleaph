@@ -59,7 +59,7 @@ pub use remote::{
     Publishing, Quality, Query, Ranked, Ranking, Read, Rehearsal, Rehearse, Rehearsed, Reply,
     Request, Routed, Search, Share, Sharing, Sight, Since, Slice, Sliced, Slicing, Sorted, Sought,
     Standing, Status, Swept, Told, UnknownQuality, Until, Walk, Walked, What, Wording, answer,
-    answer_indexed,
+    answer_indexed, unsettled,
 };
 pub use shards::reach::{Mismatch, Reach, Unheard};
 pub use shards::results::{Drawn, Later, Remains, Results, Work};

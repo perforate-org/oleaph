@@ -527,6 +527,7 @@ d41dedbad7765807 crates/node/tests/console/doors/jobs.rs a_linked_repository_dep
 a6b7aac6a2a9e57e crates/node/tests/console/doors/redis.rs a_redis_client_hears_once_that_what_it_read_changed
 c84aa051728a0dfe crates/node/tests/console/doors/redis.rs a_redis_client_selects_a_space_by_its_number
 5eda1b9fb33ce6c3 crates/node/tests/console/gql.rs a_node_finds_the_nearest_of_what_a_graph_has
+d33539aaa452f8b4 crates/node/tests/console/gql.rs the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors
 9beab1b4595fc01a crates/node/tests/console/lasting.rs a_bft_space_comes_back_from_copies_of_its_archive
 885366ba6818d1cc crates/node/tests/console/lasting.rs a_cluster_comes_back_from_copies_of_its_archive
 68d56877b6c11a11 crates/node/tests/console/ledger.rs a_ledger_whose_files_are_damaged_keeps_no_other_from_anything
@@ -752,6 +753,7 @@ dca11c3dabea94ca crates/search/follow/tests/postgres.rs whichever_side_stops_the
 6f54c1f1097990a6 crates/search/index/tests/filter.rs a_filter_is_true_false_or_unknown_as_in_sql
 308f2310ccd594fc crates/search/index/tests/index.rs a_document_is_found_by_its_words_until_it_changes
 649d60b9ecd41016 crates/search/index/tests/index.rs embeddings_find_passages_that_share_no_word_with_the_query
+eec150368922b203 crates/search/words/tests/words.rs a_text_is_found_as_soon_as_it_is_written_and_until_it_is_gone
 630f5a8f8444d1f9 crates/shard/watches/src/shelf/tests.rs a_result_is_made_of_what_was_read_for_it
 8eb963ab386737c8 crates/shard/watches/src/watches/tests.rs a_change_is_told_once_until_it_is_heard
 cb0427e663b8293f crates/storage/src/command/install/config.rs one_that_is_too_long_is_refused_and_does_not_decode

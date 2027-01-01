@@ -11,7 +11,7 @@ use std::sync::Arc;
 use oleaph_changes::History;
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Chain, Word};
-use oleaph_feed::{Age, Recorder};
+use oleaph_feed::{Age, Followed, Followers, Following, Recorder};
 use oleaph_graph::Swap;
 use oleaph_hands::Patience;
 use oleaph_jobs::{Issuer, ServiceKey};
@@ -51,6 +51,9 @@ pub struct Holding {
     /// What it keeps of what each version changed, for whoever follows that.
     /// They ask while others read the ledger.
     recorder: Arc<Mutex<Recorder>>,
+    /// Which keys it changed, for what the node makes of them. They ask while
+    /// others read the ledger.
+    followers: Arc<Mutex<Followers>>,
 }
 
 impl Holding {
@@ -62,6 +65,7 @@ impl Holding {
             runner: Arc::new(RwLock::new(runner)),
             patience: Patience::default(),
             watches: Arc::default(),
+            followers: Arc::default(),
         }
     }
 
@@ -106,6 +110,7 @@ impl Holding {
         };
         ran(came.0, &runner);
         stood.announce(runner.ledger(), &self.watches);
+        stood.tell(runner.ledger(), &mut self.followers.lock());
         self.record(&mut runner, &due)?;
         let executed = runner.finish(due, came, part)?;
         drop(runner);
@@ -143,10 +148,29 @@ impl Holding {
         if leap == Leap::Moved {
             self.watches.lose();
             self.recorder.lock().lose();
+            self.followers.lock().lose();
         }
         let reached = Reached::by(runner.ledger());
         drop(runner);
         Ok((leap, reached))
+    }
+
+    /// Runs `follow` against the state of the ledger, with the keys of
+    /// `following` it changed since who follows those last took them. No height
+    /// is applied meanwhile.
+    pub(super) fn follow(
+        &self,
+        following: Following,
+        follow: impl FnOnce(&FieldedShard, Followed),
+    ) {
+        let ledger = self.ledger();
+        let followed = self.followers.lock().take(following, ledger.state());
+        follow(ledger.state(), followed);
+    }
+
+    /// Stops keeping the keys of `following` that the ledger changes.
+    pub(super) fn unfollow(&self, following: Following) {
+        self.followers.lock().stop(following);
     }
 
     /// Writes keys of the ledger into files, as [`Runner::gather`] does,

@@ -7,7 +7,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_gql::{Among, Criterion, IndexId, Population, Scoring, Topic, Vector};
 use oleaph_graph::{GlobalVertexId, Vgp};
 use oleaph_shard::Shard;
-use oleaph_storage::group;
+use oleaph_storage::{Deadline, group};
 
 use super::Body;
 use crate::remote::put_count;
@@ -35,12 +35,13 @@ const UNREAD: u8 = 0;
 const READ: u8 = 1;
 
 /// Asks how well the texts or vectors of vertices in some partitions, which a
-/// node has in one index, go with a topic.
+/// node has in one index, go with a topic, as of a moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wording {
     scoring: Scoring,
     /// The partitions of which the best are asked for, if these are.
     partitions: Vec<RangeInclusive<Vgp>>,
+    moment: Deadline,
 }
 
 /// Writes `count u32 u64(vertex)*`.
@@ -60,7 +61,7 @@ fn read_vertices(reader: &mut Reader<'_>) -> Result<Vec<GlobalVertexId>, DecodeE
 
 impl Body for Wording {
     /// ```text
-    /// wording = u32(index) topic among counted
+    /// wording = u32(index) topic among counted u64(moment)
     /// topic   = 0 bytes(words) | 1 bytes(text) | 2 bytes(f32*)
     /// among   = 0 vertices | 1 u32(most) count u32 (u32(first) u32(last))*
     /// counted = (0 | 1 vertices) (0 | 1 criterion)
@@ -98,11 +99,12 @@ impl Body for Wording {
         }
         if let Some(is_so) = scoring.counted.criterion() {
             out.push(PRESENT);
-            is_so.encode(out)
+            is_so.encode(out)?;
         } else {
             out.push(ABSENT);
-            Ok(())
         }
+        out.extend_from_slice(&self.moment.nanos().to_le_bytes());
+        Ok(())
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -145,19 +147,31 @@ impl Body for Wording {
             among,
             counted,
         };
-        Ok(Self::new(scoring, partitions))
+        let moment = Deadline::from_nanos(reader.read()?);
+        Ok(Self::new(scoring, partitions, moment))
     }
 }
 
 impl Wording {
-    /// What `scoring` asks of one shard. If that is the best, they are of the
-    /// vertices in `partitions`.
+    /// What `scoring` asks of one shard as of `moment`. If that is the best, they
+    /// are of the vertices in `partitions`.
     #[must_use]
-    pub const fn new(scoring: Scoring, partitions: Vec<RangeInclusive<Vgp>>) -> Self {
+    pub const fn new(
+        scoring: Scoring,
+        partitions: Vec<RangeInclusive<Vgp>>,
+        moment: Deadline,
+    ) -> Self {
         Self {
             scoring,
             partitions,
+            moment,
         }
+    }
+
+    /// The moment as of which it asks.
+    #[must_use]
+    pub const fn moment(&self) -> Deadline {
+        self.moment
     }
 
     /// What it asks of `shard`; `None` when that does not hold every vertex that
@@ -308,7 +322,7 @@ mod tests {
     use oleaph_gql::{Among, Criterion, IndexId, Population, Scoring, Topic};
     use oleaph_graph::{GlobalVertexId, Vgp};
     use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
-    use oleaph_storage::{End, Span, group};
+    use oleaph_storage::{Deadline, End, Span, group};
 
     use super::super::Body as _;
     use super::{Fit, Fits, Wording, put_fits, read_fits};
@@ -330,7 +344,7 @@ mod tests {
                 counted,
             };
             let runs = runs.iter().map(|run| Vgp::new(run.0)..=Vgp::new(run.1));
-            Wording::new(scoring, runs.collect())
+            Wording::new(scoring, runs.collect(), Deadline::from_nanos(5))
         };
         let these = |vertices: &[GlobalVertexId], counted| {
             of(Among::These(vertices.to_vec()), counted, &[])
@@ -413,7 +427,8 @@ mod tests {
                 counted: Population::all(),
             };
             let mut out = Vec::new();
-            Wording::new(scoring, Vec::new()).encode(&mut out).unwrap();
+            let wording = Wording::new(scoring, Vec::new(), Deadline::ZERO);
+            wording.encode(&mut out).unwrap();
             let read = Wording::decode(&mut Reader::new(&out)).unwrap();
             assert_eq!(read.scoring.topic, topic);
             out[4] = 3;

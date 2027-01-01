@@ -43,6 +43,7 @@ oleaph-acme.workspace = true
 oleaph-deploy.workspace = true
 oleaph-doors.workspace = true
 oleaph-edge.workspace = true
+oleaph-feed.workspace = true
 oleaph-fetch.workspace = true
 oleaph-metrics.workspace = true
 oleaph-net = { workspace = true, features = ["bft"] }
