@@ -75,6 +75,7 @@ mod places;
 mod procedure;
 mod search;
 
+pub use self::answering::as_of::unsettled;
 pub use self::answering::history::Since;
 use self::answering::history::{put_history, read_history};
 #[cfg(feature = "bft")]
@@ -235,7 +236,7 @@ const MOST_GIVEN_UP: u64 = FastId::WINDOW;
 
 /// The most windows one [`Call::Listed`] names: as many proofs as a
 /// listing holds.
-const MAX_WINDOWS: usize = 16;
+pub(crate) const MAX_WINDOWS: usize = 16;
 
 /// The most ingresses one [`Call::Watch`] watches: as many as one signed
 /// batch carries.
@@ -456,8 +457,9 @@ pub enum Call {
     /// [`Reply::NoReplica`].
     Search(Search),
     /// How well texts that this node read beside its replica go with some
-    /// words: a [`Reply::Worded`]. The shard's leader answers, of what every
-    /// write that ended before left; a node that reads no texts answers
+    /// words, as of a moment: a [`Reply::Worded`], or, as [`Call::AsOf`] is
+    /// answered, why the shard cannot tell of that. Its leader answers, or each
+    /// member of its committee; a node that reads no texts answers
     /// [`Reply::NoReplica`].
     Words(Wording),
     /// Where this node routes a question asked in words, among the
@@ -629,7 +631,9 @@ pub enum Reply {
     /// where the next shard's keys start, and the hits, best first.
     Found(Shard, Vec<Hit>),
     /// The answer to [`Call::Words`]: how well the vertices go with the topic;
-    /// `None` while the node still reads the texts of the shard.
+    /// `None` while the node still reads the texts of the shard. What goes by
+    /// words or by a vector is a function of what the shard held at the moment,
+    /// so that the members of a committee tell the same.
     Worded(Option<Fits>),
     /// The answer to [`Request::Judge`]: the passages as the judge placed
     /// them, best first.

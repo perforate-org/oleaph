@@ -253,6 +253,9 @@ if runs replay; then
   # state on disk takes the place of a log that lacks what it holds
   # (`crashApplied`), which no witness tells from a snapshot: it came of
   # `progress` with that step in place of others that are as seldom.
+  # m4-before-start.itf.json came the same way, of the steps that
+  # `aPieceBeforeTheSnapshotsEndTellsNothingTest` takes: n4 starts again from
+  # its snapshot, and the first append it takes ends before that.
   record_step=progress record_traces "$spec" n3
   record_step=progress record_init=ledInit record_traces "$spec" m4
   record_step=progress record_init=leftInit record_name=m4-left record_traces "$spec" m4

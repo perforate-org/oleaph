@@ -71,19 +71,14 @@ impl Rewind {
         self.show(&mut words)
     }
 
-    /// Checks those of `words` that come next and are of the height it is
-    /// at, and passes over those of heights before.
+    /// Has the replay [hear](Replay::hear) `words`, and notes up to when they
+    /// show it.
     fn show<'a>(
         &mut self,
         words: &mut Peekable<impl Iterator<Item = &'a Certificate>>,
     ) -> Result<(), Unfounded> {
-        let at = self.replay.height();
-        while let Some(word) = words.next_if(|word| word.applied().height() <= at) {
-            if word.applied().height() == at && self.replay.has_passed() {
-                self.replay.show(word)?;
-                self.shown = self.replay.now();
-            }
-        }
+        let shown = self.replay.hear(words)?;
+        self.shown = shown.map_or(self.shown, |_word| self.replay.now());
         Ok(())
     }
 

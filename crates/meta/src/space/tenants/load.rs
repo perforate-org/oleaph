@@ -1,12 +1,15 @@
 //! How loaded a shard of a directory is, by what it was asked and proved.
 
+use std::ops::Bound;
+
 use oleaph_bft::{Burden, Errand, Tenant};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardId;
 use oleaph_storage::{FieldedState, WriteBatch};
 
 use super::door::Door;
-use super::{ROOMY, SETTLES, SHARED, Taking, Unlistable, held, next, numbered};
+use super::{ROOMY, SETTLES, SHARED, Taking, Unlistable, held, next, numbered, shard_of};
+use crate::whole;
 
 /// An errand of a shard: which one's, and its place.
 pub(super) type Asked = (ShardId, u64);
@@ -35,6 +38,42 @@ impl Load {
     /// How loaded `shard` is, which holds a space and so takes some.
     pub(super) fn holding(kv: &FieldedState, shard: ShardId) -> Result<Self, Unlistable> {
         Self::of(kv, shard)?.ok_or(Unlistable::Unreadable(DecodeError::Invalid))
+    }
+
+    /// How loaded each shard is that takes spaces, by their ids.
+    pub(super) fn all(kv: &FieldedState) -> Result<Vec<(ShardId, Self)>, Unlistable> {
+        let (first, last) = (numbered(SHARED, 0), numbered(SHARED, u64::MAX));
+        let records = kv.range(Bound::Included(&first), Bound::Included(&last));
+        let loads = records.map(|record| {
+            let (key, bytes) = record?;
+            let load = whole(&bytes, Self::decode).map_err(Unlistable::Unreadable)?;
+            Ok((shard_of(&key, SHARED)?, load))
+        });
+        loads.collect()
+    }
+
+    /// Where the next space opens: the shard that has the fewest, the first
+    /// of them, of those that are neither busy nor full, or else of the busy
+    /// ones. How many a shard has is known here to the last; what the shards
+    /// carry is told late, and all that open in between would go to the one
+    /// that had carried the least. It is another than `but`.
+    pub(super) fn emptiest(
+        kv: &FieldedState,
+        but: Option<ShardId>,
+    ) -> Result<(ShardId, Self), Unlistable> {
+        let mut loads = Self::all(kv)?;
+        loads.retain(|(shard, load)| load.taking() == Taking::Any && Some(*shard) != but);
+        let none = if loads.is_empty() {
+            Unlistable::Homeless
+        } else {
+            Unlistable::Crowded
+        };
+        let roomy = loads
+            .into_iter()
+            .filter(|(_, load)| load.door() != Door::Full);
+        roomy
+            .min_by_key(|(_, load)| (load.door(), load.held()))
+            .ok_or(none)
     }
 
     /// How many errands the shard was asked: the place of the next.
@@ -168,7 +207,10 @@ impl Load {
 
     /// The same, once the shard was asked `errand`.
     pub(super) fn after(self, errand: &Errand) -> Result<Self, Unlistable> {
-        let with = if matches!(errand, Errand::Open(..) | Errand::Expect(..)) {
+        let with = if matches!(
+            errand,
+            Errand::Open(..) | Errand::Expect(..) | Errand::Recall(..)
+        ) {
             self.more()?
         } else {
             self

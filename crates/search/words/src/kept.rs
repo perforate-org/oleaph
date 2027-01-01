@@ -7,20 +7,21 @@ use std::sync::Arc;
 
 use oleaph_client::{Fit, Fits, Wording};
 use oleaph_data::Reading;
+use oleaph_feed::{Followable, Followed, Following, Legible, Unread};
 use oleaph_gql::{Among, Scoring, Topic};
 use oleaph_graph::GlobalVertexId;
-use oleaph_index::{Counting, Embedded, Index, IndexError};
-use oleaph_net::{Replica, Told};
-use oleaph_raft::Following;
+use oleaph_index::{Counting, Embedded, Encoder, Glimpse, Index, IndexError};
+use oleaph_net::Told;
 use oleaph_shard::Shard;
-use oleaph_storage::{End, Span, Version};
-use parking_lot::{Mutex, MutexGuard};
+use oleaph_storage::{Abort, Deadline, End, Span, Unsettled, Version};
+use parking_lot::Mutex;
 
 use crate::model::Model;
-use crate::read::{Documents, Round, Unread, document_of, documents, filter, round, vertex_of};
+use crate::past::Past;
+use crate::read::{Documents, document_of, documents, filter, vertex_of};
 
 /// Why it is not told how well texts go with words.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Unscored {
     /// This node still reads the texts of the shard.
     #[error("the texts of the shard are still being read")]
@@ -31,6 +32,13 @@ pub(crate) enum Unscored {
     /// The model makes nothing of what is asked for.
     #[error("the model could not embed the text that is searched for")]
     Meaningless,
+    /// It cannot tell what was as of the moment, as first comes another
+    /// transaction, if any.
+    #[error("{0}")]
+    Unsettled(Unsettled, Option<Abort>),
+    /// What is asked for is no vector of such an index.
+    #[error("the vectors of the index have another length")]
+    Unlike,
     /// The state or the index could not be read. The next round starts over.
     #[error("the words of the texts of the shard could not be read")]
     Failed,
@@ -42,8 +50,9 @@ pub(crate) struct Kept {
     /// Where each is saved, by its number.
     dir: PathBuf,
     model: Arc<Model>,
-    /// Held while they take what the replica changed, which is told once.
-    turn: Mutex<()>,
+    /// Held while they take what the replica changed, which is told once: what
+    /// they took lately.
+    turn: Mutex<Past>,
     made: Mutex<Shelf>,
 }
 
@@ -55,6 +64,62 @@ struct Shelf {
     /// Those of them that were once embedded to the end. What is written since is
     /// found when it is its turn.
     embedded: BTreeSet<u32>,
+}
+
+/// What a round takes.
+#[derive(Debug)]
+enum Round {
+    /// These documents changed.
+    Changed(Changes),
+    /// Any may have, until this version, when this was the shard's clock.
+    Any(Version, Deadline),
+}
+
+/// What changed between two rounds.
+#[derive(Debug)]
+struct Changes {
+    /// Until this version.
+    at: Version,
+    /// The shard's clock then.
+    clock: Deadline,
+    /// This was the shard then.
+    shard: Shard,
+    /// The entries that changed.
+    keys: Vec<Vec<u8>>,
+    /// What they tell of then.
+    documents: Documents,
+    /// Whether the shard told then of what was as of the moment asked for.
+    settled: Result<(), Unscored>,
+}
+
+/// As of when something is asked.
+#[derive(Debug, Clone, Copy)]
+struct Time {
+    moment: Deadline,
+    /// Nothing more commits by then.
+    pledged: Deadline,
+}
+
+impl Time {
+    /// Whether `state` tells what was then.
+    fn settled(self, state: &dyn Legible) -> Result<(), Unscored> {
+        state
+            .settled(self.moment, self.pledged)
+            .map_err(|why| Unscored::Unsettled(why, state.held_before(self.moment)))
+    }
+
+    /// What `state` held at `key` then.
+    fn get(self, state: &dyn Legible, key: &[u8]) -> Result<Option<Vec<u8>>, Unscored> {
+        let then = state.get_as_of(key, (self.moment, self.pledged))?;
+        then.map_err(|why| Unscored::Unsettled(why, None))
+    }
+}
+
+/// An index as it is looked at, which is that of the time asked about.
+#[derive(Debug)]
+struct Seen {
+    index: Arc<Index>,
+    then: Glimpse,
 }
 
 /// Whether the indexes know of every text of the shard.
@@ -74,8 +139,12 @@ impl From<Unread> for Unscored {
 }
 
 impl From<IndexError> for Unscored {
-    fn from(_: IndexError) -> Self {
-        Self::Failed
+    fn from(error: IndexError) -> Self {
+        if matches!(error, IndexError::Unlike) {
+            Self::Unlike
+        } else {
+            Self::Failed
+        }
     }
 }
 
@@ -84,51 +153,107 @@ impl Kept {
         Self {
             dir,
             model,
-            turn: Mutex::default(),
+            turn: Mutex::new(Past::new(Deadline::ZERO)),
             made: Mutex::default(),
         }
     }
 
     /// Has the indexes take what `replica` changed since the last round.
-    pub(crate) fn keep_up(&self, replica: &Replica) -> Result<(), Unscored> {
-        let turn = self.turn.lock();
-        match self.follow(replica, &turn)? {
-            Round::Changed(at, _, documents) => self.change(at, documents, &turn),
-            Round::Any(at) => self.settle(replica, at, &turn),
+    pub(crate) fn keep_up(&self, replica: &dyn Followable) -> Result<(), Unscored> {
+        let mut past = self.turn.lock();
+        match self.follow(replica, &mut past, None)? {
+            Round::Changed(changes) => self.take(changes, &mut past).map(drop),
+            Round::Any(at, clock) => self.settle(replica, (at, clock), &mut past),
         }
         .inspect_err(|_| self.fall_behind())
     }
 
-    /// The answer to `wording` as of what `replica` applied.
-    pub(crate) fn score(&self, replica: &Replica, wording: &Wording) -> Result<Told, Unscored> {
+    /// The answer to `wording` as of its moment, of what `replica` holds, where
+    /// nothing more commits by `pledged`.
+    pub(crate) fn score(
+        &self,
+        replica: &dyn Followable,
+        wording: &Wording,
+        pledged: Deadline,
+    ) -> Result<Told, Unscored> {
         // Nothing waits for a round that reads every text.
         self.standing()?;
-        let shard = self.catch_up(replica)?;
+        let moment = wording.moment();
+        let time = Time { moment, pledged };
+        let mut past = self.turn.lock();
+        let (shard, settled) = self.catch_up(replica, &mut past, time)?;
         let Some(scoring) = wording.asked_of(&shard) else {
             return Ok(Told::Elsewhere(shard));
         };
-        let model = match &scoring.topic {
-            Topic::Words(_) | Topic::Vector(_) => None,
-            Topic::Meaning(_) => Some(self.model.digest().ok_or(Unscored::Modelless)?),
+        let id = scoring.index.get();
+        let (model, seen) = match &scoring.topic {
+            Topic::Words(_) | Topic::Vector(_) => {
+                settled?;
+                (None, self.then(replica, id, &past, time)?)
+            }
+            // What the model has not come to is in no index, whenever it was
+            // written: these tell of now.
+            Topic::Meaning(_) => {
+                let model = self.model.digest().ok_or(Unscored::Modelless)?;
+                (Some(model), self.now(id))
+            }
         };
-        let fits = Fits::new(self.fits(scoring)?);
+        drop(past);
+        let fits = seen.map(|seen| self.fits(scoring, &seen)).transpose()?;
+        let fits = Fits::new(fits.unwrap_or_default());
         Ok(Told::Fits(match model {
             Some(model) => fits.by(model),
             None => fits,
         }))
     }
 
-    /// How well those that `scoring` asks about go with its topic.
-    fn fits(&self, scoring: &Scoring) -> Result<Vec<Fit>, Unscored> {
-        let id = scoring.index.get();
-        let kept = self.made.lock();
-        let (held, is_embedded) = (kept.indexes.get(&id).cloned(), kept.embedded.contains(&id));
-        drop(kept);
-        let Some(held) = held else {
-            return Ok(Vec::new());
+    /// The index whose number is `id` as it is; `None` where nothing is in it.
+    fn now(&self, id: u32) -> Option<Seen> {
+        let index = self.made.lock().indexes.get(&id).cloned()?;
+        let then = index.glimpse();
+        Some(Seen { index, then })
+    }
+
+    /// The index whose number is `id` as of `time`, of what `replica` held, which
+    /// the indexes caught up with; `None` where nothing was in it. `past` tells
+    /// what changed since.
+    fn then(
+        &self,
+        replica: &dyn Followable,
+        id: u32,
+        past: &Past,
+        time: Time,
+    ) -> Result<Option<Seen>, Unscored> {
+        let later = past.after(time.moment, id);
+        let later = later.map_err(|why| Unscored::Unsettled(why, None))?;
+        let now = self.now(id);
+        if later.is_empty() {
+            return Ok(now);
+        }
+        let mut were = Err(Unscored::Failed);
+        replica.look(&mut |state| {
+            were = documents(state.shard(), &later, |key| time.get(state, key));
+        });
+        let were = were?.remove(&id).unwrap_or_default();
+        let index = if let Some(now) = now {
+            now.index
+        } else {
+            let Some(encoder) = self.encoder(were.reading()) else {
+                return Ok(None);
+            };
+            Arc::new(Index::new(encoder))
         };
-        let seen = scoring.counted.vertices().map(documents_of);
-        let only = seen.as_deref().map(keys);
+        let then = self.read(id, &index, index.as_if(were.into_each()))?;
+        Ok(Some(Seen { index, then }))
+    }
+
+    /// How well those that `scoring` asks about go with its topic, in the index that
+    /// is `seen`.
+    fn fits(&self, scoring: &Scoring, seen: &Seen) -> Result<Vec<Fit>, Unscored> {
+        let id = scoring.index.get();
+        let then = &seen.then;
+        let counted = scoring.counted.vertices().map(documents_of);
+        let only = counted.as_deref().map(keys);
         let is_so = scoring.counted.criterion();
         let is_so = is_so.map(|is_so| filter(is_so).ok_or(Unscored::Failed));
         let is_so = is_so.transpose()?;
@@ -140,7 +265,7 @@ impl Kept {
         };
         let fits = match &scoring.topic {
             Topic::Words(words) => {
-                let fits = |among| held.fits(words, among, counting);
+                let fits = |among| then.fits(words, among, counting);
                 match &scoring.among {
                     Among::Best(most) => fits(oleaph_index::Among::Best(many(*most))),
                     Among::These(vertices) => {
@@ -149,16 +274,21 @@ impl Kept {
                     }
                 }
             }
-            Topic::Meaning(_) if !is_embedded => return Err(Unscored::Unbuilt),
+            Topic::Meaning(_) if !self.is_embedded(id) => return Err(Unscored::Unbuilt),
             Topic::Meaning(text) => {
                 let sought = self.model.embed(text).ok_or(Unscored::Meaningless)?;
-                held.near(&sought, most_of(scoring), counting)
+                then.near(&sought, most_of(scoring), counting)
             }
-            Topic::Vector(vector) => held.near(&vector.numbers(), most_of(scoring), counting),
+            Topic::Vector(vector) => then.near(&vector.numbers(), most_of(scoring), counting),
         };
-        let fits = self.read(id, &held, fits)?.into_iter();
+        let fits = self.read(id, &seen.index, fits)?.into_iter();
         let fits = fits.filter_map(|(name, score)| Some(Fit::new(vertex_of(&name)?, score)));
         Ok(fits.collect())
+    }
+
+    /// Whether the index whose number is `id` was once embedded to the end.
+    fn is_embedded(&self, id: u32) -> bool {
+        self.made.lock().embedded.contains(&id)
     }
 
     /// Embeds some of the texts that are still to be.
@@ -186,16 +316,18 @@ impl Kept {
     }
 
     /// Has the indexes take what `replica` changed since the last round, unless
-    /// every text is to be read. The shard as it was then.
-    fn catch_up(&self, replica: &Replica) -> Result<Shard, Unscored> {
-        let turn = self.turn.lock();
-        let caught_up = match self.follow(replica, &turn)? {
-            Round::Changed(at, shard, documents) => {
-                self.change(at, documents, &turn).map(|()| shard)
-            }
-            Round::Any(_) => Err(Unscored::Unbuilt),
+    /// every text is to be read. The shard as it was then, and whether it told of
+    /// what was as of `time`.
+    fn catch_up(
+        &self,
+        replica: &dyn Followable,
+        past: &mut Past,
+        time: Time,
+    ) -> Result<(Shard, Result<(), Unscored>), Unscored> {
+        let caught_up = match self.follow(replica, past, Some(time))? {
+            Round::Changed(changes) => self.take(changes, past),
+            Round::Any(..) => Err(Unscored::Unbuilt),
         };
-        drop(turn);
         caught_up.inspect_err(|_| self.fall_behind())
     }
 
@@ -228,7 +360,10 @@ impl Kept {
         came: Result<T, IndexError>,
     ) -> Result<T, Unscored> {
         Ok(came.inspect_err(|error| {
-            self.fall_behind();
+            // Of one that was not asked as it could be, nothing is wrong.
+            if !matches!(error, IndexError::Unlike) {
+                self.fall_behind();
+            }
             if error.is_damage() {
                 self.lose(id, index);
             }
@@ -271,47 +406,64 @@ impl Kept {
         self.made.lock().standing = Standing::Behind;
     }
 
-    /// What `replica` changed since the last round that took all.
-    fn follow(&self, replica: &Replica, _turn: &MutexGuard<'_, ()>) -> Result<Round, Unscored> {
+    /// What `replica` changed since the last round that took all, and whether it
+    /// tells of what was as of `time`, if that is asked. What nobody can ask
+    /// about any more is forgotten of the `past`.
+    fn follow(
+        &self,
+        replica: &dyn Followable,
+        past: &mut Past,
+        time: Option<Time>,
+    ) -> Result<Round, Unscored> {
         if self.made.lock().standing == Standing::Behind {
-            replica.unfollow_changes(Following::Words);
+            replica.unfollow(Following::Words);
         }
-        let taken = replica.follow_changes(Following::Words, round);
-        Ok(taken.inspect_err(|_| self.fall_behind())?)
+        let mut round = Err(Unread);
+        replica.follow(Following::Words, &mut |state, followed| {
+            past.forget(state);
+            round = round_of(state, followed, time);
+        });
+        Ok(round.inspect_err(|_| self.fall_behind())?)
     }
 
-    /// Takes what became of `documents` until version `at`.
-    fn change(
+    /// Has the indexes take `changes`, which the `past` tells of from then on.
+    /// The shard as it was then, and whether it told of what was asked.
+    fn take(
         &self,
-        at: Version,
-        documents: Documents,
-        _turn: &MutexGuard<'_, ()>,
-    ) -> Result<(), Unscored> {
-        for (id, changes) in documents {
-            let Some(index) = self.index(id, changes.reading())? else {
+        changes: Changes,
+        past: &mut Past,
+    ) -> Result<(Shard, Result<(), Unscored>), Unscored> {
+        past.took(changes.clock, changes.keys);
+        for (id, changed) in changes.documents {
+            let Some(index) = self.index(id, changed.reading())? else {
                 continue;
             };
-            let changes = changes.into_each();
-            let _applied = self.read(id, &index, index.apply(at, changes))?;
+            let _applied = self.read(id, &index, index.apply(changes.at, changed.into_each()))?;
             self.clear(id, &index);
         }
-        Ok(())
+        Ok((changes.shard, changes.settled))
     }
 
     /// Has the indexes hold every text of the shard of `replica`, which was
-    /// at version `at` when the changes that later rounds take began.
+    /// at version `at` and its clock at `clock` when the changes that later rounds
+    /// take began.
     fn settle(
         &self,
-        replica: &Replica,
-        at: Version,
-        _turn: &MutexGuard<'_, ()>,
+        replica: &dyn Followable,
+        (at, clock): (Version, Deadline),
+        past: &mut Past,
     ) -> Result<(), Unscored> {
         self.fall_behind();
+        *past = Past::new(clock);
         let mut all = Documents::new();
         let mut next = Some(Vec::new());
         while let Some(span) = next.take().and_then(|from| Span::new(from, End::Unbounded)) {
-            let looked = replica.words_in(&span).map_err(|_| Unscored::Failed)?;
-            for (id, some) in replica.read_local(|state| documents(state, &looked.keys))? {
+            let looked = replica.words_in(&span)?;
+            let mut read = Err(Unread);
+            replica.look(&mut |state| {
+                read = documents(state.shard(), &looked.keys, |key| state.get(key));
+            });
+            for (id, some) in read? {
                 all.entry(id).or_default().extend(some);
             }
             next = looked.next;
@@ -343,12 +495,18 @@ impl Kept {
         if let Some(held) = self.made.lock().indexes.get(&id) {
             return Ok(Some(Arc::clone(held)));
         }
-        let Some(encoder) = reading.and_then(|reading| self.model.encoder(reading)) else {
+        let Some(encoder) = self.encoder(reading) else {
             return Ok(None);
         };
         let index = Arc::new(Index::open(encoder, &self.dir_of(id))?);
         drop(self.made.lock().indexes.insert(id, Arc::clone(&index)));
         Ok(Some(index))
+    }
+
+    /// What makes an index of such a `reading`; `None` where nothing tells which, or
+    /// it takes a model that is not here.
+    fn encoder(&self, reading: Option<Reading>) -> Option<Encoder> {
+        reading.and_then(|reading| self.model.encoder(reading))
     }
 
     /// Where the index whose number is `id` is saved.
@@ -367,6 +525,24 @@ impl Kept {
             drop(index.remove());
         }
     }
+}
+
+/// What a round takes from `state`, of which `followed` changed, and whether that
+/// tells of what was as of `time`, if that is asked.
+fn round_of(state: &dyn Legible, followed: Followed, time: Option<Time>) -> Result<Round, Unread> {
+    let (at, clock) = (state.version(), state.clock());
+    let Followed::Keys(keys) = followed else {
+        return Ok(Round::Any(at, clock));
+    };
+    let documents = documents(state.shard(), &keys, |key| state.get(key))?;
+    Ok(Round::Changed(Changes {
+        at,
+        clock,
+        shard: state.shard().clone(),
+        keys,
+        documents,
+        settled: time.map_or(Ok(()), |time| time.settled(state)),
+    }))
 }
 
 /// How many `scoring` asks about at most.

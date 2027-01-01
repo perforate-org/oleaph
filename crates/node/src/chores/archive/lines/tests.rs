@@ -215,6 +215,50 @@ async fn a_record_gives_a_shard_back_as_it_was() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_record_shows_a_shard_as_it_was_as_a_second_began() {
+    let alone = Alone::start(64 * MIB);
+    let mut lines = alone.lines();
+    let first = alone.put(b"1".to_vec()).await;
+    let now = clock(first, Duration::ZERO);
+    lines.record(&alone.committees, now).unwrap();
+    let state = alone.keep(alone.replica.height()).await;
+    lines.record(&alone.committees, now).unwrap();
+    let chronicle = alone.chronicle();
+    assert!(states(&chronicle).contains(&state));
+    let kept = chronicle.states().unwrap().pop().unwrap().time();
+    let mut after = kept;
+    // No two states it was in between hold the same.
+    for written in 0..TRIES {
+        if after.second() > kept.second() {
+            break;
+        }
+        after = alone.put(written.to_le_bytes().to_vec()).await;
+    }
+    let _shown = alone.keep(alone.replica.height()).await;
+    lines.record(&alone.committees, now).unwrap();
+
+    let vouchers = founding::vouchers(&alone.charter);
+    let lineage = chronicle.lineage(vouchers).unwrap();
+    let founding = founded(&alone.charter);
+    for at in [kept, after] {
+        let began = Time::new(at.second() * 1_000_000_000);
+        let before = Time::new(began.get() - 1);
+        let then = alone.then(&chronicle, before).unwrap();
+        let shown = chronicle.recollect(&founding, &lineage, at).unwrap();
+        assert_eq!(shown.value(b"a").unwrap(), then, "as {began:?} began");
+    }
+
+    // Without its first heights, it plays from the state before.
+    let day = Duration::from_secs(86_400);
+    let _trimmed = chronicle.trim(kept, clock(kept, day)).unwrap();
+    assert!(chronicle.covered().unwrap().unwrap().since().is_some());
+    let shown = chronicle.recollect(&founding, &lineage, after);
+    assert!(shown.is_ok(), "{:?}", shown.err());
+    let early = chronicle.recollect(&founding, &lineage, kept);
+    assert!(matches!(early, Err(Untold::Late(SHARD))), "{early:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_state_another_shard_kept_is_none_to_start_from() {
     let (alone, other) = (Alone::start(64 * MIB), Alone::start(64 * MIB));
     let _one = alone.put(b"1".to_vec()).await;

@@ -255,6 +255,44 @@ keys:
 The id of a removed shard cannot be used again. If the nodes keep an archive, what it recorded of the
 shard stays there until the days to keep are over.
 
+## Take a space back
+
+If an app or a mistake damaged the data of a space, its owner can take the space back to an earlier
+moment:
+
+```sh
+oleaph space --dir me --charter directory restore shop --at 2026-12-31T15:00:00+09:00
+# ok: shop is as it was at 2026-12-31T06:00:00.000000000Z; to undo that, restore it --at 2027-01-01T02:10:07.000000000Z
+```
+
+- The space then holds what it held at that moment, and its apps are the versions of then. What was
+  written later is no longer in it. Clients need no change, and the other spaces on its shard stay as
+  they are.
+- Moments are whole seconds: with `--at 15:00:07.5`, the space is as it was when 15:00:07 began, on
+  the clock of its shard.
+- Another shared shard gets the old contents, and the space moves there once they are complete. Until
+  then it can be used as before, and `restore shop --cancel` calls it off.
+- To undo it, run the command that it prints. What was written in the last second or two before
+  the space moved may be missing then.
+
+It works when:
+
+- A node that held the shard at that moment [keeps an archive](backup.md), and still has that moment:
+  the last seven days unless told otherwise. If none does, the space stays as it is, and waits.
+- There is another shared shard with room. If its nodes are not the ones that keep the archive, they
+  need the keys of those with `--client`, as [above](shared-shards.md#set-it-up).
+- The space was open at that moment, and does not have a [shard of its
+  own](#give-a-space-a-shard-of-its-own): that one is [restored whole](backup.md#restore-a-bft-space).
+
+Some things do not go back:
+
+- What apps sent to other services. A timer that was set at that moment goes off again, and an app that
+  was waiting for an answer to a request is told `TimedOut`.
+- Signed calls from the minutes before the space moved. One that has not expired runs again if somebody
+  sends it again.
+- Values whose expiry has passed since.
+- What was paid, and the units used.
+
 ## Charge for it
 
 With a line `prepaid <principal> <price> <price> <days>` in the shared shard's charter, spaces

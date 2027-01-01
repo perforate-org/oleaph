@@ -1,6 +1,7 @@
 //! What each member tells whoever keeps answers up to date.
 
 use oleaph_consensus::Watched as _;
+use oleaph_feed::{Followable, Followed, Following, Looked};
 use oleaph_storage::Witness as _;
 use oleaph_watches::{Heard, Holder, Number, Placed, Recorder, Reign, Seen};
 
@@ -52,5 +53,35 @@ fn every_member_tells_of_a_change_and_one_that_missed_the_heights_watches_nothin
         }
         assert_eq!(cluster.replica(4).height(), cluster.replica(1).height());
         assert_eq!(told(&cluster, 4, reigns[3].1), None, "it took the state");
+    }
+}
+
+/// What a follower of the changes of `replica` is handed now.
+fn followed(replica: &dyn Followable) -> Followed {
+    let mut taken = None;
+    replica.follow(Following::Keys, &mut |_, followed| taken = Some(followed));
+    taken.unwrap()
+}
+
+#[test]
+fn a_follower_of_a_member_hears_of_each_key_written_until_it_stops() {
+    for when in When::EACH {
+        let cluster = Cluster::when(SHEDDING, when);
+        let member = cluster.replica(2);
+        assert_eq!(followed(member), Followed::Everything, "at first");
+        cluster.run(1, put(90, "a", b"1"));
+        assert_eq!(followed(member), Followed::Keys(vec![b"a".to_vec()]));
+        assert_eq!(followed(member), Followed::Keys(Vec::new()), "no more");
+        member.unfollow(Following::Keys);
+        cluster.run(1, put(91, "b", b"2"));
+        assert_eq!(followed(member), Followed::Everything, "it starts over");
+
+        let mut held = None;
+        member.look(&mut |state| held = Some((state.shard().clone(), state.get(b"b"))));
+        let value = cluster.read(2, "b");
+        assert!(value.is_some(), "it was written");
+        assert_eq!(held, Some((member.of(), Ok(value))));
+        let Looked { keys, next, .. } = member.words_in(&Span::FULL).unwrap();
+        assert_eq!((keys, next), (Vec::new(), None), "none tells of words");
     }
 }

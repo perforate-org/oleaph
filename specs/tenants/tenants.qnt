@@ -46,6 +46,14 @@
 /// - Erased: the shard drops the space's keys and record. The directory
 ///   says it is gone once no shard holds any of it, nor what it gave.
 ///
+/// - Brought back: its owner has a space be again what it was at a moment gone
+///   by. Another shard than the one that has it takes what the shard that had it
+///   then held of it, which that proves by what it recorded, whatever it holds
+///   by now. Meanwhile the space stays where it is and is written to, and its
+///   owner may leave it so. Once all came, it moves there as any does, but for
+///   its contents: whose it is, what was paid and what it cost are as they are
+///   now.
+///
 /// A write is signed for one shard and one space, and the shard keeps
 /// a receipt of each it took, so that a faulty member cannot have it apply
 /// twice, or elsewhere. The receipts stay with the shard when the space
@@ -124,6 +132,8 @@ module tenancies {
   const MostSpaces: int
   const MostMoves: int
   const MostWrites: int
+  /// The most moments a space may be brought back to.
+  const MostMoments: int
 
   pure val Keys: Set[int] = 1.to(MaxKey)
   pure val Commons: Set[int] = 1.to(Shared)
@@ -133,7 +143,8 @@ module tenancies {
   // ------------------------------------------------------------------
 
   /// What the directory says of a space: `open`, `moving` by the move
-  /// `serial` to `to`, `erasing` by the errand at `place`, or `gone`; and
+  /// `serial` to `to`, `recalling` while that is to take what it once held,
+  /// `erasing` by the errand at `place`, or `gone`; and
   /// the shard it moved from, 0 if none, while that may keep it, with the
   /// place of the errand to erase it there.
   type Entry = {
@@ -143,9 +154,21 @@ module tenancies {
 
   /// What the directory asks of a shard: to `open` the space `number`
   /// for `owner`, to `give` it to shard `to` by the move `serial`, to
-  /// `expect` it by that move, or to `erase` it.
+  /// `expect` it by that move, to `recall` it, which is to expect it too, but
+  /// with what shard `from.shard` held of it at the moment `from.moment`, or to
+  /// `erase` it.
   type Errand = {
-    kind: str, number: int, owner: str, serial: int, to: int,
+    kind: str, number: int, owner: str, serial: int, to: int, from: Past,
+  }
+
+  /// What a shard was at a moment, by its place among the moments.
+  type Past = { shard: int, moment: int }
+
+  /// What there is of a moment gone by: what the shards recorded that they
+  /// held of each space, also of one they gave away and kept, and on which
+  /// shard the directory knows each was. A ghost: what each held.
+  type Moment = {
+    recorded: int -> (int -> (int -> int)), places: int -> int, held: int -> (int -> int),
   }
 
   /// A write to `key`, which `signer` signed for the space `number` on
@@ -164,12 +187,15 @@ module tenancies {
   }
 
   /// A shard: the spaces it holds, those it expects and those it gave
-  /// and keeps, each by the move, the receipts of the writes it took, what
+  /// and keeps, each by the move, which of those it expects are to be as they
+  /// were and when, what they held then of those of which it came, the receipts of the writes it took, what
   /// is left of the allowance for all, and how many errands it ran.
   type Shard = {
     tenants: int -> Tenant,
     expected: int -> int,
     given: int -> int,
+    recalled: int -> Past,
+    brought: int -> (int -> int),
     receipts: Set[int],
     spare: int,
     ran: int,
@@ -209,6 +235,13 @@ module tenancies {
   /// What anyone may prove ended on a shard; and, a ghost, the spaces
   /// whose owners had them erased.
   var over: { ended: Set[{ shard: int, number: int }], asked: Set[int] }
+  /// The moments gone by; what anyone may prove that all came to a shard which
+  /// a space held then, by the move; and, ghosts, what each space is to hold,
+  /// and the spaces that were brought back.
+  var record: {
+    moments: List[Moment], came: Set[{ shard: int, number: int, serial: int }],
+    holds: int -> (int -> int), returned: Set[int],
+  }
 
   // ------------------------------------------------------------------
   // Helpers
@@ -218,7 +251,8 @@ module tenancies {
     m.keys().exclude(Set(key)).mapBy(k => m.get(k))
 
   pure val Empty: Shard = {
-    tenants: Map(), expected: Map(), given: Map(), receipts: Set(), spare: Spare, ran: 0,
+    tenants: Map(), expected: Map(), given: Map(), recalled: Map(), brought: Map(),
+    receipts: Set(), spare: Spare, ran: 0,
   }
 
   pure def asked(lists: int -> List[Errand], shard: int, errand: Errand): int -> List[Errand] =
@@ -229,13 +263,18 @@ module tenancies {
     if (lists.keys().contains(shard)) lists.get(shard).length() else 0
 
   pure val Nowhere: { shard: int, place: int } = { shard: 0, place: 0 }
+  /// What an errand names that brings nothing back.
+  pure val Now: Past = { shard: 0, moment: 0 }
 
   /// Whether the directory has a space on shard `s`, or on its way there
   /// or from there, but for the one `number`.
   def isOthers(s: int, number: int): bool = directory.keys().exists(n => and {
     n != number,
     directory.get(n).stage != "gone",
-    directory.get(n).shard == s or (directory.get(n).stage == "moving" and directory.get(n).to == s),
+    directory.get(n).shard == s or and {
+      Set("moving", "recalling").contains(directory.get(n).stage),
+      directory.get(n).to == s,
+    },
   })
 
   /// Whether shard `s` is reserved for another space than `number`.
@@ -314,18 +353,18 @@ module tenancies {
         behind: Nowhere,
       }),
       errands' = errands.asked(s, {
-        kind: "open", number: number, owner: owner, serial: 0, to: 0,
+        kind: "open", number: number, owner: owner, serial: 0, to: 0, from: Now,
       }),
       reserved' = reserved, moves' = moves,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
-      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
+      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over, record' = record,
     }
 
   /// It asks for the space `number` to move to the shared shard `to`.
   action move(number: int, taker: int): bool =
     val entry = directory.get(number)
     val errand = {
-      kind: "give", number: number, owner: entry.owner, serial: moves + 1, to: taker,
+      kind: "give", number: number, owner: entry.owner, serial: moves + 1, to: taker, from: Now,
     }
     all {
       moves < MostMoves,
@@ -337,7 +376,7 @@ module tenancies {
       errands' = errands.asked(entry.shard, errand).asked(taker, { ...errand, kind: "expect" }),
       reserved' = reserved, moves' = moves + 1,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
-      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
+      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over, record' = record,
     }
 
   /// It reserves shard `s` for the space `number`, and asks for that to
@@ -345,7 +384,7 @@ module tenancies {
   action reserve(number: int, s: int): bool =
     val entry = directory.get(number)
     val errand = {
-      kind: "give", number: number, owner: entry.owner, serial: moves + 1, to: s,
+      kind: "give", number: number, owner: entry.owner, serial: moves + 1, to: s, from: Now,
     }
     val moving = { ...entry, stage: "moving", serial: moves + 1, to: s }
     all {
@@ -362,7 +401,7 @@ module tenancies {
         moves' = moves + 1,
       },
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
-      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
+      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over, record' = record,
     }
 
   /// It places spaces again on shard `s`, which was reserved, once it has
@@ -373,7 +412,7 @@ module tenancies {
     reserved' = without(reserved, s),
     directory' = directory, errands' = errands, moves' = moves,
     shards' = shards, copies' = copies, shown' = shown, sent' = sent,
-    taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
+    taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over, record' = record,
   }
 
   /// It learns that the space `number` is where it asked for it to move,
@@ -392,11 +431,11 @@ module tenancies {
         ...there, behind: { shard: entry.shard, place: errands.placed(entry.shard) },
       }),
       errands' = errands.asked(entry.shard, {
-        kind: "erase", number: number, owner: entry.owner, serial: 0, to: 0,
+        kind: "erase", number: number, owner: entry.owner, serial: 0, to: 0, from: Now,
       }),
       reserved' = reserved, moves' = moves,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
-      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
+      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over, record' = record,
     }
 
   /// It learns that the shard that gave the space `number` erased what
@@ -409,7 +448,65 @@ module tenancies {
       directory' = directory.set(number, { ...entry, behind: Nowhere }),
       errands' = errands, reserved' = reserved, moves' = moves,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
-      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
+      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over, record' = record,
+    }
+
+  /// Its owner has the space `number` be as it was at a moment gone by: shard
+  /// `taker` is to take what it held then.
+  action recall(number: int, taker: int, moment: int): bool =
+    val entry = directory.get(number)
+    all {
+      moves < MostMoves,
+      entry.stage == "open",
+      entry.behind == Nowhere,
+      taker != entry.shard,
+      not(reserved.keys().contains(taker)),
+      not(reserved.keys().contains(entry.shard)),
+      record.moments[moment].held.keys().contains(number),
+      directory' = directory.set(number, {
+        ...entry, stage: "recalling", serial: moves + 1, to: taker,
+      }),
+      errands' = errands.asked(taker, {
+        kind: "recall", number: number, owner: entry.owner, serial: moves + 1, to: taker,
+        from: { shard: record.moments[moment].places.get(number), moment: moment },
+      }),
+      reserved' = reserved, moves' = moves + 1,
+      shards' = shards, copies' = copies, shown' = shown, sent' = sent,
+      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over, record' = record,
+    }
+
+  /// It learns that all came which the space `number` held then, and has the
+  /// shard that has the space give it.
+  action replace(number: int): bool =
+    val entry = directory.get(number)
+    all {
+      entry.stage == "recalling",
+      record.came.contains({ shard: entry.to, number: number, serial: entry.serial }),
+      directory' = directory.set(number, { ...entry, stage: "moving" }),
+      errands' = errands.asked(entry.shard, {
+        kind: "give", number: number, owner: entry.owner, serial: entry.serial, to: entry.to,
+        from: Now,
+      }),
+      reserved' = reserved, moves' = moves,
+      shards' = shards, copies' = copies, shown' = shown, sent' = sent,
+      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over, record' = record,
+    }
+
+  /// Its owner has the space `number` stay as it is, and what came of it is
+  /// erased.
+  action keep(number: int): bool =
+    val entry = directory.get(number)
+    all {
+      entry.stage == "recalling",
+      directory' = directory.set(number, {
+        ...entry, stage: "open", behind: { shard: entry.to, place: errands.placed(entry.to) },
+      }),
+      errands' = errands.asked(entry.to, {
+        kind: "erase", number: number, owner: entry.owner, serial: 0, to: 0, from: Now,
+      }),
+      reserved' = reserved, moves' = moves,
+      shards' = shards, copies' = copies, shown' = shown, sent' = sent,
+      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over, record' = record,
     }
 
   /// It asks the shard of the space `number` to erase it.
@@ -421,7 +518,7 @@ module tenancies {
         ...entry, stage: "erasing", place: errands.placed(entry.shard),
       }),
       errands' = errands.asked(entry.shard, {
-        kind: "erase", number: number, owner: entry.owner, serial: 0, to: 0,
+        kind: "erase", number: number, owner: entry.owner, serial: 0, to: 0, from: Now,
       }),
       reserved' = reserved, moves' = moves,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
@@ -431,7 +528,7 @@ module tenancies {
   /// Its owner has the space `number` erased.
   action erase(number: int): bool = all {
     erasing(number),
-    over' = { ...over, asked: over.asked.union(Set(number)) },
+    over' = { ...over, asked: over.asked.union(Set(number)) }, record' = record,
   }
 
   /// It learns that the space `number` ended where it is, and has it
@@ -439,7 +536,7 @@ module tenancies {
   action lapse(number: int): bool = all {
     over.ended.contains({ shard: directory.get(number).shard, number: number }),
     erasing(number),
-    over' = over,
+    over' = over, record' = record,
   }
 
   /// It learns that the shard erased it, after whoever gave it away before
@@ -453,7 +550,7 @@ module tenancies {
       directory' = directory.set(number, { ...entry, stage: "gone" }),
       errands' = errands, reserved' = reserved, moves' = moves,
       shards' = shards, copies' = copies, shown' = shown, sent' = sent,
-      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
+      taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over, record' = record,
     }
 
   // ------------------------------------------------------------------
@@ -468,6 +565,7 @@ module tenancies {
     val n = errand.number
     val h = { ...shards.get(s), ran: shards.get(s).ran + 1 }
     val rest = without(h.tenants, n)
+    val expecting = { ...h, expected: h.expected.put(n, errand.serial) }
     if (errand.kind == "open") all {
       shards' = shards.set(s, { ...h, tenants: h.tenants.put(n, {
         owner: errand.owner, since: 0, left: Share, used: 0, data: Map(),
@@ -477,29 +575,64 @@ module tenancies {
       copies' = copies,
       paid' = paid.put(n, 0),
       erased' = erased,
+      record' = { ...record, holds: record.holds.put(n, Map()) },
     }
     else if (errand.kind == "expect") all {
-      shards' = shards.set(s, { ...h, expected: h.expected.put(n, errand.serial) }),
-      shown' = shown, copies' = copies, paid' = paid, erased' = erased,
+      shards' = shards.set(s, expecting),
+      shown' = shown, copies' = copies, paid' = paid, erased' = erased, record' = record,
+    }
+    else if (errand.kind == "recall") all {
+      shards' = shards.set(s, { ...expecting, recalled: h.recalled.put(n, errand.from) }),
+      shown' = shown, copies' = copies, paid' = paid, erased' = erased, record' = record,
     }
     else if (errand.kind == "erase") all {
-      shards' = shards.set(s, { ...h, tenants: rest, given: without(h.given, n) }),
-      shown' = shown, copies' = copies, paid' = paid,
+      shards' = shards.set(s, {
+        ...h, tenants: rest, given: without(h.given, n), expected: without(h.expected, n),
+        recalled: without(h.recalled, n), brought: without(h.brought, n),
+      }),
+      shown' = shown, copies' = copies, paid' = paid, record' = record,
       erased' = if (h.tenants.keys().contains(n)) erased.union(Set(n)) else erased,
     }
     else all {
       shards' = shards.set(s, { ...h, tenants: rest, given: h.given.put(n, errand.serial) }),
       copies' = copies.put(errand.serial, { number: n, tenant: h.tenants.get(n) }),
-      shown' = shown, paid' = paid, erased' = erased,
+      shown' = shown, paid' = paid, erased' = erased, record' = record,
     },
     directory' = directory, errands' = errands, reserved' = reserved, moves' = moves,
     sent' = sent, taken' = taken, till' = till, over' = over,
   }
 
+  /// Shard `s` takes what the space `number` held at the moment as which it is to
+  /// bring it back, as the record of the shard that had it then shows.
+  action bring(s: int, number: int): bool =
+    val h = shards.get(s)
+    all {
+      h.recalled.keys().contains(number),
+      not(h.brought.keys().contains(number)),
+      val from = h.recalled.get(number)
+      val recorded = record.moments[from.moment].recorded.get(from.shard)
+      all {
+        recorded.keys().contains(number),
+        shards' = shards.set(s, { ...h, brought: h.brought.put(number, recorded.get(number)) }),
+      },
+      record' = { ...record, came: record.came.union(Set({
+        shard: s, number: number, serial: h.expected.get(number),
+      })) },
+      shown' = shown, directory' = directory, errands' = errands, reserved' = reserved, moves' = moves,
+      copies' = copies, sent' = sent, taken' = taken, paid' = paid, erased' = erased, till' = till,
+      over' = over,
+    }
+
   /// Shard `s` takes the space `number` it expects, as it was when the
-  /// move `serial` gave it.
+  /// move `serial` gave it, but for what it holds if it is brought back.
   action land(s: int, number: int, serial: int): bool =
     val h = shards.get(s)
+    val tenant = copies.get(serial).tenant
+    val isBack = h.recalled.keys().contains(number)
+    // What it held may cost more to hold than what it did until now, for which
+    // it kept enough aside.
+    val there =
+      if (isBack) { ...tenant, data: h.brought.get(number), idle: Keep + 1 } else tenant
     all {
       h.expected.keys().contains(number),
       copies.keys().contains(serial),
@@ -507,13 +640,46 @@ module tenancies {
       h.expected.get(number) == serial,
       shards' = shards.set(s, {
         ...h,
-        tenants: h.tenants.put(number, { ...copies.get(serial).tenant, since: serial }),
+        tenants: h.tenants.put(number, { ...there, since: serial }),
         expected: without(h.expected, number),
+        recalled: without(h.recalled, number),
+        brought: without(h.brought, number),
       }),
+      record' = if (isBack) {
+        ...record,
+        holds: record.holds.set(number, record.moments[h.recalled.get(number).moment].held.get(number)),
+        returned: record.returned.union(Set(number)),
+      } else record,
       shown' = shown.union(Set({ shard: s, number: number, since: serial })),
       directory' = directory, errands' = errands, reserved' = reserved, moves' = moves, copies' = copies,
       sent' = sent, taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
     }
+
+  /// What shard `s` holds of each space, or kept of it when it gave it.
+  def holding(s: int): int -> (int -> int) =
+    val h = shards.get(s)
+    h.tenants.keys().union(h.given.keys()).mapBy(n =>
+      if (h.tenants.keys().contains(n)) h.tenants.get(n).data
+      else copies.get(h.given.get(n)).tenant.data)
+
+  /// A second of the shards' clocks begins. One that came to a shard by then was
+  /// there, as the directory knows by when that shard says it came, also where it
+  /// learns so later; any other was where the directory has it.
+  action mark: bool = all {
+    record.moments.length() < MostMoments,
+    record' = { ...record, moments: record.moments.append({
+      recorded: shards.keys().mapBy(s => holding(s)),
+      places: directory.keys().mapBy(n =>
+        val taker = directory.get(n).to
+        val came = directory.get(n).stage == "moving" and
+          shown.contains({ shard: taker, number: n, since: directory.get(n).serial })
+        if (came) taker else directory.get(n).shard),
+      held: record.holds,
+    }) },
+    shards' = shards, shown' = shown, directory' = directory, errands' = errands, reserved' = reserved,
+    moves' = moves, copies' = copies, sent' = sent, taken' = taken, paid' = paid, erased' = erased,
+    till' = till, over' = over,
+  }
 
   /// A block of shard `s` holds the write `id`, for the space `number`.
   action take(s: int, id: int, number: int): bool =
@@ -527,6 +693,9 @@ module tenancies {
         id: id, number: number, since: h.tenants.get(number).since,
       }) else taken,
       paid' = if (own) paid.setBy(number, p => p + 1) else paid,
+      record' = if (took) {
+        ...record, holds: record.holds.setBy(number, held => held.put(sent[id].key, id)),
+      } else record,
       directory' = directory, errands' = errands, reserved' = reserved, moves' = moves, copies' = copies, shown' = shown,
       sent' = sent, erased' = erased, till' = till, over' = over,
     }
@@ -547,7 +716,7 @@ module tenancies {
         took: till.took.put(number, if (sum > took(number)) sum else took(number)),
       },
       directory' = directory, errands' = errands, reserved' = reserved, moves' = moves, copies' = copies, shown' = shown,
-      sent' = sent, taken' = taken, paid' = paid, erased' = erased, over' = over,
+      sent' = sent, taken' = taken, paid' = paid, erased' = erased, over' = over, record' = record,
     }
 
   /// Shard `s` sees to it that the space `number` owes: it writes it down,
@@ -566,6 +735,7 @@ module tenancies {
       }) }),
       over' = if (ends) { ...over, ended: over.ended.union(Set({ shard: s, number: number })) }
         else over,
+      record' = record,
       directory' = directory, errands' = errands, reserved' = reserved, moves' = moves, copies' = copies, shown' = shown,
       sent' = sent, taken' = taken, paid' = paid, erased' = erased, till' = till,
     }
@@ -588,7 +758,7 @@ module tenancies {
       }),
       paid' = paid.keys().mapBy(n => if (h.tenants.keys().contains(n)) 0 else paid.get(n)),
       directory' = directory, errands' = errands, reserved' = reserved, moves' = moves, copies' = copies, shown' = shown,
-      sent' = sent, taken' = taken, erased' = erased, till' = till, over' = over,
+      sent' = sent, taken' = taken, erased' = erased, till' = till, over' = over, record' = record,
     }
 
   /// Someone sends `w`.
@@ -596,7 +766,7 @@ module tenancies {
     sent.length() < MostWrites,
     sent' = sent.append(w),
     directory' = directory, errands' = errands, reserved' = reserved, moves' = moves, copies' = copies, shown' = shown,
-    shards' = shards, taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over,
+    shards' = shards, taken' = taken, paid' = paid, erased' = erased, till' = till, over' = over, record' = record,
   }
 
   action init = all {
@@ -613,6 +783,7 @@ module tenancies {
     erased' = Set(),
     till' = { signed: Set(), took: Map() },
     over' = { ended: Set(), asked: Set() },
+    record' = { moments: List(), came: Set(), holds: Map(), returned: Set() },
   }
 
   /// Steps in which spaces move, are written to by their owners and are
@@ -632,6 +803,26 @@ module tenancies {
       directory != Map(),
       nondet number = directory.keys().oneOf()
       any { settle(number), clear(number) },
+    },
+    mark,
+    all {
+      directory != Map(),
+      nondet number = directory.keys().oneOf()
+      any { replace(number), keep(number) },
+    },
+    all {
+      directory != Map(),
+      record.moments.length() > 0,
+      nondet number = directory.keys().oneOf()
+      nondet taker = Commons.oneOf()
+      nondet moment = record.moments.indices().oneOf()
+      recall(number, taker, moment),
+    },
+    all {
+      directory != Map(),
+      nondet s = shards.keys().oneOf()
+      nondet number = directory.keys().oneOf()
+      bring(s, number),
     },
     all {
       directory != Map(),
@@ -683,6 +874,26 @@ module tenancies {
     nondet s = shards.keys().oneOf()
     nondet mood = 1.to(8).oneOf()
     if (mood == 1) share(s) else runs(s),
+    mark,
+    all {
+      directory != Map(),
+      nondet number = directory.keys().oneOf()
+      any { replace(number), keep(number) },
+    },
+    all {
+      directory != Map(),
+      record.moments.length() > 0,
+      nondet number = directory.keys().oneOf()
+      nondet taker = Commons.oneOf()
+      nondet moment = record.moments.indices().oneOf()
+      recall(number, taker, moment),
+    },
+    all {
+      directory != Map(),
+      nondet s = shards.keys().oneOf()
+      nondet number = directory.keys().oneOf()
+      bring(s, number),
+    },
     all {
       copies != Map(),
       nondet serial = copies.keys().oneOf()
@@ -760,7 +971,7 @@ module tenancies {
     errands.keys().exists(s =>
       val asks = errands.get(s)
       asks.indices().exists(i => and {
-        asks[i].kind == "expect",
+        Set("expect", "recall").contains(asks[i].kind),
         asks[i].serial == serial,
         or {
           i >= shards.get(s).ran,
@@ -772,19 +983,15 @@ module tenancies {
       })),
   })
 
-  /// The last write taken of each key of `number`.
-  def latest(number: int): int -> int =
-    taken.foldl(Map(), (acc, t) => if (t.number == number) acc.put(sent[t.id].key, t.id) else acc)
-
   def count(number: int): int =
     taken.foldl(0, (acc, t) => if (t.number == number) acc + 1 else acc)
 
   /// Whether `tenant` is all `number` should be: what was written to it,
-  /// last, and as many writes as were taken, and a share that only its
+  /// last, or what it held when it was brought back and since, and as many writes as were taken, and a share that only its
   /// own writes took from.
   def entire(number: int, tenant: Tenant): bool = and {
     tenant.owner == directory.get(number).owner,
-    tenant.data == latest(number),
+    tenant.data == record.holds.get(number),
     tenant.used == count(number),
     tenant.left == Share - paid.get(number),
   }
@@ -792,6 +999,11 @@ module tenancies {
   //= docs/shared-shards.md#where-spaces-go
   //# Data, owner and usage stay the same, and clients find the new place
   //# without a change.
+  //= docs/shared-shards.md#take-a-space-back
+  //# The space then holds what it held at that moment
+  //= docs/shared-shards.md#take-a-space-back
+  //# the other spaces on its shard stay as
+  //# they are
   /// One place holds a space, from when it is opened until it is
   /// erased, and none after; and nothing of it is lost on the way.
   val kept: bool = directory.keys().forall(n =>
@@ -830,6 +1042,8 @@ module tenancies {
   val single: bool = shards.keys().forall(s =>
     val h = shards.get(s)
     and {
+      h.recalled.keys().subseteq(h.expected.keys()),
+      h.brought.keys().subseteq(h.recalled.keys()),
       h.tenants.keys().intersect(h.expected.keys()) == Set(),
       h.tenants.keys().intersect(h.given.keys()) == Set(),
       h.expected.keys().intersect(h.given.keys()) == Set(),
@@ -838,10 +1052,12 @@ module tenancies {
   //= docs/shared-shards.md#give-a-space-a-shard-of-its-own
   //# After that no other space can be opened on shard 93 or moved to it, and
   //# the nodes do not move this one away by themselves.
-  /// A shard that is reserved holds no other space, and expects none.
+  /// A shard that is reserved holds no other space, and expects none, but for
+  /// what it was to bring back and is told to erase.
   val alone: bool = reserved.keys().forall(s =>
     val h = shards.get(s)
-    h.tenants.keys().union(h.expected.keys()).subseteq(Set(reserved.get(s))))
+    val expected = h.expected.keys().filter(n => directory.get(n).behind.shard != s)
+    h.tenants.keys().union(expected).subseteq(Set(reserved.get(s))))
 
   //= docs/shared-shards.md#limits
   //# one busy space does not hold up the others
@@ -940,6 +1156,12 @@ module tenancies {
     val tenants = shards.get(s).tenants
     tenants.keys().contains(reserved.get(s)) and tenants.get(reserved.get(s)).since > 0))
 
+  /// False once a space was brought back to where it held something else than
+  /// its writers wrote last.
+  val noneBroughtBack: bool = record.returned.forall(n => holders(n).forall(s =>
+    shards.get(s).tenants.get(n).data.keys() == taken.indices()
+      .filter(i => taken[i].number == n).map(i => sent[taken[i].id].key)))
+
   val safety: bool = and {
     kept, asOwnersAsked, gone, single, alone, within, credited, lasting, warned,
     meant, found,
@@ -952,7 +1174,7 @@ module s2n3 {
   import tenancies(
     Owners = Set("ann", "bob"), Names = Set("x", "y"), MaxKey = 2,
     Shared = 2, Share = 1, Spare = 1, Frame = 1, Keep = 2, Grace = 2, Sums = Set(6, 12, 30),
-    MostSpaces = 3, MostMoves = 3, MostWrites = 5,
+    MostSpaces = 3, MostMoves = 3, MostWrites = 5, MostMoments = 2,
   ).*
 
   pure def write(by: str, s: int, number: int, key: int): Write =
@@ -1155,6 +1377,108 @@ module s2n3 {
       .then(runs(1))
       .then(clear(1))
       .expect(shards.get(1).given == Map() and holders(1) == Set(2) and safety)
+
+  /// Ann's space held one key when a second began, and two since; shard 2 is to
+  /// bring it back.
+  run recalledTest =
+    sharedTest
+      .then(send(write("ann", 1, 1, 1)))
+      .then(send(write("ann", 1, 1, 2)))
+      .then(send(write("bob", 1, 2, 1)))
+      .then(take(1, 0, 1))
+      .then(mark)
+      .then(take(1, 1, 1))
+      .then(tick(1))
+      .then(take(1, 2, 2))
+      .then(recall(1, 2, 0))
+      .then(runs(2))
+      .expect(shards.get(1).tenants.get(1).data == Map(1 -> 0, 2 -> 1) and safety)
+
+  /// It is what it was then, and Bob's is what it is.
+  run broughtBackTest =
+    recalledTest
+      .then(bring(2, 1))
+      .then(replace(1))
+      .then(runs(1))
+      .then(land(2, 1, 1))
+      .then(settle(1))
+      .expect(shards.get(2).tenants.get(1).data == Map(1 -> 0) and not(noneBroughtBack))
+      .expect(shards.get(2).tenants.get(1).used == 2 and shards.get(2).tenants.get(1).paid == 30)
+      .expect(shards.get(1).tenants.get(2).data == Map(1 -> 2) and safety)
+
+  /// It goes on where it was until all came, also if it is to stay so.
+  run replacedLaterTest = recalledTest.then(replace(1)).fail()
+  run keptTest =
+    recalledTest
+      .then(bring(2, 1))
+      .then(keep(1))
+      .then(runs(2))
+      .then(clear(1))
+      .expect(shards.get(2) == { ...Empty, ran: 2 } and holders(1) == Set(1) and safety)
+      .then(move(1, 2))
+      .then(runs(1))
+      .then(runs(2))
+      .then(land(2, 1, 2))
+      .expect(shards.get(2).tenants.get(1).data == Map(1 -> 0, 2 -> 1) and safety)
+  run notKeptTwiceTest = recalledTest.then(keep(1)).then(keep(1)).fail()
+  run keptTooLateTest = recalledTest.then(bring(2, 1)).then(replace(1)).then(keep(1)).fail()
+  run recalledAloneTest =
+    init.then(open("x", "ann", 1)).then(runs(1)).then(mark).then(reserve(1, 1))
+      .then(recall(1, 2, 0)).fail()
+
+  /// No other space gets the shard for itself to which it is to come.
+  run recalledToAnotherTest =
+    sharedTest.then(open("z", "bob", 2)).then(runs(2)).then(mark).then(recall(2, 2, 0))
+      .then(reserve(3, 2)).fail()
+  /// It waits until the one that gave it has erased it.
+  run recalledTooSoonTest =
+    sharedTest
+      .then(move(1, 2))
+      .then(runs(1))
+      .then(runs(2))
+      .then(land(2, 1, 1))
+      .then(settle(1))
+      .then(mark)
+      .then(recall(1, 1, 0))
+      .fail()
+
+  /// It is brought back from the shard it came to right before, which the
+  /// directory did not know then, with what was written to it there.
+  run recalledFromWhereItLandedTest =
+    sharedTest
+      .then(send(write("ann", 2, 1, 1)))
+      .then(move(1, 2))
+      .then(runs(1))
+      .then(runs(2))
+      .then(mark)
+      .then(land(2, 1, 1))
+      .then(take(2, 0, 1))
+      .then(mark)
+      .then(settle(1))
+      .then(runs(1))
+      .then(clear(1))
+      .then(recall(1, 1, 1))
+      .then(runs(1))
+      .then(bring(1, 1))
+      .expect(shards.get(1).brought == Map(1 -> Map(1 -> 0)) and safety)
+
+  /// So it is from the one that had given it and kept it, before it landed.
+  run recalledFromItsGiverTest =
+    sharedTest
+      .then(send(write("ann", 1, 1, 1)))
+      .then(take(1, 0, 1))
+      .then(move(1, 2))
+      .then(runs(1))
+      .then(runs(2))
+      .then(mark)
+      .then(land(2, 1, 1))
+      .then(settle(1))
+      .then(runs(1))
+      .then(clear(1))
+      .then(recall(1, 1, 0))
+      .then(runs(1))
+      .then(bring(1, 1))
+      .expect(shards.get(1).brought == Map(1 -> Map(1 -> 0)) and safety)
 
   /// Nobody writes to it where it was given, nor to what is on its way.
   run frozenTest =

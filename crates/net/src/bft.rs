@@ -457,6 +457,15 @@ impl Replicas {
             .map(|served| Arc::clone(&served.replica))
     }
 
+    /// The replica of `shard`, if it serves one that is not behind. One that is
+    /// would hold a write until it catches up, and does not know yet what became
+    /// of one: the node answers as one without a replica would, and the client
+    /// asks another.
+    pub(crate) fn current(&self, shard: ShardId) -> Option<Arc<BftReplica>> {
+        let replica = self.get(shard);
+        replica.filter(|replica| replica.standing() != Standing::Behind)
+    }
+
     /// Every replica it serves now, by shard.
     #[must_use]
     pub fn all(&self) -> BTreeMap<ShardId, Arc<BftReplica>> {
@@ -499,15 +508,12 @@ impl Replicas {
 
     /// Answers `call` from the replica of `shard`, if this node holds one.
     pub(crate) async fn answer(&self, shard: ShardId, call: Call) -> Result<Reply, Call> {
-        let Some(replica) = self.get(shard) else {
+        if self.get(shard).is_none() {
             return Err(call);
-        };
-        // A member that is behind would hold a write until it catches
-        // up, and does not know yet what became of one: it answers as
-        // one without a replica would, and the client asks another.
-        if replica.standing() == Standing::Behind {
-            return Ok(Reply::NoReplica);
         }
+        let Some(replica) = self.current(shard) else {
+            return Ok(Reply::NoReplica);
+        };
         Ok(oleaph_client::answer_bft(&replica, call, &Wall).await)
     }
 
@@ -523,9 +529,7 @@ impl Replicas {
         chain: Option<&Chain>,
         call: Call,
     ) -> Result<(Arc<BftReplica>, Admitted), Reply> {
-        let replica = self.get(shard);
-        let replica = replica.filter(|replica| replica.standing() != Standing::Behind);
-        let replica = replica.ok_or(Reply::NoReplica)?;
+        let replica = self.current(shard).ok_or(Reply::NoReplica)?;
         let admitted = oleaph_client::admit_guest(&replica, chain, call)?;
         Ok((replica, admitted))
     }
