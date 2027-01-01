@@ -1927,7 +1927,6 @@ mod renew;
 mod rollouts;
 mod sharing;
 mod split;
-mod stolen;
 mod strays;
 mod watching;
 

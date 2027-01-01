@@ -178,7 +178,7 @@ impl Restored {
 /// journal, is set aside, and the journal starts over: the others have both.
 /// The only member of a shard has nobody to take them from, and keeps what
 /// there is. Tells, too, why the state was set aside, if it was.
-fn opened(
+pub(super) fn opened(
     me: NodeId,
     shard: ShardId,
     ground: &Ground,
@@ -211,7 +211,7 @@ fn opened(
 /// log, nothing that the log does not, which the shard may have lost too. A
 /// state that knows more than its log may take its place ([`catch_up`]),
 /// unless the members left `me` out: the log would no longer say so.
-fn goes_with(machine: &ShardMachine, me: NodeId, recovered: &Recovered) -> bool {
+pub(super) fn goes_with(machine: &ShardMachine, me: NodeId, recovered: &Recovered) -> bool {
     let base = machine.base();
     // A state that nothing was applied to is what a log may start after.
     let starts = recovered.last() == Index::ZERO && machine.founding().is_some();
