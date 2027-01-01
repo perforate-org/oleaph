@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use oleaph_consensus::NodeId;
 
-use super::consents::Consent;
+use super::Consent;
 use crate::dag::{Event, Given, Post};
 use crate::order::{Order, Place};
 
@@ -35,7 +35,7 @@ struct Open {
 /// The orders a member offers, one of each [`Place`]: the last it was
 /// given or sent.
 #[derive(Debug, Default)]
-pub(super) struct Posts {
+pub(in crate::dag::member) struct Posts {
     open: BTreeMap<Place, Open>,
 }
 
@@ -44,7 +44,7 @@ impl Posts {
     /// by which the committee of `consent` changes itself or its shard, if
     /// it is the member's own or needs no one's name, and no height holds
     /// it.
-    pub(super) fn give(&mut self, given: &Given, consent: Consent<'_>) {
+    pub(in crate::dag::member) fn give(&mut self, given: &Given, consent: Consent<'_>) {
         let node = consent.node();
         let _new = self.learn(&given.bytes(), consent, |by| by.is_none_or(|by| by == node));
     }
@@ -52,7 +52,12 @@ impl Posts {
     /// Learns of the order `sent` by `from`, its own, as [`Posts::give`] of
     /// one the member is given. Says whether that changed what the member
     /// offers.
-    pub(super) fn hear(&mut self, from: NodeId, sent: &[u8], consent: Consent<'_>) -> bool {
+    pub(in crate::dag::member) fn hear(
+        &mut self,
+        from: NodeId,
+        sent: &[u8],
+        consent: Consent<'_>,
+    ) -> bool {
         self.learn(sent, consent, |by| by == Some(from))
     }
 
@@ -89,25 +94,25 @@ impl Posts {
 
     /// Lets go of those the heights hold by now, as `consent` has it: says
     /// whether there were any.
-    pub(super) fn settle(&mut self, consent: Consent<'_>) -> bool {
+    pub(in crate::dag::member) fn settle(&mut self, consent: Consent<'_>) -> bool {
         let before = self.open.len();
         self.open.retain(|_, open| !consent.holds(&open.order));
         self.open.len() < before
     }
 
     /// Whether there are none.
-    pub(super) fn is_empty(&self) -> bool {
+    pub(in crate::dag::member) fn is_empty(&self) -> bool {
         self.open.is_empty()
     }
 
     /// What its consensus is to offer.
-    pub(super) fn offers(&self) -> Event {
+    pub(in crate::dag::member) fn offers(&self) -> Event {
         Event::Posts(self.open.values().map(|open| open.post.clone()).collect())
     }
 
     /// Its own, `node`'s, that no height held for a beat, for the others to
     /// offer too.
-    pub(super) fn beat(&mut self, node: NodeId) -> Vec<Vec<u8>> {
+    pub(in crate::dag::member) fn beat(&mut self, node: NodeId) -> Vec<Vec<u8>> {
         let open = self.open.iter_mut();
         let own = open.filter(|(place, _)| place.member() == Some(node));
         let waited = own.filter_map(|(_, own)| {

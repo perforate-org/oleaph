@@ -225,7 +225,11 @@ fn a_paced_replica_that_crashes_loses_what_it_did_not_sync() {
         .iter()
         .filter_map(|entry| match entry.payload() {
             Payload::Command(command) => Some(&**command),
-            Payload::Blank | Payload::Change(_) | Payload::Fast(_) | Payload::Drop(_) => None,
+            Payload::Blank
+            | Payload::Firm(_)
+            | Payload::Change(_)
+            | Payload::Fast(_)
+            | Payload::Drop(_) => None,
         })
         .collect();
     assert_eq!(commands, vec![b"kept".as_slice()], "only what it synced");
@@ -323,7 +327,7 @@ fn a_status_tells_who_leads_and_how_far_each_member_holds_the_log() {
 }
 
 #[test]
-fn a_loose_paced_replica_commits_before_it_syncs_and_comes_back_forgetful() {
+fn a_loose_paced_replica_that_crashes_keeps_what_it_wrote_and_comes_back_forgetful() {
     let mut paced = Paced::new(1);
     let founding = paced.handle(1).found(std::iter::once(node(1)).collect());
     assert!(paced.until(&founding, 100).is_some(), "founded");
@@ -351,11 +355,11 @@ fn a_loose_paced_replica_commits_before_it_syncs_and_comes_back_forgetful() {
     let journal = paced.dir.path().join("1");
     let opened = Journal::open(&journal, Options::default()).unwrap();
     assert!(
-        opened.1.entries.iter().all(|entry| !matches!(
+        opened.1.entries.iter().any(|entry| matches!(
             entry.payload(),
             Payload::Command(command) if **command == *b"loose"
         )),
-        "the command was never synced"
+        "the command was written at once, though not synced"
     );
     let (post, _posts) = mpsc::channel();
     let wire = Wire { me: node(1), post };

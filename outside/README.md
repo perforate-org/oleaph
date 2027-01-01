@@ -60,8 +60,8 @@ allow for both.
 | `part` | drops packets between nodes, both ways or one way |
 | `power` | kills nodes and takes back everything they had not synced to disk (root) |
 | `split` | cuts a shard in two under load (`cft`) |
-| `wipe` | kills one node and leaves it nothing but its secret (`cft`) |
-| `rot` | kills one node and changes one bit of the log of each of its shards (`cft`) |
+| `wipe` | kills one node and leaves it nothing but its secret |
+| `rot` | kills one node and changes one bit of the log of each of its shards |
 | `rewind` | has one node wake up as it was seconds ago, with no memory of what it signed since (`bft`) |
 | `twin` | runs one node twice with the same keys, each speaking to other members, so that it tells them different things (`bft`) |
 
@@ -81,7 +81,8 @@ in an image, and wakes up on what had reached the image.
 
 A disk that lost something counts as a node that failed until the node holds
 all of its shards again. So `wipe` and `rot` wait for that, for up to a minute,
-before anything else breaks.
+before anything else breaks. In a `bft` cluster the node let go of its keys, so
+the test has each committee go on under new ones first, as its operators would.
 
 `-durability` has the nodes keep writes as the space's `durability` says.
 Under `interval` only one node is killed or loses power at a time: nodes hold

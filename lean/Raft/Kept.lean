@@ -107,6 +107,7 @@ theorem Inv.step (h : Inv initial s) (st : Step initial s s') : Inv initial s' :
   | begin v some => exact h.begin v some
   | affirm v n role own long may => exact h.affirm v role own long may
   | sync v => exact h.sync v
+  | land v n _ => exact h.land v n
   | heal v due _ held => exact h.heal v due held
   | settle v founding => exact h.settle v founding
   | ack v j heard founded has long held => exact h.ack v heard founded has long held

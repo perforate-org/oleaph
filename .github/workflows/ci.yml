@@ -701,7 +701,7 @@ jobs:
       - name: A Byzantine committee, one of whose members lies
         run: sudo "$RUNNER_TEMP/outside" -binary target/release/oleaph -dir "$RUNNER_TEMP/lies" -for 90s -assurance bft -faults kill,part,rewind,twin
       - name: A Byzantine committee whose members fail
-        run: sudo "$RUNNER_TEMP/outside" -binary target/release/oleaph -dir "$RUNNER_TEMP/committee" -for 60s -assurance bft -faults kill,pause,strand,part,power
+        run: sudo "$RUNNER_TEMP/outside" -binary target/release/oleaph -dir "$RUNNER_TEMP/committee" -for 90s -assurance bft -faults kill,pause,strand,part,power,wipe,rot
       - name: What happened, for a look
         if: failure()
         run: |

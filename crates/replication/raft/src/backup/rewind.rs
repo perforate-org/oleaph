@@ -373,7 +373,7 @@ impl Track {
         entry: &Entry,
     ) -> Result<Option<Self>, DecodeError> {
         match entry.payload() {
-            Payload::Command(command) => self.order(to, index, command),
+            Payload::Command(command) | Payload::Firm(command) => self.order(to, index, command),
             Payload::Fast(fast) => {
                 self.fast(to, index, fast)?;
                 Ok(None)

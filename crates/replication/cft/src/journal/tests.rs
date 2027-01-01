@@ -441,3 +441,21 @@ fn a_piece_of_a_record_that_never_began_is_refused() {
         "{refused}"
     );
 }
+
+#[test]
+fn a_recovered_log_tells_where_it_ends_and_what_it_holds() {
+    let at = |index, term| Position::new(Index::new(index), Term::new(term));
+    let mut recovered = Recovered {
+        base: base(2),
+        ..Recovered::default()
+    };
+    assert_eq!(recovered.ending(), at(2, 1), "with its snapshot");
+    recovered.entries = vec![command(1, 1), command(2, 2)];
+    assert_eq!(recovered.ending(), at(4, 2));
+    for held in [at(1, 1), at(2, 1), at(3, 1), at(4, 2)] {
+        assert!(recovered.holds(held), "{held:?}");
+    }
+    for other in [at(3, 2), at(4, 1), at(5, 2)] {
+        assert!(!recovered.holds(other), "{other:?}");
+    }
+}
