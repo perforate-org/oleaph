@@ -2,8 +2,10 @@
 
 use std::num::NonZeroUsize;
 
-use oleaph_storage::{Call, Deadline};
+use oleaph_storage::{Call, Deadline, Left};
 
+use super::running::Board;
+use super::tries::run_calls;
 use super::{Hurry, Tries};
 use crate::order::{Asked, Docket, Ingress, Order};
 use crate::replica::imports::moment;
@@ -16,9 +18,16 @@ use crate::view::Time;
 /// What runs the calls of a height before their turn.
 pub(in crate::replica::ledger) trait Trying {
     /// Runs the calls that those of a height, in a block made at the time
-    /// with them, ask of apps, on what the tries beside the hurry left, but
-    /// those that they hold: nothing changes.
-    fn try_calls(&self, height: (Time, &[&Docket]), earlier: (&Tries, Hurry)) -> Tries;
+    /// with them, ask of apps: nothing changes.
+    fn try_calls(&self, height: (Time, &[&Docket])) -> Tries;
+
+    /// Has other threads run those of the height after on this, a copy of what
+    /// the one before it began from, once the calls of that, `earlier`, ran.
+    fn foresee(self, height: (Time, Vec<Docket>), earlier: &Tries) -> Tries;
+
+    /// Runs the calls of a height as fast as is asked, on what those before it
+    /// left, and tells `board` of each: gives what they left.
+    fn run_on(&self, height: (Time, &[&Docket]), pace: (Left, Hurry), board: &Board) -> Left;
 
     /// Whether the call is likely to run at the moment beside it, its turn: the
     /// ingress that carries it, with what that asks, did not yet, and its
@@ -27,13 +36,27 @@ pub(in crate::replica::ledger) trait Trying {
 }
 
 impl Trying for Ledger {
-    fn try_calls(
+    fn try_calls(&self, height: (Time, &[&Docket])) -> Tries {
+        let board = Board::default();
+        let left = self.run_on(height, (Left::default(), Hurry::Now), &board);
+        Tries::ran(board, left)
+    }
+
+    fn foresee(self, (time, dockets): (Time, Vec<Docket>), earlier: &Tries) -> Tries {
+        Tries::running(earlier, move |left, board| {
+            let dockets: Vec<&Docket> = dockets.iter().collect();
+            self.run_on((time, &dockets), (left, Hurry::Later), board)
+        })
+    }
+
+    fn run_on(
         &self,
         (time, dockets): (Time, &[&Docket]),
-        (earlier, hurry): (&Tries, Hurry),
-    ) -> Tries {
+        (before, hurry): (Left, Hurry),
+        board: &Board,
+    ) -> Left {
         if self.hands == NonZeroUsize::MIN || self.commands != Commands::KeyValue {
-            return Tries::default();
+            return Left::default();
         }
         let gists = dockets.iter().filter_map(|docket| {
             let gist = docket.read(&self.callers).ok()?;
@@ -46,18 +69,18 @@ impl Trying for Ledger {
         });
         let asks: Vec<_> = spoken
             .flatten()
-            .filter(|(ingress, _)| !earlier.holds(ingress.id()))
             .filter_map(|(ingress, asked)| Some((ingress, asked, asked.call()?)))
             .collect();
         let calls = asks.iter().map(|(ingress, _, call)| (ingress.id(), *call));
+        let calls: Vec<_> = calls.collect();
         let now = moment(self.receipts.now().max(time));
-        let trials = self.state.kv().trials_after(now, earlier.left());
-        let tries = Tries::of(&calls.collect::<Vec<_>>(), (self.hands, hurry), |place| {
+        let trials = self.state.kv().trials_after(now, before);
+        run_calls(&calls, (self.hands, hurry), board, |place| {
             let (ingress, asked, call) = asks.get(place)?;
             let open = self.is_open_to((ingress, asked), (call, now));
             open.then(|| self.state.try_call(&trials, call))?
         });
-        tries.leaving(trials.into_left())
+        trials.into_left()
     }
 
     fn is_open_to(
