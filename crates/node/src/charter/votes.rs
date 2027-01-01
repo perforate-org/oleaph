@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use crate::args::seating::Seating;
 use oleaph_bft::Domain;
 use oleaph_bft::dag::Keyring;
-use oleaph_crypto::{KeyPurpose, NodeSecret, Signature, SigningKey, VerifyingKey};
+use oleaph_crypto::{KeyPurpose, NodeSecret, ResistantKey, Signature, SigningKey, VerifyingKey};
 use oleaph_meta::global::{Pledge, PledgeCertificate};
 use oleaph_raft::NodeId;
 use oleaph_shard::ShardId;
@@ -62,12 +62,13 @@ impl Votes {
     /// # Errors
     ///
     /// As [`Votes::of`].
-    pub fn next(&self, seating: Seating) -> io::Result<VerifyingKey> {
+    pub fn next(&self, seating: Seating) -> io::Result<ResistantKey> {
         let mut ring = match seating {
             Seating::Charter(shard) => self.of(shard)?,
             Seating::Standby => self.ring(Seating::STANDBY)?,
         };
-        ring.upcoming().map(|key| key.verifying_key())
+        let key = ring.upcoming()?.verifying_key();
+        ResistantKey::new(key).map_err(io::Error::other)
     }
 
     /// Forgets the keys the node voted with in `shard`, for good, and those it
@@ -123,7 +124,7 @@ impl Votes {
 #[derive(Debug, Clone)]
 pub struct Credentials {
     node: NodeId,
-    transport: VerifyingKey,
+    transport: ResistantKey,
     enrolment: SigningKey,
     caller: SigningKey,
     votes: Votes,
@@ -135,7 +136,7 @@ impl Credentials {
     pub fn new(node: NodeId, secret: &NodeSecret, dir: &Path) -> Self {
         Self {
             node,
-            transport: secret.public_key(KeyPurpose::Transport),
+            transport: secret.transport_key(),
             enrolment: secret.signing_key(KeyPurpose::Enrolment),
             caller: secret.signing_key(KeyPurpose::Caller),
             votes: Votes::new(dir),
@@ -150,7 +151,7 @@ impl Credentials {
 
     /// The key the others reach it by.
     #[must_use]
-    pub const fn transport(&self) -> &VerifyingKey {
+    pub const fn transport(&self) -> &ResistantKey {
         &self.transport
     }
 
@@ -202,9 +203,12 @@ mod tests {
             let key = votes.next(seating).unwrap();
             assert_eq!(votes.next(seating).unwrap(), key, "{seating:?}");
             let mut ring = votes.of(shard).unwrap();
-            assert!(ring.fits(Epoch::FIRST, &key).unwrap(), "{seating:?}");
-            let seated = ring.enter(Epoch::FIRST, Some(&key)).unwrap();
-            assert_eq!(seated.map(|seat| seat.verifying_key()), Some(key.clone()));
+            assert!(ring.fits(Epoch::FIRST, key.key()).unwrap(), "{seating:?}");
+            let seated = ring.enter(Epoch::FIRST, Some(key.key())).unwrap();
+            assert_eq!(
+                seated.map(|seat| seat.verifying_key()),
+                Some(key.key().clone())
+            );
             drop(ring);
             assert_ne!(votes.next(seating).unwrap(), key, "another: {seating:?}");
         }

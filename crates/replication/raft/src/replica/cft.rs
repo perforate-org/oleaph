@@ -1004,7 +1004,7 @@ impl<C: Config> Replica<C> {
     /// reaches it by `key`.
     pub(crate) fn lists(&self, id: NodeId, key: &VerifyingKey) -> bool {
         let member = self.handle.members().is_some_and(|all| all.includes(id));
-        member && self.peer(id).is_some_and(|peer| peer.key() == key)
+        member && self.peer(id).is_some_and(|peer| peer.key().key() == key)
     }
 
     /// The members of the shard as this replica's log names them, unless

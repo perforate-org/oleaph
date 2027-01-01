@@ -129,7 +129,7 @@ fn bind(last: u64) -> (BTreeMap<u64, Endpoint>, BTreeMap<NodeId, Peer>) {
     let peers = endpoints
         .iter()
         .map(|(id, endpoint)| {
-            let key = secret(*id).public_key(KeyPurpose::Transport);
+            let key = secret(*id).transport_key();
             (
                 NodeId::new(*id),
                 Peer::new(endpoint.local_addr().unwrap(), key),
@@ -226,7 +226,7 @@ fn started(
         endpoint.transport(),
     )
     .unwrap();
-    let client = secret(CLIENT).public_key(KeyPurpose::Transport);
+    let client = secret(CLIENT).transport_key();
     let server = endpoint
         .with_clients(vec![client])
         .with_guests(Some(GUESTS))
@@ -597,9 +597,9 @@ async fn a_guest_asks_for_logs_as_whom_it_speaks_for() {
     let more = nobody.logs(id, &peer, &vec![b'a'; (64 << 10) - 3]).await;
     assert_eq!(more.unwrap(), b"", "too long to be answered");
 
-    let itself = secret(CLIENT + 1).public_key(KeyPurpose::Transport);
+    let itself = secret(CLIENT + 1).transport_key().into_key();
     assert!(ann.holds(&itself));
-    assert!(!ann.holds(&secret(1).public_key(KeyPurpose::Transport)));
+    assert!(!ann.holds(secret(1).transport_key().key()));
 }
 
 /// A client inside a node asks it to run an app beside whatever else the
@@ -611,10 +611,7 @@ async fn a_call_of_an_app_keeps_no_one_waiting() {
     let nodes = committee(&dir);
     let id = NodeId::new(1);
     let near = nodes[&1].server.near(id);
-    let peer = Peer::new(
-        LOOPBACK.parse().unwrap(),
-        secret(1).public_key(KeyPurpose::Transport),
-    );
+    let peer = Peer::new(LOOPBACK.parse().unwrap(), secret(1).transport_key());
     let query = Call::Query(Box::new(signed_query("bank")));
     for (call, waits) in [(query, true), (Call::Procedures, false)] {
         let request = Request::Shard(SHARD, call);
