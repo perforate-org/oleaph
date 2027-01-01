@@ -52,13 +52,13 @@ pub use oleaph_storage::{Hit, MOST_HITS};
 pub use remote::json;
 pub use remote::{
     ASKED_PASSAGES, Answered, Applied, AsOf, Ask, Asking, Call, Changes, Chosen, Chunk, ChunkName,
-    Depth, Ending, Faced, Findings, Fit, Hearing, Heed, Indexed, Indexing, JUDGE_PATIENCE, Judging,
-    Kept, Known, Leaf, Live, Look, MOST_CHUNK, MOST_JUDGED, MOST_LATEST, MOST_LEFT,
-    MOST_PROCEDURES, MOST_RANKED, MailPlace, Mind, Moved, Moving, NotAChunkName, NotAPart, Noted,
-    Part, Parted, Parting, Piece, Place, Placed, Procedure, Progress, Proof, Publishing, Quality,
-    Query, Ranked, Ranking, Read, Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search,
-    Share, Sharing, Sight, Since, Slice, Sliced, Slicing, Sorted, Sought, Standing, Status, Swept,
-    Told, UnknownQuality, Until, Walk, Walked, What, Wording, answer, answer_indexed,
+    Depth, Faced, Findings, Fit, Hearing, Heed, Indexed, Indexing, JUDGE_PATIENCE, Judging, Kept,
+    Known, Leaf, Live, Look, MOST_CHUNK, MOST_JUDGED, MOST_LATEST, MOST_LEFT, MOST_PROCEDURES,
+    MOST_RANKED, MailPlace, Mind, Moved, Moving, NotAChunkName, NotAPart, Noted, Part, Parted,
+    Parting, Piece, Place, Placed, Procedure, Progress, Proof, Publishing, Quality, Query, Ranked,
+    Ranking, Read, Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search, Share, Sharing,
+    Sight, Since, Slice, Sliced, Slicing, Sorted, Sought, Standing, Status, Swept, Told,
+    UnknownQuality, Until, Walk, Walked, What, Wording, answer, answer_indexed,
 };
 pub use shards::reach::{Mismatch, Reach, Unheard};
 pub use shards::time::Time;

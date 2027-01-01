@@ -33,11 +33,11 @@ use hyper::Request;
 use oleaph_bft::{Credits, Posted, Standing, Tenancy, Till, second_of};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
-    Across, Client, Controller, Coordinator, Direct, Ending, Faced, Reach, Shards as _, Time as _,
+    Across, Client, Controller, Coordinator, Direct, Faced, Reach, Shards as _, Time as _,
     Transacted, Unheard,
 };
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::{Principal, Word};
+use oleaph_crypto::{Ending, Principal, Word};
 use oleaph_doors::Load;
 use oleaph_doors::listening::Relay;
 use oleaph_edge::Entrance;

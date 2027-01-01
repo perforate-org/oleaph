@@ -35,7 +35,7 @@ use crate::key::{attests, is_classical};
 use crate::{Algorithm, Principal, Resistance, Signature, SigningKey, VerifyingKey};
 
 pub use passkey::{Assertion, PasskeyRoot};
-pub use word::{Said, Word};
+pub use word::{Ending, Said, Word};
 
 mod word;
 

@@ -18,7 +18,7 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use oleaph_consensus::{NodeId, Peer};
 #[cfg(feature = "bft")]
-use oleaph_crypto::Word;
+use oleaph_crypto::{Ending, Word};
 use oleaph_meta::keepers::Layouts;
 use oleaph_meta::{Assurance, Durability, Gateway, JudgeNode, Mix, Registry, Space, SpaceName};
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
@@ -45,8 +45,6 @@ use self::tenant::{Home, Homes, Sight, UNALLOWED};
 use crate::across::Mixed;
 #[cfg(feature = "bft")]
 use crate::proved::{self, Provers};
-#[cfg(feature = "bft")]
-use crate::remote::Ending;
 use crate::remote::{Call, Reply, Request};
 #[cfg(feature = "bft")]
 use crate::remote::{MailPlace, Progress, Sought};

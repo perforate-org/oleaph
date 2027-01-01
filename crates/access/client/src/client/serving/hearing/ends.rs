@@ -9,14 +9,13 @@
 //! before it takes the word.
 
 use oleaph_bft::Hearsay;
-use oleaph_crypto::Word;
+use oleaph_crypto::{Ending, Word};
 use oleaph_meta::Assurance;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Deadline, Lifetime, WriteBatch, group};
 
 use super::takes::{Takes, stands, takes};
 use super::{Known, Told, ask, first_of, is_told, tell};
-use crate::Ending;
 use crate::direct::Direct;
 use crate::remote::{Call, Hearing};
 

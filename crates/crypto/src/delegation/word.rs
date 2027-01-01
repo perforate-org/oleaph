@@ -234,6 +234,17 @@ impl Word {
 
 } // verus!
 
+/// Who says that a word counts no more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Ending {
+    /// The key that it lets speak, by this signature of its
+    /// [farewell](Word::farewell).
+    Key(Box<Signature>),
+    /// The app that gave it, among its keys.
+    App,
+}
+
 #[cfg(test)]
 mod tests {
     use oleaph_codec::Reader;

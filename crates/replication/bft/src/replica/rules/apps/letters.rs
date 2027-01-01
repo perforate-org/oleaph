@@ -79,7 +79,7 @@ pub struct Hearsay(Carried);
 
 impl Hearsay {
     /// What the app that `word` is of says of it, as `certified` proves, which a
-    /// [member](crate::dag::Replica::said) of its shard made of it.
+    /// [member](crate::dag::Hears::said) of its shard made of it.
     #[must_use]
     pub fn proven(word: Word, certified: Certified) -> Self {
         Self(Carried::Words(vec![word], certified))

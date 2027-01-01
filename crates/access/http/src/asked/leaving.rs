@@ -2,9 +2,8 @@
 
 use hyper::http::request::Parts;
 use hyper::{Method, StatusCode, Uri};
-use oleaph_client::Ending;
 use oleaph_codec::Reader;
-use oleaph_crypto::{Signature, Word};
+use oleaph_crypto::{Ending, Signature, Word};
 use oleaph_edge::{Arriving, Asker};
 use oleaph_storage::Bodies;
 use oleaph_web::unescaped_text as text;

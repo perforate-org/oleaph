@@ -75,7 +75,7 @@ mod places;
 mod procedure;
 mod search;
 
-pub use self::answering::hearing::{Ending, Hearing};
+pub use self::answering::hearing::Hearing;
 pub use self::answering::history::Since;
 use self::answering::history::{put_history, read_history};
 use self::answering::listed::{put_listed, read_listed};
