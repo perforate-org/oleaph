@@ -1112,6 +1112,20 @@ impl<S: Shards> Across<'_, S> {
         self.try_commit().await
     }
 
+    /// Ends it: commits what it writes, or, when it writes no key, says whether
+    /// what it read stood at one moment, as [`Across::try_verify`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Across::try_commit`].
+    pub async fn try_end(self) -> Result<Transacted, Error> {
+        if self.writes() {
+            self.try_commit().await
+        } else {
+            self.try_verify().await
+        }
+    }
+
     /// Has it write no key, whatever it was told to write so far.
     pub fn forget_writes(&mut self) {
         for part in self.parts.values_mut() {
@@ -1126,8 +1140,7 @@ impl<S: Shards> Across<'_, S> {
     }
 
     /// Whether it writes any key so far.
-    #[must_use]
-    pub fn writes(&self) -> bool {
+    fn writes(&self) -> bool {
         let mut parts = self.parts.values();
         parts.any(|part| part.draft.first_write().is_some())
     }

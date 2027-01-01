@@ -228,8 +228,7 @@ async fn run(start: Start) {
                         .await
                         .map_err(Failure::of_query)
                         .map(|()| None),
-                    None if across.writes() => ended(across.try_commit().await),
-                    None => ended(across.try_verify().await),
+                    None => ended(across.try_end().await),
                 };
                 joined.wrote(space, &wrote);
                 let _told = answer.send(joined.explained(came).await);

@@ -412,7 +412,7 @@ says what that node has to know.
 
 - Only the spaces that the charters lead to are used. For the others of the
   cluster, `connect` once more without `charters`.
-- The client that checks is WebAssembly of 16 MB, or 5 MB compressed, which loads
+- The client that checks is WebAssembly of 15 MB, or 5 MB compressed, which loads
   with the first `connect` that has `charters`. In a Worker it is part of the
   bundle.
 - `transact` needs no `WebSocket` here.

@@ -136,6 +136,27 @@ fn a_transaction_is_begun_anew_when_what_it_read_changed() {
 }
 
 #[test]
+fn a_transaction_is_begun_anew_when_a_name_it_did_not_find_is_there() {
+    SimRuntime::with_seed(66).block_on(async {
+        let cluster = cluster(66).await;
+        change(&cluster, "INSERT (:Person {name: 'Ann'})").await;
+        let ghosts = "MATCH (n:Ghost) RETURN count(*) AS n";
+        for appears in [None, Some("INSERT (:Ghost)")] {
+            let mut transaction = Queries::new(&cluster).begin(HERE);
+            let none = rows(&mut transaction, ghosts, &[]).await.unwrap();
+            assert_eq!(none, number(0));
+            let note = "INSERT (:Person {name: 'nobody'})";
+            drop(rows(&mut transaction, note, &[]).await.unwrap());
+            if let Some(insert) = appears {
+                change(&cluster, insert).await;
+            }
+            let ended = transaction.commit().await;
+            assert_eq!(ended.is_ok(), appears.is_none(), "{ended:?}");
+        }
+    });
+}
+
+#[test]
 fn a_transaction_goes_back_after_a_query_that_failed() {
     SimRuntime::with_seed(65).block_on(async {
         let cluster = cluster(65).await;

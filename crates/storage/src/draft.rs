@@ -376,6 +376,15 @@ mod tests {
     }
 
     #[test]
+    fn what_was_read_earlier_elsewhere_must_have_stood_since_then() {
+        let mut draft = Draft::new(Version::new(3));
+        draft.stand_since(Version::new(4));
+        assert_eq!(draft.read_at(), Version::new(3), "it read earlier itself");
+        draft.stand_since(Version::new(2));
+        assert_eq!(draft.read_at(), Version::new(2), "the earlier of the two");
+    }
+
+    #[test]
     fn a_scan_made_elsewhere_locks_every_key_of_its_range() {
         let mut state = state();
         let mut draft = Draft::new(state.version());
