@@ -50,7 +50,7 @@ if runs mutants; then
     "reserved elsewhere while the giver keeps it|s/moves < MostMoves,\n        entry.behind == Nowhere,/moves < MostMoves,/"
     "reserved elsewhere while it moves|s/entry.stage == \"open\",\n      not\(isOthers/not(isOthers/"
     "reserved where others are|s/not\(isOthers\(s, number\)\),\n//"
-    "reserved where others are to be|s/directory.get\(n\).shard == s or \(directory.get\(n\).stage == \"moving\" and directory.get\(n\).to == s\),/directory.get(n).shard == s,/"
+    "reserved where others are to be|s/contains\(directory.get\(n\).stage\),\n      directory.get\(n\).to == s,/contains(directory.get(n).stage),\n      false,/"
     "opened on another's own shard|s/not\(reserved.keys\(\).contains\(s\)\),\n//"
     "arrived by an earlier move|s/p.number == number,\n        p.since == entry.serial,/p.number == number,/"
     "arrived without a proof|s/shown.exists\(p => and \{/shown.forall(p => or { true,/"
