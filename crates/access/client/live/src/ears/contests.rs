@@ -6,7 +6,7 @@ use std::time::Duration;
 use oleaph_storage::Deadline;
 use parking_lot::Mutex;
 
-use crate::doubts::Doubts;
+use super::doubts::Doubts;
 use crate::ear::Post;
 
 /// How many are open at most: the oldest are given up.
