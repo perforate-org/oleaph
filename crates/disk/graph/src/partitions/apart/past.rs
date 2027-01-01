@@ -23,6 +23,7 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 
 pub(in crate::partitions) use self::done::Done;
 use self::kept::Kept;
+use super::made::{Made, What};
 use crate::ask::Ask as _;
 use crate::change::Change;
 use crate::change::deed::Deed;
@@ -80,8 +81,18 @@ impl Past {
         self.since
     }
 
+    /// Notes what was `made` at `version`, the newest.
+    pub fn note(&mut self, version: u64, made: Made<'_>) {
+        let effect = made.effect();
+        match made.what() {
+            What::Change(change) => self.note_change(version, change, effect),
+            What::Edge(intent) => self.note_edge(version, intent, effect),
+            What::Removal => self.note_removal(version, effect),
+        }
+    }
+
     /// Notes that `change` had `effect` at `version`, the newest.
-    pub fn note(&mut self, version: u64, change: &Change, effect: &Effect) {
+    fn note_change(&mut self, version: u64, change: &Change, effect: &Effect) {
         let done = match (change, effect.applied()) {
             (_, Applied::Added(vertex)) => Some((vertex, Done::Vertex)),
             (
@@ -178,7 +189,7 @@ impl Past {
 
     /// Notes at `version`, the newest, what went with the vertex that a
     /// change of `effect` removed, if it did.
-    pub fn note_removal(&mut self, version: u64, effect: &Effect) {
+    fn note_removal(&mut self, version: u64, effect: &Effect) {
         for (vertex, lost) in effect.vanished().into_iter().flat_map(Vanished::lost) {
             let done = match *lost {
                 Lost::Edge(side) => Done::Removed(side),
@@ -195,7 +206,7 @@ impl Past {
 
     /// Notes that carrying out `intent` had `effect` at `version`, the
     /// newest.
-    pub fn note_edge(&mut self, version: u64, intent: &EdgeIntent, effect: &Effect) {
+    fn note_edge(&mut self, version: u64, intent: &EdgeIntent, effect: &Effect) {
         let (done, value): (fn(Side) -> Done, _) = match (intent.act(), effect.applied()) {
             (Act::Link(value, _), Applied::Linked) => (Done::Added, value),
             (Act::Unlink(_), Applied::Unlinked(Removed::Gone)) => (Done::Removed, effect.took()),

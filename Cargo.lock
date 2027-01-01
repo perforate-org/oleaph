@@ -4392,6 +4392,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "xxhash-rust",
 ]
 
 [[package]]
