@@ -129,3 +129,55 @@ impl<M: Keys> Legible for ShardStateOn<M> {
         self.kv().held_before(moment)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_shard::{Shard, ShardStateOn};
+    use oleaph_storage::{
+        Command, Deadline, Draft, KvState, Prepare, Primary, SpaceId, TxnId, Unsettled, Version,
+        WriteBatch,
+    };
+
+    use super::Legible;
+
+    #[test]
+    fn a_state_tells_what_it_holds_and_what_it_held() {
+        let at = Deadline::from_millis;
+        let put = |value: &str| Command::Kv(WriteBatch::new().put("k", value));
+        let mut kv = KvState::default();
+        for (version, moment, value) in [(1, 10, "old"), (2, 20, "new")] {
+            let _done = kv
+                .apply_at(Version::new(version), at(moment), put(value))
+                .unwrap();
+        }
+        let state = ShardStateOn::new(Shard::first(), kv.clone());
+        let told: &dyn Legible = &state;
+        assert_eq!(told.shard(), &Shard::first());
+        assert_eq!((told.version(), told.clock()), (Version::new(2), at(20)));
+        assert_eq!(told.get(b"k"), Ok(Some(b"new".to_vec())));
+        assert_eq!(told.get(b"none"), Ok(None));
+        let then = |moment, pledged| told.get_as_of(b"k", (at(moment), at(pledged)));
+        assert_eq!(then(15, 0), Ok(Ok(Some(b"old".to_vec()))));
+        assert_eq!(then(5, 0), Ok(Ok(None)));
+        assert_eq!(then(30, 30), Ok(Ok(Some(b"new".to_vec()))), "pledged");
+        let closed = kv.closed_by(Deadline::ZERO);
+        let open = Unsettled::Open { closed };
+        assert_eq!(then(30, 0), Ok(Err(open)));
+        assert_eq!(told.settled(at(30), at(0)), Err(open));
+        assert_eq!(told.settled(at(30), at(30)), Ok(()));
+        assert_eq!(told.held_before(at(30)), None, "nothing is prepared");
+
+        let mut draft = Draft::new(Version::new(2));
+        draft.put("k", "newer");
+        let space = SpaceId::DEFAULT;
+        let (primary, part) = (Primary::new(space, "k"), draft.into_part(space));
+        let prepare = Prepare::alone(TxnId::new(1), primary, at(100), part).unwrap();
+        let _held = kv
+            .apply_at(Version::new(3), at(25), Command::Prepare(prepare))
+            .unwrap();
+        let state = ShardStateOn::new(Shard::first(), kv);
+        let told: &dyn Legible = &state;
+        assert!(told.held_before(at(30)).is_some(), "until it is decided");
+        assert_eq!(told.held_before(at(20)), None, "it was prepared later");
+    }
+}

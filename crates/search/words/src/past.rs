@@ -76,9 +76,11 @@ impl Past {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU64;
+
     use oleaph_data::{NodeId, Worded};
     use oleaph_shard::{Shard, ShardStateOn};
-    use oleaph_storage::{Deadline, KvState, Unsettled};
+    use oleaph_storage::{Command, Deadline, KvState, Retention, Unsettled, Version, WriteBatch};
 
     use super::Past;
 
@@ -110,5 +112,21 @@ mod tests {
         past.took(Deadline::from_nanos(20), vec![key(7, 1)]);
         past.forget(&state);
         assert_eq!(past.rounds.len(), 1);
+    }
+
+    #[test]
+    fn what_the_state_tells_of_no_more_is_forgotten() {
+        let at = Deadline::from_nanos;
+        let mut kv = KvState::new(Retention::new(NonZeroU64::MIN));
+        let mut past = Past::new(Deadline::ZERO);
+        for version in 1..=4 {
+            let put = Command::Kv(WriteBatch::new().put("k", "x"));
+            let moment = at(version * 10);
+            let _done = kv.apply_at(Version::new(version), moment, put).unwrap();
+            past.took(moment, vec![key(7, 1)]);
+        }
+        past.forget(&ShardStateOn::new(Shard::first(), kv));
+        let kept: Vec<_> = past.rounds.iter().map(|turn| turn.until).collect();
+        assert_eq!(kept, [at(30), at(40)], "the last one is of now");
     }
 }
