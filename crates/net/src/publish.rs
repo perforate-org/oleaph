@@ -28,6 +28,10 @@ pub enum Plane {
     Committee,
     /// `PostgreSQL` clients' channels.
     Postgres,
+    /// The same channels, as a member of a BFT shard's committee says the
+    /// shard's transactions told on them: each after its `Notice`, which the
+    /// shard's space alone comes after.
+    Transactions,
 }
 
 impl Plane {
@@ -38,6 +42,7 @@ impl Plane {
             Self::Apps => 1,
             Self::Committee => 2,
             Self::Postgres => 3,
+            Self::Transactions => 4,
         }
     }
 
@@ -48,6 +53,7 @@ impl Plane {
             1 => Some(Self::Apps),
             2 => Some(Self::Committee),
             3 => Some(Self::Postgres),
+            4 => Some(Self::Transactions),
             _ => None,
         }
     }
@@ -146,7 +152,7 @@ mod tests {
         assert_eq!(decode(&published[..4]), None, "no length");
         assert_eq!(decode(&[]), None, "no plane");
         let mut elsewhere = published;
-        elsewhere[0] = 4;
+        elsewhere[0] = 5;
         assert_eq!(decode(&elsewhere), None, "no such plane");
         let vouched = encode((Plane::Committee, b"news"), b"hi").unwrap();
         let told = (Plane::Committee, &b"news"[..], &b"hi"[..]);
@@ -154,5 +160,8 @@ mod tests {
         let notified = encode((Plane::Postgres, b"news"), b"hi").unwrap();
         let notice = (Plane::Postgres, &b"news"[..], &b"hi"[..]);
         assert_eq!(decode(&notified), Some(notice));
+        let committed = encode((Plane::Transactions, b"news"), b"hi").unwrap();
+        let heard = (Plane::Transactions, &b"news"[..], &b"hi"[..]);
+        assert_eq!(decode(&committed), Some(heard));
     }
 }

@@ -8,3 +8,4 @@ mod noted;
 mod placed;
 mod searched;
 mod temporary;
+mod vectors;

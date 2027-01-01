@@ -66,7 +66,7 @@ if runs mutants; then
     "an append does not renew the wait|s/        deadline: now \+ Patience,\n        stamp: max/        stamp: max/"
     "a lease outlasts the patience|s/s\.stamps\.get\(p\) \+ Patience > now/s.stamps.get(p) + Patience + 1 > now/"
     "a lease needs no entry of the leader's term|s/      termAt\(s\.log, s\.commit\) == s\.term,\n      quorum\(membersOf\(s\.log\), fresh\),/      quorum(membersOf(s.log), fresh),/"
-    "a follower echoes the time, not the stamp it took|s/index: acknowledged\(s\), stamp: s\.stamp/index: acknowledged(s), stamp: now/"
+    "a follower echoes the time, not the stamp it took|s/index: n, stamp: s\.stamp/index: n, stamp: now/"
     "a replica that may not stand never stops waiting|s/\{ \.\.\.s, leader: Nobody, waits: false, stamp: -1 \}/{ ...s, leader: Nobody, stamp: -1 }/"
     "stands without asking|s/    val alone = normal or revives\(s, Set\(r\), hurt\)/    val alone = true/"
     "a candidate counts pre-votes|s/        s\.role == PreCandidate,\n        m\.term == s\.term \+ 1,/        m.term == s.term + 1,/"
@@ -94,6 +94,7 @@ if runs mutants; then
     "a crash forgets that the snapshot is committed|s/    commit: s\.base,\n  \}/    commit: 0,\n  }/"
     "a replica nobody founded stands|s/  pure val Start: Members = \{ old: Set\(\), new: Set\(\), learners: Set\(\) \}/  pure val Start: Members = { old: Initial, new: Initial, learners: Set() }/"
     "founds a shard that is under way|s/  val unfounded: bool = and \{/  val unfounded: bool = or {\n    true,/"
+    "a voter of the founder founds the shard|s/    Set\(Empty, Founding\)\.contains\(replicas\.get\(r\)\.recall\),\n//"
     "a seed is not in its snapshot|s/disk: \[First\], base: 1 \}, now\), recall: Founding/disk: [First], base: 0 }, now), recall: Founding/"
     "hands its lead to a voter that lacks its log|s/      s\.matched\.get\(peer\) >= s\.log\.length\(\),\n//"
     "hands its lead before it settles|s/      settled\(s\),\n      not\(joint\(m\)\),\n      peer != r,/      not(joint(m)),\n      peer != r,/"
@@ -214,16 +215,16 @@ if runs simulate; then
     done
   done
   simulations+=(
-    "witness installedSnapshot n3long 0x97e9d81d31b9f"
-    "witness refilledADisk n3long 0x153f70fb9a17e"
-    "witness committedInALaterTerm m4long 0x1f94fee0b28ba0"
-    "witness heldLease n3long 0x557833647778e"
+    "witness installedSnapshot n3long 0x296d426349567"
+    "witness refilledADisk n3long 0x5a09103bd0906"
+    "witness committedInALaterTerm m4long 0x7a5d2901d96f8"
+    "witness heldLease n3long 0x10bf4a1267bda7"
     "witness committedSomething n3 0x987"
-    "witness changedVoters m4 0x13f739713ea456"
-    "witness ledByHandover m4 0x11bf59a8d8d26e"
-    "witness tookBackAVoter m4 0x139573f0065b41"
-    "witness droppedAndCameBack left 0x14d6da0758b30e"
-    "witness cameBackUntold left 0x9901cc9ff5f31"
+    "witness changedVoters m4 0x15c259997a8996"
+    "witness ledByHandover m4 0x2f67aa168e2ca"
+    "witness tookBackAVoter m4 0xad1ffd8180eca"
+    "witness droppedAndCameBack left 0x11f67f8cfb39e0"
+    "witness cameBackUntold left 0x168affa6145868"
   )
   kept=()
   for position in "${!simulations[@]}"; do

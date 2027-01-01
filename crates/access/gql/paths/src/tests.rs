@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
+use std::convert::Infallible;
 use std::ops::Range;
 
 use lara_graph::Direction;
@@ -7,7 +8,7 @@ use proptest::prelude::{Just, Strategy, any, prop_oneof};
 use proptest::{prop_assert, prop_assert_eq, proptest};
 
 use super::reached::Reached;
-use super::{Kept, Ring, Route, Shortest, Side, Taking};
+use super::{Held, Kept, Ring, Route, Shortest, Side, Taking};
 
 /// An edge: its number, and the vertices it leads from and to.
 type Edge = (usize, u8, u8);
@@ -65,6 +66,9 @@ fn all(lead: &Lead, (begin, end): (u8, u8), least: usize, most: usize) -> BTreeS
 /// that goes on forever may use up all memory before it is stopped.
 const TURNS: Range<usize> = 0..100;
 
+/// There is room for whatever a search holds.
+const WHATEVER: fn(Held) -> Result<(), Infallible> = |_| Ok(());
+
 /// `search` once it wants no more of `edges`.
 fn over(mut search: Shortest<u8, usize>, edges: &[Edge], taking: Taking) -> Shortest<u8, usize> {
     let leads = [Side::Begin, Side::End].map(|side| lead(edges, taking, side));
@@ -74,7 +78,7 @@ fn over(mut search: Shortest<u8, usize>, edges: &[Edge], taking: Taking) -> Shor
         }
         let begin = told(&leads[0], &search.wanted(Side::Begin));
         let end = told(&leads[1], &search.wanted(Side::End));
-        search.found(&begin, &end);
+        search.found(&begin, &end, WHATEVER).unwrap();
     }
     panic!("it goes on forever")
 }
@@ -223,7 +227,7 @@ fn read(beside: usize) -> usize {
             read.push(wanted.len());
             told(&lead, &wanted)
         });
-        search.found(&begin, &end);
+        search.found(&begin, &end, WHATEVER).unwrap();
     }
     assert_eq!(search.ways((0, 4), 9), [[0, 1, 2, 3]]);
     read.into_iter().sum()
@@ -242,23 +246,77 @@ fn a_tree_grows_for_all_that_begin_there() {
     assert_eq!(search.wanted(Side::Begin), BTreeSet::from([0]));
     assert!(search.wanted(Side::End).is_empty());
     let all = (1..100).map(|end| ((), end)).collect();
-    search.found(&HashMap::from([(0, all)]), &HashMap::new());
+    let none = HashMap::new();
+    search
+        .found(&HashMap::from([(0, all)]), &none, WHATEVER)
+        .unwrap();
     assert!(search.is_over());
-    assert_eq!(search.held(), 199);
+    assert_eq!(search.held().vertices(), 199);
 }
 
 #[test]
 fn a_ring_holds_what_it_came_to() {
     let mut ring = Ring::<u32, ()>::new(0, Taking::OneWay, Kept::One, None);
-    assert_eq!(ring.held(), 1, "where it begins");
+    assert_eq!(ring.held().vertices(), 1, "where it begins");
     ring.found(&HashMap::from([(0, vec![((), 1), ((), 2)])]));
-    assert_eq!(ring.held(), 3);
+    assert_eq!(ring.held().vertices(), 3);
 }
 
 #[test]
 fn what_was_reached_is_not_reached_again() {
     let mut reached = Reached::at(0);
-    assert_eq!(reached.grow(Kept::All, [('a', 0, 1), ('b', 0, 0)]), [1]);
-    assert!(reached.grow(Kept::All, [('c', 1, 0)]).is_empty());
-    assert_eq!(reached.len(), 2);
+    assert_eq!(
+        reached.grow(Kept::All, [('a', 0, 1), ('b', 0, 0)], |_| true),
+        [1]
+    );
+    assert!(reached.grow(Kept::All, [('c', 1, 0)], |_| true).is_empty());
+    assert_eq!(reached.held().vertices(), 2);
+}
+
+#[test]
+fn a_search_asks_after_each_tree_whether_that_fits() {
+    // Each of a hundred trees is to grow by all that leads from one vertex.
+    let mut search = Shortest::around(1..=100_u32, Kept::One, None);
+    let none = HashMap::new();
+    let to_all = (1..=100).map(|start| (start, vec![((), 0)])).collect();
+    search.found(&to_all, &none, WHATEVER).unwrap();
+    assert_eq!(search.held().vertices(), 200);
+    let from_it = HashMap::from([(0, (1..=100).map(|far| ((), far)).collect())]);
+    let mut asked = Vec::new();
+    let found = search.found(&from_it, &none, |held| {
+        asked.push(held);
+        if held.vertices() > 500 {
+            Err(held)
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(found, Err(asked[3]));
+    let vertices: Vec<_> = asked.iter().map(|held| held.vertices()).collect();
+    assert_eq!(vertices, [299, 398, 497, 596]);
+    assert!(asked.is_sorted_by_key(|held| held.bytes()));
+    assert_eq!(search.held(), asked[3]);
+}
+
+#[test]
+fn what_a_search_holds_is_what_it_takes() {
+    let leaves = |many: u32| {
+        let all = (1..=many).map(|far| (u64::from(far), far)).collect();
+        HashMap::from([(0, all)])
+    };
+    let held = |many| {
+        let mut ring = Ring::<u32, u64>::new(0, Taking::EitherWay, Kept::One, None);
+        ring.found(&leaves(many));
+        let mut search = Shortest::around([0_u32], Kept::One, None);
+        search
+            .found(&leaves(many), &HashMap::new(), WHATEVER)
+            .unwrap();
+        [ring.held().bytes(), search.held().bytes()]
+    };
+    let more = [held(1 << 12), held(1 << 10)];
+    let [ring, search] = [0, 1].map(|of| (more[0][of] - more[1][of]).div_euclid(3 << 10));
+    // A place, twice for the next turn, the edge to it and how many are there.
+    let place = size_of::<(u32, Option<u64>)>();
+    assert!((4 * place..8 * place + 64).contains(&ring), "{ring}");
+    assert!((4 + 4 + 24 + 16..128).contains(&search), "{search}");
 }

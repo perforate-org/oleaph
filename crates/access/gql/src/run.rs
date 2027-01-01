@@ -25,7 +25,7 @@ use futures_util::future::BoxFuture;
 use leaph_gql::Value;
 use leaph_gql::ast::SetOp;
 use leaph_gql_planner::plan::PathEnds;
-use oleaph_graph::GlobalVertexId;
+use oleaph_graph::{GlobalVertexId, Refusal};
 
 use self::branch::Marked;
 use self::eval::Sight;
@@ -36,16 +36,16 @@ use self::facts::changed::Changes;
 use self::fault::{Bounding, Fault};
 use self::group::wanted::{self, Wanted, last};
 use self::lookup::paged::Ahead;
-use self::lookup::{near, nearest, paged, parted, scored, walk, worded};
+use self::lookup::{closest, near, nearest, paged, parted, scored, walk, worded};
 use crate::catalog::Catalog;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
 use crate::catalog::system::Lore;
+use crate::plan::access::ranked::first_of;
 use crate::plan::change::{Drawing, Merge};
 use crate::plan::expr::{Expr, Fold, Order};
 use crate::plan::given::Given;
 use crate::plan::looking::{self, Lookup};
-use crate::plan::ranked::first_of;
 use crate::plan::{
     Around, Aside, Beside, Branch, Fixpoint, Hop, Landing, Leading, Listed, Repeats, Sets, Slot,
     Step, Unmatched, Unnested,
@@ -81,7 +81,7 @@ pub enum Broken<E> {
     Unread(E),
     /// Why the graph read nothing of a vertex.
     #[error("the graph refused: {0}")]
-    Graph(#[from] oleaph_graph::Refusal),
+    Graph(#[source] Refusal),
     /// What something was computed of does not have it.
     #[error(transparent)]
     Fault(#[from] Fault),
@@ -106,6 +106,17 @@ pub enum Broken<E> {
     /// It has others told of something where nobody can listen.
     #[error("nobody can be notified from here")]
     Unheard,
+}
+
+impl<E> From<Refusal> for Broken<E> {
+    fn from(refusal: Refusal) -> Self {
+        if refusal == Refusal::TooMuch {
+            // More than is read at once is more than there is room for.
+            Self::Fault(Fault::Crowded)
+        } else {
+            Self::Graph(refusal)
+        }
+    }
 }
 
 impl<E> From<Full> for Broken<E> {
@@ -389,6 +400,7 @@ impl<'run, G: Graph> Run<'run, G> {
             Step::Score(score) => apart(|| scored::score(&mut self.known, score, rows)).await,
             Step::Worded(texts) => apart(|| worded::worded(&mut self.known, texts, &rows)).await,
             Step::Nearest(asked) => apart(|| nearest::nearest(&mut self.known, asked, &rows)).await,
+            Step::Closest(asked) => apart(|| closest::closest(&mut self.known, asked, &rows)).await,
             Step::Unnest {
                 entry,
                 list,

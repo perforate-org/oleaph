@@ -14,10 +14,14 @@
 //! is `specs/results/results.qnt`. What makes room for others there is for a
 //! [`Room`] to say, as it is wherever else such things are kept.
 //!
+//! And it holds keys for calls of apps that await the answer to a request which
+//! cannot be taken back ([`Holds`]).
+//!
 //! None of it is state that replicas agree on, or that outlives a replica. A
 //! node learns by the [`Reign`] that a replica tells each time that it no longer
 //! watches what it was asked to, and takes all of that to have changed.
 
+mod holds;
 mod index;
 mod reads;
 mod recent;
@@ -25,9 +29,9 @@ mod results;
 mod room;
 mod shelf;
 mod stretch;
-mod underway;
 mod watches;
 
+pub use holds::{Claim, Flight, Holds, Patience};
 pub use reads::{Reads, Recorded, Recorder};
 pub use room::{Name, Room};
 pub use shelf::Shelf;

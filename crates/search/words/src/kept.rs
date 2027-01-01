@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_client::{Fit, Fits, Wording};
-use oleaph_data::Reading;
+use oleaph_data::{Likeness, Reading};
 use oleaph_feed::{Followable, Followed, Following, Legible, Unread};
-use oleaph_gql::{Among, Scoring, Topic};
+use oleaph_gql::{Among, Look, Population, Scoring, Topic, score_of};
 use oleaph_graph::GlobalVertexId;
-use oleaph_index::{Counting, Embedded, Encoder, Glimpse, Index, IndexError};
+use oleaph_index::{Counting, Embedded, Encoder, Filter, Glimpse, Index, IndexError, Measure};
 use oleaph_net::Told;
 use oleaph_shard::Shard;
 use oleaph_storage::{Abort, Deadline, End, Span, Unsettled, Version};
@@ -29,6 +29,9 @@ pub(crate) enum Unscored {
     /// This node has no model to tell what texts mean.
     #[error("this node has no model that embeds texts (--embedder)")]
     Modelless,
+    /// The model of this node does not rank again.
+    #[error("RERANK takes a model with a late-interaction head, which this node has not")]
+    Headless,
     /// The model makes nothing of what is asked for.
     #[error("the model could not embed the text that is searched for")]
     Meaningless,
@@ -185,26 +188,51 @@ impl Kept {
         let Some(scoring) = wording.asked_of(&shard) else {
             return Ok(Told::Elsewhere(shard));
         };
-        let id = scoring.index.get();
-        let (model, seen) = match &scoring.topic {
-            Topic::Words(_) | Topic::Vector(_) => {
-                settled?;
-                (None, self.then(replica, id, &past, time)?)
+        let is_by_model = |look: &Look| look.topic.is_by_model();
+        // What the model has not come to is in no index, whenever it was written:
+        // these tell of now.
+        let by_now = scoring.looks.iter().any(is_by_model);
+        let model = by_now.then(|| self.model.digest().ok_or(Unscored::Modelless));
+        let model = model.transpose()?;
+        if !scoring.looks.iter().all(is_by_model) {
+            settled?;
+        }
+        let seen = scoring.looks.iter().map(|look| {
+            let id = look.index.get();
+            if is_by_model(look) {
+                Ok(self.now(id))
+            } else {
+                self.then(replica, id, &past, time)
             }
-            // What the model has not come to is in no index, whenever it was
-            // written: these tell of now.
-            Topic::Meaning(_) => {
-                let model = self.model.digest().ok_or(Unscored::Modelless)?;
-                (Some(model), self.now(id))
-            }
-        };
+        });
+        let seen = seen.collect::<Result<Vec<_>, _>>()?;
         drop(past);
-        let fits = seen.map(|seen| self.fits(scoring, &seen)).transpose()?;
-        let fits = Fits::new(fits.unwrap_or_default());
+        let fits = Fits::new(self.told(scoring, &seen)?);
         Ok(Told::Fits(match model {
             Some(model) => fits.by(model),
             None => fits,
         }))
+    }
+
+    /// What each look of `scoring` tells, in the index that is `seen` for it.
+    fn told(&self, scoring: &Scoring, seen: &[Option<Seen>]) -> Result<Vec<Vec<Fit>>, Unscored> {
+        let looks = || scoring.looks.iter().zip(seen);
+        let tell = |among: &Among| {
+            let told = looks().map(|(look, index)| {
+                let of = (look, among, &scoring.counted);
+                let index = index.as_ref();
+                index.map_or_else(|| Ok(Vec::new()), |index| self.fits(of, index))
+            });
+            told.collect::<Result<Vec<_>, Unscored>>()
+        };
+        let told = tell(&scoring.among)?;
+        let ([_, _, ..], Among::Best(_)) = (told.as_slice(), &scoring.among) else {
+            return Ok(told);
+        };
+        // Each tells of the best of the others as well.
+        let best = told.iter().flatten().map(|fit| fit.vertex());
+        let best: BTreeSet<_> = best.collect();
+        tell(&Among::These(best.into_iter().collect()))
     }
 
     /// The index whose number is `id` as it is; `None` where nothing is in it.
@@ -247,39 +275,68 @@ impl Kept {
         Ok(Some(Seen { index, then }))
     }
 
-    /// How well those that `scoring` asks about go with its topic, in the index that
-    /// is `seen`.
-    fn fits(&self, scoring: &Scoring, seen: &Seen) -> Result<Vec<Fit>, Unscored> {
-        let id = scoring.index.get();
+    /// How well those `among` the vertices that are `counted` go with the topic of
+    /// `look`, in the index that is `seen`.
+    fn fits(
+        &self,
+        (look, among, counted): (&Look, &Among, &Population),
+        seen: &Seen,
+    ) -> Result<Vec<Fit>, Unscored> {
+        let id = look.index.get();
         let then = &seen.then;
-        let counted = scoring.counted.vertices().map(documents_of);
-        let only = counted.as_deref().map(keys);
-        let is_so = scoring.counted.criterion();
+        // How near each is has nothing to do with the others: where some are known,
+        // there need be none but these.
+        let (these, most) = match among {
+            Among::These(vertices) => (Some(documents_of(vertices)), vertices.len()),
+            Among::Best(most) => (None, many(*most)),
+        };
+        let these = these.as_deref().map(keys);
+        let counted_by = counted.vertices().map(documents_of);
+        let only = counted_by.as_deref().map(keys);
+        let is_so = counted.criterion();
         let is_so = is_so.map(|is_so| filter(is_so).ok_or(Unscored::Failed));
         let is_so = is_so.transpose()?;
-        let counting = match (&only, &is_so) {
-            (None, None) => Counting::All,
-            (Some(only), None) => Counting::These(only),
-            (None, Some(is_so)) => Counting::Where(is_so),
-            (Some(only), Some(is_so)) => Counting::Both(only, is_so),
+        let counting = counting(only.as_ref(), is_so.as_ref());
+        let near = |vector: &[f32], likeness: Likeness| {
+            let measure = match likeness {
+                Likeness::Cosine | Likeness::Dot => Measure::Dot,
+                Likeness::Euclidean => Measure::Apart,
+            };
+            let both = only.as_ref().zip(these.as_ref());
+            let both = both.map(|(one, other)| one.intersection(other).copied().collect());
+            let some = both.as_ref().or(these.as_ref()).or(only.as_ref());
+            let near = then.near(
+                (vector, measure),
+                most,
+                self::counting(some, is_so.as_ref()),
+            )?;
+            let near = near.into_iter();
+            Ok(near
+                .map(|(name, near)| (name, score_of(likeness, near)))
+                .collect())
         };
-        let fits = match &scoring.topic {
+        let embedded = |text| {
+            if self.is_embedded(id) {
+                self.model.embed(text).ok_or(Unscored::Meaningless)
+            } else {
+                Err(Unscored::Unbuilt)
+            }
+        };
+        let fits = match &look.topic {
             Topic::Words(words) => {
-                let fits = |among| then.fits(words, among, counting);
-                match &scoring.among {
-                    Among::Best(most) => fits(oleaph_index::Among::Best(many(*most))),
-                    Among::These(vertices) => {
-                        let these = documents_of(vertices);
-                        fits(oleaph_index::Among::These(&keys(&these)))
-                    }
-                }
+                let best = oleaph_index::Among::Best(most);
+                let whom = these.as_ref().map_or(best, oleaph_index::Among::These);
+                then.fits(words, whom, counting)
             }
-            Topic::Meaning(_) if !self.is_embedded(id) => return Err(Unscored::Unbuilt),
-            Topic::Meaning(text) => {
-                let sought = self.model.embed(text).ok_or(Unscored::Meaningless)?;
-                then.near(&sought, most_of(scoring), counting)
+            Topic::Meaning(text) => near(embedded(text)?.embedding(), Likeness::Cosine),
+            Topic::Vector(vector, likeness) => near(&vector.numbers(), *likeness),
+            Topic::Answer(_) if !self.model.tells_answers() => return Err(Unscored::Headless),
+            Topic::Answer(text) => {
+                // It is asked for of these alone.
+                let these = these.unwrap_or_default();
+                self.model
+                    .answers(&*embedded(text)?, then, &these, counting)
             }
-            Topic::Vector(vector) => then.near(&vector.numbers(), most_of(scoring), counting),
         };
         let fits = self.read(id, &seen.index, fits)?.into_iter();
         let fits = fits.filter_map(|(name, score)| Some(Fit::new(vertex_of(&name)?, score)));
@@ -545,11 +602,16 @@ fn round_of(state: &dyn Legible, followed: Followed, time: Option<Time>) -> Resu
     }))
 }
 
-/// How many `scoring` asks about at most.
-fn most_of(scoring: &Scoring) -> usize {
-    match &scoring.among {
-        Among::Best(most) => many(*most),
-        Among::These(vertices) => vertices.len(),
+/// Those of the documents `only` that `is_so` holds of, as either says it.
+const fn counting<'a>(
+    only: Option<&'a BTreeSet<&'a [u8]>>,
+    is_so: Option<&'a Filter>,
+) -> Counting<'a> {
+    match (only, is_so) {
+        (None, None) => Counting::All,
+        (Some(only), None) => Counting::These(only),
+        (None, Some(is_so)) => Counting::Where(is_so),
+        (Some(only), Some(is_so)) => Counting::Both(only, is_so),
     }
 }
 

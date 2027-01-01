@@ -169,7 +169,8 @@ async fn edges<G: Graph>(
     let (graph, facts) = known.parts();
     let taken = Taken::Of(label);
     let edges = facts.edges(graph, &vertices, Along::Out, &taken).await?;
-    bounded(edges.into_values().flatten().collect())
+    let (edges, _lease) = edges.all();
+    bounded(edges.collect())
 }
 
 /// `all`, unless there are too many.

@@ -27,9 +27,11 @@ use crate::at::At as _;
 pub(crate) mod apart;
 #[cfg(feature = "power-loss")]
 pub mod power_loss;
+mod room;
 mod scratch;
 mod sheet;
 
+pub use self::room::Room;
 pub use self::scratch::Scratch;
 pub use self::sheet::Sheet;
 
@@ -282,6 +284,19 @@ fn link_dir(from: &Path, to: &Path) -> io::Result<()> {
 pub fn remove_dir_all(dir: &Path) -> io::Result<()> {
     note(Event::RemovingDir(dir))?;
     fs::remove_dir_all(dir)
+}
+
+/// Removes the directory `dir` and all it holds, if it is there: see
+/// [`remove_dir_all`].
+///
+/// # Errors
+///
+/// When it is there and cannot be removed.
+pub fn clear_dir(dir: &Path) -> io::Result<()> {
+    match remove_dir_all(dir) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        Ok(()) | Err(_) => Ok(()),
+    }
 }
 
 /// Replaces the file at `path`, in `dir`, durably, with what `write`
@@ -538,7 +553,7 @@ fn parent(path: &Path) -> &Path {
 mod tests {
     use std::io::ErrorKind;
 
-    use super::{AHEAD, Appender, SHORT, move_dir, relink_dir, remove_apart};
+    use super::{AHEAD, Appender, SHORT, clear_dir, move_dir, relink_dir, remove_apart};
     use crate::{Apart, At as _};
 
     #[test]
@@ -554,6 +569,20 @@ mod tests {
             held.get().unwrap().read_exact_at(&mut read, 0).unwrap();
             assert_eq!(&read, b"held");
         }
+    }
+
+    #[test]
+    fn a_directory_is_cleared_whether_it_is_there_or_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let cleared = dir.path().join("cleared");
+        std::fs::create_dir_all(&cleared).unwrap();
+        std::fs::write(cleared.join("file"), b"1").unwrap();
+        clear_dir(&cleared).unwrap();
+        assert!(!cleared.exists());
+        clear_dir(&cleared).unwrap();
+        // A file is no directory to clear.
+        std::fs::write(&cleared, b"1").unwrap();
+        assert!(clear_dir(&cleared).is_err());
     }
 
     #[test]

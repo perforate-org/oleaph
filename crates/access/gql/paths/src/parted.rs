@@ -43,6 +43,7 @@ pub use self::lattice::Way;
 use self::onward::Onward;
 pub use self::part::{Asked, At, Part, Read, Seen, Told};
 pub use self::tally::Chosen;
+use crate::Held;
 
 /// What a way may come to only once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,11 +161,18 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord, S: Seen> Parted<V, E, S> {
         self.known.is_enough()
     }
 
-    /// How much it holds, in vertices and the steps between them.
+    /// How much it holds: its vertices and the steps between them, and the bytes
+    /// of these and of all that it knows of the graph.
     #[must_use]
-    pub fn held(&self) -> usize {
-        let both = self.both.as_ref().map_or(0, Both::held);
-        both.saturating_add(self.onward.as_ref().map_or(0, Onward::held))
+    pub fn held(&self) -> Held {
+        let both = self.both.as_ref();
+        let both = both.map(|both| Held::new(both.held(), both.bytes()));
+        let onward = self.onward.as_ref();
+        let onward = onward.map(|onward| Held::new(onward.held(), onward.bytes()));
+        let known = Held::new(0, self.known.bytes());
+        known
+            .and(both.unwrap_or_default())
+            .and(onward.unwrap_or_default())
     }
 
     /// Goes on with the `edges` where they were wanted, each with the vertex at

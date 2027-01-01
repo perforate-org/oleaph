@@ -4,16 +4,19 @@
 //! what they read next is read at once. Rows that set out from one vertex and
 //! ask the same take the same walks, which are found once.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
+use oleaph_shares::Lease;
 
 use crate::plan::{Asked, Hop, Landing, Once, Told, Walks};
 use crate::row::element::{Edge, Element, Walk};
 use crate::row::{Held, Row};
 use crate::run::eval::known::Known;
+use crate::run::facts::edges::Edges;
 use crate::run::facts::gathered::weight::Weigh;
 use crate::run::facts::gathered::{Excess, Gathered};
 use crate::run::graph::Graph;
@@ -51,7 +54,8 @@ pub(super) async fn walks<G: Graph>(
     starts: Vec<(&Row, GlobalVertexId)>,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let origins = origins(hop, many, starts);
-    let mut search = Search::new(hop, many, known.facts().gather());
+    let (found, lease) = (known.facts().gather(), known.facts().lease());
+    let mut search = Search::new((hop, many), found, lease);
     let mut ahead = known.facts().gather();
     for (of, origin) in origins.iter().enumerate() {
         let walk = Walk::at(origin.start);
@@ -109,20 +113,27 @@ impl Origin<'_> {
 
     /// The row that `asked` read to tell of `edge` from `near`.
     fn asks(&self, asked: &[Asked], edge: Edge, near: GlobalVertexId) -> Row {
-        let mut row = self.read.clone().unwrap_or_default();
-        for one in asked {
-            let ends = [
-                (one.near, near),
-                (one.far, Walk::at(near).along(edge).end()),
-            ]
-            .into_iter();
-            for (slot, vertex) in ends.filter_map(|(slot, vertex)| Some((slot?, vertex))) {
+        let row = self.read.clone().unwrap_or_default();
+        asking(asked, row, edge, [near, Walk::at(near).along(edge).end()])
+    }
+}
+
+/// `row` with what `asked` reads of `edge`, which leads from the first of `ends` to the second.
+pub(super) fn asking(
+    asked: &[Asked],
+    mut row: Row,
+    edge: Edge,
+    [near, far]: [GlobalVertexId; 2],
+) -> Row {
+    for one in asked {
+        for (slot, vertex) in [(one.near, near), (one.far, far)] {
+            if let Some(slot) = slot {
                 row.put(slot, Element::Node(vertex));
             }
-            row.put(one.edge, Element::Edge(edge));
         }
-        row
+        row.put(one.edge, Element::Edge(edge));
     }
+    row
 }
 
 /// What was found so far of the walks that a hop takes.
@@ -131,15 +142,18 @@ struct Search<'h> {
     many: &'h Walks,
     /// Whether each edge met so far is one that a walk may take.
     open: BTreeMap<Onward, bool>,
+    /// What these take, for as long as they are held.
+    lease: Lease,
     found: Gathered<Row>,
 }
 
 impl<'h> Search<'h> {
-    const fn new(hop: &'h Hop, many: &'h Walks, found: Gathered<Row>) -> Self {
+    const fn new((hop, many): (&'h Hop, &'h Walks), found: Gathered<Row>, lease: Lease) -> Self {
         Self {
             hop,
             many,
             open: BTreeMap::new(),
+            lease,
             found,
         }
     }
@@ -175,7 +189,7 @@ impl<'h> Search<'h> {
             let Some(origin) = origins.get(of) else {
                 continue;
             };
-            for edge in edges.get(&walk.end()).into_iter().flatten() {
+            for edge in edges.get(&walk.end()) {
                 let onward = origin.onward(of, *edge, walk.end());
                 let is_open = self.open.get(&onward).copied().unwrap_or(true);
                 let next = is_open.then(|| further(self.many.once, &walk, *edge));
@@ -193,30 +207,33 @@ impl<'h> Search<'h> {
         &mut self,
         known: &mut Known<'_, G>,
         origins: &[Origin<'_>],
-        (walks, edges): (&[Going], &BTreeMap<GlobalVertexId, Vec<Edge>>),
+        (walks, edges): (&[Going], &Edges),
     ) -> Result<(), Broken<G::Error>> {
         let asked = &self.many.asked;
         if asked.is_empty() {
             return Ok(());
         }
-        let mut unknown = BTreeMap::new();
-        for Going { of, walk } in walks {
-            let Some(origin) = origins.get(*of) else {
+        let (mut unknown, mut lease) = (BTreeMap::new(), known.facts().lease());
+        let steps = walks.iter().filter_map(|Going { of, walk }| {
+            let (origin, near) = (origins.get(*of)?, walk.end());
+            let edges = edges.get(&near).iter();
+            Some(edges.map(move |edge| (origin, origin.onward(*of, *edge, near))))
+        });
+        for (origin, onward) in steps.flatten() {
+            if self.open.contains_key(&onward) {
                 continue;
-            };
-            let near = walk.end();
-            let edges = edges.get(&near).into_iter().flatten();
-            let onwards = edges.map(|edge| (origin.onward(*of, *edge, near), *edge));
-            for (onward, edge) in onwards.filter(|(onward, _)| !self.open.contains_key(onward)) {
-                let _row = unknown
-                    .entry(onward)
-                    .or_insert_with(|| origin.asks(asked, edge, near));
+            }
+            if let Entry::Vacant(entry) = unknown.entry(onward) {
+                let row = entry.insert(origin.asks(asked, onward.1, onward.2));
+                lease.add(row.weight().saturating_add(size_of::<Onward>()))?;
             }
         }
         let (onward, rows): (Vec<_>, Vec<_>) = unknown.into_iter().unzip();
         let conditions = asked.iter().flat_map(|one| &one.conditions);
         let conditions: Vec<_> = conditions.cloned().collect();
         let are_so = known.each_is(&conditions, &rows).await?;
+        let bytes = onward.len().saturating_mul(size_of::<(Onward, bool)>());
+        self.lease.add(bytes)?;
         self.open.extend(onward.into_iter().zip(are_so));
         Ok(())
     }

@@ -16,6 +16,8 @@
 //! that it serves grows first, so one that begins at a vertex with few edges
 //! around it spares the many edges at the other end.
 
+mod cheapest;
+mod held;
 pub mod parted;
 mod reached;
 mod ring;
@@ -26,6 +28,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::Hash;
 use std::mem;
 
+pub use self::cheapest::{Cheapest, Cost, Priced, Wanted};
+pub use self::held::Held;
 pub use self::ring::{Ring, Taking};
 pub use self::route::Route;
 use self::tree::Tree;
@@ -131,26 +135,42 @@ impl<V: Copy + Ord + Hash, E: Copy> Shortest<V, E> {
         self.growing.is_empty()
     }
 
-    /// How many vertices it holds, those in several trees as often.
+    /// How much it holds, what is in several trees as often.
     #[must_use]
-    pub fn held(&self) -> usize {
-        let held = self.trees.values().map(Tree::len);
-        held.fold(0, usize::saturating_add)
+    pub fn held(&self) -> Held {
+        let held = self.trees.values().map(Tree::held);
+        held.fold(Held::default(), Held::and)
     }
 
     /// Goes on with the edges that lead from each vertex that was wanted on
-    /// each side, and the vertices at their other ends.
-    pub fn found(&mut self, begin: &Lead<V, E>, end: &Lead<V, E>) {
+    /// each side, and the vertices at their other ends. Many trees may each
+    /// grow by all of these, so after each of them it asks whether what it
+    /// holds `fits`.
+    ///
+    /// # Errors
+    ///
+    /// What `fits` says. The search is of no use then.
+    pub fn found<F>(
+        &mut self,
+        begin: &Lead<V, E>,
+        end: &Lead<V, E>,
+        mut fits: impl FnMut(Held) -> Result<(), F>,
+    ) -> Result<(), F> {
+        let mut held = self.held();
         for root in mem::take(&mut self.growing) {
             let lead = match root.0 {
                 Side::Begin => begin,
                 Side::End => end,
             };
             if let Some(tree) = self.trees.get_mut(&root) {
+                let before = tree.held();
                 tree.grow(self.kept, lead);
+                held = held.without(before).and(tree.held());
+                fits(held)?;
             }
         }
         self.settle();
+        Ok(())
     }
 
     /// Ends the searches whose trees meet or can grow no more, and says which

@@ -39,6 +39,8 @@ mod logs;
 pub(super) use logs::{Running, files, sent_to};
 #[path = "apps/migrations.rs"]
 mod migrations;
+#[path = "apps/paying.rs"]
+mod paying;
 #[path = "apps/rollout.rs"]
 mod rollout;
 #[path = "apps/searching.rs"]

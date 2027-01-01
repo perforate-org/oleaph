@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::sync::mpsc;
 use std::thread;
 
-use oleaph_hands::Patience;
+use oleaph_idle::Patience;
 
 use super::*;
 

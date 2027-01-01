@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 ../../../go/build.sh
-for app in app space chi echo gin; do
+for app in app space chi echo gin fetch; do
   go tool oleaph-go build "./$app" "../go-$app.wasm"
 done
 # A program that draws a secret as it is built is refused, by the name of its package.

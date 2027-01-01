@@ -59,6 +59,19 @@ async fn an_outcall_brings_back_the_answer_and_names_itself() {
 }
 
 #[tokio::test]
+async fn an_outcall_that_an_app_named_itself_keeps_that_name() {
+    let (addr, serving) = server(Some("HTTP/1.1 204 No Content\r\n\r\n")).await;
+    let named = vec![("Idempotency-Key".into(), b"order-7".to_vec())];
+    let outcall = Request::new(Method::Post, &format!("http://{addr}/"), 4).with_headers(named);
+    let allowed = allowing(&addr.ip().to_string());
+    let fetched = sender().send("7-5.1", &outcall, &allowed).await;
+    assert_eq!(fetched, Ok(Response::new(204, Vec::new(), Vec::new())));
+    let asked = serving.await.unwrap().to_ascii_lowercase();
+    assert!(asked.contains("idempotency-key: order-7\r\n"), "{asked}");
+    assert_eq!(asked.matches("idempotency-key").count(), 1, "{asked}");
+}
+
+#[tokio::test]
 async fn an_answer_longer_than_asked_for_is_too_large() {
     let (addr, _serving) = server(Some("HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello")).await;
     let outcall = Request::new(Method::Get, &format!("http://{addr}/"), 4);
@@ -72,7 +85,10 @@ async fn an_answer_longer_than_asked_for_is_too_large() {
 async fn a_server_that_does_not_answer_times_out() {
     let (addr, _serving) = server(None).await;
     let outcall = Request::new(Method::Get, &format!("http://{addr}/"), 4);
-    let fetched = sender()
+    // It waits no longer than it was told to last.
+    let patient = Sender::new(Duration::from_secs(3_600)).unwrap();
+    let hurried = patient.within(Duration::from_millis(500));
+    let fetched = hurried
         .send("7-5.1", &outcall, &allowing(&addr.ip().to_string()))
         .await;
     assert_eq!(fetched, Err(Unanswered::TimedOut));

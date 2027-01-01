@@ -129,6 +129,8 @@ impl Tally {
             | Reply::Held(_)
             | Reply::Ran(_)
             | Reply::Shares(_)
+            // Only a leader has a call made again.
+            | Reply::Stopped(_)
             | Reply::Proof(_) => None,
             other @ (Reply::Map { .. }
             | Reply::Value(_)
@@ -1002,7 +1004,7 @@ mod tests {
     fn how_well_texts_go_is_what_enough_members_tell_alike() {
         let fits = |score| {
             let vertex = GlobalVertexId::from_bits(7).unwrap();
-            Reply::Worded(Some(Fits::new(vec![Fit::new(vertex, score)])))
+            Reply::Worded(Some(Fits::new(vec![vec![Fit::new(vertex, score)]])))
         };
         let mut tally = committee_of(4);
         assert_eq!(tally.add(fits(0.5)), None);

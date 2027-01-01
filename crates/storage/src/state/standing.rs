@@ -421,7 +421,7 @@ mod tests {
     use crate::command::two_phase::{
         Contents, Decided, Decision, Handing, OutlineDigest, Part, PartDigest, Prepare, Way,
     };
-    use crate::draft::Draft;
+    use crate::db::draft::Draft;
     use crate::group::beside;
     use crate::outcome::Abort;
     use crate::span::{End, SpaceId, Span};

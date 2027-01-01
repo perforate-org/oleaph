@@ -38,13 +38,17 @@ use crate::catalog::table::preset::Uuids;
 use crate::catalog::table::sequence::{Resume, Sequence};
 use crate::row::element::{Edge, Owner};
 use crate::run::Broken;
+use crate::run::facts::Facts;
 use crate::run::facts::changed::is_new;
-use crate::run::facts::{Facts, number};
+use crate::run::facts::edges::number;
 use crate::run::fault::Fault;
 use crate::run::graph::{
     Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf, counted,
 };
 use crate::spread::apart::Apart;
+
+/// The texts of the vertices with a label, those under a property of theirs.
+type Texts = (NodeLabel, PropertyId);
 
 /// What someone sees of a graph.
 ///
@@ -227,7 +231,7 @@ impl<'v> Names<'v> {
     /// The label of the vertices whose texts index `id` has the words of, and the
     /// property that they are under, if that is seen, and what else the
     /// index keeps.
-    fn text_of(self, id: IndexId) -> Option<((NodeLabel, PropertyId), &'v [PropertyId])> {
+    fn text_of(self, id: IndexId) -> Option<(Texts, &'v [PropertyId])> {
         let Self::Seen(view) = self else {
             return None;
         };
@@ -844,12 +848,14 @@ impl<'v, G: Graph> Viewed<'v, G> {
         Ok(self.met(is_seen))
     }
 
-    /// The vertices whose texts, those that index `id` has the words of, are
-    /// seen, as `telling` says them.
-    async fn counted(&self, id: IndexId, telling: Telling) -> Result<Population, G::Error> {
-        let Some(((label, text), beside)) = self.names.text_of(id) else {
-            return Ok(Population::only([]));
-        };
+    /// The vertices whose texts, under `text` of those with `label`, are seen, as
+    /// `telling` says them to an index that keeps `beside`.
+    async fn counted(
+        &self,
+        ((label, text), beside): &(Texts, Vec<PropertyId>),
+        telling: Telling,
+    ) -> Result<Population, G::Error> {
+        let (label, text) = (*label, *text);
         let visible = self.visible;
         if visible.always_has_nodes(label) && visible.nodes_show(label, text) {
             return Ok(Population::all());
@@ -868,6 +874,47 @@ impl<'v, G: Graph> Viewed<'v, G> {
         Ok(Population::only(self.met(shown)?))
     }
 
+    /// The texts that each look of `scoring` is for, and what all of their indexes
+    /// keep beside these; `None` where some of them are not seen.
+    fn texts_of(&self, scoring: &Scoring) -> Option<Vec<(Texts, Vec<PropertyId>)>> {
+        let looks = scoring.looks.iter();
+        let each = looks.map(|look| self.names.text_of(look.index));
+        let each: Vec<_> = each.collect::<Option<_>>()?;
+        let (_, first) = each.first()?;
+        let all_keep = |property: &&PropertyId| {
+            let mut each = each.iter();
+            each.all(|(_, beside)| beside.contains(property))
+        };
+        let beside: Vec<_> = first.iter().filter(all_keep).copied().collect();
+        let each = each.iter().map(|(of, _)| (*of, beside.clone()));
+        Some(each.collect())
+    }
+
+    /// Of those that `scoring` counts, the ones whose texts are seen, as `telling` says
+    /// them; `counted` are those that were asked for before.
+    async fn counting_of(
+        &self,
+        scoring: &Scoring,
+        counted: &mut BTreeMap<(Texts, Vec<PropertyId>), Population>,
+        telling: Telling,
+    ) -> Result<Population, G::Error> {
+        let Some(each) = self.texts_of(scoring) else {
+            return Ok(Population::only([]));
+        };
+        let mut shown = scoring.counted.clone();
+        for of in each {
+            let those = match counted.entry(of) {
+                Entry::Occupied(there) => there.into_mut(),
+                Entry::Vacant(new) => {
+                    let those = self.counted(new.key(), telling).await?;
+                    new.insert(those)
+                }
+            };
+            shown = those.and(&shown);
+        }
+        Ok(shown)
+    }
+
     /// `scorings`, where there are no texts but those that are seen of those that
     /// there were, as `telling` says them.
     async fn counting(
@@ -875,47 +922,44 @@ impl<'v, G: Graph> Viewed<'v, G> {
         scorings: &[Scoring],
         telling: Telling,
     ) -> Result<Vec<Scoring>, G::Error> {
-        let mut indexes = BTreeMap::new();
+        let mut before = BTreeMap::new();
+        let mut counting = Vec::with_capacity(scorings.len());
         for scoring in scorings {
-            if let Entry::Vacant(index) = indexes.entry(scoring.index) {
-                let _counted = index.insert(self.counted(scoring.index, telling).await?);
-            }
+            counting.push(Scoring {
+                counted: self.counting_of(scoring, &mut before, telling).await?,
+                ..scoring.clone()
+            });
         }
-        let shown = scorings.iter().map(|scoring| Scoring {
-            counted: indexes
-                .get(&scoring.index)
-                .map_or_else(|| Population::only([]), |shown| shown.and(&scoring.counted)),
-            ..scoring.clone()
-        });
-        Ok(shown.collect())
+        Ok(counting)
     }
 
-    /// Whether the text of every vertex that is told of is seen, where an index
-    /// said by itself which are.
+    /// Whether the texts of every vertex that is told of are seen, where the indexes
+    /// said by themselves which are.
     async fn are_seen(
         &self,
         told: impl Iterator<Item = (&Scoring, &Scored)>,
     ) -> Result<bool, G::Error> {
         let by_index = told.filter_map(|(asked, scored)| {
-            let (of, _) = self.names.text_of(asked.index)?;
-            match (asked.counted.criterion(), scored) {
-                (Some(_), Scored::Told(scores)) => Some((of, scores)),
-                _ => None,
-            }
+            let (Some(_), Scored::Told(each)) = (asked.counted.criterion(), scored) else {
+                return None;
+            };
+            let those = each.iter().flatten().map(|(vertex, _)| *vertex);
+            Some((self.texts_of(asked)?, those.collect::<BTreeSet<_>>()))
         });
         let by_index: Vec<_> = by_index.collect();
-        let vertices = by_index.iter().flat_map(|(_, scores)| *scores);
-        self.look(vertices.map(|(vertex, _)| *vertex).collect())
-            .await?;
-        let shows = |met: &Met, (label, text): (NodeLabel, PropertyId), vertex| {
-            let node = met.node(vertex);
-            node.is_some_and(|node| {
-                node.labels().contains(&label) && self.visible.node_shows(node, text)
+        let all = by_index.iter().flat_map(|(_, those)| those);
+        self.look(all.copied().collect()).await?;
+        let shows = |node: &Node, each: &[(Texts, Vec<PropertyId>)]| {
+            let mut each = each.iter();
+            each.all(|((label, text), _)| {
+                node.labels().contains(label) && self.visible.node_shows(node, *text)
             })
         };
         Ok(self.met(|met| {
-            let mut by_index = by_index.iter();
-            by_index.all(|(of, scores)| scores.iter().all(|(vertex, _)| shows(met, *of, *vertex)))
+            by_index.iter().all(|(each, those)| {
+                let mut nodes = those.iter().map(|vertex| met.node(*vertex));
+                nodes.all(|node| node.is_some_and(|node| shows(node, each)))
+            })
         }))
     }
 

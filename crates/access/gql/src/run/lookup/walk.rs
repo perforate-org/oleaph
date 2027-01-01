@@ -1,12 +1,21 @@
 //! Hops from the vertices of rows.
 
+mod cheapest;
+mod shortest;
+mod walks;
+
 use std::collections::BTreeSet;
 
 use lara_graph::EdgeLabel;
+use leaph_gql_planner::plan::PathEnds;
 use oleaph_graph::{Ends, GlobalVertexId, Vgp};
+use oleaph_paths::parted;
 
+use self::cheapest::cheapest;
+use self::shortest::shortest;
+use self::walks::walks;
 use crate::catalog::mark::Mark;
-use crate::plan::{Along, Hop, Landing, Reach, Slot, Taken};
+use crate::plan::{Along, Chosen, Hop, Landing, Measure, Once, Reach, Slot, Taken};
 use crate::row::element::{Edge, Element};
 use crate::row::{Held, Row};
 use crate::run::eval::known::Known;
@@ -15,9 +24,26 @@ use crate::run::facts::changed::is_nowhere;
 use crate::run::graph::{Graph, Page};
 use crate::run::group::multiplied;
 use crate::run::lookup::closing::Closed;
-use crate::run::lookup::shortest::shortest;
-use crate::run::lookup::walks::walks;
 use crate::run::{Broken, is_met};
+
+/// Which paths a search is to choose, as `chosen` says.
+pub(super) const fn chosen(chosen: Chosen) -> parted::Chosen {
+    match chosen {
+        Chosen::All => parted::Chosen::Lengths(usize::MAX),
+        Chosen::Paths(most) => parted::Chosen::Ways(most),
+        Chosen::Lengths(most) => parted::Chosen::Lengths(most),
+    }
+}
+
+/// What a searched path may come to once, as `once` says.
+pub(super) const fn once(once: Once) -> parted::Once {
+    match once {
+        Once::Nothing => parted::Once::Nothing,
+        Once::Edges => parted::Once::Edges,
+        Once::Vertices(PathEnds::MayMeet) => parted::Once::Inner,
+        Once::Vertices(PathEnds::Apart) => parted::Once::Vertices,
+    }
+}
 
 /// A row for each place that `hop` leads each of `rows` to.
 pub(in crate::run) async fn hop<G: Graph>(
@@ -41,7 +67,9 @@ pub(in crate::run) async fn hop<G: Graph>(
             }
         }
         Reach::Many(many) => {
-            if many.are_shortest() {
+            if let Measure::Cost(price) = &many.measure {
+                cheapest(known, (hop, many, price), &starts).await?
+            } else if many.are_shortest() {
                 shortest((graph, facts), (hop, many), &starts).await?
             } else {
                 walks(known, (hop, many), starts).await?
@@ -118,13 +146,13 @@ async fn onward<G: Graph>(
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let from = starts.iter().map(|(_, start)| *start).collect();
     let edges = facts.edges(graph, &from, hop.along, &hop.taken).await?;
-    let places = |start| edges.get(start).map_or(0, Vec::len);
+    let places = |start| edges.get(start).len();
     let led = starts.iter().map(|(row, start)| (*row, places(start)));
     let closed = Closed::of((graph, facts), hop, led).await?;
     let mut found = facts.gather();
     for (row, start) in starts {
         let ends = closed.from(row);
-        let edges = edges.get(&start).into_iter().flatten();
+        let edges = edges.get(&start).iter();
         let edges = edges.filter_map(|edge| Some((*edge, end(hop.along, start, *edge)?)));
         let edges = edges.filter(|(_, end)| ends.have(*end));
         found.add(edges.filter_map(|edge| landed(hop, row, edge)))?;
@@ -181,7 +209,7 @@ async fn across<G: Graph>(
     let edges = facts.between(graph, &asked).await?;
     let mut found = facts.gather();
     for (row, ends) in aims {
-        let edges = edges.get(&ends).into_iter().flatten();
+        let edges = edges.get(&ends).iter();
         found.add(edges.filter_map(|edge| {
             let end = end(hop.along, ends.from(), *edge)?;
             landed(hop, row, (*edge, end))

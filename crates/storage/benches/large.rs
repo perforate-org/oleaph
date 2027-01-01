@@ -110,7 +110,10 @@ fn main() {
     let chunks = timed("cut into chunks", || {
         let mut count = 0_u64;
         let mut after: Option<Vec<u8>> = None;
-        while let Some((_, end)) = state.chunk_after(Cut::DEFAULT, after.as_deref()).unwrap() {
+        while let Some((_, end)) = state
+            .chunk_after(Cut::DEFAULT, (after.as_deref(), None))
+            .unwrap()
+        {
             count = count.saturating_add(1);
             after = Some(end);
         }

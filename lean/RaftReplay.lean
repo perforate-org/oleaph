@@ -289,6 +289,9 @@ def moves (v : Fin n) (old new : Said n) (before state : Snap n) : Follow initia
   | "ack", _ =>
     let held := ((old.log.zip old.disk).takeWhile fun (a, b) => a == b).length
     act (.ack v (min old.verified held)) "acknowledges"
+  | "ackUpTo", _ => do
+    let some upto := state.upto | throw "no end"
+    act (.ack v upto) "acknowledges less"
   | "advanceCommit", _ => do
     let hold ← holders v old new.commit
     act (.commit v new.commit hold) "commits"

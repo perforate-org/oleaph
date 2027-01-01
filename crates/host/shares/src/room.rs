@@ -1,14 +1,16 @@
 //! How much memory one piece of work may take.
 //!
 //! What a query holds at once has a bound: its rows after each step and as
-//! a step gathers them, and what it read and wrote of the graph. That
+//! a step gathers them, and what it read and wrote of the graph, the edges that it
+//! goes along among that. That
 //! is counted as it grows, so a query that comes to too much fails, and what
 //! else the process does goes on. As `CockroachDB` has its operators grow accounts
 //! that take from a pool of the node, a piece at a time.
 //!
 //! What it does not count is what one row takes on its way to where it is
-//! counted, what is read of the graph at once, and less than a [piece](PIECE) of
-//! each that holds something.
+//! counted, what is on its way from the graph, which has a bound of its own where
+//! that is edges, the list of the vertices that a query begins with, and less than
+//! a [piece](PIECE) of each that holds something.
 
 use std::sync::Arc;
 

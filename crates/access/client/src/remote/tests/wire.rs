@@ -11,9 +11,9 @@ use oleaph_meta::{Left, Registry};
 use oleaph_rollout::{Plan, Rollout, Underway};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Command, Deadline, Digest, Edition, Editions, End, KvState, Lifetime, Limit, Moments,
-    Order, Outcome, ParcelDigest, Prefix, Quota, Scout, Shown, Span, Unsettled, Version, Window,
-    WriteBatch,
+    Abort, Answers, Asking, Command, Deadline, Destinations, Digest, Edition, Editions, End,
+    KvState, Lifetime, Limit, Method, Moments, Order, Outcome, ParcelDigest, Prefix, Quota, Scout,
+    Shown, Span, Unsettled, Version, Window, WriteBatch,
 };
 use oleaph_turns::Sender;
 use proptest::prelude::*;
@@ -32,6 +32,7 @@ use super::super::{Depth, Hit, Search};
 use super::super::{Known, Slicing};
 use super::super::{Noted, Parted, Parting, Publishing, Sought};
 use super::{left, neighbors_of, vertex};
+use crate::remote::Stopped;
 
 fn depth() -> impl Strategy<Value = Depth> {
     prop_oneof![Just(Depth::Found), Just(Depth::Reranked)]
@@ -539,6 +540,18 @@ fn appended() -> impl Strategy<Value = Reply> {
         })
 }
 
+fn stopped() -> impl Strategy<Value = Stopped> {
+    let wants = "[a-z]{1,4}".prop_map(|name| {
+        let mut asking = Asking::new(Some(Answers::default()));
+        let request = oleaph_storage::Request::new(Method::Post, &format!("http://{name}/"), 1);
+        assert!(matches!(asking.ask(request), Ok(None)));
+        let wanted = Box::new(asking.wanted().unwrap());
+        let place = format!("{name}.example").parse().unwrap();
+        Stopped::Wants(wanted, Destinations::new([place]))
+    });
+    prop_oneof![wants, Just(Stopped::InTheWay)]
+}
+
 fn prepared() -> impl Strategy<Value = Reply> {
     any::<[u64; 3]>().prop_map(|[at, first, end]| {
         let moments = Moments::since(Deadline::from_millis(first));
@@ -1009,6 +1022,12 @@ proptest! {
         let request = Request::Shard(ShardId::new(2), call);
         prop_assert_eq!(Request::decode(&request.encode().unwrap()), Ok(request));
         prop_assert_eq!(Reply::decode(&told.encode().unwrap()), Ok(told));
+    }
+
+    #[test]
+    fn why_a_call_stopped_roundtrips(stopped in stopped()) {
+        let reply = Reply::Stopped(stopped);
+        prop_assert_eq!(Reply::decode(&reply.encode().unwrap()), Ok(reply));
     }
 
     #[test]

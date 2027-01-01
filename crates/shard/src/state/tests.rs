@@ -51,7 +51,8 @@ fn reassembled(state: &ShardState) -> Result<ShardState, DecodeError> {
 /// does not fill memory.
 fn cut_held(state: &mut ShardState, cursor: &mut Cursor) -> Result<Vec<Vec<u8>>, Uncut> {
     let most = state.kv().keys().count().saturating_add(2);
-    std::iter::from_fn(|| state.next_chunk(cursor).transpose())
+    let next = std::iter::from_fn(|| state.next_chunk(cursor).transpose());
+    next.map(|chunk| chunk.map(|(bytes, _)| bytes))
         .take(most)
         .collect()
 }
@@ -214,7 +215,7 @@ fn a_held_state_is_cut_with_its_graph_as_it_was_held() {
     assert_eq!(chunks.len(), 3, "its head, its keys and its pages");
     let mut cursor = state.hold().unwrap();
     let mut cut = Vec::new();
-    cut.push(state.next_chunk(&mut cursor).unwrap().unwrap());
+    cut.push(state.next_chunk(&mut cursor).unwrap().unwrap().0);
     // The graph changes while the state is cut: the cut does not.
     let _later = vertex(&mut state, 3, 7);
     cut.extend(cut_held(&mut state, &mut cursor).unwrap());
@@ -246,7 +247,7 @@ fn a_state_of_many_chunks_is_cut_into_them_all() {
     let cut = ShardState::cut(|| machine.borrow_mut(), |_| Some(((), Vec::new())));
     let ((), taken) = cut.unwrap().unwrap();
     assert!(
-        matches!(&taken, Taken::Chunks(them) if *them == chunks),
+        matches!(&taken, Taken::Chunks(them) if them.iter().map(|(chunk, _)| chunk).eq(&chunks)),
         "cut as it cuts: {taken:?}"
     );
     let copied = ShardState::copy(
@@ -304,7 +305,10 @@ fn a_held_state_cuts_as_it_was_while_entries_apply() {
     let mut cursor = state.hold().unwrap();
     let mut chunks = chunks(&then).into_iter();
     assert_eq!(
-        state.next_chunk(&mut cursor).unwrap(),
+        state
+            .next_chunk(&mut cursor)
+            .unwrap()
+            .map(|(chunk, _)| chunk),
         chunks.next(),
         "the head as it was"
     );
@@ -970,13 +974,13 @@ fn chunks_cut_after_a_chunk_go_on_as_they_were() {
     });
     let _put = state.apply(Version::new(1), Command::Kv(write)).sure();
     let (_, _) = (vertex(&mut state, 2, 5), vertex(&mut state, 3, 9));
-    let cut: Vec<(Vec<u8>, Option<Mark>)> = state.chunks_after(None).map(Result::unwrap).collect();
+    let cut: Vec<(Vec<u8>, Mark)> = state.chunks_after(None).map(Result::unwrap).collect();
     assert!(
         cut.len() > 5,
         "the head, several chunks of keys, two of pages"
     );
     assert!(
-        matches!(cut.last(), Some((_, Some(Mark::Pages(_))))),
+        matches!(cut.last(), Some((_, Mark::Pages(_)))),
         "the pages come last"
     );
     assert_eq!(reassembled(&state), Ok(state.clone()), "and come back");
@@ -987,12 +991,116 @@ fn chunks_cut_after_a_chunk_go_on_as_they_were() {
         chunks(&state),
         "as chunks_after cuts them"
     );
-    assert_eq!(cut.first().map(|(_, last)| last), Some(&None), "the head");
-    for (at, (_, last)) in cut.iter().enumerate().skip(1) {
-        let next: Vec<_> = state
-            .chunks_after(last.as_ref())
-            .map(Result::unwrap)
-            .collect();
+    assert_eq!(cut.first().map(|(_, end)| end), Some(&Mark::Head));
+    for (at, (_, last)) in cut.iter().enumerate() {
+        let next: Vec<_> = state.chunks_after(Some(last)).map(Result::unwrap).collect();
         assert_eq!(next, cut[at + 1..], "after chunk {at}");
+    }
+}
+
+/// A state of many keys and a graph, and one some keys of which changed since.
+fn before_and_after() -> (ShardState, ShardState) {
+    let mut state = ShardState::default();
+    let write = (0_u32..8000).fold(WriteBatch::new(), |batch, key| {
+        batch.put(key.to_be_bytes(), [5; 1024])
+    });
+    let _put = state.apply(Version::new(1), Command::Kv(write)).sure();
+    let before = state.clone();
+    let again = (0_u32..8000)
+        .step_by(1000)
+        .fold(WriteBatch::new(), |batch, key| {
+            batch.put(key.to_be_bytes(), [6; 1024])
+        });
+    let _again = state.apply(Version::new(2), Command::Kv(again)).sure();
+    let (_, _) = (vertex(&mut state, 3, 5), vertex(&mut state, 4, 9));
+    (before, state)
+}
+
+/// The chunks of `state` between two marks, each with where it begins and
+/// ends.
+fn between(state: &ShardState, after: &Mark, until: Option<&Mark>) -> Vec<(Mark, Mark, Vec<u8>)> {
+    let mut chunks = Vec::new();
+    let mut after = after.clone();
+    while let Some((chunk, end)) = state.chunk_in(Some(&after), until).unwrap() {
+        assert!(end > after && until.is_none_or(|until| end <= *until));
+        chunks.push((std::mem::replace(&mut after, end.clone()), end, chunk));
+    }
+    chunks
+}
+
+/// The spans of a state may go into another in any order, over what is there.
+#[test]
+fn a_state_comes_together_from_its_spans_over_another() {
+    let (mut before, state) = before_and_after();
+    let stray = WriteBatch::new()
+        .put(700_u32.to_be_bytes().repeat(2), "stray")
+        .put(9000_u32.to_be_bytes(), "past the last");
+    let _strays = before.apply(Version::new(2), Command::Kv(stray)).sure();
+    let worth = std::num::NonZeroU64::new(1 << 20).unwrap();
+    let parts = state.parts(4, worth).unwrap();
+    assert_eq!(parts.len(), 4);
+    assert!(parts.is_sorted(), "{parts:?}");
+    assert_eq!(parts.last(), Some(&Mark::Keys), "the pages apart");
+    let sizes: Vec<_> = std::iter::once(&Mark::Head)
+        .chain(&parts)
+        .zip(&parts)
+        .map(|(after, until)| {
+            let chunks = between(&state, after, Some(until));
+            chunks
+                .iter()
+                .map(|(_, _, chunk)| chunk.len())
+                .sum::<usize>()
+        })
+        .collect();
+    let [least, most] = [sizes.iter().min(), sizes.iter().max()].map(Option::unwrap);
+    assert!(most - least < 1 << 16, "about as large: {sizes:?}");
+
+    let mut taken = before.under(&state.head().unwrap()).unwrap();
+    let starts: Vec<_> = std::iter::once(&Mark::Head).chain(&parts).collect();
+    for (at, start) in starts.iter().enumerate().rev() {
+        let until = parts.get(at);
+        let mut reached = (*start).clone();
+        for (after, end, chunk) in between(&state, start, until) {
+            taken.put_chunk((&after, &end), &chunk).sure().unwrap();
+            reached = end;
+        }
+        taken.clear(&reached, until).sure();
+    }
+    assert_eq!(taken, state);
+}
+
+#[test]
+fn a_small_state_is_not_parted() {
+    let mut state = ShardState::default();
+    let _put = state.apply(Version::new(1), put("a")).sure();
+    let least = std::num::NonZeroU64::new(1 << 20).unwrap();
+    assert_eq!(state.parts(7, least).unwrap(), []);
+    let _vertex = vertex(&mut state, 2, 5);
+    assert_eq!(state.parts(7, least).unwrap(), [Mark::Keys]);
+}
+
+#[test]
+fn a_chunk_that_ends_elsewhere_is_refused() {
+    let (_, state) = before_and_after();
+    let mut taken = ShardState::assemble([state.head().unwrap().as_slice()]).unwrap();
+    let (chunk, _) = state.chunk_in(Some(&Mark::Head), None).unwrap().unwrap();
+    let end = Mark::Key(b"elsewhere".to_vec());
+    let refused = taken.put_chunk((&Mark::Head, &end), &chunk).sure();
+    assert_eq!(refused, Err(DecodeError::Invalid));
+}
+
+#[test]
+fn marks_keep_their_order_as_bytes() {
+    let (_, state) = before_and_after();
+    let mut marks: Vec<_> = state.chunks_after(None).map(|cut| cut.unwrap().1).collect();
+    marks.extend([Mark::Keys, Mark::Key(Vec::new()), Mark::Key(vec![0xff; 40])]);
+    marks.sort();
+    let written: Vec<_> = marks.iter().map(Mark::to_bytes).collect();
+    assert!(written.is_sorted_by(|one, next| one < next), "{written:?}");
+    for (mark, bytes) in marks.iter().zip(&written) {
+        assert_eq!(Mark::from_bytes(bytes).as_ref(), Ok(mark));
+    }
+    for strange in [&[][..], &[0, 1], &[2, 1], &[3, 1], &[4]] {
+        assert!(Mark::from_bytes(strange).is_err(), "{strange:?}");
     }
 }

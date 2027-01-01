@@ -49,6 +49,7 @@ js-guest = []
 go-guest = []
 
 [dev-dependencies]
+oleaph-logs.workspace = true
 base64.workspace = true
 tempfile.workspace = true
 oleaph-shard.workspace = true

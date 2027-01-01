@@ -21,7 +21,7 @@ use oleaph_consensus::{
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey, VerifyingKey};
 use oleaph_feed::{Followable, Followed, Following, Legible, Looked, Unread};
 use oleaph_graph::Swap;
-use oleaph_hands::Patience;
+use oleaph_idle::Patience;
 use oleaph_jobs::{Issuer, ServiceKey};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Applied, Ceiling, FieldedShard, Reading, Shard, ShardId, SpaceId};
@@ -108,8 +108,8 @@ pub trait Host: Send + Sync {
     /// keep the replica alive.
     fn parting(&self) -> Parting;
 
-    /// Takes `posted`, what an app of `space` published, to hand to
-    /// those who listen: every member's node is given the same, in the
+    /// Takes `posted`, what an app of `space` published or its transactions
+    /// told, to hand to those who listen: every member's node is given the same, in the
     /// same order.
     fn post(&self, space: SpaceId, posted: &Posted);
 

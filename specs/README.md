@@ -51,6 +51,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`references`](references/README.md) | Does a foreign key always name a row that exists? |
 | [`grants`](grants/README.md) | Does anyone see or change data they were not allowed to? |
 | [`locks`](locks/README.md) | Do connections to different nodes ever hold the same `pg_advisory_lock` at once? |
+| [`notices`](notices/README.md) | On a `bft` space, does everyone who listens hear only what committed transactions said, in one order? |
 | [`signin`](signin/README.md) | Can an app vouch for who someone is, and no one speak as someone else? |
 
 ### Moving data and spaces
@@ -73,6 +74,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | --- | --- |
 | [`seeds`](seeds/README.md) | Can a new shard answer before its first state is on disk, and lose nothing in a crash? |
 | [`stores`](stores/README.md) | Do a replica's keys and graph come back as of the same moment after a power loss? |
+| [`images`](images/README.md) | Does a replica that takes its leader's state in pieces, over an older one, end up with just that? |
 
 ### Apps
 
@@ -84,6 +86,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`calls`](calls/README.md) | Does an app run each call of a daemon once, when the daemon's machine may stop at any moment? |
 | [`mailbox`](mailbox/README.md) | Is what an app asks of a daemon done once, in order, and never lost? |
 | [`publish`](publish/README.md) | Can a CI job put a new version of an app without keeping a key? |
+| [`payments`](payments/README.md) | When an app awaits a payment, does what it read stay as it was until it is done? |
 | [`pages`](pages/README.md) | Is a cached page ever older than what the visitor should see? |
 | [`results`](results/README.md) | Is a kept result of an app's function ever not what the function would come to? |
 | [`rollout`](rollout/README.md) | Can a new version go to some people first, and be stopped, while nodes know different things? |
