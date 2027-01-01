@@ -166,7 +166,7 @@ impl From<&SqlError> for State {
             | SqlError::NoConstraint { .. } => Self::NoSetting,
             SqlError::NoSchema(_) => Self::NoSchema,
             SqlError::LabelTwice(_) => Self::Unique,
-            SqlError::Copy(_) | SqlError::Sequence(_) => Self::BadSetting,
+            SqlError::Copy(_) | SqlError::Sequence(_) | SqlError::CrossedBounds => Self::BadSetting,
             SqlError::Plan(why) => Self::from(why),
             _ => Self::Syntax,
         }
@@ -329,6 +329,7 @@ impl From<&ExprEvaluationError> for State {
         match why {
             ExprEvaluationError::DivisionByZero => Self::DivisionByZero,
             ExprEvaluationError::MoreThanOne | ExprEvaluationError::Repeated => Self::Twice,
+            ExprEvaluationError::Beyond(why) if why.is_time() => Self::NoSuchTime,
             ExprEvaluationError::NumericOverflow
             | ExprEvaluationError::NumericPrecisionOverflow
             | ExprEvaluationError::NonFiniteNumeric
@@ -368,6 +369,7 @@ impl From<Undefined> for State {
             | Undefined::NoNumber
             | Undefined::NoBuckets => Self::Buckets,
             Undefined::NegativeLength => Self::Part,
+            Undefined::RomanNumeral => Self::Unreadable,
             Undefined::EscapeString => Self::Escape,
             Undefined::NullLetter => Self::TooLarge,
             Undefined::NullLength => Self::NoValue,
@@ -386,7 +388,10 @@ impl From<&Unknown> for State {
             Unknown::Unsupported(..) => Self::Unsupported,
             Unknown::Pattern(_) => Self::Pattern,
             Unknown::Letter(_) => Self::TooLarge,
-            Unknown::Day(_) | Unknown::Clock(_) => Self::NoSuchTime,
+            Unknown::Day(_) | Unknown::Clock(_) | Unknown::Moment(_) | Unknown::Great(_) => {
+                Self::NoSuchTime
+            }
+            Unknown::Figure(..) | Unknown::Word(..) | Unknown::Hour(_) => Self::UnreadableTime,
             Unknown::Zone(_)
             | Unknown::Unit(..)
             | Unknown::Encoding(_)
@@ -509,6 +514,7 @@ mod tests {
             (Undefined::NoNumber, State::Buckets),
             (Undefined::NoBuckets, State::Buckets),
             (Undefined::NegativeLength, State::Part),
+            (Undefined::RomanNumeral, State::Unreadable),
             (Undefined::EscapeString, State::Escape),
             (Undefined::NullLetter, State::TooLarge),
             (Undefined::NullLength, State::NoValue),
@@ -538,6 +544,11 @@ mod tests {
             (Unknown::Letter(-1), State::TooLarge),
             (Unknown::Day(some()), State::NoSuchTime),
             (Unknown::Clock(some()), State::NoSuchTime),
+            (Unknown::Moment(some()), State::NoSuchTime),
+            (Unknown::Great(some()), State::NoSuchTime),
+            (Unknown::Figure(some(), some()), State::UnreadableTime),
+            (Unknown::Word(some(), some()), State::UnreadableTime),
+            (Unknown::Hour(13), State::UnreadableTime),
         ] {
             let why = Wrong::Unknown(Box::new(why));
             assert_eq!(State::from(&why), state, "{why:?}");

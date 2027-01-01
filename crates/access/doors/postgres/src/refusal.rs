@@ -6,9 +6,11 @@ use oleaph_gql::{Remark, Unfit};
 pub(crate) use oleaph_query::State;
 use oleaph_query::{Broken, Fault, Unanswered};
 
+mod advice;
 mod blame;
 mod declared;
 
+use self::advice::{advice, more};
 use self::blame::Blame;
 use self::declared::{Told, remarked};
 
@@ -235,6 +237,9 @@ impl From<Unanswered> for Refusal {
         {
             return Self::new(state, told.said).with(told.fields);
         }
+        if let Unanswered::Broken(Broken::Fault(Fault::Value(value))) = &why {
+            return Self::new(state, why.to_string()).with(more(value).into_iter().collect());
+        }
         let blame = if let Unanswered::Taken(about) = &why {
             Blame::taken(about)
         } else if let Unanswered::Breach { why, about, .. } = &why {
@@ -260,43 +265,17 @@ impl From<SqlError> for Refusal {
 impl From<&SqlError> for Refusal {
     fn from(why: &SqlError) -> Self {
         let hint = advice(why).map(|hint| (b'H', hint));
+        let unread = if let SqlError::Unread { why, .. } = why {
+            more(why)
+        } else {
+            None
+        };
         Self {
             spot: why.at().map(Spot::Read),
-            ..Self::new(State::from(why), why.to_string()).with(hint.into_iter().collect())
+            ..Self::new(State::from(why), why.to_string())
+                .with(hint.or(unread).into_iter().collect())
         }
     }
-}
-
-/// What may be meant instead by a statement that is refused for `why`.
-fn advice(why: &SqlError) -> Option<String> {
-    if let SqlError::NoTable {
-        alias: Some(alias), ..
-    } = why
-    {
-        let hint = format!("Perhaps you meant to reference the table alias \"{alias}\".");
-        return Some(hint);
-    }
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "these reasons grow, and there is nothing to add to most"
-    )]
-    let hint = match why {
-        SqlError::Misapplied { .. } => {
-            "No function matches the given name and argument types. \
-             You might need to add explicit type casts."
-        }
-        SqlError::NoOperator { left: Some(_), .. } => {
-            "No operator matches the given name and argument types. \
-             You might need to add explicit type casts."
-        }
-        SqlError::NoOperator { left: None, .. } => {
-            "No operator matches the given name and argument type. \
-             You might need to add an explicit type cast."
-        }
-        SqlError::Misassigned { .. } => "You will need to rewrite or cast the expression.",
-        _ => return None,
-    };
-    Some(hint.to_owned())
 }
 
 impl From<Unfit> for Refusal {

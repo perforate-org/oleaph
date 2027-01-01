@@ -125,3 +125,83 @@ fn as_many_parameters_are_given_as_there_are() {
         );
     });
 }
+
+#[test]
+fn what_is_wrong_with_a_value_says_what_is_wanted() {
+    over(181, async |server| {
+        let mut one = Client::of(server).await;
+        let script = [
+            (
+                "SELECT 'a' LIKE 'b' ESCAPE 'cc'",
+                "22025",
+                "M invalid escape string",
+                Some("H Escape string must be empty or one character."),
+            ),
+            (
+                "SELECT to_date('ab', 'YYYY')",
+                "22007",
+                "M invalid value \"ab\" for \"YYYY\"",
+                Some("D Value must be an integer."),
+            ),
+            (
+                "SELECT to_date('2020 Foo', 'YYYY Mon')",
+                "22007",
+                "M invalid value \"Foo\" for \"Mon\"",
+                Some("D The given value did not match any of the allowed values for this field."),
+            ),
+            (
+                "SELECT to_date('99999999999', 'YYYY')",
+                "22008",
+                "M value for \"YYYY\" in source string is out of range",
+                Some("D Value must be in the range -2147483648 to 2147483647."),
+            ),
+            (
+                "SELECT to_timestamp('13', 'HH12')",
+                "22007",
+                "M hour \"13\" is invalid for the 12-hour clock",
+                Some("H Use the 24-hour clock, or give an hour between 1 and 12."),
+            ),
+            (
+                "SELECT format('%y', 1)",
+                "22023",
+                "M unrecognized format() type specifier \"y\"",
+                Some("H For a single \"%\" use \"%%\"."),
+            ),
+            (
+                "SELECT 9223372036854775807 + 1",
+                "22003",
+                "M bigint out of range",
+                None,
+            ),
+            (
+                "SELECT 2147483647 + 1",
+                "22003",
+                "M integer out of range",
+                None,
+            ),
+            (
+                "SELECT date '2020-01-01' + 2147483647",
+                "22008",
+                "M date out of range",
+                None,
+            ),
+        ];
+        for (sql, code, said, more) in script {
+            assert_eq!(one.sql(sql).await, format!("error {code}, idle"), "{sql}");
+            let fields: Vec<_> = [Some(said), more].into_iter().flatten().collect();
+            assert_eq!(one.fields(sql).await, fields, "{sql}");
+        }
+        // The same, where it is found in a row.
+        let made = one.fields("CREATE TABLE t (id INT PRIMARY KEY, s TEXT)");
+        assert_eq!(made.await, Vec::<String>::new());
+        let filled = one.fields("INSERT INTO t VALUES (1, 'ab')").await;
+        assert_eq!(filled, Vec::<String>::new());
+        assert_eq!(
+            one.fields("SELECT to_date(s, 'YYYY') FROM t").await,
+            [
+                "M invalid value \"ab\" for \"YYYY\"",
+                "D Value must be an integer."
+            ]
+        );
+    });
+}

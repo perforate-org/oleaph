@@ -154,10 +154,13 @@ pub(crate) fn told(column: Option<&Column>, value: &Value) -> String {
 /// as many bits as it takes, and SQL with those of the type.
 fn fits(kind: Kind, value: &Value) -> Result<(), Refusal> {
     let (scalar, _) = kind.plain();
-    let (is_within, name) = match (scalar, value) {
-        (Scalar::Int2, Value::Int32(number)) => (i16::try_from(*number).is_ok(), "smallint"),
-        (Scalar::Int2, Value::Int64(number)) => (i16::try_from(*number).is_ok(), "smallint"),
-        (Scalar::Int4, Value::Int64(number)) => (i32::try_from(*number).is_ok(), "integer"),
+    let Some(number) = value.as_i128() else {
+        return Ok(());
+    };
+    let (is_within, name) = match scalar {
+        Scalar::Int2 => (i16::try_from(number).is_ok(), "smallint"),
+        Scalar::Int4 => (i32::try_from(number).is_ok(), "integer"),
+        Scalar::Int8 => (i64::try_from(number).is_ok(), "bigint"),
         _ => return Ok(()),
     };
     if is_within {
