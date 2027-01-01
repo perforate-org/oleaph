@@ -7,7 +7,7 @@ use std::time::Duration;
 use futures_util::FutureExt as _;
 use oleaph_codec::{Reader, put_addr, put_bytes};
 use oleaph_consensus::{FastId, NodeId, Peer};
-use oleaph_crypto::{Algorithm, SigningKey};
+use oleaph_crypto::{Algorithm, NodeSecret, SigningKey};
 use oleaph_meta::{Assurance, Gateway, Mix, Placement, Registry, Space, SpaceName};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 #[cfg(feature = "bft")]
@@ -42,7 +42,7 @@ mod signed;
 mod waiting;
 
 pub(super) fn peer(id: u8) -> Peer {
-    let key = SigningKey::from_seed(Algorithm::MlDsa65, [id; 32]).verifying_key();
+    let key = NodeSecret::from_seed([id; 32]).transport_key();
     Peer::new(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 7000), key)
 }
 

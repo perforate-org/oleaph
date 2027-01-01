@@ -516,7 +516,7 @@ impl Serving {
     pub fn programs(
         mut self,
         client: Client<oleaph_net::Way, Wall>,
-        clients: &[oleaph_crypto::VerifyingKey],
+        clients: &[oleaph_crypto::ResistantKey],
     ) -> Self {
         let open = self.open.iter();
         let open = open.filter(|(door, _)| *door == Door::Queries);
@@ -1483,9 +1483,7 @@ mod tests {
     #[test]
     fn a_queue_stays_while_its_node_is_reached_the_same_way() {
         let peer = |seed: u8, port: u16| {
-            let key =
-                oleaph_crypto::SigningKey::from_seed(oleaph_crypto::Algorithm::Ed25519, [seed; 32])
-                    .verifying_key();
+            let key = oleaph_crypto::NodeSecret::from_seed([seed; 32]).transport_key();
             oleaph_consensus::Peer::new(SocketAddr::from(([127, 0, 0, 1], port)), key)
         };
         let here = peer(1, 7001);
@@ -1508,7 +1506,7 @@ mod tests {
         let (sender, mut receiver) = mpsc::channel(1);
         let peer = oleaph_consensus::Peer::new(
             SocketAddr::from(([127, 0, 0, 1], 7001)),
-            secret.public_key(oleaph_crypto::KeyPurpose::Transport),
+            secret.transport_key(),
         );
         let _queued = spread
             .queues
@@ -1564,7 +1562,7 @@ mod tests {
         let peer = |port: u16| {
             oleaph_consensus::Peer::new(
                 SocketAddr::from(([127, 0, 0, 1], port)),
-                secret.public_key(oleaph_crypto::KeyPurpose::Transport),
+                secret.transport_key(),
             )
         };
         broadcasting.aim(

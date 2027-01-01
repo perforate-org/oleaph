@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 
 use oleaph_changes::History;
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
-use oleaph_crypto::{Algorithm, SigningKey};
+use oleaph_crypto::NodeSecret;
 use oleaph_meta::{Left, Registry};
 use oleaph_rollout::{Plan, Rollout, Underway};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
@@ -137,7 +137,7 @@ pub(super) fn sight() -> impl Strategy<Value = Sight> {
 }
 
 fn peer(seed: u8) -> Peer {
-    let key = SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32]).verifying_key();
+    let key = NodeSecret::from_seed([seed; 32]).transport_key();
     Peer::new(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 7000), key)
 }
 

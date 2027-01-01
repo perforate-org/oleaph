@@ -15,7 +15,7 @@ use oleaph_storage::{
     Allowance, AppName, Config, Curb, Destinations, Editions, Grants, KvStateOn, Limits, Medium,
     Pauses, Recording, Revision, Searchable, SignIns, Spent, WriteBatch, Writers,
 };
-use oleaph_wal::{Protection, Signer};
+use oleaph_wal::Protection;
 
 use crate::MetaError;
 use crate::Unread;
@@ -208,8 +208,8 @@ pub struct Registry {
     mixes: BTreeSet<Mix>,
     /// The durability of each space not kept [`Durability::Sync`].
     durabilities: BTreeMap<SpaceId, Durability>,
-    /// The spaces whose replicas sign their logs, with which key.
-    signed: BTreeMap<SpaceId, Signer>,
+    /// The crash fault tolerant spaces whose replicas sign their logs.
+    signed: BTreeSet<SpaceId>,
     /// The apps installed in each space, and who may write it: boxed,
     /// as most spaces have none.
     apps: Box<Apps>,
@@ -309,14 +309,11 @@ impl Registry {
             let (id, durability) = spaces.keeps(Durability::space(&key)?, durability)?;
             let _earlier: Option<Durability> = durabilities.insert(id, durability);
         }
-        let mut signed = BTreeMap::new();
+        let mut signed = BTreeSet::new();
         for entry in kv.range(Bound::Included(SIGNED), Bound::Excluded(SIGNED_END)) {
             let (key, value) = entry.map_err(Unread::Medium)?;
-            let mut reader = Reader::new(&value);
-            let chosen = signing::decode_signer(&mut reader)?;
-            reader.finish()?;
-            let id = spaces.signs(signing::space(&key)?)?;
-            let _earlier: Option<Signer> = signed.insert(id, chosen);
+            signing::check(&value)?;
+            let _new: bool = signed.insert(spaces.signs(signing::space(&key)?)?);
         }
         let apps = Box::new(Apps::read(kv, |id| spaces.installs(id))?);
         let (start, end) = shard_keys();
@@ -384,8 +381,7 @@ impl Registry {
     /// logs hold: those of a crash fault tolerant one
     /// [`Protection::Checksum`] unless the operator said otherwise, and
     /// those of a Byzantine fault tolerant one always
-    /// [`Protection::Signature`] with a key that stands against a quantum
-    /// computer.
+    /// [`Protection::Signature`].
     #[must_use]
     pub fn protection(&self, id: SpaceId) -> Protection {
         // @ael-label bft-spaces-sign
@@ -394,12 +390,10 @@ impl Registry {
             .0
             .values()
             .any(|space| space.id() == id && space.assurance() == Assurance::Bft);
-        if byzantine {
-            Protection::Signature(Signer::PostQuantum)
+        if byzantine || self.signed.contains(&id) {
+            Protection::Signature
         } else {
-            self.signed.get(&id).map_or(Protection::Checksum, |signer| {
-                Protection::Signature(*signer)
-            })
+            Protection::Checksum
         }
     }
 
@@ -688,9 +682,8 @@ impl Registry {
         }
         let signed_count = u32::try_from(self.signed.len()).map_err(io::Error::other)?;
         out.extend_from_slice(&signed_count.to_le_bytes());
-        for (id, signer) in &self.signed {
+        for id in &self.signed {
             out.extend_from_slice(&id.get().to_le_bytes());
-            signing::encode_signer(*signer, out);
         }
         self.apps.encode(out)?;
         let gateway_count = u32::try_from(self.gateways.len()).map_err(io::Error::other)?;
@@ -761,15 +754,14 @@ impl Registry {
             }
             let _earlier: Option<Durability> = durabilities.insert(id, durability);
         }
-        let mut signed = BTreeMap::new();
+        let mut signed = BTreeSet::new();
         for _ in 0..reader.read::<u32>()? {
             let id = spaces.signs(SpaceId::new(reader.read()?))?;
-            let chosen = signing::decode_signer(reader)?;
             // Above the last, so in order and once.
-            if signed.last_key_value().is_some_and(|(last, _)| *last >= id) {
+            if signed.last().is_some_and(|last| *last >= id) {
                 return Err(DecodeError::Invalid);
             }
-            let _earlier: Option<Signer> = signed.insert(id, chosen);
+            let _new: bool = signed.insert(id);
         }
         let apps = Box::new(Apps::decode(reader, |id| spaces.installs(id))?);
         let mut gateways = BTreeMap::new();
@@ -867,7 +859,7 @@ mod tests {
     use crate::space::mix::Mix;
     use crate::space::signing;
     use crate::space::{Assurance, Space, SpaceName};
-    use oleaph_wal::{Protection, Signer};
+    use oleaph_wal::Protection;
 
     fn record(state: &mut KvState, version: u64, key: Vec<u8>, value: Vec<u8>) {
         let write = WriteBatch::new().put(key, value);
@@ -1218,15 +1210,8 @@ mod tests {
         let registry = Registry::read(&state).unwrap();
         assert_eq!(
             registry.protection(SpaceId::new(2)),
-            Protection::Signature(Signer::PostQuantum),
+            Protection::Signature,
             "signed"
-        );
-        let mut fast = state.clone();
-        record(&mut fast, 3, signed.clone(), vec![2]);
-        assert_eq!(
-            Registry::read(&fast).unwrap().protection(SpaceId::new(2)),
-            Protection::Signature(Signer::Classical),
-            "signed by Ed25519"
         );
         assert_eq!(
             registry.protection(SpaceId::DEFAULT),
@@ -1241,7 +1226,7 @@ mod tests {
             "roundtrip"
         );
         for (key, value, why) in [
-            (signed.clone(), Vec::new(), "no signer"),
+            (signed.clone(), Vec::new(), "nothing"),
             (signed.clone(), vec![0], "a checksum"),
             (signed.clone(), vec![1, 1], "more"),
             (signing::key(SpaceId::new(9)), vec![1], "no such space"),
@@ -1260,7 +1245,7 @@ mod tests {
         record(&mut ledger, 1, space_key(&name), bytes);
         assert_eq!(
             Registry::read(&ledger).unwrap().protection(SpaceId::new(2)),
-            Protection::Signature(Signer::PostQuantum),
+            Protection::Signature,
             "a bft space signs without a record"
         );
         record(&mut ledger, 2, signed, vec![1]);
@@ -1277,7 +1262,6 @@ mod tests {
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
-                listed.push(1);
             }
             listed.extend_from_slice(&[0; 98]);
             Registry::decode(&mut Reader::new(&listed))

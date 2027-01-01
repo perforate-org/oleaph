@@ -16,7 +16,7 @@ use oleaph_bft::{
 };
 use oleaph_codec::Order as Way;
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
+use oleaph_crypto::{Algorithm, Chain, Principal, ResistantKey, SigningKey};
 use oleaph_meta::SpaceName;
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::founding::{self, Purpose};
@@ -356,7 +356,7 @@ fn ledger(shard: ShardId, peers: [ShardId; 2]) -> Ledger {
 fn standing() -> Standing {
     let peers = (1..=4_u8).map(|id| {
         let addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 7000);
-        let peer = Peer::new(addr, key(id).verifying_key());
+        let peer = Peer::new(addr, ResistantKey::new(key(id).verifying_key()).unwrap());
         (NodeId::new(u64::from(id)), peer)
     });
     Standing::new(vouchers(), peers.collect())
