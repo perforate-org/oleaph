@@ -46,7 +46,7 @@ pub enum Payload {
     Command(Arc<[u8]>),
     /// A client's command that others than the shard act on once it commits,
     /// as those that keep track of where its keys are: it is not lost even
-    /// where commands may be (see [`Entry::is_firm`]).
+    /// where commands may be (see `Entry::is_firm`).
     Firm(Arc<[u8]>),
     /// A change of members, which a replica takes as soon as its log
     /// holds it, committed or not.

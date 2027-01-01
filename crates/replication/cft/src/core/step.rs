@@ -620,3 +620,41 @@ impl Step {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Hard, Keeping, Recall, Step, Until};
+    use crate::position::{Index, Term};
+
+    /// What a step from `before` to `after` waits for.
+    fn until(before: Hard, after: Hard) -> Until {
+        let step = Step::default();
+        step.close((before, Index::ZERO), after, Index::ZERO)
+            .until()
+    }
+
+    #[test]
+    fn a_step_waits_for_what_it_changed_unless_it_only_regained_something() {
+        let hard = Hard::new(Term::new(3), None);
+        let of = |keeping, recall| hard.kept(keeping, recall);
+        let damaged = of(Keeping::Loose, Recall::Damaged);
+        assert_eq!(until(hard, hard), Until::Queued, "nothing changed");
+        for (regained, what) in [
+            (of(Keeping::Synced, Recall::Damaged), "its disk counts"),
+            (
+                of(Keeping::Loose, Recall::Whole).renewed_at(Index::new(5)),
+                "it is whole",
+            ),
+        ] {
+            assert_eq!(until(damaged, regained), Until::Queued, "{what}");
+            assert_eq!(until(regained, damaged), Until::Durable, "not: {what}");
+        }
+        for (changed, what) in [
+            (Hard::new(Term::new(4), None), "its term"),
+            (of(Keeping::Loose, Recall::Whole), "its memory counts"),
+            (of(Keeping::Synced, Recall::Lost), "it lost its log"),
+        ] {
+            assert_eq!(until(hard, changed), Until::Durable, "{what}");
+        }
+    }
+}

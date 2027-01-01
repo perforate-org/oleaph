@@ -549,4 +549,14 @@ mod tests {
         file.write_marked(&mut vec![1; SHORT], &[9]).unwrap();
         assert_eq!(file.len().unwrap(), file.at + 1 + AHEAD);
     }
+
+    #[test]
+    fn what_a_file_ends_with_is_written_in_its_place_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        std::fs::write(&path, [1, 2, 7, 7]).unwrap();
+        let file = Appender::open(&path).unwrap();
+        file.write_again(&[3, 4]).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), [1, 2, 3, 4]);
+    }
 }

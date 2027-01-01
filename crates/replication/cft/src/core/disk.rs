@@ -211,4 +211,14 @@ mod tests {
         disk.reset(Index::new(4));
         assert_eq!(disk.loose(Index::new(5)), Index::new(5), "a snapshot");
     }
+
+    #[test]
+    fn a_firm_entry_on_disk_holds_nothing_back() {
+        let firm = Entry::new(Term::ZERO, Payload::Firm([2].into()));
+        let mut disk = Disk::new(Index::ZERO);
+        let write = disk.write(Index::ZERO, &[firm]);
+        assert_eq!(disk.loose(Index::new(1)), Index::ZERO, "not yet");
+        disk.synced(write);
+        assert_eq!(disk.loose(Index::new(1)), Index::new(1), "the last entry");
+    }
 }

@@ -745,3 +745,60 @@ impl Job {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use oleaph_wal::Options;
+    use oleaph_wal::disk::power_loss;
+
+    use super::{Disk, Load, TryRecvError, look_for_job, way};
+    use crate::core::{Hard, Until};
+    use crate::journal::Journal;
+    use crate::node::Syncs;
+    use crate::position::Term;
+
+    /// The term on a disk that syncs every hour after it took one that the
+    /// replica waits for as `until` says, and a power loss.
+    fn term_after_a_power_loss(until: Until) -> u64 {
+        let dir = tempfile::tempdir().unwrap();
+        power_loss::watch(dir.path()).unwrap();
+        let (journal, _) = Journal::open(dir.path(), Options::default()).unwrap();
+        let mut disk = Disk::paced(journal);
+        assert!(
+            disk.pace(Syncs::Every(Duration::from_secs(3600))).is_ok(),
+            "loose"
+        );
+        let hard = Hard::new(Term::new(3), None);
+        assert!(
+            disk.write(Some((hard, until)), None, (Vec::new(), Vec::new()))
+                .is_ok()
+        );
+        disk.lose();
+        power_loss::lose(dir.path()).unwrap();
+        let (_, recovered) = Journal::open(dir.path(), Options::default()).unwrap();
+        recovered.hard.term().get()
+    }
+
+    #[test]
+    fn a_term_that_the_replica_waits_for_is_synced_however_seldom_the_disk_syncs() {
+        assert_eq!(term_after_a_power_loss(Until::Durable), 3);
+        assert_eq!(term_after_a_power_loss(Until::Queued), 0, "nobody waits");
+    }
+
+    #[test]
+    fn a_disk_that_no_job_comes_to_stops_looking_for_one() {
+        for load in [Load::Alone, Load::Crowded] {
+            let (jobs, queue) = way();
+            let (looked, found) = mpsc::channel();
+            let _looker = std::thread::spawn(move || {
+                let none = matches!(look_for_job(&queue, load), Err(TryRecvError::Empty));
+                let _told = looked.send(none);
+            });
+            assert_eq!(found.recv_timeout(Duration::from_secs(10)), Ok(true));
+            drop(jobs);
+        }
+    }
+}
