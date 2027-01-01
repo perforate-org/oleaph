@@ -166,6 +166,7 @@ const PUBLISH: u8 = 46;
 const MAILS: u8 = 47;
 const LIVE: u8 = 48;
 const HISTORY: u8 = 49;
+const STORED: u8 = 50;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -253,10 +254,6 @@ pub const MOST_LATEST: usize = 1 << 10;
 /// with, but for the entry that comes to more.
 pub(crate) const MOST_SWEPT: u64 = 1 << 18;
 
-/// The most digests a [`Reply::Digests`] lists: a shard that holds more
-/// parcels of a span lists the first.
-const MAX_DIGESTS: usize = 1024;
-
 pub(crate) const NONE: u8 = 0;
 pub(crate) const SOME: u8 = 1;
 
@@ -311,6 +308,12 @@ pub enum Call {
     /// may each have applied another version, so a client reads such a
     /// shard with the other two.
     Latest(Vec<Vec<u8>>, Quota),
+    /// What a key holds as of the newest version a member applied, as the
+    /// shard stores it ([`Stored`](oleaph_storage::Stored)): with how long it
+    /// lives. A [`Reply::Values`] of one, which a member of a committee
+    /// proves. A crash fault tolerant shard's leader says as much by its own
+    /// clock, to a script that asks for both.
+    Stored(Vec<u8>),
     /// The entries a window asks for as of the newest version the replica
     /// applied, in its order: [`Call::Scan`] at the version
     /// [`Call::Begin`] gives, in one round, as [`Call::Latest`] reads
@@ -566,7 +569,8 @@ pub enum Reply {
     },
     /// The answer to [`Call::Get`].
     Value(Option<Vec<u8>>),
-    /// The answer to [`Call::Latest`]: the version read, and the values.
+    /// The answer to [`Call::Latest`] and [`Call::Stored`]: the version read,
+    /// and the values.
     Values(Version, Vec<Option<Vec<u8>>>),
     /// The answer to [`Call::Scan`].
     Entries(Vec<KeyValue>),
@@ -819,7 +823,9 @@ impl Call {
     #[must_use]
     pub fn reads(&self) -> Option<oleaph_storage::Reach<'_>> {
         match self {
-            Self::Get { key, .. } => oleaph_storage::Reach::of([key.as_slice()]),
+            Self::Get { key, .. } | Self::Stored(key) => {
+                oleaph_storage::Reach::of([key.as_slice()])
+            }
             Self::Latest(keys, _) | Self::Await { keys, .. } => {
                 oleaph_storage::Reach::of(keys.iter().map(Vec::as_slice))
             }
@@ -907,6 +913,7 @@ impl Call {
                 put_keys(out, LATEST, keys)?;
                 out.extend_from_slice(&quota.bytes().to_le_bytes());
             }
+            Self::Stored(key) => put_tagged(out, STORED, key)?,
             Self::Await { keys, within } => {
                 put_keys(out, AWAIT, keys)?;
                 out.extend_from_slice(&millis(*within).to_le_bytes());
@@ -994,6 +1001,7 @@ impl Call {
             Self::Begin
             | Self::Get { .. }
             | Self::Scan { .. }
+            | Self::Stored(_)
             | Self::Status { .. }
             | Self::Txn(..)
             | Self::Deliver(..) => true,
@@ -1085,6 +1093,7 @@ impl Call {
                 key: reader.bytes()?.to_vec(),
             }),
             LATEST => Ok(Self::Latest(read_keys(reader)?, Quota::of(reader.read()?))),
+            STORED => Ok(Self::Stored(reader.bytes()?.to_vec())),
             AWAIT => Ok(Self::Await {
                 keys: read_keys(reader)?,
                 within: Duration::from_millis(reader.read()?),
@@ -1342,8 +1351,8 @@ impl Reply {
             Self::Listed(listed) => put_tagged(&mut out, LISTED, listed)?,
             Self::Successions(successions) => put_tagged(&mut out, SUCCEEDED, successions)?,
             Self::Reshaped(reshaped) => put_tagged(&mut out, RESHAPED, reshaped)?,
-            Self::Parcel(parcel) => put_parcel(&mut out, parcel.as_ref())?,
-            Self::Digests(digests) => put_digests(&mut out, digests)?,
+            Self::Parcel(parcel) => moving::put_parcel(&mut out, parcel.as_ref())?,
+            Self::Digests(digests) => moving::put_digests(&mut out, digests)?,
             Self::Appended {
                 term,
                 index,
@@ -1449,7 +1458,7 @@ impl Reply {
                 SOME => Some(Parcel::decode(&mut reader)?),
                 other => return Err(DecodeError::Tag(other)),
             }),
-            DIGESTED => Self::Digests(read_digests(&mut reader)?),
+            DIGESTED => Self::Digests(moving::read_digests(&mut reader)?),
             APPENDED => read_appended(&mut reader)?,
             WITNESSED => Self::Witnessed(read_witnessed(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
@@ -1535,16 +1544,6 @@ fn put_span_at(out: &mut Vec<u8>, tag: u8, at: Version, span: &Span) -> io::Resu
     out.push(tag);
     out.extend_from_slice(&at.get().to_le_bytes());
     span.encode(out)
-}
-
-/// A [`Reply::Digests`].
-fn put_digests(out: &mut Vec<u8>, digests: &[ParcelDigest]) -> io::Result<()> {
-    out.push(DIGESTED);
-    put_count(out, digests.len())?;
-    for digest in digests {
-        out.extend_from_slice(digest.as_bytes());
-    }
-    Ok(())
 }
 
 /// A [`Call::LatestSlice`], after its tag.
@@ -1719,19 +1718,6 @@ fn read_appended(reader: &mut Reader<'_>) -> Result<Reply, DecodeError> {
     })
 }
 
-/// Writes `parcel`: a tag, none or some, then the parcel.
-fn put_parcel(out: &mut Vec<u8>, parcel: Option<&Parcel>) -> io::Result<()> {
-    out.push(PARCELED);
-    match parcel {
-        None => out.push(NONE),
-        Some(parcel) => {
-            out.push(SOME);
-            parcel.encode(out)?;
-        }
-    }
-    Ok(())
-}
-
 /// Writes `witnessed`: a tag, none or some, then the term it was
 /// recorded in and the witness's incarnation.
 fn put_witnessed(out: &mut Vec<u8>, witnessed: Witnessed) {
@@ -1756,19 +1742,6 @@ fn read_witnessed(reader: &mut Reader<'_>) -> Result<Witnessed, DecodeError> {
         }),
         other => Err(DecodeError::Tag(other)),
     }
-}
-
-/// Reads `count u32 digest[32]*`, at most [`MAX_DIGESTS`].
-fn read_digests(reader: &mut Reader<'_>) -> Result<Vec<ParcelDigest>, DecodeError> {
-    let count = reader.read::<u32>()?;
-    if usize::try_from(count).map_or(true, |count| count > MAX_DIGESTS) {
-        return Err(DecodeError::Invalid);
-    }
-    let mut digests = Vec::new();
-    for _ in 0..count {
-        digests.push(ParcelDigest::new(reader.read()?));
-    }
-    Ok(digests)
 }
 
 /// Writes a [`Reply::Map`]: the registry, then `count u32 (node u64 peer)*`.

@@ -24,6 +24,9 @@ const LASTING: u8 = 0;
 const EXPIRING: u8 = 1;
 const AS_BEFORE: u8 = 2;
 
+/// How many nanoseconds a millisecond has.
+const NANOS_A_MILLI: u128 = 1_000_000;
+
 /// What says whether a value follows, or a failure.
 const NONE: u8 = 0;
 const HELD: u8 = 1;
@@ -296,6 +299,22 @@ pub(crate) fn values<V: AsRef<[u8]>>(held: &[Option<V>]) -> io::Result<Vec<u8>> 
     Ok(out)
 }
 
+/// A value, after how much longer it is there, in whole milliseconds and no
+/// shorter than it is: so one that is there has some left.
+pub(crate) fn expiring(value: &[u8], left: Option<Duration>) -> Vec<u8> {
+    let mut out = Vec::new();
+    match left {
+        None => out.push(LASTING),
+        Some(left) => {
+            out.push(EXPIRING);
+            let millis = left.as_nanos().div_ceil(NANOS_A_MILLI);
+            out.extend(u64::try_from(millis).unwrap_or(u64::MAX).to_le_bytes());
+        }
+    }
+    out.extend(value);
+    out
+}
+
 /// Entries, in their order.
 ///
 /// # Errors
@@ -371,8 +390,8 @@ mod tests {
     use proptest::prop_assert_eq;
 
     use super::{
-        Act, Stays, Writes, acts, entries, guarded, keys, page, plain, put_answer, put_placed,
-        sums, values, whole, window, writes,
+        Act, Stays, Writes, acts, entries, expiring, guarded, keys, page, plain, put_answer,
+        put_placed, sums, values, whole, window, writes,
     };
     use crate::failure::{Code, Failure};
 
@@ -408,7 +427,7 @@ mod tests {
     }
 
     /// The bytes that say that a value lives for `millis`.
-    fn expiring(millis: u64) -> Vec<u8> {
+    fn lasts_for(millis: u64) -> Vec<u8> {
         [&[1][..], &millis.to_le_bytes()].concat()
     }
 
@@ -420,7 +439,7 @@ mod tests {
 
     fn insert(key: &[u8], value: &[u8], millis: Option<u64>) -> Laid {
         let (key, laid) = (Raw::new(key), after_length(value));
-        let says = millis.map_or_else(|| vec![0], expiring);
+        let says = millis.map_or_else(|| vec![0], lasts_for);
         let bytes = lay(2, &key, &[laid, says].concat());
         let act = Act::Insert {
             key,
@@ -448,7 +467,7 @@ mod tests {
             (some_bytes(), some_bytes()).prop_map(|(key, value)| put(&key, &value)),
             (some_bytes(), any::<u64>()).prop_map(|(key, millis)| {
                 let stays = Stays::Expiring(Duration::from_millis(millis));
-                put_for(&key, b"v", (stays, &expiring(millis)))
+                put_for(&key, b"v", (stays, &lasts_for(millis)))
             }),
             some_bytes().prop_map(|key| put_for(&key, b"v", (Stays::AsBefore, &[2]))),
             some_bytes().prop_map(|key| delete(&key)),
@@ -491,7 +510,7 @@ mod tests {
     #[test]
     fn puts_and_deletes_alone_may_lie_on_any_shards() {
         let length = Duration::from_millis(9);
-        let brief = put_for(b"c", b"2", (Stays::Expiring(length), &expiring(9)));
+        let brief = put_for(b"c", b"2", (Stays::Expiring(length), &lasts_for(9)));
         let frame = [put(b"a", b"1").1, delete(b"b").1, brief.1].concat();
         let map = whole(HERE);
         let expected = Batch::new()
@@ -516,7 +535,7 @@ mod tests {
         };
         let within = Bounds::new(0, 9).unwrap();
         let brief = Duration::from_millis(9);
-        let says = expiring(9);
+        let says = lasts_for(9);
         let lives = (Stays::Expiring(brief), says.as_slice());
         for (laid, whole) in [
             (
@@ -570,7 +589,7 @@ mod tests {
         let replaces = guarded(HERE, &endless).unwrap_err();
         assert_eq!(replaces, DecodeError::Invalid, "it replaces no value");
         let brief = Duration::from_millis(9);
-        let expires = put_for(b"c", b"2", (Stays::Expiring(brief), &expiring(9)));
+        let expires = put_for(b"c", b"2", (Stays::Expiring(brief), &lasts_for(9)));
         let frame = [put(b"a", b"1").1, delete(b"b").1, expires.1].concat();
         let written = WriteBatch::new().put("a", "1").delete("b");
         let written = written.put_for("c", "2", Ends::After(brief));
@@ -582,6 +601,15 @@ mod tests {
             let frame = [frame.clone(), reads.1].concat();
             assert_eq!(plain(&frame), Err(DecodeError::Invalid), "it reads first");
         }
+    }
+
+    #[test]
+    fn a_value_comes_after_how_much_longer_it_is_there() {
+        assert_eq!(expiring(b"v", None), b"\x00v", "it lasts");
+        let left = |nanos| expiring(b"v", Some(Duration::from_nanos(nanos)));
+        assert_eq!(left(1), b"\x01\x01\0\0\0\0\0\0\0v", "no shorter than it is");
+        assert_eq!(left(2_000_000), b"\x01\x02\0\0\0\0\0\0\0v");
+        assert_eq!(left(2_000_001), b"\x01\x03\0\0\0\0\0\0\0v");
     }
 
     #[test]

@@ -67,6 +67,10 @@ export class Space implements binding.Space {
     this.#call(id, "get", key);
   }
 
+  getExpiring(id: number, key: Uint8Array): void {
+    this.#call(id, "expiring", key);
+  }
+
   getMany(id: number, keys: Uint8Array): void {
     this.#call(id, "values", keys);
   }

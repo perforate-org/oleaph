@@ -19,6 +19,8 @@ use crate::live::Live;
 pub enum Act {
     /// The value of the key that the body is.
     Get,
+    /// The same, after how much longer it is there.
+    Expiring,
     /// The values of the keys of the body.
     Values,
     /// The entries of the window that the body is.
@@ -73,6 +75,7 @@ impl FromStr for Asked {
     fn from_str(name: &str) -> Result<Self, Unheard> {
         Ok(Self::Once(match name {
             "get" => Act::Get,
+            "expiring" => Act::Expiring,
             "values" => Act::Values,
             "range" => Act::Range,
             "page" => Act::Page,
@@ -120,6 +123,7 @@ impl Act {
     async fn run(self, graph: Graph, body: Vec<u8>, stop: Stop) -> Answer {
         match self {
             Self::Get => graph.whole()?.get(&body).await,
+            Self::Expiring => graph.whole()?.get_expiring(&body).await,
             Self::Values => graph.whole()?.get_many(&body).await,
             Self::Range => graph.whole()?.range(&body, stop).await,
             Self::Page => graph.whole()?.page(&body).await,

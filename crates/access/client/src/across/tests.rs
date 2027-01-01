@@ -149,6 +149,7 @@ impl Shards for Two {
             Call::Propose(Command::Decide(decide)) => self.decide(id, &decide),
             other @ (Call::Get { .. }
             | Call::Latest(..)
+            | Call::Stored(_)
             | Call::LatestRange(_)
             | Call::LatestRanking(_)
             | Call::LatestIndexing(_)
@@ -805,6 +806,7 @@ impl Shards for Spaces {
                 Reply::Applied(Outcome::Decided(COMMITTED))
             }
             other @ (Call::Scan { .. }
+            | Call::Stored(_)
             | Call::LatestRange(_)
             | Call::LatestRanking(_)
             | Call::LatestIndexing(_)

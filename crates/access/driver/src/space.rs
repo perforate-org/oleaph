@@ -72,6 +72,15 @@ impl Space {
         })
     }
 
+    /// The value `key` holds, after how much longer it is there, or nothing.
+    pub fn get_expiring(&self, key: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
+        let key = Raw::new(key);
+        self.answer(move |here, joined| async move {
+            let held = joined.db().get_expiring(&frame::whole(here), &key).await?;
+            Ok(held.map(|(value, left)| frame::expiring(&value, left)))
+        })
+    }
+
     /// The values the keys of the frame `keys` hold, as a frame.
     pub fn get_many(&self, keys: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
         let keys = frame::keys(keys);

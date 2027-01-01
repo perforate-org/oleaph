@@ -447,6 +447,7 @@ mod tests {
                     .map_or(Reply::Uncertified, |told| Reply::Reshaped(told.clone())),
                 Call::Scan { .. }
                 | Call::Latest(..)
+                | Call::Stored(_)
                 | Call::LatestRange(_)
                 | Call::LatestRanking(_)
                 | Call::LatestIndexing(_)

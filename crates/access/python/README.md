@@ -135,6 +135,17 @@ the value last. An `update` without it, and an `add`, leave the value its end.
 In a Byzantine fault tolerant space that nobody writes to, it may be read for some
 seconds longer.
 
+`get_with_expiry` reads a value with how much longer it is there, in one round trip:
+
+```python
+session = await db.get_with_expiry(sessions, id)
+if session and session.expires_in:
+    print(f"{session.value} is signed in for {session.expires_in} more")
+```
+
+`expires_in` is `None` for a value that lasts. In a Byzantine fault tolerant space it
+counts by the clock of your machine.
+
 `t.json` gives what `json.loads` does. `t.json(User)` gives a `User`, and checks
 that it is one:
 

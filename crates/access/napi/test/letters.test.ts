@@ -70,6 +70,10 @@ test("a committee is asked through any of its nodes", async () => {
   const [first, second] = await Promise.all([1, 2].map((id) => joined(committee.origin(id))));
   await first!.write(new Batch().put(notes, "a", "1").put(notes, "b", "2"));
   assert.deepEqual(await second!.getMany(notes, ["a", "b", "c"]), ["1", "2", undefined]);
+  await first!.put(notes, "a", "3", { expiresIn: 60_000 });
+  const held = await first!.getWithExpiry(notes, "a");
+  const left = held?.expiresIn ?? 0;
+  assert.ok(held?.value === "3" && left > 30_000 && left <= 60_000, `${left} ms are left`);
 });
 
 test("a node in between changes nothing that is believed", async () => {

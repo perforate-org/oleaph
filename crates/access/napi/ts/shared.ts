@@ -42,7 +42,7 @@ export type {
   TemporalValue,
   ValueType,
 } from "@oleaph/data";
-export { Batch, type PutOptions, type SumLimits } from "./batch.ts";
+export { Batch, type Expiring, type PutOptions, type SumLimits } from "./batch.ts";
 export { type CachedSpace } from "./cached.ts";
 export { Graph, type GraphChanges, type GraphReads, Snapshot, type SpaceView, SubGraph } from "./graph.ts";
 export {

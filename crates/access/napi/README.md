@@ -114,6 +114,15 @@ the value last. An `update` without it, and an `add`, leave the value its end.
 In a Byzantine fault tolerant space that nobody writes to, it may be read for some
 seconds longer.
 
+`getWithExpiry` reads a value with how much longer it is there, in one round trip:
+
+```ts
+const session = await db.getWithExpiry(sessions, id); // { value: "alice", expiresIn: 1_799_250 }
+```
+
+`expiresIn` is `undefined` for a value that lasts. In a Byzantine fault tolerant space
+it counts by the clock of your machine.
+
 `t.json<User>()` takes what it reads to be a `User`. Given a schema, it checks:
 
 ```ts

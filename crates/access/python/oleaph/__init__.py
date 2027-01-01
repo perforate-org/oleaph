@@ -16,7 +16,7 @@ from ._connect import (
 from ._delete import DELETE
 from ._json import Json
 from ._lines import Added, Change, Modified, Removed
-from .batch import Batch
+from .batch import Batch, Expiring
 from .cached import CachedSpace
 from .client import Cluster, Space
 from .errors import DecodeError, OleaphError
@@ -50,6 +50,7 @@ __all__ = [
     "DecodeError",
     "Direction",
     "Edge",
+    "Expiring",
     "GeneratedKey",
     "Graph",
     "GraphChanges",
