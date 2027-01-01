@@ -2,6 +2,7 @@
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use lenticel_core::{
@@ -41,6 +42,7 @@ pub(super) fn cluster() -> Cluster {
         };
         let _installed = cluster.shard.apply(Command::Install(install)).unwrap();
     }
+    let _synced = cluster.shard.apply(Command::Tick).unwrap();
     cluster
 }
 
@@ -191,6 +193,26 @@ fn a_call_whose_reply_the_runner_took_with_it_runs_once() {
         let next = InputPos::new(1);
         assert_eq!(second.begin(next).attempts(), 1);
         assert_eq!(second.ask(&count()).await, ok("4"), "another turn");
+    });
+}
+
+#[test]
+fn a_turn_calls_apps_once_no_power_loss_undoes_that_it_began() {
+    let cluster = cluster();
+    let ticks = || cluster.shard.ticks.load(Ordering::Relaxed);
+    cluster.runtime.handle().clone().block_on(async {
+        let mut runner = Runner::start(&cluster).await;
+        let _opened = runner.begin(InputPos::ZERO);
+        let before = ticks();
+        cluster.shard.idle.store(1, Ordering::Relaxed);
+        assert_eq!(runner.ask(&count()).await, ok("1"), "after another try");
+        assert_eq!(runner.ask(&count()).await, ok("2"));
+        assert_eq!(ticks(), before + 1, "it waited for the disks once");
+        runner.end(InputPos::ZERO);
+
+        let _next = runner.begin(InputPos::new(1));
+        assert_eq!(runner.ask(&count()).await, ok("3"));
+        assert_eq!(ticks(), before + 2, "another turn");
     });
 }
 

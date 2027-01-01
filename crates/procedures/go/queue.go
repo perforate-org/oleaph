@@ -6,7 +6,6 @@ import (
 
 	"github.com/perforate-org/oleaph-go/internal/host"
 	"github.com/perforate-org/oleaph-go/internal/layout"
-	"github.com/perforate-org/oleaph-go/internal/records"
 )
 
 // Queue is values in line, added at the end and taken from the front.
@@ -31,7 +30,7 @@ func (q Queue[V]) Of[P Part](key P) Queue[V] { return Queue[V]{scopeOf(q.scope, 
 // InPlot is the queue in the plot: all that lies in one plot lies on one shard.
 func (q Queue[V]) InPlot[P any](plot P) Queue[V] { return Queue[V]{q.scope.in(plot), q.held} }
 
-func (q Queue[V]) records() records.Records { return records.Under(q.scope.keys(layout.AQueue)) }
+func (q Queue[V]) records() recorded[V] { return recordedAt(q.scope.keys(layout.AQueue), q.held) }
 
 // Len is how many values are in it.
 func (q Queue[V]) Len() int {
@@ -44,24 +43,20 @@ func (q Queue[V]) Push(values ...V) {
 	if len(values) == 0 {
 		return
 	}
-	kept := make([][]byte, len(values))
-	for i, value := range values {
-		kept[i] = q.held.bytes(value)
-	}
 	r := q.records()
-	s := r.State()
+	s, format := r.State(), r.format()
 	// Nobody asks when a value came, so that is not told apart.
-	if r.Append(&s, kept, 0, host.Lasts) > 0 {
-		r.SetState(s)
+	if r.Append(&s, format, r.laid(values, format), 0, host.Lasts) > 0 {
+		r.SetState(s, format)
 	}
 }
 
 // Peek is the value at the front, which stays there, and whether there is one.
 func (q Queue[V]) Peek() (value V, ok bool) {
 	r := q.records()
-	kept, _, _, ok := r.Front(r.State()).Step(math.MaxInt)
+	front, ok := r.Front(r.State()).Step(math.MaxInt)
 	if ok {
-		value = q.held.read(q.scope.path, kept)
+		value = r.value(front)
 	}
 	return value, ok
 }
@@ -84,18 +79,17 @@ func (q Queue[V]) PopN(n int) []V {
 	front, end := r.Front(s), addedTo(s.Head, n)
 	var taken []V
 	for {
-		kept, _, _, ok := front.Step(end)
+		record, ok := front.Step(end)
 		if !ok {
 			break
 		}
-		taken = append(taken, q.held.read(q.scope.path, kept))
+		taken = append(taken, r.value(record))
 	}
 	if len(taken) == 0 {
 		return nil
 	}
-	if page, at, more := front.Place(); more {
-		s.Head, s.At = front.Number(), at
-		r.Release(s, page)
+	if page, more := front.HeadAt(&s); more {
+		r.Release(s, r.format(), page)
 	} else {
 		r.Erase()
 	}

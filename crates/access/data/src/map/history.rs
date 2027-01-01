@@ -59,6 +59,14 @@ impl<V> History<V> {
         }
     }
 
+    /// Nothing, unless a change is not [said](Format::UNSAID).
+    pub(crate) fn said(&self) -> Result<(), Malformed> {
+        if self.newest() == Format::UNSAID {
+            return Err(Malformed::Unsaid);
+        }
+        Ok(())
+    }
+
     /// The changes that made them, if any did.
     pub(crate) fn steps(&self) -> Option<&Steps> {
         match self {
@@ -142,6 +150,7 @@ impl<V: Value> History<V> {
     }
 
     fn read_in(&self, format: Format, value: &[u8]) -> Result<V, Malformed> {
+        self.said()?;
         if format == self.newest() {
             return V::from_bytes(value.to_vec());
         }
@@ -156,6 +165,7 @@ impl<V: Value> History<V> {
     /// What an app's area keeps of `value` while the app writes `format`:
     /// the value in the newest of its formats up to that one.
     pub(crate) fn write(&self, value: &V, format: Format) -> Result<Vec<u8>, Malformed> {
+        self.said()?;
         match self {
             Self::Changed(last) if format < last.steps.newest() => {
                 last.down.as_ref().ok_or(Malformed::Format(format))?(value, format)

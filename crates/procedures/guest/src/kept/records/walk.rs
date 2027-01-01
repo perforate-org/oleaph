@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use oleaph_data::Malformed;
+use oleaph_data::{Malformed, Value};
 
 use super::page::{Page, Place, Record};
 use super::{Records, State};
@@ -10,8 +10,8 @@ use crate::error::Error;
 
 /// The records from a place on.
 #[derive(Debug)]
-pub(super) struct Walk<'a> {
-    records: &'a Records,
+pub(super) struct Walk<'a, V> {
+    records: &'a Records<V>,
     /// The page at hand, unless they all are read, and the ones after it.
     page: Option<Page>,
     pages: Range<u32>,
@@ -19,9 +19,9 @@ pub(super) struct Walk<'a> {
     place: Place,
 }
 
-impl<'a> Walk<'a> {
+impl<'a, V: Value> Walk<'a, V> {
     /// The records that begin in `pages`.
-    pub(super) fn over(records: &'a Records, pages: Range<u32>) -> Result<Self, Error> {
+    pub(super) fn over(records: &'a Records<V>, pages: Range<u32>) -> Result<Self, Error> {
         let mut walk = Self {
             records,
             page: None,
@@ -34,7 +34,7 @@ impl<'a> Walk<'a> {
     }
 
     /// The records from `number` on, or from the first there is after it.
-    pub(super) fn from(records: &'a Records, state: &State, number: u64) -> Result<Self, Error> {
+    pub(super) fn from(records: &'a Records<V>, state: &State, number: u64) -> Result<Self, Error> {
         let mut pages = state.pages.clone();
         if let Some(last) = state.last() {
             pages.start = records.find(pages.start..last, state.next, number)?;
@@ -44,17 +44,22 @@ impl<'a> Walk<'a> {
         Ok(walk)
     }
 
-    /// The records from `place` in the first page on.
-    pub(super) const fn at(mut self, place: Place) -> Self {
-        self.place = place;
-        self
+    /// The records from the first one of a queue on.
+    pub(super) fn front(records: &'a Records<V>, state: &State) -> Result<Self, Error> {
+        let mut walk = Self::over(records, state.pages.clone())?;
+        if walk.page.as_ref().map(Page::times) == Some(state.times) {
+            walk.place = state.head;
+        } else {
+            walk.skip_to(state.head.number())?;
+        }
+        Ok(walk)
     }
 
-    /// Where the next record is: its page, and the place there. `None` when
-    /// there is none.
-    pub(super) fn place(&self) -> Option<(u32, Place)> {
+    /// Where the next record is: its page, the place there, and how often
+    /// the page was rewritten. `None` when there is none.
+    pub(super) fn place(&self) -> Option<(u32, Place, u16)> {
         let at = self.pages.start.checked_sub(1)?;
-        self.page.as_ref().map(|_| (at, self.place))
+        Some((at, self.place, self.page.as_ref()?.times()))
     }
 
     /// Goes on to the record `number`, if that is after the next.

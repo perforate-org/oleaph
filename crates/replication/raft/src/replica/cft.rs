@@ -36,7 +36,7 @@ use oleaph_shard::{
     Admission, Applied, Halves, Reading, Shard, ShardId, ShardState, ShardStateOn, Split,
 };
 use oleaph_storage::{
-    AnyMedium, Command, Deadline, Decision, Restrata, Room, Span, Spans, WriteBatch,
+    AnyMedium, Cause, Command, Deadline, Decision, Restrata, Room, Span, Spans, WriteBatch,
 };
 use oleaph_turns::Whose;
 use oleaph_wal::Protection;
@@ -113,6 +113,9 @@ pub struct Replica<C: Config> {
     /// How long each proposal took from this replica, as the leader, to
     /// being committed and applied. Proposals that failed are not counted.
     commits: Histogram,
+    /// How much of what it applied, as the leader, it knows that the disks of
+    /// a quorum hold, however it syncs its own.
+    firm: Mutex<Index>,
     /// Set once it holds a state it cannot lose, a committed entry, so
     /// that [`Replica::is_initialized`], which every call from another
     /// node asks, need not wait for its core from then on.
@@ -222,6 +225,7 @@ impl<C: Config> Replica<C> {
             machine,
             directory,
             commits: Histogram::default(),
+            firm: Mutex::new(Index::ZERO),
             committed: OnceLock::new(),
             load: Load::default(),
             counting: <RuntimeInstant<C> as openraft_rt::Instant>::now(),
@@ -280,6 +284,23 @@ impl<C: Config> Replica<C> {
         seen: Option<Deadline>,
     ) -> oleaph_consensus::Result<oleaph_storage::Outcome> {
         data(self.replicate_after(command, seen).await?.1)
+    }
+
+    /// Returns once the disks of a quorum hold all that this replica, the
+    /// leader, applied before the call: no power loss takes that back, and
+    /// another shard may go by it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Replicated::propose`].
+    pub async fn firm(&self) -> oleaph_consensus::Result<()> {
+        let (applied, ()) = self.machine.read_applied(|_| ());
+        if *self.firm.lock() < applied {
+            let (index, _ticked) = self.replicate(Command::Tick).await?;
+            let mut firm = self.firm.lock();
+            *firm = index.max(*firm);
+        }
+        Ok(())
     }
 
     /// As [`Replica::replicate`], after `seen`, as
@@ -1436,24 +1457,32 @@ enum Effect {
     /// It may change whether a write applies: it splits the shard, or
     /// changes who may write the shard.
     Reshapes,
-    /// Another shard goes by it: it is a step of a transaction across
-    /// shards, which may lock keys, or of handing keys over. Were it taken
-    /// back by a power loss, the two would hold a transaction by half.
+    /// Another shard goes by it, or by what came before it: it is a step of
+    /// a transaction across shards, which may lock keys, or of handing keys
+    /// over, it runs what another shard sent, or it is a tick. Were it taken
+    /// back by a power loss, the two would hold a transaction by half, or one
+    /// have a message that the other never sent.
     Binds,
 }
 
 impl Effect {
-    const fn of(command: &Command) -> Self {
+    fn of(command: &Command) -> Self {
         match command {
             Command::Kv(_)
             | Command::Txn(_)
             | Command::Whole(_)
             | Command::Script(_)
-            | Command::Call(_)
             | Command::Outcalled(_)
             | Command::Mailed(_)
-            | Command::Graph(_)
-            | Command::Tick => Self::Writes,
+            | Command::Graph(_) => Self::Writes,
+            Command::Call(call) => match call.cause() {
+                // The handler runs on the shard that asked: taken back, it
+                // is handed the answer again.
+                None | Some(Cause::Answer(_)) => Self::Writes,
+                // Once it is answered, another shard forgets the message it
+                // delivers, or goes by what it replied to a daemon.
+                Some(Cause::Message(_) | Cause::Daemon(_) | _) => Self::Binds,
+            },
             // The primary keeps what it decided until a step to collect it,
             // which binds, came after this on every shard: a shard that a
             // power loss takes this from still holds its part prepared, and
@@ -1465,7 +1494,8 @@ impl Effect {
             | Command::Ahead(_)
             | Command::Decide(_)
             | Command::Collect(_)
-            | Command::Hand(_) => Self::Binds,
+            | Command::Hand(_)
+            | Command::Tick => Self::Binds,
             // A command this does not know may lock keys too.
             Command::Install(_) | _ => Self::Reshapes,
         }

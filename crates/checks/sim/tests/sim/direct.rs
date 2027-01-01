@@ -20,11 +20,13 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join;
 use oleaph_client::{Direct, Error, Next, Shards as _};
+use oleaph_raft::Flush;
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_resp::frame::Request;
 use oleaph_resp::{Connection, Keyspace as _, OneSpace, Protocol, Server};
@@ -485,7 +487,11 @@ enum Answers {
 /// Delivers what `shard` awaits, each message once or twice, and answers
 /// the sender with what came back, unless `answers` lose it.
 async fn deliver(cluster: &Cluster, shard: ShardId, rng: &mut Rng, answers: Answers) {
-    for (id, sent) in awaited(cluster, shard).await {
+    let awaited = awaited(cluster, shard).await;
+    if !cluster.firm(shard).await {
+        return;
+    }
+    for (id, sent) in awaited {
         let call = Call::delivered(&sent).expect("stamped");
         for _ in 0..=rng.below(2) {
             let Ok(reply) = Direct::new(cluster).run_call(SpaceId::DEFAULT, &call).await else {
@@ -610,4 +616,106 @@ fn messages_between_shards_run_once_and_their_replies_are_heard_once() {
             "messages are heard, across: {across}: {heard:?}"
         );
     }
+}
+
+/// How often the disks are synced at least where a power loss may take
+/// messages.
+const PERIOD_MS: u64 = 1_000;
+/// How many times the power goes in a run.
+const POWER_LOSSES: u64 = 4;
+/// How long the power stays at most.
+const POWERED_MS: u64 = 1_500;
+
+/// Brings back every node of `cluster`, which `seed` made, after the power of
+/// all went, and has them go on without what their disks lost.
+async fn restore(cluster: &mut Cluster, seed: u64) {
+    if cluster.settle().await.is_err() {
+        cluster.forfeit().await.unwrap();
+    }
+    cluster
+        .settle()
+        .await
+        .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
+}
+
+/// Has the sending app send its message `number`.
+async fn send(cluster: &Cluster, number: u64) {
+    let name = number.to_string().into_bytes();
+    let call = Call::app(app(SENDER), b"send".to_vec(), Vec::new(), vec![name]);
+    let _told = Direct::new(cluster).run_call(SpaceId::DEFAULT, &call).await;
+}
+
+/// Has the sending app send a message after the other, the next of which is
+/// number `next`, and delivers them until it is stopped.
+async fn keep_sending(cluster: &Cluster, next: &mut u64, rng: &mut Rng) -> Infallible {
+    loop {
+        // One that is cut off may have been sent.
+        let number = *next;
+        *next += 1;
+        send(cluster, number).await;
+        deliver(cluster, ShardId::FIRST, rng, Answers::Lost).await;
+    }
+}
+
+/// Sends messages from one shard's app to another's and delivers them, both
+/// shards syncing their disks only every so often, while the power of every
+/// node goes again and again: how many were heard.
+fn send_messages_through_power_losses(seed: u64) -> u64 {
+    SimRuntime::with_seed(seed).block_on(async {
+        let _given = interpret_with(Language::Wasm, Arc::new(Messaging));
+        let mut rng = Rng::new(seed);
+        let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
+        cluster.settle().await.unwrap();
+        for name in [SENDER, TAKER] {
+            let installed = cluster.install(app(name), b"messaging".to_vec()).await;
+            assert!(
+                matches!(installed, Some(StorageOutcome::Committed(_))),
+                "installed {name}: {installed:?}"
+            );
+        }
+        let theirs = format!("app/{TAKER}/").into_bytes();
+        assert_eq!(cluster.split(&theirs).await, Outcome::Acked, "split");
+        cluster.settle().await.unwrap();
+        let mut sent: u64 = 0;
+        for loss in 0..POWER_LOSSES {
+            let period = Duration::from_millis(1 + rng.below(PERIOD_MS));
+            cluster.set_flush(if loss.is_multiple_of(2) {
+                Flush::Every(period)
+            } else {
+                Flush::Leader(period)
+            });
+            let moment = Duration::from_millis(rng.below(POWERED_MS));
+            let sending = keep_sending(&cluster, &mut sent, &mut rng);
+            let _cut: Result<Infallible, _> = SimRuntime::timeout(moment, sending).await;
+            for id in cluster.ids() {
+                cluster.lose_power(id).unwrap();
+            }
+            restore(&mut cluster, seed).await;
+        }
+        for _ in 0..16 {
+            deliver(&cluster, ShardId::FIRST, &mut rng, Answers::Kept).await;
+        }
+        cluster.settle().await.unwrap();
+        let states = cluster.states().unwrap();
+        let first: &Holdings = states.values().next().expect("a replica");
+        let mut heard = 0;
+        for name in (0..sent).map(|name| name.to_string().into_bytes()) {
+            let taken = counted(first, &in_area(TAKER, b"taken/", &name));
+            let answered = counted(first, &in_area(SENDER, b"heard/", &name));
+            assert!(taken <= 1, "seed {seed}: taken at most once");
+            assert_eq!(answered, taken, "seed {seed}: heard once what was taken");
+            heard += u64::try_from(answered).unwrap();
+        }
+        cluster.shutdown().unwrap();
+        heard
+    })
+}
+
+//= docs/cluster.md#durability
+//# a power loss never leaves a message that ran though nobody sent it
+#[test]
+fn a_power_loss_of_every_node_leaves_no_message_heard_but_not_taken() {
+    let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();
+    let heard = each_seed(&seeds, send_messages_through_power_losses).expect("every seed's run");
+    assert!(heard.iter().sum::<u64>() > 0, "messages are heard");
 }

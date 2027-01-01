@@ -21,11 +21,11 @@ func turn(access host.Access, caller host.Caller, run func() outcome) {
 	host.Here.Begin(access, caller)
 	if run() == failed {
 		host.Here.Undo()
-		// The pages that it wrote are not there.
-		pages.Forget()
 	} else {
 		host.Here.End()
 	}
+	// The pages that it wrote may not be there.
+	pages.Forget()
 }
 
 // Empty leaves nothing in the database.

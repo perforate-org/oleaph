@@ -95,10 +95,7 @@ impl Senders for Space {
             Outcome::Called { .. } | Outcome::Aborted(Abort::Unawaited)
         );
         assert!(taken, "{outcome:?}");
-        let one_less = |unheard: u64| unheard.checked_sub(1);
-        let ordering = (Ordering::Relaxed, Ordering::Relaxed);
-        let unheard = self.unheard.fetch_update(ordering.0, ordering.1, one_less);
-        if unheard.is_ok() {
+        if OneShard::took_one(&self.unheard) {
             Err(Error::Uncertain)
         } else {
             Ok(())
@@ -167,6 +164,20 @@ fn an_app_of_another_space_gets_the_answer_of_a_daemon() {
     fetching.until(|| home.is_empty());
     assert!(office.awaited().is_empty());
     assert_eq!(runner.next(), None, "each came once");
+}
+
+#[test]
+fn a_mail_whose_answer_was_told_is_not_done_again_though_the_power_goes() {
+    let (office, home) = (Office::new(), Cluster::new());
+    office.asks("a", "/one");
+    let mut runner = Runner::new(&home);
+    let fetching = Fetching::start(&home, Space::of(&office), runner.running());
+    fetching.brings(&mut runner);
+    assert_eq!(Office::does(&mut runner, b"1"), asked("/one"));
+    fetching.until(|| office.kept("a").is_some());
+    drop(fetching);
+    home.shard.lose_power();
+    assert_eq!(Runner::new(&home).next(), None, "the end is on the disks");
 }
 
 //= docs/daemons.md#requests-from-a-bft-space

@@ -133,6 +133,8 @@ async fn a_page_is_not_kept_if_nobody_tells_whether_what_it_read_changes() {
         assert_eq!(shop.counts(), (drawn, 0));
     }
     assert_eq!(shop.viewed(), (0, 0, 3), "none was kept");
+    let shown = format!("{pages:?}");
+    assert!(shown.starts_with("Pages { shelf: Shelf("), "{shown}");
 }
 
 #[tokio::test(start_paused = true)]

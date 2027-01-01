@@ -11,6 +11,7 @@ import { begin } from "./build.ts";
 import { Call, Failed } from "./call.ts";
 import type { Card, Said } from "./cards.ts";
 import { limitCards } from "./requests.ts";
+import { checkVersions } from "./versions.ts";
 
 /** A procedure: what it replies to `call`, or a throw that fails it. */
 export type Procedure = (call: Call) => Uint8Array | string;
@@ -78,6 +79,9 @@ export function procedures(table: Record<string, Procedure>, cards: Card[] = [])
         throw failure(error);
       }
     },
-    catalog: () => [...cards, ...known, ...limitCards()].map((card) => card.said()),
+    catalog: () => {
+      checkVersions();
+      return [...cards, ...known, ...limitCards()].map((card) => card.said());
+    },
   };
 }
