@@ -218,6 +218,7 @@ impl Installation {
             Self::Bodies(bodies) => Install::Bodies(bodies),
             Self::Destinations(destinations) => Install::Destinations(destinations),
             Self::Daemons(daemons) => Install::Daemons(daemons),
+            Self::SignIns(apps) => Install::SignIns(apps),
             Self::Searchable(searchable) => Install::Searchable(searchable),
             Self::Recording(recording) => Install::Recording(recording),
             Self::Grants(app, grants) => Install::Grants { app, grants },

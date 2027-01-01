@@ -501,7 +501,12 @@ mod tests {
         let trust = Trust::keys_only();
         let asking = ingress(1, 1, bytes);
         let asked = Asked::of(&asking);
-        let seen = (&kv, None, Credence::new(&trust, None, &asked));
+        let (shard, apps) = (
+            oleaph_shard::ShardState::default().shard().clone(),
+            super::apps::Apps::new(),
+        );
+        let credence = Credence::new(&trust, None, (&shard, &apps), &asked);
+        let seen = (&kv, None, credence);
         let grounds = Grounds::default();
         let proofs = Proofs::new((ShardId::new(1), terms, Deadline::ZERO), &grounds);
         let wanted = Commands::KeyValue.wanted(&asking, &asked);

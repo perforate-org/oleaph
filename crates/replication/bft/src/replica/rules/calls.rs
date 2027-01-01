@@ -225,6 +225,7 @@ pub(super) fn install_within(install: Install) -> Result<Install, Disallowed> {
         | Install::Bodies(_)
         | Install::Destinations(_)
         | Install::Daemons(_)
+        | Install::SignIns(_)
         | Install::Reads { .. }
         | Install::Part(_)
         | Install::Assembly { .. }

@@ -168,6 +168,12 @@ impl SignedRequest {
         }
     }
 
+    /// The keys that speak for its caller.
+    #[must_use]
+    pub const fn chain(&self) -> &Chain {
+        &self.chain
+    }
+
     /// What proves whose it is to one who has the rest: the chain that lets
     /// its session key speak for its caller, and that key's signature.
     #[must_use]

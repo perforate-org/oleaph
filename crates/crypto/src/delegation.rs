@@ -34,6 +34,9 @@ use crate::key::{attests, is_classical};
 use crate::{Algorithm, Principal, Resistance, Signature, SigningKey, VerifyingKey};
 
 pub use passkey::{Assertion, PasskeyRoot};
+pub use word::Word;
+
+mod word;
 
 /// What a delegation's signature covers before its hash.
 const DOMAIN: &[u8] = b"\x1Aic-request-auth-delegation";
@@ -183,6 +186,9 @@ pub enum Root {
     /// A passkey's key, with the assertion its authenticator made over the
     /// first delegation; boxed, as it is larger than the other roots.
     Passkey(Box<PasskeyRoot>),
+    /// An app's word that a key speaks for someone whom it signed in, which
+    /// no one signed: who checks the chain has to have heard it.
+    Word(Box<Word>),
 }
 
 /// A canister's key and the first delegation from it, which the canister
@@ -271,6 +277,8 @@ pub struct Trust {
     callers: Callers,
     #[cfg(feature = "ic")]
     internet_computer: Option<RootKey>,
+    /// The digest of the one [`Word`] whoever made the trust saw given.
+    heard: Option<[u8; 32]>,
 }
 
 /// Which algorithms the keys of a caller's chain may be of.
@@ -298,6 +306,7 @@ impl Trust {
             callers: Callers::PostQuantum,
             #[cfg(feature = "ic")]
             internet_computer: None,
+            heard: None,
         }
     }
 
@@ -318,7 +327,29 @@ impl Trust {
         Self {
             callers: Callers::AnyAlgorithm,
             internet_computer: Some(root),
+            heard: None,
         }
+    }
+
+    /// The same trust, in the word of `digest` too, and in no other: whoever
+    /// asks for it saw that the app gave that word, and takes the app's.
+    #[must_use]
+    #[verifier::external]
+    pub fn hearing(&self, digest: [u8; 32]) -> Self {
+        Self {
+            heard: Some(digest),
+            ..self.clone()
+        }
+    }
+
+    /// Whether the word of `digest` is the one heard. Trusted: that it compares
+    /// the bytes.
+    #[verifier::external_body]
+    fn heard_of(&self, digest: [u8; 32]) -> (heard: bool)
+        ensures
+            heard == (self.heard == Some(digest)),
+    {
+        self.heard == Some(digest)
     }
 
     /// Which algorithms callers' keys may be of.
@@ -387,6 +418,10 @@ pub enum Broken {
     /// out.
     #[error("the passkey did not sign in to the first delegation")]
     Passkey,
+    /// The chain starts at an app's word, which whoever checks it has not
+    /// heard the app give.
+    #[error("the app's word that the chain starts at was not shown here")]
+    Unheard,
 }
 
 impl Chain {
@@ -446,6 +481,7 @@ impl Chain {
             #[cfg(feature = "ic")]
             Root::Canister(root) => Principal::self_authenticating(&root.key.to_der()),
             Root::Passkey(root) => root.principal(),
+            Root::Word(word) => word.principal(),
         }
     }
 
@@ -458,6 +494,7 @@ impl Chain {
             #[cfg(feature = "ic")]
             Root::Canister(root) => root.vouches(now, trust),
             Root::Passkey(root) => root.signed_in(now, trust),
+            Root::Word(word) => word.holds(now, trust),
         }
     }
 
@@ -472,6 +509,7 @@ impl Chain {
                 #[cfg(feature = "ic")]
                 Root::Canister(root) => root.delegation.key,
                 Root::Passkey(root) => root.first().key,
+                Root::Word(word) => word.key(),
             }
         }
     }
@@ -527,6 +565,7 @@ impl Chain {
             #[cfg(feature = "ic")]
             Root::Canister(root) => (root.speaking(now, trust)?, 1),
             Root::Passkey(root) => (root.speaking(now, trust)?, 1),
+            Root::Word(word) => (word.speaking(now, trust)?, 1),
         };
         if self.delegations.len() > Self::MAX_DELEGATIONS - before {
             return Err(Broken::TooLong);
@@ -578,13 +617,15 @@ impl Chain {
             #[cfg(feature = "ic")]
             Root::Canister(root) => &root.delegation.key,
             Root::Passkey(root) => root.last(),
+            Root::Word(word) => word.last(),
         }
     }
 
     /// Appends it: a tag, then the root (`0 | key`, `1 |` a canister's
-    /// key in DER, its delegation and the canister's signature, or `2 |`
-    /// a passkey's key, its delegation and the authenticator's
-    /// assertion), then the
+    /// key in DER, its delegation and the canister's signature, `2 |` a
+    /// passkey's key, its delegation and the authenticator's assertion, or
+    /// `3 |` an app's word: its issuer, its audience, the person's number and
+    /// its delegation), then the
     /// count of the other delegations as a `u32` and each one, its key,
     /// its end as a `u64` and its signature.
     ///
@@ -609,6 +650,10 @@ impl Chain {
             Root::Passkey(root) => {
                 out.write_all(&[ROOT_PASSKEY])?;
                 root.put(out)?;
+            }
+            Root::Word(word) => {
+                out.write_all(&[ROOT_WORD])?;
+                word.encode(out)?;
             }
         }
         let count =
@@ -639,6 +684,7 @@ impl Chain {
                 Root::Canister(CanisterRoot::new(key, delegation, signature))
             }
             ROOT_PASSKEY => Root::Passkey(Box::new(PasskeyRoot::read(reader)?)),
+            ROOT_WORD => Root::Word(Box::new(Word::decode(reader)?)),
             _ => return Err(DecodeError::Tag(tag)),
         };
         let count = usize::try_from(reader.read::<u32>()?).map_err(|_| DecodeError::Invalid)?;
@@ -668,6 +714,9 @@ const ROOT_CANISTER: u8 = 1;
 
 /// The tag of a chain that starts at a passkey's key.
 const ROOT_PASSKEY: u8 = 2;
+
+/// The tag of a chain that starts at an app's word.
+const ROOT_WORD: u8 = 3;
 
 /// Appends `delegation`: its key, then its end as a `u64`.
 fn put_delegation(out: &mut dyn Write, delegation: &Delegation) -> io::Result<()> {

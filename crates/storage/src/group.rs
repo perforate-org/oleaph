@@ -171,6 +171,18 @@ const SET_UP: u8 = b'.';
 /// after the area.
 pub const PLOT: u8 = 0xFF;
 
+/// What the keys of an app's area begin with, after the area, that say which
+/// words it gave on whom a key speaks for: a byte that no text holds, below
+/// that of plots.
+const WORDS: &[u8] = b"\xFEword/";
+
+/// The key, within the area of an app that signs people in, that says whether it
+/// gave the word whose digest is `digest`.
+#[must_use]
+pub fn word(digest: &[u8; 32]) -> Vec<u8> {
+    [WORDS, digest].concat()
+}
+
 /// The bytes of the mark and the slot, before the name.
 const SLOTTED: usize = 3;
 

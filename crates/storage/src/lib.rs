@@ -62,11 +62,12 @@ pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
     Allowance, Backed, BadBodies, BadBucketName, BadConfig, BadCurb, BadDaemonName, BadDaemons,
     BadDestination, BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadPauses,
-    BadReads, BadRecording, BadSearchable, BadShown, BadSizes, BadWriters, Bodies, BucketName,
-    Candidate, Config, Curb, DaemonName, Daemons, Debut, Destination, Destinations, Edition,
-    Editions, Exceeds, Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Lineup, Listed,
-    Manifest, Measure, Packed, Pause, Pauses, Pausing, ReadFuel, Reads, Recording, Revision, Role,
-    Searchable, Shown, Sizes, Start, Steer, Unmade, Unpacked, Writers,
+    BadReads, BadRecording, BadSearchable, BadShown, BadSignIns, BadSizes, BadWriters, Bodies,
+    BucketName, Candidate, Config, Curb, DaemonName, Daemons, Debut, Destination, Destinations,
+    Edition, Editions, Exceeds, Fuel, Given, Grant, Grants, Heap, Install, Lacked, Limits, Lineup,
+    Listed, Manifest, Measure, Packed, Pause, Pauses, Pausing, ReadFuel, Reads, Recording,
+    Revision, Role, Searchable, Shown, SignInApp, SignIns, Sizes, Start, Steer, Unmade, Unpacked,
+    Whereabouts, Writers,
 };
 pub use command::kept::area::Installed;
 pub use command::kept::area::mails::Posting;
