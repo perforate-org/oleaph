@@ -143,6 +143,13 @@ export class Reader {
     return this.#bytes.subarray(start, end);
   }
 
+  /** What `read` reads of this, and the bytes that it lay in: a view of the frame. */
+  spanned<T>(read: () => T): { readonly value: T; readonly bytes: Uint8Array } {
+    const start = this.#at;
+    const value = read();
+    return { value, bytes: this.#bytes.subarray(start, this.#at) };
+  }
+
   /** The bytes that are left: a view of the frame. */
   rest(): Uint8Array {
     const start = this.#at;

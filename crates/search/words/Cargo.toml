@@ -31,7 +31,7 @@ oleaph-crypto.workspace = true
 oleaph-infer.workspace = true
 oleaph-raft.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 
 [lints]
 workspace = true

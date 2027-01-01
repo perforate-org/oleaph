@@ -1314,9 +1314,9 @@ async fn http(
         ),
         (Arc::clone(&views), Arc::clone(statements)),
     )?;
-    let near = oleaph_net::Way::Beside(server.near(settings.id()));
-    let near = nearby(settings.id(), entries(settings, me), near, starts)?;
-    let serving = serving.programs(near, settings.clients());
+    let way = oleaph_net::Way::Beside(server.near(settings.id()));
+    let near = nearby(settings.id(), entries(settings, me), way.clone(), starts)?;
+    let serving = serving.programs((near, way), settings.clients());
     let kept = http.pages().keeping(settings.dir().join(PAGES));
     let web = client::Web::start(doors, client, (serving, kept), broadcasting)?;
     Ok((Some(web), views))

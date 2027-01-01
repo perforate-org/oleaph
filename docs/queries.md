@@ -67,8 +67,10 @@ for await (const { rows } of db.live.gql("MATCH (p:Post) RETURN p.text AS text")
 
 - The signer is that of [`@oleaph/signer`](../crates/access/http/js/README.md), as for apps.
   Without one, the page asks as someone who did not sign in.
-- It works at every origin of a node, those of apps included, for the `cft` spaces that
+- It works at every origin of a node, those of apps included, for the spaces that
   `--http-gql` names. Other pages of the web cannot read the answers.
+- In a `bft` space a page reads and follows, and changes the graph [through an app](apps.md). The
+  node believes what `f + 1` members say alike. The page believes the node, which it came from too.
 - **Grant before you open the space.** Until something is granted, everyone sees the whole graph,
   and changes none of it.
 - The page signs once every two minutes, and not each request. What it signs is good for that host

@@ -313,8 +313,8 @@ jobs:
   driver:
     name: JS and Python clients, and the signer, against a node
     runs-on: ubuntu-latest
-    # It builds three times over, about 30 minutes without a cache.
-    timeout-minutes: 45
+    # It builds four times over, about 40 minutes without a cache.
+    timeout-minutes: 60
     defaults:
       run:
         working-directory: crates/access/napi
@@ -323,7 +323,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the pinned toolchain
-        run: rustup toolchain install
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: dev
@@ -331,16 +333,28 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+      - name: Tell which wasm-bindgen goes with the crate of its name
+        id: bindgen
+        working-directory: .
+        run: |
+          version=$(cargo metadata --locked --format-version 1 | jq -r '.packages[] | select(.name == "wasm-bindgen").version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
+        with:
+          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
       - name: Check the console's web app, and make it for the node to carry
         working-directory: .
         run: crates/host/console/web/build.sh
-      - name: Build the node, and the client's native half
+      - name: Build the node, and the client's native half and its WebAssembly
         run: |
           npm ci --no-audit --no-fund --prefix ../data/js
           npm ci --no-audit --no-fund --prefix ../http/js
           npm ci --no-audit --no-fund
           cargo build -p oleaph-node --locked
           npm run build:debug
+          npm run build:web:debug
+      - name: Lint what there is for WebAssembly alone
+        run: cargo clippy --locked --no-deps --target wasm32-unknown-unknown -p oleaph-web-client -p oleaph-js -p oleaph-driver -- -D warnings
       - run: npm run check
       - run: npm test
       - name: The Python client's types and tests
@@ -835,6 +849,8 @@ jobs:
         run: cargo about generate --fail --locked -c crates/node/about.toml -m crates/node/Cargo.toml about.hbs -o node.txt
       - name: The client for Node
         run: cargo about generate --fail --locked -m crates/access/napi/Cargo.toml about.hbs -o napi.txt
+      - name: The client as WebAssembly
+        run: cargo about generate --fail --locked -c crates/access/client/web/about.toml -m crates/access/client/web/Cargo.toml about.hbs -o web.txt
       - name: The client for Python
         run: cargo about generate --fail --locked -m crates/access/python/Cargo.toml about.hbs -o python.txt
       # Its thread-local storage has to be there when a program starts, so musl

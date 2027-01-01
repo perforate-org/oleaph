@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use oleaph_client::{Client, Shards};
 use oleaph_crypto::Principal;
-use oleaph_doors::Load;
-use oleaph_net::{Wall, Way};
 use oleaph_query::{Known, Queries, Room};
 use oleaph_storage::Delivery;
+
+use crate::ground::{Wall, Way};
 
 /// What a cluster is asked through.
 pub(crate) type Reached = Arc<Client<Way, Wall>>;
@@ -24,8 +24,8 @@ pub(crate) struct Names {
 enum Memory {
     /// The program's own.
     Own,
-    /// That of a node, which others are answered with too.
-    Shared,
+    /// That of a node, which others are answered with too, a room of it each.
+    Shared(fn() -> Room),
 }
 
 impl Names {
@@ -37,11 +37,12 @@ impl Names {
         }
     }
 
-    /// Those that are `known`, for the queries that a node answers for others.
-    pub(crate) fn shared(known: Known) -> Self {
+    /// Those that are `known`, for the queries that a node answers for others,
+    /// each with the memory of one of the `rooms`.
+    pub(crate) fn shared(known: Known, rooms: fn() -> Room) -> Self {
         Self {
             known: Arc::new(known),
-            memory: Memory::Shared,
+            memory: Memory::Shared(rooms),
         }
     }
 
@@ -50,7 +51,7 @@ impl Names {
         let queries = Queries::knowing(shards, Arc::clone(&self.known));
         match self.memory {
             Memory::Own => queries,
-            Memory::Shared => queries.in_room(Room::sharing(Load::from(None))),
+            Memory::Shared(rooms) => queries.in_room(rooms()),
         }
     }
 }

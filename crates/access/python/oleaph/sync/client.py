@@ -14,7 +14,7 @@ from oleaph._delete import DELETE, Delete
 from oleaph._frame import LONG, Reader, sized
 from oleaph._trace import told
 from oleaph._window import encode_window, entries, read_value
-from oleaph.batch import Batch, replacement
+from oleaph.batch import Batch, Expiring, expiring, replacement
 from oleaph.errors import ConflictError
 from oleaph.maps import Map, RangeOptions
 
@@ -143,6 +143,22 @@ class Space(SpaceView):
         """The value ``key`` of ``map`` holds, or ``None`` if it holds none."""
         with self._told.call("get", map):
             return read_value(map, self._inner.get(map.key(key)))
+
+    def get_with_expiry[K, V](self, map: Map[K, V], key: K) -> Expiring[V] | None:
+        """The value ``key`` of ``map`` holds, and how much longer it is there.
+
+        ::
+
+            session = db.get_with_expiry(sessions, id)
+            if session and session.expires_in and session.expires_in < FIVE_MINUTES:
+                db.put(sessions, id, session.value, expires_in=HALF_AN_HOUR)
+
+        It is ``None`` if the key holds nothing, and ``expires_in`` is ``None``
+        for a value that lasts. One round trip, as :meth:`get`.
+        """
+        with self._told.call("get_with_expiry", map):
+            held = self._inner.get_expiring(map.key(key))
+        return None if held is None else expiring(map, held)
 
     def get_many[K, V](self, map: Map[K, V], keys: Sequence[K]) -> list[V | None]:
         """The values ``keys`` of ``map`` hold, in their order.

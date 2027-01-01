@@ -18,12 +18,14 @@ oleaph-client = { workspace = true, features = ["bft"] }
 oleaph-consensus.workspace = true
 oleaph-crypto.workspace = true
 oleaph-meta = { workspace = true, features = ["bft"] }
-oleaph-net = { workspace = true, features = ["bft"] }
 oleaph-shard.workspace = true
 oleaph-wal.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
 zeroize.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+oleaph-net = { workspace = true, features = ["bft"] }
+tokio = { workspace = true, features = ["net", "rt", "time"] }
 
 [dev-dependencies]
 oleaph-raft.workspace = true

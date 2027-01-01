@@ -8,12 +8,13 @@ use oleaph_query::Statement;
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
-use crate::asker::Asking;
 use crate::failure::{Code, Failure};
 use crate::frame::Answer;
+use crate::ground;
+use crate::ground::stop::Stop;
 use crate::link::Joined;
+use crate::link::asker::Asking;
 use crate::space::Space;
-use crate::stop::Stop;
 
 /// How many pages, each of a mebibyte or so, are read before they are asked
 /// for. The shards remember the moment that they are of for a while only, so
@@ -89,7 +90,7 @@ impl Rows {
         let joined = self.space.joined()?;
         let (pages, coming) = mpsc::channel(AHEAD);
         let (rows, told) = (self.clone(), pages.clone());
-        let _reading = tokio::spawn(async move {
+        ground::apart(async move {
             let read = tokio::select! {
                 biased;
                 () = pages.closed() => return,

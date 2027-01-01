@@ -437,6 +437,7 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::AsOf(_)
         | Call::Get { .. }
         | Call::Latest(..)
+        | Call::Stored(_)
         | Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)

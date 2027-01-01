@@ -17,7 +17,7 @@ from ._delete import DELETE, Delete
 from ._frame import LONG, Reader, sized
 from ._trace import told
 from ._window import encode_window, entries, read_value
-from .batch import Batch, replacement
+from .batch import Batch, Expiring, expiring, replacement
 from .cached import CachedSpace
 from .errors import ConflictError
 from .graph import SpaceView
@@ -142,6 +142,22 @@ class Space(SpaceView):
         """The value ``key`` of ``map`` holds, or ``None`` if it holds none."""
         with self._told.call("get", map):
             return read_value(map, await self._inner.get(map.key(key)))
+
+    async def get_with_expiry[K, V](self, map: Map[K, V], key: K) -> Expiring[V] | None:
+        """The value ``key`` of ``map`` holds, and how much longer it is there.
+
+        ::
+
+            session = await db.get_with_expiry(sessions, id)
+            if session and session.expires_in and session.expires_in < FIVE_MINUTES:
+                await db.put(sessions, id, session.value, expires_in=HALF_AN_HOUR)
+
+        It is ``None`` if the key holds nothing, and ``expires_in`` is ``None``
+        for a value that lasts. One round trip, as :meth:`get`.
+        """
+        with self._told.call("get_with_expiry", map):
+            held = await self._inner.get_expiring(map.key(key))
+        return None if held is None else expiring(map, held)
 
     async def get_many[K, V](self, map: Map[K, V], keys: Sequence[K]) -> list[V | None]:
         """The values ``keys`` of ``map`` hold, in their order.
