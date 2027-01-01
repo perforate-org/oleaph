@@ -27,6 +27,9 @@ source = "docs/browser.md"
 source = "docs/cluster.md"
 
 [[specification]]
+source = "docs/changes.md"
+
+[[specification]]
 source = "docs/copies.md"
 
 [[specification]]
@@ -81,6 +84,11 @@ type = "test"
 
 [[source]]
 pattern = "lean/Dag/*.lean"
+type = "test"
+comment-style = { meta = "--=", content = "--#" }
+
+[[source]]
+pattern = "lean/Raft/*.lean"
 type = "test"
 comment-style = { meta = "--=", content = "--#" }
 

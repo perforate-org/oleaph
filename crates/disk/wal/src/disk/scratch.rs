@@ -4,8 +4,8 @@ use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::apart::Apart;
 use crate::at::At as _;
+use crate::disk::apart::Apart;
 
 /// A file that is only added to, and is gone once dropped or after a crash:
 /// nothing in it is ever durable. It has no name, but on Windows, which takes
@@ -59,7 +59,7 @@ impl Scratch {
 #[cfg(test)]
 mod tests {
     use super::Scratch;
-    use crate::apart::is_soon;
+    use crate::disk::apart::is_soon;
 
     #[test]
     fn it_gives_back_what_was_added() {

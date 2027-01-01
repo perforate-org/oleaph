@@ -11,6 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+oleaph-feed.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 oleaph-watches.workspace = true

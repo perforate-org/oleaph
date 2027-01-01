@@ -124,7 +124,7 @@ The Oleaph platform is Oleaph DB and the services on it, which keep their state 
   [sharing a shard](docs/shared-shards.md)
 - **Understand it**: [architecture, guarantees and how they are checked](docs/architecture.md) ·
   [specifications](specs/README.md) · [proofs](verus/README.md) ·
-  [proof of the consensus](lean/README.md) · [tests from outside](outside/README.md)
+  [proofs of the consensus](lean/README.md) · [tests from outside](outside/README.md)
 
 All pages are listed in [`docs`](docs/README.md).
 

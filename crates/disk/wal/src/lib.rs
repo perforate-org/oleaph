@@ -62,7 +62,6 @@
 //! signed segment checks against either key, so a log may change its
 //! signer as often as its protection.
 
-mod apart;
 mod at;
 mod bytes;
 mod checksum;
@@ -74,13 +73,14 @@ pub mod loss;
 mod lsn;
 mod seal;
 
-pub use apart::{Apart, drop_apart};
 pub use at::At;
+pub use disk::apart::{Apart, drop_apart};
 pub use disk::sync_dir;
 pub use error::{Corruption, Error, InvalidFrame, Result};
 pub use frame::{MAX_PAYLOAD_LEN, Payload};
 pub use log::{
-    Damage, OnDamage, Options, RecoveryReport, Start, TailDamage, Tidy, TruncatedTail, Wal,
+    Damage, Flusher, OnDamage, Options, Records, RecoveryReport, Start, TailDamage, Tidy,
+    TruncatedTail, View, Wal,
 };
 pub use lsn::{Lsn, LsnFiles, LsnRange};
 pub use seal::{

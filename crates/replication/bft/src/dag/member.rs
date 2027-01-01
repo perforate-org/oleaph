@@ -38,6 +38,7 @@ use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Trust;
+use oleaph_feed::Recorder;
 use oleaph_hands::Patience;
 use oleaph_shard::Shard;
 use oleaph_storage::Deadline;
@@ -95,6 +96,9 @@ const BLOCKS: &str = "blocks";
 
 /// Where it keeps the states of its ledger.
 const STATES: &str = "states";
+
+/// Where in its directory it keeps what each version changed.
+const CHANGES: &str = "changes";
 
 /// Where it keeps how the epochs it sat in began.
 const ERAS: &str = "eras";
@@ -465,7 +469,7 @@ impl Member {
         let archive = Archive::new(depot, shown);
         let lending = Lending::new(archive.offered().cloned());
         let runner = Runner::new(ledger, archive, consents, config.clone());
-        let holding = Holding::new(runner);
+        let holding = Holding::new(runner, Recorder::at(dir.join(CHANGES)));
         let at_once = (Applying::AtOnce, config.node());
         let applier = Applier::new(at_once, holding.clone(), Arc::new(Nobody));
         let mut member = Self {
