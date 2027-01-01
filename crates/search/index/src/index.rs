@@ -32,6 +32,7 @@ use folder::Folder;
 use part::{Cut, Part};
 use snapshot::fits::fits;
 pub use snapshot::fits::{Among, Counting};
+use snapshot::near::near;
 use snapshot::{Scope, Snapshot};
 
 /// The most documents [`Index::settle`] takes in before searches see them.
@@ -284,7 +285,7 @@ impl Index {
         let filed = held(&self.tidying);
         let snapshot = self.snapshot();
         let keys = match (&self.encoder, &*filed) {
-            (Encoder::Lexical, _) | (_, Filed::Removed) => BTreeSet::new(),
+            (Encoder::Lexical | Encoder::Given(_), _) | (_, Filed::Removed) => BTreeSet::new(),
             (Encoder::Embedded(_), Filed::Saved(_)) => snapshot.unembedded(EMBEDDED_AT_ONCE)?,
         };
         if keys.is_empty() {
@@ -433,6 +434,26 @@ impl Index {
         fits(&self.snapshot(), words, among, counted)
     }
 
+    /// The `most` documents nearest `vector`, the nearest first, each by the
+    /// nearest of its passages and with the dot product of the two: their cosine,
+    /// where both are as long as 1, as what a model makes is. A passage that is
+    /// not [embedded](Index::embed) yet is none.
+    ///
+    /// It is as if there were no documents but those `counted`.
+    ///
+    /// # Errors
+    ///
+    /// A part of the index reads back damaged, or `vector` has another length
+    /// than those of the index.
+    pub fn near(
+        &self,
+        vector: &[f32],
+        most: usize,
+        counted: Counting<'_>,
+    ) -> Result<Vec<(Vec<u8>, f64)>, IndexError> {
+        near(&self.snapshot(), vector, most, counted)
+    }
+
     /// The `k` passages that best match `query`, as [`Index::search`] ranks
     /// them, among those of the documents whose keys lie in `span`, as if the
     /// index held no others: whatever they are, they change neither what is
@@ -478,7 +499,14 @@ impl Index {
             let Some(value) = value else {
                 continue;
             };
-            if let Some(contents) = value.contents() {
+            let Some(contents) = value.contents() else {
+                continue;
+            };
+            if let Some(row) = contents.row().map(<[u8]>::to_vec) {
+                if self.encoder.takes(&row) {
+                    cut.place(key, &(value.hash(), contents.into_facts()), &row);
+                }
+            } else {
                 let texts = (contents.title().to_owned(), passages(contents.text()));
                 cut.add(key, &(value.hash(), contents.into_facts()), texts);
             }

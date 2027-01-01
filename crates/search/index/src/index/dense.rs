@@ -12,6 +12,10 @@ use oleaph_infer::{EmbedError, Embedder, Embedding, LateVectors, Query};
 pub enum Encoder {
     /// Not at all: the index searches words alone.
     Lexical,
+    /// Not by itself: each document comes with its vector, of so many numbers
+    /// ([`Document::placed`](crate::Document::placed)). One of another length
+    /// is left out.
+    Given(u16),
     /// With this model: the index also searches by embedding and, when the
     /// model has a late-interaction head, reranks by it.
     Embedded(Arc<Embedder>),
@@ -72,8 +76,19 @@ impl Encoder {
     pub(super) fn made(&self) -> Vec<u8> {
         match self {
             Self::Lexical => Vec::new(),
+            Self::Given(length) => [&b"given"[..], &length.to_le_bytes()].concat(),
             Self::Embedded(embedder) => embedder.digest().to_bytes().to_vec(),
         }
+    }
+
+    /// Whether the vector `row`, as little-endian `f32`s, may come with a
+    /// document.
+    pub(super) fn takes(&self, row: &[u8]) -> bool {
+        let length = usize::from(match self {
+            Self::Given(length) => *length,
+            Self::Lexical | Self::Embedded(_) => 0,
+        });
+        length != 0 && Some(row.len()) == length.checked_mul(size_of::<f32>())
     }
 
     /// The embedding of each of `texts`, in order; `None` each when the
@@ -103,7 +118,7 @@ impl Encoder {
     /// The query as the index searches with it, when the index embeds.
     pub(super) fn query(&self, text: &str) -> Result<Option<Probe>, EmbedError> {
         match self {
-            Self::Lexical => Ok(None),
+            Self::Lexical | Self::Given(_) => Ok(None),
             Self::Embedded(embedder) if embedder.reranks() => {
                 Ok(Some(Probe::Late(embedder.query(text)?)))
             }
