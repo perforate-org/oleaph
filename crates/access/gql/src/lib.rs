@@ -99,6 +99,8 @@ pub use plan::column::ResultColumn;
 pub use plan::given::{INTERVALS, NOW, USER, ZONE, time};
 pub use plan::lower::Refused;
 pub use query::aftermath::Aftermath;
+pub use query::answer::Outcome;
+pub use query::answer::pages::Pages;
 pub use query::answer::{Answer, Answered, Unplaced};
 pub use query::cause::Cause;
 pub use query::edit::{Draft, Edit, Edited, Staying, Written};

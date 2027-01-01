@@ -280,6 +280,83 @@ result = await db.for_user(owner).gql("MATCH (p:Post) RETURN p.title AS title")
 [Permissions](https://github.com/perforate-org/oleaph/blob/main/docs/queries.md#permissions)
 says what can be granted.
 
+## Answers of any length
+
+`gql` and `sql` answer with all rows at once, up to about a million of them.
+`db.stream` gives them to a loop as they come, however many there are:
+
+```python
+async for row in db.stream.gql("MATCH (o:Order) RETURN o.id AS id, o.item AS item"):
+    writer.writerow([row["id"], row["item"]])
+```
+
+- It has `gql` and `sql`, for queries that change nothing, and
+  `db.for_user(...).stream` has them too.
+- `.into(Order)` gives them as a dataclass, as it does those of a `QueryResult`.
+- All rows are of the moment at which the loop began, whatever others change
+  meanwhile.
+- `break` ends it, and so does cancelling its task.
+- Rows are read ahead, about 16 MiB of them. Shards remember a moment for a while
+  only, so a loop that takes much longer than that raises an
+  `errors.SnapshotExpiredError` if the space changes a lot. Then write the rows
+  down first, and work on them after.
+- What a query has to gather before its first row, for `ORDER BY`, `DISTINCT` or
+  a sum, still has to fit into the [memory of one query](https://github.com/perforate-org/oleaph/blob/main/docs/protection.md).
+
+## Copies of what is read often
+
+`db.cached` reads maps as `db` does, and keeps a copy of what it read in the
+program. The next read of the same key takes microseconds, and asks no node:
+
+```python
+settings = await db.cached.get(tenants, tenant_id)
+```
+
+- A copy goes as soon as the shard tells that somebody wrote the key, wherever
+  they did. Word of that takes about as long as an answer does, so a read in that
+  moment may still get the value before. While a shard cannot be reached, its
+  copies are good for 20 seconds.
+- What your program wrote through the same `cluster`, it reads at once.
+- `db.get`, `update` and `transact` never use a copy. Use those where you write by
+  what you read.
+- The copies of a cluster take up to 16 MiB, or the `cache_bytes` that `connect` is
+  given. Past that, those go that are used the least for their size.
+
+It has `get` and `get_many`. Read what changes about as often as it is read with
+`db.get`: a copy that is never used only costs.
+
+## Answers that keep up
+
+`db.live` asks the same as the methods of `db`, and gives the answer again
+whenever it changes:
+
+```python
+query = "MATCH (o:Order {open: true}) RETURN o.item AS item"
+async for result in db.live.gql(query):
+    show(result.rows)  # first as it is now, then each time it is another
+```
+
+- It has `get`, `get_many`, `range`, `gql` and `sql`, and `db.for_user(...).live`
+  has the queries.
+- No change is missed, wherever it is made: the shards tell of it, and nothing
+  is asked again and again. A loop that takes longer than the changes do goes on
+  with the newest answer.
+- `break` ends it, and so does cancelling its task or `asyncio.timeout`. While no
+  node can be reached it waits; a question that has no answer raises.
+
+`live.all` follows several questions as one. Their answers are always of the same
+moment, so they fit together:
+
+```python
+room = db.live.get(rooms, id)
+said = db.live.range(messages, prefix=(id,), reverse=True, limit=50)
+async for name, last in db.live.all(room, said):
+    draw(name, last)
+```
+
+For web pages there is
+[`@oleaph/live`](https://github.com/perforate-org/oleaph/blob/main/docs/live.md).
+
 ## What it tells OpenTelemetry
 
 With `pip install 'oleaph[opentelemetry]'`, or `opentelemetry-api` 1.30 or later
@@ -291,7 +368,8 @@ its own; until it sets an SDK up, nothing is recorded.
 A call that is tried again is one span. So is each run of the function that
 `transact` or `update` takes, with what it reads and its commit inside. A query's
 text has a `?` for each value that is written in it, and neither keys, values,
-parameters nor the messages of errors are told.
+parameters nor the messages of errors are told. What `live` follows is no call,
+and has no span.
 
 [semconv]: https://opentelemetry.io/docs/specs/semconv/db/database-spans/
 

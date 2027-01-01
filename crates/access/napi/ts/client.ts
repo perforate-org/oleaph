@@ -10,9 +10,11 @@ import { Writer } from "@oleaph/data/wire";
 import * as native from "../native/binding.cjs";
 import { isConflict, Outrun, retried } from "./again.ts";
 import { Batch, type PutOptions, type SumLimits } from "./batch.ts";
+import { CachedSpace } from "./cached.ts";
 import { Calls } from "./calls.ts";
 import { answered, returned } from "./error.ts";
 import { SpaceView } from "./graph.ts";
+import { LiveSpace } from "./live.ts";
 import { type CallOptions, unlessAborted } from "./options.ts";
 import { transact, type Transaction } from "./transaction.ts";
 import { type Call, Traced } from "./trace.ts";
@@ -47,6 +49,11 @@ export type ConnectOptions = KeyOptions & CallOptions & {
    * be left out, for those spaces.
    */
   charters?: readonly string[];
+  /**
+   * How many bytes the copies may take that {@link Space.cached} keeps: 16 MiB
+   * without it. About 1 KiB of that goes with each copy, however small it is.
+   */
+  cacheBytes?: number;
 };
 
 /** What {@link generateKey} returns. */
@@ -100,10 +107,14 @@ export function principalOf(id: string): string {
  * in `options` that is `OLEAPH_KEY`.
  */
 export async function connect(url?: string, options: ConnectOptions = {}): Promise<Cluster> {
-  const { charters = [], signal, ...holding } = options;
+  const { charters = [], cacheBytes, signal, ...holding } = options;
   const calls = new Calls();
+  const joining = {
+    charters: [...charters],
+    ...(cacheBytes === undefined ? {} : { cache: cacheBytes }),
+  };
   const joined = await unlessAborted(
-    () => answered(native.connect(url, holding, [...charters], calls.take)),
+    () => answered(native.connect(url, holding, joining, calls.take)),
     { signal },
     (late) => late.close(),
   );
@@ -183,6 +194,35 @@ export class Space extends SpaceView {
   forUser(user: string | null): SpaceView {
     const graph = returned(() => this.#native.graph().forUser(user));
     return new SpaceView(graph, this.#calls);
+  }
+
+  /**
+   * Reads and queries whose answers are told again whenever they change:
+   *
+   * ```ts
+   * for await (const user of db.live.get(users, "alice")) {
+   *   show(user);
+   * }
+   * ```
+   *
+   * See {@link Live}.
+   */
+  override get live(): LiveSpace {
+    return new LiveSpace(this.#calls.calls, this.#native);
+  }
+
+  /**
+   * Reads that are answered from copies in the program, for what is read often
+   * and seldom written:
+   *
+   * ```ts
+   * const settings = await db.cached.get(tenants, tenantId); // the next takes microseconds
+   * ```
+   *
+   * See {@link CachedSpace}.
+   */
+  get cached(): CachedSpace {
+    return new CachedSpace(this.#calls, this.#native);
   }
 
   /** The value `key` of `map` holds, or `undefined` if it holds none. */

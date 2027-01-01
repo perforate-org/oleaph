@@ -53,6 +53,7 @@ export type {
   ValueType,
 } from "@oleaph/data";
 export { Batch, type PutOptions, type SumLimits } from "./batch.ts";
+export { type CachedSpace } from "./cached.ts";
 export {
   Cluster,
   connect,
@@ -69,5 +70,7 @@ export {
 } from "./client.ts";
 export { OleaphError, type ErrorCode } from "./error.ts";
 export { Graph, type GraphChanges, type GraphReads, Snapshot, type SpaceView, SubGraph } from "./graph.ts";
+export { type Live, type LiveSpace, type LiveView } from "./live.ts";
+export { type RowStream, type StreamView } from "./stream.ts";
 export { type CallOptions } from "./options.ts";
 export { type Transaction } from "./transaction.ts";
