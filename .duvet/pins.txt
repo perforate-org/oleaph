@@ -117,9 +117,9 @@ f830d30eaa549895 crates/access/gql/tests/queries/declared.rs what_was_there_is_m
 e9bec32059c1afa5 crates/access/gql/tests/queries/declared/comments.rs views_and_types_are_told_to_whoever_sees_what_they_are_of
 5f5812d98f59e381 crates/access/gql/tests/queries/declared/conditions.rs a_condition_binds_what_is_written_and_later_all
 ef6b84cb640f5b19 crates/access/gql/tests/queries/declared/conditions.rs a_row_for_which_a_condition_is_false_does_not_come_to_be
-1fbfb2d0ba7e1b66 crates/access/gql/tests/queries/declared/enums.rs a_label_may_be_another
+889ee78392dfe680 crates/access/gql/tests/queries/declared/enums.rs a_label_may_be_another
 d17374a4d665d740 crates/access/gql/tests/queries/declared/enums.rs a_label_stays_that_a_condition_or_a_view_says
-6b7309fbfe679e18 crates/access/gql/tests/queries/declared/enums.rs a_type_is_made_anew_with_fewer_labels
+aff57a7b57b69ea0 crates/access/gql/tests/queries/declared/enums.rs a_type_is_made_anew_with_fewer_labels
 3b860d4c99d8eba5 crates/access/gql/tests/queries/declared/enums.rs a_type_keeps_the_name_that_a_condition_says
 cf30478658168a09 crates/access/gql/tests/queries/declared/enums.rs a_type_stays_as_long_as_what_is_of_it
 1a356c7b161c5ea1 crates/access/gql/tests/queries/declared/enums.rs a_type_that_only_an_expression_names_stays_too
@@ -534,7 +534,7 @@ d41dedbad7765807 crates/node/tests/console/doors/jobs.rs a_linked_repository_dep
 a6b7aac6a2a9e57e crates/node/tests/console/doors/redis.rs a_redis_client_hears_once_that_what_it_read_changed
 c84aa051728a0dfe crates/node/tests/console/doors/redis.rs a_redis_client_selects_a_space_by_its_number
 2b563ed79e30be4c crates/node/tests/console/gql.rs a_node_finds_the_nearest_of_what_a_graph_has
-d1218ce0f2eb7583 crates/node/tests/console/gql.rs the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors
+26132b7b1f2b648b crates/node/tests/console/gql.rs the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors
 9beab1b4595fc01a crates/node/tests/console/lasting.rs a_bft_space_comes_back_from_copies_of_its_archive
 885366ba6818d1cc crates/node/tests/console/lasting.rs a_cluster_comes_back_from_copies_of_its_archive
 68d56877b6c11a11 crates/node/tests/console/ledger.rs a_ledger_whose_files_are_damaged_keeps_no_other_from_anything
@@ -767,9 +767,10 @@ e873df77e4f0bf3a crates/search/follow/tests/postgres.rs rows_are_copied_and_chan
 dca11c3dabea94ca crates/search/follow/tests/postgres.rs whichever_side_stops_the_documents_end_as_the_rows
 14790143bf8feb9e crates/search/index/tests/filter.rs a_filter_finds_what_a_look_at_each_document_finds
 6f54c1f1097990a6 crates/search/index/tests/filter.rs a_filter_is_true_false_or_unknown_as_in_sql
+373532cf11c09216 crates/search/index/tests/fits.rs a_phrase_is_told_of_as_its_texts_are
 308f2310ccd594fc crates/search/index/tests/index.rs a_document_is_found_by_its_words_until_it_changes
 649d60b9ecd41016 crates/search/index/tests/index.rs embeddings_find_passages_that_share_no_word_with_the_query
-eec150368922b203 crates/search/words/tests/words.rs a_text_is_found_as_soon_as_it_is_written_and_until_it_is_gone
+91f8089d93c0bbf1 crates/search/words/tests/words.rs a_text_is_found_as_soon_as_it_is_written_and_until_it_is_gone
 630f5a8f8444d1f9 crates/shard/watches/src/shelf/tests.rs a_result_is_made_of_what_was_read_for_it
 8eb963ab386737c8 crates/shard/watches/src/watches/tests.rs a_change_is_told_once_until_it_is_heard
 cb0427e663b8293f crates/storage/src/command/install/config.rs one_that_is_too_long_is_refused_and_does_not_decode

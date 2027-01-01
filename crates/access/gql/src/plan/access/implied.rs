@@ -61,16 +61,16 @@ fn told(expr: &Expr) -> Option<Told<'_>> {
         // It says so itself.
         return Some(equal(expr, TRUE));
     };
-    match (function, args.as_slice()) {
+    match (function.in_gql(), args.as_slice()) {
         (Function::Not, [of]) => Some(equal(of, FALSE)),
         (Function::Compare(op), [of, Expr::Constant(value)]) => Some(Told {
             of,
-            op: *op,
+            op,
             with: vec![value],
         }),
         (Function::Compare(op), [Expr::Constant(value), of]) => Some(Told {
             of,
-            op: turned(*op),
+            op: turned(op),
             with: vec![value],
         }),
         (Function::In, [of, list @ ..]) => {

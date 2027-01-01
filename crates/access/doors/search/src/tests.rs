@@ -339,6 +339,12 @@ async fn what_is_found_is_shown_with_its_words_marked() {
     );
     let body = "…of <mark>linen</mark>. Cool.…";
     assert_eq!(hit["snippet"], json!({"name": name, "body": body}));
+    let phrase = json!({"q": "\"of linen\"", "highlight": ["body"]}).to_string();
+    let (_, phrased) = served.ask(search, &phrase).await;
+    let marked = phrased["hits"][0]["highlight"]["body"].as_str().unwrap();
+    assert!(marked.contains(" <mark>of linen</mark>. "), "{marked}");
+    let (_, none) = served.ask(search, r#"{"q": "\"linen woven\""}"#).await;
+    assert_eq!(none, json!({"hits": [], "total": 0}));
     let (_, answer) = served.ask(search, r#"{"q": "linen"}"#).await;
     let plain = answer["hits"][0].as_object().unwrap();
     assert!(!plain.contains_key("highlight") && !plain.contains_key("snippet"));

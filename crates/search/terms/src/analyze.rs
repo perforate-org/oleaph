@@ -1,19 +1,19 @@
 //! The words of a text or a query, as the lexical index holds them.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use concorde_segment::Analyzer;
 use rust_stemmers::{Algorithm, Stemmer};
 use unicode_normalization::char::{canonical_combining_class, decompose_compatible};
 use unicode_normalization::{IsNormalized, UnicodeNormalization as _, is_nfkc_quick};
 
-/// The analyzer the lexical index records in its segments: Unicode words by
-/// their stems, with Chinese, Japanese and Korean runs as overlapping
-/// character pairs, hiragana as katakana. A change to [`units`] or
-/// [`Unit::stem`] gives it a new version, so segments analyzed the old way
-/// are not searched the new way.
-pub(crate) const ANALYZER: Analyzer = Analyzer::new(1, 3);
+/// Which way of reading texts this is.
+///
+/// Unicode words by their stems, with Chinese, Japanese and Korean runs as
+/// overlapping character pairs, hiragana as katakana. A change to [`units`] or [`Unit::stem`] gives it a new number,
+/// so what was indexed the old way is not searched the new way.
+pub const READING: u32 = 3;
 
 /// English's stemmer, for words in any language: it takes off the endings
 /// that others write alike, plurals above all. On MIRACL it gains nDCG@10 in
@@ -23,7 +23,8 @@ static STEMMER: LazyLock<Stemmer> = LazyLock::new(|| Stemmer::create(Algorithm::
 
 /// A piece of a text that the index holds as a term.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Unit {
+#[expect(clippy::exhaustive_enums, reason = "each is indexed in its own way")]
+pub enum Unit {
     /// A run of letters and digits, without the accents of Latin letters.
     Word(String),
     /// Two CJK characters that follow one another.
@@ -34,7 +35,8 @@ pub(crate) enum Unit {
 
 impl Unit {
     /// The term it is indexed as.
-    pub(crate) fn stem(&self) -> String {
+    #[must_use]
+    pub fn stem(&self) -> String {
         match self {
             Self::Word(word) => stem(word),
             Self::Pair(term) | Self::Lone(term) => term.clone(),
@@ -42,7 +44,8 @@ impl Unit {
     }
 
     /// The word as the text has it, if it is one.
-    pub(crate) fn surface(&self) -> Option<&str> {
+    #[must_use]
+    pub fn surface(&self) -> Option<&str> {
         match self {
             Self::Word(word) => Some(word),
             Self::Pair(_) | Self::Lone(_) => None,
@@ -51,28 +54,63 @@ impl Unit {
 }
 
 /// The term the word `word` of a [`Unit::Word`] is indexed as.
-pub(crate) fn stem(word: &str) -> String {
+#[must_use]
+pub fn stem(word: &str) -> String {
     STEMMER.stem(word).into_owned()
 }
 
-/// The units of `text`: NFKC-normalized and lowercased, letters and digits
-/// in runs, and each run of CJK characters as its overlapping pairs (a
-/// lone CJK character as itself). Everything else separates them. Hiragana
+/// The units of `text`.
+///
+/// It is NFKC-normalized and lowercased. Letters and digits are in runs, and
+/// each run of CJK characters is its overlapping pairs (a lone CJK character
+/// itself). Everything else separates them. Hiragana
 /// is read as katakana, as many words are written in either: on 50,000
 /// Japanese products of ESCI this takes nDCG@10 from 0.567 to 0.571, and
 /// from 0.506 to 0.520 with a typo; on 50,000 Japanese articles of MIRACL,
 /// from 0.646 to 0.653.
-pub(crate) fn units(text: &str) -> Vec<Unit> {
+#[must_use]
+pub fn units(text: &str) -> Vec<Unit> {
+    let units = runs(text).into_iter().flat_map(Run::into_units);
+    units.map(|(unit, ())| unit).collect()
+}
+
+/// The [runs](Run) of `text`, each of which makes some of its [`units`].
+pub(crate) fn runs(text: &str) -> Vec<Run<()>> {
     let chars = text.nfkc().flat_map(char::to_lowercase);
     split(chars.map(|c| (c, ())))
-        .into_iter()
-        .map(|(unit, ())| unit)
-        .collect()
 }
 
 /// The [`units`] of `text`, each with where in it it stands.
 pub(crate) fn placed_units(text: &str) -> Vec<(Unit, Bytes)> {
+    let runs = placed_runs(text).into_iter();
+    runs.flat_map(Run::into_units).collect()
+}
+
+/// The [`runs`] of `text`, each with where in it it stands.
+pub(crate) fn placed_runs(text: &str) -> Vec<Run<Bytes>> {
     split(characters(text))
+}
+
+/// What [`placed_runs`] gives for `text`, which is all ASCII: words alone, which
+/// are read as they are but for their capitals.
+pub(crate) fn ascii_words(text: &str) -> impl Iterator<Item = (Cow<'_, str>, Bytes)> {
+    let mut from = 0_usize;
+    let pieces = text.split_inclusive(|c: char| !c.is_ascii_alphanumeric());
+    pieces.filter_map(move |piece| {
+        let start = from;
+        from = from.saturating_add(piece.len());
+        let word = piece.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+        let place = Bytes {
+            from: start,
+            to: start.saturating_add(word.len()),
+        };
+        let read = if word.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            Cow::Owned(word.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(word)
+        };
+        (!word.is_empty()).then_some((read, place))
+    })
 }
 
 /// The characters `text` is read as, [normalized and lowercased](units), each
@@ -108,7 +146,7 @@ fn is_apart(c: char) -> bool {
 }
 
 /// Where in a text a piece of it stands.
-trait Place: Copy {
+pub(crate) trait Place: Copy {
     /// From where this starts to where `last` ends.
     fn through(self, last: Self) -> Self;
 }
@@ -140,39 +178,76 @@ impl Place for Bytes {
     }
 }
 
-/// The units that `chars` make, each with where it stands.
-fn split<P: Place>(chars: impl Iterator<Item = (char, P)>) -> Vec<(Unit, P)> {
-    let mut units = Vec::new();
+/// Characters that follow one another with nothing between, which are read
+/// together, each with where it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Run<P> {
+    /// A word, as [`Unit::Word`] has it.
+    Word(String, P),
+    /// CJK characters, hiragana as katakana.
+    Cjk(Vec<(char, P)>),
+}
+
+impl<P: Place> Run<P> {
+    /// The units that it makes, each with where it stands.
+    pub(crate) fn into_units(self) -> Vec<(Unit, P)> {
+        match self {
+            Self::Word(word, place) => vec![(Unit::Word(word), place)],
+            Self::Cjk(run) => match run.as_slice() {
+                &[(one, place)] => vec![(Unit::Lone(one.to_string()), place)],
+                run => run.windows(2).filter_map(pair).collect(),
+            },
+        }
+    }
+}
+
+/// The unit that two characters of a run make.
+fn pair<P: Place>(two: &[(char, P)]) -> Option<(Unit, P)> {
+    let &[(a, start), (b, end)] = two else {
+        return None;
+    };
+    Some((Unit::Pair([a, b].iter().collect()), start.through(end)))
+}
+
+/// The runs that `chars` make.
+fn split<P: Place>(chars: impl Iterator<Item = (char, P)>) -> Vec<Run<P>> {
+    let mut runs = Vec::new();
     let mut word = None;
     let mut cjk = Vec::new();
     for (c, at) in chars {
         if is_cjk(c) {
-            take_word(&mut word, &mut units);
+            take_word(&mut word, &mut runs);
             cjk.push((katakana(c), at));
         } else {
-            take_pairs(&mut cjk, &mut units);
+            take_cjk(&mut cjk, &mut runs);
             if c.is_alphanumeric() {
                 let (word, place) = word.get_or_insert_with(|| (String::new(), at));
                 word.push(c);
                 *place = place.through(at);
             } else {
-                take_word(&mut word, &mut units);
+                take_word(&mut word, &mut runs);
             }
         }
     }
-    take_word(&mut word, &mut units);
-    take_pairs(&mut cjk, &mut units);
-    units
+    take_word(&mut word, &mut runs);
+    take_cjk(&mut cjk, &mut runs);
+    runs
 }
 
-fn take_word<P>(word: &mut Option<(String, P)>, units: &mut Vec<(Unit, P)>) {
+fn take_word<P>(word: &mut Option<(String, P)>, runs: &mut Vec<Run<P>>) {
     if let Some((whole, place)) = word.take() {
         let plain = if whole.is_ascii() {
             whole
         } else {
             unaccented(&whole)
         };
-        units.push((Unit::Word(plain), place));
+        runs.push(Run::Word(plain, place));
+    }
+}
+
+fn take_cjk<P>(cjk: &mut Vec<(char, P)>, runs: &mut Vec<Run<P>>) {
+    if !cjk.is_empty() {
+        runs.push(Run::Cjk(std::mem::take(cjk)));
     }
 }
 
@@ -188,19 +263,6 @@ fn unaccented(word: &str) -> String {
     plain.nfc().collect()
 }
 
-fn take_pairs<P: Place>(run: &mut Vec<(char, P)>, units: &mut Vec<(Unit, P)>) {
-    if let &[(one, place)] = run.as_slice() {
-        units.push((Unit::Lone(one.to_string()), place));
-    }
-    units.extend(run.windows(2).filter_map(|pair| {
-        let &[(a, start), (b, end)] = pair else {
-            return None;
-        };
-        Some((Unit::Pair([a, b].iter().collect()), start.through(end)))
-    }));
-    run.clear();
-}
-
 /// The katakana for `c` if it is hiragana, and otherwise `c`: they stand in
 /// the same order, 96 apart.
 pub(crate) fn katakana(c: char) -> char {
@@ -214,7 +276,8 @@ pub(crate) fn katakana(c: char) -> char {
 }
 
 /// Han, kana and Hangul: scripts written without spaces between words.
-const fn is_cjk(c: char) -> bool {
+#[must_use]
+pub const fn is_cjk(c: char) -> bool {
     matches!(c,
         '\u{3040}'..='\u{30ff}'
         | '\u{3400}'..='\u{4dbf}'
@@ -228,7 +291,7 @@ const fn is_cjk(c: char) -> bool {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{Unit, characters, placed_units, units};
+    use super::{Run, Unit, ascii_words, characters, placed_runs, placed_units, units};
 
     fn stems(text: &str) -> Vec<String> {
         units(text).iter().map(Unit::stem).collect()
@@ -325,6 +388,15 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn ascii_is_read_as_any_other_text(text in "[ -~\n]{0,30}") {
+            let words = ascii_words(&text);
+            let words: Vec<_> = words
+                .map(|(word, place)| Run::Word(word.into_owned(), place))
+                .collect();
+            prop_assert_eq!(words, placed_runs(&text));
+        }
+
         #[test]
         fn placed_units_are_the_units(
             text in prop::collection::vec(

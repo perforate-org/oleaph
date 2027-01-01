@@ -323,7 +323,7 @@ fn a_table_of_the_connection_may_be_of_any_type() {
             (
                 "SELECT * FROM made ORDER BY m",
                 "gives [id:23 m:134217730 z:134217731 n:1700(524295) c:1042(7) v:1043(8) ip:869 \
-                 b:17 d:1082 js:3802 ar:1009 ms:1009], (2 sad - - - - - - - - - -), (1 ok m \
+                 b:17 d:1082 js:3802 ar:1009 ms:201326594], (2 sad - - - - - - - - - -), (1 ok m \
                  1.500 abc four 10.0.0.1/8 \\x01ff 2020-01-02 {\"a\": [1]} {\"a,b\",NULL} \
                  {ok}), SELECT 2, idle",
             ),
@@ -335,7 +335,7 @@ fn a_table_of_the_connection_may_be_of_any_type() {
             (
                 "SELECT * FROM liked WHERE m = 'ok'::mood",
                 "gives [id:23 m:134217730 z:134217731 n:1700(524295) c:1042(7) v:1043(8) ip:869 \
-                 b:17 d:1082 js:3802 ar:1009 ms:1009], (1 ok m 1.500 abc four 10.0.0.1/8 \
+                 b:17 d:1082 js:3802 ar:1009 ms:201326594], (1 ok m 1.500 abc four 10.0.0.1/8 \
                  \\x01ff 2020-01-02 {\"a\": [1]} {\"a,b\",NULL} {ok}), SELECT 1, idle",
             ),
             ("INSERT INTO liked (id) VALUES (1)", "error 23505, idle"),

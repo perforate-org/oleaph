@@ -27,10 +27,24 @@ fn passed(expr: &Expr) -> BTreeSet<Slot> {
             }
             places
         }
+        Expr::Every(slot, parts) => {
+            let [list, _, made] = &**parts;
+            let mut places = passed(made);
+            if places.remove(slot) {
+                places.extend(passed(list));
+            }
+            places
+        }
+        Expr::Reduced(slots, parts) => {
+            let mut places: BTreeSet<_> = parts.iter().flat_map(passed).collect();
+            places.retain(|place| !slots.contains(place));
+            places
+        }
         Expr::Constant(_)
         | Expr::Given(_)
         | Expr::Property(..)
         | Expr::Labeled(..)
+        | Expr::Told(..)
         | Expr::And(_)
         | Expr::Or(_)
         | Expr::Each(..)
@@ -130,5 +144,20 @@ mod tests {
         assert!(from(WindowFunction::RowNumber, c).is_empty());
         // Every other place is as it was.
         assert_eq!(from(first(), a), BTreeSet::from([a]));
+    }
+
+    #[test]
+    fn what_a_list_is_reduced_to_passes_on_all_but_its_own_places() {
+        let a = Slot::FIRST;
+        let b = a.next();
+        let sum = b.next();
+        let entry = sum.next();
+        let made = entry.next();
+        let step = Expr::Coalesce(vec![Expr::Bound(sum), Expr::Bound(entry)]);
+        let parts = [Expr::Bound(a), Expr::Bound(b), step];
+        let reduced = Expr::Reduced([sum, entry], Box::new(parts));
+        let steps = [Step::Let(made, reduced)];
+        let from = before(&steps, BTreeSet::from([made]));
+        assert_eq!(from, BTreeSet::from([a, b]));
     }
 }

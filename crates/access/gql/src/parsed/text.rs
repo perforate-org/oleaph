@@ -1,14 +1,15 @@
 //! What someone asks, as they wrote it.
 
 mod beside;
+pub(super) mod cypher;
 mod typed;
 
 use std::collections::BTreeMap;
 use std::io;
 
 use super::kept::Key;
+use leaph_gql::Value;
 use leaph_gql::ast::{Enumeration, ValueType};
-use leaph_gql::{Value, lexer};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use self::beside::Beside;
@@ -24,7 +25,9 @@ const EACH: usize = 1 << 9;
 const EACH_QUERY: usize = 12 << 10;
 
 /// The words that begin a query within another, or a part of one that has steps of its own.
-const QUERIES: [&str; 6] = ["select", "table", "values", "match", "return", "exists"];
+const QUERIES: [&str; 7] = [
+    "select", "table", "values", "match", "return", "exists", "with",
+];
 
 /// The text of a query, and the language it is in.
 ///
@@ -72,7 +75,7 @@ const TYPED: u8 = 0x40;
 const BESIDE: u8 = 0x20;
 
 impl Text {
-    /// `text`, which is GQL.
+    /// `text`, which is GQL, or Cypher if `CYPHER` is its first word.
     #[must_use]
     pub fn gql(text: impl Into<String>) -> Self {
         Self {
@@ -201,7 +204,7 @@ impl Text {
     #[must_use]
     pub fn weight(&self) -> usize {
         let count = match self.language {
-            Language::Gql => lexer::count(&self.words),
+            Language::Gql => cypher::count(&self.words),
             Language::Sql | Language::Counted => leaph_sql::count(&self.words),
         };
         let words = self.words.split(|sign: char| !sign.is_ascii_alphabetic());

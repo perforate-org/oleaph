@@ -8,15 +8,17 @@ use std::sync::Arc;
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    self, AggregateFunc, ExprKind, Keyword, ListQuantifier, OrderByClause, StringFoldKind,
-    TrimSpec, ValueType, WhenClause,
+    self, AggregateFunc, CypherFunction, ExprKind, Keyword, ListQuantifier, OrderByClause,
+    StringFoldKind, TrimSpec, ValueType, WhenClause,
 };
+use leaph_gql::dialect::TextShown;
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
 use leaph_gql::spelling;
 use leaph_gql::spelling::IntervalStyle;
 use leaph_gql::types::LabelExpr;
 use leaph_gql_eval::cast::eval_cast_expr;
+use leaph_gql_eval::construct::Constructor;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_gql_planner::plan::{AggregateSpec, TextMatch};
 use leaph_sql::Setting;
@@ -30,7 +32,7 @@ use crate::catalog::source::Clause;
 use crate::catalog::table::preset::{Giving, Mint};
 use crate::catalog::table::{Openness, Rows, Table};
 use crate::catalog::{Catalog, Named};
-use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property};
+use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property, Told};
 use crate::plan::given::{INTERVALS, NOW, USER, ZONE};
 use crate::plan::{Repeats, Score, Slot, Step};
 
@@ -92,10 +94,26 @@ pub(super) struct Terms<'q> {
     unknown: Vec<String>,
     /// What is to be written and has no number yet.
     unlearned: BTreeSet<Named>,
+    /// The names in the maps that the query writes out.
+    fields: BTreeSet<String>,
     /// A label that was looked up of a table whose query was not asked yet.
     blank: Option<Name>,
     /// The functions of the system whose answers are not given.
     calls: Vec<Call>,
+}
+
+/// Adds the names in the maps in `value` to `names`.
+fn fields_in(value: &Value, names: &mut BTreeSet<String>) {
+    if let Value::List(entries) = value {
+        for entry in entries {
+            fields_in(entry, names);
+        }
+    } else if let Value::Record(fields) = value {
+        for (name, field) in fields {
+            let _new = names.insert(name.clone());
+            fields_in(field, names);
+        }
+    }
 }
 
 /// The zone that `parameters` set the clocks to, and how intervals are written
@@ -137,6 +155,7 @@ impl<'q> Terms<'q> {
             known: BTreeSet::new(),
             unknown: Vec::new(),
             unlearned: BTreeSet::new(),
+            fields: BTreeSet::new(),
             blank: None,
             calls: Vec::new(),
         })
@@ -183,7 +202,8 @@ impl<'q> Terms<'q> {
     /// Settles all that one of `exprs` compares with one of the properties `read`.
     fn settle_compared(&mut self, exprs: Vec<&mut Expr>, read: &BTreeSet<PropertyId>) {
         for expr in exprs {
-            let compares = matches!(expr, Expr::Apply(Function::Compare(_) | Function::In, _));
+            let compares = matches!(expr, Expr::Apply(function, _)
+                if matches!(function.in_gql(), Function::Compare(_) | Function::In));
             if !compares {
                 self.settle_compared(expr.children(), read);
             } else if reads(expr, read) {
@@ -321,6 +341,27 @@ impl<'q> Terms<'q> {
         let number = |catalog: &Catalog, known: &Name| catalog.property(known).map(PropertyId::get);
         let number = self.numbered(name, number, Named::Property)?;
         Ok(PropertyId::new(number))
+    }
+
+    /// The names that properties go by, and those in the maps of the query and of its parameters:
+    /// one that it computes goes by these, and what is set to it has to have numbers by then.
+    pub(super) fn by_field(&mut self) -> Result<Arc<Catalog>, Refused> {
+        let mut fields = self.fields.clone();
+        for (parameter, value) in self.parameters {
+            let before = fields.len();
+            fields_in(value, &mut fields);
+            if fields.len() > before {
+                self.go_by(parameter);
+            }
+        }
+        for field in fields {
+            let _number = self.new_property(&field)?;
+        }
+        let properties = self.catalog.properties();
+        let names: BTreeSet<_> = properties.map(|(_, name)| name.clone()).collect();
+        let by = Arc::new(self.catalog.only(&names));
+        self.known.extend(names);
+        Ok(by)
     }
 
     /// The parameter `name`.
@@ -523,7 +564,9 @@ impl<'q> Terms<'q> {
                     (Expr::Given(name), Speech::Sql | Speech::System) => {
                         spelling::as_deep(target, &*self.given(name)?)
                     }
-                    (_, Speech::Gql | Speech::Sql | Speech::System) => target.clone(),
+                    (_, Speech::Gql | Speech::Cypher | Speech::Sql | Speech::System) => {
+                        target.clone()
+                    }
                 };
                 Ok(self.local(Expr::Cast(Box::new(of), target)))
             }
@@ -547,6 +590,19 @@ impl<'q> Terms<'q> {
                 list,
                 predicate,
             } => self.each(*quantifier, (variable, list), predicate, scope),
+            ExprKind::ListComprehension {
+                variable,
+                list,
+                filter,
+                project,
+            } => self.every((variable, list), [filter, project], scope),
+            ExprKind::Reduce {
+                accumulator,
+                init,
+                variable,
+                list,
+                step,
+            } => self.reduced((accumulator, init), (variable, list), step, scope),
             ExprKind::LetIn { bindings, expr: of } => self.let_in(bindings, of, scope),
             ExprKind::Aggregate { .. } => self.aggregate(expr, scope),
             ExprKind::IsLabeled { .. }
@@ -558,6 +614,12 @@ impl<'q> Terms<'q> {
             | ExprKind::IsNormalized { .. }
             | ExprKind::IsDirected { .. } => self.test(&expr.kind, scope),
             kind => match (called(kind), kind) {
+                (_, kind) if let Some((what, of)) = told(kind) => self.told(what, of, scope),
+                (_, ExprKind::ListIndex { list, index }) if self.is_by_name(list, index) => {
+                    let whole = self.told(Told::Whole, list, scope)?;
+                    let name = self.expr(index, scope)?;
+                    Ok(Expr::Apply(Function::Entry, vec![whole, name]))
+                }
                 (Some((function, arguments)), _) => self.apply(function, arguments, scope),
                 (None, ExprKind::FunctionCall { name, args, .. })
                     if TextMatch::of_function(name) == Some(TextMatch::Terms) =>
@@ -642,7 +704,9 @@ impl<'q> Terms<'q> {
                 keyword: Keyword::new("LOCAL TIME"),
                 precision: None,
             }),
-            other => Err(refused(other)),
+            other => {
+                present(other).map_or_else(|| Err(refused(other)), |now| self.leaf(&now, scope))
+            }
         }
     }
 
@@ -667,6 +731,7 @@ impl<'q> Terms<'q> {
     ) -> Result<Expr, Refused> {
         let mut record = Vec::with_capacity(fields.len());
         for (name, value) in fields {
+            let _new = self.fields.insert(name.clone());
             record.push((name.clone(), self.expr(value, scope)?));
         }
         Ok(Expr::Record(record))
@@ -687,6 +752,71 @@ impl<'q> Terms<'q> {
         let holds = self.expr(holds, &mut within)?;
         within.owes_none("a test of each entry of a list")?;
         Ok(Expr::Each(quantifier, slot, Box::new([list, holds])))
+    }
+
+    /// The list of what `project`, or else the entry itself, is for each entry of `list` of which
+    /// `filter`, if there is one, is true, where `variable` is the entry.
+    fn every(
+        &mut self,
+        (variable, list): (&str, &ast::Expr),
+        [filter, project]: [&Option<Box<ast::Expr>>; 2],
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let list = self.expr(list, scope)?;
+        let mut within = scope.within();
+        let slot = within.bind(variable);
+        let mut part = |part: &Option<Box<ast::Expr>>, own| {
+            let part = part.as_deref();
+            part.map_or_else(|| Ok(own), |part| self.expr(part, &mut within))
+        };
+        let holds = part(filter, Expr::Constant(Value::Bool(true)))?;
+        let made = part(project, Expr::Bound(slot))?;
+        within.owes_none("a list made of another")?;
+        Ok(Expr::Every(slot, Box::new([list, holds, made])))
+    }
+
+    /// What `step` comes to, entry after entry of `list`, where `variable` is the entry and
+    /// `before` what it came to before, at first `first`.
+    fn reduced(
+        &mut self,
+        (before, first): (&str, &ast::Expr),
+        (variable, list): (&str, &ast::Expr),
+        step: &ast::Expr,
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let (first, list) = (self.expr(first, scope)?, self.expr(list, scope)?);
+        let mut within = scope.within();
+        let slots = [within.bind(before), within.bind(variable)];
+        let step = self.expr(step, &mut within)?;
+        within.owes_none("reduce")?;
+        Ok(Expr::Reduced(slots, Box::new([first, list, step])))
+    }
+
+    /// `what` of `of`, by the names that the catalog has for it now.
+    fn told(&mut self, what: Told, of: &ast::Expr, scope: &mut Scope) -> Result<Expr, Refused> {
+        let of = self.expr(of, scope)?;
+        let catalog = self.catalog;
+        let names: BTreeSet<Name> = match what {
+            Told::Labels | Told::Label => {
+                let nodes = catalog.node_labels().map(|(_, name)| name);
+                let edges = catalog.edge_labels().map(|(_, name)| name);
+                nodes.chain(edges).cloned().collect()
+            }
+            Told::Keys | Told::Properties | Told::Whole => {
+                catalog.properties().map(|(_, name)| name.clone()).collect()
+            }
+        };
+        let by = Arc::new(catalog.only(&names));
+        self.known.extend(names);
+        Ok(Expr::Told(what, by, Box::new(of)))
+    }
+
+    /// Whether the entry of `of` at `index` may be a property that Cypher has the name of computed:
+    /// a part of the graph has a variable, and an entry by its number a number.
+    fn is_by_name(&self, of: &ast::Expr, index: &ast::Expr) -> bool {
+        self.speech == Speech::Cypher
+            && matches!(of.kind, ExprKind::Variable(_))
+            && !matches!(&index.kind, ExprKind::Literal(at) if at.is_numeric())
     }
 
     /// A `CASE` whose conditions are values that `operand` may be.
@@ -717,6 +847,15 @@ impl<'q> Terms<'q> {
         if let (Function::System(function), Speech::Sql) = (function, self.speech) {
             return self.said(function, values);
         }
+        if let (Function::Cypher(function), 1) = (function, values.len())
+            && begins(function)
+        {
+            values.push(self.parameter(NOW)?);
+        }
+        let function = match self.speech {
+            Speech::Cypher => function.in_cypher(),
+            Speech::Gql | Speech::Sql | Speech::System => function,
+        };
         let made = Expr::Apply(function, values);
         let is_by_clocks = matches!(
             function,
@@ -1022,11 +1161,56 @@ fn refused(kind: &ExprKind) -> Refused {
     })
 }
 
+/// What says the time that `kind` does, `DATE()` or the like.
+fn present(kind: &ExprKind) -> Option<ExprKind> {
+    let (constructor, of) = Constructor::of(kind)?;
+    of.is_empty().then(|| constructor.now()).flatten()
+}
+
+/// Whether `function` tells when something began, of now where it is not told of what.
+const fn begins(function: CypherFunction) -> bool {
+    matches!(
+        function,
+        CypherFunction::TruncateDate
+            | CypherFunction::TruncateDatetime
+            | CypherFunction::TruncateLocalDatetime
+            | CypherFunction::TruncateTime
+            | CypherFunction::TruncateLocalTime
+    )
+}
+
 /// The function that is called by `name` in a plain call.
 fn function(name: &str) -> Option<Function> {
     let json = JsonFunction::named(name).map(Function::Json);
     json.or_else(|| PostgresFunction::named(name).map(Function::Postgres))
         .or_else(|| CatalogFunction::named(name).map(Function::System))
+        .or_else(|| TextShown::named(name).map(Function::Shown))
+        .or_else(|| CypherFunction::from_name(name).map(Function::Cypher))
+}
+
+/// What `kind` tells by names, and of what.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the other expressions tell no names"
+)]
+fn told(kind: &ExprKind) -> Option<(Told, &ast::Expr)> {
+    Some(match kind {
+        ExprKind::Labels(of) => (Told::Labels, of),
+        ExprKind::Label(of) => (Told::Label, of),
+        ExprKind::FunctionCall {
+            name,
+            args,
+            distinct,
+        } => {
+            let what = match CypherFunction::of_call(name, *distinct)? {
+                CypherFunction::Keys => Told::Keys,
+                CypherFunction::Properties => Told::Properties,
+                _ => return None,
+            };
+            (what, args.first()?)
+        }
+        _ => return None,
+    })
 }
 
 /// The function that `kind` calls, and what of.
@@ -1036,7 +1220,16 @@ fn function(name: &str) -> Option<Function> {
 )]
 fn called(kind: &ExprKind) -> Option<(Function, Vec<&ast::Expr>)> {
     use Function as F;
+    if let Some((constructor, of)) = Constructor::of(kind) {
+        let of: Vec<_> = of.iter().collect();
+        return (!of.is_empty()).then_some((F::Made(constructor), of));
+    }
     Some(match kind {
+        ExprKind::DurationBetween {
+            left,
+            right,
+            qualifier,
+        } => (F::Between(*qualifier), vec![left, right]),
         ExprKind::IsNull(of) => (F::IsNull, vec![of]),
         ExprKind::BinaryOp { left, op, right } => (F::Binary(*op), vec![left, right]),
         ExprKind::UnaryOp { op, expr: of } => (F::Unary(*op), vec![of]),
@@ -1051,11 +1244,16 @@ fn called(kind: &ExprKind) -> Option<(Function, Vec<&ast::Expr>)> {
             args,
             distinct: false,
         } => {
-            let [name] = name.parts.as_slice() else {
-                return None;
+            let function = match name.parts.as_slice() {
+                [name] => function(name)?,
+                _ => F::Cypher(CypherFunction::of_call(name, false)?),
             };
-            (function(name)?, args.iter().collect())
+            (function, args.iter().collect())
         }
+        ExprKind::Nodes(of) => (F::Nodes, vec![of]),
+        ExprKind::Edges(of) => (F::Edges, vec![of]),
+        ExprKind::Source(of) => (F::Source, vec![of]),
+        ExprKind::Destination(of) => (F::Destination, vec![of]),
         ExprKind::NullIf(value, null) => (F::NullIf, vec![value, null]),
         ExprKind::ListLiteral(of) | ExprKind::ListConstructor { items: of, .. } => {
             (F::List, of.iter().collect())
