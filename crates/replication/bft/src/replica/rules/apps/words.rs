@@ -886,6 +886,20 @@ mod tests {
     }
 
     #[test]
+    fn a_space_keeps_the_words_that_last_as_others_end() {
+        let mut words = Words::default();
+        // The one that ends last is not the last by its name.
+        let (long, short) = (
+            heard(1, 1, 20, Given::Stands),
+            heard(1, 2, 10, Given::Stands),
+        );
+        assert!(words.hear(long) && words.hear(short));
+        words.advance(Deadline::from_nanos(11));
+        assert!(holds(&words, &long) && !holds(&words, &short));
+        assert_eq!(words.count, 1);
+    }
+
+    #[test]
     fn what_either_half_heard_was_taken_back_is_so_in_both() {
         let (stands, gone) = (
             heard(1, 1, 10, Given::Stands),
