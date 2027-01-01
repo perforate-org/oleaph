@@ -873,7 +873,9 @@ fn a_seed_that_could_not_be_written_is_written_later() {
         let replica = Replica::new(kept);
         let mut left = split_unseeded(&replica);
         let shard = ShardId::new(9);
+        assert!(replica.nursery.awaits(shard), "its replica is to open");
         let right = replica.open_shard(shard);
+        assert!(!replica.nursery.awaits(shard), "it did");
         let seed = replica.layout.seed_dir(shard);
         let aside = seed.with_extension("aside");
         if seed.exists() {

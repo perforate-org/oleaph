@@ -5,6 +5,7 @@ mod counted;
 pub(super) mod fits;
 pub(super) mod glimpse;
 mod kept;
+mod late;
 pub(super) mod near;
 
 use std::borrow::Cow;
@@ -16,8 +17,9 @@ use blake3::Hash;
 use concorde_rank::Bm25Params;
 use concorde_segment::{CorruptSegment, FieldPart, Run, View, best_in_runs, search_fields};
 use oleaph_codec::DecodeError;
+use oleaph_fuse::{Fusion, Share};
 use oleaph_storage::{Span, Version};
-use sextant_index::{F32Row, U4Query};
+use sextant_index::U4Query;
 
 use super::asked::Asked;
 use super::dense::{Encoder, Probe, toward};
@@ -26,6 +28,7 @@ use super::error::IndexError;
 use super::folder::{Folder, Listed, Saved};
 use super::fuse::{self, Scored};
 use super::held::{Among, Held, Merged};
+use super::part::measure::Measure;
 use super::part::{Cut, Part, Record, STEMS, TITLE, Walk};
 use super::scan::scored;
 use super::stored::Section;
@@ -554,18 +557,18 @@ impl Snapshot {
         let asked = &sought.asked;
         let lexical = lexical(&sought.documents, asked, wanted)?;
         if let Some(probe) = encoder.query(sought.query)? {
-            let picked = self.picked(probe.embedding(), sought.within, wanted)?;
+            let picked = self.picked((probe.embedding(), Measure::Dot), sought.within, wanted)?;
             let fused = |at: &[f32], most| {
-                let nearest = self.nearest(&picked, at, wanted)?;
+                let nearest = self.nearest(&picked, (at, Measure::Dot), wanted)?;
                 let lexical = self.passages(&lexical, (asked, sought.within), &nearest)?;
                 let near = self.beside(nearest, &lexical, at)?;
-                Ok::<_, IndexError>(fuse::hybrid(&lexical, &near, most))
+                Ok::<_, IndexError>(oleaph_fuse::fused(&lexical, &near, Fusion::default(), most))
             };
             let like = self.rows(&fused(probe.embedding(), LIKE)?)?;
             let moved = toward(probe.embedding(), &like);
             self.reranked(fused(&moved, wanted)?, encoder, &probe)
         } else {
-            let best = fuse::alone(&lexical);
+            let best = oleaph_fuse::alone(&lexical);
             Ok(self.passages(&best, (asked, sought.within), &[])?)
         }
     }
@@ -608,7 +611,7 @@ impl Snapshot {
         for (spot, _) in passages.iter().filter(|(spot, _)| !held.contains(spot)) {
             let vector = self.part_of(spot)?.passage(spot.docid).vector()?;
             if let Some(vector) = vector {
-                let score = F32Row::new(&vector).dot(query);
+                let score = Measure::Dot.of(&vector, query);
                 nearest.push((spot.clone(), f64::from(score)));
             }
         }
@@ -624,9 +627,13 @@ impl Snapshot {
     ) -> Result<Vec<Scored<Spot>>, IndexError> {
         let late = fused
             .iter()
-            .map(|(spot, _)| Ok(encoder.rerank(probe, self.record(spot)?.late())?))
+            .map(|(spot, _)| {
+                Ok(encoder
+                    .rerank(probe, self.record(spot)?.late())?
+                    .map(f64::from))
+            })
             .collect::<Result<Vec<_>, IndexError>>()?;
-        Ok(fuse::rerank(fused, &late))
+        Ok(oleaph_fuse::reranked(fused, &late, Share::OF_LATE))
     }
 
     /// The passages that `documents`, ranked by words, are to be found by,
@@ -685,10 +692,10 @@ impl Snapshot {
     }
 
     /// The passages `within` those of each part whose codes lie nearest
-    /// `query` by dot product, [so many](PICKED) for each `wanted`.
+    /// `query` by `measure`, [so many](PICKED) for each `wanted`.
     fn picked(
         &self,
-        query: &[f32],
+        (query, measure): (&[f32], Measure),
         within: &Within,
         wanted: usize,
     ) -> Result<Vec<Picked<'_>>, IndexError> {
@@ -696,11 +703,10 @@ impl Snapshot {
         let most = wanted.saturating_mul(PICKED);
         let mut all = Vec::new();
         for (place, (held, among)) in self.each(within).enumerate() {
-            let near = first(scored(held.codes_among(among), &coded), most);
-            all.extend(
-                near.into_iter()
-                    .map(|(score, docid)| (score, (place, docid))),
-            );
+            let near = scored(held.codes_among(among), &coded).into_iter();
+            let near = near.map(|(dot, (docid, square))| (measure.about(dot, square), docid));
+            let near = first(near.collect(), most).into_iter();
+            all.extend(near.map(|(score, docid)| (score, (place, docid))));
         }
         let mut picked = Vec::new();
         for (_, (part, docid)) in self.first(all, most)? {
@@ -743,16 +749,16 @@ impl Snapshot {
         Ok(near)
     }
 
-    /// The `wanted` of `picked` whose embeddings lie nearest `query` by dot
-    /// product, nearest first.
+    /// The `wanted` of `picked` whose embeddings lie nearest `query` by
+    /// `measure`, nearest first.
     fn nearest(
         &self,
         picked: &[Picked<'_>],
-        query: &[f32],
+        (query, measure): (&[f32], Measure),
         wanted: usize,
     ) -> Result<Vec<Scored<Spot>>, IndexError> {
         let near = picked.iter().map(|picked| {
-            let score = F32Row::new(&picked.row).dot(query);
+            let score = measure.of(&picked.row, query);
             (score, (picked.part, picked.docid))
         });
         let near = first(near.collect(), wanted);
@@ -898,6 +904,7 @@ mod tests {
     use oleaph_storage::Version;
 
     use super::{LIKE, Scope, Snapshot, first};
+    use crate::Measure;
     use crate::facts::Facts;
     use crate::index::Hit;
     use crate::index::dense::tests::tiny;
@@ -979,6 +986,7 @@ mod tests {
             [1.0 - apart, 0.5 + tiny, 0.25, -0.5]
         };
         let query = [1.0, 1.0, 0.0, 0.0];
+        let near = (&query[..], Measure::Dot);
         let exact = |[a, b, _, _]: [f32; 4]| a + b;
         let mut cut = Cut::default();
         let mut made = BTreeMap::new();
@@ -997,9 +1005,9 @@ mod tests {
         let snapshot = Snapshot::default()
             .after(Version::new(1), &BTreeSet::new(), part)
             .unwrap();
-        let picked = snapshot.picked(&query, &vec![None], 16).unwrap();
+        let picked = snapshot.picked(near, &vec![None], 16).unwrap();
         let found: Vec<(u32, f64)> = snapshot
-            .nearest(&picked, &query, 16)
+            .nearest(&picked, near, 16)
             .unwrap()
             .into_iter()
             .map(|(spot, score)| (spot.docid, score))
@@ -1010,7 +1018,7 @@ mod tests {
             .collect();
         assert_eq!(found, expected);
 
-        let nearest = |wanted| snapshot.nearest(&picked, &query, wanted).unwrap();
+        let nearest = |wanted| snapshot.nearest(&picked, near, wanted).unwrap();
         let mut beside = snapshot.beside(nearest(16), &nearest(64), &query).unwrap();
         beside.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         assert_eq!(beside, nearest(64), "each once, as near as it is");

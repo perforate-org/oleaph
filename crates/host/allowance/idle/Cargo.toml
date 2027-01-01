@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-idle"
-description = "What a thread of Oleaph DB does before it waits: lets go of memory it no longer uses"
+description = "What a thread of Oleaph DB does before it waits: lets go of memory, and says so if it may be long"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,9 @@ repository.workspace = true
 readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
+
+[dependencies]
+parking_lot.workspace = true
 
 [lints]
 workspace = true

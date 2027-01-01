@@ -90,6 +90,7 @@ pub(crate) fn declared(scalar: Scalar) -> ValueType {
         Scalar::Cidr => ValueType::Cidr,
         Scalar::TsVector => ValueType::TsVector,
         Scalar::TsQuery => ValueType::TsQuery,
+        Scalar::Vector => ValueType::Vector { dimensions: None },
         Scalar::Text | Scalar::Varchar | Scalar::Char | Scalar::Letter | Scalar::Name => {
             ValueType::String {
                 min_length: None,
@@ -167,6 +168,7 @@ fn written(value: &Value) -> Scalar {
         Value::Cidr(_) => Scalar::Cidr,
         Value::TsVector(_) => Scalar::TsVector,
         Value::TsQuery(_) => Scalar::TsQuery,
+        Value::Vector(_) => Scalar::Vector,
         Value::Json(_) => Scalar::Jsonb,
         Value::Date(_) => Scalar::Date,
         Value::Time(_) | Value::LocalTime(_) => Scalar::Time,

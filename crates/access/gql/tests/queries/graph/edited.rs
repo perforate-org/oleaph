@@ -28,6 +28,7 @@ impl Clone for Held {
             catalog: self.catalog.clone(),
             entries: self.entries.clone(),
             trips: AtomicUsize::new(self.trips()),
+            spreads: AtomicUsize::new(self.spreads()),
             sent: AtomicUsize::new(self.sent()),
             turns: self.turns,
             fetched: AtomicUsize::new(self.fetched()),

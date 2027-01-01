@@ -13,7 +13,9 @@ use super::{Expansion, Lower, Refused, refused, times_read};
 use crate::plan::access::labeled;
 use crate::plan::expr::{Expr, Function};
 use crate::plan::searched::{Part, Search};
-use crate::plan::{Asked, Chosen, Landing, Listed, Once, Reach, Slot, Step, Told, Walks};
+use crate::plan::{
+    Asked, Chosen, Landing, Listed, Measure, Once, Price, Reach, Slot, Step, Told, Walks,
+};
 
 /// The parts of the planner's operators for a hop of several edges.
 pub(super) struct Walked<'q> {
@@ -26,6 +28,8 @@ pub(super) struct Walked<'q> {
     pub chosen: Chosen,
     pub told: Told,
     pub asked: Vec<Asking<'q>>,
+    /// What each edge, which goes by the name, costs.
+    pub price: Option<(&'q str, &'q ast::Expr)>,
 }
 
 /// What an operator asks of each edge.
@@ -50,6 +54,7 @@ impl<'q> Walked<'q> {
             chosen: Chosen::All,
             told: Told::Each,
             asked: asked(edge, rest),
+            price: None,
         }
     }
 }
@@ -158,6 +163,16 @@ pub(super) fn many(number: u64) -> Result<usize, Refused> {
     usize::try_from(number).map_err(|_| Refused::unsupported("a path of so many edges"))
 }
 
+/// Nothing, if the cheapest of `walks` can be looked for.
+fn may_be_cheapest(walks: &Walks) -> Result<(), Refused> {
+    if !walks.reads().is_empty() {
+        return Err(Refused::unsupported(
+            "an edge of a CHEAPEST path that asks something of what is not beside it",
+        ));
+    }
+    Ok(())
+}
+
 /// The name of `searched`, if something reads it after the search.
 fn read(searched: &SearchedName) -> Option<&str> {
     (searched.used == NameUse::Read).then_some(&*searched.name)
@@ -191,12 +206,17 @@ impl Lower<'_> {
         for asking in &walked.asked {
             asked.push(self.asked(asking, before, scope)?);
         }
+        let measure = match walked.price {
+            None => Measure::Length,
+            Some(price) => Measure::Cost(self.price(price, before, scope)?),
+        };
         let mut group = |name: Option<&str>| name.map(|name| scope.bind(name));
         Ok(Reach::Many(Box::new(Walks {
             least: many(walked.least)?,
             most,
             once: walked.once,
             chosen: walked.chosen,
+            measure,
             asked,
             told: walked.told,
             near: group(walked.near),
@@ -227,6 +247,21 @@ impl Lower<'_> {
             far,
             conditions,
         })
+    }
+
+    /// What an edge costs, whose place no row of `scope` has anything in.
+    fn price(
+        &mut self,
+        (edge, cost): (&str, &ast::Expr),
+        before: &Scope,
+        scope: &mut Scope,
+    ) -> Result<Price, Refused> {
+        let mut within = before.beside(scope).within();
+        let edge = within.bind(edge);
+        let cost = self.terms.expr(cost, &mut within)?;
+        within.owes_none("the COST of an edge")?;
+        scope.pass(&within);
+        Ok(Price { edge, cost })
     }
 
     /// Nothing, if what the next operator asks of each edge of a walk was
@@ -359,13 +394,17 @@ impl Lower<'_> {
             label,
             label_expr,
             var_len,
-            cost: ShortestPathCost::HopCount,
+            cost,
             path_mode,
             near_group_var,
             far_group_var,
         }) = rest.first()
         else {
             return Err(Refused::unsupported("a path at a cost"));
+        };
+        let price = match cost {
+            ShortestPathCost::HopCount => None,
+            ShortestPathCost::EdgeCostExpr { edge_var, expr } => Some((&**edge_var, expr)),
         };
         let one = VarLenSpec {
             min: 1,
@@ -382,6 +421,7 @@ impl Lower<'_> {
             } else {
                 Told::One
             },
+            price,
             ..Walked::of(var_len.as_ref().unwrap_or(&one), edge, rest)
         };
         let mut hop = self.hop(
@@ -397,7 +437,10 @@ impl Lower<'_> {
             },
             scope,
         )?;
-        let is_simple = hop.reach.walks().is_some_and(Walks::are_shortest);
+        if let Some(walks) = hop.reach.walks().filter(|_| price.is_some()) {
+            may_be_cheapest(walks)?;
+        }
+        let is_simple = hop.reach.walks().is_some_and(Walks::are_from_both_ends);
         let whole = if is_simple {
             None
         } else {
