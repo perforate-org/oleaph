@@ -30,8 +30,12 @@ async function told(key: string): Promise<unknown[]> {
     if (count === 4) break;
     await db.put(counts, key, 4);
   }
+  const day = "RETURN CAST('2024-02-29' AS DATE) AS day";
+  const { rows: [asked] } = await db.gql(day);
+  const inside = await db.transact(async (tx) => (await tx.gql(day)).rows[0]);
+  const days = [asked, inside].map((row) => String(row?.["day"]));
   const failed = await db.gql("RETURN").catch((error: unknown) => (error as OleaphError).code);
-  return [await db.get(counts, key), updated, read, rows.map(({ n }) => n), followed, failed];
+  return [await db.get(counts, key), updated, read, rows.map(({ n }) => n), followed, days, failed];
 }
 
 export default {

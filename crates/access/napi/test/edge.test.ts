@@ -14,6 +14,9 @@ import { Node, secretOf } from "./node.ts";
 /** The runtime's binary: its package has no types. */
 const WORKERD = createRequire(import.meta.url)("workerd").default as string;
 
+/** What it reads dates as. */
+const DAYS = ["2024-02-29", "2024-02-29"];
+
 /** What is imported as a module of the runtime's own. */
 const WASM = "oleaph_web_client_bg.wasm";
 
@@ -75,7 +78,7 @@ for (const space of ["default", "ledger"]) {
       // At once, and then again: requests may share nothing that one of them waits for.
       for (const keys of [["a", "b", "c"], ["a", "d"]]) {
         for (const told of await Promise.all(keys.map(asked))) {
-          assert.deepEqual(told, [4, 2, 2, [1, 2], [3, 4], "invalid-argument"]);
+          assert.deepEqual(told, [4, 2, 2, [1, 2], [3, 4], DAYS, "invalid-argument"]);
         }
       }
       // Nor is another to wait for what one began that was given up half way.

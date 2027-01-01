@@ -5,7 +5,7 @@ import { isPrincipal } from "@oleaph/signer/wire";
 
 import type * as binding from "../binding.ts";
 import { OleaphError } from "../error.ts";
-import { type Act, type Door, opened } from "./door.ts";
+import { type Act, type Door, opened, timed } from "./door.ts";
 import { Live, Rows } from "./flow.ts";
 
 /** The names of spaces, as `SpaceName` has them. */
@@ -192,7 +192,7 @@ class Snapshot implements binding.Snapshot {
   /** What `asked` finds as of `moment`, or of now if that is 0: a frame, and as of when. */
   async #then(moment: bigint, asked: Uint8Array, signal: AbortSignal | undefined) {
     const body = new Writer().signed(moment).raw(asked).frame;
-    const came = await this.#door.once({ ...this.#whose, act: "then", body }, signal);
+    const came = await timed(this.#door.once({ ...this.#whose, act: "then", body }, signal));
     const read = new Reader(opened(came) ?? new Uint8Array(8));
     const of = read.long();
     return { moment: of, frame: new Writer().unsigned(0).byte(1).bytes(read.rest()).frame };

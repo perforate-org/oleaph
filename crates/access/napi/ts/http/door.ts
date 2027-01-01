@@ -1,12 +1,16 @@
 /** What the calls of a client that speaks HTTP go through: a cluster, until it is left. */
 
+import { loadTemporal } from "@oleaph/data/wire";
+
 import type * as binding from "../binding.ts";
 import type { Calls } from "../calls.ts";
 import { type ErrorCode, OleaphError } from "../error.ts";
 import { Answer } from "../frame.ts";
 
 /** The acts that change nothing, so that they may be asked again. */
-export const READS = ["get", "values", "range", "page", "look", "then", "rows", "live"] as const;
+export const READS = [
+  "get", "expiring", "values", "range", "page", "look", "then", "rows", "live",
+] as const;
 type Read = (typeof READS)[number];
 export type Act = Read | "write" | "rewrite" | "query";
 
@@ -26,6 +30,15 @@ export function failed(error: unknown): OleaphError {
   return new OleaphError("unavailable", error instanceof Error ? error.message : String(error), {
     cause: error,
   });
+}
+
+/**
+ * What `answer` comes to, which may hold dates and times: once there is a
+ * `Temporal` to read them as.
+ */
+export async function timed<T>(answer: Promise<T>): Promise<T> {
+  const [came] = await Promise.all([answer, loadTemporal()]);
+  return came;
 }
 
 /** An answer that comes bit by bit. */
@@ -78,7 +91,10 @@ export abstract class Door {
   call(id: number, asked: Asked): void {
     // What is asked is whose it was once the caller goes on.
     const kept = { ...asked, body: asked.body.slice() };
-    this.settle(id, (signal) => this.once(kept, signal));
+    this.settle(id, (signal) => {
+      const answer = this.once(kept, signal);
+      return kept.act === "query" ? timed(answer) : answer;
+    });
   }
 
   /** Answers the call `id` with what `work` comes to, a frame. */

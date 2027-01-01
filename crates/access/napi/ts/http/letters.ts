@@ -11,7 +11,7 @@ import { type Begun, Client, type Flowing } from "../../web/oleaph_web_client.js
 import type * as binding from "../binding.ts";
 import type { Calls } from "../calls.ts";
 import { OleaphError } from "../error.ts";
-import { type Asked, Door, type Frames, opened } from "./door.ts";
+import { type Asked, Door, type Frames, opened, timed } from "./door.ts";
 import { KIND, Parts, stranger } from "./posted.ts";
 import { COMMIT, QUERY, RANGE, VALUES, VERIFY } from "./talk.ts";
 
@@ -160,7 +160,10 @@ class Transaction implements binding.Transaction {
 
   #ask(id: number, act: number, writes: Uint8Array, rest: Uint8Array): void {
     const message = new Writer().unsigned(id).byte(act).bytes(writes).raw(rest).frame;
-    this.#door.settle(id, async () => (await this.#begun).ask(message));
+    this.#door.settle(id, () => {
+      const answer = this.#begun.then((begun) => begun.ask(message));
+      return act === QUERY ? timed(answer) : answer;
+    });
   }
 
   getMany(id: number, writes: Uint8Array, keys: Uint8Array): void {

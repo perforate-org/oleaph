@@ -16,7 +16,7 @@ import { OleaphError } from "../error.ts";
 import { SpaceView } from "../graph.ts";
 import { Cluster } from "../space.ts";
 import { Traced } from "../trace.ts";
-import { ClientKey, drawn, User } from "./key.ts";
+import { ClientKey, drawn, publicText, User } from "./key.ts";
 import { Posted } from "./posted.ts";
 import { Cluster as Reached } from "./space.ts";
 
@@ -59,7 +59,7 @@ export function generateKey(): GeneratedKey {
  * the one that {@link connect} joins as, given the same options.
  */
 export function publicKey(options: KeyOptions = {}): string {
-  return keyOf(options).public;
+  return publicText(secretOf(options));
 }
 
 /**
@@ -94,7 +94,7 @@ const HERE = ["localhost", "127.0.0.1", "[::1]"];
 export async function connect(url?: string, options: ConnectOptions = {}): Promise<Cluster> {
   const { base, space } = located(url ?? environment("OLEAPH_URL"));
   const calls = new Calls();
-  const key = keyOf(options);
+  const key = new ClientKey(secretOf(options));
   const { charters = [] } = options;
   if (charters.length === 0) {
     return new Cluster(new Reached(new Posted(base, key, calls), space), calls);
@@ -146,11 +146,12 @@ export function view(space: string, options: ViewOptions = {}): SpaceView {
   return new SpaceView(reached.at(space).graph(), new Traced(calls, space));
 }
 
-function keyOf({ key = environment("OLEAPH_KEY") }: KeyOptions): ClientKey {
+/** The secret key of a client. */
+function secretOf({ key = environment("OLEAPH_KEY") }: KeyOptions): string {
   if (key === undefined) {
     throw unfit("the client has no key: give one, or set OLEAPH_KEY");
   }
-  return new ClientKey(key);
+  return key;
 }
 
 /** The variable `name`, where there is an environment that has it. */

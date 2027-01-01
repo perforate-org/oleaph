@@ -5,7 +5,7 @@ import { Writer } from "@oleaph/data/wire";
 import { pause } from "../again.ts";
 import type * as binding from "../binding.ts";
 import { OleaphError } from "../error.ts";
-import { type Asked, type Door, failed, type Frames, opened } from "./door.ts";
+import { type Asked, type Door, failed, type Frames, opened, timed } from "./door.ts";
 import type { Graph, Space } from "./space.ts";
 
 /** The pauses before a question is asked again, in milliseconds, doubled up to the most. */
@@ -33,7 +33,7 @@ export class Rows implements binding.Rows {
     this.#door.settle(id, async (signal) => {
       signal?.addEventListener("abort", () => this.close(), { once: true });
       const frames = await (this.#frames ??= this.#door.frames(this.#asked, this.#stop));
-      return frames.next();
+      return timed(frames.next());
     });
   }
 
@@ -101,7 +101,7 @@ export class Live implements binding.Live {
       const asked = { space: this.#space, act: "live", body: this.#questions.frame } as const;
       this.#frames = await this.#door.frames(asked, this.#stop);
     }
-    const came = await this.#frames.next();
+    const came = await timed(this.#frames.next());
     if (opened(came) === undefined) {
       // The node stops: another goes on.
       throw new OleaphError("unavailable", "the node ended the answer");

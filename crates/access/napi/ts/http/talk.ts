@@ -4,7 +4,7 @@ import { Reader, Writer } from "@oleaph/data/wire";
 
 import type * as binding from "../binding.ts";
 import { type ErrorCode, OleaphError } from "../error.ts";
-import { failed, opened } from "./door.ts";
+import { failed, opened, timed } from "./door.ts";
 import type { Posted } from "./posted.ts";
 
 /** The tags of what is asked. */
@@ -76,8 +76,14 @@ export class Transaction implements binding.Transaction {
       }
       return;
     }
-    this.#calls.delete(new Reader(frame).unsigned());
-    this.#door.take(frame);
+    const id = new Reader(frame).unsigned();
+    const act = this.#calls.get(id);
+    this.#calls.delete(id);
+    if (act === QUERY) {
+      this.#door.settle(id, () => timed(Promise.resolve(frame)));
+    } else {
+      this.#door.take(frame);
+    }
   }
 
   #end(code: ErrorCode, why: string): void {

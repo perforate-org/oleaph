@@ -451,6 +451,20 @@ says what that node has to know.
   bundle.
 - `transact` needs no `WebSocket` here.
 
+### What a program loads
+
+A page loads 33 KB compressed at once. The rest comes only where it is needed:
+
+| What | Compressed | When it loads |
+| --- | --- | --- |
+| A polyfill of `Temporal` | 20 KB | with the first query, where the engine has no `Temporal` |
+| Signatures in JavaScript | 8 KB | with the first request, where the engine signs no ML-DSA |
+| The client that checks committees | 5 MB | with the first `connect` that has `charters` |
+
+A bundler that writes one file, as those for Workers do, puts the first two into it. A
+program that imports `Temporal` or `ZonedTime` has the polyfill at once, and one that
+calls `generateKey` or `publicKey` the signatures.
+
 ### In a web page
 
 `view` shows a page the graph of a space as whoever looks at it may see and change
