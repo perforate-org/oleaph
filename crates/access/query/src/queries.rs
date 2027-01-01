@@ -16,7 +16,7 @@ use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::future::{OptionFuture, join4};
+use futures_util::future::{BoxFuture, OptionFuture, join4};
 use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Moment, Shards, Tries, Unmade};
 use oleaph_crypto::Principal;
@@ -45,6 +45,7 @@ use crate::grants::{self, Ungranted};
 use crate::indexing::Indexing;
 use crate::sent::{self, Ran, Report, Task};
 use crate::site::{Clearing, Own, Within};
+use crate::stop::Stop;
 use crate::tabling::Tabling;
 use crate::unanswered::{Broken, Denial, Unanswered};
 
@@ -273,11 +274,27 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// # Errors
     ///
     /// As [`Self::gql`].
-    pub async fn ask(
+    pub fn ask(
         &self,
         space: SpaceId,
         text: Text,
         parameters: &BTreeMap<String, Value>,
+    ) -> impl Future<Output = Result<Answer, Unanswered>> {
+        self.ask_until(space, text, parameters, Stop::never())
+    }
+
+    /// The same, until `stop` has it stop. What declares a table or an index goes on.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::ask`], and with [`Unanswered::Stopped`] when it stopped: nothing
+    /// is changed then.
+    pub async fn ask_until(
+        &self,
+        space: SpaceId,
+        text: Text,
+        parameters: &BTreeMap<String, Value>,
+        stop: Stop<'_>,
     ) -> Result<Answer, Unanswered> {
         // Not around a future of its own: one more within the others is more
         // than the compiler looks into for some who spawn this.
@@ -295,7 +312,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             {
                 // The transaction that it is counts it.
                 counted.forget();
-                return apart(|| self.fill(space, &text, parameters)).await;
+                return apart(|| self.fill(space, (&text, parameters), &stop)).await;
             }
             Err(Unfit::Defining(defining)) => {
                 let made = apart(|| self.define(space, (&defining, parameters))).await;
@@ -312,7 +329,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 granted.map(|()| Answer::default())
             }
             Err(Unfit::Explaining(explaining)) => {
-                apart(|| explain(&self.access, space, (&explaining, parameters))).await
+                let explained = apart(|| explain(&self.access, space, (&explaining, parameters)));
+                stop.unless(explained).await.flatten()
             }
             Err(unfit) => Err(unfit.into()),
             Ok(parsed) => {
@@ -320,11 +338,13 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 if parsed.is_edit() {
                     let edits = [(parsed, parameters)];
                     let editor = Editor::new(&self.access);
-                    let edited =
-                        apart(|| editor.edit(space, &edits, slice::from_ref(&counted))).await;
+                    let counted = slice::from_ref(&counted);
+                    let edited = apart(|| editor.edit(space, &edits, counted, &stop)).await;
                     edited.map(|answers| answers.into_iter().next_back().unwrap_or_default())
                 } else {
-                    apart(|| self.seen(space, (&parsed, parameters), (When::Now, &counted))).await
+                    let when = (When::Now, &counted);
+                    let seen = apart(|| self.seen(space, (&parsed, parameters), when));
+                    stop.unless(seen).await.flatten()
                 }
             }
         };
@@ -366,7 +386,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 let asked = parsed.iter().map(|(one, given)| (one.clone(), &**given));
                 let asked: Vec<_> = asked.collect();
                 let editor = Editor::new(&self.access);
-                apart(|| editor.edit(space, &asked, &counted)).await
+                let stop = Stop::never();
+                apart(|| editor.edit(space, &asked, &counted, &stop)).await
             }
             Err(unfit) => Err(unfit.into()),
         };
@@ -401,9 +422,9 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let (task, whose, texts) = sent::decode(queries).ok()?;
         match task {
             Task::Change(errand) => {
-                Editor::new(&self.access)
-                    .report(&errand, whose, &texts)
-                    .await
+                let editor = Editor::new(&self.access);
+                let report: BoxFuture<'_, _> = apart(|| editor.report(&errand, whose, &texts));
+                report.await
             }
             Task::Read(space, moment) => self.report((space, moment), whose, &texts).await,
         }
@@ -499,7 +520,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 let now = || Duration::from_nanos(moment.nanos());
                 let parameters = &*parsed.timed(parameters, now);
                 let when = When::Then(moment);
-                apart(|| self.seen(space, (&parsed, parameters), (when, &counted))).await
+                // Whoever spawns this looks no further into what it waits for.
+                let seen: BoxFuture<'_, _> =
+                    apart(|| self.seen(space, (&parsed, parameters), (when, &counted)));
+                seen.await
             }
             Err(unfit) => Err(unfit.into()),
         };
@@ -570,14 +594,15 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     async fn fill(
         &self,
         space: SpaceId,
-        text: &Text,
-        parameters: &BTreeMap<String, Value>,
+        (text, parameters): (&Text, &BTreeMap<String, Value>),
+        stop: &Stop<'_>,
     ) -> Result<Answer, Unanswered> {
         let mut tries = Tries::default();
         loop {
             let mut transaction = self.begin(space);
             let made = async {
-                let answer = transaction.ask(text.clone(), parameters).await?;
+                let asked = apart(|| transaction.ask(text.clone(), parameters));
+                let answer = stop.unless(asked).await.flatten()?;
                 transaction.tell(answer.notices().collect())?;
                 transaction.commit().await.map(|()| answer)
             };

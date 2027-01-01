@@ -53,6 +53,9 @@ pub enum Noted<'key> {
     /// do not hold the graph: the shard's state, which holds both, tells
     /// it.
     Partition(oleaph_graph::Vgp),
+    /// This was done to the graph, as the shard's state tells. A change that
+    /// was refused did nothing.
+    Graphed(oleaph_graph::Made<'key>),
     /// A message a call of this app publishes: it changed nothing, and
     /// the state does not keep it. A replica that applies the call again,
     /// as from its log, tells it again.

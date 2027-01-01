@@ -16,8 +16,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_cft::{
-    Base, Fast, FastId, Image, Imaged, Imaging, Index, Machine, Members, Position, Sprout, Stage,
-    Term,
+    Base, Fast, FastId, Footprint, Image, Imaged, Imaging, Index, Machine, Members, Position,
+    Sprout, Stage, Term,
 };
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_feed::{Acts, Age, Done, Followed, Followers, Following, History, Recorder};
@@ -46,6 +46,7 @@ pub(crate) use self::herald::Heralds;
 pub use self::imprint::Footing;
 pub(crate) use self::imprint::Imprint;
 use self::nursery::{InPages, Start};
+use self::steps::Steps;
 use super::order::Logged;
 use super::pledge::Pledge;
 
@@ -53,13 +54,15 @@ mod gates;
 pub(crate) mod herald;
 mod imprint;
 mod nursery;
+mod steps;
 
 /// What a replica's state holds besides its keys: how far it holds the
 /// log and who the members were there, where they are reached and, for the
 /// first state of a shard, where its log starts.
 ///
 /// ```text
-/// held   = base | count u32 (node u64 | peer)* | origin | gates
+/// held   = base | count u32 (node u64 | peer)* | origin | gates | pledge
+///        | footprint u128
 /// origin = 0 | 1 base | 2 base shard u64     (none, founded, split of a shard)
 /// ```
 ///
@@ -80,6 +83,8 @@ pub(crate) struct Held {
     gates: Gates,
     /// How far its leaders may answer past the shard's clock.
     pledge: Pledge,
+    /// What the entries it applied did, in short.
+    footprint: Footprint,
 }
 
 /// How a shard began.
@@ -109,15 +114,17 @@ impl Held {
             founding: Some((Base::new(last, Some((index, members))), Birth::Founded)),
             gates: Gates::new(),
             pledge: Pledge::new(),
+            footprint: Footprint::NONE,
         }
     }
 
     /// As the first state of a shard that a split made of `parent`, whose
-    /// leaders may answer as `pledge` says.
-    fn split_off(self, parent: ShardId, pledge: Pledge) -> Self {
+    /// leaders may answer as `pledge` says, and whose footprint is `footprint`.
+    fn split_off(self, parent: ShardId, pledge: Pledge, footprint: Footprint) -> Self {
         Self {
             founding: self.founding.map(|(base, _)| (base, Birth::Split(parent))),
             pledge,
+            footprint,
             ..self
         }
     }
@@ -161,6 +168,7 @@ impl Meta for Held {
         }
         self.gates.put(out);
         self.pledge.put(out);
+        out.extend_from_slice(&self.footprint.get().to_le_bytes());
     }
 
     fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
@@ -189,6 +197,7 @@ impl Meta for Held {
             founding,
             gates: Gates::read(reader)?,
             pledge: Pledge::read(reader)?,
+            footprint: Footprint::new(reader.read()?),
         })
     }
 }
@@ -219,6 +228,8 @@ struct Inner {
     watches: Arc<Watches>,
     /// What each version changed, while its space has that kept.
     recorder: Mutex<Recorder>,
+    /// What the entry being applied did so far.
+    steps: Steps,
     /// What the last command published.
     announcing: Announcing,
     /// The term of the entries from the next one it applies on, if it has
@@ -447,6 +458,7 @@ impl ShardMachine {
             followers: Followers::default(),
             watches: Arc::default(),
             recorder,
+            steps: Steps::default(),
             announcing: Announcing::through(Heralds::default()),
             entering: None,
             lies,
@@ -480,6 +492,25 @@ impl ShardMachine {
     #[cfg(test)]
     pub(crate) fn is_free(&self) -> bool {
         self.0.try_write().is_some()
+    }
+
+    /// Has this replica alone hold what `wrote` does and nothing else, which
+    /// no entry says: what a fault of its computer may do.
+    pub(crate) fn errs(&self, wrote: oleaph_storage::WriteBatch) -> Result<()> {
+        let mut inner = self.0.write();
+        let before = inner.state.kv().version();
+        let now = (before, inner.state.kv().now());
+        let start = (Held::default(), empty(inner.state.shard().id()));
+        let keys = AnyMedium::default();
+        let (_, state, _) =
+            ShardStateOn::open(keys, start, Held::read, checkpointed).map_err(Error::from)?;
+        inner.state = state;
+        inner.begin();
+        let _done = inner.noted(now, Command::Kv(wrote), (None, Version::ZERO))?;
+        let applied = inner.held.applied;
+        inner.end(applied);
+        drop(inner);
+        Ok(())
     }
 
     /// Runs `follow` against the state as this replica has applied it,
@@ -737,6 +768,7 @@ impl Inner {
     /// The next entry begins.
     fn begin(&mut self) {
         self.announcing.begin();
+        self.steps.begin();
         if let Some(term) = self.entering.take() {
             self.held.pledge.enter(term);
             self.held.term = term;
@@ -748,6 +780,7 @@ impl Inner {
     fn end(&mut self, index: Index) {
         self.held.applied = index;
         self.held.founding = None;
+        self.held.footprint = self.steps.after(self.held.footprint, index);
     }
 
     /// What a copy of the state as it is now is of.
@@ -810,11 +843,13 @@ impl Inner {
         self.recorder.get_mut().ready(&self.state, age)?;
         let mut acts = Acts::of(&self.state);
         let (followers, announcing) = (&mut self.followers, &mut self.announcing);
+        let steps = &mut self.steps;
         let applied = self
             .state
             .apply_noting(version, moment, command, |noted| {
                 followers.noted(noted);
                 announcing.noted(noted);
+                steps.noted(noted);
                 if let Some(acts) = &mut acts {
                     acts.note(noted);
                 }
@@ -866,8 +901,11 @@ impl Inner {
     ) -> Result<Applied> {
         // The follower's index holds keys the left half no longer does.
         self.lose();
-        let seed = Held::founding(index, members, self.held.peers.clone())
-            .split_off(self.state.shard().id(), self.held.pledge.parted(moment));
+        let seed = Held::founding(index, members, self.held.peers.clone()).split_off(
+            self.state.shard().id(),
+            self.held.pledge.parted(moment),
+            steps::split_off(self.held.footprint, index, split.right()),
+        );
         let layout = self.home.layout().clone();
         // A replica in pages forks them for the right half, copying no key.
         let paged = self.state.has_pages();
@@ -1031,6 +1069,10 @@ impl Machine for ShardMachine {
 
     fn applied(&self) -> Index {
         self.0.read().held.applied
+    }
+
+    fn footprint(&self) -> Footprint {
+        self.0.read().held.footprint
     }
 
     fn noted(&self) -> io::Result<Index> {

@@ -25,11 +25,13 @@ use crate::command::script::scout::{Scout, holds_just};
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare, Way, Whole};
 use crate::command::txn::{KvOp, ReadOnly, ReadSet, Transaction, WriteBatch};
 use crate::group;
-use crate::lifetime::{Lifetime, Stored};
+use crate::lifetime::{Expired, Lifetime, Stored};
 use crate::outcome::{Abort, Outcome, Stale};
 use crate::span::Spans;
 use crate::telling::Telling;
-use crate::version::{HistoryLimit, Lookback, Retention, Unreadable, Unsettled, Version};
+use crate::version::{
+    HistoryLimit, Lookback, Retention, Unreadable, Unsettled, Version, left_behind,
+};
 
 pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
 use self::chunks::{HeldAt, cut_after, put_record, read_record};
@@ -47,7 +49,7 @@ pub use self::medium::{
     Shelving, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Trailing, Unlisted,
     Unshown, Versions, Written,
 };
-use self::medium::{Due, Forgetting, left_behind};
+use self::medium::{Due, Forgetting};
 pub use self::noted::{Noted, Witness};
 pub use self::parcel::Export;
 pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
@@ -1397,6 +1399,15 @@ impl<M: Keys> KvStateOn<M> {
         self.locks.held_before(moment)
     }
 
+    /// Whether a transaction across shards prepared here may still change
+    /// something here at or before `moment`. One that only read here, as a
+    /// call of an app that reads several shards does, never will, though
+    /// [`KvState::held_before`] finds it too.
+    #[must_use]
+    pub fn may_change_before(&self, moment: Deadline) -> bool {
+        self.locks.may_change_before(moment)
+    }
+
     /// The state as of `moment`: what had committed by then, whenever the
     /// shard was told, and nothing after. Reads of several shards as of
     /// one moment see each transaction across them whole or not at all,
@@ -1977,18 +1988,6 @@ impl<M: Keys> KvStateOn<M> {
         *last = Some(key);
         Ok(Ok(()))
     }
-}
-
-/// What [`KvStateOn::expired`] found among the keys it looked at.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Expired {
-    /// Those whose values have expired.
-    pub keys: Vec<Vec<u8>>,
-    /// The key to look on from; `None` past the last.
-    pub next: Option<Vec<u8>>,
-    /// When the first value of the others expires, if any does.
-    pub soonest: Option<Deadline>,
 }
 
 /// A key and what a write records there: its value, or none for a removal.

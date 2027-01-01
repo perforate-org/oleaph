@@ -429,6 +429,13 @@ impl Locks {
         (first.at < moment).then(|| first.in_the_way())
     }
 
+    /// Whether a part held here that is not decided yet, and was prepared
+    /// before `moment`, changes something if it commits.
+    pub(super) fn may_change_before(&self, moment: Deadline) -> bool {
+        let mut before = self.prepared.values().filter(|held| held.at < moment);
+        before.any(|held| !held.prepare.part().only_reads())
+    }
+
     /// The transactions prepared and not decided yet.
     pub(super) fn pending(&self) -> impl Iterator<Item = &Prepare> {
         self.prepared.values().map(|held| &held.prepare)

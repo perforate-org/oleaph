@@ -9,7 +9,8 @@ use futures_util::future::{Either, join3, select};
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Changes, Draft, Edit, Named, Refused, Staying, Unfit, Unplaced, Value, Writer,
+    Answer, Answered, Changes, Draft, Edit, Named, Refused, Staying, Unfit, Unplaced, Value,
+    Writer, apart,
 };
 use oleaph_grants::Grants;
 use oleaph_graph::GlobalVertexId;
@@ -24,6 +25,7 @@ use crate::asker::Asking;
 use crate::numbers::Numbering;
 use crate::queries::known::Counted;
 use crate::sent::{Asked, Counting, Ran, Report, Task, Written};
+use crate::stop::Stop;
 use crate::unanswered::{Broken, Denial, Unanswered};
 
 /// How long a node runs queries that were sent to it, before it changes
@@ -76,14 +78,19 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
     }
 
     /// The answers of `space` to `asked`, which may change its graph,
-    /// one after another, and which are `counted` each.
+    /// one after another, and which are `counted` each, unless `stop` has them stop
+    /// before the changes are being made.
     pub(super) async fn edit(
         &self,
         space: SpaceId,
         asked: &[Asked<'_>],
         counted: &[Counted],
+        stop: &Stop<'_>,
     ) -> Result<Vec<Answer>, Unanswered> {
-        let mut fitted = self.edits(space, asked).await?;
+        let mut fitted = stop
+            .unless(apart(|| self.edits(space, asked)))
+            .await
+            .flatten()?;
         self.access.allow(&fitted.edits)?;
         // A committee's members take no node's word for what a query read.
         let mut is_sent = self.access.shards().assurance(space) == Some(Assurance::Cft);
@@ -93,7 +100,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
             let sets = fitted.edits.iter().any(Edit::sets_numbers);
             let is_here = sets || self.access.is_apart(space);
             let elsewhere = if is_sent && !is_here {
-                Box::pin(self.send(space, (asked, &fitted), &tries)).await?
+                Box::pin(self.send(space, (asked, &fitted), &tries, stop)).await?
             } else {
                 None
             };
@@ -101,7 +108,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
                 done
             } else {
                 is_sent = false;
-                Box::pin(self.carry_out(space, (asked, &fitted), &tries)).await?
+                Box::pin(self.carry_out(space, (asked, &fitted), &tries, stop)).await?
             };
             let unmade = match done {
                 Ok(answers) => {
@@ -114,7 +121,9 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
                 let _newer = self.access.catalog(space).await?;
                 fitted = self.edits(space, asked).await?;
             }
-            let again = tries.again(self.access.shards(), unmade).await;
+            let again = stop
+                .unless(apart(|| tries.again(self.access.shards(), unmade)))
+                .await?;
             again.map_err(|why| fitted.hand.told(why))?;
             counted.iter().for_each(Counted::again);
         }
@@ -222,6 +231,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         space: SpaceId,
         (asked, Fitted { edits, .. }): Fit<'_>,
         tries: &Tries,
+        stop: &Stop<'_>,
     ) -> Result<Option<Done>, Unanswered> {
         let home = edits.iter().find_map(Edit::heading);
         let once = self.access.delivery();
@@ -230,7 +240,11 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         let Ok(encoded) = self.access.encode(&Task::Change(errand), asked) else {
             return Ok(None);
         };
-        let Ran { report, reads } = match errand.send(self.access.shards(), encoded).await {
+        // One that is to stop is settled, and does not run here.
+        let sent = stop
+            .unless(apart(|| errand.send(self.access.shards(), encoded)))
+            .await;
+        let Ran { report, reads } = match sent.unwrap_or(Returned::Nothing) {
             // What does not decode may be of any run.
             Returned::Ran(ran) => Ran::decode(&ran).unwrap_or_else(|_| Report::Unknown.into()),
             Returned::Declined => Report::Declined.into(),
@@ -359,9 +373,14 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         space: SpaceId,
         fit: Fit<'_>,
         tries: &Tries,
+        stop: &Stop<'_>,
     ) -> Result<Done, Unanswered> {
         let basis = Basis::now(self.access.shards(), space);
-        let (answers, (changes, _staying)) = match self.found(&basis, fit).await? {
+        let (answers, (changes, _staying)) = match stop
+            .unless(apart(|| self.found(&basis, fit)))
+            .await
+            .flatten()?
+        {
             Ok(Found::New(answers, made)) => (answers, made),
             Ok(Found::Told(Report::Done(answers))) => return Ok(Ok(answers)),
             Ok(Found::Told(_)) => return Err(Unanswered::Unheard),

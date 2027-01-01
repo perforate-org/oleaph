@@ -11,6 +11,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use leaph_sql::{Access, Lock, LockAct, Next, Recall, Session, Term, Turn, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Answer, Asks, Explained, Memory, Sequence, Whose, apart};
@@ -340,13 +341,11 @@ impl<'a, S: Shards> Block<'a, S> {
         let parameters = &*settings.placed(self.told((text, asks), parameters, settings));
         let queries = &self.queries;
         if self.open.is_none() && company == Company::Alone {
-            let asked = apart(|| queries.ask(self.space, text.clone(), parameters));
-            let answer = if verb == Verb::Select {
-                // It may change something on the way to its rows.
-                entry.unless_stopped(asked).await?
-            } else {
-                asked.await?
+            let text = text.clone();
+            let asked = |stop| -> BoxFuture<'_, _> {
+                apart(|| queries.ask_until(self.space, text, parameters, stop))
             };
+            let answer = entry.until_stopped(asked).await?;
             self.memory.keep(answer.recalled(), Whose::Shared);
             self.say(answer.notices().collect()).await?;
             return Ok(answer);
@@ -414,6 +413,11 @@ impl<'a, S: Shards> Block<'a, S> {
         };
         entry.unless_stopped(transaction.heed(timing)).await?;
         Ok(None)
+    }
+
+    /// Waits `length`.
+    pub(super) fn pause(&self, length: Duration) -> impl Future<Output = ()> + Send + use<'a, S> {
+        self.shards.pause(length)
     }
 
     /// What time it is.

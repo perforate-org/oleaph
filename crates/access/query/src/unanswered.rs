@@ -63,6 +63,9 @@ pub enum Unanswered {
     /// on the way here.
     #[error("the changes are made, and the answer was lost")]
     Unheard,
+    /// It was [stopped](crate::Stop), and changes nothing.
+    #[error("the query was stopped")]
+    Stopped,
 }
 
 /// Why what a statement was to declare stays as it is.
