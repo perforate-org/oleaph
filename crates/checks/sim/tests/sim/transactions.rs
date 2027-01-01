@@ -355,6 +355,8 @@ fn run_through_power_losses(seed: u64) -> u64 {
     })
 }
 
+//= docs/cluster.md#durability
+//# a power loss never leaves it applied in only some of them
 #[test]
 fn a_power_loss_of_every_node_leaves_no_transfer_across_shards_by_half() {
     let committed = each_seed(&seeds(), run_through_power_losses).expect("every seed's run");

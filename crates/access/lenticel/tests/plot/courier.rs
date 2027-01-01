@@ -8,11 +8,11 @@ use std::time::Duration;
 use lenticel_core::{JobEnd, RecordedResponse};
 use lenticel_http::{JobReply, JobRequest};
 use oleaph_client::{Error, Shards as _};
-use oleaph_lenticel::{Courier, OleaphMailbox, Outbox, Round, Told};
-use oleaph_shard::SpaceId;
+use oleaph_lenticel::{Courier, Outbox, Round, Told};
 use oleaph_storage::{
     Abort, Call, Command, MAIL_LIFE, MailId, OutcallId, Outcalled, Outcome, Sent, Unanswered,
 };
+use proptest::prelude::*;
 
 use super::apps::cluster;
 use super::mailbox::{Mailboxes as _, Runner, path};
@@ -41,14 +41,13 @@ impl Outbox for Asking {
         Ok(settled.filter(|id| !awaited.contains(id)).collect())
     }
 
+    async fn firm(&self) -> Result<(), Error> {
+        let ticked = self.shard.apply(Command::Tick);
+        ticked.map(drop).ok_or(Error::Uncertain)
+    }
+
     async fn tell(&self, _sent: Sent, outcalled: Outcalled) -> Told {
-        let one_less = |busy: u64| busy.checked_sub(1);
-        let ordering = (Ordering::Relaxed, Ordering::Relaxed);
-        if self
-            .busy
-            .fetch_update(ordering.0, ordering.1, one_less)
-            .is_ok()
-        {
+        if OneShard::took_one(&self.busy) {
             return Told::Later;
         }
         let _told = self.shard.apply(Command::Outcalled(outcalled));
@@ -123,12 +122,12 @@ impl Office {
 
     /// The carrier of a node that starts to lead the shard.
     pub(super) fn courier(&self) -> Carrying {
-        let mailbox = OleaphMailbox::new(
-            Arc::clone(&self.cluster.shard),
-            SpaceId::DEFAULT,
-            &"bot".parse().unwrap(),
-        );
-        Courier::new(mailbox, self.asking.clone())
+        self.courier_to(&self.cluster)
+    }
+
+    /// The same, for a mailbox that is on the shard of `home`.
+    fn courier_to(&self, home: &Cluster) -> Carrying {
+        Courier::new(home.mailbox("bot"), self.asking.clone())
     }
 
     pub(super) fn awaited(&self) -> BTreeSet<OutcallId> {
@@ -358,4 +357,100 @@ fn a_call_that_asks_for_more_than_there_is_room_for_writes_nothing() {
     });
     let mebibytes = fits.count().saturating_mul(120) >> 10;
     assert!((62..=64).contains(&mebibytes), "{mebibytes}");
+}
+
+/// What happens between an app and a daemon on two shards.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    /// The app asks for something.
+    Ask,
+    /// The courier goes its round, while the next waits for the disks of the
+    /// app's shard, and of the mailbox's, come to nothing.
+    Round { app: u64, home: u64 },
+    /// Another leader has a courier of its own.
+    Lead,
+    /// A runner does a job.
+    Do,
+    /// The power of the app's shard goes, and that of its leader.
+    AppLosesPower,
+    /// The power of the mailbox's shard goes.
+    MailboxLosesPower,
+}
+
+/// How many waits for the disks come to nothing.
+fn idle() -> impl Strategy<Value = u64> {
+    prop_oneof![6 => Just(0), 1 => 1..3_u64]
+}
+
+fn steps() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        3 => Just(Step::Ask),
+        6 => (idle(), idle()).prop_map(|(app, home)| Step::Round { app, home }),
+        1 => Just(Step::Lead),
+        3 => Just(Step::Do),
+        1 => Just(Step::AppLosesPower),
+        1 => Just(Step::MailboxLosesPower),
+    ]
+}
+
+/// Has a runner at `home` do the oldest job, if there is one.
+fn does_one(home: &Cluster) {
+    let mut runner = Runner::new(home);
+    if runner.next().is_some() {
+        let _asked = Office::does(&mut runner, b"done");
+    }
+}
+
+#[test]
+fn a_courier_goes_by_what_it_finds_in_the_mailbox_once_the_disks_hold_it() {
+    let (office, home) = (Office::new(), Cluster::new());
+    office.asks("a", "/one");
+    home.shard.idle.store(1, Ordering::Relaxed);
+    let brought = office.tries(&mut office.courier_to(&home));
+    assert!(brought.is_err(), "no disk may hold the mail");
+    let mut next = office.courier_to(&home);
+    assert_eq!(office.round(&mut next), Round::Waiting, "it is there");
+    home.shard.lose_power();
+    does_one(&home);
+    assert_eq!(office.round(&mut next), Round::Moved, "and it stayed");
+    assert_eq!(office.awaited().len(), 0);
+}
+
+proptest! {
+    #[test]
+    fn a_power_loss_on_either_side_loses_no_mail(
+        steps in prop::collection::vec(steps(), 1..40),
+    ) {
+        let (office, home) = (Office::new(), Cluster::new());
+        let app = &office.cluster.shard;
+        let mut courier = office.courier_to(&home);
+        for step in steps {
+            match step {
+                Step::Ask => office.asks("a", "/one"),
+                Step::Round { app: one, home: other } => {
+                    app.idle.store(one, Ordering::Relaxed);
+                    home.shard.idle.store(other, Ordering::Relaxed);
+                    let _round = office.tries(&mut courier);
+                    app.idle.store(0, Ordering::Relaxed);
+                    home.shard.idle.store(0, Ordering::Relaxed);
+                }
+                Step::Lead => courier = office.courier_to(&home),
+                Step::Do => does_one(&home),
+                Step::AppLosesPower => {
+                    app.lose_power();
+                    courier = office.courier_to(&home);
+                }
+                Step::MailboxLosesPower => home.shard.lose_power(),
+            }
+        }
+        for _ in 0..50 {
+            let _round = office.round(&mut courier);
+            does_one(&home);
+        }
+        prop_assert!(office.awaited().is_empty(), "each got an answer");
+        // An end that the mailbox forgot, and its power loss brought back, is
+        // for the next leader's courier to find.
+        let _round = office.round(&mut office.courier_to(&home));
+        prop_assert!(home.is_empty(), "and the mailbox forgot them");
+    }
 }

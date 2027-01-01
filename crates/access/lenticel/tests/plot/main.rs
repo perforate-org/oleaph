@@ -62,6 +62,13 @@ struct OneShard {
     told: AtomicU64,
     /// How many of the next calls of apps apply, but their answers are lost.
     lost: AtomicU64,
+    /// Its state as the disks hold it, which are synced when something waits
+    /// for that.
+    kept: Mutex<KvState>,
+    /// How many ticks waited for the disks.
+    ticks: AtomicU64,
+    /// How many of the next ticks come to nothing.
+    idle: AtomicU64,
 }
 
 impl OneShard {
@@ -73,7 +80,22 @@ impl OneShard {
             asked: AtomicU64::new(0),
             told: AtomicU64::new(0),
             lost: AtomicU64::new(0),
+            kept: Mutex::new(KvState::new(Retention::DEFAULT)),
+            ticks: AtomicU64::new(0),
+            idle: AtomicU64::new(0),
         }
+    }
+
+    /// The power goes: what no disk held is lost.
+    fn lose_power(&self) {
+        self.state.lock().0 = self.kept.lock().clone();
+    }
+
+    /// Takes one off `count`: whether it was above zero.
+    fn took_one(count: &AtomicU64) -> bool {
+        let one_less = |left: u64| left.checked_sub(1);
+        let ordering = (Ordering::Relaxed, Ordering::Relaxed);
+        count.fetch_update(ordering.0, ordering.1, one_less).is_ok()
     }
 
     fn lose_next_answer(&self) {
@@ -90,9 +112,17 @@ impl OneShard {
         let reads = |op: &Op| matches!(op, Op::Get { .. } | Op::Lifetime { .. });
         let only_reads =
             matches!(&command, Command::Script(script) if script.ops().iter().all(reads));
+        let ticks = command == Command::Tick;
+        if ticks && Self::took_one(&self.idle) {
+            return None;
+        }
         let (state, fate) = &mut *self.state.lock();
         let next = Version::new(state.version().get().checked_add(1)?);
         let outcome = state.apply_at(next, now, command).unwrap();
+        if ticks {
+            let _before = self.ticks.fetch_add(1, Ordering::Relaxed);
+            self.kept.lock().clone_from(state);
+        }
         let answered = only_reads || *fate == Fate::Answered;
         if !only_reads && *fate == Fate::Unanswered {
             *fate = Fate::Answered;
@@ -106,9 +136,7 @@ impl OneShard {
 
     /// Whether the answer to a call of an app is lost.
     fn loses_call(&self) -> bool {
-        let one_less = |lost: u64| lost.checked_sub(1);
-        let lost = (Ordering::Relaxed, Ordering::Relaxed);
-        self.lost.fetch_update(lost.0, lost.1, one_less).is_ok()
+        Self::took_one(&self.lost)
     }
 
     /// Deletes every key that has `name` in it.
@@ -296,6 +324,17 @@ fn the_first_runner_makes_the_secret_that_all_runners_have() {
     };
     let (made, found) = cluster.runtime.block_on(both);
     assert_eq!(made.unwrap(), found.unwrap(), "the same");
+}
+
+#[test]
+fn no_two_runners_get_one_generation_though_the_power_goes() {
+    let cluster = Cluster::new();
+    let claim = || cluster.plot("bot").claim().unwrap().generation();
+    let first = claim();
+    cluster.shard.lose_power();
+    assert!(claim() > first, "the first may run still");
+    cluster.shard.idle.store(1, Ordering::Relaxed);
+    assert!(cluster.plot("bot").claim().is_err(), "no disk may hold it");
 }
 
 proptest! {
