@@ -56,6 +56,9 @@ pub enum Unfit {
     /// It is no SQL, or SQL that means nothing over the tables there are.
     #[error(transparent)]
     Sql(#[from] SqlError),
+    /// It leaves something else that is kept with what means nothing.
+    #[error(transparent)]
+    Spoiling(SqlError),
     /// There is no plan for it.
     #[error(transparent)]
     Unplanned(#[from] PlannerError),

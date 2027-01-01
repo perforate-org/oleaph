@@ -154,6 +154,11 @@ impl Refusal {
         }
     }
 
+    /// It, with `detail` of why.
+    pub(crate) fn because(self, detail: String) -> Self {
+        self.with(vec![(b'D', detail)])
+    }
+
     /// It, with `more` to say, each by the letter that a client knows it by.
     fn with(self, more: Vec<(u8, String)>) -> Self {
         Self {
@@ -222,7 +227,7 @@ impl Refusal {
 impl From<Unanswered> for Refusal {
     fn from(why: Unanswered) -> Self {
         let state = State::from(&why);
-        if let Unanswered::Unfit(Unfit::Sql(why)) = &why {
+        if let Unanswered::Unfit(why) = why {
             return Self::from(why);
         }
         if let Unanswered::Unchanged(unchanged) = &why
@@ -271,11 +276,26 @@ fn advice(why: &SqlError) -> Option<String> {
         let hint = format!("Perhaps you meant to reference the table alias \"{alias}\".");
         return Some(hint);
     }
-    let SqlError::Misapplied { .. } = why else {
-        return None;
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "these reasons grow, and there is nothing to add to most"
+    )]
+    let hint = match why {
+        SqlError::Misapplied { .. } => {
+            "No function matches the given name and argument types. \
+             You might need to add explicit type casts."
+        }
+        SqlError::NoOperator { left: Some(_), .. } => {
+            "No operator matches the given name and argument types. \
+             You might need to add explicit type casts."
+        }
+        SqlError::NoOperator { left: None, .. } => {
+            "No operator matches the given name and argument type. \
+             You might need to add an explicit type cast."
+        }
+        SqlError::Misassigned { .. } => "You will need to rewrite or cast the expression.",
+        _ => return None,
     };
-    let hint = "No function matches the given name and argument types. \
-                You might need to add explicit type casts.";
     Some(hint.to_owned())
 }
 
@@ -283,6 +303,9 @@ impl From<Unfit> for Refusal {
     fn from(why: Unfit) -> Self {
         if let Unfit::Sql(why) = &why {
             return Self::from(why);
+        }
+        if let Unfit::Spoiling(why) = &why {
+            return Self::from(why).elsewhere();
         }
         Self::new(State::from(&why), why.to_string())
     }

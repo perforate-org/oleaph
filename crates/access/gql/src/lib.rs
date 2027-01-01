@@ -126,7 +126,7 @@ pub use run::change::within::Whereabouts;
 pub use run::facts::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
 pub use run::facts::claims::Claimed;
 pub use run::facts::gathered::weight::weight;
-pub use run::fault::Fault;
+pub use run::fault::{Bounding, Fault};
 pub use run::graph::scoring::{Among, Population, Scored, Scoring, Topic, Vector};
 pub use run::graph::{
     Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf, Untellable,

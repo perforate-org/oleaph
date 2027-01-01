@@ -34,7 +34,7 @@ pub use self::listen::Channels;
 pub(crate) use self::listen::Gathered;
 use self::listen::{Listens, Word};
 use self::portal::{Outcome, Portal, Turned};
-use self::prepared::{Asked, Data, Prepared};
+use self::prepared::{Asked, Data, Giver, Prepared, unkept};
 use self::settings::{Heard, Presence, Settings};
 use self::weight::{Statements, keep, of_answer};
 use crate::cancel::Entry;
@@ -274,7 +274,7 @@ impl<'a, S: Shards> Connection<'a, S> {
         while let Some(statement) = statements.next() {
             let prepared = self.prepare(statement.text(), &[]).await;
             let prepared = prepared.map_err(|why| statement.refused(why))?;
-            let values = prepared.read(&[], &Formats::TEXT, None)?;
+            let values = prepared.read(Giver::Nobody, (&[], &Formats::TEXT), None)?;
             if let Some(copying) = prepared.copying() {
                 let rest = Then::Statements(statements);
                 let rest = self.copy(copying, (company, rest), replies).await?;
@@ -322,7 +322,11 @@ impl<'a, S: Shards> Connection<'a, S> {
                 let prepared = self
                     .fetching(prepared)
                     .map_or_else(|| Arc::clone(prepared), Arc::new);
-                let values = prepared.read(&values, &formats, self.settings.zone())?;
+                let values = prepared.read(
+                    Giver::Bind(&statement),
+                    (&values, &formats),
+                    self.settings.zone(),
+                )?;
                 let bound = Portal::new(prepared, values, (results, self.load.another()))?;
                 let _was = self.portals.insert(portal, bound);
                 replies.bound();
@@ -462,13 +466,13 @@ impl<'a, S: Shards> Connection<'a, S> {
     ) -> Result<(), Refusal> {
         let run = async |asked: Asked<'_>| match asked {
             Asked::Session(session) => apart(|| self.session(session, company, replies)).await,
-            Asked::Execute(kept, values) => {
-                let given = match values {
+            Asked::Execute(kept) => {
+                let given = match kept.values() {
                     Some(values) => apart(|| self.row(values, company, replies)).await?,
                     None => Vec::new(),
                 };
-                let parameters = numbered(kept.take(&given, self.settings.zone())?);
-                let data = kept.about().ok_or_else(unkept)?;
+                let (data, parameters) = kept.take(&given, self.settings.zone())?;
+                let parameters = numbered(parameters);
                 let answer = apart(|| self.ask((data, &parameters), company, replies));
                 let answer = answer.await?;
                 Ok(Outcome::new(data.verb(), answer))
@@ -1066,12 +1070,6 @@ fn there(name: &str) -> Result<(), Refusal> {
     }
     let said = format!("extension \"{name}\" is not available");
     Err(Refusal::new(State::Unsupported, said))
-}
-
-/// That a statement is none that is prepared by name.
-fn unkept() -> Refusal {
-    let said = "PREPARE takes a statement that reads or changes data";
-    Refusal::new(State::Syntax, said)
 }
 
 /// `answer`, its moments by clocks that are set to `zone`.

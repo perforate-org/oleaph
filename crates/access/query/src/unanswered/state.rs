@@ -16,6 +16,8 @@ pub enum State {
     UndefinedTable,
     /// No column of the name.
     UndefinedColumn,
+    /// A parameter that the statement is given no value for.
+    NoParameter,
     /// No function of the name.
     UndefinedFunction,
     /// A name that several columns have.
@@ -55,10 +57,32 @@ pub enum State {
     TooManyColumns,
     /// A value of another type than is wanted.
     Mistyped,
+    /// A value of a type that none of the wanted one is made of.
+    Uncastable,
     /// A text that says no value of its type.
     Unreadable,
     /// A text that says no date, time or interval.
     UnreadableTime,
+    /// A text that says a date or a time that there is none of.
+    NoSuchTime,
+    /// A text that says an interval that is too long.
+    TooLongInterval,
+    /// A power or a root that is no number.
+    Power,
+    /// What has no logarithm.
+    Logarithm,
+    /// Buckets that no number falls into.
+    Buckets,
+    /// A part of a text that is shorter than nothing.
+    Part,
+    /// What takes no letter as it is.
+    Escape,
+    /// A text that is no regular expression.
+    Pattern,
+    /// Less than no rows are to come.
+    Limit,
+    /// Less than no rows are to be left out.
+    Offset,
     /// Rows of a `COPY` that are none.
     Miscopied,
     /// A number that its type does not hold.
@@ -171,6 +195,7 @@ impl State {
             Self::Syntax => "42601 syntax_error",
             Self::UndefinedTable => "42P01 undefined_table",
             Self::UndefinedColumn => "42703 undefined_column",
+            Self::NoParameter => "42P02 undefined_parameter",
             Self::UndefinedFunction => "42883 undefined_function",
             Self::AmbiguousColumn => "42702 ambiguous_column",
             Self::Ungrouped => "42803 grouping_error",
@@ -193,8 +218,19 @@ impl State {
             Self::TooDeep => "54001 statement_too_complex",
             Self::TooManyColumns => "54011 too_many_columns",
             Self::Mistyped => "42804 datatype_mismatch",
+            Self::Uncastable => "42846 cannot_coerce",
             Self::Unreadable => "22P02 invalid_text_representation",
             Self::UnreadableTime => "22007 invalid_datetime_format",
+            Self::NoSuchTime => "22008 datetime_field_overflow",
+            Self::TooLongInterval => "22015 interval_field_overflow",
+            Self::Power => "2201F invalid_argument_for_power_function",
+            Self::Logarithm => "2201E invalid_argument_for_logarithm",
+            Self::Buckets => "2201G invalid_argument_for_width_bucket_function",
+            Self::Part => "22011 substring_error",
+            Self::Escape => "22025 invalid_escape_sequence",
+            Self::Pattern => "2201B invalid_regular_expression",
+            Self::Limit => "2201W invalid_row_count_in_limit_clause",
+            Self::Offset => "2201X invalid_row_count_in_result_offset_clause",
             Self::Miscopied => "22P04 bad_copy_file_format",
             Self::OutOfRange => "22003 numeric_value_out_of_range",
             Self::TooLong => "22001 string_data_right_truncation",

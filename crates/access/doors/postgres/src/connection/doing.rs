@@ -13,7 +13,7 @@ use oleaph_query::Value;
 use super::Connection;
 use super::block::Company;
 use super::portal::Portal;
-use super::prepared::Asked;
+use super::prepared::{Asked, Giver};
 use super::weight::Statements;
 use crate::frame::Formats;
 use crate::refusal::{Refusal, State};
@@ -151,7 +151,7 @@ impl<'c, 'a, S: Shards> Doing<'c, 'a, S> {
             Some(Asked::Session(session)) if is_within(session) => {}
             _ => return Err(unsupported()),
         }
-        let values = prepared.read(&[], &Formats::TEXT, None)?;
+        let values = prepared.read(Giver::Nobody, (&[], &Formats::TEXT), None)?;
         let with = (Formats::TEXT, self.connection.load.another());
         let mut portal = Portal::new(Arc::new(prepared), values, with)?;
         apart(|| {

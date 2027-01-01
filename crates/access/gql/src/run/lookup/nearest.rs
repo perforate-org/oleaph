@@ -17,7 +17,7 @@ use crate::run::Broken;
 use crate::run::eval::Sight;
 use crate::run::eval::known::Known;
 use crate::run::facts::changed::is_new;
-use crate::run::fault::Fault;
+use crate::run::fault::{Bounding, Fault};
 use crate::run::graph::Graph;
 use crate::run::graph::scoring::{Among, Population, Scoring, Topic, Vector};
 use crate::run::group::places;
@@ -81,9 +81,7 @@ fn topic(nearest: &Nearest, value: &Value) -> Result<Option<Topic>, Fault> {
 /// What `row` asks for, if that is anything.
 fn question(sight: &Sight<'_>, nearest: &Nearest, row: &Row) -> Result<Option<Question>, Fault> {
     let topic = topic(nearest, &sight.eval(&nearest.to, row)?)?;
-    let most = sight.eval(&nearest.most, row)?.as_i128();
-    let most = most.and_then(|most| usize::try_from(most).ok());
-    let most = most.ok_or(Fault::NotACount)?;
+    let most = Bounding::Limit.rows(&sight.eval(&nearest.most, row)?)?;
     Ok(topic.filter(|_| most > 0).map(|topic| Question {
         row: row.clone(),
         topic,
