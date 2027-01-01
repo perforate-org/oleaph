@@ -423,7 +423,8 @@ for await (const { rows } of db.live.gql("MATCH (p:Post) RETURN p.text AS text")
 }
 ```
 
-`db` is what [`forUser`](#as-one-of-your-users) returns. The page is one of the node's own
+`db` is what [`forUser`](#as-one-of-your-users) returns, which changes a `bft` space
+through an app alone. The page is one of the node's own
 origins, and the space one that `--http-gql` names. [GQL and
 SQL](https://github.com/perforate-org/oleaph/blob/main/docs/queries.md#in-a-web-page) says what
 to see to before you open one.

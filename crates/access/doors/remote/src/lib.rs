@@ -36,8 +36,10 @@
 //!
 //! `transact` is a `GET` that opens a `WebSocket` (`talk`).
 //!
-//! A Byzantine fault tolerant space is not reached so: its clients take no
-//! node's word, and here they would have to. Theirs is
+//! A program does not reach a Byzantine fault tolerant space so: its clients
+//! take no node's word, and here they would have to. A page does, and changes
+//! nothing there, as no member believes the node that a user asked it. For
+//! programs there is
 //!
 //! ```text
 //! POST /_db/_/letters
@@ -74,7 +76,9 @@ use oleaph_client::Client;
 use oleaph_crypto::{Trust, VerifyingKey};
 use oleaph_doors::Load;
 use oleaph_driver::acts::{Asked, Flow, Flowing, Question};
-use oleaph_driver::{Answer, Cluster, Coming, Failure, Graph, Live, Transaction, put_answer};
+use oleaph_driver::{
+    Answer, Cluster, Coming, Failure, Graph, Live, Space, Transaction, put_answer,
+};
 use oleaph_edge::{Arriving, Asker, Upgrading};
 use oleaph_letters::{BadBag, Bag};
 use oleaph_meta::SpaceName;
@@ -272,10 +276,21 @@ impl Remote {
         for question in questions {
             let (space, user) = question.whose();
             self.lets(who, space)?;
-            let one = whose::graph(self.cluster.trusting(space).await?, who, user)?;
+            let one = whose::graph(self.space(who, space).await?, who, user)?;
             question.follow(&live, &one)?;
         }
         Ok(Flow::Live(live))
+    }
+
+    /// The space `name`, for `who`. A program is told to check itself what a
+    /// Byzantine fault tolerant one answers. Who looks at a page got the page
+    /// from a node too, and takes its word for what the members say alike, as
+    /// callers of apps do.
+    async fn space(&self, who: Who, name: &str) -> Result<Space, Failure> {
+        match who {
+            Who::Client => self.cluster.trusting(name).await,
+            Who::User(..) | Who::Nobody => self.cluster.space(Some(name.to_owned())).await,
+        }
     }
 
     /// Fails unless `who` may ask of the space `name`.
@@ -295,7 +310,7 @@ impl Remote {
     async fn asked_as(&self, who: Who, name: &str, headers: &HeaderMap) -> Result<Graph, Failure> {
         let of = headers.get(USER).map(HeaderValue::to_str).transpose();
         let of = of.map_err(|error| Failure::invalid(&error))?;
-        let graph = whose::graph(self.cluster.trusting(name).await?, who, of)?;
+        let graph = whose::graph(self.space(who, name).await?, who, of)?;
         let (Who::User(user, _), Some(once)) = (who, headers.get(ONCE)) else {
             return Ok(graph);
         };
@@ -332,7 +347,7 @@ impl Remote {
     ) -> Result<Transaction, Failure> {
         let who = self.admit(shown, parts)?;
         self.lets(who, space)?;
-        let graph = whose::graph(self.cluster.trusting(space).await?, who, None)?;
+        let graph = whose::graph(self.space(who, space).await?, who, None)?;
         graph.whole()?.transact()
     }
 }

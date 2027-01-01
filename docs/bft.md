@@ -112,7 +112,7 @@ what it asks for each member, and each member signs its answer. Any node that
 - It does read both, as the members do.
 - It has to know the members: it is one of them, or was given the charter by `--charter`.
 - Every member is given the program's key by `--client`, as is the node in between.
-- A [web page's users](queries.md#in-a-web-page) cannot ask a `bft` space so yet.
+- [Web pages](queries.md#in-a-web-page) need no charter: they believe the node that they come from.
 
 ## When a disk fails
 

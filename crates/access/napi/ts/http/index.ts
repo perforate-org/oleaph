@@ -129,7 +129,8 @@ export type ViewOptions = {
  * minutes. Nodes answer it for the spaces that `--http-gql` opens. As with
  * `Space.forUser`, what the user may not see is not there, a change that was not
  * granted fails as `"rejected"`, and until the space grants anything, users see
- * all of the graph and change none of it.
+ * all of the graph and change none of it. Of a Byzantine fault tolerant space they
+ * read the graph, and change it through an app.
  *
  * It asks nothing yet. Once someone else signs in, make another.
  */
