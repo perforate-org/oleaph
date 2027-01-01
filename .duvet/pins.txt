@@ -142,6 +142,7 @@ b3d6922106565b9e crates/access/gql/tests/queries/declared/views.rs a_view_may_ta
 d5a889c77b14c3c5 crates/access/gql/tests/queries/declared/views.rs a_view_that_looks_for_one_value_goes_by_the_index
 d7d8a3e9b11ad12f crates/access/gql/tests/queries/declared/views.rs what_a_view_reads_stays_as_long_as_it_does
 aa984edb96fa8d34 crates/access/gql/tests/queries/edits.rs a_value_that_has_no_place_in_an_index_is_not_kept
+2fcf731cee1ae189 crates/access/gql/tests/queries/graph/crowded.rs edges_that_are_read_count
 84ef14e546a57226 crates/access/gql/tests/queries/lookups.rs edges_of_a_value_are_found_in_their_index_with_both_ends
 3c079b4e94ee0389 crates/access/gql/tests/queries/lookups/beside.rs a_few_edges_of_a_node_are_read_and_no_others
 d9e8b1a179865a1f crates/access/gql/tests/queries/made_up/cheapest.rs made_up_cheapest_paths_are_the_cheapest_there_are
@@ -284,6 +285,7 @@ f6ca66eb599bca30 crates/crypto/jobs/src/publisher/text.rs a_machine_is_a_line
 7894f0884af00268 crates/crypto/jobs/tests/machines.rs a_machine_has_the_rights_it_was_given
 9023d47d93b2b740 crates/crypto/jobs/tests/machines.rs a_machine_says_what_it_built_and_what_for
 fc57afa72cdb200a crates/disk/filecoin/src/shelf/tests.rs without_a_key_files_are_only_read
+21d55d976b76eac0 crates/disk/graph/src/partitions/reads.rs no_more_edges_are_read_at_once_than_there_is_memory_for
 5198c9c147ee2bcd crates/disk/logs/src/entry.rs what_went_well_and_said_nothing_is_quiet
 a633000ba5a54348 crates/disk/logs/src/files.rs the_oldest_goes_when_the_disk_is_short_but_not_what_was_just_logged
 3ac6a9697c6ba20c crates/disk/logs/src/limits.rs a_space_that_shares_a_shard_has_a_part_of_that
@@ -453,7 +455,7 @@ c8b15749f572c1f1 crates/node/src/args/upkeep.rs a_reserve_is_a_part_of_the_disk
 f23df9f1e81ec39d crates/node/src/charter/chronicle.rs a_trim_leaves_what_the_moments_kept_need
 d61995d0f4e3a1e6 crates/node/src/chores/archive.rs a_round_comes_every_ten_seconds_or_once_much_waits
 3955de5d393c7188 crates/node/src/chores/archive.rs old_files_are_removed_every_hour
-3a99e7d4b53a8f5c crates/node/src/chores/balance/fare.rs a_disk_lacks_what_is_missing_until_a_twentieth_is_free
+cdc0abfcabd260d6 crates/node/src/chores/balance/fare.rs a_disk_lacks_what_is_missing_until_a_twentieth_is_free
 4a1d66eaeec78840 crates/node/src/chores/balance/homes/plan/tests.rs a_cluster_settles_with_every_shard_on_nodes_that_stay
 290655550213033a crates/node/src/chores/balance/homes/plan/tests.rs a_lost_node_is_replaced_by_the_one_that_holds_the_least
 ef10ae0aad466e61 crates/node/src/chores/balance/homes/plan/tests.rs a_node_is_crowded_by_an_eleventh_partner

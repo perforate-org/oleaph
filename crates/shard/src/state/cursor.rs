@@ -4,6 +4,7 @@
 use oleaph_graph::Partitions;
 use oleaph_storage::{Cut, Held, KvStateOn, Medium, Uncut};
 
+use super::mark::{Mark, Marked};
 use crate::shard::Shard;
 
 /// What begins a chunk of the graph's pages: a count of keys no chunk of
@@ -43,7 +44,7 @@ impl Cursor {
         }
     }
 
-    /// The next chunk of the held state, or `None` past the last, cut from
+    /// The next chunk of the held state, with its mark, or `None` past the last, cut from
     /// the keys `kv` of the shard, which is `shard` now.
     ///
     /// # Errors
@@ -55,22 +56,22 @@ impl Cursor {
         &mut self,
         shard: &Shard,
         kv: &mut KvStateOn<M>,
-    ) -> Result<Option<Vec<u8>>, Uncut> {
+    ) -> Result<Option<Marked>, Uncut> {
         if *shard != self.shard {
             return Err(Uncut::Moved);
         }
         if let Some(head) = self.head.take() {
-            return Ok(Some(head));
+            return Ok(Some((head, Mark::Head)));
         }
         if let Some(held) = &mut self.held {
-            if let Some(chunk) = kv.next_chunk(held, Cut::DEFAULT)? {
-                return Ok(Some(chunk));
+            if let Some((chunk, key)) = kv.next_chunk(held, Cut::DEFAULT)? {
+                return Ok(Some((chunk, Mark::Key(key))));
             }
             self.held = None;
         }
         Ok(self.graph.chunk_after(self.pages).map(|(chunk, mark)| {
             self.pages = Some(mark);
-            paged(&chunk)
+            (paged(&chunk), Mark::Pages(mark))
         }))
     }
 }

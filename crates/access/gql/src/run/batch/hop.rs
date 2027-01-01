@@ -100,12 +100,13 @@ async fn fanned<G: Graph>(
     };
     let distinct = from.distinct();
     let graph = run.graph();
-    let sides = Sides::of(graph, distinct.vertices(), (label, hop.along)).await?;
+    let taken = (label, hop.along);
+    let sides = Sides::of((graph, run.lease()), distinct.vertices(), taken).await?;
     let Some(sides) = sides else {
         return Ok(None);
     };
     let places = |row| sides.most(distinct.place(row));
-    let closed = Closed::of(graph, hop, (rows, places)).await?;
+    let closed = Closed::of((graph, run.lease()), hop, (rows, places)).await?;
     let mut led = Led::default();
     for ((number, row), vertex) in (0_u32..).zip(0..).zip(from.each()) {
         let ends = sides.from((distinct.place(row), *vertex));
@@ -131,15 +132,12 @@ async fn by_edges<G: Graph>(
     let Some(edges) = or_apart(edges)? else {
         return Ok(None);
     };
-    let places = |row| {
-        let edges = from.get(row).and_then(|vertex| edges.get(vertex));
-        edges.map_or(0, Vec::len)
-    };
-    let closed = Closed::of(graph, hop, (rows, places)).await?;
+    let places = |row| from.get(row).map_or(0, |vertex| edges.get(vertex).len());
+    let closed = Closed::of((graph, run.lease()), hop, (rows, places)).await?;
     let mut led = Led::default();
     let mut taken = Vec::new();
     for ((number, row), vertex) in (0_u32..).zip(0..).zip(from) {
-        for edge in edges.get(vertex).into_iter().flatten() {
+        for edge in edges.get(vertex) {
             let end = if edge.from() == *vertex {
                 edge.to()
             } else {
@@ -187,7 +185,7 @@ async fn across<G: Graph>(
     let mut others = Vec::new();
     let mut taken = Vec::new();
     for ((row, aim), end) in (0_u32..).zip(&aims).zip(to) {
-        for edge in edges.get(aim).into_iter().flatten() {
+        for edge in edges.get(aim) {
             rows.push(row);
             others.push(*end);
             taken.push(*edge);

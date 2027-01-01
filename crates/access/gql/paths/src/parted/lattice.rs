@@ -1,5 +1,7 @@
 //! Ways that have their beginnings in common.
 
+use crate::held::bytes_of;
+
 /// A way that was found.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Way<E> {
@@ -61,6 +63,12 @@ impl<E: Copy + PartialEq> Lattice<E> {
     /// How many knots and steps it holds.
     pub(super) const fn len(&self) -> usize {
         self.knots.len().saturating_add(self.steps)
+    }
+
+    /// How many bytes it takes.
+    pub(super) const fn bytes(&self) -> usize {
+        let knots = bytes_of::<Vec<(Knot, Step<E>)>>(self.knots.capacity());
+        knots.saturating_add(bytes_of::<(Knot, Step<E>)>(self.steps))
     }
 
     fn back(&self, knot: Knot) -> &[(Knot, Step<E>)] {

@@ -36,9 +36,8 @@ pub(crate) trait Meta: Sized {
 pub(crate) fn cut<M: Keys>(
     state: &ShardStateOn<M>,
 ) -> impl Iterator<Item = io::Result<Vec<u8>>> + '_ {
-    state
-        .chunks_after(None)
-        .map(|chunk| chunk.map(|(bytes, _)| bytes))
+    let chunks = state.chunks_after(None);
+    chunks.map(|chunk| chunk.map(|(bytes, _)| bytes))
 }
 
 /// Encodes a shard's state in its chunks, as [`cut`] cuts it, and returns

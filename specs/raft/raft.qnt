@@ -1082,13 +1082,20 @@ module raft {
 
   /// The follower `r` tells its leader how much of the leader's log it
   /// holds.
-  action ack(r: str): bool = {
+  action ack(r: str): bool = ackUpTo(r, acknowledged(replicas.get(r)))
+
+  /// The follower `r` tells its leader that it holds the log up to `n`. It
+  /// may hold more, but has no room for what the leader would send then. Of
+  /// what it keeps to itself it knows all committed, so that nothing waits
+  /// for it.
+  action ackUpTo(r: str, n: int): bool = {
     val s = replicas.get(r)
     all {
       s.role == Follower,
       s.leader != Nobody,
-      acknowledged(s) > 0,
-      messages' = messages.union(Set(Ack({ term: s.term, from: r, to: s.leader, index: acknowledged(s), stamp: s.stamp, incarnation: s.incarnation, empty: s.recall == Empty }))),
+      n > 0,
+      n == acknowledged(s) or (n < acknowledged(s) and acknowledged(s) <= s.commit),
+      messages' = messages.union(Set(Ack({ term: s.term, from: r, to: s.leader, index: n, stamp: s.stamp, incarnation: s.incarnation, empty: s.recall == Empty }))),
       replicas' = replicas,
       elected' = elected,
       decided' = decided,
@@ -1665,6 +1672,7 @@ module raft {
       sendSnapshot(r, peer),
       sync(r),
       ack(r),
+      ackUpTo(r, upto),
       advanceCommit(r, n),
       crash(r),
       damage(r, prev),
@@ -1736,6 +1744,7 @@ module raft {
       all { rare == 0, sendPiece(r, peer, prev, upto) },
       sync(r),
       ack(r),
+      all { rare == 0, ackUpTo(r, upto) },
       advanceCommit(r, n),
       deliver,
       // Time passes seldom, against the steps a heartbeat takes.
@@ -1979,6 +1988,24 @@ module n3 {
       .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
       .then(advanceCommit("n1", 3))
       .expect(replicas.get("n1").disk == [] and safety)
+
+  /// n2 has no room for more: it answers, but tells n1 of less than it
+  /// holds, once it knows that committed. n1 forgets nothing it knew.
+  run aFollowerWithoutRoomTellsOfLessTest =
+    electAndCommitTest
+      .then(sendAppend("n1", "n2", 3))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [], commit: 3, stamp: 0, incarnation: 0, whole: true }))
+      .then(ackUpTo("n2", 2))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0, incarnation: 0, empty: false }))
+      .expect(replicas.get("n1").matched.get("n2") == 3 and safety)
+
+  /// What n1 has yet to commit may wait for n2, which tells of it, or not
+  /// at all.
+  run aFollowerTellsOfWhatIsNotCommittedTest =
+    n2TakesA
+      .then(sync("n2"))
+      .then(ackUpTo("n2", 2))
+      .fail()
 
   /// n2 holds `a` in memory only, so it acknowledges nothing.
   run noAckBeforeTheSyncTest =

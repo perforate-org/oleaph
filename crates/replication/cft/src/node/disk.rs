@@ -14,8 +14,22 @@ use crate::core::{Hard, Keeping, Recall, Time, Until, Witnessed, Write, WriteId}
 use crate::journal::{Journal, JournalError, Record};
 use crate::log::{Base, Entry, Testimony};
 
+use super::Stopped;
 use super::answer::Answer;
-use super::{Stopped, Syncs};
+
+/// How often a replica syncs its journal, and so what it counts as held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Syncs {
+    /// After each write, before it counts it: an entry a quorum holds is
+    /// on a quorum's disks ([`Keeping::Synced`](crate::Keeping::Synced)).
+    #[default]
+    EachWrite,
+    /// At most this long after a write: it counts its log in memory, and
+    /// an entry a quorum holds may be on no disk yet ([`Keeping::Loose`](crate::Keeping::Loose)).
+    /// A change of members or a [firm](super::Handle::firm) command it syncs at once.
+    Every(Duration),
+}
 
 /// The way to the journal.
 pub(super) enum Disk {

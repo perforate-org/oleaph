@@ -14,22 +14,22 @@
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter};
+use std::num::NonZeroU64;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Format};
 use oleaph_levels::Release;
-use oleaph_shard::{Mark, ShardCheckpoint, ShardState, ShardStateOn};
+use oleaph_shard::{Mark, Marked, ShardCheckpoint, ShardState, ShardStateOn};
 use oleaph_storage::Medium;
 use oleaph_wal::At as _;
 use oleaph_wal::disk::{self, Draft};
 
 use crate::error::{Error, Result, SnapshotDamage};
-use crate::snapshot::codec::{Meta, cut, put_state, state};
+use crate::snapshot::codec::{Meta, put_state, state};
 
 pub(crate) mod codec;
-pub(crate) mod staging;
 
 /// Version 2 added peers to the membership, version 3 the readable
 /// versions of each key, version 4 the shard.
@@ -38,78 +38,90 @@ const FORMAT: Format = Format::new(*b"OLRS", 1);
 pub(crate) const FILE: &str = "snapshot";
 const TEMP_PREFIX: &str = ".snapshot-";
 
+/// The least bytes of a span of [`Pieces::parts`]: fewer come over as fast one
+/// after another.
+const PART: NonZeroU64 = match NonZeroU64::new(4 << 20) {
+    Some(part) => part,
+    None => NonZeroU64::MIN,
+};
+
 /// A snapshot's state by its chunks, as [`ShardState::chunks_after`] cuts it,
 /// each taken when it is asked for.
 #[derive(Debug)]
 pub(crate) enum Pieces {
-    /// The file that stores it, each chunk a range of its bytes. The file
-    /// stays, open, once a newer snapshot takes its place.
-    Stored { file: File, at: Vec<Range<u64>> },
-    /// A checkpoint of pages, each chunk cut again after the last key of
-    /// the chunk before it: `None` for the head and the first chunk of
-    /// keys, which follows the head.
-    Checkpoint {
-        checkpoint: Box<ShardCheckpoint>,
-        after: Vec<Option<Mark>>,
+    /// The file that stores it, each chunk a range of its bytes, with where it
+    /// ends. The file stays, open, once a newer snapshot takes its place.
+    Stored {
+        file: File,
+        at: Vec<(Mark, Range<u64>)>,
     },
+    /// A checkpoint of pages, each chunk cut when it is asked for.
+    Checkpoint(Box<ShardCheckpoint>),
 }
 
 impl Pieces {
-    /// The chunks of `checkpoint`, read once to find where each begins.
-    /// `name` sees each chunk, in order.
+    /// About how many bytes they take, by what is counted of them.
     ///
     /// # Errors
     ///
-    /// When its pages cannot be read.
-    pub(crate) fn checkpoint(
-        checkpoint: &ShardCheckpoint,
-        name: &mut impl FnMut(&[u8]),
-    ) -> io::Result<Self> {
-        let mut after = Vec::new();
-        let mut last = None;
-        for chunk in checkpoint.chunks_after(None) {
-            let (chunk, key) = chunk?;
-            name(&chunk);
-            after.push(std::mem::replace(&mut last, key));
-        }
-        Ok(Self::Checkpoint {
-            checkpoint: Box::new(checkpoint.clone()),
-            after,
-        })
-    }
-
-    /// How many chunks there are.
-    pub(crate) const fn count(&self) -> usize {
+    /// When the checkpoint cannot be read.
+    pub(crate) fn size(&self) -> io::Result<u64> {
         match self {
-            Self::Stored { at, .. } => at.len(),
-            Self::Checkpoint { after, .. } => after.len(),
+            Self::Stored { at, .. } => {
+                let sizes = at.iter().map(|(_, range)| length(range));
+                Ok(sizes.fold(0, u64::saturating_add))
+            }
+            Self::Checkpoint(checkpoint) => {
+                let keys = checkpoint.kv().footprint().map_err(io::Error::other)?;
+                let graph = checkpoint.graph().footprints().map(|(_, bytes)| bytes);
+                Ok(graph.fold(keys.bytes(), u64::saturating_add))
+            }
         }
     }
 
-    /// The bytes of chunk `index`, if there is one.
+    /// The first chunk after `after`, or of all, if it ends at `until` or
+    /// before: see [`ShardStateOn::chunk_in`]. Where it is stored, it is one of
+    /// those it was stored in, whatever the marks say.
     ///
     /// # Errors
     ///
     /// When the file or the checkpoint's pages cannot be read.
-    pub(crate) fn part(&self, index: usize) -> io::Result<Option<Vec<u8>>> {
-        Ok(match self {
-            Self::Stored { file, at } => match at.get(index) {
-                Some(range) => {
-                    let len = range.end.saturating_sub(range.start);
-                    let mut bytes = vec![0; usize::try_from(len).map_err(io::Error::other)?];
-                    file.read_exact_at(&mut bytes, range.start)?;
-                    Some(bytes)
-                }
-                None => None,
-            },
-            Self::Checkpoint { checkpoint, after } => match after.get(index) {
-                Some(None) => checkpoint.chunks_after(None).nth(index).transpose()?,
-                Some(Some(after)) => checkpoint.chunks_after(Some(after)).next().transpose()?,
-                None => None,
-            }
-            .map(|(chunk, _)| chunk),
-        })
+    pub(crate) fn first(
+        &self,
+        after: Option<&Mark>,
+        until: Option<&Mark>,
+    ) -> io::Result<Option<Marked>> {
+        let (file, at) = match self {
+            Self::Checkpoint(checkpoint) => return checkpoint.chunk_in(after, until),
+            Self::Stored { file, at } => (file, at),
+        };
+        let next = at.partition_point(|(end, _)| Some(end) <= after);
+        let within = |(end, _): &&(Mark, _)| until.is_none_or(|until| end <= until);
+        let Some((end, range)) = at.get(next).filter(within) else {
+            return Ok(None);
+        };
+        let mut bytes = vec![0; usize::try_from(length(range)).map_err(io::Error::other)?];
+        file.read_exact_at(&mut bytes, range.start)?;
+        Ok(Some((bytes, end.clone())))
     }
+
+    /// Up to `count` marks that part them into spans of about the same size.
+    ///
+    /// # Errors
+    ///
+    /// When the checkpoint cannot be read.
+    pub(crate) fn parts(&self, count: usize) -> io::Result<Vec<Mark>> {
+        let count = u64::try_from(count).unwrap_or(u64::MAX);
+        match self {
+            Self::Stored { .. } => Ok(Vec::new()),
+            Self::Checkpoint(checkpoint) => checkpoint.parts(count, PART).map_err(io::Error::other),
+        }
+    }
+}
+
+/// How many bytes `range` holds.
+const fn length(range: &Range<u64>) -> u64 {
+    range.end.saturating_sub(range.start)
 }
 
 /// An encoded snapshot, as it is stored and sent to other replicas.
@@ -146,7 +158,9 @@ impl SnapshotBytes {
     ) -> io::Result<Self> {
         let mut head = Vec::new();
         meta.put(&mut head);
-        Ok(Self::from_vec(encoded(Vec::new(), &head, cut(state))?.0))
+        Ok(Self::from_vec(
+            encoded(Vec::new(), &head, codec::cut(state))?.0,
+        ))
     }
 
     /// Encodes the state in `chunks` with the meta that [`Meta::put`]
@@ -205,7 +219,7 @@ fn decode<T: Meta>(release: Release, framed: &[u8]) -> Result<(T, ShardState), D
 #[derive(Debug)]
 pub(crate) struct Drafted {
     draft: Draft,
-    at: Vec<Range<u64>>,
+    at: Vec<(Mark, Range<u64>)>,
 }
 
 /// The directory that holds a replica's snapshot.
@@ -278,21 +292,27 @@ impl SnapshotDir {
         meta: &T,
         state: &ShardStateOn<M>,
     ) -> Result<()> {
-        let _pieces = self.put(self.draft(meta, cut(state))?)?;
+        let _pieces = self.put(self.draft(meta, state.chunks_after(None))?)?;
         Ok(())
     }
 
-    /// Writes the snapshot of the state in `chunks` with `meta` beside the
+    /// Writes the snapshot of the state in `chunks`, each with its mark, with `meta` beside the
     /// stored one, for [`SnapshotDir::put`]. It holds one chunk in memory
     /// at a time.
     pub(crate) fn draft<T: Meta, C: AsRef<[u8]>>(
         &self,
         meta: &T,
-        chunks: impl IntoIterator<Item = io::Result<C>>,
+        chunks: impl IntoIterator<Item = io::Result<(C, Mark)>>,
     ) -> io::Result<Drafted> {
         let mut head = Vec::new();
         meta.put(&mut head);
         let mut at = Vec::new();
+        let mut ends = Vec::new();
+        let chunks = chunks.into_iter().map(|chunk| {
+            let (bytes, end) = chunk?;
+            ends.push(end);
+            Ok(bytes)
+        });
         let draft = Draft::write(&self.dir, TEMP_PREFIX, |file| {
             let (out, chunks) = encoded(BufWriter::new(file), &head, chunks)?;
             at = chunks;
@@ -300,6 +320,7 @@ impl SnapshotDir {
                 .map_err(io::IntoInnerError::into_error)
                 .map(drop)
         })?;
+        let at = ends.into_iter().zip(at).collect();
         Ok(Drafted { draft, at })
     }
 

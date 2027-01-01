@@ -115,6 +115,10 @@ quote = "One query holds at most 512 MiB, and so does one transaction."
 
 [[spec]]
 target = "docs/protection.md#memory-for-requests"
+quote = "The edges that a query goes along count as well, and it reads at most 256 MiB of them at a time."
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
 quote = "One that finds no room fails with `53200` over PostgreSQL and `503` over HTTP, and the others go on."
 
 [[spec]]

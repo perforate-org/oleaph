@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::convert::Infallible;
 use std::io;
 use std::iter;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::ops::{ControlFlow, DerefMut, RangeInclusive};
 use std::path::Path;
 use std::sync::Arc;
@@ -20,8 +20,8 @@ use oleaph_storage::{
     Abort, Adopted, AnyMedium, Call, Checkpoints, Command, Cut, Deadline, Fielded, Footprint,
     Freezing, Gathered, Gathering, Gathers, Hand, Handing, Housing, InMemory, Interpreted, Keys,
     KvStateOn, Lanes, Layering, Medium, Memory, Modules, Noted, Notes, Outcome, PagedCheckpoint,
-    PagedError, PagesError, Passage, Piece, Refresh, Restrata, Shelf, Shelved, Shelving, Span,
-    Spans, Stratified, Sure as _, TreeError, Trials, Tried, TxnId, Uncut, Unhanded, Version, Way,
+    PagedError, PagesError, Passage, Piece, Refresh, Restrata, Shelf, Shelved, Shelving, Spans,
+    Stratified, Sure as _, TreeError, Trials, Tried, TxnId, Uncut, Unhanded, Version, Way,
     WriteBatch, Writers,
 };
 
@@ -52,9 +52,16 @@ pub enum Admission {
 /// sends, a chunk at a time, while the state goes on.
 pub type ShardCheckpoint = ShardStateOn<PagedCheckpoint>;
 
+mod begun;
 mod cursor;
+mod mark;
+mod work;
 
+pub use self::begun::{Begun, Unheld};
+use self::begun::{BesideKeys, PagedKeys, Start};
 use self::cursor::{Cursor, PAGES, paged};
+pub use self::mark::{Mark, Marked};
+use self::work::{Paging, Work};
 use crate::manifest::Manifest;
 use crate::reading::Reading;
 use crate::shard::{Halves, Shard, Split};
@@ -79,36 +86,6 @@ pub enum Applied {
     /// yet, whose keys could straddle the halves. Nothing changed; the
     /// split may apply once the transaction is decided.
     Locked,
-}
-
-/// What a command changes in the shard's graph, once its keys applied.
-enum Work {
-    /// Nothing.
-    Nothing,
-    /// What a command of the graph alone asks.
-    Change(Change),
-    /// What a part of a transaction across shards, decided now, holds.
-    Edges(EdgeIntents),
-    /// What the graph keeps for a transaction that is all on the shard, and
-    /// what it changes then.
-    Whole(Box<Drafted>, EdgeIntents),
-    /// The span such a part gives away or takes, and the parts prepared
-    /// here that add vertices: the decisions that come along may drop one.
-    Hands(Handing, Vec<(TxnId, EdgeIntents)>),
-    /// The pages of its partitions alone.
-    Pages(Paging),
-    /// What a call made of the graph as it ran.
-    Drafted(Box<Drafted>),
-}
-
-/// What a command changes in the pages a graph is in, and nothing a read sees.
-enum Paging {
-    /// Some of partitions on their way in are staged.
-    Stage(Vec<u8>),
-    /// The partitions that go with a span are in no graph with others.
-    Apart(Span),
-    /// A graph written afresh goes on.
-    Write,
 }
 
 impl Work {
@@ -146,45 +123,12 @@ pub enum Unsplit {
     Locked,
 }
 
-/// Why a state was not cut while entries went on applying: see
-/// [`ShardStateOn::cut`].
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum Unheld {
-    /// A key, value or lock is too long for its prefix.
-    #[error(transparent)]
-    Io(#[from] io::Error),
-    /// The pages the keys are kept in were not checkpointed.
-    #[error(transparent)]
-    Pages(#[from] PagesError),
-    /// Their checkpoint cannot be read.
-    #[error(transparent)]
-    Tree(#[from] TreeError),
-    /// Their checkpoint's meta does not decode.
-    #[error(transparent)]
-    Damaged(#[from] DecodeError),
-    /// The graph kept beside them was not checkpointed.
-    #[error(transparent)]
-    Graph(#[from] StoredError),
-}
-
-/// Where cutting a state into chunks got to, to cut the chunks after it:
-/// see [`ShardStateOn::chunks_after`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Mark {
-    /// The last key of a chunk of keys.
-    Key(Vec<u8>),
-    /// The last page of a chunk of the graph's pages.
-    Pages(oleaph_graph::Mark),
-}
-
 /// A state taken to be sent: see [`ShardStateOn::cut`].
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Taken {
-    /// Cut into chunks, the head first.
-    Chunks(Vec<Vec<u8>>),
+    /// Cut into chunks, each with its mark, the head first.
+    Chunks(Vec<Marked>),
     /// As a checkpoint of the pages its keys are kept in holds it.
     Checkpoint(Box<ShardCheckpoint>),
 }
@@ -1169,46 +1113,79 @@ impl<M: Keys> ShardStateOn<M> {
     /// an older state fetches only the chunks it lacks.
     ///
     /// They start from the head when `after` is `None`, else from the
-    /// chunk after the one it ends. Each comes with its [`Mark`], `None`
-    /// for the head, to cut the chunks after it again. An error, when a
-    /// key, a value or a lock is too long for its prefix or the medium
-    /// fails, ends them.
+    /// chunk after the one it ends. Each comes with its [`Mark`], to cut the
+    /// chunks after it again. An error, when a key, a value or a lock is too
+    /// long for its prefix or the medium fails, ends them.
     pub fn chunks_after(
         &self,
         after: Option<&Mark>,
-    ) -> impl Iterator<Item = io::Result<(Vec<u8>, Option<Mark>)>> + '_ {
-        let head = after.is_none().then(|| self.head());
-        let (mut last, pages) = match after {
-            None => (Some(None), None),
-            Some(Mark::Key(key)) => (Some(Some(key.clone())), None),
-            Some(Mark::Pages(mark)) => (None, Some(*mark)),
-        };
-        // `last` is `None` once the keys are cut, or were before `after`.
-        let keys = iter::from_fn(move || {
-            let from = last.as_ref()?;
-            match self.kv.chunk_after(Cut::DEFAULT, from.as_deref()) {
-                Ok(Some((chunk, key))) => {
-                    last = Some(Some(key.clone()));
-                    Some(Ok((chunk, Some(Mark::Key(key)))))
+    ) -> impl Iterator<Item = io::Result<Marked>> + '_ {
+        // No more than it holds, whatever the marks say.
+        let most = usize::try_from(self.most_chunks()).unwrap_or(usize::MAX);
+        let mut after = Some(after.cloned());
+        iter::from_fn(move || {
+            let cut = self.chunk_in(after.take()?.as_ref(), None).transpose()?;
+            after = cut.as_ref().ok().map(|(_, mark)| Some(mark.clone()));
+            Some(cut)
+        })
+        .take(most)
+    }
+
+    /// The first chunk after `after`, or of all, with its mark: `None` when
+    /// there is none before `until`, or the end. It ends there at the latest:
+    /// but for that, it is the one [`Self::chunks_after`] cuts.
+    ///
+    /// # Errors
+    ///
+    /// When a key, a value or a lock is too long for its prefix or the medium
+    /// fails.
+    pub fn chunk_in(
+        &self,
+        after: Option<&Mark>,
+        until: Option<&Mark>,
+    ) -> io::Result<Option<Marked>> {
+        let pages = match after {
+            None => return Ok(Some((self.head()?, Mark::Head))),
+            Some(Mark::Pages(mark)) => Some(*mark),
+            Some(Mark::Keys) => None,
+            Some(keys @ (Mark::Head | Mark::Key(_))) => {
+                let span = (key_of(Some(keys)), key_of(until));
+                if let Some((chunk, last)) = self.kv.chunk_after(Cut::DEFAULT, span)? {
+                    return Ok(Some((chunk, Mark::Key(last))));
                 }
-                Ok(None) => None,
-                Err(error) => Some(Err(error)),
+                None
             }
-        });
-        let most = usize::try_from(self.kv.most_chunks()).unwrap_or(usize::MAX);
-        let graph = self
-            .pages_after(pages)
-            .map(|(chunk, mark)| Ok((chunk, Some(Mark::Pages(mark)))));
-        head.map(|head| head.map(|head| (head, None)))
-            .into_iter()
-            .chain(keys.take(most))
-            .chain(graph)
-            .scan(false, |failed, chunk| {
-                (!*failed).then(|| {
-                    *failed = chunk.is_err();
-                    chunk
-                })
-            })
+        };
+        let chunk = self.pages_after(pages).next();
+        let chunk = chunk.map(|(chunk, mark)| (chunk, Mark::Pages(mark)));
+        Ok(chunk.filter(|(_, mark)| until.is_none_or(|until| mark <= until)))
+    }
+
+    /// Up to `count` marks, in order, that part it into spans of about the same
+    /// size, but none much smaller than `least` bytes; the graph's pages are a
+    /// span of their own. It goes down the tree of the keys, and reads
+    /// none of them.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn parts(&self, count: u64, least: NonZeroU64) -> Result<Vec<Mark>, M::Error> {
+        let pages = (self.graph.chunk_count() > 0).then_some(Mark::Keys);
+        let keys = self.kv.footprint()?.bytes();
+        let most = count.saturating_sub(u64::from(pages.is_some()));
+        let spans = keys
+            .checked_div(least.get())
+            .unwrap_or(0)
+            .clamp(1, most.saturating_add(1));
+        let each = keys.div_ceil(spans.max(1)).max(1);
+        let mut parts = Vec::new();
+        for part in 1..spans {
+            let key = self.kv.reaching(each.saturating_mul(part))?;
+            parts.extend(key.map(|key| Mark::Key(key.into_owned())));
+        }
+        parts.dedup();
+        parts.extend(pages);
+        Ok(parts)
     }
 
     /// The chunks of the graph's pages alone, after `after`, as
@@ -1265,20 +1242,53 @@ impl<M: Keys> ShardStateOn<M> {
             let Some((kept, meta)) = taken(&guard) else {
                 return Ok(None);
             };
-            let most = guard.as_mut().most_chunks();
-            let start = guard.as_mut().start(meta)?;
+            let begun = guard.as_mut().begin_cut(meta)?;
             drop(guard);
-            let whole = match start {
-                Start::Paged(paged) => Self::paged(&mut lock, *paged)?.map(Taken::Checkpoint),
-                Start::Held(cursor) => Self::chunks(&mut lock, *cursor, most)?.map(Taken::Chunks),
-            };
-            if let Some(whole) = whole {
+            if let Some(whole) = Self::finish_cut(&mut lock, begun)? {
                 return Ok(Some((kept, whole)));
             }
         }
     }
 
-    /// The checkpoint of `paged`: its keys go into the pages outside the
+    /// Begins to take the state as it is now, as [`ShardStateOn::cut`] does
+    /// under the lock, for [`ShardStateOn::finish_cut`] to go on with. `meta`
+    /// begins the checkpoint's meta. No other begins until that is done.
+    ///
+    /// # Errors
+    ///
+    /// As [`ShardStateOn::cut`].
+    pub fn begin_cut(&mut self, meta: Vec<u8>) -> Result<Begun, Unheld>
+    where
+        M: Medium,
+    {
+        let most = self.most_chunks();
+        let start = self.start(meta)?;
+        Ok(Begun::new(start, most))
+    }
+
+    /// The state as it was when `begun`, taken outside the lock that `lock`
+    /// takes while entries go on applying. `None` when it was split or
+    /// replaced since.
+    ///
+    /// # Errors
+    ///
+    /// As [`ShardStateOn::cut`].
+    pub fn finish_cut<G>(mut lock: impl FnMut() -> G, begun: Begun) -> Result<Option<Taken>, Unheld>
+    where
+        M: Medium,
+        G: DerefMut,
+        G::Target: AsMut<Self>,
+    {
+        let (start, most) = begun.into_parts();
+        Ok(match start {
+            Start::Paged(keys, beside) => {
+                Self::paged(&mut lock, keys, *beside)?.map(Taken::Checkpoint)
+            }
+            Start::Held(cursor) => Self::chunks(&mut lock, *cursor, most)?.map(Taken::Chunks),
+        })
+    }
+
+    /// The checkpoint of `keys` and `beside`: the keys go into the pages outside the
     /// lock that `lock` takes. `None` when the state was split or replaced
     /// before they had.
     ///
@@ -1287,14 +1297,14 @@ impl<M: Keys> ShardStateOn<M> {
     /// When the pages cannot keep a key, or fail to be checkpointed.
     fn paged<G>(
         lock: &mut impl FnMut() -> G,
-        paged: PagedState,
+        keys: PagedKeys,
+        beside: BesideKeys,
     ) -> Result<Option<Box<ShardStateOn<PagedCheckpoint>>>, Unheld>
     where
         M: Medium,
         G: DerefMut,
         G::Target: AsMut<Self>,
     {
-        let PagedState { keys, beside } = paged;
         let freezing = match keys {
             PagedKeys::Frozen(freezing) => *freezing,
             PagedKeys::Refreshing(refresh) => {
@@ -1350,7 +1360,7 @@ impl<M: Keys> ShardStateOn<M> {
         lock: &mut impl FnMut() -> G,
         cursor: Cursor,
         most: u64,
-    ) -> io::Result<Option<Vec<Vec<u8>>>>
+    ) -> io::Result<Option<Vec<Marked>>>
     where
         M: Medium,
         G: DerefMut,
@@ -1394,7 +1404,7 @@ impl<M: Keys> ShardStateOn<M> {
             let most = guard.as_mut().most_chunks();
             let cursor = guard.as_mut().hold()?;
             drop(guard);
-            let drained = Self::drain(cursor, &mut lock, most, |chunk| put(&mut kept, chunk))?;
+            let drained = Self::drain(cursor, &mut lock, most, |(chunk, _)| put(&mut kept, chunk))?;
             if drained.is_break() {
                 return Ok(kept);
             }
@@ -1409,7 +1419,7 @@ impl<M: Keys> ShardStateOn<M> {
         mut cursor: Cursor,
         lock: &mut impl FnMut() -> G,
         most: u64,
-        mut put: impl FnMut(Vec<u8>) -> io::Result<()>,
+        mut put: impl FnMut(Marked) -> io::Result<()>,
     ) -> io::Result<ControlFlow<()>>
     where
         M: Medium,
@@ -1429,7 +1439,7 @@ impl<M: Keys> ShardStateOn<M> {
     }
 
     /// The chunk `cursor` is at: see [`Cursor::next_chunk`].
-    fn next_chunk(&mut self, cursor: &mut Cursor) -> Result<Option<Vec<u8>>, Uncut>
+    fn next_chunk(&mut self, cursor: &mut Cursor) -> Result<Option<Marked>, Uncut>
     where
         M: Medium,
     {
@@ -1438,10 +1448,7 @@ impl<M: Keys> ShardStateOn<M> {
 
     /// How many chunks the state is cut into at most: its head, one a key,
     /// its graph's pages, and the end.
-    fn most_chunks(&self) -> u64
-    where
-        M: Medium,
-    {
+    fn most_chunks(&self) -> u64 {
         self.kv
             .most_chunks()
             .saturating_add(self.graph.chunk_count())
@@ -1469,12 +1476,12 @@ impl<M: Keys> ShardStateOn<M> {
         let head = self.head()?;
         meta.extend_from_slice(&head);
         let graph = self.graph.clone();
-        let beside = BesideKeys { meta, head, graph };
+        let beside = BesideKeys::new(meta, head, graph);
         let keys = match self.kv.refresh() {
             Some(refresh) => PagedKeys::Refreshing(Box::new(refresh)),
             None => PagedKeys::Frozen(Box::new(beside.freeze(&mut self.kv)?)),
         };
-        Ok(Start::Paged(Box::new(PagedState { keys, beside })))
+        Ok(Start::Paged(keys, Box::new(beside)))
     }
 
     /// Writes `freezing` and makes it the newest checkpoint, durably, then
@@ -1502,9 +1509,7 @@ impl<M: Keys> ShardStateOn<M> {
                 checkpoints.thaw();
             }
         })?;
-        let BesideKeys {
-            head, mut graph, ..
-        } = beside;
+        let (head, mut graph) = beside.into_state();
         // Who reads the checkpoint reads each page once, from its files.
         resting.rest_alone(&mut graph)?;
         Self::rest(lock, resting)?;
@@ -1875,9 +1880,9 @@ impl<M: Keys> ShardStateOn<M> {
             return Ok(self.take_pages(pages, checking).map(Mark::Pages));
         }
         let after = match after {
-            None => None,
+            None | Some(Mark::Head) => None,
             Some(Mark::Key(key)) => Some(key.as_slice()),
-            Some(Mark::Pages(_)) => return Ok(Err(DecodeError::Invalid)),
+            Some(Mark::Keys | Mark::Pages(_)) => return Ok(Err(DecodeError::Invalid)),
         };
         let keys = match self.kv.take_chunk(Reader::new(chunk), after)? {
             Ok(keys) => keys,
@@ -1889,6 +1894,52 @@ impl<M: Keys> ShardStateOn<M> {
             return Ok(Err(DecodeError::Invalid));
         }
         Ok(Ok(Mark::Key(keys.into_inner().1)))
+    }
+
+    /// Puts the chunk `chunk` in after `after`, which ends at `end`, in place of
+    /// the keys it has between them: the chunks of a state may come in any
+    /// order, but for the graph's pages, which come in theirs.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::take_chunk`], and [`DecodeError::Invalid`] when the
+    /// chunk does not end at `end`.
+    pub fn put_chunk(
+        &mut self,
+        (after, end): (&Mark, &Mark),
+        chunk: &[u8],
+    ) -> Result<Result<(), DecodeError>, M::Error>
+    where
+        M: Medium,
+    {
+        self.clear(after, Some(end))?;
+        let taken = self.take_chunk(chunk, Some(after))?;
+        Ok(taken.and_then(|mark| (mark == *end).then_some(()).ok_or(DecodeError::Invalid)))
+    }
+
+    /// Removes the keys it has after `after` up to `until`, or to the last.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn clear(&mut self, after: &Mark, until: Option<&Mark>) -> Result<(), M::Error>
+    where
+        M: Medium,
+    {
+        match after {
+            Mark::Head | Mark::Key(_) => self.kv.clear(key_of(Some(after)), key_of(until)),
+            Mark::Keys | Mark::Pages(_) => Ok(()),
+        }
+    }
+
+    /// Its keys under another head, one [`Self::head`] gave, of a version no
+    /// older than its own; without a graph.
+    ///
+    /// # Errors
+    ///
+    /// When the head does not decode.
+    pub fn under(self, head: &[u8]) -> Result<Self, DecodeError> {
+        Self::beside(self.kv.into_keys(), head, Partitions::default())
     }
 
     /// Puts a chunk of the graph's pages in, as [`Self::take_chunk`] does.
@@ -1909,51 +1960,11 @@ impl<M: Keys> ShardStateOn<M> {
     }
 }
 
-/// How taking a state began: see [`ShardStateOn::cut`].
-#[derive(Debug)]
-enum Start {
-    /// Kept in pages, to be checkpointed.
-    Paged(Box<PagedState>),
-    /// Held in memory, to be cut.
-    Held(Box<Cursor>),
-}
-
-/// A state kept in pages, as it was when it was taken.
-#[derive(Debug)]
-struct PagedState {
-    keys: PagedKeys,
-    beside: BesideKeys,
-}
-
-/// How the keys of a state get into a checkpoint of its pages.
-#[derive(Debug)]
-enum PagedKeys {
-    /// The pages hold them, and are set aside.
-    Frozen(Box<Freezing>),
-    /// They go into the pages first, while they go on changing in memory.
-    Refreshing(Box<Refresh>),
-}
-
-/// What a checkpoint of the pages of a state holds besides its keys.
-#[derive(Debug)]
-struct BesideKeys {
-    meta: Vec<u8>,
-    /// The head chunk, with which the meta ends.
-    head: Vec<u8>,
-    graph: Partitions,
-}
-
-impl BesideKeys {
-    /// Sets the pages of `kv` aside, to be written with this.
-    ///
-    /// # Errors
-    ///
-    /// [`PagesError::Stale`] when it has none, or the last ones frozen were
-    /// never made the newest; or when the graph cannot be stored.
-    fn freeze<M: Medium>(&self, kv: &mut KvStateOn<M>) -> Result<Freezing, Unheld> {
-        let mut checkpoints = kv.checkpoints().ok_or(PagesError::Stale)?;
-        let freezing = checkpoints.freeze(self.meta.clone(), &self.graph)?;
-        Ok(freezing.ok_or(PagesError::Stale)?)
+/// The key `mark` is at, if it is at one.
+fn key_of(mark: Option<&Mark>) -> Option<&[u8]> {
+    match mark {
+        Some(Mark::Key(key)) => Some(key),
+        None | Some(Mark::Head | Mark::Keys | Mark::Pages(_)) => None,
     }
 }
 
