@@ -79,7 +79,9 @@ pub enum Command {
     Hand(Hand),
     /// Changes nothing but the state's clock, which it moves on to the
     /// moment it is stamped with, as every command does: so that a shard
-    /// nobody writes to closes the moment a read asks for.
+    /// nobody writes to closes the moment a read asks for. Others go by it:
+    /// no power loss takes back a tick that was answered, nor anything that
+    /// applied before it.
     Tick,
 }
 

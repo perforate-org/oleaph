@@ -13,8 +13,11 @@
 //! `Idempotency-Key`; a message is delivered again, and the shard that
 //! took it answers with its first reply. A message that could not be
 //! delivered yet, as when its shard had no leader, is tried again on a
-//! later look. A timer fires once this node's clock reaches its moment;
-//! a firing that applies before the shard's clock does is tried again.
+//! later look. Each goes only once no power loss can take back that it was
+//! asked for, however often the shard syncs its disks ([`Replica::firm`]):
+//! nobody else would know it then, and another might get its id. A timer fires
+//! once this node's clock reaches its moment; a firing that applies before the
+//! shard's clock does is tried again.
 //!
 //! A BFT shard has no leader its members would take the word of. Its
 //! members fire its timers and deliver its messages themselves, several
@@ -34,6 +37,8 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use futures_util::FutureExt as _;
+use futures_util::future::{BoxFuture, Shared};
 use oleaph_bft::{Due, Letter, Question, Turn};
 use oleaph_client::{Client, Direct, Error};
 use oleaph_consensus::{Duty, Replicated as _};
@@ -99,12 +104,13 @@ impl Sending {
                 let flight = self.flying.take_off((shard, Work::Due(Due::Answer(id))))?;
                 Some((flight, id, sent, awaited))
             });
+            let firm = firm(Arc::clone(&replica));
             for (flight, id, sent, awaited) in starts {
                 self.start(
                     (Arc::clone(&replica), flight),
                     (space, id),
                     (sent, awaited),
-                    &destinations,
+                    (&destinations, firm.clone()),
                 );
             }
         }
@@ -163,19 +169,21 @@ impl Sending {
     }
 
     /// Starts sending `sent`, the outcall `id` of `replica`'s shard of
-    /// `space`, whose apps may call the places `allowed`, to `awaited`.
+    /// `space`, whose apps may call the places `allowed`, to `awaited`, once
+    /// it is `firm`.
     fn start(
         &self,
         (replica, flight): (Arc<Replica>, Flight),
         (space, id): (SpaceId, OutcallId),
         (sent, awaited): (Sent, Recipient),
-        allowed: &Destinations,
+        (allowed, firm): (&Destinations, Shared<BoxFuture<'static, Option<Firm>>>),
     ) {
         let replied = if let Recipient::Web(request) = awaited {
             let sender = self.sender.clone();
             let allowed = Allowed::by_host(allowed.clone());
             let name = Question::of_shard(id).name(replica.shard_id());
             tokio::spawn(async move {
+                let Firm = firm.await?;
                 let fetched = sender.send(&name, &request, &allowed).await;
                 Some((Outcalled::new(id, fetched), None))
             })
@@ -183,6 +191,7 @@ impl Sending {
             let client = Arc::clone(&self.client);
             let call = Call::delivered(&sent);
             tokio::spawn(async move {
+                let Firm = firm.await?;
                 let (reply, at) = deliver(&client, space, &call?).await?;
                 Some((Outcalled::replied(id, reply), at))
             })
@@ -200,6 +209,19 @@ impl Sending {
             }
         });
     }
+}
+
+/// No power loss takes back what a shard's apps asked for.
+#[derive(Debug, Clone, Copy)]
+struct Firm;
+
+/// Waits until no power loss takes back what `replica`, its shard's leader,
+/// holds once this is polled. `None` when one may, or another node leads now:
+/// whoever does looks again.
+fn firm(replica: Arc<Replica>) -> Shared<BoxFuture<'static, Option<Firm>>> {
+    async move { replica.firm().await.ok().map(|()| Firm) }
+        .boxed()
+        .shared()
 }
 
 /// What a member of a BFT shard's committee does for one of its apps.

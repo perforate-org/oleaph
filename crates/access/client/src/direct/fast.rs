@@ -38,6 +38,15 @@ pub(super) enum Sent {
     Unsure,
 }
 
+/// What became of a write on the fast path, once that is settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Settled {
+    /// It applied.
+    Applied,
+    /// It changed nothing: the shard does not hold its keys.
+    Elsewhere,
+}
+
 /// A write on the fast path under way, which tells the shards how it
 /// ended once it is dropped: it is given up on unless it applied, as when
 /// the caller drops it.

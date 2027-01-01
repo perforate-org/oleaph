@@ -36,6 +36,14 @@ pub trait Outbox: Send + Sync {
         mails: &[(MailId, Vec<u8>)],
     ) -> impl Future<Output = Result<Vec<MailId>, Error>> + Send;
 
+    /// Waits until no power loss takes back what the leader holds now: the
+    /// mails it awaits answers to, and that it awaits no more.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be told now, as when another node leads.
+    fn firm(&self) -> impl Future<Output = Result<(), Error>> + Send;
+
     /// Hands `outcalled` to the handler that `sent` names.
     fn tell(&self, sent: Sent, outcalled: Outcalled) -> impl Future<Output = Told> + Send;
 }
@@ -221,6 +229,11 @@ impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
         let before = self.brought.len();
         let left = awaited.iter().filter(|id| !self.brought.contains_key(id));
         let left: Vec<_> = left.copied().collect();
+        if left.is_empty() {
+            return Ok(false);
+        }
+        // The mailbox never takes two mails of one number.
+        self.outbox.firm().await?;
         let mut batch = Batch::default();
         for id in left {
             let Some(sent) = self.outbox.awaited(id) else {
@@ -282,6 +295,8 @@ impl<S: Shards + Send + Sync, O: Outbox> Courier<S, O> {
             return Ok(());
         }
         let told: Vec<_> = self.told.iter().copied().collect();
+        // A shard that awaits an answer again finds it.
+        self.outbox.firm().await?;
         self.mailbox.forget(&told).await?;
         self.told.clear();
         Ok(())

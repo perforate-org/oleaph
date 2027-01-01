@@ -288,6 +288,29 @@ fn a_batch_on_one_shard_is_one_command() {
     );
 }
 
+#[test]
+fn a_shard_ticks_to_say_that_no_power_loss_takes_back_what_it_told() {
+    let firm = |shards: &Scripted| {
+        let firm = Direct::new(shards).firm(SpaceId::DEFAULT, b"k");
+        firm.now_or_never().expect("ready")
+    };
+    let shards = Scripted::new([
+        Reply::Applied(Outcome::Committed(Version::new(5))),
+        Reply::Applied(Outcome::Aborted(Abort::Crowded)),
+    ]);
+    assert_eq!(firm(&shards), Ok(()));
+    assert_eq!(*shards.calls.lock(), [Call::Propose(Command::Tick)]);
+    assert_eq!(firm(&shards), Err(Error::Refused(Abort::Crowded)));
+    assert_eq!(firm(&shards), Err(Error::Uncertain), "no answer");
+
+    let agreed = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::default()
+    };
+    assert_eq!(firm(&agreed), Ok(()), "it syncs what it orders");
+    assert_eq!(*agreed.calls.lock(), []);
+}
+
 fn ran(answers: Vec<Answer>) -> Reply {
     Reply::Applied(Outcome::Ran {
         at: Version::new(5),

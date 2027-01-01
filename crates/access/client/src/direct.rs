@@ -34,7 +34,7 @@ use oleaph_storage::{
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
-use self::fast::{Finishing, Sent};
+use self::fast::{Finishing, Sent, Settled};
 pub use self::held::{Audited, Seats, Stake};
 pub use self::newest::Page;
 use self::newest::{Lasting, Newest, fitting, unfit, whole};
@@ -828,6 +828,22 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             self.shards.pause(pause).await;
         }
+    }
+
+    /// Returns once no power loss takes back what the shard of `key` of
+    /// `space` told of before, however often its disks are synced.
+    ///
+    /// # Errors
+    ///
+    /// Without an answer from the shard.
+    pub async fn firm(self, space: SpaceId, key: &[u8]) -> Result<(), Error> {
+        // The members of a Byzantine fault tolerant one sync what they order.
+        if self.shards.assurance(space) != Some(Assurance::Cft) {
+            return Ok(());
+        }
+        let shard = self.locate(space, key)?;
+        let ticked = self.propose(shard, Command::Tick, committed).await?;
+        ticked.map(drop).map_err(Error::Refused)
     }
 
     /// Applies `batch` to `space`, as [`Direct::write`] does, without
@@ -1962,15 +1978,6 @@ type Read = ((ShardId, Version), Option<Vec<u8>>);
 /// shard, whose replicas keep no callers waiting, waits before it looks
 /// again.
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
-
-/// What became of a write on the fast path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Settled {
-    /// It applied.
-    Applied,
-    /// It changed nothing: the shard does not hold its keys.
-    Elsewhere,
-}
 
 /// Whether a write waits before it asks again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
