@@ -625,6 +625,11 @@ impl Ran {
         self.burned
     }
 
+    /// What it replied.
+    pub(crate) const fn reply(&self) -> &Interpreted {
+        &self.reply
+    }
+
     /// Adds to `reads`, those of its call, what it read beside the graph or
     /// is only known to have read since it ran: a transaction that holds any
     /// of it holds the call back.
@@ -635,6 +640,11 @@ impl Ran {
     /// What it writes, unless it stopped.
     pub(crate) fn written(&self) -> Option<&WriteBatch> {
         self.stopped.is_none().then_some(&self.writes)
+    }
+
+    /// Whether it did nothing but write keys and reply.
+    pub(crate) const fn is_of_keys(&self) -> bool {
+        self.stopped.is_none() && self.asked.is_empty() && self.keeps.is_none()
     }
 
     /// Whether what it did is done: one that failed changes nothing.

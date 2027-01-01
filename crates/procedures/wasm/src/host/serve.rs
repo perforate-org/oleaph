@@ -61,6 +61,31 @@ pub(crate) fn put(
     } else {
         Lives::Ending(ends)
     };
+    set(session, call, key, (value, lives))
+}
+
+/// Sets `key`, of the app's own, to `value`, which lives as long as the value it
+/// held: that one.
+pub(crate) fn replace(
+    session: &mut Calling<'_, '_>,
+    call: &Call,
+    key: &[u8],
+    value: Vec<u8>,
+) -> Served<Option<Vec<u8>>> {
+    let Some(area) = Area::of(call, Naming::Own) else {
+        return Ok(Err(Refusal::Undeclared));
+    };
+    set(session, call, area.rooted(key), (value, Lives::AsBefore))
+}
+
+/// Sets `key`, named from the space, to `value`, which lives as it says: the
+/// value it held.
+fn set(
+    session: &mut Calling<'_, '_>,
+    call: &Call,
+    key: Vec<u8>,
+    (value, lives): (Vec<u8>, Lives),
+) -> Served<Option<Vec<u8>>> {
     let op = Op::Put {
         key,
         value,

@@ -10,7 +10,7 @@ use crate::command::kept::usage::charge::OBJECTS;
 use crate::command::kept::usage::{Recount, charged};
 use crate::group::APPS;
 use crate::span::{End, Span};
-use crate::state::medium::tallies::{Cutting, Tallies, Tally};
+use crate::state::medium::tallies::{Crowded, Cutting, Tallies, Tally};
 use crate::state::medium::{Areas, Record};
 use crate::state::{Depth, History, Keys, Version};
 
@@ -56,6 +56,22 @@ fn counting<'k, K: Keys>(
         });
         within.into_iter().flatten()
     })
+}
+
+/// Has `tallies` count the stretch that is `crowded` as two.
+fn halve<K: Keys>(
+    tallies: &mut Tallies,
+    crowded: &Crowded,
+    (keys, newest): (&K, Version),
+) -> Result<(), K::Error> {
+    let after = tallies.after(crowded.start());
+    let end = after.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
+    let within = counting(keys, (Bound::Included(crowded.start()), end), newest);
+    let middle = Cutting::Middle(crowded);
+    if let Some(cut) = middle.of(within, |key, history| tally(key, &history))? {
+        tallies.cut(cut);
+    }
+    Ok(())
 }
 
 impl Charges {
@@ -113,17 +129,45 @@ impl Charges {
             return Ok(());
         };
         let [before, now] = recount.into_parts().map(Tally::charged);
-        let Some(crowded) = tallies.shift(changed, before, now) else {
+        let crowded = tallies.shift(changed, before, now);
+        crowded.map_or(Ok(()), |crowded| halve(tallies, &crowded, (keys, newest)))
+    }
+
+    /// What each lane counts by, with its keys parted before each of `cuts`:
+    /// to [unite](Self::unite) once they are done.
+    pub(in crate::state) fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
+        match self {
+            Self::Unknown => vec![Self::Unknown; cuts.len().saturating_add(1)],
+            Self::Apart => vec![Self::Apart; cuts.len().saturating_add(1)],
+            Self::Here(tallies) => {
+                let lanes = tallies.part(cuts).into_iter();
+                lanes.map(Self::Here).collect()
+            }
+        }
+    }
+
+    /// Takes in what `lanes` counted, all it was last [parted](Self::part)
+    /// into, whose keys `keys` holds again.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(in crate::state) fn unite<K: Keys>(
+        &mut self,
+        lanes: Vec<Self>,
+        (keys, newest): (&K, Version),
+    ) -> Result<(), K::Error> {
+        let Self::Here(tallies) = self else {
             return Ok(());
         };
-        let after = tallies.after(crowded.start());
-        let end = after.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
-        let within = counting(keys, (Bound::Included(crowded.start()), end), newest);
-        let middle = Cutting::Middle(&crowded);
-        if let Some(cut) = middle.of(within, |key, history| tally(key, &history))? {
-            tallies.cut(cut);
-        }
-        Ok(())
+        let counted = lanes.into_iter().filter_map(|lane| match lane {
+            Self::Here(lane) => Some(lane),
+            Self::Unknown | Self::Apart => None,
+        });
+        let crowded: Vec<_> = counted.flat_map(|lane| tallies.join(lane)).collect();
+        crowded
+            .iter()
+            .try_for_each(|stretch| halve(tallies, stretch, (keys, newest)))
     }
 
     /// Hands on those of the keys at or after `at` of `keys`, which holds

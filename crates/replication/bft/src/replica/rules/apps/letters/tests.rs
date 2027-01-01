@@ -525,9 +525,8 @@ fn what_a_shard_does_not_take_of_a_proof_holds_up_nothing_else() {
     let all = all_sent(&here, 1, &three);
     assert_eq!(carry(&mut there, &all), Settled::Carried);
     let came = |ledger: &Ledger| {
-        let certified = match all_taken(ledger, 2, &three) {
-            Carried::Taken(_, certified) => certified,
-            Carried::Sent(..) => panic!("taken"),
+        let Carried::Taken(_, certified) = all_taken(ledger, 2, &three) else {
+            panic!("taken");
         };
         let shows = three.iter().map(Letter::message);
         shows

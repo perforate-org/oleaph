@@ -1,5 +1,5 @@
 //! What a replica does with the messages the apps of its shard and of others
-//! send one another.
+//! send one another, and with what they say of whoever signs in.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -7,16 +7,23 @@ use std::task::{Context, Poll};
 
 use futures_util::task::noop_waker_ref;
 use oleaph_consensus::Error;
-use oleaph_shard::{ShardId, ShardState, SpaceId};
-use oleaph_storage::{Call, Command, KvState, OutcallId, Version, WriteBatch};
+use oleaph_crypto::{Delegation, Said, Word};
+use oleaph_shard::{Shard, ShardId, ShardState, SpaceId};
+use oleaph_storage::{
+    Call, Command, Deadline, Given, KvState, OutcallId, SignInApp, Version, Whereabouts, WriteBatch,
+};
 
 use super::{Cluster, EXPIRY};
+use crate::committee::Weight;
+use crate::dag::Hears as _;
 use crate::fixture::{caller, ingress, kept, vouchers};
 use crate::order::{Order, SignedBatch, SignedIngress};
 use crate::replica::fixture::{
     apply, controlling, install, proving, seated, shop, side, signed_for, vouched,
 };
-use crate::replica::{Carried, Claim, Due, Handler, Ledger, Letter, Setting, Settled, Turn};
+use crate::replica::{
+    Carried, Claim, Due, Handler, Keys, Ledger, Letter, Setting, Settled, Turn, leaf,
+};
 
 /// Where the other shard starts: past what the app notes.
 const HALF: &[u8] = b"app/shop/t";
@@ -41,15 +48,20 @@ fn sending(args: &[&str]) -> Cluster {
         let state = ShardState::new(side(HALF, 1), KvState::default());
         Ledger::new(state).on(controlling(proving()))
     };
-    let cluster = Cluster::shaped((half, |config| config));
     let tells = args.iter().map(|arg| tell(&["count", "said"], arg));
-    for (nonce, command) in (1..).zip(std::iter::once(install()).chain(tells)) {
+    running((half, &side(HALF, 1)), tells)
+}
+
+/// The replicas of `shard`, which ran `commands` on its `ledger` once they had
+/// the app.
+fn running(
+    (ledger, shard): (fn(Ledger) -> Ledger, &Shard),
+    commands: impl Iterator<Item = Command>,
+) -> Cluster {
+    let cluster = Cluster::shaped((ledger, |config| config));
+    for (nonce, command) in (1..).zip(std::iter::once(install()).chain(commands)) {
         let bytes = command.encode().unwrap().payload().to_vec();
-        let signed = SignedIngress::sign(
-            &caller(),
-            &kept(&side(HALF, 1)),
-            ingress(EXPIRY, nonce, bytes),
-        );
+        let signed = SignedIngress::sign(&caller(), &kept(shard), ingress(EXPIRY, nonce, bytes));
         let ran = cluster.finish(cluster.replica(1).offer(signed)).unwrap();
         assert!(matches!(ran, Settled::Applied(_)), "{ran:?}");
         cluster.carry();
@@ -180,4 +192,39 @@ fn members_tell_which_messages_they_took_and_which_handlers_they_are_to_run() {
     assert_eq!(replica.took(&both), [near].into(), "the other runs apart");
     let due: Vec<Due> = replica.handlers().iter().map(Handler::due).collect();
     assert_eq!(due, [Due::Message(far)]);
+}
+
+/// The word of the app on `space` that the key of the tests' client speaks for
+/// the person `who` to the space of the tests.
+fn word(space: SpaceId, who: u8) -> Word {
+    let issuer = SignInApp::new(Whereabouts::new(space, None), shop());
+    let to = Whereabouts::new(SpaceId::DEFAULT, None);
+    let lasts = Delegation::new(caller().verifying_key(), 1_000_000);
+    Said::new(to.bytes().unwrap(), [who; 32], lasts).by(issuer.bytes().unwrap())
+}
+
+#[test]
+fn members_prove_what_their_apps_said_of_whoever_signs_in() {
+    let given = word(SpaceId::DEFAULT, 1);
+    let key = leaf(&given, SpaceId::DEFAULT).unwrap();
+    let name = key.strip_prefix(shop().area().as_slice()).unwrap();
+    let args = vec![name.to_vec(), Given::Stands.leaf().to_vec()];
+    let keeps = Call::app(shop(), b"keeps".to_vec(), Vec::new(), args);
+    let whole = |ledger: Ledger| ledger.on(controlling(proving()));
+    let keeps = std::iter::once(Command::Call(keeps));
+    let cluster = running((whole, &ShardState::default().shard().clone()), keeps);
+    let replica = cluster.replica(1);
+    let said = |word: &Word| poll_once(replica.said(word, Deadline::ZERO)).unwrap();
+
+    let proof = said(&given).expect("its app gave it");
+    let vouched = proof.open(&vouchers(), Weight::Quorum).unwrap();
+    let stands = Keys::Read(vec![(key.clone(), Given::Stands.leaf().to_vec())]);
+    assert_eq!(vouched.newest(&[key].into()), Ok(stands));
+    assert_eq!(said(&word(SpaceId::DEFAULT, 2)), None, "no app gave it");
+    assert_eq!(said(&word(SpaceId::new(9), 1)), None, "another's app");
+    assert!(replica.stands(&given).is_err(), "no one brought its proof");
+
+    let elsewhere = sending(&[]);
+    let astray = poll_once(elsewhere.replica(1).said(&given, Deadline::ZERO));
+    assert!(matches!(astray, Err(Error::Misrouted { .. })), "{astray:?}");
 }

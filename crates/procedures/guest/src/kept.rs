@@ -1,5 +1,5 @@
 //! What an app keeps besides maps, each reached through a call: sets, cells,
-//! volumes, journals, queues, limits, structures of its own, objects in buckets, and jobs that run
+//! volumes, journals, queues, limits, structures of its own, objects in buckets, words on who signed in, and jobs that run
 //! every so often; and how what it keeps is set up, and changed later.
 
 pub(crate) mod cache;

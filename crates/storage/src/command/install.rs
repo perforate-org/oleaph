@@ -22,20 +22,17 @@ use crate::span::Prefix;
 
 mod bucket;
 mod config;
-mod daemons;
-mod destinations;
 mod editions;
 mod grants;
 mod limits;
 mod lineup;
+mod parties;
 mod parts;
 mod settings;
 mod steer;
 
 pub use bucket::{BadBucketName, BucketName};
 pub use config::{BadConfig, Config};
-pub use daemons::{BadDaemonName, BadDaemons, DaemonName, Daemons};
-pub use destinations::{BadDestination, Destination, Destinations};
 pub use editions::{BadEdition, BadShown, Candidate, Debut, Edition, Editions, Role, Shown, Start};
 pub use grants::{BadGrant, Grant, Grants};
 pub(crate) use limits::Readings;
@@ -43,6 +40,10 @@ pub use limits::{
     BadCurb, BadLimits, BadPauses, BadReads, Curb, Limits, Pause, Pauses, Pausing, Reads,
 };
 pub use lineup::{Lineup, Listed, Revision};
+pub use parties::{
+    BadDaemonName, BadDaemons, BadDestination, BadSignIns, DaemonName, Daemons, Destination,
+    Destinations, Given, SignInApp, SignIns,
+};
 pub use parts::{
     Backed, BadPart, BadSizes, Exceeds, Lacked, Manifest, Measure, Packed, Sizes, Unmade, Unpacked,
 };
@@ -50,6 +51,7 @@ pub(crate) use settings::Settings;
 pub use settings::{
     Allowance, BadBodies, BadHeap, BadRecording, BadSearchable, Bodies, Heap, Recording, Searchable,
 };
+
 pub use steer::Steer;
 
 /// Who may write a shard's keys.
@@ -297,6 +299,10 @@ pub enum Install {
     Destinations(Destinations),
     /// The daemons of other spaces that may call the shard's apps from now on.
     Daemons(Daemons),
+    /// The apps whose sign-ins the shard's apps take from now on: whom they say
+    /// that a key speaks for is who calls. A crash fault tolerant shard takes no
+    /// notice.
+    SignIns(SignIns),
     /// Whether the shard's replicas index its values for search from now
     /// on.
     Searchable(Searchable),
@@ -562,6 +568,8 @@ const READS: u8 = 31;
 const PAUSE: u8 = 32;
 /// The tag of [`Install::Recording`].
 const RECORDING: u8 = 33;
+/// The tag of [`Install::SignIns`].
+const SIGN_INS: u8 = 34;
 
 /// Appends `tag | app`, which what is about one app begins with.
 fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
@@ -689,6 +697,7 @@ impl Install {
             | Self::Searchable(_)
             | Self::Recording(_)
             | Self::Daemons(_)
+            | Self::SignIns(_)
             | Self::Grants { .. }
             | Self::Config { .. }
             | Self::Curb { .. }
@@ -738,7 +747,8 @@ impl Install {
     /// that leaves that format for good, `29 | prefix | change` for a change in
     /// an area, `30 | daemons` for which daemons may call apps, or
     /// `31 | name | reads` for how many nodes answer the reads of one, or
-    /// `32 | name | pausing` for what nobody may ask an app, the name,
+    /// `32 | name | pausing` for what nobody may ask an app, or
+    /// `34 | sign-ins` for which apps sign people in, the name,
     /// the body, the config, the line and the prefix length prefixed.
     ///
     /// # Errors
@@ -761,6 +771,10 @@ impl Install {
             Self::Daemons(daemons) => {
                 out.push(DAEMONS);
                 daemons.encode(out)?;
+            }
+            Self::SignIns(apps) => {
+                out.push(SIGN_INS);
+                apps.encode(out)?;
             }
             Self::Searchable(searchable) => {
                 put_setting(out, SEARCHABLE, |out| searchable.encode(out));
@@ -865,6 +879,7 @@ impl Install {
             BODIES => Ok(Self::Bodies(Bodies::decode(reader)?)),
             DESTINATIONS => Ok(Self::Destinations(Destinations::decode(reader)?)),
             DAEMONS => Ok(Self::Daemons(Daemons::decode(reader)?)),
+            SIGN_INS => Ok(Self::SignIns(SignIns::decode(reader)?)),
             SEARCHABLE => Ok(Self::Searchable(Searchable::decode(reader)?)),
             RECORDING => Ok(Self::Recording(Recording::decode(reader)?)),
             GRANTS => Ok(Self::Grants {

@@ -2,6 +2,7 @@
 
 pub(crate) mod caller;
 mod logger;
+pub(crate) mod word;
 
 use std::marker::PhantomData;
 use std::ops::{Deref, RangeBounds};

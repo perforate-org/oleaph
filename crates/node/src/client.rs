@@ -17,7 +17,7 @@ pub mod tending;
 pub mod watch;
 
 pub(crate) use self::doors::Scheme;
-use self::doors::{Names, Sealed};
+use self::doors::{Names, Sealed, Words};
 pub use doors::{Doors, Engine, Indexed, Sql};
 
 use std::borrow::Cow;
@@ -38,7 +38,7 @@ use oleaph_client::{
     Transacted, Unheard,
 };
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::Principal;
+use oleaph_crypto::{Ending, Principal, Word};
 use oleaph_doors::Load;
 use oleaph_doors::listening::Relay;
 use oleaph_edge::Entrance;
@@ -62,7 +62,7 @@ use oleaph_statements::Statements;
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
     Allowance, AppName, Bodies, Body, Candidate, Deadline, Delivery, Digest, Edition, Face, Person,
-    Published, Reads, Release, Shown,
+    Published, Reads, Release, Shown, Whereabouts,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
@@ -578,6 +578,8 @@ struct Apps {
     told: Lately<Faced>,
     /// Which version of an app some people get first.
     first: Lately<Option<Candidate>>,
+    /// The words of apps on who signed in that count here.
+    words: Words,
     /// What keeps the results of theirs that rest on several shards.
     results: OnceLock<Arc<dyn oleaph_client::Results>>,
 }
@@ -603,16 +605,24 @@ impl Runs {
         server.run_with(Arc::<Self>::downgrade(&runs));
         runs
     }
+
+    /// The space that goes by `name`, if the cluster has one.
+    pub(crate) async fn space(&self, name: &SpaceName) -> Option<SpaceId> {
+        known(&self.client, name).await
+    }
+
+    /// What somebody asks this node, which shares with whoever else does.
+    pub(crate) fn queries(&self) -> Queries<'_, Client<Near, Wall>> {
+        Queries::knowing(&self.client, Arc::clone(&self.known))
+            .in_room(Room::sharing(Load::from(None)))
+    }
 }
 
 impl Running for Runs {
     fn run(self: Arc<Self>, queries: Vec<u8>) -> Pin<Box<dyn Future<Output = Vec<u8>> + Send>> {
         Box::pin(async move {
             // Whoever asks is unknown here, so they share with this machine.
-            Queries::knowing(&self.client, Arc::clone(&self.known))
-                .in_room(Room::sharing(Load::from(None)))
-                .run_sent(&queries)
-                .await
+            self.queries().run_sent(&queries).await
         })
     }
 }
@@ -628,6 +638,7 @@ impl Apps {
             faces: Mutex::new(BTreeMap::new()),
             told: Lately::default(),
             first: Lately::default(),
+            words: Words::default(),
             results: OnceLock::new(),
         }
     }
@@ -746,6 +757,32 @@ impl oleaph_http::Apps for Apps {
 
     fn trust(&self) -> &oleaph_crypto::Trust {
         &self.serving.trust
+    }
+
+    fn place(&self, space: SpaceId) -> Option<Whereabouts> {
+        self.client.place(space)
+    }
+
+    async fn heard(&self, space: SpaceId, word: &Word) -> bool {
+        let (taken, now) = ((space, word.digest()), Wall::default().now());
+        let ends = Deadline::from_nanos(word.delegation().expiration());
+        if ends.has_passed(now) {
+            return false;
+        }
+        if self.words.has(&taken, now) {
+            return true;
+        }
+        let counts = self.client.takes_word(space, word).await;
+        if counts {
+            self.words.note(taken, now);
+        }
+        counts
+    }
+
+    async fn ends(&self, space: SpaceId, word: &Word, ending: &Ending) -> bool {
+        let ended = self.client.ends_word(space, word, ending).await;
+        self.words.forget(&(space, word.digest()));
+        ended
     }
 
     fn hosting(&self) -> Option<&oleaph_http::Hosting> {

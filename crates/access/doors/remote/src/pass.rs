@@ -126,12 +126,18 @@ impl Grant {
 
     /// Whether `key` signed that `token` is theirs at `host`.
     fn is_signed_by(&self, key: &VerifyingKey, host: &str, token: &Hashed) -> bool {
-        let mut signed = match self.of {
-            Signing::Client(_) => SIGNED.to_vec(),
-            Signing::User(_) => SIGNED_IN.to_vec(),
+        let (mut signed, of) = match &self.of {
+            Signing::Client(_) => (SIGNED.to_vec(), None),
+            // Whoever reads the chain could have a key of theirs let the last
+            // one speak for them too, and show the grant as their own.
+            Signing::User(chain) => (SIGNED_IN.to_vec(), Some(chain.sender())),
         };
-        if put_bytes(&mut signed, host.to_ascii_lowercase().as_bytes()).is_err() {
-            return false;
+        let host = host.to_ascii_lowercase();
+        let named = of.iter().map(Principal::as_bytes).chain([host.as_bytes()]);
+        for name in named {
+            if put_bytes(&mut signed, name).is_err() {
+                return false;
+            }
         }
         signed.extend(token);
         signed.extend(self.until.millis().to_le_bytes());
@@ -268,7 +274,9 @@ mod tests {
     use std::time::Duration;
 
     use oleaph_codec::put_bytes;
-    use oleaph_crypto::{Chain, KeyPurpose, NodeSecret, Principal, Trust};
+    use oleaph_crypto::{
+        Chain, Delegation, KeyPurpose, NodeSecret, Principal, SignedDelegation, Trust,
+    };
     use oleaph_storage::{Deadline, MOST_AHEAD};
     use sha2::{Digest as _, Sha256};
 
@@ -307,6 +315,7 @@ mod tests {
         let key = secret(seed).signing_key(KeyPurpose::Transport);
         let chain = Chain::direct(key.verifying_key());
         let mut signed = SIGNED_IN.to_vec();
+        put_bytes(&mut signed, chain.sender().as_bytes()).unwrap();
         put_bytes(&mut signed, host.as_bytes()).unwrap();
         signed.extend(Sha256::digest(token));
         signed.extend(until.millis().to_le_bytes());
@@ -341,6 +350,29 @@ mod tests {
             *tag = 7;
         }
         assert_eq!(fresh(other), Err(Unknown::Forged), "of nobody");
+    }
+
+    /// A key may speak for more than one: who reads a grant shows it with no chain
+    /// of their own.
+    #[test]
+    fn a_grant_is_of_whom_it_was_signed_for() {
+        let until = NOW.after(MOST_AHEAD);
+        let (_, grant) = users(2, b"t", "db", until);
+        let key = |seed| secret(seed).signing_key(KeyPurpose::Transport);
+        let (ann, eve) = (key(2), key(3));
+        let speaks = Delegation::new(ann.verifying_key(), until.nanos());
+        let mut stolen = vec![USER];
+        let chain = Chain::new(
+            eve.verifying_key(),
+            vec![SignedDelegation::sign(&eve, speaks)],
+        );
+        chain.encode(&mut stolen).unwrap();
+        let mut own = Vec::new();
+        let direct = Chain::direct(ann.verifying_key());
+        direct.encode(&mut own).unwrap();
+        stolen.extend(grant.into_iter().skip(own.len() + 1));
+        let shown = Shown::new(b"t", Some(stolen));
+        assert_eq!(keeper().admit(&shown, "db", NOW), Err(Unknown::Forged));
     }
 
     #[test]

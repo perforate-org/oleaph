@@ -10,7 +10,7 @@ use std::mem;
 use oleaph_changes::{Author, History};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::{Callers, Principal};
+use oleaph_crypto::{Callers, Principal, Trust, Word};
 use oleaph_jobs::{Issuer, ServiceKey};
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
@@ -40,9 +40,9 @@ use self::errands::Errands;
 pub(crate) use self::errands::{Runs, Spent};
 use self::handlers::Handlers;
 pub use self::handlers::{Due, Handler};
-pub use self::letters::Letter;
 use self::letters::Letters;
 pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, Unbrought, replied};
+pub use self::letters::{Hearsay, Letter};
 pub(crate) use self::posts::Logged;
 use self::posts::{Logs, Posts};
 pub use self::posts::{Posted, Posting};
@@ -52,6 +52,8 @@ pub(crate) use self::versions::{Arrival, Lineups, Publishing, Putting, Rollouts,
 pub use self::versions::{
     Commission, Consignment, Delivered, Delivery, Finding, Pass, Report, Sighting, Step,
 };
+pub(crate) use self::words::leaf;
+use self::words::{Heard, Words};
 
 mod answers;
 mod bodies;
@@ -61,6 +63,7 @@ mod letters;
 mod posts;
 mod sitting;
 mod versions;
+mod words;
 
 /// What a space that shares its shard is to keep once the command that is about
 /// to apply did, as its controller or the committee steered a new version of one
@@ -84,6 +87,7 @@ pub(crate) struct Apps {
     posts: Posts,
     logs: Logs,
     publishing: Publishing,
+    words: Words,
 }
 
 /// What [`Apps`] keeps of the versions that jobs bring.
@@ -113,13 +117,14 @@ impl Apps {
             posts: Posts::new(),
             logs: Logs::new(),
             publishing: Publishing::new(),
+            words: Words::default(),
         }
     }
 
     /// What a shard split off this one's keeps for the same apps: their
     /// bodies and publishers, how far their new versions are, what messages
-    /// came to, as it holds the keys of some, and what
-    /// the handlers that went with it are owed. The members send the
+    /// came to, as it holds the keys of some, the words it heard, and what the
+    /// handlers that went with it are owed. The members send the
     /// requests that went with it again.
     pub(crate) fn split_off(&self) -> Self {
         Self {
@@ -128,6 +133,7 @@ impl Apps {
             letters: self.letters.clone(),
             handlers: self.handlers.clone(),
             publishing: self.publishing.clone(),
+            words: self.words.clone(),
             ..Self::new()
         }
     }
@@ -139,6 +145,7 @@ impl Apps {
         self.bodies.join(other.bodies.split_off());
         self.letters.join(&other.letters);
         self.publishing.join(&other.publishing);
+        self.words.join(&other.words);
     }
 
     /// Starts a height at `now`, on `here` with the keys `kv`: drops what
@@ -157,6 +164,7 @@ impl Apps {
         self.burned = Burned::new();
         self.posts = Posts::new();
         self.logs = Logs::new();
+        self.words.advance(moment(now));
         self.letters.advance(moment(now))
     }
 
@@ -167,14 +175,14 @@ impl Apps {
     ///
     /// Why it shows nothing.
     pub(crate) fn open(
-        (here, terms, _): (&Shard, &Terms, &FieldedState),
-        carried: &[u8],
+        standing: (&Shard, &Terms, &FieldedState),
+        (carried, now): (&[u8], Deadline),
     ) -> Result<Vec<Shown>, Disallowed> {
         let carried = Carried::decode(carried).map_err(|_| Disallowed::new("not a proof"))?;
-        carried.open((here, terms))
+        carried.open(standing, now)
     }
 
-    /// What `shown` brings the shard, as [`Letters::read`].
+    /// What `shown` brings the shard at `now`, as [`Letters::read`].
     ///
     /// # Errors
     ///
@@ -182,8 +190,19 @@ impl Apps {
     pub(crate) fn brought(
         &self,
         (here, _, kv): (&Shard, &Terms, &FieldedState),
-        shown: Shown,
+        (shown, now): (Shown, Deadline),
     ) -> Result<Brought, Unbrought> {
+        if let Shown::Word(word, heard) | Shown::Farewell(word, heard) = &shown {
+            words::is_for(word, (here, kv), now)?;
+            if !self.words.is_news(*heard) {
+                // Or whoever brings it again and again would fill the heights.
+                return Err(Disallowed::unawaited("the shard heard so before").into());
+            }
+            // Or anyone would fill the shard with words that nobody gave.
+            if matches!(shown, Shown::Farewell(..)) && !self.words.knows(word) {
+                return Err(Disallowed::unawaited("the word was not heard here").into());
+            }
+        }
         let brought = self.letters.read(shown, (here, kv))?;
         // The handler of one it holds runs across shards.
         let due = match &brought {
@@ -191,7 +210,7 @@ impl Apps {
             Brought::Message(_, call) => {
                 call.delivery().map(|delivery| Due::Message(delivery.id()))
             }
-            Brought::Known => None,
+            Brought::Known | Brought::Word(_) => None,
         };
         let is_held = due.is_some_and(|due| self.handlers.until(due).is_some());
         Ok(if is_held { Brought::Known } else { brought })
@@ -201,6 +220,30 @@ impl Apps {
     /// awaits it, if one does.
     pub(crate) fn handing(kv: &FieldedState, outcalled: &Outcalled) -> Option<Call> {
         handlers::handing(kv, outcalled)
+    }
+
+    /// As [`Words::hear`].
+    pub(crate) fn hear(&mut self, heard: Heard) -> bool {
+        self.words.hear(heard)
+    }
+
+    /// As [`Words::trusting`].
+    pub(crate) fn trusting<'t>(
+        &self,
+        trust: &'t Trust,
+        call: &Call,
+        on: (&Shard, &FieldedState),
+    ) -> Cow<'t, Trust> {
+        self.words.trusting(trust, call, on)
+    }
+
+    /// As [`Words::stands`].
+    pub(crate) fn stands(
+        &self,
+        word: &Word,
+        on: (&Shard, &FieldedState),
+    ) -> Result<(), Disallowed> {
+        self.words.stands(word, on)
     }
 
     /// As [`Handlers::owe`].
@@ -333,6 +376,12 @@ impl Apps {
         let handing = prepare.part().hands()?;
         let gives = handing.way() == Way::Give && self.letters.is_for(handing.span());
         gives.then(|| Unhanded::Busy.into())
+    }
+
+    /// Whether a call is not for now once those before it burned `fuel` more
+    /// at this height.
+    pub(crate) const fn is_spent_after(&self, fuel: u64) -> bool {
+        self.burned.is_spent_after(fuel)
     }
 
     /// Whether what they asked for has to wait for another height, as the
@@ -938,8 +987,8 @@ impl Apps {
     }
 
     /// Writes them as [`Bodies::cut`], [`Rollouts::encode`],
-    /// [`Answers::cut`], [`Letters::cut`], [`Handlers::cut`] and
-    /// [`Publishing::encode`] do, one after the other.
+    /// [`Answers::cut`], [`Letters::cut`], [`Handlers::cut`],
+    /// [`Publishing::encode`] and [`Words::encode`] do, one after the other.
     ///
     /// # Errors
     ///
@@ -951,6 +1000,7 @@ impl Apps {
         pieces.extend(self.letters.cut(out)?);
         pieces.extend(self.handlers.cut(out)?);
         self.publishing.encode(out)?;
+        self.words.encode(out)?;
         Ok(pieces)
     }
 
@@ -959,7 +1009,8 @@ impl Apps {
     /// # Errors
     ///
     /// As [`Bodies::decode`], [`Rollouts::decode`], [`Answers::decode`],
-    /// [`Letters::decode`], [`Handlers::decode`] and [`Publishing::decode`].
+    /// [`Letters::decode`], [`Handlers::decode`], [`Publishing::decode`] and
+    /// [`Words::decode`].
     pub(crate) fn decode<'c>(
         reader: &mut Reader<'_>,
         chunks: &mut impl Iterator<Item = &'c [u8]>,
@@ -972,6 +1023,7 @@ impl Apps {
             letters: Letters::decode(reader, chunks)?,
             handlers: Handlers::decode(reader, chunks)?,
             publishing: Publishing::decode(reader)?,
+            words: Words::decode(reader)?,
             burned: Burned::new(),
             posts: Posts::new(),
             logs: Logs::new(),

@@ -176,6 +176,13 @@ impl Interpret for Shop {
                 return Interpreted::Replied(format!("{:?}", call.caller()).into_bytes());
             }
             Some(b"adds") => return adds(call, session),
+            // Keeps the second under the first.
+            Some(b"keeps") => {
+                if let [key, value] = call.args() {
+                    session.write(WriteBatch::new().put(own(call, key), value.clone()));
+                }
+                return Interpreted::Replied(Vec::new());
+            }
             // Replies as many KiB as it is told.
             Some(b"recite") => {
                 let kibibytes: usize = text.parse().unwrap_or(0);

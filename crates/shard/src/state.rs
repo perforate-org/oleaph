@@ -17,7 +17,7 @@ use oleaph_graph::{
 };
 use oleaph_storage::group::{beside, holds_partitions, partitions};
 use oleaph_storage::{
-    Abort, Adopted, AnyMedium, Call, Checkpoints, Command, Cut, Deadline, Entered, Fielded,
+    Abort, Adopted, AnyMedium, Call, Checkpoints, Coming, Command, Cut, Deadline, Entered, Fielded,
     Footprint, Freezing, Gathered, Gathering, Gathers, Hand, Handing, Housing, InMemory,
     Interpreted, Keys, KvStateOn, Lanes, Layering, Medium, Memory, Modules, Noted, Notes, Outcome,
     PagedCheckpoint, PagedError, PagesError, Passage, Piece, Refresh, Restrata, Returning, Shelf,
@@ -637,10 +637,12 @@ impl<M: Keys> ShardStateOn<M> {
             .flatten()
     }
 
-    /// Applies `commands`, each at its version, which grow from above the
-    /// state's, and at `moment`, in up to `hands` threads, to the same end as
-    /// [`ShardState::apply_owing`] of each in turn: see
-    /// [`KvStateOn::apply_apart`].
+    /// Applies what is `coming`, commands [of keys](Command::is_of_keys) and
+    /// calls that [may](ShardState::may_apart), each at its version, which grow
+    /// from above the state's, and at `moment`, in up to `hands` threads: to
+    /// the same end as [`ShardState::apply_owing`] of each in turn. It is
+    /// `None`, and nothing changed, when one of the calls strayed, see
+    /// [`KvStateOn::apply_tried_apart`].
     ///
     /// # Errors
     ///
@@ -648,58 +650,42 @@ impl<M: Keys> ShardStateOn<M> {
     pub fn apply_apart<N: Notes>(
         &mut self,
         moment: Deadline,
-        commands: Vec<(Version, Command)>,
+        coming: Vec<(Version, Coming)>,
         hands: NonZeroUsize,
         notes: &mut N,
-    ) -> Result<Vec<Applied>, M::Error>
+    ) -> Result<Option<Vec<Applied>>, M::Error>
     where
-        M: Lanes,
+        M: Lanes + Clone,
     {
-        let mut applied = Vec::with_capacity(commands.len());
-        let mut left = commands.into_iter().peekable();
-        while let Some((version, command)) = left.next() {
-            if !command.is_of_keys() {
-                let stamp = (version, moment);
-                applied.push(self.apply_owing(stamp, command, |change| notes.note(change))?);
-                continue;
+        let mut applied = Vec::with_capacity(coming.len());
+        let mut own = Vec::with_capacity(coming.len());
+        for (version, one) in coming {
+            let fits = |command: &Command| command.fits(self.shard.space(), self.shard.keys());
+            let strayed = one.command().filter(|command| !fits(command));
+            let strayed = strayed.map(|command| self.misrouted(command));
+            if strayed.is_none() {
+                own.push((version, one));
             }
-            let mut some = vec![(version, command)];
-            some.extend(iter::from_fn(|| {
-                left.next_if(|(_, next)| next.is_of_keys())
-            }));
-            applied.append(&mut self.apply_keys_apart(moment, some, hands, notes)?);
+            applied.push(strayed);
         }
-        Ok(applied)
+        let outcomes = self.kv.apply_tried_apart(moment, own, hands, notes)?;
+        Ok(outcomes.map(|outcomes| {
+            let mut outcomes = outcomes.into_iter().map(Applied::Data);
+            let applied = applied.into_iter();
+            applied
+                .filter_map(|one| one.or_else(|| outcomes.next()))
+                .collect()
+        }))
     }
 
-    /// Applies `commands` as [`ShardState::apply_apart`] does, all
-    /// [of keys](Command::is_of_keys).
-    fn apply_keys_apart<N: Notes>(
-        &mut self,
-        moment: Deadline,
-        commands: Vec<(Version, Command)>,
-        hands: NonZeroUsize,
-        notes: &mut N,
-    ) -> Result<Vec<Applied>, M::Error>
+    /// Whether `call`, which was `tried`, may apply beside others as
+    /// [`ShardState::apply_apart`] does, whatever those before it do.
+    pub fn may_apart(&self, call: &Call, tried: &Tried) -> bool
     where
         M: Lanes,
     {
-        let mut applied = Vec::with_capacity(commands.len());
-        let mut own = Vec::with_capacity(commands.len());
-        for (version, command) in commands {
-            if command.fits(self.shard.space(), self.shard.keys()) {
-                applied.push(None);
-                own.push((version, command));
-            } else {
-                applied.push(Some(self.misrouted(&command)));
-            }
-        }
-        let outcomes = self.kv.apply_apart(moment, own, hands, notes)?;
-        let mut outcomes = outcomes.into_iter().map(Applied::Data);
-        let applied = applied.into_iter();
-        Ok(applied
-            .filter_map(|one| one.or_else(|| outcomes.next()))
-            .collect())
+        let opened = self.kv.opened(call, self.shard.keys());
+        call.fits(self.shard.keys()) && self.kv.may_apart(&opened, tried)
     }
 
     /// Forgets versions as [`ShardState::forget_owed`] does, in up to `hands`

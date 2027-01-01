@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync } from "node:child_process";
-import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -144,6 +144,37 @@ test("an operator moves a version on its way to everybody, and stops it", async 
   await page.getByRole("button", { name: /^Abort [0-9a-f]+$/ }).click();
   await shown("Stopped");
   await page.getByText("Rollout", { exact: true }).waitFor({ state: "detached" });
+});
+
+test("an operator asks a graph that they were granted to see, and follows its edges", async () => {
+  const page = await browser.newPage();
+  const shown = (text: string) => page.getByText(text, { exact: true }).first().waitFor();
+  const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
+  const [link = ""] = execFileSync(OLEAPH, ["console", join(dir, "n1")], { encoding: "utf8" }).split("\n");
+  const others = await readdir(join(dir, "n1", "console", "operators")).catch((): string[] => []);
+  await page.goto(link);
+  await page.getByRole("link", { name: "Graph" }).click();
+  await shown("No access");
+  // An owner grants it to the browser, which the node keeps a file of.
+  const kept = join(dir, "n1", "console", "operators");
+  const who = (await readdir(kept)).find((name) => !others.includes(name));
+  const grants = ["MATCH", "READ"]
+    .flatMap((may) => ["NODES", "EDGES"].map((of) => `GRANT ${may} ON GRAPH CURRENT_GRAPH ${of} *`))
+    .map((what) => `gql default ${what} TO PRINCIPAL '${who}'`)
+    .join("\n");
+  const made = "(:Person {name: 'Ada', born: 1815})-[:KNOWS]->(:Person {name: 'Charles', born: 1791})";
+  node.stdin?.write(`gql default INSERT ${made}\n${grants}\n`);
+  await press("Show Person");
+  await press("Person Ada");
+  await shown("1815");
+  await press("Expand");
+  await page.getByRole("menuitem", { name: "KNOWS" }).click();
+  await press("Person Charles");
+  await shown("1791");
+  await page.getByRole("tab", { name: "SQL" }).click();
+  await page.getByRole("textbox", { name: "Query" }).fill('SELECT name, born FROM "Person" ORDER BY born');
+  await press("Run");
+  await page.getByText("1791", { exact: true }).waitFor();
 });
 
 test("an operator makes a GitHub App, and is told why the node did not take it", async () => {

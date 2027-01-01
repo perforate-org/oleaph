@@ -28,6 +28,7 @@ Each list says yes or no with an example, and tests compare it with the code.
 | --- | --- |
 | [SQL](support/sql.md) | statements, functions and types of PostgreSQL |
 | [GQL](support/gql.md) | patterns, statements and functions |
+| [Cypher](support/cypher.md) | the same, for queries that begin with `CYPHER` |
 | [Redis](support/redis.md) | commands and their options |
 | [S3](support/s3.md) | operations of the S3 protocol |
 | [Commands and options](commands.md) | `oleaph`, `oleaph run` and the console |
@@ -39,6 +40,7 @@ Each list says yes or no with an example, and tests compare it with the code.
 | [Oleaph Apps](apps.md) | backends that run inside the database |
 | [What an app keeps](app-data.md) | maps, sets, cells, journals, queues, limits, volumes and types of your own, and testing them |
 | [Live answers](live.md) | pages and programs that are sent an answer again whenever it changes |
+| [Oleaph ID](oleaph-id.md) | signing people in to your apps with passkeys |
 | [Oleaph Daemons](daemons.md) | bots and other programs that stay up |
 | [Oleaph Storage](storage.md) | files over the S3 protocol |
 | [Oleaph Search](search-engine.md) | a search engine for JSON documents, on its own |

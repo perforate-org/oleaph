@@ -45,7 +45,7 @@ docs/check.sh                            # what backs the promises of docs/ (doc
   minutes the first time on a machine and less after, as it tests only the
   mutants that are new or were left: run it from the first commit on, not once
   at the end. CI still decides. It needs
-  `cargo install --locked cargo-mutants cargo-nextest deslop-please
+  `cargo install --locked cargo-mutants cargo-nextest deslop-please@0.3.0
   cargo-machete@0.9.1` (a later `cargo-machete` does not build with the pinned
   toolchain), and `ael` as below.
 - Errors flagged by `deslop-please` must be fixed from first principles, not by

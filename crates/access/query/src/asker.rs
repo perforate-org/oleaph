@@ -17,6 +17,9 @@ pub(crate) enum Asker {
     /// One who sees and does what they were granted: who they are, if they
     /// signed.
     Caller(Option<Principal>),
+    /// One who signed, and sees and does what they were granted alone: nothing,
+    /// where nobody ever granted anything.
+    Granted(Principal),
     /// The same, one who signed what they ask: it is done once, however often
     /// it comes, as this delivery of it says.
     Signed(Principal, Delivery),
@@ -29,6 +32,7 @@ impl Asker {
         match self {
             Self::Trusted(_) => None,
             Self::Caller(caller) => grants.of(caller.as_ref()),
+            Self::Granted(caller) => Some(grants.of(Some(caller)).unwrap_or_default()),
             Self::Signed(caller, _) => grants.of(Some(caller)),
         }
     }
@@ -36,7 +40,7 @@ impl Asker {
     /// What tells what they ask from all else, if it is to be done once.
     pub(crate) const fn delivery(&self) -> Option<Delivery> {
         match self {
-            Self::Trusted(_) | Self::Caller(_) => None,
+            Self::Trusted(_) | Self::Caller(_) | Self::Granted(_) => None,
             Self::Signed(_, delivery) => Some(*delivery),
         }
     }
@@ -101,7 +105,7 @@ impl Asking {
     pub(crate) fn may(&self, grants: &Grants) -> Option<Allowed> {
         let granted = match self.asker {
             Asker::Trusted(_) => return self.part().map(SubGraph::allowed),
-            Asker::Caller(_) | Asker::Signed(..) => self.asker.granted(grants),
+            Asker::Caller(_) | Asker::Granted(_) | Asker::Signed(..) => self.asker.granted(grants),
         };
         let granted = granted.map_or_else(Allowed::to_read, Cow::into_owned);
         Some(match self.part() {

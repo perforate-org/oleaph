@@ -315,6 +315,7 @@ below are covered so far.
 | Each node writes down its own, in `console/history` in its directory, and removes it after a day. | Test: [`a_day_is_kept_and_no_more`](../crates/host/console/src/history.rs) |
 | Remove the file to shut the browser out at once. | Test: [`an_operator_whose_file_is_removed_is_none`](../crates/host/console/src/tests.rs) |
 | An operator reads the state of the whole cluster and the logs of its apps | Test: [`an_operator_s_browser_reads_what_apps_logged`](../crates/node/tests/console/browser.rs) |
+| An operator sees of a graph only what its space grants them, or everybody. | Test: [`an_operator_sees_of_a_graph_what_the_space_grants_them`](../crates/node/tests/console/browser.rs) |
 | An operator can link a repository to any app | Test: [`an_operator_links_a_repository_and_nobody_else`](../crates/host/console/src/tests.rs) |
 | An operator can move a new version of an app on to more people, or take it back. | Test: [`an_operator_steers_a_version_on_its_way`](../crates/host/console/src/tests.rs); Test: [`an_operator_steers_a_version_on_its_way`](../crates/node/tests/console/browser.rs) |
 | The page therefore opens on any node that runs, even when the others are gone. | Test: [`a_console_opens_while_no_shard_has_a_leader`](../crates/node/tests/console/browser.rs) |
@@ -440,7 +441,7 @@ below are covered so far.
 | Every machine that runs the daemon signs as the same one | Test: [`a_daemon_signs_as_the_same_one_forever`](../crates/access/lenticel/src/secret.rs) |
 | Calls run once here too, and the app sees the daemon by its name. | Test: [`a_daemon_calls_once_where_its_principal_is_let_in`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
 | Until the daemon is let in, the app's space refuses its calls. | Test: [`no_one_else_calls_as_a_daemon`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
-| replaces the whole list, of 64 at most | Test: [`a_space_lets_in_so_many`](../crates/storage/src/command/install/daemons.rs) |
+| replaces the whole list, of 64 at most | Test: [`a_space_lets_in_so_many`](../crates/storage/src/command/install/parties/daemons.rs) |
 | What the program stored with `--redis` and the calls it made to apps are not repeated, and the app gets one answer. | **Nothing yet.** The tests check this for chat messages, whose turns run as those of requests do, and a trial that is run by hand kills the machines during requests. |
 | the app gets one answer | Test: [`a_mail_answered_unnoticed_is_forgotten_too`](../crates/access/lenticel/tests/plot/courier.rs) |
 | Requests come one at a time, those of one shard in the order the app sent them. | Test: [`many_mails_come_in_order_and_while_answers_are_lost`](../crates/access/lenticel/tests/plot/courier.rs) |
@@ -609,6 +610,7 @@ below are covered so far.
 | reads only as many edges as the answer needs | Test: [`a_few_edges_of_a_node_are_read_and_no_others`](../crates/access/gql/tests/queries/lookups/beside.rs) |
 | With a uniqueness constraint, a statement that makes a second node with the same value fails. | Model: [`oneEach`](../specs/indexes/indexes.qnt); Test: [`a_value_that_only_one_may_have_is_given_once`](../crates/access/query/tests/queries/indexes.rs) |
 | An infinite number, and a value without an order, such as NaN, cannot be written to an indexed property. | Test: [`a_value_that_has_no_place_in_an_index_is_not_kept`](../crates/access/gql/tests/queries/edits.rs) |
+| Words in double quotes are a phrase, which a text must have as it is written: its words next to one another, in that order, each in the same form. | Test: [`a_phrase_is_told_of_as_its_texts_are`](../crates/search/index/tests/fits.rs) |
 | A text counts as soon as it is written. | Test: [`a_text_is_found_as_soon_as_it_is_written_and_until_it_is_gone`](../crates/search/words/tests/words.rs) |
 | In a BFT space each member scores the texts itself, and a score holds once `f + 1` of them give the same. | Test: [`the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors`](../crates/node/tests/console/gql.rs) |
 | The 10 above are the nearest 10 of those with that owner. | Test: [`a_query_finds_what_is_nearest_to_something`](../crates/access/gql/tests/queries/declared/nearest.rs) |

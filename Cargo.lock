@@ -2344,12 +2344,12 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 [[package]]
 name = "leaph-decimal"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e01caa0b2ee24d563a6852e9d595872ca0c9ed84#e01caa0b2ee24d563a6852e9d595872ca0c9ed84"
+source = "git+https://github.com/perforate-org/leaph?rev=f8f012665fa8d3bc316efaf80938000269e81a06#f8f012665fa8d3bc316efaf80938000269e81a06"
 
 [[package]]
 name = "leaph-gql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e01caa0b2ee24d563a6852e9d595872ca0c9ed84#e01caa0b2ee24d563a6852e9d595872ca0c9ed84"
+source = "git+https://github.com/perforate-org/leaph?rev=f8f012665fa8d3bc316efaf80938000269e81a06#f8f012665fa8d3bc316efaf80938000269e81a06"
 dependencies = [
  "ethnum",
  "half",
@@ -2366,7 +2366,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-eval"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e01caa0b2ee24d563a6852e9d595872ca0c9ed84#e01caa0b2ee24d563a6852e9d595872ca0c9ed84"
+source = "git+https://github.com/perforate-org/leaph?rev=f8f012665fa8d3bc316efaf80938000269e81a06#f8f012665fa8d3bc316efaf80938000269e81a06"
 dependencies = [
  "base64 0.23.1",
  "half",
@@ -2381,12 +2381,12 @@ dependencies = [
 [[package]]
 name = "leaph-gql-keywords"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e01caa0b2ee24d563a6852e9d595872ca0c9ed84#e01caa0b2ee24d563a6852e9d595872ca0c9ed84"
+source = "git+https://github.com/perforate-org/leaph?rev=f8f012665fa8d3bc316efaf80938000269e81a06#f8f012665fa8d3bc316efaf80938000269e81a06"
 
 [[package]]
 name = "leaph-gql-macros"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e01caa0b2ee24d563a6852e9d595872ca0c9ed84#e01caa0b2ee24d563a6852e9d595872ca0c9ed84"
+source = "git+https://github.com/perforate-org/leaph?rev=f8f012665fa8d3bc316efaf80938000269e81a06#f8f012665fa8d3bc316efaf80938000269e81a06"
 dependencies = [
  "leaph-gql-keywords",
  "proc-macro2",
@@ -2397,7 +2397,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-planner"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e01caa0b2ee24d563a6852e9d595872ca0c9ed84#e01caa0b2ee24d563a6852e9d595872ca0c9ed84"
+source = "git+https://github.com/perforate-org/leaph?rev=f8f012665fa8d3bc316efaf80938000269e81a06#f8f012665fa8d3bc316efaf80938000269e81a06"
 dependencies = [
  "leaph-gql",
  "rapidhash",
@@ -2406,7 +2406,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-value"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e01caa0b2ee24d563a6852e9d595872ca0c9ed84#e01caa0b2ee24d563a6852e9d595872ca0c9ed84"
+source = "git+https://github.com/perforate-org/leaph?rev=f8f012665fa8d3bc316efaf80938000269e81a06#f8f012665fa8d3bc316efaf80938000269e81a06"
 dependencies = [
  "ethnum",
  "half",
@@ -2421,7 +2421,7 @@ dependencies = [
 [[package]]
 name = "leaph-sql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e01caa0b2ee24d563a6852e9d595872ca0c9ed84#e01caa0b2ee24d563a6852e9d595872ca0c9ed84"
+source = "git+https://github.com/perforate-org/leaph?rev=f8f012665fa8d3bc316efaf80938000269e81a06#f8f012665fa8d3bc316efaf80938000269e81a06"
 dependencies = [
  "leaph-decimal",
  "leaph-gql",
@@ -2433,7 +2433,7 @@ dependencies = [
 [[package]]
 name = "leaph-tsearch"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=e01caa0b2ee24d563a6852e9d595872ca0c9ed84#e01caa0b2ee24d563a6852e9d595872ca0c9ed84"
+source = "git+https://github.com/perforate-org/leaph?rev=f8f012665fa8d3bc316efaf80938000269e81a06#f8f012665fa8d3bc316efaf80938000269e81a06"
 dependencies = [
  "rust-stemmers 1.3.0",
  "rust-stemmers 2.0.0",
@@ -3584,6 +3584,7 @@ dependencies = [
  "oleaph-graph",
  "oleaph-paths",
  "oleaph-shares",
+ "oleaph-terms",
  "proptest",
  "serde",
  "serde_json",
@@ -3680,6 +3681,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-id"
+version = "0.0.1"
+dependencies = [
+ "oleaph-crypto",
+ "oleaph-procedure",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-idle"
 version = "0.0.1"
 dependencies = [
@@ -3693,7 +3706,6 @@ name = "oleaph-index"
 version = "0.0.1"
 dependencies = [
  "blake3",
- "concorde-highlight",
  "concorde-rank",
  "concorde-segment",
  "crc32c",
@@ -3703,14 +3715,13 @@ dependencies = [
  "oleaph-fuse",
  "oleaph-infer",
  "oleaph-storage",
+ "oleaph-terms",
  "oleaph-wal",
  "proptest",
- "rust-stemmers 1.3.0",
  "serde_json",
  "sextant-index",
  "tempfile",
  "thiserror",
- "unicode-normalization",
 ]
 
 [[package]]
@@ -4657,6 +4668,16 @@ dependencies = [
  "leaph-sql",
  "oleaph-data",
  "oleaph-gql",
+]
+
+[[package]]
+name = "oleaph-terms"
+version = "0.0.1"
+dependencies = [
+ "concorde-highlight",
+ "proptest",
+ "rust-stemmers 1.3.0",
+ "unicode-normalization",
 ]
 
 [[package]]

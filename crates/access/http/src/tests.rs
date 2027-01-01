@@ -7,7 +7,7 @@ use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::{Request, StatusCode};
 use oleaph_client::{Answered, Chunk, ChunkName, Error, Faced, Hit, Quality, Search};
-use oleaph_crypto::Principal;
+use oleaph_crypto::{Ending, Principal};
 use oleaph_doors::senders::{Act, Senders};
 use oleaph_edge::Arriving;
 use oleaph_logs::RequestId;
@@ -52,6 +52,8 @@ pub(crate) struct Echo {
     passed: std::sync::atomic::AtomicU64,
     /// What nobody may ask the apps for a while, once a test says.
     pauses: std::sync::OnceLock<Pauses>,
+    /// The digests of the words of apps that count, each for a space.
+    words: Mutex<std::collections::BTreeSet<(SpaceId, [u8; 32])>>,
 }
 
 impl Echo {
@@ -207,7 +209,7 @@ fn site() -> AppName {
 const NOW: u64 = 1_800_000_000_000;
 
 /// The space of `games`, the one that anyone may search.
-const GAMES: SpaceId = SpaceId::new(7);
+pub(crate) const GAMES: SpaceId = SpaceId::new(7);
 
 /// The space of `open`, the one that anyone may query.
 const OPEN: SpaceId = SpaceId::new(8);
@@ -222,6 +224,16 @@ fn replied(response: &Response) -> Interpreted {
 
 impl Apps for Echo {
     type Objects<'apps> = Kept;
+
+    async fn heard(&self, space: SpaceId, word: &oleaph_crypto::Word) -> bool {
+        tokio::task::yield_now().await;
+        self.words.lock().unwrap().contains(&(space, word.digest()))
+    }
+
+    async fn ends(&self, space: SpaceId, word: &oleaph_crypto::Word, _: &Ending) -> bool {
+        tokio::task::yield_now().await;
+        space == GAMES && self.words.lock().unwrap().remove(&(space, word.digest()))
+    }
 
     fn objects(&self, _space: SpaceId) -> Kept {
         self.objects.clone()
@@ -1036,3 +1048,4 @@ mod proven;
 mod rollout;
 pub(crate) mod socket;
 mod speaking;
+pub(crate) mod words;

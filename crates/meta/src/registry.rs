@@ -13,7 +13,7 @@ use oleaph_consensus::Transaction;
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{
     Allowance, AppName, Config, Curb, Destinations, Editions, Grants, KvStateOn, Limits, Medium,
-    Pauses, Recording, Revision, Searchable, Spent, WriteBatch, Writers,
+    Pauses, Recording, Revision, Searchable, SignIns, Spent, WriteBatch, Writers,
 };
 use oleaph_wal::Protection;
 
@@ -437,6 +437,13 @@ impl Registry {
     #[must_use]
     pub fn destinations(&self, space: SpaceId) -> Destinations {
         self.apps.destinations(space)
+    }
+
+    /// The apps whose word the nodes take for who signed in to the apps of
+    /// `space`: none unless the operator said which.
+    #[must_use]
+    pub fn sign_ins(&self, space: SpaceId) -> SignIns {
+        self.apps.sign_ins(space)
     }
 
     /// Whether the replicas of `space` index its values for search:
@@ -1094,13 +1101,13 @@ mod tests {
         );
         let mixed_wire = |pairs: &[Mix]| {
             let mut listed = wire(&[("ledger", 3), ("payments", 4)]);
-            let at = listed.len().saturating_sub(110);
+            let at = listed.len().saturating_sub(114);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(pairs.len()).unwrap().to_le_bytes());
             for pair in pairs {
                 pair.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 106]);
+            listed.extend_from_slice(&[0; 110]);
             let mut rest = Reader::new(&listed);
             let decoded = Registry::decode(&mut rest)?;
             rest.finish().map(|()| decoded)
@@ -1173,14 +1180,14 @@ mod tests {
 
         let kept_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(106);
+            let at = listed.len().saturating_sub(110);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 interval.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 102]);
+            listed.extend_from_slice(&[0; 106]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(kept_wire(&[1, 2]).is_ok(), "in order");
@@ -1250,13 +1257,13 @@ mod tests {
 
         let signed_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(102);
+            let at = listed.len().saturating_sub(106);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
             }
-            listed.extend_from_slice(&[0; 98]);
+            listed.extend_from_slice(&[0; 102]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(signed_wire(&[1, 2]).is_ok(), "in order");
@@ -1302,7 +1309,7 @@ mod tests {
             for gateway in gateways {
                 gateway.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 22]);
+            listed.extend_from_slice(&[0; 26]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(listed(&[one, two]).is_ok(), "in order");
@@ -1351,7 +1358,7 @@ mod tests {
             for judge in judges {
                 judge.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 18]);
+            listed.extend_from_slice(&[0; 22]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(listed(&[one, two]).is_ok(), "in order");
@@ -1388,7 +1395,7 @@ mod tests {
         // area or spent anything or stands in for another, no app ever changed,
         // no node serves Redis clients, none runs a judge, none keeps pieces,
         // nor ever did, and none is away.
-        out.extend_from_slice(&[0; 110]);
+        out.extend_from_slice(&[0; 114]);
         out
     }
 

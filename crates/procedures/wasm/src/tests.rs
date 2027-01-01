@@ -1406,6 +1406,7 @@ mod objects;
 mod rewriting;
 mod setup;
 mod web;
+mod words;
 
 #[test]
 fn only_a_component_within_its_spaces_sizes_is_admitted() {

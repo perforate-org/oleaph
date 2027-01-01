@@ -206,6 +206,60 @@ fn sql_has_the_same_scores() {
     );
 }
 
+#[test]
+fn a_query_shows_where_a_text_has_the_words() {
+    let asked = notes();
+    for (text, wanted) in [
+        // No index is of what a page says, and none is asked.
+        (
+            "MATCH (n:page) LET s = text_snippet(n.says, 'a', 3) \
+             RETURN n.id, s.text, s.highlights ORDER BY n.id",
+            "4 | a a… | {{0,1},{2,3}} ; 5 | a | {{0,1}}",
+        ),
+        (
+            "MATCH (n:note) RETURN text_highlights(n.says, '\"b a\" c') ORDER BY n.id",
+            "{{2,5}} ; {{2,3}} ; NULL ; {}",
+        ),
+        (
+            "RETURN text_highlights('Teas, 東京都', NULL) AS a, \
+             text_highlights('Teas, 東京都', 'tea 京都') AS b",
+            "NULL | {{0,4},{7,9}}",
+        ),
+    ] {
+        assert_eq!(told(&asked, text), wanted, "{text}");
+    }
+    let sql = "SELECT id, text_snippet(says, 'b')->'highlights', text_highlights(says, 'c') \
+               FROM note ORDER BY id LIMIT 3";
+    let rows = listed(&asked.sql(sql));
+    assert_eq!(
+        rows,
+        [
+            "1 | [[2, 3]] | []",
+            "2 | [[0, 1]] | [[2, 3]]",
+            "3 | NULL | NULL"
+        ]
+    );
+    for (text, wanted) in [
+        ("RETURN text_snippet('a', 1)", "want a text and a text"),
+        ("RETURN text_snippet('a')", "want a text and a text"),
+        (
+            "RETURN text_highlights('a', 'a', 1)",
+            "want a text and a text",
+        ),
+        ("RETURN text_snippet('a', 'a', 0)", "from 1 to 1000"),
+        ("RETURN text_snippet('a', 'a', 1001)", "from 1 to 1000"),
+    ] {
+        let why = why(asked.held(), text);
+        assert!(why.contains(wanted), "{text}: {why}");
+    }
+    let most = format!(
+        "LET s = text_snippet('{}', 'b', 1000) RETURN CHAR_LENGTH(s.text)",
+        "a ".repeat(900)
+    );
+    let most: u32 = told(&asked, &most).parse().unwrap();
+    assert!((950..=1000).contains(&most), "{most}");
+}
+
 /// Why `held` has no answer to `text`.
 fn why(held: &Held, text: &str) -> String {
     let failed: Option<Failed> = held.gql(text, &BTreeMap::new()).err();

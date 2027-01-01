@@ -252,6 +252,8 @@ async fn a_text_is_found_as_soon_as_it_is_written_and_until_it_is_gone() {
     .await;
     assert_eq!(found(&words, &replica, SAID, "tea"), [TEA, COFFEE]);
     assert_eq!(found(&words, &replica, SAID, "42 coffees"), [COFFEE]);
+    assert_eq!(found(&words, &replica, SAID, r#""no tea""#), [COFFEE]);
+    assert_eq!(found(&words, &replica, SAID, r#""tea no""#), []);
     let coffee = vertex(COFFEE);
     let vertices = Among::These(vec![coffee, vertex(NodeId::new(1, 1))]);
     let these = asking(SAID, "tea", vertices, Population::all());
