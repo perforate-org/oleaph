@@ -586,6 +586,9 @@ below are covered so far.
 | reads only as many edges as the answer needs | Test: [`a_few_edges_of_a_node_are_read_and_no_others`](../crates/access/gql/tests/queries/lookups/beside.rs) |
 | With a uniqueness constraint, a statement that makes a second node with the same value fails. | Model: [`oneEach`](../specs/indexes/indexes.qnt); Test: [`a_value_that_only_one_may_have_is_given_once`](../crates/access/query/tests/queries/indexes.rs) |
 | An infinite number, and a value without an order, such as NaN, cannot be written to an indexed property. | Test: [`a_value_that_has_no_place_in_an_index_is_not_kept`](../crates/access/gql/tests/queries/edits.rs) |
+| The 10 above are the nearest 10 of those with that owner. | Test: [`a_query_finds_what_is_nearest_to_something`](../crates/access/gql/tests/queries/declared/nearest.rs) |
+| The index follows the graph a moment later, and a text once the model has read it. | Test: [`a_node_finds_the_nearest_of_what_a_graph_has`](../crates/node/tests/console/gql.rs) |
+| Someone finds the nearest of the nodes they see, and as many as if there were no others. | Test: [`the_nearest_are_of_those_seen`](../crates/access/gql/tests/queries/made_up/viewed/nearest.rs) |
 | The first change to anything that the query read drops it | Test: [`a_result_is_made_of_what_was_read_for_it`](../crates/shard/watches/src/shelf/tests.rs) |
 | A query that asks for the time runs each time | Test: [`what_is_of_the_call_alone_is_not_kept`](../crates/procedures/wasm/src/tests/cached.rs) |
 | how often each statement was asked on all nodes together | Test: [`what_all_nodes_counted_is_one_line_for_each_statement`](../crates/node/src/client/watch/statements.rs) |

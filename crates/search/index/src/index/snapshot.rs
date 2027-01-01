@@ -4,6 +4,7 @@
 mod counted;
 pub(super) mod fits;
 mod kept;
+pub(super) mod near;
 
 use std::borrow::Cow;
 use std::cmp::Ordering;

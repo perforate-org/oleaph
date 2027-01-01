@@ -37,6 +37,12 @@ impl Asked {
         done.unwrap_or_else(|error| panic!("{text}: {}", self.told(&error)));
     }
 
+    /// Has the indexes that `text` in GQL says made.
+    pub(crate) fn indexes(&mut self, text: &str) {
+        let done = self.0.index(text);
+        done.unwrap_or_else(|error| panic!("{text}: {}", self.told(&error)));
+    }
+
     /// Has the change that `text` in GQL says made.
     pub(crate) fn writes(&mut self, text: &str) {
         let done = self.0.edit(text, &BTreeMap::new());

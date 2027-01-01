@@ -41,6 +41,16 @@ impl Cut {
         }));
     }
 
+    /// Adds the document at `key`, as [`Self::add`] does, that has the vector
+    /// `row` and no text.
+    pub(in crate::index) fn place(&mut self, key: &[u8], value: &(Hash, Facts), row: &[u8]) {
+        let first = self.passages.len();
+        self.add(key, value, (String::new(), vec![String::new()]));
+        for (_, _, vector) in self.passages.iter_mut().skip(first) {
+            *vector = Some(row.to_vec());
+        }
+    }
+
     /// The texts of the passages that are not embedded, each once.
     fn unembedded(&self) -> Vec<&str> {
         let texts: BTreeSet<&str> = self

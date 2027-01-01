@@ -36,7 +36,7 @@ use self::facts::changed::Changes;
 use self::fault::Fault;
 use self::group::wanted::{self, Wanted, last};
 use self::lookup::paged::Ahead;
-use self::lookup::{near, paged, parted, scored, walk, worded};
+use self::lookup::{near, nearest, paged, parted, scored, walk, worded};
 use crate::catalog::Catalog;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
@@ -386,10 +386,9 @@ impl<'run, G: Graph> Run<'run, G> {
             }
             Step::Filter(conditions) => apart(|| self.known.filter(conditions, rows)).await,
             Step::Let(slot, value) => apart(|| self.put(*slot, value, rows)).await,
-            Step::Score(score) => {
-                apart(|| scored::score(&mut self.known, score, rows.into_owned())).await
-            }
+            Step::Score(score) => apart(|| scored::score(&mut self.known, score, rows)).await,
             Step::Worded(texts) => apart(|| worded::worded(&mut self.known, texts, &rows)).await,
+            Step::Nearest(asked) => apart(|| nearest::nearest(&mut self.known, asked, &rows)).await,
             Step::Unnest {
                 entry,
                 list,

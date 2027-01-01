@@ -18,6 +18,9 @@ pub enum IndexError {
     /// The best of what a search found was not read.
     #[error(transparent)]
     Unread(#[from] Unread),
+    /// What was asked for is a vector of another length than those of the index.
+    #[error("the vectors of the index have another length")]
+    Unlike,
     /// A lexical segment could not be written.
     #[error("writing a segment: {0}")]
     Build(#[from] BuildError),

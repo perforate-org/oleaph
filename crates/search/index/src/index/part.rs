@@ -266,6 +266,11 @@ impl Part {
         Passage { part: self, docid }
     }
 
+    /// Whether its embeddings, if there are any, are as long as `vector`.
+    pub(super) fn takes(&self, vector: &[f32]) -> bool {
+        self.vectors.takes(vector)
+    }
+
     /// The docid and the code of the embedding of each embedded passage, in
     /// order.
     pub(super) fn codes(&self) -> impl Iterator<Item = (u32, U4Row<'_>)> {
