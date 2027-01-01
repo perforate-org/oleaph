@@ -33,7 +33,7 @@ pub use self::role::{Sprout, Standing};
 use self::sending::Sending;
 use self::staged::{Arrival, Staged};
 pub use self::step::{
-    Ballot, Hard, Keeping, Outgoing, Parts, Recall, Snapshot, Step, Until, Write,
+    Ballot, Hard, Keeping, Outgoing, Parts, Proposed, Recall, Request, Snapshot, Step, Until, Write,
 };
 use self::witness::{Gathered, Pool};
 pub use self::witness::{Witnessed, Witnesses};
@@ -59,51 +59,6 @@ pub enum Event {
     },
     /// The disk holds every write up to this one.
     Synced(WriteId),
-}
-
-/// Where [`Core::propose`] put a batch of commands.
-///
-/// They went right after `after`, up to `last`, in `term`. A command
-/// commits at its index if the entry committed there is of `term`;
-/// otherwise it was lost with its leader.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Proposed {
-    term: Term,
-    after: Index,
-    last: Index,
-}
-
-impl Proposed {
-    /// The term the commands were proposed in.
-    #[must_use]
-    pub const fn term(&self) -> Term {
-        self.term
-    }
-
-    /// The index before the first command.
-    #[must_use]
-    pub const fn after(&self) -> Index {
-        self.after
-    }
-
-    /// The index of the last command, or `after` for an empty batch.
-    #[must_use]
-    pub const fn last(&self) -> Index {
-        self.last
-    }
-}
-
-/// What a client asks the leader to append.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Request {
-    /// A command, which is done once it commits.
-    Command(Arc<[u8]>),
-    /// A command that others than the shard act on once it commits: a quorum's
-    /// disks hold it then, however the replicas keep their logs.
-    Firm(Arc<[u8]>),
-    /// A write on the fast path, done once a superquorum witnessed it.
-    Fast(Fast),
 }
 
 /// What a replica made of a message from a leader.
@@ -793,11 +748,7 @@ impl Core {
         let last = self.append(payloads, &mut step);
         self.replicate_all(Prompt::Growth, &mut step);
         self.advance();
-        let proposed = Proposed {
-            term: self.hard.term(),
-            after,
-            last,
-        };
+        let proposed = Proposed::new(self.hard.term(), after, last);
         (proposed, step.close(before, self.hard, self.commit))
     }
 
