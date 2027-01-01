@@ -1446,18 +1446,21 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 Some(newest) => self.replied(&newest, call, reads).await.ok(),
                 None => None,
             };
-            let reply = if let Some(reply) = told {
-                reply
-            } else {
-                let begun = self.begin(shard, meets).await?;
-                self.replied(&begun, call, Reads::Agreed).await?
+            let replied = match told {
+                Some(reply) => Ok(reply),
+                // A space that moved is found out here first.
+                None => match self.begin(shard, meets).await {
+                    Ok(begun) => self.replied(&begun, call, Reads::Agreed).await,
+                    Err(error) => Err(error),
+                },
             };
-            let error = if let Reply::Applied(Outcome::Called { reply, burned, .. }) = reply {
-                return Ok(Metered::new(reply, burned));
-            } else if let Reply::Applied(Outcome::Aborted(abort)) = reply {
-                Error::Refused(abort)
-            } else {
-                Error::of(reply)
+            let error = match replied {
+                Ok(Reply::Applied(Outcome::Called { reply, burned, .. })) => {
+                    return Ok(Metered::new(reply, burned));
+                }
+                Ok(Reply::Applied(Outcome::Aborted(abort))) => Error::Refused(abort),
+                Ok(reply) => Error::of(reply),
+                Err(error) => error,
             };
             let beyond = matches!(&error, Error::Refused(abort) if strays(call, abort));
             if beyond || spans(call, &key, &error) {

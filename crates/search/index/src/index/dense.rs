@@ -91,14 +91,14 @@ impl Encoder {
         }
     }
 
-    /// The embedding of `text`, if there is a model: what [`Index::near`] finds the
+    /// The embedding of `text`, if there is a model: what [`Glimpse::near`] finds the
     /// passages by that mean the same.
     ///
     /// # Errors
     ///
     /// The model failed on it.
     ///
-    /// [`Index::near`]: crate::Index::near
+    /// [`Glimpse::near`]: crate::Glimpse::near
     pub fn embed(&self, text: &str) -> Result<Option<Vec<f32>>, IndexError> {
         match self {
             Self::Lexical | Self::Given(_) => Ok(None),

@@ -28,6 +28,7 @@ use oleaph_consensus::{
     Watched, Witnessed,
 };
 use oleaph_crypto::VerifyingKey;
+use oleaph_feed::{Followable, Followed, Following, Legible, Looked, Unread};
 use oleaph_graph::Swap;
 use oleaph_metrics::{Exposition, Histogram, Label};
 use oleaph_shard::{
@@ -53,7 +54,7 @@ use crate::replica::txn::{Holder, Txn, misrouted, version};
 use crate::replica::{COMMITS, FLUSH, Member, expose_shard, size};
 use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
 
-use self::machine::{Followed, Following, Footing, Looked, Picture, ShardMachine};
+use self::machine::{Footing, Picture, ShardMachine};
 pub(crate) use self::opening::Loaded;
 use self::order::Order;
 use self::pledge::Answered;
@@ -803,17 +804,6 @@ impl<C: Config> Replica<C> {
         self.machine.follow(following, follow)
     }
 
-    /// Some of the keys of [`Following::Words`] in `span` that have a value in
-    /// the state as this replica applied it, whether or not its shard holds
-    /// them. A command may apply between two looks.
-    ///
-    /// # Errors
-    ///
-    /// When the state cannot be read.
-    pub fn words_in(&self, span: &Span) -> Result<Looked> {
-        self.machine.words_in(span)
-    }
-
     /// Stops keeping the keys of `following` this replica changes for a
     /// follower.
     pub fn unfollow_changes(&self, following: Following) {
@@ -1287,6 +1277,29 @@ impl<C: Config> Recorded for Replica<C> {
         pledged: Deadline,
     ) -> Result<oleaph_feed::History, oleaph_feed::Error> {
         self.machine.history(time, pledged)
+    }
+}
+
+impl<C: Config> Followable for Replica<C> {
+    fn of(&self) -> Shard {
+        self.shard()
+    }
+
+    fn follow(&self, following: Following, follow: &mut dyn FnMut(&dyn Legible, Followed)) {
+        self.follow_changes(following, |state, followed| follow(state, followed));
+    }
+
+    fn look(&self, look: &mut dyn FnMut(&dyn Legible)) {
+        self.read_local(|state| look(state));
+    }
+
+    fn words_in(&self, span: &Span) -> std::result::Result<Looked, Unread> {
+        self.read_local(|state| Looked::at(state, span))
+            .map_err(|_| Unread)
+    }
+
+    fn unfollow(&self, following: Following) {
+        self.unfollow_changes(following);
     }
 }
 

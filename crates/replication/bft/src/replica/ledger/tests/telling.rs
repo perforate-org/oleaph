@@ -2,6 +2,7 @@
 
 use std::ops::Bound;
 
+use oleaph_feed::{Followed, Followers, Following};
 use oleaph_graph::{Roster, Spot, Vgp};
 use oleaph_shard::{Epoch, ShardId, ShardState, Split};
 use oleaph_storage::{Deadline, Witness as _};
@@ -122,6 +123,31 @@ fn a_ledger_watches_nothing_any_more_once_its_apps_or_its_keys_go() {
     assert_eq!(told(&watches, again), None, "a split");
 }
 
+#[test]
+fn a_follower_takes_what_each_height_wrote_and_starts_over_after_a_split() {
+    let mut ledger = Ledger::new(ShardState::default());
+    let mut followers = Followers::default();
+    let mut take = |now: &Ledger, stood: &Stood| {
+        stood.tell(now, &mut followers);
+        followers.take(Following::Keys, now.state())
+    };
+    let mut stood = Stood::of(&ledger);
+    assert_eq!(take(&ledger, &stood), Followed::Everything);
+    let blocks = [vec![write("a", 1), write("c", 2)], vec![write("b", 3)]];
+    for (nanos, (block, wrote)) in (1..).zip(blocks.into_iter().zip([&["a", "c"][..], &["b"]])) {
+        stood = Stood::of(&ledger);
+        let _settled = pass(&mut ledger, &Tick::at(super::Time::new(nanos), block));
+        let wrote = wrote.iter().map(|key| key.as_bytes().to_vec()).collect();
+        assert_eq!(take(&ledger, &stood), Followed::Keys(wrote));
+        ledger.name().unwrap();
+    }
+    let split = Split::new("b", ShardId::new(2), Epoch::ZERO);
+    let mut touched = std::mem::take(&mut ledger.touched);
+    let right = part(&mut ledger.state, &mut touched, &split);
+    assert!(right.unwrap().is_some());
+    assert_eq!(take(&ledger, &stood), Followed::Everything);
+}
+
 /// What `ledger` holds at each key that commands of the tests write.
 fn values(ledger: &Ledger) -> Vec<Option<Vec<u8>>> {
     let value = |key: u8| ledger.kv().get(&[key]).unwrap().map(|value| value.to_vec());
@@ -160,7 +186,7 @@ proptest! {
                 prop_assert_eq!(reign, all);
                 let stood = Stood::of(&ledger);
                 if copied {
-                    let ran = ahead.next().unwrap().adopted_by(&mut ledger);
+                    let ran = ahead.next().unwrap().adopted_by(&mut ledger).unwrap();
                     prop_assert!(ran.is_some());
                 } else {
                     let _settled = pass(&mut ledger, tick);
