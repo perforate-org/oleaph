@@ -504,8 +504,7 @@ impl<'a, M: Keys> Moving<'a, M> {
             return Ok(());
         };
         let part = prepare.part();
-        let (reads, writes) = (part.transaction().reads(), part.transaction().writes());
-        if !(part.edges().is_empty() && reads.is_empty() && writes.is_empty()) {
+        if !(part.edges().is_empty() && part.transaction().is_empty()) {
             return Err(Unhanded::Unfit.into());
         }
         let span = handing.span();

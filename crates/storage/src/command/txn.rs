@@ -22,6 +22,8 @@
 //! that applies the same log decides the same way, and recovery replays
 //! the same decisions.
 
+mod telling;
+
 use std::collections::BTreeSet;
 use std::ops::Bound;
 
@@ -32,6 +34,8 @@ use crate::error::{Error, Result};
 use crate::lifetime::Ends;
 use crate::span::{Prefix, Reach, Span, Spans};
 use crate::version::Version;
+
+pub use self::telling::Telling;
 
 const OP_PUT: u8 = 1;
 const OP_DELETE: u8 = 2;
@@ -242,7 +246,7 @@ impl WriteBatch {
 }
 
 /// A transaction as it goes into the log: what it read, at which version,
-/// and what it writes.
+/// what it writes, and what it tells if it commits.
 ///
 /// Only a [`Draft`](crate::Draft) and the log decoder make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,6 +254,8 @@ pub struct Transaction {
     read_at: Version,
     reads: ReadSet,
     writes: WriteBatch,
+    /// Boxed, as transactions travel inside futures that grow with them.
+    telling: Option<Box<Telling>>,
 }
 
 impl Transaction {
@@ -258,6 +264,24 @@ impl Transaction {
             read_at,
             reads,
             writes,
+            telling: None,
+        }
+    }
+
+    /// The transaction, which tells `telling` too if it commits.
+    pub(crate) fn telling(self, telling: Option<Telling>) -> Self {
+        Self {
+            telling: telling.map(Box::new),
+            ..self
+        }
+    }
+
+    /// What it tells if it commits.
+    #[must_use]
+    pub const fn tells(&self) -> Option<&Telling> {
+        match &self.telling {
+            Some(telling) => Some(telling),
+            None => None,
         }
     }
 
@@ -273,27 +297,29 @@ impl Transaction {
         &self.writes
     }
 
-    /// Whether it does nothing: it neither writes nor checks a read.
+    /// Whether it does nothing: it neither writes, nor tells, nor checks a
+    /// read.
     pub(crate) fn is_empty(&self) -> bool {
-        self.writes.is_empty() && self.reads.is_empty()
+        self.writes.is_empty() && self.reads.is_empty() && self.telling.is_none()
     }
 
-    /// The first key it writes, or else one it reads or a range it scans
-    /// starts at; `None` when it touches nothing, or only scans from the
+    /// The first key it writes, or else the one it tells at, or one it reads
+    /// or a range it scans starts at; `None` when it touches nothing, or only scans from the
     /// first key there is.
     #[must_use]
     pub fn first_key(&self) -> Option<&[u8]> {
         let written = self.writes.ops().first().map(KvOp::key);
+        let told = || self.tells().map(Telling::home);
         let read = || self.reads.keys.first().map(Vec::as_slice);
         let scanned = || match self.reads.ranges.first()?.start() {
             Bound::Included(start) | Bound::Excluded(start) => Some(start),
             Bound::Unbounded => None,
         };
-        written.or_else(read).or_else(scanned)
+        written.or_else(told).or_else(read).or_else(scanned)
     }
 
-    /// Whether every key it reads or writes, and every range it scans, is
-    /// in `held`.
+    /// Whether every key it reads, writes or tells at, and every range it
+    /// scans, is in `held`.
     #[must_use]
     pub fn fits(&self, held: &Spans) -> bool {
         let reads = self.reads.keys.iter().all(|key| held.contains(key));
@@ -302,18 +328,21 @@ impl Transaction {
             .ranges
             .iter()
             .all(|range| held.holds(range.start(), range.end()));
-        reads && scans && self.writes.fits(held)
+        let tells = self.tells().is_none_or(|telling| telling.fits(held));
+        reads && scans && tells && self.writes.fits(held)
     }
 
     pub(crate) const fn reads(&self) -> &ReadSet {
         &self.reads
     }
 
-    /// Whether it reads, scans or writes any key of `span`.
+    /// Whether it reads, scans, writes or tells at any key of `span`.
     pub(crate) fn touches(&self, span: &Span) -> bool {
         let mut written = self.writes.ops().iter().map(KvOp::key);
         let mut scanned = self.reads.ranges.iter();
+        let mut told = self.tells().into_iter().map(Telling::home);
         written.any(|key| span.contains(key))
+            || told.any(|home| span.contains(home))
             || self.reads.keys.iter().any(|key| span.contains(key))
             || scanned.any(|range| {
                 Span::between(range.start(), range.end()).is_some_and(|range| range.overlaps(span))
@@ -332,20 +361,25 @@ impl Transaction {
 
     /// The same, of the keys of `area`.
     pub(crate) fn under(self, area: &Prefix) -> Option<Self> {
-        Some(Self::new(
-            self.read_at(),
-            self.reads().under(area)?,
-            self.into_writes().under(area),
-        ))
+        let Self {
+            read_at,
+            reads,
+            writes,
+            telling,
+        } = self;
+        let telling = telling.map(|telling| telling.under(area));
+        let under = Self::new(read_at, reads.under(area)?, writes.under(area));
+        Some(under.telling(telling))
     }
 
-    pub(crate) fn into_writes(self) -> WriteBatch {
-        self.writes
+    /// What it writes, and what it tells.
+    pub(crate) fn into_parts(self) -> (WriteBatch, Option<Telling>) {
+        (self.writes, self.telling.map(|telling| *telling))
     }
 
     /// Appends `read_at u64 | keys u32 | key* | ranges u32 | (start bound |
-    /// end bound)*`, then the writes as [`WriteBatch`] encodes them. A
-    /// bound is tag 0 unbounded, 1 with an included key, 2 with an
+    /// end bound)*`, then the writes as [`WriteBatch`] encodes them, and
+    /// what it tells as [`Telling::put`] does. A bound is tag 0 unbounded, 1 with an included key, 2 with an
     /// excluded one; keys are length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(&self.read_at.get().to_le_bytes());
@@ -360,7 +394,8 @@ impl Transaction {
             put_bound(out, range.start())?;
             put_bound(out, range.end())?;
         }
-        self.writes.encode(out)
+        self.writes.encode(out)?;
+        Telling::put(self.tells(), out)
     }
 
     /// Reads a transaction written by [`Transaction::encode`].
@@ -377,7 +412,8 @@ impl Transaction {
             ranges.push(KeyRange::new(start, end));
         }
         let writes = WriteBatch::decode(reader)?;
-        Ok(Self::new(read_at, ReadSet::new(keys, ranges), writes))
+        let telling = Telling::read(reader)?;
+        Ok(Self::new(read_at, ReadSet::new(keys, ranges), writes).telling(telling))
     }
 }
 
