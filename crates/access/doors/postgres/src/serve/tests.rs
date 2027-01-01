@@ -258,7 +258,7 @@ fn a_query_sets_what_the_connection_is_set_to() {
                 ("SELECT 't'::regclass", "error 42P01, idle"),
                 (
                     "SET TIME ZONE INTERVAL '+00:00' HOUR TO MINUTE",
-                    "TimeZone = <+00>-00, SET, idle",
+                    "SET, TimeZone = <+00>-00, idle",
                 ),
             ],
         )
@@ -428,7 +428,10 @@ fn rows_meet_conditions() {
                      CHECK (k > 0) NOT VALID; ALTER TABLE t VALIDATE CONSTRAINT more; COMMIT",
                     "BEGIN, ALTER TABLE, ALTER TABLE, ALTER TABLE, COMMIT, idle",
                 ),
-                ("ALTER TABLE t ADD CHECK (v < now())", "error 0A000, idle"),
+                (
+                    "ALTER TABLE t ADD CHECK (now() > '2020-01-01')",
+                    "error 0A000, idle",
+                ),
                 (
                     "BEGIN; ALTER TABLE t DROP CONSTRAINT few; INSERT INTO t VALUES (9, 'x'); \
                      COMMIT",
@@ -451,7 +454,7 @@ fn what_fails_says_why_and_leaves_nothing() {
                 ("SELECT FROM WHERE", "error 42601, idle"),
                 ("INSERT INTO t VALUES (1, 'again')", "error 23505, idle"),
                 ("INSERT INTO t (k) VALUES (3)", "error 23502, idle"),
-                ("INSERT INTO t VALUES ('x', 'y')", "error 42804, idle"),
+                ("INSERT INTO t VALUES ('x', 'y')", "error 22P02, idle"),
                 ("SELECT nothing FROM t", "error 42703, idle"),
                 ("SELECT FROM t", "error 0A000, idle"),
                 (
@@ -1031,21 +1034,90 @@ fn a_connection_begins_as_it_is_asked_to() {
 }
 
 #[test]
+fn what_a_transaction_sets_is_set_as_it_is_done() {
+    over(184, async |server| {
+        let mut client = Client::of(server).await;
+        let shows = |name: &str, value: &str| format!("gives [{name}:25], ({value}), SHOW, idle");
+        let script = [
+            ("SET app.who = 'nobody'", "SET, idle".to_owned()),
+            (
+                "BEGIN; SET LOCAL app.who = 'me'; SET LOCAL TimeZone = 'Asia/Tokyo'",
+                "BEGIN, SET, SET, TimeZone = Asia/Tokyo, within".to_owned(),
+            ),
+            (
+                "SHOW app.who",
+                "gives [app.who:25], (me), SHOW, within".to_owned(),
+            ),
+            ("COMMIT", "COMMIT, TimeZone = UTC, idle".to_owned()),
+            ("SHOW app.who", shows("app.who", "nobody")),
+            ("SHOW timezone", shows("timezone", "UTC")),
+            (
+                "BEGIN; SET app.who = 'x'; SAVEPOINT s; SET app.who = 'y'; ROLLBACK TO s; COMMIT",
+                "BEGIN, SET, SAVEPOINT, SET, ROLLBACK, COMMIT, idle".to_owned(),
+            ),
+            ("SHOW app.who", shows("app.who", "x")),
+            (
+                "BEGIN; SET app.who = 'z'; ROLLBACK",
+                "BEGIN, SET, ROLLBACK, idle".to_owned(),
+            ),
+            ("SHOW app.who", shows("app.who", "x")),
+            (
+                "SET app.who = 'z'; SELECT 1 / 0",
+                "SET, error 22012, idle".to_owned(),
+            ),
+            ("SHOW app.who", shows("app.who", "x")),
+            (
+                "SET LOCAL app.who = 'z'",
+                "note 25P01, SET, idle".to_owned(),
+            ),
+            ("SHOW app.who", shows("app.who", "x")),
+            (
+                "BEGIN; SELECT set_config('app.who', 'z', true); END",
+                "BEGIN, gives [set_config:25], (z), SELECT 1, COMMIT, idle".to_owned(),
+            ),
+            ("SHOW app.who", shows("app.who", "x")),
+            (
+                "DO $$ BEGIN SET app.who = 'a'; \
+                 BEGIN SET app.who = 'b'; RAISE EXCEPTION 'no'; \
+                 EXCEPTION WHEN OTHERS THEN SET app.other = 'c'; END; END $$",
+                "DO, idle".to_owned(),
+            ),
+            ("SHOW app.who", shows("app.who", "a")),
+            ("SHOW app.other", shows("app.other", "c")),
+        ];
+        for (asked, expected) in script {
+            assert_eq!(client.sql(asked).await, expected, "{asked}");
+        }
+        let given = "SELECT set_config('app.who', $1, $2)";
+        for (local, left) in [("t", "a"), ("f", "q")] {
+            let _begun = client.sql("BEGIN").await;
+            let set = Asks::default().run(given, &[Some("q"), Some(local)]).sync();
+            let _done = client.told(set).await;
+            let _ended = client.sql("COMMIT").await;
+            assert_eq!(client.sql("SHOW app.who").await, shows("app.who", left));
+        }
+    });
+}
+
+#[test]
 fn what_is_set_is_told_of() {
     over(18, async |server| {
         let mut client = Client::of(server).await;
         let script = [
             (
                 "SET application_name = 'here'",
-                "application_name = here, SET, idle",
+                "SET, application_name = here, idle",
             ),
             ("SET search_path = public", "SET, idle"),
-            ("SET nothing.known = 1", "note 00000, SET, idle"),
+            ("SET nothing.known = 1", "SET, idle"),
+            ("SET statement_timeout = 1", "note 00000, SET, idle"),
+            ("SET nothing = 1", "error 42704, idle"),
+            ("SET a.\"b c\" = 1", "error 42602, idle"),
             (
                 "SHOW search_path",
                 "gives [search_path:25], (public), SHOW, idle",
             ),
-            ("RESET application_name", "application_name = , RESET, idle"),
+            ("RESET application_name", "RESET, application_name = , idle"),
             ("SET datestyle = 'German'", "error 22023, idle"),
             ("BEGIN; SELECT 1 / 0", "BEGIN, error 22012, failed"),
             ("SET search_path = other", "error 25P02, failed"),
@@ -1109,7 +1181,7 @@ fn a_connection_sees_itself_among_what_is_going_on() {
             ),
             (
                 "SET application_name = 'shop'",
-                "application_name = shop, SET, idle",
+                "SET, application_name = shop, idle",
             ),
             (
                 "SELECT datname, usename, application_name AS app, client_addr AS at, \
@@ -1293,7 +1365,7 @@ fn intervals_are_told_in_the_style_that_is_set() {
     over(147, async |server| {
         let mut client = Client::of(server).await;
         let set = client.sql("SET intervalstyle = iso_8601").await;
-        assert_eq!(set, "IntervalStyle = iso_8601, SET, idle");
+        assert_eq!(set, "SET, IntervalStyle = iso_8601, idle");
         let of = "SELECT v, v::text AS t, 'in ' || v AS c, to_json(v) AS j, ARRAY[v, NULL] AS a, \
                   now() + v > now() AS l FROM (SELECT INTERVAL '-1 mon 1 day 02:00') AS i (v)";
         for (to, told) in [

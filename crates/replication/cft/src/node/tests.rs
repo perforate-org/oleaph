@@ -14,10 +14,11 @@ use super::answer::{Lookout, channel};
 use super::compaction::Backlog;
 use super::disk::{self, Disk, Restart};
 use super::imager::{Busy, Imager};
+use super::likeness::Comparing;
 use super::status::Status;
 use super::{
-    Compaction, Driver, Fence, Handle, Link, Machine, Mail, Node, Outcome, Reads, Start, Stopped,
-    Ticket, Waiting, Wall,
+    Compaction, Driver, Fence, Footprint, Handle, Likeness, Link, Machine, Mail, Node, Outcome,
+    Reads, Start, Stopped, Ticket, Waiting, Wall,
 };
 use crate::core::{
     ChangeError, Config, Core, Event, FoundError, HandError, NotLeader, Patience, Recall, Time,
@@ -213,6 +214,17 @@ impl Machine for Record {
 
     fn applied(&self) -> Index {
         Index::new(self.at.load(Ordering::SeqCst))
+    }
+
+    /// Of the bytes of every command, each times a power for its place.
+    fn footprint(&self) -> Footprint {
+        let applied = self.applied.lock().unwrap().clone();
+        let digits = applied.iter().flat_map(|(_, command)| command);
+        Footprint::new(digits.fold(1, |before, byte| {
+            before
+                .wrapping_mul(1_000_003)
+                .wrapping_add(u128::from(*byte))
+        }))
     }
 
     fn noted(&self) -> io::Result<Index> {
@@ -821,6 +833,10 @@ impl Machine for Fragile {
         Index::ZERO
     }
 
+    fn footprint(&self) -> Footprint {
+        Footprint::NONE
+    }
+
     fn noted(&self) -> io::Result<Index> {
         Ok(Index::ZERO)
     }
@@ -1050,6 +1066,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         backlog: Backlog::new(Compaction::never()),
         trail: None,
         retained: (Index::ZERO, Index::ZERO),
+        comparing: Comparing::from(Index::ZERO, Footprint::NONE),
     }
 }
 
@@ -1064,8 +1081,8 @@ fn bare_driver() -> Driver<Wire, Record> {
 #[test]
 fn whoever_saw_a_replica_stand_otherwise_hears_how_it_stands() {
     let mut driver = bare_driver();
-    let now = Status::of(&driver.core, driver.applied);
-    let earlier = Status::of(&driver.core, Index::new(9));
+    let now = driver.status();
+    let earlier = Status::of(&driver.core, Index::new(9), &driver.comparing);
     let [stale, current] = [earlier, now.clone()].map(|seen| {
         let (answer, ticket) = channel(&asleep());
         driver.watching.push((seen, answer));
@@ -1499,6 +1516,9 @@ fn mail_goes_over_the_wire_and_back() {
             at: base.last(),
             lacks: vec![3],
         }),
+        Mail::Likeness(Likeness::Asks(Index::new(7))),
+        Mail::Likeness(Likeness::Tells(Index::new(7), Footprint::new(1 << 100))),
+        Mail::Likeness(Likeness::Astray(Index::new(8), Footprint::new(9))),
     ] {
         let mut out = Vec::new();
         mail.encode(&mut out).unwrap();
@@ -1562,7 +1582,7 @@ fn transfers(posts: &mpsc::Receiver<Post>) -> Vec<crate::image::Transfer> {
         .try_iter()
         .filter_map(|(_, _, mail)| match mail {
             Mail::Image(transfer) => Some(transfer),
-            Mail::Core(_) => None,
+            Mail::Core(_) | Mail::Likeness(_) => None,
         })
         .collect()
 }
@@ -1635,6 +1655,11 @@ fn a_replica_takes_an_image_of_its_term_or_later_and_tells_its_proposals() {
     assert_eq!(driver.machine.restores.load(Ordering::SeqCst), 1);
     assert_eq!(driver.applied, Index::new(5));
     assert_eq!(driver.machine.applied.lock().unwrap().len(), 5);
+    let asks = (node(2), Likeness::Asks(Index::new(5)));
+    let told = driver.comparing.hears(asks, node(1));
+    let footprint = driver.machine.footprint();
+    let tells = Likeness::Tells(Index::new(5), footprint);
+    assert_eq!(told.unwrap(), [(node(2), tells)], "alike from then on");
     assert_eq!(
         ticket.try_take(),
         Some(Outcome::Unknown),

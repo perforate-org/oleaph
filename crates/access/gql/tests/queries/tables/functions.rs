@@ -45,6 +45,10 @@ const ANSWERS: &[(&str, &str)] = &[
     ("ascii('a')", "97"),
     ("chr(233)", "é"),
     ("btrim('xxaxx', 'x')", "a"),
+    (r"btrim('\x00010200'::bytea, '\x00'::bytea)", r"\x0102"),
+    (r"ltrim('\x00010200'::bytea, '\x00'::bytea)", r"\x010200"),
+    (r"rtrim('\x00010200'::bytea, '\x00'::bytea)", r"\x000102"),
+    (r"btrim('\x0000'::bytea, '\x00'::bytea)", r"\x"),
     (
         "date_trunc('month', timestamp '2026-08-17 13:45:56')",
         "2026-08-01 00:00:00",

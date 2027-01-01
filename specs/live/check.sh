@@ -51,6 +51,8 @@ if runs mutants; then
 
   mutants=(
     "a transaction passed over that may have been answered|s/if \(open\) Open\(by\) else Same/Same/"
+    "one that only read here waited for|s/ <= by and changes\(t, s\)\)/ <= by)/"
+    "one that writes elsewhere passed over where it writes too|s/ <= by and changes\(t, s\)\)/ <= by and readBy(t) == Set())/"
     "what another leader says of what it does not watch|s/ and sh\.reign == page\.reigns\.get\(s\)//"
     "a page shown before each leader was asked|s/Shards\.forall\(s => looks\.get\(s\) == Same\)/true/"
     "a watch that does not look at what applied before it|s/if \(past\) Tells else Watches/Watches/"

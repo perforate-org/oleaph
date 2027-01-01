@@ -182,7 +182,7 @@ const REFUSED: &[(&str, &str)] = &[
     ),
     (
         "UPDATE note SET doc['k'] = 'x' WHERE id = 1 RETURNING doc",
-        "invalid input syntax for its type",
+        "invalid input syntax for type json",
     ),
     (
         "UPDATE note SET tags[NULL] = 7 WHERE id = 1 RETURNING tags",
@@ -194,11 +194,11 @@ const REFUSED: &[(&str, &str)] = &[
     ),
     (
         "UPDATE note SET tags[2000000000] = 1 WHERE id = 1 RETURNING tags",
-        "numeric overflow",
+        "value out of range",
     ),
     (
         "UPDATE note SET tags[1] = 'z' WHERE id = 1 RETURNING tags",
-        "invalid input syntax for its type",
+        "invalid input syntax for type integer: \"z\"",
     ),
     (
         "UPDATE note SET tags[1] = 1, tags = NULL WHERE id = 1 RETURNING tags",

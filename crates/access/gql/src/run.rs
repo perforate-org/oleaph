@@ -33,7 +33,7 @@ use self::eval::known::{Known, kept};
 use self::facts::Facts;
 use self::facts::afar::{Afar, Side};
 use self::facts::changed::Changes;
-use self::fault::Fault;
+use self::fault::{Bounding, Fault};
 use self::group::wanted::{self, Wanted, last};
 use self::lookup::paged::Ahead;
 use self::lookup::{near, nearest, paged, parted, scored, walk, worded};
@@ -488,8 +488,14 @@ impl<'run, G: Graph> Run<'run, G> {
         [skip, most]: [&Option<Expr>; 2],
         rows: Vec<Row>,
     ) -> Result<Vec<Row>, Broken<G::Error>> {
-        let skip = self.number(skip.as_ref()).await?.unwrap_or(0);
-        let most = self.number(most.as_ref()).await?.unwrap_or(usize::MAX);
+        let skip = self
+            .number(Bounding::Offset, skip.as_ref())
+            .await?
+            .unwrap_or(0);
+        let most = self
+            .number(Bounding::Limit, most.as_ref())
+            .await?
+            .unwrap_or(usize::MAX);
         Ok(rows.into_iter().skip(skip).take(most).collect())
     }
 
@@ -886,9 +892,10 @@ impl<'run, G: Graph> Run<'run, G> {
         Ok(wanted::sorted(rows.into_iter().zip(values), &orders, most).map_err(Fault::from)?)
     }
 
-    /// The number of rows that `expr` is, if it is there.
+    /// The number of rows that `expr` is, if it is there, for which `bounding` has it.
     pub(crate) async fn number(
         &mut self,
+        bounding: Bounding,
         expr: Option<&Expr>,
     ) -> Result<Option<usize>, Broken<G::Error>> {
         let Some(expr) = expr else {
@@ -899,8 +906,7 @@ impl<'run, G: Graph> Run<'run, G> {
             .known
             .settle(|sight| sight.eval(expr, &nothing))
             .await?;
-        let number = value.as_i128().and_then(|rows| usize::try_from(rows).ok());
-        Ok(Some(number.ok_or(Fault::NotACount)?))
+        Ok(Some(bounding.rows(&value)?))
     }
 }
 
