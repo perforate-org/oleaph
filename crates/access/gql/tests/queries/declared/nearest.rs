@@ -489,3 +489,44 @@ fn a_plan_says_which_index_finds_the_nearest() {
         assert_eq!(told, wanted, "{text}");
     }
 }
+
+#[test]
+fn a_query_of_tables_searches_a_graph_too() {
+    let asked = kept();
+    let ranked = |search: &str, rest: &str| {
+        format!(
+            "SELECT no FROM GRAPH_TABLE (MATCH (p:photo) SEARCH p IN ({search}) SCORE AS near \
+             COLUMNS (p.no AS no, p.owner AS owner, near AS near)) AS t {rest}"
+        )
+    };
+    let face = "VECTOR INDEX face FOR [1.0, 0.0]";
+    for (text, wanted) in [
+        (
+            ranked(&format!("{face} LIMIT 2"), "ORDER BY near DESC"),
+            "1 | 2",
+        ),
+        (
+            ranked(
+                &format!("{face} WHERE p.owner = 'bob' LIMIT 2"),
+                "ORDER BY near DESC",
+            ),
+            "3 | 4",
+        ),
+        (
+            ranked(
+                &format!("{face} LIMIT 4"),
+                "WHERE owner = 'bob' ORDER BY near",
+            ),
+            "4 | 3",
+        ),
+        (
+            ranked(
+                "VECTOR INDEX shown FOR 'y', TEXT INDEX captions FOR 'x' WEIGHT 1 LIMIT 1",
+                "",
+            ),
+            "2",
+        ),
+    ] {
+        assert_eq!(listed(&asked.sql(&text)).join(" | "), wanted, "{text}");
+    }
+}
