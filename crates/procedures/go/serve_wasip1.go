@@ -45,7 +45,11 @@ func oleaphInit() {
 	if served == nil {
 		panic("oleaph: main ended without a call of oleaph.Serve")
 	}
+	planJSON()
 }
+
+//go:linkname planJSON encoding/json/v2.oleaphPlan
+func planJSON()
 
 //go:linkname sbrk runtime.sbrk
 func sbrk(n uintptr) unsafe.Pointer

@@ -10,7 +10,7 @@ use oleaph_storage::{AppName, Config, Debut};
 
 use crate::args::project::job::{Doing, Job};
 use crate::args::project::keyed::{self, Keyed};
-use crate::args::project::settings::{Place, Settings, Unsettled};
+use crate::args::project::settings::{Place, Settings, Unsettled, Updates};
 use crate::args::{Joining, Joins, Taken, UsageError, read};
 
 /// Where a build leaves an app and its files, unless told.
@@ -50,6 +50,62 @@ enum Haste {
     Leaving(Format),
 }
 
+impl Haste {
+    /// The option that says so.
+    const fn said(self) -> Option<&'static str> {
+        match self {
+            Self::Unsaid => None,
+            Self::Gradual => Some("--gradual"),
+            Self::Now => Some("--now"),
+            Self::Leaving(_) => Some("--leaving"),
+        }
+    }
+}
+
+/// Whether a version may be of an older Go than the live one, though that has
+/// vulnerabilities that the live one does not have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OlderGo {
+    /// It is refused.
+    Refused,
+    /// It is what somebody wants.
+    Meant,
+}
+
+/// What a version has to be to follow the live one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Following {
+    older: OlderGo,
+    /// The turn of the live version that it was built for, if for one.
+    after: Option<u64>,
+}
+
+impl Following {
+    /// Any that is of no older Go with vulnerabilities.
+    const ANY: Self = Self {
+        older: OlderGo::Refused,
+        after: None,
+    };
+
+    /// Takes `arg`, and its value from `args`, if it says something of this.
+    fn take(
+        &mut self,
+        arg: &str,
+        args: &mut impl Iterator<Item = String>,
+    ) -> Result<bool, UsageError> {
+        match arg {
+            "--older-go" => self.older = OlderGo::Meant,
+            "--after" => {
+                let turn = args.next().ok_or(UsageError::Missing("--after"))?;
+                self.after = Some(read("--after", &turn, |turn| turn.parse().ok())?);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
 /// How an app gets to its space, as far as a command line says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Told {
@@ -67,6 +123,7 @@ pub struct Deploying {
     app: AppName,
     folder: Option<PathBuf>,
     machine: Option<Keyed>,
+    following: Following,
 }
 
 /// An app that is to be put in place with its files, from the folder that a
@@ -78,6 +135,33 @@ pub struct Deployment {
     folder: PathBuf,
     setup: Config,
     machine: Option<Keyed>,
+    older: OlderGo,
+    updates: Updates,
+}
+
+/// The option that has a job do what `doing` says.
+const fn asked(doing: Doing) -> &'static str {
+    match doing {
+        Doing::Recalling => "--live",
+        Doing::Telling | Doing::Putting => "--audience",
+    }
+}
+
+/// What a job asks for: the changes of the pull request `pull`, or the end of
+/// it if `close` is said, or a version on its `debut`.
+fn asked_for(
+    pull: Option<u64>,
+    close: Option<fn(u64) -> Right>,
+    debut: Option<Debut>,
+) -> Result<Right, UsageError> {
+    match (pull, close, debut) {
+        (Some(_), _, Some(_)) => Err(UsageError::Both("--pr", "--preview")),
+        (Some(number), Some(closing), None) => Ok(closing(number)),
+        (Some(number), None, None) => Ok(Right::PullRequest(number)),
+        (None, Some(_), _) => Err(UsageError::Without("--close", "--pr")),
+        (None, None, Some(Debut::Trial)) => Ok(Right::Candidate),
+        (None, None, Some(Debut::Live | Debut::Leaving(_)) | None) => Ok(Right::Live),
+    }
 }
 
 impl Deploying {
@@ -90,6 +174,7 @@ impl Deploying {
             app,
             folder: None,
             machine: Some(machine),
+            following: Following::ANY,
         }
     }
 
@@ -102,11 +187,15 @@ impl Deploying {
         let mut joins = Joins::default();
         let (mut node, mut publisher, mut doing) = (None, None, None);
         let (mut debut, mut folder) = (None, None);
-        let (mut pull, mut close) = (None, None);
+        let (mut pull, mut close) = (None, None::<fn(u64) -> Right>);
         let mut haste = Haste::Unsaid;
+        let mut following = Following::ANY;
         let mut machine = keyed::Told::default();
         while let Some(arg) = args.next() {
             if joins.take(&arg, &mut args)? == Taken::Taken || machine.take(&arg, &mut args)? {
+                continue;
+            }
+            if following.take(&arg, &mut args)? {
                 continue;
             }
             match arg.as_str() {
@@ -131,6 +220,7 @@ impl Deploying {
                     publisher = Some(read("--publisher", &id, |id| id.parse().ok())?);
                 }
                 "--audience" => doing = Some(Doing::Telling),
+                "--live" => doing = Some(Doing::Recalling),
                 "--pr" => {
                     let number = args.next().ok_or(UsageError::Missing("--pr"))?;
                     pull = Some(read("--pr", &number, |number| number.parse().ok())?);
@@ -139,31 +229,21 @@ impl Deploying {
                 _ => return Err(UsageError::Option(arg)),
             }
         }
-        let said = match haste {
-            Haste::Unsaid => None,
-            Haste::Gradual => Some("--gradual"),
-            Haste::Now => Some("--now"),
-            Haste::Leaving(_) => Some("--leaving"),
-        };
         let other = pull.map(|_| "--pr").or_else(|| debut.map(|_| "--preview"));
-        if let (Some(said), Some(other)) = (said, other) {
+        if let (Some(said), Some(other)) = (haste.said(), other) {
             return Err(UsageError::Both(said, other));
         }
-        let right = match (pull, close, debut) {
-            (Some(_), _, Some(_)) => return Err(UsageError::Both("--pr", "--preview")),
-            (Some(number), Some(closing), None) => closing(number),
-            (Some(number), None, None) => Right::PullRequest(number),
-            (None, Some(_), _) => return Err(UsageError::Without("--close", "--pr")),
-            (None, None, Some(Debut::Trial)) => Right::Candidate,
-            (None, None, Some(Debut::Live | Debut::Leaving(_)) | None) => Right::Live,
-        };
+        let right = asked_for(pull, close, debut)?;
         let machine = machine.machine()?;
-        if machine.is_some() && doing.is_some() {
-            return Err(UsageError::Both(keyed::KEY, "--audience"));
+        if let Some(doing) = doing.filter(|_| machine.is_some()) {
+            return Err(UsageError::Both(keyed::KEY, asked(doing)));
         }
         let told = match (node, publisher) {
             (None, None) => match (joins.named(), doing, pull) {
                 (None, doing, _) => Told::Job(doing.unwrap_or(Doing::Putting), right),
+                (Some(_), None, None) if following.after.is_some() => {
+                    return Err(UsageError::Without("--after", "--publisher"));
+                }
                 (Some(_), None, None) => {
                     let going = match debut {
                         Some(Debut::Trial) => Going::Tried,
@@ -175,8 +255,8 @@ impl Deploying {
                     }
                     Told::Way(Way::Joining(joining, going))
                 }
-                (Some(_), Some(_), _) => {
-                    return Err(UsageError::Without("--audience", "--publisher"));
+                (Some(_), Some(doing), _) => {
+                    return Err(UsageError::Without(asked(doing), "--publisher"));
                 }
                 (Some(_), None, Some(_)) => {
                     return Err(UsageError::Without("--pr", "--publisher"));
@@ -196,6 +276,7 @@ impl Deploying {
             app,
             folder,
             machine,
+            following,
         })
     }
 
@@ -211,6 +292,7 @@ impl Deploying {
         let from = self.folder.or_else(|| place.as_ref()?.folder());
         let setup = place.as_ref().map(Place::setup).unwrap_or_default();
         let plan = place.as_ref().and_then(Place::plan).cloned();
+        let updates = place.as_ref().map(Place::updates).unwrap_or_default();
         let spread = match self.haste {
             Haste::Unsaid => plan.map_or(Spread::AtOnce, Spread::Gradually),
             Haste::Gradual => Spread::Gradually(plan.unwrap_or_default()),
@@ -226,7 +308,7 @@ impl Deploying {
         };
         let way = match way {
             Way::Joining(joining, Going::Live(_)) => Way::Joining(joining, Going::Live(spread)),
-            Way::Job(job) => Way::Job(job.spreading(spread)),
+            Way::Job(job) => Way::Job(job.spreading(spread).after(self.following.after)),
             way @ Way::Joining(..) => way,
         };
         Ok(Deployment {
@@ -235,6 +317,8 @@ impl Deploying {
             folder: from.unwrap_or_else(|| PathBuf::from(BUILT)),
             setup,
             machine: self.machine,
+            older: self.following.older,
+            updates,
         })
     }
 }
@@ -256,6 +340,17 @@ impl Deployment {
     #[must_use]
     pub const fn setup(&self) -> &Config {
         &self.setup
+    }
+
+    /// Whether it may be of an older Go that has vulnerabilities.
+    #[must_use]
+    pub const fn older(&self) -> OlderGo {
+        self.older
+    }
+
+    /// Who has it built again for a vulnerability.
+    pub(crate) const fn updates(&self) -> Updates {
+        self.updates
     }
 
     /// The machine that puts it there with a key of its own, if one does.
