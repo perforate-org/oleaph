@@ -513,13 +513,31 @@ fn walk(arguments: &[Value]) -> Result<Value, Fault> {
     Ok(Element::Walk(Arc::new(walk)).into_value())
 }
 
-/// The first of `arguments` without the characters of the second, or
+/// `bytes` without those of `others` at the ends that `spec` names.
+fn trim_bytes<'a>(spec: TrimSpec, mut bytes: &'a [u8], others: &[u8]) -> &'a [u8] {
+    if spec != TrimSpec::Trailing {
+        let first = bytes.iter().position(|byte| !others.contains(byte));
+        bytes = first
+            .and_then(|first| bytes.get(first..))
+            .unwrap_or_default();
+    }
+    if spec != TrimSpec::Leading {
+        let last = bytes.iter().rposition(|byte| !others.contains(byte));
+        bytes = last.and_then(|last| bytes.get(..=last)).unwrap_or_default();
+    }
+    bytes
+}
+
+/// The first of `arguments` without the characters or bytes of the second, or
 /// spaces, at the ends that `spec` names.
 fn trim(spec: TrimSpec, arguments: &[Value]) -> Result<Value, Fault> {
     if arguments.contains(&Value::Null) {
         return Ok(Value::Null);
     }
     let (text, characters) = match arguments {
+        [Value::Bytes(bytes), Value::Bytes(others)] => {
+            return Ok(Value::Bytes(trim_bytes(spec, bytes, others).to_vec()));
+        }
         [Value::Text(text)] => (text, " "),
         [Value::Text(text), Value::Text(characters)] => (text, characters.as_str()),
         _ => return Err(INVALID),

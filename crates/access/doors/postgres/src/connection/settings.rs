@@ -9,10 +9,11 @@ use leaph_gql::spelling::IntervalStyle;
 use leaph_gql::value::network::Network;
 use leaph_gql::value::search::Language;
 use leaph_gql_eval::postgres::SessionZone;
-use leaph_sql::{Access, Setting};
+use leaph_sql::{Access, Setting, Term};
 use oleaph_query::{INTERVALS, Path, USER, Value, ZONE, time};
 use oleaph_system::{ACTIVITY, SETTINGS};
 
+use super::portal::Turned;
 use crate::frame::Key;
 use crate::refusal::{Refusal, State};
 use crate::startup::Startup;
@@ -101,12 +102,17 @@ fn searched(path: &str) -> [(String, Value); 2] {
 
 /// The parameter that tells of the language `name`, in which a text is searched where none is said.
 fn language(name: &str) -> (String, Value) {
-    let name = name.to_ascii_lowercase();
-    let name = name.strip_prefix("pg_catalog.").unwrap_or(&name);
     (
         Setting::Search.parameter().to_owned(),
-        Value::Text(name.to_owned()),
+        Value::Text(bare(name)),
     )
+}
+
+/// The language `name` without its schema.
+fn bare(name: &str) -> String {
+    let name = name.to_ascii_lowercase();
+    let name = name.strip_prefix("pg_catalog.").unwrap_or(&name);
+    name.to_owned()
 }
 
 /// The settings that a client is told as it connects.
@@ -155,32 +161,124 @@ const SEARCHED: (&str, &str) = ("search_path", "\"$user\", public");
 /// The language in which a text is searched where none is said.
 const LANGUAGE: (&str, &str) = ("default_text_search_config", "pg_catalog.english");
 
+/// The other ones of `PostgreSQL` that a client may set there, which say how it is to
+/// plan, to log and to look after its files: here they change nothing.
+const FOREIGN: &str = "array_nulls backend_flush_after backslash_quote backtrace_functions \
+    check_function_bodies client_connection_check_interval commit_delay commit_siblings \
+    compute_query_id constraint_exclusion cpu_index_tuple_cost cpu_operator_cost \
+    cpu_tuple_cost createrole_self_grant cursor_tuple_fraction deadlock_timeout \
+    debug_discard_caches debug_parallel_query debug_pretty_print debug_print_parse \
+    debug_print_plan debug_print_rewritten default_statistics_target default_tablespace \
+    default_toast_compression default_transaction_deferrable dynamic_library_path \
+    effective_cache_size effective_io_concurrency enable_async_append enable_bitmapscan \
+    enable_distinct_reordering enable_gathermerge enable_group_by_reordering enable_hashagg \
+    enable_hashjoin enable_incremental_sort enable_indexonlyscan enable_indexscan \
+    enable_material enable_memoize enable_mergejoin enable_nestloop enable_parallel_append \
+    enable_parallel_hash enable_partition_pruning enable_partitionwise_aggregate \
+    enable_partitionwise_join enable_presorted_aggregate enable_self_join_elimination \
+    enable_seqscan enable_sort enable_tidscan escape_string_warning event_triggers \
+    exit_on_error extension_control_path file_copy_method from_collapse_limit geqo \
+    geqo_effort geqo_generations geqo_pool_size geqo_seed geqo_selection_bias \
+    geqo_threshold gin_fuzzy_search_limit gin_pending_list_limit hash_mem_multiplier \
+    icu_validation_level idle_in_transaction_session_timeout idle_session_timeout \
+    io_combine_limit jit_above_cost jit_dump_bitcode jit_expressions \
+    jit_inline_above_cost jit_optimize_above_cost jit_tuple_deforming join_collapse_limit \
+    lc_messages lc_monetary lc_numeric lc_time lo_compat_privileges local_preload_libraries \
+    log_duration log_error_verbosity log_executor_stats log_lock_failures log_lock_waits \
+    log_min_duration_sample log_min_duration_statement log_min_error_statement \
+    log_min_messages log_parameter_max_length log_parameter_max_length_on_error \
+    log_parser_stats log_planner_stats log_replication_commands log_statement \
+    log_statement_sample_rate log_statement_stats log_temp_files \
+    log_transaction_sample_rate logical_decoding_work_mem maintenance_io_concurrency \
+    maintenance_work_mem max_parallel_maintenance_workers max_parallel_workers \
+    max_parallel_workers_per_gather max_stack_depth md5_password_warnings \
+    min_parallel_index_scan_size min_parallel_table_scan_size parallel_leader_participation \
+    parallel_setup_cost parallel_tuple_cost password_encryption plan_cache_mode \
+    quote_all_identifiers random_page_cost recursive_worktable_factor \
+    restrict_nonsystem_relation_kind scram_iterations seq_page_cost \
+    session_preload_libraries session_replication_role statement_timeout \
+    stats_fetch_consistency synchronize_seqscans synchronous_commit tcp_keepalives_count \
+    tcp_keepalives_idle tcp_keepalives_interval tcp_user_timeout temp_buffers \
+    temp_file_limit temp_tablespaces timezone_abbreviations trace_notify trace_sort \
+    track_activities track_cost_delay_timing track_counts track_functions track_io_timing \
+    track_wal_io_timing transaction_deferrable transaction_read_only transaction_timeout \
+    transform_null_equals update_process_title vacuum_buffer_usage_limit vacuum_cost_delay \
+    vacuum_cost_limit vacuum_cost_page_dirty vacuum_cost_page_hit vacuum_cost_page_miss \
+    vacuum_failsafe_age vacuum_freeze_min_age vacuum_freeze_table_age \
+    vacuum_max_eager_freeze_failure_rate vacuum_multixact_failsafe_age \
+    vacuum_multixact_freeze_min_age vacuum_multixact_freeze_table_age vacuum_truncate \
+    wal_compression wal_init_zero wal_recycle wal_sender_timeout wal_skip_threshold \
+    work_mem xmlbinary xmloption";
+
+/// What settings are set to, by their names in lower case.
+type Values = BTreeMap<String, String>;
+
+/// What the settings of a connection are, and will be.
+#[derive(Debug, Clone, Default)]
+struct Course {
+    /// Now.
+    now: Values,
+    /// Once the transaction is done.
+    then: Values,
+}
+
+impl Course {
+    /// These, after they were `was`: a setting that a client named itself stays one.
+    fn after(mut self, was: &Self) -> Self {
+        let own = was.now.keys().filter(|name| name.contains('.'));
+        for name in own {
+            let _now = self.now.entry(name.clone()).or_default();
+            let _then = self.then.entry(name.clone()).or_default();
+        }
+        self
+    }
+}
+
 /// The settings of a connection.
 #[derive(Debug, Default)]
 pub(super) struct Settings {
-    /// Those that the client set, by their names in lower case.
-    set: BTreeMap<String, String>,
+    /// What the client asked for as it connected, which is what it goes back to.
+    first: Values,
+    course: Course,
+    /// What the transaction found set, and what each savepoint after which something
+    /// was set did, by how many of them there were.
+    found: Vec<(usize, Course)>,
+    /// What the client was told last that it is told of.
+    told: BTreeMap<&'static str, String>,
     /// The zone that its clocks are set to, and how it has intervals written;
     /// `None` when that is UTC, by whatever name, and as they are at first.
     zone: Option<SessionZone>,
 }
 
-/// What a client is told once it set something.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Heard {
-    /// Nothing.
-    Quiet,
-    /// The new value, as it is told each that it is told as it connects.
-    Changed(&'static str, String),
-    /// That it changes nothing.
-    Idle(Refusal),
-}
-
 impl Settings {
-    /// Those that a client is told as it connects.
-    pub(super) fn told(&self) -> impl Iterator<Item = (&'static str, &str)> {
-        let told = TOLD.into_iter().chain([(APPLICATION, "")]);
-        told.map(|(name, first)| (name, self.set.get(name).map_or(first, String::as_str)))
+    /// Takes what the client asked for as it connected, and returns what there is to
+    /// say of that.
+    pub(super) fn begin(&mut self, asked: Vec<(String, String)>) -> Vec<Refusal> {
+        let mut notes = Vec::new();
+        for (name, value) in asked {
+            match self.set(&name, Some(value), (Term::Connection, 0)) {
+                Ok(note) => notes.extend(note),
+                Err(refusal) => notes.push(refusal.into_warning()),
+            }
+        }
+        self.turn(Turned::Done);
+        self.first.clone_from(&self.course.now);
+        notes
+    }
+
+    /// Those that a client is told of, where they are not what it was told last.
+    pub(super) fn news(&mut self) -> Vec<(&'static str, String)> {
+        let set = &self.course.now;
+        let now = TOLD.into_iter().chain([(APPLICATION, "")]);
+        let now = now.map(|(name, first)| {
+            let value = set.get(&name.to_ascii_lowercase());
+            (name, value.map_or(first, String::as_str))
+        });
+        let told = &self.told;
+        let news = now.filter(|(name, value)| told.get(name).is_none_or(|told| told != value));
+        let news: Vec<_> = news.map(|(name, value)| (name, value.to_owned())).collect();
+        self.told.extend(news.iter().cloned());
+        news
     }
 
     /// All of them, as a statement is told that asks about them.
@@ -192,7 +290,7 @@ impl Settings {
         let mut all: BTreeMap<_, _> = first
             .map(|(name, value)| (name.to_ascii_lowercase(), value))
             .collect();
-        let set = self.set.iter();
+        let set = self.course.now.iter();
         all.extend(set.map(|(name, value)| (name.clone(), value.as_str())));
         let all = all.into_iter();
         let all = all.map(|(name, value)| (name, Value::Text(value.to_owned())));
@@ -206,7 +304,7 @@ impl Settings {
     /// When there is no such setting.
     pub(super) fn get(&self, name: &str) -> Result<&str, Refusal> {
         let is_called = |known: &str| known.eq_ignore_ascii_case(name);
-        if let Some(value) = self.set.get(&name.to_ascii_lowercase()) {
+        if let Some(value) = self.course.now.get(&name.to_ascii_lowercase()) {
             return Ok(value);
         }
         let mut fixed = TOLD
@@ -220,120 +318,106 @@ impl Settings {
         if IDLE.iter().any(|known| is_called(known)) {
             return Ok("");
         }
-        let said = format!("unrecognized configuration parameter \"{name}\"");
-        Err(Refusal::new(State::NoSetting, said))
+        Err(unknown(name))
     }
 
-    /// Sets `name` to `value`, or back to what it is at first.
+    /// Sets `name` to `value`, or back to what it is at first, for `term`, where the
+    /// transaction has so many `saves`, and returns what there is to say of that.
     ///
     /// # Errors
     ///
-    /// When it is always what it is.
-    pub(super) fn set(&mut self, name: &str, value: Option<String>) -> Result<Heard, Refusal> {
+    /// When there is no such setting, or it is never that.
+    pub(super) fn set(
+        &mut self,
+        name: &str,
+        value: Option<String>,
+        (term, saves): (Term, usize),
+    ) -> Result<Option<Refusal>, Refusal> {
         let name = name.to_ascii_lowercase();
-        let Some(value) = value else {
-            let _was = self.set.remove(&name);
-            return Ok(match name.as_str() {
-                APPLICATION => Heard::Changed(APPLICATION, String::new()),
-                READ_ONLY => Heard::Changed(READ_ONLY, OFF.to_owned()),
-                CLOCKS => {
-                    self.settle();
-                    Heard::Changed(TIME_ZONE, "UTC".to_owned())
-                }
-                STYLE => {
-                    self.settle();
-                    Heard::Changed(INTERVAL_STYLE, IntervalStyle::default().name().to_owned())
-                }
-                _ => Heard::Quiet,
-            });
-        };
-        if name == READ_ONLY {
-            let value = [ON, OFF]
-                .into_iter()
-                .find(|only| is_same(&name, &value, only));
-            let value = value.ok_or_else(|| {
-                let said = format!("{READ_ONLY} is {ON} or {OFF}");
-                Refusal::new(State::BadSetting, said)
-            })?;
-            let _was = self.set.insert(name, value.to_owned());
-            return Ok(Heard::Changed(READ_ONLY, value.to_owned()));
-        }
-        if name == CLOCKS {
-            let zone = SessionZone::named(&value).ok_or_else(|| {
-                let said = format!("invalid value for parameter \"{TIME_ZONE}\": \"{value}\"");
-                Refusal::new(State::BadSetting, said)
-            })?;
-            let called = zone.name().to_owned();
-            let _was = self.set.insert(name, called.clone());
-            self.settle();
-            return Ok(Heard::Changed(TIME_ZONE, called));
-        }
-        if name == STYLE {
-            let style = IntervalStyle::named(&value).ok_or_else(|| {
-                let said = format!("invalid value for parameter \"{INTERVAL_STYLE}\": \"{value}\"");
-                Refusal::new(State::BadSetting, said)
-            })?;
-            let called = style.name().to_owned();
-            let _was = self.set.insert(name, called.clone());
-            self.settle();
-            return Ok(Heard::Changed(INTERVAL_STYLE, called));
-        }
-        if name == PATIENCE.0 {
-            if length(&value).is_none() {
-                let said = format!("invalid value for parameter \"{name}\": \"{value}\"");
-                return Err(Refusal::new(State::BadSetting, said));
-            }
-            let _was = self.set.insert(name, value);
-            return Ok(Heard::Quiet);
-        }
-        if name == LANGUAGE.0 {
-            let Value::Text(called) = language(&value).1 else {
-                return Ok(Heard::Quiet);
-            };
-            if Language::named(&called).is_none() {
-                let said = format!("invalid value for parameter \"{name}\": \"{value}\"");
-                return Err(Refusal::new(State::BadSetting, said));
-            }
-            let _was = self.set.insert(name, format!("pg_catalog.{called}"));
-            return Ok(Heard::Quiet);
-        }
-        let mut fixed = TOLD.iter().chain(&ASKED);
-        if let Some((called, only)) = fixed.find(|(known, _)| known.eq_ignore_ascii_case(&name)) {
-            if is_same(&name, &value, only) {
-                return Ok(Heard::Quiet);
-            }
-            let said = format!("{called} is always {only}");
-            // What is compiled is as fast as it is.
-            return if name == "jit" {
-                Ok(Heard::Idle(Refusal::notice(said)))
-            } else {
-                Err(Refusal::new(State::BadSetting, said))
-            };
-        }
-        let is_idle = IDLE.contains(&name.as_str()) || name == SEARCHED.0;
-        let heard = if name == APPLICATION {
-            Heard::Changed(APPLICATION, value.clone())
-        } else if is_idle {
-            Heard::Quiet
+        let (value, note) = if let Some(value) = value {
+            let (value, note) = read(&name, value)?;
+            (Some(value), note)
         } else {
-            Heard::Idle(Refusal::notice(format!("setting {name} changes nothing")))
+            known(&name)?;
+            // One of its own is there once it is named.
+            let own = name.contains('.').then(String::new);
+            (self.first.get(&name).cloned().or(own), None)
         };
-        let _was = self.set.insert(name, value);
-        Ok(heard)
+        self.save(saves);
+        let Course { now, then } = &mut self.course;
+        let then = (term != Term::Transaction).then_some(then);
+        for values in [Some(now), then].into_iter().flatten() {
+            let _was = match &value {
+                Some(value) => values.insert(name.clone(), value.clone()),
+                None => values.remove(&name),
+            };
+        }
+        self.settle();
+        Ok(note)
+    }
+
+    /// Keeps what is set, where the transaction has so many `saves`, unless what was
+    /// so since the last of them is kept.
+    fn save(&mut self, saves: usize) {
+        if self.found.last().is_none_or(|(at, _)| *at < saves) {
+            self.found.push((saves, self.course.clone()));
+        }
+    }
+
+    /// Sets everything as it is to be once a transaction `turned` so.
+    pub(super) fn turn(&mut self, turned: Turned) {
+        let course = match turned {
+            Turned::Done => {
+                self.found.clear();
+                let then = self.course.then.clone();
+                Some(Course {
+                    now: then.clone(),
+                    then,
+                })
+            }
+            Turned::Lost => self.back(0),
+            Turned::Back(saves) => self.back(saves),
+            Turned::Joined(saves) => {
+                let joined = self.found.partition_point(|(at, _)| *at < saves);
+                self.found.truncate(joined.saturating_add(1));
+                if let Some((at, _)) = self.found.get_mut(joined) {
+                    *at = saves;
+                }
+                None
+            }
+        };
+        if let Some(course) = course {
+            self.course = course.after(&self.course);
+            self.settle();
+        }
+    }
+
+    /// What was set before anything was with so many `saves`, or more, if anything was.
+    fn back(&mut self, saves: usize) -> Option<Course> {
+        let since = self.found.partition_point(|(at, _)| *at < saves);
+        let (_, found) = self.found.drain(since..).next()?;
+        Some(found)
     }
 
     /// Has the zone be what is set.
     fn settle(&mut self) {
-        let said = |name| self.set.get(name).map(String::as_str);
+        let said = |name| self.course.now.get(name).map(String::as_str);
         let zone = said(CLOCKS).and_then(SessionZone::named);
         let style = said(STYLE).and_then(IntervalStyle::named);
         let zone = zone.unwrap_or_default().writing(style.unwrap_or_default());
         self.zone = Some(zone).filter(|zone| !zone.is_usual());
     }
 
-    /// Sets everything back to what it is at first.
-    pub(super) fn reset(&mut self) {
-        *self = Self::default();
+    /// Sets everything back to what it is at first, where the transaction has so many
+    /// `saves`.
+    pub(super) fn reset(&mut self, saves: usize) {
+        self.save(saves);
+        let first = Course {
+            now: self.first.clone(),
+            then: self.first.clone(),
+        };
+        self.course = first.after(&self.course);
+        self.settle();
     }
 
     /// The zone that its clocks are set to, and how it has intervals written,
@@ -344,13 +428,13 @@ impl Settings {
 
     /// How long a statement waits for a lock, unless that is for good.
     pub(super) fn patience(&self) -> Option<Duration> {
-        let set = self.set.get(PATIENCE.0)?;
+        let set = self.course.now.get(PATIENCE.0)?;
         length(set).filter(|length| !length.is_zero())
     }
 
     /// Where names are looked for that do not say their schema.
     pub(super) fn path(&self) -> Path {
-        let set = self.set.get(SEARCHED.0);
+        let set = self.course.now.get(SEARCHED.0);
         Path::of(set.map_or(SEARCHED.1, String::as_str))
     }
 
@@ -359,8 +443,8 @@ impl Settings {
         &self,
         parameters: Cow<'p, BTreeMap<String, Value>>,
     ) -> Cow<'p, BTreeMap<String, Value>> {
-        let path = self.set.get(SEARCHED.0);
-        let searched_in = self.set.get(LANGUAGE.0);
+        let path = self.course.now.get(SEARCHED.0);
+        let searched_in = self.course.now.get(LANGUAGE.0);
         if self.zone.is_none() && path.is_none() && searched_in.is_none() {
             return parameters;
         }
@@ -369,7 +453,7 @@ impl Settings {
             let zone = Value::Text(zone.name().to_owned());
             let _own = placed.insert(ZONE.to_owned(), zone);
         }
-        if let Some(style) = self.set.get(STYLE) {
+        if let Some(style) = self.course.now.get(STYLE) {
             let _own = placed.insert(INTERVALS.to_owned(), Value::Text(style.clone()));
         }
         if let Some(path) = path {
@@ -383,7 +467,11 @@ impl Settings {
 
     /// What a transaction may do that says `access` of itself.
     pub(super) fn access(&self, access: Access) -> Access {
-        let is_read_only = self.set.get(READ_ONLY).is_some_and(|value| value == ON);
+        let is_read_only = self
+            .course
+            .now
+            .get(READ_ONLY)
+            .is_some_and(|value| value == ON);
         if access == Access::Unsaid && is_read_only {
             Access::ReadOnly
         } else {
@@ -399,6 +487,114 @@ impl Settings {
         }
         let is_read_only = matches!(access, Access::ReadOnly);
         Some((READ_ONLY, if is_read_only { ON } else { OFF }))
+    }
+}
+
+/// Nothing, if there is a setting called `name`, in lower case, or a client may name
+/// one of its own so.
+///
+/// # Errors
+///
+/// It may not.
+fn known(name: &str) -> Result<(), Refusal> {
+    let is_known = |(known, _): &(&str, &str)| known.eq_ignore_ascii_case(name);
+    let mut valued = TOLD
+        .iter()
+        .chain(&ASKED)
+        .chain([&PATIENCE, &SEARCHED, &LANGUAGE]);
+    if valued.any(is_known) || IDLE.contains(&name) || is_foreign(name) {
+        return Ok(());
+    }
+    if !name.contains('.') {
+        return Err(unknown(name));
+    }
+    if name.split('.').all(is_plain) {
+        return Ok(());
+    }
+    let said = format!("invalid configuration parameter name \"{name}\"");
+    let why = "Custom parameter names must be two or more simple identifiers separated by dots.";
+    Err(Refusal::new(State::BadName, said).because(why.to_owned()))
+}
+
+fn is_foreign(name: &str) -> bool {
+    FOREIGN.split_ascii_whitespace().any(|known| known == name)
+}
+
+/// Whether `part` is a name that needs no quotes.
+fn is_plain(part: &str) -> bool {
+    let is_letter =
+        |letter: char| letter == '_' || letter.is_ascii_alphabetic() || !letter.is_ascii();
+    part.starts_with(is_letter)
+        && part
+            .chars()
+            .all(|letter| is_letter(letter) || letter == '$' || letter.is_ascii_digit())
+}
+
+/// That there is no setting called `name`.
+fn unknown(name: &str) -> Refusal {
+    let said = format!("unrecognized configuration parameter \"{name}\"");
+    Refusal::new(State::NoSetting, said)
+}
+
+/// What `name`, in lower case, is set to where it is to be `value`, and what there is to
+/// say of that.
+///
+/// # Errors
+///
+/// When there is no such setting, or it is never that.
+fn read(name: &str, value: String) -> Result<(String, Option<Refusal>), Refusal> {
+    known(name)?;
+    let wrong = |called: &str| {
+        let said = format!("invalid value for parameter \"{called}\": \"{value}\"");
+        Refusal::new(State::BadSetting, said)
+    };
+    let set = match name {
+        READ_ONLY => {
+            let only = [ON, OFF]
+                .into_iter()
+                .find(|only| is_same(name, &value, only));
+            let said = || format!("{READ_ONLY} is {ON} or {OFF}");
+            let only = only.ok_or_else(|| Refusal::new(State::BadSetting, said()))?;
+            only.to_owned()
+        }
+        CLOCKS => {
+            let zone = SessionZone::named(&value).ok_or_else(|| wrong(TIME_ZONE))?;
+            zone.name().to_owned()
+        }
+        STYLE => {
+            let style = IntervalStyle::named(&value).ok_or_else(|| wrong(INTERVAL_STYLE))?;
+            style.name().to_owned()
+        }
+        _ if name == PATIENCE.0 => {
+            let _length = length(&value).ok_or_else(|| wrong(name))?;
+            value
+        }
+        _ if name == LANGUAGE.0 => {
+            let called = bare(&value);
+            let _language = Language::named(&called).ok_or_else(|| wrong(name))?;
+            format!("pg_catalog.{called}")
+        }
+        _ => return fixed(name, value),
+    };
+    Ok((set, None))
+}
+
+/// The same of a setting that is always what it is, or changes nothing.
+fn fixed(name: &str, value: String) -> Result<(String, Option<Refusal>), Refusal> {
+    let mut fixed = TOLD.iter().chain(&ASKED);
+    let Some((called, only)) = fixed.find(|(known, _)| known.eq_ignore_ascii_case(name)) else {
+        let note = is_foreign(name).then(|| format!("setting {name} changes nothing"));
+        return Ok((value, note.map(Refusal::notice)));
+    };
+    if is_same(name, &value, only) {
+        return Ok(((*only).to_owned(), None));
+    }
+    let said = format!("{called} is always {only}");
+    // What is compiled is as fast as it is.
+    if name == "jit" {
+        Ok(((*only).to_owned(), Some(Refusal::notice(said))))
+    } else {
+        Err(Refusal::new(State::BadSetting, said))
     }
 }
 
@@ -462,45 +658,166 @@ mod tests {
     use std::collections::BTreeMap;
     use std::time::Duration;
 
-    use leaph_sql::Access;
+    use leaph_sql::{Access, Term};
     use oleaph_query::{INTERVALS, Value, ZONE};
 
-    use super::{Heard, Settings};
+    use super::{Settings, Turned};
+    use crate::refusal::Refusal;
 
-    fn set(settings: &mut Settings, name: &str, value: &str) -> Option<Heard> {
-        settings.set(name, Some(value.to_owned())).ok()
+    /// What is said of `name` being set to `value` for good.
+    fn set(settings: &mut Settings, name: &str, value: &str) -> Result<Option<Refusal>, Refusal> {
+        let set = settings.set(name, Some(value.to_owned()), (Term::Connection, 0));
+        settings.turn(Turned::Done);
+        set
+    }
+
+    /// Sets `name` back to what it is at first.
+    fn unset(settings: &mut Settings, name: &str) {
+        assert_eq!(settings.set(name, None, (Term::Connection, 0)), Ok(None));
+        settings.turn(Turned::Done);
+    }
+
+    /// What a client is told of now that it was not before.
+    fn news(settings: &mut Settings) -> Vec<String> {
+        let news = settings.news().into_iter();
+        news.map(|(name, value)| format!("{name}={value}"))
+            .collect()
     }
 
     #[test]
     fn what_is_set_is_shown() {
         let mut settings = Settings::default();
+        assert_eq!(news(&mut settings).len(), 12);
         assert_eq!(settings.get("application_name"), Ok(""));
-        let changed = Heard::Changed("application_name", "psql".to_owned());
-        assert_eq!(
-            set(&mut settings, "Application_Name", "psql"),
-            Some(changed)
-        );
+        assert_eq!(set(&mut settings, "Application_Name", "psql"), Ok(None));
         assert_eq!(settings.get("application_name"), Ok("psql"));
-        assert!(
-            settings
-                .told()
-                .any(|told| told == ("application_name", "psql"))
-        );
-        assert_eq!(
-            set(&mut settings, "search_path", "public"),
-            Some(Heard::Quiet)
-        );
+        assert_eq!(news(&mut settings), ["application_name=psql"]);
+        assert_eq!(set(&mut settings, "search_path", "public"), Ok(None));
         assert_eq!(settings.get("search_path"), Ok("public"));
-        let back = Heard::Changed("application_name", String::new());
-        assert_eq!(settings.set("application_name", None), Ok(back));
+        assert!(news(&mut settings).is_empty());
+        unset(&mut settings, "application_name");
+        assert_eq!(news(&mut settings), ["application_name="]);
         assert_eq!(settings.get("application_name"), Ok(""));
-        settings.reset();
+        settings.reset(0);
         assert_eq!(settings.get("search_path"), Ok("\"$user\", public"));
         // It may be nowhere.
-        let nowhere = set(&mut settings, "search_path", "");
-        assert_eq!(nowhere, Some(Heard::Quiet));
+        assert_eq!(set(&mut settings, "search_path", ""), Ok(None));
         assert_eq!(settings.get("search_path"), Ok(""));
         assert!(settings.get("nothing").is_err());
+    }
+
+    #[test]
+    fn what_a_client_asks_for_as_it_connects_is_what_it_goes_back_to() {
+        let mut settings = Settings::default();
+        let asked = [
+            ("TimeZone", "Asia/Tokyo"),
+            ("nope", "1"),
+            ("app.user", "me"),
+            ("work_mem", "4MB"),
+        ];
+        let asked = asked.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        assert_eq!(settings.begin(asked.into()).len(), 2);
+        assert!(news(&mut settings).contains(&"TimeZone=Asia/Tokyo".to_owned()));
+        assert_eq!(set(&mut settings, "timezone", "UTC"), Ok(None));
+        assert_eq!(settings.zone(), None);
+        assert_eq!(news(&mut settings), ["TimeZone=UTC"]);
+        unset(&mut settings, "timezone");
+        assert_eq!(settings.get("timezone"), Ok("Asia/Tokyo"));
+        for name in ["timezone", "app.user", "app.other"] {
+            let _utc = set(&mut settings, name, "UTC");
+        }
+        settings.reset(0);
+        assert_eq!(settings.get("timezone"), Ok("Asia/Tokyo"));
+        assert!(settings.zone().is_some());
+        assert_eq!(settings.get("app.user"), Ok("me"));
+        assert_eq!(settings.get("app.other"), Ok(""));
+    }
+
+    #[test]
+    fn only_what_there_is_is_set_and_what_a_client_names_itself() {
+        let mut settings = Settings::default();
+        for (name, code) in [
+            ("nope", "42704"),
+            ("a b", "42704"),
+            ("shared_buffers", "42704"),
+            ("a.b c", "42602"),
+            ("a.1", "42602"),
+            (".a", "42602"),
+            ("a.", "42602"),
+        ] {
+            for value in [Some("1".to_owned()), None] {
+                let refused = settings.set(name, value, (Term::Connection, 0));
+                assert_eq!(refused.unwrap_err().code(), code, "{name}");
+            }
+        }
+        for name in ["a.b", "A.b$1._c", "ä.é"] {
+            assert_eq!(set(&mut settings, name, "1"), Ok(None), "{name}");
+            assert_eq!(settings.get(name), Ok("1"));
+            unset(&mut settings, name);
+            assert_eq!(settings.get(name), Ok(""));
+        }
+        for name in ["statement_timeout", "array_nulls", "xmloption"] {
+            assert!(matches!(set(&mut settings, name, "5"), Ok(Some(_))));
+            assert_eq!(settings.get(name), Ok("5"));
+            unset(&mut settings, name);
+            assert!(settings.get(name).is_err());
+        }
+    }
+
+    /// Sets `x.y` to `value`, for `term`, after so many `saves`.
+    fn within(settings: &mut Settings, value: &str, at: (Term, usize)) {
+        let set = settings.set("x.y", Some(value.to_owned()), at);
+        assert_eq!(set, Ok(None));
+    }
+
+    #[test]
+    fn what_a_transaction_sets_goes_as_it_does() {
+        let (all, one) = (Term::Connection, Term::Transaction);
+        let mut settings = Settings::default();
+        within(&mut settings, "1", (one, 0));
+        assert_eq!(settings.get("x.y"), Ok("1"));
+        settings.turn(Turned::Done);
+        assert_eq!(settings.get("x.y"), Ok(""));
+        within(&mut settings, "1", (all, 0));
+        within(&mut settings, "2", (one, 0));
+        assert_eq!(settings.get("x.y"), Ok("2"));
+        settings.turn(Turned::Done);
+        assert_eq!(settings.get("x.y"), Ok("1"));
+        within(&mut settings, "2", (all, 0));
+        within(&mut settings, "3", (one, 1));
+        settings.reset(2);
+        settings.turn(Turned::Lost);
+        assert_eq!(settings.get("x.y"), Ok("1"));
+        // It is over: nothing is left to go back to.
+        settings.turn(Turned::Lost);
+        assert_eq!(settings.get("x.y"), Ok("1"));
+    }
+
+    #[test]
+    fn what_was_set_since_a_savepoint_goes_with_it() {
+        let all = Term::Connection;
+        let mut settings = Settings::default();
+        for (saves, value) in [(0, "0"), (1, "1"), (2, "2"), (2, "two"), (3, "3")] {
+            within(&mut settings, value, (all, saves));
+        }
+        settings.turn(Turned::Back(3));
+        assert_eq!(settings.get("x.y"), Ok("two"));
+        within(&mut settings, "3", (all, 3));
+        // What the third found goes with the second now.
+        settings.turn(Turned::Joined(2));
+        assert_eq!(settings.get("x.y"), Ok("3"));
+        settings.turn(Turned::Back(2));
+        assert_eq!(settings.get("x.y"), Ok("1"));
+        settings.turn(Turned::Back(2));
+        assert_eq!(settings.get("x.y"), Ok("1"));
+        // Nothing was set between the two.
+        within(&mut settings, "3", (all, 3));
+        settings.turn(Turned::Joined(2));
+        within(&mut settings, "4", (all, 2));
+        settings.turn(Turned::Back(2));
+        assert_eq!(settings.get("x.y"), Ok("1"));
+        settings.turn(Turned::Done);
+        assert_eq!(settings.get("x.y"), Ok("1"));
     }
 
     #[test]
@@ -513,11 +830,7 @@ mod tests {
             ("standard_conforming_strings", "true"),
             ("transaction_isolation", "SERIALIZABLE"),
         ] {
-            assert_eq!(
-                set(&mut settings, name, value),
-                Some(Heard::Quiet),
-                "{name}"
-            );
+            assert_eq!(set(&mut settings, name, value), Ok(None), "{name}");
         }
         for (name, value) in [
             ("client_encoding", "LATIN1"),
@@ -525,11 +838,10 @@ mod tests {
             ("standard_conforming_strings", "off"),
             ("server_version", "9"),
         ] {
-            assert_eq!(set(&mut settings, name, value), None, "{name}");
+            assert!(set(&mut settings, name, value).is_err(), "{name}");
         }
-        let strange = set(&mut settings, "statement_timeout", "5s");
-        assert!(matches!(strange, Some(Heard::Idle(_))));
-        assert_eq!(settings.get("statement_timeout"), Ok("5s"));
+        assert!(matches!(set(&mut settings, "jit", "on"), Ok(Some(_))));
+        assert_eq!(settings.get("jit"), Ok("off"));
     }
 
     #[test]
@@ -543,22 +855,19 @@ mod tests {
         assert_eq!(settings.get("TimeZone"), Ok("UTC"));
         assert_eq!(placed(&settings), None);
         for (spelt, name) in [("asia/tokyo", "Asia/Tokyo"), ("-3", "<-03>+03")] {
-            let heard = Heard::Changed("TimeZone", name.to_owned());
-            assert_eq!(set(&mut settings, "TIMEZONE", spelt), Some(heard));
+            assert_eq!(set(&mut settings, "TIMEZONE", spelt), Ok(None));
             assert_eq!(settings.get("timezone"), Ok(name));
             assert_eq!(placed(&settings), Some(Value::Text(name.to_owned())));
         }
-        assert_eq!(set(&mut settings, "timezone", "Mars/One"), None);
+        assert!(set(&mut settings, "timezone", "Mars/One").is_err());
         assert_eq!(settings.get("timezone"), Ok("<-03>+03"));
-        let heard = Heard::Changed("TimeZone", "Etc/UTC".to_owned());
-        assert_eq!(set(&mut settings, "timezone", "Etc/UTC"), Some(heard));
+        assert_eq!(set(&mut settings, "timezone", "Etc/UTC"), Ok(None));
         assert_eq!(placed(&settings), None);
         let _tokyo = set(&mut settings, "timezone", "Asia/Tokyo");
-        let back = Heard::Changed("TimeZone", "UTC".to_owned());
-        assert_eq!(settings.set("TimeZone", None), Ok(back));
+        unset(&mut settings, "TimeZone");
         assert_eq!(placed(&settings), None);
         let _again = set(&mut settings, "timezone", "Asia/Tokyo");
-        settings.reset();
+        settings.reset(0);
         assert_eq!(settings.zone(), None);
     }
 
@@ -574,19 +883,17 @@ mod tests {
             })
         };
         assert_eq!(settings.get("IntervalStyle"), Ok("postgres"));
-        let heard = Heard::Changed("IntervalStyle", "iso_8601".to_owned());
         let set_now = set(&mut settings, "INTERVALSTYLE", "ISO_8601");
-        assert_eq!(set_now, Some(heard));
+        assert_eq!(set_now, Ok(None));
         assert_eq!(settings.get("intervalstyle"), Ok("iso_8601"));
         assert_eq!(placed(&settings), ["UTC", "iso_8601"]);
-        assert_eq!(set(&mut settings, "intervalstyle", "iso"), None);
+        assert!(set(&mut settings, "intervalstyle", "iso").is_err());
         let _tokyo = set(&mut settings, "timezone", "Asia/Tokyo");
         assert_eq!(placed(&settings), ["Asia/Tokyo", "iso_8601"]);
-        assert!(settings.set("timezone", None).is_ok());
+        unset(&mut settings, "timezone");
         assert_eq!(placed(&settings), ["UTC", "iso_8601"]);
         let _again = set(&mut settings, "timezone", "Asia/Tokyo");
-        let back = Heard::Changed("IntervalStyle", "postgres".to_owned());
-        assert_eq!(settings.set("intervalstyle", None), Ok(back));
+        unset(&mut settings, "intervalstyle");
         assert_eq!(placed(&settings), ["Asia/Tokyo", ""]);
         let _utc = set(&mut settings, "timezone", "UTC");
         let _first = set(&mut settings, "intervalstyle", "postgres");
@@ -599,21 +906,18 @@ mod tests {
         assert_eq!(settings.access(Access::Unsaid), Access::Unsaid);
         assert_eq!(Settings::of_access(Access::Unsaid), None);
         let (name, on) = Settings::of_access(Access::ReadOnly).unwrap();
-        let on_now = Heard::Changed("default_transaction_read_only", "on".to_owned());
-        assert_eq!(set(&mut settings, name, on), Some(on_now));
+        assert_eq!(set(&mut settings, name, on), Ok(None));
         assert_eq!(settings.access(Access::Unsaid), Access::ReadOnly);
         assert_eq!(settings.access(Access::ReadWrite), Access::ReadWrite);
-        assert!(settings.told().any(|told| told == (name, "on")));
+        assert!(news(&mut settings).contains(&format!("{name}=on")));
         let (_, off) = Settings::of_access(Access::ReadWrite).unwrap();
         for value in [off, "0", "False"] {
-            let heard = Heard::Changed("default_transaction_read_only", "off".to_owned());
-            assert_eq!(set(&mut settings, name, value), Some(heard), "{value}");
+            assert_eq!(set(&mut settings, name, value), Ok(None), "{value}");
         }
         assert_eq!(settings.access(Access::Unsaid), Access::Unsaid);
-        assert_eq!(set(&mut settings, name, "maybe"), None);
+        assert!(set(&mut settings, name, "maybe").is_err());
         let _on = set(&mut settings, name, "yes");
-        let back = Heard::Changed("default_transaction_read_only", "off".to_owned());
-        assert_eq!(settings.set(name, None), Ok(back));
+        unset(&mut settings, name);
         assert_eq!(settings.get(name), Ok("off"));
     }
 
@@ -630,17 +934,17 @@ mod tests {
             ("2h", 7_200_000_000),
             ("2d", 172_800_000_000),
         ] {
-            assert!(set(&mut settings, "Lock_Timeout", said).is_some(), "{said}");
+            assert!(set(&mut settings, "Lock_Timeout", said).is_ok(), "{said}");
             let patience = settings.patience();
             assert_eq!(patience, Some(Duration::from_micros(micros)), "{said}");
         }
         for wrong in ["", "s", "-1", "1.5s", "7 weeks", "99999999999999999d"] {
             assert!(
-                set(&mut settings, "lock_timeout", wrong).is_none(),
+                set(&mut settings, "lock_timeout", wrong).is_err(),
                 "{wrong}"
             );
         }
-        assert!(set(&mut settings, "lock_timeout", "0s").is_some());
+        assert!(set(&mut settings, "lock_timeout", "0s").is_ok());
         assert_eq!(settings.patience(), None);
     }
 }

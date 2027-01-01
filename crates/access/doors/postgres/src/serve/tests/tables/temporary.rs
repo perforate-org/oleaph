@@ -194,7 +194,7 @@ fn tables_of_a_connection_go_as_its_transactions_do() {
                 "SELECT count(*) AS n FROM t",
                 "gives [n:20], (1), SELECT 1, within",
             ),
-            ("INSERT INTO t VALUES ('x')", "error 42804, failed"),
+            ("INSERT INTO t VALUES ('x')", "error 22P02, failed"),
             ("SELECT 1 AS a", "error 25P02, failed"),
             ("ROLLBACK TO one", "ROLLBACK, within"),
             ("INSERT INTO t VALUES (3)", "INSERT 0 1, within"),

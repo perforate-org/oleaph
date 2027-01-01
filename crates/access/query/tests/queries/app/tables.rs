@@ -175,7 +175,7 @@ fn an_app_is_told_why_a_statement_has_no_answer() {
         let made = "INSERT INTO shop (name) VALUES ('north')";
         for (asked, access, why) in [
             (made, Access::Read, "may not write"),
-            ("SELECT", Access::Write, "expected"),
+            ("SELECT", Access::Write, "syntax error at end of input"),
             ("SELECT nothing FROM shop", Access::Read, "nothing"),
             (
                 "CREATE TABLE more (name TEXT)",

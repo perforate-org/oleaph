@@ -33,11 +33,11 @@ fn a_client_is_told_which_character_is_wrong() {
             "UPDATE t SET id = ^nocol",
             "DELETE FROM t WHERE ^nocol = 1",
             "EXPLAIN SELECT ^nocol FROM t",
+            "PREPARE p AS SELECT ^nocol FROM t",
             "SELECT 1; EXPLAIN (COSTS OFF)\n SELECT id,\n ^nocol FROM t",
             // Nothing of what was sent tells these.
             "SELECT 1/0",
             "INSERT INTO t (id) VALUES (NULL)",
-            "PREPARE p AS SELECT nocol FROM t",
             "DO $$ BEGIN PERFORM nocol FROM t; END $$",
         ] {
             let (sql, wanted) = unmarked(marked);
