@@ -11,11 +11,18 @@
 //! languages, nothing here lets go of anything. This crate links no allocator
 //! itself: musl refuses to load a library that holds mimalloc, as its
 //! thread-local storage has to be there when the program starts.
+//!
+//! A thread that carries more than its caller also says so before it waits for
+//! long: see [`Patience`].
 
 use std::cell::Cell;
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, RecvError, RecvTimeoutError};
 use std::time::{Duration, Instant};
+
+pub use self::patience::Patience;
+
+mod patience;
 
 /// How long a thread keeps what others let go of at most, if it goes on
 /// waking up. To look through a thousand pages takes some 5 µs.

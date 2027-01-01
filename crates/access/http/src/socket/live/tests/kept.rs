@@ -4,16 +4,17 @@ use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use hyper::StatusCode;
-use oleaph_client::{Call, Reply, Shards};
+use oleaph_client::{Reply, Shards};
 use oleaph_meta::Assurance;
 use oleaph_query::Known;
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::{Deadline, Reads, TxnId};
+use oleaph_storage::{Call, Deadline, Reads, TxnId};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use super::super::reader::Live;
 use super::{Echo, client, lines, say};
+use crate::asked::rates::Tab;
 use crate::socket::live::asks::Ask;
 
 /// Shards that nobody answers for, whose clock goes on while someone waits.
@@ -33,7 +34,7 @@ impl Shards for Silent {
         Vec::new()
     }
 
-    async fn call(&self, _shard: ShardId, _call: Call) -> Option<Reply> {
+    async fn call(&self, _shard: ShardId, _call: oleaph_client::Call) -> Option<Reply> {
         None
     }
 
@@ -103,4 +104,19 @@ async fn it_listens_for_as_long_as_it_is_polled() {
     let live = live();
     assert!(live.listen().now_or_never().is_none());
     assert_eq!(format!("{live:?}"), "Live { .. }");
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_a_call_read_shows_what_it_rests_on() {
+    let call = Call::app(
+        "site".parse().unwrap(),
+        b"a".to_vec(),
+        Vec::new(),
+        Vec::new(),
+    );
+    let tab = Tab::default();
+    let live = live();
+    let (_called, remains) = live.watcher().run((SpaceId::DEFAULT, call), &tab).await;
+    let shown = format!("{:?}", remains.expect("it read nothing that changes"));
+    assert!(shown.starts_with("Resting(Rest {"), "{shown}");
 }
