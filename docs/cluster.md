@@ -73,8 +73,9 @@ logs @node --since 1h
   that does not answer for 20 seconds, and a clock more than half a second apart from another
   node's. Each is told once, and once more when it is over.
 - A replica of a `cft` shard stops by itself when it cannot do what the others do: its disk failed,
-  the log holds what its release does not know, or it came to another state than most of them. The others go on without it, and the node
-  [tries it again](#when-a-node-or-a-disk-fails) by itself. Put right what the log names.
+  the log holds what its release does not know, or it came to another state than most of them. The
+  others go on without it, and the node [tries it again](#when-a-node-or-a-disk-fails) by itself.
+  Put right what the log names.
 - What a node tells on its standard error while it runs is there too.
 - None of it holds data of a space. A node keeps it for 7 days, as the logs of apps.
 

@@ -250,7 +250,10 @@ if runs replay; then
   # witness as the invariant, and the options above. In m4-ahead.itf.json a
   # state on disk takes the place of a log that lacks what it holds
   # (`crashApplied`), which no witness tells from a snapshot: it came of
-  # `progress` with that step in place of others that are as seldom.
+  # `progress` with that step in place of others that are as seldom. In
+  # m4-awaits-disk.itf.json a loose replica that forgot takes a change,
+  # which counts only from its disk, and remembers once that holds it: it
+  # came of `progress` with little else than the steps to that.
   record_step=progress record_traces "$spec" n3
   record_step=progress record_init=ledInit record_traces "$spec" m4
   record_step=progress record_init=leftInit record_name=m4-left record_traces "$spec" m4

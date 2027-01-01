@@ -885,7 +885,7 @@ module raft {
     val counted = if (counts and m.verdict == Granted) s.granted.union(Set(m.from)) else s.granted
     val hurt = if (counts and m.damaged) s.hurt.union(Set(m.from)) else s.hurt
     val won = s.role == Candidate and elects(s, counted, hurt)
-    val memory = s.recall == Forgetful and s.loose
+    val memory = s.recall == Forgetful and s.loose and firm(s) == s.log.length()
     val kept = decided.keys().filter(i => i <= s.log.length() and s.log[i - 1] == decided.get(i)._1)
     all {
       m.to == r,
@@ -980,8 +980,8 @@ module raft {
   /// entry they follow, in memory only. An append the leader sent once it
   /// heard from `r`'s latest incarnation runs to the end of the leader's
   /// log, which holds every entry the leader counted `r` for: `r` no
-  /// longer forgets, once its disk holds as much, or at once while it is
-  /// loose and its disk lost nothing. If the leader dismissed `r`, which
+  /// longer forgets, once its disk holds as much, or, while it is loose and
+  /// its disk lost nothing, once its memory counts for as much (`held`). If the leader dismissed `r`, which
   /// never heard, the append names the incarnation it is to answer in: `r`
   /// takes that, on disk, and the dismissal can no longer make it drop its
   /// log. If the
@@ -1000,7 +1000,9 @@ module raft {
     // the log before there.
     val asked = if (common(s.log, log) >= s.healing) s.healing else 0
     val healing = if (s.recall == Whole) 0 else if (asked > 0) asked else if (known) last else 0
-    val remembers = if (s.loose and s.recall == Forgetful) known else healing > 0 and common(log, s.disk) >= healing
+    // One that only forgot needs no more than it counts as held.
+    val holds = if (s.recall == Forgetful) held({ ...s, log: log }) else common(log, s.disk)
+    val remembers = healing > 0 and holds >= healing
     all {
       m.to == r,
       m.term == s.term,
