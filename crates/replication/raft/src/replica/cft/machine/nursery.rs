@@ -544,6 +544,7 @@ mod tests {
             "a failed seed fails it"
         );
         assert!(nursery.sown(late).is_err());
+        assert!(nursery.sowing.failed(late) && !nursery.sowing.failed(early));
         nursery.sown_through(BY, Index::new(8)).unwrap();
     }
 

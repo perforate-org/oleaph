@@ -3626,7 +3626,6 @@ dependencies = [
 name = "oleaph-hands"
 version = "0.0.1"
 dependencies = [
- "parking_lot",
  "rayon",
  "rustix",
 ]
@@ -3684,6 +3683,7 @@ version = "0.0.1"
 dependencies = [
  "libmimalloc-sys",
  "mimalloc",
+ "parking_lot",
 ]
 
 [[package]]

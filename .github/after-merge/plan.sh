@@ -63,12 +63,13 @@ git diff "$since...$GITHUB_SHA" > "$diff"
 cargo mutants --workspace --list --json --in-diff "$diff" | jq -s 'add // []' > "$1"
 
 # Each shard builds the tree unmutated before its first mutant, which takes as
-# long as some thirty mutants do: a shard for every thirty, up to ten. A hundred
-# and fifty take two hours or so, in which more is merged: past that there are
-# more shards, not longer ones, up to twenty.
+# long as some thirty mutants do: a shard for every thirty, up to ten. Past a
+# hundred each there are more shards, not longer ones, of which twenty run at
+# once (mutants.yml): with a hundred and forty they took up to the six hours
+# GitHub gives them, and one that runs out of these has no result.
 jq -r --arg since "$since" --arg again "$again" '
   def parts($each; $most): [range([(length / $each | ceil), $most] | min)] | tojson;
-  def shards: [10, (length / 150 | ceil)] | max | [., 20] | min;
+  def shards: [10, (length / 100 | ceil)] | max | [., 60] | min;
   "since=\($since)",
   "again=\($again)",
   "shards=\(parts(30; shards))",
