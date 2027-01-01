@@ -492,10 +492,10 @@ impl<M> KvStateOn<M> {
     /// other keys lie on others.
     #[must_use]
     pub fn recalled(&self, command: &Command) -> Option<Outcome> {
-        match command {
-            Command::Call(call) => self.replied(call),
-            _ => None,
-        }
+        let Command::Call(call) = command else {
+            return None;
+        };
+        self.replied(call)
     }
 
     /// What `call` came to when it ran before, if it runs once and the shard

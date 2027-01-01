@@ -18,7 +18,7 @@ use oleaph_storage::{
 };
 use tokio::runtime::Handle;
 
-use crate::app::{Abroad, OleaphApp};
+use crate::app::{Abroad, Calling, OleaphApp};
 use crate::area::{Area, Redis};
 use crate::claim::{Birth, Fence, OleaphLease, Stand, Tenant, failed, unexpected};
 use crate::mail::{Home, OleaphMailbox, Running, Runs, Waiting};
@@ -136,9 +136,7 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
     where
         S: Sync,
     {
-        let daemon = self.names.daemon().clone();
-        let daemon = (daemon, self.birth.clone());
-        OleaphApp::new(self.reached.clone(), app, daemon, self.outside.clone())
+        OleaphApp::new(self.calling(), app, self.outside.clone())
     }
 
     /// `app` of the space `abroad`, as the program may call it: as
@@ -148,8 +146,13 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
     where
         S: Sync,
     {
-        let daemon = self.names.daemon().clone();
-        OleaphApp::abroad(abroad, app, (daemon, self.birth.clone()))
+        OleaphApp::abroad(abroad, app, self.calling())
+    }
+
+    /// The daemon, as it calls apps.
+    fn calling(&self) -> Calling<S> {
+        let turns = self.names.single(Single::Position);
+        Calling::new((self.reached.clone(), turns), &self.names, &self.birth)
     }
 
     /// Tells whether this runner runs the daemon, for a
@@ -234,6 +237,11 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
             )));
         }
         self.birth.learn(birth.as_deref(), now)?;
+        // No later claim gets the same generation, whatever a power loss
+        // takes back.
+        let (reached, key) = (self.reached.clone(), self.names.single(Single::Generation));
+        let firm = self.reached.wait(async move { reached.firm(&key).await });
+        firm.map_err(|error| failed(&error))?;
         u64::try_from(*raised)
             .ok()
             .and_then(Generation::from_raw)

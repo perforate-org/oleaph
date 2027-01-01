@@ -32,6 +32,10 @@ const TRIES: usize = 10;
 /// told.
 ///
 /// Nothing here is fenced: any two may do the same at the same time.
+///
+/// The shards of the apps go by what it says: that a mail is here, and how it
+/// ended. So it says either only once no power loss takes it back, however
+/// often the disks of its space are synced.
 #[derive(Debug)]
 pub struct OleaphMailbox<S> {
     shards: Arc<S>,
@@ -204,14 +208,15 @@ impl<S: Shards + Send + Sync> OleaphMailbox<S> {
         for (arrived, held) in lines.values_mut().zip(self.read(keys).await?) {
             *arrived = numbers(held.as_deref())?;
         }
-        let mails = mails.iter().copied();
-        Ok(mails
-            .filter(|id| {
-                !lines
-                    .get(&id.line())
-                    .is_some_and(|line| line.has(id.number()))
-            })
-            .collect())
+        let has = |id: &MailId| {
+            let line = lines.get(&id.line());
+            line.is_some_and(|line| line.has(id.number()))
+        };
+        let missing: Vec<_> = mails.iter().filter(|id| !has(id)).copied().collect();
+        if missing.len() < mails.len() {
+            self.firm().await?;
+        }
+        Ok(missing)
     }
 
     /// Puts `letters` behind those that wait, in one write and in their
@@ -239,7 +244,14 @@ impl<S: Shards + Send + Sync> OleaphMailbox<S> {
                 self.brought(number(last.as_deref())?, arrived, letters)?,
             ))
         })
-        .await
+        .await?;
+        self.firm().await
+    }
+
+    /// Waits until no power loss takes back what the mailbox holds.
+    async fn firm(&self) -> Result<(), Error> {
+        let key = self.names.mailbox(Slip::Last);
+        Direct::new(&*self.shards).firm(self.space, &key).await
     }
 
     /// Puts those of `letters` behind the `last` place that are not among
@@ -301,12 +313,16 @@ impl<S: Shards + Send + Sync> OleaphMailbox<S> {
         mails: &[MailId],
     ) -> Result<Vec<Option<Result<Response, Unanswered>>>, Error> {
         let keys = mails.iter().map(|id| self.ended(&named(*id)));
-        let held = self.read(keys.collect()).await?.into_iter();
-        held.map(|held| {
-            let ended = held.map(|held| decoded::<Ended>(&held)).transpose()?;
-            Ok(ended.map(|ended| ended.end.told()))
-        })
-        .collect()
+        let held = self.read(keys.collect()).await?;
+        if held.iter().any(Option::is_some) {
+            self.firm().await?;
+        }
+        held.into_iter()
+            .map(|held| {
+                let ended = held.map(|held| decoded::<Ended>(&held)).transpose()?;
+                Ok(ended.map(|ended| ended.end.told()))
+            })
+            .collect()
     }
 
     /// Gives up the mail `id`, whose answer goes to the shard of `home`, if
@@ -376,7 +392,11 @@ impl<S: Shards + Send + Sync> OleaphMailbox<S> {
             Home::Here(_) => None,
             Home::Abroad(address) => Some((id, address.tells(space, ended.end.told())?)),
         });
-        Ok(there.collect())
+        let there: Vec<_> = there.collect();
+        if !there.is_empty() {
+            self.firm().await?;
+        }
+        Ok(there)
     }
 
     /// Every mail that ended and was not forgotten.

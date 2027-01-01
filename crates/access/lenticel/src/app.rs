@@ -13,11 +13,13 @@ use oleaph_crypto::{Chain, SigningKey};
 use oleaph_http::{Inside, Outside, Signer};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Access, AppName, Call, DaemonCall, DaemonName, DaemonTurn, Interpreted};
+use parking_lot::Mutex;
 use tokio::runtime::Handle;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep};
 
 use crate::claim::Birth;
+use crate::names::Names;
 use crate::reached::Reached;
 
 /// How long a call is made again while no shard tells how it ended: enough
@@ -73,26 +75,64 @@ struct Called<S> {
     shards: Arc<S>,
     space: SpaceId,
     app: Inside<S>,
+    calling: Calling<S>,
+}
+
+/// A daemon that calls apps, and where its Plot is.
+#[derive(Debug)]
+pub(crate) struct Calling<S> {
     daemon: DaemonName,
     birth: Birth,
+    plot: Reached<S>,
+    /// A key of the Plot.
+    at: Vec<u8>,
+    /// The latest turn that no power loss takes from the Plot.
+    firm: Mutex<Option<DaemonTurn>>,
+}
+
+impl<S: Shards + Send + Sync + 'static> Calling<S> {
+    /// The daemon of `names`, made at its `birth`, whose Plot `plot` reaches
+    /// and holds the key `at`.
+    pub(crate) fn new((plot, at): (Reached<S>, Vec<u8>), names: &Names, birth: &Birth) -> Self {
+        Self {
+            daemon: names.daemon().clone(),
+            birth: birth.clone(),
+            plot,
+            at,
+            firm: Mutex::new(None),
+        }
+    }
+
+    /// Waits until no power loss takes back that `turn` began: the apps would
+    /// take the calls of another turn with its numbers for those of this one.
+    async fn begun(&self, turn: DaemonTurn) -> Result<(), Error> {
+        if *self.firm.lock() != Some(turn) {
+            self.plot.firm(&self.at).await?;
+            *self.firm.lock() = Some(turn);
+        }
+        Ok(())
+    }
+
+    /// Which call of the daemon's the request of `number` makes.
+    fn numbered(&self, number: RequestNumber) -> (DaemonTurn, DaemonCall) {
+        let (turn, since) = (number.turn().turn(), number.turn().since());
+        let turn = DaemonTurn::new(self.birth.get(), turn.get(), since.get());
+        let call = DaemonCall::new(self.daemon.clone(), turn, number.place());
+        (turn, call)
+    }
 }
 
 impl<S: Shards + Send + Sync + 'static> OleaphApp<S> {
-    /// `app` of the space that `reached` reaches, as `daemon`, made at its
-    /// birth, calls it. `outside` sends the requests that the app awaits.
-    pub(crate) fn new(
-        reached: Reached<S>,
-        app: AppName,
-        daemon: (DaemonName, Birth),
-        outside: Option<Arc<Outside>>,
-    ) -> Self {
-        Self::called(reached, app, daemon, |app| (app, outside))
+    /// `app` of the daemon's own space, as `calling` calls it. `outside` sends
+    /// the requests that the app awaits.
+    pub(crate) fn new(calling: Calling<S>, app: AppName, outside: Option<Arc<Outside>>) -> Self {
+        Self::called(calling.plot.clone(), app, calling, |app| (app, outside))
     }
 
-    /// `app` of `abroad`, as `daemon`, made at its birth, calls it.
-    pub(crate) fn abroad(abroad: &Abroad<S>, app: AppName, daemon: (DaemonName, Birth)) -> Self {
+    /// `app` of `abroad`, as `calling` calls it.
+    pub(crate) fn abroad(abroad: &Abroad<S>, app: AppName, calling: Calling<S>) -> Self {
         let Abroad { reached, name, key } = abroad;
-        Self::called(reached.clone(), app, daemon, |app| {
+        Self::called(reached.clone(), app, calling, |app| {
             let chain = Chain::direct(key.verifying_key());
             // An app there cannot await an answer.
             (app.signing(name, Signer::new(chain, key.clone())), None)
@@ -102,7 +142,7 @@ impl<S: Shards + Send + Sync + 'static> OleaphApp<S> {
     fn called(
         reached: Reached<S>,
         app: AppName,
-        (daemon, birth): (DaemonName, Birth),
+        calling: Calling<S>,
         asked: impl FnOnce(Inside<S>) -> (Inside<S>, Option<Arc<Outside>>),
     ) -> Self {
         let (shards, space, runtime) = reached.into_parts();
@@ -112,8 +152,7 @@ impl<S: Shards + Send + Sync + 'static> OleaphApp<S> {
             shards,
             space,
             app,
-            daemon,
-            birth,
+            calling,
         };
         Self(Arc::new(called), runtime)
     }
@@ -144,19 +183,16 @@ impl<S: Shards + Send + Sync + 'static> Called<S> {
         request: Request<Bytes>,
         number: Option<RequestNumber>,
     ) -> RecordedResponse {
-        let numbered = number.map(|number| self.numbered(number));
-        let run = |call: Call| self.run(call.from_daemon(self.daemon.clone(), numbered));
+        let calling = &self.calling;
+        let numbered = number.map(|number| calling.numbered(number));
+        let run = |call: Call| {
+            let (turn, numbered) = numbered.clone().unzip();
+            self.run(call.from_daemon(calling.daemon.clone(), numbered), turn)
+        };
         let (parts, body) = self.app.ask(request, run).await.into_parts();
         let headers = parts.headers.iter();
         let headers = headers.map(|(name, value)| (name.to_string(), value.as_bytes().to_vec()));
         RecordedResponse::new(parts.status.as_u16(), headers.collect(), body.into())
-    }
-
-    /// Which call of the daemon's the request of `number` makes.
-    fn numbered(&self, number: RequestNumber) -> DaemonCall {
-        let (turn, since) = (number.turn().turn(), number.turn().since());
-        let turn = DaemonTurn::new(self.birth.get(), turn.get(), since.get());
-        DaemonCall::new(self.daemon.clone(), turn, number.place())
     }
 
     /// Runs `call`.
@@ -173,12 +209,20 @@ impl<S: Shards + Send + Sync + 'static> Called<S> {
     }
 
     /// Runs `call`, again while no shard tells how it ended, if it then does
-    /// no more than once.
-    async fn run(&self, call: Call) -> Result<Interpreted, Error> {
+    /// no more than once. A call of a `turn` goes once that is sure to have
+    /// begun.
+    async fn run(&self, call: Call, turn: Option<DaemonTurn>) -> Result<Interpreted, Error> {
         let repeats = call.cause().is_some() || call.access() == Access::Read;
         let began = Instant::now();
         loop {
-            let ran = self.once(call.clone()).await;
+            let ready = match turn {
+                Some(turn) => self.calling.begun(turn).await,
+                None => Ok(()),
+            };
+            let ran = match ready {
+                Ok(()) => self.once(call.clone()).await,
+                Err(error) => Err(error),
+            };
             let untold = matches!(
                 ran,
                 Err(Error::Uncertain | Error::Unanswered | Error::Contended)

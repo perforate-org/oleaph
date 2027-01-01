@@ -205,7 +205,7 @@ impl Inner {
         may(self).then(|| self.set_off())
     }
 
-    fn count(&mut self) -> u64 {
+    const fn count(&mut self) -> u64 {
         let number = self.next;
         self.next = number.wrapping_add(1);
         number

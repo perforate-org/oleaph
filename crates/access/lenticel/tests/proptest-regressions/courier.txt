@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1f7be739781033d461dbf9a40251276596126d36c16e8b7f93ac77efd3090d9a # shrinks to steps = [Ask, Ask, Ask, Round { app: 0, home: 0 }, AppLosesPower]
+cc f819cd584dbc867e4e03ab2a6046f440e57f5fde9f8859a6fbedfce81fda2851 # shrinks to steps = [Ask, Ask, Round { app: 0, home: 0 }, Do, Ask, Ask, Round { app: 0, home: 0 }, AppLosesPower]
+cc 89c8c2c8755f5378a5bb8a1ed97bd8291776ea303fe39992f445630323044d9d # shrinks to steps = [Ask, Round { app: 0, home: 0 }, Do, Round { app: 0, home: 0 }, MailboxLosesPower]
+cc b70d3f1d78b520c927dd5715accd6727e7fab388043b369bcdc97a181f94dfaf # shrinks to steps = [Ask, Round { app: 0, home: 1 }, AppLosesPower, Round { app: 0, home: 0 }, MailboxLosesPower]
+cc 91fe06a08f242ddc48e11f4cb90d384bcd4271afc6eaff78329feefccb555229 # shrinks to steps = [Ask, Round { app: 0, home: 0 }, MailboxLosesPower]

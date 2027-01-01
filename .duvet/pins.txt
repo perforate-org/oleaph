@@ -257,6 +257,7 @@ aa8d9de98121903f crates/checks/sim/tests/sim/answering/fast.rs a_write_on_the_fa
 944e0f612ea93269 crates/checks/sim/tests/sim/answering/standstill.rs a_shard_goes_on_when_a_follower_goes
 3d3cd46d2276f97d crates/checks/sim/tests/sim/answering/standstill.rs a_shard_whose_leader_goes_answers_again_once_a_follower_would_wait_no_longer
 46587fb27c0a4197 crates/checks/sim/tests/sim/byzantine.rs a_lying_member_cannot_break_serializability
+38984cbb7bf5f757 crates/checks/sim/tests/sim/direct.rs a_power_loss_of_every_node_leaves_no_message_heard_but_not_taken
 512dcb34dae4f051 crates/checks/sim/tests/sim/direct.rs an_mset_over_two_shards_sets_all_or_none
 4788b453a74bbbce crates/checks/sim/tests/sim/direct.rs concurrent_increments_apply_once_each
 55155385537f408c crates/checks/sim/tests/sim/isolation.rs committed_transactions_are_serializable
@@ -276,6 +277,7 @@ ca4b4f53ca6c299d crates/checks/sim/tests/sim/simulation.rs every_acknowledged_wr
 0b2bcae32d3a2d79 crates/checks/sim/tests/sim/simulation.rs logs_synced_every_so_often_lose_only_what_a_power_loss_caught
 d06a2efa0f5cd335 crates/checks/sim/tests/sim/simulation.rs random_faults_never_lose_an_acknowledged_write
 630e35e1ca338fcd crates/checks/sim/tests/sim/simulation.rs the_same_seed_replays_the_same_run
+c4498f0c41b55c60 crates/checks/sim/tests/sim/transactions.rs a_power_loss_of_every_node_leaves_no_transfer_across_shards_by_half
 f6ca66eb599bca30 crates/crypto/jobs/src/publisher/text.rs a_machine_is_a_line
 7894f0884af00268 crates/crypto/jobs/tests/machines.rs a_machine_has_the_rights_it_was_given
 9023d47d93b2b740 crates/crypto/jobs/tests/machines.rs a_machine_says_what_it_built_and_what_for
@@ -823,6 +825,7 @@ d6c53fa7aeb334ba specs/attest/attest.qnt clientsBelieveOnlyTheTruth
 688927ec57e06c69 specs/audit/audit.qnt honestPass
 ff564c8087a08190 specs/changes/changes.qnt copyIsTrue
 ccb9821f234a7dc3 specs/changes/changes.qnt noneMissed
+95c123fd97ac22fc specs/collect/collect.qnt alike
 20858955994162c1 specs/curp/curp.qnt doneStays
 5cf5b1ee288d1340 specs/curp/replicas.qnt doneStays
 e0897f7fc76d29be specs/early/early.qnt earlyApplies
@@ -853,6 +856,8 @@ b517ce3715074a83 specs/live/once.qnt current
 beda9cb175aefbb0 specs/locks/locks.qnt oneAtATime
 ecb927f5c8051c38 specs/mailbox/mailbox.qnt inOrder
 8914a1c70f07be02 specs/mailbox/mailbox.qnt once
+1c5cfb3d3123299c specs/messages/messages.qnt noneMadeUp
+16a2e2b3bf3401d1 specs/messages/messages.qnt toldTruly
 301a75885afb48f0 specs/numbers/numbers.qnt inTurn
 0490d8fd613e5b76 specs/pages/pages.qnt current
 86eb0b1392344dec specs/pages/pages.qnt ofVersion
