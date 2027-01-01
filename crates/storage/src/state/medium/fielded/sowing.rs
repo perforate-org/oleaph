@@ -138,3 +138,60 @@ impl Sows for Fielded {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Fielded, Sown, Sows as _};
+    use crate::state::Version;
+    use crate::state::medium::fielded::StateLeaves;
+    use crate::state::medium::paged::encode;
+    use crate::state::medium::{Gathers as _, Keys as _, Medium as _, Versions};
+
+    /// The keys `keys`, each with a byte.
+    fn leaves(keys: std::ops::Range<u8>) -> StateLeaves {
+        let content = encode(&Versions::once(Version::new(1), &[7])).unwrap();
+        keys.map(|key| (Fielded::label(&[key]), content.clone()))
+            .collect()
+    }
+
+    /// Every leaf of `keys`.
+    fn all(keys: &Fielded) -> StateLeaves {
+        let ends = [&[][..], &[u8::MAX]].map(Fielded::label);
+        keys.leaves(&ends[0], &ends[1]).unwrap()
+    }
+
+    #[test]
+    fn what_is_sown_takes_the_place_of_every_key() {
+        assert!(Fielded::default().sowing().is_none(), "it has no directory");
+        let dir = tempfile::tempdir().unwrap();
+        let mut keys = Fielded::new(dir.path()).unwrap();
+        for key in [3, 200] {
+            let write = |held: &mut Versions| *held = Versions::once(Version::new(1), &[9]);
+            keys.write(&[key], Version::new(1), write).unwrap();
+        }
+        let sowing = keys.sowing().unwrap();
+        let sow = |parts: &[(u8, u8)]| -> Vec<Sown> {
+            let each = parts.iter().map(|&(from, to)| {
+                let before = from.checked_sub(1).map(|key| Fielded::label(&[key]));
+                let after = (to < 9).then(|| Fielded::label(&[to]));
+                let between = (before.as_deref(), after.as_deref());
+                sowing.write(between, leaves(from..to)).unwrap()
+            });
+            each.collect()
+        };
+        let was = all(&keys);
+        for parts in [&[][..], &[(0, 4)], &[(4, 9)], &[(4, 9), (0, 4)]] {
+            assert!(keys.sow(sow(parts)).is_err(), "{parts:?}");
+            assert_eq!(all(&keys), was, "it is as it was");
+        }
+        let plots = keys.sow(sow(&[(0, 4), (4, 5), (5, 9)])).unwrap();
+        assert_eq!(all(&keys), leaves(0..9));
+        assert!(plots.len() >= 3, "each has its own");
+        assert_eq!((keys.count(), keys.waiting()), (9, 0));
+        let none = sowing.write((None, None), StateLeaves::new());
+        assert!(none.is_err(), "no key says where that lies");
+        let mut turned = leaves(0..2);
+        turned.reverse();
+        assert!(sowing.write((None, None), turned).is_err(), "out of order");
+    }
+}
