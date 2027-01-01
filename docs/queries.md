@@ -367,9 +367,9 @@ MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR $asks, TEXT INDEX words FOR $a
   `WEIGHT` after either says another number: `TEXT INDEX words FOR $asks WEIGHT 0.2`.
 - `FUSE BY RANK`, after the text index, goes by the places in the two rankings in place of the
   scores. Try it where the scores of a vector of your own say little.
-- `RERANK` compares the question word by word with the text of each of the best 50, and mixes half of
-  that with the score before. `WEIGHT`, from 0 to 1, says another share. The property needs a vector
-  index without `dimensions`, and the [model](search.md) a late-interaction head.
+- `RERANK` compares the question word by word with the text of each of the best 50, and mixes half
+  of that with the score before. `WEIGHT`, from 0 to 1, says another share. The property needs a
+  vector index without `dimensions`, and the [model](search.md) a late-interaction head.
 - `SCORE` then tells how good each is among those found, from 0 to 1 unless the weights or `FUSE BY
   RANK` say otherwise. It does not compare with that of another search. There is no `DISTANCE`.
 - For a condition to be judged by the indexes themselves, both keep what it compares.
@@ -417,9 +417,9 @@ SELECT id FROM photo WHERE id <> 7
 - `vector_l2_ops`, which goes without saying, is for `<->`, `vector_cosine_ops` for `<=>` and
   `vector_ip_ops` for `<#>`. An index is read where a query sorts by that operator, the nearest
   first, and wants 1,024 rows at most. Other queries work each distance out.
-- `hnsw` and `ivfflat` make the same index, the one that [`SEARCH`](#what-is-nearest-to-something) reads too.
-  It takes their options, such as `m` and `lists`, and `hnsw.ef_search` and `ivfflat.probes`, which
-  change nothing.
+- `hnsw` and `ivfflat` make the same index, the one that
+  [`SEARCH`](#what-is-nearest-to-something) reads too. It takes their options, such as `m` and
+  `lists`, and `hnsw.ef_search` and `ivfflat.probes`, which change nothing.
 - Conditions on columns of `INCLUDE` are judged by the index, before it picks the nearest. Those on
   others are judged afterwards, and the index is asked for more until there are as many rows as the
   query wants. So a query never has fewer rows for its index.
