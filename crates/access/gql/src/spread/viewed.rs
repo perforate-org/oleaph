@@ -889,6 +889,31 @@ impl<'v, G: Graph> Viewed<'v, G> {
         Some(each.collect())
     }
 
+    /// Of those that `scoring` counts, the ones whose texts are seen, as `telling` says
+    /// them; `counted` are those that were asked for before.
+    async fn counting_of(
+        &self,
+        scoring: &Scoring,
+        counted: &mut BTreeMap<(Texts, Vec<PropertyId>), Population>,
+        telling: Telling,
+    ) -> Result<Population, G::Error> {
+        let Some(each) = self.texts_of(scoring) else {
+            return Ok(Population::only([]));
+        };
+        let mut shown = scoring.counted.clone();
+        for of in each {
+            let those = match counted.entry(of) {
+                Entry::Occupied(there) => there.into_mut(),
+                Entry::Vacant(new) => {
+                    let those = self.counted(new.key(), telling).await?;
+                    new.insert(those)
+                }
+            };
+            shown = those.and(&shown);
+        }
+        Ok(shown)
+    }
+
     /// `scorings`, where there are no texts but those that are seen of those that
     /// there were, as `telling` says them.
     async fn counting(
@@ -896,31 +921,15 @@ impl<'v, G: Graph> Viewed<'v, G> {
         scorings: &[Scoring],
         telling: Telling,
     ) -> Result<Vec<Scoring>, G::Error> {
-        let mut counted: BTreeMap<_, Population> = BTreeMap::new();
+        let mut before = BTreeMap::new();
         let mut counting = Vec::with_capacity(scorings.len());
         for scoring in scorings {
-            let mut shown = scoring.counted.clone();
-            let Some(each) = self.texts_of(scoring) else {
-                shown = Population::only([]);
-                counting.push((scoring, shown));
-                continue;
-            };
-            for of in each {
-                shown = match counted.entry(of) {
-                    Entry::Occupied(counted) => counted.get().and(&shown),
-                    Entry::Vacant(new) => {
-                        let counted = self.counted(new.key(), telling).await?;
-                        new.insert(counted).and(&shown)
-                    }
-                };
-            }
-            counting.push((scoring, shown));
+            counting.push(Scoring {
+                counted: self.counting_of(scoring, &mut before, telling).await?,
+                ..scoring.clone()
+            });
         }
-        let counting = counting.into_iter().map(|(scoring, counted)| Scoring {
-            counted,
-            ..scoring.clone()
-        });
-        Ok(counting.collect())
+        Ok(counting)
     }
 
     /// Whether the texts of every vertex that is told of are seen, where the indexes
@@ -930,24 +939,25 @@ impl<'v, G: Graph> Viewed<'v, G> {
         told: impl Iterator<Item = (&Scoring, &Scored)>,
     ) -> Result<bool, G::Error> {
         let by_index = told.filter_map(|(asked, scored)| {
-            let (Some(_), Scored::Told(told)) = (asked.counted.criterion(), scored) else {
+            let (Some(_), Scored::Told(each)) = (asked.counted.criterion(), scored) else {
                 return None;
             };
-            let vertices = told.iter().flatten().map(|(vertex, _)| *vertex);
-            Some((self.texts_of(asked)?, vertices.collect::<BTreeSet<_>>()))
+            let those = each.iter().flatten().map(|(vertex, _)| *vertex);
+            Some((self.texts_of(asked)?, those.collect::<BTreeSet<_>>()))
         });
         let by_index: Vec<_> = by_index.collect();
-        let vertices = by_index.iter().flat_map(|(_, vertices)| vertices);
-        self.look(vertices.copied().collect()).await?;
-        let shows = |node: &Node, (label, text): Texts| {
-            node.labels().contains(&label) && self.visible.node_shows(node, text)
+        let all = by_index.iter().flat_map(|(_, those)| those);
+        self.look(all.copied().collect()).await?;
+        let shows = |node: &Node, each: &[(Texts, Vec<PropertyId>)]| {
+            let mut each = each.iter();
+            each.all(|((label, text), _)| {
+                node.labels().contains(label) && self.visible.node_shows(node, *text)
+            })
         };
         Ok(self.met(|met| {
-            by_index.iter().all(|(each, vertices)| {
-                vertices.iter().all(|vertex| {
-                    let node = met.node(*vertex);
-                    node.is_some_and(|node| each.iter().all(|(of, _)| shows(node, *of)))
-                })
+            by_index.iter().all(|(each, those)| {
+                let mut nodes = those.iter().map(|vertex| met.node(*vertex));
+                nodes.all(|node| node.is_some_and(|node| shows(node, each)))
             })
         }))
     }

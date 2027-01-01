@@ -219,12 +219,11 @@ impl Held {
         &self,
         keys: &BTreeSet<&'k [u8]>,
         among: Option<&Among>,
-    ) -> Result<Vec<(&'k [u8], Range<u32>)>, IndexError> {
+    ) -> Result<impl Iterator<Item = (&'k [u8], Range<u32>)>, IndexError> {
         let documents = self.part.documents_at(keys)?.into_iter();
-        let is_one = |docid| among.is_none_or(|among| among.has(docid));
-        let live = documents.filter(|(_, docid)| self.is_live(*docid) && is_one(*docid));
-        let live = live.map(|(key, docid)| (key, self.passages_of(docid)));
-        Ok(live.collect())
+        let is_one = move |docid| among.is_none_or(|among| among.has(docid));
+        let live = documents.filter(move |(_, docid)| self.is_live(*docid) && is_one(*docid));
+        Ok(live.map(|(key, docid)| (key, self.passages_of(docid))))
     }
 
     /// The live documents at `keys`, or those `among` them.

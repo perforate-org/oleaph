@@ -64,10 +64,9 @@ impl Weights {
     /// tells its meaning yet, which says nothing against it, its words count for
     /// both.
     fn mixed(self, words: f64, meaning: Option<f64>) -> f64 {
-        match meaning {
-            Some(meaning) => self.words.mul_add(words, self.meaning * meaning),
-            None => (self.words + self.meaning) * words,
-        }
+        meaning.map_or((self.words + self.meaning) * words, |meaning| {
+            self.words.mul_add(words, self.meaning * meaning)
+        })
     }
 }
 
@@ -160,8 +159,9 @@ pub fn alone<P: Clone>(words: &[Scored<P>]) -> Vec<Scored<P>> {
         .collect()
 }
 
-/// `window` (best first) ranked again by
-/// `(1 − share)·minmax(score) + share·minmax(again)`, where `again` holds the other
+/// `window` (best first) ranked again by another score of each.
+///
+/// It is `(1 − share)·minmax(score) + share·minmax(again)`, where `again` holds the other
 /// score of each, in the order of `window`. One without it, as nothing tells it
 /// yet, is scored by `minmax(score)` alone. Ties keep their order.
 #[must_use]
@@ -171,13 +171,14 @@ pub fn reranked<P>(window: Vec<Scored<P>>, again: &[Option<f64>], share: Share) 
         Scale::over(scores(&window)),
         Scale::over(again.iter().flatten().copied()),
     );
-    let again = again.iter().copied().chain(std::iter::repeat(None));
-    let window = window.into_iter().zip(again);
+    let others = again.iter().copied().chain(std::iter::repeat(None));
     let mut mixed: Vec<Scored<P>> = window
-        .map(|((found, score), again)| {
+        .into_iter()
+        .zip(others)
+        .map(|((found, score), other)| {
             let score = first.scale(score);
-            let mixed = again.map_or(score, |again| {
-                share.mul_add(second.scale(again), (1.0 - share) * score)
+            let mixed = other.map_or(score, |other| {
+                share.mul_add(second.scale(other), (1.0 - share) * score)
             });
             (found, mixed)
         })
@@ -264,8 +265,10 @@ mod tests {
         is(&fused(&words, &near, Fusion::default(), 10), &wanted);
         is(&fused(&words, &near, Fusion::default(), 1), &wanted[..1]);
         let words_only = Fusion::Scores(Weights::new(2.0, 0.0).unwrap());
-        let wanted = [("a", 2.0), ("b", 1.0), ("c", 0.0)];
-        is(&fused(&words, &near, words_only, 10), &wanted);
+        is(
+            &fused(&words, &near, words_only, 10),
+            &[("a", 2.0), ("b", 1.0), ("c", 0.0)],
+        );
     }
 
     #[test]
@@ -287,8 +290,8 @@ mod tests {
             ("d", 1.0 / 62.0 + 1.0 / 63.0),
         ];
         is(&fused(&words, &near, places, 10), &wanted);
-        let places = Fusion::Places(Weights::new(1.0, 3.0).unwrap());
-        let ranked = fused(&words, &near, places, 1);
+        let mostly_near = Fusion::Places(Weights::new(1.0, 3.0).unwrap());
+        let ranked = fused(&words, &near, mostly_near, 1);
         is(&ranked, &[("b", 1.0 / 62.0 + 3.0 / 61.0)]);
     }
 
@@ -308,11 +311,12 @@ mod tests {
         let wanted = [("b", 0.95), ("new", 0.6), ("a", 0.5), ("c", 0.0)];
         is(&reranked(window.clone(), &again, Share::OF_LATE), &wanted);
         let all = Share::new(1.0).unwrap();
-        let wanted = [("b", 1.0), ("new", 0.6), ("a", 0.0), ("c", 0.0)];
-        is(&reranked(window, &again, all), &wanted);
-        let window = vec![("a", 3.0), ("b", 2.0)];
         is(
-            &reranked(window, &[], Share::OF_LATE),
+            &reranked(window, &again, all),
+            &[("b", 1.0), ("new", 0.6), ("a", 0.0), ("c", 0.0)],
+        );
+        is(
+            &reranked(vec![("a", 3.0), ("b", 2.0)], &[], Share::OF_LATE),
             &[("a", 1.0), ("b", 0.0)],
         );
     }

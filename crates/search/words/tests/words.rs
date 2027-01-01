@@ -624,12 +624,13 @@ fn several(looks: &[(u32, Topic)], among: Among, counted: Population) -> Scoring
     }
 }
 
-/// The vertices that each look found.
-fn by_look(told: Told) -> Vec<Vec<GlobalVertexId>> {
-    let Told::Fits(fits) = told else {
-        panic!("it is read: {told:?}");
+/// The vertices that each look found: of no look if they could not tell.
+fn by_look(told: &Told) -> Vec<Vec<GlobalVertexId>> {
+    let each = match told {
+        Told::Fits(fits) => fits.each(),
+        Told::Elsewhere(_) | Told::Unread | Told::Unsettled { .. } => &[],
     };
-    let each = fits.each().iter();
+    let each = each.iter();
     each.map(|found| found.iter().map(|fit| fit.vertex()).collect())
         .collect()
 }
@@ -667,7 +668,7 @@ async fn what_one_look_finds_is_told_of_by_all() {
     ];
     let (tea, coffee, water) = (vertex(TEA), vertex(COFFEE), vertex(water));
     let found = |among, counted| {
-        by_look(told_now(&words, &replica, &several(&looks, among, counted)).unwrap())
+        by_look(&told_now(&words, &replica, &several(&looks, among, counted)).unwrap())
     };
     assert_eq!(
         found(Among::Best(1), Population::all()),
@@ -688,8 +689,12 @@ async fn what_one_look_finds_is_told_of_by_all() {
     );
     let unknown = [(SAID, looks[0].1.clone()), (77, Topic::Words("b".into()))];
     let asked = several(&unknown, Among::Best(1), Population::all());
-    let found = by_look(told_now(&words, &replica, &asked).unwrap());
-    assert_eq!(found, [vec![tea], vec![]], "nothing is in the other");
+    let told = told_now(&words, &replica, &asked).unwrap();
+    assert_eq!(
+        by_look(&told),
+        [vec![tea], vec![]],
+        "nothing is in the other"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -716,13 +721,12 @@ async fn texts_are_told_by_how_they_answer_where_the_model_says_it() {
     };
     let words = embedded("tiny.glevemb1");
     for (node, text) in texts {
-        let found = told_now(&words, &replica, &asked(text, Population::all())).unwrap();
-        let found = by_look(found);
+        let found = by_look(&told_now(&words, &replica, &asked(text, Population::all())).unwrap());
         assert_eq!((found[0].len(), found[0][0]), (2, vertex(node)), "{text}");
     }
     let only = asked("the ship", Population::only([coffee]));
     let found = told_now(&words, &replica, &only).unwrap();
-    assert_eq!(by_look(found), [[coffee]], "no other is counted");
+    assert_eq!(by_look(&found), [[coffee]], "no other is counted");
 
     let plain = embedded("plain.glevemb1");
     let why = told_now(&plain, &replica, &asked("the ship", Population::all())).unwrap_err();
@@ -839,8 +843,10 @@ async fn what_a_node_cannot_tell_of_it_says() {
     assert_eq!(forgotten, Told::Unsettled { why, held: None });
     let ahead = Deadline::from_nanos(u64::MAX);
     let open = told_then(&words, &replica, &tea, ahead).unwrap();
-    let why = Unsettled::Open {
-        closed: clock(&replica),
+    let closed = clock(&replica);
+    let is_open = Told::Unsettled {
+        why: Unsettled::Open { closed },
+        held: None,
     };
-    assert_eq!(open, Told::Unsettled { why, held: None });
+    assert_eq!(open, is_open);
 }

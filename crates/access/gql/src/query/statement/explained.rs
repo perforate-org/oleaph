@@ -549,15 +549,15 @@ impl Telltale<'_> {
         let mut beside = Vec::new();
         let mut score = near;
         if let Some(wanted) = &nearest.words {
-            let (called, property) = self.read(wanted.index);
+            let (text_index, text) = self.read(wanted.index);
             let words = self.0.expr(&wanted.words);
-            let words = format!("text_score({vertex}.{property}, {words})");
+            let words = format!("text_score({vertex}.{text}, {words})");
             let by = match wanted.by {
                 Counts::Scores => "SCORE",
                 Counts::Places => "RANK",
             };
             score = format!("fused({score}, {words})");
-            beside.extend(called.map(|called| ("Text Index", called)));
+            beside.extend(text_index.map(|index| ("Text Index", index)));
             beside.push(("Fused By", by.to_owned()));
             let (of_words, of_near) = &wanted.weights;
             let weights = [("Vector Weight", of_near), ("Text Weight", of_words)];
@@ -568,10 +568,10 @@ impl Telltale<'_> {
             beside.extend(weights);
         }
         if let Some(again) = &nearest.again {
-            let (called, property) = self.read(again.index);
-            let to = self.0.expr(&again.to);
-            score = format!("reranked({score}, {vertex}.{property}, {to})");
-            beside.extend(called.map(|called| ("Rerank Index", called)));
+            let (late_index, text) = self.read(again.index);
+            let asked = self.0.expr(&again.to);
+            score = format!("reranked({score}, {vertex}.{text}, {asked})");
+            beside.extend(late_index.map(|index| ("Rerank Index", index)));
             let share = again.share.as_ref();
             beside.extend(share.map(|share| ("Rerank Weight", self.0.expr(share))));
         }

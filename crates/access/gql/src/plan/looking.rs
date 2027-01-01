@@ -241,14 +241,14 @@ impl Wanted {
     pub(super) fn exprs(&mut self) -> impl Iterator<Item = &mut Expr> {
         let (words, near) = &mut self.weights;
         let weights = words.iter_mut().chain(near);
-        [&mut self.words].into_iter().chain(weights)
+        std::iter::once(&mut self.words).chain(weights)
     }
 }
 
 impl Again {
     /// The expressions that it is made of.
     pub(super) fn exprs(&mut self) -> impl Iterator<Item = &mut Expr> {
-        [&mut self.to].into_iter().chain(&mut self.share)
+        std::iter::once(&mut self.to).chain(&mut self.share)
     }
 }
 

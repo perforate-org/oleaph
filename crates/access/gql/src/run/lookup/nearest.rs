@@ -4,19 +4,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use leaph_gql::Value;
-use oleaph_data::PropertyId;
 use oleaph_graph::GlobalVertexId;
 
 use self::question::Question;
 use super::{scored, vertices};
-use crate::catalog::index::scoring::{Among, Population, Scoring, shortlist};
+use crate::catalog::index::scoring::{Among, Population, Scoring, Told as Ranking, shortlist};
 use crate::catalog::permit::criterion::Criterion;
 use crate::plan::access::compared_alone;
-use crate::plan::looking::{Alike, Asked, Candidates, Labeled, Nearest, Nearness};
+use crate::plan::looking::{Candidates, Labeled, Nearest, Nearness};
 use crate::row::Row;
 use crate::row::element::Element;
 use crate::run::Broken;
-use crate::run::eval::Sight;
 use crate::run::eval::known::Known;
 use crate::run::facts::changed::is_new;
 use crate::run::fault::Fault;
@@ -50,64 +48,17 @@ struct Open<'q> {
 /// The vertices that a question comes to, each with how near it is.
 type Found = BTreeMap<GlobalVertexId, f64>;
 
-/// The values that `alike` stands for, for `row`, but for NULL, which nothing is
-/// equal to.
-fn values(sight: &Sight<'_>, alike: &Alike, row: &Row) -> Result<Vec<Value>, Fault> {
-    let mut all = match alike {
-        Alike::This(one) => vec![sight.eval(one, row)?],
-        Alike::Any(each) => {
-            let each = each.iter().map(|one| sight.eval(one, row));
-            each.collect::<Result<_, _>>()?
-        }
-        Alike::In(list) => {
-            let list = sight.eval(list, row)?;
-            if let Value::List(each) = list {
-                each
-            } else if matches!(list, Value::Null) {
-                Vec::new()
-            } else {
-                return Err(Fault::NotAList);
-            }
-        }
-    };
-    all.retain(|value| !matches!(value, Value::Null));
-    Ok(all)
-}
-
-/// What is so of the vertices that go with `asked` for `row`, if an index says it
-/// that has the properties `beside`.
-fn criterion(
-    sight: &Sight<'_>,
-    (asked, beside): (&[Asked], &[PropertyId]),
-    row: &Row,
-) -> Result<Option<Criterion>, Fault> {
-    let mut all = Vec::with_capacity(asked.len());
-    for (property, op, alike) in asked {
-        let values = values(sight, alike, row)?;
-        let one = if values.is_empty() {
-            Some(Criterion::Any(Vec::new()))
-        } else {
-            Criterion::asked((*property, (*op).into()), &values, beside)
-        };
-        let Some(one) = one else {
-            return Ok(None);
-        };
-        all.push(one);
-    }
-    Ok(Some(Criterion::All(all)))
-}
-
 /// `row` with `vertex`, as `nearest` has it.
 fn with(nearest: &Nearest, row: &Row, vertex: GlobalVertexId) -> Row {
     row.with([(nearest.vertex, Element::Node(vertex))])
 }
 
 /// Those of `vertices` that there are, have the label of `labeled` and of which its
-/// conditions are true, for `row`.
+/// conditions are true, for `question`.
 async fn holding<G: Graph>(
     known: &mut Known<'_, G>,
     (nearest, labeled): (&Nearest, &Labeled),
-    row: &Row,
+    question: &Question,
     vertices: impl Iterator<Item = GlobalVertexId>,
 ) -> Result<Vec<GlobalVertexId>, Broken<G::Error>> {
     let vertices: Vec<_> = vertices.collect();
@@ -125,7 +76,7 @@ async fn holding<G: Graph>(
         .filter_map(|(vertex, is_there)| is_there.then_some(vertex))
         .collect();
     let mut rows = known.facts().gather();
-    rows.add(vertices.iter().map(|vertex| with(nearest, row, *vertex)))?;
+    rows.add(question.rows(nearest, &vertices))?;
     let are_so = known.each_is(&labeled.whose, &rows.done()).await?;
     let vertices = vertices.into_iter().zip(are_so);
     Ok(vertices
@@ -146,7 +97,7 @@ async fn labeled<G: Graph>(
             let Some((of, asked)) = question.as_ref().zip(asked.as_ref()) else {
                 return Ok(None);
             };
-            criterion(sight, (asked, &labeled.beside), &of.row)
+            of.criterion(sight, (asked, &labeled.beside))
         });
         criteria.collect::<Result<Vec<_>, _>>()
     });
@@ -166,7 +117,7 @@ async fn labeled<G: Graph>(
                     None => all.insert(vertices(known, Some(labeled.label)).await?),
                 };
                 let of = (nearest, labeled);
-                let those = holding(known, of, &question.row, all.iter().copied());
+                let those = holding(known, of, question, all.iter().copied());
                 Told::These(Population::only(those.await?))
             }
         });
@@ -195,6 +146,33 @@ fn of_rows(
         .collect()
 }
 
+/// What each look of `open` `told` of, without the vertices of which the conditions are
+/// not true; `None` where too few are left and more are to be asked for.
+async fn held<G: Graph>(
+    known: &mut Known<'_, G>,
+    nearest: &Nearest,
+    open: &Open<'_>,
+    mut told: Vec<Ranking>,
+) -> Result<Option<Vec<Ranking>>, Broken<G::Error>> {
+    let (Told::Whose(_), Candidates::Labeled(labeled)) = (&open.told, &nearest.among) else {
+        return Ok(Some(told));
+    };
+    let vertices = told.iter().flatten().map(|(vertex, _)| *vertex);
+    let vertices: BTreeSet<_> = vertices.collect();
+    let of = (nearest, labeled);
+    let those = holding(known, of, open.question, vertices.into_iter()).await?;
+    let those: BTreeSet<_> = those.into_iter().collect();
+    let wanted = (&those, open.question.window());
+    let mut each = told.iter();
+    if open.most < u32::MAX && !each.all(|best| is_enough(best, open.most, wanted)) {
+        return Ok(None);
+    }
+    for best in &mut told {
+        best.retain(|(vertex, _)| those.contains(vertex));
+    }
+    Ok(Some(told))
+}
+
 /// The vertices that each of `questions` comes to, of those that the index is
 /// `told` to choose from.
 async fn found<G: Graph>(
@@ -217,7 +195,7 @@ async fn found<G: Graph>(
     let mut open: Vec<_> = open.collect();
     while !open.is_empty() {
         let scorings = open.iter().map(|open| Scoring {
-            looks: open.question.looks.clone(),
+            looks: open.question.looks().to_vec(),
             among: Among::Best(open.most),
             counted: match &open.told {
                 Told::These(those) | Told::Whose(those) => those.clone(),
@@ -226,28 +204,14 @@ async fn found<G: Graph>(
         let scorings: Vec<_> = scorings.collect();
         let answers = scored::told(known, &scorings).await?;
         let mut again = Vec::new();
-        for (one, mut told) in open.into_iter().zip(answers) {
-            if let (Told::Whose(_), Candidates::Labeled(labeled)) = (&one.told, &nearest.among) {
-                let of = (nearest, labeled);
-                let vertices: BTreeSet<_> =
-                    told.iter().flatten().map(|(vertex, _)| *vertex).collect();
-                let those = holding(known, of, &one.question.row, vertices.into_iter()).await?;
-                let those: BTreeSet<_> = those.into_iter().collect();
-                let window = one.question.window();
-                let is_enough = told
-                    .iter()
-                    .all(|best| is_enough(best, one.most, (&those, window)));
-                if !is_enough && one.most < u32::MAX {
-                    again.push(Open {
-                        most: one.most.saturating_mul(MORE),
-                        ..one
-                    });
-                    continue;
-                }
-                for best in &mut told {
-                    best.retain(|(vertex, _)| those.contains(vertex));
-                }
-            }
+        for (one, answer) in open.into_iter().zip(answers) {
+            let Some(mut told) = held(known, nearest, &one, answer).await? else {
+                again.push(Open {
+                    most: one.most.saturating_mul(MORE),
+                    ..one
+                });
+                continue;
+            };
             shortlist(&mut told, one.question.window());
             if let Some(found) = found.get_mut(one.at) {
                 *found = one.question.ranked(told);
@@ -256,12 +220,11 @@ async fn found<G: Graph>(
         open = again;
     }
     look_again(known, questions, &mut found).await?;
-    let questions = questions.iter().zip(found);
-    let found = questions.map(|(question, mut found)| {
-        found.truncate(question.as_ref().map_or(0, |question| question.most));
-        found.into_iter().collect()
+    let each = questions.iter().zip(found).map(|(question, best)| {
+        let most = question.as_ref().map_or(0, Question::most);
+        best.into_iter().take(most).collect()
     });
-    Ok(found.collect())
+    Ok(each.collect())
 }
 
 /// Whether `best`, of which no more than `most` were asked for, tells of as many of
@@ -288,24 +251,24 @@ async fn look_again<G: Graph>(
     found: &mut [Vec<(GlobalVertexId, f64)>],
 ) -> Result<(), Broken<G::Error>> {
     let some = questions.iter().flatten();
-    if !some.clone().any(|question| question.again.is_some()) {
+    if !some.clone().any(|question| question.again().is_some()) {
         return Ok(());
     }
     let mut ranked: Vec<_> = questions
         .iter()
         .zip(found)
-        .filter_map(|(question, found)| {
-            let again = question.as_ref()?.again.as_ref()?;
-            (!found.is_empty()).then_some((again, found))
+        .filter_map(|(question, best)| {
+            let again = question.as_ref()?.again()?;
+            (!best.is_empty()).then_some((again, best))
         })
         .collect();
-    let looks = ranked.iter().map(|(again, found)| {
-        let these = found.iter().map(|(vertex, _)| *vertex);
-        (again.look.clone(), Among::These(these.collect()))
+    let looks = ranked.iter().map(|(again, best)| {
+        let these = best.iter().map(|(vertex, _)| *vertex);
+        (again.look().clone(), Among::These(these.collect()))
     });
-    let told = scored::each_told(known, looks).await?;
-    for ((again, found), told) in ranked.iter_mut().zip(told) {
-        again.rank(found, told);
+    let answers = scored::each_told(known, looks).await?;
+    for ((again, best), answer) in ranked.iter_mut().zip(answers) {
+        again.rank(best, answer);
     }
     Ok(())
 }

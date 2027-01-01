@@ -218,10 +218,10 @@ impl Kept {
     fn told(&self, scoring: &Scoring, seen: &[Option<Seen>]) -> Result<Vec<Vec<Fit>>, Unscored> {
         let looks = || scoring.looks.iter().zip(seen);
         let tell = |among: &Among| {
-            let told = looks().map(|(look, seen)| {
-                let told = seen.as_ref();
-                let told = told.map(|seen| self.fits((look, among, &scoring.counted), seen));
-                Ok(told.transpose()?.unwrap_or_default())
+            let told = looks().map(|(look, index)| {
+                let of = (look, among, &scoring.counted);
+                let index = index.as_ref();
+                index.map_or_else(|| Ok(Vec::new()), |index| self.fits(of, index))
             });
             told.collect::<Result<Vec<_>, Unscored>>()
         };
@@ -299,9 +299,9 @@ impl Kept {
         let counting = counting(only.as_ref(), is_so.as_ref());
         let near = |vector: &[f32]| {
             let both = only.as_ref().zip(these.as_ref());
-            let both = both.map(|(only, these)| only.intersection(these).copied().collect());
-            let only = both.as_ref().or(these.as_ref()).or(only.as_ref());
-            then.near(vector, most, self::counting(only, is_so.as_ref()))
+            let both = both.map(|(one, other)| one.intersection(other).copied().collect());
+            let some = both.as_ref().or(these.as_ref()).or(only.as_ref());
+            then.near(vector, most, self::counting(some, is_so.as_ref()))
         };
         let embedded = |text| {
             if self.is_embedded(id) {
@@ -312,10 +312,9 @@ impl Kept {
         };
         let fits = match &look.topic {
             Topic::Words(words) => {
-                let among = these
-                    .as_ref()
-                    .map_or(oleaph_index::Among::Best(most), oleaph_index::Among::These);
-                then.fits(words, among, counting)
+                let best = oleaph_index::Among::Best(most);
+                let whom = these.as_ref().map_or(best, oleaph_index::Among::These);
+                then.fits(words, whom, counting)
             }
             Topic::Meaning(text) => near(embedded(text)?.embedding()),
             Topic::Vector(vector) => near(&vector.numbers()),

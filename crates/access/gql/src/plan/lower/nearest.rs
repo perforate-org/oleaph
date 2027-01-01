@@ -47,10 +47,10 @@ fn nearness(
 /// something; what it is called, if not.
 fn index_called(
     terms: &Terms<'_>,
-    called: &[Str],
+    parts: &[Str],
     is: fn(Reading) -> bool,
 ) -> Result<Nearing, String> {
-    let name = called.join(".");
+    let name = parts.join(".");
     let called = Name::new(&name).ok();
     let index = called.and_then(|called| {
         let (id, index) = terms.catalog().index_named(&called)?;
@@ -98,11 +98,12 @@ fn again(
     (terms, scope): (&mut Terms<'_>, &mut Scope),
 ) -> Result<Again, Refused> {
     let property = terms.known_property(&rerank.property);
-    let found = property.and_then(|property| terms.catalog().meant(index.label, property));
+    let found =
+        property.and_then(|property| terms.catalog().indexes().meant(index.label, property));
     let found = found.ok_or_else(|| {
-        let property = &rerank.property;
         Refused::unsupported(format!(
-            "RERANK ON {property}, which has no vector index of texts that is ready,"
+            "RERANK ON {}, which has no vector index of texts that is ready,",
+            rerank.property
         ))
     })?;
     let share = rerank.weight.as_ref();

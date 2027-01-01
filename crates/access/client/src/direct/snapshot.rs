@@ -711,14 +711,13 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         let mut told = vec![Vec::new(); scoring.looks.len()];
         let mut models = BTreeSet::new();
         for fits in join_all(asked).await {
-            match fits? {
-                Ok(fits) => {
-                    models.extend(fits.model());
-                    for (told, found) in told.iter_mut().zip(fits.each()) {
-                        told.extend(found.iter().map(|fit| (fit.vertex(), fit.score())));
-                    }
-                }
+            let fits = match fits? {
+                Ok(fits) => fits,
                 Err(untold) => return Ok(Err(untold)),
+            };
+            models.extend(fits.model());
+            for (by_look, found) in told.iter_mut().zip(fits.each()) {
+                by_look.extend(found.iter().map(|fit| (fit.vertex(), fit.score())));
             }
         }
         if models.len() > 1 {

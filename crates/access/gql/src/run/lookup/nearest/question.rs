@@ -1,13 +1,15 @@
 //! What is asked for once for some rows, and what makes one ranking of what is told.
 
 use leaph_gql::Value;
-use oleaph_data::Reading;
+use oleaph_data::{PropertyId, Reading};
 use oleaph_fuse::{Fusion, Share, Weights, fused, reranked};
 use oleaph_graph::GlobalVertexId;
 
+use super::with;
 use crate::catalog::index::scoring::{Look, Told, Topic, Vector};
+use crate::catalog::permit::criterion::Criterion;
 use crate::plan::expr::Expr;
-use crate::plan::looking::{Again, Counts, Nearest, Wanted};
+use crate::plan::looking::{Again, Alike, Asked, Counts, Nearest, Wanted};
 use crate::row::Row;
 use crate::run::eval::Sight;
 use crate::run::fault::Fault;
@@ -21,33 +23,59 @@ const WINDOW: u32 = 50;
 pub(super) struct Question {
     /// The first of these, which has in every place that this reads what they all
     /// have.
-    pub row: Row,
+    row: Row,
     /// What is looked for: what the vertices are to be near to, and then the words
     /// that their texts are to have, if some are wanted.
-    pub looks: Vec<Look>,
+    looks: Vec<Look>,
     /// How the two are put together.
     fusion: Fusion,
     /// What the best are looked at again for.
-    pub again: Option<Closer>,
+    again: Option<Closer>,
     /// How many vertices there are to be at most.
-    pub most: usize,
+    most: usize,
 }
 
 /// A closer look at the best.
 #[derive(Debug)]
 pub(super) struct Closer {
-    pub look: Look,
+    look: Look,
     /// How much it counts for.
     share: Share,
 }
 
 /// The text that `value` is, for a look that is for one; `None` where it is NULL.
 fn text(value: &Value, or: Fault) -> Result<Option<&str>, Fault> {
-    match value {
-        Value::Text(text) => Ok(Some(text)),
-        value if matches!(value, Value::Null) => Ok(None),
-        _ => Err(or),
+    if let Value::Text(text) = value {
+        Ok(Some(text))
+    } else if matches!(value, Value::Null) {
+        Ok(None)
+    } else {
+        Err(or)
     }
+}
+
+/// The values that `alike` stands for, for `row`, but for NULL, which nothing is
+/// equal to.
+fn values(sight: &Sight<'_>, alike: &Alike, row: &Row) -> Result<Vec<Value>, Fault> {
+    let mut all = match alike {
+        Alike::This(one) => vec![sight.eval(one, row)?],
+        Alike::Any(each) => {
+            let each = each.iter().map(|one| sight.eval(one, row));
+            each.collect::<Result<_, _>>()?
+        }
+        Alike::In(list) => {
+            let list = sight.eval(list, row)?;
+            if let Value::List(each) = list {
+                each
+            } else if matches!(list, Value::Null) {
+                Vec::new()
+            } else {
+                return Err(Fault::NotAList);
+            }
+        }
+    };
+    all.retain(|value| !matches!(value, Value::Null));
+    Ok(all)
 }
 
 /// What `nearest` looks for where its `value` is that; `None` where it is NULL.
@@ -109,6 +137,11 @@ impl Closer {
         }))
     }
 
+    /// What is looked for.
+    pub(super) const fn look(&self) -> &Look {
+        &self.look
+    }
+
     /// Ranks what was `found` by what the look `told` too.
     pub(super) fn rank(&self, found: &mut Vec<(GlobalVertexId, f64)>, mut told: Told) {
         told.sort_unstable_by_key(|(vertex, _)| *vertex);
@@ -132,16 +165,17 @@ impl Question {
         let topic = topic(nearest, &sight.eval(&nearest.to, row)?)?;
         let index = nearest.index;
         let mut looks = vec![topic.map(|topic| Look { index, topic })];
-        let mut by = Fusion::default();
-        if let Some(wanted) = &nearest.words {
+        let by = if let Some(wanted) = &nearest.words {
             let words = sight.eval(&wanted.words, row)?;
             let words = text(&words, Fault::Wordless)?;
             looks.push(words.map(|words| Look {
                 index: wanted.index,
                 topic: Topic::Words(words.into()),
             }));
-            by = fusion(sight, wanted, row)?;
-        }
+            fusion(sight, wanted, row)?
+        } else {
+            Fusion::default()
+        };
         let again = nearest.again.as_ref();
         let again = again
             .map(|again| Closer::of(sight, again, row))
@@ -159,6 +193,55 @@ impl Question {
             again: again.flatten(),
             most,
         }))
+    }
+
+    /// What is so of the vertices that go with `asked`, if an index says it that has the
+    /// properties `beside`.
+    pub(super) fn criterion(
+        &self,
+        sight: &Sight<'_>,
+        (asked, beside): (&[Asked], &[PropertyId]),
+    ) -> Result<Option<Criterion>, Fault> {
+        let mut all = Vec::with_capacity(asked.len());
+        for (property, op, alike) in asked {
+            let values = values(sight, alike, &self.row)?;
+            let one = if values.is_empty() {
+                Some(Criterion::Any(Vec::new()))
+            } else {
+                Criterion::asked((*property, (*op).into()), &values, beside)
+            };
+            let Some(one) = one else {
+                return Ok(None);
+            };
+            all.push(one);
+        }
+        Ok(Some(Criterion::All(all)))
+    }
+
+    /// A row with each of `vertices`, as `nearest` has it, and all that is asked with.
+    pub(super) fn rows(
+        &self,
+        nearest: &Nearest,
+        vertices: &[GlobalVertexId],
+    ) -> impl Iterator<Item = Row> {
+        vertices
+            .iter()
+            .map(|vertex| with(nearest, &self.row, *vertex))
+    }
+
+    /// What is looked for in the indexes.
+    pub(super) fn looks(&self) -> &[Look] {
+        &self.looks
+    }
+
+    /// What the best are looked at again for.
+    pub(super) const fn again(&self) -> Option<&Closer> {
+        self.again.as_ref()
+    }
+
+    /// How many vertices there are to be at most.
+    pub(super) const fn most(&self) -> usize {
+        self.most
     }
 
     /// How many of the best there are to be by each look.
