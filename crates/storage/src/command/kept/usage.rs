@@ -142,6 +142,25 @@ impl Usage {
         }
     }
 
+    /// Counts what was spent in each of `lanes` since it began as this, on
+    /// keys that no other changed.
+    pub(crate) fn unite(&mut self, lanes: impl Iterator<Item = Self>) {
+        let began = self.clone();
+        for lane in lanes {
+            // Together first: what one app freed in a lane, it held before.
+            for (app, now) in &lane.0 {
+                let spent = self.0.entry(app.clone()).or_default();
+                *spent = spent.plus(*now);
+            }
+            for (app, was) in &began.0 {
+                let spent = self.0.entry(app.clone()).or_default();
+                spent.fuel = spent.fuel.saturating_sub(was.fuel);
+                spent.stored = spent.stored.saturating_sub(was.stored);
+            }
+        }
+        self.prune();
+    }
+
     /// What each app spent, in name order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&AppName, Spent)> {
         self.0.iter().map(|(app, spent)| (app, *spent))
@@ -222,6 +241,31 @@ mod tests {
             .map(|(app, spent)| (app.as_str(), spent))
             .collect();
         assert_eq!(spent, [("shop", Spent::new(0, 11))]);
+    }
+
+    /// A key, and the value it held and holds.
+    type Write<'a> = (&'a str, [Option<&'a [u8]>; 2]);
+
+    #[test]
+    fn what_lanes_spent_adds_up() {
+        let (none, one) = (None, Some(b"1".as_slice()));
+        let went_on = |mut usage: Usage, fuel: [u64; 2], (key, [before, after]): Write<'_>| {
+            for (app, own) in ["cart", "shop"].into_iter().zip(fuel) {
+                usage.burned(&app.parse().unwrap(), own);
+            }
+            let _counted = usage.wrote(key.as_bytes(), before, after);
+            usage
+        };
+        let began = went_on(Usage::default(), [3, 0], ("app/cart/a", [none, one]));
+        let lanes = [
+            went_on(began.clone(), [0, 2], ("app/cart/a", [one, none])),
+            began.clone(),
+            went_on(began.clone(), [5, 1], ("app/shop/abc", [none, one])),
+        ];
+        let mut usage = began;
+        usage.unite(lanes.into_iter());
+        let spent: Vec<_> = usage.iter().map(|(_, spent)| spent).collect();
+        assert_eq!(spent, [Spent::new(8, 0), Spent::new(3, 13)]);
     }
 
     #[test]

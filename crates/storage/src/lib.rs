@@ -139,14 +139,14 @@ pub use oleaph_cow::Packed as KeyRow;
 pub use span::{End, Limit, Prefix, Reach, SpaceId, Span, Spans, Window};
 pub use state::InMemory;
 pub use state::{
-    Adopted, AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Depth,
-    Earlier, Entry, Export, Fate, Fielded, FieldedRange, FieldedState, Folded, Folding, Footprint,
-    Forgotten, Freezing, Gathered, Gathering, Gathers, Held, History, Housing, Keeping, KeyLeaf,
-    Keys, KvState, KvStateOn, Laid, Lanes, Layering, Left, Lock, Medium, Memory, MemoryRange, Mend,
-    Mending, Merged, Merging, Moving, Named, Naming, Noted, Notes, Older, Outgrown, Paged,
-    PagedCheckpoint, PagedError, PagedRange, PagedState, Parted, Parting, Past, Record, Refresh,
-    Refreshed, Restrata, Room, Shelf, Shelved, Shelving, Sought, Stage, Standing, StateLeaves,
-    Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile, Trailing, Trials, Tried, Uncut,
-    Unlisted, Unshown, Versions, View, Witness, Written, fits_in_area,
+    Adopted, AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Coming, Cut,
+    Depth, Earlier, Entry, Export, Fate, Fielded, FieldedRange, FieldedState, Folded, Folding,
+    Footprint, Forgotten, Freezing, Gathered, Gathering, Gathers, Held, History, Housing, Keeping,
+    KeyLeaf, Keys, KvState, KvStateOn, Laid, Lanes, Layering, Left, Lock, Medium, Memory,
+    MemoryRange, Mend, Mending, Merged, Merging, Moving, Named, Naming, Noted, Notes, Older,
+    Outgrown, Paged, PagedCheckpoint, PagedError, PagedRange, PagedState, Parted, Parting, Past,
+    Record, Refresh, Refreshed, Restrata, Room, Shelf, Shelved, Shelving, Sought, Stage, Standing,
+    StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile, Trailing, Trials,
+    Tried, Uncut, Unlisted, Unshown, Versions, View, Witness, Written, fits_in_area,
 };
 pub use version::{HistoryLimit, Retention, Unreadable, Unsettled, Version};

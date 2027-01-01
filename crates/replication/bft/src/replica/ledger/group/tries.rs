@@ -26,8 +26,8 @@ use crate::replica::rules::calls::HEIGHT_FUEL;
 /// a call or two run.
 const FEW: usize = 32;
 
-/// The same for calls of a height that is yet to come, if it is worth waking
-/// more than one: nobody waits for those to wake.
+/// The same for calls of a height that is yet to come: nobody waits for those
+/// to wake.
 const FEW_LATER: usize = 4;
 
 /// Who waits for calls to run.
@@ -36,7 +36,8 @@ pub(super) enum Hurry {
     /// The height they are of.
     Now,
     /// Nobody yet: they run in threads beside the one that applies the height
-    /// before theirs.
+    /// before theirs. Those of the height after find what they wrote, so they
+    /// run however few they are.
     Later,
 }
 
@@ -50,7 +51,7 @@ impl Hurry {
                 Some(most.min(others.saturating_add(1)))
             }
             Self::Later => {
-                let hands = beside.checked_div(FEW_LATER).filter(|hands| *hands > 1)?;
+                let hands = beside.checked_div(FEW_LATER)?.max(1);
                 NonZeroUsize::new(hands.min(most.get().saturating_sub(1)))
             }
         }
@@ -107,12 +108,20 @@ impl Tries {
         self.running.is_some()
     }
 
+    /// Whether the one that ingress `id` carries is yet to run.
+    pub(super) fn awaits(&self, id: IngressId) -> bool {
+        self.running.as_ref().is_some_and(|own| own.awaits(id))
+    }
+
     /// Takes out the one that ingress `id` carries, once it ran if it is to.
     pub(in crate::replica::ledger) fn take(&mut self, id: IngressId) -> Option<Tried> {
-        match &self.running {
-            Some(running) => running.take(id),
-            None => self.tried.remove(&id),
-        }
+        let tried = self.tried.remove(&id);
+        tried.or_else(|| self.running.as_ref()?.take(id))
+    }
+
+    /// Puts back `tried`, the one that ingress `id` carries.
+    pub(super) fn put(&mut self, id: IngressId, tried: Tried) {
+        let _none = self.tried.insert(id, tried);
     }
 }
 

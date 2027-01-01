@@ -120,6 +120,39 @@ pub(crate) struct Procedures {
 }
 
 impl Procedures {
+    /// What a lane of the state goes by of them: all that calls of its apps run
+    /// with, and what each app spent before, but nothing that is awaited.
+    pub(crate) fn aside(&self) -> Self {
+        Self {
+            area: self.area.clone(),
+            apps: self.apps.clone(),
+            held: self.held.clone(),
+            revision: self.revision,
+            settings: self.settings.clone(),
+            grants: self.grants.clone(),
+            setups: self.setups.clone(),
+            usage: self.usage.clone(),
+            curbs: self.curbs.clone(),
+            pauses: self.pauses.clone(),
+            readings: self.readings.clone(),
+            journal: self.journal.clone(),
+            shadows: self.shadows.clone(),
+            library: self.library.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// Whether `app` may neither run nor write as much as it likes.
+    pub(crate) fn curbs_app(&self, app: &AppName) -> bool {
+        self.curb(app) != Curb::Free
+    }
+
+    /// Counts what the apps spent in `lanes`, each of which began
+    /// [beside](Self::aside) these.
+    pub(crate) fn unite(&mut self, lanes: impl IntoIterator<Item = Self>) {
+        self.usage.unite(lanes.into_iter().map(|lane| lane.usage));
+    }
+
     /// Gets its apps' bodies from `source` from now on, which has one at
     /// once or not at all.
     pub(crate) fn read_from(&mut self, source: Arc<dyn Modules>) {

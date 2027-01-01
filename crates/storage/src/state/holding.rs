@@ -22,7 +22,7 @@ use oleaph_graph::Touched;
 use oleaph_logs::Entry as LogEntry;
 
 use self::charges::Charges;
-pub use self::lanes::Notes;
+pub use self::lanes::{Coming, Notes};
 use self::rewriting::Turn;
 use self::setup::Mark;
 pub use self::trial::{Left, Trials, Tried};
@@ -853,6 +853,42 @@ impl<M: Medium> KvStateOn<M> {
             Ok(ran) => ran,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
+        self.take_in(version, (call, &kept, ran), graph, noted)
+    }
+
+    /// Makes at `version` the changes of `call`, which `ran` with `kept` on the
+    /// keys as they are, and tells what became of it, as [`KvStateOn::call`] says.
+    fn take_in(
+        &mut self,
+        version: Version,
+        (call, kept, ran): (&Call, &Kept, Ran),
+        graph: &(dyn Graphing + Send),
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error> {
+        let taken = match self.admit_ran(version, (call, kept, ran), graph, noted)? {
+            Ok(taken) => taken,
+            Err(abort) => return Ok(Outcome::Aborted(abort)),
+        };
+        if let Some(writes) = taken.writes {
+            let _committed: Outcome = self.write(version, writes, noted)?;
+        }
+        if let Some(app) = call.app_name() {
+            tell_left(app, (&taken.published, taken.logged.as_ref()), noted);
+        }
+        Ok(taken.outcome)
+    }
+
+    /// Takes in all of `call`, which `ran` with `kept` on the keys as they are,
+    /// but what it writes: that is left to [write](Self::write) at `version`,
+    /// with its outcome. The inner error is why it comes to nothing.
+    pub(super) fn admit_ran(
+        &mut self,
+        version: Version,
+        (call, kept, ran): (&Call, &Kept, Ran),
+        graph: &(dyn Graphing + Send),
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Result<Taken, Abort>, M::Error> {
+        let now = self.clock.now();
         let burned = ran.burned();
         noted(Noted::Burned(burned));
         let mut reads = call.reads();
@@ -863,10 +899,10 @@ impl<M: Medium> KvStateOn<M> {
             .locks
             .bars(&call.home(), (&reads, &writes), graph.touched());
         if let Some(abort) = barred {
-            return Ok(Outcome::Aborted(abort));
+            return Ok(Err(abort));
         }
         if let Some(abort) = stopped {
-            return Ok(Outcome::Aborted(abort));
+            return Ok(Err(abort));
         }
         // What it asks for is awaited where its handler runs.
         let by_app = call.app_name();
@@ -874,7 +910,7 @@ impl<M: Medium> KvStateOn<M> {
             // All of an area is on the shard that has it.
             self.procedures.are_of_area() || stays(app, &asked, graph.keys())
         }) {
-            return Ok(Outcome::Aborted(Abort::Ungraphed));
+            return Ok(Err(Abort::Ungraphed));
         }
         // A call that failed changes nothing.
         let touched = match reply {
@@ -895,7 +931,7 @@ impl<M: Medium> KvStateOn<M> {
             asked,
         ) {
             Ok(left) => left,
-            Err(abort) => return Ok(Outcome::Aborted(abort)),
+            Err(abort) => return Ok(Err(abort)),
         };
         if let Some(app) = by_app {
             self.procedures.burned(app, burned);
@@ -903,22 +939,22 @@ impl<M: Medium> KvStateOn<M> {
         let done = by_app.zip(done);
         let writes = match self.noting(writes, done, (call, &reply), (version, timers))? {
             Ok(written) => written,
-            Err(abort) => return Ok(Outcome::Aborted(abort)),
+            Err(abort) => return Ok(Err(abort)),
         };
-        self.procedures.answered((call, &kept), &reply, now);
+        self.procedures.answered((call, kept), &reply, now);
         // What it asked for is named by its version, which no later call's
         // may be; what it changed in the graph, it changed at its version.
-        if asks || !writes.is_empty() || !touched.is_read_only() {
-            let _committed: Outcome = self.write(version, writes, noted)?;
-        }
-        if let Some(app) = by_app {
-            tell_left(app, (&published, logged.as_ref()), noted);
-        }
-        Ok(Outcome::Called {
-            at: Stamp::new(version, self.clock.now()),
-            reply,
-            burned,
-        })
+        let is_made = asks || !writes.is_empty() || !touched.is_read_only();
+        Ok(Ok(Taken {
+            writes: is_made.then_some(writes),
+            published,
+            logged,
+            outcome: Outcome::Called {
+                at: Stamp::new(version, now),
+                reply,
+                burned,
+            },
+        }))
     }
 
     /// `writes`, of `call`, which replied `reply`, with what else the shard
@@ -1311,6 +1347,15 @@ impl<M: Medium> KvStateOn<M> {
     pub fn awaited(&self, id: OutcallId) -> Option<&Sent> {
         self.procedures.awaited(id)
     }
+}
+
+/// What a call that ran leaves to do once it is taken in.
+pub(super) struct Taken {
+    /// What it writes, if its version is to be made.
+    writes: Option<WriteBatch>,
+    published: Vec<Published>,
+    logged: Option<LogEntry>,
+    outcome: Outcome,
 }
 
 /// Tells `noted` what a call of `app` `published`, and what it leaves to be
