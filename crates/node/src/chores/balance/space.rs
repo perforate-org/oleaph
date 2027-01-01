@@ -64,6 +64,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use oleaph_allowance::{Allowance, Share, Shares, Shed, Standing};
@@ -87,6 +88,7 @@ use parking_lot::Mutex;
 use oleaph_join::Anchors;
 
 use crate::chores::balance::homes::{self, Unchanged};
+use crate::chores::balance::pace::Pace;
 
 /// Why a space was not made, or not started.
 #[derive(Debug, thiserror::Error)]
@@ -480,7 +482,8 @@ impl Place {
     /// Moves the keys of `replica` a step at a time, until those of `paged`
     /// lie in pages alone and memory holds as many of the others as it has
     /// room for, of the `limit` bytes that all replicas may take: entries
-    /// apply between steps. It blocks while it moves them.
+    /// apply between steps, and get most of the time while there are some
+    /// ([`Pace`]). It blocks while it moves them.
     ///
     /// # Errors
     ///
@@ -499,10 +502,14 @@ impl Place {
         })?;
         let standing = self.share.note(holds.memory.total());
         self.room = holds.room(standing, (self.room, spare));
+        let applied = || replica.read_local(|state| state.kv().version());
+        let mut pace = Pace::new(applied());
         for _ in 0..MOST_STEPS {
+            let since = Instant::now();
             if replica.restrata(paged, self.room)? != Restrata::Going {
                 break;
             }
+            thread::sleep(pace.after(since.elapsed(), applied()));
         }
         let memory = replica.read_local(ShardStateOn::in_memory);
         let _standing = self.share.note(memory.total());

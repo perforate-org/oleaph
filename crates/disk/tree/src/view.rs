@@ -13,7 +13,7 @@ use crate::TreeError;
 use crate::node::{Child, DEPTH, child, first, header};
 use crate::payload::{Chain, Cut, Held};
 use crate::space::{Kind, Source};
-use crate::tally::{Life, Tally};
+use crate::tally::{Standing, Tally};
 
 /// A node's page, and where on it each cell starts.
 #[derive(Debug)]
@@ -48,7 +48,7 @@ impl Cells<'_> {
 /// An entry of a leaf, on its page.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Entry<'c> {
-    life: Life,
+    standing: Standing,
     key: Held<'c>,
     value: Held<'c>,
 }
@@ -56,7 +56,7 @@ pub(crate) struct Entry<'c> {
 impl<'c> Entry<'c> {
     fn read(reader: &mut Reader<'c>) -> Result<Self, DecodeError> {
         Ok(Self {
-            life: Life::read(reader)?,
+            standing: Standing::read(reader)?,
             key: Held::decode(reader, Cut::Key)?,
             value: Held::decode(reader, Cut::Value)?,
         })
@@ -72,7 +72,10 @@ impl<'c> Entry<'c> {
 
     /// The tally of the entry alone.
     pub(crate) fn tally(&self) -> Tally {
-        Tally::one(self.key.len().saturating_add(self.value.len()), self.life)
+        Tally::one(
+            self.key.len().saturating_add(self.value.len()),
+            self.standing,
+        )
     }
 }
 

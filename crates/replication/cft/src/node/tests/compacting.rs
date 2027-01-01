@@ -86,10 +86,33 @@ fn what_was_logged_counts_from_the_last_image() {
     let mut backlog = Backlog::new(Compaction::with_state(1, 100));
     backlog.applied(&[0; 50]);
     assert!(backlog.due(base, applied, 50), "as much as the image");
+    backlog.imaging();
     backlog.imaged();
     assert!(!backlog.due(base, applied, 50), "the image holds all of it");
     backlog.applied(&[0; 49]);
     assert!(!backlog.due(base, applied, 50), "less than the image");
+}
+
+#[test]
+fn what_is_applied_while_an_image_is_taken_counts_for_the_next() {
+    let (base, applied) = (Index::new(10), Index::new(11));
+    let at = Time::from_millis;
+    let by_bytes = Compaction::with_state(1, 100);
+    let mut backlog = Backlog::new(by_bytes.applied_in(Duration::from_millis(30)));
+    backlog.applied(&[0; 50]);
+    backlog.imaging();
+    backlog.applied(&[0; 40]);
+    backlog.spent(at(100), at(120));
+    backlog.imaged();
+    assert!(
+        !backlog.due(base, applied, 50),
+        "40 bytes, applied in 20 ms"
+    );
+    let mut longer = backlog.clone();
+    backlog.applied(&[0; 10]);
+    assert!(backlog.due(base, applied, 50), "as much as the image");
+    longer.spent(at(120), at(130));
+    assert!(longer.due(base, applied, 50), "it took the longest");
 }
 
 #[test]
@@ -141,6 +164,7 @@ fn compaction_waits_no_longer_than_its_commands_may_take_to_apply() {
         !backlog.due(base, applied, 81),
         "less than an eighth of the image"
     );
+    backlog.imaging();
     backlog.imaged();
     assert!(!backlog.due(base, applied, 0), "the image holds all of it");
     let mut unbounded = Backlog::new(Compaction::never());
