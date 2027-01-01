@@ -498,6 +498,10 @@ below are covered so far.
 | `ALTER TABLE` takes several changes separated by commas, all or none. | Test: [`a_statement_makes_all_of_its_changes_or_none`](../crates/access/query/tests/queries/declared/altered.rs) |
 | Such a column cannot be `UNIQUE`. | Test: [`an_index_has_no_place_for_a_document`](../crates/access/gql/tests/queries/declared.rs) |
 | `SET TimeZone = 'Asia/Tokyo'` changes how a connection shows and reads `timestamptz`. | Test: [`moments_are_found_by_the_clocks_of_the_zone_that_is_set`](../crates/access/doors/postgres/src/serve/tests.rs); Test: [`moments_are_told_by_the_clocks_of_the_zone_that_is_set`](../crates/access/doors/postgres/src/serve/tests.rs) |
+| `SET LOCAL` and `set_config(…, true)` last until the transaction ends | Test: [`what_a_transaction_sets_is_set_as_it_is_done`](../crates/access/doors/postgres/src/serve/tests.rs) |
+| `SET` is undone with the transaction or the savepoint that is rolled back | Test: [`what_a_transaction_sets_is_set_as_it_is_done`](../crates/access/doors/postgres/src/serve/tests.rs) |
+| `statement_timeout` stops a statement that runs longer with `57014` | Test: [`a_statement_runs_no_longer_than_is_set`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
+| nothing of it is changed | Test: [`a_change_that_is_stopped_is_made_whole_or_not_at_all`](../crates/access/query/tests/queries/declared/together/stopped.rs) |
 | hold across all nodes | Model: [`oneAtATime`](../specs/locks/locks.qnt); Test: [`a_lock_keeps_others_out_until_it_is_given_back`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
 | A connection whose node dies or is cut off loses its locks 20 seconds later at most. | Test: [`one_who_falls_silent_loses_its_locks_for_good`](../crates/access/doors/postgres/src/connection/locks/tests.rs) |
 | a transaction that it began while it held a lock is not committed | Model: [`nonePast`](../specs/locks/locks.qnt); Test: [`what_began_with_a_lock_that_is_gone_is_not_done`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |

@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
+use futures_util::future::BoxFuture;
+use oleaph_query::{Stop as Stopping, Unanswered};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
@@ -101,6 +103,22 @@ impl Entry {
                 }
             };
             Refusal::new(State::Canceled, why)
+        }
+    }
+
+    /// What `work` comes to, which looks itself at what has it stop.
+    pub(crate) async fn until_stopped<'s, T>(
+        &'s self,
+        work: impl FnOnce(Stopping<'s>) -> BoxFuture<'s, Result<T, Unanswered>>,
+    ) -> Result<T, Refusal> {
+        let why = Arc::new(OnceLock::new());
+        let (stopped, told) = (self.stopped(), Arc::clone(&why));
+        let done = work(Stopping::once(async move {
+            let _first = told.set(stopped.await);
+        }));
+        match (done.await, why.get()) {
+            (Err(Unanswered::Stopped), Some(why)) => Err(why.clone()),
+            (done, _) => Ok(done?),
         }
     }
 

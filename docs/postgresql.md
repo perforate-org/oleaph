@@ -137,9 +137,8 @@ default=> EXPLAIN SELECT name FROM person WHERE city = 3 ORDER BY age LIMIT 10;
   for as it connected.
 - A name with a dot, as in `app.user`, is for the client to set and to read with
   `current_setting`. Another name that PostgreSQL does not have fails with `42704`.
-- `statement_timeout` stops a statement that runs longer with `57014`: a query, a wait for a lock,
-  and whatever runs in a transaction. An `INSERT`, `UPDATE` or `DELETE` outside of one goes on to
-  its end.
+- `statement_timeout` stops a statement that runs longer with `57014`, as Ctrl-C in `psql` does, and
+  nothing of it is changed. A `CREATE` or `ALTER` outside of a transaction goes on to its end.
 - The settings by which PostgreSQL plans and logs, such as `work_mem`, are taken with a notice that
   they change nothing.
 

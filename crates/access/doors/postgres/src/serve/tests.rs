@@ -1033,6 +1033,10 @@ fn a_connection_begins_as_it_is_asked_to() {
     });
 }
 
+//= docs/postgresql.md#settings
+//# `SET LOCAL` and `set_config(…, true)` last until the transaction ends
+//= docs/postgresql.md#settings
+//# `SET` is undone with the transaction or the savepoint that is rolled back
 #[test]
 fn what_a_transaction_sets_is_set_as_it_is_done() {
     over(184, async |server| {

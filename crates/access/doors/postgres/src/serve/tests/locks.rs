@@ -147,6 +147,8 @@ fn a_transaction_does_not_go_by_a_lock_that_was_given_back() {
     });
 }
 
+//= docs/postgresql.md#settings
+//# `statement_timeout` stops a statement that runs longer with `57014`
 #[test]
 fn a_statement_runs_no_longer_than_is_set() {
     over(185, async |server| {
@@ -183,6 +185,18 @@ fn a_statement_runs_no_longer_than_is_set() {
             ("ROLLBACK", "ROLLBACK, idle"),
         ];
         follow(&mut other, &script).await;
+        // What changes something by itself is made whole, or stopped and not at all.
+        let made = other
+            .sql("CREATE TABLE kept (id INT PRIMARY KEY, n INT)")
+            .await;
+        assert_eq!(made, "CREATE TABLE, idle");
+        let filled = other.sql("INSERT INTO kept VALUES (1, 0)").await;
+        assert_eq!(filled, "INSERT 0 1, idle");
+        let changes = "SET statement_timeout = 1; UPDATE kept SET n = n + 1";
+        assert_eq!(other.sql(changes).await, "SET, error 57014, idle");
+        let rest = "SET statement_timeout = 0; SELECT n FROM kept";
+        let there = "SET, gives [n:23], (0), SELECT 1, idle";
+        follow(&mut other, &[(rest, there)]).await;
         // The shorter of the two has it stop.
         follow(&mut other, &[("SET lock_timeout = '100ms'", "SET, idle")]).await;
         assert_eq!(other.sql(waits).await, "error 55P03, idle");
