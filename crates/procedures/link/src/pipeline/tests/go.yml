@@ -1,0 +1,150 @@
+# Deploys shop, and shows its pull requests. `oleaph link` wrote it for you to change.
+name: oleaph-shop
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  # Each day, for the fixes of Go: see `fixes`. GitHub drops runs at the full hour.
+  schedule:
+    - cron: "37 5 * * *"
+permissions:
+  contents: read
+concurrency: oleaph-shop-${{ github.event.schedule || github.event.number || github.ref }}
+jobs:
+  build:
+    if: github.event_name != 'schedule' && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: "go tool oleaph-go build . dist/oleaph"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: built
+          path: dist/oleaph
+  # An app has Go's standard library in it, so it is built again to get a fix of that:
+  # the commit that is live, with the latest patch release of oleaph-go. Nothing else
+  # changes. `security-updates = "manual"` in oleaph.toml leaves that to you.
+  fixes:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    outputs:
+      turn: ${{ steps.build.outputs.turn }}
+    steps:
+      - run: cargo install --locked --git https://github.com/perforate-org/oleaph oleaph-node
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - id: live
+        run: oleaph deploy shop --live >> "$GITHUB_OUTPUT"
+      - id: look
+        if: steps.live.outputs.commit
+        run: |
+          # The node says which commit is live: it has to be one of this branch.
+          git merge-base --is-ancestor "$COMMIT" HEAD
+          git checkout --quiet --detach "$COMMIT"
+          go get github.com/perforate-org/oleaph-go@patch
+          go mod tidy
+          version="$(go list -m -f '{{.Version}}' github.com/perforate-org/oleaph-go)"
+          if [ "$version" != "$SDK" ]; then echo "later=$version" >> "$GITHUB_OUTPUT"; fi
+        env:
+          COMMIT: ${{ steps.live.outputs.commit }}
+          SDK: ${{ steps.live.outputs.sdk }}
+      - if: steps.look.outputs.later
+        run: go test ./...
+      - if: steps.look.outputs.later
+        run: "go tool oleaph-go build . dist/oleaph"
+      - if: steps.look.outputs.later
+        uses: actions/upload-artifact@v6
+        with:
+          name: built
+          path: dist/oleaph
+      - if: steps.look.outputs.later
+        run: |
+          git checkout --quiet --force "$GITHUB_SHA"
+          go get github.com/perforate-org/oleaph-go@patch
+          go mod tidy
+          git diff -- go.mod go.sum > "$RUNNER_TEMP/go.diff"
+      - if: steps.look.outputs.later
+        uses: actions/upload-artifact@v6
+        with:
+          name: go.diff
+          path: ${{ runner.temp }}/go.diff
+      - id: build
+        if: steps.look.outputs.later
+        run: echo "turn=$TURN" >> "$GITHUB_OUTPUT"
+        env:
+          TURN: ${{ steps.live.outputs.turn }}
+  # Opens a pull request that has the branch use that release too, as the next push
+  # would go back to the one before.
+  follow:
+    needs: [fixes, deploy]
+    if: ${{ !cancelled() && needs.deploy.result == 'success' && needs.fixes.outputs.turn }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: go.diff
+          path: ${{ runner.temp }}
+      - run: |
+          if [ ! -s "$RUNNER_TEMP/go.diff" ]; then exit; fi
+          git apply --include=go.mod --include=go.sum "$RUNNER_TEMP/go.diff"
+          branch=oleaph-shop-fixes
+          if git fetch --quiet origin "$branch" && git diff --quiet FETCH_HEAD -- go.mod go.sum; then exit; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          title="Build shop with an oleaph-go that has fixes of Go"
+          git commit --quiet --message "$title" -- go.mod go.sum
+          git push --quiet --force origin "HEAD:refs/heads/$branch"
+          if [ "$(gh pr list --head "$branch" --json number --jq length)" = 0 ]; then
+            gh pr create --head "$branch" --title "$title" --body "The live version was built again with it, and deployed. Merge this, so that the next push keeps it." ||
+              echo "::warning::Open a pull request of the branch $branch yourself: the settings of the repository let no workflow do it"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+  # It may ask for a token, so it runs nothing of the repository, whose settings
+  # cargo would read too. GitHub gives no token to a pull request from a fork.
+  deploy:
+    needs: [build, fixes]
+    if: >-
+      !cancelled() && (needs.fixes.outputs.turn && needs.fixes.result == 'success' ||
+      needs.build.result == 'success' && (github.event_name == 'push' ||
+      github.event.pull_request.head.repo.id == github.event.repository.id))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - run: cargo install --locked --git https://github.com/perforate-org/oleaph oleaph-node
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: built
+          path: dist/oleaph
+      # Some people get it first. It is refused if something newer went live meanwhile.
+      - if: needs.fixes.outputs.turn
+        run: oleaph deploy shop --gradual --after "$TURN"
+        env:
+          TURN: ${{ needs.fixes.outputs.turn }}
+      - if: ${{ !needs.fixes.outputs.turn }}
+        run: oleaph deploy shop ${{ github.event.number && format('--pr {0}', github.event.number) }}
+  close:
+    if: github.event.action == 'closed' && github.event.pull_request.head.repo.id == github.event.repository.id
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - run: cargo install --locked --git https://github.com/perforate-org/oleaph oleaph-node
+      - uses: actions/checkout@v6
+      - run: oleaph deploy shop --pr ${{ github.event.number }} --close

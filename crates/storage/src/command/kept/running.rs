@@ -646,6 +646,12 @@ pub trait Interpret: Send + Sync {
     fn face(&self, _body: Body<'_>) -> Face {
         Face::Procedures
     }
+
+    /// What `body` says it was built with and from, as whoever wrote it spelled
+    /// that: nothing unless the language says.
+    fn built(&self, _body: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// How an app meets the web, at `/<space>/<app>/`.
@@ -784,6 +790,13 @@ pub fn readiness(digest: Digest) -> Option<Readiness> {
 #[must_use]
 pub fn face(language: Language, body: Body<'_>) -> Face {
     interpreter(language).map_or(Face::Procedures, |interpreter| interpreter.face(body))
+}
+
+/// What `body`, of `language`, says it was built with and from, if it does and
+/// the process has an interpreter of the language.
+#[must_use]
+pub fn built(language: Language, body: &[u8]) -> Option<Vec<u8>> {
+    interpreter(language)?.built(body)
 }
 
 /// Whether `body`, of `language`, may be installed as an app's in a

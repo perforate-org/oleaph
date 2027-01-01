@@ -1,0 +1,154 @@
+// Copyright 2026 The Oleaph authors. Licensed under MIT or Apache-2.0.
+
+//go:build goexperiment.jsonv2
+
+package jsontext
+
+import (
+	"bytes"
+	"io"
+	"math"
+)
+
+// TakeWhole has take read the next value of the stream, if that is an object or an array and no part of
+// another, all at once: what is given to it starts and ends as one, and may be wrong in between. The value
+// is read if take says so. If it does not, nothing is read, and what reads it next finds what is wrong.
+func (d *decoderState) TakeWhole(take func([]byte) bool) bool {
+	return d.takeWhole(take, math.MaxInt, false)
+}
+
+// TakeLast is TakeWhole for a value of up to about most bytes that nothing comes after.
+func (d *decoderState) TakeLast(take func([]byte) bool, most int) bool {
+	return d.takeWhole(take, most, true)
+}
+
+func (d *decoderState) takeWhole(take func([]byte) bool, most int, last bool) bool {
+	if d.Tokens.Depth() != 1 || d.peekErr != nil {
+		return false
+	}
+	pos := d.peekPos
+	if pos == 0 {
+		d.invalidatePreviousRead()
+		pos = d.prevEnd
+	}
+	// The buffer moves as more is read, and what is said of it here is where it is in the stream.
+	pos, err := d.consumeWhitespace(pos)
+	if err != nil {
+		return d.again(err)
+	}
+	if c := d.buf[pos]; c != '{' && c != '[' {
+		return false
+	}
+	start := d.baseOffset + int64(pos)
+	var open int
+	var in, escaped bool
+	for first := true; ; first = false {
+		if !first {
+			if len(d.buf) > most {
+				return d.again(nil)
+			}
+			at := d.baseOffset + int64(pos)
+			if err := d.fetch(); err != nil {
+				return d.again(err)
+			}
+			pos = int(at - d.baseOffset)
+		}
+		buf := d.buf
+	scan:
+		for ; pos < len(buf); pos++ {
+			c := buf[pos]
+			if in {
+				switch {
+				case escaped:
+					escaped = false
+				case c == '\\':
+					escaped = true
+				case c == '"':
+					in = false
+				}
+				continue
+			}
+			if bounds[c] == 0 {
+				continue
+			}
+			switch c {
+			case '"':
+				in = true
+			case '{', '[':
+				open++
+			default:
+				if open--; open <= 0 {
+					break scan
+				}
+			}
+		}
+		if pos < len(buf) {
+			break
+		}
+	}
+	pos++
+	end := d.baseOffset + int64(pos)
+	if last {
+		switch pos, err = d.consumeWhitespace(pos); err {
+		case nil:
+			return false
+		case io.ErrUnexpectedEOF:
+		default:
+			return d.again(err)
+		}
+	}
+	from, to := int(start-d.baseOffset), int(end-d.baseOffset)
+	d.peekPos = 0
+	if !take(d.buf[from:to:to]) {
+		return d.again(err)
+	}
+	d.Tokens.Last.Increment()
+	d.prevStart, d.prevEnd = from, to
+	return true
+}
+
+// again is false, and has what reads next come to err where this did, if err is the reader's: one that has
+// ended or failed may not be asked again.
+func (d *decoderState) again(err error) bool {
+	d.peekPos = 0 // the buffer may have moved
+	if failed, ok := err.(*ioError); ok {
+		err = failed.err
+	} else if err == io.ErrUnexpectedEOF {
+		err = io.EOF
+	}
+	if err == nil {
+		return false
+	}
+	switch from := d.rd.(type) {
+	case nil, *bytes.Buffer: // they end as often as they are asked
+	case *failedReader:
+		from.err = err
+	default:
+		d.rd = &failedReader{err, from}
+	}
+	return false
+}
+
+// failedReader is a reader that ended or failed with err, which nobody was told yet.
+type failedReader struct {
+	err error
+	io.Reader
+}
+
+func (r *failedReader) Read(b []byte) (int, error) {
+	if err := r.err; err != nil {
+		r.err = nil
+		return 0, err
+	}
+	return r.Reader.Read(b)
+}
+
+// bounds are the bytes that start or end something.
+var bounds = [256]uint8{'"': 1, '{': 1, '}': 1, '[': 1, ']': 1}
+
+// WriteWhole writes what is known to be a value, where no other has begun.
+func (e *encoderState) WriteWhole(value []byte) error {
+	e.Buf = append(e.Buf, value...)
+	e.Tokens.Last.Increment()
+	return e.Flush()
+}

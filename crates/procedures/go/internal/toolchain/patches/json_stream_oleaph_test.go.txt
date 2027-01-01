@@ -1,0 +1,110 @@
+// Copyright 2026 The Oleaph authors. Licensed under MIT or Apache-2.0.
+
+//go:build goexperiment.jsonv2
+
+package json
+
+import (
+	"bytes"
+	"encoding/json/internal"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"reflect"
+	"strings"
+	"testing"
+	"testing/iotest"
+)
+
+// A stream is read the same by plans as without them, wherever a value ends and whatever is asked between.
+func TestPlansReadStreams(t *testing.T) {
+	type held struct {
+		A int     `json:"a"`
+		B string  `json:"b"`
+		C []*held `json:"c"`
+	}
+	pieces := []string{
+		`{"a":1}`, `{"a":1,"b":"}\"{\\"}`, `{"c":[{},{"b":"]"}]}`, `{"a":"1"}`, `{"a":1]`, `{"A":1}`, `{"d":{}}`, `[]`, `[1]`,
+		"1", `"a"`, "null", "{}", " ", "\n", "}", ",", `{"b":"`, `{"b":"` + strings.Repeat("long ", 2000) + `"}`,
+	}
+	gone := errors.New("gone away")
+	planned := internal.TakePlanned
+	defer func() { internal.TakePlanned = planned }()
+	taken := 0
+	counted := func(in, out, options any) bool {
+		ok := planned(in, out, options)
+		if ok {
+			taken++
+		}
+		return ok
+	}
+	none := func(_, _, _ any) bool { return false }
+	r := rand.New(rand.NewPCG(5, 6))
+	for range 20_000 {
+		var in strings.Builder
+		for range r.IntN(6) {
+			in.WriteString(pieces[r.IntN(len(pieces))])
+		}
+		asks, strict, away, slow := r.Uint32(), r.IntN(2) == 0, r.IntN(4) == 0, r.IntN(4)
+		read := func(take func(_, _, _ any) bool) (said []string) {
+			internal.TakePlanned = take
+			var from io.Reader = strings.NewReader(in.String())
+			if away {
+				from = io.MultiReader(from, iotest.ErrReader(gone))
+			}
+			switch slow {
+			case 0:
+				from = iotest.OneByteReader(from)
+			case 1:
+				from = iotest.HalfReader(from)
+			case 2:
+				from = iotest.DataErrReader(from)
+			}
+			d := NewDecoder(from)
+			if strict {
+				d.DisallowUnknownFields()
+			}
+			for i := range 8 {
+				if asks>>i&1 != 0 {
+					said = append(said, fmt.Sprint("more ", d.More()))
+				}
+				var v held
+				if asks>>(8+i)&7 == 7 {
+					token, err := d.Token()
+					said = append(said, fmt.Sprint(token, err))
+					continue
+				}
+				err := d.Decode(&v)
+				whole, _ := Marshal(v)
+				said = append(said, fmt.Sprintf("%s %v %d", whole, err, d.InputOffset()))
+			}
+			return said
+		}
+		if by, without := read(counted), read(none); !reflect.DeepEqual(by, without) {
+			t.Fatalf("%q:\n%q\nwithout plans:\n%q", in.String(), by, without)
+		}
+	}
+	if taken < 5_000 {
+		t.Errorf("plans read %d", taken)
+	}
+}
+
+func TestPlansWriteStreams(t *testing.T) {
+	var out bytes.Buffer
+	e := NewEncoder(&out)
+	for _, v := range []any{map[string]string{"b": "<", "a": "é"}, []int{1}, nil, struct{ A *int }{}} {
+		if err := e.Encode(v); err != nil {
+			t.Fatal(err)
+		}
+		e.SetEscapeHTML(false)
+		if err := e.Encode(v); err != nil {
+			t.Fatal(err)
+		}
+		e.SetEscapeHTML(true)
+	}
+	const want = "{\"a\":\"é\",\"b\":\"\\u003c\"}\n{\"a\":\"é\",\"b\":\"<\"}\n[1]\n[1]\nnull\nnull\n{\"A\":null}\n{\"A\":null}\n"
+	if out.String() != want {
+		t.Errorf("%s", &out)
+	}
+}

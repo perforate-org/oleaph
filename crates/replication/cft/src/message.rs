@@ -36,6 +36,7 @@ const FOUND: u8 = 3;
 
 const HOLDS: u8 = 0;
 const LACKS: u8 = 1;
+const TOOK: u8 = 2;
 
 const COUNTS: u8 = 0;
 const IDLE: u8 = 1;
@@ -45,6 +46,9 @@ const STAMPED: u8 = 1;
 
 const UNKNOWN: u8 = 0;
 const KNOWN: u8 = 1;
+
+const TO_THE_END: u8 = 0;
+const SHORT: u8 = 1;
 
 /// Whether a voter's disk lost something it held, as far as the voter
 /// knows.
@@ -163,6 +167,10 @@ pub enum Answer {
     /// Its log does not hold the entry the message's entries follow; it
     /// ends at this index, so the leader sends from no later than there.
     Lacks(Index),
+    /// It has the entries up to this index, but its log does not hold them
+    /// yet: they differ from its own, and it takes them once an entry of the
+    /// leader's term follows. It counts for nothing but that they came.
+    Took(Index),
 }
 
 /// A message between the replicas of one shard.
@@ -328,6 +336,7 @@ impl Message {
                 let (tag, index) = match answer {
                     Answer::Holds(index) => (HOLDS, index),
                     Answer::Lacks(index) => (LACKS, index),
+                    Answer::Took(index) => (TOOK, index),
                 };
                 out.push(tag);
                 put_u64s(out, [index.get()]);
@@ -420,6 +429,11 @@ impl Message {
                 let stamp = Time::from_millis(reader.read()?);
                 let everywhere = Index::new(reader.read()?);
                 let incarnation = known(&mut reader)?;
+                let reach = match reader.read()? {
+                    TO_THE_END => Reach::End,
+                    SHORT => Reach::Short,
+                    other => return Err(DecodeError::Tag(other)),
+                };
                 let count: u32 = reader.read()?;
                 let mut entries = Vec::new();
                 for _ in 0..count {
@@ -429,7 +443,8 @@ impl Message {
                     Append::new(term, prev, entries, commit)
                         .stamped(stamp)
                         .addressed(incarnation)
-                        .spread(everywhere),
+                        .spread(everywhere)
+                        .reaching(reach),
                 )
             }
             ACK => {
@@ -438,6 +453,7 @@ impl Message {
                 let answer = match kind {
                     HOLDS => Answer::Holds(index),
                     LACKS => Answer::Lacks(index),
+                    TOOK => Answer::Took(index),
                     other => return Err(DecodeError::Tag(other)),
                 };
                 let stamp = match reader.read::<u8>()? {
@@ -494,6 +510,17 @@ pub struct Append {
     stamp: Time,
     incarnation: Option<Incarnation>,
     everywhere: Index,
+    reach: Reach,
+}
+
+/// How far the entries of an append run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Reach {
+    /// To the end of the leader's log, as it was when it sent them.
+    End,
+    /// The leader holds more, which it sends later.
+    Short,
 }
 
 impl Append {
@@ -511,13 +538,17 @@ impl Append {
             ],
         );
         put_known(out, self.incarnation);
+        out.push(match self.reach {
+            Reach::End => TO_THE_END,
+            Reach::Short => SHORT,
+        });
         Entry::encode_all(&self.entries, out)
     }
 
     /// `entries` after `prev`, from the leader of `term`, which knows the
     /// log committed up to `commit`, stamped at the origin, to a follower
     /// it heard from in no incarnation, and knows of nothing that every
-    /// member's disk holds.
+    /// member's disk holds. They run to the end of its log.
     #[must_use]
     pub const fn new(term: Term, prev: Position, entries: Vec<Entry>, commit: Index) -> Self {
         Self {
@@ -528,7 +559,20 @@ impl Append {
             stamp: Time::from_millis(0),
             incarnation: None,
             everywhere: Index::ZERO,
+            reach: Reach::End,
         }
+    }
+
+    /// The same, but the entries run as far as `reach` says.
+    #[must_use]
+    pub fn reaching(self, reach: Reach) -> Self {
+        Self { reach, ..self }
+    }
+
+    /// How far its entries run.
+    #[must_use]
+    pub const fn reach(&self) -> Reach {
+        self.reach
     }
 
     /// The same, stamped at `stamp` by the leader's clock.
@@ -604,6 +648,29 @@ impl Append {
             .index()
             .plus(self.entries.len())
             .unwrap_or_else(|| self.prev.index())
+    }
+
+    /// The term of its last entry, or of the one before its entries if it has
+    /// none.
+    pub(crate) fn last_term(&self) -> Term {
+        self.entries
+            .last()
+            .map_or_else(|| self.prev.term(), Entry::term)
+    }
+
+    /// `next`, of the same leader, with these entries before its own: it
+    /// starts among them, or right after.
+    pub(crate) fn joined(self, next: Self) -> Self {
+        let mut entries = self.entries;
+        let held = self.prev.index().plus(entries.len());
+        let held = held.unwrap_or_else(|| self.prev.index());
+        let new = next.entries.into_iter().skip(held.since(next.prev.index()));
+        entries.extend(new);
+        Self {
+            prev: self.prev,
+            entries,
+            ..next
+        }
     }
 }
 
