@@ -20,6 +20,7 @@ use self::layers::Layers;
 pub use self::layers::{Shelf, Shelved, Shelving};
 pub use self::mending::{Mend, Mending};
 pub use self::range::FieldedRange;
+pub use self::sowing::{Sowing, Sown, Sows};
 use self::stock::digests;
 pub use self::stock::{StateLeaves, Stock};
 use super::paged::read;
@@ -39,6 +40,7 @@ mod label;
 mod layers;
 mod mending;
 mod range;
+mod sowing;
 mod stock;
 #[cfg(test)]
 mod stretches;

@@ -94,6 +94,16 @@ fn put(tree: &mut Tree, bounds: &Bounds, plots: Vec<Plot>) -> Result<(), FieldEr
     }
 }
 
+/// Has `tree` name `plots`, those of `fields`, in place of all it held within
+/// their bounds.
+///
+/// # Errors
+///
+/// When the plots do not lie side by side in `tree`: it is then of no use.
+pub fn sow(tree: &mut Tree, fields: &Fields, plots: Vec<Plot>) -> Result<(), FieldError> {
+    put(tree, fields.span(), plots)
+}
+
 /// Has `tree` name the plots of `fields`, read from their files, in place of
 /// all it held within their bounds.
 ///

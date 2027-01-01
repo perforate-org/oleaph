@@ -13,7 +13,8 @@ use oleaph_graph::{Listed, Renewal, Unrenewed};
 #[cfg(test)]
 use oleaph_shard::FieldedShard;
 use oleaph_storage::{
-    Fielded, Footprint, Gathered, Gathering, Mend, Mending, PagedError, StateLeaves, Version,
+    Fielded, Footprint, Gathered, Gathering, Keys as _, Mend, Mending, PagedError, Sowing,
+    Sows as _, StateLeaves, Version,
 };
 
 use crate::checkpoint::{Framed, Manifest};
@@ -290,7 +291,7 @@ impl Haul {
     #[cfg(test)]
     pub(crate) fn all(&self) -> io::Result<Fielded> {
         let own = super::Ledger::new(oleaph_shard::ShardState::default());
-        let given = self.given(Fielded::default(), (&own.tree, &own), |_| false);
+        let given = self.given(Fielded::default(), (&own.tree, &own), |_, _| false);
         Ok(given?.0)
     }
 
@@ -308,8 +309,12 @@ impl Haul {
         &self,
         keys: Fielded,
         (before, own): (&StateTree, &(impl Owns + Sync)),
-        is_due: impl Fn(&Mending) -> bool,
+        is_due: impl Fn(Footprint, usize) -> bool,
     ) -> io::Result<(Fielded, StateTree)> {
+        if let Some(sowing) = self.sowing(&keys, &is_due)? {
+            return self.sown(keys, before.clone(), &sowing);
+        }
+        let is_due = |mending: &Mending| is_due(mending.changed(), mending.waiting());
         let mut mending = Mending::new(keys, Version::new(u64::MAX));
         let mut tree = before.clone();
         let taking = Taking {
@@ -330,7 +335,7 @@ impl Haul {
             );
             took.map_err(|Untaken(error)| error)?;
             relief = written.map_err(Fault::from)?;
-            let next = relief.next((&mut mending, &mut tree), &is_due);
+            let next = relief.next((&mut mending, &mut tree), is_due);
             relief = next.map_err(Fault::from)?;
         }
         let last = relief.write().map_err(Fault::from)?;
@@ -338,16 +343,62 @@ impl Haul {
         mending.end().map_err(Fault::from)?;
         tree.write(&mending.written(), mending.fields())
             .map_err(Fault::from)?;
-        let twigs: Vec<Twig> = self
-            .loads
-            .iter()
-            .map(|(_, load)| load.twig().clone())
-            .collect();
-        let whole = [Twig::root(&twigs), tree.whole()];
-        if whole != [Some(self.keys); 2] {
-            return Err(Self::another());
-        }
+        self.check(&tree)?;
         Ok((mending.finish(), tree))
+    }
+
+    /// What writes all its keys into files in place of `keys`, those of the one
+    /// that takes it, if most are to be others, and so many that they are not
+    /// to wait in memory, as `is_due` says: what is written anew whole goes
+    /// through no memory, and each thread has its own to write.
+    ///
+    /// # Errors
+    ///
+    /// When `keys` cannot be read.
+    fn sowing(
+        &self,
+        keys: &Fielded,
+        is_due: impl Fn(Footprint, usize) -> bool,
+    ) -> io::Result<Option<Sowing>> {
+        let taken: usize = self.loads.iter().map(|(_, load)| load.weight()).sum();
+        let taken = u64::try_from(taken).map_err(io::Error::other)?;
+        let held = keys.footprint(Version::new(u64::MAX));
+        let held = held.map_err(Fault::from)?.bytes();
+        let is_whole = taken > held && is_due(Footprint::new(taken), 0);
+        Ok(is_whole.then(|| keys.sowing()).flatten())
+    }
+
+    /// Writes all its keys with `sowing` in place of `keys`, and gives them with
+    /// `tree`, that over what the one that takes it has, made the one over them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::given`].
+    fn sown(
+        &self,
+        mut keys: Fielded,
+        mut tree: StateTree,
+        sowing: &Sowing,
+    ) -> io::Result<(Fielded, StateTree)> {
+        let stretches = self.stretches().collect();
+        let sown = oleaph_hands::split(stretches, oleaph_hands::most(), |stretch: Stretch<'_>| {
+            let between = (stretch.prior.map(Twig::last), stretch.next.map(Twig::first));
+            let sown = sowing.write(between, stretch.leaves(&keys)?);
+            sown.map_err(|error| io::Error::from(Fault::from(error)))
+        });
+        let plots = keys.sow(sown?).map_err(Fault::from)?;
+        tree.sow(keys.fields(), plots).map_err(Fault::from)?;
+        self.check(&tree)?;
+        Ok((keys, tree))
+    }
+
+    /// Checks that its keys are those of the state, and that `tree` is over
+    /// them.
+    fn check(&self, tree: &StateTree) -> io::Result<()> {
+        let twigs = self.loads.iter().map(|(_, load)| load.twig().clone());
+        let whole = [Twig::root(&twigs.collect::<Vec<_>>()), tree.whole()];
+        let is_named = whole == [Some(self.keys); 2];
+        is_named.then_some(()).ok_or_else(Self::another)
     }
 
     /// Its keys in stretches to take side by side.
@@ -365,7 +416,8 @@ impl Haul {
             let (_, last) = loads.last()?;
             rest = after;
             let prior = prior.replace(last.twig());
-            Some(Stretch { prior, loads })
+            let next = rest.first().map(|(_, load)| load.twig());
+            Some(Stretch { prior, loads, next })
         })
     }
 
@@ -391,6 +443,8 @@ struct Stretch<'h> {
     /// The subtree before them.
     prior: Option<&'h Twig>,
     loads: &'h [Placed],
+    /// The one after them.
+    next: Option<&'h Twig>,
 }
 
 impl Stretch<'_> {
@@ -399,6 +453,22 @@ impl Stretch<'_> {
 
     /// How many subtrees one is of at most: each may read a page.
     const MOST: usize = 1024;
+
+    /// What its keys are to hold, where the one that takes them has `own`.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be read.
+    fn leaves(&self, own: &Fielded) -> io::Result<StateLeaves> {
+        let mut leaves = StateLeaves::new();
+        for (_, load) in self.loads {
+            leaves.extend(match load {
+                Load::Own(twig) => own.leaves(twig.first(), twig.last()).map_err(Fault::from)?,
+                Load::Taken(_, taken) => taken.read()?,
+            });
+        }
+        Ok(leaves)
+    }
 }
 
 /// Why some keys were not taken.
@@ -546,12 +616,13 @@ impl Relief {
 mod tests {
     use oleaph_crypto::merkle::{Digest, Twig};
     use oleaph_storage::{
-        Command, Fielded, Housing as _, KvState, Mend, Mending, Retention, StateLeaves, Version,
-        WriteBatch,
+        Command, Fielded, Gathers as _, Housing as _, Keys as _, KvState, Mend, Mending, Retention,
+        Sows as _, StateLeaves, Version, WriteBatch,
     };
 
     use super::{
-        Between, Haul, Height, Load, Owns, Relief, Spool, Spooled, StateTree, Stretch, Taking,
+        Between, Fault, Haul, Height, Load, Owns, Relief, Spool, Spooled, StateTree, Stretch,
+        Taking,
     };
 
     /// The keys `keys`, each holding `len` bytes.
@@ -674,7 +745,7 @@ mod tests {
             let loads = (0..10).filter(|key| *key != 5);
             let loads = loads.map(|key| (Between::Nothing, Load::Own(twig(key))));
             let haul = Haul::placed((Vec::new(), Vec::new(), whole), by, loads.collect());
-            haul.given(keys.clone(), (&before, &Having(at)), |_| false)
+            haul.given(keys.clone(), (&before, &Having(at)), |_, _| false)
                 .is_ok()
         };
         let [third, fourth] = [3, 4].map(|at| Some(Height::new(at)));
@@ -717,5 +788,58 @@ mod tests {
         tree.write(&mending.written(), mending.fields()).unwrap();
         let all = Twig::over(&held(0..70, 1 << 20), Fielded::named).unwrap();
         assert_eq!(tree.whole(), Some(all.hash()));
+    }
+
+    /// What one that has `own` in files, and the tree over them, makes of
+    /// `haul`.
+    fn made(own: Fielded, haul: &Haul) -> std::io::Result<(Fielded, StateTree)> {
+        let mut before = StateTree::default();
+        let all = own.leaves(&Fielded::label(&[]), &Fielded::label(&[u8::MAX; 3]));
+        let leaves = all.map_err(Fault::from)?.into_iter();
+        let named = leaves.map(|(label, content)| (label, Fielded::named(&content)));
+        let written = before.write(&named.collect::<Vec<_>>(), own.fields());
+        written.map_err(Fault::from)?;
+        haul.given(own, (&before, &Having(None)), |_, _| true)
+    }
+
+    #[test]
+    fn keys_that_are_mostly_others_are_written_into_files_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let housed = || {
+            let mut own = Fielded::default();
+            own.house(dir.path()).unwrap();
+            let mut mending = Mending::new(own, Version::new(1));
+            mending.take(Mend::Are(held(3..9, 1 << 10))).unwrap();
+            mending.finish()
+        };
+        // One of those it has stays, the others go, and there are more.
+        let stays = held(5..6, 1 << 10);
+        let over = |leaves: &StateLeaves| Twig::over(leaves, Fielded::named).unwrap();
+        let mut spool = Spool::default();
+        let mut loads = vec![Load::taken(held(0..3, 1 << 20), &mut spool).unwrap()];
+        loads.push(Load::Own(over(&stays)));
+        loads.extend((16_u16..40).map(|key| {
+            let next = key..key.saturating_add(1);
+            Load::taken(held(next, 1 << 20), &mut spool).unwrap()
+        }));
+        let all: Vec<_> = loads.iter().map(|load| load.twig().clone()).collect();
+        let root = Twig::root(&all).unwrap();
+        let haul = Haul::new((Vec::new(), Vec::new()), root, loads.clone());
+        let (keys, tree) = made(housed(), &haul).unwrap();
+        assert_eq!(keys.waiting(), 0, "none came by way of memory");
+        assert!(keys.fields().unwrap().ids().count() > 4, "several wrote");
+        let whole = [held(0..3, 1 << 20), stays, held(16..40, 1 << 20)].concat();
+        let every = keys.leaves(&Fielded::label(&[]), &Fielded::label(&[u8::MAX; 3]));
+        assert_eq!(every.unwrap(), whole);
+        assert_eq!(tree.whole(), Some(root));
+        let mut mending = Mending::new(Fielded::default(), Version::new(1));
+        mending.take(Mend::Are(whole)).unwrap();
+        let newest = Version::new(1);
+        let weighs = mending.finish().footprint(newest).unwrap();
+        assert_eq!(keys.footprint(newest).unwrap(), weighs);
+        // Without one of them they are not the keys of the state.
+        let _gone = loads.pop();
+        let fewer = Haul::new((Vec::new(), Vec::new()), root, loads);
+        assert!(made(housed(), &fewer).is_err());
     }
 }

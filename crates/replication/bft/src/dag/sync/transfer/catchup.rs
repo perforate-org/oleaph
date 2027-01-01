@@ -311,18 +311,31 @@ fn below(twigs: &[Twig]) -> Vec<Path> {
 
 /// `portions` as small subtrees, side by side, each with its leaves if they
 /// came: `None` when some are no leaves.
+///
+/// To hash what the leaves hold takes most of the time that taking a state
+/// does, so several threads do.
 fn pieces(portions: Vec<Portion>) -> Option<Vec<(Twig, Option<StateLeaves>)>> {
-    let mut pieces = Vec::new();
-    for portion in portions {
-        match portion {
-            Portion::Twig(twig) => pieces.push((twig, None)),
-            Portion::Leaves(leaves) => {
-                let twig = Twig::over(&leaves, Fielded::named)?;
-                pieces.push((twig, Some(leaves)));
-            }
-        }
-    }
-    Some(pieces)
+    let piece = |portion| {
+        Some(match portion {
+            Portion::Twig(twig) => (twig, None),
+            Portion::Leaves(leaves) => (Twig::over(&leaves, Fielded::named)?, Some(leaves)),
+        })
+    };
+    let hands = oleaph_hands::most();
+    let some = portions
+        .len()
+        .div_ceil(hands.get().saturating_mul(2))
+        .max(1);
+    let mut portions = portions.into_iter();
+    let chunks = std::iter::from_fn(|| {
+        let chunk: Vec<_> = portions.by_ref().take(some).collect();
+        (!chunk.is_empty()).then_some(chunk)
+    });
+    let pieces = oleaph_hands::split(chunks.collect(), hands, |chunk| {
+        let chunk: Option<Vec<_>> = chunk.into_iter().map(piece).collect();
+        chunk.ok_or(())
+    });
+    Some(pieces.ok()?.into_iter().flatten().collect())
 }
 
 /// A part it lacks.

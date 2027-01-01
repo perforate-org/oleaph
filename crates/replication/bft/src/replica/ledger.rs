@@ -24,7 +24,7 @@ use oleaph_storage::{
 use oleaph_crypto::merkle::Digest;
 use oleaph_field::FieldError;
 use oleaph_storage::{
-    Gathered, Gathering, Gathers as _, Housing as _, Mending, PagedError, Shelf, Shelved, Window,
+    Gathered, Gathering, Gathers as _, Housing as _, PagedError, Shelf, Shelved, Window,
 };
 
 use self::brought::Shares as _;
@@ -942,9 +942,8 @@ impl Ledger {
             ));
         }
         let keys = self.state.kv().medium().clone();
-        let is_due = |mending: &Mending| {
-            self.keeping_in != KeysIn::Memory || self.owes(mending.changed(), mending.waiting())
-        };
+        let is_due =
+            |changed, waiting| self.keeping_in != KeysIn::Memory || self.owes(changed, waiting);
         let (keys, mut tree) = haul.given(keys, (&self.tree, self), is_due)?;
         let own = self.state.graph();
         let (graph, roots) = haul.graph(|list| self.tree.renewal(own, list))?;
