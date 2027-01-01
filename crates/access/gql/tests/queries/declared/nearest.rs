@@ -19,6 +19,10 @@ fn kept() -> Asked {
         "CREATE VECTOR INDEX place FOR (p:photo) ON (p.place) \
          OPTIONS {dimensions: 2, similarity: 'dot'}",
     );
+    asked.indexes(
+        "CREATE VECTOR INDEX lies FOR (p:photo) ON (p.place) \
+         OPTIONS {dimensions: 2, similarity: 'euclidean'}",
+    );
     asked.indexes("CREATE VECTOR INDEX said FOR (n:note) ON (n.says) WITH [n.owner]");
     asked.indexes("CREATE INDEX words FOR (n:note) ON (n.says)");
     asked.indexes("CREATE TEXT INDEX texts FOR (n:note) ON (n.says) WITH [n.owner]");
@@ -103,6 +107,19 @@ const FOUND: &[(&str, &str, [usize; 2])] = &[
         "MATCH (p) SEARCH p IN (VECTOR INDEX place FOR [1, 0.5] LIMIT 3) SCORE AS near \
          RETURN p.no, near ORDER BY near DESC",
         "2 | 5 ; 5 | 4.5 ; 1 | 1.5",
+        [1, 0],
+    ),
+    // By how far they are apart, the score is 1 / (1 + d²).
+    (
+        "MATCH (p) SEARCH p IN (VECTOR INDEX lies FOR [1, 0] LIMIT 2) SCORE AS near \
+         RETURN p.no, near ORDER BY near DESC, p.no",
+        "1 | 0.5 ; 3 | 0.16666666666666666",
+        [1, 0],
+    ),
+    (
+        "MATCH (p) SEARCH p IN (VECTOR INDEX lies FOR [5, 3] LIMIT 1) DISTANCE AS far \
+         RETURN p.no, far",
+        "2 | 3",
         [1, 0],
     ),
     // A note says something else than the question, the more so the farther it is.

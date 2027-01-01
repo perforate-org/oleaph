@@ -9,6 +9,7 @@ use super::late::late;
 use super::near::near;
 use crate::index::dense::{Encoder, Probe};
 use crate::index::error::IndexError;
+use crate::index::part::measure::Measure;
 
 /// An index as it was when it was looked at: nothing that is done to it later
 /// shows here.
@@ -47,10 +48,10 @@ impl Glimpse {
         fits(&self.0, words, among, counted)
     }
 
-    /// The `most` documents nearest `vector`, the nearest first, each by the
-    /// nearest of its passages and with the dot product of the two: their cosine,
-    /// where both are as long as 1, as what a model makes is. A passage that is
-    /// not [embedded](crate::Index::embed) yet is none.
+    /// The `most` documents nearest `vector` by `measure`, the nearest first, each by
+    /// the nearest of its passages and with how near that is. What a model makes is
+    /// as long as 1. A passage that is not [embedded](crate::Index::embed) yet is
+    /// none.
     ///
     /// It is as if there were no documents but those `counted`.
     ///
@@ -59,11 +60,11 @@ impl Glimpse {
     /// A part of the index reads back damaged, or [`IndexError::Unlike`].
     pub fn near(
         &self,
-        vector: &[f32],
+        (vector, measure): (&[f32], Measure),
         most: usize,
         counted: Counting<'_>,
     ) -> Result<Vec<(Vec<u8>, f64)>, IndexError> {
-        near(&self.0, vector, most, counted)
+        near(&self.0, (vector, measure), most, counted)
     }
 
     /// How well each of `documents` answers the query that `encoder` made `probe`

@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_client::{Fit, Fits, Wording};
-use oleaph_data::Reading;
+use oleaph_data::{Likeness, Reading};
 use oleaph_feed::{Followable, Followed, Following, Legible, Unread};
 use oleaph_gql::{Among, Look, Population, Scoring, Topic};
 use oleaph_graph::GlobalVertexId;
-use oleaph_index::{Counting, Embedded, Encoder, Filter, Glimpse, Index, IndexError};
+use oleaph_index::{Counting, Embedded, Encoder, Filter, Glimpse, Index, IndexError, Measure};
 use oleaph_net::Told;
 use oleaph_shard::Shard;
 use oleaph_storage::{Abort, Deadline, End, Span, Unsettled, Version};
@@ -297,11 +297,23 @@ impl Kept {
         let is_so = is_so.map(|is_so| filter(is_so).ok_or(Unscored::Failed));
         let is_so = is_so.transpose()?;
         let counting = counting(only.as_ref(), is_so.as_ref());
-        let near = |vector: &[f32]| {
+        let near = |vector: &[f32], likeness: Likeness| {
+            let measure = match likeness {
+                Likeness::Cosine | Likeness::Dot => Measure::Dot,
+                Likeness::Euclidean => Measure::Apart,
+            };
             let both = only.as_ref().zip(these.as_ref());
             let both = both.map(|(one, other)| one.intersection(other).copied().collect());
             let some = both.as_ref().or(these.as_ref()).or(only.as_ref());
-            then.near(vector, most, self::counting(some, is_so.as_ref()))
+            let near = then.near(
+                (vector, measure),
+                most,
+                self::counting(some, is_so.as_ref()),
+            )?;
+            let near = near.into_iter();
+            Ok(near
+                .map(|(name, near)| (name, likeness.score(near)))
+                .collect())
         };
         let embedded = |text| {
             if self.is_embedded(id) {
@@ -316,8 +328,8 @@ impl Kept {
                 let whom = these.as_ref().map_or(best, oleaph_index::Among::These);
                 then.fits(words, whom, counting)
             }
-            Topic::Meaning(text) => near(embedded(text)?.embedding()),
-            Topic::Vector(vector) => near(&vector.numbers()),
+            Topic::Meaning(text) => near(embedded(text)?.embedding(), Likeness::Cosine),
+            Topic::Vector(vector, likeness) => near(&vector.numbers(), *likeness),
             Topic::Answer(_) if !self.model.tells_answers() => return Err(Unscored::Headless),
             Topic::Answer(text) => {
                 // It is asked for of these alone.

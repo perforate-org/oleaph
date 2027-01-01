@@ -215,9 +215,11 @@ unknown one is refused with `0A000`.
 | `CREATE INDEX CONCURRENTLY` | yes | `CREATE INDEX CONCURRENTLY ages ON person (age)` |
 | Indexes on expressions | yes | `CREATE INDEX ON person (lower(name))` `CREATE UNIQUE INDEX ON person (lower(mail))` |
 | Indexes on some of the rows | yes | `CREATE INDEX ON person (name) WHERE age > 30` `CREATE UNIQUE INDEX ON person (team) WHERE age > 30` |
-| `INCLUDE`, which has no effect but in an index of words: the other columns are read from the row | yes | `CREATE INDEX ON person (age) INCLUDE (name)` |
+| `INCLUDE`, which has no effect but in an index of words or vectors: the other columns are read from the row | yes | `CREATE INDEX ON person (age) INCLUDE (name)` |
 | `USING btree` and `USING hash`, which make the same index | yes | `CREATE INDEX ON person USING btree (age)` `CREATE INDEX ON person USING hash (age)` |
 | [`USING gin`](../tables.md#indexes) of arrays, `jsonb` and `tsvector`, also with `jsonb_path_ops` | yes | `CREATE INDEX ON person USING gin (doc)` `CREATE INDEX ON person USING gin (doc jsonb_path_ops)` `CREATE INDEX ON person USING gin (to_tsvector('english', name))` |
+| [`USING hnsw` and `USING ivfflat`](../queries.md#vectors-in-columns) of a `vector` column, which make the same index | yes | `CREATE TABLE face (id INT PRIMARY KEY, likes vector(2)); CREATE INDEX ON face USING hnsw (likes vector_cosine_ops) WITH (m = 16)` |
+| `USING hnsw` with `vector_l1_ops` or of an expression | no | `CREATE TABLE face (id INT PRIMARY KEY, likes vector(2)); CREATE INDEX ON face USING hnsw (likes vector_l1_ops)` |
 | `USING gin` with `gin_trgm_ops`, `gist` and `brin` | no | `CREATE INDEX ON person USING gin (name gin_trgm_ops)` `CREATE INDEX ON person USING brin (age)` |
 | `CREATE SEQUENCE`, `nextval`, `setval` | yes | `CREATE SEQUENCE nr; SELECT nextval('nr'), setval('nr', 10)` |
 | `ALTER SEQUENCE`, and `SET INCREMENT` and the like of an identity column | yes | `CREATE SEQUENCE nr; ALTER SEQUENCE nr INCREMENT BY 5 MAXVALUE 100 RESTART WITH 10` `CREATE TABLE a (id INT GENERATED ALWAYS AS IDENTITY); ALTER TABLE a ALTER COLUMN id SET INCREMENT BY 5 RESTART` |
@@ -235,6 +237,7 @@ unknown one is refused with `0A000`.
 | `GRANT … ON SCHEMA` | no | `CREATE SCHEMA shop; GRANT USAGE ON SCHEMA shop TO PUBLIC` |
 | `CREATE TRIGGER` | no | `CREATE TRIGGER t BEFORE INSERT ON person EXECUTE FUNCTION f()` |
 | `CREATE EXTENSION` of `pgcrypto` and `uuid-ossp`, which makes UUIDs and nothing else | yes | `CREATE EXTENSION pgcrypto` `CREATE EXTENSION IF NOT EXISTS "uuid-ossp"; SELECT uuid_generate_v4()` |
+| `CREATE EXTENSION vector`, whose types and functions are there without it | yes | `CREATE EXTENSION IF NOT EXISTS vector` |
 | `CREATE EXTENSION` of others | no | `CREATE EXTENSION postgis` |
 | `COMMENT ON` | yes | `COMMENT ON TABLE person IS 'people'` `COMMENT ON COLUMN person.age IS 'in years'` |
 | Partitions | no | `CREATE TABLE m (id INT, at DATE) PARTITION BY RANGE (at)` |
@@ -273,7 +276,9 @@ unknown one is refused with `0A000`.
 | `ts_rank`, `ts_rank_cd`, `ts_headline`, `setweight`, `strip`, `ts_delete`, `ts_filter`, `numnode`, `querytree`, `ts_lexize` | yes | `SELECT ts_rank(setweight(to_tsvector('cats'), 'A'), 'cat'), ts_headline('fat cats', 'cat'), numnode('a & b'), ts_lexize('english_stem', 'cats')` |
 | `ts_parse`, `ts_token_type`, `ts_debug`, `ts_stat`, `ts_rewrite`, `unnest` of a `tsvector` | no | `SELECT ts_rewrite('a & b', 'a', 'c')` `SELECT * FROM ts_parse('default', 'a b')` |
 | `CREATE TEXT SEARCH CONFIGURATION` and the like | no | `CREATE TEXT SEARCH CONFIGURATION mine (COPY = english)` |
-| `citext`, `hstore`, `vector` | no | `SELECT 'a'::citext` `SELECT 'a=>1'::hstore` `SELECT '[1,2]'::vector` |
+| [`vector`](../queries.md#vectors-in-columns) of pgvector, its operators and functions | yes | `SELECT '[1,2]'::vector <-> '[3,4]', '[1,2]'::vector <=> '[3,4]', '[1,2]'::vector <#> '[3,4]'` `CREATE TABLE face (id INT PRIMARY KEY, likes vector(2)); SELECT id FROM face ORDER BY likes <-> '[1,2]' LIMIT 5` `SELECT vector_dims('[1,2]'), l2_normalize('[3,4]'), ARRAY[1, 2]::vector + '[1,1]'` |
+| `halfvec`, `sparsevec`, `bit` vectors and arrays of vectors | no | `SELECT '[1,2]'::halfvec` `SELECT '{1:1}/3'::sparsevec` `CREATE TABLE face (id INT PRIMARY KEY, likes vector(2)[])` |
+| `citext`, `hstore` | no | `SELECT 'a'::citext` `SELECT 'a=>1'::hstore` |
 
 ## Transactions and sessions
 

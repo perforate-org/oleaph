@@ -29,6 +29,7 @@ use crate::text::Document;
 pub use dense::{Encoder, Probe};
 pub use error::IndexError;
 use folder::Folder;
+pub use part::measure::Measure;
 use part::{Cut, Part};
 pub use snapshot::fits::{Among, Counting};
 pub use snapshot::glimpse::Glimpse;

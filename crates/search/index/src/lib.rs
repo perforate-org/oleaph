@@ -56,7 +56,9 @@ mod words;
 pub use facts::MAX_FACT_BYTES;
 pub use filter::{BadFilter, Filter, MAX_FILTER_BYTES, Misread, Unordered, read_filter};
 pub use found::{Facet, Found, Hit};
-pub use index::{Among, Applied, Counting, Embedded, Encoder, Glimpse, Index, IndexError, Probe};
+pub use index::{
+    Among, Applied, Counting, Embedded, Encoder, Glimpse, Index, IndexError, Measure, Probe,
+};
 pub use passage::MAX_PASSAGE_CHARS;
 pub use query::{Order, Query};
 pub use reader::{Reader, Unread};

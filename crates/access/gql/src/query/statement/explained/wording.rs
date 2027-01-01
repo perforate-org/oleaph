@@ -327,6 +327,10 @@ fn operator(function: Function) -> Option<&'static str> {
         (Function::Postgres(PostgresFunction::Contains), "@>"),
         (Function::Postgres(PostgresFunction::Contained), "<@"),
         (Function::Postgres(PostgresFunction::Overlap), "&&"),
+        (Function::Postgres(PostgresFunction::Euclidean), "<->"),
+        (Function::Postgres(PostgresFunction::CosineDistance), "<=>"),
+        (Function::Postgres(PostgresFunction::NegativeInner), "<#>"),
+        (Function::Postgres(PostgresFunction::Taxicab), "<+>"),
     ];
     let found = all.into_iter().find(|(one, _)| *one == function);
     found.map(|(_, operator)| operator)

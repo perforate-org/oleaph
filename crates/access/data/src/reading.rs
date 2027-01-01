@@ -31,6 +31,39 @@ pub enum Likeness {
     Cosine,
     /// Their dot product.
     Dot,
+    /// How far apart they are.
+    Euclidean,
+}
+
+#[expect(
+    clippy::float_arithmetic,
+    reason = "how near a vector is, is a fraction"
+)]
+impl Likeness {
+    /// How far a vector is that an index gives the `score`, which is the greater the
+    /// nearer it is.
+    ///
+    /// - By the angle, the score is its cosine, and it is so much less than 1 away.
+    /// - By the dot product, that is the score, and it is less than zero away.
+    /// - By how far they are apart, the score is `1 / (1 + d²)`.
+    #[must_use]
+    pub fn distance(self, score: f64) -> f64 {
+        match self {
+            Self::Cosine => 1.0 - score,
+            Self::Dot => -score,
+            Self::Euclidean => (score.recip() - 1.0).max(0.0).sqrt(),
+        }
+    }
+
+    /// The score of a vector that is `near` another by what is compared of them: their
+    /// dot product, or the square of how far they are apart, less than zero.
+    #[must_use]
+    pub fn score(self, near: f64) -> f64 {
+        match self {
+            Self::Cosine | Self::Dot => near,
+            Self::Euclidean => (1.0 - near).recip(),
+        }
+    }
 }
 
 impl Shape {
@@ -57,7 +90,8 @@ impl Shape {
         self.likeness
     }
 
-    /// `vector` as it is compared, so that the dot product tells how near it is;
+    /// `vector` as it is compared, so that the dot product tells how near it is where
+    /// the angle counts;
     /// `None` where it is none of these: it has another length, something in it
     /// is no number, or it points nowhere and the angle counts.
     #[must_use]
@@ -105,6 +139,7 @@ impl Reading {
             Self::Vector(Shape { length, likeness }) => match likeness {
                 Likeness::Cosine => (2, length),
                 Likeness::Dot => (3, length),
+                Likeness::Euclidean => (4, length),
             },
         };
         let [high, low] = u16::to_be_bytes(length);
@@ -121,6 +156,7 @@ impl Reading {
             1 if length == 0 => Some(Self::Meaning),
             2 => shaped(Likeness::Cosine),
             3 => shaped(Likeness::Dot),
+            4 => shaped(Likeness::Euclidean),
             _ => None,
         }
     }
@@ -158,13 +194,30 @@ mod tests {
             assert_eq!(cosine.fit(other.clone()), None, "{other:?}");
             assert_eq!(dot.fit(other.clone()), None, "{other:?}");
         }
+        let apart = shape(2, Likeness::Euclidean);
+        assert_eq!(apart.fit(vec![3.0, -4.0]), Some(vec![3.0, -4.0]));
+        assert_eq!(apart.fit(vec![0.0, 0.0]), Some(vec![0.0, 0.0]));
         let long = cosine.fit(vec![f32::MAX, f32::MAX]).unwrap();
         assert!((long[0] - 0.5_f32.sqrt()).abs() < 1e-6, "{long:?}");
     }
 
+    #[test]
+    fn a_score_says_how_far_a_vector_is() {
+        for (likeness, near, score, distance) in [
+            (Likeness::Cosine, 0.25, 0.25, 0.75),
+            (Likeness::Dot, 11.0, 11.0, -11.0),
+            (Likeness::Euclidean, -9.0, 0.1, 3.0),
+            (Likeness::Euclidean, 0.0, 1.0, 0.0),
+        ] {
+            let told = likeness.score(near);
+            assert!((told - score).abs() < 1e-12, "{likeness:?}: {told}");
+            assert!((likeness.distance(told) - distance).abs() < 1e-12);
+        }
+    }
+
     proptest! {
         #[test]
-        fn bytes_are_one_reading_or_none(bytes: [u8; 3], tag in 0..5_u8) {
+        fn bytes_are_one_reading_or_none(bytes: [u8; 3], tag in 0..6_u8) {
             for bytes in [bytes, [tag, 0, 0], [tag, 0, bytes[2]]] {
                 if let Some(read) = Reading::from_bytes(bytes) {
                     prop_assert_eq!(read.to_bytes(), bytes);
@@ -175,7 +228,8 @@ mod tests {
 
     #[test]
     fn each_reading_is_read_as_it_was_written() {
-        let vectors = [Likeness::Cosine, Likeness::Dot].map(|by| Reading::Vector(shape(300, by)));
+        let vectors = [Likeness::Cosine, Likeness::Dot, Likeness::Euclidean];
+        let vectors = vectors.map(|by| Reading::Vector(shape(300, by)));
         for reading in [Reading::Words, Reading::Meaning]
             .into_iter()
             .chain(vectors)

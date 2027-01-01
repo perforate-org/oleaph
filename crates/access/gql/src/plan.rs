@@ -13,7 +13,6 @@ pub(crate) mod expr;
 pub(crate) mod given;
 pub(crate) mod looking;
 pub(crate) mod lower;
-pub(crate) mod ranked;
 pub(crate) mod searched;
 pub(crate) mod window;
 
@@ -30,7 +29,7 @@ use self::column::ResultColumn;
 use self::expr::{Expr, Fold, Labels, Order};
 use self::given::Given;
 use self::looking::{Alike, Lookup, Reading};
-use self::looking::{Candidates, Nearest};
+use self::looking::{Candidates, Closest, Nearest};
 use self::lower::Ending;
 use self::searched::Search;
 use self::window::Window;
@@ -676,6 +675,9 @@ pub(crate) enum Step {
     /// The rows that have the vertices nearest to something, or a row for each of
     /// these.
     Nearest(Box<Nearest>),
+    /// Adds a vertex of a label in turn, those first whose vectors are nearest to
+    /// something.
+    Closest(Box<Closest>),
     /// A row for each entry of a list.
     Unnest {
         /// The entry's place.
@@ -801,6 +803,7 @@ impl Step {
             | Self::Let(..)
             | Self::Score(_)
             | Self::Worded(_)
+            | Self::Closest(_)
             | Self::Unnest { .. }
             | Self::DistinctEdges(_)
             | Self::DistinctNodes(..)
@@ -841,7 +844,12 @@ impl Step {
     /// Whether it, or a step within it, wants to know how well vertices go with
     /// something, which no part of a graph tells.
     pub(crate) fn scores_texts(&self) -> bool {
-        self.has(&|step| matches!(step, Self::Score(_) | Self::Worded(_) | Self::Nearest(_)))
+        self.has(&|step| {
+            matches!(
+                step,
+                Self::Score(_) | Self::Worded(_) | Self::Nearest(_) | Self::Closest(_)
+            )
+        })
     }
 
     /// Whether it, or a step within it, is one that `is_it` says.
@@ -888,6 +896,7 @@ impl Step {
             | Self::Score(_)
             | Self::Worded(_)
             | Self::Nearest(_)
+            | Self::Closest(_)
             | Self::Filter(_)
             | Self::Let(..)
             | Self::Unnest { .. }
@@ -930,6 +939,7 @@ impl Step {
             Self::Score(score) => vec![&mut score.of, &mut score.words],
             Self::Worded(worded) => vec![&mut worded.score.words],
             Self::Nearest(nearest) => nearest.exprs(),
+            Self::Closest(closest) => closest.exprs(),
             Self::Lookup(_, _, lookup, _) | Self::Along(_, lookup) | Self::Near(_, lookup) => {
                 lookup.exprs()
             }
@@ -1001,6 +1011,7 @@ impl Step {
             | Self::Score(_)
             | Self::Worded(_)
             | Self::Nearest(_)
+            | Self::Closest(_)
             | Self::Unnest { .. }
             | Self::DistinctEdges(_)
             | Self::DistinctNodes(..)
@@ -1040,6 +1051,7 @@ impl Step {
             | Self::Draw(slot, _) => vec![*slot],
             Self::Score(score) => vec![score.slot],
             Self::Nearest(nearest) => nearest.places(),
+            Self::Closest(closest) => vec![closest.vertex, closest.rest],
             Self::Worded(worded) => {
                 let rest = worded.best.iter().map(|best| best.rest);
                 rest.chain([worded.vertex, worded.score.slot]).collect()

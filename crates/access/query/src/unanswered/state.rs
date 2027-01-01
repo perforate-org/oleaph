@@ -55,6 +55,8 @@ pub enum State {
     TooManyColumns,
     /// A value of another type than is wanted.
     Mistyped,
+    /// A value that is not as it has to be for what is made of it.
+    Unusable,
     /// A text that says no value of its type.
     Unreadable,
     /// A text that says no date, time or interval.
@@ -193,6 +195,7 @@ impl State {
             Self::TooDeep => "54001 statement_too_complex",
             Self::TooManyColumns => "54011 too_many_columns",
             Self::Mistyped => "42804 datatype_mismatch",
+            Self::Unusable => "22000 data_exception",
             Self::Unreadable => "22P02 invalid_text_representation",
             Self::UnreadableTime => "22007 invalid_datetime_format",
             Self::Miscopied => "22P04 bad_copy_file_format",

@@ -33,9 +33,9 @@ use super::eval::function;
 use super::graph::Graph;
 use super::group::wanted;
 use super::{Broken, Run, Within, lookup};
+use crate::plan::access::ranked::first_of;
 use crate::plan::expr::{Expr, Order};
 use crate::plan::lower::narrow::live_after;
-use crate::plan::ranked::first_of;
 use crate::plan::{Listed, Reach, Repeats, Slot, Step};
 use crate::row::{Held, Row};
 use crate::run::facts::gathered::is_within_bounds;
@@ -183,6 +183,7 @@ impl<G: Graph> Taking<'_, '_, G> {
             | Step::Score(_)
             | Step::Worded(_)
             | Step::Nearest(_)
+            | Step::Closest(_)
             | Step::Hop(_)
             | Step::Search(_)
             | Step::Census(..)

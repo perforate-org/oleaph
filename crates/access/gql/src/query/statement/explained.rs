@@ -13,6 +13,7 @@ use std::{fmt, iter};
 use leaph_gql::Value;
 use leaph_gql::ast::SetOp;
 use leaph_gql_planner::plan::PathEnds;
+use oleaph_data::Likeness;
 
 use self::wording::Wording;
 use crate::catalog::Catalog;
@@ -22,7 +23,9 @@ use crate::parsed::{Parsed, Unfit};
 use crate::plan::access::compared_alone;
 use crate::plan::change::{Apart, Change, Merge, Met};
 use crate::plan::expr::{Expr, Fold};
-use crate::plan::looking::{Alike, Candidates, Counts, Labeled, Lookup, Nearest, Nearness};
+use crate::plan::looking::{
+    Alike, Candidates, Closest, Counts, Labeled, Lookup, Nearest, Nearness,
+};
 use crate::plan::lower::Purpose;
 use crate::plan::searched::Search;
 use crate::plan::window::Window;
@@ -261,6 +264,7 @@ impl Telltale<'_> {
             }
             Step::Worded(worded) => Self::beside(from, self.worded(worded)),
             Step::Nearest(nearest) => self.nearest(from, nearest),
+            Step::Closest(closest) => Self::beside(from, self.closest(closest)),
             Step::Score(score) => {
                 self.0.hold(score.slot, self.scored(score));
                 return from;
@@ -533,6 +537,31 @@ impl Telltale<'_> {
         }
     }
 
+    /// What finds the vertices of a label, those first that are nearest to something.
+    fn closest(&mut self, closest: &Closest) -> Explained {
+        let (index, property) = self.read(closest.index);
+        let labeled = &closest.among;
+        let scan = Explained {
+            index,
+            ..self.found(closest.vertex, "Index Scan", Listed::With(labeled.label))
+        };
+        let operator = match closest.shape.likeness() {
+            Likeness::Cosine => "<=>",
+            Likeness::Dot => "<#>",
+            Likeness::Euclidean => "<->",
+        };
+        let vertex = self.0.slot(closest.vertex);
+        let to = self.0.expr(&closest.to);
+        let whose = labeled.whose.iter().map(|one| self.0.expr(one));
+        let whose: Vec<_> = whose.collect();
+        let scan = if whose.is_empty() {
+            scan
+        } else {
+            scan.tell("Index Cond", between(&whose, " AND "))
+        };
+        scan.tell("Order By", format!("({vertex}.{property} {operator} {to})"))
+    }
+
     /// What finds the vertices nearest to something, of those that it takes `from`
     /// other steps or of all that the index has.
     fn nearest(&mut self, from: Option<Explained>, nearest: &Nearest) -> Explained {
@@ -577,7 +606,9 @@ impl Telltale<'_> {
         }
         let (told, order) = match nearness {
             Nearness::Score => (score, "DESC"),
-            Nearness::Distance => (format!("(1 - {score})"), "ASC"),
+            Nearness::Distance(Likeness::Cosine) => (format!("(1 - {score})"), "ASC"),
+            Nearness::Distance(Likeness::Dot) => (format!("-{score}"), "ASC"),
+            Nearness::Distance(Likeness::Euclidean) => (format!("sqrt(1 / {score} - 1)"), "ASC"),
         };
         let scan = Explained {
             index: called,

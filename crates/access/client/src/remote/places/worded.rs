@@ -4,6 +4,7 @@ use std::io;
 use std::ops::RangeInclusive;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_data::Likeness;
 use oleaph_gql::{Among, Criterion, IndexId, Look, Population, Scoring, Topic, Vector};
 use oleaph_graph::{GlobalVertexId, Vgp};
 use oleaph_shard::Shard;
@@ -21,10 +22,14 @@ const BEST: u8 = 1;
 const WORDS: u8 = 0;
 /// The tag of [`Topic::Meaning`].
 const MEANING: u8 = 1;
-/// The tag of [`Topic::Vector`].
-const VECTOR: u8 = 2;
 /// The tag of [`Topic::Answer`].
-const ANSWER: u8 = 3;
+const ANSWER: u8 = 2;
+/// The tag of a [`Topic::Vector`] that is looked for by the angle.
+const ANGLE: u8 = 3;
+/// That of one by the dot product.
+const DOT: u8 = 4;
+/// That of one by how far others are from it.
+const APART: u8 = 5;
 
 /// The tag of what a [`Population`] does not say.
 const ABSENT: u8 = 0;
@@ -61,13 +66,22 @@ fn read_vertices(reader: &mut Reader<'_>) -> Result<Vec<GlobalVertexId>, DecodeE
     vertices.collect()
 }
 
+/// The tag of a [`Topic::Vector`] that is looked for `by` that.
+const fn tag_by(by: Likeness) -> u8 {
+    match by {
+        Likeness::Cosine => ANGLE,
+        Likeness::Dot => DOT,
+        Likeness::Euclidean => APART,
+    }
+}
+
 /// Writes `u32(index) topic`.
 fn put_look(out: &mut Vec<u8>, look: &Look) -> io::Result<()> {
     out.extend_from_slice(&look.index.get().to_le_bytes());
     let (tag, topic) = match &look.topic {
         Topic::Words(words) => (WORDS, words.as_bytes()),
         Topic::Meaning(text) => (MEANING, text.as_bytes()),
-        Topic::Vector(vector) => (VECTOR, vector.as_bytes()),
+        Topic::Vector(vector, by) => (tag_by(*by), vector.as_bytes()),
         Topic::Answer(text) => (ANSWER, text.as_bytes()),
     };
     out.push(tag);
@@ -79,10 +93,16 @@ fn read_look(reader: &mut Reader<'_>) -> Result<Look, DecodeError> {
     let index = IndexId::new(reader.read()?);
     let (kind, bytes) = (reader.read::<u8>()?, reader.bytes()?);
     let text = || str::from_utf8(bytes).map_err(|_| DecodeError::Invalid);
+    let vector = |by| {
+        let vector = Vector::from_bytes(bytes).ok_or(DecodeError::Invalid)?;
+        Ok::<_, DecodeError>(Topic::Vector(vector, by))
+    };
     let topic = match kind {
         WORDS => Topic::Words(text()?.into()),
         MEANING => Topic::Meaning(text()?.into()),
-        VECTOR => Topic::Vector(Vector::from_bytes(bytes).ok_or(DecodeError::Invalid)?),
+        ANGLE => vector(Likeness::Cosine)?,
+        DOT => vector(Likeness::Dot)?,
+        APART => vector(Likeness::Euclidean)?,
         ANSWER => Topic::Answer(text()?.into()),
         tag => return Err(DecodeError::Tag(tag)),
     };
@@ -92,7 +112,7 @@ fn read_look(reader: &mut Reader<'_>) -> Result<Look, DecodeError> {
 impl Body for Wording {
     /// ```text
     /// wording = count u32 (u32(index) topic)* among counted u64(moment)
-    /// topic   = 0 bytes(words) | 1 bytes(text) | 2 bytes(f32*) | 3 bytes(text)
+    /// topic   = (0 | 1 | 2) bytes(text) | (3 | 4 | 5) bytes(f32*)
     /// among   = 0 vertices | 1 u32(most) count u32 (u32(first) u32(last))*
     /// counted = (0 | 1 vertices) (0 | 1 criterion)
     /// ```
@@ -348,6 +368,7 @@ pub(in crate::remote) fn read_fits(reader: &mut Reader<'_>) -> Result<Option<Fit
 mod tests {
     use lara_graph::{NodeId, NodeLabel};
     use oleaph_codec::Reader;
+    use oleaph_data::Likeness;
     use oleaph_gql::{Among, Criterion, IndexId, Look, Population, Scoring, Topic};
     use oleaph_graph::{GlobalVertexId, Vgp};
     use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
@@ -454,7 +475,9 @@ mod tests {
         let topics = [
             Topic::Words("a".into()),
             Topic::Meaning("a".into()),
-            Topic::Vector(vec![0.5, -1.0].into()),
+            Topic::Vector(vec![0.5, -1.0].into(), Likeness::Cosine),
+            Topic::Vector(vec![0.5, -1.0].into(), Likeness::Dot),
+            Topic::Vector(vec![0.5, -1.0].into(), Likeness::Euclidean),
             Topic::Answer("a".into()),
         ];
         for topic in topics {
@@ -471,7 +494,7 @@ mod tests {
             wording.encode(&mut out).unwrap();
             let read = Wording::decode(&mut Reader::new(&out)).unwrap();
             assert_eq!(read, wording);
-            out[8] = 4;
+            out[8] = 6;
             assert!(
                 Wording::decode(&mut Reader::new(&out)).is_err(),
                 "no such topic"

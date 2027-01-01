@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use leaph_gql::Value;
-use oleaph_data::narrowed;
+use oleaph_data::{Likeness, narrowed};
 use oleaph_graph::GlobalVertexId;
 
 use super::IndexId;
@@ -45,8 +45,8 @@ pub enum Topic {
     /// What a text asks, word by word of it. That takes longer to tell than what it
     /// means, so that it is for [these](Among::These) alone.
     Answer(Arc<str>),
-    /// A vector.
-    Vector(Vector),
+    /// A vector, and by what others are near it.
+    Vector(Vector, Likeness),
 }
 
 impl Topic {
@@ -65,12 +65,15 @@ pub struct Vector(
 );
 
 impl Vector {
-    /// The one that `value` is: a list of numbers, or the bytes of little-endian
+    /// The one that `value` is: a vector, a list of numbers, or the bytes of little-endian
     /// `f32`s. `None` where it is none.
     #[must_use]
     pub fn of(value: &Value) -> Option<Self> {
         if let Value::Bytes(bytes) = value {
             return Self::from_bytes(bytes);
+        }
+        if let Value::Vector(vector) = value {
+            return Some(vector.numbers().to_vec().into());
         }
         let Value::List(each) = value else {
             return None;

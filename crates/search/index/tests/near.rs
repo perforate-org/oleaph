@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use leaph_gql::Value;
 use leaph_gql::ast::CmpOp;
-use oleaph_index::{Counting, Document, Embedded, Encoder, Filter, Index, IndexError};
+use oleaph_index::{Counting, Document, Embedded, Encoder, Filter, Index, IndexError, Measure};
 use oleaph_infer::{Digest, Embedder, ModelFile};
 use oleaph_storage::Version;
 use proptest::prelude::*;
@@ -31,7 +31,7 @@ fn owned_by(owner: i64) -> Filter {
 fn nearest(index: &Index, vector: &[f32], most: usize, counted: Counting<'_>) -> Vec<String> {
     let near = index
         .glimpse()
-        .near(vector, most, counted)
+        .near((vector, Measure::Dot), most, counted)
         .unwrap()
         .into_iter();
     near.map(|(key, _)| String::from_utf8(key).unwrap())
@@ -57,7 +57,10 @@ fn the_nearest_of_those_that_count_come_first() {
     assert_eq!(nearest(&index, &east, 9, Counting::All), all);
     assert_eq!(nearest(&index, &east, 2, Counting::All), all[..2]);
     assert!(nearest(&index, &east, 0, Counting::All).is_empty());
-    let scores = index.glimpse().near(&east, 9, Counting::All).unwrap();
+    let scores = index
+        .glimpse()
+        .near((&east, Measure::Dot), 9, Counting::All)
+        .unwrap();
     for ((_, score), wanted) in scores.iter().zip([1.0, 0.5_f64.sqrt(), 0.0, -1.0]) {
         assert!((score - wanted).abs() < 1e-6, "{scores:?}");
     }
@@ -81,7 +84,10 @@ fn the_nearest_of_those_that_count_come_first() {
         ["west", "northeast"],
         "one went, one moved, and one is too long now"
     );
-    let short = index.glimpse().near(&[1.0], 1, Counting::All).unwrap_err();
+    let short = index
+        .glimpse()
+        .near((&[1.0], Measure::Dot), 1, Counting::All)
+        .unwrap_err();
     assert!(matches!(short, IndexError::Unlike) && !short.is_damage());
 }
 
@@ -140,7 +146,10 @@ fn a_text_is_found_once_by_the_nearest_of_its_passages() {
         "not embedded yet"
     );
     while index.embed().unwrap() == Embedded::Some {}
-    let found = index.glimpse().near(&vector, 3, Counting::All).unwrap();
+    let found = index
+        .glimpse()
+        .near((&vector, Measure::Dot), 3, Counting::All)
+        .unwrap();
     assert_eq!(found.len(), 3, "{found:?}");
     let keys: BTreeSet<_> = found.iter().map(|(key, _)| key).collect();
     assert_eq!(keys.len(), 3, "each once: {found:?}");
@@ -148,6 +157,10 @@ fn a_text_is_found_once_by_the_nearest_of_its_passages() {
     assert_eq!(key, b"same");
     assert!((score - 1.0).abs() < 1e-3, "{score}");
     assert_eq!(nearest(&index, &vector, 9, Counting::All).len(), 4);
+}
+
+fn measure() -> impl Strategy<Value = Measure> {
+    prop_oneof![Just(Measure::Dot), Just(Measure::Apart)]
 }
 
 proptest! {
@@ -163,6 +176,7 @@ proptest! {
         sought in prop::array::uniform4(-1.0..1.0_f32),
         owner in 0..3_i64,
         most in 1..6_usize,
+        measure in measure(),
     ) {
         let index = Index::new(Encoder::Given(4));
         let mut held = BTreeMap::new();
@@ -173,20 +187,24 @@ proptest! {
             });
             let _applied = index.apply(Version::new(at), changes).unwrap();
         }
-        let dot = |vector: [f32; 4]| {
+        let near = |vector: [f32; 4]| {
             let each = vector.iter().zip(sought);
-            each.map(|(a, b)| f64::from(*a) * f64::from(b)).sum::<f64>()
+            let each = each.map(|(a, b)| (f64::from(*a), f64::from(b)));
+            match measure {
+                Measure::Dot => each.map(|(a, b)| a * b).sum::<f64>(),
+                Measure::Apart => -each.map(|(a, b)| (a - b) * (a - b)).sum::<f64>(),
+            }
         };
         let held = held.into_iter().filter_map(|(key, value)| Some((key, value?)));
         let owned = held.filter(|(_, (_, of))| *of == owner);
-        let mut wanted: Vec<_> = owned.map(|(_, (vector, _))| dot(vector)).collect();
+        let mut wanted: Vec<_> = owned.map(|(_, (vector, _))| near(vector)).collect();
         wanted.sort_by(|a, b| b.total_cmp(a));
         wanted.truncate(most);
-        let found = index.glimpse().near(&sought, most, Counting::Where(&owned_by(owner))).unwrap();
+        let found = index.glimpse().near((&sought, measure), most, Counting::Where(&owned_by(owner))).unwrap();
         prop_assert_eq!(found.len(), wanted.len());
         for ((_, score), best) in found.iter().zip(&wanted) {
-            // The codes pick four times as many as are wanted.
-            prop_assert!((score - best).abs() < 0.05, "{:?} {:?}", found, wanted);
+            // The codes pick more than there are.
+            prop_assert!((score - best).abs() < 1e-5, "{:?} {:?}", found, wanted);
         }
     }
 
@@ -199,6 +217,7 @@ proptest! {
         ),
         sought in prop::array::uniform2(-1.0..1.0_f32),
         most in 0..6_usize,
+        measure in measure(),
     ) {
         let [index, alone] = [(); 2].map(|()| Index::new(Encoder::Given(2)));
         let mut now = BTreeMap::new();
@@ -219,9 +238,9 @@ proptest! {
             Some((vec![key], Some(placed(&vector?.map(f32::from), 0))))
         });
         let _applied = alone.apply(Version::new(1), now).unwrap();
-        let wanted = alone.glimpse().near(&sought, most, Counting::All).unwrap();
+        let wanted = alone.glimpse().near((&sought, measure), most, Counting::All).unwrap();
         for told in [index.glimpse(), last] {
-            prop_assert_eq!(&told.near(&sought, most, Counting::All).unwrap(), &wanted);
+            prop_assert_eq!(&told.near((&sought, measure), most, Counting::All).unwrap(), &wanted);
         }
     }
 }

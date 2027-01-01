@@ -2,6 +2,7 @@
 
 use super::State;
 use crate::{Broken, Error as Uncataloged, Fault, Unanswered, Ungranted};
+use leaph_gql::value::vector::VectorError;
 use leaph_gql_eval::aggregate::AggregateError;
 use leaph_gql_eval::postgres::NotSearched;
 use leaph_gql_eval::scalar::ExprEvaluationError;
@@ -326,6 +327,7 @@ impl From<ExprEvaluationError> for State {
             ExprEvaluationError::NullInDomain => Self::NullValue,
             ExprEvaluationError::UnknownTimeZone => Self::BadSetting,
             ExprEvaluationError::Search(why) => Self::from(why),
+            ExprEvaluationError::Vector(why) => Self::from(why),
             ExprEvaluationError::Misspelt => Self::Unreadable,
             ExprEvaluationError::MisspeltTime => Self::UnreadableTime,
             ExprEvaluationError::InvalidValue
@@ -347,6 +349,22 @@ impl From<NotSearched> for State {
     }
 }
 
+impl From<VectorError> for State {
+    fn from(why: VectorError) -> Self {
+        match why {
+            VectorError::Malformed => Self::Unreadable,
+            VectorError::TooLong => Self::TooLarge,
+            VectorError::TooGreat => Self::OutOfRange,
+            VectorError::Null => Self::NoValue,
+            VectorError::Empty
+            | VectorError::NotANumber
+            | VectorError::Infinite
+            | VectorError::Unequal(..)
+            | VectorError::Unexpected { .. } => Self::Unusable,
+        }
+    }
+}
+
 impl From<NotStored> for State {
     fn from(why: NotStored) -> Self {
         match why {
@@ -354,6 +372,7 @@ impl From<NotStored> for State {
             NotStored::OutOfRange => Self::OutOfRange,
             NotStored::TooLong => Self::TooLong,
             NotStored::Mistyped => Self::Mistyped,
+            NotStored::Vector(why) => Self::from(why),
         }
     }
 }
@@ -362,6 +381,7 @@ impl From<NotStored> for State {
 mod tests {
     use super::State;
     use crate::{Broken, Error as Uncataloged, Fault, Unanswered};
+    use leaph_gql::value::vector::VectorError;
     use leaph_gql_eval::aggregate::AggregateError;
     use leaph_gql_eval::postgres::NotSearched;
     use leaph_gql_eval::scalar::ExprEvaluationError as Wrong;
@@ -423,6 +443,11 @@ mod tests {
             (Wrong::Search(NotSearched::TooLong), State::TooLarge),
             (Wrong::Search(NotSearched::Word), State::NoValue),
             (Wrong::Search(NotSearched::Letter), State::BadSetting),
+            (Wrong::Vector(VectorError::Malformed), State::Unreadable),
+            (Wrong::Vector(VectorError::TooLong), State::TooLarge),
+            (Wrong::Vector(VectorError::TooGreat), State::OutOfRange),
+            (Wrong::Vector(VectorError::Null), State::NoValue),
+            (Wrong::Vector(VectorError::Unequal(1, 2)), State::Unusable),
         ] {
             assert_eq!(State::from(why), state, "{why:?}");
         }

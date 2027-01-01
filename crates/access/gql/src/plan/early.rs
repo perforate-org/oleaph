@@ -383,6 +383,8 @@ fn found(step: &mut Step, vertices: &mut BTreeSet<Slot>) {
         vertices.extend([worded.vertex]);
     } else if let Step::Nearest(nearest) = step {
         vertices.extend([nearest.vertex]);
+    } else if let Step::Closest(closest) = step {
+        vertices.extend([closest.vertex]);
     } else if let Step::Hop(hop) | Step::Near(hop, _) = step {
         vertices.extend(hop.to.filled());
     } else if let Step::Along(hop, _) = step {

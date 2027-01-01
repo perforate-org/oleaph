@@ -300,7 +300,8 @@ MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'how we got to the lake' LIMIT
 
 - A vector is a list of numbers, or the bytes of as many `float32`, the lowest byte first. With
   `dimensions`, from 1 to 16,000, the index has each node whose property is such a vector, and
-  leaves out the others. `similarity` is `'cosine'`, which is the default, or `'dot'`.
+  leaves out the others. `similarity` is `'cosine'`, which is the default, `'dot'` or
+  `'euclidean'`.
 - Without `dimensions` the index is of texts. The nodes turn each into a vector by what it means,
   for which each needs the model that [`--embedder`](search.md) names.
 - `WHERE`, and what stands before `SEARCH`, say which nodes to look among. The 10 above are the
@@ -308,7 +309,8 @@ MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'how we got to the lake' LIMIT
 - Have the index keep the properties that such conditions compare with `=`, or numbers in any way
   but `<>`: `WITH [p.owner]`. It then goes by these itself. Without that each search first looks
   up all nodes that the conditions are true of.
-- `SCORE` is the cosine or the dot product, and more is nearer. `DISTANCE` is 1 less the cosine.
+- `SCORE` is the cosine or the dot product, and more is nearer. With `'euclidean'` it is
+  1 / (1 + d²), where d is how far the two are apart. `DISTANCE` is 1 less the cosine, or d.
 - What is searched for can come from another node: `MATCH (q:photo {id: 7}) MATCH (p:photo) SEARCH p
   IN (VECTOR INDEX face FOR q.face WHERE p.id <> q.id LIMIT 10) SCORE AS s RETURN p.id`. Each
   row before it then has 10 of its own.
@@ -346,6 +348,31 @@ MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR $asks, TEXT INDEX words FOR $a
 - `SCORE` then tells how good each is among those found, from 0 to 1 unless the weights or `FUSE BY
   RANK` say otherwise. It does not compare with that of another search. There is no `DISTANCE`.
 - For a condition to be judged by the indexes themselves, both keep what it compares.
+
+### Vectors in columns
+
+SQL has the `vector` type of pgvector, with its operators, its functions and its statements:
+
+```sql
+CREATE TABLE photo (id INT PRIMARY KEY, owner INT, face vector(512));
+CREATE INDEX ON photo USING hnsw (face vector_cosine_ops) INCLUDE (owner);
+
+SELECT id, face <=> $1 AS far FROM photo WHERE owner = $2 ORDER BY face <=> $1 LIMIT 10;
+SELECT id FROM photo WHERE id <> 7
+ ORDER BY face <=> (SELECT face FROM photo WHERE id = 7) LIMIT 10;
+```
+
+- `vector_l2_ops`, which goes without saying, is for `<->`, `vector_cosine_ops` for `<=>` and
+  `vector_ip_ops` for `<#>`. An index is read where a query sorts by that operator, the nearest
+  first, and wants 1,024 rows at most. Other queries work each distance out.
+- `hnsw` and `ivfflat` make the same index, the one that [`SEARCH`](#what-is-most-alike) reads too.
+  It takes their options, such as `m` and `lists`, and `hnsw.ef_search` and `ivfflat.probes`, which
+  change nothing.
+- Conditions on columns of `INCLUDE` are judged by the index, before it picks the nearest. Those on
+  others are judged afterwards, and the index is asked for more until there are as many rows as the
+  query wants. So a query never has fewer rows for its index.
+- A column that is to have an index says how many numbers its vectors have, 16,000 at most.
+- A row without a vector comes after all others.
 
 ### Words as PostgreSQL finds them
 

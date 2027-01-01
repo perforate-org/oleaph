@@ -332,13 +332,15 @@ impl Held {
     pub(super) fn codes_among<'a>(
         &'a self,
         among: Option<&'a Among>,
-    ) -> impl Iterator<Item = (u32, U4Row<'a>)> {
+    ) -> impl Iterator<Item = ((u32, f32), U4Row<'a>)> {
         let live = |docid| !self.gone.passages.is_deleted(docid);
-        self.part.codes().filter(move |&(docid, _)| match among {
-            Some(Among::Matching { passages, .. }) => passages.contains(docid),
-            Some(Among::Alone { passages, .. }) => passages.contains(&docid) && live(docid),
-            None => live(docid),
-        })
+        self.part
+            .codes()
+            .filter(move |&((docid, _), _)| match among {
+                Some(Among::Matching { passages, .. }) => passages.contains(docid),
+                Some(Among::Alone { passages, .. }) => passages.contains(&docid) && live(docid),
+                None => live(docid),
+            })
     }
 
     /// The keys of the documents of its first `most` live passages that are

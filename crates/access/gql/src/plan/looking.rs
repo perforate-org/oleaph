@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use lara_graph::NodeLabel;
 use leaph_gql::ast::CmpOp;
-use oleaph_data::{PropertyId, Reading as Read};
+use oleaph_data::{Likeness, PropertyId, Reading as Read, Shape};
 
 use super::Slot;
 use super::expr::Expr;
@@ -130,8 +130,8 @@ pub(crate) struct Again {
 pub(crate) enum Nearness {
     /// By a number that is greater the nearer it is.
     Score,
-    /// By one that is smaller.
-    Distance,
+    /// By [how far](Likeness::distance) it is, by what they are near.
+    Distance(Likeness),
 }
 
 /// Which vertices a few are chosen from.
@@ -141,6 +141,31 @@ pub(crate) enum Candidates {
     Rows,
     /// All of a label, which no row has yet.
     Labeled(Labeled),
+}
+
+/// The vertices of a label, a few at a time, those first whose vectors are nearest to
+/// something.
+///
+/// That is as an index has them, which is not quite the order of how far they are, and
+/// without that. After them come all others, and among the first whatever the query
+/// wrote, which the index does not have.
+#[derive(Debug, Clone)]
+pub(crate) struct Closest {
+    /// The place of the vertex.
+    pub vertex: Slot,
+    /// The index, and what the vectors are like that it has.
+    pub index: IndexId,
+    pub shape: Shape,
+    /// What they are to be near to.
+    pub to: Expr,
+    /// Which there are to choose from: the index tells all that is asked of them, and
+    /// they are still to be seen to be so.
+    pub among: Labeled,
+    /// How many there are first.
+    pub first: u32,
+    /// Where the last row of those for a row says what comes after it, if anything
+    /// may.
+    pub rest: Slot,
 }
 
 /// The vertices of a label of which some conditions are true.
@@ -252,6 +277,14 @@ impl Again {
     }
 }
 
+impl Closest {
+    /// The expressions it is made of.
+    pub(crate) fn exprs(&mut self) -> Vec<&mut Expr> {
+        let whose = self.among.whose.iter_mut();
+        whose.chain([&mut self.to]).collect()
+    }
+}
+
 impl Nearest {
     /// The expressions that it is made of.
     pub(super) fn exprs(&mut self) -> Vec<&mut Expr> {
@@ -332,8 +365,12 @@ mod tests {
                 beside: [PropertyId::new(1)].into(),
             }),
         };
-        let mut all: Vec<_> = nearest.exprs().into_iter().map(|one| one.clone()).collect();
-        all.sort_by_key(|one| format!("{one:?}"));
+        let mut all: Vec<_> = nearest
+            .exprs()
+            .into_iter()
+            .map(|read| read.clone())
+            .collect();
+        all.sort_by_key(|read| format!("{read:?}"));
         assert_eq!(all, [1, 2, 3, 4, 5, 6, 7, 8].map(one));
     }
 }

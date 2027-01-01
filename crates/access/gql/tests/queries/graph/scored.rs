@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use lara_graph::NodeLabel;
 use leaph_gql_eval::scalar::eval_compare_expr;
-use oleaph_data::{NodeId, PropertyId, Reading, Record, Value as _, Worded, WordedAs};
+use oleaph_data::{Likeness, NodeId, PropertyId, Reading, Record, Value as _, Worded, WordedAs};
 use oleaph_gql::{
     Among, Carriers, Criterion, Finds, IndexId, Look, Population, RecordOf, Scored, Scoring, Topic,
     Value, Vector, shortlist,
@@ -110,12 +110,17 @@ fn told(
             let found = shared(about, &text_of(vertex)?);
             Some(f64::from(u32::try_from(found).unwrap()))
         }
-        (Topic::Vector(near), Reading::Vector(shape)) => {
+        (Topic::Vector(near, by), Reading::Vector(shape)) => {
+            assert_eq!(*by, shape.likeness(), "it is asked as the index is");
             let own = shape.fit(Vector::of(&value_of(vertex)?)?.numbers())?;
             let near = near.numbers();
             assert_eq!(near.len(), own.len(), "no other is asked for");
             let each = own.iter().zip(&near);
-            Some(each.map(|(a, b)| f64::from(*a) * f64::from(*b)).sum())
+            let pairs = each.map(|(a, b)| (f64::from(*a), f64::from(*b)));
+            Some(match by {
+                Likeness::Cosine | Likeness::Dot => pairs.map(|(a, b)| a * b).sum(),
+                Likeness::Euclidean => by.score(-pairs.map(|(a, b)| (a - b).powi(2)).sum::<f64>()),
+            })
         }
         (topic, reading) => panic!("{topic:?} is asked of an index of {reading:?}"),
     };

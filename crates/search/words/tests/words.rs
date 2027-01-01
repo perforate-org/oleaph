@@ -486,6 +486,7 @@ async fn a_vector_is_found_by_how_near_it_is() {
     let faces = |likeness| Reading::Vector(Shape::new(2, likeness).unwrap());
     let cosine = (SAID, faces(Likeness::Cosine));
     let dot = (SAID + 1, faces(Likeness::Dot));
+    let apart = (SAID + 2, faces(Likeness::Euclidean));
     let short = NodeId::new(5, 1);
     let mut batch = WriteBatch::new();
     for (node, label, value) in [
@@ -495,11 +496,14 @@ async fn a_vector_is_found_by_how_near_it_is() {
     ] {
         batch = having(batch, cosine, (node, label), &value);
         batch = having(batch, dot, (node, label), &value);
+        batch = having(batch, apart, (node, label), &value);
     }
     write(&replica, batch).await;
     words.keep_up(&held(&replica));
     let near = |index, most, counted| {
-        let topic = Topic::Vector(vec![1.0, 0.0].into());
+        let by = [Likeness::Cosine, Likeness::Dot, Likeness::Euclidean];
+        let by = by[usize::try_from(index - SAID).unwrap()];
+        let topic = Topic::Vector(vec![1.0, 0.0].into(), by);
         let fits = fits(
             &words,
             &replica,
@@ -521,12 +525,16 @@ async fn a_vector_is_found_by_how_near_it_is() {
         near(SAID + 1, 9, Population::all()),
         [(coffee, 10.0), (tea, 3.0)]
     );
+    assert_eq!(
+        near(SAID + 2, 9, Population::all()),
+        [(tea, 1.0 / 5.0), (coffee, 1.0 / 182.0)]
+    );
     let second = Population::whose(Criterion::Label(NodeLabel::new(2)));
     assert_eq!(near(SAID + 1, 1, second.clone()), [(coffee, 10.0)]);
     let only = |vertices: &[GlobalVertexId]| Population::only(vertices.iter().copied());
     assert_eq!(near(SAID + 1, 1, only(&[tea])), [(tea, 3.0)]);
     assert_eq!(near(SAID + 1, 1, only(&[tea]).and(&second)), []);
-    let topic = Topic::Vector(vec![1.0, 0.0].into());
+    let topic = Topic::Vector(vec![1.0, 0.0].into(), Likeness::Dot);
     let these = about(
         SAID + 1,
         topic,
@@ -663,7 +671,7 @@ async fn what_one_look_finds_is_told_of_by_all() {
     let words = alone.words();
     words.keep_up(&held);
     let looks = [
-        (SAID, Topic::Vector(vec![1.0, 0.0].into())),
+        (SAID, Topic::Vector(vec![1.0, 0.0].into(), Likeness::Dot)),
         (SAID + 1, Topic::Words("b".into())),
     ];
     let (tea, coffee, water) = (vertex(TEA), vertex(COFFEE), vertex(water));
@@ -766,7 +774,7 @@ async fn history(asked: Asked) -> Vec<[Vec<Fit>; 2]> {
             .delete(entry(SAID + 1, face).0),
     ];
     let tea = best(SAID, "tea", 9);
-    let near = Topic::Vector(vec![1.0, 0.0].into());
+    let near = Topic::Vector(vec![1.0, 0.0].into(), Likeness::Dot);
     let near = about(SAID + 1, near, Among::Best(9), Population::all());
     let both = |moment| [&tea, &near].map(|scoring| fits_then(&words, &replica, scoring, moment));
     let mut moments = vec![clock(&replica)];

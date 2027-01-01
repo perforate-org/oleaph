@@ -78,6 +78,29 @@ fn values(sight: &Sight<'_>, alike: &Alike, row: &Row) -> Result<Vec<Value>, Fau
     Ok(all)
 }
 
+/// What is so of the vertices that go with `asked` for `row`, if an index says it that
+/// has the properties `beside`.
+pub(in crate::run::lookup) fn criterion(
+    sight: &Sight<'_>,
+    row: &Row,
+    (asked, beside): (&[Asked], &[PropertyId]),
+) -> Result<Option<Criterion>, Fault> {
+    let mut all = Vec::with_capacity(asked.len());
+    for (property, op, alike) in asked {
+        let values = values(sight, alike, row)?;
+        let one = if values.is_empty() {
+            Some(Criterion::Any(Vec::new()))
+        } else {
+            Criterion::asked((*property, (*op).into()), &values, beside)
+        };
+        let Some(one) = one else {
+            return Ok(None);
+        };
+        all.push(one);
+    }
+    Ok(Some(Criterion::All(all)))
+}
+
 /// What `nearest` looks for where its `value` is that; `None` where it is NULL.
 fn topic(nearest: &Nearest, value: &Value) -> Result<Option<Topic>, Fault> {
     if matches!(value, Value::Null) {
@@ -87,7 +110,7 @@ fn topic(nearest: &Nearest, value: &Value) -> Result<Option<Topic>, Fault> {
         Reading::Vector(shape) => {
             let vector = Vector::of(value).and_then(|vector| shape.fit(vector.numbers()));
             let vector = vector.ok_or_else(|| Fault::Unlike(shape.length()))?;
-            Ok(Some(Topic::Vector(vector.into())))
+            Ok(Some(Topic::Vector(vector.into(), shape.likeness())))
         }
         Reading::Meaning | Reading::Words => {
             let text = text(value, Fault::Meaningless)?;
@@ -200,22 +223,9 @@ impl Question {
     pub(super) fn criterion(
         &self,
         sight: &Sight<'_>,
-        (asked, beside): (&[Asked], &[PropertyId]),
+        asked: (&[Asked], &[PropertyId]),
     ) -> Result<Option<Criterion>, Fault> {
-        let mut all = Vec::with_capacity(asked.len());
-        for (property, op, alike) in asked {
-            let values = values(sight, alike, &self.row)?;
-            let one = if values.is_empty() {
-                Some(Criterion::Any(Vec::new()))
-            } else {
-                Criterion::asked((*property, (*op).into()), &values, beside)
-            };
-            let Some(one) = one else {
-                return Ok(None);
-            };
-            all.push(one);
-        }
-        Ok(Some(Criterion::All(all)))
+        criterion(sight, &self.row, asked)
     }
 
     /// A row with each of `vertices`, as `nearest` has it, and all that is asked with.

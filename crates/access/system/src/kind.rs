@@ -69,6 +69,7 @@ fn said(declared: &ValueType) -> Option<i32> {
         | ValueType::ZonedTime { precision, .. }
         | ValueType::LocalDateTime { precision, .. }
         | ValueType::ZonedDateTime { precision, .. } => return precision.map(i32::from),
+        ValueType::Vector { dimensions } => return i32::try_from(dimensions?).ok(),
         _ => return None,
     };
     modifier.checked_add(SAID)
@@ -250,6 +251,11 @@ impl Kind {
         (is_timed && self.modifier >= 0).then_some(self.modifier)
     }
 
+    /// How many numbers a vector has, if it says.
+    fn dimensions(self) -> Option<i32> {
+        (self.element == Scalar::Vector && self.modifier >= 0).then_some(self.modifier)
+    }
+
     /// Its name in the catalog.
     pub(crate) fn name(self) -> String {
         let (name, _) = self.element.names();
@@ -303,7 +309,10 @@ impl Kind {
             Form::One => "",
             Form::Many => "[]",
         };
-        let says = says.or_else(|| self.seconds().map(|after| format!("({after})")));
+        let says = says.or_else(|| {
+            let number = self.seconds().or_else(|| self.dimensions());
+            number.map(|number| format!("({number})"))
+        });
         // Whether a time has a zone is said last.
         let zone = name.find(' ').filter(|_| self.seconds().is_some());
         let (first, rest) = name.split_at(zone.unwrap_or(name.len()));

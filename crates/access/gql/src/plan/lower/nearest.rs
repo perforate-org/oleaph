@@ -27,19 +27,20 @@ fn nearness(
     reading: Reading,
     mixed: Option<&str>,
 ) -> Result<Nearness, Refused> {
-    let is_by_angle = match reading {
-        Reading::Vector(shape) => shape.likeness() == Likeness::Cosine,
-        Reading::Meaning | Reading::Words => true,
+    let likeness = match reading {
+        Reading::Vector(shape) => shape.likeness(),
+        Reading::Meaning | Reading::Words => Likeness::Cosine,
     };
     match (output.kind, mixed) {
         (SearchOutputKind::Score, _) => Ok(Nearness::Score),
         (SearchOutputKind::Distance, Some(with)) => {
             Err(Refused::unsupported(format!("DISTANCE beside {with}")))
         }
-        (SearchOutputKind::Distance, None) if is_by_angle => Ok(Nearness::Distance),
-        (SearchOutputKind::Distance, None) => Err(Refused::unsupported(
-            "DISTANCE in an index whose similarity is the dot product",
-        )),
+        (SearchOutputKind::Distance, None) if likeness == Likeness::Dot => {
+            let what = "DISTANCE in an index whose similarity is the dot product";
+            Err(Refused::unsupported(what))
+        }
+        (SearchOutputKind::Distance, None) => Ok(Nearness::Distance(likeness)),
     }
 }
 

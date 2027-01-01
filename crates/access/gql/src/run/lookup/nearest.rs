@@ -7,7 +7,7 @@ use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
 use self::question::Question;
-use super::{scored, vertices};
+use super::{MORE, scored, vertices};
 use crate::catalog::index::scoring::{Among, Population, Scoring, Told as Ranking, shortlist};
 use crate::catalog::permit::criterion::Criterion;
 use crate::plan::access::compared_alone;
@@ -21,10 +21,7 @@ use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 use crate::run::group::places;
 
-mod question;
-
-/// How many times as many are asked for when some of those told of were none.
-const MORE: u32 = 4;
+pub(super) mod question;
 
 /// Which vertices an index is to tell of.
 enum Told {
@@ -274,14 +271,10 @@ async fn look_again<G: Graph>(
 }
 
 /// What a row has that says how near something is that an index gave `score`.
-#[expect(
-    clippy::float_arithmetic,
-    reason = "how near something is, is a fraction"
-)]
 fn told(nearness: Nearness, score: f64) -> Value {
     Value::Float64(match nearness {
         Nearness::Score => score,
-        Nearness::Distance => 1.0 - score,
+        Nearness::Distance(likeness) => likeness.distance(score),
     })
 }
 
