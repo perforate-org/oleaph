@@ -43,8 +43,13 @@ pub(super) async fn cheapest<G: Graph>(
     } else {
         wanted
     };
-    // One that is longer than it need be may have to go around what it came to.
-    let is_plain = walks.are_first() && (walks.least <= 1 || walks.once == Once::Nothing);
+    // Only one that is longer than it need be may have to go around what it came to.
+    let heeded = if walks.least <= 1 {
+        Once::Nothing
+    } else {
+        walks.once
+    };
+    let is_plain = walks.are_first() && heeded == Once::Nothing;
     let wanted = if is_plain {
         wanted
     } else {

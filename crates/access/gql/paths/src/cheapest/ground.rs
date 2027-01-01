@@ -48,11 +48,6 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Ground<V, E> {
         back.map(|(edge, cost)| (*edge, *cost))
     }
 
-    /// How many edges lead to `vertex`.
-    pub(super) fn degree(&self, vertex: V) -> usize {
-        self.back.get(&vertex).map_or(0, BTreeMap::len)
-    }
-
     /// What `edge` to `vertex` costs, with where it comes from; nothing if there is none.
     pub(super) fn cost(&self, vertex: V, edge: &(E, V)) -> Cost {
         let cost = self.back.get(&vertex).and_then(|back| back.get(edge));

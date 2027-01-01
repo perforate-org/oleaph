@@ -21,8 +21,9 @@ use crate::parted::{Chosen, Once};
 /// endless where few of very many ways are allowed, and nothing tells which.
 const MOST: usize = 1 << 26;
 
-/// How many edges the ways have at most, all together, that are found or still to be looked for.
-const ROOM: usize = 1 << 22;
+/// As how many that are looked at each edge counts that is held of a way, found or still to be
+/// looked for.
+const HELD: usize = 16;
 
 /// How ways come to where their tail begins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -106,11 +107,10 @@ pub(super) struct Ranked<'g, V, E> {
     once: Once,
     begin: V,
     end: V,
-    /// How many edges were looked at.
-    looked: usize,
-    /// How many edges the ways have that were found.
-    held: usize,
-    /// What is to come, by what it costs at least and the order that it was found in.
+    /// How many edges may still be looked at; `None` if that were too many.
+    left: Option<usize>,
+    /// What is to come, by what it costs at least, and of what costs as much the last that was found
+    /// first, as that has most of a way.
     ahead: BTreeMap<(Cost, usize), Next<V, E>>,
 }
 
@@ -129,8 +129,7 @@ impl<'g, V: Copy + Ord + Hash, E: Copy + Ord + Hash> Ranked<'g, V, E> {
             once,
             begin,
             end,
-            looked: 0,
-            held: 0,
+            left: Some(MOST),
             ahead: BTreeMap::new(),
         }
     }
@@ -151,7 +150,7 @@ impl<'g, V: Copy + Ord + Hash, E: Copy + Ord + Hash> Ranked<'g, V, E> {
             if is_over && has_all(&ways, chosen) {
                 break;
             }
-            if self.looked > MOST || self.held > ROOM {
+            if self.left.is_none() {
                 return Found::TooMany;
             }
             ways.extend(self.go_by(next).map(|way| (cost, way)));
@@ -180,8 +179,15 @@ impl<'g, V: Copy + Ord + Hash, E: Copy + Ord + Hash> Ranked<'g, V, E> {
     fn comes(&mut self, cost: Cost, next: Next<V, E>) {
         let (Next::Unsought(Share { tail, .. }) | Next::Best(tail, _)) = &next;
         // One of no edges is held too, and no two come at once.
-        self.held = self.held.saturating_add(tail.len()).saturating_add(1);
-        let _none = self.ahead.insert((cost, self.held), next);
+        let held = tail.len().saturating_add(1);
+        self.looked(held.saturating_mul(HELD));
+        let turn = (cost, self.left.unwrap_or_default());
+        let _none = self.ahead.insert(turn, next);
+    }
+
+    /// Counts `edges` more that were looked at.
+    fn looked(&mut self, edges: usize) {
+        self.left = self.left.and_then(|left| left.checked_sub(edges));
     }
 
     /// Shares out the ways of `share` but for `best`, by where they part from it.
@@ -208,16 +214,17 @@ impl<'g, V: Copy + Ord + Hash, E: Copy + Ord + Hash> Ranked<'g, V, E> {
     /// Adds `share` to what is to come, if it may have any way.
     fn share(&mut self, share: Share<V, E>) {
         let (at, long, so_far) = self.reckoned(&share.tail);
+        let mut looked = 0_usize;
         let by = self
             .steps(&share, (at, None))
             .filter_map(|(_, cost, from)| {
+                looked = looked.saturating_add(1);
                 let rest = self.rest((from, self.wanted.longer(long)?))?;
                 Some(so_far.and(cost).and(rest))
             });
         let stop = self.may_stop(&share, (at, long)).then_some(so_far);
         let least = by.chain(stop).min();
-        let degree = self.ground.degree(at);
-        self.looked = self.looked.saturating_add(degree);
+        self.looked(looked);
         if let Some(least) = least {
             self.comes(least, Next::Unsought(share));
         }
@@ -262,7 +269,7 @@ impl<'g, V: Copy + Ord + Hash, E: Copy + Ord + Hash> Ranked<'g, V, E> {
                 hunt.comes(place, (cost.and(more), rest), (edge, by));
             }
         }
-        self.looked = self.looked.saturating_add(looked);
+        self.looked(looked);
     }
 
     /// The edges to `at` that ways of `share` may take, what each costs, and where it comes from,
@@ -366,7 +373,7 @@ impl<V: Copy + Ord + Hash, E: Copy> Hunt<V, E> {
         (edge, to): (E, Option<Place<V>>),
     ) {
         let known = self.came.get(&place);
-        if known.is_none_or(|(known, ..)| cost < *known) {
+        if known.is_none_or(|(known, ..)| cost.cmp(known).is_lt()) {
             let _dearer = self.came.insert(place, (cost, edge, to));
             self.open.extend([(cost.and(rest), cost, place)]);
         }

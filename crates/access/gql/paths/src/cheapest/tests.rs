@@ -379,13 +379,21 @@ fn read(
     edges: impl IntoIterator<Item = (u32, u32, u64)>,
     end: u32,
 ) -> (Vec<usize>, Cheapest<u32, ()>) {
+    read_for(Wanted::new(Kept::One, Taking::EitherWay), edges, end)
+}
+
+/// As [`read`], for the ways that are `wanted`.
+fn read_for(
+    wanted: Wanted,
+    edges: impl IntoIterator<Item = (u32, u32, u64)>,
+    end: u32,
+) -> (Vec<usize>, Cheapest<u32, ()>) {
     let mut lead: super::Priced<u32, ()> = HashMap::new();
     for (from, to, parts) in edges {
         let cost = cost(parts);
         lead.entry(from).or_default().push(((), cost, to));
         lead.entry(to).or_default().push(((), cost, from));
     }
-    let wanted = Wanted::new(Kept::One, Taking::EitherWay);
     let mut search = Cheapest::new(wanted, [(0, end)], []);
     let mut read = Vec::new();
     while !search.is_over() {
@@ -478,9 +486,21 @@ fn a_longer_way_that_costs_more_is_not_held() {
 }
 
 #[test]
+fn no_more_is_read_once_as_many_ways_are_known_as_are_wanted() {
+    let leaves = (10..60).map(|leaf| (leaf % 2, leaf, 5));
+    let wanted = Wanted::new(Kept::One, Taking::EitherWay);
+    for (chosen, turns) in [(Chosen::Lengths(1), 1), (Chosen::Lengths(2), 3)] {
+        let wanted = wanted.ranked(chosen, Once::Edges);
+        let (read, search) = read_for(wanted, leaves.clone().chain([(0, 1, 1)]), 1);
+        assert_eq!(search.ways((0, 1), 9).len(), 1);
+        assert_eq!(read.len(), turns, "{chosen:?}");
+    }
+}
+
+#[test]
 fn too_many_ways_to_look_at_are_told() {
-    // At each of 40 vertices there are two ways on, which cost the same.
-    let steps = (0..40_u8).flat_map(|at| [(at, at + 1), (at, at + 1)]);
+    // At each of 20 vertices there are two ways on, which cost the same.
+    let steps = (0..20_u8).flat_map(|at| [(at, at + 1), (at, at + 1)]);
     let edges: Vec<_> = steps
         .enumerate()
         .map(|(nth, (from, to))| (nth, from, to, 1))
@@ -488,6 +508,6 @@ fn too_many_ways_to_look_at_are_told() {
     let wanted = Led::On
         .wanted(Kept::One)
         .ranked(Chosen::Lengths(1), Once::Nothing);
-    let search = over(Cheapest::new(wanted, [(0, 40)], []), &edges, Led::On);
+    let search = over(Cheapest::new(wanted, [(0, 20)], []), &edges, Led::On);
     assert_eq!(search.held(), usize::MAX);
 }
