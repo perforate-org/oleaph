@@ -5,6 +5,10 @@
 //! throughput, where syncing each append still groups the appends that
 //! arrive while a sync runs. Under load on a small machine the leader may
 //! lose its term; a write it refused is made again through the next one.
+//!
+//! A transaction across two shards is binding on both, so each of its steps
+//! waits for the disks even where writes do not: the bench `across` tells
+//! what that costs it, and the writes beside it.
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
@@ -20,16 +24,26 @@ use criterion::measurement::WallTime;
 use criterion::{
     BenchmarkGroup, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main,
 };
+use oleaph_client::{Client, Coordinator, Transacted};
 use oleaph_crypto::{NodeSecret, ResistantKey};
-use oleaph_net::{Endpoint, Replica, Server, Store};
+use oleaph_net::{Endpoint, Quic, Replica, Server, Store, Wall};
 use oleaph_raft::{Flush, Member, NodeId, Peer, Role, Settings};
-use oleaph_shard::ShardId;
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::WriteBatch;
 use proptest as _;
 use tokio::runtime::Runtime;
 
 /// Writes each writer makes in a round.
 const WRITES_PER_WRITER: u64 = 32;
+
+/// Transactions each client makes in a round.
+const TRANSACTIONS_PER_CLIENT: u64 = 8;
+
+/// The id whose key the client has, which no node has.
+const CLIENT: u64 = 7;
+
+/// A client of the cluster, as an application is one.
+type App = Client<Quic, Wall>;
 
 /// One node: its store, the server that feeds it, and its directory.
 struct Node {
@@ -53,8 +67,9 @@ fn start(id: u64, ids: &[u64]) -> Node {
         .iter()
         .map(|other| (NodeId::new(*other), key(*other)))
         .collect();
-    let endpoint =
-        Endpoint::bind("127.0.0.1:0".parse().unwrap(), member.secret(), trusted).unwrap();
+    let endpoint = Endpoint::bind("127.0.0.1:0".parse().unwrap(), member.secret(), trusted)
+        .unwrap()
+        .with_clients(vec![key(CLIENT)]);
     let peer = member.peer(endpoint.local_addr().unwrap());
     let dir = tempfile::tempdir().unwrap();
     let located = member.at(peer.addr());
@@ -216,5 +231,162 @@ fn shutdown(nodes: BTreeMap<u64, Node>) {
     }
 }
 
-criterion_group!(benches, writes);
+/// A client of `nodes`, whose first shard is split in two, both syncing as
+/// `flush` says.
+async fn halved(nodes: &BTreeMap<u64, Node>, flush: Flush) -> Arc<App> {
+    for _ in 0..500 {
+        for node in nodes.values() {
+            let _refused_unless_it_leads = node
+                .store
+                .split(ShardId::FIRST, b"m", ShardId::new(50))
+                .await;
+        }
+        let halves: Vec<Arc<Replica>> = nodes
+            .values()
+            .flat_map(|node| node.store.replicas())
+            .filter(|replica| replica.shard_id() != ShardId::META)
+            .collect();
+        if halves.len() == nodes.len().saturating_mul(2) {
+            for half in halves {
+                half.set_flush(flush);
+            }
+            return client(nodes).await;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the shard was not split");
+}
+
+/// A client of `nodes` that knows where both shards are.
+async fn client(nodes: &BTreeMap<u64, Node>) -> Arc<App> {
+    let quic = Endpoint::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        &secret(CLIENT),
+        BTreeMap::new(),
+    )
+    .unwrap()
+    .transport();
+    let peers: BTreeMap<NodeId, Peer> = nodes
+        .iter()
+        .map(|(id, node)| (NodeId::new(*id), node.peer.clone()))
+        .collect();
+    let client = Arc::new(Client::new(quic, Wall::default(), peers, 1));
+    for _ in 0..500 {
+        if client.learn().await && move_across(&client, b"first").await {
+            return client;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the client does not reach both shards");
+}
+
+/// Whether a transaction that writes `key` in both shards committed.
+async fn move_across(client: &App, key: &[u8]) -> bool {
+    let mut txn = Coordinator::new(client).begin(SpaceId::DEFAULT);
+    for side in [b"a", b"z"] {
+        let key = [side, key].concat();
+        if txn.get(&key).await.is_err() || txn.put(&key, [0_u8; 64].to_vec()).await.is_err() {
+            return false;
+        }
+    }
+    matches!(txn.commit().await, Transacted::Committed(_))
+}
+
+/// Makes the transactions of client `id` in `round`, each until it commits.
+async fn transact(client: Arc<App>, id: u64, round: u64) {
+    for i in 0..TRANSACTIONS_PER_CLIENT {
+        let key = [round.to_be_bytes(), id.to_be_bytes(), i.to_be_bytes()].concat();
+        while !move_across(&client, &key).await {}
+    }
+}
+
+/// How long `clients` clients take to make their transactions across both
+/// shards, each on keys of its own.
+async fn across_round(client: &Arc<App>, clients: u64, round: u64) -> Duration {
+    let started = Instant::now();
+    let mut tasks = tokio::task::JoinSet::new();
+    for id in 0..clients {
+        drop(tasks.spawn(transact(Arc::clone(client), id, round)));
+    }
+    while let Some(done) = tasks.join_next().await {
+        done.unwrap();
+    }
+    started.elapsed()
+}
+
+fn across(c: &mut Criterion) {
+    let runtime = Runtime::new().unwrap();
+    let mut group = c.benchmark_group("across");
+    let _: &mut _ = group.sample_size(10);
+    for (name, flush) in [
+        ("sync", Flush::EachAppend),
+        ("interval-1s", Flush::Every(Duration::from_secs(1))),
+    ] {
+        measure_across(&mut group, &runtime, name, flush);
+    }
+    group.finish();
+}
+
+/// Transactions across two shards that sync as `flush` says, alone and
+/// beside the writes of one writer, as the benches `name`.
+fn measure_across(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    runtime: &Runtime,
+    name: &str,
+    flush: Flush,
+) {
+    let (nodes, replicas) = runtime.block_on(cluster(flush));
+    let client = runtime.block_on(halved(&nodes, flush));
+    let mut rounds = 0_u64;
+    for clients in [1_u64, 16] {
+        let id = BenchmarkId::new(name, format!("{clients} clients"));
+        let _: &mut _ = group.throughput(Throughput::Elements(
+            clients.saturating_mul(TRANSACTIONS_PER_CLIENT),
+        ));
+        let _: &mut _ = group.bench_function(id, |bench| {
+            bench.iter_custom(|iterations| {
+                let first = rounds.saturating_add(1);
+                rounds = rounds.saturating_add(iterations);
+                (first..=rounds)
+                    .map(|round| runtime.block_on(across_round(&client, clients, round)))
+                    .sum()
+            });
+        });
+    }
+    let _: &mut _ = group.throughput(Throughput::Elements(WRITES_PER_WRITER));
+    let _: &mut _ = group.bench_function(BenchmarkId::new(name, "a write beside 4"), |bench| {
+        bench.iter_custom(|iterations| {
+            rounds = rounds.saturating_add(1);
+            runtime.block_on(beside(&client, &replicas, iterations, &mut rounds))
+        });
+    });
+    drop((client, replicas));
+    shutdown(nodes);
+}
+
+/// How long `iterations` rounds of one writer take while four clients make
+/// transactions across both shards.
+async fn beside(
+    client: &Arc<App>,
+    replicas: &Arc<[Arc<Replica>]>,
+    iterations: u64,
+    rounds: &mut u64,
+) -> Duration {
+    let mut movers = tokio::task::JoinSet::new();
+    for id in 0..4_u64 {
+        let client = Arc::clone(client);
+        let first = *rounds;
+        drop(movers.spawn(async move {
+            for i in 0_u64.. {
+                let key = [first.to_be_bytes(), id.to_be_bytes(), i.to_be_bytes()].concat();
+                let _committed = move_across(&client, &key).await;
+            }
+        }));
+    }
+    let took = timed(replicas, 1, iterations, rounds).await;
+    movers.shutdown().await;
+    took
+}
+
+criterion_group!(benches, writes, across);
 criterion_main!(benches);
