@@ -624,7 +624,7 @@ impl Step {
 #[cfg(test)]
 mod tests {
     use super::{Hard, Keeping, Recall, Step, Until};
-    use crate::position::{Index, Term};
+    use crate::position::{Index, Position, Term};
 
     /// What a step from `before` to `after` waits for.
     fn until(before: Hard, after: Hard) -> Until {
@@ -656,5 +656,13 @@ mod tests {
         ] {
             assert_eq!(until(hard, changed), Until::Durable, "{what}");
         }
+    }
+
+    #[test]
+    fn a_replica_that_dropped_its_log_knows_where_and_over_what() {
+        let ended = Position::new(Index::new(7), Term::new(2));
+        let hard = Hard::new(Term::new(3), None).dropped(ended, Index::new(6));
+        assert_eq!((hard.ended(), hard.left()), (ended, Index::new(6)));
+        assert_eq!(hard.term(), Term::new(3), "it votes as before");
     }
 }

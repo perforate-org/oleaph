@@ -59,9 +59,10 @@ exclude_re = [
     # what a daemon is refused by there.
     "disk/wal/src/at/windows.rs",
     "node/src/client/daemon.rs",
-    # Whether the disk's thread looks for a job once more before it sleeps
-    # changes nothing but when it sleeps, by less than a yield takes.
-    "cft/src/node/disk.rs.*replace < with <= in look_for_job",
+    # How long the disk's thread looks for a job before it sleeps changes only
+    # how soon it finds one, by microseconds. That it does stop is tested.
+    "cft/src/node/disk.rs.*replace (<|>=|&&) with .* in look_for_job",
+    "cft/src/node/disk.rs.*replace match guard .* with false in look_for_job",
     # Where it cannot be seen whether a file has a name, each open one has.
     "disk/wal/src/disk/apart.rs.* is_named -> io::Result<bool> with Ok\\(false\\)",
     # In place of a page's place in a file where there are no files: of a type
