@@ -33,6 +33,10 @@ const DERIVED: u8 = 0x03;
 /// Nobody goes by this one, so nobody else gives the same out.
 const PROGRAMS: &[u8] = b"\x0eoleaph program";
 
+/// Under whom the people whom an app signs in get their principals, as
+/// [`PROGRAMS`] is for the users of programs.
+const ISSUERS: &[u8] = b"\x0doleaph issuer";
+
 /// How many characters a group of the text form holds.
 const GROUP: usize = 5;
 
@@ -67,6 +71,20 @@ impl Principal {
         let hash = Sha224::new()
             .chain_update(PROGRAMS)
             .chain_update(id)
+            .finalize();
+        Self::hashed(hash.into(), DERIVED)
+    }
+
+    /// The principal of the person whom the app that `issuer` names, which signs
+    /// people in, gave the number `person`. No key authenticates it: the app's
+    /// [`Word`](crate::Word) says which one speaks for it, and no other app's.
+    #[must_use]
+    pub fn of_person(issuer: &[u8], person: &[u8; 32]) -> Self {
+        // The number is as long as any other, so where the name ends is plain.
+        let hash = Sha224::new()
+            .chain_update(ISSUERS)
+            .chain_update(issuer)
+            .chain_update(person)
             .finalize();
         Self::hashed(hash.into(), DERIVED)
     }

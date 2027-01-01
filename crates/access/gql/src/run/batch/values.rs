@@ -95,9 +95,7 @@ impl Wants {
 
 /// The places that parts of `expr` name for parts of themselves.
 fn inner(expr: &mut Expr, places: &mut BTreeSet<Slot>) {
-    if let Expr::Let(slot, _) | Expr::Each(_, slot, _) = expr {
-        let _new = places.insert(*slot);
-    }
+    places.extend(expr.fills());
     for child in expr.children() {
         inner(child, places);
     }

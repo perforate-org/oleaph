@@ -197,6 +197,13 @@ impl Members {
             .collect()
     }
 
+    /// Everyone but `me`.
+    pub(crate) fn besides(&self, me: NodeId) -> BTreeSet<NodeId> {
+        let mut others = self.everyone();
+        let _me = others.remove(&me);
+        others
+    }
+
     /// Every voter, old or new.
     pub fn voters(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.old

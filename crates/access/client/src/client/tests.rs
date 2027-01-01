@@ -161,8 +161,8 @@ fn laid_with(
     // No space signs its logs.
     out.extend_from_slice(&0_u32.to_le_bytes());
     // No space but the default has apps or lets a call use other than
-    // the default, and none lets only apps write, lets an app call out, is indexed for
-    // search, grants an app keys outside its area, records what an app spent,
+    // the default, and none lets only apps write, lets an app call out, takes the
+    // sign-ins of one, is indexed for search, grants an app keys outside its area, records what an app spent,
     // or shows a pull request. No app ever changed.
     if let Some((app, digest, allowance)) = installed {
         let default = SpaceId::DEFAULT.get().to_le_bytes();
@@ -184,22 +184,22 @@ fn laid_with(
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
         put_bytes(&mut out, allowance.bodies().to_string().as_bytes()).unwrap();
-        out.extend_from_slice(&[0; 44]);
+        out.extend_from_slice(&[0; 48]);
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
         out.extend_from_slice(&1_u32.to_le_bytes());
         put_bytes(&mut out, app.as_bytes()).unwrap();
         put_bytes(&mut out, PAUSED.as_bytes()).unwrap();
     } else {
-        out.extend_from_slice(&[0; 72]);
+        out.extend_from_slice(&[0; 76]);
     }
     // Node 1 serves Redis clients.
     out.extend_from_slice(&1_u32.to_le_bytes());
     out.extend_from_slice(&1_u64.to_le_bytes());
     put_addr(&mut out, REDIS.into());
     // No node runs a judge, none keeps pieces of chunks, there was
-    // never a layout of any, and no node is away.
-    out.extend_from_slice(&[0; 22]);
+    // never a layout of any, no node is away, and no level is recorded.
+    out.extend_from_slice(&[0; 27]);
     Registry::decode(&mut Reader::new(&out)).unwrap()
 }
 
@@ -1692,14 +1692,14 @@ fn a_client_spreads_its_vertices_once_a_call_was_outrun() {
 fn judging(registry: &Registry, judges: &[u8]) -> Registry {
     let mut out = Vec::new();
     registry.encode(&mut out).unwrap();
-    let at = out.len().saturating_sub(22);
+    let at = out.len().saturating_sub(27);
     out.truncate(at);
     out.extend_from_slice(&u32::try_from(judges.len()).unwrap().to_le_bytes());
     for judge in judges {
         out.extend_from_slice(&u64::from(*judge).to_le_bytes());
         out.extend_from_slice(&[*judge; 32]);
     }
-    out.extend_from_slice(&[0; 18]);
+    out.extend_from_slice(&[0; 23]);
     Registry::decode(&mut Reader::new(&out)).unwrap()
 }
 

@@ -6,6 +6,7 @@
     reason = "test code: small numbers, and any other outcome fails the test"
 )]
 
+use oleaph_levels::{self as levels, Course, Release};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -36,6 +37,8 @@ const THIRD: ShardId = ShardId::new(3);
 const MIDDLE: &str = "c";
 const KEYS: [&str; 4] = ["a", "b", "c", "d"];
 const DEADLINE: Deadline = Deadline::from_millis(1_000_000);
+/// What every shard is founded on.
+const START: Course = Course::first(Release::OURS);
 const FAR: u64 = 100_000;
 
 const fn moment(nanos: u64) -> Deadline {
@@ -131,7 +134,7 @@ impl Cluster {
     fn rewound(&self, to: u64) -> Rewind {
         let mut rewind = Rewind::to(moment(to));
         for shard in [FIRST, SECOND] {
-            rewind.found(Shard::whole(SpaceId::DEFAULT, shard), Index::new(1));
+            rewind.found(Shard::whole(SpaceId::DEFAULT, shard), Index::new(1), START);
         }
         self.play(&mut rewind);
         rewind
@@ -200,6 +203,7 @@ impl Live {
 
     fn image(&self) -> SnapshotBytes {
         let held = Held::founding(
+            START,
             self.machine.applied(),
             oleaph_cft::Members::new([].into(), [].into()),
             BTreeMap::new(),
@@ -350,7 +354,7 @@ fn a_split_makes_the_new_shard_unless_an_image_did() {
     let mut rewind = Rewind::to(moment(25));
     rewind.start(&image).unwrap();
     for shard in [FIRST, SECOND] {
-        rewind.found(Shard::whole(SpaceId::DEFAULT, shard), Index::new(1));
+        rewind.found(Shard::whole(SpaceId::DEFAULT, shard), Index::new(1), START);
     }
     let entry = cluster.live(THIRD).log[0].clone();
     let known = Index::new(cluster.live(THIRD).start + 1);
@@ -368,7 +372,7 @@ fn an_entry_of_a_shard_not_made_yet_plays_nothing() {
         rewind.play(THIRD, Index::new(4), &entry),
         Ok(Played::Unborn)
     );
-    rewind.found(Shard::whole(SpaceId::DEFAULT, THIRD), Index::new(3));
+    rewind.found(Shard::whole(SpaceId::DEFAULT, THIRD), Index::new(3), START);
     assert_eq!(
         rewind.play(THIRD, Index::new(4), &entry),
         Ok(Played::Before)
@@ -381,6 +385,32 @@ fn an_entry_of_a_shard_not_made_yet_plays_nothing() {
     let early = Entry::new(Term::ZERO, early);
     assert_eq!(rewind.play(THIRD, Index::new(9), &early), Ok(Played::After));
     assert!(rewind.finish().is_ok());
+}
+
+#[test]
+fn a_rewind_goes_over_each_course_that_it_knows_the_level_of() {
+    let take = |course| Payload::Command(Order::Course(course).encode().unwrap().into());
+    let raised = START.then(levels::Step::Raise).unwrap();
+    let mut cluster = Cluster::new();
+    cluster.live(FIRST).put("a", "1", 10);
+    let _none = cluster
+        .live(FIRST)
+        .append(take(raised.then(levels::Step::Lower).unwrap()));
+    cluster.live(FIRST).put("a", "2", 20);
+    cluster.close();
+    for to in [10, 20] {
+        let restored = values(&cluster.rewound(to).finish().unwrap());
+        assert_eq!(restored, cluster.as_of(to), "to {to}");
+    }
+    let mut rewind = Rewind::to(moment(10));
+    rewind.found(Shard::whole(SpaceId::DEFAULT, FIRST), Index::new(1), START);
+    let index = Index::new(2);
+    let entry = Entry::new(Term::ZERO, take(raised));
+    let shard = FIRST;
+    assert_eq!(
+        rewind.play(shard, index, &entry),
+        Err(Unplayable::Garbled { shard, index })
+    );
 }
 
 /// Has no body.
@@ -400,7 +430,7 @@ fn a_shard_that_calls_an_app_whose_body_is_gone_is_refused() {
     let apps = [(chat(), Listed::Recorded(Editions::new(gone)))];
     let lineup = Lineup::new(Revision::new(1), apps.into());
     let mut rewind = Rewind::to(moment(9)).reading_from(Arc::new(Bare));
-    rewind.found(Shard::whole(SpaceId::DEFAULT, FIRST), Index::new(1));
+    rewind.found(Shard::whole(SpaceId::DEFAULT, FIRST), Index::new(1), START);
     let mut play = |index, command, now| {
         let order = Payload::Command(encoded(command, now).into());
         rewind.play(FIRST, Index::new(index), &Entry::new(Term::ZERO, order))

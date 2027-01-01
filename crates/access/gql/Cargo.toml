@@ -24,6 +24,7 @@ oleaph-fuse.workspace = true
 oleaph-graph.workspace = true
 oleaph-paths.workspace = true
 oleaph-shares.workspace = true
+oleaph-terms.workspace = true
 serde = { workspace = true, features = ["derive"], optional = true }
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true

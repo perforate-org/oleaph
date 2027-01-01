@@ -1,8 +1,12 @@
 //! What a leader sends to a follower that is behind: pieces of its log, and
 //! no more of them than it may have under way.
 
+use std::collections::BTreeSet;
+
+use oleaph_consensus::NodeId;
+
 use super::{Cluster, HEARTBEAT, committed_at_1000, deliver, node};
-use crate::core::config::Flow;
+use crate::core::config::{Flow, PRESENT};
 use crate::core::{CompactError, Core, Event, Hard, Recall, Standing, Time};
 use crate::log::{Base, Entry, Fast, FastId, Log, Payload};
 use crate::message::{Answer, Append, Message, Reach, Voice};
@@ -559,4 +563,106 @@ fn no_snapshot_ends_among_what_a_leader_took_back() {
     assert_eq!(core.compactable(Index::new(2)), refused);
     core.shed(Index::new(2));
     assert_eq!(core.compactable(Index::new(3)), Ok(()));
+}
+
+/// Gives each replica room for commands of so many bytes in memory.
+pub(super) fn room(cluster: &mut Cluster, bytes: u64) {
+    for replica in cluster.replicas.values_mut() {
+        let config = replica.config.clone().within(bytes);
+        replica.config = config.clone();
+        replica.core.config = config;
+    }
+}
+
+/// Has a few heartbeats pass, and all that goes between those of `among`
+/// come, which sync their disks at once.
+fn exchange(cluster: &mut Cluster, beats: std::ops::Range<u64>, among: &[u64]) {
+    let has = |id: &NodeId| among.iter().any(|n| node(*n) == *id);
+    for beat in beats {
+        let _at = heartbeat(cluster, beat);
+        for _ in 0..4 {
+            let flight = &mut cluster.flight;
+            flight.retain(|(from, to, _)| has(from) && has(to));
+            deliver(cluster);
+            for n in among {
+                cluster.sync(node(*n));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_follower_without_room_takes_no_more_than_is_under_way() {
+    let count = 2 * AHEAD;
+    let mut cluster = behind(count);
+    let last = |of: &Cluster, n| of.replicas[&node(n)].core.log.last_index();
+    // n3 has it all first, so that the leader commits it without n2.
+    exchange(&mut cluster, 1..10, &[1, 3]);
+    let all = last(&cluster, 1);
+    assert_eq!(cluster.replicas[&node(1)].core.commit(), all);
+    let room = u64::try_from(8 * COMMAND).unwrap();
+    let small = cluster.replicas.get_mut(&node(2)).unwrap();
+    small.core.config = small.config.clone().within(room);
+    exchange(&mut cluster, 10..30, &[1, 2, 3]);
+    let took = last(&cluster, 2);
+    let most = Index::new(2).plus(AHEAD + 8).unwrap();
+    assert!(Index::new(10) <= took && took <= most, "{took:?}");
+    // It answers all the same, and the leader needs it for what is new.
+    assert_eq!(cluster.replicas[&node(1)].core.standing(), Standing::Leader);
+    // A snapshot in place of what it has makes room for more.
+    let full = cluster.replicas.get_mut(&node(2)).unwrap();
+    let _step = full.core.compact(took).unwrap();
+    exchange(&mut cluster, 30..31, &[1, 2, 3]);
+    assert!(last(&cluster, 2) > took);
+}
+
+#[test]
+fn what_a_follower_let_go_since_its_snapshot_takes_its_room_too() {
+    let mut cluster = behind(2 * AHEAD);
+    let last = |of: &Cluster, n| of.replicas[&node(n)].core.log.last_index();
+    exchange(&mut cluster, 1..10, &[1, 3]);
+    let small = cluster.replicas.get_mut(&node(2)).unwrap();
+    let room = u64::try_from(8 * COMMAND).unwrap();
+    small.core.config = small.config.clone().within(room);
+    exchange(&mut cluster, 10..30, &[1, 2, 3]);
+    let took = last(&cluster, 2);
+    let shed = cluster.replicas.get_mut(&node(2)).unwrap();
+    shed.core.log.spread(took);
+    shed.core.shed(took);
+    assert!(shed.core.log.tail().is_empty());
+    exchange(&mut cluster, 30..50, &[1, 2, 3]);
+    assert_eq!(last(&cluster, 2), took);
+}
+
+#[test]
+fn a_leader_knows_who_is_up_and_has_the_log_past_its_snapshot() {
+    let mut cluster = committed_at_1000();
+    exchange(&mut cluster, 1..3, &[1, 2, 3]);
+    let abreast = |of: &Cluster, n| of.replicas[&node(n)].core.abreast();
+    assert_eq!(abreast(&cluster, 1), BTreeSet::from([node(2), node(3)]));
+    assert_eq!(abreast(&cluster, 2), BTreeSet::new(), "it does not lead");
+    propose(&mut cluster, 1);
+    exchange(&mut cluster, 3..5, &[1, 2]);
+    let leader = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
+    let commit = leader.commit();
+    let _step = leader.compact(commit).unwrap();
+    assert_eq!(
+        abreast(&cluster, 1),
+        BTreeSet::from([node(2)]),
+        "n3 lacks it"
+    );
+    let later = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
+    later.now = later.now.after(PRESENT);
+    assert_eq!(abreast(&cluster, 1), BTreeSet::new(), "none was heard from");
+}
+
+#[test]
+fn a_follower_without_room_tells_of_what_is_not_committed() {
+    let mut cluster = committed_at_1000();
+    let small = cluster.replicas.get_mut(&node(2)).unwrap();
+    small.core.config = small.config.clone().within(0);
+    propose(&mut cluster, 8);
+    exchange(&mut cluster, 1..3, &[1, 2]);
+    let core = &cluster.replicas[&node(1)].core;
+    assert_eq!(core.commit(), Index::new(10), "a quorum needs n2");
 }

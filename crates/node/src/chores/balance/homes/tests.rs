@@ -1,3 +1,4 @@
+use oleaph_levels::{Course, Release};
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::Peer;
@@ -51,12 +52,13 @@ fn a_shard_that_was_recorded_but_never_led_is_started() {
     let key = NodeSecret::from_seed([4; 32]).transport_key();
     let peer = Peer::new(([10, 0, 0, 4], 7000).into(), key);
     let peers: BTreeMap<NodeId, Peer> = [1, 2, 3].map(|id| (NodeId::new(id), peer.clone())).into();
-    let started = unfounded(&registry, &peers, &[ShardId::new(1)].into());
+    let course = Course::first(Release::OURS);
+    let started = unfounded((&registry, course), &peers, &[ShardId::new(1)].into());
     let shard = placed((own, 2), &[], 0).shard().clone();
     let voters = peers.into_iter().take(2).collect();
     // The first is led, the third was, the fourth has no nodes, one of the
     // fifth is unknown, and the sixth is of no crash fault tolerant space.
-    assert_eq!(started, [Founding::new(shard, voters)]);
+    assert_eq!(started, [Founding::new(shard, voters, course)]);
 }
 
 //= docs/cluster.md#where-replicas-are

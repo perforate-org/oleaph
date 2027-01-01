@@ -256,12 +256,13 @@ fn reconciled(
     let known: BTreeSet<SpaceId> = registry.spaces().map(|(_, space)| space.id()).collect();
     let mut planted = Vec::new();
     let mut strange = Vec::new();
-    for (shard, last) in backup.planting() {
+    for (shard, last, course) in backup.planting() {
         if shard.id() == ShardId::META {
             continue;
         }
         if known.contains(&shard.space()) {
-            planted.push(Placement::new(shard.clone(), BTreeSet::from([node]), last));
+            let placed = Placement::new(shard.clone(), BTreeSet::from([node]), last);
+            planted.push(placed.on(course));
         } else {
             strange.push(shard.id());
         }
@@ -387,7 +388,7 @@ mod tests {
             assert_eq!(placement.replicas(), &BTreeSet::from([NodeId::new(4)]));
         }
         assert!(registry.map(SpaceId::DEFAULT).is_some(), "whole");
-        let shards: Vec<ShardId> = righted.planting().map(|(shard, _)| shard.id()).collect();
+        let shards: Vec<ShardId> = righted.planting().map(|(shard, ..)| shard.id()).collect();
         assert_eq!(
             shards,
             [ShardId::META, ShardId::FIRST, ShardId::new(2)],

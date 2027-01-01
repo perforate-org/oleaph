@@ -1,8 +1,7 @@
 //! What a search found.
 
+use oleaph_terms::Words;
 use serde_json::Value as Json;
-
-use crate::words::Words;
 
 /// A passage that matched a search.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -27,7 +27,7 @@ use super::rewriting::Rewriting;
 use crate::command::app::AppName;
 use crate::command::body::Digest;
 use crate::command::install::{
-    Allowance, Daemons, Destinations, Editions, Fuel, Install, Pauses, Reads,
+    Allowance, Daemons, Destinations, Editions, Fuel, Install, Pauses, Reads, SignIns,
 };
 use crate::command::script::{Members, Script};
 use crate::command::txn::{KvOp, WriteBatch};
@@ -137,6 +137,12 @@ impl Installed {
     #[must_use]
     pub const fn outsiders(&self) -> &Daemons {
         self.0.outsiders()
+    }
+
+    /// The apps whose sign-ins they take.
+    #[must_use]
+    pub const fn sign_ins(&self) -> &SignIns {
+        self.0.sign_ins()
     }
 
     /// How the calls of `app` that only read are answered.

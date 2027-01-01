@@ -21,8 +21,10 @@
 pub mod fare;
 pub mod homes;
 mod pace;
+pub(crate) mod quorums;
 pub mod seat;
 pub mod space;
+pub mod split;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -35,7 +37,6 @@ use oleaph_raft::Rate;
 use oleaph_shard::ShardId;
 
 use crate::args::{Heat, Settings};
-use crate::chores::split;
 
 /// How long a shard whose lead moved stays where it went.
 pub const RESTING: Duration = Duration::from_secs(60);

@@ -22,6 +22,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`curp`](curp/README.md) | Can a `cft` write be complete after one round trip, before the log commits it? |
 | [`early`](early/README.md) | When may a leader answer a write before a majority has it? |
 | [`alike`](alike/README.md) | Do the replicas of a `cft` shard find one that went wrong, and never stop one that did not? |
+| [`levels`](levels/README.md) | Can the nodes of a `cft` shard change to a new release one by one, and back, and do each command alike? |
 | [`dag`](dag/README.md) | Do the honest members of a `bft` shard agree, though some members lie, and do they always go on to decide? |
 | [`attest`](attest/README.md) | When can a client believe what one `bft` member says about the shard's state? |
 | [`tenure`](tenure/README.md) | Can keys stolen from an old `bft` committee be used to rewrite history? |
@@ -74,6 +75,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | --- | --- |
 | [`seeds`](seeds/README.md) | Can a new shard answer before its first state is on disk, and lose nothing in a crash? |
 | [`stores`](stores/README.md) | Do a replica's keys and graph come back as of the same moment after a power loss? |
+| [`images`](images/README.md) | Does a replica that takes its leader's state in pieces, over an older one, end up with just that? |
 
 ### Apps
 

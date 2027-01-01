@@ -22,7 +22,7 @@ use leaph_gql::ast::{
     MergeBy, ResultStatement, SimpleQueryStatement, Statement, StatementBlock,
     TransactionAccessMode, TransactionActivity, TransactionEnd,
 };
-use leaph_gql::{GqlError, Value, parser, validate};
+use leaph_gql::{GqlError, Value, lexer, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan, restated};
 use leaph_sql::{Effect, Lock, Recall, Set, Source, SqlError, Verb};
 use oleaph_shares::{Full, Lease, Room};
@@ -37,7 +37,7 @@ use self::prepared::handed::Handed;
 use self::prepared::plans::Plans;
 use self::prepared::returned::Scales;
 use self::shape::Shape;
-use self::text::{Language, Text};
+use self::text::{Language, Text, cypher};
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::catalog::system::{Lore, Untold, names};
@@ -153,6 +153,7 @@ enum Body {
 /// GQL that has a plan by what is unique.
 #[derive(Debug)]
 struct Keyed {
+    speech: Speech,
     block: StatementBlock,
     ending: Ending,
     plans: Plans<PhysicalPlan>,
@@ -203,6 +204,7 @@ impl Sql {
 struct Planned {
     /// What it says, which its plan no longer has the types of.
     block: StatementBlock,
+    speech: Speech,
     plan: PhysicalPlan,
     ending: Ending,
 }
@@ -507,14 +509,14 @@ impl Parsed {
     ) -> Result<(Lowered, Vec<ResultColumn>), Unfit> {
         Ok(match &self.read.body {
             Body::Planned(gql) => {
-                let lowered = lower::lower(&gql.plan, (purpose, Speech::Gql), catalog, parameters)?;
+                let lowered = lower::lower(&gql.plan, (purpose, gql.speech), catalog, parameters)?;
                 let scales = Scales::of(&gql.block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan);
                 (lowered, columns)
             }
             Body::Keyed(gql) => {
                 let plan = gql.planned(catalog)?;
-                let lowered = lower::lower(&plan, (purpose, Speech::Gql), catalog, parameters)?;
+                let lowered = lower::lower(&plan, (purpose, gql.speech), catalog, parameters)?;
                 let scales = Scales::of(&gql.block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan);
                 (lowered, columns)
@@ -580,7 +582,11 @@ impl Body {
 
     /// `text`, which is GQL.
     fn gql(text: &str) -> Result<Self, Unfit> {
-        let program = parser::parse(text).map_err(|error| {
+        let (speech, language, program) = cypher::program(text).map_or_else(
+            || (Speech::Gql, lexer::Language::Gql, parser::parse(text)),
+            |program| (Speech::Cypher, lexer::Language::Cypher, program),
+        );
+        let program = program.map_err(|error| {
             let changes = indexing::changes(text).map(|changes| changes.map(Unfit::Indexing));
             let other = changes.or_else(|| {
                 let explaining = explaining::explaining(text);
@@ -613,7 +619,7 @@ impl Body {
             None => None,
         };
         let block = body.ok_or_else(|| refuse("an empty query"))?;
-        let block = restated(&block);
+        let block = restated(&block, language);
         if is_set_after_next(&block) {
             return Err(refuse("a set operation after NEXT").into());
         }
@@ -627,12 +633,14 @@ impl Body {
         let ending = ending(&block);
         let planned = if is_keyed(&block) {
             Self::Keyed(Box::new(Keyed {
+                speech,
                 block,
                 ending,
                 plans: Plans::default(),
             }))
         } else {
             Self::Planned(Box::new(Planned {
+                speech,
                 ending,
                 plan: build_block_plan(&block, None)?,
                 block,

@@ -5,6 +5,7 @@ mod edits;
 mod explaining;
 mod hand;
 mod known;
+mod labels;
 mod near;
 mod paging;
 mod sight;
@@ -36,6 +37,7 @@ use self::explaining::explain;
 pub(crate) use self::hand::Hand;
 pub(crate) use self::known::Counted;
 pub use self::known::{Known, Locking};
+pub use self::labels::{Glimpse, Labels};
 use self::near::Noting;
 pub use self::paging::Paging;
 use self::sight::{Sight, Tables, When};
@@ -135,6 +137,13 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     #[must_use]
     pub fn by(&self, caller: Option<Principal>) -> Self {
         self.of(Asking::new(Asker::Caller(caller)))
+    }
+
+    /// As [`Self::by`], but where nobody ever granted anything, `caller` sees
+    /// nothing: a space is not open to them because nobody said who sees it.
+    #[must_use]
+    pub fn granted(&self, caller: Principal) -> Self {
+        self.of(Asking::new(Asker::Granted(caller)))
     }
 
     /// As [`Self::by`], asked by `caller` with a request that they signed: what
@@ -573,6 +582,15 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     ) -> Result<Explained, Unanswered> {
         let parsed = self.access.parsed(text)?;
         self.access.explain(space, (&parsed, parameters)).await
+    }
+
+    /// The labels of `space` now that whoever asks may see something of.
+    ///
+    /// # Errors
+    ///
+    /// When the names of the space, or who sees what, cannot be read.
+    pub async fn labels(&self, space: SpaceId) -> Result<Labels, Unanswered> {
+        self.access.labels(space).await
     }
 
     /// The sequence that `names` name, as [`Catalog::sequence_by`], of those

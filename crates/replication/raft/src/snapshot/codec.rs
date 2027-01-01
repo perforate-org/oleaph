@@ -9,6 +9,7 @@
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_levels::Release;
 use oleaph_shard::{ShardState, ShardStateOn};
 use oleaph_storage::Keys;
 
@@ -18,12 +19,13 @@ pub(crate) trait Meta: Sized {
     /// Appends its encoding to `out`.
     fn put(&self, out: &mut Vec<u8>);
 
-    /// Reads what [`Meta::put`] wrote.
+    /// Reads what [`Meta::put`] wrote, for `release` to go on from the state.
     ///
     /// # Errors
     ///
-    /// When `reader` holds no such meta.
-    fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError>;
+    /// When `reader` holds no such meta, or it is of a state that `release`
+    /// cannot go on from: nothing that comes after may be read then.
+    fn read(release: Release, reader: &mut Reader<'_>) -> Result<Self, DecodeError>;
 }
 
 /// The chunks of `state`, from its head, as [`ShardState::chunks_after`]
@@ -34,9 +36,8 @@ pub(crate) trait Meta: Sized {
 pub(crate) fn cut<M: Keys>(
     state: &ShardStateOn<M>,
 ) -> impl Iterator<Item = io::Result<Vec<u8>>> + '_ {
-    state
-        .chunks_after(None)
-        .map(|chunk| chunk.map(|(bytes, _)| bytes))
+    let chunks = state.chunks_after(None);
+    chunks.map(|chunk| chunk.map(|(bytes, _)| bytes))
 }
 
 /// Encodes a shard's state in its chunks, as [`cut`] cuts it, and returns

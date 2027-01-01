@@ -63,10 +63,34 @@ A browser tells a passkey's public key only as it is made. Keep
 such as in the app, and make `new Passkey(id, key)` of them there. Neither
 is secret.
 
+Where the user is not known yet, `Passkey.choose(keyOf)` lets them pick any
+passkey of theirs for the site, and asks `keyOf` for the key of the one picked.
+`encodeKey` and `decodeKey` turn a key into the bytes that an app keeps, and
+back.
+
 A node takes only keys that stand against a quantum computer, unless it is
 run with `--http-callers classical`, and few authenticators have such keys
 yet: `create` then fails. On a node run so, pass
 `algorithms: ["ecdsa-p256"]`, which every authenticator signs with.
+
+## An app that signs people in
+
+An app may give its word that a key of the page speaks for someone, which the
+spaces whose setting `sign-ins` names that app take:
+
+```ts
+import { SessionKey, encodedKey, signOut, signedIn } from "@oleaph/signer";
+
+const key = await SessionKey.generate();
+// Hand `encodedKey(key)` to the app that signs people in, which answers:
+const signer = signedIn(key, { issuer: "7/id", audience: "9", person, until });
+
+await signer.fetch("/orders");
+await signOut(signer); // the space takes the key no more
+```
+
+Make a new key for each word. A key that has two speaks for both at once, and
+signing out ends one of them.
 
 ## Vouchers
 

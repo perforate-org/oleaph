@@ -8,6 +8,7 @@
 mod apps;
 mod cluster;
 mod github;
+mod graph;
 mod kept;
 mod linking;
 mod logs;
@@ -18,4 +19,5 @@ pub mod overview;
 mod statements;
 mod steering;
 
+pub(crate) use self::graph::Graphs;
 pub use self::kept::Kept;

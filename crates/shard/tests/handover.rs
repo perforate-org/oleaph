@@ -17,6 +17,7 @@ use oleaph_graph::{
     Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId,
     GraphRead, Neighbors, Tract, Vgp,
 };
+use oleaph_levels::Level;
 use oleaph_shard::{
     Admission, Applied, Cutting, Manifest, Missing, Reading, Shard, ShardId, ShardState, SpaceId,
     Split,
@@ -69,7 +70,7 @@ impl Side {
     /// The state cut into chunks and put together is the same after each.
     fn try_apply(&mut self, command: Command) -> Option<Outcome> {
         let encoded = command.encode().unwrap();
-        let logged = Command::decode(encoded.payload()).unwrap();
+        let logged = Command::decode(Level::FIRST, encoded.payload()).unwrap();
         assert_eq!(&logged, encoded.command(), "as the log has it");
         let version = Version::new(self.state.kv().version().get() + 1);
         let moment = Deadline::from_millis(self.clock);

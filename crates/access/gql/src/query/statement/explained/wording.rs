@@ -105,6 +105,9 @@ impl<'c> Wording<'c> {
             Expr::Labeled(of, labels) => {
                 format!("({} IS LABELED {})", self.expr(of), self.labels(labels))
             }
+            Expr::Told(what, _, of) => {
+                format!("{}({})", called(what), self.expr(of))
+            }
             Expr::And(both) => self.between(&**both, "AND"),
             Expr::Or(either) => self.between(&**either, "OR"),
             Expr::Apply(function, args) => self.applied(*function, args),
@@ -138,6 +141,19 @@ impl<'c> Wording<'c> {
                 let (name, list) = (quantifier.name(), self.expr(list));
                 format!("{name}(entry IN {list} WHERE {is_so})")
             }
+            Expr::Every(slot, parts) => {
+                let [list, is_so, made] = &**parts;
+                let within = self.with(*slot, "entry".to_owned());
+                let (is_so, made) = (within.expr(is_so), within.expr(made));
+                format!("[entry IN {} WHERE {is_so} | {made}]", self.expr(list))
+            }
+            Expr::Reduced([before, slot], parts) => {
+                let [first, list, next] = &**parts;
+                let within = self.with(*before, "before".to_owned());
+                let next = within.with(*slot, "entry".to_owned()).expr(next);
+                let (first, list) = (self.expr(first), self.expr(list));
+                format!("reduce(before = {first}, entry IN {list} | {next})")
+            }
         }
     }
 
@@ -164,7 +180,10 @@ impl<'c> Wording<'c> {
             ListQuantifier::All => "ALL",
             ListQuantifier::None | ListQuantifier::Single => return None,
         };
-        let Expr::Apply(Function::Compare(op), sides) = is_so else {
+        let Expr::Apply(function, sides) = is_so else {
+            return None;
+        };
+        let Function::Compare(op) = function.in_gql() else {
             return None;
         };
         let [of, entry] = sides.as_slice() else {
@@ -191,7 +210,7 @@ impl<'c> Wording<'c> {
 
     /// `function` of `args`.
     fn applied(&self, function: Function, args: &[Expr]) -> String {
-        match (function, args) {
+        match (function.in_gql(), args) {
             (Function::Binary(op), args) => self.between(args, op),
             (Function::Compare(op) | Function::Meets(op), args) => self.between(args, op),
             (Function::Concat, args) => self.between(args, "||"),
@@ -226,6 +245,12 @@ impl<'c> Wording<'c> {
             }
             (Function::In, [of, list @ ..]) => {
                 format!("({} IN ({}))", self.expr(of), self.list(list))
+            }
+            (Function::Shown(shown), all) => format!("{}({})", shown.name(), self.list(all)),
+            (Function::Made(made), all) => format!("{}({})", made.name(), self.list(all)),
+            (Function::Between(_), all) => format!("DURATION_BETWEEN({})", self.list(all)),
+            (Function::Cypher(function), all) => {
+                format!("{}({})", function.name(), self.list(all))
             }
             (Function::List, all) => format!("ARRAY[{}]", self.list(all)),
             (function, args) => {

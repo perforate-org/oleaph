@@ -664,6 +664,53 @@ interface caller {
   daemon: func() -> option<string>;
 }
 
+/// The words an app gives on whom a session key speaks for, to spaces that
+/// take its sign-ins.
+///
+/// An app that signs people in holds no secret key. It gives its word among
+/// its own keys, where the space it is for finds it, and whoever holds the
+/// session key signs their requests to that space's apps themselves.
+interface words {
+  /// A session key speaks for a person, to the apps of one space, until a
+  /// time.
+  record word {
+    /// The space it is for: what comes before the `/` in what
+    /// `GET /.well-known/oleaph-place` at its app's origin answers.
+    audience: string,
+    /// The person: 32 bytes the app drew for them and that space alone, so
+    /// that no two spaces can tell that someone is the same.
+    person: list<u8>,
+    /// The session key, as `@oleaph/signer` and the other clients write it: a
+    /// byte for its algorithm, then the key. Each has one word at most.
+    key: list<u8>,
+    /// When it ends, in milliseconds since the Unix epoch: two days from now at
+    /// most, as no space takes a longer one.
+    until: u64,
+  }
+
+  /// Why the host refused a word: it wrote nothing.
+  enum fault {
+    /// The call declares no prefix of the key that holds the word, which is the
+    /// byte `0xFE`, then `word/` and its name, or it is no call of an app.
+    undeclared,
+    /// The call may not write: it runs as a query.
+    read-only,
+    /// The audience names no space, the person has not 32 bytes, or the key is
+    /// none.
+    malformed,
+    /// It ends by now, or more than two days from now.
+    untimely,
+    /// The app took this word back.
+    withdrawn,
+  }
+
+  /// Gives `word`: its name, of 32 bytes, by which to take it back.
+  give: func(word: word) -> result<list<u8>, fault>;
+  /// Takes the word named `name` back, which the space it is for stops taking
+  /// within seconds: whether the app had given it and it had not ended.
+  withdraw: func(name: list<u8>) -> result<bool, fault>;
+}
+
 /// Calls out of the shard, to HTTP servers.
 ///
 /// A call never waits on the world outside: it asks for a request, which
@@ -869,6 +916,7 @@ world procedures {
   import objects;
   import clock;
   import caller;
+  import words;
   import formats;
   import outcalls;
   import channels;
@@ -905,6 +953,7 @@ world handler {
   import objects;
   import clock;
   import caller;
+  import words;
   import formats;
   import outcalls;
   import channels;

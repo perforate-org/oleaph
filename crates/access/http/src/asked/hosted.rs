@@ -100,7 +100,12 @@ impl Hosting {
     /// `uri` with `headers` is to, if its host is
     /// `<shown>.<space>.<base>`.
     pub(crate) fn hosted(&self, uri: &Uri, headers: &HeaderMap) -> Option<(String, Shown)> {
-        let host = host(uri, headers)?.to_ascii_lowercase();
+        self.at(&host(uri, headers)?.to_ascii_lowercase())
+    }
+
+    /// The space and the version of an app whose origin is at `host`, in
+    /// lowercase, whatever its port.
+    pub(crate) fn at(&self, host: &str) -> Option<(String, Shown)> {
         self.site(host.split(':').next()?)
     }
 

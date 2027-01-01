@@ -57,6 +57,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_cft::Index;
+use oleaph_levels::Release;
 use oleaph_shard::{ShardId, ShardStateOn};
 use oleaph_storage::Medium;
 use oleaph_wal::sync_dir;
@@ -95,6 +96,8 @@ const SCRATCH: &str = "pages.new";
 #[derive(Debug, Clone)]
 pub(crate) struct Layout {
     root: PathBuf,
+    /// Which release goes on from what it holds.
+    release: Release,
     sown: Arc<Mutex<BTreeSet<ShardId>>>,
 }
 
@@ -172,6 +175,7 @@ impl Layout {
     pub(crate) fn open(root: &Path) -> Result<Self> {
         let layout = Self {
             root: root.to_path_buf(),
+            release: Release::OURS,
             sown: Arc::default(),
         };
         for dir in [SHARDS, SEEDS, RAN] {
@@ -180,6 +184,17 @@ impl Layout {
         let left = ids(&layout.root.join(SEEDS))?;
         layout.sown.lock().extend(left);
         Ok(layout)
+    }
+
+    /// The same, where `release` goes on from what it holds.
+    pub(crate) const fn of(mut self, release: Release) -> Self {
+        self.release = release;
+        self
+    }
+
+    /// Which release goes on from what it holds.
+    pub(crate) const fn release(&self) -> Release {
+        self.release
     }
 
     /// The home of shard `id`.
@@ -296,7 +311,7 @@ impl Layout {
     /// sown by [`Layout::sow_pages`] once checkpointed.
     pub(crate) fn seed_scratch(&self, id: ShardId) -> Result<PathBuf> {
         let scratch = self.seed_dir(id).join(SCRATCH);
-        remove(&scratch)?;
+        disk::clear_dir(&scratch)?;
         disk::create_dir_all(&scratch)?;
         Ok(scratch)
     }
@@ -311,7 +326,7 @@ impl Layout {
         rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
     ) -> Result<()> {
         let seed = self.seed_dir(id);
-        remove(&seed.join(PAGES))?;
+        disk::clear_dir(&seed.join(PAGES))?;
         rename(&seed.join(SCRATCH), &seed.join(PAGES))?;
         sync_dir(&seed)?;
         sync_dir(&self.root.join(SEEDS))?;
@@ -349,7 +364,7 @@ impl Layout {
     ) -> Result<()> {
         let home = self.home(id);
         disk::create_dir_all(&home.dir)?;
-        remove(&home.pages())?;
+        disk::clear_dir(&home.pages())?;
         home.sow()?;
         let seed = self.seed_dir(id);
         let from = match still {
@@ -365,7 +380,7 @@ impl Layout {
 
     /// Removes the seed of shard `id`.
     pub(crate) fn discard(&self, id: ShardId) -> Result<()> {
-        remove(&self.seed_dir(id))?;
+        disk::clear_dir(&self.seed_dir(id))?;
         sync_dir(&self.root.join(SEEDS))?;
         Ok(())
     }
@@ -385,6 +400,11 @@ impl Home {
     /// The home of shard `id` on the same node.
     pub(crate) fn beside(&self, id: ShardId) -> Self {
         self.layout.home(id)
+    }
+
+    /// Where the replica's files are.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// Where the replica's log is.
@@ -425,7 +445,7 @@ impl Home {
     /// left over and go.
     pub(crate) fn fresh_pages(&self) -> Result<PathBuf> {
         let pages = self.pages();
-        remove(&pages)?;
+        disk::clear_dir(&pages)?;
         disk::create_dir_all(&pages)?;
         sync_dir(&self.dir)?;
         Ok(pages)
@@ -446,7 +466,7 @@ impl Home {
             self.dir.join(DAMAGED),
             self.dir.join(UNSEEDED),
         ] {
-            remove(&state)?;
+            disk::clear_dir(&state)?;
         }
         if paged {
             disk::create_dir_all(&self.pages())?;
@@ -466,7 +486,7 @@ impl Home {
     /// Has the replica hold a state again, once it was cleared.
     pub(crate) fn enter(&self) -> Result<()> {
         if self.is_cleared() {
-            remove(&self.left())?;
+            disk::clear_dir(&self.left())?;
             sync_dir(&self.dir)?;
         }
         Ok(())
@@ -505,7 +525,7 @@ impl Home {
     /// state.
     pub(crate) fn sprouted(&self) -> Result<()> {
         if self.is_sown() {
-            remove(&self.dir.join(SOWN))?;
+            disk::clear_dir(&self.dir.join(SOWN))?;
             sync_dir(&self.dir)?;
         }
         Ok(())
@@ -525,7 +545,7 @@ impl Home {
 
     /// Takes back [`Home::forfeit`]: the replica's log says so.
     pub(crate) fn forfeited(&self) -> Result<()> {
-        remove(&self.dir.join(FORFEIT))?;
+        disk::clear_dir(&self.dir.join(FORFEIT))?;
         sync_dir(&self.dir)?;
         Ok(())
     }
@@ -545,7 +565,7 @@ impl Home {
     /// Takes back [`Home::stray`]: the state is set aside, and the log with it.
     pub(crate) fn strayed(&self) -> Result<()> {
         if self.is_astray() {
-            remove(&self.dir.join(ASTRAY))?;
+            disk::clear_dir(&self.dir.join(ASTRAY))?;
             sync_dir(&self.dir)?;
         }
         Ok(())
@@ -567,7 +587,7 @@ impl Home {
             return Ok(());
         }
         let damaged = self.dir.join(DAMAGED);
-        remove(&damaged)?;
+        disk::clear_dir(&damaged)?;
         disk::create_dir_all(&damaged)?;
         for state in states {
             if let Some(name) = state.file_name() {
@@ -587,7 +607,7 @@ impl Home {
     pub(crate) fn mended(&self) -> Result<()> {
         let damaged = self.dir.join(DAMAGED);
         if damaged.is_dir() {
-            remove(&damaged)?;
+            disk::clear_dir(&damaged)?;
             sync_dir(&self.dir)?;
         }
         Ok(())
@@ -626,7 +646,7 @@ impl Home {
     /// durably.
     pub(crate) fn seeded(&self) -> Result<()> {
         if self.is_unseeded() {
-            remove(&self.dir.join(UNSEEDED))?;
+            disk::clear_dir(&self.dir.join(UNSEEDED))?;
             sync_dir(&self.dir)?;
         }
         Ok(())
@@ -655,10 +675,14 @@ impl Home {
     }
 
     /// Finishes taking incoming pages that a crash cut short once the
-    /// replica's own were aside, and drops incoming pages before.
+    /// replica's own were aside. Before that they may have only some of their
+    /// image in, so they stay where they are.
     pub(crate) fn settle_pages(&self) -> Result<()> {
-        for aside in [self.incoming(), self.dir.join(OUTGOING)] {
-            settle(&aside, &self.pages())?;
+        let (pages, outgoing) = (self.pages(), self.dir.join(OUTGOING));
+        if outgoing.exists() {
+            for aside in [self.incoming(), outgoing] {
+                settle(&aside, &pages)?;
+            }
         }
         sync_dir(&self.dir)?;
         Ok(())
@@ -681,6 +705,11 @@ impl Home {
         self.layout.sow_state(id, meta, state)
     }
 
+    /// Which release goes on from what it holds.
+    pub(crate) const fn release(&self) -> Release {
+        self.layout.release
+    }
+
     /// The layout this home is in.
     pub(crate) const fn layout(&self) -> &Layout {
         &self.layout
@@ -696,7 +725,7 @@ fn swap(new: &Path, place: &Path, aside: &Path, parent: &Path) -> io::Result<()>
     }
     disk::rename(new, place)?;
     sync_dir(parent)?;
-    remove(aside)?;
+    disk::clear_dir(aside)?;
     sync_dir(parent)
 }
 
@@ -705,7 +734,7 @@ fn swap(new: &Path, place: &Path, aside: &Path, parent: &Path) -> io::Result<()>
 /// else it takes the place. Settle the new one first, then the old.
 fn settle(aside: &Path, place: &Path) -> io::Result<()> {
     if place.exists() {
-        remove(aside)
+        disk::clear_dir(aside)
     } else if aside.exists() {
         disk::rename(aside, place)
     } else {
@@ -717,14 +746,6 @@ fn settle(aside: &Path, place: &Path) -> io::Result<()> {
 /// opening them, which would clear what a split still writes there.
 fn seeded_pages(dir: &Path) -> bool {
     oleaph_storage::Pages::is_checkpointed_at(dir)
-}
-
-/// Removes the directory `dir` and what it holds, if it is there.
-fn remove(dir: &Path) -> io::Result<()> {
-    match disk::remove_dir_all(dir) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        Ok(()) | Err(_) => Ok(()),
-    }
 }
 
 /// The shard ids named by the entries of `dir`. Entries that do not name
@@ -801,6 +822,17 @@ mod tests {
         assert_eq!(through(by), Index::ZERO);
     }
 
+    #[test]
+    fn a_home_is_forfeit_until_the_log_says_so() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Layout::open(root.path()).unwrap().home(ShardId::FIRST);
+        assert!(!home.is_forfeit());
+        home.forfeit().unwrap();
+        assert!(home.is_forfeit());
+        home.forfeited().unwrap();
+        assert!(!home.is_forfeit());
+    }
+
     /// Incoming pages take the place of a home's own whole; a swap a
     /// crash cut short is finished once the home's own are aside, and
     /// dropped before.
@@ -822,10 +854,8 @@ mod tests {
 
         mark(&home.incoming(), "cut short");
         home.settle_pages().unwrap();
-        assert!(
-            marked("sent") && !home.incoming().exists(),
-            "dropped before"
-        );
+        assert!(marked("sent") && !marked("cut short"), "not before");
+        assert!(home.incoming().exists(), "it may go on");
 
         std::fs::rename(home.pages(), &old).unwrap();
         mark(&home.incoming(), "aside");

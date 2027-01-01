@@ -32,7 +32,9 @@ use oleaph_watches::{
 use super::beside::Beside;
 use super::{as_of, query};
 use crate::remote::as_of::{put_sights, read_sights};
-use crate::remote::{AS_OF, AsOf, LIVE, NONE, Reply, SOME, Sight, TOLD, failed, millis, put_count};
+use crate::remote::{
+    AS_OF, ASKED, AsOf, LIVE, NONE, Reply, SOME, Sight, TOLD, failed, millis, put_count,
+};
 
 const READ: u8 = 1;
 const HEED: u8 = 2;
@@ -137,7 +139,7 @@ impl Read {
             },
             APP => {
                 let moment = Deadline::from_nanos(reader.read()?);
-                let Command::Call(call) = Command::decode(reader.bytes()?)? else {
+                let Command::Call(call) = Command::decode(ASKED, reader.bytes()?)? else {
                     return Err(DecodeError::Invalid);
                 };
                 Self::app(moment, call).ok_or(DecodeError::Invalid)
@@ -330,6 +332,16 @@ impl Live {
             return Err(None);
         }
         call.proof().map_or(Ok(()), |_| vouch(call)).map_err(Some)
+    }
+
+    /// The call of an app that it makes, if that is what it reads.
+    #[cfg(feature = "bft")]
+    pub(crate) const fn call(&self) -> Option<&oleaph_storage::Call> {
+        if let Asked::Read(_, Read::App(_, call)) = &self.asked {
+            Some(call)
+        } else {
+            None
+        }
     }
 
     /// Appends it, tagged.

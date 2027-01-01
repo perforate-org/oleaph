@@ -113,6 +113,34 @@ fn everyone_changes_what_is_their_own() {
     });
 }
 
+#[test]
+fn a_map_writes_no_more_than_what_is_granted() {
+    SimRuntime::with_seed(163).block_on(async {
+        let cluster = cluster(163).await;
+        grant(&cluster).await;
+        let trusted = Queries::new(&cluster);
+        let ada = someone(1);
+        let mine = trusted.by(Some(ada));
+        let made = format!(
+            "CYPHER UNWIND [{{text: 'a', owner: '{ada}'}}] AS row CREATE (n:Note) SET n = row"
+        );
+        let _made = ask(&mine, &made).await.unwrap();
+        for text in [
+            "CYPHER UNWIND [{text: 'b', owner: 'someone'}] AS row CREATE (n:Note) SET n = row",
+            "CYPHER UNWIND [{text: 'b', owner: 'someone'}] AS row MATCH (n:Note) SET n += row",
+            // This takes the owner away.
+            "CYPHER UNWIND [{text: 'b'}] AS row MATCH (n:Note) SET n = row",
+        ] {
+            let refused = ask(&mine, text).await;
+            assert!(is_forbidden(&refused), "{text}: {refused:?}");
+        }
+        assert_eq!(notes(&cluster).await, ["a"]);
+        let changed = "CYPHER UNWIND [{text: 'b'}] AS row MATCH (n:Note) SET n += row";
+        let _changed = ask(&mine, changed).await.unwrap();
+        assert_eq!(notes(&cluster).await, ["b"]);
+    });
+}
+
 //= docs/queries.md#changing-the-graph
 //# A statement changes nothing at all if any part of it was not granted.
 #[test]

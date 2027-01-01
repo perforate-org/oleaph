@@ -85,3 +85,11 @@ export const branch: IconNode = [
   ["circle", { cx: "6", cy: "18", r: "3" }],
   ["path", { d: "M18 9a9 9 0 0 1-9 9" }]
 ];
+
+export const network: IconNode = [
+  ["circle", { cx: "18", cy: "5", r: "3" }],
+  ["circle", { cx: "6", cy: "12", r: "3" }],
+  ["circle", { cx: "18", cy: "19", r: "3" }],
+  ["path", { d: "m8.59 13.51 6.83 3.98" }],
+  ["path", { d: "m15.41 6.51-6.82 3.98" }]
+];

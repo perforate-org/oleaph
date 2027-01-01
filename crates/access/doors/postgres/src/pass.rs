@@ -80,8 +80,8 @@ impl Pass {
         let expiry = Deadline::from_millis(expiry.millis());
         Ok(Self {
             expiry,
+            signature: session.sign(&message(chain.sender(), database, expiry)?),
             chain,
-            signature: session.sign(&message(database, expiry)?),
         })
     }
 
@@ -128,18 +128,21 @@ impl Pass {
         }
         let session = self.chain.session(now.nanos(), trust);
         let session = session.map_err(Invalid::Broken)?;
-        let message = message(database, self.expiry).map_err(|_| Invalid::Signature)?;
+        let sender = self.chain.sender();
+        let message = message(sender, database, self.expiry).map_err(|_| Invalid::Signature)?;
         if session.verify(&message, &self.signature) {
-            Ok(self.chain.sender())
+            Ok(sender)
         } else {
             Err(Invalid::Signature)
         }
     }
 }
 
-/// The bytes that are signed to let someone into `database` until `expiry`.
-fn message(database: &str, expiry: Deadline) -> io::Result<Vec<u8>> {
+/// The bytes that are signed to let `sender` into `database` until `expiry`: no one
+/// else can show the pass as their own, and have its holder write as them.
+fn message(sender: Principal, database: &str, expiry: Deadline) -> io::Result<Vec<u8>> {
     let mut message = DOMAIN.to_vec();
+    put_bytes(&mut message, sender.as_bytes()).map_err(io::Error::other)?;
     put_bytes(&mut message, database.as_bytes()).map_err(io::Error::other)?;
     message.extend_from_slice(&expiry.millis().to_le_bytes());
     Ok(message)

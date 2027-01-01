@@ -1,3 +1,4 @@
+use crate::nodes::levels::tests::headings;
 use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::FutureExt as _;
@@ -68,16 +69,16 @@ fn registry(
         put_bytes(&mut out, &encoded).unwrap();
     }
     // No spaces, mixes, durabilities, signers, apps, guarded
-    // spaces, fuels, fuels of reads, heaps, bodies, destinations, searchable
-    // spaces, ones that keep changes, grants, spending, stand-ins, revisions, configs, setups that failed, or changes
+    // spaces, fuels, fuels of reads, heaps, bodies, destinations, sign-ins,
+    // searchable spaces, ones that keep changes, grants, spending, stand-ins, revisions, configs, setups that failed, or changes
     // of data.
-    out.extend_from_slice(&[0; 88]);
+    out.extend_from_slice(&[0; 92]);
     out.extend_from_slice(&u32::try_from(by_node.len()).unwrap().to_le_bytes());
     for gateway in by_node.values() {
         gateway.encode(&mut out);
     }
-    // No judges, no keepers, no layout ever, and nobody away.
-    out.extend_from_slice(&[0; 22]);
+    // No judges, no keepers, no layout ever, nobody away, and no levels.
+    out.extend_from_slice(&[0; 27]);
     Registry::decode(&mut Reader::new(&out)).unwrap()
 }
 
@@ -198,6 +199,7 @@ fn calls() -> impl Strategy<Value = Call> {
         orders().prop_map(Call::Order),
         Just(Call::Moves),
         announcements().prop_map(Call::Announce),
+        headings().prop_map(Call::Head),
         spendings().prop_map(Call::Spend),
         starts().prop_map(Call::Started),
         crate::apps::data::tests::reports().prop_map(Call::Looked),
@@ -478,7 +480,7 @@ fn a_part_is_there_or_not() {
 
 #[test]
 fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
-    assert_eq!(Call::decode(&[31]), Err(DecodeError::Tag(31)), "call");
+    assert_eq!(Call::decode(&[32]), Err(DecodeError::Tag(32)), "call");
     assert_eq!(
         Call::decode(&[7, 1, 0, 0, 0, b'a', 4]),
         Err(DecodeError::Tag(4)),

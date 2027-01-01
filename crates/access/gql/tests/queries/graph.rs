@@ -52,6 +52,8 @@ const MOST_TOGETHER: NonZeroUsize = NonZeroUsize::new(3).unwrap();
 /// How many fragments are as small as that. Those after them are larger and
 /// larger, so that a query of very many rows comes to its end.
 const PATIENCE: usize = 256;
+/// How many pages an answer comes in at most.
+const MOST_PAGES: usize = 10_000;
 
 /// A node: its labels, and its properties by name.
 #[derive(Debug, Clone, Default)]
@@ -822,7 +824,9 @@ impl Held {
         let paged = async {
             let mut all = Vec::new();
             let mut pages = Pages::of(&query, self, NonZeroUsize::new(16).unwrap()).await?;
+            let mut told = 0;
             while !pages.is_done() {
+                told = further(told);
                 let page = pages
                     .next(&query, self)
                     .await?
@@ -842,7 +846,9 @@ impl Held {
     async fn by_pages(&self, query: &Query) -> Result<Answered, Broken<Infallible>> {
         let mut pages = Pages::of(query, self, NonZeroUsize::new(2).unwrap()).await?;
         let mut answer = pages.next(query, self).await?.answer(&self.catalog).await?;
+        let mut told = 1;
         while !pages.is_done() {
+            told = further(told);
             let next = pages.next(query, self).await?.answer(&self.catalog).await?;
             let (Answered::Named(one) | Answered::Numbered(one)) = &answer;
             let (Answered::Named(more) | Answered::Numbered(more)) = &next;
@@ -855,6 +861,12 @@ impl Held {
         }
         Ok(answer)
     }
+}
+
+/// One page more than `told`: fails when there is no end to them.
+fn further(told: usize) -> usize {
+    assert!(told < MOST_PAGES, "pages without end");
+    told.saturating_add(1)
 }
 
 /// Fails unless `one` and `other` answer `query` alike, but for the order
