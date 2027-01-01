@@ -517,7 +517,7 @@ fn a_member_far_behind_asks_by_name_for_what_comes_next_once_no_burst_brings_it_
     assert_eq!(named(&waits, &table.cores[3]), BTreeSet::from([29, 68, 70]));
     assert!(!waits.is_brought_on(&table.cores[3]));
     // One that keeps up goes on too, and asks for what it lacks.
-    let mut abreast = Waits::leapt();
+    let mut abreast = Waits::leapt(0);
     assert_eq!(
         named(&abreast, &table.cores[0]),
         BTreeSet::from([29, 68, 70, 99])
@@ -531,17 +531,25 @@ fn a_member_far_behind_asks_by_name_for_what_comes_next_once_no_burst_brings_it_
 
 #[test]
 fn blocks_that_bring_a_member_on_too_slowly_do_so_for_so_long_only() {
+    for (took, last) in [(0, 64), (60, 64), (70, 74)] {
+        climbs_for_as_long(took, last);
+    }
+}
+
+/// Has a member that took a state for `took` beats go by blocks that bring it on
+/// by a round a beat: it does up to the round before `last`, and then no more.
+fn climbs_for_as_long(took: u32, last: u64) {
     let mut table = left_behind(150);
     let far = [0, 1].map(|seat| {
         let block = block_of(&table.cores[0], seat, Round::new(145)).unwrap();
         Event::Received(Box::new(block.clone()))
     });
     let _step = table.cores[3].handle_all(far);
-    let mut waits = Waits::leapt();
+    let mut waits = Waits::leapt(took);
     let beat = |of: &mut Waits, core: &Core| {
         let _asks = of.late(core, Time::ZERO, Time::ZERO);
     };
-    for round in 4..64 {
+    for round in 4..last {
         assert!(waits.is_brought_on(&table.cores[3]), "round {round}");
         bring(&mut table, round);
         beat(&mut waits, &table.cores[3]);
@@ -551,10 +559,10 @@ fn blocks_that_bring_a_member_on_too_slowly_do_so_for_so_long_only() {
     for _ in 0..3 {
         beat(&mut waits, &table.cores[3]);
     }
-    bring(&mut table, 64);
+    bring(&mut table, last);
     assert!(!waits.is_brought_on(&table.cores[3]));
     // Once it is near the others it does.
-    for round in 65..=114 {
+    for round in (last..=114).skip(1) {
         bring(&mut table, round);
     }
     assert!(!table.cores[3].lags());

@@ -47,7 +47,7 @@ use self::room::Room;
 pub use self::txn::Txn;
 use self::usher::Usher;
 use super::super::sync::Arrivals;
-use super::{Applying, Course, Done, Holding, Member, Told, Track};
+use super::{Applying, Course, Done, Handout, Holding, Member, Told, Track};
 use crate::checkpoint::{Height, Succession};
 use crate::committee::{Change, ChangeCertificate, Domain, Endorsement, Tenure, Vouchers};
 use crate::dag::{
@@ -87,6 +87,14 @@ pub trait Host: Send + Sync {
     /// Sends `message` to `to`. Delivery may fail: the member asks again
     /// for what it needs.
     fn send(&self, to: NodeId, message: &Message);
+
+    /// Makes `handout` and sends it. That may take long: a host that can does
+    /// so where it holds up nothing else the node does.
+    fn hand(&self, handout: Handout) {
+        if let Some(message) = handout.make() {
+            self.send(handout.to(), &message);
+        }
+    }
 
     /// Learns that `node`, a member of the committee the replica
     /// follows, is at `peer`, in place of wherever it was:
@@ -1720,6 +1728,9 @@ impl<H: Host> Replica<H> {
         self.listeners.forget(done.late());
         for (to, message) in done.sends() {
             self.host.send(*to, message);
+        }
+        for handout in done.handouts() {
+            self.host.hand(handout.clone());
         }
         // The member names the round it waits for with every step: the
         // timer that runs for it already runs on, unless the member now

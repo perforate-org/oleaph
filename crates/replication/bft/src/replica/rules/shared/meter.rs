@@ -74,7 +74,7 @@ impl Quota {
     /// A hundred units each, and a thousand past those for all of them
     /// together: about what a committee of four decides in a second of
     /// commands that as many clients sign, each its own. And 256 MiB each, of
-    /// 1 GiB for all, the size at which other shards split: this one does not.
+    /// 1 GiB for all: this shard does not split.
     pub const DEFAULT: Self = Self::new(100, 1000);
 
     /// `each` units for each space, its share, and `past` those for all

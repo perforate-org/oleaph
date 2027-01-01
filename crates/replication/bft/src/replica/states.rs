@@ -1004,7 +1004,7 @@ impl crate::replica::Haul {
             graph: self
                 .graph(|list| Renewal::new(&Partitions::default(), &Roots::default(), list))
                 .unwrap(),
-            keys: self.all(),
+            keys: self.all().unwrap(),
             cuts: Cuts::default(),
         }
     }
