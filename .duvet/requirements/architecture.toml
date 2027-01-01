@@ -38,6 +38,10 @@ target = "docs/architecture.md#consensus"
 quote = "exchange keys with X25519MLKEM768 only"
 
 [[spec]]
+target = "docs/architecture.md#consensus"
+quote = "A node takes no key of a classical algorithm for another node or a client."
+
+[[spec]]
 target = "docs/architecture.md#splitting"
 quote = "every replica cuts the state at the same key, and the right half becomes a new shard with the same members"
 

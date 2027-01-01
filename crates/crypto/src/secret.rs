@@ -16,7 +16,7 @@ use std::fmt;
 
 use zeroize::Zeroizing;
 
-use crate::{Algorithm, SigningKey, VerifyingKey};
+use crate::{Algorithm, Resistance, ResistantKey, SigningKey, VerifyingKey};
 
 /// The one secret a node holds. Every key it uses is derived from it.
 ///
@@ -29,9 +29,7 @@ pub struct NodeSecret([u8; 32]);
 #[non_exhaustive]
 pub enum KeyPurpose {
     /// Signs the node's own Raft logs, of the spaces that ask for it
-    /// (`oleaph_wal::Integrity::Keyed`): with the composite, or, where the
-    /// space chose speed, with the purpose's Ed25519 key
-    /// ([`NodeSecret::ed25519_key`]).
+    /// (`oleaph_wal::Integrity::Keyed`).
     WalSigning,
     /// Authenticates the node to other nodes in the transport's handshake.
     /// Its public half is the key in the node's `Peer`. ML-DSA-65 alone,
@@ -122,12 +120,20 @@ impl NodeSecret {
         SigningKey::from_seed(algorithm, self.derive(purpose, algorithm))
     }
 
-    /// The Ed25519 signing key for `purpose`, whatever its
-    /// [`KeyPurpose::algorithm`]: the key the purpose had before it moved
-    /// on, for what still signs with a classical key by choice.
+    /// The public key of [`KeyPurpose::Transport`], by which other nodes
+    /// know this one.
     #[must_use]
-    pub fn ed25519_key(&self, purpose: KeyPurpose) -> SigningKey {
-        SigningKey::from_seed(Algorithm::Ed25519, self.derive(purpose, Algorithm::Ed25519))
+    pub fn transport_key(&self) -> ResistantKey {
+        const {
+            assert!(
+                matches!(
+                    KeyPurpose::Transport.algorithm().resistance(),
+                    Resistance::PostQuantum
+                ),
+                "nodes know each other by post-quantum keys"
+            );
+        }
+        ResistantKey::known(self.public_key(KeyPurpose::Transport))
     }
 
     /// The public key for `purpose`.
@@ -269,7 +275,12 @@ mod tests {
         let secret = NodeSecret::from_seed([0; 32]);
         // Transport keys are ML-DSA-65 now, the others composites; the
         // Ed25519 keys derived for each purpose stay what they were.
-        let ed25519 = |purpose| secret.ed25519_key(purpose).verifying_key().to_string();
+        let ed25519 = |purpose| {
+            let seed = secret.derive(purpose, Algorithm::Ed25519);
+            SigningKey::from_seed(Algorithm::Ed25519, seed)
+                .verifying_key()
+                .to_string()
+        };
         assert_eq!(
             ed25519(KeyPurpose::Transport),
             TRANSPORT_KEY_OF_ZERO_SEED,

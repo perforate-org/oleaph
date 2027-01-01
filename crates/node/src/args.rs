@@ -453,7 +453,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use oleaph_bft::Credits;
-use oleaph_crypto::{KeyPurpose, Principal, VerifyingKey, from_hex};
+use oleaph_crypto::{KeyPurpose, Principal, ResistantKey, from_hex};
 use oleaph_doors::Proxies;
 use oleaph_infer::ModelFile;
 use oleaph_join::{Entry, HostPort, peer};
@@ -994,7 +994,7 @@ impl S3 {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Callers {
     /// Those it knows, by their keys.
-    clients: Vec<VerifyingKey>,
+    clients: Vec<ResistantKey>,
     /// How many connections it takes of those it does not, if any.
     guests: Option<NonZeroU32>,
     /// How many connections over TCP it takes of those from one network, if
@@ -1119,7 +1119,7 @@ impl Settings {
 
     /// The keys of the clients it serves.
     #[must_use]
-    pub fn clients(&self) -> &[VerifyingKey] {
+    pub fn clients(&self) -> &[ResistantKey] {
         &self.callers.clients
     }
 
@@ -1829,8 +1829,8 @@ pub(crate) fn span(text: &str) -> Option<Span> {
 }
 
 /// A key as `oleaph key` prints it: its algorithm's name, a colon and
-/// the key in hex.
-pub(crate) fn key(text: &str) -> Option<VerifyingKey> {
+/// the key in hex. One of a classical algorithm does not read.
+pub(crate) fn key(text: &str) -> Option<ResistantKey> {
     text.parse().ok()
 }
 

@@ -26,7 +26,7 @@ use oleaph_bft::dag::{
 };
 use oleaph_bft::{Change, Committee, Domain, Epoch, Height, Milestone, Succession, Vouchers};
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::{KeyPurpose, SigningKey, VoteSecret};
+use oleaph_crypto::{SigningKey, VoteSecret};
 use oleaph_shard::ShardId;
 
 use self::record::Record;
@@ -360,10 +360,7 @@ impl Assembly {
         let listens = |id: &NodeId| {
             let port = u16::try_from(id.get()).unwrap_or(u16::MAX);
             let addr = SocketAddr::from(([127, 0, 0, 1], port));
-            (
-                *id,
-                Peer::new(addr, secret(*id).public_key(KeyPurpose::Transport)),
-            )
+            (*id, Peer::new(addr, secret(*id).transport_key()))
         };
         let peers = members.iter().map(listens).collect();
         let now = Epoch::new(u64::try_from(self.record.newest()).unwrap_or(u64::MAX));

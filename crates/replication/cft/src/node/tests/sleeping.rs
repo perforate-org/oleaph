@@ -3,7 +3,7 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use oleaph_wal::{Protection, Signer};
+use oleaph_wal::Protection;
 
 use super::{PATIENCE, asleep};
 use crate::core::{Hard, Until, Witnessed};
@@ -106,10 +106,7 @@ fn a_sleeping_disk_wakes_for_a_witness_record() {
 #[test]
 fn a_sleeping_disk_wakes_for_a_change_of_protection() {
     let woken = wakes(|disk| {
-        assert!(
-            disk.protect(Protection::Signature(Signer::PostQuantum))
-                .is_ok()
-        );
+        assert!(disk.protect(Protection::Signature).is_ok());
     });
     assert!(woken, "the records after it are protected anew");
 }

@@ -2,8 +2,8 @@
  * Pages a node keeps and serves again, until what they show changes.
  *
  * ```js
- * import { cached } from "@oleaph/app/cache";
- * app.get("/items/:id", (c) => c.html(page(db.get(items, c.req.param("id"))), 200, cached()));
+ * import { cachedPage } from "@oleaph/app/cache";
+ * app.get("/items/:id", (c) => c.html(page(db.get(items, c.req.param("id"))), 200, cachedPage()));
  * ```
  *
  * The node has all that the call read watched, and serves the page again only
@@ -11,10 +11,10 @@
  * with Next.js and Astro, so that not every change has it drawn again:
  *
  * ```js
- * import { cached, invalidate } from "@oleaph/app/cache";
+ * import { cachedPage, invalidate } from "@oleaph/app/cache";
  * app.get("/items/:id", (c) => {
  *   const id = c.req.param("id");
- *   return c.html(page(db.get(items, id)), 200, cached({ tags: [`item:${id}`] }));
+ *   return c.html(page(db.get(items, id)), 200, cachedPage({ tags: [`item:${id}`] }));
  * });
  * app.post("/items/:id", async (c) => {
  *   const id = c.req.param("id");
@@ -83,7 +83,7 @@ function held(tag: string): string {
  * visitor's draws, so that no visitor's page is served to another. It keeps
  * no response that sets a cookie or has more than 128 tags.
  */
-export function cached(caching: Caching = { until: "changed" }): Record<string, string> {
+export function cachedPage(caching: Caching = { until: "changed" }): Record<string, string> {
   const { until, tags = [], maxAge, swr } = caching;
   const headers: Record<string, string> = {};
   // Whatever the tags stand for is among what is read.

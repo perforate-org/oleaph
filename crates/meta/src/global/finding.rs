@@ -275,7 +275,7 @@ mod tests {
     use oleaph_bft::{Committee, Domain, Epoch, Vouchers};
     use oleaph_codec::DecodeError;
     use oleaph_consensus::{NodeId, Peer};
-    use oleaph_crypto::{Algorithm, Principal, SigningKey};
+    use oleaph_crypto::{Algorithm, NodeSecret, Principal, SigningKey};
     use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId, Split};
 
     use super::{Finding, Found, Stage, Step};
@@ -287,8 +287,9 @@ mod tests {
     /// Where shard `id` stands, its one member node `id`.
     fn standing(id: u64) -> Standing {
         let seed = u8::try_from(id).unwrap();
-        let key = SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32]).verifying_key();
-        let committee = Committee::new(BTreeMap::from([(NodeId::new(id), key.clone())])).unwrap();
+        let key = NodeSecret::from_seed([seed; 32]).transport_key();
+        let committee =
+            Committee::new(BTreeMap::from([(NodeId::new(id), key.key().clone())])).unwrap();
         let peer = Peer::new(SocketAddr::from(([127, 0, 0, 1], 7001)), key);
         Standing::new(
             Vouchers::new(Epoch::FIRST, committee, Domain::new([seed; 32])),
@@ -375,7 +376,7 @@ mod tests {
 
     #[test]
     fn a_region_is_its_operator_s_own() {
-        let key = SigningKey::from_seed(Algorithm::MlDsa65, [1; 32]).verifying_key();
+        let key = NodeSecret::from_seed([1; 32]).transport_key();
         let peer = Peer::new(SocketAddr::from(([127, 0, 0, 1], 7001)), key);
         let entries = BTreeMap::from([(NodeId::new(1), peer)]);
         let region = Region::new(principal(2), 1, entries).unwrap();

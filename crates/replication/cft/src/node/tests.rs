@@ -1507,6 +1507,24 @@ fn mail_goes_over_the_wire_and_back() {
     assert!(Mail::decode(&[]).is_err(), "nothing");
 }
 
+#[test]
+fn mail_weighs_what_it_carries_of_the_log_or_an_image() {
+    let at = crate::log::Base::default().last();
+    let term = Term::new(2);
+    let command = Entry::new(term, Payload::Command(vec![7; 100].into()));
+    let weight = command.weight();
+    let append = crate::message::Append::new(term, at, vec![command.clone(), command], Index::ZERO);
+    let append = Mail::from(Message::Append(append));
+    assert_eq!(append.weight(), 2 * weight);
+    let chunk = crate::image::Transfer::Chunk {
+        term,
+        at,
+        index: 0,
+        bytes: vec![7; 100],
+    };
+    assert_eq!(Mail::Image(chunk).weight(), 100);
+}
+
 /// A disk whose every job is durable at once.
 fn instant_disk() -> Disk {
     let (jobs, queue) = disk::way();
@@ -1826,14 +1844,13 @@ fn a_loose_disk_owes_writes_nobody_waits_for_until_it_is_let_go() {
 #[test]
 fn a_keyed_replica_signs_its_journal_once_asked() {
     let dir = tempfile::tempdir().unwrap();
-    let ring = oleaph_wal::Keyring::of(&oleaph_crypto::NodeSecret::from_seed([7; 32]));
+    let key = oleaph_crypto::NodeSecret::from_seed([7; 32])
+        .signing_key(oleaph_crypto::KeyPurpose::WalSigning);
     let mut options = Options::default();
-    options.integrity = oleaph_wal::Integrity::Keyed(ring);
+    options.integrity = oleaph_wal::Integrity::Keyed(key);
     let started = lone_opened(dir.path(), options.clone(), 10, Record::default());
     first_commit(&started.handle(), b"a");
-    started.handle().protect(oleaph_wal::Protection::Signature(
-        oleaph_wal::Signer::PostQuantum,
-    ));
+    started.handle().protect(oleaph_wal::Protection::Signature);
     assert!(
         matches!(
             started.handle().propose(b"b".to_vec()).settle(),
