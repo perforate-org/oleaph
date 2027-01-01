@@ -2,8 +2,8 @@
 
 use oleaph_storage::Edition;
 
-use super::migrations::unchanged;
-use super::{GUEST, WEB_GUEST, committee_of_one, edition_of, http, on_ledger, took};
+use super::super::migrations::unchanged;
+use super::super::{GUEST, WEB_GUEST, committee_of_one, edition_of, http, on_ledger, took};
 use crate::{Console, ask_for, principal_of};
 
 /// Tries, switches to and goes back from another version of `shop`, an app

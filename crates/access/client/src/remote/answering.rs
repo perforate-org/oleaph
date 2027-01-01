@@ -21,8 +21,6 @@ pub(super) mod as_of;
 mod beside;
 pub(super) mod calling;
 pub(super) mod hearing;
-pub(super) mod history;
-pub(super) mod listed;
 pub(super) mod live;
 pub(super) mod mails;
 pub(super) mod parting;

@@ -22,16 +22,12 @@ use super::{
     principal_of, split_ledger,
 };
 
-#[path = "apps/calls.rs"]
-mod calls;
 #[path = "apps/deploying.rs"]
 mod deploying;
 #[path = "apps/four.rs"]
 mod four;
 #[path = "apps/go.rs"]
 mod go;
-#[path = "apps/ledger.rs"]
-mod ledger;
 #[path = "apps/live.rs"]
 mod live;
 #[path = "apps/logs.rs"]

@@ -75,11 +75,10 @@ mod places;
 mod procedure;
 mod search;
 
+pub use self::answering::as_of::history::Since;
+use self::answering::as_of::history::{put_history, read_history};
 pub use self::answering::as_of::unsettled;
 pub use self::answering::hearing::Hearing;
-pub use self::answering::history::Since;
-use self::answering::history::{put_history, read_history};
-use self::answering::listed::{put_listed, read_listed};
 #[cfg(feature = "bft")]
 pub(crate) use self::answering::live::Ground;
 pub use self::answering::live::{
@@ -991,7 +990,7 @@ impl Call {
             }
             Self::Deliver(ids, proof) => shown::put_delivered(out, ids, proof)?,
             Self::Grounded(command, proofs) => shown::put_grounded(out, command, proofs)?,
-            Self::Listed(windows, since) => put_listed(out, windows, *since)?,
+            Self::Listed(windows, since) => shown::put_listed(out, windows, *since)?,
             Self::Mails(sought) => sought.put(out)?,
             Self::Successions(epoch) => {
                 out.push(SUCCEED);
@@ -1161,7 +1160,7 @@ impl Call {
             DELIVER => shown::read_delivered(reader).map(|(ids, proof)| Self::Deliver(ids, proof)),
             GROUNDED => shown::read_grounded(reader)
                 .map(|(command, proofs)| Self::Grounded(Box::new(command), proofs)),
-            LIST => read_listed(reader).map(|(windows, since)| Self::Listed(windows, since)),
+            LIST => shown::read_listed(reader).map(|(windows, since)| Self::Listed(windows, since)),
             MAILS => Sought::read(reader).map(Self::Mails),
             SUCCEED => Ok(Self::Successions(reader.read()?)),
             PARCEL => Ok(Self::Parcel {
