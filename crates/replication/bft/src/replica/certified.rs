@@ -83,6 +83,7 @@ use crate::order::Conveyance;
 use crate::order::IngressId;
 use crate::rejection::Rejection;
 use crate::replica::{Lookup, Page, Receipt};
+use crate::vertex::Applied;
 use crate::vertex::attest::Certificate;
 use crate::view::Time;
 use crate::wire::read_count;
@@ -1263,6 +1264,21 @@ impl Certified {
             root: self.certificate.applied().root(),
             time: self.certificate.time(),
         })
+    }
+
+    /// The proof, to check against `root`, the attested root of a state that the
+    /// reader knows otherwise: nothing checks the certificate.
+    pub(crate) fn within(&self, root: Digest) -> Vouched<'_> {
+        Vouched {
+            proof: &self.proof,
+            root,
+            time: self.certificate.time(),
+        }
+    }
+
+    /// The state its certificate names.
+    pub(crate) const fn applied(&self) -> Applied {
+        self.certificate.applied()
     }
 
     /// The shard it says it is from, before anything checked it: whose

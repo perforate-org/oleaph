@@ -32,9 +32,9 @@ pub use self::rules::makeup::Makeup;
 pub use self::rules::roster::{Enrolled, Publishers, Roster};
 pub(crate) use self::rules::shared::timetable;
 pub use self::rules::shared::{
-    Account, Awaited, Burden, Credits, Deposit, Errand, Leaving, Meter, Move, Overdue, Prices,
-    Quota, Residence, Roll, Shared, Standing, Stored, Strain, Tenancy, Tenant, Till, Trace, Usage,
-    second_of,
+    Account, Awaited, Burden, Bygone, Credits, Deposit, Errand, Leaving, Meter, Move, Overdue,
+    Prices, Quota, Residence, Roll, Shared, Standing, Stored, Strain, Tenancy, Tenant, Testimony,
+    Till, Trace, Usage, second_of,
 };
 pub use self::rules::writers::{Admit, Writers};
 pub use self::rules::{Disallowed, Proofs, Reaps, Rules, Sight};

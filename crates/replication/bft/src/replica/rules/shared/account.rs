@@ -424,6 +424,20 @@ mod tests {
     }
 
     #[test]
+    fn one_brought_back_was_billed_for_what_it_held_until_then() {
+        let before = tenancy(3 * 2 * 86_400 + 30, GIB);
+        let past = holding(1).stored();
+        let after = before.clone().holding(past, Some(PRICES), 14);
+        let stored = after.usage().stored();
+        assert_eq!((stored.bytes(), stored.since(15)), (1, 1));
+        assert_eq!(stored.held(14), u128::from(GIB) * 4);
+        assert_eq!(after.left(PRICES, 14), before.left(PRICES, 14));
+        assert_eq!(after.left(PRICES, 15), credits(3 * 2 * 86_400 + 17));
+        let free = before.clone().holding(past, None, 14);
+        assert_eq!(free.left(PRICES, 14), credits(3 * 2 * 86_400 + 30));
+    }
+
+    #[test]
     fn nothing_else_is_a_deposit() {
         let deposit = Deposit::new(Tenant::new(7), credits(9)).to_bytes();
         let long = [deposit.as_slice(), &[0]].concat();

@@ -1,12 +1,15 @@
 //! What other shards hold, as the proofs that come with a command show it.
 
+use oleaph_crypto::merkle::Digest;
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, End, Span, Version, Window};
 
 use super::grounds::Grounds;
-use crate::committee::Weight;
+use super::shared::Bygone;
+use crate::committee::{Vouchers, Weight};
 use crate::replica::certified::{Kept, Keys, Vouched};
 use crate::replica::terms::{Heir, Terms};
+use crate::vertex::Applied;
 use crate::view::Time;
 
 /// The proofs that came with a command, as a shard's [`Rules`](super::Rules)
@@ -95,6 +98,39 @@ impl<'order> Proofs<'order> {
         self.shown(shard, |vouched| {
             let at = vouched.state().ok()?.version();
             Some((at, vouched.stored(at, window).ok()??))
+        })
+    }
+
+    /// What a shard held under `key` at a moment gone by, as the first proof
+    /// shows it that is of a state that passes for that of the moment, which a
+    /// quorum of `vouchers` certified: that state, and the value.
+    pub(super) fn bygone(
+        &self,
+        bygone: &Bygone,
+        vouchers: &Vouchers,
+        key: &[u8],
+    ) -> Option<(Applied, Vec<u8>)> {
+        let alone = alone(key)?;
+        self.grounds.proofs().iter().find_map(|certified| {
+            let vouched = certified.open(vouchers, Weight::Quorum).ok()?;
+            let state = vouched.state().ok()?;
+            if state.shard().id() != bygone.shard() || !bygone.is_of(state.moment()) {
+                return None;
+            }
+            let (_, value) = entries(vouched, &alone)?.pop()?;
+            Some((certified.applied(), value))
+        })
+    }
+
+    /// What a shard held of `window` in the state whose attested root is
+    /// `root`, as the first proof that shows all of it does, each key as
+    /// [`Proofs::stored`]: who certified the state is no matter, as the root
+    /// names all of it.
+    pub(super) fn within(&self, root: Digest, window: &Window) -> Option<Vec<Kept>> {
+        self.grounds.proofs().iter().find_map(|certified| {
+            let vouched = certified.within(root);
+            let at = vouched.state().ok()?.version();
+            vouched.stored(at, window).ok()?
         })
     }
 

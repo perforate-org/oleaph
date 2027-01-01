@@ -14,7 +14,7 @@ use oleaph_shard::ShardId;
 use oleaph_storage::{Command, FieldedState, WriteBatch};
 
 use super::tenant::{ERRANDS_RAN, Tenant};
-use super::{Disallowed, Leaving, Move, Proofs, Residence, Roll, Tenancy, residence};
+use super::{Bygone, Disallowed, Leaving, Move, Proofs, Residence, Roll, Tenancy, residence};
 use crate::rejection::{Faulty as _, Undone};
 
 /// What the directory's keys of errands start with.
@@ -24,6 +24,7 @@ const OPEN: u8 = 1;
 const ERASE: u8 = 2;
 const GIVE: u8 = 3;
 const EXPECT: u8 = 4;
+const RECALL: u8 = 5;
 
 /// The most keys a step of an errand erases: more would keep the shard from
 /// the writes of its other tenants for too long.
@@ -46,6 +47,10 @@ pub enum Errand {
     /// move, unless that move brought it already. What the shard has of it by
     /// another move is older, and goes first.
     Expect(Tenant, Move),
+    /// The same, but that what it holds is to be what a shard held of it at a
+    /// moment gone by, not what the other shard of the move does, which has it
+    /// until then.
+    Recall(Tenant, Move, Bygone),
 }
 
 impl Errand {
@@ -59,7 +64,8 @@ impl Errand {
             Self::Open(tenant, ..)
             | Self::Erase(tenant)
             | Self::Give(tenant, _)
-            | Self::Expect(tenant, _) => *tenant,
+            | Self::Expect(tenant, _)
+            | Self::Recall(tenant, ..) => *tenant,
         }
     }
 
@@ -124,7 +130,11 @@ impl Errand {
         let batch = match self {
             Self::Open(tenant, tenancy, name) => ran(opened(kv, *tenant, (tenancy, name))?),
             Self::Give(tenant, to) => ran(given(kv, *tenant, *to)?),
-            Self::Expect(tenant, by) => match expected(kv, *tenant, *by)? {
+            Self::Expect(tenant, by) => match expected(kv, (*tenant, *by), None)? {
+                ControlFlow::Continue(some) => some,
+                ControlFlow::Break(all) => ran(all),
+            },
+            Self::Recall(tenant, by, bygone) => match expected(kv, (*tenant, *by), Some(bygone))? {
                 ControlFlow::Continue(some) => some,
                 ControlFlow::Break(all) => ran(all),
             },
@@ -136,9 +146,9 @@ impl Errand {
         Ok(Command::Kv(batch))
     }
 
-    /// Writes a tag, 1 open, 2 erase, 3 give or 4 expect, the tenant's
-    /// number, `u64`, and of one to open its tenancy and its name, of one
-    /// that moves the move.
+    /// Writes a tag, 1 open, 2 erase, 3 give, 4 expect or 5 recall, the
+    /// tenant's number, `u64`, and of one to open its tenancy and its name, of
+    /// one that moves the move, and of one to recall after that where from.
     ///
     /// # Errors
     ///
@@ -165,6 +175,12 @@ impl Errand {
                 out.write_all(&tenant.get().to_le_bytes())?;
                 by.encode(out)
             }
+            Self::Recall(tenant, by, bygone) => {
+                out.write_all(&[RECALL])?;
+                out.write_all(&tenant.get().to_le_bytes())?;
+                by.encode(out)?;
+                bygone.encode(out)
+            }
         }
     }
 
@@ -185,6 +201,10 @@ impl Errand {
             ERASE => Ok(Self::Erase(tenant)),
             GIVE => Move::decode(reader).map(|to| Self::Give(tenant, to)),
             EXPECT => Move::decode(reader).map(|by| Self::Expect(tenant, by)),
+            RECALL => {
+                let by = Move::decode(reader)?;
+                Bygone::decode(reader).map(|bygone| Self::Recall(tenant, by, bygone))
+            }
             _ => Err(DecodeError::Invalid),
         }
     }
@@ -234,9 +254,14 @@ fn given(kv: &FieldedState, tenant: Tenant, to: Move) -> Result<WriteBatch, Undo
 /// others go on from.
 type Step = ControlFlow<WriteBatch, WriteBatch>;
 
-/// What has `kv` expect `tenant` by the move `by`, once all it holds of it
-/// is erased; nothing if it does, or that move brought it.
-fn expected(kv: &FieldedState, tenant: Tenant, by: Move) -> Result<Step, Undone<Disallowed>> {
+/// What has `kv` expect `tenant` by the move `by`, as it was if it is brought
+/// back, once all it holds of it is erased; nothing if it does, or that move
+/// brought it.
+fn expected(
+    kv: &FieldedState,
+    (tenant, by): (Tenant, Move),
+    bygone: Option<&Bygone>,
+) -> Result<Step, Undone<Disallowed>> {
     let is_known = match Residence::of(kv, tenant)? {
         Some(Residence::Here { since, .. }) => since == by.number(),
         Some(Residence::Awaited(awaited)) => awaited.by() == by,
@@ -246,7 +271,9 @@ fn expected(kv: &FieldedState, tenant: Tenant, by: Move) -> Result<Step, Undone<
         return Ok(ControlFlow::Break(WriteBatch::new()));
     }
     Ok(match erased(kv, tenant)? {
-        ControlFlow::Break(all) => ControlFlow::Break(residence::expect(kv, (tenant, by), all)?),
+        ControlFlow::Break(all) => {
+            ControlFlow::Break(residence::expect(kv, (tenant, by, bygone), all)?)
+        }
         some @ ControlFlow::Continue(_) => some,
     })
 }
@@ -280,12 +307,13 @@ mod tests {
 
     use oleaph_codec::Reader;
     use oleaph_crypto::Principal;
+    use oleaph_crypto::merkle::Digest;
     use oleaph_shard::ShardId;
-    use oleaph_storage::{Command, FieldedState, Version, WriteBatch};
+    use oleaph_storage::{Command, Deadline, FieldedState, Version, WriteBatch};
     use proptest::prelude::*;
 
     use super::{
-        ERRANDS_RAN, Errand, Leaving, MOST_ERASED, Move, Residence, Roll, Tenancy, Tenant,
+        Bygone, ERRANDS_RAN, Errand, Leaving, MOST_ERASED, Move, Residence, Roll, Tenancy, Tenant,
     };
     use crate::rejection::Undone;
 
@@ -518,11 +546,14 @@ mod tests {
             let writers = names.iter().map(|name| Principal::from_bytes(name.as_bytes()).unwrap());
             let tenant = Tenant::new(number);
             let by = Move::new(by.0, ShardId::new(by.1));
+            let names = [Digest::new([1; 32])].into();
+            let bygone = Bygone::new(by.other(), Deadline::from_nanos(number), names);
             let errands = [
                 Errand::Open(tenant, Tenancy::new(writers), "shop".into()),
                 Errand::Erase(tenant),
                 Errand::Give(tenant, by),
                 Errand::Expect(tenant, by),
+                Errand::Recall(tenant, by, bygone),
             ];
             for errand in errands {
                 let mut bytes = Vec::new();

@@ -11,12 +11,11 @@ pub use self::errand::Errand;
 pub(crate) use self::meter::{Grown, Remade};
 pub use self::meter::{Meter, Quota};
 pub use self::moves::{Move, Trace};
-pub use self::residence::{Awaited, Residence};
+pub use self::residence::{Awaited, Bygone, Leaving, Residence, Testimony};
 pub use self::roll::Roll;
 pub use self::standing::Standing;
 pub use self::strain::{Burden, Strain};
 pub use self::tenant::Tenant;
-pub use self::trail::Leaving;
 pub use self::usage::{Stored, Usage};
 
 mod account;
@@ -32,7 +31,6 @@ mod standing;
 mod strain;
 mod tenant;
 pub(crate) mod timetable;
-mod trail;
 mod usage;
 
 use std::collections::BTreeSet;
@@ -135,6 +133,18 @@ impl Tenancy {
     fn moved(self, from: (ShardId, ShardId), second: u64) -> Self {
         let trace = self.trace.on(from, second);
         Self { trace, ..self }
+    }
+
+    /// The same, once it holds from `second` on what it once `stored`, in place
+    /// of what it holds, and was billed for that at `prices`.
+    fn holding(self, stored: Stored, prices: Option<Prices>, second: u64) -> Self {
+        let (usage, account) = (self.usage, self.account);
+        let billed = |prices| account.held(prices, usage.stored(), second);
+        Self {
+            usage: usage.holding(stored, second),
+            account: prices.map_or(account, billed),
+            ..self
+        }
     }
 
     /// What it has left in `second` of its shard's clock, at `prices`.
@@ -268,7 +278,8 @@ impl Tenancy {
 /// the number of one that [leaves](Leaving) the shard, with a proof that the
 /// other shard has nearly all of it: the shard lets it go then. The parts of
 /// the bodies of its apps go before what names them ([`Makeup`]): anyone brings
-/// each with a proof that the giver's apps are made of it.
+/// each with a proof that the giver's apps are made of it. One that is brought
+/// back [as it was](Bygone) begins with a [`Testimony`], anyone's too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shared {
     directory: ShardId,
@@ -443,7 +454,11 @@ impl Rules for Shared {
     ) -> Result<Command, Undone<Disallowed>> {
         if !command.is_empty() {
             if let Some(tenant) = Tenant::landed(command) {
-                return residence::go_on(kv, proofs, tenant);
+                let prices = self.till.map(Till::prices);
+                return residence::go_on(kv, proofs, (tenant, prices));
+            }
+            if let Some(testimony) = Testimony::from_bytes(command) {
+                return residence::recall(kv, proofs, &testimony);
             }
             if let Ok(Command::Install(Install::Within { area, install })) =
                 Command::decode(command)
