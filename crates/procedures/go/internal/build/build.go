@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
@@ -35,7 +36,8 @@ const (
 	witDir           = "wit"
 )
 
-// App builds the main package pkg into the app to.
+// App builds the main package pkg into the app to: a file whose name ends in .wasm, or else the folder
+// that "oleaph deploy" takes.
 func App(ctx context.Context, pkg, to string) error {
 	dir, err := os.MkdirTemp("", "oleaph-go")
 	if err != nil {
@@ -87,7 +89,31 @@ func App(ctx context.Context, pkg, to string) error {
 		}
 		app = withSection(app, engineSection, engine)
 	}
-	return os.WriteFile(to, app, 0o644)
+	at, version, err := tools.Sources(ctx, pkg, sdk)
+	if err != nil {
+		return err
+	}
+	if app, err = tell(ctx, app, at, version); err != nil {
+		return err
+	}
+	return leave(to, app)
+}
+
+// manifest is what a folder says of an app without files: oleaph_deploy::Built reads it.
+const manifest = `{"format": 1}` + "\n"
+
+// leave writes app to the file to, or to a folder with its manifest.
+func leave(to string, app []byte) error {
+	if strings.HasSuffix(to, ".wasm") {
+		return os.WriteFile(to, app, 0o644)
+	}
+	if err := os.MkdirAll(to, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(to, "app.json"), []byte(manifest), 0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(to, "app.wasm"), app, 0o644)
 }
 
 // asksGraph is what the program of an app holds that asks the graph: graph.go, beside go.mod, has it.

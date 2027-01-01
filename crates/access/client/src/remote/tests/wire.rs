@@ -500,7 +500,8 @@ fn faced() -> impl Strategy<Value = crate::Faced> {
         let faced = crate::Faced::new(face, bodies)
             .limited(limits)
             .read_by(reads);
-        faced.paused(pauses.parse().unwrap())
+        let built = (request > 16).then(|| b"{}".to_vec());
+        faced.paused(pauses.parse().unwrap()).made(built)
     })
 }
 

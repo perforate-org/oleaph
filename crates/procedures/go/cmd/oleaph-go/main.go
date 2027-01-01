@@ -1,6 +1,6 @@
 // Command oleaph-go builds Oleaph apps that are written in Go.
 //
-//	go tool oleaph-go build . app.wasm
+//	go tool oleaph-go build . dist/oleaph
 package main
 
 import (
@@ -15,9 +15,9 @@ import (
 	"github.com/perforate-org/oleaph-go/internal/toolchain"
 )
 
-const usage = `usage: go tool oleaph-go build <package> <app.wasm>
+const usage = `usage: go tool oleaph-go build <package> <folder or app.wasm>
 
-Builds the main package into an app that "oleaph" installs.`
+Builds the main package into an app: the folder is for "oleaph deploy", the file for "oleaph apps install".`
 
 func main() {
 	args := os.Args[1:]

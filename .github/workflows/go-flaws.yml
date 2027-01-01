@@ -1,0 +1,73 @@
+name: flaws of Go
+
+# Whether the version of Go that apps in Go are built with has flaws that are
+# known, by https://vuln.go.dev, and are mended in a later one of its line. An
+# app holds the part of the standard library that it uses, so a flaw there
+# stays in it until it is built anew.
+on:
+  workflow_dispatch:
+  schedule:
+    # Off the top of the hour, when GitHub drops scheduled runs under load.
+    - cron: "23 17 * * *" # 02:23 in Japan
+
+concurrency:
+  group: go-flaws
+
+permissions: {}
+
+jobs:
+  look:
+    name: look for them
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: crates/procedures/go/go.mod
+          cache: false
+      - name: Take the version that mends them
+        working-directory: crates/procedures/go
+        run: |
+          found="$RUNNER_TEMP/found"
+          mkdir "$found"
+          if ! go run ./internal/toolchain/renew > "$found/flaws.md" 2> "$found/why.txt"; then
+            cat "$found/why.txt" >&2
+            # Without a flaw to tell of, what failed was to look.
+            [ -s "$found/flaws.md" ]
+          fi
+          git diff > "$found/change.diff"
+          cat "$found/flaws.md"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-flaws
+          path: ${{ runner.temp }}/found
+          retention-days: 1
+          if-no-files-found: error
+
+  # Apart, so that nothing that was downloaded runs with a token that writes.
+  tell:
+    name: open a pull request
+    needs: look
+    if: github.repository == 'perforate-org/oleaph' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      # The script pushes the branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: go-flaws
+          path: ${{ runner.temp }}/found
+      - run: .github/go-flaws.sh "$RUNNER_TEMP/found"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

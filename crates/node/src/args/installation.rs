@@ -51,6 +51,12 @@ pub enum Untold {
          has a leader that sets it up, and `apps` on the console tells"
     )]
     Unbegun(AppName),
+    /// The shards do not run the live version of the app yet.
+    #[error(
+        "the live version of {0} is still being put in place, so nothing tells which Go it was \
+         built with. Try again, or say --older-go"
+    )]
+    Unswitched(AppName),
     /// The space has not installed the app.
     #[error("{0} is not installed")]
     Uninstalled(AppName),

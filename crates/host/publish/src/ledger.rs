@@ -5,9 +5,10 @@ use std::future::Future;
 
 use oleaph_crypto::ResistantKey;
 use oleaph_jobs::{Ask, PublisherId};
+use oleaph_makings::Makings;
 use oleaph_meta::{Publication, Published, SpaceName, Standing};
 use oleaph_objects::{Catalog, Store};
-use oleaph_storage::{AppName, Editions, Lacked};
+use oleaph_storage::{AppName, Digest, Editions, Lacked};
 
 /// What a job shows for what it asks: whoever takes no node's word for it
 /// checks it again.
@@ -79,6 +80,33 @@ impl Unpublished {
     }
 }
 
+/// The version of an app that a space's shards have live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Running {
+    digest: Digest,
+    makings: Option<Makings>,
+}
+
+impl Running {
+    /// That of `digest`, which says `makings` of what it was built with and from.
+    #[must_use]
+    pub const fn new(digest: Digest, makings: Option<Makings>) -> Self {
+        Self { digest, makings }
+    }
+
+    /// Which it is.
+    #[must_use]
+    pub const fn digest(&self) -> Digest {
+        self.digest
+    }
+
+    /// What it says it was built with and from, if it does.
+    #[must_use]
+    pub fn into_makings(self) -> Option<Makings> {
+        self.makings
+    }
+}
+
 /// The records of the publishers: the meta shard's, or for a space whose
 /// committee takes nobody's word, that space's own.
 pub trait Ledger: Send + Sync + 'static {
@@ -109,4 +137,12 @@ pub trait Ledger: Send + Sync + 'static {
         space: &SpaceName,
         app: &AppName,
     ) -> impl Future<Output = Result<Option<Editions>, Unpublished>> + Send;
+
+    /// The live version of `app` that the space called `space` has, if it has one, and
+    /// what that says it was built with and from, if it does.
+    fn running(
+        &self,
+        space: &SpaceName,
+        app: &AppName,
+    ) -> impl Future<Output = Result<Option<Running>, Unpublished>> + Send;
 }
