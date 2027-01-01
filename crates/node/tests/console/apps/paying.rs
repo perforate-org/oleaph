@@ -66,6 +66,8 @@ fn selling(dir: &std::path::Path, port: u16) -> (Console, String) {
     (console, addr.to_owned())
 }
 
+//= docs/apps.md#await-the-answer
+//# So of all who want the same seat above, one pays.
 #[test]
 fn of_all_who_want_a_seat_only_one_pays() {
     let dir = tempfile::tempdir().unwrap();
@@ -133,6 +135,9 @@ fn who_leaves_after_they_paid_has_their_seat() {
 }
 
 /// What the members of a committee would each be answered may differ.
+//= docs/apps.md#await-the-answer
+//# It works only while the app answers an HTTP request, on one shard of a
+//# `cft` space.
 #[test]
 fn an_app_on_a_bft_space_is_told_to_ask_for_a_reply_instead() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

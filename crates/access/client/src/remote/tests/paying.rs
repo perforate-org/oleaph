@@ -1,104 +1,29 @@
 //! What a leader does with calls of apps that await the answer to a payment.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::join;
 use oleaph_consensus::Route;
 use oleaph_logs::RequestId;
 use oleaph_storage::{
-    Answers, AppName, Body, Call as Called, Calling, Command, Deadline, Install, Interpret,
-    Interpreted, Language, Library, Method, Outcome, Request, Response, UNSENT, Want, Wanted,
-    WriteBatch, interpret_with,
+    Answers, Call as Called, Command, Deadline, Interpreted, Level, Outcome, Response, UNSENT,
 };
 use tokio::time::Instant;
 
-use super::{Call, Fake, Reply, answer};
+use super::{Call, Fake, Reply, answer, with_app};
+use crate::fixture::{self, know};
 use crate::remote::Stopped;
-
-/// An app whose procedure does what its arguments say: `read k`, `write k`,
-/// `pay`, `look`, or `free k`, which ends the call unless nobody has `k`.
-struct Shop;
-
-/// What the key `name` of the app is.
-fn key(name: &[u8]) -> Vec<u8> {
-    [b"app/shop/", name].concat()
-}
-
-/// The request that a call makes by `method`.
-fn request(method: Method) -> Request {
-    Request::new(method, "http://s/", 1)
-}
-
-impl Shop {
-    /// What one `step` of a call comes to, if the call ends there.
-    fn step(call: &Called, session: &mut Calling<'_, '_>, step: &[u8]) -> Option<Interpreted> {
-        let mut words = step.split(|byte| *byte == b' ');
-        let (what, name) = (words.next()?, words.next().unwrap_or_default());
-        let asked = match what {
-            b"read" => {
-                let _read = session.value(&key(name)).ok()?;
-                return None;
-            }
-            b"write" => {
-                session.write(WriteBatch::new().put(key(name), "x"));
-                return None;
-            }
-            b"free" => {
-                let taken = session.value(&key(name)).ok()?;
-                return taken.map(|_| Interpreted::Replied(b"taken".to_vec()));
-            }
-            b"pay" => request(Method::Post),
-            _ => request(Method::Get),
-        };
-        let want = Want::of(&asked, 0).unwrap();
-        if call
-            .answers()
-            .and_then(|answers| answers.to(want))
-            .is_some()
-        {
-            return None;
-        }
-        session.want(Wanted::new(vec![(want, asked)]));
-        Some(Interpreted::Failed(UNSENT.into()))
-    }
-}
-
-impl Interpret for Shop {
-    fn interpret(
-        &self,
-        _body: Body<'_>,
-        call: &Called,
-        session: &mut Calling<'_, '_>,
-    ) -> Interpreted {
-        let mut steps = call.args().iter();
-        let ended = steps.find_map(|step| Self::step(call, session, step));
-        ended.unwrap_or_else(|| Interpreted::Replied(b"done".to_vec()))
-    }
-
-    fn register(&self, _code: &[u8]) -> Result<Library, String> {
-        Err("no libraries".to_owned())
-    }
-}
 
 /// A leader that has the app.
 fn leader() -> Fake {
-    let _given = interpret_with(Language::Wasm, Arc::new(Shop));
-    let fake = Fake::new(Route::Here).watching();
-    let body = b"shop".to_vec();
-    let app: AppName = "shop".parse().unwrap();
-    let installed = fake.apply(Command::Install(Install::App { app, body }));
-    assert!(matches!(installed, Outcome::Committed(_)), "{installed:?}");
-    fake
+    know();
+    with_app(Fake::new(Route::Here).watching(), b"shop")
 }
 
 /// The call of the number `number` that does `steps`, which nobody sends the
 /// requests of.
 fn unsent(number: u8, steps: &[&str]) -> Called {
-    let args = steps.iter().map(|step| step.as_bytes().to_vec()).collect();
-    let app = "shop".parse().unwrap();
-    let call = Called::app(app, b"do".to_vec(), Vec::new(), args);
-    call.numbered(RequestId::hashed([number; 16]))
+    fixture::call("steps", steps).numbered(RequestId::hashed([number; 16]))
 }
 
 /// The same, whose requests are sent.
@@ -143,6 +68,9 @@ fn is_sent(reply: &Reply) -> bool {
 
 const IN_THE_WAY: Reply = Reply::Stopped(Stopped::InTheWay);
 
+//= docs/apps.md#await-the-answer
+//# no other call writes a key that this one read or wrote, and none that may
+//# write reads a key that this one wrote
 #[tokio::test(start_paused = true)]
 async fn who_wants_what_one_pays_for_waits_until_it_is_written() {
     let fake = leader();
@@ -224,4 +152,32 @@ async fn two_that_want_what_the_other_holds_do_not_wait_for_ever() {
     let (ended, other) = (answered(&one, &ended), answered(&two, &other));
     assert_eq!(said(&make(&fake, ended).await), "done");
     assert_eq!(said(&make(&fake, other).await), "done");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_app_that_pays_before_it_writes_is_warned() {
+    let _before = fixture::logged("steps");
+    let fake = leader();
+    for (number, steps, warned) in [
+        (1, ["free early1", "pay", "write early1"], Some("early1 ")),
+        (2, ["free early2", "write early2", "pay"], None),
+        (3, ["free early3", "look", "write early3"], None),
+        (4, ["free early", "pay", "write early4"], None),
+    ] {
+        let call = call(number, &steps);
+        let paying = make(&fake, call.clone()).await;
+        assert_eq!(said(&make(&fake, answered(&call, &paying)).await), "done");
+        let logged = fixture::logged("steps");
+        let lines = logged.iter().flat_map(|(_, entry)| entry.lines().iter());
+        let warnings: Vec<_> = lines.filter(|line| line.text().contains("early")).collect();
+        let Some(key) = warned else {
+            assert!(warnings.is_empty(), "{steps:?}: {warnings:?}");
+            continue;
+        };
+        let [warning] = warnings.as_slice() else {
+            panic!("once: {warnings:?}");
+        };
+        assert_eq!(warning.level(), Level::Warn);
+        assert!(warning.text().starts_with(key), "{warning:?}");
+    }
 }

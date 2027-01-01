@@ -74,6 +74,8 @@ fn seat(state: &KvState) -> Option<Vec<u8>> {
 
 const BUYS: &str = "get seat\nset seat ann\nburn 5\npay a\nset paid yes\npay b";
 
+//= docs/apps.md#await-the-answer
+//# Nothing that it writes applies before it is done.
 #[test]
 fn a_call_that_awaits_an_answer_writes_nothing_and_runs_again_with_it() {
     let mut state = having(BUYS);
@@ -135,6 +137,8 @@ fn a_call_whose_requests_nobody_sends_fails_at_them() {
     assert_eq!(seat(&state), None);
 }
 
+//= docs/apps.md#await-the-answer
+//# All runs of a call share the [fuel](#limits) of one.
 #[test]
 fn the_runs_of_a_call_share_its_fuel() {
     let mut state = having("given");

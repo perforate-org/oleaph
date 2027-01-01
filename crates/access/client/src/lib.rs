@@ -73,19 +73,22 @@ pub use signed::{Admitted, Introduction, Signer, admit_guest, answer_bft};
 #[cfg(test)]
 mod fixture {
     use std::ops::Bound;
-    use std::sync::Arc;
+    use std::sync::{Arc, OnceLock};
 
     use lara_graph::{Direction, EdgeLabel, NodeLabel};
     use oleaph_data::{BadFormats, Formats};
     use oleaph_graph::{
         Answer, Applied, Change, Ends, Found, GlobalVertexId, GraphRead, Neighbors, Vgp,
     };
+    use oleaph_shard::ShardId;
     use oleaph_storage::group;
     use oleaph_storage::{
         AppName, Body, Call, Calling, Deadline, Digest, End, Face, Hit, Interpret, Interpreted,
-        Language, Level, Library, Lines, Mail, Method, Outcall, Published, Readiness, Recalled,
-        Recipient, Request, Said, Seek, Span, Unread, WriteBatch,
+        Language, Level, Library, Lines, LogEntry, Mail, Method, Outcall, Place, Published,
+        Readiness, Recalled, Recipient, Request, Said, Scribe, Seek, Span, UNSENT, Unread, Want,
+        Wanted, WriteBatch,
     };
+    use parking_lot::Mutex;
 
     /// Runs a procedure by its name: `put` writes `1` to each key its
     /// arguments name, and replies `ok`; `cry` does the same and prints `sold`; `get` replies the value of the key its argument names,
@@ -104,7 +107,9 @@ mod fixture {
     /// `ok`; `mail` sends the daemon its argument names a mail; `both` sets one
     /// whose handler declares them all; `rang`, that handler, writes `rang` to each prefix it
     /// declares, and replies `ok`; `add` adds its argument to what a key of its area counts, and
-    /// `tell` replies that; and `say` publishes, and replies `ok`.
+    /// `tell` replies that; `say` publishes, and replies `ok`; and `steps` does what its
+    /// arguments say: `read k`, `write k`, `pay`, `look`, or `free k`, which ends the call unless
+    /// nobody has `k`.
     struct Shop;
 
     impl Interpret for Shop {
@@ -120,6 +125,11 @@ mod fixture {
                 session.ran(0, lines);
             }
             match call.procedure_name() {
+                Some(b"steps") => {
+                    let mut steps = call.args().iter();
+                    let ended = steps.find_map(|step| step_of(call, session, step));
+                    return ended.unwrap_or_else(|| Interpreted::Replied(b"done".to_vec()));
+                }
                 Some(b"put" | b"cry") => session.write(
                     call.args()
                         .iter()
@@ -397,6 +407,41 @@ mod fixture {
         far.map_or_else(|stopped| stopped, |found| told(&found))
     }
 
+    /// The request that a call of `steps` makes by `method`.
+    pub(crate) fn sent(method: Method) -> Request {
+        Request::new(method, "http://s/", 1)
+    }
+
+    /// What one `step` of `call` comes to, if the call ends there.
+    fn step_of(call: &Call, session: &mut Calling<'_, '_>, step: &[u8]) -> Option<Interpreted> {
+        let mut words = step.split(|byte| *byte == b' ');
+        let (what, name) = (words.next()?, words.next().unwrap_or_default());
+        let key = [b"app/shop/", name].concat();
+        let asked = match what {
+            b"read" => {
+                let _read = session.value(&key).ok()?;
+                return None;
+            }
+            b"write" => {
+                session.write(WriteBatch::new().put(key, "x"));
+                return None;
+            }
+            b"free" => {
+                let taken = session.value(&key).ok()?;
+                return taken.map(|_| Interpreted::Replied(b"taken".to_vec()));
+            }
+            b"pay" => sent(Method::Post),
+            _ => sent(Method::Get),
+        };
+        let want = Want::of(&asked, 0).unwrap();
+        let answers = call.answers();
+        if answers.and_then(|answers| answers.to(want)).is_some() {
+            return None;
+        }
+        session.want(Wanted::new(vec![(want, asked)]));
+        Some(Interpreted::Failed(UNSENT.into()))
+    }
+
     /// Replies every vertex, each with what the key beside it holds.
     fn shelve(session: &mut Calling<'_, '_>) -> Interpreted {
         let failed = |unread: Unread| Interpreted::Failed(unread.to_string().into_bytes());
@@ -429,6 +474,31 @@ mod fixture {
     /// Has this process know how to run the app, whatever its body.
     pub(crate) fn know() {
         let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(Shop));
+    }
+
+    /// Keeps what the calls of this process log.
+    #[derive(Debug, Default)]
+    struct Logged(Mutex<Vec<(ShardId, LogEntry)>>);
+
+    impl Scribe for Logged {
+        fn log(&self, _: Place, _: &AppName, entry: LogEntry) {
+            self.0.lock().push((ShardId::new(entry.shard()), entry));
+        }
+    }
+
+    /// What the calls of the procedure `name` logged since this was asked last,
+    /// and on which shard. What was logged before it is asked first is not kept.
+    pub(crate) fn logged(name: &str) -> Vec<(ShardId, LogEntry)> {
+        static LOGGED: OnceLock<Arc<Logged>> = OnceLock::new();
+        let logged = LOGGED.get_or_init(|| {
+            let logged = Arc::new(Logged::default());
+            let scribe: Arc<dyn Scribe> = Arc::<Logged>::clone(&logged);
+            oleaph_storage::log_with(Arc::downgrade(&scribe)).unwrap();
+            logged
+        });
+        let mut kept = logged.0.lock();
+        kept.extract_if(.., |(_, entry)| entry.work().asked() == name)
+            .collect()
     }
 
     /// A call of the app's procedure `name`, which this process then knows

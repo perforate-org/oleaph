@@ -122,6 +122,8 @@ fn a_call_is_made_again_with_the_answers_to_what_it_wants() {
     assert!(matches!(&numbers[..], [Some(_)]), "one call: {numbers:?}");
 }
 
+//= docs/apps.md#await-the-answer
+//# A call sends at most 16 requests, and waits at most 30 seconds in all.
 #[test]
 fn a_call_sends_no_more_requests_than_it_may() {
     let most = Wanted::MOST;
@@ -146,6 +148,8 @@ fn a_call_that_others_hold_back_is_made_again_for_half_a_minute() {
     assert_eq!(shards.calls.lock().len(), 30);
 }
 
+//= docs/apps.md#await-the-answer
+//# A call sends at most 16 requests, and waits at most 30 seconds in all.
 #[test]
 fn a_request_waits_no_longer_than_its_call_may_take() {
     let mut shards = Scripted::new([wants(0..1), wants(1..2), wants(2..3), replied()]);
@@ -157,6 +161,9 @@ fn a_request_waits_no_longer_than_its_call_may_take() {
     assert_eq!(patience, [10, 10, 3]);
 }
 
+//= docs/apps.md#await-the-answer
+//# It works only while the app answers an HTTP request, on one shard of a
+//# `cft` space.
 #[test]
 fn a_call_carries_answers_only_where_they_are_sent_for() {
     let shards = Scripted::new([replied()]);

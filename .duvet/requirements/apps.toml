@@ -358,15 +358,39 @@ target = "docs/apps.md#call-out-over-http"
 quote = "Each request carries an `Idempotency-Key`."
 
 [[spec]]
-target = "docs/apps.md#call-out-over-http"
+target = "docs/apps.md#await-the-answer"
+quote = "Nothing that it writes applies before it is done."
+
+[[spec]]
+target = "docs/apps.md#await-the-answer"
+quote = "no other call writes a key that this one read or wrote, and none that may write reads a key that this one wrote"
+
+[[spec]]
+target = "docs/apps.md#await-the-answer"
+quote = "So of all who want the same seat above, one pays."
+
+[[spec]]
+target = "docs/apps.md#await-the-answer"
+quote = "It works only while the app answers an HTTP request, on one shard of a `cft` space."
+
+[[spec]]
+target = "docs/apps.md#await-the-answer"
+quote = "A call sends at most 16 requests, and waits at most 30 seconds in all."
+
+[[spec]]
+target = "docs/apps.md#await-the-answer"
+quote = "All runs of a call share the [fuel](#limits) of one."
+
+[[spec]]
+target = "docs/apps.md#take-the-answer-in-another-call"
 quote = "the app gets the response that `f + 1` of them agree on"
 
 [[spec]]
-target = "docs/apps.md#call-out-over-http"
+target = "docs/apps.md#take-the-answer-in-another-call"
 quote = "or `Disagreed` after 30 seconds"
 
 [[spec]]
-target = "docs/apps.md#call-out-over-http"
+target = "docs/apps.md#take-the-answer-in-another-call"
 quote = "Only the status, the body and `content-type` are compared"
 
 [[spec]]
