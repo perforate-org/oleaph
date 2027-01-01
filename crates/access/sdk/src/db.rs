@@ -1,6 +1,7 @@
 //! Typed reads and writes through the client.
 
 use std::ops::RangeBounds;
+use std::time::Duration;
 
 use oleaph_client::{Answered, Direct, Hit, Next, Quality, Search, Shards, Watched};
 use oleaph_shard::SpaceId;
@@ -67,6 +68,22 @@ impl<'shards, S: Shards> Db<'shards, S> {
     pub async fn get<K: Key, V: Value>(self, map: &Map<K, V>, key: &K) -> Result<Option<V>, Error> {
         let held = self.direct.get(map.space(), &map.key(key)).await?;
         Ok(held.map(V::from_bytes).transpose()?)
+    }
+
+    /// The value `key` of `map` holds, and how much longer it is there: `None`
+    /// if it lasts. One round trip, as [`Db::get`], and of one moment.
+    ///
+    /// # Errors
+    ///
+    /// As [`Db::get`].
+    pub async fn get_expiring<K: Key, V: Value>(
+        self,
+        map: &Map<K, V>,
+        key: &K,
+    ) -> Result<Option<(V, Option<Duration>)>, Error> {
+        let held = self.direct.get_expiring(map.space(), &map.key(key)).await?;
+        held.map(|(value, left)| Ok((V::from_bytes(value)?, left)))
+            .transpose()
     }
 
     /// The passages of `space` that best match `query`, in words or

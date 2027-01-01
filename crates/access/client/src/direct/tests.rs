@@ -23,7 +23,7 @@ use oleaph_consensus::{FastId, GivenUp, NodeId, Wait, Witnessed};
 use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, Shard, ShardId, ShardMap, SpaceId, Split};
 use oleaph_storage::{
-    Abort, Answer, Command, Deadline, End, Failure, Hit, Interpreted, Lifetime, Limit, Moments,
+    Abort, Answer, Command, Deadline, End, Failure, Hit, Interpreted, Lifetime, Limit, Moments, Op,
     Order, Outcome, Parcel, Primary, Quota, Script, Span, Stamp, Stored, TxnId, Unsettled, Version,
     Watch, Window, WriteBatch,
 };
@@ -311,6 +311,88 @@ fn a_script_on_one_shard_is_one_command() {
         *shards.calls.lock(),
         [Call::Propose(Command::Script(script))],
         "one call"
+    );
+}
+
+/// A value, and how much longer it is there unless it lasts.
+type Expiring = (Vec<u8>, Option<Duration>);
+
+fn expiring(shards: &Scripted) -> Result<Option<Expiring>, Error> {
+    Direct::new(shards)
+        .get_expiring(SpaceId::DEFAULT, b"k")
+        .now_or_never()
+        .expect("ready")
+}
+
+/// A script's answer that `k` holds `v` until `deadline`, as the clock of the
+/// shard shows 40 ms.
+fn until(deadline: Option<u64>) -> Reply {
+    let lifetime = deadline.map_or(Lifetime::Lasting, |millis| {
+        Lifetime::Until(Deadline::from_millis(millis))
+    });
+    ran(vec![
+        Answer::Value(Some(b"v".to_vec())),
+        Answer::Lifetime {
+            lifetime: Some(lifetime),
+            now: Deadline::from_millis(40),
+        },
+    ])
+}
+
+#[test]
+fn a_value_is_read_with_how_much_longer_it_is_there() {
+    let left = |left| Ok(Some((b"v".to_vec(), left)));
+    let shards = Scripted::new([until(Some(110)), until(None)]);
+    let by_shard = Some(Duration::from_millis(70));
+    assert_eq!(expiring(&shards), left(by_shard), "by the shard's clock");
+    let asked = Script::new()
+        .get("k")
+        .then(Op::Lifetime { key: b"k".to_vec() });
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::Propose(Command::Script(asked))],
+        "one call"
+    );
+    assert_eq!(expiring(&shards), left(None), "it lasts");
+    let nothing = Answer::Lifetime {
+        lifetime: None,
+        now: Deadline::ZERO,
+    };
+    let none = Scripted::new([ran(vec![Answer::Value(None), nothing])]);
+    assert_eq!(expiring(&none), Ok(None), "there is none");
+}
+
+#[test]
+fn a_byzantine_shard_proves_how_long_a_value_lives_or_orders_the_read() {
+    let bft = |replies: Vec<Reply>| Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new(replies)
+    };
+    let proved = |lifetime| {
+        let stored = Stored::new(b"v", lifetime).encode();
+        Reply::Values(Version::new(5), vec![Some(stored)])
+    };
+    let at = |millis| Lifetime::Until(Deadline::from_millis(millis));
+    let shards = bft(vec![
+        proved(at(130)),
+        proved(Lifetime::Lasting),
+        proved(at(100)),
+        Reply::Values(Version::new(5), vec![None]),
+    ]);
+    let left = |left| Ok(Some((b"v".to_vec(), left)));
+    // This client's clock shows 100 ms.
+    assert_eq!(expiring(&shards), left(Some(Duration::from_millis(30))));
+    assert_eq!(expiring(&shards), left(None), "it lasts");
+    assert_eq!(expiring(&shards), Ok(None), "gone by now");
+    assert_eq!(expiring(&shards), Ok(None), "there is none");
+    assert_eq!(*shards.calls.lock(), vec![Call::Stored(b"k".to_vec()); 4]);
+
+    let unproved = bft(vec![Reply::Failed("no proof".to_owned()), until(Some(110))]);
+    let ordered = left(Some(Duration::from_millis(70)));
+    assert_eq!(
+        expiring(&unproved),
+        ordered,
+        "by the clock the shard agrees on"
     );
 }
 

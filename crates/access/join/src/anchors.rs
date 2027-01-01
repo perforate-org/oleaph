@@ -161,9 +161,31 @@ impl Anchors {
         })
     }
 
+    /// Those of `texts`, each a charter that leads a client somewhere. Such a
+    /// client keeps no files: it starts from the charters each time.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`]: the charters go by their places, from `charter 1` on.
+    pub fn parse(texts: &[String]) -> Result<Self, Error> {
+        let charters = (1_u32..).zip(texts).map(|(place, text)| {
+            let path = PathBuf::from(format!("charter {place}"));
+            let charter = Charter::parse(text);
+            let charter = charter.map_err(|error| oleaph_charter::Error::Charter {
+                path: path.clone(),
+                error,
+            })?;
+            Anchor::of(&charter).ok_or(Error::Aimless(path))
+        });
+        Ok(Self {
+            dir: None,
+            charters: charters.collect::<Result<_, _>>()?,
+        })
+    }
+
     /// Whether there are none.
     #[must_use]
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.charters.is_empty()
     }
 
@@ -183,7 +205,7 @@ impl Anchors {
     ///
     /// When a file cannot be written.
     pub async fn follow<R: Reach, T: Time>(&self, client: &Client<R, T>) -> io::Result<()> {
-        client.follow_on().await;
+        let _heard = client.follow_on().await;
         let Some(dir) = &self.dir else {
             return Ok(());
         };
@@ -272,6 +294,21 @@ mod tests {
     /// Where a client given `anchors` believes shard 40 stands.
     fn standing(anchors: &Anchors) -> Option<Standing> {
         given(anchors).standings().remove(&ShardId::new(40))
+    }
+
+    #[test]
+    fn a_client_without_files_starts_from_the_charters_it_is_told() {
+        let text = charter(1, "space 7 ledger");
+        let anchors = Anchors::parse(std::slice::from_ref(&text)).unwrap();
+        let first = Charter::parse(&text).unwrap().standing();
+        assert_eq!(standing(&anchors), Some(first), "by the charter");
+        assert!(Anchors::parse(&[]).unwrap().is_empty(), "none");
+
+        let bad = Anchors::parse(&[text, "junk".to_owned()]).unwrap_err();
+        let told = bad.to_string();
+        assert!(told.contains("charter 2"), "{told}");
+        let aimless = Anchors::parse(&[charter(1, "")]).unwrap_err();
+        assert!(matches!(aimless, Error::Aimless(_)), "{aimless}");
     }
 
     #[tokio::test]

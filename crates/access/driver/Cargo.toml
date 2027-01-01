@@ -17,21 +17,27 @@ oleaph-client.workspace = true
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
 oleaph-data.workspace = true
-oleaph-doors.workspace = true
 oleaph-join.workspace = true
 oleaph-live.workspace = true
 oleaph-meta.workspace = true
-oleaph-net.workspace = true
 oleaph-query.workspace = true
-oleaph-raft.workspace = true
 oleaph-sdk.workspace = true
 oleaph-shard.workspace = true
 oleaph-statements.workspace = true
 oleaph-storage.workspace = true
 parking_lot.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "sync"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+oleaph-net.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+oleaph-js.workspace = true
+oleaph-letters.workspace = true
 
 [dev-dependencies]
+oleaph-raft.workspace = true
 oleaph-graph.workspace = true
 proptest.workspace = true
 tempfile.workspace = true

@@ -31,16 +31,26 @@ export class QueryResult {
   }
 }
 
+/** What the columns of a result are called, and what reads a row of it. */
+export type Columns = {
+  readonly names: readonly string[];
+  readonly row: (read: Reader) => QueryResult["rows"][number];
+};
+
+/** The columns that are next in `read`. */
+export function readColumns(read: Reader): Columns {
+  const columns = Array.from({ length: read.unsigned() }, () => ({ name: read.text(), scale: read.byte() }));
+  return {
+    names: columns.map(({ name }) => name),
+    row: (read) =>
+      Object.fromEntries(columns.map(({ name, scale }) => [name, shown(readValue(read), scale)])),
+  };
+}
+
 /** The result that `read` holds. */
 export function readResult(read: Reader): QueryResult {
-  const columns = Array.from({ length: read.unsigned() }, () => ({ name: read.text(), scale: read.byte() }));
-  const rows = Array.from({ length: read.unsigned() }, () =>
-    Object.fromEntries(columns.map(({ name, scale }) => [name, shown(readValue(read), scale)])),
-  );
-  return new QueryResult(
-    columns.map(({ name }) => name),
-    rows,
-  );
+  const { names, row } = readColumns(read);
+  return new QueryResult(names, Array.from({ length: read.unsigned() }, () => row(read)));
 }
 
 /** `value`, if it is a decimal, with at least `scale` digits after the point. */

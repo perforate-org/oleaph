@@ -21,7 +21,7 @@ oleaph-seal.workspace = true
 oleaph-vault.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 
 [dev-dependencies]
 oleaph-objects = { workspace = true, features = ["memory"] }

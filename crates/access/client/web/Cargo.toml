@@ -1,0 +1,27 @@
+[package]
+name = "oleaph-web-client"
+description = "Oleaph DB's client as WebAssembly, for programs and pages that speak no more than HTTP: it checks itself what committees answer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# There is nothing in it for other targets.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+futures-util.workspace = true
+js-sys.workspace = true
+oleaph-driver.workspace = true
+oleaph-js.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+
+[lints]
+workspace = true
