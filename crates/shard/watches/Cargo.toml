@@ -13,14 +13,15 @@ categories.workspace = true
 [dependencies]
 blake3.workspace = true
 oleaph-graph.workspace = true
+oleaph-logs.workspace = true
 oleaph-storage.workspace = true
 parking_lot.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 
 [dev-dependencies]
 lara-graph.workspace = true
 proptest.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
 
 [lints]
 workspace = true

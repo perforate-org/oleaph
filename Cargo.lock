@@ -3251,6 +3251,7 @@ dependencies = [
  "oleaph-gql",
  "oleaph-graph",
  "oleaph-jobs",
+ "oleaph-logs",
  "oleaph-meta",
  "oleaph-pieces",
  "oleaph-rates",
@@ -3265,6 +3266,7 @@ dependencies = [
  "proptest",
  "serde_json",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -4771,6 +4773,7 @@ dependencies = [
  "oleaph-gql",
  "oleaph-grants",
  "oleaph-graph",
+ "oleaph-logs",
  "oleaph-objects",
  "oleaph-rates",
  "oleaph-shard",
@@ -4797,6 +4800,7 @@ dependencies = [
  "blake3",
  "lara-graph",
  "oleaph-graph",
+ "oleaph-logs",
  "oleaph-storage",
  "parking_lot",
  "proptest",

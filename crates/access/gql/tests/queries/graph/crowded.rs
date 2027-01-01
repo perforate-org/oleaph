@@ -211,9 +211,126 @@ const TAKEN_IN_SQL: &[(&str, usize)] = &[
     ),
 ];
 
-/// What is wrong with how `text` takes the memory for all of the texts `times`
-/// over, and more; `None` if nothing is.
-fn wrong(held: &Held, text: &Text, times: usize) -> Option<String> {
+/// How many edges lead from the [`hub`], and how many back.
+const LINKS: usize = 1 << 14;
+/// What the vertices take that so many edges lead to, a quarter of what the edges
+/// do themselves.
+const ENDS: usize = LINKS * 8;
+
+/// How many nodes there are that no edge leads back from.
+const FEW: usize = LINKS.div_euclid(8);
+
+/// A node with an edge to each of [`LINKS`] others and one back, of another label
+/// as many to one node alone, and of one more label to [`FEW`] other nodes.
+fn hub() -> Held {
+    let names = [
+        Named::NodeLabel(name("Hub")),
+        Named::NodeLabel(name("Leaf")),
+        Named::NodeLabel(name("First")),
+        Named::EdgeLabel(name("TO")),
+        Named::EdgeLabel(name("BACK")),
+        Named::EdgeLabel(name("TWICE")),
+        Named::EdgeLabel(name("FEW")),
+        Named::Property(name("no")),
+    ];
+    let node = |no: usize| Node {
+        labels: match no {
+            0 => vec!["Hub"],
+            1 => vec!["Leaf", "First"],
+            _ => vec!["Leaf"],
+        },
+        properties: BTreeMap::from([("no", Value::Int64(i64::try_from(no).unwrap()))]),
+    };
+    let nodes: Vec<_> = (0..=LINKS + FEW).map(node).collect();
+    let link = |from, label, to| Link { from, label, to };
+    let links = (1..=LINKS).flat_map(|leaf| {
+        [
+            link(0, "TO", leaf),
+            link(leaf, "BACK", 0),
+            link(0, "TWICE", 1),
+        ]
+    });
+    let few = (LINKS + 1..nodes.len()).map(|leaf| link(0, "FEW", leaf));
+    Held::new(&names, &nodes, &links.chain(few).collect::<Vec<_>>())
+}
+
+/// Queries of the [`hub`], and how often they hold as much as the ends of all edges of a
+/// label: more than their rows do.
+const LED: &[(&str, usize)] = &[
+    (
+        "MATCH (a:Hub), (b:First) MATCH (a)-[:TO]-(b) RETURN count(*) AS n",
+        9,
+    ),
+    (
+        "MATCH (a:Hub), (b:First) OPTIONAL MATCH (a)-[e:TO]-(b) RETURN count(e) AS n",
+        9,
+    ),
+    (
+        "MATCH (a:Hub), (b:First) MATCH (a)-[e:TWICE]->(b) FILTER e IS NULL RETURN count(e) AS n",
+        37,
+    ),
+    (
+        "MATCH (a:Hub), (b:First) OPTIONAL MATCH (a)-[e:TWICE]->(b) FILTER e IS NULL RETURN count(e) AS n",
+        43,
+    ),
+    (
+        "MATCH (a:Hub)-[:FEW]->(b)-[:BACK]->(a) RETURN count(*) AS n",
+        2,
+    ),
+    (
+        "MATCH (a:Hub) OPTIONAL MATCH (a)-[:FEW]->(b)-[:BACK]->(a) RETURN count(b) AS n",
+        3,
+    ),
+    (
+        "MATCH p = ANY SHORTEST (a:Hub)-[:TO|BACK]->{1,9}(a) RETURN path_length(p) AS n",
+        59,
+    ),
+    (
+        "MATCH p = ANY SHORTEST (a:Hub)-[:TWICE]->*(b:First) RETURN count(p) AS n",
+        9,
+    ),
+    (
+        "MATCH (a:Hub)-[e:TO WHERE a.no < 0]->{1,2}(b) RETURN count(*) AS n",
+        40,
+    ),
+    (
+        "MATCH (a:Hub) ((x)-[e:TO]->(y) WHERE y.no < 0){1,2} (b) RETURN count(*) AS n",
+        117,
+    ),
+    (
+        "MATCH p = ANY SHORTEST (a:Hub) ((x)-[:TO|BACK]->(y) WHERE x.no >= 0){1,4} (b) RETURN count(b) AS n",
+        266,
+    ),
+    (
+        "MATCH p = SHORTEST 2 (a:Hub)-[:TO|BACK]-{1,2}(b) RETURN count(b) AS n",
+        140,
+    ),
+    (
+        "MATCH p = ANY CHEAPEST (a:Hub)-[e:TO COST 2]->+(b) RETURN count(b) AS n",
+        65,
+    ),
+    (
+        "MATCH p = CHEAPEST 2 (a:Hub)-[e:TO COST 2]->+(b) RETURN count(b) AS n",
+        228,
+    ),
+];
+
+//= docs/protection.md#memory-for-requests
+//# The edges that a query goes along count as well, and it reads at most
+//# 256 MiB of them at a time.
+#[test]
+fn edges_that_are_read_count() {
+    let held = hub();
+    let told = LED.iter().filter_map(|(text, times)| {
+        let wrong = wrong(&held, &Text::gql(*text), (*times, ENDS))?;
+        Some(format!("{text:?}: {wrong}, not {times} times the ends"))
+    });
+    assert_eq!(told.collect::<Vec<_>>().join("\n"), "");
+}
+
+/// What is wrong with how `text` takes the memory for all of what takes `all`
+/// bytes `times` over, and more; `None` if nothing is.
+fn wrong(held: &Held, text: &Text, (times, all): (usize, usize)) -> Option<String> {
     let answered = |watched: &Watched| {
         let parsed = Parsed::of(text).unwrap();
         let query = Query::new(&parsed, held.catalog(), &BTreeMap::new()).unwrap();
@@ -226,13 +343,13 @@ fn wrong(held: &Held, text: &Text, times: usize) -> Option<String> {
         return Some(broken.to_string());
     }
     let peak = ample.peak();
-    if peak.div_euclid(TEXTS) != times {
+    if peak.div_euclid(all) != times {
         return Some(format!("{} KiB", peak.div_euclid(1024)));
     }
     if let Err(broken) = answered(&Watched::up_to(peak)) {
         return Some(format!("{broken}, of just as much"));
     }
-    match answered(&Watched::up_to(TEXTS.div_euclid(2))) {
+    match answered(&Watched::up_to(all.div_euclid(2))) {
         Err(Broken::Fault(Fault::Crowded)) => None,
         other => Some(format!("{other:?} of too little")),
     }
@@ -246,7 +363,7 @@ fn what_a_query_holds_is_counted_and_has_a_bound() {
         .iter()
         .map(|(text, times)| (Text::sql(*text), times));
     let told = gql.chain(sql).filter_map(|(text, times)| {
-        let wrong = wrong(&held, &text, *times)?;
+        let wrong = wrong(&held, &text, (*times, TEXTS))?;
         Some(format!("{text:?}: {wrong}, not {times} times the texts"))
     });
     assert_eq!(told.collect::<Vec<_>>().join("\n"), "");

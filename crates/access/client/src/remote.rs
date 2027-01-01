@@ -58,9 +58,9 @@ use oleaph_meta::{Left, Registry};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Access, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock,
-    MessageId, Outcome, Parcel, ParcelDigest, Prefix, Prepare, Quota, Readiness, Shown, Span,
-    Stage, TxnId, Unsettled, Version, Window, WriteBatch,
+    Abort, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock, MessageId,
+    Outcome, Parcel, ParcelDigest, Prefix, Quota, Readiness, Shown, Span, Stage, TxnId, Unsettled,
+    Version, Window, WriteBatch,
 };
 use oleaph_turns::Sender;
 
@@ -95,6 +95,7 @@ pub use self::answering::query::{Faced, Query};
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 use self::answering::shown;
 pub use self::answering::status::Status;
+pub use self::answering::tried::stopped::Stopped;
 pub use self::answering::{answer, answer_indexed};
 #[cfg(feature = "bft")]
 pub(crate) use self::answering::{propose, query};
@@ -224,6 +225,7 @@ const ROLLED: u8 = 50;
 const NOTED: u8 = 51;
 const TOLD: u8 = 52;
 const TRACED: u8 = 53;
+const STOPPED: u8 = 54;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -666,6 +668,9 @@ pub enum Reply {
     Parted(Parted),
     /// The answer to [`Call::Publish`].
     Noted(Noted),
+    /// The call of an app that was proposed did nothing yet, and is to be made
+    /// again.
+    Stopped(Stopped),
     /// The answer to [`Call::Run`]: what became of the query, as
     /// `oleaph-query` writes it.
     Ran(Vec<u8>),
@@ -904,7 +909,7 @@ impl Call {
     /// How long the call may take where it runs.
     pub(crate) fn takes(&self) -> Takes {
         if matches!(self, Self::Query(_) | Self::Live(_))
-            || matches!(self, Self::Propose(command) if is_long(command))
+            || matches!(self, Self::Propose(command) if answering::calling::is_long(command))
         {
             Takes::Long
         } else {
@@ -1243,6 +1248,7 @@ impl Reply {
             | Self::Readiness(_)
             | Self::Parted(_)
             | Self::Noted(_)
+            | Self::Stopped(_)
             | Self::Ran(_)
             | Self::Rehearsed(_)
             | Self::Held(_)
@@ -1349,6 +1355,10 @@ impl Reply {
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
             Self::Parted(told) => told.encode(&mut out)?,
             Self::Noted(told) => told.encode(&mut out)?,
+            Self::Stopped(stopped) => {
+                out.push(STOPPED);
+                stopped.encode(&mut out)?;
+            }
             Self::Ran(report) => put_tagged(&mut out, RAN, report)?,
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Held(name) => chunk::put_name(&mut out, HELD, *name),
@@ -1457,6 +1467,7 @@ impl Reply {
             READIED => Self::Readiness(query::read_readiness(&mut reader)?),
             PARTED => Self::Parted(Parted::decode(&mut reader)?),
             NOTED => Self::Noted(Noted::decode(&mut reader)?),
+            STOPPED => Self::Stopped(Stopped::decode(&mut reader)?),
             RAN => Self::Ran(reader.bytes()?.to_vec()),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             HELD => Self::Held(ChunkName::decode(&mut reader)?),
@@ -1917,21 +1928,6 @@ pub(crate) const fn bounds(span: &Span) -> (Bound<&[u8]>, Bound<&[u8]>) {
         End::Unbounded | _ => Bound::Unbounded,
     };
     (Bound::Included(span.start()), end)
-}
-
-/// How many writes a transaction makes at least that takes long. The most that
-/// fit in one entry of a log take about two seconds on one machine, and longer
-/// where others keep the shard too: hardly less than a client waits for what
-/// takes moments.
-const MANY: usize = 1 << 16;
-
-/// Whether `command` takes long where it runs: a call that only reads, or a
-/// transaction of many writes.
-fn is_long(command: &Command) -> bool {
-    let many = |prepare: &Prepare| prepare.transaction().writes().ops().len() >= MANY;
-    matches!(command, Command::Call(call) if call.access() == Access::Read)
-        || matches!(command, Command::Whole(whole) if many(whole.prepare()))
-        || matches!(command, Command::Prepare(prepare) if many(prepare))
 }
 
 impl From<oleaph_consensus::Error> for Reply {

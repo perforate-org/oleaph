@@ -31,12 +31,12 @@ fn script(call: &Call) -> Script {
 /// The scripts that wrote when last tried, and how many of their calls
 /// are yet to be proposed without a try.
 #[derive(Debug, Default)]
-pub(super) struct Writers(Mutex<HashMap<Script, u8>>);
+pub(in crate::remote::answering) struct Writers(Mutex<HashMap<Script, u8>>);
 
 impl Writers {
     /// Whether to try `call` as a read: not when its script wrote when
     /// last tried, until [`SKIPS`] of its calls went untried.
-    pub(super) fn tries(&self, call: &Call) -> bool {
+    pub(in crate::remote::answering) fn tries(&self, call: &Call) -> bool {
         let script = script(call);
         let mut writers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(left) = writers.get_mut(&script) else {
@@ -52,7 +52,7 @@ impl Writers {
     }
 
     /// Notes that `call` wrote when tried.
-    pub(super) fn wrote(&self, call: &Call) {
+    pub(in crate::remote::answering) fn wrote(&self, call: &Call) {
         let script = script(call);
         let mut writers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if writers.len() >= KEPT {

@@ -72,6 +72,10 @@ impl Seen for Own {
     fn serves_for(&self, other: &Self) -> bool {
         self.shown() <= other.shown()
     }
+
+    fn bytes(&self) -> usize {
+        0
+    }
 }
 
 /// What is asked of the edges and the vertices of a way.
@@ -166,7 +170,7 @@ fn searched(
             return search;
         }
         assert!(
-            search.held() < 6_000,
+            search.held().vertices() < 6_000,
             "a search has an end to what it holds"
         );
         let wanted = search.wanted().iter();
@@ -431,7 +435,7 @@ fn read(
         if search.is_over() {
             return (search, (read, held));
         }
-        held.push(search.held());
+        held.push(search.held().vertices());
         read.extend(search.wanted().iter().map(|at| (at.side(), at.vertex())));
         let lead = search
             .wanted()
@@ -465,7 +469,7 @@ fn a_search_holds_no_way_twice() {
     let sought = Sought::from(0, Chosen::Lengths(1)).to([59]);
     let search = plain(&doubled(60), [ANY], sought, |_, _| true);
     // The balls have the vertex at which they meet twice.
-    assert_eq!(search.held(), (60 + 1) + 60 + 2 * 59);
+    assert_eq!(search.held().vertices(), (60 + 1) + 60 + 2 * 59);
     assert_eq!(search.ways(59, 3).len(), 3);
 }
 
@@ -481,7 +485,11 @@ fn a_search_ends_where_all_is_found() {
         [vec![3; 8], vec![5; 16]].concat()
     );
     assert_eq!(search.reached(), [3]);
-    assert!(search.held() < 40, "{}", search.held());
+    assert!(
+        search.held().vertices() < 40,
+        "{}",
+        search.held().vertices()
+    );
 }
 
 #[test]
@@ -490,11 +498,11 @@ fn one_way_is_as_good_as_another() {
     let sought = Sought::from(0, Chosen::Ways(1)).to([59]);
     let search = plain(&doubled(60), [ANY, ANY], sought, |_, _| true);
     // In the balls, a vertex is one place for each part.
-    assert_eq!(search.held(), 2 * (60 + 1) + 60 + 59);
+    assert_eq!(search.held().vertices(), 2 * (60 + 1) + 60 + 59);
     assert_eq!(search.ways(59, 3).len(), 1);
     let to_both = Sought::from(0, Chosen::Ways(1)).to([58, 59]);
     let from_one = plain(&doubled(60), [ANY, ANY], to_both, |_, _| true);
-    assert_eq!(from_one.held(), 60 + 59);
+    assert_eq!(from_one.held().vertices(), 60 + 59);
 }
 
 #[test]
@@ -502,7 +510,7 @@ fn a_longer_way_is_held_only_where_it_is_of_use() {
     let edges = [(0, 1, 0), (1, 2, 0), (0, 2, 0), (2, 3, 0)];
     let held = |chosen, once| {
         let sought = Sought::from(0, chosen).coming(once);
-        plain(&edges, [ANY], sought, |_, _| true).held()
+        plain(&edges, [ANY], sought, |_, _| true).held().vertices()
     };
     let shortest = 4 + 3;
     assert_eq!(held(Chosen::Ways(1), Once::Nothing), shortest);
@@ -551,7 +559,7 @@ fn a_way_tells_where_its_parts_ended() {
     let search = plain(&edges, parts, sought.clone(), |_, _| true);
     // At each vertex, a knot for those in the first part, and one for those in the
     // second, whether they end the first there or came by an edge.
-    assert_eq!(search.held(), 6 + 1 + 3 + 3);
+    assert_eq!(search.held().vertices(), 6 + 1 + 3 + 3);
     let ways = search.ways(2, 9);
     assert!(ways.iter().all(|way| way.edges() == [0, 1]), "{ways:?}");
     let ends: BTreeSet<_> = ways.iter().map(Way::ends).collect();
@@ -674,7 +682,7 @@ fn what_a_younger_vertex_does_is_not_done_again() {
             search.found(lead, ends);
         }
         assert!(search.reached().is_empty());
-        search.held()
+        search.held().vertices()
     };
     let begun = 1 + 9 * 2;
     // Each of the nine goes on by itself, or one of them does.

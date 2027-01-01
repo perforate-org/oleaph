@@ -1185,6 +1185,77 @@ about half the CPU time.
 
 ## Call out over HTTP
 
+An app calls other servers in one of two ways. It [awaits the answer](#await-the-answer) as any
+program does, or it [takes the answer in another call](#take-the-answer-in-another-call), which also
+works where it cannot wait. Either way:
+
+- Requests go only to the places that `outcalls` lists. A name that resolves to a private address
+  is refused; to call one, list the address itself.
+- Each request carries an `Idempotency-Key`. A new leader sends again what the last one may have
+  sent, so the receiver should drop repeats by that key.
+- A response has 10 seconds.
+
+### Await the answer
+
+In Go an app uses `net/http`, and so do the libraries built on it. In JavaScript it uses `fetch`.
+
+```go
+http.HandleFunc("POST /seats/{seat}", func(w http.ResponseWriter, r *http.Request) {
+    seat := r.PathValue("seat")
+    if _, taken := seats.Get(seat); taken {
+        http.Error(w, "taken", http.StatusConflict)
+        return
+    }
+    seats.Put(seat, r.FormValue("name")) // first take the seat, then pay for it
+    paid, err := http.Post("https://pay.example/charges", "application/json", order(seat))
+    if err != nil || paid.StatusCode != http.StatusOK {
+        http.Error(w, "not paid", http.StatusBadGateway) // an answer of 500 to 599 writes nothing
+        return
+    }
+    fmt.Fprintln(w, "yours")
+})
+```
+
+```ts
+app.post("/seats/:seat", async (c) => {
+  const seat = c.req.param("seat");
+  if (db.get(seats, seat) !== undefined) return c.text("taken", 409);
+  db.put(seats, seat, await c.req.text()); // first take the seat, then pay for it
+  const paid = await fetch("https://pay.example/charges", { method: "POST", body: order(seat) });
+  return paid.ok ? c.text("yours") : c.text("not paid", 502);
+});
+```
+
+The app stops where it waits. Once the answer is there, it runs again from its start, draws the same
+random numbers and gets the answer at once. Nothing that it writes applies before it is done.
+
+**Write first, then pay.** While a `POST`, `PUT`, `PATCH` or `DELETE` is under way, no other call
+writes a key that this one read or wrote, and none that may write reads a key that this one wrote.
+They wait. So of all who want the same seat above, one pays. An app that pays before it writes may
+find the seat gone when it runs again. The logs warn of that.
+
+The app can still find other data once it has paid, if the leader changed meanwhile, if two calls
+wait for each other, or if another client or the graph is what changed. What it reads in its last run
+is right, so check there, as the example does, and pay back if need be.
+
+If the node stops while it waits, the request may have been sent and the call wrote nothing. Set an
+`Idempotency-Key` of your own, such as the number of the order, for whoever asks again not to pay
+twice. A payment that must never be lost track of belongs in
+[another call](#take-the-answer-in-another-call).
+
+- It works only while the app answers an HTTP request, on one shard of a `cft` space. Elsewhere, as
+  in a task or a `bft` space, the call fails and says so.
+- A call sends at most 16 requests, and waits at most 30 seconds in all. Those sent at once, by
+  goroutines or `Promise.all`, are waited for at once.
+- A request and its response may have 2 MiB each.
+- All runs of a call share the fuel of one.
+- The app's clock goes on to when each answer came.
+- A request that the app does not wait for is not sent.
+- `net/http` goes where a redirect sends it. `fetch` in JavaScript does not: the app gets the `302`
+  and can send a request to its `location` itself.
+
+### Take the answer in another call
+
 A procedure that writes can ask for an HTTP request to be sent. The request is stored together with
 what the call writes, sent afterwards, and its response is handed to a procedure that the request
 names. All replicas see the same response. In Go:
@@ -1198,11 +1269,7 @@ req, _ := http.NewRequest("POST", "https://pay.example/charges", body)
 paid.Send(req, id)
 ```
 
-- Requests go only to the places that `outcalls` lists. A name that resolves to a private address
-  is refused; to call one, list the address itself.
-- Each request carries an `Idempotency-Key`. A new leader sends again what the last one may have
-  sent, so the receiver should drop repeats by that key.
-- A response has 10 seconds, and as many bytes as the request allows.
+- A response has as many bytes as the request allows.
 - In a `bft` space no single member is believed. `f + 1` members send the same request and the
   app gets the response that `f + 1` of them agree on, or `Disagreed` after 30 seconds. Only the
   status, the body and `content-type` are compared, so a response that holds the time or a random

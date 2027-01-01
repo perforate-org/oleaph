@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Failure, KeyValue, Lifetime, Limit, Order, Quota, Span, Stored, Window,
+    Abort, Failure, KeyValue, Lifetime, Limit, Order, Parcel, Quota, Span, Stored, Window,
 };
 
 use super::misrouted;
@@ -20,6 +20,46 @@ const MORE: u64 = 4;
 
 /// A value, and how long it lives.
 pub(super) type Lasting = (Vec<u8>, Lifetime);
+
+/// The keys of one stretch of a space, as [`Direct::page`](super::Direct::page)
+/// reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    entries: Vec<KeyValue>,
+    next: Option<Vec<u8>>,
+}
+
+impl Page {
+    /// The page `parcel` holds of what one shard holds of a span, whose
+    /// `tail` other shards hold: a page with nothing when nothing is left
+    /// on that shard, after which the tail starts.
+    pub(super) fn of(tail: Option<&Span>, parcel: Option<Parcel>) -> Self {
+        let Some(parcel) = parcel else {
+            return Self::new(Vec::new(), tail.map(|tail| tail.start().to_vec()));
+        };
+        let entries: Vec<KeyValue> = parcel
+            .entries()
+            .map(|(key, stored)| (key.to_vec(), stored.value().to_vec()))
+            .collect();
+        // The smallest key after the parcel's last.
+        let next = [parcel.last(), &[0]].concat();
+        Self::new(entries, Some(next))
+    }
+
+    /// A page of `entries`, in key order, after which the next starts at
+    /// `next`, or none does.
+    #[must_use]
+    pub const fn new(entries: Vec<KeyValue>, next: Option<Vec<u8>>) -> Self {
+        Self { entries, next }
+    }
+
+    /// Its entries, in key order, and where the next page starts, or
+    /// `None` past the last key.
+    #[must_use]
+    pub fn into_parts(self) -> (Vec<KeyValue>, Option<Vec<u8>>) {
+        (self.entries, self.next)
+    }
+}
 
 /// Reads of the newest values that `shards` hold, no more than `quota` of
 /// them.

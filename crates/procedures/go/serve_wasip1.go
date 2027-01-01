@@ -10,6 +10,7 @@ import (
 	_ "github.com/perforate-org/oleaph-go/internal/base"
 	"github.com/perforate-org/oleaph-go/internal/calls"
 	_ "github.com/perforate-org/oleaph-go/internal/db/exports/wit_exports" // the app's procedures
+	"github.com/perforate-org/oleaph-go/internal/fetch"
 	"github.com/perforate-org/oleaph-go/internal/host"
 )
 
@@ -27,6 +28,7 @@ const mostMemory = 64 << 20
 func init() {
 	debug.SetGCPercent(-1)
 	debug.SetMemoryLimit(mostMemory)
+	sendBy(fetch.Send)
 	wasihttp.HandleFunc(func(w http.ResponseWriter, r *http.Request) {
 		host.Begin()
 		calls.Of(served, r).To(w)
@@ -47,6 +49,11 @@ func oleaphInit() {
 	}
 	planJSON()
 }
+
+// sendBy has every http.Client send its requests so.
+//
+//go:linkname sendBy net/http.oleaphSendBy
+func sendBy(send func(*http.Request) (*http.Response, error))
 
 //go:linkname planJSON encoding/json/v2.oleaphPlan
 func planJSON()

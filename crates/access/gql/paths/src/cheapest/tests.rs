@@ -1,11 +1,13 @@
+use std::cmp;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::convert::Infallible;
 use std::ops::Range;
 
 use proptest::collection::vec;
 use proptest::prelude::{Just, Strategy, prop_oneof};
 use proptest::{prop_assert, prop_assert_eq, proptest};
 
-use super::{Cheapest, Chosen, Cost, Kept, Once, Side, Taking, Wanted};
+use super::{Cheapest, Chosen, Cost, Held, Kept, Once, Side, Taking, Wanted};
 
 /// An edge: its number, the vertices it leads from and to, and what it costs.
 type Edge = (usize, u8, u8, u64);
@@ -146,7 +148,7 @@ fn over(mut search: Cheapest<u8, usize>, edges: &[Edge], led: Led) -> Cheapest<u
         }
         let begin = told(&sides[0], &search.wanted(Side::Begin));
         let end = told(&sides[1], &search.wanted(Side::End));
-        search.found(begin, end);
+        let Ok(()) = search.found(begin, end, |_| Ok::<_, Infallible>(()));
     }
     panic!("it goes on forever")
 }
@@ -405,7 +407,7 @@ fn read_for(
         });
         read.push(told.iter().map(HashMap::len).sum());
         let [ahead, back] = told;
-        search.found(ahead, back);
+        let Ok(()) = search.found(ahead, back, |_| Ok::<_, Infallible>(()));
     }
     (read, search)
 }
@@ -433,7 +435,7 @@ fn more_is_read_with_each_turn() {
     let (turns, search) = read(leaves.chain(around).chain(end), 5_000);
     assert!(search.ways((0, 5_000), 9).is_empty());
     assert_eq!(turns, [2, 129, 257, 501, 117]);
-    assert!(search.held() > 1_000);
+    assert!(search.held().vertices() > 1_000);
 }
 
 #[test]
@@ -482,7 +484,7 @@ fn a_longer_way_that_costs_more_is_not_held() {
     let search = over(Cheapest::new(wanted, [], [0]), &edges, Led::On);
     assert_eq!(search.ways((0, 5), 9), [vec![0, 1, 2, 3, 4]]);
     // Each vertex once, and each edge.
-    assert_eq!(search.held(), 6 + 10);
+    assert_eq!(search.held().vertices(), 6 + 10);
 }
 
 #[test]
@@ -509,5 +511,48 @@ fn too_many_ways_to_look_at_are_told() {
         .wanted(Kept::One)
         .ranked(Chosen::Lengths(1), Once::Nothing);
     let search = over(Cheapest::new(wanted, [(0, 20)], []), &edges, Led::On);
-    assert_eq!(search.held(), usize::MAX);
+    assert_eq!(search.held().vertices(), usize::MAX);
+}
+
+#[test]
+fn a_search_asks_whether_what_it_holds_fits() {
+    // Around a corner of a grid, each edge of which costs as much.
+    let most_held = |wanted: Wanted, long: u64, fits: fn(Held) -> bool| {
+        let lead = |(x, y): (u64, u64)| {
+            let on = [(0_u64, (x + 1, y)), (1, (x, y + 1))].into_iter();
+            let on = on.filter(|(_, far)| far.0.max(far.1) < long);
+            on.map(|(edge, far)| (edge, cost(1), far)).collect()
+        };
+        let mut search = Cheapest::new(wanted, [], [(0, 0)]);
+        let (mut refused, mut most) = (None, Held::default());
+        while !search.is_over() && refused.is_none() {
+            let all = search.wanted(Side::Begin).into_iter();
+            let told = all.map(|vertex| (vertex, lead(vertex))).collect();
+            let found = search.found(told, HashMap::new(), |held| {
+                most = cmp::max_by_key(most, held, |held: &Held| held.bytes());
+                fits(held).then_some(()).ok_or(held)
+            });
+            refused = found.err();
+            assert!(refused.is_some() || search.held().bytes() <= most.bytes());
+        }
+        (refused, most)
+    };
+    let plain = Wanted::new(Kept::All, Taking::OneWay);
+    let ranked = plain.ranked(Chosen::Ways(20), Once::Nothing);
+    let [small, large, many] = [(plain, 10), (plain, 20), (ranked, 10)].map(|(wanted, long)| {
+        let (refused, most) = most_held(wanted, long, |_| true);
+        assert_eq!(refused, None);
+        most.bytes()
+    });
+    // Of each vertex what the way there takes, and of the edges on from it.
+    let each = (large - small).div_euclid(300);
+    assert!((150..800).contains(&each), "{each}");
+    // The ways to each, and what they are found by.
+    assert!(many > 5 * small, "{many} {small}");
+    for wanted in [plain, ranked] {
+        let (refused, most) = most_held(wanted, 10, |held| held.bytes() <= 20_000);
+        let refused = refused.unwrap();
+        assert_eq!(refused, most, "it goes no further");
+        assert!((20_000..40_000).contains(&refused.bytes()), "{refused:?}");
+    }
 }

@@ -42,9 +42,11 @@ npx oleaph-js build app.ts app.wasm
 - The app runs on every replica alike: `Date.now()` reads the call's
   moment and stands still, `Math.random()` and `crypto` are seeded from
   the call, its number and its moment, so that no two calls draw the same
-  though whoever knows these can work out what one draws, `fetch` is refused (send an outcall with `db.callOut`,
-  or ask a daemon with `db.callDaemon`), and a
-  timer waits forever (set one with `db.schedule`).
+  though whoever knows these can work out what one draws, and a timer waits forever
+  (set one with `db.schedule`).
+- `fetch` calls another server while the app answers a request (see
+  [Oleaph Apps](../../../docs/apps.md#await-the-answer)). Elsewhere, send an
+  outcall with `db.callOut`, or ask a daemon with `db.callDaemon`.
 - While the app is built there is no call and no host to ask:
   `Math.random()` draws from a fixed sequence, `performance.now()` stands at
   0, and `crypto`, timers and `db` throw. Make secrets and ids in a call.
