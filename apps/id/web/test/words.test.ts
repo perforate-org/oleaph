@@ -4,10 +4,28 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { nameOfBrowser, type Person } from "../src/account.ts";
+import { brandOf, inkOn } from "../src/brand.ts";
 import { keyOfCode, newCode, readCode } from "../src/code.ts";
 import { placeIn, shareCookies } from "../src/place.ts";
 import { knownAt } from "../src/sign-in.ts";
 import { wordsIn } from "../src/words.ts";
+
+test("the window wears only what it can show", () => {
+  const logo = new Blob(["<svg/>"], { type: "image/svg+xml" });
+  assert.deepEqual(brandOf({ color: "#0F766e", logo }), { color: "#0F766e", logo });
+  const large = new Blob([new Uint8Array(256 * 1024 + 1)], { type: "image/png" });
+  const page = new Blob(["<p>"], { type: "text/html" });
+  for (const said of [undefined, null, "#0f766e", { color: "red", logo: large }, { logo: page }]) {
+    assert.deepEqual(brandOf(said), {});
+  }
+});
+
+test("what a button says is read on any colour", () => {
+  assert.equal(inkOn("#0f766e"), "#ffffff");
+  assert.equal(inkOn("#ffd60a"), "#000000");
+  assert.equal(inkOn("#000000"), "#ffffff");
+  assert.equal(inkOn("#ffffff"), "#000000");
+});
 
 test("a recovery code is read however it is typed, and stands for one key", async () => {
   const code = newCode();

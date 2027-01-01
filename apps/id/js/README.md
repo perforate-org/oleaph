@@ -17,6 +17,8 @@ button.onclick = async () => {
 
 - `signIn()` opens a window, in which the visitor sees the domain of the page and says who they
   are. Call it straight from a click. It throws `Cancelled` where they close the window.
+- The window takes your colour and your logo, and shows the domain of your page all the same:
+  `new OleaphId({ url, brand: { color: "#0f766e", logo: "/logo.svg" } })`.
 - `signedIn()` is who signed in on this page before, until the word of Oleaph ID on them ends, a
   day later.
 - `signOut()` has the servers of the space take the signer's requests no more, and forgets it.

@@ -18,10 +18,10 @@ const PAGE: &str = include_str!("../../web/index.html");
 const SCRIPT: &str = include_str!("../../web/dist/id.js");
 const STYLE: &str = include_str!("../../web/style.css");
 
-/// What the pages may do: run their own script, and ask their own server. No page
-/// shows them inside itself, where it could lay something else over a button.
+/// What the pages may do: run their own script, ask their own server, and
+/// show a picture that they were handed. No page shows them inside itself, where it could lay something else over a button.
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
-    base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    img-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /// How often the app is asked. It has no procedures.
 struct Limits;

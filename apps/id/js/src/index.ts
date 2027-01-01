@@ -21,6 +21,7 @@ import {
 interface Message {
   readonly oleaph: "ready" | "sign-in" | "signed-in";
   readonly key?: unknown;
+  readonly brand?: { readonly color?: string; readonly logo?: Blob };
   readonly issuer?: unknown;
   readonly audience?: unknown;
   readonly person?: unknown;
@@ -31,6 +32,29 @@ interface Message {
 export interface Options {
   /** Where the app is that signs them in, such as `https://id.example`. */
   readonly url: string | URL;
+  /** How its window looks for your visitors. It shows the domain of your page all the same. */
+  readonly brand?: Brand;
+}
+
+/** The looks of the window. */
+export interface Brand {
+  /** The colour of its main button, as `#rrggbb`. */
+  readonly color?: string;
+  /** Where your logo is, of 256 KiB at most: it is shown 40 pixels high. */
+  readonly logo?: string | URL;
+}
+
+/** How long the window waits for the logo, in milliseconds: it does without a late one. */
+const LOGO_WAITS = 2_000;
+
+/** The picture at `url`, or none where it does not come. */
+async function picture(url: string | URL): Promise<Blob | undefined> {
+  try {
+    const answer = await fetch(url, { signal: AbortSignal.timeout(LOGO_WAITS) });
+    return answer.ok ? await answer.blob() : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The person closed the window, or said no. */
@@ -66,9 +90,11 @@ function personOf(text: string): Uint8Array<ArrayBuffer> {
 /** Signs people in with the Oleaph ID at a URL. */
 export class OleaphId {
   readonly #url: URL;
+  readonly #brand: Brand;
 
-  constructor({ url }: Options) {
+  constructor({ url, brand = {} }: Options) {
     this.#url = new URL("/sign-in", url);
+    this.#brand = brand;
   }
 
   /** What the page keeps its signer under: one for each place that signs people in. */
@@ -113,6 +139,8 @@ export class OleaphId {
 
   async #talk(opened: Window, making: Promise<SessionKey>): Promise<Signer> {
     const { origin } = this.#url;
+    const { color, logo } = this.#brand;
+    const drawing = logo === undefined ? undefined : picture(logo);
     return new Promise((resolve, reject) => {
       const done = new AbortController();
       const end = (act: () => void): void => {
@@ -126,7 +154,12 @@ export class OleaphId {
         const session = await making;
         if (data?.oleaph === "ready") {
           const key = hex(encodedKey(session));
-          opened.postMessage({ oleaph: "sign-in", key } satisfies Message, origin);
+          const drawn = await drawing;
+          const brand = {
+            ...(color === undefined ? {} : { color }),
+            ...(drawn === undefined ? {} : { logo: drawn }),
+          };
+          opened.postMessage({ oleaph: "sign-in", key, brand } satisfies Message, origin);
         } else if (data?.oleaph === "signed-in") {
           const signer = signerOf(session, data);
           end(() => resolve(signer));

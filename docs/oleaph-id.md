@@ -40,7 +40,8 @@ oleaph --connect 127.0.0.1:7100 --execute 'sign-ins shop 1/id'
 ```
 
 Its pages open the window with [`@oleaph/id`](../apps/id/js/README.md), and send requests as
-whoever signed in. The app then sees a [caller](apps.md#who-calls).
+whoever signed in. The app then sees a [caller](apps.md#who-calls). The window can have the colour and
+the logo of your service, and always shows the domain that people sign in to.
 
 Somebody who comes from another domain of the same space is asked whether to go on as the same
 person or as a new one, so a space does not connect its domains without them. A domain within the
@@ -66,4 +67,4 @@ other is not asked about.
 
 - Sign in with Google, or by e-mail.
 - Renew a sign-in without a press when its day ends.
-- Show the window in the colours of your service, or on a page of yours.
+- Show itself on a page of yours, without a window.

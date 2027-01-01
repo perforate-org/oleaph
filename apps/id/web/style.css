@@ -103,9 +103,16 @@ button:disabled {
 }
 
 button.first {
-  border-color: var(--ink);
-  background: var(--ink);
-  color: var(--ground);
+  border-color: color-mix(in srgb, var(--first, var(--ink)) 75%, var(--ink));
+  background: var(--first, var(--ink));
+  color: var(--on-first, var(--ground));
+}
+
+.logo {
+  max-width: 160px;
+  height: 40px;
+  object-fit: contain;
+  object-position: left;
 }
 
 button.quiet {

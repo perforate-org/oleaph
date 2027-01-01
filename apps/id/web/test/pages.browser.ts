@@ -14,6 +14,7 @@ import { after, before, test } from "node:test";
 import { type Browser, type BrowserContext, type CDPSession, type Page, chromium } from "playwright-core";
 import { rolldown } from "rolldown";
 
+import type { Brand } from "../../js/src/index.ts";
 import { APP, Node } from "../../../../crates/access/http/js/test/node.ts";
 
 declare global {
@@ -125,18 +126,22 @@ class Device {
   }
 
   /** Has `page` sign in, and does `act` in the window: who the app is told calls. */
-  async signIn(page: Page, act: (window: Page) => Promise<void>): Promise<string> {
+  async signIn(
+    page: Page,
+    act: (window: Page) => Promise<void>,
+    brand: Brand = {},
+  ): Promise<string> {
     const opening = this.context.waitForEvent("page");
-    await page.evaluate((url) => {
+    await page.evaluate(({ url, brand }) => {
       const button = document.createElement("button");
       button.id = "sign-in";
       button.onclick = () => {
-        const signing = new oleaph.OleaphId({ url }).signIn();
+        const signing = new oleaph.OleaphId({ url, brand }).signIn();
         Object.assign(globalThis, { signing: signing.catch((error: Error) => error.name) });
       };
       document.querySelector("#sign-in")?.remove();
       document.body.prepend(button);
-    }, originOf("id", "default"));
+    }, { url: originOf("id", "default"), brand });
     await page.click("#sign-in");
     const window = await this.equip(await opening);
     await act(window).catch(async (error: unknown) => {
@@ -274,4 +279,24 @@ test("another device joins an account, and a recovery code brings it back", asyn
   for (const each of [device, phone, found]) {
     await each.context.close();
   }
+});
+
+test("the window wears the colour and the logo of the app, under which its domain stays", async () => {
+  const device = await Device.new();
+  const shop = await device.open(`${originOf("web", "shop")}/`);
+  const drawn = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40"><circle cx="20" cy="20" r="20" fill="#0f766e"/></svg>`;
+  const logo = `data:image/svg+xml,${encodeURIComponent(drawn)}`;
+  const seen = async (window: Page): Promise<void> => {
+    await window.getByText(`web.shop.localhost:${port}`).waitFor();
+    const look = window.getByRole("button", { name: "Continue with a passkey" });
+    const { color, backgroundColor } = await look.evaluate((each) => {
+      const { color, backgroundColor } = getComputedStyle(each);
+      return { color, backgroundColor };
+    });
+    assert.deepEqual([color, backgroundColor], ["rgb(255, 255, 255)", "rgb(15, 118, 110)"]);
+    assert.equal(await window.locator("img.logo").evaluate((each) => each.clientHeight), 40);
+    await picture(window, "brand");
+    await press(window, "Cancel");
+  };
+  assert.equal(await device.signIn(shop, seen, { color: "#0f766e", logo }), "Cancelled");
 });
