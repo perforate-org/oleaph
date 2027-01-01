@@ -13,6 +13,14 @@
 //! not wait for it, as it runs on a copy that the ledger [lends](Ahead::lend)
 //! before. So the two are stages, each on a thread of its own.
 //!
+//! Most of what a height takes is to run its calls of apps, which may run side
+//! by side, and then to write down what they came to, one after another. While
+//! one thread does the latter for a height, others run the calls of the next
+//! already, on what those of this one are to leave ([`Foreseen`]): Zaptos
+//! ([arXiv 2501.10612](https://arxiv.org/abs/2501.10612)) has the stages of its
+//! blocks overlap so. In its turn a call counts only if it found what it would
+//! find then ([`Tried`](oleaph_storage::Tried)).
+//!
 //! What runs so changes nothing but the copy, and nobody hears of it: that
 //! a height ran ahead is only seen in how soon it is done.
 
@@ -25,7 +33,7 @@ use parking_lot::{Condvar, Mutex};
 use crate::checkpoint::Height;
 use crate::dag::Subdag;
 use crate::dag::member::holding::Holding;
-use crate::dag::member::runner::{Load, Rehearsal, Rehearsing};
+use crate::dag::member::runner::{Foreseen, Load, Rehearsal, Rehearsing};
 
 #[cfg(test)]
 mod tests;
@@ -117,6 +125,8 @@ struct Plan {
     running: Option<Arc<Load>>,
     /// Those that ran, in order, right after the last the ledger took.
     ran: VecDeque<Arc<Rehearsal>>,
+    /// The calls of the next to run that ran already.
+    foreseen: Foreseen,
     /// The last height the ledger took to run, or was at when it started.
     taken: Height,
     pace: Pace,
@@ -361,6 +371,12 @@ impl Ahead {
         }
     }
 
+    /// The height after `load`, if it is known and waits.
+    fn after(&self, load: &Load) -> Option<Arc<Load>> {
+        let next = self.plan.lock().coming.front().cloned()?;
+        (load.height().next() == Some(next.height())).then_some(next)
+    }
+
     /// The next to run, once there is one: `None` once it is to finish.
     fn await_claim(&self) -> Option<Claim<'_>> {
         let mut plan = self.plan.lock();
@@ -376,11 +392,13 @@ impl Ahead {
 
     fn claim(&self, plan: &mut Plan) -> Option<Claim<'_>> {
         let (load, start) = plan.claim()?;
+        let foreseen = std::mem::take(&mut plan.foreseen);
         Some(Claim {
             ahead: self,
             turn: plan.turn,
             load,
             start: Some(start),
+            foreseen,
             ran: None,
         })
     }
@@ -394,6 +412,8 @@ struct Claim<'a> {
     load: Arc<Load>,
     /// What to run it on, until it does.
     start: Option<Start>,
+    /// Its calls that ran already, until it does: then those of the next.
+    foreseen: Foreseen,
     ran: Option<Rehearsal>,
 }
 
@@ -403,7 +423,14 @@ impl Claim<'_> {
     fn run(mut self, holding: &Holding) {
         let start = self.start.take();
         let copy = start.and_then(|start| start.copy(holding));
-        self.ran = copy.and_then(|copy| copy.run(&self.load));
+        let calls = (
+            std::mem::take(&mut self.foreseen),
+            self.ahead.after(&self.load),
+        );
+        if let Some((ran, foreseen)) = copy.and_then(|copy| copy.run(&self.load, calls)) {
+            self.ran = Some(ran);
+            self.foreseen = foreseen;
+        }
     }
 }
 
@@ -413,6 +440,7 @@ impl Drop for Claim<'_> {
         if plan.turn == self.turn {
             plan.running = None;
             plan.ran.extend(self.ran.take().map(Arc::new));
+            plan.foreseen = std::mem::take(&mut self.foreseen);
         }
         drop(plan);
         let _woken = self.ahead.moved.notify_all();
