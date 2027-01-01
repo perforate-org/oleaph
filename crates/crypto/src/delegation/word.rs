@@ -19,7 +19,7 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 use super::{Broken, Delegation, Trust, put_delegation, read_delegation};
-use crate::{Principal, VerifyingKey};
+use crate::{Principal, Signature, VerifyingKey};
 
 /// What the digest of a [`Word`] covers before the word.
 const DOMAIN: &[u8] = b"oleaph 2027-01 word of an app";
@@ -113,6 +113,13 @@ impl Word {
     #[verifier::external]
     pub fn farewell(&self) -> Vec<u8> {
         [FAREWELL, &self.digest()].concat()
+    }
+
+    /// Whether the session key signed with `signature` that it speaks no more.
+    #[must_use]
+    #[verifier::external]
+    pub fn is_ended_by(&self, signature: &Signature) -> bool {
+        self.delegation.key().verify(&self.farewell(), signature)
     }
 
     /// Whether it lets its key speak at `now` under `trust`, in proofs:

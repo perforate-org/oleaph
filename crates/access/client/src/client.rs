@@ -40,6 +40,8 @@ use self::hand::{
 use self::leaders::Leaders;
 #[cfg(feature = "bft")]
 use self::tenant::{Home, Homes, Sight, UNALLOWED};
+#[cfg(feature = "bft")]
+use crate::Ending;
 use crate::across::Mixed;
 #[cfg(feature = "bft")]
 use crate::proved::{self, Provers};
@@ -615,6 +617,13 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[cfg(feature = "bft")]
     pub async fn takes_word(&self, space: SpaceId, word: &Word) -> bool {
         Box::pin(hearing::takes(self, space, word)).await
+    }
+
+    /// Has `space` take `word` no more, as `ending` says, though it did not end
+    /// yet: whether the space does not take it from then on.
+    #[cfg(feature = "bft")]
+    pub async fn ends_word(&self, space: SpaceId, word: &Word, ending: &Ending) -> bool {
+        Box::pin(hearing::ends(self, space, (word, ending))).await
     }
 
     /// Asks one node after another where the shards are and which

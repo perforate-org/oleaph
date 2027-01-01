@@ -507,6 +507,15 @@ impl Answer {
         }
     }
 
+    /// The answer to whoever signed out.
+    pub(crate) const fn left() -> Self {
+        Self {
+            status: StatusCode::NO_CONTENT,
+            body: Body::Reply(Vec::new()),
+            request: None,
+        }
+    }
+
     /// The answer of `status` that says `why` there is no other.
     pub(crate) const fn why(status: StatusCode, why: String) -> Self {
         Self {

@@ -212,14 +212,6 @@ fn records_keep_each_body_while_an_app_is_of_it() {
     assert_eq!(kv.get(&outcalls_key(games)).unwrap(), None, "no record");
     let shut = Apps::read(&kv, installs).unwrap();
     assert_eq!(shut.destinations(games), Destinations::NONE, "none again");
-    let apps: SignIns = "1+2a01/id 7/id".parse().unwrap();
-    installing(&mut kv, Install::SignIns(apps.clone()));
-    let taking = Apps::read(&kv, installs).unwrap();
-    assert_eq!(taking.sign_ins(games), apps, "apps named");
-    installing(&mut kv, Install::SignIns(SignIns::NONE));
-    assert_eq!(kv.get(&sign_ins_key(games)).unwrap(), None, "no record");
-    let shut = Apps::read(&kv, installs).unwrap();
-    assert_eq!(shut.sign_ins(games), SignIns::NONE, "none again");
     assert_eq!(shut.searchable(games), Searchable::Not);
     installing(&mut kv, Install::Searchable(Searchable::Text));
     let indexed = Apps::read(&kv, installs).unwrap();
@@ -273,6 +265,19 @@ fn records_keep_each_body_while_an_app_is_of_it() {
         None,
         "a removed app is granted nothing"
     );
+}
+
+#[test]
+fn records_say_whose_sign_ins_a_space_takes() {
+    let (mut kv, games) = (KvState::default(), SpaceId::new(2));
+    let app: SignIns = "1+2a01/id 7/id".parse().unwrap();
+    recording(&mut kv, games, &Install::SignIns(app.clone()));
+    let taking = Apps::read(&kv, installs).unwrap();
+    assert_eq!(taking.sign_ins(games), app, "apps named");
+    recording(&mut kv, games, &Install::SignIns(SignIns::NONE));
+    assert_eq!(kv.get(&sign_ins_key(games)).unwrap(), None, "no record");
+    let shut = Apps::read(&kv, installs).unwrap();
+    assert_eq!(shut.sign_ins(games), SignIns::NONE, "none again");
 }
 
 #[test]
@@ -948,9 +953,9 @@ fn damaged_records_do_not_read() {
         Apps::read(&vague, installs).is_err(),
         "not a searchable record"
     );
-    for odd in ["7/", "none"] {
-        let odd = WriteBatch::new().put(sign_ins_key(SpaceId::new(2)), odd.as_bytes().to_vec());
-        assert!(Apps::read(&holding(odd), installs).is_err(), "no apps");
+    for spelt in ["7/", "none"] {
+        let spelt = WriteBatch::new().put(sign_ins_key(SpaceId::new(2)), spelt.as_bytes().to_vec());
+        assert!(Apps::read(&holding(spelt), installs).is_err(), "no apps");
     }
     let lost = holding(WriteBatch::new().put(outcalls_key(SpaceId::new(2)), b"a/".to_vec()));
     assert!(Apps::read(&lost, installs).is_err(), "not a place");

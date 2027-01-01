@@ -125,8 +125,7 @@ impl Heard {
     ///
     /// When another key signed, or for something else.
     pub(super) fn farewell(word: &Word, signature: &Signature) -> Result<Self, Disallowed> {
-        let key = word.delegation().key();
-        if key.verify(&word.farewell(), signature) {
+        if word.is_ended_by(signature) {
             Ok(Self::new(word, Given::Withdrawn))
         } else {
             Err(Disallowed::new("the word's key did not sign that"))

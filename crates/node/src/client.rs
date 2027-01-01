@@ -34,7 +34,7 @@ use hyper::Request;
 use oleaph_bft::{Credits, Posted, Standing, Tenancy, Till, second_of};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
-    Across, Client, Controller, Coordinator, Direct, Faced, Reach, Shards as _, Time as _,
+    Across, Client, Controller, Coordinator, Direct, Ending, Faced, Reach, Shards as _, Time as _,
     Transacted, Unheard,
 };
 use oleaph_consensus::{NodeId, Peer};
@@ -707,6 +707,12 @@ impl oleaph_http::Apps for Apps {
             self.words.note(taken, now);
         }
         counts
+    }
+
+    async fn ends(&self, space: SpaceId, word: &Word, ending: &Ending) -> bool {
+        let ended = self.client.ends_word(space, word, ending).await;
+        self.words.forget(&(space, word.digest()));
+        ended
     }
 
     fn hosting(&self) -> Option<&oleaph_http::Hosting> {

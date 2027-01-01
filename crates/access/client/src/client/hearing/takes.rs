@@ -12,7 +12,9 @@ use oleaph_bft::Certified;
 use oleaph_crypto::Word;
 use oleaph_meta::Assurance;
 use oleaph_shard::{ShardId, SpaceId};
-use oleaph_storage::{Abort, Barred, Deadline, Given, Prefix, SignInApp, SignIns, Whereabouts};
+use oleaph_storage::{
+    Abort, Barred, Deadline, Given, Prefix, SignInApp, SignIns, Whereabouts, group,
+};
 
 use super::{Known, Saying, Seeks, first_of, heard, is_unheard, says};
 use crate::direct::Direct;
@@ -29,6 +31,9 @@ pub(in crate::client) trait Takes: Seeks {
     /// The shard that the Byzantine fault tolerant `space` shares with others,
     /// and which of its keys are the space's: `None` when it shares none.
     fn lodging_of(&self, space: SpaceId) -> Option<(ShardId, Prefix)>;
+
+    /// The shards of `space`.
+    fn shards_of(&self, space: SpaceId) -> Vec<ShardId>;
 
     /// What enough members of `shard` answer alike to `call`.
     fn agreed(&self, shard: ShardId, call: Call) -> impl Future<Output = Option<Reply>> + Send;
@@ -57,6 +62,7 @@ pub(in crate::client) async fn takes(client: &impl Takes, space: SpaceId, word: 
                 && is_timely(word, client.now())
                 && client.sign_ins(space).admit(&issuer)
                 && gives(client, &issuer, word).await
+                && !is_out(client, space, word).await
         }
         Some(Assurance::Bft) => {
             let shard = match client.lodging_of(space) {
@@ -75,6 +81,13 @@ pub(in crate::client) async fn takes(client: &impl Takes, space: SpaceId, word: 
     }
 }
 
+/// Whether whoever is signed in by `word` may have signed out of the crash fault
+/// tolerant `space` itself.
+async fn is_out(client: &impl Takes, space: SpaceId, word: &Word) -> bool {
+    let key = group::signed_out(&word.digest());
+    !matches!(Direct::new(client).get(space, &key).await, Ok(None))
+}
+
 /// Whether `word` lasts at `now`, and no longer than words may.
 fn is_timely(word: &Word, now: Deadline) -> bool {
     let until = Deadline::from_nanos(word.delegation().expiration());
@@ -83,7 +96,7 @@ fn is_timely(word: &Word, now: Deadline) -> bool {
 
 /// Whether `shard` takes requests under `word`, once it heard what the app says
 /// of it.
-async fn stands(client: &impl Takes, shard: ShardId, word: &Word) -> bool {
+pub(super) async fn stands(client: &impl Takes, shard: ShardId, word: &Word) -> bool {
     let mut bytes = Vec::new();
     if word.encode(&mut bytes).is_err() {
         return false;

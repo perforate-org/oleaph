@@ -269,7 +269,7 @@ async fn a_message_of_bytes_as_long_as_a_body_is_heard() {
 #[tokio::test]
 async fn whoever_signs_out_says_nothing_more_on_a_connection() {
     let (apps, ann) = (Arc::new(Echo::default()), SignedIn::new());
-    let opened = || Speaking::opening(ann.signer.clone(), ROOM, 7, soon()).unwrap();
+    let opened = || Speaking::opening(ann.signer().clone(), ROOM, 7, soon()).unwrap();
     let mut early = silent(&apps, "").await;
     early.send(Message::binary(opened().1)).await.unwrap();
     assert_eq!(closed(&mut early).await.0, CloseCode::Policy, "not heard");
@@ -279,12 +279,11 @@ async fn whoever_signs_out_says_nothing_more_on_a_connection() {
     let (mut speaking, opening) = opened();
     socket.send(Message::binary(opening)).await.unwrap();
     assert_eq!(text(&mut socket).await, "welcome");
-    let frame = speaking.say(&said("hello"), soon()).unwrap();
-    socket.send(Message::binary(frame)).await.unwrap();
+    let mut hello = || Message::binary(speaking.say(&said("hello"), soon()).unwrap());
+    socket.send(hello()).await.unwrap();
     assert_eq!(text(&mut socket).await, "HELLO");
 
     ann.leaves(&apps);
-    let frame = speaking.say(&said("hello"), soon()).unwrap();
-    socket.send(Message::binary(frame)).await.unwrap();
+    socket.send(hello()).await.unwrap();
     assert_eq!(closed(&mut socket).await.0, CloseCode::Policy);
 }

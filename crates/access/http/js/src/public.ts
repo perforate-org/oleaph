@@ -93,3 +93,12 @@ export function principalOfDer(der: Bytes): string {
   const text = base32(concat(crc32(principal), principal));
   return (text.match(/.{1,5}/g) ?? []).join("-");
 }
+
+/** The bytes of the principal whose text is `text`. */
+export function principalBytes(text: string): Bytes {
+  const symbols = Array.from(text.replaceAll("-", ""), (symbol) => BASE32.indexOf(symbol));
+  const bits = symbols.map((five) => five.toString(2).padStart(5, "0")).join("");
+  const bytes = bits.match(/.{8}/g) ?? [];
+  // A checksum comes first.
+  return Uint8Array.from(bytes, (byte) => Number.parseInt(byte, 2)).slice(4);
+}

@@ -1517,6 +1517,19 @@ mod tests {
     }
 
     #[test]
+    fn a_line_says_whose_sign_ins_a_space_takes() {
+        for (apps, taken) in [("7/id 1+2a01/id", "1+2a01/id 7/id"), ("none", "none")] {
+            let line = format!("sign-ins games {apps}");
+            let takes = Installation::SignIns(taken.parse().unwrap());
+            let takes = changes("games".parse().unwrap(), takes);
+            assert_eq!(Command::parse(&line), Some(takes));
+        }
+        for odd in ["sign-ins games", "sign-ins games id"] {
+            assert_eq!(Command::parse(odd), None, "{odd}");
+        }
+    }
+
+    #[test]
     fn a_line_installs_removes_and_guards_apps() {
         let shop = || "shop".parse().unwrap();
         let name = || "games".parse::<SpaceName>().unwrap();
@@ -1560,23 +1573,6 @@ mod tests {
                 Installation::Destinations("[::1]:8080 api.example.com:443".parse().unwrap())
             ))
         );
-        assert_eq!(
-            Command::parse("sign-ins games 7/id 1+2a01/id"),
-            Some(changes(
-                name(),
-                Installation::SignIns("1+2a01/id 7/id".parse().unwrap())
-            ))
-        );
-        assert_eq!(
-            Command::parse("sign-ins games none"),
-            Some(changes(
-                name(),
-                Installation::SignIns(oleaph_storage::SignIns::NONE)
-            ))
-        );
-        for odd in ["sign-ins games", "sign-ins games id"] {
-            assert_eq!(Command::parse(odd), None, "{odd}");
-        }
         assert_eq!(
             Command::parse("outcalls games none"),
             Some(changes(

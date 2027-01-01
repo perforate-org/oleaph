@@ -23,6 +23,7 @@
 mod across;
 mod client;
 mod direct;
+mod ending;
 #[cfg(feature = "bft")]
 mod proved;
 mod remote;
@@ -46,6 +47,7 @@ pub use direct::{
     Audited, Basis, Direct, Errand, Fate, Moment, Next, Page, Returned, Seats, Snapshot, Stake,
     Tries, Unmade, Watched,
 };
+pub use ending::Ending;
 pub use oleaph_graph::{Common, Step};
 pub use oleaph_storage::{Hit, MOST_HITS};
 #[cfg(feature = "json")]

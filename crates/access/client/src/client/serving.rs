@@ -255,6 +255,13 @@ impl<R: Reach, T: Time> Takes for Client<R, T> {
         Some((shard, tenant.prefix()))
     }
 
+    fn shards_of(&self, space: SpaceId) -> Vec<ShardId> {
+        let known = self.known.lock();
+        let map = known.maps.get(&space).cloned();
+        drop(known);
+        map.map_or_else(Vec::new, |map| map.iter().map(Shard::id).collect())
+    }
+
     async fn agreed(&self, shard: ShardId, call: Call) -> Option<Reply> {
         let committee = self.sitting(shard).await?.committee();
         self.read(&committee, call, shard).await

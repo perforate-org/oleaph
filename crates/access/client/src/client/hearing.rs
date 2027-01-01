@@ -24,8 +24,10 @@ use crate::proved;
 use crate::remote::{Call, Hearing, Noted, Reply, Request};
 use crate::shards::Shards;
 
+pub(super) use self::ends::ends;
 pub(super) use self::takes::{Takes, takes};
 
+mod ends;
 mod takes;
 
 /// How many times at most a shard is told of one word for a call.
@@ -162,10 +164,17 @@ async fn tell(
         return Told::Nothing;
     };
     let took = ask(client, (at, turn), Call::Hearing(Hearing::Told(bytes))).await;
-    match took {
-        Some(Reply::Noted(Noted::Taken | Noted::Refused(_))) => Told::Heard,
-        Some(_) | None => Told::Nothing,
+    if is_told(took.as_ref()) {
+        Told::Heard
+    } else {
+        Told::Nothing
     }
+}
+
+/// Whether `took`, what came of telling a member of a word, says that the shard
+/// hears it, or did before.
+const fn is_told(took: Option<&Reply>) -> bool {
+    matches!(took, Some(Reply::Noted(Noted::Taken | Noted::Refused(_))))
 }
 
 /// Which member is asked first of the word whose digest is `digest`.

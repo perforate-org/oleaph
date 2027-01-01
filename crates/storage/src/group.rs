@@ -85,6 +85,10 @@ const GRANTS: &[u8] = b"grants";
 /// that it goes by.
 const DONE: &[u8] = b"done";
 
+/// What the key that says that someone signed out holds past its slot, before the
+/// digest of the word that they were signed in by.
+const SIGNED_OUT: &[u8] = b"signed out";
+
 /// What the keys that say who holds a lock begin with past their slot, which
 /// is that of the lock, and the ones that say that a holder is still there,
 /// each in its own slot.
@@ -533,6 +537,13 @@ pub fn grants() -> Vec<u8> {
 #[must_use]
 pub fn done(id: &[u8]) -> Vec<u8> {
     reserved(Slot::of(id), &[DONE, id].concat())
+}
+
+/// The key under which a space keeps that whoever is signed in by the word of an
+/// app whose digest is `word` signed out of it.
+#[must_use]
+pub fn signed_out(word: &[u8; 32]) -> Vec<u8> {
+    reserved(Slot::of(word), &[SIGNED_OUT, word].concat())
 }
 
 /// What the keys begin with under which a space keeps who holds `lock`,

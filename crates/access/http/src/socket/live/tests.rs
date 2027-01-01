@@ -410,11 +410,11 @@ async fn a_signed_request_is_followed_until_its_signature_expires() {
 async fn a_request_is_followed_until_whoever_signed_it_signs_out() {
     let (apps, ann) = (Arc::new(Echo::default()), SignedIn::new());
     let (mut following, script) = client(&apps, &[]);
-    let refused = say(&mut following, signed_by(&ann.signer, soon())).await;
+    let refused = say(&mut following, signed_by(ann.signer(), soon())).await;
     assert_eq!(refused[0]["status"], 401, "{refused:?}");
 
     ann.known_to(&apps, GAMES);
-    let follow = signed_by(&ann.signer, soon());
+    let follow = signed_by(ann.signer(), soon());
     assert!(say(&mut following, follow).await.is_empty());
     let _asked = script.acts();
     script.answer("a", &[]).await;

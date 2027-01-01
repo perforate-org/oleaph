@@ -111,16 +111,21 @@ impl RequestHead {
     ///
     /// When a part is too long to encode.
     pub fn sign(self, body: &[u8], chain: Chain, session: &SigningKey) -> Result<SignedRequest> {
-        let signature = session.sign(&self.message(body)?);
+        let signature = session.sign(&self.message(chain.sender(), body)?);
         Ok(SignedRequest::new(self, chain, signature))
     }
 
-    /// The bytes the session key signs for the request with `body`. The
+    /// The bytes the session key signs for the request of `sender` with `body`.
+    ///
+    /// The sender is there because anyone can have a key speak for them that is
+    /// not theirs: else whoever sees the request could send it on under a
+    /// chain of their own, and what it writes would be in their account. The
     /// host names the app as much as the path does, once apps are served
     /// at origins of their own: a request signed for one app is not
     /// another's. A request that covers no headers ends with its expiry.
-    fn message(&self, body: &[u8]) -> Result<Vec<u8>> {
+    fn message(&self, sender: Principal, body: &[u8]) -> Result<Vec<u8>> {
         let mut out = DOMAIN.to_vec();
+        put_bytes(&mut out, sender.as_bytes()).map_err(Error::too_large)?;
         for part in [&self.method, &self.host, &self.target] {
             put_bytes(&mut out, part.as_bytes()).map_err(Error::too_large)?;
         }
@@ -199,11 +204,7 @@ impl SignedRequest {
     /// When a part of the request is too long to encode.
     pub fn identity(&self, body: &[u8]) -> Result<(Principal, Delivery)> {
         let sender = self.chain.sender();
-        let mut named = Vec::new();
-        // A principal is at most 29 bytes long.
-        named.push(u8::try_from(sender.as_bytes().len()).unwrap_or(u8::MAX));
-        named.extend_from_slice(sender.as_bytes());
-        named.extend(self.head.message(body)?);
+        let named = self.head.message(sender, body)?;
         Ok((sender, Delivery::of(&named, self.head.expiry)))
     }
 
@@ -244,7 +245,7 @@ impl SignedRequest {
     /// same whenever it is asked.
     #[must_use]
     pub fn is_signed(&self, body: &[u8]) -> bool {
-        let message = self.head.message(body);
+        let message = self.head.message(self.chain.sender(), body);
         message.is_ok_and(|message| self.chain.last().verify(&message, &self.signature))
     }
 

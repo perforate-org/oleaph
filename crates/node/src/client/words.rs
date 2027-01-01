@@ -39,6 +39,12 @@ impl Words {
             let _before = all.insert(taken, now.after(COUNTS));
         }
     }
+
+    /// Has the shards be asked again whether the space takes the word.
+    pub(super) fn forget(&self, taken: &Taken) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let _until = all.remove(taken);
+    }
 }
 
 #[cfg(test)]
@@ -62,6 +68,8 @@ mod tests {
         assert!(words.has(&(space, [1; 32]), end));
         let past = end.after(Duration::from_millis(1));
         assert!(!words.has(&(space, [1; 32]), past));
+        words.forget(&(space, [1; 32]));
+        assert!(!words.has(&(space, [1; 32]), now), "signed out");
     }
 
     #[test]

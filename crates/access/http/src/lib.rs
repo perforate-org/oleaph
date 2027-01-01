@@ -258,6 +258,20 @@
 //! running what it holds as a page of the origin (`nosniff`, a sandbox).
 //! No voucher answers `401`, one that does not let the request `403`.
 //!
+//! Someone whom an app signed in signs requests by the key that the app's word
+//! lets speak for them ([`Apps::heard`]). They sign out of a space before the
+//! word ends by a `POST` to its `_signout`:
+//!
+//! ```text
+//! POST /<space>/_signout
+//! POST /_signout                       at the origin of one of its apps
+//! ```
+//!
+//! The body holds the word, then the signature of its farewell by that key. It
+//! holds the word alone where the app took it back itself: then the space
+//! is told what the app says of it now. It answers `204` once the space takes the
+//! word no more, and `409` when it may still.
+//!
 //! A server may take versions of apps too, as CI jobs put them
 //! ([`Apps::publish`]).
 //!
@@ -278,7 +292,8 @@
 //! | `oleaph-headers` | the names of the other headers the signature covers, separated by commas; left out when it covers none |
 //!
 //! The first two are in unpadded base64url, the last in decimal. The
-//! chain's last key signs `oleaph 2026-12 http request`, then the method,
+//! chain's last key signs `oleaph 2026-12 http request`, then the principal
+//! that the chain is of, so that nobody sends the request on as theirs, the method,
 //! the host as the `Host` header names it (in lowercase, with its port if
 //! it names one) and the path with its query, each length prefixed (`u32`
 //! little-endian), then the SHA-256 of the body, then the expiry (`u64`
@@ -329,6 +344,7 @@ mod answer;
 mod asked;
 mod calls;
 mod fetched;
+mod leaving;
 mod pages;
 mod signed;
 mod socket;
@@ -347,7 +363,7 @@ use hyper::http::request::Parts;
 use hyper::upgrade::OnUpgrade;
 use hyper::{Method, Request, Response};
 use oleaph_client::Error;
-use oleaph_client::{Answered, Faced, Hit, Quality, Search};
+use oleaph_client::{Answered, Ending, Faced, Hit, Quality, Search};
 use oleaph_coding::Taking;
 use oleaph_crypto::{Principal, Trust, Word};
 use oleaph_doors::Load;
@@ -468,6 +484,18 @@ pub trait Apps: Send + Sync + 'static {
     /// otherwise.
     fn heard(&self, _space: SpaceId, _word: &Word) -> impl Future<Output = bool> + Send {
         std::future::ready(false)
+    }
+
+    /// Has `space` take `word` no more, as `ending` says, though it did not end
+    /// yet: whether the space does not take it from then on. A server that takes
+    /// none has nothing to do.
+    fn ends(
+        &self,
+        _space: SpaceId,
+        _word: &Word,
+        _ending: &Ending,
+    ) -> impl Future<Output = bool> + Send {
+        std::future::ready(true)
     }
 
     /// Where it serves each app at an origin of its own, if it does: then
@@ -699,6 +727,11 @@ async fn answered<A: Apps>(
     let hosted = apps
         .hosting()
         .and_then(|hosting| hosting.hosted(&parts.uri, &parts.headers));
+    let origin = hosted.as_ref().map(|(space, _)| space.as_str());
+    if let Some(left) = leaving::left(&parts.method, &parts.uri, origin) {
+        let answer = leaving::answer(apps, &left, (&parts, arriving)).await;
+        return Ok(answer.into_response());
+    }
     let fetch = match &hosted {
         Some((space, _)) => Fetch::hosted(space, &parts.method, &parts.uri, &parts.headers),
         None => Fetch::of(&parts.method, &parts.uri, &parts.headers),

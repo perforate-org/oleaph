@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::{Request, StatusCode};
-use oleaph_client::{Answered, Chunk, ChunkName, Error, Faced, Hit, Quality, Search};
+use oleaph_client::{Answered, Chunk, ChunkName, Ending, Error, Faced, Hit, Quality, Search};
 use oleaph_crypto::Principal;
 use oleaph_doors::senders::{Act, Senders};
 use oleaph_edge::Arriving;
@@ -228,6 +228,11 @@ impl Apps for Echo {
     async fn heard(&self, space: SpaceId, word: &oleaph_crypto::Word) -> bool {
         tokio::task::yield_now().await;
         self.words.lock().unwrap().contains(&(space, word.digest()))
+    }
+
+    async fn ends(&self, space: SpaceId, word: &oleaph_crypto::Word, _: &Ending) -> bool {
+        tokio::task::yield_now().await;
+        space == GAMES && self.words.lock().unwrap().remove(&(space, word.digest()))
     }
 
     fn objects(&self, _space: SpaceId) -> Kept {

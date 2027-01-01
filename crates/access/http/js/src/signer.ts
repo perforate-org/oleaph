@@ -2,7 +2,7 @@
 
 import { type Bytes, base64url, concat, prefixed, u32, u64, utf8 } from "./bytes.ts";
 import { SessionKey } from "./key.ts";
-import { principalOf, tagged } from "./public.ts";
+import { principalBytes, principalOf, tagged } from "./public.ts";
 import { SignedSocket } from "./socket.ts";
 
 /** What the session key signs first. */
@@ -100,11 +100,16 @@ function latin1(value: string): Bytes {
   return Uint8Array.from(value, (character) => character.charCodeAt(0));
 }
 
-/** What the session key signs of a request that expires at `expiry`. */
-async function messageOf({ method, line, headers, body }: Asked, expiry: bigint): Promise<Bytes> {
+/** What the session key signs of a request of `principal` that expires at `expiry`. */
+async function messageOf(
+  principal: string,
+  { method, line, headers, body }: Asked,
+  expiry: bigint,
+): Promise<Bytes> {
   const named = headers.flatMap(([name, value]) => [prefixed(utf8(name)), prefixed(latin1(value))]);
   return concat(
     DOMAIN,
+    prefixed(principalBytes(principal)),
     ...[method, ...line].map((part) => prefixed(utf8(part))),
     new Uint8Array(await crypto.subtle.digest("SHA-256", body)),
     u64(expiry),
@@ -162,7 +167,7 @@ export class Signer {
       throw new DOMException("the session ended: sign in again", "InvalidStateError");
     }
     const expiry = BigInt(Date.now() + ON_ITS_WAY);
-    const signature = await session.sign(await messageOf(asked, expiry));
+    const signature = await session.sign(await messageOf(this.principal, asked, expiry));
     return [expiry, tagged(session.public.algorithm, signature)];
   }
 
