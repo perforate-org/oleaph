@@ -10,21 +10,18 @@
 //! So would work for later, such as the writing of a state to disk, which goes
 //! on for long: a thread that does such work says so with [`give_way`], and
 //! has other threads to split it among.
-//!
-//! [`Patience`] is for the other threads, which may have to wait for such work.
 
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-pub use self::patience::Patience;
 pub use self::pools::give_way;
 pub use self::turns::Turns;
 
 use self::pools::{EYES, Pool, helpers};
 
-mod patience;
 mod pools;
 mod turns;
 
@@ -73,6 +70,18 @@ pub fn both<A, B: Send>(one: impl FnOnce() -> A, mut other: impl FnMut() -> B + 
         one()
     });
     (one, came.unwrap_or_else(other))
+}
+
+/// Runs `job` in another thread, or at once where there is none.
+///
+/// Nobody is told if it panics but by what it drops then.
+pub fn start(job: impl FnOnce() + Send + 'static) {
+    // A thread of these that panicked would end the process.
+    let job = move || catch_unwind(AssertUnwindSafe(job)).unwrap_or_default();
+    match helpers().as_ref() {
+        Some(pool) => pool.spawn(job),
+        None => job(),
+    }
 }
 
 /// Checks each of `signatures`, or whatever else a message brings that is to
@@ -136,11 +145,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use std::num::NonZeroUsize;
     use std::sync::Barrier;
-    use std::sync::mpsc::{Receiver, channel};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
     use std::thread;
     use std::time::Duration;
 
-    use super::{both, check, cores, most, shares, split};
+    use super::{both, check, cores, most, shares, split, start};
 
     fn hands(hands: usize) -> NonZeroUsize {
         NonZeroUsize::new(hands).unwrap()
@@ -163,6 +172,30 @@ mod tests {
             assert_eq!(own, asks);
             assert_ne!(other, asks);
         });
+    }
+
+    #[test]
+    fn a_job_runs_while_whoever_started_it_goes_on() {
+        let ((go, goes), (tell, told)) = (channel(), channel());
+        start(move || {
+            if comes(&goes) {
+                tell.send(thread::current().id()).unwrap();
+            }
+        });
+        go.send(()).unwrap();
+        let other = told.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_ne!(other, thread::current().id());
+    }
+
+    #[test]
+    fn a_job_that_panics_does_so_alone() {
+        let (held, let_go) = channel::<()>();
+        start(move || {
+            let _held = held;
+            panic!("as it is to");
+        });
+        let gone = let_go.recv_timeout(Duration::from_secs(10));
+        assert_eq!(gone, Err(RecvTimeoutError::Disconnected));
     }
 
     #[test]

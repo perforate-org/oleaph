@@ -11,11 +11,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oleaph_hands::Turns;
 use oleaph_storage::{Call, End, Left, Tried};
 
+use super::running::{Board, Running};
 use crate::order::IngressId;
 use crate::replica::rules::calls::HEIGHT_FUEL;
 
@@ -30,7 +32,7 @@ const FEW_LATER: usize = 4;
 
 /// Who waits for calls to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::replica::ledger) enum Hurry {
+pub(super) enum Hurry {
     /// The height they are of.
     Now,
     /// Nobody yet: they run in threads beside the one that applies the height
@@ -55,78 +57,92 @@ impl Hurry {
     }
 }
 
-/// Calls that ran before their turn, by the ingress each came in.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Calls that run before their turn, by the ingress each came in.
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Tries {
+    /// Those that ran.
     tried: BTreeMap<IngressId, Tried>,
-    /// What they wrote.
+    /// What those wrote.
     left: Left,
+    /// Those that may still run.
+    running: Option<Arc<Running>>,
 }
 
+/// Always alike: which calls ran is not of the state.
+impl PartialEq for Tries {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Tries {}
+
 impl Tries {
-    /// Takes out the one that ingress `id` carries.
-    pub(in crate::replica::ledger) fn take(&mut self, id: IngressId) -> Option<Tried> {
-        self.tried.remove(&id)
-    }
-
-    /// Whether the one that ingress `id` carries ran.
-    pub(in crate::replica::ledger) fn holds(&self, id: IngressId) -> bool {
-        self.tried.contains_key(&id)
-    }
-
-    /// What they wrote.
-    pub(in crate::replica::ledger) fn left(&self) -> Left {
-        self.left.clone()
-    }
-
-    /// None yet, after those of `earlier`, as they left the keys.
-    pub(in crate::replica::ledger) fn after(earlier: &Self) -> Self {
-        Self::default().leaving(earlier.left())
-    }
-
-    /// The same, which wrote what is `left`.
-    pub(in crate::replica::ledger) fn leaving(self, left: Left) -> Self {
-        Self { left, ..self }
-    }
-
-    /// These and `others`, which ran after them.
-    pub(in crate::replica::ledger) fn join(mut self, others: Self) -> Self {
-        self.tried.extend(others.tried);
-        self.left = self.left.then(others.left);
-        self
-    }
-
-    /// Runs `calls`, those of a height, in up to `hands` threads, each by its
-    /// place with `run`, if they are enough to wake any for: `None` is one
-    /// that is to run in its turn alone. One that declares keys that a call
-    /// before it does too waits for that, as it is likely to read what that
-    /// writes.
-    pub(in crate::replica::ledger) fn of(
-        calls: &[(IngressId, &Call)],
-        (most, hurry): (NonZeroUsize, Hurry),
-        run: impl Fn(usize) -> Option<Tried> + Sync,
-    ) -> Self {
-        let turns = turns(calls.iter().map(|(_, call)| *call));
-        let Some(hands) = hurry.hands(most, turns.beside()) else {
-            return Self::default();
-        };
-        let burned = AtomicU64::new(0);
-        let tried = turns.run(hands, |place| {
-            // As far as the calls of a height may burn.
-            if burned.load(Ordering::Relaxed) >= HEIGHT_FUEL {
-                return None;
-            }
-            let tried = run(place)?;
-            let _before = burned.fetch_add(tried.burned(), Ordering::Relaxed);
-            Some(tried)
-        });
-        let tried = calls.iter().zip(tried);
-        let tried = tried.filter_map(|((id, _), tried)| Some((*id, tried?)));
+    /// Those that `ran`, which `left` this.
+    pub(super) fn ran(ran: Board, left: Left) -> Self {
         Self {
-            tried: tried.collect(),
-            left: Left::default(),
+            tried: ran.into_tried(),
+            left,
+            running: None,
         }
     }
+
+    /// Those that `run` runs in other threads, after `earlier` ones, on what
+    /// these leave, which it is given: it tells the board beside that of each,
+    /// and gives what its own leave.
+    pub(super) fn running(
+        earlier: &Self,
+        run: impl FnOnce(Left, &Board) -> Left + Send + 'static,
+    ) -> Self {
+        let before = (earlier.running.as_deref(), earlier.left.clone());
+        Self {
+            running: Some(Arc::new(Running::start(before, run))),
+            ..Self::default()
+        }
+    }
+
+    /// Whether they are those that run in other threads: then none of their
+    /// height is to run but by them, or in its turn.
+    pub(in crate::replica::ledger) const fn are_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Takes out the one that ingress `id` carries, once it ran if it is to.
+    pub(in crate::replica::ledger) fn take(&mut self, id: IngressId) -> Option<Tried> {
+        match &self.running {
+            Some(running) => running.take(id),
+            None => self.tried.remove(&id),
+        }
+    }
+}
+
+/// Runs `calls`, those of a height, in up to `most` threads, each by its place
+/// with `run`, if they are enough to wake any for, and tells `board` of each:
+/// `None` is one that is to run in its turn alone. One that declares keys that
+/// a call before it does too waits for that, as it is likely to read what that
+/// writes.
+pub(super) fn run_calls(
+    calls: &[(IngressId, &Call)],
+    (most, hurry): (NonZeroUsize, Hurry),
+    board: &Board,
+    run: impl Fn(usize) -> Option<Tried> + Sync,
+) {
+    let turns = turns(calls.iter().map(|(_, call)| *call));
+    let Some(hands) = hurry.hands(most, turns.beside()) else {
+        return;
+    };
+    board.awaits(calls.iter().map(|(id, _)| *id));
+    let burned = AtomicU64::new(0);
+    let _ran = turns.run(hands, |place| {
+        let (id, _) = calls.get(place)?;
+        // As far as the calls of a height may burn.
+        let goes_on = burned.load(Ordering::Relaxed) < HEIGHT_FUEL && board.goes_on();
+        let tried = goes_on.then(|| run(place)).flatten();
+        let fuel = tried.as_ref().map(Tried::burned);
+        board.learn(*id, tried);
+        let _before = burned.fetch_add(fuel?, Ordering::Relaxed);
+        Some(())
+    });
 }
 
 /// Which of `calls` wait for which: those that declare keys of the same
