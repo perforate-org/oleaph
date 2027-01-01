@@ -172,9 +172,9 @@ held are gone. `status` shows `Lost` for each replica this is about, and a repli
 can still help refuses.
 
 In a space that syncs its disks every so often ([`interval`](#durability)), a power loss of a
-majority can do the same, as it takes what no disk held yet. It can also take back the removal of a
-node: keep a node that you removed running for one interval more, as every node that a shard still
-counts has to answer before it goes on.
+majority can do the same, as it takes what no disk held yet. It never takes back the split of a
+shard or the removal of a node: a majority of the disks hold those before they count, so a node that
+you removed may stop as soon as the console says that it left.
 
 ## Where replicas are
 
@@ -291,4 +291,5 @@ console's `collect` does so at once.
 
 To write programs, use the clients for [TypeScript](../crates/access/napi/README.md) and
 [Python](../crates/access/python/README.md), with [examples](../examples/README.md) for both, or
-[Redis](redis.md) and [PostgreSQL](postgresql.md) clients.
+[Redis](redis.md) and [PostgreSQL](postgresql.md) clients. Programs that can use HTTP alone, as on
+Cloudflare Workers, [ask over HTTPS](https.md#programs).

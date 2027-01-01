@@ -61,6 +61,12 @@ impl Live {
         }
     }
 
+    /// None yet, of the cluster that the space of `graph` is in.
+    #[must_use]
+    pub fn beside(graph: &Graph) -> Self {
+        Self::new(graph.space())
+    }
+
     /// Asks what the keys of the frame `keys` hold in `space`, too.
     ///
     /// # Errors

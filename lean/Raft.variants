@@ -48,6 +48,8 @@ Raft/Protocol|vouches by an entry from before it heard of the incarnation|s{\(si
 Raft/Protocol|vouches with fewer than some of every quorum|s{\(blocks : \(members \(s\.rep v\)\.log\)\.blocked B\)}{(blocks : True)}
 Raft/Protocol|sends a snapshot of more than is committed|s{\(known : n ≤ \(s\.rep v\)\.commit\)}{(known : True)}
 Raft/Protocol|forgets where its log ended when a snapshot takes its place|s{    ended := r\.ended\.max \(ending r\.log\), verified}{    ended := r.ended, verified}
+Raft/Protocol|forgets where its log ended when its state takes its place|s{ended := r\.ended\.max \(ending r\.disk\)}{ended := r.ended}
+Raft/Protocol|its state ends among the writes that a leader takes back|s{(\| land \(v : V\) \(n : Nat\) )\(sealed : [^\n]*\) :}{$1(sealed : True) :}
 Raft/Protocol|forgets where the log it dropped ended|s{    ended := r\.ended\.max \(ending r\.log\) \}}{    ended := r.ended \}}
 Raft/Protocol|takes the next incarnation when its disk loses entries|s{(damage \(v : V\)[^\n]*?)inc \+ 2 ≤ j}{$1inc + 1 ≤ j}
 Raft/Protocol|takes the next incarnation when its disk loses everything|s{(wipe \(v : V\)[^\n]*?)inc \+ 2 ≤ j}{$1inc + 1 ≤ j}

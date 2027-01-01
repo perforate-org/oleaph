@@ -351,19 +351,23 @@ fn registry(terms: &Terms) -> Result<(ShardId, &Vouchers), Unlisted> {
     Ok((registry, vouchers.ok_or(Unlisted::Unknown(registry))?))
 }
 
-/// Has `terms` believe the committee that `succession` hands the registry
-/// they follow to, and returns the epoch that decides there.
+/// Has `terms` believe the committee that `succession` hands a shard to whose
+/// word on that they take ([`Terms::heeded`]), and returns the epoch that
+/// decides there.
 ///
 /// # Errors
 ///
-/// When they follow no registry, or the committee they believe of it did not
-/// end its epoch so.
+/// When no committee they believe of such a shard ended its epoch so.
 pub(crate) fn succeed(terms: &mut Terms, succession: &Succession) -> Result<Epoch, Unlisted> {
-    let (_, vouchers) = registry(terms)?;
-    let next = succession.follow(vouchers);
-    let next = next.map_err(Unlisted::Uncertified)?;
+    let mut refused = Unlisted::Unheeded;
+    let next = terms.heeded().find_map(|(shard, vouchers)| {
+        let next = succession.follow(vouchers);
+        let next = next.map_err(|why| refused = Unlisted::Uncertified(why));
+        Some((shard, next.ok()?))
+    });
+    let (shard, next) = next.ok_or(refused)?;
     let epoch = next.epoch();
-    terms.succeed(next);
+    terms.succeed(shard, next);
     Ok(epoch)
 }
 
@@ -374,6 +378,9 @@ pub enum Unlisted {
     /// The shard's terms follow no registry, or it reads none.
     #[error("the shard follows no registry")]
     Unfollowed,
+    /// The shard believes no other's word on who decides there next.
+    #[error("the shard believes no other")]
+    Unheeded,
     /// The terms name no committee for the registry they follow.
     #[error("the shard believes no committee of {0}")]
     Unknown(ShardId),
@@ -457,7 +464,7 @@ mod tests {
 
     use super::{Directory, Listed, Listing, Unlisted};
     use crate::checkpoint::Succession;
-    use crate::committee::Domain;
+    use crate::committee::{Domain, Vouchers};
     use crate::fixture::Tick;
     use crate::fixture::{
         DOMAIN, certificate, change_to, closed_in, closed_to, ingress, order, vouchers,
@@ -1054,14 +1061,51 @@ mod tests {
         );
 
         let heeds = |terms: Terms| heed(&mut follower(terms), whole.clone());
-        assert_eq!(
-            heeds(believing()),
-            Settled::Unlisted(Unlisted::Unfollowed),
-            "it follows none"
-        );
         let blind = Terms::first().with(Setting::Follow(ShardId::new(1)));
-        let unknown = Unlisted::Unknown(ShardId::new(1));
-        assert_eq!(heeds(blind), Settled::Unlisted(unknown), "nor believes it");
+        assert_eq!(heeds(blind), Settled::Unlisted(Unlisted::Unheeded));
+    }
+
+    /// What a committee is to be believed on, the registry lists, if there is
+    /// one. Without any, the committee before says it.
+    //= docs/bft.md#change-the-committee
+    //# Shards that [believe this one](commands.md#committees) learn of the change by
+    //# themselves.
+    #[test]
+    fn a_shard_without_a_registry_believes_whom_its_peers_committees_handed_them_to() {
+        let next = [1, 2, 3, 5];
+        let mut bytes = Vec::new();
+        closed_to(1, &next).encode(&mut bytes).unwrap();
+        let start = |terms: Terms| {
+            let mut ledger = follower(terms);
+            let block = Tick::untimed(vec![Order::Succeed(bytes.clone()).encode()]);
+            let settled = ledger.apply(&block, &vouchers()).remove(0);
+            (settled, ledger)
+        };
+        let elsewhere = Vouchers::new(
+            Term::FIRST,
+            vouchers().committee().clone(),
+            Domain::new([9; 32]),
+        );
+        let peer = |shard, vouchers| Setting::Peer(ShardId::new(shard), SpaceId::DEFAULT, vouchers);
+        let terms = Terms::first()
+            .with(peer(1, elsewhere.clone()))
+            .with(peer(2, vouchers()));
+
+        let (settled, ledger) = start(terms.clone());
+        assert_eq!(settled, Settled::Succeeded(Term::new(1)));
+        let change = change_to(1, &next).change().clone();
+        let believed: Vec<_> = ledger.terms().peers().collect();
+        let after = vouchers().after(&change);
+        let whom = [(ShardId::new(1), &elsewhere), (ShardId::new(2), &after)];
+        assert_eq!(believed, whom, "the one that said so alone");
+
+        let (refused, follows) = start(terms.with(Setting::Follow(ShardId::new(1))));
+        assert!(matches!(
+            refused,
+            Settled::Unlisted(Unlisted::Uncertified(_))
+        ));
+        let held = follows.terms().believes(ShardId::new(2));
+        assert_eq!(held, Some(&vouchers()), "the registry is to list it");
     }
 
     #[test]

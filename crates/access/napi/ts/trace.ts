@@ -19,7 +19,6 @@ import {
 import type { TypedMap } from "@oleaph/data";
 import { asks } from "@oleaph/data/wire";
 
-import * as native from "../native/binding.cjs";
 import type { Calls } from "./calls.ts";
 import { OleaphError } from "./error.ts";
 import type { Answer } from "./frame.ts";
@@ -34,7 +33,7 @@ const SECONDS = [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10];
 export type Call = {
   /** The method that it calls. */
   readonly operation: string;
-  /** The map that it is about, where it is about one. */
+  /** @internal The map that it is about, where it is about one. */
   readonly map?: Pick<TypedMap<unknown, unknown>, "label">;
   /** How many writes it applies together, where it may apply several. */
   readonly writes?: number;
@@ -96,8 +95,9 @@ export class Traced {
     return this.#tracer.startActiveSpan(`${operation} ${about ?? this.#space}`, options, async (span) => {
       if (span.isRecording()) {
         const query = frame && asks.query(frame);
-        if (query !== undefined) {
-          span.setAttribute("db.query.text", native.shape(operation, query));
+        const shape = query && this.calls.shape(operation, query);
+        if (shape !== undefined) {
+          span.setAttribute("db.query.text", shape);
         }
         if (writes !== 1) {
           span.setAttribute("db.operation.batch.size", writes);

@@ -21,16 +21,20 @@ import { Node } from "./node.ts";
 
 let node: Node;
 let cluster: Cluster;
+/** The same over HTTP, whose space is one of its own. */
+let remote: Cluster;
 let db: Space;
 
 before(async () => {
   node = await Node.start();
   cluster = await connect(node.url, { keyDir: node.client, charters: [node.charter] });
   db = await cluster.space();
+  remote = await node.web();
 });
 
 after(async () => {
   cluster?.close();
+  remote?.close();
   await node?.[Symbol.asyncDispose]();
 });
 
@@ -137,9 +141,9 @@ test("a column of json keeps documents", async () => {
   assert.deepEqual(same.rows, [{ id: 0 }, { id: 1 }]);
 });
 
-for (const kind of ["default", "ledger"]) {
+for (const kind of ["default", "ledger", "web"]) {
   test(`${kind}: a query sees nodes, edges and paths by their names`, async () => {
-    const here = await cluster.space(kind);
+    const here = await (kind === "web" ? remote : cluster).space(kind);
     const graph = here.graph;
     const [alice, bob] = await two(graph);
     const result = await here.gql(
@@ -158,9 +162,9 @@ for (const kind of ["default", "ledger"]) {
   });
 }
 
-for (const kind of ["default", "ledger"]) {
+for (const kind of ["default", "ledger", "web"]) {
   test(`${kind}: a query changes the graph, all of it or not at all`, async () => {
-    const here = await cluster.space(kind);
+    const here = await (kind === "web" ? remote : cluster).space(kind);
     const text = "INSERT (r:Robot {name: $name})-[:MADE]->(:Robot {name: 'R2'}) RETURN r";
     const made = await here.gql(text, { name: "R1" });
     const [row] = made.as({ r: t.node });

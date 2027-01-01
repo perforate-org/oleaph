@@ -16,9 +16,9 @@ use oleaph_wal::disk;
 use openraft_rt::{AsyncRuntime, Instant as _, Watch, WatchReceiver as _, WatchSender as _};
 use parking_lot::Mutex;
 
-use self::ward::Ward;
 use super::machine::{Ground, Held, Herald, Heralds, Nursery};
 use super::post::Directory;
+use super::ward::{Notice, Ward};
 use super::{Loaded, Reach, Replica};
 use crate::config::{Config, Drive, Settings};
 use crate::error::{Error, Result};
@@ -33,12 +33,9 @@ use crate::types::{NodeId, Peer, Recall};
 mod on_threads;
 #[cfg(test)]
 mod tests;
-mod ward;
-
-pub use self::ward::Notice;
 
 /// A moment of `C`'s runtime.
-type Moment<C> = <<C as Config>::Runtime as AsyncRuntime>::Instant;
+pub type Moment<C> = <<C as Config>::Runtime as AsyncRuntime>::Instant;
 
 /// The replicas a store holds, by shard.
 type Replicas<C> = Mutex<BTreeMap<ShardId, Arc<Replica<C>>>>;

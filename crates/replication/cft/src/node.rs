@@ -62,6 +62,7 @@ pub use self::answer::{Ticket, Waiting};
 use self::compaction::Backlog;
 pub use self::compaction::Compaction;
 use self::disk::{Disk, Paces, Restart, Told};
+use self::fence::Fence;
 use self::imager::{Busy, Handed, Imager};
 use self::likeness::Comparing;
 pub use self::likeness::{Footprint, Likeness};
@@ -75,6 +76,7 @@ pub use self::trail::{Trail, Trailed};
 mod answer;
 mod compaction;
 mod disk;
+mod fence;
 mod imager;
 mod likeness;
 mod machine;
@@ -169,6 +171,7 @@ pub enum Syncs {
     EachWrite,
     /// At most this long after a write: it counts its log in memory, and
     /// an entry a quorum holds may be on no disk yet ([`Keeping::Loose`](crate::Keeping::Loose)).
+    /// A change of members or a [firm](Handle::firm) command it syncs at once.
     Every(Duration),
 }
 
@@ -206,6 +209,17 @@ impl<O> Handle<O> {
         let (answer, ticket) = answer::channel(self.0.lookout());
         self.0
             .propose(Request::Command(command.into()), Awaits::Fence(answer));
+        ticket
+    }
+
+    /// Proposes `command`, which others than the shard act on once it
+    /// applied, as [`Handle::fence`] does: a power loss does not take it
+    /// back, even while the replicas sync their journals only every so often
+    /// ([`Syncs::Every`]).
+    pub fn firm(&self, command: impl Into<Arc<[u8]>>) -> Ticket<Outcome<O>> {
+        let (answer, ticket) = answer::channel(self.0.lookout());
+        self.0
+            .propose(Request::Firm(command.into()), Awaits::Fence(answer));
         ticket
     }
 
@@ -1886,7 +1900,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 machine.enter(term);
             }
             let output = match entry.payload() {
-                Payload::Command(command) => {
+                Payload::Command(command) | Payload::Firm(command) => {
                     backlog.applied(command);
                     Some(machine.apply(index, command).map_err(Stopped::Machine)?)
                 }
@@ -1898,7 +1912,11 @@ impl<L: Link, M: Machine> Driver<L, M> {
                     machine.withhold(index, *id);
                     None
                 }
-                Payload::Blank | Payload::Change(_) => None,
+                Payload::Change(members) => {
+                    machine.change(index, members);
+                    None
+                }
+                Payload::Blank => None,
             };
             self.applied = index;
             self.decide(index, term, output);
@@ -1947,27 +1965,6 @@ fn lose<O>(proposals: &mut BTreeMap<Index, (Term, Reply<O>)>, write: &Write) {
     for at in lost {
         if let Some((_, answer)) = proposals.remove(&at) {
             answer.send(Outcome::Lost);
-        }
-    }
-}
-
-/// The last fence a leader proposed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Fence {
-    #[default]
-    None,
-    /// In this term, at this index.
-    At(Term, Index),
-}
-
-impl Fence {
-    /// Whether it sits after `checked` in `term`. One proposed in an
-    /// earlier term is before the term's first entry, or gone from the
-    /// log.
-    fn after(self, term: Term, checked: Index) -> bool {
-        match self {
-            Self::At(fenced, at) if fenced == term => at > checked,
-            Self::At(..) | Self::None => false,
         }
     }
 }
