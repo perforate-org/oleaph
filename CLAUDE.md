@@ -25,7 +25,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo doc --workspace --no-deps          # RUSTDOCFLAGS=-D warnings
-deslop-please                            # needs rust-analyzer + rust-src
+deslop-please --allow .deslop-please.allow   # needs rust-analyzer + rust-src
 qlty check --all && qlty smells --all
 cargo kani --workspace                   # formal proofs (#[cfg(kani)] modules)
 cargo mutants --workspace                # mutation testing
@@ -45,13 +45,16 @@ docs/check.sh                            # what backs the promises of docs/ (doc
   minutes the first time on a machine and less after, as it tests only the
   mutants that are new or were left: run it from the first commit on, not once
   at the end. CI still decides. It needs
-  `cargo install --locked cargo-mutants cargo-nextest deslop-please@0.3.0
+  `cargo install --locked cargo-mutants cargo-nextest deslop-please@0.4.0
   cargo-machete@0.9.1` (a later `cargo-machete` does not build with the pinned
   toolchain), and `ael` as below.
 - Errors flagged by `deslop-please` must be fixed from first principles, not by
   mechanical moves that hide them. `module-cycle` and `tangle`: which module
   belongs at which layer? `field-leak` and `shallow-module`: why do these fields
   or functions exist, and can they hide behind a narrow interface?
+  `repeated-logic`: what does it mean, and which module should know that?
+  `.deslop-please.allow` lists what 0.4.0 found in older code: whoever works
+  there mends it and takes its line out. No line is ever added.
 - Lints are not silenced with `allow`. Where an exception is justified, use
   `#[expect(lint, reason = "...")]`.
 - Property tests (proptest) for codecs and for the database against a model;

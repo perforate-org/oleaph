@@ -1,0 +1,161 @@
+# What `deslop-please` 0.4.0 found in the code when it came to look for repeated
+# logic and work (January 2027). Take an entry out once its code is mended, and
+# add none: new findings are mended, not listed.
+field-leak oleaph_gql::run::lookup::walk::walks::Search::found
+repeated-work oleaph_bft::dag::sync::Reach::told -> oleaph_bft::dag::core::Core::holds
+repeated-work oleaph_bft::replica::rules::apps::Apps::installed_in -> oleaph_storage::command::kept::area::Installed::rollouts
+repeated-work oleaph_bft::replica::rules::apps::versions::publishing::chronicle::housed::following -> oleaph_storage::command::kept::area::Installed::history
+repeated-work oleaph_bft::replica::rules::roster::Roster::following -> oleaph_storage::command::kept::area::Installed::publishers
+repeated-work oleaph_gql::parsed::defining::conditions::under -> oleaph_gql::catalog::table::domain::Domains::chain
+repeated-work oleaph_gql::plan::access::Clues::access -> oleaph_gql::plan::access::Clues::facts
+repeated-work oleaph_gql::plan::access::Clues::lookup -> oleaph_gql::plan::access::Clues::facts
+repeated-work oleaph_gql::plan::beside::Free::conditions -> oleaph_gql::plan::beside::read
+repeated-work oleaph_gql::spread::viewed::rules::Judge::holds -> oleaph_gql::catalog::permit::rule::Rules::laid
+repeated-work oleaph_id::way::add -> oleaph_id::number::Account::bytes
+repeated-work oleaph_node::chores::balance::homes::next -> oleaph_node::chores::balance::homes::seats
+repeated-work oleaph_node::chores::committees::errand::Bringing::placing -> oleaph_node::chores::committees::errand::burdens
+repeated-work oleaph_objects::view::multipart::Uploads::unlist -> oleaph_objects::catalog::upload_key
+repeated-work oleaph_procedure::kept::data::changes::Changes::rewrite -> oleaph_data::map::path::Located::of
+repeated-work oleaph_storage::command::call::Call::home -> oleaph_storage::command::call::Call::area
+repeated-work oleaph_storage::command::kept::area::mails::Posting::span -> oleaph_storage::command::kept::area::mails::addressed
+repeated-work oleaph_storage::command::kept::rewriting::Rewritings::begin -> oleaph_storage::command::app::AppName::keys
+repeated-work oleaph_storage::state::transit::Transit::split_off -> oleaph_storage::span::Spans::without
+repeated-work oleaph_wasm::host::words::give -> oleaph_wasm::host::serve::Area::of
+repeated-work oleaph_wasm::host::words::withdraw -> oleaph_wasm::host::serve::Area::of
+repeated-logic !(a.is_settled() || a.is_proving(b))
+repeated-logic !self.settled() || self.members.is_joint()
+repeated-logic (0..a.read::<u32>()?).map(|| Name::decode(a))
+repeated-logic Accepted::of(a.filter_map(|b| b.to_str().ok()))
+repeated-logic Entry::decode(&a).map_err(|| Refused::Corrupt)
+repeated-logic Head::of(a.head(), b.held(a.head())?.as_ref(), c)
+repeated-logic Load::of(a, b)?.ok_or(Unlistable::Unshared(b))?
+repeated-logic NonZeroU64::new(a.read()?).ok_or(DecodeError::Invalid)?
+repeated-logic Ok(WriteBatch::new().put(numbered(SHARED, a.get()), b.to_bytes()))
+repeated-logic Parameters::default().with("a", a).with("b", b)
+repeated-logic Principal::from_bytes(a.bytes()?).ok_or(DecodeError::Invalid)
+repeated-logic Reader::new(a.next().ok_or(DecodeError::Truncated)?)
+repeated-logic Self::ALL.into_iter().find(|a| a.name() == b)
+repeated-logic Self::operator(a, b)?.ok_or(Refusal::Stranger(b))?
+repeated-logic Some(read("--at", &a("--at")?, |b| b.parse().ok())?)
+repeated-logic String::from_utf8(a.bytes()?.to_vec()).map_err(|| DecodeError::Invalid)
+repeated-logic String::from_utf8(a.to_vec()).map_err(|| DecodeError::Invalid)
+repeated-logic TreeError::damaged(a)(DecodeError::Invalid)
+repeated-logic a = (a ^ (a >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9); a = (a ^ (a >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB); a ^ (a >> 31)
+repeated-logic a.and_then(|(b, c)| d.table(b)?.column(c))
+repeated-logic a.and_then(|a| Self::from_bytes(&a).ok())
+repeated-logic a.extend([b.near, b.far, b.walk].into_iter().flatten()); a.extend(b.own())
+repeated-logic a.extend(b.asked.take().map(|c| (b.owner, c))); b.write(d.facts_mut())
+repeated-logic a.extend_from_slice(&b.get().to_le_bytes()); c.encode(a)
+repeated-logic a.filter(|b| !is_new(*b))
+repeated-logic a.filter(|b| b.assurance() == Assurance::Cft)
+repeated-logic a.find(|b| b.tag() == c).ok_or(DecodeError::Tag(c))
+repeated-logic a.get(&b).ok_or(Unasked::NoReplica(b))?
+repeated-logic a.get().checked_add(1).ok_or(MetaError::Exhausted)
+repeated-logic a.holds(Bound::Included(b.start()), b.end().bound())
+repeated-logic a.is_initialized() && a.shard_id() != ShardId::META
+repeated-logic a.is_some_and(|a| a.remove(b) == Left::Nothing)
+repeated-logic a.iter().any(|b| !b.unknown().is_empty())
+repeated-logic a.iter().map(|b| c.held(*b).value().into_owned())
+repeated-logic a.iter().zip(b).take_while(|(a, b)| a == b).count()
+repeated-logic a.map_err(|b| Error::from(b).into_io())
+repeated-logic a.map_err(|b| refused(&b.to_string()))
+repeated-logic a.map_err(|b| self.own.told(b))?
+repeated-logic a.over().is_some_and(|b| b <= c)
+repeated-logic a.parse().ok().filter(|b| *b != Source::Node)
+repeated-logic a.push((b.node.place(), b.hash)); a.push((c.node.place(), c.hash))
+repeated-logic a.push(b); put_bytes(a, c)
+repeated-logic a.read(|b| Registry::recorded_shards(b.kv())).await
+repeated-logic a.read_local(|b| Registry::read(b.kv()))
+repeated-logic a.shard_id() != ShardId::META && a.is_initialized()
+repeated-logic a.split_off(b.min(a.len()))
+repeated-logic a.take(&b, &mut c)? == Taken::Taken || d.take(&b, &mut c)? == Taken::Taken
+repeated-logic a.try_for_each(|b| put_bytes(c, b.as_bytes()))
+repeated-logic a.write(true).create_new(true)
+repeated-logic a.write_all(&b.get().to_le_bytes())?; a.write_all(&c.to_le_bytes())
+repeated-logic a.write_all(&self.version.get().to_le_bytes())?; self.lookback.encode(a)?; self.clock.encode(a)?
+repeated-logic first_of(a).filter(|b| (1..=MOST).contains(b))?
+repeated-logic for b in a { b.encode(c) }
+repeated-logic if !a.is_by_row() || (matches!(a, Step::Alike { .. })) { return None }
+repeated-logic if a == self.meta { return Err(Refusal::Registry) }; let b = self.standing(c, a)?.ok_or(Refusal::Unknown(a))?
+repeated-logic if a.last_key_value().is_some_and(|(b, _)| *b >= c) { return Err(DecodeError::Invalid) }; let d = a.insert(c, e(f)?)
+repeated-logic if a.len() > MOST_READ { return Err(Refusal::Crowded) }
+repeated-logic if a.order() == Order::Descending { b.reverse() }
+repeated-logic if a.overnoted() == Overnoted::Over { return Err(Refused::MetadataTooLarge) }
+repeated-logic if let Some(a) = &mut self.trail { a.leap(b.height(), self.reached.time()) }; c.leapt = Some(b.height())
+repeated-logic if let Some(a) = b.waits { self.pause(&mut c, a).await? }
+repeated-logic if matches!(self.health, Health::Poisoned) { return Err(Error::Poisoned) }
+repeated-logic know(a, b.iter().copied().map(Owner::Edge)).await?; for c in &b { a.facts_mut().remove_edge(*c) }
+repeated-logic let (a, b) = c.into_parts(); a.release(&mut self.space)?; b.release(&mut self.space)?
+repeated-logic let Command::Call(a) = Command::decode(b.bytes()?)? else { return Err(DecodeError::Invalid) }
+repeated-logic let Some(a) = b.next() else { return Err(c) }; self.shards.pause(a).await
+repeated-logic let [_, _, _, _, a @ ..] = b.to_bits().to_be_bytes(); NodeId::new(b.vgp().get(), u32::from_be_bytes(a))
+repeated-logic let a = Index::new(b.read()?); let c = Term::new(b.read()?); Ok(Position::new(a, c))
+repeated-logic let a = NodeId::new(b.read()?); if c.last().is_some_and(|d| *d >= a) { return Err(DecodeError::Invalid) }
+repeated-logic let a = ShardId::new(b.read()?); if c.last_key_value().is_some_and(|(d, _)| *d >= a) { return Err(DecodeError::Invalid) }
+repeated-logic let a = b(c)?; if d.last().is_some_and(|e| *e >= a) { return Err(DecodeError::Invalid) }; let f = d.insert(a)
+repeated-logic let a = b.file_name().and_then(|c| c.to_str()?.parse().ok()); if a.is_some_and(|a| !d.contains(&ShardId::new(a))) { drop(fs::remove_dir_all(b)) }
+repeated-logic let a = b.get(&c).ok_or(Unendorsed::NoReplica(c))?; if a.vouchers().committee().key(a.node()).is_none() { return Err(Unendorsed::Stranger(c)) }
+repeated-logic let a = b.get(&c).ok_or(Unrecorded::NoReplica(c))?; if a.vouchers().committee().key(a.node()).is_none() { return Err(Unrecorded::Stranger(c)) }
+repeated-logic let a = b.inbox().replica(ShardId::META)?; if a.duty() != Duty::Mine { return None }
+repeated-logic let a = b.iter().rposition(|c| *c != 0); b.truncate(a.map_or(0, |a| a.saturating_add(1)))
+repeated-logic let a = b.last_key_value().is_none_or(|(c, _)| *c < d); if !a || e == 0 { return Err(DecodeError::Invalid) }; let f = b.insert(d, e)
+repeated-logic let a = b.map(|b| c.places(b, &d)); let a = a.transpose()?.into_iter().flatten(); e.extend(a.map(|f| (*g, f)))
+repeated-logic let a = b.next(c.as_ref()).ok_or(Unopened::Pending)?; self.client.pause(a.length()).await
+repeated-logic let a = b.read::<u32>()?; if usize::try_from(a).map_or(true, |a| a > MOST_LATEST) { return Err(DecodeError::Invalid) }
+repeated-logic let a = pin!(b.notified()); let c = pin!(self.shards.pause(d)); match select(a, c).await { Either::Left(((), _)) | Either::Right(((), _)) => {} }
+repeated-logic let a = read_node(b)?; if c.last_key_value().is_some_and(|(d, _)| *d >= a) { return Err(DecodeError::Invalid) }
+repeated-logic let a = self.told(a)?; let b = a.iter().filter_map(|c| self.placed.outside(d, c)); Ok(b.collect())
+repeated-logic let a = std::str::from_utf8(b.bytes()?).map_err(|| DecodeError::Invalid)?; a.parse().map_err(|| DecodeError::Invalid)
+repeated-logic let a = u32::try_from(a).map_err(io::Error::other)?; b.extend_from_slice(&a.to_le_bytes()); Ok(())
+repeated-logic let a = u32::try_from(a).map_err(|| Error::BatchTooLarge)?; b.extend_from_slice(&a.to_le_bytes()); Ok(())
+repeated-logic let a = u32::try_from(b).map_err(io::Error::other)?; c.write_all(&a.to_le_bytes())
+repeated-logic let a = u32::try_from(b.len()).map_err(io::Error::other)?; c.write_all(&a.to_le_bytes())?
+repeated-logic let a = u32::try_from(b.len()).map_err(|| Error::BatchTooLarge)?; c.extend_from_slice(&a.to_le_bytes())
+repeated-logic let a: [u8] = a.try_into().map_err(|| DecodeError::Invalid)?; Ok(SpaceId::new(u32::from_be_bytes(a)))
+repeated-logic let mut a = BTreeMap::new(); for _ in (0..b.read::<u32>()?) { let c = NodeId::new(b.read()?); if a.insert(c, Peer::decode(b)?).is_some() { return Err(DecodeError::Invalid) } }
+repeated-logic let mut a = BTreeSet::new(); for _ in (0..read_count(b)?) { let c = read_principal(b)?; if a.last().is_some_and(|d| *d >= c) { return Err(DecodeError::Invalid) }; let e = a.insert(c) }
+repeated-logic let mut a = BTreeSet::new(); for c in &mut b { mentions(c, &mut a) }
+repeated-logic let mut a = Reader::new(b); let c = a.read::<u8>()?; if c != FORMAT { return Err(DecodeError::Version(c)) }
+repeated-logic let mut a = Vec::new(); for (c, d) in b { a.extend(d.chunks(MOST_LATEST).map(|e| (c, e.to_vec()))) }; Ok(a)
+repeated-logic let mut a = Vec::new(); for c in fs::read_dir(b)? { for d in fs::read_dir(c?.path())? { a.push(d?.path()) } }; Ok(a)
+repeated-logic let mut a = Vec::with_capacity(b.len()); for d in c { match d.join() { Ok(e) => a.extend(e?), Err(f) => std::panic::resume_unwind(f) } }
+repeated-logic let mut a = [0; N]; for b in &mut a { let (c, d) = (e.next()??, e.next()??); *b = u8::try_from(c.checked_mul(16)?.checked_add(d)?).ok()? }
+repeated-logic let mut a = self.references.iter(); self.key(b).is_some() || a.any(|c| c.name() == b) || self.condition(b).is_some()
+repeated-logic match a { Ok(a) => Ok(Some(a)), Err(b) if b.kind() == io::ErrorKind::NotFound => Ok(None), Err(b) => Err(b) }
+repeated-logic match a { Refusal::ReadOnly => Self::ReadOnly, Refusal::Undeclared | Refusal::NotAnInteger | Refusal::Overflow => Self::Undeclared }
+repeated-logic match a.read::<u8>()? { 0 => None, 1 => Some(a.bytes()?.to_vec()), b => return Err(DecodeError::Tag(b)) }
+repeated-logic match self { Self::Nodes(a) => b.nodes_show(a, c), Self::Edges(a) => b.edge_shows(a, c) }
+repeated-logic matches!(**a, Order::Command(_) | Order::Batch(_))
+repeated-logic matches!(a, Call::Txn(..) | Call::Deliver(..))
+repeated-logic matches!(self, Self::Whole | Self::Founding)
+repeated-logic on(self.mailbox(), |a| { ask_each(a, &b, MOST_READ) }).await?
+repeated-logic put_count(a, b.len())?; b.iter().try_for_each(|c| c.encode(a))
+repeated-logic put_count(a, b.len())?; b.iter().try_for_each(|c| put_bytes(a, c))
+repeated-logic self.at.checked_add(1).ok_or(Error::OutOfBounds)
+repeated-logic self.base = Some(a.clone()); self.kept = self.core.held().cloned().collect(); self.loose.clear(); let b = |c: &Block| c.header().payload().apart(); let b: BTreeSet<Carried> = self.kept.iter().filter_map(b).collect(); self.parcels.retain(|d| b.contains(d))
+repeated-logic self.client.assurance(self.id) == Some(Assurance::Cft)
+repeated-logic self.given = a.filter(|(b, _)| c(*b)).count(); self.committed = d.filter(|e| c(e.slot())).count(); self.due = None
+repeated-logic self.is_unseeded() && !self.holds_state()
+repeated-logic self.iter().find(|a| a.id() == b)
+repeated-logic self.keys.versions(a, Depth::last(self.version))?
+repeated-logic self.locks.encode(a)?; self.procedures.encode(a)?; self.transit.encode(a)
+repeated-logic self.looking.lock().map_err(|| io::Error::other("a hold panicked"))?
+repeated-logic self.lose(); self.recorder.get_mut().lose(); drop(mem::take(&mut self.state))
+repeated-logic self.shards.assurance(a) != Some(Assurance::Cft)
+repeated-logic self.shards.assurance(a) == Some(Assurance::Cft)
+repeated-logic self.stage == Stage::Declared
+repeated-logic std::str::from_utf8(a.bytes()?).map_err(|| DecodeError::Invalid)
+repeated-logic str::from_utf8(a.bytes()?).map_err(|| DecodeError::Invalid)
+repeated-logic tag(&text(&a), "Code") == Some("NoSuchKey")
+repeated-logic u32::try_from(a).unwrap_or(u32::MAX)
+repeated-logic u32::try_from(a.len()).map_err(|| too_long(a.len()))?
+repeated-logic u64::try_from(a).unwrap_or(u64::MAX)
+repeated-logic usize::try_from(a).map_err(|| DecodeError::Invalid)
+repeated-logic usize::try_from(a).unwrap_or(usize::MAX)
+repeated-logic usize::try_from(a.read::<u32>()?).map_err(|| DecodeError::Invalid)
+repeated-logic utf8(a)?.parse().map_err(|| DecodeError::Invalid)
+repeated-logic |(a, b)| match b.payload() { Payload::Change(c) => Some((d.plus(a.checked_add(1)?)?, c)), Payload::Blank | Payload::Command(_) | Payload::Firm(_) | Payload::Fast(_) | Payload::Drop(_) => None }
+repeated-logic |(a, b)| { put_bytes(c, a)?; put_bytes(c, b) }
+repeated-logic |a| b(c.and(a))
+repeated-logic |a| b.next().ok_or(UsageError::Missing(a))
+repeated-logic |a| b.sees(Version::new(a))
