@@ -9,11 +9,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{Deadline, Window};
 
-use crate::remote::{LIST, put_count};
-
-/// The most windows one [`Call::Listed`](crate::remote::Call::Listed) names: as many proofs as a
-/// listing holds.
-pub(in crate::remote) const MAX_WINDOWS: usize = 16;
+use crate::remote::{LIST, MAX_WINDOWS, put_count};
 
 /// Appends [`Call::Listed`](crate::remote::Call::Listed) of `windows`, as of `since` or later.
 pub(in crate::remote) fn put_listed(
