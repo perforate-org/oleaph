@@ -303,7 +303,7 @@ impl Kept {
         Self { worked, ..self }
     }
 
-    /// The same, where [`Ran::touches`] tells what the call touched.
+    /// The same, where what the call comes to tells what it touched.
     #[must_use]
     pub fn tracing(self) -> Self {
         let tracing = Tracing::Told;
