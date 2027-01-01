@@ -4,18 +4,16 @@ from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
-    Generator,
-    Iterable,
     Sequence,
 )
 from datetime import timedelta
-from enum import Enum
-from inspect import isawaitable
-from os import PathLike, fspath
-from typing import Any, Final, Literal, NamedTuple, Unpack, cast, override
+from types import TracebackType
+from typing import Literal, Self, Unpack, override
 
 from . import _native
 from ._again import Outrun, retried
+from ._await import settled
+from ._delete import DELETE, Delete
 from ._frame import LONG, Reader, sized
 from ._trace import told
 from ._window import encode_window, entries, read_value
@@ -27,140 +25,19 @@ from .live import LiveSpace
 from .maps import Map, RangeOptions
 from .transaction import Attempt, Transaction
 
-
-class Delete(Enum):
-    """The type of :data:`DELETE`."""
-
-    DELETE = "DELETE"
-
-
-DELETE: Final = Delete.DELETE
-"""What the function given to :meth:`Space.update` returns to delete the key."""
-
 _FORGOTTEN = (
     "the function given to update returned nothing for a key that holds a value: "
     "return the value to keep, or DELETE to delete the key"
 )
 
 type _Changed[V] = V | Literal[Delete.DELETE] | None
-type _Path = str | PathLike[str]
-
-
-class GeneratedKey(NamedTuple):
-    """What :func:`generate_key` returns."""
-
-    key: str
-    """What the client goes by: a secret, for ``connect(url, key=...)``."""
-    public_key: str
-    """What a node lets it in by, as ``--client``."""
-
-
-def generate_key() -> GeneratedKey:
-    """A new key for a client."""
-    return GeneratedKey(*_native.new_key())
-
-
-def public_key(*, key: str | None = None, key_dir: _Path | None = None) -> str:
-    """The public key that a node lets a client in by, as ``--client``.
-
-    The client is the one that :func:`connect` joins as, given the same.
-    """
-    return _native.public_key(key, _path(key_dir))
-
-
-def principal_of(id: str) -> str:
-    """The principal of the user whom your program knows as ``id``.
-
-    It is for a program that signs its users in itself: ``GRANT`` and
-    :meth:`Space.for_user` go by principals::
-
-        owner = principal_of(session.user_id)  # "g6dxd-...-wqg", the same each time
-        await db.gql("INSERT (:Post {title: $title, owner: $owner})", title=t, owner=owner)
-
-    ``MSG_CALLER()`` in a permission is this text. No key goes with it, so nobody
-    can sign a request as that user.
-    """
-    return _native.principal_of(id)
-
-
-def connect(
-    url: str | None = None,
-    *,
-    key: str | None = None,
-    key_dir: _Path | None = None,
-    charters: Iterable[_Path] = (),
-    cache_bytes: int | None = None,
-) -> "Connecting":
-    """Joins a cluster, and leaves it at the end of an ``async with``.
-
-    ::
-
-        async with oleaph.connect("oleaph://...@127.0.0.1:7000", key=key) as cluster:
-            db = await cluster.space()
-
-    ``cluster = await oleaph.connect(...)`` joins one until its ``close``.
-
-    ``url`` is what a node prints as it starts,
-    ``oleaph://<id>@<host>:<port>/<space>``: more nodes may follow the first,
-    each after a comma, and the space may be left out. Without ``url`` it is
-    the environment variable ``OLEAPH_URL``.
-
-    ``key`` is the client's secret key, as :func:`generate_key` makes one.
-    ``key_dir`` is a directory to keep one in instead, made when there is none.
-    Without either it is the environment variable ``OLEAPH_KEY``.
-
-    ``charters`` are the files of the charters it believes, of Byzantine fault
-    tolerant spaces or of the global registry that names them. With one,
-    ``url`` may be left out, for those spaces.
-
-    ``cache_bytes`` is how many bytes the copies may take that ``Space.cached``
-    keeps: 16 MiB without it. About 1 KiB of that goes with each copy, however
-    small it is.
-    """
-    files = [fspath(charter) for charter in charters]
-    return Connecting(url, key, _path(key_dir), files, cache_bytes)
-
-
-def _path(path: _Path | None) -> str | None:
-    return None if path is None else fspath(path)
-
-
-class Connecting:
-    """What :func:`connect` returns: to await, or to enter."""
-
-    __slots__ = ("_asked", "_cluster")
-
-    def __init__(
-        self,
-        url: str | None,
-        key: str | None,
-        key_dir: str | None,
-        charters: list[str],
-        cache: int | None,
-    ) -> None:
-        self._asked = (url, (key, key_dir), charters, cache)
-        self._cluster: Cluster | None = None
-
-    async def _join(self) -> "Cluster":
-        return Cluster(await _native.connect(*self._asked))
-
-    def __await__(self) -> Generator[Any, Any, "Cluster"]:
-        return self._join().__await__()
-
-    async def __aenter__(self) -> "Cluster":
-        self._cluster = await self._join()
-        return self._cluster
-
-    async def __aexit__(self, *_: object) -> None:
-        if self._cluster is not None:
-            self._cluster.close()
 
 
 class Cluster:
     """A cluster joined, by :func:`connect`.
 
     Calls share its connections, so a program needs one, used on the event loop
-    it was joined on.
+    it was joined on. ``async with`` leaves it at the end.
     """
 
     __slots__ = ("_inner",)
@@ -174,6 +51,17 @@ class Cluster:
         Without ``name`` it is the one that the URL names, or else ``default``.
         """
         return Space(await self._inner.space(name))
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        at: TracebackType | None,
+    ) -> None:
+        self.close()
 
     def close(self) -> None:
         """Leaves the cluster.
@@ -400,8 +288,8 @@ class Space(SpaceView):
         and raises ``TypeError``.
 
         If another write to the key comes between, ``change`` is asked again
-        about the new value, so it should depend on its input alone. It may be
-        ``async``. An update takes two round trips, or one when the value stays
+        about the new value, so it should depend on its input alone. It may be a
+        coroutine function. An update takes two round trips, or one when the value stays
         as it is; :meth:`add` and :meth:`insert` do theirs in one.
 
         The new value lives as long as the one it replaces would have, or for
@@ -413,10 +301,7 @@ class Space(SpaceView):
             look = await self._inner.look(place)
             held = look.held()
             before = read_value(map, held)
-            changed = change(before)
-            after = cast(
-                "_Changed[V]", await changed if isawaitable(changed) else changed
-            )
+            after = await settled(change(before))
             if after is None and before is not None:
                 raise TypeError(_FORGOTTEN)
             value = None if after is DELETE else after

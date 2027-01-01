@@ -8,7 +8,7 @@ use oleaph_query::Statement;
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
-use crate::asker::Asker;
+use crate::asker::Asking;
 use crate::failure::{Code, Failure};
 use crate::frame::Answer;
 use crate::link::Joined;
@@ -24,7 +24,7 @@ const AHEAD: usize = 16;
 #[derive(Debug, Clone)]
 pub struct Rows {
     space: Space,
-    asker: Asker,
+    asking: Asking,
     /// Whoever waits for its next page has it meanwhile.
     left: Arc<Mutex<Left>>,
 }
@@ -40,11 +40,14 @@ enum Left {
 }
 
 impl Rows {
-    /// Those that `frame` asks the graph of `space` for, as `asker`
-    /// sees it.
-    pub(crate) fn new(space: Space, asker: Asker, frame: &[u8]) -> Self {
+    /// Those that `frame` asks the graph of `space` for, by `asking`.
+    pub(crate) fn new(space: Space, asking: Asking, frame: &[u8]) -> Self {
         let left = Arc::new(Mutex::new(Left::Asked(frame.to_vec())));
-        Self { space, asker, left }
+        Self {
+            space,
+            asking,
+            left,
+        }
     }
 
     /// The next page as a frame, or nothing after the last. The first has the
@@ -108,7 +111,7 @@ impl Rows {
         pages: &mpsc::Sender<Result<Vec<u8>, Failure>>,
     ) -> Result<(), Failure> {
         let asked = Statement::decode(asked)?;
-        let queries = self.asker.queries(joined.client(), &joined.known());
+        let queries = self.asking.queries(joined.client(), joined.names());
         let paging = asked.answered(async |within, text, parameters| {
             let queries = queries.within(within);
             let paging = queries.paged(self.space.id(), text, parameters).await?;

@@ -545,6 +545,8 @@ fn held_reads_back_as_written() {
     pledge.raise(Deadline::from_millis(8));
     let unfounded = Held {
         applied: Index::new(9),
+        term: Term::new(3),
+        change: Some((Index::new(2), members())),
         peers: peers.clone().into(),
         founding: None,
         gates,

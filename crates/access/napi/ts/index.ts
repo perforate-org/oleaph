@@ -11,66 +11,12 @@
  */
 
 export {
-  Decimal,
-  DecodeError,
-  defineMap,
-  Float,
-  Json,
-  NodeId,
-  QueryResult,
-  t,
-  Temporal,
-  TypedMap,
-  Uuid,
-  wholeMap,
-  ZonedTime,
-} from "@oleaph/data";
-export type {
-  Bounds,
-  ColumnType,
-  Comparison,
-  Conditions,
-  DataType,
-  Direction,
-  Edge,
-  EdgeOptions,
-  JsonValue,
-  KeyPartType,
-  KeyType,
-  NewEdgeOptions,
-  NewNode,
-  Node,
-  Path,
-  QueryParameter,
-  QueryValue,
-  RangeOptions,
-  Row,
-  Selection,
-  Shape,
-  StandardSchema,
-  SubGraphOptions,
-  TemporalValue,
-  ValueType,
-} from "@oleaph/data";
-export { Batch, type PutOptions, type SumLimits } from "./batch.ts";
-export { type CachedSpace } from "./cached.ts";
-export {
-  Cluster,
   connect,
   type ConnectOptions,
-  DELETE,
-  type Deletion,
   type GeneratedKey,
   generateKey,
   type KeyOptions,
-  type Kept,
   principalOf,
   publicKey,
-  Space,
 } from "./client.ts";
-export { OleaphError, type ErrorCode } from "./error.ts";
-export { Graph, type GraphChanges, type GraphReads, Snapshot, type SpaceView, SubGraph } from "./graph.ts";
-export { type Live, type LiveSpace, type LiveView } from "./live.ts";
-export { type RowStream, type StreamView } from "./stream.ts";
-export { type CallOptions } from "./options.ts";
-export { type Transaction } from "./transaction.ts";
+export * from "./shared.ts";

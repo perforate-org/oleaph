@@ -18,7 +18,7 @@ use self::implied::is_implied;
 use self::told::{Told, either};
 use super::expr::reads;
 use super::expr::{Expr, Function, Labels, Property};
-use super::looking::{Alike, Holding, Lookup, Way};
+use super::looking::{Alike, Asked, Holding, Labeled, Lookup, Way};
 use super::{Along, Hop, Landing, Listed, Reach, Score, Slot, Step, Taken};
 use crate::catalog::Catalog;
 use crate::catalog::index::contents::Test;
@@ -370,13 +370,11 @@ pub(crate) fn compared_with_fixed<'e>(
     })
 }
 
-/// How each of the conditions `met` compares a property of what is in `slot` with
-/// what is the same whatever that is; `None` where one of them does not.
-pub(crate) fn compared_alone<'e>(
-    met: impl IntoIterator<Item = &'e Expr>,
-    slot: Slot,
-) -> Option<Vec<(PropertyId, CmpOp, Alike)>> {
-    let compared = apart(met).into_iter().map(|fact| {
+/// What the conditions of `labeled` ask of the vertex in `slot`: how each compares a
+/// property with what is the same whatever the vertex is. `None` where one of them
+/// does not, or the index does not have the property.
+pub(crate) fn compared_alone(labeled: &Labeled, slot: Slot) -> Option<Vec<Asked>> {
+    let compared = apart(&labeled.whose).into_iter().map(|fact| {
         let sides = told::sides(fact).into_iter();
         let sides = sides.map(|(of, op, with)| (of, op, Alike::This(with.clone())));
         let among = told::among(fact).map(|(of, with)| (of, CmpOp::Eq, with));
@@ -387,7 +385,8 @@ pub(crate) fn compared_alone<'e>(
             for one in with.exprs() {
                 reads(one, &mut read);
             }
-            (!read.contains(&slot)).then_some((property, op, with))
+            let is_told = labeled.beside.contains(&property) && !read.contains(&slot);
+            is_told.then_some((property, op, with))
         })
     });
     compared.collect()

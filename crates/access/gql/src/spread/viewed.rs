@@ -25,6 +25,7 @@ pub(crate) use self::rules::{Held, Judge};
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::index::fence::{Fences, Made};
+use crate::catalog::index::scoring::{Population, Scored, Scoring};
 use crate::catalog::index::{Carriers, Index, IndexId, Indexes};
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
@@ -40,7 +41,6 @@ use crate::run::Broken;
 use crate::run::facts::changed::is_new;
 use crate::run::facts::{Facts, number};
 use crate::run::fault::Fault;
-use crate::run::graph::scoring::{Population, Scored, Scoring};
 use crate::run::graph::{
     Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf, counted,
 };

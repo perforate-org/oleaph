@@ -9,6 +9,7 @@ use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
 use crate::catalog::index::IndexId;
+use crate::catalog::index::scoring::{Among, Population, Scored, Scoring, Topic};
 use crate::plan::Score;
 use crate::row::Row;
 use crate::row::element::Element;
@@ -18,7 +19,6 @@ use crate::run::eval::known::Known;
 use crate::run::facts::changed::is_new;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::graph::scoring::{Among, Population, Scored, Scoring, Topic};
 
 /// What the score of a row is asked for by.
 enum Asked {

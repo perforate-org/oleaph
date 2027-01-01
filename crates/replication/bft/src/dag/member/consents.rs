@@ -25,6 +25,10 @@ use crate::rejection::Rejection;
 use crate::replica::Annals;
 use crate::replica::{AmendmentCertificate, Ledger, Snapshot, annals};
 
+pub(super) use self::posts::Posts;
+
+mod posts;
+
 /// The members' consent in the heights of an epoch, and the
 /// change this member offered by it.
 #[derive(Debug, Clone, Default)]

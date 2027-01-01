@@ -1626,7 +1626,7 @@ fn a_shard_splits_above_the_ceiling_of_where_it_keeps_its_keys() {
     assert_eq!(
         Ceilings::DEFAULT.of(Keeping::InMemory),
         Ceiling::DEFAULT,
-        "128 MiB"
+        "512 MiB"
     );
     assert_eq!(Ceiling::PAGED.bytes().get(), 8 << 30, "8 GiB it is");
 }

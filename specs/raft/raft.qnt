@@ -25,7 +25,9 @@
 ///   space kept in memory does: it syncs only now and then, a follower
 ///   acknowledges what its log holds in memory, and a leader counts its
 ///   whole log. An entry is then committed once a quorum's memories hold
-///   it. A loose replica that crashes may have lost entries it
+///   it. Only a change of members, and what follows it, counts once the disk
+///   holds the change, which is synced at once: others act on it (`firm`).
+///   A loose replica that crashes may have lost entries it
 ///   acknowledged: it comes back forgetful, and it neither votes nor
 ///   stands until a leader's append brings its log up to the leader's
 ///   commit. Only when every voter forgot does one stand anyway, the most
@@ -465,9 +467,17 @@ module raft {
   /// How much of `s.log` its disk holds.
   pure def durable(s: Replica): int = common(s.log, s.disk)
 
+  /// How much of `s.log` counts from memory: all of it before the first
+  /// change that the disk of `s` does not hold. A command that others than
+  /// the shard act on, as a split, is as a change here (`Payload::Firm`).
+  pure def firm(s: Replica): int =
+    s.log.indices()
+      .filter(i => i >= durable(s) and match s.log[i].payload { | Change(_) => true | _ => false })
+      .fold(s.log.length(), (first, i) => if (i < first) i else first)
+
   /// How much of its log a replica counts as held: what its disk holds,
-  /// or its whole log while it keeps it loose.
-  pure def held(s: Replica): int = if (s.loose) s.log.length() else durable(s)
+  /// or, while it keeps it loose, what counts from memory.
+  pure def held(s: Replica): int = if (s.loose) firm(s) else durable(s)
 
   /// How much of `s.log` the leader `s` counts itself for: nothing while it
   /// may have voted for a candidate of a later term, and lost that vote.
@@ -902,7 +912,13 @@ module raft {
       messages' = messages,
       elected' = if (won) elected.union(Set((s.term, r))) else elected,
       decided' = if (won and s.reviving and loosened) kept.mapBy(i => decided.get(i)) else decided,
-      broken' = broken,
+      // A change that others acted on is not lost, whatever else is.
+      broken' = or {
+        broken,
+        won and s.reviving and decided.keys().exists(i =>
+          not(kept.contains(i)) and match decided.get(i)._1.payload { | Change(_) => true | _ => false }
+        ),
+      },
       now' = now,
       loosened' = loosened,
       planted' = planted,
@@ -1413,14 +1429,22 @@ module raft {
 
   /// `r` stops and comes back with what its disk holds, and a machine that
   /// applied the log up to `n` before: it knows that much committed (the
-  /// code's `Core::resume`).
+  /// code's `Core::resume`). Its state is on the disk beside the log, which may
+  /// lack what the state holds: that takes the log's place then, as a
+  /// snapshot, or the shard could commit others there. It keeps the change
+  /// that left it out, as `compact` does, and where the log on its disk
+  /// ended, which it may have acknowledged, unless that counts no more: a
+  /// loose one starts in a new incarnation.
   action crashApplied(r: str, n: int): bool = {
     val s = replicas.get(r)
+    val behind = durable(s) < n
+    val ended = if (s.loose) s.ended else ending({ ...s, log: s.disk })
+    val stopped = if (behind) { ...s, disk: s.log.slice(0, n), base: n, ended: ended } else s
     all {
       s.base < n,
       n <= s.commit,
-      n <= s.disk.length(),
-      replicas' = replicas.set(r, { ...restarted(s, now), commit: n }),
+      behind implies absences(r, s.log.slice(0, n), s.base).gone == 0,
+      replicas' = replicas.set(r, { ...restarted(stopped, now), commit: n }),
       messages' = messages,
       elected' = elected,
       decided' = decided,
@@ -1748,10 +1772,10 @@ module raft {
   //# no write that `sync` or `fast` answered is lost as long as the disks of a
   //# majority hold what they held.
   /// A majority of the committed log's new voters hold every committed
-  /// entry on disk, or in memory while loose, or forgot and so stand for
-  /// nothing until they hold it again: no crash loses one. A seed, which
-  /// commits in term 0, is on the disk of the replica that started from
-  /// it.
+  /// entry on disk, or, while loose, in memory up to a change of members
+  /// that their disks lack, or forgot and so stand for nothing until they
+  /// hold it again: no crash loses one. A seed, which commits in term 0, is
+  /// on the disk of the replica that started from it.
   val durability: bool =
     decided.keys().forall(i => {
       val holders = Replicas.filter(r => {
@@ -1760,7 +1784,7 @@ module raft {
         val l = s.log
         or {
           i <= d.length() and d[i - 1] == decided.get(i)._1,
-          s.loose and i <= l.length() and l[i - 1] == decided.get(i)._1,
+          s.loose and i <= firm(s) and l[i - 1] == decided.get(i)._1,
           s.recall != Whole,
         }
       })
@@ -1964,11 +1988,12 @@ module n3 {
       .fail()
 
   /// n1 commits `a` that n2's and n3's disks hold, and crashes before its
-  /// own does: it forgets that `a` committed with `a`.
-  run aCrashRecallsNoMoreThanItsDiskTest =
+  /// own log does, with a state on its disk that holds `a`: it goes on after
+  /// `a`.
+  run aCrashRecallsWhatItsStateHoldsTest =
     commitBeforeTheLeadersSyncTest
       .then(crashApplied("n1", 3))
-      .fail()
+      .expect(replicas.get("n1").base == 3 and replicas.get("n1").disk == [F, B1, A1] and safety)
 
   /// A stale message does not cut what a later one appended: n2 holds
   /// the blank entry, `a` and `b`, and takes the message that sent the
@@ -2238,19 +2263,39 @@ module n3 {
       .then(crash("n1"))
       .expect(replicas.get("n1").commit == 3 and replicas.get("n1").base == 3 and safety)
 
-  /// n1 and n2 keep their logs loose: n2 acknowledges `a` from memory,
-  /// and n1 counts its own log, so n1 commits `a` with no disk holding it.
+  /// n1 and n2 keep their logs loose, and their disks hold what comes before
+  /// `a`: n2 acknowledges `a` from memory, and n1 counts its own log, so n1
+  /// commits `a` with no disk holding it.
   run looseCommitTest =
     electN1
       .then(loosen("n1"))
       .then(loosen("n2"))
+      .then(sendAppend("n1", "n2", 0))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(sync("n1"))
+      .then(sync("n2"))
       .then(propose("n1", "a"))
       .then(sendAppend("n1", "n2", 0))
       .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1 }))
       .then(ack("n2"))
       .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
       .then(advanceCommit("n1", 3))
-      .expect(decided.get(3)._1 == A1 and replicas.get("n2").disk == [] and safety)
+      .expect(decided.get(3)._1 == A1 and replicas.get("n2").disk == [F, B1] and safety)
+
+  /// A loose replica acknowledges the members the shard was founded with,
+  /// and what follows them, only once its disk holds them: others act on a
+  /// change of members, so no power loss may take it back.
+  run aLooseReplicaAcknowledgesNoUnsyncedChangeTest =
+    electN1
+      .then(loosen("n1"))
+      .then(loosen("n2"))
+      .then(propose("n1", "a"))
+      .then(sendAppend("n1", "n2", 0))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1 }))
+      .expect(held(replicas.get("n2")) == 0)
+      .then(sync("n2"))
+      .then(ack("n2"))
+      .expect(messages.contains(Ack({ term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false })))
 
   /// A loose replica that crashes may have lost what it acknowledged: it
   /// forgot, even if, as n2 here, it synced it all.
@@ -2264,7 +2309,19 @@ module n3 {
   run aLooseCrashLosesTheUnsyncedTest =
     looseCommitTest
       .then(crash("n2"))
-      .expect(replicas.get("n2").recall == Forgetful and replicas.get("n2").log == [] and safety)
+      .expect(replicas.get("n2").recall == Forgetful and replicas.get("n2").log == [F, B1] and safety)
+
+  /// The state of n1, which applied `a`, reached its disk, and its log did
+  /// not: n1 goes on after `a`, and keeps it.
+  run aStateAheadOfItsLogTakesItsPlaceTest =
+    looseCommitTest
+      .then(crashApplied("n1", 3))
+      .expect(and {
+        replicas.get("n1").recall == Forgetful,
+        replicas.get("n1").disk == [F, B1, A1],
+        replicas.get("n1").base == 3,
+        safety,
+      })
 
   /// n2 forgot and stopped waiting for a leader.
   run n2Forgot =
@@ -2835,8 +2892,8 @@ module n3 {
   pure val B3: Entry = { term: 3, payload: Blank }
 
   /// n1 leads term 1, and n2 leads term 2. n1 then commits an entry of
-  /// term 1 as the leader of term 3, and its snapshot ends in it.
-  run aSnapshotOfAnEarlierTerm =
+  /// term 1 as the leader of term 3.
+  run aLogOfAnEarlierTerm =
     electN1
       .then(sync("n1"))
       .then(sendAppend("n1", "n2", 0))
@@ -2869,7 +2926,21 @@ module n3 {
       .then(ack("n3"))
       .then(receiveAck("n1", { term: 3, from: "n3", to: "n1", index: 4, stamp: 3, incarnation: 0, empty: false }))
       .then(advanceCommit("n1", 4))
-      .then(compact("n1", 3))
+
+  /// The snapshot of n1 ends in an earlier term than the log of n2.
+  run aSnapshotOfAnEarlierTerm = aLogOfAnEarlierTerm.then(compact("n1", 3))
+
+  /// n2 applies what n1 committed up to `a`, and its state reaches its disk
+  /// before its log does, which ends in a later term there. It may have
+  /// acknowledged that log, so it keeps in mind where it ended.
+  run aStateLeavesWhereTheLogEndedTest =
+    aLogOfAnEarlierTerm
+      .then(sync("n2"))
+      .then(sendAppend("n1", "n2", 2))
+      .then(receiveAppend("n2", { term: 3, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1, B3], commit: 4, stamp: 3, incarnation: -1 }))
+      .then(crashApplied("n2", 3))
+      .expect(replicas.get("n2").disk == [F, B1, A1] and replicas.get("n2").ended == { term: 2, index: 3 })
+      .expect(not(eligible("n2", replicas.get("n2"))) and safety)
 
   /// The snapshot takes the place of a log of n2 that ends in a later term.
   /// n2 may have acknowledged that log, so it keeps in mind where it ended.

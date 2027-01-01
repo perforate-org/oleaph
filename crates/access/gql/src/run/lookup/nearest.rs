@@ -8,9 +8,10 @@ use oleaph_data::{PropertyId, Reading};
 use oleaph_graph::GlobalVertexId;
 
 use super::{scored, vertices};
+use crate::catalog::index::scoring::{Among, Population, Scoring, Topic, Vector};
 use crate::catalog::permit::criterion::Criterion;
-use crate::plan::looking::Alike;
-use crate::plan::nearest::{Asked, Candidates, Labeled, Nearest, Nearness};
+use crate::plan::access::compared_alone;
+use crate::plan::looking::{Alike, Asked, Candidates, Labeled, Nearest, Nearness};
 use crate::row::Row;
 use crate::row::element::Element;
 use crate::run::Broken;
@@ -19,7 +20,6 @@ use crate::run::eval::known::Known;
 use crate::run::facts::changed::is_new;
 use crate::run::fault::{Bounding, Fault};
 use crate::run::graph::Graph;
-use crate::run::graph::scoring::{Among, Population, Scoring, Topic, Vector};
 use crate::run::group::places;
 
 /// How many times as many are asked for when some of those told of were none.
@@ -179,7 +179,7 @@ async fn labeled<G: Graph>(
     (nearest, labeled): (&Nearest, &Labeled),
     questions: &[Option<Question>],
 ) -> Result<Vec<Told>, Broken<G::Error>> {
-    let asked = labeled.asked(nearest.vertex);
+    let asked = compared_alone(labeled, nearest.vertex);
     let criteria = known.settle(|sight| {
         let criteria = questions.iter().map(|question| {
             let Some((of, asked)) = question.as_ref().zip(asked.as_ref()) else {

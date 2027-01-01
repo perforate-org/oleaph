@@ -219,10 +219,7 @@ pub(crate) fn lower(
     let mut lower = Lower {
         terms: Terms::new(catalog, parameters)?
             .speaking(speech)
-            .heard(match purpose {
-                Purpose::Read(_) => Hearing::Later,
-                Purpose::Change(_) => Hearing::Now,
-            }),
+            .heard(Hearing::Later),
         purpose,
         sequences: BTreeSet::new(),
         asked: 0,

@@ -22,23 +22,29 @@ const orders = defineMap("orders", t.nodeId, t.text);
 
 let node: Node;
 let cluster: Cluster;
+/** The same over HTTP, whose space is one of its own. */
+let remote: Cluster;
 let plain: Space;
 let ledger: Space;
+let http: Space;
 
 before(async () => {
   node = await Node.start();
   await node.ask("split m", "ok: s1");
   cluster = await connect(node.url, { keyDir: node.client, charters: [node.charter] });
   [plain, ledger] = await Promise.all([cluster.space(), cluster.space("ledger")]);
+  remote = await node.web();
+  http = await remote.space();
 });
 
 after(async () => {
   cluster?.close();
+  remote?.close();
   await node?.[Symbol.asyncDispose]();
 });
 
-for (const kind of ["plain", "ledger"] as const) {
-  const db = () => (kind === "plain" ? plain : ledger);
+for (const kind of ["plain", "ledger", "http"] as const) {
+  const db = () => ({ plain, ledger, http })[kind];
 
   test(`${kind}: transfers made at once lose nothing`, async () => {
     await db().put(accounts, "alice", 100n);

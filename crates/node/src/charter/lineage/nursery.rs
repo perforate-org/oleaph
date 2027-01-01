@@ -149,7 +149,9 @@ mod tests {
 
     /// The shards kept in `dir`.
     fn shards(dir: &Path) -> Vec<u64> {
-        kept(dir).unwrap().keys().map(|shard| shard.get()).collect()
+        let (kept, unread) = kept(dir).unwrap();
+        assert!(unread.is_empty(), "{unread:?}");
+        kept.iter().map(|kept| kept.shard().get()).collect()
     }
 
     /// `birth`, as if shard `from` had handed it on.

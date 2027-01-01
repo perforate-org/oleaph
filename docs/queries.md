@@ -10,9 +10,10 @@ is listed for [GQL](support/gql.md) and for [SQL](support/sql.md).
 | --- | --- | --- |
 | The [TypeScript](../crates/access/napi/README.md) and [Python](../crates/access/python/README.md) clients | yes | yes |
 | [PostgreSQL clients](postgresql.md) (SQL) | yes | yes, for `--postgres-writer` |
+| A [web page](#in-a-web-page), for whoever looks at it | yes, as granted | yes, as granted, in a `cft` space |
 | An [app](apps.md) | yes | yes, if it is granted `write-graph` |
 | The console's `gql <space> <statement>` | yes | yes |
-| HTTP | yes | no |
+| [HTTP](#over-http) | yes, as granted | yes, as granted, in a `cft` space, if it is signed |
 
 Every query answers as of one moment, whichever shards hold what it reads. A change commits on all
 of its shards or on none.
@@ -46,6 +47,35 @@ the [TypeScript](../crates/access/napi/README.md#answers-of-any-length) or the
 [Python](../crates/access/python/README.md#answers-of-any-length) client.
 
 A page or a program can [follow a query](live.md), and is sent its answer again whenever it changes.
+
+## In a web page
+
+A page can ask the graph for whoever looks at it, with no server of yours between, once
+[`GRANT`](#permissions) says who sees and changes what:
+
+```ts
+import { view } from "@oleaph/client/http";
+import { recall } from "@oleaph/signer";
+
+const db = view("social", { signer: await recall("me") });
+
+await db.gql("MATCH (p:Post {id: $id}) SET p.text = $text", { id, text });
+for await (const { rows } of db.live.gql("MATCH (p:Post) RETURN p.text AS text")) {
+  show(rows);
+}
+```
+
+- The signer is that of [`@oleaph/signer`](../crates/access/http/js/README.md), as for apps.
+  Without one, the page asks as someone who did not sign in.
+- It works at every origin of a node, those of apps included, for the `cft` spaces that
+  `--http-gql` names. Other pages of the web cannot read the answers.
+- **Grant before you open the space.** Until something is granted, everyone sees the whole graph,
+  and changes none of it.
+- The page signs once every two minutes, and not each request. What it signs is good for that host
+  and for five minutes at most.
+- A change whose answer is lost is sent again, and is made once.
+- A page has the graph only: queries, `db.graph`, `db.stream` and `db.live`. Maps know no
+  permissions.
 
 ## Shortest paths
 

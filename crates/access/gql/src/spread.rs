@@ -26,11 +26,11 @@ use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 use oleaph_shares::Lease;
 
 use crate::catalog::index::entry::Stretch;
+use crate::catalog::index::scoring::{Scored, Scoring};
 use crate::plan::{Around, Step};
 use crate::row::Row;
 use crate::run::facts::afar::Afar;
 use crate::run::facts::gathered::weight::Weigh;
-use crate::run::graph::scoring::{Scored, Scoring};
 use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf};
 use crate::run::group::wanted::{Kept, Wanted};
 use crate::run::{Broken, Run, Within, within_bounds};

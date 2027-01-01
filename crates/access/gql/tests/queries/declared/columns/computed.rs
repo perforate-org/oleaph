@@ -1,5 +1,9 @@
 //! Columns that are computed of others, and indexes of what is computed.
 
+use std::collections::BTreeMap;
+
+use oleaph_gql::{USER, Value};
+
 use crate::graph::asked::Asked;
 
 const ITEM: &str = "CREATE TABLE item (no INTEGER PRIMARY KEY, price INTEGER, name TEXT, \
@@ -293,4 +297,40 @@ fn nothing_is_said_of_a_computed_column_alone_and_is_said_of_others() {
         "SELECT a, b, k FROM t ORDER BY k",
         "NULL | 1 | 1 ; NULL | 1 | 2",
     )]);
+}
+
+#[test]
+fn a_change_that_is_made_again_is_by_its_own_parameters() {
+    let mut asked = asked(&[
+        "CREATE TABLE item (no INTEGER PRIMARY KEY, who TEXT DEFAULT SESSION_USER, \
+         twice BIGINT GENERATED ALWAYS AS (no * 2) STORED)",
+    ]);
+    let writes = |of: &mut Asked, text: &str, given: &[(&str, Value)]| {
+        let given = given.iter();
+        let given = given.map(|(name, value)| ((*name).to_owned(), value.clone()));
+        let given: BTreeMap<_, _> = given.collect();
+        let _done = of.held_mut().edit(text, &given).unwrap();
+    };
+    let name = |name: &str| Value::Text(name.to_owned());
+    let new = "INSERT (:item {no: $no, twice: $nothing})";
+    let given = |no| [("no", Value::Int64(no)), ("nothing", Value::Null)];
+    for (no, who) in [(1, "ann"), (2, "bob"), (3, "bob")] {
+        let [no, nothing] = given(no);
+        writes(&mut asked, new, &[no, nothing, (USER, name(who))]);
+    }
+    writes(&mut asked, new, &given(4));
+    let all = "SELECT no, who, twice FROM item ORDER BY no";
+    asked.agrees(&[(
+        all,
+        "1 | ann | 2 ; 2 | bob | 4 ; 3 | bob | 6 ; 4 | NULL | 8",
+    )]);
+    let renamed = "MATCH (n:item {no: $no}) SET n.who = $who";
+    for (no, who) in [(4, "eve"), (2, "dan")] {
+        writes(
+            &mut asked,
+            renamed,
+            &[("no", Value::Int64(no)), ("who", name(who))],
+        );
+    }
+    asked.agrees(&[(all, "1 | ann | 2 ; 2 | dan | 4 ; 3 | bob | 6 ; 4 | eve | 8")]);
 }
