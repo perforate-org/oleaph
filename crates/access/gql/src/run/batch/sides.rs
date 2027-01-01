@@ -4,9 +4,10 @@ use std::iter::once;
 
 use lara_graph::EdgeLabel;
 use oleaph_graph::{Fans, GlobalVertexId};
+use oleaph_shares::Lease;
 
 use crate::plan::Along;
-use crate::run::facts::{Way, carrying, ways};
+use crate::run::facts::edges::{Way, carrying, ways};
 use crate::run::graph::Graph;
 
 /// Each number that edges of `label` go by, with each way to take them `along`.
@@ -17,13 +18,18 @@ fn taken(label: EdgeLabel, along: Along) -> impl Iterator<Item = (EdgeLabel, Way
 
 /// Where the edges of a label lead from each of some vertices, one way after
 /// another.
-pub(super) struct Sides(Vec<(Way, Fans)>);
+pub(super) struct Sides {
+    each: Vec<(Way, Fans)>,
+    /// What they take, for as long as they are held.
+    _lease: Lease,
+}
 
 impl Sides {
     /// Those of `label` from each of `vertices`, taken `along`; `None` when
-    /// one of these is not read.
+    /// one of these is not read, or there is no room for them in what `lease` is
+    /// of.
     pub(super) async fn of<G: Graph>(
-        graph: &G,
+        (graph, mut lease): (&G, Lease),
         vertices: &[GlobalVertexId],
         (label, along): (EdgeLabel, Along),
     ) -> Result<Option<Self>, G::Error> {
@@ -33,16 +39,22 @@ impl Sides {
             let Some(fans) = fans.await? else {
                 return Ok(None);
             };
+            if lease.add(size_of_val(fans.others())).is_err() {
+                return Ok(None);
+            }
             if !fans.others().is_empty() {
                 sides.push((way, fans));
             }
         }
-        Ok(Some(Self(sides)))
+        Ok(Some(Self {
+            each: sides,
+            _lease: lease,
+        }))
     }
 
     /// As many edges at most as there are from the vertex at `place`.
     pub(super) fn most(&self, place: usize) -> usize {
-        let ends = self.0.iter().map(|(_, fans)| fans.at(place).len());
+        let ends = self.each.iter().map(|(_, fans)| fans.at(place).len());
         ends.fold(0, usize::saturating_add)
     }
 
@@ -51,7 +63,7 @@ impl Sides {
         &self,
         (place, vertex): (usize, GlobalVertexId),
     ) -> impl Iterator<Item = GlobalVertexId> {
-        self.0.iter().flat_map(move |(way, fans)| {
+        self.each.iter().flat_map(move |(way, fans)| {
             let is_taken = move |other: &GlobalVertexId| match way {
                 Way::Out | Way::In => true,
                 Way::Back => *other != vertex,

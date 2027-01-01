@@ -45,17 +45,58 @@ impl From<Unread> for Refusal {
     }
 }
 
-/// Runs `read` in `view`, that of its vertex's tract.
-pub(crate) fn read_in<M: Memory>(view: View<'_, M>, read: &GraphRead) -> Result<Found, Unread> {
+/// How much memory the edges may take yet that are read at once. Whoever asks
+/// for them counts them only once it has them.
+#[derive(Debug)]
+pub(crate) struct Allowance(usize);
+
+/// 256 MiB: half of what a query may hold, as it has them twice while it makes
+/// of them what it goes on with.
+impl Default for Allowance {
+    fn default() -> Self {
+        Self(1 << 28)
+    }
+}
+
+impl Allowance {
+    /// Takes the memory for `many` edges, each of which is a `T`. Nothing is
+    /// left when that is too much.
+    pub(super) fn take<T>(&mut self, many: usize) -> Result<(), Error> {
+        let left = self.0.checked_sub(many.saturating_mul(size_of::<T>()));
+        self.0 = left.unwrap_or_default();
+        left.map(|_| ()).ok_or(Error::TooMuch)
+    }
+
+    /// How many more edges it allows, each of which is a `T`.
+    fn most<T>(&self) -> usize {
+        self.0.checked_div(size_of::<T>()).unwrap_or(usize::MAX)
+    }
+}
+
+/// An edge as it is found with what it carries.
+type Carrying = (GlobalVertexId, Option<EdgeValue>);
+
+/// Runs `read` in `view`, that of its vertex's tract, for no more edges than
+/// `left` allows.
+pub(crate) fn read_in<M: Memory>(
+    view: View<'_, M>,
+    read: &GraphRead,
+    left: &mut Allowance,
+) -> Result<Found, Unread> {
     let graph = view.graph();
     Ok(match read {
         GraphRead::Neighbors(of) => {
             let (vertex, label) = (of.vertex(), of.label());
-            Found::Neighbors(neighbors_in(view, vertex, label, of.direction())?)
+            let step = (label, of.direction());
+            Found::Neighbors(neighbors_in((view, left), vertex, step)?)
         }
-        GraphRead::Edges(of) => Found::Edges(edges_in(view, of)?),
+        GraphRead::Edges(of) => Found::Edges(edges_in((view, left), of)?),
         GraphRead::Degree(of) => Found::Degree(degree_in(view, of)?),
-        GraphRead::Between(ends) => Found::Between(between(view, *ends)?),
+        GraphRead::Between(ends) => {
+            let between = between(view, *ends)?;
+            left.take::<Option<EdgeValue>>(between.len())?;
+            Found::Between(between)
+        }
         GraphRead::Property(vertex, property) => {
             contents::check_reserved(Some(*property))?;
             Found::Property(contents::property_of(
@@ -69,7 +110,11 @@ pub(crate) fn read_in<M: Memory>(view: View<'_, M>, read: &GraphRead) -> Result<
         }
         GraphRead::Incident(vertex, most) => {
             let most = usize::try_from(*most).unwrap_or(usize::MAX);
-            Found::Incident(incident(view, view.here(*vertex)?, most)?)
+            // One more than it allows tells that they are too many.
+            let most = most.min(left.most::<Ends>().saturating_add(1));
+            let incident = incident(view, view.here(*vertex)?, most)?;
+            left.take::<Ends>(incident.len())?;
+            Found::Incident(incident)
         }
         GraphRead::Labels(vertex) => {
             Found::Labels(contents::node_labels(graph, view.here(*vertex)?)?)
@@ -91,9 +136,9 @@ const AT_ONCE: usize = 64;
 
 /// Adds to `found` what each of `run` finds in `view`, that of their
 /// vertices' tract: all of them [go with](GraphRead::goes_with) `first`,
-/// the first of them.
+/// the first of them. Those are refused that `left` does not allow.
 pub(super) fn neighbors_each<M: Memory>(
-    view: View<'_, M>,
+    (view, left): (View<'_, M>, &mut Allowance),
     first: Neighbors,
     run: &[GraphRead],
     found: &mut Vec<Finding>,
@@ -114,8 +159,12 @@ pub(super) fn neighbors_each<M: Memory>(
         );
         let mut start = 0_usize;
         for ((vertex, node), end) in vertices.zip(&nodes).zip(&ends) {
-            let near = (start..*end).filter_map(|at| listed.get(at));
-            let near = view.vertices(end.saturating_sub(start), near);
+            let many = end.saturating_sub(start);
+            let fits = left.take::<GlobalVertexId>(many);
+            let near = fits.and_then(|()| {
+                let near = (start..*end).filter_map(|at| listed.get(at));
+                view.vertices(many, near)
+            });
             start = *end;
             // Checked last, as its record is near by now.
             let near = view.check(vertex, *node).and(near);
@@ -125,9 +174,9 @@ pub(super) fn neighbors_each<M: Memory>(
 }
 
 /// Adds to `fans` where the edges of `label` lead in `direction` from each of
-/// `run`, vertices of `view`'s tract.
+/// `run`, vertices of `view`'s tract, as far as `left` allows.
 pub(super) fn fans_in<M: Memory>(
-    view: View<'_, M>,
+    (view, left): (View<'_, M>, &mut Allowance),
     run: &[GlobalVertexId],
     (label, direction): (EdgeLabel, Direction),
     fans: &mut Fans,
@@ -143,6 +192,7 @@ pub(super) fn fans_in<M: Memory>(
         for ((vertex, node), end) in some.iter().zip(&nodes).zip(&ends) {
             // Checked last, as its record is near by now.
             let _here = view.check(*vertex, *node)?;
+            left.take::<GlobalVertexId>(end.saturating_sub(start))?;
             let near = (start..*end).filter_map(|at| listed.get(at));
             fans.try_push(near.map(|other| view.vertex(other)))?;
             start = *end;
@@ -171,7 +221,7 @@ pub(super) fn properties_each<M: Memory>(
 /// As [`neighbors_each`], for the edges of each of `run`, with what they
 /// carry.
 pub(super) fn edges_each<M: Memory>(
-    view: View<'_, M>,
+    (view, left): (View<'_, M>, &mut Allowance),
     first: Neighbors,
     run: &[GraphRead],
     found: &mut Vec<Finding>,
@@ -192,6 +242,7 @@ pub(super) fn edges_each<M: Memory>(
             let _here = view.check(vertex, node)?;
             listed.clear();
             while let Some((other, value)) = edges.next_edge() {
+                left.take::<Carrying>(1)?;
                 listed.push((view.vertex(other)?, EdgeValue::carried(kind, value)));
             }
             Ok(Found::Edges(listed.clone()))
@@ -305,12 +356,14 @@ pub(super) fn count_in<M: Memory>(view: View<'_, M>, roster: &Roster) -> u64 {
 
 /// What [`Partitions::edges_directed`] reads.
 pub(super) fn edges_in<M: Memory>(
-    view: View<'_, M>,
+    (view, left): (View<'_, M>, &mut Allowance),
     of: &Neighbors,
-) -> Result<Vec<(GlobalVertexId, Option<EdgeValue>)>, Error> {
+) -> Result<Vec<Carrying>, Error> {
     let here = view.here(of.vertex())?;
     let named = |node, value| Ok((view.vertex(node)?, value));
     let (label, direction) = (of.label(), of.direction());
+    let many = view.graph().degree(here.node(), label, direction);
+    left.take::<Carrying>(usize::try_from(many).unwrap_or(usize::MAX))?;
     edges::directed(view.graph(), here.node(), label, direction, named)
 }
 
@@ -361,7 +414,7 @@ fn between<M: Memory>(view: View<'_, M>, ends: Ends) -> Result<Vec<Option<EdgeVa
         At::Nowhere => Ok(Vec::new()),
         At::Untold => {
             let leaving = Neighbors::new(ends.from(), ends.label(), Direction::Outgoing);
-            let edges = edges_in(view, &leaving)?.into_iter();
+            let edges = edges_in((view, &mut Allowance::default()), &leaving)?.into_iter();
             let between = edges.filter(|(other, _)| *other == to);
             let mut values: Vec<_> = between.map(|(_, value)| value).collect();
             values.sort_unstable();
@@ -473,17 +526,21 @@ fn looked_up<M: Memory>(
 
 /// The vertices that `read` finds in `view`.
 fn listed<M: Memory>(view: View<'_, M>, read: &Neighbors) -> Result<Vec<GlobalVertexId>, Error> {
-    neighbors_in(view, read.vertex(), read.label(), read.direction())
+    let step = (read.label(), read.direction());
+    neighbors_in((view, &mut Allowance::default()), read.vertex(), step)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Way, count_in, is_rare};
+    use super::{Allowance, Carrying, Way, count_in, is_rare};
     use crate::change::Change;
-    use crate::id::Vgp;
-    use crate::partitions::Partitions;
-    use crate::read::Roster;
-    use lara_graph::NodeLabel;
+    use crate::found::Found;
+    use crate::id::{Ends, GlobalVertexId, Vgp};
+    use crate::partitions::{Applied, Partitions};
+    use crate::read::{GraphRead, Neighbors, Roster};
+    use crate::refusal::Refusal;
+    use crate::value::EdgeValue;
+    use lara_graph::{Direction, EdgeLabel, NodeLabel};
 
     #[test]
     fn the_edges_of_a_vertex_with_far_fewer_are_looked_up() {
@@ -541,5 +598,70 @@ mod tests {
             let roster = Roster::new(Some(label), vgps, 1);
             assert_eq!(count_in(view, &roster), count, "{first} to {last}");
         }
+    }
+
+    /// A graph where `one` of two vertices has four edges to the other.
+    fn four_edges() -> (Partitions, [GlobalVertexId; 2]) {
+        let mut held: Partitions = Partitions::default();
+        let ends = [3, 3].map(|vgp| {
+            let (vgp, labels) = (Vgp::new(vgp), Vec::new());
+            match held.apply(&Change::AddNode { vgp, labels }) {
+                Ok(Applied::Added(vertex)) => vertex,
+                other => panic!("{other:?}"),
+            }
+        });
+        for _ in 0..4 {
+            let edge = Ends::new(ends[0], LABEL, ends[1]);
+            let _linked = held.apply(&Change::AddEdge(edge)).unwrap();
+        }
+        (held, ends)
+    }
+
+    const LABEL: EdgeLabel = EdgeLabel::new(1);
+    const OUT: Direction = Direction::Outgoing;
+
+    //= docs/protection.md#memory-for-requests
+    //# The edges that a query goes along count as well, and it reads at most
+    //# 256 MiB of them at a time.
+    #[test]
+    fn no_more_edges_are_read_at_once_than_there_is_memory_for() {
+        let (held, [one, other]) = four_edges();
+        let of = Neighbors::new(one, LABEL, OUT);
+        let reads = [
+            (GraphRead::Neighbors(of), size_of::<GlobalVertexId>()),
+            (GraphRead::Edges(of), size_of::<Carrying>()),
+            (
+                GraphRead::Between(Ends::new(one, LABEL, other)),
+                size_of::<Option<EdgeValue>>(),
+            ),
+            (GraphRead::Incident(one, u32::MAX), size_of::<Ends>()),
+        ];
+        for (read, each) in reads {
+            let (all, twice) = (each * 4, [read, read]);
+            let found = held.read(&read);
+            assert!(found.is_ok(), "{found:?}");
+            let fits = held.read_within(&read, &mut Allowance(all));
+            assert_eq!(fits, found, "{read:?}");
+            let refused = held.read_within(&read, &mut Allowance(all - 1));
+            assert_eq!(refused, Err(Refusal::TooMuch), "{read:?}");
+            let fit = held.each_within(&twice, &mut Allowance(all * 2));
+            assert_eq!(fit, [found.clone(), found.clone()], "{read:?}");
+            let one_fits = held.each_within(&twice, &mut Allowance(all * 2 - 1));
+            assert_eq!(one_fits, [found, Err(Refusal::TooMuch)], "{read:?}");
+        }
+        assert_eq!(Allowance::default().0, 256 << 20);
+        // One that wants few is not refused for those it leaves.
+        let few = GraphRead::Incident(one, 2);
+        let fits = held.read_within(&few, &mut Allowance(size_of::<Ends>() * 2));
+        assert!(matches!(fits, Ok(Found::Incident(two)) if two.len() == 2));
+    }
+
+    #[test]
+    fn no_more_fans_are_read_at_once_than_there_is_memory_for() {
+        let (held, [one, _]) = four_edges();
+        let all = size_of::<GlobalVertexId>() * 8;
+        let fans = |left| held.fans_within(&[one, one], (LABEL, OUT), &mut Allowance(left));
+        assert_eq!(fans(all), held.fans(&[one, one], LABEL, OUT));
+        assert_eq!(fans(all - 1), Err(Refusal::TooMuch));
     }
 }
