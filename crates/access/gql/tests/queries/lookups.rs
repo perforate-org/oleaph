@@ -1,6 +1,7 @@
 //! Nodes that an index tells of.
 
 mod beside;
+mod cheapest;
 mod contents;
 mod either;
 mod searched;

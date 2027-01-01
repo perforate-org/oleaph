@@ -89,6 +89,20 @@ fn what_runs_out_is_told_of_though_nobody_writes() {
 }
 
 #[test]
+fn the_end_of_the_first_that_is_minded_is_told_in_time() {
+    told(async |world, tidings| {
+        // Whoever listens knows of no end yet.
+        world.pause(secs(1)).await;
+        let batch =
+            WriteBatch::new().put_for("a", "1", Lifetime::Until(world.now().after(secs(4))));
+        world.write(batch).await;
+        let (bell, _minded) = mind(tidings, "a", &["a"]).await.expect("minded");
+        let waited = heard(world, &bell).await.expect("told");
+        assert!((secs(3)..secs(5)).contains(&waited), "{waited:?}");
+    });
+}
+
+#[test]
 fn whoever_does_not_answer_minds_nothing() {
     told(async |world, tidings| {
         let (bell, _minded) = mind(tidings, "a", &[]).await.expect("minded");

@@ -96,8 +96,8 @@ RETURN p, path_length(p)
   the two shortest lengths. Neither needs an upper bound.
 - A path may take an edge again, as when it leads back to where it began. `ANY SHORTEST TRAIL`
   finds one that takes each edge once.
-- Edges count alike. There are no weights yet. A condition on the edges, as
-  `[e:KNOWS WHERE e.since > 2020]`, holds for every edge of the path.
+- Edges count alike, unless you [say what each costs](#cheapest-paths). A condition on the edges,
+  as `[e:KNOWS WHERE e.since > 2020]`, holds for every edge of the path.
 - Name both ends where you can. Oleaph then searches from both, and reads far fewer nodes.
 
 Several edges after the prefix are one path, and it is the whole of it that counts. In which
@@ -113,6 +113,29 @@ RETURN c.name, b.name
 - A condition on what lies between, as `(b:Person WHERE b.age > 30)`, is part of the pattern: the
   shortest path that meets it is found. A `WHERE` after the pattern drops paths once they are
   chosen.
+
+## Cheapest paths
+
+Where edges differ, as roads do, `COST` says what each adds to a path. `ANY CHEAPEST` finds one
+path between two nodes that costs the least in all, and `ALL CHEAPEST` every path that costs as
+little. Which way from Rome to Oslo is the shortest by road?
+
+```text
+MATCH p = ANY CHEAPEST (a:City {name: 'Rome'})-[r:ROAD COST r.km]->+(b:City {name: 'Oslo'})
+RETURN p, SUM(r.km) AS km
+```
+
+- A cost is a number that comes of the edge alone: `r.km`, `r.km / r.speed`, or
+  `CASE WHEN r.toll THEN r.km * 2 ELSE r.km END`. It goes last in the brackets, after a condition:
+  `[r:ROAD WHERE r.open COST r.km]`.
+- It is more than zero. A query fails if it comes to an edge that costs zero or less.
+- No path takes an edge whose cost is `NULL`, as when it has no `km`.
+- Costs are added up as decimal numbers, so that `0.1` and `0.2` make `0.3`.
+- `CHEAPEST 3` finds the three cheapest paths to each node, and `CHEAPEST 2 GROUPS` all paths of
+  the two lowest costs. Write `CHEAPEST 3 ACYCLIC` for paths that come to no node twice, or the
+  second cheapest may be the first with a detour back and forth.
+- The path is one edge, or edges of one kind repeated. Paths of several parts do not work yet.
+- Name both ends where you can, as for a shortest path.
 
 ## Making two nodes one
 
@@ -302,7 +325,8 @@ MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'how we got to the lake' LIMIT
 
 - A vector is a list of numbers, or the bytes of as many `float32`, the lowest byte first. With
   `dimensions`, from 1 to 16,000, the index has each node whose property is such a vector, and
-  leaves out the others. `similarity` is `'cosine'`, which is the default, or `'dot'`.
+  leaves out the others. `similarity` is `'cosine'`, which is the default, `'dot'` or
+  `'euclidean'`.
 - Without `dimensions` the index is of texts. The nodes turn each into a vector by what it means,
   for which each needs the model that [`--embedder`](search.md) names.
 - `WHERE`, and what stands before `SEARCH`, say which nodes to look among. The 10 above are the
@@ -310,7 +334,8 @@ MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'how we got to the lake' LIMIT
 - Have the index keep the properties that such conditions compare with `=`, or numbers in any way
   but `<>`: `WITH [p.owner]`. It then goes by these itself. Without that each search first looks
   up all nodes that the conditions are true of.
-- `SCORE` is the cosine or the dot product, and more is nearer. `DISTANCE` is 1 less the cosine.
+- `SCORE` is the cosine or the dot product, and more is nearer. With `'euclidean'` it is
+  1 / (1 + d²), where d is how far the two are apart. `DISTANCE` is 1 less the cosine, or d.
 - What is searched for can come from another node: `MATCH (q:photo {id: 7}) MATCH (p:photo) SEARCH p
   IN (VECTOR INDEX face FOR q.face WHERE p.id <> q.id LIMIT 10) SCORE AS s RETURN p.id`. Each
   row before it then has 10 of its own.
@@ -318,9 +343,88 @@ MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'how we got to the lake' LIMIT
   transaction does not find what it writes itself.
 - Someone finds the nearest of the nodes they see, and as many as if there were no others.
   [Permissions](#permissions) with a condition are fast where the index keeps what that compares.
-- Only GQL has `SEARCH`, and only for nodes. An app has no such index to ask.
+- `SEARCH` is for nodes alone. SQL has it within a pattern: `SELECT id FROM GRAPH_TABLE (MATCH
+  (p:photo) SEARCH p IN (VECTOR INDEX face FOR [0.6, 0.8] LIMIT 10) SCORE AS s COLUMNS (p.id, s))
+  AS t`. An app has no such index to ask.
 - In a BFT space `SEARCH` finds vectors of your own, but no texts by what they mean: the members may
-  have different models.
+  have different models. `RERANK` is not there either.
+
+#### By words as well
+
+Words find a name or a number that says little about what a text means, and the meaning finds what
+says the same in other words. `TEXT INDEX` beside the vector index looks for both at once, and
+`RERANK` then reads the best of them more closely:
+
+```text
+MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR $asks, TEXT INDEX words FOR $asks LIMIT 10)
+  RERANK FOR $asks ON n.says SCORE AS s RETURN n.says, s ORDER BY s DESC
+```
+
+- The [text index](#words-in-texts) is of nodes with the same label, and may be of another property.
+  A node is found by either.
+- Each of the two scores is first brought onto a scale from 0 to 1, among the best 50 by each, or as
+  many as `LIMIT` says if that is more. Their sum counts 0.6 of what is near and 0.4 of the words.
+  `WEIGHT` after either says another number: `TEXT INDEX words FOR $asks WEIGHT 0.2`.
+- `FUSE BY RANK`, after the text index, goes by the places in the two rankings in place of the
+  scores. Try it where the scores of a vector of your own say little.
+- `RERANK` compares the question word by word with the text of each of the best 50, and mixes half
+  of that with the score before. `WEIGHT`, from 0 to 1, says another share. The property needs a
+  vector index without `dimensions`, and the [model](search.md) a late-interaction head.
+- `SCORE` then tells how good each is among those found, from 0 to 1 unless the weights or `FUSE BY
+  RANK` say otherwise. It does not compare with that of another search. There is no `DISTANCE`.
+- For a condition to be judged by the indexes themselves, both keep what it compares.
+
+#### On to what is linked
+
+What answers a question is often not what is like it, but something linked to several nodes that
+are. `EXPAND TO` goes on from what was found along the edges, and gives the best of what it
+reaches:
+
+```text
+MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR $asks LIMIT 20)
+  EXPAND TO (p:person) LIMIT 5 SCORE AS s RETURN p.name, s ORDER BY s DESC
+```
+
+- It goes along edges of every label, either way, and to other shards as well. `(p:person)` is
+  what it gives, and may be of the same label as what was searched. It can pass over others on the
+  way there.
+- It starts from the best 20 that were found, and goes at most 5 edges away. `HOPS 1`, before
+  `LIMIT`, stays with what is linked directly, and `HOPS 2` goes one edge further.
+- A node counts for more the better what leads to it is, and the more ways lead to it. This is the
+  page rank of the graph as seen from what was found, brought onto a scale from 0 to 1. To that
+  comes 0.3 if the node is linked directly to one that was found, and, if it was found itself, how
+  good it was. `WEIGHTS {pagerank: 0.5, adjacent: 1}`, after `LIMIT`, says other numbers than 1 and
+  0.3.
+- A node with very many edges is reached, but passes little on to each, so the search ends there
+  and does not read them all. So a tag that half of the notes have does not link them.
+- Someone is led only along edges, and by way of nodes, that they see.
+- `RERANK` may stand before `EXPAND TO`. There is no `DISTANCE`. What the query asks of the nodes
+  that it searches has to be a condition that the index can judge.
+
+### Vectors in columns
+
+SQL has the `vector` type of pgvector, with its operators, its functions and its statements:
+
+```sql
+CREATE TABLE photo (id INT PRIMARY KEY, owner INT, face vector(512));
+CREATE INDEX ON photo USING hnsw (face vector_cosine_ops) INCLUDE (owner);
+
+SELECT id, face <=> $1 AS far FROM photo WHERE owner = $2 ORDER BY face <=> $1 LIMIT 10;
+SELECT id FROM photo WHERE id <> 7
+ ORDER BY face <=> (SELECT face FROM photo WHERE id = 7) LIMIT 10;
+```
+
+- `vector_l2_ops`, which goes without saying, is for `<->`, `vector_cosine_ops` for `<=>` and
+  `vector_ip_ops` for `<#>`. An index is read where a query sorts by that operator, the nearest
+  first, and wants 1,024 rows at most. Other queries work each distance out.
+- `hnsw` and `ivfflat` make the same index, the one that
+  [`SEARCH`](#what-is-nearest-to-something) reads too. It takes their options, such as `m` and
+  `lists`, and `hnsw.ef_search` and `ivfflat.probes`, which change nothing.
+- Conditions on columns of `INCLUDE` are judged by the index, before it picks the nearest. Those on
+  others are judged afterwards, and the index is asked for more until there are as many rows as the
+  query wants. So a query never has fewer rows for its index.
+- A column that is to have an index says how many numbers its vectors have, 16,000 at most.
+- A row without a vector comes after all others.
 
 ### Words as PostgreSQL finds them
 

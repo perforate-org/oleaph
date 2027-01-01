@@ -13,14 +13,14 @@ use crate::row::Row;
 use crate::row::element::{Edge, Walk};
 use crate::run::Broken;
 use crate::run::facts::Facts;
-use crate::run::facts::gathered::{MOST_ROWS, is_within_bounds};
+use crate::run::facts::gathered::{Excess, MOST_ROWS, is_within_bounds};
 use crate::run::graph::Graph;
 
 /// The edges that lead on from each vertex, and where to.
-type Lead = HashMap<GlobalVertexId, Vec<(Edge, GlobalVertexId)>>;
+pub(super) type Lead = HashMap<GlobalVertexId, Vec<(Edge, GlobalVertexId)>>;
 
 /// Where walks begin and end.
-type Ends = (GlobalVertexId, GlobalVertexId);
+pub(super) type Ends = (GlobalVertexId, GlobalVertexId);
 
 /// A row for each of `walks`, which are the shortest, that `hop` takes from the
 /// vertex beside one of `starts` to the one that the row wants, or to any.
@@ -29,14 +29,8 @@ pub(super) async fn shortest<G: Graph>(
     (hop, walks): (&Hop, &Walks),
     starts: &[(&Row, GlobalVertexId)],
 ) -> Result<Vec<Row>, Broken<G::Error>> {
-    let kept = match walks.chosen {
-        Chosen::Paths(_) => Kept::One,
-        Chosen::All | Chosen::Lengths(_) => Kept::All,
-    };
-    let aim = |(row, start): &(&Row, GlobalVertexId)| match hop.to {
-        Landing::Meet(slot) => row.held(slot).vertex().map(|end| (*start, end)),
-        Landing::Fill(_) => None,
-    };
+    let kept = kept(walks);
+    let aim = |start: &(&Row, GlobalVertexId)| goal(hop, start);
     let search = match hop.to {
         Landing::Meet(_) => {
             let ends = starts.iter().filter_map(aim);
@@ -58,8 +52,7 @@ pub(super) async fn shortest<G: Graph>(
         let ring = ring(source, (hop, walks), (root, kept)).await?;
         let _none = rings.insert(root, ring);
     }
-    let ways = |between: Ends| {
-        let most = MOST_ROWS.saturating_add(1);
+    let ways = |between: Ends, most| {
         if is_ring(walks, between) {
             let ring = rings.get(&between.0);
             ring.map(|ring| ring.ways(most)).unwrap_or_default()
@@ -67,17 +60,48 @@ pub(super) async fn shortest<G: Graph>(
             search.ways(between, most)
         }
     };
-    let mut found = source.1.gather();
+    let reached = |start| search.reached(start);
+    Ok(rows(source.1, (hop, walks), starts, (reached, ways))?)
+}
+
+/// How many of `walks` that are as good are wanted.
+pub(super) const fn kept(walks: &Walks) -> Kept {
+    match walks.chosen {
+        Chosen::Paths(_) => Kept::One,
+        Chosen::All | Chosen::Lengths(_) => Kept::All,
+    }
+}
+
+/// Where `hop` is to lead one of its starts, if the row beside it says so.
+pub(super) fn goal(hop: &Hop, (row, start): &(&Row, GlobalVertexId)) -> Option<Ends> {
+    match hop.to {
+        Landing::Meet(slot) => row.held(slot).vertex().map(|end| (*start, end)),
+        Landing::Fill(_) => None,
+    }
+}
+
+/// A row for each of `walks` that `hop` takes from one of `starts`, where a search tells which
+/// vertices it `reached` from one and the `ways` between two, no more than a number.
+pub(super) fn rows(
+    facts: &Facts,
+    (hop, walks): (&Hop, &Walks),
+    starts: &[(&Row, GlobalVertexId)],
+    (reached, ways): (
+        impl Fn(GlobalVertexId) -> Vec<GlobalVertexId>,
+        impl Fn(Ends, usize) -> Vec<Vec<Edge>>,
+    ),
+) -> Result<Vec<Row>, Excess> {
+    let mut found = facts.gather();
     for start in starts {
         let aims = match hop.to {
-            Landing::Meet(_) => aim(start).into_iter().collect(),
+            Landing::Meet(_) => goal(hop, start).into_iter().collect(),
             Landing::Fill(_) => {
-                let reached = search.reached(start.1).into_iter();
+                let reached = reached(start.1).into_iter();
                 reached.map(|end| (start.1, end)).collect::<Vec<_>>()
             }
         };
         for ends in aims {
-            let taken = ways(ends).into_iter();
+            let taken = ways(ends, MOST_ROWS.saturating_add(1)).into_iter();
             let begun = || Walk::at(ends.0);
             let taken = taken.filter_map(|way| way.into_iter().try_fold(begun(), Walk::then));
             found.add(taken.filter_map(|walk| walked(hop, walks, start.0, &walk)))?;
@@ -87,7 +111,7 @@ pub(super) async fn shortest<G: Graph>(
 }
 
 /// Whether one of `walks` between `ends` comes back to where it began.
-fn is_ring(walks: &Walks, (start, end): Ends) -> bool {
+pub(super) fn is_ring(walks: &Walks, (start, end): Ends) -> bool {
     start == end && walks.least > 0
 }
 
@@ -114,17 +138,22 @@ async fn searched<G: Graph>(
     }
 }
 
+/// Which edges one of `walks` that `hop` takes back to where it began may take.
+pub(super) fn back(hop: &Hop, walks: &Walks) -> Taken {
+    match hop.along {
+        // The others may go back the way they came.
+        Along::Either if walks.once == Once::Edges => Taken::EitherWay,
+        Along::Out | Along::In | Along::Neither | Along::Either => Taken::OneWay,
+    }
+}
+
 /// The shortest of `walks` that lead from `root` back to it.
 async fn ring<G: Graph>(
     source: (&G, &Facts),
     (hop, walks): (&Hop, &Walks),
     (root, kept): (GlobalVertexId, Kept),
 ) -> Result<Ring<GlobalVertexId, Edge>, Broken<G::Error>> {
-    let taken = match hop.along {
-        // The others may go back the way they came.
-        Along::Either if walks.once == Once::Edges => Taken::EitherWay,
-        Along::Out | Along::In | Along::Neither | Along::Either => Taken::OneWay,
-    };
+    let taken = back(hop, walks);
     let mut ring = Ring::new(root, taken, kept, walks.most);
     loop {
         let wanted: BTreeSet<_> = ring.wanted().collect();
@@ -140,7 +169,7 @@ async fn ring<G: Graph>(
 
 /// The edges that a hop like `hop`, but `along` that way, takes from each of
 /// `vertices`.
-async fn lead<G: Graph>(
+pub(super) async fn lead<G: Graph>(
     (graph, facts): (&G, &Facts),
     (hop, along): (&Hop, Along),
     vertices: &BTreeSet<GlobalVertexId>,

@@ -85,7 +85,8 @@ impl<'c> Said<'c> {
     /// The index that no two vertices with `label` have the same in by
     /// `property`, once it knows them all.
     fn one_by(self, label: NodeLabel, property: PropertyId) -> Option<&'c Index> {
-        let mut unique = self.0.every_index().filter(|index| {
+        let every = self.0.every_index().map(|(_, index)| index);
+        let mut unique = every.filter(|index| {
             index.sharing() == Sharing::One
                 && index.phase() == Phase::Ready
                 && index.carriers() == Carriers::Nodes(label)

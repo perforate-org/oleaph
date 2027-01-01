@@ -52,8 +52,8 @@ jobs:
     name: mutation testing (${{ matrix.shard }}/${{ github.event_name == 'workflow_dispatch' && 56 || strategy.job-total }})
     runs-on: ubuntu-latest
     timeout-minutes: 355
-    # What was merged takes as many as its mutants call for, twenty at most
-    # (after-merge/plan.sh); a night takes eight of the week's 56.
+    # What was merged takes as many as its mutants call for
+    # (after-merge/plan.sh), twenty at a time; a night takes eight of the week's 56.
     strategy:
       fail-fast: false
       # All mutants at once would hold every runner for hours: eight at a

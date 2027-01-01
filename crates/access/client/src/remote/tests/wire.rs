@@ -22,7 +22,7 @@ use super::super::DIGESTED;
 #[cfg(feature = "bft")]
 use super::super::STATUSED;
 use super::super::moving::MAX_DIGESTS;
-use super::super::{AsOf, Look, Sight, Swept};
+use super::super::{AsOf, Look, Mind, Sight, Swept};
 use super::super::{
     Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Rehearsal, Rehearse,
     Rehearsed, Reply, Request, Status,
@@ -69,7 +69,7 @@ fn look() -> impl Strategy<Value = Look> {
         bytes().prop_map(Look::Query),
         (bytes(), proptest::collection::vec(bytes(), 0..3)).prop_map(|(start, ends)| {
             let span = Span::new(start, End::Unbounded).unwrap();
-            Look::Mind(crate::Mind::new(span, ends))
+            Look::Mind(Mind::new(span, ends))
         }),
         (partition(), any::<u32>()).prop_map(move |(vgp, node)| Look::Walk(crate::Walk::new(
             vec![vertex(vgp, node)],
@@ -860,6 +860,16 @@ fn a_call_reads_at_most_so_many_vertices_as_of_a_moment() {
     let reads = |count| Call::AsOf(AsOf::new(moment, vec![Look::Vertex(read); count]));
     holds_at_most(
         |count| Request::Shard(ShardId::new(1), reads(count)),
+        super::super::MOST_LATEST,
+    );
+}
+
+#[test]
+fn a_call_minds_the_ends_of_at_most_so_many_keys() {
+    let mind = |count| Mind::new(Span::FULL, vec![b"k".to_vec(); count]);
+    let minds = |count| Call::AsOf(AsOf::new(Deadline::ZERO, vec![Look::Mind(mind(count))]));
+    holds_at_most(
+        |count| Request::Shard(ShardId::new(1), minds(count)),
         super::super::MOST_LATEST,
     );
 }
