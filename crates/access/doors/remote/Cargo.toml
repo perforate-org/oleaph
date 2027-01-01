@@ -1,0 +1,31 @@
+[package]
+name = "oleaph-remote"
+description = "Oleaph DB's entry point for programs that speak no more than HTTP, as those at the edge: what their client asks, answered inside a node"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+base64.workspace = true
+futures-util = { workspace = true, features = ["sink"] }
+http-body-util.workspace = true
+hyper.workspace = true
+oleaph-codec.workspace = true
+oleaph-crypto.workspace = true
+oleaph-driver.workspace = true
+oleaph-edge.workspace = true
+oleaph-meta.workspace = true
+oleaph-storage.workspace = true
+parking_lot.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio-tungstenite.workspace = true
+
+[lints]
+workspace = true

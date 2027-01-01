@@ -524,6 +524,7 @@ c84aa051728a0dfe crates/node/tests/console/doors/redis.rs a_redis_client_selects
 1acae5f804ec577b crates/node/tests/console/gql.rs a_node_finds_the_nearest_of_what_a_graph_has
 9beab1b4595fc01a crates/node/tests/console/lasting.rs a_bft_space_comes_back_from_copies_of_its_archive
 885366ba6818d1cc crates/node/tests/console/lasting.rs a_cluster_comes_back_from_copies_of_its_archive
+68d56877b6c11a11 crates/node/tests/console/ledger.rs a_ledger_whose_files_are_damaged_keeps_no_other_from_anything
 a7516de178e35cc7 crates/node/tests/console/nodes.rs a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained
 16b3d5d4139a0f21 crates/node/tests/console/nodes.rs a_node_splits_a_shard_that_outgrows_its_ceiling
 eb8132528768a75f crates/node/tests/console/objects.rs a_node_that_offers_room_is_a_keeper_until_it_is_dismissed
@@ -621,6 +622,8 @@ d419f6d60c0a768c crates/procedures/wasm/tests/js.rs a_volume_is_read_and_written
 afc161899df4e597 crates/replication/bft/src/dag/member/replica/tests.rs a_replica_that_hears_late_is_behind_until_it_hears_in_time
 001aa5a0f26ece27 crates/replication/bft/src/dag/member/replica/tests/crowded.rs a_command_that_expired_as_it_waited_goes_with_no_block
 e06ce503da1a8e03 crates/replication/bft/src/dag/member/replica/tests/crowded.rs a_replica_takes_no_more_in_than_it_has_room_for
+b03452643b181803 crates/replication/bft/src/dag/member/replica/tests/lost.rs a_member_whose_disk_lost_something_votes_again_only_with_another_key
+e94e7b96d9a10c9b crates/replication/bft/src/dag/member/replica/tests/lost.rs what_a_disk_lost_stays_until_the_member_votes_again
 6ca2befe5906a7b1 crates/replication/bft/src/dag/member/tests.rs members_whose_nodes_allow_them_less_memory_go_on_as_the_others
 f5ae09eda9ea6146 crates/replication/bft/src/dag/member/tests/change.rs a_change_that_a_member_far_away_must_consent_to_completes
 1737cbf20e5ce1a6 crates/replication/bft/src/dag/member/tests/settle.rs a_member_takes_the_blocks_it_was_sent_once_its_committee_says_it_stayed
@@ -628,6 +631,7 @@ d14ea7545cea2989 crates/replication/bft/src/dag/member/tests/settle.rs a_member_
 14078837ec1a281a crates/replication/bft/src/replica/ledger/tests.rs only_a_writer_writes_and_a_forgery_leaves_no_trace
 6e4fd284712718ab crates/replication/bft/src/replica/ledger/tests/filed.rs no_one_can_tell_where_a_ledger_keeps_its_keys
 6d95a074e5dc7aeb crates/replication/bft/src/replica/ledger/tests/replays.rs what_is_signed_for_one_cluster_applies_in_no_other
+c565e39fda4fd7cf crates/replication/bft/src/replica/listing.rs a_shard_without_a_registry_believes_whom_its_peers_committees_handed_them_to
 6237f40aa30786e1 crates/replication/bft/src/replica/rules/apps/answers/tests.rs an_app_is_told_what_one_more_than_the_faults_say_alike
 bc1a629925fdbc66 crates/replication/bft/src/replica/rules/apps/answers/tests.rs an_app_waits_for_the_silent_only_so_long
 ec2940bf4d0ba024 crates/replication/bft/src/replica/rules/apps/bodies/tests.rs a_body_is_made_ready_before_it_is_put_together
@@ -726,8 +730,8 @@ ad3ddd3439c828a0 crates/replication/keeper/src/tests.rs nothing_is_put_where_fil
 5c19f93d3aa23657 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_whose_disk_lost_a_part_of_its_log_has_nobody_lose_what_was_written
 d46ab4d4eb70edaf crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_whose_state_does_not_read_takes_it_from_the_others
 c851b3b46eb7bb83 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_shard_that_lost_most_of_its_disks_goes_on_once_its_operator_gives_them_up
-c3fc37c2efd10e4e crates/replication/raft/src/replica/cft/store/ward.rs a_replica_that_fails_again_and_again_is_opened_less_and_less_often
 712f6985c4bedd72 crates/replication/raft/src/replica/cft/tests.rs a_replica_whose_log_holds_what_it_cannot_read_says_what_broke_it
+c3fc37c2efd10e4e crates/replication/raft/src/replica/cft/ward.rs a_replica_that_fails_again_and_again_is_opened_less_and_less_often
 5c0476cdd4daad00 crates/search/follow/src/record.rs a_record_says_how_to_remove_what_was_made
 e4b58a1d8ec632f2 crates/search/follow/src/wire/address.rs the_password_is_not_shown
 cddbaa96db3c964f crates/search/follow/src/wire/address.rs what_goes_to_another_machine_is_private_unless_told
@@ -822,7 +826,7 @@ dbacbd0bcf58b380 specs/pieces/pieces.qnt outlasts
 49a3c93082062101 specs/publish/publish.qnt approved
 f01f6de236d19e8c specs/publish/publish.qnt meant
 add822154bbc528f specs/publish/publish.qnt once
-662cc6752a97b1ea specs/raft/raft.qnt durability
+10208a2f25be2ffa specs/raft/raft.qnt durability
 2810b0efebdc19c1 specs/raft/raft.qnt stateMachineSafety
 5903aaaa5452a53f specs/references/references.qnt eachIsThere
 bd5437629581b646 specs/registry/registry.qnt advancing

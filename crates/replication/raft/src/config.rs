@@ -7,7 +7,6 @@ use std::ops::Range;
 use std::time::{Duration, SystemTime};
 
 use oleaph_cft::{Compaction, Waiting};
-use oleaph_shard::Ceiling;
 use oleaph_storage::Deadline;
 use openraft_rt::AsyncRuntime;
 
@@ -80,6 +79,10 @@ const LONGEST_LOG: u64 = 512 << 20;
 /// them in memory and on the disk beside a state of a quarter of that.
 const LARGE_LOG: u64 = 32 << 20;
 
+/// The bytes of commands past its last snapshot that are worth another to a
+/// replica however large its state: they are in memory and on the disk beside it.
+const LONG_LOG: u64 = 128 << 20;
+
 /// The longest a replica takes to apply what came since its last snapshot, about,
 /// when it starts again: every shard of a cluster that went down whole is away
 /// for that long. Changes of a graph take some 0.15 µs for each byte of their
@@ -88,16 +91,15 @@ const LONGEST_REPLAY: Duration = Duration::from_secs(3);
 
 /// Heartbeats every 50 ms, elections after 150 to 300 ms without one, and
 /// a snapshot once 5000 entries, or some of 32 MiB, are applied past the last
-/// one and their commands take as many bytes as its image, or as a memory shard's
-/// largest state ([`Ceiling::DEFAULT`]), or once they take 512 MiB
-/// or took 3 s to apply, however few they are; a task that awaits an answer
-/// sleeps until it comes ([`Waiting::Asleep`]).
+/// one and their commands take as many bytes as its image, or 128 MiB, or once
+/// they take 512 MiB or took 3 s to apply, however few they are; a task that
+/// awaits an answer sleeps until it comes ([`Waiting::Asleep`]).
 impl Default for Settings {
     fn default() -> Self {
         Self {
             heartbeat: Duration::from_millis(50),
             election: (Duration::from_millis(150), Duration::from_millis(300)),
-            compaction: Compaction::with_state(5000, Ceiling::DEFAULT.bytes().get())
+            compaction: Compaction::with_state(5000, LONG_LOG)
                 .enough(LARGE_LOG)
                 .within(LONGEST_LOG)
                 .applied_in(LONGEST_REPLAY),

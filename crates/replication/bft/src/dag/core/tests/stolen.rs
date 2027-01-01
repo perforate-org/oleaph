@@ -4,7 +4,7 @@ use super::*;
 
 /// Two members that went on to the next epoch are followed by a thief who
 /// has the keys of the other two, one of whom lags. The consensus cannot tell:
-/// the member keeps such blocks from it (`member/staying.rs`).
+/// the member keeps such blocks from it (`sync/staying.rs`).
 #[test]
 fn a_member_that_lags_is_led_astray_with_keys_of_an_epoch_that_ended() {
     let start = |node| {

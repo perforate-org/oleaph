@@ -3,7 +3,7 @@
 import type { QueryParameter, QueryResult, RangeOptions, TypedMap } from "@oleaph/data";
 import { type Ask, asks, Writer } from "@oleaph/data/wire";
 
-import type * as native from "../native/binding.cjs";
+import type * as binding from "./binding.ts";
 import { isConflict, Outrun, retried } from "./again.ts";
 import { Batch, type PutOptions } from "./batch.ts";
 import type { OleaphError } from "./error.ts";
@@ -24,11 +24,11 @@ type Gets = { readonly keys: Writer; readonly read: Promise<Answer> };
  * returns.
  */
 export class Transaction {
-  readonly #space: native.Space;
+  readonly #space: binding.Space;
   readonly #calls: Traced;
   readonly #options: CallOptions;
   /** Begun by the first read. */
-  #begun: native.Transaction | undefined;
+  #begun: binding.Transaction | undefined;
   /** What was written since the last call: it goes with the next. */
   #writes = new Batch();
   #gets: Gets | undefined;
@@ -36,7 +36,7 @@ export class Transaction {
   #ended = false;
 
   /** @internal */
-  constructor(space: native.Space, calls: Traced, options: CallOptions) {
+  constructor(space: binding.Space, calls: Traced, options: CallOptions) {
     this.#space = space;
     this.#calls = calls;
     this.#options = options;
@@ -159,7 +159,7 @@ export class Transaction {
   /** What `act` is answered. Calls go in the order they are made in. */
   async #call(
     call: Call,
-    act: (begun: native.Transaction, id: number, writes: Uint8Array) => void,
+    act: (begun: binding.Transaction, id: number, writes: Uint8Array) => void,
     options: CallOptions = {},
   ): Promise<Answer> {
     const writes = this.#writes.frame;
@@ -203,6 +203,16 @@ export class Transaction {
   }
 
   /**
+   * Lets go of what it held.
+   *
+   * @internal
+   */
+  end(): void {
+    this.#ended = true;
+    this.#begun?.close?.();
+  }
+
+  /**
    * Why what failed in the transaction means nothing, if it does: what it read
    * did not stand at one moment, or does no more.
    *
@@ -231,7 +241,7 @@ class TransactionGraph extends GraphChanges {
 
 /** What `run` returns, once what it read and wrote was made as one. */
 export function transact<T>(
-  space: native.Space,
+  space: binding.Space,
   calls: Traced,
   run: (tx: Transaction) => T | Promise<T>,
   options: CallOptions,
@@ -248,6 +258,8 @@ export function transact<T>(
         throw error;
       }
       return new Outrun(why);
+    } finally {
+      tx.end();
     }
   });
 }

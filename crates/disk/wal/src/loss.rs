@@ -34,6 +34,34 @@ pub const fn misread(error: DecodeError) -> bool {
     )
 }
 
+/// How long the checksum is that ends what [`summed`] gives.
+const SUM: usize = 32;
+
+/// `bytes`, and after them their checksum, for a file whose name says nothing
+/// of what it holds. `context` tells the files of one kind from those of
+/// others, and is fixed forever.
+#[must_use]
+pub fn summed(context: &str, mut bytes: Vec<u8>) -> Vec<u8> {
+    let sum = blake3::derive_key(context, &bytes);
+    bytes.extend_from_slice(&sum);
+    bytes
+}
+
+/// What [`summed`] made of the same `context`, of which `bytes` were read.
+///
+/// # Errors
+///
+/// [`DecodeError::Checksum`] when they are not what was written.
+pub fn checked(context: &str, mut bytes: Vec<u8>) -> Result<Vec<u8>, DecodeError> {
+    let body = bytes.len().checked_sub(SUM);
+    let body = body.and_then(|body| {
+        let (held, sum) = bytes.split_at_checked(body)?;
+        (blake3::derive_key(context, held) == *sum).then_some(body)
+    });
+    bytes.truncate(body.ok_or(DecodeError::Checksum)?);
+    Ok(bytes)
+}
+
 /// The name of the file that says a directory's files lost something.
 const SPOILT: &str = "SPOILT";
 
@@ -76,7 +104,21 @@ mod tests {
 
     use oleaph_codec::DecodeError;
 
-    use super::{is_spoilt, misread, spoil, unread};
+    use super::{checked, is_spoilt, misread, spoil, summed, unread};
+
+    #[test]
+    fn a_file_with_a_changed_byte_or_a_missing_end_is_not_what_was_written() {
+        let written = summed("a", b"state".to_vec());
+        assert_eq!(checked("a", written.clone()).unwrap(), b"state");
+        assert_eq!(checked("b", written.clone()), Err(DecodeError::Checksum));
+        for at in 0..written.len() {
+            let mut changed = written.clone();
+            changed[at] ^= 1;
+            assert_eq!(checked("a", changed), Err(DecodeError::Checksum), "{at}");
+            let short = written[..at].to_vec();
+            assert_eq!(checked("a", short), Err(DecodeError::Checksum), "{at}");
+        }
+    }
 
     #[test]
     fn a_directory_is_spoilt_once_a_file_in_it_or_one_below_lost_something() {

@@ -108,6 +108,7 @@ inductive Act (n : Nat) (C : Type) where
   | take (v : Fin n) (m : Append (Fin n) C)
   | begin (v : Fin n)
   | sync (v : Fin n)
+  | land (v : Fin n) (upto : Nat)
   | affirm (v : Fin n) (upto : Nat)
   | heal (v : Fin n)
   | settle (v : Fin n)
@@ -190,6 +191,8 @@ def State.act (initial : List (Fin n)) (s : State (Fin n) C) :
     else none
   | .begin v => if h : (s.rep v).log ≠ [] then some ⟨_, .begin v h⟩ else none
   | .sync v => some ⟨_, .sync v⟩
+  | .land v upto =>
+    if h : Sealed ((s.rep v).log.take upto) then some ⟨_, .land v upto h⟩ else none
   | .affirm v upto =>
     if h : (s.rep v).role = .leader ∧
         lastTerm ((s.rep v).log.take upto) = (s.rep v).term ∧ upto ≤ (s.rep v).log.length ∧

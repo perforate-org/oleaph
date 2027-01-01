@@ -2,7 +2,8 @@
 //! it was looked at. `oleaph/` wraps each; programs use those.
 //!
 //! A call copies what it was handed, starts the work on Tokio's threads, and
-//! returns the future of its answer.
+//! returns the future of its answer, or the answer where the cluster was joined
+//! by [`connect_now`].
 #![expect(
     clippy::missing_errors_doc,
     reason = "every call fails as the module says, or when Python has no memory left"
@@ -17,10 +18,11 @@ use pyo3::{IntoPyObjectExt as _, intern};
 
 use oleaph_driver::GivenKey;
 
-use crate::answers::{Answers, raised};
+use crate::answers::Answers;
+use crate::work::raised;
 
-/// A future of the event loop.
-type Future<'py> = PyResult<Bound<'py, PyAny>>;
+/// An answer, or the future of one.
+type Answered<'py> = PyResult<Bound<'py, PyAny>>;
 
 /// Joins the cluster at `url`.
 ///
@@ -34,11 +36,38 @@ pub fn connect(
     holding: (Option<String>, Option<PathBuf>),
     charters: Vec<PathBuf>,
     cache: Option<usize>,
-) -> Future<'_> {
+) -> Answered<'_> {
     let asyncio = py.import(intern!(py, "asyncio"))?;
     let event_loop = asyncio.call_method0(intern!(py, "get_running_loop"))?;
     let answers = Answers::on(event_loop.unbind()).map_err(PyOSError::new_err)?;
-    let (key, key_dir) = holding;
+    joining(py, answers, (url, holding, charters, cache))
+}
+
+/// The same, for a program that waits for the answers of its calls.
+#[pyfunction]
+pub fn connect_now(
+    py: Python<'_>,
+    url: Option<String>,
+    holding: (Option<String>, Option<PathBuf>),
+    charters: Vec<PathBuf>,
+    cache: Option<usize>,
+) -> Answered<'_> {
+    joining(py, Answers::Now, (url, holding, charters, cache))
+}
+
+/// What a cluster is joined by, as [`connect`] is given it.
+type Joining = (
+    Option<String>,
+    (Option<String>, Option<PathBuf>),
+    Vec<PathBuf>,
+    Option<usize>,
+);
+
+fn joining(
+    py: Python<'_>,
+    answers: Answers,
+    (url, (key, key_dir), charters, cache): Joining,
+) -> Answered<'_> {
     let work = oleaph_driver::Cluster::join(url, GivenKey::new(key, key_dir), charters, cache);
     answers.clone().answer(py, work, |py, joined| {
         answers.hold(py)?;
@@ -90,7 +119,7 @@ pub struct Cluster {
 impl Cluster {
     /// The space named `name`, or else the one the URL names.
     #[pyo3(signature = (name))]
-    pub fn space<'py>(&self, py: Python<'py>, name: Option<String>) -> Future<'py> {
+    pub fn space<'py>(&self, py: Python<'py>, name: Option<String>) -> Answered<'py> {
         let answers = self.answers.clone();
         let work = self.joined.space(name);
         self.answers
@@ -100,7 +129,7 @@ impl Cluster {
     /// Leaves the cluster once what is under way is done.
     pub fn close(&self, py: Python<'_>) -> PyResult<()> {
         if self.joined.leave() {
-            self.answers.release(py, 1)?;
+            self.answers.release(py)?;
         }
         Ok(())
     }
@@ -125,12 +154,12 @@ impl Space {
     }
 
     /// The value `key` holds, or nothing.
-    pub fn get<'py>(&self, py: Python<'py>, key: &[u8]) -> Future<'py> {
+    pub fn get<'py>(&self, py: Python<'py>, key: &[u8]) -> Answered<'py> {
         self.answers.bytes(py, self.here.get(key))
     }
 
     /// The values the keys of the frame `keys` hold, as a frame.
-    pub fn get_many<'py>(&self, py: Python<'py>, keys: &[u8]) -> Future<'py> {
+    pub fn get_many<'py>(&self, py: Python<'py>, keys: &[u8]) -> Answered<'py> {
         self.answers.bytes(py, self.here.get_many(keys))
     }
 
@@ -142,24 +171,24 @@ impl Space {
     }
 
     /// The same, by the copies that are good.
-    pub fn cached<'py>(&self, py: Python<'py>, keys: &[u8]) -> Future<'py> {
+    pub fn cached<'py>(&self, py: Python<'py>, keys: &[u8]) -> Answered<'py> {
         self.answers.bytes(py, self.here.cached(keys))
     }
 
     /// The entries the window of the frame `asked` asks for.
-    pub fn range<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
+    pub fn range<'py>(&self, py: Python<'py>, asked: &[u8]) -> Answered<'py> {
         self.answers.long(py, |stop| self.here.range(asked, stop))
     }
 
     /// The first of the entries [`Space::range`] reads, and the frame
     /// to ask for the next page with.
-    pub fn page<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
+    pub fn page<'py>(&self, py: Python<'py>, asked: &[u8]) -> Answered<'py> {
         self.answers.bytes(py, self.here.page(asked))
     }
 
     /// Applies the writes of the frame `writes`, all or none: what its adds
     /// came to, as a frame.
-    pub fn write<'py>(&self, py: Python<'py>, writes: &[u8]) -> Future<'py> {
+    pub fn write<'py>(&self, py: Python<'py>, writes: &[u8]) -> Answered<'py> {
         self.answers.bytes(py, self.here.write(writes))
     }
 
@@ -192,7 +221,7 @@ impl Space {
     }
 
     /// What `key` holds, to write to it while it still does.
-    pub fn look<'py>(&self, py: Python<'py>, key: &[u8]) -> Future<'py> {
+    pub fn look<'py>(&self, py: Python<'py>, key: &[u8]) -> Answered<'py> {
         let answers = self.answers.clone();
         self.answers.answer(py, self.here.look(key), |py, seen| {
             Look { seen, answers }.into_py_any(py)
@@ -212,27 +241,27 @@ pub struct Transaction {
 #[pymethods]
 impl Transaction {
     /// The values the keys of the frame `keys` hold, as a frame.
-    pub fn get_many<'py>(&self, py: Python<'py>, writes: &[u8], keys: &[u8]) -> Future<'py> {
+    pub fn get_many<'py>(&self, py: Python<'py>, writes: &[u8], keys: &[u8]) -> Answered<'py> {
         self.answers.bytes(py, self.begun.get_many(writes, keys))
     }
 
     /// The entries the window of the frame `asked` asks for.
-    pub fn range<'py>(&self, py: Python<'py>, writes: &[u8], asked: &[u8]) -> Future<'py> {
+    pub fn range<'py>(&self, py: Python<'py>, writes: &[u8], asked: &[u8]) -> Answered<'py> {
         self.answers.bytes(py, self.begun.range(writes, asked))
     }
 
     /// What the statement of the frame `asked` comes to.
-    pub fn query<'py>(&self, py: Python<'py>, writes: &[u8], asked: &[u8]) -> Future<'py> {
+    pub fn query<'py>(&self, py: Python<'py>, writes: &[u8], asked: &[u8]) -> Answered<'py> {
         self.answers.bytes(py, self.begun.query(writes, asked))
     }
 
     /// Commits all it wrote, or none.
-    pub fn commit<'py>(&self, py: Python<'py>, writes: &[u8]) -> Future<'py> {
+    pub fn commit<'py>(&self, py: Python<'py>, writes: &[u8]) -> Answered<'py> {
         self.answers.bytes(py, self.begun.commit(writes))
     }
 
     /// Ends it without a write: whether what it read stood at one moment.
-    pub fn verify<'py>(&self, py: Python<'py>) -> Future<'py> {
+    pub fn verify<'py>(&self, py: Python<'py>) -> Answered<'py> {
         self.answers.bytes(py, self.begun.verify())
     }
 }
@@ -262,13 +291,13 @@ impl Graph {
     #[must_use]
     pub fn live(&self) -> Live {
         Live {
-            live: oleaph_driver::Live::new(self.graph.space()),
+            live: oleaph_driver::Live::beside(&self.graph),
             answers: self.answers.clone(),
         }
     }
 
     /// What the statement of the frame `asked` comes to.
-    pub fn query<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
+    pub fn query<'py>(&self, py: Python<'py>, asked: &[u8]) -> Answered<'py> {
         self.answers.long(py, |stop| self.graph.query(asked, stop))
     }
 
@@ -321,7 +350,7 @@ impl Live {
     }
 
     /// Those answers that are others than were told before, once there are any.
-    pub fn next<'py>(&self, py: Python<'py>) -> Future<'py> {
+    pub fn next<'py>(&self, py: Python<'py>) -> Answered<'py> {
         self.answers.long(py, |stop| self.live.next(stop))
     }
 }
@@ -337,7 +366,7 @@ pub struct Rows {
 #[pymethods]
 impl Rows {
     /// The next page as a frame, or nothing after the last.
-    pub fn next<'py>(&self, py: Python<'py>) -> Future<'py> {
+    pub fn next<'py>(&self, py: Python<'py>) -> Answered<'py> {
         self.answers.long(py, |stop| self.rows.next(stop))
     }
 }
@@ -353,7 +382,7 @@ pub struct Snapshot {
 #[pymethods]
 impl Snapshot {
     /// What the statement of the frame `asked` finds.
-    pub fn query<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
+    pub fn query<'py>(&self, py: Python<'py>, asked: &[u8]) -> Answered<'py> {
         self.answers.long(py, |stop| self.then.query(asked, stop))
     }
 }
@@ -376,7 +405,7 @@ impl Look {
 
     /// Applies the writes of the frame `writes` if the key was
     /// not written since.
-    pub fn write<'py>(&self, py: Python<'py>, writes: &[u8]) -> Future<'py> {
+    pub fn write<'py>(&self, py: Python<'py>, writes: &[u8]) -> Answered<'py> {
         self.answers.bytes(py, self.seen.write(writes))
     }
 }

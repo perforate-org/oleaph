@@ -247,7 +247,7 @@ mod tests {
     use super::super::desk::Desk;
     use super::super::intake::Listener;
     use super::Foresight;
-    use crate::dag::{Config, Member, Voter};
+    use crate::dag::{Config, Restart, Voter};
     use crate::fixture::{caller, ingress, key, keyring, shard, vouchers, whom};
     use crate::order::callers::Callers;
     use crate::order::{Asked, Docket, Ingress, Order, SignedBatch, SignedIngress};
@@ -382,7 +382,9 @@ mod tests {
             let config = Config::new(NodeId::new(1), key(1), vouchers());
             let voter = Voter::new(config, keyring(dir.path(), 1));
             let beat = Duration::from_millis(1);
-            let member = Member::open(dir.path(), Options::default(), voter, ledger, beat).unwrap();
+            let member = Restart::new(dir.path(), &Options::default(), voter, &ledger)
+                .and_then(|restart| restart.member(beat))
+                .unwrap();
             let foresight = Foresight::of(&member, Time::ZERO);
             let order = SignedIngress::sign(&caller(), &whom(), asking(&key(1), 1));
             let docket = Docket::new(Order::Command(order).encode());

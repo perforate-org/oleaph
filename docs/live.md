@@ -17,6 +17,9 @@ const stop = live("/default/chat/rooms/7").subscribe((messages) => draw(messages
 gql("default", "MATCH (n:Note) RETURN count(*) AS notes").subscribe(({ rows }) => count(rows));
 ```
 
+A page that also changes the graph, or asks for typed nodes, follows queries with the
+[client](queries.md#in-a-web-page) instead, by the `db.live` of the next section.
+
 It connects again when the connection breaks, and says while it cannot tell whether what the page
 shows still stands.
 
