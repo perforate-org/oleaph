@@ -241,7 +241,7 @@ mod tests {
             (Missed::Function, "function \"x\" does not exist"),
             (
                 Missed::Setting,
-                "configuration parameter \"x\" does not exist",
+                "unrecognized configuration parameter \"x\"",
             ),
         ] {
             assert_eq!(Untold::Missing(missed, "x".to_owned()).to_string(), told);

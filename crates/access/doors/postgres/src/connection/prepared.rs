@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use leaph_gql::type_check::Type;
 use leaph_gql_eval::postgres::SessionZone;
-use leaph_sql::{CopyStatement, Held, Lock, Passed, Recall, Session, Set, SetOf, SetTo, Verb};
+use leaph_sql::{
+    CopyStatement, Held, Lock, Passed, Recall, Session, Set, SetFor, SetOf, SetTo, Term, Verb,
+};
 use oleaph_client::Shards;
 use oleaph_doors::Load;
 use oleaph_gql::{Asks, Defining, Parsed, Shape, Unfit, apart, labels};
@@ -177,11 +179,11 @@ impl Data {
     }
 
     /// The settings that it changes once it is done, with their new values,
-    /// or none for what they are at first.
+    /// or none for what they are at first, and for how long.
     pub(super) fn sets(
         &self,
         parameters: &BTreeMap<String, Value>,
-    ) -> impl Iterator<Item = (&str, Option<String>, SetOf)> {
+    ) -> impl Iterator<Item = (&str, Option<String>, (SetOf, Term))> {
         self.sets.iter().map(|set| {
             let value = match &set.to {
                 SetTo::Text(text) => Some(text.clone()),
@@ -191,7 +193,14 @@ impl Data {
                 },
                 SetTo::First | _ => None,
             };
-            (set.name.as_str(), value, set.of)
+            let term = match &set.term {
+                SetFor::Said(term) => *term,
+                SetFor::Parameter(name) => match parameters.get(name) {
+                    Some(Value::Bool(true)) => Term::Transaction,
+                    _ => Term::Connection,
+                },
+            };
+            (set.name.as_str(), value, (set.of, term))
         })
     }
 }
