@@ -47,6 +47,7 @@ use oleaph_storage::{
 #[cfg(doc)]
 use super::makeup::Makeup;
 use super::{Disallowed, Proofs, Reaps, Rules, Sight, calls};
+use crate::LEVEL;
 use crate::rejection::{Faulty as _, Undone};
 use crate::view::Time;
 use crate::wire::{put_count, put_principal, read_count, read_principal};
@@ -418,7 +419,7 @@ impl Rules for Shared {
                 .ok_or_else(|| Disallowed::new("the shard's spaces do not pay for it"))?;
             return due.read(kv, till, now);
         }
-        let command = Command::decode(command)
+        let command = Command::decode(LEVEL, command)
             .map_err(|error| Disallowed::new(format_args!("no command: {error}")))?;
         if let Some(tenants) = Tenant::reaped(&command) {
             // One on its way holds what it did until it is there.
@@ -467,7 +468,7 @@ impl Rules for Shared {
                 return residence::recall(kv, proofs, &testimony);
             }
             if let Ok(Command::Install(Install::Within { area, install })) =
-                Command::decode(command)
+                Command::decode(LEVEL, command)
                 && let Install::Part(packed) = *install
             {
                 return residence::part(kv, proofs, (area, packed));

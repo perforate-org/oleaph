@@ -60,6 +60,7 @@
 //! the shard where its span starts, or when asked with `flush`; see
 //! [`Flushes`].
 
+use crate::chores::levels;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
@@ -139,12 +140,13 @@ pub async fn create(
     }
     let replica = inbox.replica(ShardId::META).ok_or(Uncreated::NoMeta)?;
     let meta = Meta::new(&replica, ask);
-    let voters = homes::founders(&replica, &meta.registry().await?, ask).await;
+    let registry = meta.registry().await?;
+    let voters = homes::founders(&replica, &registry, ask).await;
     let replicas: BTreeSet<NodeId> = voters.keys().copied().collect();
     // The shard's seed is the first entry of its log.
     let creation = Creation::new(name.clone(), replicas, 0);
     let shard = made(meta.create(creation).await?)?;
-    let founding = Founding::new(shard.clone(), voters);
+    let founding = Founding::new(shard.clone(), voters, levels::course(&registry, &replica));
     homes::found((inbox, ask), founding)
         .await
         .map_err(|error| Uncreated::Unstarted {
@@ -175,10 +177,11 @@ fn voters(meta: &Replica) -> BTreeMap<NodeId, Peer> {
 /// As [`Uncreated`] says.
 pub fn found_again(inbox: &Inbox, registry: &Registry, space: SpaceId) -> Result<(), Uncreated> {
     let meta = inbox.replica(ShardId::META).ok_or(Uncreated::NoMeta)?;
+    let course = levels::course(registry, &meta);
     let map = registry.map(space);
     for shard in map.iter().flat_map(ShardMap::iter) {
         if inbox.replica(shard.id()).is_none() {
-            let founded = inbox.found_shard(shard.clone(), voters(&meta));
+            let founded = inbox.found_shard(shard.clone(), voters(&meta), course);
             founded.map_err(|error| Uncreated::Unstarted {
                 shard: shard.clone(),
                 error: Box::new(error.into()),

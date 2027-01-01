@@ -10,6 +10,7 @@ use oleaph_cft::{
     Members, Position, Stage as _, Term,
 };
 use oleaph_graph::{AnyProperty, Bounds, Change, GlobalVertexId, PropertyValue, Roster, Spot, Vgp};
+use oleaph_levels::{Course, Release, Step};
 use oleaph_shard::{
     Applied, Epoch, Reading, Shard, ShardId, ShardState, ShardStateOn, SpaceId, Split,
 };
@@ -20,7 +21,7 @@ use oleaph_watches::{Heard as WordsHeard, Holder, Number, Placed, Recorder, Reig
 
 use super::herald::testing::{Heard, install, logged, say};
 use super::nursery::Start;
-use super::{Birth, Ground, Held, Heralds, Nursery, ShardImage, ShardMachine};
+use super::{Birth, Carried, Ground, Held, Heralds, Nursery, ShardImage, ShardMachine};
 use crate::config::Drive;
 use crate::layout::{Layout, Origin, Planted, Seed};
 use crate::proposal::Proposal;
@@ -31,6 +32,7 @@ use crate::types::testing::peer;
 
 mod alike;
 mod changes;
+mod levels;
 
 const SHARD: ShardId = ShardId::new(4);
 
@@ -179,7 +181,7 @@ fn a_split_sows_the_right_half_with_the_peers_and_the_members() {
     };
     let seed = &replica.layout.seed_snapshot(*id).unwrap();
     assert_eq!(*id, ShardId::new(9));
-    let (held, right) = seed.decode::<Held>().unwrap();
+    let (held, right) = seed.decode::<Held>(Release::OURS).unwrap();
     assert_eq!(held.applied, Index::new(7), "as of the split");
     assert_eq!(held.peers, machine.peers(), "with the shard's peers");
     let (founding, birth) = held.founding.unwrap();
@@ -218,7 +220,7 @@ fn the_right_half_opens_as_the_split_left_it() {
         panic!("one encoded seed: {seeds:?}")
     };
     let seed = &replica.layout.seed_snapshot(*sown_id).unwrap();
-    let (held, sown) = seed.decode::<Held>().unwrap();
+    let (held, sown) = seed.decode::<Held>(Release::OURS).unwrap();
     // Mail may open it before its seed is planted: it holds nothing then,
     // and what the split kept waits.
     let early = replica.open_shard(ShardId::new(9));
@@ -386,7 +388,7 @@ fn an_image_is_durable_once_taken() {
             .unwrap();
         match place {
             Keys::InMemory => {
-                let (held, _) = stored.unwrap().decode::<Held>().unwrap();
+                let (held, _) = stored.unwrap().decode::<Held>(Release::OURS).unwrap();
                 assert_eq!(held.applied, at, "stored as an encoded image");
             }
             Keys::InPages => assert_eq!(stored, None, "its pages hold it"),
@@ -747,7 +749,7 @@ fn an_image_taken_late_does_not_replace_a_newer_one() {
     let dir = replica.layout.home(SHARD).snapshot();
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no draft left");
     let stored = SnapshotDir::open(&dir).unwrap().bytes().unwrap().unwrap();
-    assert_eq!(stored.decode::<Held>().unwrap().0.applied, at);
+    assert_eq!(stored.decode::<Held>(Release::OURS).unwrap().0.applied, at);
 }
 
 #[test]
@@ -805,23 +807,29 @@ fn held_reads_back_as_written() {
     let _new = gates.admit(FastId::new(2, 7));
     let mut pledge = super::Pledge::new();
     pledge.raise(Deadline::from_millis(8));
+    let raised = Course::first(Release::OURS).then(Step::Raise).unwrap();
     let unfounded = Held {
+        carried: Carried::from_parts(raised, gates, pledge),
         applied: Index::new(9),
         term: Term::new(3),
         change: Some((Index::new(2), members())),
         peers: peers.clone().into(),
         founding: None,
-        gates,
-        pledge,
         footprint: Footprint::new(3 << 70),
     };
-    let founded = Held::founding(Index::new(4), members(), peers.into());
+    let founded = Held::founding(
+        Course::first(Release::OURS),
+        Index::new(4),
+        members(),
+        peers.into(),
+    );
+    let next = Release::of(raised.level());
     for held in [unfounded, founded] {
         let mut out = Vec::new();
         crate::snapshot::codec::Meta::put(&held, &mut out);
         let mut reader = oleaph_codec::Reader::new(&out);
         assert_eq!(
-            <Held as crate::snapshot::codec::Meta>::read(&mut reader).unwrap(),
+            <Held as crate::snapshot::codec::Meta>::read(next, &mut reader).unwrap(),
             held
         );
     }
@@ -837,7 +845,7 @@ fn held_with_a_founding_mark_no_writer_writes_is_refused() {
     out[mark] = 7;
     let mut reader = oleaph_codec::Reader::new(&out);
     assert_eq!(
-        <Held as crate::snapshot::codec::Meta>::read(&mut reader),
+        <Held as crate::snapshot::codec::Meta>::read(Release::OURS, &mut reader),
         Err(oleaph_codec::DecodeError::Tag(7))
     );
 }
@@ -881,7 +889,12 @@ fn pages_that_take_an_image_drop_the_one_stored_before() {
     let follower = Replica::new(Keys::InPages);
     // A seed stored before, as a founding or a split stores one.
     let snapshots = SnapshotDir::open(&follower.layout.home(SHARD).snapshot()).unwrap();
-    let seed = Held::founding(Index::new(1), members(), std::collections::BTreeMap::new());
+    let seed = Held::founding(
+        Course::first(Release::OURS),
+        Index::new(1),
+        members(),
+        std::collections::BTreeMap::new(),
+    );
     snapshots
         .store(&SnapshotBytes::encode(&seed, &crate::keys::empty(SHARD)).unwrap())
         .unwrap();
@@ -1008,7 +1021,7 @@ fn a_split_on_threads_writes_its_seed_aside_and_plants_it_once_written() {
         panic!("one encoded seed: {seeds:?}")
     };
     let seed = &replica.layout.seed_snapshot(*sown_id).unwrap();
-    let (held, sown) = seed.decode::<Held>().unwrap();
+    let (held, sown) = seed.decode::<Held>(Release::OURS).unwrap();
     assert_eq!(held.applied, Index::new(7), "as of the split");
     let _planted = replica.layout.plant_snapshot(ShardId::new(9)).unwrap();
     let right = replica.open_shard(ShardId::new(9));

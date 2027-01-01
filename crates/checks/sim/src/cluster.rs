@@ -2,6 +2,7 @@
 //! network, and what a test drives: writes, splits, crashes, restarts,
 //! partitions, and nodes joining and leaving.
 
+use oleaph_levels::{Course, Release};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -168,6 +169,8 @@ pub struct Cluster {
     /// The nodes in the cluster, and the nodes on their way in. A node
     /// that left is forgotten.
     members: BTreeMap<NodeId, Member>,
+    /// The release that each node runs once it starts, if not this one.
+    releases: BTreeMap<NodeId, Release>,
     /// The stores that are up. A crashed node keeps its directory.
     up: BTreeMap<NodeId, SimStore>,
     /// Where the client thinks each key of each space is.
@@ -235,6 +238,7 @@ impl Cluster {
             settings,
             network: Network::new(seed, faults),
             members,
+            releases: BTreeMap::new(),
             up: BTreeMap::new(),
             maps: Mutex::new(BTreeMap::from([(SpaceId::DEFAULT, ShardMap::new())])),
             assurances: Mutex::new(BTreeMap::from([(SpaceId::DEFAULT, Assurance::Cft)])),
@@ -341,6 +345,40 @@ impl Cluster {
         Ok(())
     }
 
+    /// Has `id` run `release` from when it starts the next time.
+    pub fn give(&mut self, id: NodeId, release: Release) {
+        let _before = self.releases.insert(id, release);
+    }
+
+    /// Has every shard of crash fault tolerant spaces take `course`: those
+    /// that did, as far as their leaders answered.
+    pub async fn head(&self, course: Course) -> BTreeSet<ShardId> {
+        let mut taken = BTreeSet::new();
+        for shard in self.groups() {
+            let take = move |replica: Arc<Replica<Sim>>| async move {
+                replica.take_course(course).await?;
+                Ok::<_, Error>(replica.course())
+            };
+            if self.on_leader(shard, take).await == Some(course) {
+                let _new: bool = taken.insert(shard);
+            }
+        }
+        taken
+    }
+
+    /// The course that the disk of `id` holds each of its shards on. Each
+    /// replica begins to write an image of its state, if it can.
+    #[must_use]
+    pub fn imaged(&self, id: NodeId) -> BTreeMap<ShardId, Option<Course>> {
+        let replicas = self.up.get(&id).into_iter().flat_map(Store::replicas);
+        let held = replicas.map(|replica| {
+            replica.compact();
+            let footing = replica.footing();
+            (replica.shard_id(), footing.map(|footing| footing.course()))
+        });
+        held.collect()
+    }
+
     /// Starts `id` again from its directory. Starting a node that is up
     /// does nothing.
     ///
@@ -356,8 +394,14 @@ impl Cluster {
         }
         let endpoint = Endpoint::new(id, self.network.clone());
         power_loss::watch(&self.dir(id))?;
-        let store = Store::open(member, &self.dir(id), self.settings, endpoint)
-            .map_err(|source| SimError::Replica { node: id, source })?;
+        let release = self.releases.get(&id).copied().unwrap_or(Release::OURS);
+        let store = Store::open(
+            member,
+            &self.dir(id),
+            self.settings.releasing(release),
+            endpoint,
+        )
+        .map_err(|source| SimError::Replica { node: id, source })?;
         self.network.connect(id, store.inbox());
         drop(self.up.insert(id, store));
         Ok(())
@@ -410,7 +454,9 @@ impl Cluster {
             return None;
         };
         let store = self.up.get(&leader)?;
-        store.found_shard(shard.clone(), voters).ok()?;
+        store
+            .found_shard(shard.clone(), voters, Course::first(Release::OURS))
+            .ok()?;
         self.adopt().await;
         Some(shard)
     }

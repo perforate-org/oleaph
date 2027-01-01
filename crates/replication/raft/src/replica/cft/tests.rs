@@ -2,6 +2,7 @@
 //! each other mail through an in-process transport that encodes it as the
 //! network would.
 
+use oleaph_levels::{Course, Release};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -141,7 +142,7 @@ impl Cluster {
             .iter()
             .map(|&voter| (id(voter), peer(voter)))
             .collect();
-        let held = Held::founding(Index::new(1), members, peers);
+        let held = Held::founding(Course::first(Release::OURS), Index::new(1), members, peers);
         let layout = cluster.layout(1);
         layout.sow_state(SHARD, &held, &empty(SHARD)).unwrap();
         let _planted = layout.plant_snapshot(SHARD).unwrap();
@@ -1284,7 +1285,12 @@ impl Sprout {
         let root = tempfile::tempdir().unwrap();
         let layout = Layout::open(root.path()).unwrap();
         let members = Members::new([id(1)].into(), [].into());
-        let held = Held::founding(Index::new(1), members, BTreeMap::new());
+        let held = Held::founding(
+            Course::first(Release::OURS),
+            Index::new(1),
+            members,
+            BTreeMap::new(),
+        );
         layout.sow_state(SHARD, &held, &empty(SHARD)).unwrap();
         let _planted = layout.plant_snapshot(SHARD).unwrap();
         let home = layout.home(SHARD);

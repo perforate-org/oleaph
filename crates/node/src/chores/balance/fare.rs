@@ -196,7 +196,40 @@ impl Fare {
     pub(crate) fn led(&self) -> impl Iterator<Item = Led> {
         self.shards.iter().filter_map(HeldShard::led)
     }
+
+    /// Who keeps each shard going that it holds a replica of, as the node `me`.
+    pub(crate) fn kept(&self, me: NodeId) -> impl Iterator<Item = Kept> {
+        let kept = move |shard: &HeldShard| shard.kept(me);
+        self.shards.iter().filter_map(kept)
+    }
+
+    /// The CFT shards that it would do commands of a course before `turn` of
+    /// again, if it started now.
+    pub(crate) fn before(&self, turn: u64) -> BTreeSet<ShardId> {
+        let before = self.shards.iter().filter(|shard| shard.is_before(turn));
+        before.filter_map(HeldShard::shard).collect()
+    }
 }
+
+/// Who keeps a shard going, as a node that holds a replica of it tells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Kept {
+    /// The shard.
+    pub shard: ShardId,
+    /// The term of its leader, or the epoch of its committee: of two that
+    /// differ, the later one is right.
+    pub round: u64,
+    /// The nodes whose replicas vote.
+    pub voters: BTreeSet<NodeId>,
+    /// How many of them it takes.
+    pub needs: usize,
+    /// Those of them that are known to keep up.
+    pub abreast: BTreeSet<NodeId>,
+}
+
+/// How many entries a replica may lack and still keep up: under load there are
+/// always some on their way.
+const ON_THEIR_WAY: u64 = 1_000;
 
 /// How many bytes a disk has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,6 +308,9 @@ enum Stand {
         applied: Option<u64>,
         /// The bytes that the shard's keys and graph take, if they were read.
         bytes: Option<u64>,
+        /// Which course of the cluster's the shard was on in the state that the
+        /// node's disk holds, if it tells.
+        turn: Option<u64>,
         load: Load,
     },
     /// One of a shard that tolerates nodes that lie.
@@ -383,16 +419,72 @@ impl HeldShard {
         else {
             return None;
         };
-        let those = |votes| {
-            let seats = self.members.iter().filter(move |seat| seat.votes == votes);
-            seats.filter_map(|seat| seat.id.parse().ok()).collect()
-        };
         Some(Led {
-            shard: ShardId::new(self.id.parse().ok()?),
-            voters: those(Votes::Voter),
-            learners: those(Votes::Learner),
+            shard: self.shard()?,
+            voters: self.those(|seat| seat.votes == Votes::Voter),
+            learners: self.those(|seat| seat.votes == Votes::Learner),
             bytes: bytes.unwrap_or_default(),
         })
+    }
+
+    /// Which shard it is, if its id reads.
+    fn shard(&self) -> Option<ShardId> {
+        self.id.parse().ok().map(ShardId::new)
+    }
+
+    /// The members that `are` so.
+    fn those(&self, are: impl Fn(&Seat) -> bool) -> BTreeSet<NodeId> {
+        let seats = self.members.iter().filter(|seat| are(seat));
+        seats.filter_map(|seat| seat.id.parse().ok()).collect()
+    }
+
+    /// Who keeps the shard going, as its replica on `me` tells. An id that does
+    /// not read names nobody.
+    fn kept(&self, me: NodeId) -> Option<Kept> {
+        let voters = self.those(|seat| seat.votes == Votes::Voter);
+        let (round, needs, abreast) = match &self.replica {
+            Stand::Cft { role, term, .. } => {
+                let majority = (voters.len() >> 1_u32).saturating_add(1);
+                let keeps_up = |seat: &Seat| {
+                    let behind = seat.behind.filter(|_| seat.votes == Votes::Voter);
+                    behind.is_some_and(|behind| behind <= ON_THEIR_WAY)
+                };
+                // Only the leader knows how the others do.
+                let abreast = match role {
+                    Part::Leader => self.those(keeps_up),
+                    Part::Learner | Part::Follower | Part::Candidate | Part::Stopped => {
+                        BTreeSet::new()
+                    }
+                };
+                (*term, majority, abreast)
+            }
+            Stand::Bft {
+                epoch,
+                standing,
+                tolerates,
+                ..
+            } => {
+                let abreast = (*standing == Pace::Abreast).then_some(me);
+                let needs = voters.len().saturating_sub(*tolerates);
+                (*epoch, needs, abreast.into_iter().collect())
+            }
+        };
+        Some(Kept {
+            shard: self.shard()?,
+            round,
+            voters,
+            needs,
+            abreast,
+        })
+    }
+
+    /// Whether the node's disk holds the shard, a CFT one, from before the
+    /// course `turn`, as far as it tells.
+    fn is_before(&self, turn: u64) -> bool {
+        match &self.replica {
+            Stand::Cft { turn: held, .. } => held.is_none_or(|held| held < turn),
+            Stand::Bft { .. } => false,
+        }
     }
 
     /// The shard of `replica`.
@@ -406,6 +498,7 @@ impl HeldShard {
             last: status.last_log(),
             applied: status.applied(),
             bytes: bytes(replica),
+            turn: replica.footing().map(|footing| footing.course().turn()),
             load: Load {
                 reads: rate.reads(),
                 writes: rate.writes(),
@@ -468,7 +561,7 @@ mod tests {
     use oleaph_consensus::{NodeId, Role};
     use oleaph_shard::ShardId;
 
-    use super::{Fare, Led, Room, SCARCE, free, lacks, serves, size_of_disk};
+    use super::{Fare, Kept, Led, Room, SCARCE, free, lacks, serves, size_of_disk};
 
     #[test]
     fn a_unix_tells_how_large_the_disk_of_a_directory_is() {
@@ -546,5 +639,78 @@ mod tests {
         };
         assert_eq!(fare.led().collect::<Vec<_>>(), [led]);
         assert_eq!(Fare::told(b"{}"), None);
+    }
+
+    #[test]
+    fn a_node_tells_who_keeps_its_shards_going_and_which_its_disk_holds_from_before() {
+        let shard = |id: u64, replica: serde_json::Value| {
+            let seat = |(node, votes, behind): (u64, &str, Option<u64>)| {
+                serde_json::json!({
+                    "id": node.to_string(), "addr": "a", "votes": votes, "behind": behind,
+                })
+            };
+            let seats = [
+                (1, "voter", Some(0)),
+                (2, "voter", Some(1_000)),
+                (3, "voter", Some(1_001)),
+                (4, "voter", None),
+                (5, "learner", Some(0)),
+            ];
+            serde_json::json!({
+                "id": id.to_string(),
+                "space": "0",
+                "members": seats.map(seat),
+                "replica": replica,
+            })
+        };
+        let cft = |role: &str, turn: Option<u64>| {
+            serde_json::json!({
+                "assurance": "cft", "role": role, "term": 6, "turn": turn,
+                "load": {"reads": 0, "writes": 0, "bytes": 0},
+            })
+        };
+        let bft = |standing: &str| {
+            serde_json::json!({
+                "assurance": "bft", "epoch": 8, "height": 9, "standing": standing,
+                "tolerates": 1,
+            })
+        };
+        let told = serde_json::json!({
+            "version": "1",
+            "started": 0,
+            "reserve": 10,
+            "shards": [
+                shard(1, cft("leader", Some(1))),
+                shard(2, cft("follower", Some(2))),
+                shard(3, cft("leader", None)),
+                shard(4, cft("leader", Some(3))),
+                shard(5, bft("abreast")),
+                shard(6, bft("behind")),
+            ],
+        });
+        let fare = Fare::told(told.to_string().as_bytes()).unwrap();
+        assert_eq!(fare.before(2), [1, 3].map(ShardId::new).into());
+
+        let nodes = |ids: &[u64]| ids.iter().copied().map(NodeId::new).collect();
+        let kept = |id, round, abreast: &[u64]| Kept {
+            shard: ShardId::new(id),
+            round,
+            voters: nodes(&[1, 2, 3, 4]),
+            needs: 3,
+            abreast: nodes(abreast),
+        };
+        let all: Vec<_> = fare.kept(NodeId::new(2)).collect();
+        let led: &[u64] = &[1, 2];
+        assert_eq!(
+            all,
+            [
+                kept(1, 6, led),
+                kept(2, 6, &[]),
+                kept(3, 6, led),
+                kept(4, 6, led),
+                kept(5, 8, &[2]),
+                kept(6, 8, &[]),
+            ]
+        );
     }
 }
