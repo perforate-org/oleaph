@@ -164,7 +164,7 @@ impl<'call> Paying<'call> {
             }
             // Of those that paid and wait for each other, one waits for one
             // that comes before it: that one has the others pass.
-            Footing::Paid if others.iter().any(|(_, other)| *other < self.number) => {
+            Footing::Paid if others.iter().any(|(_, each)| *each < self.number) => {
                 let _told = self.ask_all(shards, || Asked::Yield).await;
             }
             Footing::Paid => {}
@@ -212,11 +212,11 @@ impl<'call> Paying<'call> {
         let Err(refused) = fetching.send(shards, (wanted, &places)).await else {
             return Ok(Next::Again);
         };
-        Ok(match refused {
-            Outcome::Called { reply, burned, .. } => {
-                Next::Done(self.whole(Metered::new(reply, burned)))
-            }
-            _ => Next::Pause(Abort::Wanting),
+        // What its app replied to a request that is not sent.
+        Ok(if let Outcome::Called { reply, burned, .. } = refused {
+            Next::Done(self.whole(Metered::new(reply, burned)))
+        } else {
+            Next::Pause(Abort::Wanting)
         })
     }
 
@@ -227,17 +227,26 @@ impl<'call> Paying<'call> {
         shards: &impl Shards,
         touched: &[Placed],
     ) -> Result<Destinations, Error> {
-        let Some((shard, _)) = touched.first() else {
+        let Some((first, _)) = touched.first() else {
             return Err(Error::Unanswered);
         };
-        let others = self.held.iter().filter(|held| *held != shard);
-        let all = std::iter::once(shard).chain(others);
+        let others = self.held.iter().filter(|held| *held != first);
+        let all = std::iter::once(first).chain(others);
         let told = join_all(all.map(|shard| self.ask(shards, *shard, Asked::Renew))).await;
         match told.into_iter().next().flatten() {
             Some(Reply::Grasped(Grasp::Stands(places))) => Ok(places),
             Some(reply) => Err(Error::of(reply)),
             None => Err(Error::Unanswered),
         }
+    }
+
+    /// Asks the leader of `shard` to hold what `part` touches.
+    async fn take_on(
+        &self,
+        shards: &impl Shards,
+        (shard, part): Placed,
+    ) -> (ShardId, Option<Reply>) {
+        (shard, self.ask(shards, shard, Asked::Take(part)).await)
     }
 
     /// Has the leader of each shard hold what it `touched` there.
@@ -257,10 +266,7 @@ impl<'call> Paying<'call> {
             let now = std::mem::replace(&mut touched, rest);
             let wants = |(_, part): &&Placed| !part.transaction().is_empty();
             let holders: Vec<ShardId> = now.iter().filter(wants).map(|(shard, _)| *shard).collect();
-            let asking = now.into_iter().map(|(shard, part)| {
-                let asked = self.ask(shards, shard, Asked::Take(part));
-                async move { (shard, asked.await) }
-            });
+            let asking = now.into_iter().map(|placed| self.take_on(shards, placed));
             let told = join_all(asking).await;
             self.held.extend(holders);
             match stood(told)? {
@@ -300,7 +306,7 @@ fn stood(told: Vec<(ShardId, Option<Reply>)>) -> Result<Stood, Error> {
 fn all_of(touched: &[Placed]) -> Touches {
     let mut all = Touches::default();
     for (_, part) in touched {
-        all.add(&Touches::of_part(part));
+        all.add(&Touches::of_transaction(part.transaction()));
     }
     all
 }

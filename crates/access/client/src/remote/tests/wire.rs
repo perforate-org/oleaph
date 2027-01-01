@@ -7,15 +7,17 @@ use std::net::{Ipv4Addr, SocketAddr};
 use oleaph_changes::History;
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_crypto::NodeSecret;
+use oleaph_logs::RequestId;
 use oleaph_meta::{Left, Registry};
 use oleaph_rollout::{Plan, Rollout, Underway};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Answers, Asking, Command, Deadline, Destinations, Digest, Edition, Editions, End,
+    Abort, Answers, Asking, Command, Deadline, Destinations, Digest, Draft, Edition, Editions, End,
     KvState, Lifetime, Limit, Method, Moments, Order, Outcome, ParcelDigest, Prefix, Quota, Scout,
     Shown, Span, Unsettled, Version, Window, WriteBatch,
 };
 use oleaph_turns::Sender;
+use oleaph_watches::Footing;
 use proptest::prelude::*;
 
 use super::super::DIGESTED;
@@ -32,7 +34,7 @@ use super::super::{Depth, Hit, Search};
 use super::super::{Known, Slicing};
 use super::super::{Noted, Parted, Parting, Publishing, Sought};
 use super::{left, neighbors_of, vertex};
-use crate::remote::Stopped;
+use crate::remote::{Asked, Grasp, Holding, Stopped};
 
 fn depth() -> impl Strategy<Value = Depth> {
     prop_oneof![Just(Depth::Found), Just(Depth::Reranked)]
@@ -552,6 +554,37 @@ fn stopped() -> impl Strategy<Value = Stopped> {
     prop_oneof![wants, Just(Stopped::InTheWay)]
 }
 
+/// What a call across shards asks of one, and the leader answers.
+fn holding() -> impl Strategy<Value = (Holding, Grasp)> {
+    let number = || any::<[u8; 16]>().prop_map(RequestId::hashed);
+    let part = (bytes(), bytes()).prop_map(|(read, write)| {
+        let mut draft = Draft::new(Version::new(1));
+        draft.note_read(&read);
+        draft.put(write, "v");
+        draft.into_part(SpaceId::DEFAULT)
+    });
+    let writes = (bytes(), bytes())
+        .prop_map(|(key, value)| Asked::Write(Command::Kv(WriteBatch::new().put(key, value))));
+    let asked = prop_oneof![
+        part.prop_map(Asked::Take),
+        number().prop_map(Asked::Outlast),
+        Just(Asked::Renew),
+        Just(Asked::Yield),
+        Just(Asked::Release),
+        writes,
+    ];
+    let footing = prop_oneof![Just(Footing::New), Just(Footing::Paid)];
+    let places = "[a-z]{1,4}"
+        .prop_map(|name| Destinations::new([format!("{name}.example").parse().unwrap()]));
+    let grasp = prop_oneof![
+        places.prop_map(Grasp::Stands),
+        number().prop_map(Grasp::Barred),
+        Just(Grasp::Done),
+    ];
+    let holding = ((number(), footing), asked).prop_map(|(call, asks)| Holding::new(call, asks));
+    (holding, grasp)
+}
+
 fn prepared() -> impl Strategy<Value = Reply> {
     any::<[u64; 3]>().prop_map(|[at, first, end]| {
         let moments = Moments::since(Deadline::from_millis(first));
@@ -1012,6 +1045,14 @@ proptest! {
         let request = Request::Shard(ShardId::new(2), call);
         prop_assert_eq!(Request::decode(&request.encode().unwrap()), Ok(request));
         prop_assert_eq!(Reply::decode(&told.encode().unwrap()), Ok(told));
+    }
+
+    #[test]
+    fn what_is_held_roundtrips((asked, told) in holding()) {
+        let request = Request::Shard(ShardId::new(2), Call::Hold(Box::new(asked)));
+        prop_assert_eq!(Request::decode(&request.encode().unwrap()), Ok(request));
+        let reply = Reply::Grasped(told);
+        prop_assert_eq!(Reply::decode(&reply.encode().unwrap()), Ok(reply));
     }
 
     #[test]

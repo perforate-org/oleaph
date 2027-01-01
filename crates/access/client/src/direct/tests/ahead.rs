@@ -5,6 +5,7 @@ mod kept;
 mod paying;
 
 use std::collections::VecDeque;
+use std::future::pending;
 use std::mem;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,6 +32,11 @@ use crate::shards::{Error, Shards};
 
 /// Where the second shard starts.
 const HALF: &[u8] = b"app/shop/m";
+
+/// Lets `length` go by on the paused clock of a test.
+async fn passes(length: Duration) {
+    let _elapsed = tokio::time::timeout(length, pending::<()>()).await;
+}
 
 /// Two shards with the app installed, `a` at 1 on the first and `z` at 26
 /// on the second, which vouch for all they apply.
@@ -249,7 +255,7 @@ impl Shards for Pair {
 
     async fn pause(&self, length: Duration) {
         if self.began.is_some() {
-            tokio::time::sleep(length).await;
+            passes(length).await;
         }
         let mut pauses = self.pauses.lock();
         *pauses = pauses.checked_add(1).unwrap();

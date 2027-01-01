@@ -7,11 +7,8 @@
 //! touched is [held](Holds), if the request cannot be taken back. That is
 //! `specs/payments/payments.qnt`.
 
-pub(in crate::remote) mod holding;
-
 use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
 
 use oleaph_consensus::Replicated;
 use oleaph_logs::RequestId;
@@ -23,6 +20,7 @@ use oleaph_storage::{
 use oleaph_watches::{Claim, Flight, Holds, Patience};
 
 use super::beside::Beside;
+use super::tried::holding::WAITS;
 use super::tried::writers::Writers;
 use super::tried::{Tried, answering, logs};
 use super::{failed, propose, query};
@@ -31,10 +29,6 @@ use crate::remote::{Reply, Stopped};
 /// The scripts whose calls wrote when this process's leaders last tried
 /// them as reads.
 static WRITERS: LazyLock<Writers> = LazyLock::new(Writers::default);
-
-/// How long a leader has a call wait for what another holds, before whoever
-/// proposed it is to ask again: shorter than they wait for an answer.
-const WAITS: Duration = Duration::from_secs(1);
 
 /// Whether a try is to tell what the call touches.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -18,7 +18,7 @@ use futures_util::future::join_all;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Fate, Lock, Span};
 
-use super::resolve::settle;
+use crate::across::resolve::settle;
 use crate::remote::{Call, Reply};
 use crate::shards::Shards;
 use crate::shards::pauses::pauses;

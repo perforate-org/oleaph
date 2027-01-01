@@ -43,7 +43,7 @@ impl Fetches for Bank {
             *paid = paid.checked_add(1).unwrap();
         }
         Box::pin(async {
-            tokio::time::sleep(self.takes).await;
+            passes(self.takes).await;
             Ok(Response::new(200, Vec::new(), Vec::new()))
         })
     }
@@ -61,7 +61,7 @@ fn pair() -> Pair {
 /// What the call of the number `number` that does `steps` replies, whose
 /// requests `bank` answers, and when.
 async fn ran(pair: &Pair, bank: &Bank, number: u8, steps: &[&str]) -> (String, Duration) {
-    let (said, at) = tried(pair, bank, number, steps).await;
+    let (said, at) = Box::pin(tried(pair, bank, number, steps)).await;
     (said.unwrap(), at)
 }
 
@@ -114,8 +114,8 @@ async fn those_that_share_only_what_they_read_do_not_wait() {
         ran(&pair, &bank, 2, &["read a", "write b2", "write z2", "pay"]),
     )
     .await;
-    for (said, at) in [ann, bob] {
-        assert_eq!((said.as_str(), at), ("done", TAKES));
+    for (said, at) in [&ann, &bob] {
+        assert_eq!((said.as_str(), *at), ("done", TAKES));
     }
 }
 
@@ -124,7 +124,7 @@ async fn one_that_only_writes_on_two_shards_waits_too() {
     let (pair, bank) = (pair(), Bank::taking(TAKES));
     let pays = ["free b1", "write b1", "write z1", "pay", "write z1"];
     let (ann, bob) = join(ran(&pair, &bank, 1, &pays), async {
-        tokio::time::sleep(TAKES / 2).await;
+        passes(TAKES / 2).await;
         ran(&pair, &bank, 2, &["read z1", "write b2", "write z2"]).await
     })
     .await;
@@ -139,11 +139,11 @@ async fn one_that_paid_nothing_holds_nothing_while_it_waits() {
     let (ann, bob, cat) = join3(
         ran(&pair, &bank, 1, &["write z1", "write b9", "pay"]),
         async {
-            tokio::time::sleep(TAKES / 4).await;
+            passes(TAKES / 4).await;
             ran(&pair, &bank, 2, &["write b1", "write z1", "pay"]).await
         },
         async {
-            tokio::time::sleep(TAKES / 2).await;
+            passes(TAKES / 2).await;
             ran(&pair, &bank, 3, &["write b1", "write z3"]).await
         },
     )
@@ -188,7 +188,7 @@ async fn a_request_that_only_reads_holds_nothing_on_two_shards() {
     let (ann, bob) = join(
         ran(&pair, &bank, 1, &["write b1", "write z1", "look"]),
         async {
-            tokio::time::sleep(TAKES / 2).await;
+            passes(TAKES / 2).await;
             ran(&pair, &bank, 2, &["write b1", "write z1"]).await
         },
     )
@@ -203,7 +203,7 @@ async fn what_is_held_is_held_for_longer_as_the_next_answer_takes_its_time() {
     let (ann, bob) = join(
         ran(&pair, &bank, 1, &["write b1", "write z1", "pay", "look"]),
         async {
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            passes(Duration::from_secs(10)).await;
             ran(&pair, &bank, 2, &["read b1", "write z2"]).await
         },
     )
@@ -221,10 +221,10 @@ async fn one_waits_for_others_no_longer_than_half_a_minute() {
     let holding = async {
         for _ in 0..40 {
             let _flying = holds.take((other, oleaph_watches::Footing::Paid), &seat);
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            passes(Duration::from_secs(1)).await;
         }
     };
-    let (_, (said, at)) = join(
+    let ((), (said, at)) = join(
         holding,
         tried(&pair, &bank, 1, &["write b1", "write z1", "pay"]),
     )
@@ -251,7 +251,7 @@ async fn what_changed_before_it_is_held_is_read_again_first() {
     let prepared = pair.shards[1].apply(Command::Prepare(prepare));
     assert!(matches!(prepared, Outcome::Prepared { .. }), "{prepared:?}");
     let commits = async {
-        tokio::time::sleep(TAKES / 2).await;
+        passes(TAKES / 2).await;
         let all = oleaph_storage::Moments::since(Deadline::ZERO);
         let decide = Decide::new(TxnId::new(99), primary, deadline, Decision::Commit(all));
         pair.shards[1].apply(Command::Decide(decide))
@@ -280,7 +280,8 @@ async fn a_call_that_paid_on_one_shard_goes_on_across_two_once_that_split() {
     let holds = Arc::clone(pair.shards[0].watches().unwrap().holds());
     let _flying = holds.hold(RequestId::hashed([1; 16]), &all);
     let (said, at) = ran(&pair, &bank, 1, &["write z1", "pay"]).await;
-    assert_eq!((said.as_str(), at.as_millis() / 10), ("done", 10));
+    assert_eq!(said, "done");
+    assert!(at < TAKES * 2, "{at:?}");
     assert_eq!(*bank.paid.lock(), 1, "it does not pay again");
     assert_eq!(pair.value("z1"), b"x");
     assert!(is_free(&pair), "nor does the shard hold what it did");

@@ -2,6 +2,8 @@
 //! members of one of them, and prepared by each shard from what the call
 //! read ([`Claim`]).
 
+mod passing;
+
 use std::sync::Arc;
 
 use futures_util::future::join;
@@ -11,7 +13,7 @@ use oleaph_storage::{
     Settling, Spans, Version, Wanted,
 };
 
-use super::passing::{locked, pass};
+use self::passing::{locked, pass};
 use super::telling::caught_up;
 use super::{
     Across, Coordinator, Ending, MOST_RUNS, Outgoing, Placed, Touched, Transacted, Turn, lock_ttl,
@@ -65,9 +67,9 @@ pub(crate) async fn run<S: Shards>(
                 if let (Ending::Out(Transacted::Committed(_)), Some(app), Some((shard, entries))) =
                     (&ending, call.app_name(), logged)
                 {
-                    for entry in entries {
-                        oleaph_storage::log((space, shard.get()), (call.place(), app), entry);
-                    }
+                    let on = (space, shard.get());
+                    let log = |entry| oleaph_storage::log(on, (call.place(), app), entry);
+                    entries.into_iter().for_each(log);
                 }
                 Ok(Came::Ended(came, ending))
             }

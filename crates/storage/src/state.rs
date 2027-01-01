@@ -32,6 +32,7 @@ use crate::version::{HistoryLimit, Lookback, Retention, Unreadable, Unsettled, V
 
 pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
 use self::chunks::{HeldAt, cut_after, put_record, read_record};
+pub use self::clock::Expired;
 use self::clock::{Clock, Stamped};
 use self::holding::charges::Charges;
 pub use self::holding::{Left, Notes, Trials, Tried, fits_in_area};
@@ -1973,18 +1974,6 @@ impl<M: Keys> KvStateOn<M> {
         *last = Some(key);
         Ok(Ok(()))
     }
-}
-
-/// What [`KvStateOn::expired`] found among the keys it looked at.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Expired {
-    /// Those whose values have expired.
-    pub keys: Vec<Vec<u8>>,
-    /// The key to look on from; `None` past the last.
-    pub next: Option<Vec<u8>>,
-    /// When the first value of the others expires, if any does.
-    pub soonest: Option<Deadline>,
 }
 
 /// A key and what a write records there: its value, or none for a removal.

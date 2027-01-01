@@ -3,8 +3,7 @@
 use std::collections::BTreeSet;
 use std::ops::Bound;
 
-use crate::command::two_phase::Part;
-use crate::command::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
+use crate::command::txn::{KeyRange, KvOp, ReadSet, Transaction, WriteBatch};
 
 /// The keys that a call read and wrote, also where it stopped to await an
 /// answer. What it did in a graph is no part of them.
@@ -36,10 +35,9 @@ impl Touches {
         }
     }
 
-    /// Those of the `part` of a transaction that a call wrote.
+    /// Those of the `transaction` that a call wrote.
     #[must_use]
-    pub fn of_part(part: &Part) -> Self {
-        let transaction = part.transaction();
+    pub fn of_transaction(transaction: &Transaction) -> Self {
         Self::of(transaction.reads().clone(), transaction.writes())
     }
 

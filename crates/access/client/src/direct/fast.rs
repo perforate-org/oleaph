@@ -16,12 +16,12 @@ use std::collections::BTreeMap;
 use futures_util::StreamExt as _;
 use futures_util::future::Either;
 use futures_util::stream::FuturesUnordered;
-use oleaph_consensus::{NodeId, Wait, Witnessed};
+use oleaph_consensus::{GivenUp, NodeId, Wait, Witnessed};
 use oleaph_shard::{Shard, ShardId};
-use oleaph_storage::{Outcome, WriteBatch};
+use oleaph_storage::{Command, Outcome, WriteBatch};
 
 use crate::remote::{Call, Reply, Request};
-use crate::shards::{Ended, Shards, Witnesses};
+use crate::shards::{Ended, Error, Shards, Witnesses};
 
 /// What became of a write on the fast path, as far as the client heard.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,6 +262,46 @@ fn settled(reply: Reply) -> Sent {
         | Reply::Digests(_)
         | Reply::Appended { .. }
         | Reply::Witnessed(_) => Sent::Unsure,
+    }
+}
+
+/// What the leader of `shard` replies to a proposal of `command`.
+pub(super) async fn proposed(
+    shards: &impl Shards,
+    shard: ShardId,
+    command: Command,
+) -> Result<Reply, Error> {
+    settle_given_up(shards, shard).await?;
+    match shards.call(shard, Call::Propose(command)).await {
+        // A new leader dropped it from the log: it may have applied
+        // elsewhere, as may one that never answered.
+        Some(Reply::Discarded(_)) | None => Err(Error::Uncertain),
+        Some(reply) => Ok(reply),
+    }
+}
+
+/// Before a write on `shard` that does not go on the fast path, has its
+/// leader apply an empty write on the fast path that names the writes
+/// the client gave up on, if any: none of them applies after.
+///
+/// # Errors
+///
+/// [`Error::Unanswered`] when the leader did not tell that it applied
+/// it: the write that was to follow is not sent.
+async fn settle_given_up(shards: &impl Shards, shard: ShardId) -> Result<(), Error> {
+    let Some(write) = shards.fast(shard) else {
+        return Ok(());
+    };
+    if write.given_up() == &GivenUp::default() {
+        return Ok(());
+    }
+    let finishing = Finishing::new(shards, shard, write);
+    match finishing.settle(&WriteBatch::new()).await {
+        Sent::Done | Sent::Applied(Outcome::Committed(_)) => {
+            finishing.applied();
+            Ok(())
+        }
+        Sent::Applied(_) | Sent::Misrouted(_) | Sent::Unsure => Err(Error::Unanswered),
     }
 }
 

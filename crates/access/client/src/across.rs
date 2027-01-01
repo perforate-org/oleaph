@@ -36,7 +36,6 @@ pub(crate) mod flush;
 pub(crate) mod glance;
 mod handover;
 mod listing;
-mod passing;
 pub(crate) mod paying;
 mod pieces;
 pub(crate) mod resolve;
@@ -363,7 +362,11 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             .any(|(_, prepared)| *prepared == Prepared::TooLarge);
         let barred = answers.iter().find_map(|(shard, prepared)| match prepared {
             Prepared::Barred(other) => Some(Ending::InTheWay(*shard, *other)),
-            _ => None,
+            Prepared::Locked(_)
+            | Prepared::Refused
+            | Prepared::TooLarge
+            | Prepared::Aborted(_)
+            | Prepared::Unknown => None,
         });
         let refusal = answers
             .into_iter()

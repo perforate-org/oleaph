@@ -76,8 +76,6 @@ mod procedure;
 mod search;
 
 pub use self::answering::as_of::unsettled;
-pub(crate) use self::answering::calling::holding::Asked;
-pub use self::answering::calling::holding::{Grasp, Holding};
 pub(crate) use self::answering::calling::late;
 pub use self::answering::history::Since;
 use self::answering::history::{put_history, read_history};
@@ -96,6 +94,8 @@ pub use self::answering::query::{Faced, Query};
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 use self::answering::shown;
 pub use self::answering::status::Status;
+pub(crate) use self::answering::tried::holding::Asked;
+pub use self::answering::tried::holding::{Grasp, Holding};
 pub use self::answering::tried::stopped::Stopped;
 pub use self::answering::{answer, answer_indexed};
 #[cfg(feature = "bft")]
@@ -227,7 +227,7 @@ const NOTED: u8 = 51;
 const TOLD: u8 = 52;
 const TRACED: u8 = 53;
 const STOPPED: u8 = 54;
-const GRASPED: u8 = 55;
+pub(in crate::remote) const GRASPED: u8 = 55;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -913,10 +913,12 @@ impl Call {
 
     /// What it has the shard's log take, if it is to take a command as it is.
     pub(crate) const fn proposes(&self) -> Option<&Command> {
-        match self {
-            Self::Propose(command) => Some(command),
-            Self::Hold(asked) => asked.writes(),
-            _ => None,
+        if let Self::Propose(command) = self {
+            Some(command)
+        } else if let Self::Hold(asked) = self {
+            asked.writes()
+        } else {
+            None
         }
     }
 
@@ -1374,10 +1376,7 @@ impl Reply {
                 out.push(STOPPED);
                 stopped.encode(&mut out)?;
             }
-            Self::Grasped(grasp) => {
-                out.push(GRASPED);
-                grasp.encode(&mut out)?;
-            }
+            Self::Grasped(grasp) => grasp.encode(&mut out)?,
             Self::Ran(report) => put_tagged(&mut out, RAN, report)?,
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Held(name) => chunk::put_name(&mut out, HELD, *name),

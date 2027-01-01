@@ -11,6 +11,7 @@
 
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
@@ -19,9 +20,12 @@ use oleaph_shard::Reading;
 use oleaph_storage::{Abort, Command, Destinations, Medium, Part, Touches};
 use oleaph_watches::{Footing, Holds, Patience};
 
-use super::WAITS;
 use crate::remote::answering::{failed, propose, told};
-use crate::remote::{HOLD, Reply};
+use crate::remote::{GRASPED, HOLD, Reply};
+
+/// How long a leader has a call wait for what another holds, before whoever
+/// proposed it is to ask again: shorter than they wait for an answer.
+pub(in crate::remote::answering) const WAITS: Duration = Duration::from_secs(1);
 
 /// What the coordinator of a call asks the leader of one of its shards.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,7 +158,13 @@ impl Holding {
         let Some(holds) = holds else {
             return match self.asked {
                 Asked::Write(command) => propose(replica, command).await,
-                _ => Reply::Failed("the replica holds no keys for a call".to_owned()),
+                Asked::Take(_)
+                | Asked::Outlast(_)
+                | Asked::Renew
+                | Asked::Yield
+                | Asked::Release => {
+                    Reply::Failed("the replica holds no keys for a call".to_owned())
+                }
             };
         };
         let call = (self.number, self.footing);
@@ -201,7 +211,7 @@ async fn take(
 ) -> Reply {
     // Of one that touched nothing here, only the places are asked.
     if !part.transaction().is_empty() {
-        let flying = match holds.take(call, &Touches::of_part(&part)) {
+        let flying = match holds.take(call, &Touches::of_transaction(part.transaction())) {
             Ok(flying) => flying,
             Err(other) => return Reply::Grasped(Grasp::Barred(other)),
         };
@@ -233,17 +243,16 @@ async fn write(
     call: (RequestId, Footing),
     command: Command,
 ) -> Reply {
-    let part = match &command {
-        Command::Prepare(prepare) => Some(prepare.part()),
-        Command::Whole(whole) => Some(whole.prepare().part()),
-        _ => None,
-    };
-    let Some(part) = part else {
+    let part = if let Command::Prepare(prepare) = &command {
+        prepare.part()
+    } else if let Command::Whole(whole) = &command {
+        whole.prepare().part()
+    } else {
         return Reply::Failed("a call across shards writes a part of a transaction".to_owned());
     };
     let flight = match holds.fly_unheld() {
         Some(flight) => flight,
-        None => match holds.launch(call, &Touches::of_part(part)) {
+        None => match holds.launch(call, &Touches::of_transaction(part.transaction())) {
             Ok(flight) => flight,
             Err(other) => return Reply::Grasped(Grasp::Barred(other)),
         },
@@ -255,6 +264,7 @@ async fn write(
 
 impl Grasp {
     pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.push(GRASPED);
         match self {
             Self::Stands(places) => {
                 out.push(STANDS);

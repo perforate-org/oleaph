@@ -14,7 +14,7 @@ use oleaph_storage::{
 };
 use oleaph_watches::Footing;
 
-use crate::remote::Reply;
+use crate::remote::{Reply, Stopped};
 use crate::shards::Shards;
 use crate::shards::results::Later;
 
@@ -45,8 +45,8 @@ pub(crate) struct Fetching<'call> {
     until: Deadline,
     answers: Answers,
     footing: Footing,
-    /// The shard that it stopped on by itself last: that may hold something for
-    /// it.
+    /// The shard that it last stopped on, as it ran on one by itself: that may
+    /// hold something for it.
     stopped_on: Option<ShardId>,
 }
 
@@ -62,11 +62,6 @@ impl<'call> Fetching<'call> {
             footing: Footing::New,
             stopped_on: None,
         }
-    }
-
-    /// Notes that `shard` stopped it, which may hold something for it now.
-    pub(crate) const fn stop_on(&mut self, shard: ShardId) {
-        self.stopped_on = Some(shard);
     }
 
     /// The shard that may hold something for it, if it ran on one by itself.
@@ -89,11 +84,6 @@ impl<'call> Fetching<'call> {
         self.call.clone().hearing(self.answers.clone())
     }
 
-    /// Whether it may run no longer at `now`.
-    pub(crate) fn is_over(&self, now: Deadline) -> bool {
-        now >= self.until
-    }
-
     /// `came`, what the call came to, with the fuel that all its runs burned.
     pub(crate) fn metered(&self, came: Metered) -> Metered {
         let burned = came.burned().saturating_add(self.answers.burned());
@@ -108,6 +98,29 @@ impl<'call> Fetching<'call> {
                 Reply::Applied(Outcome::Called { at, reply, burned })
             }
             other @ (Reply::Map { .. } | _) => other,
+        }
+    }
+
+    /// Does what has to be done before it runs again, as it `stopped` on the
+    /// `shard` that ran it by itself.
+    ///
+    /// # Errors
+    ///
+    /// What the call comes to when it is not to run again.
+    pub(crate) async fn resume(
+        &mut self,
+        shards: &impl Shards,
+        (shard, stopped): (ShardId, Stopped),
+    ) -> Result<(), Reply> {
+        match stopped {
+            Stopped::Wants(wanted, places) => {
+                self.stopped_on = Some(shard);
+                let sent = self.send(shards, (&wanted, &places)).await;
+                sent.map_err(Reply::Applied)
+            }
+            // The leader had it wait for the others before it said so.
+            Stopped::InTheWay if shards.now() < self.until => Ok(()),
+            Stopped::InTheWay => Err(Reply::Stopped(Stopped::InTheWay)),
         }
     }
 
