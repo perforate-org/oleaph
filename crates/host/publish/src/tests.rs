@@ -119,7 +119,8 @@ impl Ledger for Arc<Book> {
         // Nothing was installed on one yet.
         let turn = if space.as_str() == "starts" { 0 } else { 3 };
         let standing = Standing::new(enrolment, turn);
-        let standing = match *self.wanted.lock() {
+        let wanted = *self.wanted.lock();
+        let standing = match wanted {
             Some(wanted) => standing.towards(wanted),
             None => standing,
         };
@@ -373,8 +374,8 @@ async fn a_version_that_is_being_put_in_place_is_waited_for() {
     *entrance.book.kept.lock() = Some(Editions::new(one));
     *entrance.book.wanted.lock() = Some(two);
     let path = format!("/_publish/games/{ID}/live");
-    let (status, why) = entrance.answers(get(&path)).await;
-    assert_eq!(status, 503, "{why}");
+    let (early, why) = entrance.answers(get(&path)).await;
+    assert_eq!(early, 503, "{why}");
     assert!(why.contains("still being put in place"), "{why}");
     let placed = async {
         tokio::time::sleep(Duration::from_secs(1)).await;
