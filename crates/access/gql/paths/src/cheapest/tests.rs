@@ -23,9 +23,9 @@ fn cost(parts: u64) -> Cost {
     (1..parts).fold(part, |cost, _| cost.and(part))
 }
 
-/// How `edges` lead on, for searches that take them as `taking` says and begin or end where they
+/// How `edges` lead on, for searches that take them as `led` says and begin or end where they
 /// are read.
-fn priced(edges: &[Edge], taking: Taking, side: Side) -> Priced {
+fn priced(edges: &[Edge], led: Led, side: Side) -> Priced {
     let mut priced = Priced::new();
     let mut add = |from, step| priced.entry(from).or_default().push(step);
     for (edge, from, to, parts) in edges.iter().copied() {
@@ -34,7 +34,7 @@ fn priced(edges: &[Edge], taking: Taking, side: Side) -> Priced {
             Side::End => (to, from),
         };
         add(from, (edge, cost(parts), to));
-        if taking == Taking::EitherWay && from != to {
+        if led.turns(edge) && from != to {
             add(to, (edge, cost(parts), from));
         }
     }
@@ -46,6 +46,42 @@ fn told(priced: &Priced, wanted: &BTreeSet<u8>) -> Priced {
     let told = priced.iter().filter(|(vertex, _)| wanted.contains(vertex));
     told.map(|(vertex, steps)| (*vertex, steps.clone()))
         .collect()
+}
+
+/// Which edges there are: those one way, those either way, or those either way of which some may
+/// be taken one way only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Led {
+    On,
+    Both,
+    Mixed,
+}
+
+impl Led {
+    const fn taking(self) -> Taking {
+        match self {
+            Self::On => Taking::OneWay,
+            Self::Both | Self::Mixed => Taking::EitherWay,
+        }
+    }
+
+    /// The ways of which `kept` are wanted.
+    const fn wanted(self, kept: Kept) -> Wanted {
+        let wanted = Wanted::new(kept, self.taking());
+        match self {
+            Self::On | Self::Mixed => wanted,
+            Self::Both => wanted.mirrored(),
+        }
+    }
+
+    /// Whether the edge of this number is taken the other way too.
+    const fn turns(self, edge: usize) -> bool {
+        match self {
+            Self::On => false,
+            Self::Both => true,
+            Self::Mixed => edge.is_multiple_of(2),
+        }
+    }
 }
 
 /// Whether a way may take an edge twice.
@@ -98,8 +134,8 @@ fn all(
 }
 
 /// `search` once it wants no more of `edges`.
-fn over(mut search: Cheapest<u8, usize>, edges: &[Edge], taking: Taking) -> Cheapest<u8, usize> {
-    let sides = [Side::Begin, Side::End].map(|side| priced(edges, taking, side));
+fn over(mut search: Cheapest<u8, usize>, edges: &[Edge], led: Led) -> Cheapest<u8, usize> {
+    let sides = [Side::Begin, Side::End].map(|side| priced(edges, led, side));
     for _ in TURNS {
         if search.is_over() {
             return search;
@@ -121,8 +157,8 @@ fn edges() -> impl Strategy<Value = Vec<Edge>> {
     })
 }
 
-fn taking() -> impl Strategy<Value = Taking> {
-    prop_oneof![Just(Taking::OneWay), Just(Taking::EitherWay)]
+fn led() -> impl Strategy<Value = Led> {
+    prop_oneof![Just(Led::On), Just(Led::Both), Just(Led::Mixed)]
 }
 
 fn most() -> impl Strategy<Value = Option<usize>> {
@@ -133,21 +169,21 @@ proptest! {
     #[test]
     fn the_cheapest_ways_are_all_found(
         edges in edges(),
-        taking in taking(),
+        led in led(),
         least in 0..4_usize,
         most in most(),
         ends in vec((0..VERTICES, 0..VERTICES), 1..6),
     ) {
-        let begin = priced(&edges, taking, Side::Begin);
+        let begin = priced(&edges, led, Side::Begin);
         let search = |kept| {
-            let wanted = Wanted::new(kept, taking).long(least, most);
-            over(Cheapest::new(wanted, ends.iter().copied(), []), &edges, taking)
+            let wanted = led.wanted(kept).long(least, most);
+            over(Cheapest::new(wanted, ends.iter().copied(), []), &edges, led)
         };
         let (every, one) = (search(Kept::All), search(Kept::One));
         for asked in &ends {
             // One that is to be longer than it need be takes at most each vertex more.
             let longest = most.unwrap_or_else(|| least.saturating_add(usize::from(VERTICES)));
-            let is_trail = least == 1 && taking == Taking::EitherWay && asked.0 == asked.1;
+            let is_trail = least == 1 && led.taking() == Taking::EitherWay && asked.0 == asked.1;
             let again = if is_trail { Again::Never } else { Again::Free };
             let expected = all(&begin, *asked, (least, longest), again);
             let ways = every.ways(*asked, usize::MAX);
@@ -163,15 +199,15 @@ proptest! {
     #[test]
     fn ways_to_every_vertex_are_found_at_once(
         edges in edges(),
-        taking in taking(),
+        led in led(),
         least in 0..4_usize,
         most in most(),
         starts in vec(0..VERTICES, 1..4),
     ) {
-        let begin = priced(&edges, taking, Side::Begin);
-        let wanted = Wanted::new(Kept::All, taking).long(least, most);
+        let begin = priced(&edges, led, Side::Begin);
+        let wanted = led.wanted(Kept::All).long(least, most);
         let search = Cheapest::new(wanted, [], starts.iter().copied());
-        let search = over(search, &edges, taking);
+        let search = over(search, &edges, led);
         for start in starts {
             let reached = search.reached(start);
             for end in (0..VERTICES).filter(|end| *end != start || least == 0) {

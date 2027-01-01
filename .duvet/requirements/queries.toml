@@ -242,6 +242,14 @@ target = "docs/queries.md#shortest-paths"
 quote = "Several edges after the prefix are one path, and it is the whole of it that counts."
 
 [[spec]]
+target = "docs/queries.md#cheapest-paths"
+quote = "`ANY CHEAPEST` finds one path between two nodes that costs the least in all, and `ALL CHEAPEST` every path that costs as little."
+
+[[spec]]
+target = "docs/queries.md#cheapest-paths"
+quote = "No path takes an edge whose cost is `NULL`, as when it has no `km`."
+
+[[spec]]
 target = "docs/queries.md#making-two-nodes-one"
 quote = "moves those of a larger node too, some at a time"
 

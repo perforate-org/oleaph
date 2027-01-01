@@ -574,6 +574,8 @@ below are covered so far.
 | Such a request takes effect once, however often it arrives. | Model: [`once`](../specs/grants/edits.qnt); Test: [`what_is_signed_is_done_once`](../crates/access/query/tests/queries/granted/written.rs) |
 | `ANY SHORTEST` finds one shortest path between two nodes, and `ALL SHORTEST` every path of that length. | Test: [`made_up_shortest_paths_are_the_shortest_there_are`](../crates/access/gql/tests/queries/made_up/shortest.rs) |
 | Several edges after the prefix are one path, and it is the whole of it that counts. | Test: [`a_search_chooses_among_whole_paths_of_several_parts`](../crates/access/gql/tests/queries/made_up/parted.rs) |
+| `ANY CHEAPEST` finds one path between two nodes that costs the least in all, and `ALL CHEAPEST` every path that costs as little. | Test: [`made_up_cheapest_paths_are_the_cheapest_there_are`](../crates/access/gql/tests/queries/made_up/cheapest.rs) |
+| No path takes an edge whose cost is `NULL`, as when it has no `km`. | Test: [`made_up_cheapest_paths_are_the_cheapest_there_are`](../crates/access/gql/tests/queries/made_up/cheapest.rs) |
 | moves those of a larger node too, some at a time | Test: [`a_node_with_too_many_edges_becomes_another_too`](../crates/access/query/tests/queries/statements.rs) |
 | It holds when two people add edges at once: if both together would close a cycle, one of them fails. | Test: [`edges_that_are_to_close_no_cycle_close_none`](../crates/access/query/tests/queries/statements.rs) |
 | `MATCH (f:Folder {name: 'Photos'}), (g:Folder {name: 'Trips'}) OPTIONAL MATCH back = ANY SHORTEST (g)-[:CONTAINS]->*(f) FILTER back IS NULL INSERT (f)-[:CONTAINS]->(g)` | Test: [`a_query_adds_no_edge_where_there_is_a_way_back`](../crates/access/query/tests/queries/statements.rs) |

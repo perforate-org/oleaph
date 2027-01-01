@@ -96,8 +96,8 @@ RETURN p, path_length(p)
   the two shortest lengths. Neither needs an upper bound.
 - A path may take an edge again, as when it leads back to where it began. `ANY SHORTEST TRAIL`
   finds one that takes each edge once.
-- Edges count alike. There are no weights yet. A condition on the edges, as
-  `[e:KNOWS WHERE e.since > 2020]`, holds for every edge of the path.
+- Edges count alike, unless you [say what each costs](#cheapest-paths). A condition on the edges,
+  as `[e:KNOWS WHERE e.since > 2020]`, holds for every edge of the path.
 - Name both ends where you can. Oleaph then searches from both, and reads far fewer nodes.
 
 Several edges after the prefix are one path, and it is the whole of it that counts. In which
@@ -113,6 +113,27 @@ RETURN c.name, b.name
 - A condition on what lies between, as `(b:Person WHERE b.age > 30)`, is part of the pattern: the
   shortest path that meets it is found. A `WHERE` after the pattern drops paths once they are
   chosen.
+
+## Cheapest paths
+
+Where edges differ, as roads do, `COST` says what each adds to a path. `ANY CHEAPEST` finds one
+path between two nodes that costs the least in all, and `ALL CHEAPEST` every path that costs as
+little. Which way from Rome to Oslo is the shortest by road?
+
+```text
+MATCH p = ANY CHEAPEST (a:City {name: 'Rome'})-[r:ROAD COST r.km]->+(b:City {name: 'Oslo'})
+RETURN p, SUM(r.km) AS km
+```
+
+- A cost is a number that comes of the edge alone: `r.km`, `r.km / r.speed`, or
+  `CASE WHEN r.toll THEN r.km * 2 ELSE r.km END`. It goes last in the brackets, after a condition:
+  `[r:ROAD WHERE r.open COST r.km]`.
+- It is more than zero. A query fails if it comes to an edge that costs zero or less.
+- No path takes an edge whose cost is `NULL`, as when it has no `km`.
+- Costs are added up as decimal numbers, so that `0.1` and `0.2` make `0.3`.
+- The path is one edge, or edges of one kind repeated. `CHEAPEST 3`, and paths of several parts, do
+  not work yet.
+- Name both ends where you can, as for a shortest path.
 
 ## Making two nodes one
 

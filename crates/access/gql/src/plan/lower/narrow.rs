@@ -310,8 +310,8 @@ mod tests {
     use crate::catalog::table::alteration::tests::done;
     use crate::plan::expr::{Expr, Fold};
     use crate::plan::{
-        Along, Branch, Chosen, Hop, Landing, Listed, Once, Reach, Repeats, Slot, Step, Taken, Told,
-        Walks,
+        Along, Branch, Chosen, Hop, Landing, Listed, Measure, Once, Reach, Repeats, Slot, Step,
+        Taken, Told, Walks,
     };
 
     /// As [`super::narrow`], of a graph without tables.
@@ -353,6 +353,7 @@ mod tests {
             most: Some(2),
             once: Once::Nothing,
             chosen: Chosen::All,
+            measure: Measure::Length,
             asked: Vec::new(),
             told: Told::Each,
             near: None,

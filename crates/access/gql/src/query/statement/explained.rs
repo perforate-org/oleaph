@@ -30,8 +30,9 @@ use crate::plan::lower::Purpose;
 use crate::plan::searched::Search;
 use crate::plan::window::Window;
 use crate::plan::{
-    Along, Around, Aside, Beside, Branch, Chosen, Fixpoint, Hop, Landing, Leading, Listed, Once,
-    Plan, Reach, Repeats, Score, Sets, Slot, Step, SystemQuery, Taken, Unmatched, Walks, Worded,
+    Along, Around, Aside, Beside, Branch, Chosen, Fixpoint, Hop, Landing, Leading, Listed, Measure,
+    Once, Plan, Reach, Repeats, Score, Sets, Slot, Step, SystemQuery, Taken, Unmatched, Walks,
+    Worded,
 };
 
 /// What stands for the rows that a change beside a query came to.
@@ -774,18 +775,37 @@ impl Telltale<'_> {
     }
 
     /// `scan`, of the `chosen` of the paths that come `once` to some things.
-    fn chosen(mut scan: Explained, once: Once, chosen: Chosen) -> Explained {
+    fn chosen(
+        mut scan: Explained,
+        once: Once,
+        (best, chosen): (&'static str, Chosen),
+    ) -> Explained {
         if once != Once::Nothing {
             scan = scan.tell("Path Mode", path_mode(once).to_owned());
         }
-        let shortest = match chosen {
+        let many = match chosen {
             Chosen::All => return scan,
             Chosen::Paths(1) => "one".to_owned(),
             Chosen::Lengths(1) => "all".to_owned(),
             Chosen::Paths(paths) => format!("{paths} paths"),
             Chosen::Lengths(lengths) => format!("{lengths} lengths"),
         };
-        scan.tell("Shortest", shortest)
+        scan.tell(best, many)
+    }
+
+    /// `scan`, of those of `walks`, whose edges are called `row`, that are best.
+    fn measured(&mut self, scan: Explained, walks: &Walks, row: &str) -> Explained {
+        match &walks.measure {
+            Measure::Length => Self::chosen(scan, walks.once, ("Shortest", walks.chosen)),
+            Measure::Cost(price) => {
+                let scan = Self::chosen(scan, walks.once, ("Cheapest", walks.chosen));
+                let held = self.0.held();
+                self.0.hold(price.edge, row.to_owned());
+                let cost = self.0.expr(&price.cost);
+                self.0.hold_again(held);
+                scan.tell("Cost", cost)
+            }
+        }
     }
 
     /// What `search` does: a scan of the edges of each part, if it has several.
@@ -806,7 +826,7 @@ impl Telltale<'_> {
         }
         let only = parts.pop_if(|_| search.parts().len() == 1);
         let scan = only.unwrap_or_else(|| Explained::over("Path Scan", parts));
-        Self::chosen(scan, search.once(), search.chosen())
+        Self::chosen(scan, search.once(), ("Shortest", search.chosen()))
     }
 
     /// `scan`, of `walks` along edges that go by `row`.
@@ -816,7 +836,7 @@ impl Telltale<'_> {
         }
         let most = walks.most.map(|most| most.to_string()).unwrap_or_default();
         let scan = scan.tell("Edges", format!("{}..{most}", walks.least));
-        let scan = Self::chosen(scan, walks.once, walks.chosen);
+        let scan = self.measured(scan, walks, row);
         let held = self.0.held();
         let mut conditions = Vec::new();
         for asked in &walks.asked {

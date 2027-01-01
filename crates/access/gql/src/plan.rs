@@ -281,6 +281,24 @@ pub(crate) enum Chosen {
     Lengths(usize),
 }
 
+/// What makes one walk better than another.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Measure {
+    /// That it has fewer edges.
+    Length,
+    /// That its edges cost less together.
+    Cost(Price),
+}
+
+/// What an edge costs a walk that takes it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Price {
+    /// Where `cost` has the edge.
+    pub edge: Slot,
+    /// How much. No walk takes one for which that is NULL.
+    pub cost: Expr,
+}
+
 /// What is asked of each edge of a walk.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Asked {
@@ -298,6 +316,11 @@ impl Asked {
     /// The places that only its conditions read.
     pub(crate) fn places(&self) -> impl Iterator<Item = Slot> {
         [self.near, Some(self.edge), self.far].into_iter().flatten()
+    }
+
+    /// Whether they are of the edge alone, whichever way a walk takes it.
+    pub(crate) const fn is_of_edge(&self) -> bool {
+        self.near.is_none() && self.far.is_none()
     }
 }
 
@@ -321,6 +344,8 @@ pub(crate) struct Walks {
     pub once: Once,
     /// Which walks it takes.
     pub chosen: Chosen,
+    /// By what it chooses them.
+    pub measure: Measure,
     /// What it asks of each edge.
     pub asked: Vec<Asked>,
     /// What a row has of the edges.
@@ -351,6 +376,7 @@ impl Reach {
         let all = Walks {
             once: Once::Nothing,
             chosen: Chosen::All,
+            measure: Measure::Length,
             ..walks.as_ref().clone()
         };
         Some(mem::replace(walks, all))
@@ -358,11 +384,26 @@ impl Reach {
 }
 
 impl Walks {
+    /// The places that only what it asks of an edge, and what that costs, read.
+    pub(crate) fn own(&self) -> impl Iterator<Item = Slot> {
+        let priced = match &self.measure {
+            Measure::Length => None,
+            Measure::Cost(price) => Some(price.edge),
+        };
+        self.asked.iter().flat_map(Asked::places).chain(priced)
+    }
+
     /// Whether they are simply the shortest that there are, which can be looked
     /// for from both ends: such a one comes to nothing twice but where it began.
     pub(crate) const fn are_shortest(&self) -> bool {
         let is_first = matches!(self.chosen, Chosen::Paths(1) | Chosen::Lengths(1));
-        is_first && self.least <= 1 && self.asked.is_empty()
+        let is_by_length = matches!(self.measure, Measure::Length);
+        is_first && is_by_length && self.least <= 1 && self.asked.is_empty()
+    }
+
+    /// Whether they are looked for from both ends.
+    pub(crate) const fn are_from_both_ends(&self) -> bool {
+        matches!(self.measure, Measure::Cost(_)) || self.are_shortest()
     }
 
     /// The places that it reads of a row for what it asks of an edge.
@@ -376,6 +417,12 @@ impl Walks {
             for place in one.places() {
                 let _was = own.remove(&place);
             }
+            read.append(&mut own);
+        }
+        if let Measure::Cost(price) = &self.measure {
+            let mut own = BTreeSet::new();
+            expr::reads(&mut price.cost.clone(), &mut own);
+            let _was = own.remove(&price.edge);
             read.append(&mut own);
         }
         read
@@ -413,7 +460,12 @@ impl Hop {
             return Vec::new();
         };
         let asked = walks.asked.iter_mut();
-        asked.flat_map(|asked| &mut asked.conditions).collect()
+        let conditions = asked.flat_map(|asked| &mut asked.conditions);
+        let cost = match &mut walks.measure {
+            Measure::Length => None,
+            Measure::Cost(price) => Some(&mut price.cost),
+        };
+        conditions.chain(cost).collect()
     }
 
     /// The places that it reads or fills, but for its [`Self::exprs`].
@@ -425,7 +477,7 @@ impl Hop {
         places.extend(self.edge.map(landed).into_iter().chain(self.toward));
         if let Reach::Many(walks) = &self.reach {
             places.extend([walks.near, walks.far, walks.walk].into_iter().flatten());
-            places.extend(walks.asked.iter().flat_map(Asked::places));
+            places.extend(walks.own());
         }
         places
     }
@@ -1124,7 +1176,7 @@ mod tests {
 
     use super::{
         Along, Around, Asked, Beside, Branch, Chosen, Expr, Fixpoint, Hop, Landing, Leading,
-        Listed, Once, Reach, Repeats, Slot, Step, Taken, Told, Unmatched, Walks,
+        Listed, Measure, Once, Reach, Repeats, Slot, Step, Taken, Told, Unmatched, Walks,
     };
 
     /// What makes a step of the steps of its two parts.
@@ -1190,6 +1242,7 @@ mod tests {
             most: None,
             once: Once::Nothing,
             chosen,
+            measure: Measure::Length,
             asked: Vec::new(),
             told: Told::Each,
             near: None,
@@ -1256,6 +1309,7 @@ mod tests {
             most: None,
             once: Once::Edges,
             chosen: Chosen::All,
+            measure: Measure::Length,
             asked: vec![asked],
             told: Told::Each,
             near: None,

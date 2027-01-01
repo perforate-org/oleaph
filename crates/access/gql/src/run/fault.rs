@@ -125,6 +125,9 @@ pub enum Fault {
          less than zero"
     )]
     Pulless,
+    /// A cost of an edge that is none.
+    #[error("the COST of an edge wants a number that is more than zero and less than 2^64")]
+    Costless,
     /// A search for what no vector of an index can be compared with.
     #[error("SEARCH wants a vector of {0} numbers to look for in this index, not all of them zero")]
     Unlike(u16),

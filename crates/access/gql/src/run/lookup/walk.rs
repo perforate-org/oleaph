@@ -1,12 +1,19 @@
 //! Hops from the vertices of rows.
 
+mod cheapest;
+mod shortest;
+mod walks;
+
 use std::collections::BTreeSet;
 
 use lara_graph::EdgeLabel;
 use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
+use self::cheapest::cheapest;
+use self::shortest::shortest;
+use self::walks::walks;
 use crate::catalog::mark::Mark;
-use crate::plan::{Along, Hop, Landing, Reach, Slot, Taken};
+use crate::plan::{Along, Hop, Landing, Measure, Reach, Slot, Taken};
 use crate::row::element::{Edge, Element};
 use crate::row::{Held, Row};
 use crate::run::eval::known::Known;
@@ -15,8 +22,6 @@ use crate::run::facts::changed::is_nowhere;
 use crate::run::graph::{Graph, Page};
 use crate::run::group::multiplied;
 use crate::run::lookup::closing::Closed;
-use crate::run::lookup::shortest::shortest;
-use crate::run::lookup::walks::walks;
 use crate::run::{Broken, is_met};
 
 /// A row for each place that `hop` leads each of `rows` to.
@@ -41,7 +46,9 @@ pub(in crate::run) async fn hop<G: Graph>(
             }
         }
         Reach::Many(many) => {
-            if many.are_shortest() {
+            if let Measure::Cost(price) = &many.measure {
+                cheapest(known, (hop, many, price), &starts).await?
+            } else if many.are_shortest() {
                 shortest((graph, facts), (hop, many), &starts).await?
             } else {
                 walks(known, (hop, many), starts).await?

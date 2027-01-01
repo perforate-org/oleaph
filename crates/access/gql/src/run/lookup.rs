@@ -9,9 +9,7 @@ pub(super) mod nearest;
 pub(super) mod paged;
 pub(super) mod parted;
 pub(super) mod scored;
-mod shortest;
 pub(super) mod walk;
-mod walks;
 mod wanted;
 pub(super) mod worded;
 

@@ -268,9 +268,11 @@ impl From<&Fault> for State {
             Fault::Spent(_) => Self::Spent,
             Fault::Negative(Bounding::Limit) => Self::Limit,
             Fault::Negative(Bounding::Offset) => Self::Offset,
-            Fault::NotACount | Fault::Weightless | Fault::Shareless | Fault::Untellable(_) => {
-                Self::BadSetting
-            }
+            Fault::NotACount
+            | Fault::Weightless
+            | Fault::Costless
+            | Fault::Shareless
+            | Fault::Untellable(_) => Self::BadSetting,
             Fault::HasEdges | Fault::NoEnd | Fault::NoRow => Self::ForeignKey,
             Fault::Crowded => Self::OutOfMemory,
             Fault::Taken(_) => Self::Unique,
@@ -975,6 +977,7 @@ mod tests {
             (Fault::Window(WindowError::TooMany), State::TooLarge),
             (Fault::NotACount, State::BadSetting),
             (Fault::Weightless, State::BadSetting),
+            (Fault::Costless, State::BadSetting),
             (Fault::Shareless, State::BadSetting),
             (Fault::Negative(Bounding::Limit), State::Limit),
             (Fault::Negative(Bounding::Offset), State::Offset),
