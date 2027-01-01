@@ -317,6 +317,11 @@ def installs (l : Log V C) : Replica V C :=
     log := l, disk := l, role := .follower, memory := r.memory.following, healing := 0
     ended := r.ended.max (ending r.log), verified := max r.verified l.length, commit := l.length }
 
+/-- Its disk holds its state, of the first `n` entries, in place of a log that
+lacks some of them, and keeps where that ended. -/
+def lands (n : Nat) : Replica V C :=
+  { r with disk := r.log.take n, ended := r.ended.max (ending r.disk) }
+
 /-- Its disk keeps the first `n` entries, its term and its vote. -/
 def damaged (n inc c : Nat) : Replica V C :=
   { r with
@@ -542,6 +547,9 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
         role := .follower, memory := (s.rep v).memory.following
         verified := max (s.rep v).verified m.state.length
         commit := max (s.rep v).commit m.state.length })
+  /-- Its state reaches its disk before its log does. -/
+  | land (v : V) (n : Nat) (sealed : Sealed ((s.rep v).log.take n)) :
+      Step initial s (s.put v ((s.rep v).lands n))
   | crash (v : V) (c : Nat) (known : c ≤ (s.rep v).commit)
       (held : (s.rep v).log.take c <+: (s.rep v).disk) :
       Step initial s (s.put v ((s.rep v).restart c))

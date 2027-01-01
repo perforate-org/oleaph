@@ -25,8 +25,8 @@ var Faults = []Fault{
 	{"part", []Assurance{Crash, Byzantine}, part},
 	{"power", []Assurance{Crash, Byzantine}, losePower},
 	{"split", []Assurance{Crash}, split},
-	{"wipe", []Assurance{Crash}, wipe},
-	{"rot", []Assurance{Crash}, rot},
+	{"wipe", []Assurance{Crash, Byzantine}, wipe},
+	{"rot", []Assurance{Crash, Byzantine}, rot},
 	{"rewind", []Assurance{Byzantine}, rewind},
 	{"twin", []Assurance{Byzantine}, haunting},
 }
@@ -135,13 +135,20 @@ func losePower(c *Cluster, r *rand.Rand) (string, func() error) {
 
 // lose has one node come back after its disk lost something. The others may
 // fail again only once that node holds all of its shards again: no cluster
-// stands the loss of two disks at once.
+// stands the loss of two disks at once. Nor does a Byzantine one stand another
+// fault before the operators gave that node a new key in each committee.
 func lose(c *Cluster, r *rand.Rand, what func(*Disk) error) (string, func() error) {
 	n := c.Nodes[r.Intn(len(c.Nodes))]
 	n.Kill()
 	failed := what(n.disk)
 	return names([]*Node{n}), func() error {
-		return errors.Join(failed, c.Start(n), c.whole(n, time.Minute))
+		if err := errors.Join(failed, c.Start(n)); err != nil {
+			return err
+		}
+		if c.Stands == Byzantine {
+			return c.reseat(n, time.Minute)
+		}
+		return c.whole(n, time.Minute)
 	}
 }
 

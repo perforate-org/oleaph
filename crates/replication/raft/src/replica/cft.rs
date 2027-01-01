@@ -65,6 +65,7 @@ pub(crate) mod pledge;
 mod post;
 pub(crate) mod store;
 mod waiters;
+pub(crate) mod ward;
 
 /// How a node's replicas reach the others: through `transport`, at the
 /// peers `directory` knows, telling them that they are reached at `me`.
@@ -500,7 +501,8 @@ impl<C: Config> Replica<C> {
         let started = Instant::now();
         let order = |moment| {
             let order = Order::Split(moment, proposal, members).encode()?;
-            Ok(self.handle.fence(order))
+            // The registry goes by it once it applied.
+            Ok(self.handle.firm(order))
         };
         let ordered = match self.at_a_stamp(None, order) {
             Ok(ticket) => self.ordered(ticket, started).await,

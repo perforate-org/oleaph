@@ -20,10 +20,13 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use oleaph_bft::{Listed, Roll};
 use oleaph_consensus::Replicated as _;
 use oleaph_meta::tenants::Tenants;
+use oleaph_net::BftReplica;
 use oleaph_shard::ShardId;
+use tokio::time::timeout;
 
 use super::record::went_on;
 use crate::charter::Committees;
@@ -31,6 +34,10 @@ use crate::{Net, client, listed};
 
 /// How often the node asks whether its shards' registries moved on.
 pub const EVERY: Duration = Duration::from_secs(10);
+
+/// How long the node waits for shards to say who decides there now: one that
+/// none answers for is asked again on the next round.
+const HEEDED: Duration = Duration::from_secs(5);
 
 /// Why a shard did not follow its registry to a later version.
 #[derive(Debug, thiserror::Error)]
@@ -75,18 +82,31 @@ pub async fn follow(
         .terms()
         .following()
         .ok_or(Unfollowed::Unfollowing(shard))?;
-    if let Some(vouchers) = replica.terms().believes(registry) {
-        let at = (vouchers, &BTreeMap::new());
-        for succession in went_on(committees, &client(net), registry, at).await {
-            // Another member may have offered it.
-            let _offered = replica.succeed(&succession).await;
-        }
-    }
+    heed(net, committees, replica).await;
     let takes = |listed: &Listed| replica.listing(listed).is_ok();
     let listed = listed(net, committees, shard, takes)
         .await
         .ok_or(Unfollowed::Current { shard, registry })?;
     Ok((registry, replica.list(&listed).await?))
+}
+
+/// Has `replica` believe who decides now in each shard whose own word on that
+/// its shard takes ([`Terms::heeded`](oleaph_bft::Terms::heeded)).
+///
+/// A shard that follows no registry would otherwise take no decision of one
+/// whose committee changed, and what a transaction locked would stay so.
+pub async fn heed(net: Net<'_>, committees: &Committees, replica: &BftReplica) {
+    let terms = replica.terms();
+    let client = client(net);
+    let (client, peers) = (&client, &BTreeMap::new());
+    let each = terms.heeded().map(|(shard, vouchers)| async move {
+        for succession in went_on(committees, client, shard, (vouchers, peers)).await {
+            // Another member may have offered it.
+            let _offered = replica.succeed(&succession).await;
+        }
+    });
+    // Those that did not say so by then are asked on the next round.
+    drop(timeout(HEEDED, join_all(each)).await);
 }
 
 /// Has each of `shards` that waits for another shard [`follow`] its directory.

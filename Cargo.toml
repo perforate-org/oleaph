@@ -6,6 +6,7 @@ members = [
     "crates/access/client/live",
     "crates/access/client/trail",
     "crates/access/doors/postgres",
+    "crates/access/doors/remote",
     "crates/access/doors/resp",
     "crates/access/doors/search",
     "crates/access/gql/grants",
@@ -84,6 +85,7 @@ oleaph-history = { path = "crates/checks/history" }
 oleaph-itf = { path = "specs/itf" }
 oleaph-sim = { path = "crates/checks/sim" }
 oleaph-net = { path = "crates/net" }
+oleaph-remote = { path = "crates/access/doors/remote" }
 oleaph-resp = { path = "crates/access/doors/resp" }
 oleaph-search = { path = "crates/access/doors/search" }
 oleaph-postgres = { path = "crates/access/doors/postgres" }

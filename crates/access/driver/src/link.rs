@@ -3,13 +3,13 @@
 use std::sync::{Arc, OnceLock, Weak};
 
 use oleaph_client::Client;
-use oleaph_net::{Endpoint, Quic, Wall};
-use oleaph_query::Known;
+use oleaph_net::{Endpoint, Wall, Way};
 use oleaph_sdk::{Db, Raw};
 use oleaph_shard::SpaceId;
 use parking_lot::Mutex;
 use tokio::sync::watch;
 
+use crate::asker::{Names, Reached};
 use crate::failure::{Code, Failure};
 use crate::kept::Kept;
 use crate::near::Near;
@@ -18,25 +18,25 @@ use crate::near::Near;
 /// connections on, and the names its queries have read.
 #[derive(Debug)]
 pub(crate) struct Joined {
-    client: Arc<Client<Quic, Wall>>,
-    known: Arc<Known>,
+    client: Reached,
+    names: Names,
     /// What keeps the answers that somebody follows, while anybody does.
     kept: Mutex<Weak<Kept>>,
     /// The copies of what the program reads, once it asks for any, and how many
     /// bytes of them there is room for.
     near: OnceLock<Near>,
     room: usize,
-    _endpoint: Endpoint,
+    _endpoint: Option<Endpoint>,
 }
 
 impl Joined {
-    pub(crate) const fn client(&self) -> &Arc<Client<Quic, Wall>> {
+    pub(crate) const fn client(&self) -> &Reached {
         &self.client
     }
 
     /// The names its queries have read.
-    pub(crate) fn known(&self) -> Arc<Known> {
-        Arc::clone(&self.known)
+    pub(crate) const fn names(&self) -> &Names {
+        &self.names
     }
 
     /// What keeps the answers that somebody follows: one for all who do. It is
@@ -46,7 +46,7 @@ impl Joined {
         if let Some(kept) = held.upgrade() {
             return Ok(kept);
         }
-        let kept = Arc::new(Kept::new(&self.client, self.known())?);
+        let kept = Arc::new(Kept::new(&self.client, self.names.clone())?);
         *held = Arc::downgrade(&kept);
         drop(held);
         Ok(kept)
@@ -84,7 +84,7 @@ impl Joined {
     }
 
     /// What reads and writes typed maps through it.
-    pub(crate) const fn db(&self) -> Db<'_, Arc<Client<Quic, Wall>>> {
+    pub(crate) const fn db(&self) -> Db<'_, Reached> {
         Db::new(&self.client)
     }
 }
@@ -98,10 +98,14 @@ pub(crate) struct Link {
 
 impl Link {
     /// Through `client` on `endpoint`, with room for `room` bytes of copies.
-    pub(crate) fn new(endpoint: Endpoint, client: Client<Quic, Wall>, room: usize) -> Self {
+    pub(crate) fn new(
+        endpoint: Option<Endpoint>,
+        (client, names): (Client<Way, Wall>, Names),
+        room: usize,
+    ) -> Self {
         let joined = Joined {
             client: Arc::new(client),
-            known: Arc::new(Known::nothing()),
+            names,
             kept: Mutex::default(),
             near: OnceLock::new(),
             room,
@@ -150,7 +154,7 @@ mod tests {
     use oleaph_net::{Endpoint, Store, Wall};
     use oleaph_raft::{Member, NodeId, Settings};
 
-    use super::Link;
+    use super::{Link, Names, Way};
     use crate::failure::{Code, Failure};
 
     fn bound(secret: &NodeSecret) -> Endpoint {
@@ -171,8 +175,10 @@ mod tests {
 
         let own = bound(&NodeSecret::from_seed([2; 32]));
         let entry = BTreeMap::from([(NodeId::new(1), peer)]);
-        let client = Client::new(own.transport(), Wall::default(), entry, 1);
-        let joined = Link::new(own, client, 0).joined().unwrap();
+        let client = Client::new(Way::Far(own.transport()), Wall::default(), entry, 1);
+        let joined = Link::new(Some(own), (client, Names::own()), 0)
+            .joined()
+            .unwrap();
         let code = async |code| {
             let failed = Failure::new(code, &"why");
             joined

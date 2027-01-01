@@ -1,7 +1,8 @@
 # @oleaph/client
 
-Oleaph DB's client for Node. It talks to the nodes themselves, over the same
-Rust client the `oleaph` commands use, so a read takes one round trip to the
+Oleaph DB's client for Node, and for [where only HTTP goes](#where-only-http-goes).
+In Node it talks to the nodes themselves, over the same Rust client the `oleaph`
+commands use, so a read takes one round trip to the
 leader that holds the key, and what a Byzantine fault tolerant shard answers
 is checked against its committee before it is handed over.
 
@@ -343,6 +344,67 @@ for await (const [name, last] of db.live.all([room, said])) {
 For web pages there is
 [`@oleaph/live`](https://github.com/perforate-org/oleaph/blob/main/docs/live.md).
 
+## Where only HTTP goes
+
+Cloudflare Workers, Vercel's Edge Functions and the like open no connections but
+HTTP's. `@oleaph/client/http` is this client for them. Only `connect` differs: it
+takes the `https://` URL of a node, which may end in the name of a space.
+
+```ts
+import { connect, defineMap, t } from "@oleaph/client/http";
+
+const visits = defineMap("visits", t.text, t.u32);
+
+export default {
+  async fetch(request: Request, env: { OLEAPH_KEY: string }): Promise<Response> {
+    const cluster = await connect("https://db.example.com/shop", { key: env.OLEAPH_KEY });
+    const db = await cluster.space();
+    return Response.json(await db.add(visits, new URL(request.url).pathname, 1));
+  },
+};
+```
+
+Start the node with `--https` (or `--http` behind a proxy that speaks HTTPS), and
+with `--client` as for other clients: [HTTPS](https://github.com/perforate-org/oleaph/blob/main/docs/https.md#programs)
+says how.
+
+- The key stays in your program. It signs a pass that is good for that host for an
+  hour, and requests carry the pass. Use one `cluster` for many requests, so that
+  it signs once.
+- `connect` asks nothing, so it may stand outside of what answers a request. A key
+  or a space that is wrong shows with the first call.
+- `transact` opens a `WebSocket`, and the rest are requests of `fetch`.
+- Only crash fault tolerant (`cft`) spaces are reached so. The clients of a `bft`
+  space check what its members sign, and here one node would have to be taken at
+  its word.
+- `db.cached` reads from the node each time: nothing would tell the program that a
+  copy is old. `graph.snapshot()` is of the moment of its first query.
+- A write whose connection breaks fails with `"unknown-result"`, and is not tried
+  again. Reads are.
+- Spans have no text of queries.
+
+### In a web page
+
+`view` shows a page the graph of a space as whoever looks at it may see and change
+it, by what `GRANT` gave them, with no server of yours between:
+
+```ts
+import { view } from "@oleaph/client/http";
+import { recall } from "@oleaph/signer";
+
+const db = view("social", { signer: await recall("me") });
+
+await db.gql("MATCH (p:Post {id: $id}) SET p.text = $text", { id, text });
+for await (const { rows } of db.live.gql("MATCH (p:Post) RETURN p.text AS text")) {
+  show(rows);
+}
+```
+
+`db` is what [`forUser`](#as-one-of-your-users) returns. The page is one of the node's own
+origins, and the space one that `--http-gql` names. [GQL and
+SQL](https://github.com/perforate-org/oleaph/blob/main/docs/queries.md#in-a-web-page) says what
+to see to before you open one.
+
 ## What it tells OpenTelemetry
 
 Each call is a span, such as `get users`, and its duration goes to the metric
@@ -402,7 +464,7 @@ sides of those bytes. What is asked of the graph lies as
 values of queries as `leaph-gql` lays them out (`../data/js/src/query/value.ts`).
 
 ```sh
-npm ci --prefix ../data/js && npm ci
+npm ci --prefix ../data/js && npm ci --prefix ../http/js && npm ci
 cargo build -p oleaph-node
 npm run build:debug   # or `npm run build`, for speed
 npm run check && npm test

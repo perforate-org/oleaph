@@ -15,3 +15,9 @@ priority = 30
 [[profile.default.overrides]]
 filter = 'kind(lib)'
 priority = 20
+
+# These follow answers by a clock of their own, and take a second or so. One that
+# waits for what never comes fails, rather than hold up the others for good.
+[[profile.default.overrides]]
+filter = 'package(oleaph-live) | (package(oleaph-http) & test(live))'
+slow-timeout = { period = "60s", terminate-after = 2 }

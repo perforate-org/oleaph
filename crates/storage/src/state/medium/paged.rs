@@ -540,7 +540,7 @@ impl<'a> Iterator for PagedRange<'a> {
 mod tests {
     use oleaph_tree::Upkeep;
 
-    use super::{Change, Front, Keys as _, Medium as _, Paged, encode, laid_over};
+    use super::{Change, Front, Keys as _, Medium as _, Paged, PagedError, encode, laid_over};
     use crate::state::{Depth, Version, Versions};
 
     #[test]
@@ -564,5 +564,12 @@ mod tests {
         let _laid = pages.overlay(b"key", row, |_| {}).unwrap();
         let last = pages.versions(b"key", Depth::last(later)).unwrap();
         assert_eq!(last.unwrap().value(), row.1, "it is the last one");
+    }
+
+    #[test]
+    fn an_error_that_no_loss_explains_is_none() {
+        assert!(!PagedError::Unpaired.is_loss());
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        assert!(!PagedError::Encode(full).is_loss());
     }
 }

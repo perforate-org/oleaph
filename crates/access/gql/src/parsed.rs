@@ -118,7 +118,7 @@ pub struct Parsed {
 struct Read {
     text: Text,
     body: Body,
-    /// Its plans, if it only reads.
+    /// Its plans.
     prepared: Plans<Prepared>,
 }
 
@@ -428,11 +428,21 @@ impl Parsed {
         catalog: &Catalog,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Arc<Prepared>, Unfit> {
-        let fits = |plan: &Prepared| plan.fits(parameters);
+        self.prepared_for(Purpose::Read(self.ending()), catalog, parameters)
+    }
+
+    /// It, planned for `purpose` by the names in `catalog` for `parameters`.
+    pub(crate) fn prepared_for(
+        &self,
+        purpose: Purpose,
+        catalog: &Catalog,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Arc<Prepared>, Unfit> {
+        let fits = |plan: &Prepared| plan.fits(purpose, parameters);
         if let Some(prepared) = self.read.prepared.find(catalog, fits) {
             return Ok(prepared);
         }
-        let answered = self.answered(Purpose::Read(self.ending()), catalog, parameters)?;
+        let answered = self.answered(purpose, catalog, parameters)?;
         // What a statement in SQL means is for the tables to say too.
         let Lowered {
             known, sequences, ..
@@ -443,7 +453,11 @@ impl Parsed {
                 catalog.only_tables(known, sequences, self.mentioned())
             }
         };
-        let prepared = Arc::new(Prepared::new(answered, Handed::new(names), parameters));
+        let prepared = Arc::new(Prepared::new(
+            (purpose, answered),
+            Handed::new(names),
+            parameters,
+        ));
         if prepared.lasts() {
             self.read.prepared.keep(catalog, &prepared);
         }

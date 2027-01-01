@@ -3,9 +3,17 @@
   "version": "0.0.0",
   "description": "Signs a web page's requests and WebSocket messages to Oleaph Apps as the user who sends them",
   "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/perforate-org/oleaph.git",
+    "directory": "crates/access/http/js"
+  },
   "private": true,
   "type": "module",
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./wire": "./src/wire.ts"
+  },
   "files": [
     "src"
   ],

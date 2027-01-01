@@ -1188,12 +1188,15 @@ fn raise(held: &mut Held, author: NodeId, round: Round) {
 mod burst;
 mod overdue;
 mod stash;
+mod staying;
 mod transfer;
 
 pub use self::burst::BURST;
 use self::burst::Burst;
 pub(super) use self::overdue::{Arrivals, Lack, Overdue};
 pub(in crate::dag) use self::stash::Stash;
+pub use self::staying::CHECKED_FOR;
+pub(in crate::dag) use self::staying::Staying;
 pub use self::transfer::Stated;
 pub(in crate::dag) use self::transfer::{Namer, Taken, Transfer};
 

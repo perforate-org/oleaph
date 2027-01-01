@@ -17,7 +17,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use oleaph_allowance::Allowance;
-use oleaph_bft::dag::{Applying, Config, Host, Keyring, Member, Message, Parting, Round, Voter};
+use oleaph_bft::dag::{Applying, Config, Host, Keyring, Message, Parting, Restart, Round, Voter};
 use oleaph_bft::{
     Amendment, AmendmentCertificate, Division, Domain, Epoch, Fate, Feed, Ingress, KeysIn,
     LIFETIME, Ledger, Nonce, Pace, Setting, Settled, SignedIngress, Slack, Tenure, Time, Vouchers,
@@ -696,8 +696,9 @@ fn start(
         .keeping_in(keeping_in)
         .within(allowance.share());
     let options = oleaph_wal::Options::default();
-    let member =
-        Member::open(home.join("bft"), options, voter, ledger, BEAT).map_err(io::Error::other)?;
+    let member = Restart::new(home.join("bft"), &options, voter, &ledger)
+        .and_then(|restart| restart.member(BEAT))
+        .map_err(io::Error::other)?;
     // A run is to go alike each time, however fast the disk is.
     let member = member.waiting();
     let replica = Arc::new_cyclic(|replica| {

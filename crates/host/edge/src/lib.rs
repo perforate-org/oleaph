@@ -15,6 +15,7 @@
 mod arriving;
 mod asker;
 mod coming;
+mod upgrading;
 
 use std::convert::Infallible;
 use std::fmt;
@@ -40,6 +41,7 @@ use tokio::time::timeout;
 pub use arriving::{Arriving, Unread};
 pub use asker::Asker;
 use coming::{Coming, Way};
+pub use upgrading::{Upgrading, says, socket};
 
 /// How long a client has to begin the handshake, and to end it. What it waits
 /// for a certificate in between is not its fault.

@@ -62,12 +62,36 @@ target = "docs/bft.md#read-and-write"
 quote = "It then hands the writes it is given to the others, and the page says `1` until it caught up."
 
 [[spec]]
+target = "docs/bft.md#when-a-disk-fails"
+quote = "lets go of the key it voted with, and takes the shard from the others again"
+
+[[spec]]
+target = "docs/bft.md#when-a-disk-fails"
+quote = "It keeps no other shard and no other member from anything."
+
+[[spec]]
+target = "docs/bft.md#when-a-disk-fails"
+quote = "The damaged files stay in the shard's directory under `damaged` until it votes again."
+
+[[spec]]
+target = "docs/bft.md#when-a-disk-fails"
+quote = "It votes again once the committee knows it by a new key"
+
+[[spec]]
+target = "docs/bft.md#when-a-disk-fails"
+quote = "With more members without a vote than the faults it survives, a shard decides nothing."
+
+[[spec]]
 target = "docs/bft.md#change-the-committee"
 quote = "No more members than the faults it survives may keep their old vote key."
 
 [[spec]]
 target = "docs/bft.md#change-the-committee"
 quote = "A new member starts with the same charter and catches up from the others."
+
+[[spec]]
+target = "docs/bft.md#change-the-committee"
+quote = "Shards that [believe this one](commands.md#committees) learn of the change by themselves."
 
 [[spec]]
 target = "docs/bft.md#the-registry"

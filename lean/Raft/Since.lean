@@ -329,6 +329,11 @@ theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := 
     exact Since.put (v := v) rfl refl rfl rfl rfl rfl (fun _ => id) (Nat.le_refl _) rfl
       (fun h1 => ⟨h1, rfl, rfl⟩) (Nat.le_refl _) (.inl rfl) (fun _ => Nat.le_refl _)
       fun _ _ p => p.of .inl (fun h1 _ => .inl h1) id
+  | land v n =>
+    exact Since.put (v := v) rfl refl rfl rfl rfl rfl (fun _ => id) (Nat.le_refl _) rfl
+      (fun h1 => ⟨h1, rfl, rfl⟩) (Nat.le_refl _) (.inl rfl) (fun _ => Nat.le_refl _)
+      fun _ _ p => .inr (p.elim (fun h1 => Mark.trans h1.2 (Mark.le_max_right _ _))
+        fun h1 => Mark.trans h1 (Mark.le_max_left _ _))
   | heal v due _ held =>
     exact Since.put (v := v) rfl refl rfl rfl rfl rfl (fun _ => id) (Nat.le_refl _) rfl
       (fun h1 => ⟨h1, rfl, rfl⟩) (Nat.le_refl _) (.inl rfl) (fun _ => Nat.le_refl _) fun _ _ => id

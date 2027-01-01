@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use oleaph_cft::{
-    Config, Hard, Incarnation, Index, Journal, Left, Payload, Recall, Recovered, Sprout, Start,
-    recover_journal,
+    Config, Hard, Incarnation, Index, Journal, Keeping, Left, Payload, Recall, Recovered, Sprout,
+    Start, recover_journal,
 };
 use oleaph_shard::ShardId;
 use oleaph_wal::{Integrity, Keyring};
@@ -96,6 +96,7 @@ impl Loaded {
         let home = self.ground.home();
         let ((mut log, mut recovered), planted) =
             founded(self.journal, &self.machine, home, first)?;
+        catch_up((&mut log, &mut recovered), &self.machine)?;
         if home.is_forfeit() {
             recovered.hard = recovered.hard.forfeiting();
             log.rewrite(&recovered).map_err(failed)?;
@@ -177,7 +178,7 @@ impl Restored {
 /// journal, is set aside, and the journal starts over: the others have both.
 /// The only member of a shard has nobody to take them from, and keeps what
 /// there is. Tells, too, why the state was set aside, if it was.
-fn opened(
+pub(super) fn opened(
     me: NodeId,
     shard: ShardId,
     ground: &Ground,
@@ -192,7 +193,7 @@ fn opened(
         ShardMachine::open(ground.clone(), shard)
     };
     let unread = match machine {
-        Ok(machine) if alone || goes_with(&machine, recovered) => {
+        Ok(machine) if alone || goes_with(&machine, me, recovered) => {
             return Ok((machine, None));
         }
         Err(error) if alone || !error.is_loss() => return Err(error),
@@ -207,13 +208,19 @@ fn opened(
 
 /// Whether the state in `machine` goes with the log in `recovered`. It holds
 /// what the log's snapshot stands for; and if the disk lost a part of the
-/// log, nothing that the log does not, which the shard may have lost too.
-fn goes_with(machine: &ShardMachine, recovered: &Recovered) -> bool {
-    let (snapshot, last) = (recovered.base.last().index(), recovered.last());
-    let applied = machine.read_applied(|_| ()).0;
+/// log, nothing that the log does not, which the shard may have lost too. A
+/// state that knows more than its log may take its place ([`catch_up`]),
+/// unless the members left `me` out: the log would no longer say so.
+pub(super) fn goes_with(machine: &ShardMachine, me: NodeId, recovered: &Recovered) -> bool {
+    let base = machine.base();
     // A state that nothing was applied to is what a log may start after.
-    let starts = last == Index::ZERO && machine.founding().is_some();
-    applied >= snapshot && (recovered.damage.is_none() || starts || applied <= last)
+    let starts = recovered.last() == Index::ZERO && machine.founding().is_some();
+    let kept = || {
+        let named = base.change().map(|(_, members)| members.everyone());
+        recovered.damage.is_none() && named.is_none_or(|named| named.contains(&me))
+    };
+    base.last().index() >= recovered.base.last().index()
+        && (starts || recovered.holds(base.last()) || kept())
 }
 
 /// The journal `recovered`, which starts after the base `machine`'s first
@@ -257,6 +264,34 @@ pub(super) fn founded(
     let new = unused && matches!(recall, Recall::Whole | Recall::Founding);
     let planted = if new { Planted::Now } else { Planted::Before };
     Ok(((journal, recovered), planted))
+}
+
+/// Puts the state in `machine` in place of the log in `recovered`, as a
+/// snapshot, if it holds an entry that the log does not.
+///
+/// A state is written to the disk beside the log, which may lack what the
+/// state holds already: a log that is synced every so often loses its end
+/// with the power. All of that committed. Were the log to go on from its own
+/// end, the shard could commit other entries there, which this replica would
+/// take for those it applied.
+///
+/// What it acknowledged of the log that goes binds its votes still, as when
+/// it takes a leader's snapshot. One that kept its log loose starts in a new
+/// incarnation, where nothing that it said before counts.
+pub(super) fn catch_up(
+    (journal, recovered): (&mut Journal, &mut Recovered),
+    machine: &ShardMachine,
+) -> Result<()> {
+    let base = machine.base();
+    if recovered.last() == Index::ZERO || recovered.holds(base.last()) {
+        return Ok(());
+    }
+    if recovered.hard.keeping() == Keeping::Synced {
+        recovered.hard = recovered.hard.gave_up(recovered.ending());
+    }
+    recovered.base = base;
+    recovered.entries = Vec::new();
+    journal.rewrite(recovered).map_err(failed)
 }
 
 /// Whether a replica opens on its seed for the first time.
