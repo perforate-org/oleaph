@@ -700,7 +700,7 @@ fn what_a_query_gives_is_told_as_far_as_it_is_seen() {
 fn whoever_was_granted_a_part_has_nobody_told_of_anything() {
     SimRuntime::with_seed(71).block_on(async {
         let cluster = cluster(71).await;
-        let queries = Queries::new(&cluster).heeded();
+        let queries = Queries::new(&cluster).heeded(1);
         let none = BTreeMap::new();
         let table = "CREATE TABLE t (k INT PRIMARY KEY)";
         let _made = queries.ask(HERE, Text::sql(table), &none).await.unwrap();
@@ -713,7 +713,7 @@ fn whoever_was_granted_a_part_has_nobody_told_of_anything() {
         let telling = " RETURNING pg_notify('a', 'x')";
         for theirs in [
             queries.by(Some(someone(1))),
-            queries.by(Some(someone(1))).heeded(),
+            queries.by(Some(someone(1))).heeded(1),
         ] {
             let text = add(1, telling);
             let refused = theirs.ask(HERE, Text::sql(&text), &none).await;

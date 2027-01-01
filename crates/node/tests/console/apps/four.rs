@@ -68,14 +68,18 @@ impl Four {
             .collect()
     }
 
+    /// Where each is reached, as `--peer` says so.
+    pub(in super::super) fn peers(&self) -> Vec<String> {
+        let peer =
+            |(id, home, listen): (u64, &Path, &String)| format!("{id}={listen},{}", key_of(home));
+        self.seats().map(peer).collect()
+    }
+
     /// What a client with the keys in `keys` gets for `args` on the
     /// space `name`.
     pub(in super::super) fn ask(&self, keys: &Path, name: &str, args: &[&str]) -> String {
         let [charter, ..] = self.each("charter");
-        let peers = self
-            .seats()
-            .map(|(id, home, listen)| format!("{id}={listen},{}", key_of(home)));
-        let peers: Vec<_> = peers.collect();
+        let peers = self.peers();
         let peers = peers.iter().flat_map(|peer| ["--peer", peer.as_str()]);
         let joins = ["--dir", keys.to_str().unwrap(), "--charter", &charter];
         let joins = joins.into_iter().chain(peers);

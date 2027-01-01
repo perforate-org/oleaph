@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_codec::put_bytes;
+use oleaph_codec::{Reader, put_bytes};
 use oleaph_shard::Shard;
 use oleaph_storage::{AppName, LogEntry, Prefix, Published};
 
@@ -34,6 +34,15 @@ pub enum Posting {
     /// messages: one after another, in the order they committed, each
     /// length prefixed.
     Told(Vec<u8>),
+}
+
+impl Posting {
+    /// The messages that `told`, of [`Posting::Told`], is made of, in order.
+    pub fn messages(told: &[u8]) -> impl Iterator<Item = &[u8]> {
+        let mut reader = Reader::new(told);
+        // What is not whole ends it: no member made it.
+        std::iter::from_fn(move || reader.bytes().ok())
+    }
 }
 
 impl Posted {

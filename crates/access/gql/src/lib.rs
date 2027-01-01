@@ -126,8 +126,8 @@ pub use run::facts::claims::Claimed;
 pub use run::facts::gathered::weight::weight;
 pub use run::fault::Fault;
 pub use run::graph::{
-    Among, Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, Population,
-    RecordOf, Scored, Scoring, Untellable,
+    Among, Beginning, Bulletin, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged,
+    Population, RecordOf, Scored, Scoring, Untellable,
 };
 pub use run::{Broken, apart};
 pub use spread::Parted;

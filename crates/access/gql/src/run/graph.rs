@@ -1,5 +1,7 @@
 //! What a query runs over.
 
+mod bulletin;
+
 use std::error::Error;
 use std::future::{Future, ready};
 use std::io;
@@ -13,6 +15,7 @@ use oleaph_graph::{
     Ask, Bounds, Degree, Ends, Fans, GlobalVertexId, Neighbors, NodeLabels, Refusal, Vgp,
 };
 
+pub use self::bulletin::Bulletin;
 use crate::catalog::index::IndexId;
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::layout::{Bond, Numbered, node_of};

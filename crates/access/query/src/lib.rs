@@ -22,11 +22,11 @@ pub use grants::Ungranted;
 #[cfg(feature = "json")]
 pub use oleaph_gql::json;
 pub use oleaph_gql::{
-    Answer, BadName, Catalog, Cause, CheckedAt, Fault, Hop, INTERVALS, Misread, Missing, Name,
-    Named, NotStored, Notice, Path, Refused, ResultColumn, Room, Statement, TEMPORARY, Text,
+    Answer, BadName, Bulletin, Catalog, Cause, CheckedAt, Fault, Hop, INTERVALS, Misread, Missing,
+    Name, Named, NotStored, Notice, Path, Refused, ResultColumn, Room, Statement, TEMPORARY, Text,
     Timing, USER, Undeclared, Unfit, Unindexed, Unnamed, Value, Way, Why, ZONE, frame, numbered,
     time,
 };
 pub use oleaph_grants::Mistaken;
-pub use queries::{Known, Locking, Paging, Queries, Saved, Transaction};
+pub use queries::{Known, Locking, Paging, Queries, Saved, Transaction, Voice};
 pub use unanswered::{Broken, Denial, State, Unanswered};

@@ -13,7 +13,8 @@ use rustls::client::Resumption;
 use rustls::crypto::aws_lc_rs;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
-use super::{ANSWER_TIMEOUT, Console, ask_for, own_addr};
+use super::super::apps::Four;
+use super::{ANSWER_TIMEOUT, Console, ask_for, key_of, own_addr};
 
 /// How a client begins, and what it asks.
 #[derive(Clone, Copy)]
@@ -224,6 +225,131 @@ fn what_is_notified_at_one_node_is_heard_at_the_others() {
     assert!(is_heard, "{}", String::from_utf8_lossy(&heard));
     for console in [first, second] {
         drop(console.quit());
+    }
+}
+
+/// A connection to `addr` that listens on the channel `news` of the space
+/// `ledger`, and all that it was told.
+struct Listener {
+    addr: String,
+    stream: TcpStream,
+    told: Vec<u8>,
+}
+
+impl Listener {
+    const SOON: Duration = Duration::from_millis(200);
+
+    fn at(addr: &str) -> Self {
+        Self {
+            addr: addr.to_owned(),
+            stream: Self::connect(addr),
+            told: Vec::new(),
+        }
+    }
+
+    fn connect(addr: &str) -> TcpStream {
+        let mut stream = connected(addr);
+        stream.write_all(&of_ledger("LISTEN news").said()).unwrap();
+        stream.set_read_timeout(Some(Self::SOON)).unwrap();
+        stream
+    }
+
+    /// Whether it was told `text` by now. It comes again if there was no such
+    /// database yet.
+    fn was_told(&mut self, text: &str) -> bool {
+        let mut buffer = [0_u8; 4096];
+        loop {
+            match self.stream.read(&mut buffer) {
+                Ok(0) => self.stream = Self::connect(&self.addr),
+                Ok(length) => {
+                    self.told.extend_from_slice(&buffer[..length]);
+                    continue;
+                }
+                Err(_) => {}
+            }
+            return self.texts().iter().any(|told| told == text);
+        }
+    }
+
+    /// The texts that it was told on the channel, in order.
+    fn texts(&self) -> Vec<String> {
+        let told = String::from_utf8_lossy(&self.told);
+        let after = told.split("news\0").skip(1);
+        after
+            .filter_map(|rest| rest.split('\0').next())
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// Anyone who asks `sql` of the space `ledger`.
+const fn of_ledger(sql: &str) -> Asks<'_> {
+    Asks {
+        user: "me",
+        pass: None,
+        database: "ledger",
+        sql,
+    }
+}
+
+/// A node outside the committee believes enough of its members, and one of
+/// them its own replica.
+#[test]
+fn what_a_transaction_on_a_bft_space_tells_is_heard_at_every_node() {
+    let (four, client_dir) = (Four::new(), tempfile::tempdir().unwrap());
+    let options = ["--postgres", "127.0.0.1:0", "--postgres-anyone"];
+    let lines = "shard 40\nspace 7 ledger\n";
+    let more = std::array::from_fn(|_| options.to_vec());
+    let mut members = four.start(lines, &key_of(client_dir.path()), more);
+    let addrs: Vec<_> = members.iter().map(served).collect();
+
+    let gate_dir = tempfile::tempdir().unwrap();
+    let (gate_listen, [charter, ..]) = (own_addr(), four.each("charter"));
+    let peers = four.peers();
+    let mut args = vec!["--id", "5", "--listen", &gate_listen, "--charter", &charter];
+    args.extend(peers.iter().flat_map(|peer| ["--peer", peer.as_str()]));
+    args.extend(options);
+    let gate = Console::start(&args, gate_dir.path());
+    let gate_key = key_of(gate_dir.path());
+    let first = members.first_mut().unwrap();
+    let add = format!("add 5 {gate_listen} {gate_key}");
+    drop(ask_for(first, &add, 1, "ok"));
+
+    until(first, "CREATE TABLE\0", || {
+        of_ledger("CREATE TABLE pet (name TEXT)").of(&addrs[0])
+    });
+    let mut listeners = [Listener::at(&addrs[1]), Listener::at(&served(&gate))];
+    // A node spreads to the others once it learned of them.
+    let reached = first.rounds_until("keep", |_| {
+        let told = of_ledger("NOTIFY news, 'hi'").of(&addrs[0]);
+        assert!(told.contains("NOTIFY\0"), "{told}");
+        listeners.iter_mut().all(|there| there.was_told("hi"))
+    });
+    assert!(reached, "{:?}", listeners.each_ref().map(Listener::texts));
+
+    // With the changes of its transaction, or not at all.
+    let back = "BEGIN; INSERT INTO pet VALUES ('Tom'); NOTIFY news, 'never'; ROLLBACK";
+    let back = of_ledger(back).of(&addrs[0]);
+    assert!(back.contains("ROLLBACK\0"), "{back}");
+    let done = "LISTEN news; BEGIN; INSERT INTO pet VALUES ('Rex'); \
+                SELECT pg_notify('news', 'one'); NOTIFY news, 'two'; COMMIT";
+    let done = of_ledger(done).of(&addrs[2]);
+    // It hears of what it said itself before it is told that all is done.
+    let (said, _) = done.rsplit_once('Z').unwrap();
+    assert!(said.contains("news\0one\0"), "{done}");
+    assert!(said.contains("news\0two\0"), "{done}");
+    for there in &mut listeners {
+        assert!(
+            (0..50).any(|_| there.was_told("two")),
+            "{:?}",
+            there.texts()
+        );
+        let mut texts = there.texts();
+        texts.retain(|text| text != "hi");
+        assert_eq!(texts, ["one", "two"], "once, and in order");
+    }
+    for console in members.into_iter().chain([gate]) {
+        assert!(console.quit().is_empty(), "nothing more");
     }
 }
 

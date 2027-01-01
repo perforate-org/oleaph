@@ -53,7 +53,7 @@ use oleaph_graph::{
 };
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::group::beside;
+use oleaph_storage::group::{self, beside};
 use oleaph_storage::{
     Abort, AppName, Barred, Command, Deadline, Decide, Decided, Decision, Draft, Ends, KeyValue,
     KvOp, Leaving, Limit, Lock, LogEntry, Metered, Missing, Moments, Outcome, Outline,
@@ -1125,6 +1125,23 @@ impl<S: Shards> Across<'_, S> {
         !self.parts.is_empty()
     }
 
+    /// Has whoever hears what `space` is told hear `message` once the
+    /// transaction commits, and only if it does.
+    ///
+    /// It is decided where `space` is told all such, so that they come in the
+    /// order in which their transactions did.
+    ///
+    /// # Errors
+    ///
+    /// As [`Across::get_in`], and [`Error::TooLarge`] when `message` is longer
+    /// than one can be.
+    pub(crate) async fn tell_in(&mut self, space: SpaceId, message: Vec<u8>) -> Result<(), Error> {
+        let home = group::catalog();
+        let told = oleaph_storage::Telling::new(home.clone(), message).ok_or(Error::TooLarge)?;
+        self.part(space, &home).await?.draft.tell(told);
+        Ok(())
+    }
+
     /// Whether it writes any key so far.
     #[must_use]
     pub fn writes(&self) -> bool {
@@ -1434,8 +1451,8 @@ fn prepared(reply: Option<Reply>) -> Prepared {
     }
 }
 
-/// The primary of a transaction with `parts`: the shard and the first key
-/// it writes, or, when it writes nothing, the start of the first shard it
+/// The primary of a transaction with `parts`: where it tells something, or
+/// else the shard and the first key it writes, or, when it writes nothing, the start of the first shard it
 /// read. When it mixes spaces of both assurances, it is decided on
 /// the crash fault tolerant side, so only those parts are looked at: a
 /// crash fault tolerant shard proves nothing, so a Byzantine fault
@@ -1452,17 +1469,17 @@ fn primary(parts: &BTreeMap<ShardId, Part>) -> Option<(ShardId, Primary)> {
     }
 }
 
-/// The first key that `parts` write, with its shard, or, when they write
-/// nothing, the start of the first of them.
+/// Where `parts` tell something, or else the first key that they write, with
+/// its shard, or, when they write nothing, the start of the first of them.
 fn first<'parts>(
     parts: impl Iterator<Item = (&'parts ShardId, &'parts Part)> + Clone,
 ) -> Option<(ShardId, Primary)> {
     let at = |id: &ShardId, part: &Part, key: &[u8]| (*id, Primary::new(part.shard.space(), key));
-    let mut written = parts.clone().filter_map(|(id, part)| {
-        let key = part.draft.first_write()?;
-        Some(at(id, part, key))
-    });
-    written.next().or_else(|| {
+    let told = |(id, part): (&ShardId, &Part)| Some(at(id, part, part.draft.tells()?.home()));
+    let written = |(id, part): (&ShardId, &Part)| Some(at(id, part, part.draft.first_write()?));
+    let first = parts.clone().find_map(told);
+    let first = first.or_else(|| parts.clone().find_map(written));
+    first.or_else(|| {
         let (id, part) = { parts }.next()?;
         Some(at(id, part, part.shard.start()))
     })

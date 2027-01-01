@@ -35,7 +35,7 @@ fn an_answer_says_what_others_are_told_of() {
         asked
             .does("INSERT INTO t VALUES (1, 'one'), (2, NULL)")
             .await;
-        let queries = Queries::new(cluster).heeded();
+        let queries = Queries::new(cluster).heeded(1);
         let all = told(&queries, "SELECT pg_notify('a', v) FROM t ORDER BY k").await;
         assert_eq!(all, said(&[("a", "one"), ("a", "")]));
         let added = "INSERT INTO t VALUES (3, 'x') RETURNING pg_notify(v, k::text)";
