@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use oleaph_changes::History;
 use oleaph_consensus::NodeId;
-use oleaph_crypto::Chain;
+use oleaph_crypto::{Chain, Word};
 use oleaph_feed::{Age, Recorder};
 use oleaph_graph::Swap;
 use oleaph_hands::Patience;
@@ -477,6 +477,13 @@ impl Holding {
         ledger
             .credence(&Asked::default())
             .vouches(ledger.kv(), call, moment(now))
+    }
+
+    /// Checks that the apps of the shard take `word` for who signed in, by the
+    /// state after the last height it applied.
+    pub(super) fn stands(&self, word: &Word) -> Result<(), Disallowed> {
+        let ledger = self.ledger();
+        ledger.apps().stands(word, (ledger.shard(), ledger.kv()))
     }
 
     /// As [`Ledger::lacked`], by the state after the last height it applied.

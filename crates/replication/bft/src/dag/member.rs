@@ -75,7 +75,7 @@ pub use self::eras::{Course, OWN_TURNS, Track};
 pub use self::holding::Holding;
 pub use self::keyring::{Keyring, Voter};
 use self::posts::Posts;
-pub use self::replica::{Foreseen, Host, Parting, Replica, Txn};
+pub use self::replica::{Foreseen, Hears, Host, Parting, Replica, Txn};
 use self::runner::{Due, Leap, Load, Naming, Reached, Runner, Went};
 pub use self::staying::CHECKED_FOR;
 use self::staying::Staying;

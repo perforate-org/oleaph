@@ -15,6 +15,7 @@ pub mod keeping;
 pub mod publishing;
 pub mod tending;
 pub mod watch;
+mod words;
 
 pub(crate) use self::doors::Scheme;
 use self::doors::{Names, Sealed};
@@ -37,7 +38,7 @@ use oleaph_client::{
     Transacted, Unheard,
 };
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::Principal;
+use oleaph_crypto::{Principal, Word};
 use oleaph_doors::Load;
 use oleaph_doors::listening::Relay;
 use oleaph_edge::Entrance;
@@ -69,6 +70,7 @@ use tokio::sync::mpsc;
 
 use self::faces::{Lately, Named};
 use self::publishing::Records;
+use self::words::Words;
 use crate::NodeError;
 use crate::args::{Gateway, Joining, Lodger, Lodges, Numbered, Op, Session};
 use crate::complaints::complain;
@@ -521,6 +523,8 @@ struct Apps {
     told: Lately<Faced>,
     /// Which version of an app some people get first.
     first: Lately<Option<Candidate>>,
+    /// The words of apps on who signed in that count here.
+    words: Words,
 }
 
 /// Runs the queries that clients send this node, near the shards it leads.
@@ -569,6 +573,7 @@ impl Apps {
             faces: Mutex::new(BTreeMap::new()),
             told: Lately::default(),
             first: Lately::default(),
+            words: Words::default(),
         }
     }
 
@@ -686,6 +691,22 @@ impl oleaph_http::Apps for Apps {
 
     fn trust(&self) -> &oleaph_crypto::Trust {
         &self.serving.trust
+    }
+
+    async fn heard(&self, space: SpaceId, word: &Word) -> bool {
+        let (taken, now) = ((space, word.digest()), Wall::default().now());
+        let ends = Deadline::from_nanos(word.delegation().expiration());
+        if ends.has_passed(now) {
+            return false;
+        }
+        if self.words.has(&taken, now) {
+            return true;
+        }
+        let counts = self.client.takes_word(space, word).await;
+        if counts {
+            self.words.note(taken, now);
+        }
+        counts
     }
 
     fn hosting(&self) -> Option<&oleaph_http::Hosting> {

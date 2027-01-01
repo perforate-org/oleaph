@@ -2,12 +2,13 @@
 //! another.
 
 use oleaph_bft::Hearsay;
-use oleaph_bft::dag::{Host, Replica};
+use oleaph_bft::dag::{Hears as _, Host, Replica};
 use oleaph_codec::Reader;
 use oleaph_consensus::Error;
 use oleaph_crypto::Word;
 use oleaph_storage::Deadline;
 
+use super::apps::unvouched;
 use crate::remote::{Hearing, Noted, Reply};
 
 /// The answer of `replica` to `asked`.
@@ -15,6 +16,18 @@ pub(super) async fn answer<H: Host>(replica: &Replica<H>, asked: &Hearing) -> Re
     match asked {
         Hearing::Said(word, since) => said(replica, word, *since).await,
         Hearing::Told(hearsay) => hear(replica, hearsay).await,
+        Hearing::Stands(word) => stands(replica, word),
+    }
+}
+
+/// Whether the shard of `replica` takes requests under `word`.
+fn stands<H: Host>(replica: &Replica<H>, word: &[u8]) -> Reply {
+    let Ok(word) = Word::decode(&mut Reader::new(word)) else {
+        return Reply::Failed("not a word".to_owned());
+    };
+    match replica.stands(&word) {
+        Ok(()) => Reply::Noted(Noted::Taken),
+        Err(why) => unvouched(&why),
     }
 }
 

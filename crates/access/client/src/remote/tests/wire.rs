@@ -1074,6 +1074,7 @@ fn hearing() -> impl Strategy<Value = Call> {
         (bytes(), any::<u64>())
             .prop_map(|(word, since)| Hearing::Said(word, Deadline::from_nanos(since))),
         bytes().prop_map(Hearing::Told),
+        bytes().prop_map(Hearing::Stands),
     ]
     .prop_map(Call::Hearing)
 }

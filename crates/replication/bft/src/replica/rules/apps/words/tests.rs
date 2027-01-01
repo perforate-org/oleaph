@@ -249,7 +249,11 @@ fn nothing_but_a_fresh_proof_of_the_app_s_own_shard_tells_its_word() {
 
 #[test]
 fn a_word_lasts_no_longer_than_it_may() {
-    let long = word(&issuer(), &games(), super::LONGEST + Duration::from_secs(1));
+    let long = word(
+        &issuer(),
+        &games(),
+        oleaph_storage::SignIns::LONGEST + Duration::from_secs(1),
+    );
     let (mut games, signing) = given(&long);
     assert!(refused(&mut games, &proof(&signing, &[long])).contains("two days"));
 }

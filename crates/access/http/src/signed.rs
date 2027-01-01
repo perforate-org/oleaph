@@ -2,6 +2,7 @@
 //!
 //! See the crate's documentation for the headers that name a caller.
 
+use std::borrow::Cow;
 use std::io;
 
 use base64::Engine as _;
@@ -10,12 +11,16 @@ use hyper::Uri;
 use hyper::header::{HOST, HeaderMap, HeaderName, HeaderValue};
 use hyper::http::request::Parts;
 use oleaph_codec::Reader;
-use oleaph_crypto::{Chain, Principal, Signature, SigningKey, Trust};
+use oleaph_crypto::{Broken, Chain, Principal, Root, Signature, SigningKey, Trust, Word};
 use oleaph_edge::{host, target_of};
+use oleaph_shard::SpaceId;
 use oleaph_storage::{
     Call, Caller, Clock, Deadline, Delivery, Error, Face, Header, RequestHead, SignedRequest,
 };
 use oleaph_web::{Unasked, called_by, proven};
+
+use crate::Apps;
+use crate::asked::space_of;
 
 /// The header that holds the caller's chain.
 const CHAIN: HeaderName = HeaderName::from_static("oleaph-chain");
@@ -150,7 +155,15 @@ pub(crate) struct Signing {
     sender: Principal,
     request: SignedRequest,
     body: Vec<u8>,
+    /// The space that takes the word of an app for who the sender is, if the
+    /// request is under one.
+    taken_by: Option<SpaceId>,
 }
+
+/// A request that the key at the end of its chain signed. Whom that speaks for an
+/// app may have to say first.
+#[derive(Debug)]
+pub(crate) struct Proven(Signing);
 
 /// Why a request that names its caller is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -207,11 +220,12 @@ impl Claim {
             expiry,
         );
         let request = SignedRequest::new(head, chain, signature);
-        request.stands(Clock::Node(now), trust)?;
+        request.stands(Clock::Node(now), &hearing(&request, trust))?;
         Ok(Some(Self(request)))
     }
 
-    /// Who made the request, with `body`, as `trust` checks at `now`.
+    /// The request, with `body`, once its signature fits, as `trust` checks at
+    /// `now`.
     ///
     /// # Errors
     ///
@@ -220,25 +234,99 @@ impl Claim {
         self,
         body: &[u8],
         checking: (Deadline, &Trust),
-    ) -> Result<Signing, Forged> {
-        Signing::checked(self.0, body, checking)
+    ) -> Result<Proven, Forged> {
+        Proven::checked(self.0, body, checking)
     }
 }
 
-impl Signing {
-    /// `request` with `body`, if it speaks for its caller now, as `trust`
-    /// checks.
+/// Why a request under the word of an app is refused that nobody here heard.
+const UNHEARD: Forged = Forged::Request(oleaph_storage::Forged::Broken(Broken::Unheard));
+
+/// `trust` to check the signature of `request` with, in the word of an app that
+/// it may start at too: only [`Proven`] then tells whether the app gave it.
+fn hearing<'t>(request: &SignedRequest, trust: &'t Trust) -> Cow<'t, Trust> {
+    word_of(request).map_or(Cow::Borrowed(trust), |word| {
+        Cow::Owned(trust.hearing(word.digest()))
+    })
+}
+
+/// The word of an app that `request` is under, if it is under one.
+fn word_of(request: &SignedRequest) -> Option<&Word> {
+    if let Root::Word(word) = request.chain().root() {
+        Some(word)
+    } else {
+        None
+    }
+}
+
+impl Proven {
+    /// `request` with `body`, if its signature fits now, as `trust` checks.
     pub(crate) fn checked(
         request: SignedRequest,
         body: &[u8],
         (now, trust): (Deadline, &Trust),
     ) -> Result<Self, Forged> {
-        let sender = request.verify(body, Clock::Node(now), trust)?;
-        Ok(Self {
+        let sender = request.verify(body, Clock::Node(now), &hearing(&request, trust))?;
+        Ok(Self(Signing {
             sender,
             request,
             body: body.to_vec(),
+            taken_by: None,
+        }))
+    }
+
+    /// Who signed the request, which is to no space: no app's word counts.
+    fn alone(self) -> Result<Signing, Forged> {
+        if self.0.word().is_some() {
+            return Err(UNHEARD);
+        }
+        Ok(self.0)
+    }
+
+    /// Who signed the request to `uri` with `headers`, if the space that it is to
+    /// takes the word it may be under.
+    pub(crate) async fn to(
+        self,
+        apps: &impl Apps,
+        (uri, headers): (&Uri, &HeaderMap),
+    ) -> Result<Signing, Forged> {
+        if self.0.word().is_none() {
+            return Ok(self.0);
+        }
+        let space = space_of(apps, uri, headers).await.ok_or(UNHEARD)?;
+        self.on(apps, space).await
+    }
+
+    /// Who signed the request, which is to `space`, if that takes the word it may
+    /// be under.
+    pub(crate) async fn on(self, apps: &impl Apps, space: SpaceId) -> Result<Signing, Forged> {
+        let Some(word) = self.0.word() else {
+            return Ok(self.0);
+        };
+        if !apps.heard(space, word).await {
+            return Err(UNHEARD);
+        }
+        Ok(Signing {
+            taken_by: Some(space),
+            ..self.0
         })
+    }
+}
+
+impl Signing {
+    /// The word of an app that the request is under, if it is under one.
+    fn word(&self) -> Option<&Word> {
+        word_of(&self.request)
+    }
+
+    /// Whether the app whose word it is under, if it is under one, still says
+    /// so, and the space still takes it.
+    pub(crate) async fn is_heard(&self, apps: &impl Apps) -> bool {
+        match (self.word(), self.taken_by) {
+            (Some(word), Some(space)) => apps.heard(space, word).await,
+            (Some(_), None) => false,
+            (None, _) => true,
+        }
     }
 
     /// Who signed the request.
@@ -246,9 +334,10 @@ impl Signing {
         &self.sender
     }
 
-    /// Whether it still speaks for its caller, as `trust` checks at `now`.
+    /// Whether its signature still counts, as `trust` checks at `now`.
     pub(crate) fn stands(&self, (now, trust): (Deadline, &Trust)) -> bool {
-        self.request.stands(Clock::Node(now), trust).is_ok()
+        let trust = hearing(&self.request, trust);
+        self.request.stands(Clock::Node(now), &trust).is_ok()
     }
 
     /// Who signed the request, and what tells it from all others.
@@ -308,8 +397,10 @@ pub(crate) fn by(call: Call, signer: Option<&Principal>) -> Call {
 }
 
 /// Who signed the request of `parts` with `body`, as `trust` checks at
-/// `now`: `None` when nobody did. For what is no app but takes requests
-/// signed as those to one, such as a node's console.
+/// `now`: `None` when nobody did.
+///
+/// It is for what is no app but takes requests signed as those to one, such as a
+/// node's console. No app's word counts there for who someone is.
 ///
 /// # Errors
 ///
@@ -323,9 +414,8 @@ pub fn caller(
     let Some(claim) = Claim::of(asked, &parts.headers, checking)? else {
         return Ok(None);
     };
-    claim
-        .proven(body, checking)
-        .map(|signing| Some(signing.sender))
+    let signing = claim.proven(body, checking)?.alone()?;
+    Ok(Some(signing.sender))
 }
 
 /// The headers the signature of a request with `headers` covers, as

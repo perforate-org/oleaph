@@ -700,6 +700,7 @@ before reads the data as it is, so keep it in a format that it knows.
 | `limit <name> <app> stores <bytes> burns <fuel>` | what one app stores, and burns a day | none | |
 | `writers <name> apps` | who writes the space: its apps alone, or `anyone` | `anyone` | |
 | `outcalls <name> <host>…` | where its apps may call out to | nowhere | |
+| `sign-ins <name> <app>…` | which apps' word it takes for who signed in, each as `<space number>/<app>` | none | 16 |
 | `daemons <daemon>=<principal>…` | which daemons of other spaces may call its apps; only in a `bft` space, with `oleaph apps` | none | 64 |
 
 A call burns 1 of its fuel for each instruction it runs, 1 for each byte of the values it reads or

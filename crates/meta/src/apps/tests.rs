@@ -6,8 +6,8 @@ use oleaph_consensus::Transaction;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
     Allowance, Bodies, Command, Curb, Destinations, Digest, Editions, Fuel, Grants, Heap, Install,
-    KeyValue, KvState, Limits, Manifest, Packed, ReadFuel, Searchable, Sizes, Spent, Version,
-    WriteBatch, Writers,
+    KeyValue, KvState, Limits, Manifest, Packed, ReadFuel, Searchable, SignIns, Sizes, Spent,
+    Version, WriteBatch, Writers,
 };
 
 use super::bodies::{Module, keep_part, module};
@@ -16,8 +16,8 @@ use super::history::Act;
 use super::{
     APPS, Apps, JUDGED, ONLY_APPS, SPENT, TEXT, Turned, WRITERS, app_key, app_of, bodies_key,
     fuel_key, grants_key, heap_key, id_of, limits_key, outcalls_key, read_fuel_key, record,
-    record_version, revision_key, searchable_key, sizes, spend, switch_version, versions,
-    writers_key,
+    record_version, revision_key, searchable_key, sign_ins_key, sizes, spend, switch_version,
+    versions, writers_key,
 };
 use crate::apps::spending::{WINDOWS, WINDOWS_END};
 use crate::apps::{Day, Spending};
@@ -212,6 +212,14 @@ fn records_keep_each_body_while_an_app_is_of_it() {
     assert_eq!(kv.get(&outcalls_key(games)).unwrap(), None, "no record");
     let shut = Apps::read(&kv, installs).unwrap();
     assert_eq!(shut.destinations(games), Destinations::NONE, "none again");
+    let apps: SignIns = "1+2a01/id 7/id".parse().unwrap();
+    installing(&mut kv, Install::SignIns(apps.clone()));
+    let taking = Apps::read(&kv, installs).unwrap();
+    assert_eq!(taking.sign_ins(games), apps, "apps named");
+    installing(&mut kv, Install::SignIns(SignIns::NONE));
+    assert_eq!(kv.get(&sign_ins_key(games)).unwrap(), None, "no record");
+    let shut = Apps::read(&kv, installs).unwrap();
+    assert_eq!(shut.sign_ins(games), SignIns::NONE, "none again");
     assert_eq!(shut.searchable(games), Searchable::Not);
     installing(&mut kv, Install::Searchable(Searchable::Text));
     let indexed = Apps::read(&kv, installs).unwrap();
@@ -650,6 +658,7 @@ fn recorded() -> KvState {
                 outcalls_key(SpaceId::new(3)),
                 b"api.example.com:443".to_vec(),
             )
+            .put(sign_ins_key(SpaceId::new(3)), b"7/id".to_vec())
             .put(searchable_key(SpaceId::new(3)), vec![TEXT])
             .put(searchable_key(SpaceId::new(2)), vec![JUDGED])
             .put(
@@ -687,6 +696,8 @@ fn the_records_say_the_apps_and_writers_of_each_space() {
         apps.destinations(SpaceId::new(3)).to_string(),
         "api.example.com:443"
     );
+    assert_eq!(apps.sign_ins(SpaceId::new(2)), SignIns::NONE);
+    assert_eq!(apps.sign_ins(SpaceId::new(3)).to_string(), "7/id");
     assert_eq!(apps.searchable(SpaceId::new(2)), Searchable::Judged);
     assert_eq!(apps.searchable(SpaceId::new(3)), Searchable::Text);
     assert_eq!(apps.searchable(SpaceId::new(4)), Searchable::Not);
@@ -937,6 +948,10 @@ fn damaged_records_do_not_read() {
         Apps::read(&vague, installs).is_err(),
         "not a searchable record"
     );
+    for odd in ["7/", "none"] {
+        let odd = WriteBatch::new().put(sign_ins_key(SpaceId::new(2)), odd.as_bytes().to_vec());
+        assert!(Apps::read(&holding(odd), installs).is_err(), "no apps");
+    }
     let lost = holding(WriteBatch::new().put(outcalls_key(SpaceId::new(2)), b"a/".to_vec()));
     assert!(Apps::read(&lost, installs).is_err(), "not a place");
     let empty = holding(WriteBatch::new().put(outcalls_key(SpaceId::new(2)), b"none".to_vec()));

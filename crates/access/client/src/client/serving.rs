@@ -3,23 +3,24 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oleaph_bft::{Entries, Grounds, Listed, Vouchers};
+use oleaph_bft::dag::Weight;
+use oleaph_bft::{Certified, Entries, Grounds, Keys, Listed, Vouchers};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
 use oleaph_meta::SpaceName;
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::Naming;
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
-use oleaph_storage::{Deadline, Version, Window};
+use oleaph_storage::{Deadline, Prefix, SignIns, Version, Window};
 
 use super::agree::Asks;
 use super::anchor::Anchor;
 use super::attending::Seats;
 use super::carry::{Carries, Lands};
 use super::hand::{Budget, Hands, Usual};
-use super::hearing::{Known, Seeks};
+use super::hearing::{Known, Seeks, Takes};
 use super::tenant::{At, Home, Lodges, Sight, UNALLOWED, Unresolved};
-use super::{Client, Time};
+use super::{Client, Time, moment};
 use crate::remote::{Call, Reply, Request};
 use crate::shards::Shards as _;
 use crate::shards::reach::{Missed, Reach};
@@ -240,6 +241,39 @@ impl<R: Reach, T: Time> Seeks for Client<R, T> {
         }
         self.traced(space).await?;
         self.locate(space, key)
+    }
+}
+
+impl<R: Reach, T: Time> Takes for Client<R, T> {
+    fn sign_ins(&self, space: SpaceId) -> SignIns {
+        let known = self.known.lock();
+        known.sign_ins.get(&space).cloned().unwrap_or_default()
+    }
+
+    fn lodging_of(&self, space: SpaceId) -> Option<(ShardId, Prefix)> {
+        let (shard, tenant) = self.home(space)?;
+        Some((shard, tenant.prefix()))
+    }
+
+    async fn agreed(&self, shard: ShardId, call: Call) -> Option<Reply> {
+        let committee = self.sitting(shard).await?.committee();
+        self.read(&committee, call, shard).await
+    }
+
+    async fn proven_since(
+        &self,
+        shard: ShardId,
+        leaf: Vec<u8>,
+        (certified, since): (&Certified, Deadline),
+    ) -> Option<Vec<u8>> {
+        let vouched = self.vouched(shard, certified, Weight::Quorum).await?;
+        if vouched.time() < moment(since) {
+            return None;
+        }
+        let Ok(Keys::Read(held)) = vouched.newest(&BTreeSet::from([leaf])) else {
+            return None;
+        };
+        held.into_iter().next().map(|(_, value)| value)
     }
 }
 

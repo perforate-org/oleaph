@@ -349,7 +349,7 @@ use hyper::{Method, Request, Response};
 use oleaph_client::Error;
 use oleaph_client::{Answered, Faced, Hit, Quality, Search};
 use oleaph_coding::Taking;
-use oleaph_crypto::{Principal, Trust};
+use oleaph_crypto::{Principal, Trust, Word};
 use oleaph_doors::Load;
 use oleaph_edge::{Arriving, Asker, Entrance};
 use oleaph_logs::RequestId;
@@ -461,6 +461,13 @@ pub trait Apps: Send + Sync + 'static {
     /// stands against a quantum computer.
     fn trust(&self) -> &Trust {
         &KEYS_ONLY
+    }
+
+    /// Whether `space` takes `word`, which an app gave someone who signed in with
+    /// it, for who makes a request now: none does, unless the server learns
+    /// otherwise.
+    fn heard(&self, _space: SpaceId, _word: &Word) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
     }
 
     /// Where it serves each app at an origin of its own, if it does: then
@@ -847,9 +854,12 @@ async fn read(
     let claim = Claim::of(asking, &parts.headers, checking()).map_err(forged)?;
     let whole = arriving.whole(bodies.request()).await;
     let (body, load) = whole.map_err(Answer::unread)?;
-    let signing = claim.map(|claim| claim.proven(&body, checking()));
-    let signing = signing.transpose().map_err(forged)?;
-    Ok((body, signing, load))
+    let Some(claim) = claim else {
+        return Ok((body, None, load));
+    };
+    let proven = claim.proven(&body, checking()).map_err(forged)?;
+    let signing = proven.to(apps, (&parts.uri, &parts.headers)).await;
+    Ok((body, Some(signing.map_err(forged)?), load))
 }
 
 /// Where a browser that visits an app's handler at

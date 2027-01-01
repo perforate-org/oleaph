@@ -637,7 +637,7 @@ const fn refused(abort: &Abort) -> StatusCode {
             StatusCode::TOO_MANY_REQUESTS
         }
         Abort::Starting | Abort::Paused(_) => StatusCode::SERVICE_UNAVAILABLE,
-        Abort::Expired => StatusCode::UNAUTHORIZED,
+        Abort::Expired | Abort::Barred(Barred::Unheard) => StatusCode::UNAUTHORIZED,
         Abort::Conflict { .. }
         | Abort::Locked { .. }
         | Abort::Held { .. }

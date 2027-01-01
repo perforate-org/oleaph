@@ -441,6 +441,20 @@ fn queried(space: String, uri: &Uri, request: Option<Request>) -> Result<Asked, 
     Ok(Asked::Query { space, request })
 }
 
+/// The space that a request to `uri` with `headers` is to, whatever it asks of it,
+/// if `apps` has it: the one whose app is at its host, or else the one that its
+/// path begins with.
+pub(crate) async fn space_of(apps: &impl Apps, uri: &Uri, headers: &HeaderMap) -> Option<SpaceId> {
+    let hosted = apps
+        .hosting()
+        .and_then(|hosting| hosting.hosted(uri, headers));
+    let name = match hosted {
+        Some((space, _)) => space,
+        None => text(uri.path().split('/').nth(1)?)?,
+    };
+    apps.space(&name).await
+}
+
 /// The space `path` names and what it asks of it, if `path` is
 /// `/<space>/_search`, or `_ask`, `_gql` or `_sql` in its place.
 fn named(path: &str) -> Option<(&str, Named)> {

@@ -14,15 +14,19 @@
 use std::iter::successors;
 use std::time::Duration;
 
-use oleaph_bft::Hearsay;
+use oleaph_bft::{Certified, Hearsay};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Root, Word};
 use oleaph_shard::{ShardId, SpaceId};
-use oleaph_storage::{Abort, Barred, Outcome, SignInApp};
+use oleaph_storage::{Abort, Barred, Deadline, Outcome, SignInApp};
 
 use crate::proved;
 use crate::remote::{Call, Hearing, Noted, Reply, Request};
 use crate::shards::Shards;
+
+pub(super) use self::takes::{Takes, takes};
+
+mod takes;
 
 /// How many times at most a shard is told of one word for a call.
 const TRIES: usize = 8;
@@ -144,28 +148,15 @@ async fn tell(
         return Told::Nobody;
     };
     // Whoever signs in asks others first, so that no member has all the work.
-    let turn = digest
-        .first()
-        .map_or(0, |byte| usize::from(*byte))
-        .saturating_add(turn);
+    let turn = first_of(&digest).saturating_add(turn);
     let hearsay = if from == at {
         Hearsay::own(word.clone())
     } else {
-        let mut bytes = Vec::new();
-        if word.encode(&mut bytes).is_err() {
-            return Told::Nobody;
+        match says(client, (from, word), (client.now(), turn)).await {
+            Saying::Proven(certified) => Hearsay::proven(word.clone(), *certified),
+            Saying::Astray => return Told::Astray,
+            Saying::Nothing => return Told::Nothing,
         }
-        let asked = Call::Hearing(Hearing::Said(bytes, client.now()));
-        let Some(reply) = ask(client, (from, turn), asked).await else {
-            return Told::Nothing;
-        };
-        if matches!(reply, Reply::Misrouted(_)) {
-            return Told::Astray;
-        }
-        let Some(certified) = proved::shown(reply) else {
-            return Told::Nothing;
-        };
-        Hearsay::proven(word.clone(), certified)
     };
     let Ok(bytes) = hearsay.encode() else {
         return Told::Nothing;
@@ -174,6 +165,43 @@ async fn tell(
     match took {
         Some(Reply::Noted(Noted::Taken | Noted::Refused(_))) => Told::Heard,
         Some(_) | None => Told::Nothing,
+    }
+}
+
+/// Which member is asked first of the word whose digest is `digest`.
+fn first_of(digest: &[u8; 32]) -> usize {
+    digest.first().map_or(0, |byte| usize::from(*byte))
+}
+
+/// What a member of the shard of an app showed of a word.
+#[derive(Debug)]
+enum Saying {
+    /// A proof of what the app says of it, which nobody checked yet.
+    Proven(Box<Certified>),
+    /// That the app's keys are on another shard.
+    Astray,
+    /// Nothing.
+    Nothing,
+}
+
+/// What the member of `from` whose `turn` it is shows that an app there says of
+/// `word` at `since` or later.
+async fn says(
+    client: &impl Shards,
+    (from, word): (ShardId, &Word),
+    (since, turn): (Deadline, usize),
+) -> Saying {
+    let mut bytes = Vec::new();
+    if word.encode(&mut bytes).is_err() {
+        return Saying::Nothing;
+    }
+    let asked = Call::Hearing(Hearing::Said(bytes, since));
+    match ask(client, (from, turn), asked).await {
+        Some(Reply::Misrouted(_)) => Saying::Astray,
+        Some(reply) => proved::shown(reply).map_or(Saying::Nothing, |certified| {
+            Saying::Proven(Box::new(certified))
+        }),
+        None => Saying::Nothing,
     }
 }
 

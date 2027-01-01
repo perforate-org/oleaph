@@ -160,7 +160,7 @@ async fn lived<R: Houses>(replica: &R, live: Live) -> Reply {
 
 /// What whoever calls an app is told when the shard does not take the request as
 /// theirs for `why`.
-fn unvouched(why: &Disallowed) -> Reply {
+pub(super) fn unvouched(why: &Disallowed) -> Reply {
     if let Outcome::Aborted(unheard @ Abort::Barred(Barred::Unheard)) = why.outcome() {
         // It would take it once it heard the app that signed them in.
         return Reply::Refused(unheard);

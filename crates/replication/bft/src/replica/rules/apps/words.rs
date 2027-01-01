@@ -23,20 +23,17 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_cow::{Id, Lasting, Lasts};
-use oleaph_crypto::{Root, Signature, Trust, Word};
+use oleaph_crypto::{Broken, Root, Signature, Trust, Word};
 use oleaph_shard::Shard;
-use oleaph_storage::{Call, Deadline, FieldedState, Given, SignInApp, SpaceId, Whereabouts};
+use oleaph_storage::{
+    Call, Deadline, FieldedState, Given, SignInApp, SignIns, SpaceId, Whereabouts,
+};
 
 use crate::replica::certified::{Certified, Keys};
 use crate::replica::imports::moment;
 use crate::replica::rules::{Disallowed, grounds};
 use crate::replica::terms::Terms;
 use crate::wire::{put_count, read_count};
-
-/// The longest a word may last from when a shard hears it: an app renews its
-/// words while the person is there, so a key that someone stole from a browser
-/// that is used no more is soon of no use.
-const LONGEST: Duration = Duration::from_secs(2 * 86_400);
 
 /// How old a proof of what an app said may be: a word it took back since is taken
 /// for no longer.
@@ -53,6 +50,9 @@ const MOST_OF_ONE: usize = MOST >> 4;
 /// How many of those that end the soonest are looked at for one to go: none that
 /// was taken back does, or its key could speak again.
 const SOONEST: usize = 1_024;
+
+/// Why a word is not taken whose app signs nobody in here.
+const NOT_TAKEN: &str = "no space here takes that app's sign-ins";
 
 /// What tells a word from every other, [`Word::digest`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,13 +216,13 @@ pub(super) fn is_for(
     if until.has_passed(now) {
         return Err(Disallowed::new("the word has ended"));
     }
-    if until > now.after(LONGEST) {
+    if until > now.after(SignIns::LONGEST) {
         return Err(Disallowed::new("a word lasts two days at most"));
     }
     if is_admitted(word, (here, kv)) {
         Ok(())
     } else {
-        Err(Disallowed::new("no space here takes that app's sign-ins"))
+        Err(Disallowed::new(NOT_TAKEN))
     }
 }
 
@@ -374,15 +374,35 @@ impl Words {
         let Some(Root::Word(word)) = root else {
             return Cow::Borrowed(trust);
         };
-        let digest = word.digest();
-        let stands = self.known((&PlaceId::of_word(word), &WordId(digest)));
-        let stands = stands.is_some_and(|heard| heard.given == Given::Stands);
         let to = Whereabouts::read(word.audience());
         let is_its = to.is_some_and(|to| to.area() == call.place());
-        if stands && is_its && is_admitted(word, (here, kv)) {
-            Cow::Owned(trust.hearing(digest))
+        if is_its && self.stands(word, (here, kv)).is_ok() {
+            Cow::Owned(trust.hearing(word.digest()))
         } else {
             Cow::Borrowed(trust)
+        }
+    }
+
+    /// Checks that `word` was heard and not taken back, and is for a space of
+    /// `kv`, which `here` holds, that takes the sign-ins of its app.
+    ///
+    /// # Errors
+    ///
+    /// [`Disallowed::unheard`] when it was not heard, or was taken back, and
+    /// another when no space there takes it.
+    pub(super) fn stands(
+        &self,
+        word: &Word,
+        on: (&Shard, &FieldedState),
+    ) -> Result<(), Disallowed> {
+        if !is_admitted(word, on) {
+            return Err(Disallowed::new(NOT_TAKEN));
+        }
+        let heard = self.known((&PlaceId::of_word(word), &WordId(word.digest())));
+        if heard.is_some_and(|heard| heard.given == Given::Stands) {
+            Ok(())
+        } else {
+            Err(Disallowed::unheard(Broken::Unheard))
         }
     }
 

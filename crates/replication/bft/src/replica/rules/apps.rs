@@ -10,7 +10,7 @@ use std::mem;
 use oleaph_changes::{Author, History};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::{Callers, Principal, Trust};
+use oleaph_crypto::{Callers, Principal, Trust, Word};
 use oleaph_jobs::{Issuer, ServiceKey};
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
@@ -235,6 +235,15 @@ impl Apps {
         on: (&Shard, &FieldedState),
     ) -> Cow<'t, Trust> {
         self.words.trusting(trust, call, on)
+    }
+
+    /// As [`Words::stands`].
+    pub(crate) fn stands(
+        &self,
+        word: &Word,
+        on: (&Shard, &FieldedState),
+    ) -> Result<(), Disallowed> {
+        self.words.stands(word, on)
     }
 
     /// As [`Handlers::owe`].

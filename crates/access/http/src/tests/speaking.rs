@@ -13,7 +13,8 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use super::socket::{opened, text};
-use super::{Echo, NOW, failures, signer_of, soon};
+use super::words::SignedIn;
+use super::{Echo, GAMES, NOW, failures, signer_of, soon};
 use crate::{CONNECTION_ID, SIGNED, Speaking, Witness};
 
 /// Where the tests' connections are opened to.
@@ -263,4 +264,27 @@ async fn a_message_of_bytes_as_long_as_a_body_is_heard() {
     assert!(frame.len() > crate::MOST_MESSAGE, "with its signature");
     socket.send(Message::binary(frame)).await.unwrap();
     assert_eq!(text(&mut socket).await, long.to_ascii_uppercase());
+}
+
+#[tokio::test]
+async fn whoever_signs_out_says_nothing_more_on_a_connection() {
+    let (apps, ann) = (Arc::new(Echo::default()), SignedIn::new());
+    let opened = || Speaking::opening(ann.signer.clone(), ROOM, 7, soon()).unwrap();
+    let mut early = silent(&apps, "").await;
+    early.send(Message::binary(opened().1)).await.unwrap();
+    assert_eq!(closed(&mut early).await.0, CloseCode::Policy, "not heard");
+
+    ann.known_to(&apps, GAMES);
+    let mut socket = silent(&apps, "").await;
+    let (mut speaking, opening) = opened();
+    socket.send(Message::binary(opening)).await.unwrap();
+    assert_eq!(text(&mut socket).await, "welcome");
+    let frame = speaking.say(&said("hello"), soon()).unwrap();
+    socket.send(Message::binary(frame)).await.unwrap();
+    assert_eq!(text(&mut socket).await, "HELLO");
+
+    ann.leaves(&apps);
+    let frame = speaking.say(&said("hello"), soon()).unwrap();
+    socket.send(Message::binary(frame)).await.unwrap();
+    assert_eq!(closed(&mut socket).await.0, CloseCode::Policy);
 }

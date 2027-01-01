@@ -56,11 +56,10 @@ use hyper::header::{
 use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper::{Method, Response, StatusCode, Uri};
 use hyper_util::rt::TokioIo;
-use oleaph_crypto::Trust;
 use oleaph_doors::listening::Heard;
 use oleaph_shard::SpaceId;
 pub use oleaph_storage::CONNECTION_ID as ID;
-use oleaph_storage::{Call, Deadline, Interpreted};
+use oleaph_storage::{Call, Interpreted};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
@@ -480,7 +479,7 @@ where
             }
             Ok(Some(Err(_)) | None) => return,
         };
-        let (speaker, told) = match Speaker::opening(line, &frame, checking(apps)) {
+        let (speaker, told) = match Speaker::opening(line, &frame, (apps, asking.space)).await {
             Ok(opening) => opening,
             Err(unheard) => {
                 let _closed = self.fail(CloseCode::Policy, &asking.unheard(unheard)).await;
@@ -504,12 +503,18 @@ where
     }
 
     /// What `message` comes to, checked as `apps` says.
-    fn happened(&mut self, apps: &impl Apps, message: Message) -> Happened {
+    async fn happened(
+        &mut self,
+        (apps, space): (&impl Apps, SpaceId),
+        message: Message,
+    ) -> Happened {
         match (message, &mut self.speaker) {
-            (Message::Binary(frame), Some(speaker)) => match speaker.hear(&frame, checking(apps)) {
-                Ok(told) => Happened::Signed(Box::new(told)),
-                Err(unheard) => Happened::Broken(unheard),
-            },
+            (Message::Binary(frame), Some(speaker)) => {
+                match speaker.hear(&frame, (apps, space)).await {
+                    Ok(told) => Happened::Signed(Box::new(told)),
+                    Err(unheard) => Happened::Broken(unheard),
+                }
+            }
             (Message::Text(_), Some(_)) => Happened::Broken(Unheard::Malformed),
             // Its owner did not sign it, so it only ended.
             (Message::Close(_), Some(_)) => Happened::Told(Event::Disconnect),
@@ -548,7 +553,7 @@ where
                 let _told = asking.ask(apps, &[Event::Disconnect]).await;
                 return;
             };
-            let happened = self.happened(apps, message);
+            let happened = self.happened((apps, asking.space), message).await;
             let (after, answered) = match asking.afforded(happened) {
                 Happened::Told(event) => (after(&event), asking.ask(apps, &[event]).await),
                 Happened::Signed(told) => (after(told.event()), asking.tell(apps, *told).await),
@@ -631,11 +636,6 @@ const fn after(event: &Event) -> Going {
             Going::On
         }
     }
-}
-
-/// When it is, and what `apps` checks signatures with.
-fn checking(apps: &impl Apps) -> (Deadline, &Trust) {
-    (Deadline::of(apps.now()), apps.trust())
 }
 
 /// Whether `value`, a list of words split by commas, holds `word`, in any

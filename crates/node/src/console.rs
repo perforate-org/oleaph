@@ -83,6 +83,8 @@
 //!                          and that of its response at most <m> (4 by default), each 1 to 32
 //! outcalls <name> <place>… let the space's apps call out to these places: host, host:port or [address]:port;
 //!                          an address inside a private network only when named as an address. `none` for nowhere (the default)
+//! sign-ins <name> <app>…   take the word of these apps for who signed in: each the number of its space, a slash and
+//!                          its name, as `7/id`. `none` for no app (the default)
 //! grant <name> <app> <grant>…
 //!                          let the app reach keys outside its area: read:<prefix> to read those that begin
 //!                          with <prefix>, write:<prefix> to write them too; read-graph to read the space's
@@ -450,7 +452,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | shards | space <name> cft | spaces | gateways | rooms | dismiss <id> | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
                     | protection <name> checksummed|signed|signed-ed25519 \
-                    | install <name> <app> <file> | try <name> <app> <file> | config <name> <app> <file>|none | switch <name> <app> <version> | rollback <name> <app> | versions <name> <app> | uninstall <name> <app> | rollout <name> <app> [begin <version> [<plan>]|next|hold|resume|abort] | history <name> <app> | migrations <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none | pause <name> <app> [<METHOD>] [<path>] for <time> | unpause <name> <app> [<METHOD>] [<path>] | pauses <name> <app> \
+                    | install <name> <app> <file> | try <name> <app> <file> | config <name> <app> <file>|none | switch <name> <app> <version> | rollback <name> <app> | versions <name> <app> | uninstall <name> <app> | rollout <name> <app> [begin <version> [<plan>]|next|hold|resume|abort] | history <name> <app> | migrations <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | sign-ins <name> <app>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none | pause <name> <app> [<METHOD>] [<path>] for <time> | unpause <name> <app> [<METHOD>] [<path>] | pauses <name> <app> \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
                     | searchable <name> text|reranked|judged|none | changes <name> kept|none | search <name> <query…> | gql <name> <statement…> | statements <name> [<option>…] | apps | logs <name> <app> [<option>…] | logs @node [<option>…] | errors <name> <app> | pages <name> <app> \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
@@ -1558,6 +1560,23 @@ mod tests {
                 Installation::Destinations("[::1]:8080 api.example.com:443".parse().unwrap())
             ))
         );
+        assert_eq!(
+            Command::parse("sign-ins games 7/id 1+2a01/id"),
+            Some(changes(
+                name(),
+                Installation::SignIns("1+2a01/id 7/id".parse().unwrap())
+            ))
+        );
+        assert_eq!(
+            Command::parse("sign-ins games none"),
+            Some(changes(
+                name(),
+                Installation::SignIns(oleaph_storage::SignIns::NONE)
+            ))
+        );
+        for odd in ["sign-ins games", "sign-ins games id"] {
+            assert_eq!(Command::parse(odd), None, "{odd}");
+        }
         assert_eq!(
             Command::parse("outcalls games none"),
             Some(changes(

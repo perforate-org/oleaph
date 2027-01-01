@@ -219,6 +219,15 @@ impl Question {
         let signing = self.signing.as_ref();
         signing.is_none_or(|signing| signing.stands(checking))
     }
+
+    /// Whether the app whose word says who signed it, if one does, still says so,
+    /// as `apps` hear.
+    pub(super) async fn is_heard(&self, apps: &impl Apps) -> bool {
+        match &self.signing {
+            Some(signing) => signing.is_heard(apps).await,
+            None => true,
+        }
+    }
 }
 
 /// The name of a question: a BLAKE3 hash of all it is asked with.
@@ -337,8 +346,14 @@ impl Followed {
         };
         let asking = (&request.method, &request.uri);
         let claim = Claim::of(asking, &request.headers, checking()).map_err(forged)?;
-        let signing = claim.map(|claim| claim.proven(&request.body, checking()));
-        let signing = signing.transpose().map_err(forged)?;
+        let signing = match claim {
+            Some(claim) => {
+                let proven = claim.proven(&request.body, checking()).map_err(forged)?;
+                let to = (&request.uri, &request.headers);
+                Some(proven.to(apps, to).await.map_err(forged)?)
+            }
+            None => None,
+        };
         // Another signature of the same makes no other question.
         signed::unsign(&mut request.headers);
         let (own, shared) = request.asks((apps, rates), signing.as_ref(), whom).await?;

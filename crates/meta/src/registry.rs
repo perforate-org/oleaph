@@ -13,7 +13,7 @@ use oleaph_consensus::Transaction;
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{
     Allowance, AppName, Config, Curb, Destinations, Editions, Grants, KvStateOn, Limits, Medium,
-    Pauses, Recording, Revision, Searchable, Spent, WriteBatch, Writers,
+    Pauses, Recording, Revision, Searchable, SignIns, Spent, WriteBatch, Writers,
 };
 use oleaph_wal::{Protection, Signer};
 
@@ -443,6 +443,13 @@ impl Registry {
     #[must_use]
     pub fn destinations(&self, space: SpaceId) -> Destinations {
         self.apps.destinations(space)
+    }
+
+    /// The apps whose word the nodes take for who signed in to the apps of
+    /// `space`: none unless the operator said which.
+    #[must_use]
+    pub fn sign_ins(&self, space: SpaceId) -> SignIns {
+        self.apps.sign_ins(space)
     }
 
     /// Whether the replicas of `space` index its values for search:

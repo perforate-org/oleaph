@@ -17,10 +17,12 @@ use futures_util::future::BoxFuture;
 #[cfg(feature = "bft")]
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use oleaph_consensus::{NodeId, Peer};
+#[cfg(feature = "bft")]
+use oleaph_crypto::Word;
 use oleaph_meta::keepers::Layouts;
 use oleaph_meta::{Assurance, Durability, Gateway, JudgeNode, Mix, Registry, Space, SpaceName};
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
-use oleaph_storage::{Allowance, AppName, Editions, Pauses, Searchable};
+use oleaph_storage::{Allowance, AppName, Editions, Pauses, Searchable, SignIns};
 #[cfg(feature = "bft")]
 use oleaph_storage::{Deadline, Outcome, TxnId, Version};
 use parking_lot::Mutex;
@@ -178,6 +180,8 @@ struct Known {
     /// The digest of the version of each app installed, and what a
     /// call may use, by space.
     apps: BTreeMap<SpaceId, (BTreeMap<AppName, Editions>, Allowance)>,
+    /// The apps whose sign-ins the spaces there take, of those that take any.
+    sign_ins: BTreeMap<SpaceId, SignIns>,
     /// What nobody may ask the apps there for a while.
     pauses: BTreeMap<(SpaceId, AppName), Pauses>,
     peers: BTreeMap<NodeId, Peer>,
@@ -389,6 +393,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 mixes: BTreeSet::new(),
                 maps: BTreeMap::from([(SpaceId::DEFAULT, ShardMap::new())]),
                 apps: BTreeMap::new(),
+                sign_ins: BTreeMap::new(),
                 pauses: BTreeMap::new(),
                 peers: entry,
                 leaders: Leaders::default(),
@@ -602,6 +607,14 @@ impl<R: Reach, T: Time> Client<R, T> {
         let known = self.known.lock();
         let own = known.maps.get(&space)?.iter().next()?.id();
         known.homes.of(own).map(Home::place)
+    }
+
+    /// Whether `space` takes `word`, which an app gave someone who signed in with
+    /// it, for who makes a request now: the app still says so, and is one of
+    /// those whose [`SignIns`] the space takes.
+    #[cfg(feature = "bft")]
+    pub async fn takes_word(&self, space: SpaceId, word: &Word) -> bool {
+        Box::pin(hearing::takes(self, space, word)).await
     }
 
     /// Asks one node after another where the shards are and which
@@ -1253,6 +1266,11 @@ impl<R: Reach, T: Time> Client<R, T> {
                     .collect();
                 (id, (apps, registry.allowance(id)))
             })
+            .collect();
+        known.sign_ins = registry
+            .spaces()
+            .map(|(_, space)| (space.id(), registry.sign_ins(space.id())))
+            .filter(|(_, apps)| *apps != SignIns::default())
             .collect();
         let spaces = registry.spaces().map(|(_, space)| space.id());
         let pauses = spaces.flat_map(|id| {

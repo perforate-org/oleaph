@@ -2,7 +2,7 @@
 //! on whom a key speaks for, as [`Call::Hearing`](crate::remote::Call::Hearing).
 //!
 //! ```text
-//! asked = 1 u64(since) bytes(word) | 2 bytes(hearsay)
+//! asked = 1 u64(since) bytes(word) | 2 bytes(hearsay) | 3 bytes(word)
 //! ```
 
 use std::io;
@@ -14,6 +14,7 @@ use crate::remote::HEARING;
 
 const SAID: u8 = 1;
 const TOLD: u8 = 2;
+const STANDS: u8 = 3;
 
 /// What is asked about an app's word.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +31,10 @@ pub enum Hearing {
     /// [`Noted::Refused`](crate::remote::Noted::Refused) when that is no news to
     /// it, or does not check out.
     Told(Vec<u8>),
+    /// Whether the shard that is asked takes requests under this word, encoded as
+    /// that of [`Hearing::Said`]: a [`Noted::Taken`](crate::remote::Noted::Taken)
+    /// if it does, and as it refuses such a request if not.
+    Stands(Vec<u8>),
 }
 
 impl Hearing {
@@ -46,6 +51,10 @@ impl Hearing {
                 out.push(TOLD);
                 put_bytes(out, hearsay)
             }
+            Self::Stands(word) => {
+                out.push(STANDS);
+                put_bytes(out, word)
+            }
         }
     }
 
@@ -57,6 +66,7 @@ impl Hearing {
                 Ok(Self::Said(reader.bytes()?.to_vec(), since))
             }
             TOLD => Ok(Self::Told(reader.bytes()?.to_vec())),
+            STANDS => Ok(Self::Stands(reader.bytes()?.to_vec())),
             other => Err(DecodeError::Tag(other)),
         }
     }

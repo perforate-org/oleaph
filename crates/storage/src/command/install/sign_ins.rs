@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::{from_hex, to_hex};
@@ -185,6 +186,11 @@ impl SignIns {
 
     /// How many a space may name.
     pub const MOST: usize = 16;
+
+    /// The longest a word may last from when a space first sees it: an app renews
+    /// its words while the person is there, so a key that someone stole from a
+    /// browser that is used no more is soon of no use.
+    pub const LONGEST: Duration = Duration::from_secs(2 * 86_400);
 
     /// Whether `app` is one of them.
     #[must_use]
