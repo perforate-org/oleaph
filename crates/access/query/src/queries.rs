@@ -6,6 +6,7 @@ mod explaining;
 mod hand;
 mod known;
 mod near;
+mod paging;
 mod sight;
 mod transaction;
 
@@ -35,6 +36,7 @@ pub(crate) use self::hand::Hand;
 pub(crate) use self::known::Counted;
 pub use self::known::{Known, Locking};
 use self::near::Noting;
+pub use self::paging::Paging;
 use self::sight::{Sight, Tables, When};
 pub use self::transaction::{Saved, Transaction};
 use crate::asker::{Asker, Asking};
@@ -433,6 +435,29 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         };
         counted.ended(&answer);
         answer
+    }
+
+    /// As [`Self::read`], but the answer comes a page at a time, all of it as of
+    /// one moment: there may be more of it than one query may hold.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`].
+    pub async fn paged(
+        &self,
+        space: SpaceId,
+        text: Text,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Paging<'shards, S>, Unanswered> {
+        let counted = self.access.begin(space, (&text, parameters));
+        match self.access.parsed(&text) {
+            Ok(parsed) => Paging::new(self.access(), space, (&parsed, parameters), counted).await,
+            Err(unfit) => {
+                let error = unfit.into();
+                counted.unanswered(&error);
+                Err(error)
+            }
+        }
     }
 
     /// As [`Self::read`], of `space` as it was at `moment`: each query of

@@ -20,6 +20,7 @@
 
 pub mod fare;
 pub mod homes;
+mod pace;
 pub mod seat;
 pub mod space;
 

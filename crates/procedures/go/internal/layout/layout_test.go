@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -163,28 +165,40 @@ func TestValuesAreLaidOutAsInEveryLanguage(t *testing.T) {
 	}
 }
 
-func TestBytesOfTheFirstFormatAreReadAndOthersRefused(t *testing.T) {
+func TestAFormatIsMarkedAsInEveryLanguage(t *testing.T) {
 	all := readLayouts(t)
 	for _, example := range all.Formats {
-		var got []byte
-		err := bytesValue{}.Take(unhex(t, example.Hex), reflect.ValueOf(&got).Elem())
-		if example.Format != firstFormat {
-			if err == nil {
-				t.Errorf("%s, of format %d, reads as %x", example.Hex, example.Format, got)
-			}
-			continue
+		if kept := Mark(example.Format, unhex(t, example.Value)); hex.EncodeToString(kept) != example.Hex {
+			t.Errorf("%s of format %d is kept as %x", example.Value, example.Format, kept)
 		}
-		if err != nil || hex.EncodeToString(got) != example.Value {
-			t.Errorf("%s reads as %x, %v", example.Hex, got, err)
-		}
-		if put, err := (bytesValue{}).Put(reflect.ValueOf(got)); err != nil || hex.EncodeToString(put) != example.Hex {
-			t.Errorf("%s is kept as %x, %v", example.Value, put, err)
+		format, value, err := Unmark(unhex(t, example.Hex))
+		if err != nil || format != example.Format || hex.EncodeToString(value) != example.Value {
+			t.Errorf("%s reads as %x of format %d, %v", example.Hex, value, format, err)
 		}
 	}
 	for _, mark := range all.Marks {
-		var got []byte
-		if err := (bytesValue{}).Take(unhex(t, mark), reflect.ValueOf(&got).Elem()); err == nil {
-			t.Errorf("%s reads as %x", mark, got)
+		if format, value, err := Unmark(unhex(t, mark)); err == nil {
+			t.Errorf("%s reads as %x of format %d", mark, value, format)
+		}
+	}
+}
+
+func TestAKeyIsLocated(t *testing.T) {
+	name := func(step Step, name string) []byte { return PutDelimited([]byte{byte(step)}, name) }
+	unsplit := slices.Concat([]byte{InScope}, name(StepName, "chat"), name(StepKind, "room"), []byte{byte(AMap), 7})
+	split := slices.Concat([]byte{InScope}, name(StepName, "chat"), name(StepText, "a\x00"), name(StepInteger, "-3"),
+		name(StepInteger, "18446744073709551615"), name(StepKind, "room"), name(StepBytes, "b"), []byte{byte(AMap), 7})
+	at, err := Locate(append(PutDelimited([]byte{InPlot}, "p"), split...))
+	parts := []any{"a\x00", int64(-3), uint64(math.MaxUint64), []byte("b")}
+	if err != nil || string(at.Plot) != "p" || !bytes.Equal(at.Key, unsplit) || !reflect.DeepEqual(at.Parts, parts) {
+		t.Errorf("%+v, %v", at, err)
+	}
+	if at, err := Locate([]byte("users\x00\x01")); err != nil || at.Plot != nil || at.Parts != nil || string(at.Key) != "users\x00\x01" {
+		t.Errorf("%+v, %v", at, err)
+	}
+	for _, key := range [][]byte{{InPlot, 1}, {InScope}, {InScope, 9, 0, 1}, {InScope, 1, 1}, {InScope, 1, 0, 1}} {
+		if at, err := Locate(key); err == nil {
+			t.Errorf("%x lies at %+v", key, at)
 		}
 	}
 }

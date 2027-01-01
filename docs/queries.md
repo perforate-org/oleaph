@@ -41,7 +41,11 @@ A [signed](apps.md) request may also [change what its signer was granted](#chang
 a `cft` space. Such a request takes effect once, however often it arrives. What nobody granted
 answers `403`.
 
-A page can [follow a query](live.md), and is sent its answer again whenever it changes.
+An answer has at most 1,048,576 rows. A program takes a longer one row by row with `db.stream` of
+the [TypeScript](../crates/access/napi/README.md#answers-of-any-length) or the
+[Python](../crates/access/python/README.md#answers-of-any-length) client.
+
+A page or a program can [follow a query](live.md), and is sent its answer again whenever it changes.
 
 ## Shortest paths
 

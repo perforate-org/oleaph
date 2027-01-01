@@ -10,7 +10,8 @@ and the first change to another needs the newest catalog. From then on nobody ca
 breaks the declaration, so one look at the older rows is enough. Dropping a table works the same
 way: after the mark, nobody can add a row, and the table goes, however many rows it has. A table made
 later with the same name gets another number, so nobody sees the old rows, and whoever finds that
-number in the catalog deletes them bit by bit.
+number in the catalog deletes them bit by bit. `TRUNCATE` does both in one step: the table goes on
+with another number and no row.
 
 The code is `Tabling` in `crates/access/query` and `Tables` in `crates/access/gql`. The model is
 [`tables.qnt`](tables.qnt).

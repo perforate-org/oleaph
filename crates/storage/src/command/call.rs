@@ -111,6 +111,12 @@ fn begins(prefixes: &[Vec<u8>], key: &[u8]) -> bool {
 /// Where a call's body lies among its slot's own keys.
 const BODY: &[u8] = b"script:";
 
+/// What sets apart the hash of a call that it [draws](Call::draws) by.
+const DRAWN: &str = "oleaph 2027-01 what a call draws";
+
+/// What sets apart the hash that tells a call apart by where it applies.
+const PLACED: &str = "oleaph 2027-01 where a call applies";
+
 impl Call {
     /// A call of the script of `digest`, which touches the keys of the
     /// names `keys` and is given `args`.
@@ -402,10 +408,11 @@ impl Call {
         }
         let hash = if self.app_name().is_some() {
             // People read the number of an app's call, among those of all shards.
-            let drawn = self.draws(now).ok();
-            let drawn = drawn.as_ref().map_or(&[][..], Digest::bytes);
-            let hash = Digest::of(&[&version.get().to_le_bytes(), drawn].concat());
-            hash.bytes().first_chunk().copied().unwrap_or_default()
+            let drawn = self.draws(now).unwrap_or_default();
+            let mut hasher = blake3::Hasher::new_derive_key(PLACED);
+            let hash = hasher.update(&version.get().to_le_bytes()).update(&drawn);
+            let hash = hash.finalize();
+            hash.as_bytes().first_chunk().copied().unwrap_or_default()
         } else {
             u128::from(version.get()).to_le_bytes()
         };
@@ -465,8 +472,8 @@ impl Call {
     /// runs it finds the same.
     pub(crate) fn number(&self, now: Deadline) -> RequestId {
         self.request().unwrap_or_else(|| {
-            let drawn = self.draws(now).ok();
-            let hash = drawn.and_then(|drawn| drawn.bytes().first_chunk().copied());
+            let drawn = self.draws(now).unwrap_or_default();
+            let hash = drawn.first_chunk().copied();
             RequestId::hashed(hash.unwrap_or_default())
         })
     }
@@ -1047,11 +1054,11 @@ impl Call {
     /// # Errors
     ///
     /// When it is too large to write down, as none that came to a shard is.
-    pub fn draws(&self, now: Deadline) -> Result<Digest> {
+    pub fn draws(&self, now: Deadline) -> Result<[u8; 32]> {
         let mut seed = Vec::new();
         now.encode(&mut seed);
         self.encode(&mut seed)?;
-        Ok(Digest::of(&seed))
+        Ok(blake3::derive_key(DRAWN, &seed))
     }
 
     /// Appends `0 | digest`, or `1 | app` for a call of an app by

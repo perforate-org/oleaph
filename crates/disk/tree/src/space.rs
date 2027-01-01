@@ -596,7 +596,7 @@ mod tests {
         let mut pages = Pages::open(dir).unwrap();
         let framed = HEAD
             .write(Vec::new(), |out| {
-                for part in [root, free, next, 0, 0, 0, 0] {
+                for part in [root, free, next, 0, 0, 0, 0, 0] {
                     out.write_all(&part.to_le_bytes())?;
                 }
                 Ok(())

@@ -125,9 +125,10 @@ impl Sweeping {
         )
     }
 
-    /// The start of reading the first `most` entries of `span`.
-    pub(in crate::direct) fn first(span: Span, most: u32) -> Self {
-        Self::begun([(Some(span), Order::Ascending, most)].into_iter())
+    /// The start of reading the entries of `window`.
+    pub(in crate::direct) fn through(window: &Window) -> Self {
+        let most = u32::try_from(window.limit().most()).unwrap_or(u32::MAX);
+        Self::begun([(Some(window.span().clone()), window.order(), most)].into_iter())
     }
 
     /// The start of reading `beginnings`.

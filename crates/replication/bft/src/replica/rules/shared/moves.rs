@@ -119,7 +119,7 @@ mod tests {
     use oleaph_codec::Reader;
     use oleaph_shard::ShardId;
 
-    use super::{KNOWN, MOST, Trace};
+    use super::{MOST, Trace};
 
     fn lately(trace: &Trace, second: u64) -> Vec<u64> {
         trace.lately(second).map(ShardId::get).collect()
@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn a_space_is_known_to_have_left_a_shard_for_a_week() {
-        let week = KNOWN.as_secs();
+        let week = 604_800;
         let first = on(&Trace::default(), (1, 2), 100);
         assert_eq!(lately(&first, 99), [1], "clocks differ");
         assert_eq!(lately(&first, 99 + week), [1]);

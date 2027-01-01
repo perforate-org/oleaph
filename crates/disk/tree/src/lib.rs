@@ -51,6 +51,6 @@ mod view;
 pub use error::TreeError;
 pub use range::{Range, Values};
 pub use space::Checkpoints;
-pub use tally::{Life, Tally};
+pub use tally::{Life, Tally, Upkeep};
 pub use tree::{Checkpointed, Removed, Stored, Tree};
 pub use value::{Change, Value};
