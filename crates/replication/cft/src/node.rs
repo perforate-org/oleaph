@@ -66,6 +66,8 @@ use self::disk::{Disk, Paces, Restart, Told};
 use self::imager::{Busy, Handed, Imager};
 pub use self::machine::Machine;
 pub use self::mail::{Link, Mail};
+pub use self::pace::Pace;
+use self::pace::Paced;
 use self::reads::Reads;
 use self::status::Published;
 pub use self::status::Status;
@@ -77,6 +79,7 @@ mod disk;
 mod imager;
 mod machine;
 mod mail;
+mod pace;
 mod reads;
 mod status;
 mod trail;
@@ -618,48 +621,6 @@ struct Threads {
     ring: Sender<()>,
 }
 
-/// Paces a replica that runs on no threads of its own.
-///
-/// Whoever holds it tells the replica the time and syncs its disk, as a
-/// simulation does with a clock and disks of its own. Every call does its
-/// work before it returns.
-#[derive(Clone)]
-pub struct Pace(Arc<dyn Paced>);
-
-impl std::fmt::Debug for Pace {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Pace")
-    }
-}
-
-impl Pace {
-    /// Tells the replica its clock's time. Returns how long to wait before
-    /// the next call, [`Config::pulse`] at most, or `None` once the replica
-    /// stopped.
-    #[must_use = "a replica told the time later than this may lead or stand late"]
-    pub fn tick(&self) -> Option<Duration> {
-        self.0.tick()
-    }
-
-    /// Syncs every write the replica queued, and tells its core.
-    pub fn sync(&self) {
-        self.0.sync();
-    }
-
-    /// Stops the replica as a crash would: what it did not sync is lost.
-    /// Its handle takes no more work.
-    pub fn crash(&self) {
-        self.0.crash();
-    }
-}
-
-/// What a [`Pace`] reaches, whatever the link and machine.
-trait Paced: Send + Sync {
-    fn tick(&self) -> Option<Duration>;
-    fn sync(&self);
-    fn crash(&self);
-}
-
 impl<O: Send + 'static> Node<O> {
     /// Starts the replica of `parts` from what its journal held and what
     /// its machine holds, on threads of its own: a ticker, one that syncs
@@ -717,7 +678,7 @@ impl<O: Send + 'static> Node<O> {
             (Disk::paced(journal), None)
         })?;
         let paced: Arc<dyn Paced> = Arc::<Shared<L, M>>::clone(&shared);
-        let pace = Pace(paced);
+        let pace = Pace::new(paced);
         Ok((
             Self {
                 handle: Handle(shared),
