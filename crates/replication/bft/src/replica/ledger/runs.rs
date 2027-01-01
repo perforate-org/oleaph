@@ -13,7 +13,7 @@ use super::Ledger;
 use super::brought::Shares as _;
 use crate::rejection::{Fault, Undone};
 use crate::replica::imports::moment;
-use crate::replica::rules::apps::{self, Runs, Spent};
+use crate::replica::rules::apps::{self, Apps, Runs, Spent};
 use crate::replica::rules::shared::timetable::{Appointment, Fires, again};
 use crate::replica::rules::shared::{Quota, Tenant};
 
@@ -38,6 +38,60 @@ impl Received {
             self,
             Self::Ran(Applied::Data(Outcome::Aborted(Abort::Ungraphed)))
         )
+    }
+}
+
+/// Has the shard's apps hear what came of what they asked for.
+pub(super) trait Tells {
+    /// Hands `outcalled` to the handler that awaits it, here, or has the
+    /// members run it across the shards its keys lie on. One that cannot run
+    /// is dropped. `None` when the shard used every version there is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::advance`].
+    fn tell(&mut self, outcalled: Outcalled) -> Result<Option<()>, Fault>;
+
+    /// What a daemon is told that brought `outcalled`, what came of a mail:
+    /// its app has it now, or it is to try again. `None` when the shard used
+    /// every version there is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::advance`].
+    fn tell_mailed(&mut self, outcalled: Outcalled) -> Result<Option<Outcome>, Fault>;
+}
+
+impl Tells for Ledger {
+    fn tell(&mut self, outcalled: Outcalled) -> Result<Option<()>, Fault> {
+        let Some(handler) = Apps::handing(self.state.kv(), &outcalled) else {
+            return Ok(Some(()));
+        };
+        let ran = if handler.fits(self.state.shard().keys()) {
+            match self.write(Command::Call(handler))? {
+                Some(Applied::Data(Outcome::Aborted(abort))) => Some(abort),
+                Some(_) => None,
+                None => return Ok(None),
+            }
+        } else {
+            Some(Abort::Ungraphed)
+        };
+        match ran {
+            None | Some(Abort::Held { .. } | Abort::Locked { .. }) => Ok(Some(())),
+            Some(Abort::Ungraphed) if self.proves() => {
+                self.apps.owe(outcalled, moment(self.receipts.now()));
+                Ok(Some(()))
+            }
+            Some(_) => Ok(self.write(Command::Outcalled(outcalled))?.map(drop)),
+        }
+    }
+
+    fn tell_mailed(&mut self, outcalled: Outcalled) -> Result<Option<Outcome>, Fault> {
+        let id = outcalled.id();
+        if self.tell(outcalled)?.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(self.apps.mailed(self.state.kv(), id)))
     }
 }
 
