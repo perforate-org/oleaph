@@ -63,22 +63,31 @@ pub(super) fn given(why: &SqlError) -> Option<String> {
     let SqlError::Routine { why, .. } = why else {
         return None;
     };
-    let final_one = "Final statement";
+    if let Misroutine::Row { why, .. } = why {
+        return instead(why);
+    }
+    let Misroutine::Returned { of, .. } = why else {
+        return None;
+    };
+    Some(of.as_ref().map_or_else(
+        || format!("{FINAL} must return exactly one column."),
+        |of| format!("Actual return type is {of}."),
+    ))
+}
+
+/// The query of a function, whose rows are what it gives.
+const FINAL: &str = "Final statement";
+
+/// What the rows of a function are where they are not as it says, for `why`.
+fn instead(why: &Misrow) -> Option<String> {
     Some(match why {
-        Misroutine::Returned { of: None, .. } => {
-            format!("{final_one} must return exactly one column.")
-        }
-        Misroutine::Returned { of: Some(of), .. } => format!("Actual return type is {of}."),
-        Misroutine::Row { why, .. } => match why {
-            Misrow::Many => format!("{final_one} returns too many columns."),
-            Misrow::Few => format!("{final_one} returns too few columns."),
-            Misrow::Column {
-                place,
-                declared,
-                of,
-            } => format!("{final_one} returns {of} instead of {declared} at column {place}."),
-            _ => return None,
-        },
+        Misrow::Many => format!("{FINAL} returns too many columns."),
+        Misrow::Few => format!("{FINAL} returns too few columns."),
+        Misrow::Column {
+            place,
+            declared,
+            of,
+        } => format!("{FINAL} returns {of} instead of {declared} at column {place}."),
         _ => return None,
     })
 }

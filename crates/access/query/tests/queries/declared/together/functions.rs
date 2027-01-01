@@ -113,9 +113,8 @@ fn a_function_gives_rows_of_every_shard() {
         let found = asked.sql("SELECT id FROM above(38) ORDER BY id").await;
         assert_eq!(found, [[int(39)], [int(40)]]);
         let text = "SELECT i.id, r.b FROM item AS i, near(i.id) AS r WHERE i.id > 38 ORDER BY 1, 2";
-        let found = asked.sql(text).await;
         let wanted = [[39, 39], [39, 40], [40, 40]].map(|row| row.map(int));
-        assert_eq!(found, wanted);
+        assert_eq!(asked.sql(text).await, wanted);
         asked
             .does("UPDATE item SET n = 0 FROM above(39) AS a WHERE a.id = item.id")
             .await;
