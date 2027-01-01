@@ -108,7 +108,7 @@ if [ "${#lost[@]}" -gt 0 ] || [ -n "$alone" ]; then
 
 Shards without a result: ${lost[*]:-none}. $alone
 
-A mutant that takes all memory takes its runner down with it: the log of the shard ends in the middle of one. The changes after these are tested without them." > /dev/null
+The log of each says whether it ran out of time or lost its runner. The runs after this one begin where it ended, and do not test these mutants again. The nightly runs, which take a week for all mutants, do." > /dev/null
 fi
 
 # Who brought the mutants left, a file for each merge.
