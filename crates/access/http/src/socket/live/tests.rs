@@ -357,11 +357,7 @@ async fn a_space_that_believes_only_callers_is_given_what_they_signed() {
 
 /// The message to follow `/games/site/a`, signed until `until`.
 fn signed(until: Deadline) -> Value {
-    signed_by(&signer_of(1).0, until)
-}
-
-/// The same, signed by `signer`.
-fn signed_by(signer: &Signer, until: Deadline) -> Value {
+    let (signer, _) = signer_of(1);
     let line = (&Method::GET, "x", "/games/site/a");
     let headers = signer.headers(line, b"", until).unwrap();
     let headers = headers.iter();
@@ -409,6 +405,18 @@ async fn a_signed_request_is_followed_until_its_signature_expires() {
 
     let refused = say(&mut following, signed(soon())).await;
     assert_eq!(refused[0]["status"], 401, "{refused:?}");
+}
+
+/// As [`signed`], by `signer`.
+fn signed_by(signer: &Signer, until: Deadline) -> Value {
+    let line = (&Method::GET, "x", "/games/site/a");
+    let headers = signer.headers(line, b"", until).unwrap();
+    let mut follow = signed(until);
+    follow["headers"] = headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.to_str().unwrap()))
+        .collect();
+    follow
 }
 
 #[tokio::test]
