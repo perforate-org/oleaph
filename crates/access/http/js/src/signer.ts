@@ -2,7 +2,7 @@
 
 import { type Bytes, base64url, concat, prefixed, u32, u64, utf8 } from "./bytes.ts";
 import { SessionKey } from "./key.ts";
-import { principalBytes, principalOf, tagged } from "./public.ts";
+import { principalIn, principalOf, tagged } from "./public.ts";
 import { SignedSocket } from "./socket.ts";
 
 /** What the session key signs first. */
@@ -109,7 +109,7 @@ async function messageOf(
   const named = headers.flatMap(([name, value]) => [prefixed(utf8(name)), prefixed(latin1(value))]);
   return concat(
     DOMAIN,
-    prefixed(principalBytes(principal)),
+    prefixed(principalIn(principal)),
     ...[method, ...line].map((part) => prefixed(utf8(part))),
     new Uint8Array(await crypto.subtle.digest("SHA-256", body)),
     u64(expiry),

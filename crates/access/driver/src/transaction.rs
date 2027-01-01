@@ -12,24 +12,23 @@ use std::future::Future;
 use std::sync::Arc;
 
 use oleaph_client::{Across, Coordinator, Error, Transacted};
-use oleaph_net::{Quic, Wall};
-use oleaph_query::{Queries, Statement};
+use oleaph_query::Statement;
 use oleaph_sdk::Raw;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, Window, WriteBatch};
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::asker::Reached;
 use crate::failure::{Code, Failure};
 use crate::frame::{self, Answer};
 use crate::link::Joined;
 
 /// The transaction as the client's.
-type Under<'shards> = Across<'shards, Arc<oleaph_client::Client<Quic, Wall>>>;
+type Under<'shards> = Across<'shards, Reached>;
 
 /// Its queries.
-type UnderGraph<'shards> =
-    oleaph_query::Transaction<'shards, Arc<oleaph_client::Client<Quic, Wall>>>;
+type UnderGraph<'shards> = oleaph_query::Transaction<'shards, Reached>;
 
 /// What a transaction is asked to do.
 #[derive(Debug)]
@@ -173,7 +172,7 @@ async fn run(start: Start) {
         mut asked,
     } = start;
     let mut across = Coordinator::new(joined.client()).begin(space);
-    let queries = Queries::knowing(joined.client(), joined.known());
+    let queries = joined.names().queries(joined.client());
     let mut graph = None;
     let mut wrote = Vec::new();
     while let Some(Ask {

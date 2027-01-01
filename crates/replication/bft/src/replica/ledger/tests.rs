@@ -2,7 +2,7 @@
 
 mod filed;
 mod outage;
-mod rehearsals;
+pub(super) mod rehearsals;
 mod replays;
 mod shared;
 mod states;

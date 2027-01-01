@@ -3,7 +3,7 @@
 import type { QueryParameter, QueryResult, QueryValue, Row, Shape } from "@oleaph/data";
 import { type Ask, asks } from "@oleaph/data/wire";
 
-import type * as native from "../native/binding.cjs";
+import type * as binding from "./binding.ts";
 import { Answer } from "./frame.ts";
 import type { CallOptions } from "./options.ts";
 import type { Traced } from "./trace.ts";
@@ -53,11 +53,11 @@ export class RowStream<T> implements AsyncIterable<T> {
 
 /** Queries of a space's graph whose answers come row by row, as `Space.stream`. */
 export class StreamView {
-  readonly #graph: native.Graph;
+  readonly #graph: binding.Graph;
   readonly #calls: Traced;
 
   /** @internal */
-  constructor(graph: native.Graph, calls: Traced) {
+  constructor(graph: binding.Graph, calls: Traced) {
     this.#graph = graph;
     this.#calls = calls;
   }

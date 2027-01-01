@@ -44,18 +44,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64::Engine as _;
 use futures_util::{SinkExt as _, StreamExt as _};
 use http_body_util::Full;
 use hyper::body::Bytes;
 use hyper::header::{
     CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue,
-    SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_EXTENSIONS, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_PROTOCOL,
-    SEC_WEBSOCKET_VERSION, UPGRADE,
+    SEC_WEBSOCKET_EXTENSIONS, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_PROTOCOL, SEC_WEBSOCKET_VERSION,
+    UPGRADE,
 };
-use hyper::upgrade::{OnUpgrade, Upgraded};
-use hyper::{Method, Response, StatusCode, Uri};
-use hyper_util::rt::TokioIo;
+use hyper::upgrade::OnUpgrade;
+use hyper::{Method, Response, Uri};
 use oleaph_doors::listening::Heard;
 use oleaph_shard::SpaceId;
 pub use oleaph_storage::CONNECTION_ID as ID;
@@ -64,7 +62,6 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 use self::channels::Ears;
 use self::events::{EVENTS, Event};
@@ -75,7 +72,7 @@ use crate::asked::numbered::called;
 use crate::asked::rates::Tab;
 use crate::asked::{Channel, Visit};
 use crate::{Apps, MOST_MESSAGE};
-use oleaph_edge::{Asker, target_of};
+use oleaph_edge::{Asker, Upgrading, says, socket, target_of};
 
 pub use self::channels::Channels;
 pub use self::speaker::{SIGNED, Speaking};
@@ -87,9 +84,6 @@ const TO_SPEAK: Duration = Duration::from_secs(10);
 /// The most bytes a frame may hold besides what it says: its signature, and
 /// for the first its chain.
 const MOST_SIGNATURE: usize = 1 << 16;
-
-/// What the key a client sends is hashed with, as RFC 6455 says.
-const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 /// Connections opened in this process, which each connection's name
 /// counts.
@@ -113,47 +107,11 @@ fn of_events(kind: &[u8]) -> bool {
         .is_some_and(|kind| kind.trim_ascii().eq_ignore_ascii_case(EVENTS.as_bytes()))
 }
 
-/// A request to open a WebSocket.
-#[derive(Debug)]
-struct Upgrading {
-    /// What the client is answered with, the hash of its key.
-    accept: HeaderValue,
-}
-
-impl Upgrading {
-    /// That of `method` with `headers`, if it is a `GET` that asks for one of
-    /// the version this speaks.
-    fn of(method: &Method, headers: &HeaderMap) -> Option<Self> {
-        let is_wanted = method == Method::GET
-            && says(headers, UPGRADE, "websocket")
-            && says(headers, CONNECTION, "upgrade")
-            && headers
-                .get(SEC_WEBSOCKET_VERSION)
-                .is_some_and(|version| version == "13");
-        let key = headers.get(SEC_WEBSOCKET_KEY).filter(|_| is_wanted)?;
-        let mut hashed = sha1_smol::Sha1::new();
-        hashed.update(key.as_bytes());
-        hashed.update(GUID.as_bytes());
-        let accept = base64::engine::general_purpose::STANDARD.encode(hashed.digest().bytes());
-        let accept = HeaderValue::from_str(&accept).ok()?;
-        Some(Self { accept })
-    }
-
-    fn into_accept(self) -> HeaderValue {
-        self.accept
-    }
-}
-
-/// Whether the header `name` of `headers` lists `word`.
-fn says(headers: &HeaderMap, name: HeaderName, word: &str) -> bool {
-    headers.get_all(name).iter().any(|value| lists(value, word))
-}
-
 /// A request to open a WebSocket to an app's handler.
 #[derive(Debug)]
 pub(crate) struct Opening {
-    /// What the client is answered with, the hash of its key.
-    accept: HeaderValue,
+    /// What the client is answered with.
+    accept: Upgrading,
     /// What it asks for, with the connection's name.
     asking: Asking,
     /// What it is opened to, its host and its path and query, when the
@@ -185,7 +143,7 @@ impl Opening {
         (space, visit): (SpaceId, &Visit),
         (upgrade, whom, tab): (OnUpgrade, Asker, Tab),
     ) -> Option<Self> {
-        let accept = Upgrading::of(method, headers)?.into_accept();
+        let accept = Upgrading::of(method, headers)?;
         let mut asked = headers.clone();
         for upgrading in [
             CONNECTION,
@@ -252,13 +210,13 @@ impl Opening {
                 kept.keep(apps.as_ref(), &asking, after).await;
             }
         }));
-        switching(self.accept)
+        self.accept.switching()
     }
 
     /// Answers `101`, and asks the handler of `apps` on a task of its own,
     /// once the client says who opens the connection to `line`.
     fn open_signed<A: Apps>(
-        (mut asking, accept, upgrade): (Asking, HeaderValue, OnUpgrade),
+        (mut asking, accept, upgrade): (Asking, Upgrading, OnUpgrade),
         line: (Box<str>, Box<str>),
         (apps, channels): (Arc<A>, &Arc<Channels>),
     ) -> Response<Full<Bytes>> {
@@ -271,34 +229,12 @@ impl Opening {
             let mut kept = Kept::new(socket, ears, None);
             kept.keep_signed(apps.as_ref(), &mut asking, line).await;
         }));
-        let mut response = switching(accept);
+        let mut response = accept.switching();
         let _none = response
             .headers_mut()
             .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SIGNED));
         response
     }
-}
-
-/// The answer that opens a connection, `accept` the hash of its key.
-fn switching(accept: HeaderValue) -> Response<Full<Bytes>> {
-    let mut response = Response::new(Full::new(Bytes::new()));
-    *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
-    let answering = response.headers_mut();
-    for (name, value) in [
-        (UPGRADE, HeaderValue::from_static("websocket")),
-        (CONNECTION, HeaderValue::from_static("Upgrade")),
-        (SEC_WEBSOCKET_ACCEPT, accept),
-    ] {
-        let _none = answering.insert(name, value);
-    }
-    response
-}
-
-/// The node's side of the connection `upgraded` is, whose messages hold
-/// `most` bytes at most.
-async fn socket(upgraded: Upgraded, most: usize) -> WebSocketStream<TokioIo<Upgraded>> {
-    let config = WebSocketConfig::default().max_message_size(Some(most));
-    WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(config)).await
 }
 
 /// The headers and the events a handler answers with, or the answer that
@@ -636,16 +572,6 @@ const fn after(event: &Event) -> Going {
             Going::On
         }
     }
-}
-
-/// Whether `value`, a list of words split by commas, holds `word`, in any
-/// case.
-fn lists(value: &HeaderValue, word: &str) -> bool {
-    value.to_str().is_ok_and(|value| {
-        value
-            .split(',')
-            .any(|one| one.trim().eq_ignore_ascii_case(word))
-    })
 }
 
 /// The content of a `CLOSE` event for `frame`: its code, big-endian, then

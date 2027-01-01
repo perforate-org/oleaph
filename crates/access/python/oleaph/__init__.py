@@ -1,23 +1,23 @@
 """Oleaph DB's client for Python: typed maps, a graph, and queries over it.
 
 It reads and writes in as few round trips as each operation allows. See
-:func:`connect`.
+:func:`connect`. For a program without ``async`` there is ``oleaph.sync``.
 """
 
 from . import errors, nodes, t, temporal
-from ._json import Json
-from .batch import Batch
-from .cached import CachedSpace
-from .client import (
-    DELETE,
-    Cluster,
+from ._connect import (
+    Connecting,
     GeneratedKey,
-    Space,
     connect,
     generate_key,
     principal_of,
     public_key,
 )
+from ._delete import DELETE
+from ._json import Json
+from .batch import Batch
+from .cached import CachedSpace
+from .client import Cluster, Space
 from .errors import DecodeError, OleaphError
 from .graph import (
     Direction,
@@ -42,6 +42,7 @@ __all__ = [
     "Bounds",
     "CachedSpace",
     "Cluster",
+    "Connecting",
     "DecodeError",
     "Direction",
     "Edge",

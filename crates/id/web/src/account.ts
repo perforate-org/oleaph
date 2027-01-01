@@ -9,7 +9,7 @@ import {
   encodeKey,
   forget,
   keep,
-  principalBytes,
+  principalIn,
   recall,
 } from "@oleaph/signer";
 
@@ -253,7 +253,7 @@ export class Owner {
 
   /** The principal of the way they sign in, as the account lists it. */
   get principal(): string {
-    return hex(principalBytes(this.#signer.principal));
+    return hex(principalIn(this.#signer.principal));
   }
 
   async account(): Promise<Account> {

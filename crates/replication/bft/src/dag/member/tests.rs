@@ -12,10 +12,11 @@ use oleaph_wal::Options;
 use parking_lot::Mutex;
 use tempfile::TempDir;
 
+use super::apart::Nobody;
 use super::apart::Telling;
 use super::runner::Load;
 use super::{
-    Applying, Attesting, Audience, BLOCKS, Done, Handover, Member, Nobody, Ran, Settling, Told,
+    Applying, Attesting, Audience, BLOCKS, Done, Handover, Member, Ran, Restart, Settling, Told,
     Voter,
 };
 use crate::checkpoint::{Height, Interval, Part, Succession};
@@ -116,11 +117,12 @@ impl When {
     }
 }
 
-fn open(dir: &TempDir, node: u64, ledger: Ledger, shape: fn(Config) -> Config) -> Member {
+fn open(dir: &TempDir, node: u64, ledger: &Ledger, shape: fn(Config) -> Config) -> Member {
     let config = Config::new(NodeId::new(node), key(node), vouchers());
     let config = shape(config);
     let voter = Voter::new(config, keyring(dir.path(), node));
-    let member = Member::open(dir.path(), Options::default(), voter, ledger, BEAT);
+    let member = Restart::new(dir.path(), &Options::default(), voter, ledger)
+        .and_then(|restart| restart.member(BEAT));
     member.unwrap().trailing(TRAIL).waiting()
 }
 
@@ -195,7 +197,7 @@ impl Table {
         let dirs: Vec<TempDir> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
         let members = (1..)
             .zip(&dirs)
-            .map(|(node, dir)| seated(open(dir, node, ledger(), shape), when))
+            .map(|(node, dir)| seated(open(dir, node, &ledger(), shape), when))
             .collect();
         let mut table = Self {
             dirs,
@@ -341,7 +343,7 @@ impl Table {
     /// hold, with no ledger and no journal.
     fn join(&mut self) {
         let dir = tempfile::tempdir().unwrap();
-        let member = open(&dir, 5, unwritten(), self.shape);
+        let member = open(&dir, 5, &unwritten(), self.shape);
         self.members.push(seated(member, self.when));
         self.dirs.push(dir);
         self.pins.push(Vec::new());
@@ -384,9 +386,9 @@ impl Table {
     fn restart(&mut self, seat: usize, kept: fn(Ledger) -> Ledger) {
         let node = self.members[seat].node().get();
         let spare = tempfile::tempdir().unwrap();
-        let spare = open(&spare, node, unwritten(), self.shape);
+        let spare = open(&spare, node, &unwritten(), self.shape);
         let ledger = std::mem::replace(&mut self.members[seat], spare).stop();
-        let member = open(&self.dirs[seat], node, kept(ledger), self.shape);
+        let member = open(&self.dirs[seat], node, &kept(ledger), self.shape);
         self.members[seat] = seated(member, self.when);
         self.tell(seat, Told::Start);
         self.check();
@@ -1594,7 +1596,7 @@ fn a_member_that_stopped_before_it_wrote_its_closing_down_closes_again() {
     let blocks = table.dirs[0].path().join(BLOCKS);
     let node = table.members[0].node().get();
     let spare = tempfile::tempdir().unwrap();
-    let spare = open(&spare, node, unwritten(), plain);
+    let spare = open(&spare, node, &unwritten(), plain);
     drop(std::mem::replace(&mut table.members[0], spare).stop());
     let mut records = Vec::new();
     let start = oleaph_wal::Start::Oldest;
@@ -1611,7 +1613,7 @@ fn a_member_that_stopped_before_it_wrote_its_closing_down_closes_again() {
     let (mut wal, _report) = written.unwrap();
     let _last = wal.append_batch(records).unwrap();
     drop(wal);
-    table.members[0] = open(&table.dirs[0], node, unwritten(), plain);
+    table.members[0] = open(&table.dirs[0], node, &unwritten(), plain);
     assert!(table.members[0].closing.is_none());
     table.tell(0, Told::Start);
     table.carry();
@@ -1790,14 +1792,14 @@ fn a_member_an_epoch_behind_takes_the_state_its_epoch_ended_with() {
     table.restart(0, |_| unwritten());
     let change = Message::Succeeded(Box::new(end(&table, &[1, 2, 3, 4], &[1, 2, 3])));
     let member = &mut table.members[0];
-    let shown = member.ended(Epoch::FIRST).unwrap();
+    let shown = member.ended(Epoch::FIRST);
     assert_eq!(
         shown,
         [change],
         "the epoch began with the state it settled on"
     );
-    assert!(member.ended(Epoch::new(1)).unwrap().is_empty(), "abreast");
-    assert!(member.ended(Epoch::new(2)).unwrap().is_empty(), "ahead");
+    assert!(member.ended(Epoch::new(1)).is_empty(), "abreast");
+    assert!(member.ended(Epoch::new(2)).is_empty(), "ahead");
 }
 
 #[test]
@@ -1806,10 +1808,10 @@ fn a_member_an_epoch_behind_takes_a_state_the_next_committee_kept_since() {
     let leapt = table.leapt[3].unwrap();
     assert!(leapt > ended, "{leapt:?}");
     // One is shown the state as well, for it is not where the epoch began.
-    let shown = table.members[0].ended(Epoch::FIRST).unwrap();
+    let shown = table.members[0].ended(Epoch::FIRST);
     assert_eq!(shown.len(), 2, "{shown:?}");
     assert_eq!(shown.last(), table.members[0].shown().as_ref());
-    let abreast = table.members[0].ended(Epoch::new(1)).unwrap();
+    let abreast = table.members[0].ended(Epoch::new(1));
     assert_eq!(abreast, [], "abreast");
     goes_on(&mut table, |_| keeping());
 }

@@ -2342,12 +2342,12 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 [[package]]
 name = "leaph-decimal"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=87ffa34905fb8ade4383887a4ebbdc82f0b4abd0#87ffa34905fb8ade4383887a4ebbdc82f0b4abd0"
+source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
 
 [[package]]
 name = "leaph-gql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=87ffa34905fb8ade4383887a4ebbdc82f0b4abd0#87ffa34905fb8ade4383887a4ebbdc82f0b4abd0"
+source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
 dependencies = [
  "ethnum",
  "half",
@@ -2364,7 +2364,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-eval"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=87ffa34905fb8ade4383887a4ebbdc82f0b4abd0#87ffa34905fb8ade4383887a4ebbdc82f0b4abd0"
+source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
 dependencies = [
  "base64 0.23.1",
  "half",
@@ -2379,12 +2379,12 @@ dependencies = [
 [[package]]
 name = "leaph-gql-keywords"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=87ffa34905fb8ade4383887a4ebbdc82f0b4abd0#87ffa34905fb8ade4383887a4ebbdc82f0b4abd0"
+source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
 
 [[package]]
 name = "leaph-gql-macros"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=87ffa34905fb8ade4383887a4ebbdc82f0b4abd0#87ffa34905fb8ade4383887a4ebbdc82f0b4abd0"
+source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
 dependencies = [
  "leaph-gql-keywords",
  "proc-macro2",
@@ -2395,7 +2395,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-planner"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=87ffa34905fb8ade4383887a4ebbdc82f0b4abd0#87ffa34905fb8ade4383887a4ebbdc82f0b4abd0"
+source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
 dependencies = [
  "leaph-gql",
  "rapidhash",
@@ -2404,7 +2404,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-value"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=87ffa34905fb8ade4383887a4ebbdc82f0b4abd0#87ffa34905fb8ade4383887a4ebbdc82f0b4abd0"
+source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
 dependencies = [
  "ethnum",
  "half",
@@ -2419,7 +2419,7 @@ dependencies = [
 [[package]]
 name = "leaph-sql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=87ffa34905fb8ade4383887a4ebbdc82f0b4abd0#87ffa34905fb8ade4383887a4ebbdc82f0b4abd0"
+source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
 dependencies = [
  "leaph-decimal",
  "leaph-gql",
@@ -2430,7 +2430,7 @@ dependencies = [
 [[package]]
 name = "leaph-tsearch"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=87ffa34905fb8ade4383887a4ebbdc82f0b4abd0#87ffa34905fb8ade4383887a4ebbdc82f0b4abd0"
+source = "git+https://github.com/perforate-org/leaph?rev=e2d08229d57be3827310392d222f569256fa37cb#e2d08229d57be3827310392d222f569256fa37cb"
 dependencies = [
  "rust-stemmers 1.3.0",
  "rust-stemmers 2.0.0",
@@ -3427,6 +3427,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-crypto",
  "oleaph-data",
+ "oleaph-doors",
  "oleaph-graph",
  "oleaph-join",
  "oleaph-live",
@@ -3448,6 +3449,7 @@ dependencies = [
 name = "oleaph-edge"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "futures-util",
  "http-body-util",
  "hyper",
@@ -3455,8 +3457,10 @@ dependencies = [
  "oleaph-doors",
  "oleaph-tls",
  "rcgen",
+ "sha1_smol",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite",
 ]
 
 [[package]]
@@ -4025,6 +4029,7 @@ dependencies = [
  "oleaph-data",
  "oleaph-deploy",
  "oleaph-doors",
+ "oleaph-driver",
  "oleaph-edge",
  "oleaph-fetch",
  "oleaph-filecoin",
@@ -4055,6 +4060,7 @@ dependencies = [
  "oleaph-query",
  "oleaph-raft",
  "oleaph-release",
+ "oleaph-remote",
  "oleaph-resp",
  "oleaph-rollout",
  "oleaph-route",
@@ -4350,6 +4356,27 @@ dependencies = [
  "oleaph-vault",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "oleaph-remote"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "oleaph-codec",
+ "oleaph-crypto",
+ "oleaph-driver",
+ "oleaph-edge",
+ "oleaph-meta",
+ "oleaph-storage",
+ "parking_lot",
+ "sha2 0.11.2",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]

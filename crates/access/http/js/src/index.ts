@@ -13,7 +13,7 @@ export {
   type PublicKey,
   decodeKey,
   encodeKey,
-  principalBytes,
+  principalIn,
   principalOf,
 } from "./public.ts";
 export { Signer } from "./signer.ts";

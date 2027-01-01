@@ -40,8 +40,8 @@ use crate::dag::member::Ran;
 use crate::dag::member::apart::Audience as _;
 use crate::dag::member::tests::When;
 use crate::dag::{
-    Applying, BlockId, Config, Depth, Given, Lane, Laned, Member, Message, Parcel, Parting, Passed,
-    Round, Standing, Trailed, Voter, Weight, Words,
+    Applying, BlockId, Config, Depth, Given, Lane, Laned, Message, Parcel, Parting, Passed,
+    Restart, Round, Standing, Trailed, Voter, Weight, Words,
 };
 use crate::fixture::{
     caller, change_in, change_to, committee, ingress, kept, key, key_in, keyring, peers, shard,
@@ -75,6 +75,7 @@ mod crowded;
 mod held;
 mod hosts;
 mod letters;
+mod lost;
 mod publishing;
 
 /// When the nodes of a test have the shards that splits made on disk.
@@ -191,7 +192,8 @@ fn open(dir: &TempDir, node: u64, net: &Arc<Net>, (kept, shape): Shape) -> Repli
     let config = shape(config);
     let ledger = kept(Ledger::new(ShardState::default()));
     let voter = Voter::new(config, keyring(dir.path(), node));
-    let member = Member::open(dir.path(), Options::default(), voter, ledger, BEAT);
+    let member = Restart::new(dir.path(), &Options::default(), voter, &ledger)
+        .and_then(|restart| restart.member(BEAT));
     let member = member.unwrap();
     let bus = Bus {
         node: NodeId::new(node),
@@ -656,7 +658,9 @@ fn a_replica_that_stops_tells_those_whose_commands_wait_to_be_signed() {
     };
     let mut waiting = [b"1", b"2", b"3"].map(|value| issue(value).0);
     assert!(replica.inner.lock().member.loaded());
+    assert_eq!(replica.halted(), None);
     replica.halt(&mut replica.inner.lock(), &full());
+    assert!(replica.halted().unwrap().contains("no room"));
     let (_, told) = issue(b"4");
     assert!(told.is_none(), "after the third, which no step has told");
     replica.expire(Round::FIRST);
@@ -1871,7 +1875,9 @@ fn a_committee_of_one_runs_the_commands_it_is_given() {
     let config = Config::new(one, key(1), alone);
     let ledger = Ledger::new(ShardState::default());
     let voter = Voter::new(config, keyring(dir.path(), 1));
-    let member = Member::open(dir.path(), Options::default(), voter, ledger, BEAT).unwrap();
+    let member = Restart::new(dir.path(), &Options::default(), voter, &ledger)
+        .and_then(|restart| restart.member(BEAT))
+        .unwrap();
     let bus = Bus {
         node: one,
         key: caller(),
@@ -1921,7 +1927,6 @@ mod renew;
 mod rollouts;
 mod sharing;
 mod split;
-mod stolen;
 mod strays;
 mod watching;
 

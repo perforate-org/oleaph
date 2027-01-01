@@ -406,15 +406,22 @@ impl Terms {
         self.conveyance = granted.conveyance;
     }
 
-    /// Has them believe `vouchers` of the registry they follow, in place of
-    /// those they believed of it, which handed it on to them.
+    /// The peers whose own word on who decides after them they take: the
+    /// registry they follow, or each peer if they follow none.
     ///
     /// The registry cannot list its new committee to a shard that believes
-    /// only the old one: the new one certifies what it lists.
-    pub(crate) fn succeed(&mut self, vouchers: Vouchers) {
+    /// only the old one: the new one certifies what it lists. The committees of
+    /// the others it lists.
+    pub fn heeded(&self) -> impl Iterator<Item = (ShardId, &Vouchers)> {
         let registry = self.following.map(|following| following.registry);
-        let peer = registry.and_then(|registry| self.peers.committees.get_mut(&registry));
-        if let Some(peer) = peer {
+        self.peers()
+            .filter(move |(shard, _)| registry.is_none_or(|registry| registry == *shard))
+    }
+
+    /// Has them believe `vouchers` of `shard`, in place of those they believed
+    /// of it, which handed it on to them.
+    pub(crate) fn succeed(&mut self, shard: ShardId, vouchers: Vouchers) {
+        if let Some(peer) = self.peers.committees.get_mut(&shard) {
             peer.vouchers = vouchers;
         }
     }

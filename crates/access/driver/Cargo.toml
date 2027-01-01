@@ -17,11 +17,13 @@ oleaph-client.workspace = true
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
 oleaph-data.workspace = true
+oleaph-doors.workspace = true
 oleaph-join.workspace = true
 oleaph-live.workspace = true
 oleaph-meta.workspace = true
 oleaph-net.workspace = true
 oleaph-query.workspace = true
+oleaph-raft.workspace = true
 oleaph-sdk.workspace = true
 oleaph-shard.workspace = true
 oleaph-statements.workspace = true
@@ -31,7 +33,6 @@ tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 
 [dev-dependencies]
 oleaph-graph.workspace = true
-oleaph-raft.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

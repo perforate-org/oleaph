@@ -1,9 +1,9 @@
 //! Tables that begin as others are.
 
-use leaph_sql::schema::{Included, Like, LikeTable, OnExisting};
+use leaph_sql::schema::{Included, Like, LikeTable};
 
+use super::falling::{Remark, kept};
 use crate::catalog::Catalog;
-use crate::catalog::name::Name;
 use crate::parsed::text::Text;
 
 /// A statement that makes a table like others, as `CREATE TABLE … (LIKE …)` does.
@@ -23,13 +23,11 @@ impl<'a> Likened<'a> {
         Self { text, table }
     }
 
-    /// Whether there is nothing to do by what `catalog` declares: the table is there,
-    /// and that is to do.
+    /// What there is to say where there is nothing to do by what `catalog` declares: the
+    /// table is there, and that is to do.
     #[must_use]
-    pub fn is_done(&self, catalog: &Catalog) -> bool {
-        let name = Name::new(self.table.name()).ok();
-        let is_there = name.is_some_and(|name| catalog.rows_called(&name).is_some());
-        is_there && self.table.existing() == OnExisting::Keep
+    pub fn skipped(&self, catalog: &Catalog) -> Option<Remark> {
+        kept(self.table.name(), self.table.existing(), catalog)
     }
 
     /// `words`, which the system told, as a statement whose names mean what those of

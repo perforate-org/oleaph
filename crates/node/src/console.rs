@@ -628,7 +628,9 @@ pub async fn execute(
         Command::Undrain(id) => nodes::undrain(store, ask, id).await,
         Command::Remove(id) => nodes::remove(store, ask, id).await,
         Command::Committees => each_committee(committees, |shard, replica| {
-            format!("{shard} {}{}", replica.epoch(), members(&replica.members()))
+            let mute = replica.mute().map(|why| format!(", without a vote: {why}"));
+            let (epoch, mute) = (replica.epoch(), mute.unwrap_or_default());
+            format!("{shard} {epoch}{mute}{}", members(&replica.members()))
         }),
         Command::Turns => turns(committees),
         Command::Replacements(registry) => replacements(committees, registry).await,

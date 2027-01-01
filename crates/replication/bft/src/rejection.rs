@@ -70,6 +70,13 @@ pub enum Rejection {
 #[error("the shard's keys could not be read or kept: {0}")]
 pub struct Fault(#[source] Arc<PagedError>);
 
+impl Fault {
+    /// Whether the disk lost what it held.
+    pub(crate) fn is_loss(&self) -> bool {
+        self.0.is_loss()
+    }
+}
+
 impl PartialEq for Fault {
     /// Whether both tell of the same failure.
     fn eq(&self, other: &Self) -> bool {

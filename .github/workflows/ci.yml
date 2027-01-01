@@ -337,6 +337,7 @@ jobs:
       - name: Build the node, and the client's native half
         run: |
           npm ci --no-audit --no-fund --prefix ../data/js
+          npm ci --no-audit --no-fund --prefix ../http/js
           npm ci --no-audit --no-fund
           cargo build -p oleaph-node --locked
           npm run build:debug
@@ -347,6 +348,7 @@ jobs:
         run: |
           pipx install uv==0.11.32
           uv sync --locked
+          uv run python scripts/sync.py --check
           uv run ruff format --check
           uv run ruff check
           uv run pyright
@@ -395,6 +397,9 @@ jobs:
         run: |
           npx playwright-core install --with-deps --only-shell chromium
           npm run test:browser
+      - name: The client in a page, against the node
+        working-directory: crates/access/napi
+        run: npm run test:browser
       - name: The console in a browser, against the node
         working-directory: crates/host/console/web
         run: npm run test:browser
@@ -715,7 +720,7 @@ jobs:
       - name: A Byzantine committee, one of whose members lies
         run: sudo "$RUNNER_TEMP/outside" -binary target/release/oleaph -dir "$RUNNER_TEMP/lies" -for 90s -assurance bft -faults kill,part,rewind,twin
       - name: A Byzantine committee whose members fail
-        run: sudo "$RUNNER_TEMP/outside" -binary target/release/oleaph -dir "$RUNNER_TEMP/committee" -for 60s -assurance bft -faults kill,pause,strand,part,power
+        run: sudo "$RUNNER_TEMP/outside" -binary target/release/oleaph -dir "$RUNNER_TEMP/committee" -for 90s -assurance bft -faults kill,pause,strand,part,power,wipe,rot
       - name: What happened, for a look
         if: failure()
         run: |

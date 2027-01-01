@@ -138,6 +138,7 @@ theorem step_sealed : ∀ v, Sealed (s'.rep v).log ∧ Sealed (s'.rep v).disk :=
     · exact (g v).1
     · rw [← term]; exact f.apps m sent
   | sync v => exact all ⟨(g v).1, (g v).1⟩
+  | land v n sealed => exact all ⟨(g v).1, sealed⟩
   | install v m sent term => exact all ⟨f.snaps m sent, f.snaps m sent⟩
   | crash v c known held => exact all ⟨(g v).2, (g v).2⟩
   | damage v n j c fresh known held sealed => exact all ⟨sealed, sealed⟩

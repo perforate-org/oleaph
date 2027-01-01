@@ -6,6 +6,7 @@ use std::time::Duration;
 use oleaph_consensus::NodeId;
 use oleaph_feed::Recorder;
 use oleaph_shard::ShardState;
+use oleaph_storage::{Call, Command};
 use tempfile::TempDir;
 
 use super::{Ahead, FAR, Foretold, HEAVY, WARM, Warmth};
@@ -15,7 +16,8 @@ use crate::dag::member::archive::Archive;
 use crate::dag::member::consents::Consents;
 use crate::dag::member::runner::{By, Due, Load, Naming, Rehearsing, Runner};
 use crate::dag::{BlockId, Config, Subdag};
-use crate::fixture::{key, vouchers};
+use crate::fixture::{key, tick, vouchers};
+use crate::replica::fixture::{installed, runs, shop};
 use crate::replica::{Depot, Ledger};
 use crate::view::Time;
 
@@ -50,9 +52,13 @@ impl Ahead {
 
 /// A new ledger.
 fn holding(dir: &TempDir) -> Holding {
+    kept_by(Ledger::new(ShardState::default()), dir)
+}
+
+/// `ledger`, for a member that keeps its states in `dir`.
+fn kept_by(ledger: Ledger, dir: &TempDir) -> Holding {
     let depot = Depot::open(dir.path().join("states")).unwrap();
     let config = Config::new(NodeId::new(1), key(1), vouchers());
-    let ledger = Ledger::new(ShardState::default());
     let archive = Archive::new(depot, None);
     let runner = Runner::new(ledger, archive, Consents::default(), config);
     Holding::new(runner, Recorder::at(PathBuf::new()))
@@ -220,6 +226,44 @@ fn the_next_height_runs_on_what_the_ledger_lends() {
         assert_eq!(executed.unwrap().by(), By::Copy);
     }
     assert_eq!(holding.height(), Height::new(3));
+}
+
+/// The height `height`, in which each of the keys `name` numbers is added to
+/// by a call.
+fn adding(height: u8, name: &str) -> Load {
+    let calls = (0..16).map(|number| {
+        let key = format!("{name}-{number}").into_bytes();
+        let args = vec![b"0".to_vec(), key.clone()];
+        Command::Call(Call::app(shop(), b"adds".to_vec(), vec![key], args))
+    });
+    let block = tick(height.checked_mul(20).unwrap(), calls.collect());
+    let orders: Vec<Vec<u8>> = block.commands().map(<[u8]>::to_vec).collect();
+    Load::new((Height::new(u64::from(height)), Time::new(1)), orders)
+}
+
+/// The calls of the next height run while one does, and count if that is the
+/// one that comes.
+#[test]
+fn a_height_runs_beside_the_calls_of_the_next() {
+    let dir = TempDir::new().unwrap();
+    let holding = kept_by(installed(), &dir);
+    let all = |name: &str| (0..16).all(|number| runs(&format!("{name}-{number}")) == 1);
+    let ahead = Ahead::of(Height::new(1));
+    ahead.expect(Height::new(2), [adding(2, "one"), adding(3, "two")]);
+    ahead.await_claim().unwrap().run(&holding);
+    assert!(all("one"));
+    // On one core there is no thread to run them in.
+    let beside = oleaph_hands::most().get() > 2;
+    assert_eq!(all("two"), beside);
+    ahead.run_all(&holding);
+    assert_eq!(ahead.ran(), [2, 3]);
+    assert!(all("two"), "none ran again in its turn");
+    // Another comes than the one whose calls ran.
+    ahead.expect(Height::new(4), [adding(4, "three"), adding(5, "four")]);
+    ahead.await_claim().unwrap().run(&holding);
+    ahead.expect(Height::new(5), [adding(5, "five")]);
+    ahead.run_all(&holding);
+    assert!(all("five"));
 }
 
 /// Were it lent a copy while one runs, it would run it twice.

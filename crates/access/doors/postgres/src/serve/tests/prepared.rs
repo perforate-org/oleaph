@@ -343,7 +343,7 @@ fn a_table_is_made_of_the_rows_of_a_query_that_takes_something() {
             ),
             (
                 "CREATE TABLE IF NOT EXISTS u AS SELECT 1 AS k",
-                "SELECT 0, idle",
+                "note 00000, CREATE TABLE AS, idle",
             ),
             ("CREATE TABLE u AS SELECT 1 AS k", "error 42P07, idle"),
             (

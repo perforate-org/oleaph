@@ -80,7 +80,7 @@ fn a_domain_of_a_domain_keeps_to_the_rules_of_both() {
         &format!("{other} \"positive_check\""),
     );
     asked.agrees(&[("SELECT a, b FROM t", "9 | 4")]);
-    asked.sql_fails("DROP DOMAIN positive", "a column of the table person needs");
+    asked.sql_fails("DROP DOMAIN positive", "the domain small goes by it");
     asked.changes("DELETE FROM person");
     asked.does("DROP TABLE person");
     asked.sql_fails("DROP DOMAIN positive", "the domain small goes by it");
@@ -184,7 +184,7 @@ fn a_domain_of_labels_goes_by_what_they_are() {
         "ALTER TYPE mood RENAME VALUE 'sad' TO 'low'",
         "the domain fine goes by it",
     );
-    asked.sql_fails("DROP TYPE mood", "needs the type mood");
+    asked.sql_fails("DROP TYPE mood", "the domain fine goes by it");
     asked.does("ALTER TYPE mood RENAME VALUE 'ok' TO 'good'");
     asked.does("ALTER TYPE mood ADD VALUE 'bad' BEFORE 'sad'");
     asked.changes("INSERT INTO t VALUES (2, 'bad')");
