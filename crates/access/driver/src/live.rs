@@ -123,7 +123,7 @@ impl Live {
     /// Those answers that are others than were told before, all of them at
     /// first, as a frame: each after its place among the questions, in the
     /// order they were asked in, by what differs from the one told last
-    /// ([`Rows::tell`]). It waits until there is one, `stop` comes, or
+    /// (`Rows::tell`). It waits until there is one, `stop` comes, or
     /// the cluster is left. One that is slow to ask misses the answers
     /// between, not the last. One that is stopped follows nothing any more, so
     /// the next is told all of them again.

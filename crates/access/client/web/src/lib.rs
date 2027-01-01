@@ -3,9 +3,9 @@
 //!
 //! It is the Rust client, which checks itself what the members of a committee
 //! sign: what it asks goes to them by letters that any node passes on
-//! ([`oleaph_js::Post`]). JavaScript asks it in the bytes that it also asks a
+//! (`oleaph_js::Post`). JavaScript asks it in the bytes that it also asks a
 //! node in (`napi/ts/http`), and is answered in the same: frames of
-//! [`oleaph_driver::put_answer`] for the call `0`. What fails without one
+//! `oleaph_driver::put_answer` for the call `0`. What fails without one
 //! throws such a frame.
 
 #![cfg(target_arch = "wasm32")]
