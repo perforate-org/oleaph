@@ -1,5 +1,8 @@
 //! What a node hears from those that watch what it read, on all shards.
 
+mod contests;
+mod doubts;
+
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::io;
@@ -22,8 +25,8 @@ use oleaph_watches::{Heard, Holder, Number, Placed, Reign};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
-use crate::contests::Contests;
-use crate::doubts::Doubts;
+use self::contests::Contests;
+use self::doubts::Doubts;
 use crate::ear::{Bell, Ear, PATIENCE, Post, Standing};
 
 /// How long whoever watches waits for a change before it says that there was

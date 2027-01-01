@@ -429,6 +429,13 @@ fn along(vertices: &[GlobalVertexId], step: Step) -> impl Iterator<Item = Spots>
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Bound;
+    use std::sync::Mutex;
+
+    use lara_graph::{Direction, EdgeLabel, NodeId};
+    use oleaph_graph::{GlobalVertexId, GraphRead, Neighbors, Spot, Spots, Vgp};
+    use oleaph_storage::{Deadline, Witness};
+
     use super::{Reading, Source};
     use crate::state::ShardState;
 
@@ -438,5 +445,43 @@ mod tests {
         let reading = Reading::from(&state);
         assert_eq!(reading.source(), Source::State);
         assert_eq!(reading.copied().source(), Source::Copy);
+    }
+
+    /// Where of the graph was looked.
+    #[derive(Debug, Default)]
+    struct Looked(Mutex<Vec<Spots>>);
+
+    impl Witness for Looked {
+        fn key(&self, _key: &[u8]) {}
+
+        fn keys(&self, _start: Bound<&[u8]>, _end: Bound<&[u8]>) {}
+
+        fn spots(&self, spots: Spots) {
+            self.0.lock().unwrap().push(spots);
+        }
+
+        fn expires(&self, _deadline: Deadline) {}
+    }
+
+    #[test]
+    fn a_read_of_many_looks_where_one_of_each_would() {
+        let state = ShardState::default();
+        let vertices = [1, 2].map(|node| GlobalVertexId::new(Vgp::new(3), NodeId::new(node)));
+        let along = (EdgeLabel::new(4), Direction::Incoming);
+        let each = vertices.map(|vertex| {
+            let read = GraphRead::Neighbors(Neighbors::new(vertex, along.0, along.1));
+            Spot::read_by(&read).unwrap()
+        });
+        let (fans, degrees) = (Looked::default(), Looked::default());
+        let reading = Reading::from(&state);
+        let now = Deadline::from_millis(1);
+        let _fans = reading
+            .witnessed(Some(&fans))
+            .fans_as_of(now, &vertices, along);
+        let _degrees = reading
+            .witnessed(Some(&degrees))
+            .degrees_as_of(now, &vertices, along);
+        assert_eq!(fans.0.into_inner().unwrap(), each);
+        assert_eq!(degrees.0.into_inner().unwrap(), each);
     }
 }
