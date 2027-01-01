@@ -393,6 +393,9 @@ jobs:
         run: |
           npx playwright-core install --with-deps --only-shell chromium
           npm run test:browser
+      - name: The client in a page, against the node
+        working-directory: crates/access/napi
+        run: npm run test:browser
       - name: The console in a browser, against the node
         working-directory: crates/host/console/web
         run: npm run test:browser

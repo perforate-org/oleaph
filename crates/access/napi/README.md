@@ -383,6 +383,28 @@ says how.
   again. Reads are.
 - Spans have no text of queries.
 
+### In a web page
+
+`view` shows a page the graph of a space as whoever looks at it may see and change
+it, by what `GRANT` gave them, with no server of yours between:
+
+```ts
+import { view } from "@oleaph/client/http";
+import { recall } from "@oleaph/signer";
+
+const db = view("social", { signer: await recall("me") });
+
+await db.gql("MATCH (p:Post {id: $id}) SET p.text = $text", { id, text });
+for await (const { rows } of db.live.gql("MATCH (p:Post) RETURN p.text AS text")) {
+  show(rows);
+}
+```
+
+`db` is what [`forUser`](#as-one-of-your-users) returns. The page is one of the node's own
+origins, and the space one that `--http-gql` names. [GQL and
+SQL](https://github.com/perforate-org/oleaph/blob/main/docs/queries.md#in-a-web-page) says what
+to see to before you open one.
+
 ## What it tells OpenTelemetry
 
 Each call is a span, such as `get users`, and its duration goes to the metric

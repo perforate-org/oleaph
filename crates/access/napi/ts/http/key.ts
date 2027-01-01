@@ -1,5 +1,6 @@
-/** The key of a client, and what it shows in the key's place: the other side of `remote/src/pass.rs`. */
+/** Who asks, and what they show in the place of their key: the other side of `remote/src/pass.rs`. */
 
+import type { Signer } from "@oleaph/signer";
 import { blake3 } from "@noble/hashes/blake3.js";
 import {
   base64url,
@@ -26,17 +27,19 @@ const TEXT = /^oleaph_sk_[0-9a-f]{64}$/i;
 /** What `NodeSecret` derives the key from that `--client` names. */
 const CONTEXT = utf8("oleaph 2026-11 replica transport key ml-dsa-65");
 
-/** What the bytes that a grant signs begin with. */
-const SIGNED = utf8("oleaph 2026-12 http client");
+/** What says whose a grant is, and what the bytes that it signs begin with. */
+const CLIENT = [Uint8Array.of(0), utf8("oleaph 2026-12 http client")] as const;
+const USER = [Uint8Array.of(1), utf8("oleaph 2026-12 http user")] as const;
 
 /**
- * How long a grant is good for, in milliseconds. A node takes an hour: the rest
- * is for a clock that is ahead of the node's.
+ * How long the grants of clients and of users are good for, and how long before
+ * their end they are not used any more, in milliseconds. A node takes an hour,
+ * and five minutes: the rest is for a clock that is ahead of the node's.
  */
 const GOOD = 50 * 60_000;
-
-/** How long before its end a grant is not used any more. */
 const SPARE = 5 * 60_000;
+const GOOD_USER = 4 * 60_000;
+const SPARE_USER = 2 * 60_000;
 
 /** A new secret of a client, as text. */
 export function drawn(): string {
@@ -51,8 +54,61 @@ export type Pass = {
   readonly until: number;
 };
 
+/** Somebody who shows a node who they are. */
+export interface Shows {
+  /** A new pass at `host`, whose token was never shown before. */
+  pass(host: string): Promise<Pass>;
+  /**
+   * What a request that changes something goes by, so that it may be sent again
+   * and changes that once, if they can have such.
+   */
+  once(): string | undefined;
+}
+
+/**
+ * The grant that `session` signs as `kind`, of whom `of` says, for a new token at
+ * `host` until `until`.
+ */
+async function granted(
+  [kind, domain]: typeof CLIENT | typeof USER,
+  [of, session]: readonly [Bytes, SessionKey],
+  host: string,
+  until: number,
+): Promise<Omit<Pass, "until">> {
+  const token = crypto.getRandomValues(new Uint8Array(32));
+  const end = u64(BigInt(until));
+  const signed = concat(domain, prefixed(utf8(host.toLowerCase())), sha256(token), end);
+  const signature = tagged(session.public.algorithm, await session.sign(signed));
+  return { token, grant: concat(kind, of, end, signature) };
+}
+
+/** A user, through the key that a page holds. */
+export class User implements Shows {
+  readonly #signer: Signer;
+
+  constructor(signer: Signer) {
+    this.#signer = signer;
+  }
+
+  async pass(host: string): Promise<Pass> {
+    const { chain, session, expires = Infinity } = this.#signer.speaking;
+    const now = Date.now();
+    if (expires <= now) {
+      throw new OleaphError("unauthenticated", "the session ended: sign in again");
+    }
+    const until = Math.floor(Math.min(now + GOOD_USER, expires));
+    const shown = await granted(USER, [chain, session], host, until);
+    return { ...shown, until: Math.max(until - SPARE_USER, now + 1) };
+  }
+
+  once(): string {
+    const drawn = crypto.getRandomValues(new Uint8Array(16));
+    return base64url(concat(u64(BigInt(Date.now() + GOOD_USER)), drawn));
+  }
+}
+
 /** The key that a node lets a client in by. */
-export class ClientKey {
+export class ClientKey implements Shows {
   /** What the key is derived from. */
   readonly #seed: Bytes;
   #held: SessionKey | undefined;
@@ -74,16 +130,16 @@ export class ClientKey {
     return `${algorithm}:${hex(bytes)}`;
   }
 
-  /** A new pass at `host`, whose token was never shown before. */
   async pass(host: string): Promise<Pass> {
     const key = (this.#held ??= await SessionKey.holding(this.#seed));
-    const token = crypto.getRandomValues(new Uint8Array(32));
-    const now = Date.now();
-    const until = u64(BigInt(now + GOOD));
-    const signed = concat(SIGNED, prefixed(utf8(host.toLowerCase())), sha256(token), until);
-    const signature = tagged(key.public.algorithm, await key.sign(signed));
     const of = prefixed(principalBytes(spki(key.public)));
-    return { token, grant: concat(of, until, signature), until: now + GOOD - SPARE };
+    const until = Date.now() + GOOD;
+    return { ...(await granted(CLIENT, [of, key], host, until)), until: until - SPARE };
+  }
+
+  /** None: what a program changes, no node remembers. */
+  once(): undefined {
+    return undefined;
   }
 }
 

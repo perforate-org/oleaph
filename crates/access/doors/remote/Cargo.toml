@@ -19,6 +19,7 @@ oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
 oleaph-driver.workspace = true
 oleaph-edge.workspace = true
+oleaph-meta.workspace = true
 oleaph-storage.workspace = true
 parking_lot.workspace = true
 sha2.workspace = true

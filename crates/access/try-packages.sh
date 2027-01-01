@@ -25,7 +25,7 @@ cp -R "$access/napi/test" test
 # These look inside the client, at what a package does not show.
 rm test/frame.test.ts test/query.test.ts
 # It needs a runtime that is not on every platform.
-rm -r test/edge test/edge.test.ts
+rm -r test/edge test/edge.test.ts test/page test/page.browser.ts
 echo '{ "private": true, "type": "module" }' > package.json
 # Where a virtual environment keeps its programs.
 programs=bin

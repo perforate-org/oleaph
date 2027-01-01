@@ -69,7 +69,7 @@ export class Node implements AsyncDisposable {
     );
     const args = ["run", "--id", "1", "--dir", home, "--listen", listen];
     args.push("--client", publicKey({ keyDir: this.client }), "--bft", this.charter, "--found");
-    args.push("--http", "127.0.0.1:0");
+    args.push("--http", "127.0.0.1:0", "--http-gql", "default", "--http-gql", "ledger");
     this.#process = spawn(OLEAPH, args);
     this.#process.stderr.pipe(process.stderr);
     this.#lines = createInterface({ input: this.#process.stdout })[Symbol.asyncIterator]();

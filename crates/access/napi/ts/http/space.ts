@@ -27,9 +27,11 @@ export class Cluster implements binding.Cluster {
 
   async space(name = this.#usual): Promise<Space> {
     this.#door.check();
-    if (!NAME.test(name)) {
-      throw new OleaphError("invalid-argument", `\`${name}\` is no name of a space`);
-    }
+    return this.at(name);
+  }
+
+  /** The space `name`, which nothing says is there. */
+  at(name: string): Space {
     return new Space(this.#door, name);
   }
 
@@ -51,6 +53,9 @@ export class Space implements binding.Space {
   readonly name: string;
 
   constructor(door: Door, name: string) {
+    if (!NAME.test(name)) {
+      throw new OleaphError("invalid-argument", `\`${name}\` is no name of a space`);
+    }
     this.#door = door;
     this.name = name;
   }

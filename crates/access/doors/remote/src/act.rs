@@ -3,17 +3,22 @@
 use std::pin::Pin;
 use std::str::FromStr;
 
-use hyper::HeaderMap;
-use oleaph_codec::Reader;
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_crypto::Principal;
 use oleaph_driver::{Answer, Failure, Graph, Live, Rows, Space, Stop, Stopper};
-use oleaph_storage::Deadline;
+use oleaph_storage::{Deadline, Delivery, MOST_AHEAD};
 
-/// The header that says for which user the graph is asked: a principal, or
-/// [`NOBODY`].
-pub(crate) const USER: &str = "oleaph-user";
+use crate::pass::{AHEAD, Who};
 
-/// Someone who did not sign in, as [`USER`] says it.
+/// Someone who did not sign in, as a program says it for whom it asks.
 const NOBODY: &str = "nobody";
+
+/// The most questions that a page follows by one request, as over `/_live`.
+const FOLLOWED: usize = 100;
+
+/// How many bytes name a request that is made once: when it is over, and what
+/// is drawn for it.
+const ONCE: usize = 8 + 16;
 
 /// What the last part of a path asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,19 +92,41 @@ impl FromStr for Asked {
     }
 }
 
-/// The graph of `space`, for the user whom `headers` name if they do.
-pub(crate) fn graph(space: Space, headers: &HeaderMap) -> Result<Graph, Failure> {
-    let user = headers.get(USER).map(|user| user.to_str()).transpose();
-    asker(space, user.map_err(|error| Failure::invalid(&error))?)
+/// The graph of `space`, as `who` asks for it: a program for `user`, if that
+/// says one, and anybody else for themselves.
+pub(crate) fn graph(space: Space, who: Who, user: Option<&str>) -> Result<Graph, Failure> {
+    let graph = Graph::new(space);
+    match (who, user) {
+        (Who::Client, None) => Ok(graph),
+        (Who::Client, Some(user)) => graph.for_user((user != NOBODY).then_some(user)),
+        (Who::User(user, _), None) => Ok(graph.as_user(Some(user))),
+        (Who::Nobody, None) => Ok(graph.as_user(None)),
+        (Who::User(..) | Who::Nobody, Some(_)) => {
+            Err(Failure::rejected(&"a user asks for themselves alone"))
+        }
+    }
 }
 
-/// The graph of `space`, for `user` if it is one's, as [`USER`] says it.
-fn asker(space: Space, user: Option<&str>) -> Result<Graph, Failure> {
-    let graph = Graph::new(space);
-    match user {
-        None => Ok(graph),
-        Some(user) => graph.for_user((user != NOBODY).then_some(user)),
+/// How the request of `user` to `space` is known when it comes again, by the
+/// bytes `once` that it goes by, at the moment `now`: a browser sends one again
+/// whose connection it lost.
+pub(crate) fn once(
+    (user, space): (Principal, &str),
+    once: &[u8],
+    now: Deadline,
+) -> Result<Delivery, Failure> {
+    let once: &[u8; ONCE] = once.try_into().map_err(|_| DecodeError::Invalid)?;
+    let until = Reader::new(once).read().map(Deadline::from_millis)?;
+    // Whoever is late does not know whether it was made, nor does the shard.
+    if until <= now || until > now.after(MOST_AHEAD).after(AHEAD) {
+        let why = "the request is over: is the clock of the browser wrong?";
+        return Err(Failure::rejected(&why));
     }
+    let mut named = b"oleaph 2026-12 http user\0".to_vec();
+    put_bytes(&mut named, user.as_bytes())?;
+    put_bytes(&mut named, space.as_bytes())?;
+    named.extend(once);
+    Ok(Delivery::of(&named, until))
 }
 
 /// Stops what reads once nobody waits for it: this is dropped then.
@@ -127,24 +154,23 @@ impl Act {
     }
 
     async fn run(self, graph: Graph, body: Vec<u8>, stop: Stop) -> Answer {
-        let space = graph.space();
         match self {
-            Self::Get => space.get(&body).await,
-            Self::Values => space.get_many(&body).await,
-            Self::Range => space.range(&body, stop).await,
-            Self::Page => space.page(&body).await,
-            Self::Write => space.write(&body).await,
+            Self::Get => graph.whole()?.get(&body).await,
+            Self::Values => graph.whole()?.get_many(&body).await,
+            Self::Range => graph.whole()?.range(&body, stop).await,
+            Self::Page => graph.whole()?.page(&body).await,
+            Self::Write => graph.whole()?.write(&body).await,
             Self::Look => {
-                let look = space.look(&body).await?;
+                let look = graph.whole()?.look(&body).await?;
                 let mut answer = Vec::new();
-                oleaph_codec::put_bytes(&mut answer, &look.token()?)?;
+                put_bytes(&mut answer, &look.token()?)?;
                 answer.push(u8::from(look.held().is_some()));
                 answer.extend(look.held().unwrap_or_default());
                 Ok(Some(answer))
             }
             Self::Rewrite => {
                 let mut reader = Reader::new(&body);
-                let look = space.looked(reader.bytes()?)?;
+                let look = graph.whole()?.looked(reader.bytes()?)?;
                 look.write(reader.take(reader.remaining())?).await
             }
             Self::Query => graph.query(&body, stop).await,
@@ -174,44 +200,54 @@ const VALUES: u8 = 0;
 const ENTRIES: u8 = 1;
 const GRAPH: u8 = 2;
 
-impl Flowing {
-    /// What `graph` answers `body` with. The questions of a live answer may be
-    /// of other spaces, which `found` finds by their names.
-    pub(crate) async fn begin<F>(
-        self,
-        graph: &Graph,
-        body: &[u8],
-        found: impl Fn(String) -> F,
-    ) -> Result<Flow, Failure>
-    where
-        F: Future<Output = Result<Space, Failure>>,
-    {
-        if self == Self::Rows {
-            return Ok(Flow::Rows(graph.stream(body)));
-        }
-        let live = Live::new(graph.space());
+/// What is asked of one graph, whose answer is told again.
+pub(crate) struct Question<'body> {
+    space: &'body str,
+    user: Option<&'body str>,
+    of: u8,
+    asked: &'body [u8],
+}
+
+impl<'body> Question<'body> {
+    /// Those of `body`, which `who` asks.
+    pub(crate) fn all(who: Who, body: &'body [u8]) -> Result<Vec<Self>, Failure> {
         let mut reader = Reader::new(body);
+        let mut all = Vec::new();
         while reader.remaining() > 0 {
-            let (name, user) = (text(reader.bytes()?)?, text(reader.bytes()?)?);
-            let (of, asked) = (reader.read::<u8>()?, reader.bytes()?);
-            let space = found(name).await?;
-            match of {
-                VALUES => live.get_many(&space, asked)?,
-                ENTRIES => live.range(&space, asked)?,
-                GRAPH => {
-                    let user = Some(user.as_str()).filter(|user| !user.is_empty());
-                    live.query(&asker(space, user)?, asked)?;
-                }
-                other => return Err(oleaph_codec::DecodeError::Tag(other).into()),
+            if who != Who::Client && all.len() >= FOLLOWED {
+                let why = format!("a page follows {FOLLOWED} questions at once at most");
+                return Err(Failure::rejected(&why));
             }
+            let (space, user) = (text(reader.bytes()?)?, text(reader.bytes()?)?);
+            all.push(Self {
+                space,
+                user: Some(user).filter(|user| !user.is_empty()),
+                of: reader.read()?,
+                asked: reader.bytes()?,
+            });
         }
-        Ok(Flow::Live(live))
+        Ok(all)
+    }
+
+    /// The name of the space whose graph is asked, and for which user, as
+    /// [`graph`] takes them.
+    pub(crate) const fn whose(&self) -> (&'body str, Option<&'body str>) {
+        (self.space, self.user)
+    }
+
+    /// Has `live` ask it of `graph` too.
+    pub(crate) fn follow(&self, live: &Live, graph: &Graph) -> Result<(), Failure> {
+        match self.of {
+            VALUES => live.get_many(graph.whole()?, self.asked),
+            ENTRIES => live.range(graph.whole()?, self.asked),
+            GRAPH => live.query(graph, self.asked),
+            other => Err(DecodeError::Tag(other).into()),
+        }
     }
 }
 
-fn text(bytes: &[u8]) -> Result<String, Failure> {
-    let text = std::str::from_utf8(bytes).map_err(|error| Failure::invalid(&error))?;
-    Ok(text.to_owned())
+fn text(bytes: &[u8]) -> Result<&str, Failure> {
+    std::str::from_utf8(bytes).map_err(|error| Failure::invalid(&error))
 }
 
 /// An answer that is on its way.
@@ -224,5 +260,49 @@ impl Flow {
             Self::Rows(rows) => Box::pin(rows.next(Stop::never())),
             Self::Live(live) => Box::pin(live.next(Stop::never())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use oleaph_crypto::Principal;
+    use oleaph_storage::{Deadline, MOST_AHEAD};
+
+    use super::{AHEAD, once};
+
+    const NOW: Deadline = Deadline::from_millis(1_800_000_000_000);
+
+    /// What a request goes by that is over at `until`, for which `drawn` was drawn.
+    fn by(until: Deadline, drawn: u8) -> Vec<u8> {
+        [&until.millis().to_le_bytes()[..], &[drawn; 16]].concat()
+    }
+
+    #[test]
+    fn a_request_is_the_same_only_as_itself() {
+        let [ann, bob] = ["ann", "bob"].map(Principal::of_user);
+        let until = NOW.after(Duration::from_secs(60));
+        let first = once((ann, "notes"), &by(until, 1), NOW).unwrap();
+        assert_eq!(first.until(), until);
+        assert_eq!(once((ann, "notes"), &by(until, 1), NOW), Ok(first));
+        for (whose, named) in [
+            ((bob, "notes"), by(until, 1)),
+            ((ann, "games"), by(until, 1)),
+            ((ann, "notes"), by(until, 2)),
+            ((ann, "notes"), by(until.after(Duration::from_secs(1)), 1)),
+        ] {
+            assert_ne!(once(whose, &named, NOW).unwrap().id(), first.id());
+        }
+    }
+
+    #[test]
+    fn a_request_is_known_for_no_longer_than_one_that_is_signed() {
+        let ann = Principal::of_user("ann");
+        let at = |until| once((ann, "notes"), &by(until, 1), NOW).is_ok();
+        let last = NOW.after(MOST_AHEAD).after(AHEAD);
+        assert!(at(last) && !at(last.after(Duration::from_millis(1))));
+        assert!(!at(NOW) && at(NOW.after(Duration::from_millis(1))));
+        assert!(once((ann, "notes"), &[0; 23], NOW).is_err());
     }
 }

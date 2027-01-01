@@ -3,7 +3,7 @@
 import { Reader, Writer } from "@oleaph/data/wire";
 
 import type * as binding from "../binding.ts";
-import type { ErrorCode } from "../error.ts";
+import { type ErrorCode, OleaphError } from "../error.ts";
 import { type Door, failed, opened } from "./door.ts";
 
 /** The tags of what is asked. */
@@ -43,7 +43,11 @@ export class Transaction implements binding.Transaction {
 
   async #open(pass: ReturnType<Door["pass"]>): Promise<void> {
     try {
-      const { token, grant } = await pass;
+      const shown = await pass;
+      if (shown === undefined) {
+        throw new OleaphError("unauthenticated", "a transaction is a program's, which has a key");
+      }
+      const { token, grant } = shown;
       this.#send(new Writer().bytes(token).raw(grant).frame);
       const waiting = this.#waiting ?? [];
       this.#waiting = undefined;

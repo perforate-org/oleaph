@@ -7,6 +7,7 @@ use oleaph_crypto::Principal;
 use oleaph_doors::Load;
 use oleaph_net::{Wall, Way};
 use oleaph_query::{Known, Queries, Room};
+use oleaph_storage::Delivery;
 
 /// What a cluster is asked through.
 pub(crate) type Reached = Arc<Client<Way, Wall>>;
@@ -62,6 +63,9 @@ pub(crate) enum Asker {
     /// A user of it, who sees and does what they were granted: who they are,
     /// or `None` for one who did not sign in.
     User(Option<Principal>),
+    /// A user, whose request changes what it changes once, however often it
+    /// comes.
+    Once(Principal, Delivery),
 }
 
 impl Asker {
@@ -75,6 +79,52 @@ impl Asker {
         match self {
             Self::Program => queries,
             Self::User(user) => queries.by(user),
+            Self::Once(user, delivery) => queries.signed(user, delivery),
+        }
+    }
+}
+
+/// How a graph is asked: for whom, and with whose memory.
+#[derive(Debug, Clone)]
+pub(crate) struct Asking {
+    asker: Asker,
+    /// What the answers take their memory of, if it is one request's own.
+    room: Option<Room>,
+}
+
+impl Asking {
+    /// For `asker`, with the memory of any other.
+    pub(crate) const fn of(asker: Asker) -> Self {
+        Self { asker, room: None }
+    }
+
+    /// The same, with the memory of `room`.
+    pub(crate) fn within(self, room: Room) -> Self {
+        let room = Some(room);
+        Self { room, ..self }
+    }
+
+    /// For whom.
+    pub(crate) const fn asker(&self) -> Asker {
+        self.asker
+    }
+
+    /// The same, for `asker`.
+    pub(crate) fn by(&self, asker: Asker) -> Self {
+        let room = self.room.clone();
+        Self { asker, room }
+    }
+
+    /// The queries of what `shards` hold, by `names`, asked so.
+    pub(crate) fn queries<'shards, S: Shards>(
+        &self,
+        shards: &'shards S,
+        names: &Names,
+    ) -> Queries<'shards, S> {
+        let queries = self.asker.queries(shards, names);
+        match &self.room {
+            Some(room) => queries.in_room(room.clone()),
+            None => queries,
         }
     }
 }

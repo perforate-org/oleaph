@@ -76,7 +76,7 @@ Then start every node with these options beside the others:
 ## Programs
 
 A node that serves HTTP also answers the programs that hold a key which it was given by `--client`,
-as [other clients](cluster.md#clients) do. They ask at `https://<node>/<space>`, by
+as [other clients](cluster.md#clients) do. They join `https://<node>/<space>` by
 [`@oleaph/client/http`](../crates/access/napi/README.md#where-only-http-goes). That is for programs
 which cannot open a connection of Oleaph's own, such as those on Cloudflare Workers.
 
@@ -85,7 +85,11 @@ which cannot open a connection of Oleaph's own, such as those on Cloudflare Work
 - Its key is not sent. What it signs is good for the host in its URL alone, so a proxy in front has
   to pass on the `host` that it is asked for.
 - Give no `--client`, and the node answers none.
-- The origins of apps, `--http-apps`, do not answer programs.
+- Every origin answers them, those of apps, `--http-apps`, included. What they ask goes to paths that
+  begin with `/_db/`, which are the server's own, as [`/_live`](live.md#without-the-package) is.
+
+[Web pages](queries.md#in-a-web-page) ask there too, for whoever looks at them: of the spaces that
+`--http-gql` names, and as `GRANT` lets them. They need no `--client`.
 
 ## Compression
 

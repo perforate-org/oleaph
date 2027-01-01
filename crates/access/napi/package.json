@@ -25,7 +25,8 @@
     "build:debug": "napi build --platform --no-const-enum --output-dir native --js binding.cjs --dts binding.d.cts",
     "pack": "node scripts/pack.ts",
     "check": "tsc --noEmit && tsc --noEmit -p tsconfig.http.json",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "test:browser": "node --test test/*.browser.ts"
   },
   "dependencies": {
     "@noble/hashes": "2.4.0",
@@ -39,6 +40,7 @@
     "@opentelemetry/sdk-metrics": "^2.12.0",
     "@opentelemetry/sdk-trace-base": "^2.12.0",
     "@types/node": "^22.20.8",
+    "playwright-core": "1.66.1",
     "rolldown": "1.5.1",
     "typescript": "^7",
     "workerd": "1.20261217.1"

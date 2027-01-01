@@ -85,7 +85,7 @@ An option marked “repeat” may be given several times.
 | `--http-apps <origin>` | serves each app at an origin of its own |
 | `--http-domains <addr>` | serves apps at your own domains too, as the name server at `<addr>` tells |
 | `--http-pages <MiB>,<MiB>` | how many [kept pages](apps.md#kept-pages) it holds in memory and on disk (64 and 1024) |
-| `--http-gql <space>` | answers [queries](queries.md#over-http) on this space from anyone (repeat) |
+| `--http-gql <space>` | answers [queries](queries.md#over-http) on this space from anyone, [web pages](queries.md#in-a-web-page) included (repeat) |
 | `--http-search <space>` | answers [searches](search.md#over-http) of this space from anyone (repeat) |
 | `--http-publish-ca <pem>` | trusts a [CI service](apps.md#let-a-ci-service-publish-an-app) whose certificate these vouch for |
 | `--http-callers classical` | also takes requests signed with keys that a quantum computer could break, such as the P-256 keys of most passkeys |

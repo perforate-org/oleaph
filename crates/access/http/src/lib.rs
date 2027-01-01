@@ -586,9 +586,9 @@ pub trait Apps: Send + Sync + 'static {
         std::future::ready(ControlFlow::Continue(request))
     }
 
-    /// The response to `request`, which is not to the origin of an app, if a
-    /// program asks the database in it as its client does: it is handed back
-    /// unless the server says otherwise.
+    /// The response to `request`, to any origin, if a program or a page asks the
+    /// database in it as its client does: it is handed back unless the server
+    /// says otherwise.
     fn program(&self, request: Request<Arriving>) -> impl Future<Output = Handed<Flowing>> + Send {
         std::future::ready(ControlFlow::Continue(request))
     }
@@ -644,15 +644,9 @@ pub async fn serve_with<A: Apps>(
                 let told = socket::live::answer((apps, &live), counting, request.into_parts());
                 return Ok(told.await);
             }
-            let of_app = apps
-                .hosting()
-                .and_then(|hosting| hosting.hosted(request.uri(), request.headers()));
-            let request = match of_app {
-                Some(_) => request,
-                None => match apps.program(request).await {
-                    ControlFlow::Break(told) => return Ok(told),
-                    ControlFlow::Continue(request) => request,
-                },
+            let request = match apps.program(request).await {
+                ControlFlow::Break(told) => return Ok(told),
+                ControlFlow::Continue(request) => request,
             };
             let taking = Taking::of(request.headers());
             let answer = answer((apps, kept), request).await?;

@@ -4,7 +4,7 @@ import { pause } from "../again.ts";
 import type { Calls } from "../calls.ts";
 import { type ErrorCode, OleaphError } from "../error.ts";
 import { Answer } from "../frame.ts";
-import { type ClientKey, type Pass, shown } from "./key.ts";
+import { type Pass, type Shows, shown } from "./key.ts";
 
 /** What the bodies of requests and answers are. */
 const KIND = "application/x-oleaph";
@@ -27,6 +27,8 @@ export type Asked = {
   readonly act: Act;
   readonly body: Uint8Array;
   readonly user?: string | undefined;
+  /** What it goes by if it may come again, and is to change something once. */
+  readonly once?: string | undefined;
 };
 
 /** `error`, as what a call fails with. */
@@ -42,14 +44,15 @@ async function stranger(response: Response): Promise<string> {
   await response.body?.cancel();
   return (
     `the server answered ${response.status}: is it a node that was started with ` +
-    "`--http` or `--https`, and with `--client`?"
+    "`--http` or `--https`, and with `--client` or `--http-gql`?"
   );
 }
 
 /** The nodes behind one host, and what the calls to them go by. */
 export class Door {
   readonly #base: URL;
-  readonly #key: ClientKey;
+  /** Who asks, if they show who they are. */
+  readonly #who: Shows | undefined;
   readonly #calls: Calls;
   #pass: Pass | undefined;
   /** The pass that a node here has seen the grant of. */
@@ -58,9 +61,9 @@ export class Door {
   readonly #stops = new Map<number, AbortController>();
   #closed = false;
 
-  constructor(base: URL, key: ClientKey, calls: Calls) {
+  constructor(base: URL, who: Shows | undefined, calls: Calls) {
     this.#base = base;
-    this.#key = key;
+    this.#who = who;
     this.#calls = calls;
   }
 
@@ -104,8 +107,9 @@ export class Door {
   }
 
   /** The frame that a node answers `asked` with. */
-  async once(asked: Asked, signal?: AbortSignal): Promise<Uint8Array> {
-    const reads = (READS as readonly Act[]).includes(asked.act);
+  async once(given: Asked, signal?: AbortSignal): Promise<Uint8Array> {
+    const reads = (READS as readonly Act[]).includes(given.act);
+    const asked = given.act === "query" ? { ...given, once: this.#who?.once() } : given;
     for (let tried = 1; ; tried += 1) {
       let status: number | undefined;
       try {
@@ -121,10 +125,11 @@ export class Door {
         if (code !== "unavailable" || refused || signal?.aborted) {
           throw error;
         }
-        if (!reads) {
+        const last = tried === TRIES;
+        if (!reads && (last || asked.once === undefined)) {
           throw new OleaphError("unknown-result", message, { cause: error });
         }
-        if (tried === TRIES) {
+        if (last) {
           throw error;
         }
         await pause(PAUSE * 2 ** (tried - 1));
@@ -133,7 +138,7 @@ export class Door {
   }
 
   /** What a node responds to `asked`, once it knows who asks. */
-  async post({ space, act, body, user }: Asked, signal?: AbortSignal): Promise<Response> {
+  async post({ space, act, body, user, once }: Asked, signal?: AbortSignal): Promise<Response> {
     this.check();
     const pass = await this.pass();
     const ask = (whole: boolean) =>
@@ -141,14 +146,15 @@ export class Door {
         method: "POST",
         headers: {
           "content-type": KIND,
-          ...shown(pass, whole),
+          ...(pass && shown(pass, whole)),
           ...(user === undefined ? {} : { "oleaph-user": user }),
+          ...(once === undefined ? {} : { "oleaph-once": once }),
         },
         body: body as Uint8Array<ArrayBuffer>,
         redirect: "manual",
         signal: signal ?? null,
       });
-    const known = this.#seen === pass;
+    const known = pass !== undefined && this.#seen === pass;
     let response = await ask(!known);
     if (response.status === 401 && known) {
       // Another node than before, which has not seen the grant.
@@ -161,15 +167,18 @@ export class Door {
     return response;
   }
 
-  /** What the client shows here now. */
-  async pass(): Promise<Pass> {
+  /** What whoever asks shows here now, if they show anything. */
+  async pass(): Promise<Pass | undefined> {
+    if (this.#who === undefined) {
+      return undefined;
+    }
     const held = this.#pass;
     if (held !== undefined && Date.now() < held.until) {
       return held;
     }
     // Two calls at once may each make one: what a request at the edge began,
     // another must not wait for.
-    return (this.#pass = await this.#key.pass(this.#base.host));
+    return (this.#pass = await this.#who.pass(this.#base.host));
   }
 
   /** Opens a transaction of the space named `space`. */
@@ -191,7 +200,7 @@ export class Door {
   }
 
   #at(space: string, act: string): URL {
-    return new URL(`/${space}/_v1/${act}`, this.#base);
+    return new URL(`/_db/${space}/${act}`, this.#base);
   }
 }
 

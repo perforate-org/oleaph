@@ -1,18 +1,23 @@
 /**
  * Oleaph DB's client for programs that open no connections but HTTP's, as those
- * at the edge: Cloudflare Workers, Vercel's Edge Functions, Deno Deploy.
+ * at the edge (Cloudflare Workers, Vercel's Edge Functions, Deno Deploy) and web
+ * pages.
  *
  * It is that of `@oleaph/client`, but for how it joins: {@link connect} takes the
- * `https://` URL of a node.
+ * `https://` URL of a node and the key of a program, and {@link view} shows a page
+ * what whoever looks at it may see.
  */
 
+import type { Signer } from "@oleaph/signer";
 import { principalOfUser } from "@oleaph/signer/wire";
 
 import { Calls } from "../calls.ts";
 import { OleaphError } from "../error.ts";
+import { SpaceView } from "../graph.ts";
 import { Cluster } from "../space.ts";
+import { Traced } from "../trace.ts";
 import { Door } from "./door.ts";
-import { ClientKey, drawn } from "./key.ts";
+import { ClientKey, drawn, User } from "./key.ts";
 import { Cluster as Reached } from "./space.ts";
 
 export * from "../shared.ts";
@@ -84,6 +89,46 @@ export async function connect(url?: string, options: ConnectOptions = {}): Promi
   return new Cluster(new Reached(door, space), calls);
 }
 
+/** Who looks at a page, and where the database is. */
+export type ViewOptions = {
+  /** Who signed in, as `@oleaph/signer` has them. Without, it is somebody who did not. */
+  signer?: Signer;
+  /** The origin of a node: that of the page, unless it says another. */
+  url?: string | URL;
+};
+
+/**
+ * The graph of the space named `space`, as whoever looks at a page may see and
+ * change it, by what `GRANT` gave them, with no server of yours between:
+ *
+ * ```ts
+ * const db = view("social", { signer });
+ * const { rows } = await db.gql("MATCH (p:Post) RETURN p.title AS title");
+ * for await (const { rows } of db.live.gql("MATCH (p:Post) RETURN p.title AS title")) {
+ *   show(rows);
+ * }
+ * ```
+ *
+ * The page signs with the key that signs its requests to apps, once every few
+ * minutes. Nodes answer it for the spaces that `--http-gql` opens. As with
+ * `Space.forUser`, what the user may not see is not there, a change that was not
+ * granted fails as `"rejected"`, and until the space grants anything, users see
+ * all of the graph and change none of it.
+ *
+ * It asks nothing yet. Once someone else signs in, make another.
+ */
+export function view(space: string, options: ViewOptions = {}): SpaceView {
+  const { signer, url = globalThis.location?.origin } = options;
+  if (url === undefined) {
+    throw unfit("no URL was given, and there is no page whose origin it is");
+  }
+  const calls = new Calls();
+  const door = new Door(baseOf(String(url)), signer && new User(signer), calls);
+  const reached = new Reached(door, space);
+  calls.cluster = reached;
+  return new SpaceView(reached.at(space).graph(), new Traced(calls, space));
+}
+
 function keyOf({ key = environment("OLEAPH_KEY") }: KeyOptions): ClientKey {
   if (key === undefined) {
     throw unfit("the client has no key: give one, or set OLEAPH_KEY");
@@ -102,15 +147,21 @@ function located(url: string | undefined): { base: URL; space: string } {
   if (url === undefined) {
     throw unfit("no URL was given: give the `https://` one of a node, or set OLEAPH_URL");
   }
-  const base = URL.canParse(url) ? new URL(url) : undefined;
-  if (base?.protocol !== "https:" && base?.protocol !== "http:") {
-    throw unfit("over HTTP a cluster is at an `https://` URL: `@oleaph/client` joins others");
-  }
+  const base = baseOf(url);
   if (base.protocol === "http:" && !HERE.includes(base.hostname)) {
     throw unfit("whoever is between could read all that is asked: use `https://`");
   }
   const space = base.pathname.replace(/^\/|\/$/g, "") || "default";
   return { base, space };
+}
+
+/** `url`, if it leads to a node that speaks HTTP. */
+function baseOf(url: string): URL {
+  const base = URL.canParse(url) ? new URL(url) : undefined;
+  if (base?.protocol !== "https:" && base?.protocol !== "http:") {
+    throw unfit("over HTTP a cluster is at an `https://` URL: `@oleaph/client` joins others");
+  }
+  return base;
 }
 
 function unfit(why: string): OleaphError {

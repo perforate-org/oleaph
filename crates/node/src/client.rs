@@ -475,7 +475,7 @@ pub struct Serving {
     views: Arc<Views>,
     /// Where it counts what statements it is asked.
     statements: Arc<Statements>,
-    /// What answers the programs that ask the database over HTTP, if any may.
+    /// What answers those who ask the database as its client does, if any may.
     remote: Option<Arc<oleaph_remote::Remote>>,
 }
 
@@ -510,18 +510,23 @@ impl Serving {
     }
 
     /// The same, which answers the programs that hold any of the keys
-    /// `clients` too, through `client`.
+    /// `clients` too, through `client`, and the pages of users who ask of the
+    /// spaces that are open to queries.
     #[must_use]
     pub fn programs(
         mut self,
         client: Client<oleaph_net::Way, Wall>,
         clients: &[oleaph_crypto::VerifyingKey],
     ) -> Self {
-        if !clients.is_empty() {
+        let open = self.open.iter();
+        let open = open.filter(|(door, _)| *door == Door::Queries);
+        let open: BTreeSet<_> = open.map(|(_, name)| name.clone()).collect();
+        if !(clients.is_empty() && open.is_empty()) {
             let known = Known::counting(Arc::clone(&self.statements));
             let cluster = oleaph_driver::Cluster::beside(client, known);
-            let remote = oleaph_remote::Remote::new(cluster, clients.iter().cloned());
-            self.remote = Some(Arc::new(remote));
+            let remote =
+                oleaph_remote::Remote::new(cluster, clients.iter().cloned(), self.trust.clone());
+            self.remote = Some(Arc::new(remote.opening(open)));
         }
         self
     }

@@ -128,6 +128,12 @@ impl Failure {
         Self::new(Code::InvalidArgument, why)
     }
 
+    /// That of what whoever asks may not do, which `why` explains.
+    #[must_use]
+    pub fn rejected(why: &impl fmt::Display) -> Self {
+        Self::new(Code::Rejected, why)
+    }
+
     /// That of what should not happen, which `why` explains.
     #[must_use]
     pub fn internal(why: &impl fmt::Display) -> Self {
