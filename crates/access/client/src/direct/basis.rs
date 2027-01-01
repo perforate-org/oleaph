@@ -237,6 +237,9 @@ impl<'shards, S: Shards> Basis<'shards, S> {
     ///
     /// As [`Self::commit`]. What it read may be so no more then.
     pub async fn insist(&self, changes: &Changes, mut tries: Tries) -> Result<(), Unmade> {
+        if self.is_done(changes) {
+            return Ok(());
+        }
         let numbers = self.number(changes, &tries).await?;
         let read = self.read_so_far()?;
         loop {

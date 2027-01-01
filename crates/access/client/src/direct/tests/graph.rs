@@ -976,6 +976,8 @@ fn what_a_query_has_told_is_sent_though_it_changes_nothing() {
     let basis = crate::Basis::now(&shards, SpaceId::DEFAULT);
     let silent = basis.commit(&none, &tries).now_or_never().expect("ready");
     assert_eq!(silent, Ok(BTreeMap::new()));
+    let insisted = basis.insist(&none, crate::Tries::default());
+    assert_eq!(insisted.now_or_never().expect("ready"), Ok(()));
     assert_eq!(*shards.calls.lock(), [], "there is nothing to make");
     let notice = oleaph_gql::Notice::new("a".to_owned(), "x".to_owned());
     let bulletin = oleaph_gql::Bulletin::new(7, vec![notice.unwrap()]).unwrap();

@@ -1043,7 +1043,6 @@ impl<'a, S: Shards> Open<'a, S> {
                 transaction.tell(notices)?;
                 transaction.commit().await?;
             }
-            Work::Nothing(_) | Work::Reads(..) if notices.is_empty() => {}
             Work::Nothing(_) | Work::Reads(..) => apart(|| queries.tell(space, notices)).await?,
         }
         Ok(())
