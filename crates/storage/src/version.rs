@@ -397,6 +397,21 @@ pub enum Unsettled {
     Forgotten,
 }
 
+/// About how many bytes a version that is kept takes beside its value: what it is
+/// filed under, and its share of the pages and boxes around it.
+const TRACE: usize = 64;
+
+/// About how many bytes a write to `key` leaves to be kept for reads at older
+/// versions, where it `held` a value: that value, and what it is found by. A key
+/// that is removed would be gone but for them, whatever its value took.
+pub(crate) fn left_behind(key: &[u8], held: Option<&[u8]>) -> u64 {
+    let Some(value) = held else {
+        return 0;
+    };
+    let kept = value.len().saturating_add(key.len()).saturating_add(TRACE);
+    u64::try_from(kept).unwrap_or(u64::MAX)
+}
+
 impl From<Lsn> for Version {
     fn from(lsn: Lsn) -> Self {
         Self(lsn.get())

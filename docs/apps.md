@@ -70,7 +70,7 @@ oleaph.Setup(func(c Config) error {
 })
 ```
 
-In Rust it is [`Procedures::setup`](../crates/procedures/guest/src/kept/setup.rs).
+In Rust it is [`Procedures::setup`](../crates/procedures/guest/src/kept/data/setup.rs).
 
 What differs from one space to another goes in a config, as JSON of up to 64 KiB. Say it before the
 app is installed: with `config default shop shop.json` on the console, with
@@ -132,10 +132,12 @@ You install the new version like any other. The app keeps running, and Oleaph do
 
 | Migration | What it does |
 | --- | --- |
-| `change(map, { up, down })` | gives the values of a map, or that of a cell, another format |
+| `change(data, { up, down })` | gives the values of a map, a cell, a journal or a queue another format |
+| `change(volume, { up })` | gives the bytes of a [volume](#change-what-a-volume-holds) another layout |
 | `each(map, (key, value, place) => …)` | runs for each value that was there before, for example to fill a second map |
 | `once(() => …)` | runs once for the space, on the shard that holds the app's first key |
-| `settled(map)` | takes the place of a migration whose code you removed, once no old value is left |
+| `upgrade(data, version)` | brings a [type of your own](app-data.md#change-what-a-type-keeps) to a version of it |
+| `settled(data)` | takes the place of a migration whose code you removed, once no old value is left |
 
 In Go, `main` says them. If there is no way back, `down` is `nil`:
 
@@ -148,8 +150,9 @@ oleaph.Migrate(oleaph.Migrations{
 })
 ```
 
-`oleaph.EachCell`, `oleaph.Once` and `oleaph.Settled` are the others. In Rust it is
-[`Procedures::migrations`](../crates/procedures/guest/src/kept/migrations.rs).
+`oleaph.ChangeVolume`, `oleaph.EachCell`, `oleaph.Once`, `oleaph.Upgrade` and `oleaph.Settled` are the
+others. In Rust it is
+[`Procedures::migrations`](../crates/procedures/guest/src/kept/data/migrations.rs).
 
 `migrations <space> <app>` at the console, or `oleaph apps … migrations <app>` as a controller, tells
 how far the shards are. Here one of two is done:
@@ -177,8 +180,34 @@ s4 rewrites
   parts, as does one in plots. Name any of them: `change(views.of("any"), …)` is of every page's.
   `place.of` (`at.Of()` in Go) tells `each` which part a value is of, for example `["lobby"]`.
 - What `each` writes must be on the shard of the value, as keys of the same plot are.
-- Migrations change maps, sets and cells. What a journal, a queue or a volume holds stays as it was
-  written, and so do the vertices and edges of a graph: have the new version read both forms.
+- A record of a journal or a queue keeps its number. One that is removed after a time still is then.
+- The vertices and edges of a graph have no migrations: have the new version read both forms.
+
+#### Change what a volume holds
+
+Only the app knows how the bytes of a [volume](app-data.md#volume) hang together. So `up` gets the
+whole volume, and changes it in place. Say it holds a count of 4 bytes, which is to have 8:
+
+```ts
+change(count, {
+  up(volume) {
+    const before = new DataView(volume.read(0, 4).buffer).getUint32(0);
+    const after = new DataView(new ArrayBuffer(8));
+    after.setBigUint64(0, BigInt(before));
+    volume.write(0, new Uint8Array(after.buffer));
+  },
+});
+```
+
+In Go it is `oleaph.ChangeVolume(count, up)`, and in Rust
+[`Volume::rewrite`](../crates/procedures/guest/src/kept/volume.rs).
+
+- There is no way back, so the version is installed as one without `down` is.
+- The volume is to end within its first 16 MiB. `up` changes it in memory, in one call, and all of it
+  is then written at once. To change a larger one, keep in its first bytes how far the app came, and
+  change some of it in each call.
+- `up` has the fuel and the memory of that call, as [every call](#limits) does. In JavaScript, read
+  and write many pages at once: a `read` or a `write` of each page alone costs several times as much.
 
 ## Deploy a site
 
@@ -1192,7 +1221,7 @@ twice. A payment that must never be lost track of belongs in
 - A call sends at most 16 requests, and waits at most 30 seconds in all. Those sent at once, by
   goroutines or `Promise.all`, are waited for at once.
 - A request and its response may have 2 MiB each.
-- All runs of a call share the [fuel](#limits) of one.
+- All runs of a call share the fuel of one.
 - The app's clock goes on to when each answer came.
 - A request that the app does not wait for is not sent.
 - `net/http` goes where a redirect sends it. `fetch` in JavaScript does not: the app gets the `302`

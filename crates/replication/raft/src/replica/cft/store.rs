@@ -626,9 +626,12 @@ impl<C: Config, T: Transport> Shared<C, T> {
         for replica in held.iter().filter(|replica| !replica.runs()) {
             if replica.dropped() {
                 self.clear(replica)?;
-            } else {
-                self.bury(replica, None);
+                continue;
             }
+            if replica.astray() {
+                self.layout.home(replica.shard_id()).stray()?;
+            }
+            self.bury(replica, None);
         }
         for replica in held.iter().filter(|replica| replica.runs()) {
             let home = self.layout.home(replica.shard_id());

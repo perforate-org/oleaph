@@ -379,7 +379,7 @@ quote = "A call sends at most 16 requests, and waits at most 30 seconds in all."
 
 [[spec]]
 target = "docs/apps.md#await-the-answer"
-quote = "All runs of a call share the [fuel](#limits) of one."
+quote = "All runs of a call share the fuel of one."
 
 [[spec]]
 target = "docs/apps.md#take-the-answer-in-another-call"
@@ -485,6 +485,14 @@ quote = "Install a version that handles the value, and it goes on."
 [[spec]]
 target = "docs/apps.md#change-the-data-an-app-keeps"
 quote = "A version that cannot read all the data is refused"
+
+[[spec]]
+target = "docs/apps.md#change-the-data-an-app-keeps"
+quote = "A record of a journal or a queue keeps its number."
+
+[[spec]]
+target = "docs/apps.md#change-what-a-volume-holds"
+quote = "The volume is to end within its first 16 MiB."
 
 [[spec]]
 target = "docs/apps.md#change-the-data-an-app-keeps"

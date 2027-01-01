@@ -25,6 +25,9 @@ pub(super) struct Held {
 pub(super) enum Part {
     /// It leads, since the term.
     Leads(u64),
+    /// It leads, since the term, and its state is not that of these, while no
+    /// majority has the same.
+    Divided(u64, BTreeSet<NodeId>),
     /// It goes by a leader: by none, while it knows of none.
     Follows(Option<NodeId>),
     /// It is one of a committee, in which each leads in turn.
@@ -40,6 +43,22 @@ impl Part {
             Self::Leads(term)
         } else {
             Self::Follows(leader)
+        }
+    }
+
+    /// The same, once it is found that its state is not that of `unlike`.
+    pub(super) fn apart(self, unlike: BTreeSet<NodeId>) -> Self {
+        match self.leads() {
+            Some(term) if !unlike.is_empty() => Self::Divided(term, unlike),
+            _ => self,
+        }
+    }
+
+    /// Since which term it leads, if it does.
+    const fn leads(&self) -> Option<u64> {
+        match self {
+            Self::Leads(term) | Self::Divided(term, _) => Some(*term),
+            Self::Follows(_) | Self::Sits(_) | Self::Broken(_) => None,
         }
     }
 }
@@ -110,6 +129,7 @@ impl Held {
     pub(super) fn of_cft(replica: &Replica) -> Self {
         let status = replica.status();
         let runs = Part::played(status.role(), status.term(), status.leader());
+        let runs = runs.apart(replica.unlike());
         let part = replica.broke().map_or(runs, Part::Broken);
         Self::of(part, &replica.shard(), &replica.members())
     }
@@ -140,6 +160,15 @@ impl Held {
                 Trouble::Astray(shard),
                 format!("{shard} holds another state than its committee signed at height {height}"),
             )),
+            Part::Divided(_, unlike) => {
+                let unlike: Vec<String> = unlike.iter().map(ToString::to_string).collect();
+                let what = format!(
+                    "no majority of the replicas of {shard} holds the same state: this node, \
+                     which leads it, does not agree with {}",
+                    unlike.join(", ")
+                );
+                Some((Trouble::Divided(shard), what))
+            }
             Part::Broken(why) => Some((
                 Trouble::Broken(shard),
                 format!("the replica of {shard} stopped: {why}"),
@@ -175,17 +204,15 @@ pub(super) fn changes(id: ShardId, before: Option<&Held>, after: Option<&Held>) 
 /// What is said of who leads the shard `id`, when this node took or lost the
 /// lead: each change is told by those whom it concerns.
 fn lead(id: ShardId, before: &Part, after: &Part) -> Option<String> {
-    match (before, after) {
-        (Part::Leads(was), Part::Leads(is)) if was == is => None,
-        (_, Part::Leads(term)) => Some(format!("leads {id} from now on, in term {term}")),
-        (Part::Leads(_), Part::Follows(Some(leader))) => {
-            Some(format!("no longer leads {id}: {leader} does"))
-        }
-        (Part::Leads(_), _) => Some(format!("no longer leads {id}")),
-        (
-            Part::Follows(_) | Part::Sits(_) | Part::Broken(_),
-            Part::Follows(_) | Part::Sits(_) | Part::Broken(_),
-        ) => None,
+    match (before.leads(), after.leads()) {
+        (Some(was), Some(is)) if was == is => None,
+        (_, Some(term)) => Some(format!("leads {id} from now on, in term {term}")),
+        (Some(_), None) => Some(if let Part::Follows(Some(leader)) = after {
+            format!("no longer leads {id}: {leader} does")
+        } else {
+            format!("no longer leads {id}")
+        }),
+        (None, None) => None,
     }
 }
 

@@ -588,6 +588,7 @@ fn what_is_kept_beside_a_node_moves_with_its_partition() {
             [&start, b"Nnotes\x00\x01".as_slice(), &number].concat(),
             "a named one"
         );
-        assert_eq!(group::whole(&notes.key(node)), Some(start.as_slice()));
+        let whole = group::whole(&notes.key(node)).map(|whole| whole.start().to_vec());
+        assert_eq!(whole, Some(start.to_vec()));
     }
 }

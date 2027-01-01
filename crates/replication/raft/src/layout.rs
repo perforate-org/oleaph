@@ -12,8 +12,11 @@
 //! <root>/shards/<id>/pages.old/  the pages that one took the place of
 //! <root>/shards/<id>/sown/       while its log does not name yet the seed it
 //!                                was planted with
-//! <root>/shards/<id>/damaged/    a state that did not read, until the replica
-//!                                holds all that its shard does again
+//! <root>/shards/<id>/damaged/    a state that did not read, or that was not
+//!                                the others', until the replica holds all
+//!                                that its shard does again
+//! <root>/shards/<id>/astray/     while its state is not the others', until that
+//!                                is set aside
 //! <root>/ran/<id>/               once its replica ran on a state of its own
 //! <root>/seeds/<id>/snapshot     the first snapshot of a shard a split made,
 //!                                until the store plants it
@@ -75,6 +78,7 @@ const LEFT: &str = "left";
 const SOWN: &str = "sown";
 const DAMAGED: &str = "damaged";
 const FORFEIT: &str = "forfeit";
+const ASTRAY: &str = "astray";
 const UNSEEDED: &str = "unseeded";
 const CHANGES: &str = "changes";
 const PAGES: &str = "pages";
@@ -523,6 +527,27 @@ impl Home {
     pub(crate) fn forfeited(&self) -> Result<()> {
         remove(&self.dir.join(FORFEIT))?;
         sync_dir(&self.dir)?;
+        Ok(())
+    }
+
+    /// Notes that the replica's state is not the one its shard came to: it is
+    /// not to open on it again.
+    pub(crate) fn stray(&self) -> Result<()> {
+        disk::create_dir_all(&self.dir.join(ASTRAY))?;
+        Ok(())
+    }
+
+    /// Whether [`Home::stray`] was called, and [`Home::strayed`] not yet.
+    pub(crate) fn is_astray(&self) -> bool {
+        self.dir.join(ASTRAY).is_dir()
+    }
+
+    /// Takes back [`Home::stray`]: the state is set aside, and the log with it.
+    pub(crate) fn strayed(&self) -> Result<()> {
+        if self.is_astray() {
+            remove(&self.dir.join(ASTRAY))?;
+            sync_dir(&self.dir)?;
+        }
         Ok(())
     }
 

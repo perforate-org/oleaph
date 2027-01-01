@@ -4,16 +4,30 @@ package records
 
 import (
 	"encoding/binary"
+	"fmt"
+	"math"
 
 	"github.com/perforate-org/oleaph-go/internal/host"
+	"github.com/perforate-org/oleaph-go/internal/layout"
 	"github.com/perforate-org/oleaph-go/internal/pages"
 )
 
 // Records is the records under a prefix.
-type Records struct{ pages pages.Pages }
+type Records struct {
+	pages pages.Pages
+	kept  Formats
+}
+
+// Formats says in which formats records may be kept.
+type Formats interface {
+	// At is the format of what is written as the app writes the one given.
+	At(writing uint32) uint32
+	// Anew is a record that is in a format, in another.
+	Anew(held []byte, from, to uint32) ([]byte, error)
+}
 
 // Under is the records whose pages' keys begin with prefix.
-func Under(prefix []byte) Records { return Records{pages.Under(prefix)} }
+func Under(prefix []byte, kept Formats) Records { return Records{pages.Under(prefix), kept} }
 
 // State is what is known of records beside their pages.
 type State struct {
@@ -22,13 +36,15 @@ type State struct {
 	Start, End uint32
 	// Next is the number after the last record's.
 	Next int
-	// Head is the number of a queue's first record, and At its place in the first page.
-	Head, At int
+	// Head is the number of a queue's first record, and at its place in the first page.
+	Head, at int
+	// times is how often that page had been written again then: later, the record is looked for.
+	times uint16
 }
 
 // State reads it.
 func (r Records) State() State {
-	var held [26]byte
+	var held [30]byte
 	copy(held[:], r.pages.Extent())
 	little := binary.LittleEndian
 	s := State{
@@ -36,7 +52,8 @@ func (r Records) State() State {
 		End:   little.Uint32(held[:]),
 		Next:  int(little.Uint64(held[8:])),
 		Head:  int(little.Uint64(held[16:])),
-		At:    int(little.Uint16(held[24:])),
+		at:    int(little.Uint32(held[24:])),
+		times: little.Uint16(held[28:]),
 	}
 	if s.End > s.Start {
 		// A record that took no new page is told of by the last alone.
@@ -47,20 +64,21 @@ func (r Records) State() State {
 	return s
 }
 
-// SetState has s be kept.
-func (r Records) SetState(s State) {
-	held := make([]byte, 0, 26)
+// SetState has s be kept, in the format.
+func (r Records) SetState(s State, format uint32) {
+	held := make([]byte, 0, 30)
 	little := binary.LittleEndian
 	held = little.AppendUint32(held, s.End)
 	held = little.AppendUint32(held, s.Start)
 	held = little.AppendUint64(held, uint64(s.Next))
 	held = little.AppendUint64(held, uint64(s.Head))
-	held = little.AppendUint16(held, uint16(s.At))
-	r.pages.SetExtent(held)
+	held = little.AppendUint32(held, uint32(s.at))
+	held = little.AppendUint16(held, s.times)
+	r.pages.SetExtent(pages.Held{Format: format, Bytes: held})
 }
 
 // page is the page at, unless it expired.
-func (r Records) page(at uint32) *page { return decode(r.pages.Get(at)) }
+func (r Records) page(at uint32) *page { return decode(r.pages.Get(int64(at))) }
 
 // Living is the first page from start up to end that has not expired, or else end.
 func (r Records) Living(start, end uint32) uint32 { return r.pages.First(start, end) }
@@ -74,72 +92,152 @@ func (r Records) Page(at uint32) (next int, last uint64, ok bool) {
 	return 0, 0, false
 }
 
-// Append adds records, which come at now, after the last one of s, and returns how many pages that
-// took. Those it writes are kept for so many milliseconds, or for [host.Lasts].
-func (r Records) Append(s *State, records [][]byte, now, millis uint64) uint32 {
+// Append adds records, which are in the format and come at now, after the last one of s, and returns how
+// many pages that took. Those it writes are kept for so many milliseconds, or for [host.Lasts].
+func (r Records) Append(s *State, format uint32, records [][]byte, now, millis uint64) uint32 {
 	had, at := s.End, s.End
-	var p *page
+	p := newPage(format, s.Next)
 	if s.End > s.Start {
-		if p = r.page(s.End - 1).writable(); p != nil {
+		if last := r.page(s.End - 1); last != nil {
 			at--
+			if p = last.writable(); p.format != format {
+				// No record runs on past the last page, so that one is all.
+				p, _ = r.anew(at, last, format)
+			}
 		}
 	}
-	if p == nil {
-		p = newPage(s.Next)
-	}
-	turn := func() {
-		if at == ^uint32(0) {
-			host.Refuse("there is no room for more records")
+	turnTo := func(next uint32) {
+		if !p.blank() {
+			r.pages.Put(int64(at), p.encode(), millis)
 		}
-		r.pages.Put(at, p.encode(), millis)
-		at++
-		p = newPage(s.Next)
+		at, p = next, newPage(format, p.next)
 	}
 	for _, record := range records {
-		rest, ok := p.add(record, now)
-		if !ok {
-			turn()
-			rest, _ = p.add(record, now)
+		if begins := begins(p, at, len(record), now); begins != at {
+			turnTo(begins)
+		}
+		for rest := p.add(record, now); len(rest) > 0; rest = p.runOn(rest) {
+			turnTo(at + 1)
 		}
 		s.Next++
-		for len(rest) > 0 {
-			turn()
-			rest = p.runOn(rest)
-		}
 	}
-	r.pages.Put(at, p.encode(), millis)
+	r.pages.Put(int64(at), p.encode(), millis)
 	s.End = at + 1
 	return s.End - had
 }
 
-// Release lets go of the pages before start, and keeps s.
-func (r Records) Release(s State, start uint32) {
+// begins is the page in which a record of length bytes is to begin that comes at now after those of p,
+// which lies at at: one from which it does not run on past the pages that lie together.
+func begins(p *page, at uint32, length int, now uint64) uint32 {
+	fits := func(at uint32, more int) bool { return int(at%pages.Together)+more < pages.Together }
+	if more, ok := p.runsOn(length, now); ok && fits(at, more) {
+		return at
+	}
+	more, _ := newPage(p.format, p.next).runsOn(length, now)
+	if !fits(0, more) {
+		host.Refuse(fmt.Sprintf("a record of %d bytes is too long: one is of less than 16 MiB", length))
+	}
+	next := at + 1
+	if !fits(next, more) {
+		next += pages.Together - next%pages.Together
+	}
+	if next <= at || next > math.MaxUint32-pages.Together {
+		host.Refuse("there is no room for more records")
+	}
+	return next
+}
+
+// Rewrite has what slot holds be in the format of what is written as the app writes the one given. A
+// record keeps its number, and lies in the pages that it did: kept/records/rewritten.rs of the Rust SDK
+// says how.
+func (r Records) Rewrite(slot int64, writing uint32) {
+	held, format := r.pages.Get(slot), r.kept.At(writing)
+	if held.Format == format {
+		return
+	}
+	if slot == pages.Beside {
+		r.pages.Put(slot, pages.Held{Format: format, Bytes: held.Bytes}, host.Lasts)
+		return
+	}
+	if was := decode(held); was != nil {
+		now, after := r.anew(uint32(slot), was, format)
+		r.pages.Put(slot, now.encode(), host.Lasts)
+		for i, more := range after {
+			r.pages.Put(slot+1+int64(i), more.encode(), host.Lasts)
+		}
+	}
+}
+
+// anew is p, which lies at at, with its records in the format, and the pages after it that hold the rest
+// of its last one.
+func (r Records) anew(at uint32, p *page, format uint32) (now *page, after []*page) {
+	now = p.anew(format)
+	for walk := r.walk(at, at-at%pages.Together+pages.Together); ; {
+		record, ok := walk.Step(p.next)
+		if !ok {
+			return now, after
+		}
+		held, err := r.kept.Anew(record.Bytes, record.Format, format)
+		if err != nil {
+			host.Refuse(fmt.Sprintf("record %d: %v", record.Number, err))
+		}
+		parts := divided(held, record.lies)
+		now.addPart(parts[0], len(held), record.Came)
+		// Only the last record goes on in others.
+		for i, part := range parts[1:] {
+			after = append(after, r.page(at+1+uint32(i)).afterPart(part))
+		}
+	}
+}
+
+// divided is held in as many parts as lies has, each as large a part of it as that says.
+func divided(held []byte, lies []int) [][]byte {
+	all := 0
+	for _, length := range lies {
+		all += length
+	}
+	parts := make([][]byte, len(lies))
+	before, from := 0, 0
+	for i, length := range lies {
+		before += length
+		end := len(held)
+		if i < len(lies)-1 {
+			end = len(held) * before / max(all, 1)
+		}
+		parts[i], from = held[from:end], end
+	}
+	return parts
+}
+
+// Release lets go of the pages before start, and keeps s, in the format.
+func (r Records) Release(s State, format, start uint32) {
 	from := s.Start
 	s.Start = start
-	r.SetState(s)
+	r.SetState(s, format)
 	r.pages.Drop(from, start)
 }
 
 // Erase lets go of every record and of their numbers, so that nothing is left.
 func (r Records) Erase() {
 	s := r.State()
-	r.SetState(State{})
+	r.SetState(State{}, layout.FirstFormat)
 	r.pages.Drop(s.Start, s.End)
 }
 
-// Clear lets go of every record.
-func (r Records) Clear() {
+// Clear lets go of every record, and keeps the number after theirs, in the format.
+func (r Records) Clear(format uint32) {
 	s := r.State()
-	s.Head, s.At = s.Next, 0
-	r.Release(s, s.End)
+	s.Head, s.at, s.times = s.Next, 0, 0
+	r.Release(s, format, s.End)
 }
 
 // Front is the records from the first of a queue on.
 func (r Records) Front(s State) *Walk {
 	w := r.walk(s.Start, s.End)
-	if w.page != nil {
-		w.number, w.at = s.Head, s.At+head
+	if w.page == nil || w.page.times != s.times {
+		return w.skipTo(s.Head)
 	}
+	w.number, w.at = s.Head, s.at+head
 	return w
 }
 
@@ -163,15 +261,25 @@ func (r Records) find(s State, number int) uint32 {
 			evenly := low + (number-before)*(high-low)/max(end-before, 1)
 			at = min(max(evenly, least), high-1)
 		}
-		switch p := r.page(uint32(at)); {
-		case p == nil:
-			low = at + 1
-		case number < p.first:
-			high, end = at, p.first
-		case number < p.next:
-			return uint32(at)
+		// It may have expired, or hold nothing as the records before it end too near to where those pages
+		// end that lie together.
+		found, p := at, r.page(uint32(at))
+		if p == nil {
+			if found = int(r.Living(uint32(at+1), uint32(high))); found < high {
+				p = r.page(uint32(found))
+			}
+		}
+		first, next := end, end
+		if p != nil {
+			first, next = p.first, p.next
+		}
+		switch {
+		case number < first:
+			high, end = at, first
+		case number < next:
+			return uint32(found)
 		default:
-			low, before = at+1, p.next
+			low, before = found+1, next
 		}
 	}
 	return uint32(high)

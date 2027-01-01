@@ -5,7 +5,6 @@
  */
 
 import { DecodeError } from "./decode-error.ts";
-import { Writer } from "./frame.ts";
 
 /** What a value that says its format begins with: no text has this byte. */
 const MARK = 0xc1;
@@ -13,18 +12,36 @@ const MARK = 0xc1;
 /** The most bytes that say a number of 32 bits. */
 const LONGEST = 5;
 
-/** `value`, which is in `format`, as an app's area keeps it. */
-export function mark(format: number, value: Uint8Array): Uint8Array {
+const NONE: readonly number[] = [];
+
+/** Whether `kept`, a value in an app's area, says its format: one that does not is in the first. */
+export const isMarked = (kept: Uint8Array): boolean => kept[0] === MARK;
+
+/** What goes before `value`, which is in `format`, as an app's area keeps it. */
+export function markOf(format: number, value: Uint8Array): readonly number[] {
   if (format === 1 && value[0] !== MARK) {
-    return value;
+    return NONE;
   }
-  const marked = new Writer().byte(MARK);
+  const marks = [MARK];
   let left = format;
   while (left > 0x7f) {
-    marked.byte((left & 0x7f) | 0x80);
+    marks.push((left & 0x7f) | 0x80);
     left = Math.floor(left / 0x80);
   }
-  return marked.byte(left).raw(value).frame.slice();
+  marks.push(left);
+  return marks;
+}
+
+/** `value`, which is in `format`, as an app's area keeps it. */
+export function mark(format: number, value: Uint8Array): Uint8Array {
+  const marks = markOf(format, value);
+  if (marks.length === 0) {
+    return value;
+  }
+  const marked = new Uint8Array(marks.length + value.length);
+  marked.set(marks);
+  marked.set(value, marks.length);
+  return marked;
 }
 
 /** The format of the value that an app's area keeps as `kept`, and the value. */
