@@ -8,6 +8,7 @@ use oleaph_shard::{FieldedShard, Shard, ShardId, ShardState, Split, Unsplit};
 use oleaph_storage::{Fielded, Housing as _, KvState, KvStateOn, Shelf, Version};
 use oleaph_wal::disk;
 
+pub use self::reunion::{Unwhole, reunite};
 use crate::checkpoint::{Framed, cut};
 use crate::committee::Vouchers;
 use crate::rejection::{Fault, Faulty as _, Undone};
@@ -19,6 +20,8 @@ use crate::replica::rules::apps::Apps;
 use crate::replica::states::undecodable;
 use crate::replica::terms::Terms;
 use crate::replica::{Birth, Birthmark, Fate};
+
+mod reunion;
 
 /// The start of a shard a split made, or one founded beside another.
 ///
