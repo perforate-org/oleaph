@@ -217,13 +217,13 @@ fn a_function_is_told_of_as_psql_asks() {
             (
                 "SELECT routine_name AS n, data_type AS d, is_deterministic AS i \
                  FROM information_schema.routines ORDER BY 1",
-                "gives [n:19 d:1043 i:1043], (best USER-DEFINED YES), (one bigint NO), SELECT 2, \
+                "gives [n:19 d:25 i:25], (best USER-DEFINED YES), (one bigint NO), SELECT 2, \
                  idle",
             ),
             (
                 "SELECT parameter_name AS n, data_type AS d FROM information_schema.parameters \
                  ORDER BY ordinal_position",
-                "gives [n:19 d:1043], (a integer), (B c character varying), (NULL USER-DEFINED), \
+                "gives [n:19 d:25], (a integer), (B c character varying), (- USER-DEFINED), \
                  SELECT 3, idle",
             ),
         ];
