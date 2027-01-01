@@ -181,8 +181,9 @@ pub enum Unreadable {
 
 } // verus!
 
-/// The most bytes of values written over that a state keeps for reads at
-/// older versions, but for those of its newest versions.
+/// The most bytes that a state keeps for reads at older versions, of values
+/// written over or removed and of the keys they were at, but for those of its
+/// newest versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HistoryLimit(NonZeroU64);
 
@@ -212,8 +213,8 @@ impl HistoryLimit {
 /// of two.
 const RUNS: u64 = 64;
 
-/// The versions after the run before it up to `last`, and the bytes of the
-/// values they wrote over.
+/// The versions after the run before it up to `last`, and the bytes of what
+/// they wrote over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Run {
     last: Version,
@@ -228,7 +229,9 @@ struct Run {
 /// byte value are 400 KB, and of a 128 KB value 512 MB, which the state would
 /// keep in memory and write to every image beside a few megabytes of keys. A
 /// limit bounds the bytes: once the values written over since a version take
-/// more, the versions up to it are forgotten, however few they are.
+/// more, the versions up to it are forgotten, however few they are. Values are
+/// counted with their keys: a version that removes ten thousand keys without
+/// values keeps ten thousand keys.
 ///
 /// It follows from the commands applied alone, so every replica forgets the
 /// same versions at the same time, and is part of the state.

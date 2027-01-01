@@ -199,6 +199,9 @@ fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error
         Look::Vertices(roster) if part.holds_all(&roster.partitions()) => {
             Ok(Sight::Vertices(part.list(roster)?))
         }
+        Look::Tied(roster) if part.holds_all(&roster.partitions()) => {
+            Ok(Sight::Vertices(part.tied(roster)?))
+        }
         Look::Count(roster) if part.holds_all(&roster.partitions()) => {
             Ok(Sight::Count(part.count_listed(roster)?))
         }
@@ -219,6 +222,7 @@ fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error
         Look::Vertex(_)
         | Look::Vertices(_)
         | Look::Count(_)
+        | Look::Tied(_)
         | Look::Value(_)
         | Look::Lifetime(_)
         | Look::Rows(_)
