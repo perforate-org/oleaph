@@ -216,6 +216,8 @@ impl Hops {
             };
             let firsts = side.iter().map(|(_, first)| *first);
             let all: &mut Vec<_> = edges.each.entry(*vertex).or_default();
+            // Most have few, for which one that grows has too much room.
+            all.reserve_exact(side.len());
             // Few vertices have any alike, and to sort is less than to count.
             sorted.clear();
             sorted.extend(firsts.clone());

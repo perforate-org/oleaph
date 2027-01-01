@@ -15,6 +15,7 @@ use futures_util::future::try_join_all;
 use leaph_gql::Value;
 use leaph_gql_planner::plan::PathEnds;
 use oleaph_graph::GlobalVertexId;
+use oleaph_paths::Held as Holds;
 use oleaph_paths::Side;
 use oleaph_paths::parted::{self, At, Parted, Read, Sought, Told as Apart, Way};
 use oleaph_shares::{Full, Lease};
@@ -45,6 +46,12 @@ type Steps = Vec<(Edge, GlobalVertexId)>;
 
 /// The steps that were found where a search asked.
 type Leads = HashMap<Place, Steps>;
+
+/// How many bytes the steps of `leads` take.
+fn bytes(leads: &Leads) -> usize {
+    let steps = leads.values().map(|steps| size_of_val(steps.as_slice()));
+    steps.fold(0, usize::saturating_add)
+}
 
 /// How much a search may ask.
 const READS: [Read; 2] = [Read::All, Read::Here];
@@ -80,18 +87,26 @@ pub(in crate::run) async fn search<G: Graph>(
     while !searches.iter().all(Parted::is_over) {
         let wanted = asked(&searches, Parted::wanted);
         let doubted = asked(&searches, Parted::doubted);
-        let (mut leads, _leads) = leads(known, search, &origins, &wanted).await?;
+        let (mut leads, counted) = leads(known, search, &origins, &wanted).await?;
         let mut ends = ends(known, search, &origins, &doubted).await?;
+        // The searches keep them, and count them from now on.
+        drop(counted);
+        let mut held = searches
+            .iter()
+            .map(Parted::held)
+            .fold(Holds::default(), Holds::and);
+        let mut left = leads.values().map(bytes).fold(0, usize::saturating_add);
         for (of, one) in searches.iter_mut().enumerate() {
             let leads = leads.remove(&of).unwrap_or_default();
+            left = left.saturating_sub(bytes(&leads));
+            held = held.without(one.held());
             one.found(leads, ends.remove(&of).unwrap_or_default());
+            held = held.and(one.held());
+            if !is_within_bounds(held.vertices()) {
+                return Err(Broken::TooMany);
+            }
+            lease.hold(held.bytes().saturating_add(left))?;
         }
-        let held = searches.iter().map(Parted::held);
-        let held = held.fold(0, usize::saturating_add);
-        if !is_within_bounds(held) {
-            return Err(Broken::TooMany);
-        }
-        lease.hold(held.saturating_mul(size_of::<(Place, Edge)>()))?;
     }
     let mut found = known.facts().gather();
     for (origin, paths) in origins.iter().zip(&searches) {
@@ -287,7 +302,8 @@ async fn leads<G: Graph>(
             let steps = asked.into_iter().map(|(of, at)| {
                 let edges = edges.get(&at.vertex());
                 let bytes = size_of::<(Edge, GlobalVertexId)>();
-                lease.add(edges.len().saturating_mul(bytes))?;
+                let bytes = edges.len().saturating_mul(bytes);
+                lease.add(bytes.saturating_add(size_of::<(Place, Steps)>()))?;
                 Ok((*of, at, leading(at.vertex(), along, edges)))
             });
             let steps = steps.collect::<Result<Vec<_>, Full>>()?;
@@ -308,13 +324,15 @@ async fn leads<G: Graph>(
 /// Those of `edges` that lead on from `vertex`, when they are taken `along`, each
 /// with where it leads.
 fn leading(vertex: GlobalVertexId, along: Along, edges: &[Edge]) -> Steps {
-    let steps = edges.iter().filter_map(|edge| {
+    // Most have few, for which one that grows has too much room.
+    let mut steps = Vec::with_capacity(edges.len());
+    steps.extend(edges.iter().filter_map(|edge| {
         let (_, far) = along
             .ways((edge.from(), edge.to()))
             .find(|(near, _)| *near == vertex)?;
         Some((*edge, far))
-    });
-    steps.collect()
+    }));
+    steps
 }
 
 /// Leaves in `all` the steps of which all is true that the part `nth` of `search`

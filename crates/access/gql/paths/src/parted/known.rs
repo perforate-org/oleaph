@@ -6,6 +6,7 @@ use std::mem;
 
 use super::part::{At, May, Part, Seen};
 use crate::Side;
+use crate::held::bytes_of;
 
 /// Edges by where they are taken, each with the vertex at its other end.
 pub(super) type Lead<V, E, S> = HashMap<At<V, S>, Vec<(E, V)>>;
@@ -23,6 +24,9 @@ pub(super) struct Known<V, E, S> {
     ends: HashMap<At<V, S>, Option<S>>,
     wanted: BTreeSet<At<V, S>>,
     doubted: BTreeSet<At<V, S>>,
+    /// How many bytes the edges take, and what is asked and read, beside the
+    /// places for them.
+    beside: usize,
 }
 
 impl<V: Copy + Ord + Hash, E: Copy + Ord, S: Seen> Known<V, E, S> {
@@ -33,7 +37,18 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord, S: Seen> Known<V, E, S> {
             ends: HashMap::new(),
             wanted: BTreeSet::new(),
             doubted: BTreeSet::new(),
+            beside: 0,
         }
+    }
+
+    /// How many bytes it takes.
+    pub(super) fn bytes(&self) -> usize {
+        let edges = bytes_of::<(At<V, S>, Vec<(E, V)>)>(self.edges.capacity());
+        let turned = bytes_of::<((usize, V), Vec<(E, V)>)>(self.turned.capacity());
+        let ends = bytes_of::<(At<V, S>, Option<S>)>(self.ends.capacity());
+        let asked = self.wanted.len().saturating_add(self.doubted.len());
+        let all = [edges, turned, ends, bytes_of::<At<V, S>>(asked)];
+        all.into_iter().fold(self.beside, usize::saturating_add)
     }
 
     /// Asks for the edges where `at` says, unless they are known.
@@ -91,6 +106,7 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord, S: Seen> Known<V, E, S> {
         if at.side() == Side::Begin || !at.is_plain() {
             return;
         }
+        self.beside = self.beside.saturating_add(size_of_val(edges));
         for (edge, near) in edges {
             let turned = self.turned.entry((at.part(), *near)).or_default();
             turned.push((*edge, at.vertex()));
@@ -103,10 +119,15 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord, S: Seen> Known<V, E, S> {
         for at in mem::take(&mut self.wanted) {
             let found = edges.remove(&at).unwrap_or_default();
             self.turn(&at, &found);
+            let bytes = size_of_val(found.as_slice()).saturating_add(at.beside());
+            self.beside = self.beside.saturating_add(bytes);
             let _none = self.edges.insert(at, found);
         }
         for at in mem::take(&mut self.doubted) {
             let may = ends.remove(&at);
+            let bytes = may.as_ref().map_or(0, Seen::bytes);
+            let bytes = bytes.saturating_add(at.beside());
+            self.beside = self.beside.saturating_add(bytes);
             let _none = self.ends.insert(at, may);
         }
     }

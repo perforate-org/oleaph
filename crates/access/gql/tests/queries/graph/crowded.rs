@@ -283,7 +283,7 @@ const LED: &[(&str, usize)] = &[
     ),
     (
         "MATCH p = ANY SHORTEST (a:Hub)-[:TO|BACK]->{1,9}(a) RETURN path_length(p) AS n",
-        33,
+        59,
     ),
     (
         "MATCH p = ANY SHORTEST (a:Hub)-[:TWICE]->*(b:First) RETURN count(p) AS n",
@@ -296,6 +296,14 @@ const LED: &[(&str, usize)] = &[
     (
         "MATCH (a:Hub) ((x)-[e:TO]->(y) WHERE y.no < 0){1,2} (b) RETURN count(*) AS n",
         117,
+    ),
+    (
+        "MATCH p = ANY SHORTEST (a:Hub) ((x)-[:TO|BACK]->(y) WHERE x.no >= 0){1,4} (b) RETURN count(b) AS n",
+        266,
+    ),
+    (
+        "MATCH p = SHORTEST 2 (a:Hub)-[:TO|BACK]-{1,2}(b) RETURN count(b) AS n",
+        140,
     ),
 ];
 

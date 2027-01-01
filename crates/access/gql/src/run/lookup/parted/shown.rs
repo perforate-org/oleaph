@@ -11,6 +11,7 @@ use oleaph_graph::GlobalVertexId;
 use oleaph_paths::parted::Seen;
 
 use crate::plan::searched::later::Better;
+use crate::run::facts::gathered::weight::Weigh;
 
 /// A vertex, and all that later parts read of it: another of which they read the
 /// same is as good, and is equal here.
@@ -169,6 +170,22 @@ impl Seen for Shown {
     fn serves_for(&self, other: &Self) -> bool {
         let mut each = self.read.iter().zip(other.read.iter());
         each.all(|(one, its)| one.serves_for(its))
+    }
+
+    fn bytes(&self) -> usize {
+        Known::weigh_all(self.read.iter())
+    }
+}
+
+impl Weigh for Known {
+    fn weight(&self) -> usize {
+        let very = match &self.very {
+            Very::Value(very) => very.len(),
+            Very::Vertex(_) => 0,
+        };
+        let beside = size_of::<Self>().saturating_sub(size_of::<Value>());
+        let value = self.value.weight();
+        value.saturating_add(very).saturating_add(beside)
     }
 }
 

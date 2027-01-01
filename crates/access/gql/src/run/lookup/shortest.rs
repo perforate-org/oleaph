@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use futures_util::future::try_join;
 use leaph_gql_planner::plan::PathEnds;
 use oleaph_graph::GlobalVertexId;
-use oleaph_paths::{Kept, Ring, Shortest, Side, Taking as Taken};
+use oleaph_paths::{Held, Kept, Ring, Shortest, Side, Taking as Taken};
 use oleaph_shares::{Full, Lease};
 
 use super::walks::walked;
@@ -96,10 +96,12 @@ fn is_ring(walks: &Walks, (start, end): Ends) -> bool {
     start == end && walks.least > 0
 }
 
-/// Has `lease` count what a search holds: so many vertices, and the steps to them.
-fn hold(lease: &mut Lease, vertices: usize, steps: usize) -> Result<(), Full> {
-    let vertices = vertices.saturating_mul(size_of::<(GlobalVertexId, Vec<Step>)>());
-    lease.hold(vertices.saturating_add(steps.saturating_mul(size_of::<Step>())))
+/// Has `lease` count what a search holds, if it may hold so much.
+fn hold<E>(lease: &mut Lease, held: Held) -> Result<(), Broken<E>> {
+    if !is_within_bounds(held.vertices()) {
+        return Err(Broken::TooMany);
+    }
+    Ok(lease.hold(held.bytes())?)
 }
 
 /// `search` once it is over, and what counts it.
@@ -119,11 +121,7 @@ async fn searched<G: Graph>(
             lead(source, (hop, hop.along.back()), &end),
         )
         .await?;
-        search.found(&begin, &end);
-        if !is_within_bounds(search.held()) {
-            return Err(Broken::TooMany);
-        }
-        hold(&mut lease, search.held(), search.steps())?;
+        search.found(&begin, &end, |held| hold(&mut lease, held))?;
     }
 }
 
@@ -148,10 +146,7 @@ async fn ring<G: Graph>(
         }
         let (lead, _lead) = lead(source, (hop, hop.along), &wanted).await?;
         ring.found(&lead);
-        if !is_within_bounds(ring.held()) {
-            return Err(Broken::TooMany);
-        }
-        hold(&mut lease, ring.held(), ring.steps())?;
+        hold(&mut lease, ring.held())?;
     }
 }
 
@@ -169,13 +164,16 @@ async fn lead<G: Graph>(
     let edges = facts.edges(graph, vertices, along, &hop.taken).await?;
     let (edges, _edges) = edges.by_each();
     let lead = edges.map(|(vertex, edges)| {
-        lease.add(edges.len().saturating_mul(size_of::<Step>()))?;
-        let steps = edges.into_iter().filter_map(|edge| {
+        let bytes = edges.len().saturating_mul(size_of::<Step>());
+        lease.add(bytes.saturating_add(size_of::<(GlobalVertexId, Vec<Step>)>()))?;
+        // Most have few, for which one that grows has too much room.
+        let mut steps = Vec::with_capacity(edges.len());
+        steps.extend(edges.into_iter().filter_map(|edge| {
             let mut ways = along.ways((edge.from(), edge.to()));
             let (_, far) = ways.find(|(near, _)| *near == vertex)?;
             Some((edge, far))
-        });
-        Ok((vertex, steps.collect()))
+        }));
+        Ok((vertex, steps))
     });
     let lead = lead.collect::<Result<_, Full>>()?;
     Ok((lead, lease))
