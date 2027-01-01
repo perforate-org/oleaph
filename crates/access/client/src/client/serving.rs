@@ -17,9 +17,11 @@ use super::anchor::Anchor;
 use super::attending::Seats;
 use super::carry::{Carries, Lands};
 use super::hand::{Budget, Hands, Usual};
+use super::hearing::{Known, Seeks};
 use super::tenant::{At, Home, Lodges, Sight, UNALLOWED, Unresolved};
 use super::{Client, Time};
 use crate::remote::{Call, Reply, Request};
+use crate::shards::Shards as _;
 use crate::shards::reach::{Missed, Reach};
 use crate::signed::Signer;
 
@@ -227,6 +229,17 @@ impl<R: Reach, T: Time> Seats for Client<R, T> {
     fn lodged(&self, own: ShardId) -> Option<(Shard, Home, Sight)> {
         let (home, sight) = self.housed(own)?;
         Some((self.mapped(own)?, home, sight))
+    }
+}
+
+impl<R: Reach, T: Time> Seeks for Client<R, T> {
+    async fn seek(&self, (space, key): (SpaceId, &[u8]), known: Known) -> Option<ShardId> {
+        let located = self.locate(space, key).filter(|_| known == Known::Well);
+        if let Some(located) = located {
+            return Some(located);
+        }
+        self.traced(space).await?;
+        self.locate(space, key)
     }
 }
 

@@ -18,6 +18,7 @@ use self::writers::Writers;
 use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds, failed, locked};
 
 pub(super) mod as_of;
+pub(super) mod hearing;
 pub(super) mod history;
 pub(super) mod live;
 pub(super) mod mails;
@@ -139,6 +140,7 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         | Call::Deliver(..)
         | Call::Listed(..)
         | Call::Mails(_)
+        | Call::Hearing(_)
         | Call::Successions(_)
         | Call::Reshaped => {
             Reply::Failed("only a Byzantine fault tolerant shard proves its state".to_owned())

@@ -83,6 +83,8 @@ pub use self::carry::{Carriage, Carried, Uncarried};
 mod fast;
 #[cfg(feature = "bft")]
 mod hand;
+#[cfg(feature = "bft")]
+mod hearing;
 mod leaders;
 #[cfg(feature = "bft")]
 mod serving;
@@ -522,11 +524,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             if let Some(Reply::Certified(bytes)) = came {
                 return proved::decode(&bytes);
             }
-            let found = self.trace(Finding::of(space)).await?;
-            let Found::Shards { map, standings, .. } = found else {
-                return None;
-            };
-            self.known.lock().hold(map, standings);
+            self.traced(space).await?;
             let before = located;
             located = self.locate(space, home);
             if located == before {
@@ -780,6 +778,18 @@ impl<R: Reach, T: Time> Client<R, T> {
                 _ => return None,
             }
         }
+    }
+
+    /// Finds the shards of `space` in the global meta shard, and routes by
+    /// them from now on: `None` when it has none there.
+    #[cfg(feature = "bft")]
+    async fn traced(&self, space: SpaceId) -> Option<()> {
+        let found = self.trace(Finding::of(space)).await?;
+        let Found::Shards { map, standings, .. } = found else {
+            return None;
+        };
+        self.known.lock().hold(map, standings);
+        Some(())
     }
 
     /// A version that `shard`, which `committee` keeps, reached.
@@ -1633,6 +1643,19 @@ impl<R: Reach, T: Time> Client<R, T> {
             self.read(&members, asked.clone(), shard).await
         };
         attending::each_chance(self, committee, (shard, asked), read).await
+    }
+
+    /// Makes `call` on `shard`, or on the one that holds the space this client
+    /// alone routes by it.
+    async fn call_routed(&self, shard: ShardId, call: Call) -> Option<Reply> {
+        #[cfg(feature = "bft")]
+        if let Some((home, sight)) = self.housed(shard) {
+            // Its state would weigh on every call, of any shard.
+            let ask = |asked| self.call_held(home.shard(), asked);
+            let own = self.mapped(shard)?;
+            return Box::pin(self.lodging().call((own, home, sight), call, ask)).await;
+        }
+        self.call_held(shard, call).await
     }
 
     /// Makes `call` on `shard`, which others know too, and learns the shards

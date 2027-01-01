@@ -178,6 +178,15 @@ impl Disallowed {
         }
     }
 
+    /// Disallowed for `reason`, as the shard has not heard the app's word that
+    /// the caller shows.
+    pub(crate) fn unheard(reason: impl fmt::Display) -> Self {
+        Self {
+            abort: Abort::Barred(Barred::Unheard),
+            ..Self::new(reason)
+        }
+    }
+
     /// Disallowed for `reason`, as the time to take it passed.
     pub(crate) fn expired(reason: impl fmt::Display) -> Self {
         Self {

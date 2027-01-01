@@ -191,13 +191,15 @@ pub(super) fn given_here(
     given.collect()
 }
 
+/// The key that says what `word` is, if an app of `space` gave it.
+pub(crate) fn leaf(word: &Word, space: SpaceId) -> Option<Vec<u8>> {
+    let app = SignInApp::read(word.issuer())?;
+    (app.place().space() == space).then(|| app.leaf(&word.digest()))
+}
+
 /// The key that says what each of `words` is, of those of the apps of `space`.
 fn leaves(words: &[Word], space: SpaceId) -> Vec<Option<Vec<u8>>> {
-    let leaf = |word: &Word| {
-        let app = SignInApp::read(word.issuer())?;
-        (app.place().space() == space).then(|| app.leaf(&word.digest()))
-    };
-    words.iter().map(leaf).collect()
+    words.iter().map(|word| leaf(word, space)).collect()
 }
 
 /// Checks that the apps of `kv`, which `here` holds, take `word` at `now`.

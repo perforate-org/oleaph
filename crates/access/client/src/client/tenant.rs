@@ -419,6 +419,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Deliver(..)
         | Call::Grounded(..)
         | Call::Listed(..)
+        | Call::Hearing(_)
         | Call::Mails(_)
         | Call::Successions(_)
         | Call::Reshaped

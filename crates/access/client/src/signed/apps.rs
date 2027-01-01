@@ -10,7 +10,7 @@ use oleaph_bft::dag::{Host, Replica};
 use oleaph_bft::{Disallowed, Residence, Tenant};
 use oleaph_consensus::Replicated;
 use oleaph_storage::{
-    Abort, AppName, Barred, Command, Digest, Lacked, Packed, Prefix, Searched, Version,
+    Abort, AppName, Barred, Command, Digest, Lacked, Outcome, Packed, Prefix, Searched, Version,
 };
 
 use crate::remote::{Call, Ground, Live, Parted, Parting, Reply, answer, propose, query};
@@ -59,11 +59,11 @@ pub(crate) async fn told_of<R: Houses>(replica: &R, call: Call) -> Reply {
                 Ok(()) => answer(replica, Call::Query(query)).await,
                 Err(refused) => refused,
             },
-            Err(why) => Reply::Failed(why.to_string()),
+            Err(why) => unvouched(&why),
         },
         Call::Live(live) => match live.vouched(|asked| replica.vouches(asked)) {
             Ok(()) => lived(replica, *live).await,
-            Err(Some(why)) => Reply::Failed(why.to_string()),
+            Err(Some(why)) => unvouched(&why),
             Err(None) => Reply::Failed("who calls has to have signed it".to_owned()),
         },
         Call::Within(area, asked) => within(replica, &area, *asked).await,
@@ -156,6 +156,16 @@ async fn lived<R: Houses>(replica: &R, live: Live) -> Reply {
         Some(Some(tenant)) => Some(Ground::new(tenant.record(), is_there)),
     };
     live.answer_on(replica, Searched::NONE, ground).await
+}
+
+/// What whoever calls an app is told when the shard does not take the request as
+/// theirs for `why`.
+fn unvouched(why: &Disallowed) -> Reply {
+    if let Outcome::Aborted(unheard @ Abort::Barred(Barred::Unheard)) = why.outcome() {
+        // It would take it once it heard the app that signed them in.
+        return Reply::Refused(unheard);
+    }
+    Reply::Failed(why.to_string())
 }
 
 const fn unallowed() -> Reply {

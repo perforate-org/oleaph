@@ -331,6 +331,16 @@ impl Live {
         call.proof().map_or(Ok(()), |_| vouch(call)).map_err(Some)
     }
 
+    /// The call of an app that it makes, if that is what it reads.
+    #[cfg(feature = "bft")]
+    pub(crate) const fn call(&self) -> Option<&oleaph_storage::Call> {
+        if let Asked::Read(_, Read::App(_, call)) = &self.asked {
+            Some(call)
+        } else {
+            None
+        }
+    }
+
     /// Appends it, tagged.
     pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(LIVE);

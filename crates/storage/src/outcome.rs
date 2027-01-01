@@ -1158,16 +1158,22 @@ pub enum Barred {
     /// succeed.
     #[error("too little is left of what was paid for the space")]
     Unpaid,
+    /// Whoever calls shows an app's word that their key speaks for them, which
+    /// the shard has not heard, or takes no more. Sending it again once the
+    /// shard heard the app say so may succeed.
+    #[error("the shard has not heard the app say whom the key speaks for")]
+    Unheard,
 }
 
 impl Barred {
-    /// Appends 1, 2, 3 or 4, in the order above.
+    /// Appends 1, 2, 3, 4 or 5, in the order above.
     fn encode(self, out: &mut Vec<u8>) {
         out.push(match self {
             Self::Unallowed => 1,
             Self::Spent => 2,
             Self::Full => 3,
             Self::Unpaid => 4,
+            Self::Unheard => 5,
         });
     }
 
@@ -1178,6 +1184,7 @@ impl Barred {
             2 => Ok(Self::Spent),
             3 => Ok(Self::Full),
             4 => Ok(Self::Unpaid),
+            5 => Ok(Self::Unheard),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -1347,6 +1354,7 @@ mod tests {
             Just(Abort::Barred(Barred::Spent)),
             Just(Abort::Barred(Barred::Full)),
             Just(Abort::Barred(Barred::Unpaid)),
+            Just(Abort::Barred(Barred::Unheard)),
             any::<u32>().prop_map(|id| Abort::Unheard(SpaceId::new(id))),
         ]
     }

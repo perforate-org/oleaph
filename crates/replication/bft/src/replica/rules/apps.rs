@@ -40,9 +40,9 @@ use self::errands::Errands;
 pub(crate) use self::errands::{Runs, Spent};
 use self::handlers::Handlers;
 pub use self::handlers::{Due, Handler};
-pub use self::letters::Letter;
 use self::letters::Letters;
 pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, Unbrought, replied};
+pub use self::letters::{Hearsay, Letter};
 pub(crate) use self::posts::Logged;
 pub use self::posts::Posted;
 use self::posts::{Logs, Posts};
@@ -52,6 +52,7 @@ pub(crate) use self::versions::{Arrival, Lineups, Publishing, Putting, Rollouts,
 pub use self::versions::{
     Commission, Consignment, Delivered, Delivery, Finding, Pass, Report, Sighting, Step,
 };
+pub(crate) use self::words::leaf;
 use self::words::{Heard, Words};
 
 mod answers;
@@ -194,7 +195,8 @@ impl Apps {
         if let Shown::Word(word, heard) | Shown::Farewell(word, heard) = &shown {
             words::is_for(word, (here, kv), now)?;
             if !self.words.is_news(*heard) {
-                return Ok(Brought::Known);
+                // Or whoever brings it again and again would fill the heights.
+                return Err(Disallowed::unawaited("the shard heard so before").into());
             }
             // Or anyone would fill the shard with words that nobody gave.
             if matches!(shown, Shown::Farewell(..)) && !self.words.knows(word) {

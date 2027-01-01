@@ -1,0 +1,63 @@
+//! What a node asks of Byzantine fault tolerant shards about the words of apps
+//! on whom a key speaks for, as [`Call::Hearing`](crate::remote::Call::Hearing).
+//!
+//! ```text
+//! asked = 1 u64(since) bytes(word) | 2 bytes(hearsay)
+//! ```
+
+use std::io;
+
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_storage::Deadline;
+
+use crate::remote::HEARING;
+
+const SAID: u8 = 1;
+const TOLD: u8 = 2;
+
+/// What is asked about an app's word.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Hearing {
+    /// What the app, which is on the shard that is asked, says of this word, as
+    /// `oleaph_crypto::Word` encodes it, by what its committee vouches for at
+    /// this moment or later: a [`Reply::Certified`](crate::remote::Reply::Certified),
+    /// or [`Reply::Uncertified`](crate::remote::Reply::Uncertified) when it says
+    /// nothing of it.
+    Said(Vec<u8>, Deadline),
+    /// To hear what became of a word, as `oleaph_bft::Hearsay` encodes it: a
+    /// [`Noted::Taken`](crate::remote::Noted::Taken), or a
+    /// [`Noted::Refused`](crate::remote::Noted::Refused) when that is no news to
+    /// it, or does not check out.
+    Told(Vec<u8>),
+}
+
+impl Hearing {
+    /// Appends the question, tagged.
+    pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.push(HEARING);
+        match self {
+            Self::Said(word, since) => {
+                out.push(SAID);
+                out.extend_from_slice(&since.nanos().to_le_bytes());
+                put_bytes(out, word)
+            }
+            Self::Told(hearsay) => {
+                out.push(TOLD);
+                put_bytes(out, hearsay)
+            }
+        }
+    }
+
+    /// Reads what [`Hearing::encode`] wrote past its tag.
+    pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            SAID => {
+                let since = Deadline::from_nanos(reader.read()?);
+                Ok(Self::Said(reader.bytes()?.to_vec(), since))
+            }
+            TOLD => Ok(Self::Told(reader.bytes()?.to_vec())),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}

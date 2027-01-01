@@ -19,7 +19,7 @@ use oleaph_consensus::{
     Duty, Error, FastPath, Members, NodeId, Peer, Reads, Recorded, Replicated, Result, Route,
     Transaction, Watched,
 };
-use oleaph_crypto::{Chain, Principal, Signature, SigningKey, VerifyingKey};
+use oleaph_crypto::{Chain, Principal, Signature, SigningKey, VerifyingKey, Word};
 use oleaph_graph::Swap;
 use oleaph_hands::Patience;
 use oleaph_jobs::{Issuer, ServiceKey};
@@ -60,7 +60,7 @@ use crate::rejection::{Rejection, Undone};
 use crate::replica::{
     Amendment, AmendmentCertificate, Carried, Certified, Claim, DRIFT, Disallowed, Grounds,
     Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Posted, Question, Receipt, Report, Settled,
-    Terms, Turn, Unbrought, Unlisted, given, moment as clocked, statement,
+    Terms, Turn, Unbrought, Unlisted, given, leaf, moment as clocked, statement,
 };
 use crate::replica::{
     Arrival, Consignment, Delivered, Delivery, Owed, Pass, Publishers, Roster, Sighting, Tenant,
@@ -1106,12 +1106,44 @@ impl<H: Host> Replica<H> {
     /// has it make a height, as [`Replicated::pledge`] does. `None` when the
     /// replica stops before.
     pub async fn listed_since(&self, windows: &[Window], moment: Deadline) -> Option<Listed> {
+        self.attested_since(moment).await?;
+        self.listed(windows)
+    }
+
+    /// What an app of the shard says of its `word`, proved to another shard,
+    /// once a quorum says so at `moment` or later: `None` when it says nothing
+    /// of it, or the replica stops before.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Misrouted`] when the shard does not hold what it says.
+    pub async fn said(&self, word: &Word, moment: Deadline) -> Result<Option<Certified>> {
+        let here = self.shard();
+        let Some(leaf) = leaf(word, here.space()) else {
+            return Ok(None);
+        };
+        if !here.keys().contains(&leaf) {
+            return Err(misrouted(here));
+        }
+        // Anyone may ask of a word that no app gave.
+        let says = |state: Reading<'_, Fielded>| matches!(state.kv().get(&leaf), Ok(Some(_)));
+        if !self.holding.read(says) {
+            return Ok(None);
+        }
+        let claim = Claim::Newest(BTreeSet::from([leaf]));
+        let attested = self.attested_since(moment).await;
+        Ok(attested.and_then(|()| self.certify(&claim, Weight::Quorum)))
+    }
+
+    /// Waits until a quorum vouches for a ledger at `moment` or later: `None`
+    /// when the replica stops before.
+    async fn attested_since(&self, moment: Deadline) -> Option<()> {
         loop {
             // The wait begins before the look, so that it misses no move.
             let moved = self.moves();
             let said = self.attested(Weight::Quorum);
             if said.map_or(Deadline::ZERO, |said| clocked(said.time())) >= moment {
-                return self.listed(windows);
+                return Some(());
             }
             let _closed = self.closing(moment);
             moved.await.ok()?;

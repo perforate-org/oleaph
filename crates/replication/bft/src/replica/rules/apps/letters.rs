@@ -72,6 +72,54 @@ pub(crate) enum Carried {
     Farewell(Box<Word>, Signature),
 }
 
+/// What tells a shard what became of an app's word that a key speaks for
+/// someone: whoever brings it may be anyone, as the shard checks it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hearsay(Carried);
+
+impl Hearsay {
+    /// What the app that `word` is of says of it, as `certified` proves, which a
+    /// [member](crate::dag::Replica::said) of its shard made of it.
+    #[must_use]
+    pub fn proven(word: Word, certified: Certified) -> Self {
+        Self(Carried::Words(vec![word], certified))
+    }
+
+    /// What the app says of `word` that is on the very shard which is told.
+    #[must_use]
+    pub fn own(word: Word) -> Self {
+        Self(Carried::Own(vec![word]))
+    }
+
+    /// That `word` lets its key speak no more, as that key says itself with
+    /// `signature`, of the word's [farewell](Word::farewell).
+    #[must_use]
+    pub fn farewell(word: Word, signature: Signature) -> Self {
+        Self(Carried::Farewell(Box::new(word), signature))
+    }
+
+    /// Reads what [`Hearsay::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When `bytes` are of no word.
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        match Carried::decode(bytes)? {
+            told @ (Carried::Words(..) | Carried::Own(_) | Carried::Farewell(..)) => Ok(Self(told)),
+            Carried::Sent(..) | Carried::Taken(..) => Err(DecodeError::Invalid),
+        }
+    }
+
+    /// Its bytes, as [`Replica::carry`](crate::dag::Replica::carry) takes them.
+    ///
+    /// # Errors
+    ///
+    /// When a part of a proof is too long for its prefix.
+    pub fn encode(&self) -> io::Result<Vec<u8>> {
+        self.0.encode()
+    }
+}
+
 /// The tag of [`Carried::Sent`].
 const SENT: u8 = 0;
 /// The tag of [`Carried::Taken`].

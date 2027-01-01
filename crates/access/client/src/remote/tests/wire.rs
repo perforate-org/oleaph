@@ -28,8 +28,8 @@ use super::super::{
 use super::super::{Chunk, ChunkName, Part, Proof, Share, Sharing};
 use super::super::{DIGESTED, MAX_DIGESTS};
 use super::super::{Depth, Hit, Search};
+use super::super::{Hearing, Noted, Parted, Parting, Publishing, Sought};
 use super::super::{Known, Slicing};
-use super::super::{Noted, Parted, Parting, Publishing, Sought};
 use super::{left, neighbors_of, vertex};
 
 fn depth() -> impl Strategy<Value = Depth> {
@@ -283,9 +283,10 @@ fn window() -> impl Strategy<Value = Window> {
 
 /// A call for proofs of as many windows as it may name, or of mails.
 fn listing() -> impl Strategy<Value = Call> {
-    let windows = (0..=super::super::MAX_WINDOWS, any::<u64>()).prop_map(|(count, since)| {
-        Call::Listed(vec![Span::FULL.into(); count], Deadline::from_millis(since))
-    });
+    let windows =
+        (0..=super::super::listed::MAX_WINDOWS, any::<u64>()).prop_map(|(count, since)| {
+            Call::Listed(vec![Span::FULL.into(); count], Deadline::from_millis(since))
+        });
     prop_oneof![windows, mails()]
 }
 
@@ -992,7 +993,7 @@ proptest! {
 
     // Too few of the calls and replies above are of these, too.
     #[test]
-    fn what_is_asked_for_jobs_and_told_roundtrips(call in publishing(), told in noted()) {
+    fn what_is_asked_for_jobs_and_told_roundtrips(call in prop_oneof![publishing(), hearing()], told in noted()) {
         let request = Request::Shard(ShardId::new(2), call);
         prop_assert_eq!(Request::decode(&request.encode().unwrap()), Ok(request));
         prop_assert_eq!(Reply::decode(&told.encode().unwrap()), Ok(told));
@@ -1065,6 +1066,16 @@ fn publishing() -> impl Strategy<Value = Call> {
         bytes().prop_map(Publishing::Delivery),
     ]
     .prop_map(Call::Publish)
+}
+
+/// Asks about the words of apps.
+fn hearing() -> impl Strategy<Value = Call> {
+    prop_oneof![
+        (bytes(), any::<u64>())
+            .prop_map(|(word, since)| Hearing::Said(word, Deadline::from_nanos(since))),
+        bytes().prop_map(Hearing::Told),
+    ]
+    .prop_map(Call::Hearing)
 }
 
 /// The answers to those.

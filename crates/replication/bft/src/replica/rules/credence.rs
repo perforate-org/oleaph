@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use oleaph_crypto::{Principal, Trust};
+use oleaph_crypto::{Broken, Principal, Trust};
 use oleaph_shard::Shard;
 use oleaph_storage::{
     Call, Caller, DaemonName, Deadline, Face, FieldedState, Forged, Kept, Language, face,
@@ -139,6 +139,7 @@ impl<'ledger> Credence<'ledger> {
         };
         by_user.map_err(|unproven| match unproven {
             Unproven::Forged(Forged::Expiry) => Disallowed::expired(unproven),
+            Unproven::Forged(Forged::Broken(Broken::Unheard)) => Disallowed::unheard(unproven),
             Unproven::Forged(_) | Unproven::Unsigned | Unproven::Another | _ => {
                 Disallowed::new(unproven)
             }
