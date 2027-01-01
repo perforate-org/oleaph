@@ -9,12 +9,13 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use oleaph_bft::{Commission, Pass};
-use oleaph_client::{Bearer, Brought, Cargo, Client, Controller, Error, Shards as _};
+use oleaph_client::{Bearer, Brought, Cargo, Client, Controller, Direct, Error, Shards as _};
 use oleaph_jobs::PublisherId;
+use oleaph_makings::Makings;
 use oleaph_meta::{Assurance, Meta, MetaError, Publication, SpaceName, Standing};
 use oleaph_net::{Inbox, Near, Quic, Replica, Wall};
 use oleaph_objects::{Catalog, Keys, Store};
-use oleaph_publish::{Came, Ledger, Unpublished, Warrant};
+use oleaph_publish::{Came, Ledger, Running, Unpublished, Warrant};
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Abort, AppName, Editions};
 
@@ -134,6 +135,23 @@ impl Records {
     }
 }
 
+/// The live version of `app` in `space`, as a node that keeps it tells `shards`,
+/// if there is one.
+pub(super) async fn running(
+    shards: &impl oleaph_client::Shards,
+    space: SpaceId,
+    app: &AppName,
+) -> Result<Option<Running>, Error> {
+    match Direct::new(shards).face(space, &app.clone().into()).await {
+        Ok((digest, faced)) => {
+            let makings = faced.built().and_then(Makings::read);
+            Ok(Some(Running::new(digest, makings)))
+        }
+        Err(Error::Refused(Abort::Uninstalled)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Why nothing came of what the shards were told.
 const ELSE: &str = "the shards answered something else";
 
@@ -196,5 +214,15 @@ impl Ledger for Records {
             };
         }
         Ok(self.client.installed(known, app).map(|(kept, _)| kept))
+    }
+
+    async fn running(
+        &self,
+        space: &SpaceName,
+        app: &AppName,
+    ) -> Result<Option<Running>, Unpublished> {
+        let known = self.client.space(space);
+        let known = known.ok_or_else(|| unasked("the node does not know the space yet"))?;
+        running(&*self.client, known, app).await.map_err(unasked)
     }
 }

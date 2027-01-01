@@ -180,6 +180,8 @@ export interface Printed {
 export interface App {
   /** The version that runs: none while no publisher put one yet. */
   readonly live: string | null;
+  /** What that says it was built with: nothing if it does not. */
+  readonly built: Built | null;
   /** Those that ran before it and are kept, the newest first. */
   readonly before: readonly string[];
   /** Those that are kept to be tried. */
@@ -189,6 +191,27 @@ export interface App {
   readonly publishers: readonly Publisher[];
   /** The changes of its versions, the newest first. */
   readonly history: readonly Change[];
+}
+
+/** What a version of an app says it was built with, and what is known against it. */
+export interface Built {
+  /** The version of Go, such as `go1.27.5`: missing of an app in another language. */
+  readonly go?: string;
+  /** The version of Oleaph's SDK. */
+  readonly sdk?: string;
+  readonly commit?: string;
+  /** The vulnerabilities of that Go: nothing while nobody told the node. */
+  readonly flaws: readonly Flaw[] | null;
+  /** The next version of the same line of Go without them. */
+  readonly fix: string | null;
+}
+
+/** A vulnerability of a version of Go. */
+export interface Flaw {
+  /** Its name, such as `GO-2026-1234`. */
+  readonly id: string;
+  readonly summary: string;
+  readonly fixed: string | null;
 }
 
 /** The apps of a space, by name. */

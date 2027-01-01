@@ -1,4 +1,5 @@
-//! The query engine an app carries.
+//! What an app carries beside its program: the engine for its queries, and what
+//! it says of its build.
 //!
 //! An app in a language that links no engine imports `oleaph:db/gql`, and
 //! carries what answers it: a component of the world `querying`, in its
@@ -20,6 +21,10 @@ use crate::web::Visitor;
 
 /// The custom section of an app that holds its engine.
 const SECTION: &str = "oleaph:gql";
+/// The custom section of an app that says what it was built with and from.
+const BUILT: &str = "oleaph:built";
+/// The most bytes that it says: a node tells them of each app.
+const MOST_BUILT: usize = 1024;
 /// What an engine exports, and an app that carries one imports.
 const INTERFACE: &str = "oleaph:db/gql@0.1.0";
 const QUERY: &str = "query";
@@ -27,6 +32,12 @@ const QUERY: &str = "query";
 /// The engine the app `body` carries, if it does.
 pub(crate) fn carried(body: &[u8]) -> Option<&[u8]> {
     named(&sections(body)?, SECTION)
+}
+
+/// What the app `body` says it was built with and from, if it does.
+#[must_use]
+pub fn built(body: &[u8]) -> Option<&[u8]> {
+    named(&sections(body)?, BUILT).filter(|said| said.len() <= MOST_BUILT)
 }
 
 /// What kind of failure left a query without an answer, by the names of the

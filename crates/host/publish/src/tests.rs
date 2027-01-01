@@ -18,9 +18,10 @@ use oleaph_codec::put_bytes;
 use oleaph_data::Format;
 use oleaph_doors::senders::{Act, Senders};
 use oleaph_jobs::{Grant, Issuer, Publisher, ServiceKey, Source};
+use oleaph_makings::Makings;
 use oleaph_meta::{Enrolment, Installing, Misfit, Publication, Published, Space};
 use oleaph_objects::{Catalog, Memory, Store};
-use oleaph_storage::{AppName, Digest, Editions, Lacked, Manifest, Unadmitted};
+use oleaph_storage::{AppName, Debut, Digest, Edition, Editions, Lacked, Manifest, Unadmitted};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
@@ -74,7 +75,12 @@ struct Book {
     /// What the space keeps, and the versions of the shop.
     objects: Memory,
     kept: Mutex<Option<Editions>>,
+    /// The version of it that the records have live.
+    wanted: Mutex<Option<Digest>>,
 }
+
+/// What the live version says it was built with and from.
+const BUILT: &[u8] = br#"{"go":"go1.27.5","sdk":"v0.3.1","commit":"72e129e4"}"#;
 
 const ID: PublisherId = PublisherId::new([7; 16]);
 
@@ -112,7 +118,12 @@ impl Ledger for Arc<Book> {
         }
         // Nothing was installed on one yet.
         let turn = if space.as_str() == "starts" { 0 } else { 3 };
-        Ok((id == ID).then(|| Standing::new(enrolment, turn)))
+        let standing = Standing::new(enrolment, turn);
+        let standing = match *self.wanted.lock() {
+            Some(wanted) => standing.towards(wanted),
+            None => standing,
+        };
+        Ok((id == ID).then_some(standing))
     }
 
     async fn publish(
@@ -138,6 +149,20 @@ impl Ledger for Arc<Book> {
     ) -> Result<Option<Editions>, Unpublished> {
         let kept = self.kept.lock().clone();
         Ok(kept.filter(|_| app.as_str() == "shop"))
+    }
+
+    async fn running(
+        &self,
+        space: &SpaceName,
+        app: &AppName,
+    ) -> Result<Option<Running>, Unpublished> {
+        assert_eq!(app.as_str(), "shop");
+        let kept = self
+            .kept
+            .lock()
+            .clone()
+            .filter(|_| space.as_str() == "games");
+        Ok(kept.map(|kept| Running::new(kept.live(), Makings::read(BUILT))))
     }
 }
 
@@ -225,6 +250,7 @@ fn entrance() -> Entrance {
         published: Mutex::default(),
         objects: Memory::default(),
         kept: Mutex::default(),
+        wanted: Mutex::default(),
     });
     Entrance {
         intake: Intake::new(Arc::clone(&book), Arc::clone(&site)),
@@ -307,6 +333,56 @@ async fn a_publisher_is_told_what_it_is_for() {
     let put = Request::put(format!("/_publish/games/{ID}"));
     let put = put.body(Full::<Bytes>::default()).unwrap();
     assert_eq!(entrance.answers(put).await.0, 405);
+}
+
+#[tokio::test]
+async fn a_publisher_is_told_what_the_live_version_was_built_from() {
+    let entrance = entrance();
+    let [one, two, none] = [b"one", b"two", b"non"].map(|body| Digest::component(body));
+    let mut kept = Editions::new(one);
+    kept.take(two, Debut::Trial);
+    *entrance.book.kept.lock() = Some(kept);
+    let live = async |space: &str| {
+        let path = format!("/_publish/{space}/{ID}/live");
+        let (status, told) = entrance.answers(get(&path)).await;
+        assert_eq!(status, 200, "{told}");
+        serde_json::from_str::<Live>(&told).unwrap()
+    };
+    let games = live("games").await;
+    assert_eq!(
+        games.told().next(),
+        Some(("turn", "3".to_owned())),
+        "how often it changed"
+    );
+    let keeps = [one, two, none].map(|digest| games.keeps(Edition::of(digest)));
+    assert_eq!(keeps, [true, true, false], "one that is tried too");
+    assert_eq!(games.into_makings(), Makings::read(BUILT));
+    let starts = live("starts").await;
+    assert_eq!(starts.told().count(), 1, "the turn alone");
+    let post = Request::post(format!("/_publish/games/{ID}/live"));
+    let post = post.body(Full::<Bytes>::default()).unwrap();
+    assert_eq!(entrance.answers(post).await.0, 405);
+    let more = format!("/_publish/games/{ID}/live/more");
+    assert_eq!(entrance.answers(get(&more)).await.0, 404);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_version_that_is_being_put_in_place_is_waited_for() {
+    let entrance = entrance();
+    let [one, two] = [b"one", b"two"].map(|body| Digest::component(body));
+    *entrance.book.kept.lock() = Some(Editions::new(one));
+    *entrance.book.wanted.lock() = Some(two);
+    let path = format!("/_publish/games/{ID}/live");
+    let (status, why) = entrance.answers(get(&path)).await;
+    assert_eq!(status, 503, "{why}");
+    assert!(why.contains("still being put in place"), "{why}");
+    let placed = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        *entrance.book.kept.lock() = Some(Editions::new(two));
+    };
+    let ((status, told), ()) = tokio::join!(entrance.answers(get(&path)), placed);
+    assert_eq!(status, 200, "{told}");
+    assert!(told.contains(&Edition::of(two).to_string()), "{told}");
 }
 
 #[tokio::test]

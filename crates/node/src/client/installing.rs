@@ -15,10 +15,11 @@ use oleaph_jobs::{Machine, PublisherId, Reach, Right, Work};
 use oleaph_join::resolve;
 use oleaph_join::secret::SecretFile;
 use oleaph_link::{Publishing, Roll};
+use oleaph_makings::Makings;
 use oleaph_meta::{Assurance, Enrolling, Enrolment, Outside, Progress, Publishers, SpaceName};
 use oleaph_net::{Quic, Wall};
 use oleaph_objects::{Catalog, Keys, ObjectKey, Refused};
-use oleaph_publish::{Pass, Spread};
+use oleaph_publish::{Pass, Running, Spread};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
     Abort, AppName, Barred, Config, Debut, Digest, Edition, Editions, Install, Pauses,
@@ -35,10 +36,12 @@ use crate::chores::install::asked::publishers;
 use crate::chores::install::versions::{listed, naming, now, steered};
 use crate::chores::install::{Unrecorded, enlisted, paused, recordable, recounted, told};
 
+use super::publishing;
 use checkout::Untraced;
 
 pub mod checkout;
 mod committee;
+pub mod dated;
 pub mod following;
 pub mod linking;
 pub mod radicle;
@@ -267,6 +270,12 @@ impl<'a> Joined<'a> {
         }
     }
 
+    /// What the live version of `app` says it was built with and from, if it does.
+    async fn makings(&self, app: &AppName) -> Result<Option<Makings>, NodeError> {
+        let running = publishing::running(&self.client, self.id, app).await?;
+        Ok(running.and_then(Running::into_makings))
+    }
+
     /// What nobody may ask `app` for a while: as the registry tells of a CFT
     /// one, and the shards of a BFT one.
     async fn pauses(&self, app: &AppName) -> Result<Pauses, NodeError> {
@@ -359,6 +368,10 @@ where
     let built = Built::open(deployment.folder())?;
     let app = deployment.app();
     let joined = Joined::to(joining).await?;
+    if let Some(go) = dated::go_of(&built, deployment.older())? {
+        let live = joined.makings(app).await?;
+        dated::check(go, live.as_ref()).await?;
+    }
     let before = joined.editions(app).await?;
     let (debut, plan) = match going {
         Going::Tried if before.is_none() => {
@@ -398,6 +411,9 @@ where
     let (courier, space) = job.courier()?;
     let (app, right) = (deployment.app(), job.right());
     let given = || Pass::told(|name| std::env::var(name).ok()).ok_or(NodeError::Passless);
+    if job.doing() == Doing::Recalling {
+        return Ok(dated::told(&courier.live().await?, deployment.updates()));
+    }
     let machine = deployment.machine();
     let pass = || {
         machine.map_or_else(given, |machine| {
@@ -414,8 +430,23 @@ where
         ));
     }
     let built = Built::open(deployment.folder())?;
+    // One for a pull request is beside the live one, for those who look at it.
+    let go = dated::go_of(&built, deployment.older())?;
+    if let Some(go) = go.filter(|_| !matches!(right, Right::PullRequest(_))) {
+        dated::check(go, courier.live().await?.into_makings().as_ref()).await?;
+    }
     if job.doing() == Doing::Telling {
         return Ok(courier.ask(&built, app, job.wanted()).await?.audience());
+    }
+    if job.again() {
+        // Else one that waits for a controller would be put there each day, and so would one
+        // that failed the people who got it first.
+        let edition = Edition::of(built.digest()?);
+        if courier.live().await?.keeps(edition) {
+            return Ok(format!(
+                "ok: {space} has version {edition} of {app} already"
+            ));
+        }
     }
     let deployed = courier.put(&built, (app, job.wanted()), pass()?).await?;
     if let Some(begun) = job.began(deployed.edition, app) {

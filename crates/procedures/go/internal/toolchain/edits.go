@@ -30,13 +30,18 @@ func before(add, from string) edit { return edit{from, add + from} }
 // An added file is one of patches that Go has not, at path in GOROOT/src.
 type added struct{ path, patch string }
 
+func sumOf(text []byte) string {
+	sum := sha256.Sum256(text)
+	return hex.EncodeToString(sum[:])
+}
+
 // changed reads the file from root and changes it.
 func (s source) changed(root string) (string, error) {
 	was, err := os.ReadFile(filepath.Join(root, "src", s.path))
 	if err != nil {
 		return "", err
 	}
-	if sum := sha256.Sum256(was); hex.EncodeToString(sum[:]) != s.sum {
+	if sumOf(was) != s.sum {
 		return "", fmt.Errorf("%s in %s is not the one of %s", s.path, root, Go)
 	}
 	text := string(was)

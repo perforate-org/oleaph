@@ -262,6 +262,73 @@ fn a_job_of_a_publisher_asks_the_node_over_http() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// The app in the file `app`, which says that it was built with `go`, as `to`.
+fn made_with(go: &str, app: &str, to: &Path) {
+    let name = "oleaph:built";
+    let said = format!(r#"{{"go":"{go}","sdk":"v0.3.1","commit":"72e1"}}"#);
+    let mut body = std::fs::read(app).unwrap();
+    // A custom section: its kind, its size and its name, whose size is one byte.
+    let sizes =
+        [[" ", name, &said].concat().len(), name.len()].map(|size| u8::try_from(size).unwrap());
+    let [whole, named] = sizes;
+    assert!(whole < 0x80, "of one byte");
+    body.extend([0, whole, named]);
+    body.extend([name.as_bytes(), said.as_bytes()].concat());
+    std::fs::write(to, body).unwrap();
+}
+
+#[test]
+fn a_job_builds_what_is_live_again_once_and_goes_back_to_no_older_go() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut console, web, _) = controlled_from(dir.path(), afar.path());
+    let folder = tempfile::tempdir().unwrap();
+    let key = folder.path().join("key");
+    let key = key.to_str().unwrap();
+    let (_, mine) = once("key", &[key, "--publisher"]);
+    let enrolled = format!("publishers default add site bucket:pages key {mine} live");
+    let listed = console.ask(&enrolled, 1);
+    let number = listed.trim().split(' ').next().unwrap();
+    let (node, from) = (format!("http://{web}"), folder.path().to_str().unwrap());
+    let to = ["site", "--to", &node, "--publisher", number, "--from", from];
+    let deploy = |rest: &[&str]| once("deploy", &[to.as_slice(), rest].concat());
+    let signed = ["--key", key, "--repository", "shop", "--branch", "main"];
+    let puts = |rest: &[&str]| deploy(&[signed.as_slice(), rest].concat());
+    let put = |rest: &[&str], why: &str| {
+        let (done, said) = puts(rest);
+        assert!(done && said.contains(why), "{said}");
+    };
+    let refused = |rest: &[&str], why: &str| {
+        let (done, said) = puts(rest);
+        assert!(!done && said.contains(why), "{said}");
+    };
+    let app = folder.path().join("made");
+    let leaves = |go: &str, first: &str| {
+        made_with(go, WEB_GUEST, &app);
+        built(folder.path(), app.to_str().unwrap(), first)
+    };
+
+    let _one = leaves("go1.27.5", "// one");
+    put(&[], "");
+    let (told, live) = deploy(&["--live"]);
+    let turn = live.lines().find_map(|line| line.strip_prefix("turn="));
+    let turn = turn.unwrap_or_else(|| panic!("{live}"));
+    let whole = format!("turn={turn}\ngo=go1.27.5\nsdk=v0.3.1\ncommit=72e1");
+    assert!(told && live.trim() == whole, "{live}");
+
+    // What is there is not put there again, and what was built of an older one is
+    // not put over a newer one.
+    put(&["--after", turn], " of site already");
+    let _two = leaves("go1.27.6", "// two");
+    refused(&["--after", "0"], "the live version has changed");
+    put(&["--after", turn], " run version ");
+
+    // It says so whether or not it reaches the database of vulnerabilities.
+    let _old = leaves("go1.20.0", "// three");
+    refused(&[], "--older-go");
+    put(&["--older-go"], "");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 /// A checkout in `dir` of the branch `main` of a repository, and its commit.
 pub(super) fn checkout(dir: &Path) -> String {
     let git = |line: &str| {

@@ -31,6 +31,7 @@ mod slots;
 mod web;
 
 pub use admit::weigh;
+pub use components::built;
 pub use limits::Limits;
 
 use std::future::Future as _;
@@ -417,6 +418,10 @@ impl Interpret for Wasm {
             Ok(linked) if linked.web().is_some() => Face::Handler,
             Ok(_) | Err(_) => Face::Procedures,
         }
+    }
+
+    fn built(&self, body: &[u8]) -> Option<Vec<u8>> {
+        built(body).map(<[u8]>::to_vec)
     }
 }
 

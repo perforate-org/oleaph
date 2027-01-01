@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::args::archival::{Archival, Place};
 use crate::args::installation::{Inquiry, Installation};
 use crate::args::platform::{Askers, Platform, Work};
-use crate::args::project::deploying::{Deploying, Going, Way};
+use crate::args::project::deploying::{Deploying, Going, OlderGo, Way};
 use crate::args::project::job::{Doing, Job};
 use crate::args::project::keyed::Keyed;
 use crate::args::project::linking::Linking;
@@ -809,6 +809,28 @@ fn a_line_deploys_an_app_from_where_it_was_built() {
 }
 
 #[test]
+fn a_ci_job_builds_what_is_live_again() {
+    let common = format!(
+        "deploy site --publisher {} --to https://db.example",
+        "0123456789abcdef".repeat(2)
+    );
+    let job = |option: &str| {
+        let deployment = deploying(&format!("{common}{option}"));
+        let deployment = deployment.settle(Path::new("none.toml")).unwrap();
+        match deployment.way() {
+            Way::Job(job) => (job.doing(), job.again(), deployment.older()),
+            way @ Way::Joining(..) => panic!("{way:?}"),
+        }
+    };
+    let refused = OlderGo::Refused;
+    assert_eq!(job(""), (Doing::Putting, false, refused));
+    assert_eq!(job(" --live"), (Doing::Recalling, false, refused));
+    assert_eq!(job(" --after 3"), (Doing::Putting, true, refused));
+    let meant = (Doing::Putting, false, OlderGo::Meant);
+    assert_eq!(job(" --older-go"), meant);
+}
+
+#[test]
 fn a_ci_job_deploys_without_a_key() {
     let id = "0123456789abcdef".repeat(2);
     let job = |line: &str| {
@@ -864,6 +886,15 @@ fn a_ci_job_deploys_without_a_key() {
             UsageError::Without("--audience", "--publisher"),
         ),
         (
+            "--dir c --charter r --live".to_owned(),
+            UsageError::Without("--live", "--publisher"),
+        ),
+        (
+            "--dir c --charter r --after 3".to_owned(),
+            UsageError::Without("--after", "--publisher"),
+        ),
+        ("--after".to_owned(), UsageError::Missing("--after")),
+        (
             format!("{to} --publisher {id} --dir c"),
             UsageError::Both("--publisher", "--dir"),
         ),
@@ -880,6 +911,10 @@ fn a_ci_job_deploys_without_a_key() {
         (
             "--key ci --audience".to_owned(),
             UsageError::Both("--key", "--audience"),
+        ),
+        (
+            "--key ci --live".to_owned(),
+            UsageError::Both("--key", "--live"),
         ),
         (
             "--key ci --dir c --charter r".to_owned(),

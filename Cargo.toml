@@ -61,6 +61,7 @@ oleaph-seal = { path = "crates/disk/seal" }
 oleaph-changes = { path = "crates/procedures/changes" }
 oleaph-deploy = { path = "crates/procedures/deploy" }
 oleaph-link = { path = "crates/procedures/link" }
+oleaph-makings = { path = "crates/procedures/makings" }
 oleaph-keeper = { path = "crates/replication/keeper" }
 oleaph-release = { path = "crates/disk/release" }
 oleaph-vault = { path = "crates/disk/vault" }

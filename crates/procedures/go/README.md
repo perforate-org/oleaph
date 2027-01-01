@@ -29,7 +29,8 @@ func main() {
 
 ```sh
 go run .                               # at http://localhost:3000, with an empty database in memory
-go tool oleaph-go build . app.wasm     # the app that a space installs
+go tool oleaph-go build . dist/oleaph  # the app, for `oleaph deploy`
+go tool oleaph-go build . app.wasm     # the app alone, for `oleaph apps install`
 ```
 
 `go run` keeps WebSockets, runs tasks and jobs, and sends requests too. Other apps and daemons are not
@@ -257,5 +258,7 @@ To work on this package itself:
 - `build.sh` makes what `oleaph-go` carries, in `internal/build/kept`.
 - `bind.sh` writes `internal/db` anew after a change of `crates/procedures/wasm/wit/db.wit`
   or `wit/db-world.wit`.
+- `go run ./internal/toolchain/renew` has apps built with the version of Go that fixes the flaws of
+  the one named there, if there is one. CI does so each day, and opens a pull request.
 - `internal/toolchain/patches` has what is changed in Go, for the version that `internal/toolchain`
   names.

@@ -309,7 +309,15 @@ fn answers() -> impl Strategy<Value = Answer> {
         crate::apps::rollouts::tests::rollings(spaces(), names()).prop_map(Answer::Rolling),
         proptest::option::of(crate::apps::data::tests::migrations()).prop_map(Answer::Migration),
         (crate::apps::publishers::tests::enrolments(), any::<u64>())
-            .prop_map(|(of, turn)| Answer::Standing(Some(Standing::new(of, turn)))),
+            .prop_map(|(of, turn)| Standing::new(of, turn))
+            .prop_flat_map(|standing| {
+                let digest = any::<[u8; 8]>().prop_map(|body| Digest::component(&body));
+                prop_oneof![
+                    Just(standing.clone()),
+                    digest.prop_map(move |digest| standing.clone().towards(digest)),
+                ]
+            })
+            .prop_map(|standing| Answer::Standing(Some(standing))),
         spaces().prop_map(|space| Answer::Enrolled(Enrolled::Uncontrolled(space))),
         spaces().prop_map(|space| Answer::Enrolled(Enrolled::Unrecorded(space))),
         names().prop_map(|name| Answer::Enrolled(Enrolled::Unknown(name))),
