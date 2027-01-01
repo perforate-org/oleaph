@@ -138,3 +138,29 @@ fn a_trigger_is_declared_within_a_transaction() {
         assert_eq!(answer.unwrap().rows(), [[count(41)]]);
     });
 }
+
+#[test]
+fn rows_on_every_shard_are_looked_for_by_what_triggers_make_of_them() {
+    over(813, async |cluster| {
+        let asked = Asked(cluster);
+        for text in [
+            "CREATE TABLE tag (name TEXT PRIMARY KEY, n INT)",
+            "CREATE FUNCTION lowered() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN NEW.name := lower(NEW.name); RETURN NEW; END $$",
+            "CREATE TRIGGER lowered BEFORE INSERT ON tag \
+             FOR EACH ROW EXECUTE FUNCTION lowered()",
+            "INSERT INTO tag SELECT 'Tag' || n, 1 FROM generate_series(1, 20) AS s (n)",
+            "INSERT INTO tag SELECT 'TAG' || n, 2 FROM generate_series(11, 30) AS s (n) \
+             ON CONFLICT (name) DO UPDATE SET n = tag.n + excluded.n",
+            "INSERT INTO tag SELECT 'tAg' || n, 9 FROM generate_series(1, 31) AS s (n) \
+             ON CONFLICT DO NOTHING",
+        ] {
+            asked.does(text).await;
+        }
+        let all = "SELECT n, count(*), count(*) FILTER (WHERE name LIKE 'tag%') FROM tag \
+                   GROUP BY n ORDER BY n";
+        let wanted = [(1, 10), (2, 10), (3, 10), (9, 1)];
+        let wanted = wanted.map(|(n, many)| [int(n), count(many), count(many)]);
+        assert_eq!(asked.sql(all).await, wanted);
+    });
+}
