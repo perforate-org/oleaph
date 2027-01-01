@@ -292,3 +292,12 @@ async fn one_outlasts_another_that_is_done_yields_or_runs_out() {
 async fn outlasted(holds: Arc<Holds>, footing: Footing) {
     holds.outlast(footing, ANN, late()).await;
 }
+
+#[test]
+fn no_two_strangers_are_the_same() {
+    let holds = Arc::new(Holds::default());
+    let first = holds.stranger();
+    assert_ne!(first, holds.stranger());
+    let _flight = holds.fly_unheld();
+    assert_ne!(first, holds.stranger());
+}
