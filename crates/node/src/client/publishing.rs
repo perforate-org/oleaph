@@ -6,6 +6,7 @@
 //! that of the job's own token.
 
 use std::fmt::Display;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use oleaph_bft::{Commission, Pass};
@@ -142,7 +143,12 @@ pub(super) async fn running(
     space: SpaceId,
     app: &AppName,
 ) -> Result<Option<Running>, Error> {
-    match Direct::new(shards).face(space, &app.clone().into()).await {
+    let shown = app.clone().into();
+    // That it is `Send` is settled here, for any shards: the compiler gives up on
+    // that of whoever asks `Client`, which is made of too many others.
+    let asked: Pin<Box<dyn Future<Output = _> + Send>> =
+        Box::pin(Direct::new(shards).face(space, &shown));
+    match asked.await {
         Ok((digest, faced)) => {
             let makings = faced.built().and_then(Makings::read);
             Ok(Some(Running::new(digest, makings)))

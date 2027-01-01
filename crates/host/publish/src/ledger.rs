@@ -95,6 +95,7 @@ impl Running {
     }
 
     /// Which it is.
+    #[must_use]
     pub const fn digest(&self) -> Digest {
         self.digest
     }

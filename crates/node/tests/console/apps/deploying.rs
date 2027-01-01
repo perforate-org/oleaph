@@ -160,10 +160,10 @@ fn goes_back_to_no_older_go(folder: &Path, deploy: impl Fn() -> (bool, String)) 
         let _script = built(folder, app.to_str().unwrap(), &format!("// {go}"));
         deploy()
     };
-    let (done, said) = puts("go1.27.6");
-    assert!(done, "{said}");
-    let (done, why) = puts("go1.20.0");
-    assert!(!done && why.contains("--older-go"), "{why}");
+    let (newer, said) = puts("go1.27.6");
+    assert!(newer, "{said}");
+    let (older, why) = puts("go1.20.0");
+    assert!(!older && why.contains("--older-go"), "{why}");
 }
 
 #[test]
