@@ -6,3 +6,4 @@ go-gin.wasm
 gql-guest.wasm
 js-guest.wasm
 js-node.wasm
+go-space.wasm

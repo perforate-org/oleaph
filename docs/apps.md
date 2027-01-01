@@ -6,9 +6,6 @@ An app is a Wasm component, written in [JavaScript](../crates/procedures/js/READ
 database, next to the data. A call that writes runs on every replica alike, as part of applying the
 write. [What an app keeps](app-data.md) shows the types it keeps its data in.
 
-In Go, an app answers HTTP requests and keeps maps so far. What this page says of code is for
-JavaScript and Rust, and what it says of the console and `oleaph` for all three.
-
 ## Install an app
 
 In a `cft` space the operator installs apps from the console:
@@ -58,6 +55,19 @@ defineData<{ currency: string }>({
     db.put(settings, "currency", config.currency);
   },
 });
+```
+
+In Go:
+
+```go
+type Config struct {
+    Currency string `json:"currency"`
+}
+
+oleaph.Setup(func(c Config) error {
+    settings.Put("currency", c.Currency)
+    return nil
+})
 ```
 
 In Rust it is [`Procedures::setup`](../crates/procedures/guest/src/kept/setup.rs).
@@ -127,7 +137,19 @@ You install the new version like any other. The app keeps running, and Oleaph do
 | `once(() => …)` | runs once for the space, on the shard that holds the app's first key |
 | `settled(map)` | takes the place of a migration whose code you removed, once no old value is left |
 
-In Rust it is [`Procedures::migrations`](../crates/procedures/guest/src/kept/migrations.rs).
+In Go, `main` says them. If there is no way back, `down` is `nil`:
+
+```go
+oleaph.Migrate(oleaph.Migrations{
+    2: oleaph.Change(customers,
+        func(c Before) Customer { return Customer{Name: c.First + " " + c.Last} },
+        func(c Customer) Before { return Before{First: c.Name} }),
+    3: oleaph.Each(customers, func(id string, c Customer, at oleaph.Place) { byName.Put(c.Name, id) }),
+})
+```
+
+`oleaph.EachCell`, `oleaph.Once` and `oleaph.Settled` are the others. In Rust it is
+[`Procedures::migrations`](../crates/procedures/guest/src/kept/migrations.rs).
 
 `migrations <space> <app>` at the console, or `oleaph apps … migrations <app>` as a controller, tells
 how far the shards are. Here one of two is done:
@@ -153,7 +175,7 @@ s4 rewrites
   `settled` in its place.
 - **A map or a cell split with `of`** ([as a set is](app-data.md#set)) needs one migration for all its
   parts, as does one in plots. Name any of them: `change(views.of("any"), …)` is of every page's.
-  `place.of` tells `each` which part a value is of, for example `["lobby"]`.
+  `place.of` (`at.Of()` in Go) tells `each` which part a value is of, for example `["lobby"]`.
 - What `each` writes must be on the shard of the value, as keys of the same plot are.
 - Migrations change maps, sets and cells. What a journal, a queue or a volume holds stays as it was
   written, and so do the vertices and edges of a graph: have the new version read both forms.
@@ -706,6 +728,14 @@ limitRequests("POST /login", { each: "address", times: 10, per: 60_000 });
 limitRequests("POST /posts/:id/comments", { each: "caller", times: 5, per: 10_000 });
 ```
 
+In Go, with a pattern as `http.ServeMux` has it:
+
+```go
+oleaph.LimitRequests("/", oleaph.EachAddress, 600, time.Minute)
+oleaph.LimitRequests("POST /login", oleaph.EachAddress, 10, time.Minute)
+oleaph.LimitRequests("POST /posts/{id}/comments", oleaph.EachCaller, 5, 10*time.Second)
+```
+
 In Rust it is [`Procedures::limits`](../crates/procedures/guest/src/card.rs):
 
 ```rust
@@ -719,8 +749,8 @@ Each may ask `times` at once. After that, it may ask again once in every `per / 
 `retry-after`, and the app does not run for it.
 
 - **What is limited is a path of the app,** after a method if only that one counts. `:id` stands for
-  any one part of a path, and `*` at the end for all that follows. `GET` counts `HEAD` too. The path
-  of a procedure is its name: `POST /buy`.
+  any one part of a path, and `*` at the end for all that follows (`{id}` and `/` in Go). `GET`
+  counts `HEAD` too. The path of a procedure is its name: `POST /buy`.
 - **A path that is written another way counts too,** such as `/Login/` or `/%6Cogin`, as some apps
   take these for `/login`.
 - **`address`** is an IPv4 address, or an IPv6 network (`/64`). Behind a proxy, tell the node
@@ -748,6 +778,10 @@ all. Give each a part of it:
 
 ```ts
 limitRequests("/*", { each: "address", fuel: 20e9, per: 24 * 3_600_000 });
+```
+
+```go
+oleaph.LimitFuel("/", oleaph.EachAddress, 20e9, 24*time.Hour)
 ```
 
 ```rust
@@ -833,8 +867,9 @@ A node keeps the pages whose app says how long they last or what data they were 
 incremental static regeneration (ISR) does. Before every answer the
 node checks that the data and the app are still the same, so a change shows on the next view.
 
-An app says so with headers of its answer. In JavaScript, `cached` of the
-[package](../crates/procedures/js/README.md) makes them:
+An app says so with headers of its answer. `cached` of the package for
+[JavaScript](../crates/procedures/js/README.md#pages-kept-until-they-change) makes them, and `Cache`
+of that for [Go](../crates/procedures/go/README.md#pages-that-nodes-keep):
 
 | Header | The page is kept |
 | --- | --- |
@@ -1047,7 +1082,16 @@ about half the CPU time.
 
 A procedure that writes can ask for an HTTP request to be sent. The request is stored together with
 what the call writes, sent afterwards, and its response is handed to a procedure that the request
-names. All replicas see the same response.
+names. All replicas see the same response. In Go:
+
+```go
+var paid = oleaph.NewReply("paid", func(id string, res *http.Response, err error) {
+    orders.Put(id, state(res, err))
+})
+
+req, _ := http.NewRequest("POST", "https://pay.example/charges", body)
+paid.Send(req, id)
+```
 
 - Requests go only to the places that `outcalls` lists. A name that resolves to a private address
   is refused; to call one, list the address itself.
@@ -1070,7 +1114,7 @@ db.callDaemon("mailer", { method: "post", path: "/welcome", body, handler: "sent
 
 The request is stored together with what the call writes, so it is lost only if the call is. The
 program gets it as an HTTP request, and its response is handed to the procedure `sent`. In Rust it is
-`Update::call_daemon`.
+`Update::call_daemon`, and in Go `AskDaemon`.
 
 - The program handles each request once, and the handler runs once, whatever machine dies meanwhile.
 - Leave `handler` out when the app does not need the response.

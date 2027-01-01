@@ -3,8 +3,10 @@
 package build
 
 import (
+	"bytes"
 	"context"
 	"embed"
+	"encoding/binary"
 	"fmt"
 	"io/fs"
 	"os"
@@ -17,8 +19,8 @@ import (
 	"github.com/perforate-org/oleaph-go/internal/toolchain"
 )
 
-// kept is what build.sh, beside go.mod, puts there: the piece of the build that is written in Rust, and
-// the WIT of apps.
+// kept is what build.sh, beside go.mod, puts there: the piece of the build that is written in Rust, the
+// engine that answers GQL and SQL, and the WIT of apps.
 //
 //go:embed kept
 var kept embed.FS
@@ -74,7 +76,33 @@ func App(ctx context.Context, pkg, to string) error {
 	if err != nil {
 		return err
 	}
+	core, err := os.ReadFile(filepath.Join(dir, coreFile))
+	if err != nil {
+		return err
+	}
+	if bytes.Contains(core, []byte(asksGraph)) {
+		engine, err := kept.ReadFile("kept/engine.wasm")
+		if err != nil {
+			return err
+		}
+		app = withSection(app, engineSection, engine)
+	}
 	return os.WriteFile(to, app, 0o644)
+}
+
+// asksGraph is what the program of an app holds that asks the graph: graph.go, beside go.mod, has it.
+const asksGraph = "oleaph: this app asks the graph"
+
+// engineSection is the custom section of an app that holds what answers GQL and SQL: `oleaph-wasm` reads
+// it (`components::carried`).
+const engineSection = "oleaph:gql"
+
+// withSection is the component app with a custom section at its end.
+func withSection(app []byte, name string, held []byte) []byte {
+	named := append(binary.AppendUvarint(nil, uint64(len(name))), name...)
+	const custom = 0
+	app = binary.AppendUvarint(append(app, custom), uint64(len(named)+len(held)))
+	return append(append(app, named...), held...)
 }
 
 // piece is the Rust piece of the build, which reads and writes the files in one directory.

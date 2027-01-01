@@ -116,7 +116,7 @@ func (m Map[K, V]) entries(s span, order host.Order) iter.Seq2[K, V] {
 		for s, size := s, uint32(firstPage); ; size = min(2*size, mostPage) {
 			page := host.DB.Entries(s.start, s.end, size, order)
 			for _, e := range page {
-				if !yield(m.keyOf(e.Key), m.held.read(e.Key, e.Value)) {
+				if !yield(m.keyOf(e.Key), m.held.taken(e.Key, e.Value)) {
 					return
 				}
 			}
