@@ -35,6 +35,8 @@ impl<'a> Word<'a> {
             | Order::Carry(_)
             | Order::Seen(..)
             | Order::Deliver(_)
+            | Order::Ask
+            | Order::Deal(..)
             | Order::Tick => None,
         }
     }

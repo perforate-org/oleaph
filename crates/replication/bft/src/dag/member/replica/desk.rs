@@ -22,6 +22,7 @@ use super::foresight::Foresight;
 use super::intake::{Charge, Handed, Listener, Waiter};
 use crate::dag::{Given, Lane, Laned};
 use crate::order::{Addressee, Asked, Gist, Ingress, Order, SignedBatch, SignedIngress};
+use crate::view::Time;
 
 /// An ingress to sign, with whoever waits for it to run.
 #[derive(Debug)]
@@ -56,10 +57,14 @@ impl Desk {
         }
     }
 
-    /// Takes all that wait and signs them by `key`, whose principal is
+    /// Takes all that wait at `now` and signs them by `key`, whose principal is
     /// their sender, as few times as it can: what to give the member that
     /// `foresight` is of.
-    pub(super) fn sign(&self, key: &SigningKey, foresight: &Foresight) -> Vec<Handed> {
+    pub(super) fn sign(
+        &self,
+        (key, now): (&SigningKey, Time),
+        foresight: &Foresight,
+    ) -> Vec<Handed> {
         let mut drafts = take(&mut *self.drafts.lock());
         let whom = foresight.addressee();
         let mut handed = Vec::new();
@@ -69,7 +74,7 @@ impl Desk {
             let count = SignedBatch::share(lengths);
             let others = drafts.drain(..count.saturating_sub(1));
             let signed = signed(key, &whom, first, others);
-            handed.extend(signed.and_then(|(gist, waiter)| hand(gist, waiter, foresight)));
+            handed.extend(signed.and_then(|(gist, waiter)| hand((gist, waiter), foresight, now)));
         }
         handed
     }
@@ -100,9 +105,9 @@ fn signed(
 /// The order of `gist`, for the member that `foresight` is of, with whoever
 /// waits for it. None the desk signs is too long to travel: `None` were one
 /// so.
-fn hand(gist: Gist, waiter: Waiter, foresight: &Foresight) -> Option<Handed> {
+fn hand((gist, waiter): (Gist, Waiter), foresight: &Foresight, now: Time) -> Option<Handed> {
     let (bytes, until) = (gist.encode(), gist.expiry());
-    let docket = foresight.abridge(gist, bytes);
+    let docket = foresight.abridge(gist, bytes, now);
     let given = Laned::new(Lane::Node, Given::of(docket.clone()).ok()?).until(until);
     Some(Handed::new(docket.as_bytes().to_vec(), given, waiter))
 }

@@ -10,6 +10,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
+use oleaph_beacon::{Draws, Value};
 use oleaph_changes::Author;
 use oleaph_crypto::{Chain, Principal, Trust};
 use oleaph_feed::Done;
@@ -29,7 +30,7 @@ use oleaph_storage::{
 
 use self::brought::Shares as _;
 pub(crate) use self::course::Course;
-use self::group::{Becomes, Group, Tries};
+use self::group::{Becomes, Flushes as _, Foretries as _, Group, Tries};
 pub(crate) use self::haul::{Haul, Load, Owns, Paged, Placed, Spool, Spooled, in_memory};
 pub use self::parted::Parted;
 use self::parted::issued;
@@ -51,7 +52,7 @@ use super::rules::apps::{
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
 use super::rules::shared::timetable;
-use super::rules::shared::{Grown, Quota, Tenant};
+use super::rules::shared::{Quota, Tenant};
 use super::rules::spaces::Spaces;
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
@@ -60,7 +61,10 @@ use super::terms::{Taking, Terms};
 use crate::checkpoint::{Framed, Height, Interval, Milestone};
 use crate::committee::{Committee, Vouchers};
 use crate::order::callers::Callers;
-use crate::order::{Asked, Docket, Forgery, Gist, Illegible, Ingress, IngressId, Order, Passing};
+use crate::order::chances::Chances;
+use crate::order::{
+    Asked, Docket, Drew, Forgery, Gist, Illegible, Ingress, IngressId, Order, Passing,
+};
 use crate::rejection::{Fault, Rejection, Undone};
 use crate::view::{Epoch, Time};
 
@@ -107,6 +111,8 @@ pub struct Ledger {
     apps: Apps,
     /// The chains of keys its writers sent lately.
     callers: Callers,
+    /// The random values that its calls draw of.
+    chances: Chances,
     /// The tree over the keys and receipts, which names the state after
     /// every block.
     tree: StateTree,
@@ -190,6 +196,7 @@ impl Ledger {
             imports: Imports::default(),
             apps: Apps::default(),
             callers: Callers::default(),
+            chances: Chances::default(),
             height: Height::ZERO,
             writers: Writers::Anyone,
             trust: Trust::keys_only(),
@@ -381,7 +388,7 @@ impl Ledger {
     /// When the kept state does not decode, or a key cannot be read.
     pub(crate) fn resume(self, stored: Stored) -> io::Result<Self> {
         let cuts = stored.cuts();
-        let ((state, receipts, imports, apps, terms, _annals, callers), graph, [kept, held]) =
+        let ((state, receipts, imports, apps, terms, _annals, callers, draws), graph, [kept, held]) =
             stored.decode().map_err(undecodable)?;
         let beside = (&receipts, &imports);
         let tree = StateTree::planted((&state, graph, cuts), beside, apps.all_came_to())
@@ -393,6 +400,7 @@ impl Ledger {
             imports,
             apps,
             callers,
+            chances: draws.into(),
             terms,
             height: held.height(),
             course: self.course.taken(),
@@ -449,23 +457,32 @@ impl Ledger {
         vouchers: &Vouchers,
     ) -> Result<Vec<Settled>, Fault> {
         let dockets: Vec<Docket> = commands.into_iter().map(Docket::from).collect();
-        self.run(time, &dockets, vouchers)
+        self.run(time, &dockets, vouchers, None)
     }
 
     /// As [`Ledger::pass`], of the commands `dockets` hold: what was read of
     /// each before, it need not read again.
     ///
+    /// The height has the random value `value`, if it takes the place of one
+    /// ([`Chances::pass`]).
+    ///
     /// # Errors
     ///
-    /// As [`Ledger::advance`].
+    /// As [`Ledger::advance`], and when the height takes the place of a value
+    /// that is not given.
     pub(crate) fn run<'a>(
         &mut self,
         time: Time,
         dockets: impl IntoIterator<Item = &'a Docket>,
         vouchers: &Vouchers,
+        value: Option<Value>,
     ) -> Result<Vec<Settled>, Fault> {
         let began = self.state.kv().version();
         self.height = self.height.next().unwrap_or(self.height);
+        let dockets: Vec<&Docket> = dockets.into_iter().collect();
+        let read = (self.height, dockets.iter().copied());
+        let opened = self.chances.pass(read, vouchers, value);
+        opened.ok_or(Fault::Unopened)?;
         self.kept = self.keeping.take().unwrap_or(self.kept);
         let touched = &mut self.touched;
         self.receipts.advance(time, |page| touched.page(page));
@@ -494,7 +511,6 @@ impl Ledger {
         if self.commands.quota().is_some() {
             timetable::fire(self, moment(self.receipts.now()))?;
         }
-        let dockets: Vec<&Docket> = dockets.into_iter().collect();
         self.tries = self.try_calls(&dockets, time);
         let becoming = dockets
             .into_iter()
@@ -679,6 +695,23 @@ impl Ledger {
         self.apps.take_logged()
     }
 
+    /// See [`Chances::take_undrawn`].
+    pub(crate) fn take_undrawn(&mut self) -> BTreeSet<Drew> {
+        self.chances.take_undrawn()
+    }
+
+    /// The same, whose committee dealt.
+    #[cfg(test)]
+    pub(crate) fn dealt(mut self, vouchers: &Vouchers) -> Self {
+        self.chances = Chances::dealt(vouchers);
+        self
+    }
+
+    /// See [`Chances::draws`].
+    pub(crate) const fn draws(&self) -> &Draws {
+        self.chances.draws()
+    }
+
     /// The fuel the calls of the height it applied last burned.
     pub(crate) const fn burned(&self) -> u64 {
         self.apps.burned()
@@ -766,6 +799,7 @@ impl Ledger {
             &self.terms,
             annals,
             &self.callers,
+            self.chances.draws(),
         );
         let mut pieces = leading(own, start, self.kept)?;
         pieces.push(Piece::fresh(self.state.head()?));
@@ -902,7 +936,7 @@ impl Ledger {
         let (keys, mut tree) = haul.given(keys, (&self.tree, self), is_due)?;
         let own = self.state.graph();
         let (graph, roots) = haul.graph(|list| self.tree.renewal(own, list))?;
-        let ((shard, receipts, imports, apps, terms, _annals, callers), kept) =
+        let ((shard, receipts, imports, apps, terms, _annals, callers, draws), kept) =
             decode(haul.framed(), keys, graph).map_err(undecodable)?;
         let held = (&receipts, &imports);
         // The tree has the keys by now.
@@ -925,13 +959,14 @@ impl Ledger {
         self.imports = imports;
         self.apps = apps;
         self.callers = callers;
+        self.chances = draws.into();
         self.terms = terms;
         self.height = height;
         self.course = self.course.taken();
         let chunks = Framed::read(haul.framed()).map_err(undecodable)?.chunks();
         let pieces: Vec<_> = chunks.map(|chunk| Piece::fresh(chunk.to_vec())).collect();
-        let drawn = self.draw();
-        Snapshot::of(height, pieces, drawn, self.keeps()?)
+        let whole = self.draw();
+        Snapshot::of(height, pieces, whole, self.keeps()?)
     }
 
     /// The state it kept at its height, if a checkpoint fell there.
@@ -945,7 +980,8 @@ impl Ledger {
     }
 
     /// Applies the next height as [`Ledger::pass`] does, when the shard
-    /// applied it before: `kept` is the state the shard kept there, if a
+    /// applied it before, with the random value `value`, if it had one:
+    /// `kept` is the state the shard kept there, if a
     /// checkpoint fell there. The ledger cuts none itself, as it does not
     /// know where the committee's consensus starts again, which the state
     /// says. What the shard's apps publish there was published before.
@@ -955,13 +991,14 @@ impl Ledger {
     /// As [`Ledger::advance`].
     pub(crate) fn repass<'a>(
         &mut self,
-        time: Time,
+        (time, value): (Time, Option<Value>),
         commands: impl IntoIterator<Item = &'a [u8]>,
         kept: Option<Milestone>,
         vouchers: &Vouchers,
     ) -> Result<(), Fault> {
         self.upkeep.count();
-        let _settled = self.pass(time, commands, vouchers)?;
+        let dockets: Vec<Docket> = commands.into_iter().map(Docket::from).collect();
+        let _settled = self.run(time, &dockets, vouchers, value)?;
         let _posted = self.take_posted();
         let _logged = self.take_logged();
         self.keeping = kept;
@@ -1055,6 +1092,7 @@ impl Ledger {
             &self.terms,
             &annals,
             &self.callers,
+            self.chances.draws(),
         );
         let framed = super::states::encode(parts, start, self.kept).unwrap();
         Haul::of(&self.state, framed)
@@ -1262,7 +1300,8 @@ impl Ledger {
                     }
                 }
             }
-            Order::Tick => Settled::Ticked,
+            // What they say of random values, the height's start read.
+            Order::Tick | Order::Ask | Order::Deal(..) => Settled::Ticked,
             Order::Amend(bytes) => {
                 self.write_gathered()?;
                 brought::amended(&mut self.terms, bytes, vouchers)
@@ -1363,6 +1402,18 @@ impl Ledger {
             Admission::Untimely => Err(Box::new(Settled::Untimely)),
             Admission::Seen(receipt) => Err(Box::new(Settled::Repeated(receipt))),
         }
+    }
+
+    /// Whether `call`, which `ingress` carries, which asks `asked`, is likely
+    /// to run in its turn: it did not before, and its sender may ask it.
+    fn is_open_to(&self, (ingress, asked): (&Ingress, &Asked), call: &Call) -> bool {
+        let sender = ingress.sender();
+        let now = moment(self.receipts.now());
+        let credence = self.credence(asked).owing(self.shard(), &self.apps);
+        let vouched = |asks: &Call| credence.takes(self.state.kv(), asks, (sender, now));
+        self.writers.admit(sender) != Admit::Forbidden
+            && self.fresh(ingress).is_ok()
+            && may(call, sender, vouched).is_ok()
     }
 
     /// What becomes of the command `ingress` carries, which asks `asked`, with
@@ -1744,69 +1795,6 @@ impl Ledger {
         Some(next)
     }
 
-    /// Applies the commands that gathered, in several threads, as
-    /// [`Ledger::write`] does one, and keeps their receipts: before anything
-    /// that goes by what they did.
-    ///
-    /// # Errors
-    ///
-    /// As [`Ledger::advance`].
-    fn write_gathered(&mut self) -> Result<(), Fault> {
-        let commands = self.group.take();
-        let now = moment(self.receipts.now());
-        let mut notes = (mem::take(&mut self.touched), Grown::default());
-        let on = (&mut self.state, self.hands, &mut self.done);
-        let applied = telling::apply_apart(on, (now, commands), &mut notes);
-        let grown;
-        (self.touched, grown) = notes;
-        self.spaces.grew(grown);
-        let applied = applied?;
-        for ((id, expiry), receipt) in self.group.keep(applied) {
-            self.keep(id, expiry, &receipt);
-        }
-        Ok(())
-    }
-
-    /// Runs the calls that `dockets`, those of a height in a block made at
-    /// `time`, ask of apps, before their turn: nothing changes.
-    fn try_calls(&self, dockets: &[&Docket], time: Time) -> Tries {
-        if self.hands == NonZeroUsize::MIN || self.commands != Commands::KeyValue {
-            return Tries::default();
-        }
-        let gists = dockets.iter().filter_map(|docket| {
-            let gist = docket.read(&self.callers).ok()?;
-            matches!(**gist, Order::Command(_) | Order::Batch(_)).then_some(gist)
-        });
-        let gists: Vec<_> = gists.collect();
-        let spoken = gists.iter().filter_map(|gist| {
-            let spoken = gist.spoken((self.state.shard(), &self.callers), time, &self.trust);
-            spoken.ok()
-        });
-        let asks: Vec<_> = spoken
-            .flatten()
-            .filter_map(|(ingress, asked)| Some((ingress, asked, asked.call()?)))
-            .collect();
-        let calls = asks.iter().map(|(ingress, _, call)| (ingress.id(), *call));
-        let trials = self.state.kv().trials(moment(self.receipts.now()));
-        Tries::of(&calls.collect::<Vec<_>>(), self.hands, |place| {
-            let (ingress, asked, call) = asks.get(place)?;
-            let open = self.is_open_to((ingress, asked), call);
-            open.then(|| self.state.try_call(&trials, call))?
-        })
-    }
-
-    /// Whether `call`, which `ingress` carries, which asks `asked`, is likely
-    /// to run in its turn: it did not before, and its sender may ask it.
-    fn is_open_to(&self, (ingress, asked): (&Ingress, &Asked), call: &Call) -> bool {
-        let sender = ingress.sender();
-        let now = moment(self.receipts.now());
-        let credence = self.credence(asked).owing(self.shard(), &self.apps);
-        let vouched = |asks: &Call| credence.takes(self.state.kv(), asks, (sender, now));
-        self.writers.admit(sender) != Admit::Forbidden
-            && self.fresh(ingress).is_ok()
-            && may(call, sender, vouched).is_ok()
-    }
-
     /// Applies `command` at the version after the last command's, with the
     /// tree kept to match, but owes what it is to forget to the height's
     /// end; `None` when the shard used every version there is.
@@ -1830,6 +1818,7 @@ impl Ledger {
         };
         let now = moment(self.receipts.now());
         let area = command.place().cloned();
+        let drew = Drew::of(&command);
         if matches!(command, Command::Install(_)) {
             self.touched.install(next);
         }
@@ -1846,13 +1835,15 @@ impl Ledger {
             height,
             done,
             state,
+            chances,
             ..
         } = self;
         let mut hearers = Hearers::new((*height, area.as_ref()), (apps, spaces, touched));
-        let (stamp, command) = ((next, now), (command, tried));
+        let (stamp, command) = ((next, now), (command, tried, chances.chance()));
         let hear = |change: Noted<'_>| hearers.hear(change);
         let applied = telling::apply_tried((state, done), stamp, command, hear)?;
         hearers.end(&applied);
+        chances.learn(drew, &applied);
         Ok(Some(applied))
     }
 

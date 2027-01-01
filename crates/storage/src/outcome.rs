@@ -121,6 +121,8 @@ const PARTING: u8 = 42;
 const OVERPOSTED: u8 = 41;
 /// The tag of [`Abort::Paused`].
 const PAUSED: u8 = 43;
+/// The tag of [`Abort::Undrawn`].
+const UNDRAWN: u8 = 44;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -578,6 +580,11 @@ pub enum Abort {
     /// Making it again soon may succeed.
     #[error("the app is not set up yet: try again soon")]
     Starting,
+    /// The call drew a random value that nobody may know ahead, and there was
+    /// none for it: its shard had yet to learn that it draws one, or to make
+    /// more. It wrote nothing. Making it again soon may succeed.
+    #[error("there was no random value for the call yet: try again soon")]
+    Undrawn,
     /// The operator or a controller of the space paused what the call asks of
     /// the app until this moment, unless they lift it before: nothing ran.
     #[error("the app is paused for this: try again later")]
@@ -676,6 +683,17 @@ impl Failure {
 }
 
 impl Abort {
+    /// Whether what the shard itself has an app do may come to something at a
+    /// later height, though nothing of the app's changed: a prepared transaction
+    /// was in the way, or the height had no random value to draw from.
+    #[must_use]
+    pub const fn is_passing(&self) -> bool {
+        matches!(
+            self,
+            Self::Held { .. } | Self::Locked { .. } | Self::Undrawn
+        )
+    }
+
     /// The same, as [`Outcome::known_in`] names it.
     #[must_use]
     pub fn known_in(mut self, area: &Prefix) -> Option<Self> {
@@ -722,6 +740,7 @@ impl Abort {
             | Self::Skewed(_)
             | Self::Crowded
             | Self::Starting
+            | Self::Undrawn
             | Self::Paused(_)
             | Self::Unstarted(_)
             | Self::Overcalled
@@ -774,6 +793,7 @@ impl Abort {
             Self::Skewed(id) => put_txn(out, SKEWED, *id),
             Self::Crowded => out.push(CROWDED),
             Self::Starting => out.push(STARTING),
+            Self::Undrawn => out.push(UNDRAWN),
             Self::Paused(until) => {
                 out.push(PAUSED);
                 until.encode(out);
@@ -864,6 +884,7 @@ impl Abort {
             SKEWED => Self::Skewed(TxnId::decode(reader)?),
             CROWDED => Self::Crowded,
             STARTING => Self::Starting,
+            UNDRAWN => Self::Undrawn,
             PAUSED => Self::Paused(Deadline::decode(reader)?),
             UNSTARTED => Self::Unstarted(reader.bytes()?.to_vec()),
             OUTDATED => Self::Outdated(Format::new(reader.read()?)),
@@ -1335,6 +1356,7 @@ mod tests {
             Just(Abort::Exhausted),
             Just(Abort::Crowded),
             Just(Abort::Starting),
+            Just(Abort::Undrawn),
             any::<u64>().prop_map(|until| Abort::Paused(Deadline::from_nanos(until))),
             proptest::collection::vec(any::<u8>(), 0..9).prop_map(Abort::Unstarted),
             any::<u32>().prop_map(|number| Abort::Outdated(Format::new(number))),

@@ -61,6 +61,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
+use oleaph_beacon::Talk;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::{Digest, Path};
@@ -99,6 +100,7 @@ const LEAN_TAG: u8 = 17;
 const ASKS_TAG: u8 = 18;
 const STAYS_TAG: u8 = 19;
 const POST_TAG: u8 = 20;
+const TALK_TAG: u8 = 21;
 
 /// What follows the height in a [`Message::Part`] that asks for the
 /// manifest, for a chunk, and for some of the keys.
@@ -164,6 +166,9 @@ pub enum Message {
     /// encodes, that the sender signed and that no height it applied holds
     /// yet: the receiver offers it in its own blocks as well.
     Post(Vec<u8>),
+    /// What the sender has to say of the secrets that random values of heights
+    /// are made of.
+    Talk(Talk),
     /// How an epoch ended, on the word of the members of its committee
     /// that the sender knows closed it. Those that closed it bring each
     /// other's together with it; with a quorum's it shows a member that
@@ -218,6 +223,7 @@ impl Message {
             | Self::Asks(..)
             | Self::Stays(_)
             | Self::Post(_)
+            | Self::Talk(_)
             | Self::Succeeded(_)
             | Self::Awaits) => Err(other),
         }
@@ -249,7 +255,8 @@ impl Message {
     /// kept, then the count of authors and each with its round, for a
     /// section the count of its bytes and the bytes, for a block without its
     /// commands the block ([`Lean::encode`]), for a
-    /// parcel or an order the count of its bytes and the bytes, and for a parcel's name
+    /// parcel or an order the count of its bytes and the bytes, for a talk what
+    /// [`Talk::encode`] writes, and for a parcel's name
     /// its length, `u32`, and its hash; for a state the certificate and the outline, for a
     /// part of one its height and whether the manifest, which chunk or
     /// the way to which subtree, and for a manifest or a chunk the height,
@@ -325,6 +332,7 @@ impl Message {
             }
             Self::Stays(stay) => stay.encode(out),
             Self::Post(order) => put_bytes(out, order),
+            Self::Talk(talk) => talk.encode(out),
             Self::Succeeded(succession) => succession.encode(out),
             Self::Awaits => Ok(()),
         }
@@ -348,6 +356,7 @@ impl Message {
             Self::Asks(..) => ASKS_TAG,
             Self::Stays(_) => STAYS_TAG,
             Self::Post(_) => POST_TAG,
+            Self::Talk(_) => TALK_TAG,
             Self::Succeeded(_) => SUCCEEDED_TAG,
             Self::Awaits => AWAITS_TAG,
             Self::Portions(..) => PORTIONS_TAG,
@@ -432,6 +441,7 @@ impl Message {
                 }
                 Self::Post(order.to_vec())
             }
+            TALK_TAG => Self::Talk(Talk::decode(&mut reader)?),
             SUCCEEDED_TAG => Self::Succeeded(Box::new(Succession::decode(&mut reader)?)),
             AWAITS_TAG => Self::Awaits,
             _ => return Err(DecodeError::Invalid),
@@ -602,6 +612,7 @@ pub fn answer(core: &Core, asked: &Message) -> Option<Reply> {
         | Message::Asks(..)
         | Message::Stays(_)
         | Message::Post(_)
+        | Message::Talk(_)
         | Message::Succeeded(_)
         | Message::Awaits => None,
         Message::Want(names) => {

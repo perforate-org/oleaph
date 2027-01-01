@@ -29,7 +29,7 @@ use super::body::{Access, Digest, Release};
 use super::install::{Config, DaemonName, Edition, Editions, Pauses, Shown};
 use super::outcall::cause::{Cause, Once};
 use super::outcall::daemon::DaemonCall;
-use super::outcall::inbound::Incoming;
+use super::outcall::inbound::{self, Incoming};
 use super::outcall::message::Delivery;
 use super::outcall::signed::SignedRequest;
 use super::outcall::{Header, Method, Outcalled, Response, Sent};
@@ -982,12 +982,32 @@ impl Call {
             && Response::try_from(bytes.as_slice()).is_ok_and(|response| response.is_answer())
     }
 
+    /// The method of the request it hands an app's HTTP handler, if it calls
+    /// one, and the path and query that it asks for.
+    pub(crate) fn head(&self) -> Option<(Method, &str)> {
+        inbound::head(self.args.first().filter(|_| self.is_web())?)
+    }
+
+    /// What tells the code that it runs from the rest of its app's, in parts:
+    /// the name of a procedure, or the method of a request and each part of its
+    /// path. It has none otherwise.
+    #[must_use]
+    pub fn route(&self) -> Vec<Box<[u8]>> {
+        if let Some((method, target)) = self.head() {
+            let method = method.as_str().as_bytes().into();
+            let parts = path_of(target)
+                .split('/')
+                .map(|part| part.as_bytes().into());
+            return std::iter::once(method).chain(parts).collect();
+        }
+        self.procedure_name().map(Box::from).into_iter().collect()
+    }
+
     /// What made the call, and what it was asked: the path of a request,
     /// without the query, where people put what is not to be kept.
     pub(crate) fn asked(&self) -> (Trigger, String) {
-        if let Some(incoming) = self.incoming() {
-            let path = incoming.target().split('?').next().unwrap_or_default();
-            return (Trigger::Http, path.to_owned());
+        if let Some((_, target)) = self.head() {
+            return (Trigger::Http, path_of(target).to_owned());
         }
         if let Some(duty) = self.duty() {
             let trigger = match duty {
@@ -1021,8 +1041,8 @@ impl Call {
         if self.is_by_shard() || self.duty().is_some() {
             return None;
         }
-        if let Some(incoming) = self.incoming() {
-            return pauses.until((incoming.method().as_str(), incoming.target()), now);
+        if let Some((method, target)) = self.head() {
+            return pauses.until((method.as_str(), target), now);
         }
         let method = match self.access {
             Access::Read => Method::Get,
@@ -1418,6 +1438,11 @@ fn tells(caller: &Caller, headers: &[Header], body: &[u8]) -> bool {
             .filter(|(name, _)| name.eq_ignore_ascii_case(CONNECTION_ID))
             .filter_map(|(_, name)| owner(name))
             .all(|owner| *caller == Caller::Principal(owner))
+}
+
+/// The path in `target`, without its query.
+fn path_of(target: &str) -> &str {
+    target.split('?').next().unwrap_or_default()
 }
 
 #[cfg(test)]

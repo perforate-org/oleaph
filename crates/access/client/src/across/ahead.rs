@@ -6,7 +6,7 @@ use futures_util::future::join;
 use oleaph_meta::Assurance;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Access, Ahead, Claim, Command, Deadline, Kept, Metered, Primary, Release, Scout,
+    Abort, Access, Ahead, Chance, Claim, Command, Deadline, Kept, Metered, Primary, Release, Scout,
     Settling, Spans, Version,
 };
 
@@ -36,7 +36,9 @@ pub(crate) async fn run<S: Shards>(
         // Each shard finds whether the app may do what it did in the graph.
         let kept = kept()?
             .aside(call.whose(space.get()))
-            .reaching(Some(Access::Write));
+            .reaching(Some(Access::Write))
+            // It runs nowhere else.
+            .drawing_from(Chance::fresh_for(call).map_err(|error| drawless(&error))?);
         let ran = txn
             .run_on(Scout::new(settling), (space, call), &kept)
             .await?;
@@ -232,6 +234,11 @@ fn awaiting(call: &oleaph_storage::Call, touched: &[Touched]) -> Option<ShardId>
     let mut touched = touched.iter();
     let (id, _) = touched.find(|(_, part)| part.shard.keys().contains(&home))?;
     Some(*id)
+}
+
+/// Why a call that may draw random values was not run.
+fn drawless(error: &std::io::Error) -> Error {
+    Error::Failed(format!("the system has no random bytes: {error}"))
 }
 
 /// Why a call that makes more reads than one may was not run.

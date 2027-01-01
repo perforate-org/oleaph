@@ -1189,7 +1189,7 @@ fn a_call_that_only_reads_burns_more_where_only_its_caller_waits() {
             state,
             oleaph_storage::Searched::NONE,
             &call,
-            Deadline::ZERO,
+            (Deadline::ZERO, oleaph_storage::Chance::Call),
         )
     });
     let outcome = on_the_state.now_or_never().unwrap().unwrap();
@@ -1243,7 +1243,7 @@ fn a_call_that_only_reads_is_answered_beside_a_prepared_transaction() {
                 state,
                 oleaph_storage::Searched::NONE,
                 &call,
-                Deadline::ZERO,
+                (Deadline::ZERO, oleaph_storage::Chance::Call),
             )
         });
         let outcome = on_the_state.now_or_never().unwrap().unwrap();
@@ -1260,6 +1260,16 @@ fn a_query_burns_what_a_call_that_only_reads_may() {
     let given = queried(&replica, at, NOW, ("given", &[]));
     let given = replied(given);
     assert!(given.starts_with("5000000000 ByCaller"), "{given}");
+}
+
+#[test]
+fn a_call_that_its_leader_alone_answers_draws_what_nobody_knows() {
+    let replica = with_app(Fake::whole(Route::Here), b"shop");
+    let before = applied(&replica);
+    let call = crate::fixture::call("draw", &[]);
+    let drawn = ask(&replica, Call::Propose(Command::Call(call)));
+    assert_eq!(replied(drawn), "Drawn");
+    assert_eq!(applied(&replica), before, "nothing went through the log");
 }
 
 /// `replica`, with the app installed, whose body is `body`.

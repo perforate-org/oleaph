@@ -2,6 +2,7 @@
 // for every app to carry. It runs before any module of the app.
 
 import { print } from "oleaph:db/log@0.1.0";
+import { getInsecureRandomU64 } from "wasi:random/insecure@0.2.6";
 
 import { worded } from "./worded.mjs";
 
@@ -49,6 +50,10 @@ for (const [name, level] of Object.entries(levels)) {
     else Reflect.apply(write, console, [text]);
   };
 }
+
+// The engine's own draws what `crypto` does, which a call may have to wait
+// for. `Math.random()` promises no secret, so it need not.
+Math.random = () => Number(getInsecureRandomU64() >> 11n) / 2 ** 53;
 
 // What asks the host while the app is built, where there is none to ask: it
 // would stop the build with a trap that names nothing. `performance.now()`

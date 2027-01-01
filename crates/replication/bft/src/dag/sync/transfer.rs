@@ -393,6 +393,7 @@ impl Transfer {
             | Message::Asks(..)
             | Message::Stays(_)
             | Message::Post(_)
+            | Message::Talk(_)
             | Message::Succeeded(_)
             | Message::Awaits => {}
         }

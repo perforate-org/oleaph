@@ -9,6 +9,7 @@ use crate::command::app::AppName;
 use crate::command::body::Digest;
 use crate::command::call::Call;
 use crate::command::install::{Fuel, Install};
+use crate::command::kept::running::chance::Chance;
 use crate::command::script::graphing::Graphless;
 use crate::command::txn::WriteBatch;
 use crate::outcome::{Abort, Interpreted, Outcome};
@@ -42,7 +43,8 @@ fn keeping(bodies: &[&str]) -> KvState {
 /// Applies `command` in its turn.
 fn turn(state: &mut KvState, command: Command, tried: Option<Tried>) -> Outcome {
     let next = Version::new(state.version().get().checked_add(1).unwrap());
-    let outcome = state.apply_tried((next, NOW), (command, tried), &mut Graphless, |_| {});
+    let command = (command, tried, Chance::Call);
+    let outcome = state.apply_tried((next, NOW), command, &mut Graphless, |_| {});
     outcome.unwrap_or_else(|never| match never {})
 }
 
@@ -52,7 +54,7 @@ fn put(state: &mut KvState, key: &str) -> Outcome {
 
 /// What each of `calls` came to, run before their turn one after another.
 fn trying(state: &KvState, calls: &[Call]) -> Vec<Option<Tried>> {
-    let trials = state.trials(NOW);
+    let trials = state.trials((NOW, Chance::Call));
     let held = Spans::from(Span::FULL);
     let each = calls.iter().map(|call| trials.try_call(call, &held));
     each.collect()
@@ -176,7 +178,12 @@ fn a_call_that_may_reach_for_the_graph_stands_where_its_shard_holds_the_same() {
         ran.unwrap_or_else(|never| match never {})
             .map(|ran| ran.into_parts().3)
     };
-    let on = |shard: &KvState, held: &Spans| shard.trials(NOW).try_call(&call, held).unwrap();
+    let on = |shard: &KvState, held: &Spans| {
+        shard
+            .trials((NOW, Chance::Call))
+            .try_call(&call, held)
+            .unwrap()
+    };
 
     let ungranted = on(&state, &before_m);
     let refused = Some(Some(Abort::Ungranted));

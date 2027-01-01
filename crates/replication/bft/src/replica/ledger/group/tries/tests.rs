@@ -42,7 +42,9 @@ fn tried(ledger: &Ledger, commands: Vec<Command>) -> usize {
         .map(|order| Docket::new(order.to_vec()))
         .collect();
     let dockets: Vec<&Docket> = dockets.iter().collect();
-    ledger.try_calls(&dockets, Time::new(1)).0.len()
+    super::Foretries::try_calls(ledger, &dockets, Time::new(1))
+        .0
+        .len()
 }
 
 /// What each of `commands` replied in the next height of `ledger`.

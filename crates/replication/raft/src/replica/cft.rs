@@ -46,7 +46,7 @@ use crate::config::{Config, Drive, Settings};
 use crate::error::{Error, Result};
 use crate::network::Transport;
 use crate::network::rpc::Card;
-use crate::proposal::{Body, Proposal};
+use crate::proposal::Proposal;
 use crate::replica::txn::{Holder, Txn, misrouted, version};
 use crate::replica::{COMMITS, FLUSH, Member, expose_shard, size};
 use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
@@ -388,12 +388,8 @@ impl<C: Config> Replica<C> {
     /// `proposal`, counted as a write in its load: its encoded bytes, and
     /// the keys it reaches.
     fn counted(&self, proposal: Proposal) -> Proposal {
-        if let Body::Command(_, encoded) = proposal.body() {
-            self.load.wrote(
-                self.counting.elapsed(),
-                encoded.payload().len(),
-                encoded.command().reach(),
-            );
+        if let Some((bytes, reach)) = proposal.load() {
+            self.load.wrote(self.counting.elapsed(), bytes, reach);
         }
         proposal
     }

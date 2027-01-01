@@ -300,6 +300,17 @@ fn a_call_known_to_reach_past_one_shard_runs_across_them_at_once() {
     }
 }
 
+/// It runs nowhere but at its client where no member may lie, and at each
+/// member where some may: these have nothing but the call in common.
+#[test]
+fn a_call_across_shards_draws_what_nobody_knows_where_it_runs_once() {
+    for (assurance, drawn) in [(Assurance::Cft, "Drawn"), (Assurance::Bft, "Call")] {
+        let pair = Pair::halved(HALF, assurance);
+        let answer = pair.run("draw", &["app/shop/b", "app/shop/y"]);
+        assert_eq!(answer, Ok(replied(drawn)), "{assurance:?}");
+    }
+}
+
 /// Keeps what the calls of `cry` log, which no other test makes.
 #[derive(Debug, Default)]
 struct Cries(Mutex<Vec<(ShardId, LogEntry)>>);

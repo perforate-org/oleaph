@@ -40,11 +40,15 @@ npx oleaph-js build app.ts app.wasm
   a JS app, a Rust app and a client read each other's maps. `t` holds the
   types of keys and values, such as `t.json()` for objects.
 - The app runs on every replica alike: `Date.now()` reads the call's
-  moment and stands still, `Math.random()` and `crypto` are seeded from
-  the call, its number and its moment, so that no two calls draw the same
-  though whoever knows these can work out what one draws, `fetch` is refused (send an outcall with `db.callOut`,
+  moment and stands still, `fetch` is refused (send an outcall with `db.callOut`,
   or ask a daemon with `db.callDaemon`), and a
   timer waits forever (set one with `db.schedule`).
+- No two calls draw the same random values. Draw what nobody may know
+  ahead, such as the winner of a lottery or a secret, with `crypto`:
+  `crypto.randomUUID()`, `crypto.getRandomValues()`, or `randomInt(6)` of
+  `node:crypto` for a whole number below 6. `Math.random()` is for the
+  rest: whoever knows the call can work out what it draws. See
+  [Oleaph Apps](../../../docs/apps.md#draw-random-values).
 - While the app is built there is no call and no host to ask:
   `Math.random()` draws from a fixed sequence, `performance.now()` stands at
   0, and `crypto`, timers and `db` throw. Make secrets and ids in a call.
@@ -426,7 +430,8 @@ where an app needs more or less:
 - `process`: no arguments or environment, the working directory is `/`,
   `exit` throws.
 - `crypto`: `createHash` and `createHmac` (MD5, SHA-1, SHA-2) from
-  `@noble/hashes`, random bytes from the call's seed.
+  `@noble/hashes`; `randomBytes`, `randomInt` and `randomUUID` draw what
+  Web Crypto does.
 - `fs` and `fs/promises`: the files `--files` bundled, and what the app
   writes in its area (below).
 - `zlib`: none, so a compressed request body is refused.

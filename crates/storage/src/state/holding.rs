@@ -838,7 +838,7 @@ impl<M: Medium> KvStateOn<M> {
         let now = self.clock.now();
         let call = &call.placed(version, now);
         let kept = match self.procedures.resolve(call, now) {
-            Ok(resolved) => resolved,
+            Ok(resolved) => resolved.drawing_from(self.chance),
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         let mut holding = &*self;
@@ -1127,10 +1127,7 @@ impl<M: Medium> KvStateOn<M> {
             Outcome::Aborted(met.unwrap_or(Abort::Ungraphed))
         };
         // One that cannot run, now or later, is not awaited for ever.
-        if !matches!(
-            outcome,
-            Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. })
-        ) {
+        if !matches!(&outcome, Outcome::Aborted(abort) if abort.is_passing()) {
             self.procedures.forget(id);
         }
         Ok(outcome)

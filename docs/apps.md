@@ -1078,6 +1078,48 @@ about half the CPU time.
   replica of the shard, and for a client that asks the committee itself.
 - A `cft` space has no such choice: the leader of a shard answers its reads alone.
 
+## Draw random values
+
+Draw them with what your language has for secrets, for the winner of a lottery as for an id:
+
+| Language | Draw with |
+| --- | --- |
+| JavaScript | `crypto.randomUUID()`, `crypto.getRandomValues()`, or `randomInt(6)` of `node:crypto` |
+| Go | `crypto/rand` |
+| Rust | the crates `rand`, `getrandom` and `uuid` |
+
+```ts
+import { randomInt } from "node:crypto";
+
+const winner = players[randomInt(players.length)];
+```
+
+Every replica draws the same, no two calls do, and nobody knows a value ahead:
+
+- In a `cft` space, the leader takes 32 bytes from its operating system for each call, and the log
+  hands them to the other replicas.
+- In a `bft` space, a value is put together from what `f + 1` members keep to themselves until the
+  call has its place in the order. No `f` members can know it earlier, or choose it.
+
+That has a price in a `bft` space alone. A call that draws waits for one or two more messages between
+the members, however many values it draws. With 40 ms for a message, a call took 180 ms that took
+135 without. The members learn which procedures and paths draw, and the others do not wait, unless
+one that does is applied with them. The first call that draws runs twice.
+
+What `Math.random()` and `math/rand` give costs no wait, but whoever knows the call can work it out.
+So they can for what a call draws from `crypto` in two cases, both in a `bft` space:
+
+- a call that only reads;
+- a call that spans shards.
+
+Two things to mind:
+
+- **A call can fail once it has drawn**, and then nothing that it wrote is kept. If a player can make
+  that happen, they undo a draw that they lost. Take the stake in one call, and draw in another, such
+  as that of a timer.
+- **What is drawn is no secret from who runs the nodes.** Every member of a `bft` space runs the call,
+  so do not make keys or passwords there.
+
 ## Call out over HTTP
 
 A procedure that writes can ask for an HTTP request to be sent. The request is stored together with

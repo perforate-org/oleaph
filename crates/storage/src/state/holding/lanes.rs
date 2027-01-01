@@ -26,6 +26,7 @@ use std::ops::Bound;
 use crate::across::Deadline;
 use crate::command::install::Writers;
 use crate::command::kept::Procedures;
+use crate::command::kept::running::chance::Chance;
 use crate::command::kept::usage::charge::OBJECTS;
 use crate::command::script::{Op, Script, Watch};
 use crate::command::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
@@ -299,6 +300,7 @@ impl<M: Lanes> KvStateOn<M> {
                 held: self.held,
                 due: Due::none(),
                 charges: Charges::Apart,
+                chance: Chance::Call,
             })
             .collect()
     }

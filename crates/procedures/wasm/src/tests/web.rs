@@ -3,13 +3,15 @@
 
 use std::sync::{Arc, Mutex};
 
+use oleaph_shard::{Applied, Shard, ShardState};
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Body, Call, Caller, Command, Deadline, Digest, Face, Hit, Incoming,
-    Install, Interpreted, Kept, KvState, Language, Method, Outcome, Response, Searched, Seek,
-    Seeking, Version,
+    Abort, Allowance, AppName, Bodies, Body, Call, Caller, Chance, Command, Deadline, Digest, Face,
+    Hit, Incoming, Install, Interpreted, Kept, KvState, Language, Method, Outcome, Response,
+    Searched, Seek, Seeking, Version,
 };
 
 use super::interpreting;
+use crate::host::dice::Seeds;
 
 /// The handler of `tests/web-guest/src/main.rs`, built by its `build.sh`.
 pub(super) const WEB_GUEST: &[u8] = include_bytes!("../../tests/web-guest.wasm");
@@ -158,12 +160,48 @@ fn calls_that_ask_the_same_at_one_moment_draw_apart() {
     let incoming = Incoming::new(Method::Get, "/random", Vec::new(), Vec::new());
     let call = Call::web(web(), &incoming).unwrap();
     let now = Deadline::from_millis(1_000);
-    let seeded = crate::web::seed(&call, now);
-    assert_eq!(seeded, crate::web::seed(&call, now));
+    let seeds = |one: &Call| Seeds::of(one, now, Chance::Call);
+    let seeded = seeds(&call);
+    assert_eq!(seeded, seeds(&call));
     let numbered = call.clone().told_apart([1; 16]);
-    assert_ne!(seeded, crate::web::seed(&numbered, now), "another number");
+    assert_ne!(seeded, seeds(&numbered), "another number");
     let called = call.by(Caller::Shard);
-    assert_ne!(seeded, crate::web::seed(&called, now), "another caller");
+    assert_ne!(seeded, seeds(&called), "another caller");
+}
+
+/// What the handler comes to for a `GET` of `target`, which draws of `chance`.
+fn drawing(chance: Chance, target: &str) -> Outcome {
+    let mut state = ShardState::new(Shard::first(), installed());
+    let incoming = Incoming::new(Method::Get, target, Vec::new(), Vec::new());
+    let call = Command::Call(Call::web(web(), &incoming).unwrap());
+    let at = (Version::new(2), Deadline::from_millis(1_000));
+    let Ok(Applied::Data(outcome)) = state.apply_drawing(at, (call, chance), |_| {}) else {
+        panic!("the shard holds the app");
+    };
+    outcome
+}
+
+#[test]
+fn what_a_handler_draws_is_made_of_what_its_shard_says() {
+    let drawn = |chance| {
+        let Outcome::Called { reply, .. } = drawing(chance, "/random") else {
+            panic!("it ran");
+        };
+        answered(&reply)
+    };
+    let one = drawn(Chance::Drawn([1; 32]));
+    assert_eq!(one.0, 200);
+    assert_eq!(one, drawn(Chance::Drawn([1; 32])), "alike on every replica");
+    assert_ne!(one, drawn(Chance::Drawn([2; 32])));
+    assert_ne!(one, drawn(Chance::Call));
+}
+
+#[test]
+fn a_handler_that_draws_where_there_is_nothing_yet_comes_to_nothing() {
+    let came = drawing(Chance::Missing, "/random");
+    assert_eq!(came, Outcome::Aborted(Abort::Undrawn));
+    let other = drawing(Chance::Missing, "/count");
+    assert!(matches!(other, Outcome::Called { .. }), "it drew nothing");
 }
 
 #[test]

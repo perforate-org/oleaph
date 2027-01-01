@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 
+use oleaph_beacon::Talk;
 use oleaph_consensus::NodeId;
 use proptest::prelude::*;
 
@@ -12,7 +13,7 @@ use crate::dag::{
     Applied, Batch, Block, BlockId, Carried, Certificate, Command, Config, Core, Event, Lean,
     Nonce, Parcel, Payload, Round, Stated,
 };
-use crate::fixture::{closed_to, key, vouchers};
+use crate::fixture::{closed_to, dealt, key, vouchers};
 use crate::replica::{Ledger, Portion};
 use crate::view::{Epoch, Time};
 use oleaph_crypto::merkle::{Digest, Path, Twig};
@@ -162,6 +163,7 @@ impl Table {
             | Message::Stays(_)
             | Message::Post(_)
             | Message::Succeeded(_)
+            | Message::Talk(_)
             | Message::Awaits => {}
         }
     }
@@ -639,6 +641,24 @@ fn a_member_asks_for_what_a_block_refers_to_and_is_answered() {
     assert_eq!(answer(&table.cores[0], &Message::All(Round::new(99))), None);
 }
 
+/// `message` reads as it was written, neither with more nor with less.
+fn reads_back(message: Message) {
+    let mut bytes = Vec::new();
+    message.encode(&mut bytes).unwrap();
+    assert_eq!(Message::decode(&bytes), Ok(message));
+    bytes.push(0);
+    assert!(Message::decode(&bytes).is_err());
+    let _two = (bytes.pop(), bytes.pop());
+    assert!(Message::decode(&bytes).is_err());
+}
+
+#[test]
+fn what_members_say_of_their_secrets_reads_as_it_was_written() {
+    let (root, hands) = dealt(3);
+    reads_back(Message::Talk(Talk::Hand(root, Box::new(hands[1].clone()))));
+    reads_back(Message::Talk(Talk::Unopened(Vec::new())));
+}
+
 #[test]
 fn a_message_reads_as_it_was_written() {
     let mut table = Table::new();
@@ -704,14 +724,7 @@ fn a_message_reads_as_it_was_written() {
         Message::Need(load(1).named()),
         Message::Need(Carried::new(u32::MAX, Digest::new([0xFF; 32]))),
     ] {
-        let mut bytes = Vec::new();
-        message.encode(&mut bytes).unwrap();
-        assert_eq!(Message::decode(&bytes), Ok(message));
-        // Neither more nor less.
-        bytes.push(0);
-        assert!(Message::decode(&bytes).is_err());
-        bytes.truncate(bytes.len() - 2);
-        assert!(Message::decode(&bytes).is_err());
+        reads_back(message);
     }
     assert!(Message::decode(&[19]).is_err(), "no such message");
     // A part is the manifest, a chunk or some of the keys.

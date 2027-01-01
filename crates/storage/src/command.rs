@@ -19,7 +19,7 @@ use oleaph_graph::Change;
 
 use crate::across::Deadline;
 use crate::command::ahead::Ahead;
-use crate::command::call::Call;
+use crate::command::call::{Call, Language};
 use crate::command::hand::Hand;
 use crate::command::install::Install;
 use crate::command::outcall::Outcalled;
@@ -239,6 +239,32 @@ impl Command {
             Some(ahead.call())
         } else {
             None
+        }
+    }
+
+    /// Whether it runs a program that may draw random values: whoever orders it
+    /// says what those are made of ([`KvStateOn::apply_tried`]). What a script of
+    /// Lua draws is no secret, and made of its call.
+    ///
+    /// [`KvStateOn::apply_tried`]: crate::KvStateOn::apply_tried
+    #[must_use]
+    pub fn may_draw(&self) -> bool {
+        match self {
+            Self::Call(call) => call.language() != Language::Lua,
+            Self::Install(_) | Self::Outcalled(_) | Self::Mailed(_) => true,
+            // Each shard finds its part alone, and none knows what the others
+            // were told to draw from.
+            Self::Ahead(_)
+            | Self::Kv(_)
+            | Self::Txn(_)
+            | Self::Prepare(_)
+            | Self::Whole(_)
+            | Self::Decide(_)
+            | Self::Collect(_)
+            | Self::Script(_)
+            | Self::Graph(_)
+            | Self::Hand(_)
+            | Self::Tick => false,
         }
     }
 

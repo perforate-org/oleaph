@@ -9,9 +9,10 @@ use oleaph_consensus::NodeId;
 use oleaph_data::{BadFormats, Formats, marked, unmarked};
 use oleaph_shard::{Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    AppName, Body, Call, Calling, Command, Deadline, Digest, Duty, End, Install, Interpret,
-    Interpreted, KvState, Language, Level, Library, Lines, LogEntry, Mail, Message, Outcall, Place,
-    Published, Readiness, Recipient, Request, Said, Scribe, SpaceId, Span, WriteBatch,
+    Abort, AppName, Body, Call, Calling, Chance, Command, Deadline, Digest, Duty, End, Install,
+    Interpret, Interpreted, KvState, Language, Level, Library, Lines, LogEntry, Mail, Message,
+    Outcall, Place, Published, Readiness, Recipient, Request, Said, Scribe, SpaceId, Span,
+    WriteBatch,
 };
 
 use crate::committee::{Domain, Vouchers};
@@ -73,10 +74,12 @@ pub(crate) fn logged(shard: u64, line: &str) -> usize {
     logged.iter().filter(is_it).count()
 }
 
-/// The first key each run of `adds` was to add to.
+/// The first key each run of `adds` was to add to, and the name of each
+/// procedure of [`DRAWS`] that ran.
 static RUNS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 
-/// How often the interpreter ran `adds` for `key` first.
+/// How often the interpreter ran `adds` for `key` first, or a procedure of
+/// [`DRAWS`] of that name.
 pub(crate) fn runs(key: &str) -> usize {
     let runs = RUNS.lock().unwrap();
     runs.iter().filter(|each| *each == key.as_bytes()).count()
@@ -123,13 +126,28 @@ fn adds(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
     Interpreted::Replied(reply.into_bytes())
 }
 
+/// Runs any procedure of [`DRAWS`].
+fn draws(body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+    let name = call.procedure_name().unwrap_or_default();
+    RUNS.lock().unwrap().push(own(call, name));
+    let drawn = match body.chance() {
+        Chance::Drawn(value) => value.to_vec(),
+        Chance::Missing => {
+            let _unread = session.stop(Abort::Undrawn);
+            return Interpreted::Failed(b"undrawn".to_vec());
+        }
+        Chance::Call | _ => b"known".to_vec(),
+    };
+    session.write(WriteBatch::new().put(own(call, b"drawn"), drawn.clone()));
+    Interpreted::Replied(drawn)
+}
+
 impl Interpret for Shop {
-    fn interpret(
-        &self,
-        _body: Body<'_>,
-        call: &Call,
-        session: &mut Calling<'_, '_>,
-    ) -> Interpreted {
+    fn interpret(&self, body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
+        let sets = call.procedure_name() == Some(b"later");
+        if body.bytes() == DRAWS && !sets {
+            return draws(body, call, session);
+        }
         let arg = call.args().first().cloned().unwrap_or_default();
         let text = String::from_utf8(arg).unwrap_or_default();
         let mut prefixes = call.keys().to_vec();
@@ -160,13 +178,13 @@ impl Interpret for Shop {
                 let mut words = text.split(' ');
                 let daemon = words.next().unwrap();
                 let millis = words.next().map_or(0, |millis| millis.parse().unwrap());
-                let body = words.next().map_or(0, |bytes| bytes.parse().unwrap());
+                let bytes = words.next().map_or(0, |bytes| bytes.parse().unwrap());
                 let given: Vec<Vec<u8>> = words.map(|prefix| prefix.as_bytes().to_vec()).collect();
                 if !given.is_empty() {
                     prefixes = given;
                 }
                 let request = Request::new(oleaph_storage::Method::Get, "/", 100);
-                let request = request.with_body(vec![b'.'; body]);
+                let request = request.with_body(vec![b'.'; bytes]);
                 let life = Duration::from_millis(millis);
                 Recipient::Daemon(Mail::new(daemon.parse().unwrap(), request).within(life))
             }
@@ -299,6 +317,10 @@ pub(crate) fn called(procedure: &str, arg: &str) -> Command {
 
 /// The body of a version of the app whose data changed its format.
 pub(crate) const ANEW: &[u8] = b"asks anew";
+
+/// The body of a version of the app whose calls all draw a random value, reply
+/// it and keep it as `drawn`.
+pub(crate) const DRAWS: &[u8] = b"draws";
 
 /// The body of an app that cannot write the first format.
 pub(crate) const FOR_GOOD: &[u8] = b"asks for good";

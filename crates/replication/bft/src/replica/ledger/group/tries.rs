@@ -16,8 +16,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use oleaph_hands::Turns;
 use oleaph_storage::{Call, End, Tried};
 
-use crate::order::IngressId;
+use crate::order::{Docket, IngressId, Order};
+use crate::replica::imports::moment;
+use crate::replica::ledger::Ledger;
+use crate::replica::rules::Commands;
 use crate::replica::rules::calls::HEIGHT_FUEL;
+use crate::view::Time;
 
 /// The calls that need not wait for the longest row of those that do, for
 /// each thread it is worth waking for them: to wake one takes about as long as
@@ -63,6 +67,42 @@ impl Tries {
         let tried = calls.iter().zip(tried);
         let tried = tried.filter_map(|((id, _), tried)| Some((*id, tried?)));
         Self(tried.collect())
+    }
+}
+
+/// What runs calls before their turn.
+pub(in crate::replica::ledger) trait Foretries {
+    /// Runs the calls that `dockets`, those of a height in a block made at
+    /// `time`, ask of apps, before their turn: nothing changes.
+    fn try_calls(&self, dockets: &[&Docket], time: Time) -> Tries;
+}
+
+impl Foretries for Ledger {
+    fn try_calls(&self, dockets: &[&Docket], time: Time) -> Tries {
+        if self.hands == NonZeroUsize::MIN || self.commands != Commands::KeyValue {
+            return Tries::default();
+        }
+        let gists = dockets.iter().filter_map(|docket| {
+            let gist = docket.read(&self.callers).ok()?;
+            matches!(**gist, Order::Command(_) | Order::Batch(_)).then_some(gist)
+        });
+        let gists: Vec<_> = gists.collect();
+        let spoken = gists.iter().filter_map(|gist| {
+            let spoken = gist.spoken((self.state.shard(), &self.callers), time, &self.trust);
+            spoken.ok()
+        });
+        let asks: Vec<_> = spoken
+            .flatten()
+            .filter_map(|(ingress, asked)| Some((ingress, asked, asked.call()?)))
+            .collect();
+        let calls = asks.iter().map(|(ingress, _, call)| (ingress.id(), *call));
+        let at = (moment(self.receipts.now()), self.chances.chance());
+        let trials = self.state.kv().trials(at);
+        Tries::of(&calls.collect::<Vec<_>>(), self.hands, |place| {
+            let (ingress, asked, call) = asks.get(place)?;
+            let open = self.is_open_to((ingress, asked), call);
+            open.then(|| self.state.try_call(&trials, call))?
+        })
     }
 }
 

@@ -302,6 +302,7 @@ impl Handed {
                 | Abort::Locked { .. }
                 | Abort::Crowded
                 | Abort::Starting
+                | Abort::Undrawn
                 | Abort::Skewed(_)
                 | Abort::Early
         ) {
@@ -486,7 +487,12 @@ mod tests {
     #[test]
     fn an_answer_is_dropped_only_when_its_handler_never_runs() {
         assert_eq!(Handed::of(&Abort::Ungraphed), Handed::Across);
-        for again in [Abort::Crowded, Abort::Starting, Abort::Early] {
+        for again in [
+            Abort::Crowded,
+            Abort::Starting,
+            Abort::Undrawn,
+            Abort::Early,
+        ] {
             assert_eq!(Handed::of(&again), Handed::Again, "{again:?}");
         }
         assert_eq!(Handed::of(&Abort::Unawaited), Handed::Over);

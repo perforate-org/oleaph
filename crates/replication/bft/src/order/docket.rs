@@ -101,6 +101,21 @@ impl Docket {
         &self.0.bytes
     }
 
+    /// The same order, whose height is to have a random value: `Order::Ask`,
+    /// and then its bytes.
+    pub(crate) fn asking(self) -> Self {
+        let bytes = [Order::Ask.encode().as_slice(), self.as_bytes()].concat();
+        let read = self.0.read.lock().clone();
+        Self::of(bytes, read)
+    }
+
+    /// The bytes of the order, without what asks for a random value beside it.
+    fn order(&self) -> &[u8] {
+        let bytes = self.as_bytes();
+        let beside = Order::names_ask(bytes).then(|| bytes.get(1..)).flatten();
+        beside.filter(|order| !order.is_empty()).unwrap_or(bytes)
+    }
+
     /// What it says to a shard that keeps `callers`.
     ///
     /// # Errors
@@ -112,7 +127,7 @@ impl Docket {
         {
             return Ok(Arc::clone(gist));
         }
-        let (whole, lent) = callers.whole(self.as_bytes())?;
+        let (whole, lent) = callers.whole(self.order())?;
         let gist = Arc::new(Gist::of(Order::decode(&whole)?));
         *self.0.read.lock() = Some((lent, Arc::clone(&gist)));
         Ok(gist)
@@ -206,6 +221,11 @@ impl Gist {
     fn shortened(&self, bytes: Vec<u8>, callers: &Callers) -> Vec<u8> {
         let requests = self.asked.iter().filter_map(Asked::request);
         callers.abridged((&self.order, bytes), requests)
+    }
+
+    /// Whether `is` says so of any of the commands it brings.
+    pub(super) fn runs_any(&self, is: impl Fn(&Command) -> bool) -> bool {
+        self.asked.iter().any(|asked| asked.runs(&is))
     }
 
     /// Who the ingresses of the order are from, and the chain of keys they
@@ -344,6 +364,11 @@ impl Asked {
     /// A copy of its command, if it is one.
     pub(crate) fn command(&self) -> Option<Command> {
         self.command.clone()
+    }
+
+    /// Whether its command, if it is one, is as `is` says.
+    fn runs(&self, is: impl FnOnce(&Command) -> bool) -> bool {
+        self.command.as_ref().is_some_and(is)
     }
 
     /// The call it makes, if it is one.

@@ -2,6 +2,7 @@
 // and the procedures that take what it sends. Built to
 // tests/js-guest.wasm by build.sh.
 
+import { randomInt } from "node:crypto";
 import { Hono } from "hono";
 import { Card, change, db, defineCell, defineData, defineJournal, defineLimit, defineMap, defineQueue, defineSet, defineVolume, every, Failed, fired, GraphError, limitRequests, type NodeId, procedures, Refused, sockets, t } from "@oleaph/app";
 import { cached, invalidate } from "@oleaph/app/cache";
@@ -195,6 +196,7 @@ app.get("/add", (c) => {
 app.get("/caller", (c) => c.json(db.caller()));
 app.get("/now", (c) => c.text(`${Date.now()} ${db.now()}`));
 app.get("/random", (c) => c.text(String(Math.random())));
+app.get("/drawn", (c) => c.text(`${crypto.randomUUID()} ${randomInt(1000, 2000)}`));
 app.get("/users/:id", (c) => c.json({ id: c.req.param("id"), q: c.req.query("q") ?? null }));
 app.post("/echo", async (c) => c.text(await c.req.text()));
 /** A page that says while what it may be kept. */

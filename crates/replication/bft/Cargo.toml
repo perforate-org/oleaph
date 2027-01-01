@@ -20,6 +20,7 @@ oleaph-allowance.workspace = true
 oleaph-changes.workspace = true
 oleaph-codec.workspace = true
 oleaph-cow.workspace = true
+oleaph-beacon.workspace = true
 oleaph-cohort.workspace = true
 oleaph-hands.workspace = true
 oleaph-idle.workspace = true

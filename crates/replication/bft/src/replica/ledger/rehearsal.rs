@@ -66,6 +66,7 @@ impl Rehearsing {
             imports: ledger.imports.clone(),
             apps: ledger.apps.clone(),
             callers: ledger.callers.clone(),
+            chances: ledger.chances.clone(),
             tree: StateTree::default(),
             height: ledger.height,
             course: ledger.course,
@@ -112,7 +113,7 @@ impl Rehearsing {
         vouchers: &Vouchers,
     ) -> Result<Rehearsed, Fault> {
         let mut after = self.0;
-        let settled = after.run(time, dockets, vouchers)?;
+        let settled = after.run(time, dockets, vouchers, None)?;
         Ok(Rehearsed { after, settled })
     }
 }

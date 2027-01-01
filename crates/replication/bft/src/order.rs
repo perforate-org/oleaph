@@ -15,9 +15,11 @@ use crate::wire::{put_count, put_signature, read_count, read_signature};
 
 mod addressee;
 pub(crate) mod callers;
+pub(crate) mod chances;
 mod conveyance;
 mod division;
 mod docket;
+mod drawing;
 mod founding;
 mod reshaping;
 mod word;
@@ -28,6 +30,7 @@ pub(crate) use conveyance::Passing;
 pub use division::Division;
 pub use docket::Docket;
 pub(crate) use docket::{Asked, Gist, Illegible};
+pub(crate) use drawing::{Drawing, Drew};
 pub use founding::Founding;
 pub use reshaping::{Consented, Reshaping};
 pub(crate) use word::{Place, Word};
@@ -115,6 +118,14 @@ pub enum Order {
     /// record of a shard nobody writes to shows that nothing is missing. A
     /// member asks for it; it changes nothing, and nobody need sign it.
     Tick,
+    /// Has the height that holds it have a random value that nobody knew
+    /// before: a member gives it where the shard itself has an app do something
+    /// that draws some, and puts it before an order that has one do so. Nobody
+    /// need sign it.
+    Ask,
+    /// What one member says of the secrets that such values are made of: that
+    /// it dealt some, or holds its shares of some. The member signed it.
+    Deal(Vec<u8>, Endorsement),
     /// The key a member votes with in the next epoch, or in the shard a
     /// split makes. The core gathers them, each member's first for either,
     /// for the change or the split to name; one member's post has every
@@ -140,12 +151,33 @@ const SUCCEED: u8 = 15;
 const SEEN: u8 = 16;
 const DELIVER: u8 = 17;
 const REPORT: u8 = 18;
+const ASK: u8 = 19;
+const DEAL: u8 = 20;
 
 impl Order {
     /// Whether `bytes`, a command as a block holds it, may be a change of
     /// the committee: no other command begins as one does.
     pub(crate) fn names_change(bytes: &[u8]) -> bool {
         bytes.first() == Some(&CHANGE)
+    }
+
+    /// Whether `bytes`, a command as a block holds it, asks for a random value
+    /// of its height: alone, or with an order that may draw one
+    /// ([`Docket::asking`]).
+    fn names_ask(bytes: &[u8]) -> bool {
+        bytes.first() == Some(&ASK)
+    }
+
+    /// The member's word of dealt secrets that `bytes`, a command as a block
+    /// holds it, are, if they are one: no other command is read for that.
+    fn as_deal(bytes: &[u8]) -> Option<(Vec<u8>, Endorsement)> {
+        let [DEAL, ..] = bytes else {
+            return None;
+        };
+        match Self::decode(bytes) {
+            Ok(Self::Deal(word, by)) => Some((word, by)),
+            Ok(_) | Err(_) => None,
+        }
     }
 
     /// What of it a caller signed, if any.
@@ -167,6 +199,8 @@ impl Order {
             | Self::Report(..)
             | Self::Carry(_)
             | Self::Next(_)
+            | Self::Ask
+            | Self::Deal(..)
             | Self::Tick => None,
         }
     }
@@ -224,6 +258,8 @@ impl Order {
             Self::List(listed) => [&[LIST], listed.as_slice()].concat(),
             Self::Succeed(succession) => [&[SUCCEED], succession.as_slice()].concat(),
             Self::Tick => vec![TICK],
+            Self::Ask => vec![ASK],
+            Self::Deal(word, by) => endorsed(DEAL, word, by),
             Self::Next(next) => {
                 let mut out = vec![NEXT];
                 // Writing to a vector does not fail.
@@ -318,6 +354,11 @@ impl Order {
             REPORT => {
                 let by = Endorsement::decode(&mut reader)?;
                 Ok(Self::Report(reader.rest().to_vec(), by))
+            }
+            ASK => reader.finish().map(|()| Self::Ask),
+            DEAL => {
+                let by = Endorsement::decode(&mut reader)?;
+                Ok(Self::Deal(reader.rest().to_vec(), by))
             }
             BATCH => {
                 let batch = SignedBatch::decode(&mut reader)?;
@@ -1209,8 +1250,8 @@ mod orders {
             );
         }
         assert_eq!(
-            Order::decode(&[19, 1]),
-            Err(DecodeError::Tag(19)),
+            Order::decode(&[21, 1]),
+            Err(DecodeError::Tag(21)),
             "unknown"
         );
         assert_eq!(
@@ -1277,7 +1318,9 @@ mod orders {
             for order in [
                 Order::Seen(bytes.clone(), by.clone()),
                 Order::Answer(bytes.clone(), by.clone()),
-                Order::Report(bytes, by),
+                Order::Report(bytes.clone(), by.clone()),
+                Order::Deal(bytes, by),
+                Order::Ask,
             ] {
                 prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
             }

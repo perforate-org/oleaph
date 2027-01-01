@@ -18,6 +18,7 @@ use crate::command::Command;
 use crate::command::app::AppName;
 use crate::command::install::Install;
 use crate::command::kept::Procedures;
+use crate::command::kept::running::chance::Chance;
 use crate::command::kept::usage::Usage;
 use crate::command::script::Graphing;
 use crate::command::script::graphing::Graphless;
@@ -47,7 +48,7 @@ pub use self::medium::{
     Unshown, Versions, Written,
 };
 use self::medium::{Due, Forgetting};
-pub use self::noted::{Noted, Witness};
+pub use self::noted::{Expired, Noted, Witness};
 pub use self::parcel::Export;
 pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
 pub use self::transit::{Belongings, Moving, Tile};
@@ -118,6 +119,9 @@ pub struct KvStateOn<M> {
     /// What its keys count against each app: see [`Charges`]. It follows
     /// from the keys, and is not encoded with the state.
     charges: Charges,
+    /// What the random values that its calls draw are made of, while it applies
+    /// one: it is no part of the state, and is not encoded.
+    chance: Chance,
 }
 
 /// The key-value state in memory.
@@ -240,6 +244,7 @@ impl<M: Keys> KvStateOn<M> {
     pub fn on(keys: M, retention: Retention) -> Self {
         Self {
             charges: Charges::none(&keys),
+            chance: Chance::Call,
             keys,
             version: Version::ZERO,
             lookback: Lookback::new(retention),
@@ -266,6 +271,7 @@ impl<M: Keys> KvStateOn<M> {
             held: self.held,
             due: self.due,
             charges: self.charges,
+            chance: self.chance,
         }
     }
 
@@ -299,6 +305,7 @@ impl<M: Keys> KvStateOn<M> {
             held: None,
             due: Due::Unknown,
             charges: Charges::Unknown,
+            chance: Chance::Call,
         })
     }
 
@@ -470,11 +477,13 @@ impl<M: Keys> KvStateOn<M> {
     where
         M: Medium,
     {
-        self.apply_tried(stamp, (command, None), graph, noted)
+        self.apply_tried(stamp, (command, None, Chance::Call), graph, noted)
     }
 
     /// Applies `command` as [`KvState::apply_owing_beside`] does: a call that
-    /// was `tried` does not run again if that still tells what it comes to.
+    /// was `tried` does not run again if that still tells what it comes to, and
+    /// the random values that a call draws are made of `chance`, which whoever
+    /// orders the commands says alike to every replica.
     ///
     /// # Errors
     ///
@@ -482,7 +491,7 @@ impl<M: Keys> KvStateOn<M> {
     pub fn apply_tried(
         &mut self,
         (version, moment): (Version, Deadline),
-        (command, tried): (Command, Option<Tried>),
+        (command, tried, chance): (Command, Option<Tried>, Chance),
         graph: &mut (dyn Graphing + Send),
         mut noted: impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error>
@@ -491,7 +500,10 @@ impl<M: Keys> KvStateOn<M> {
     {
         debug_assert!(version > self.version, "versions only grow");
         let stamped = self.clock.stamp(moment);
-        let outcome = self.apply_stamped((version, moment), (command, tried), graph, &mut noted)?;
+        self.chance = chance;
+        let applied = self.apply_stamped((version, moment), (command, tried), graph, &mut noted);
+        self.chance = Chance::Call;
+        let outcome = applied?;
         // The command made `version` already, or wrote nothing.
         if stamped == Stamped::Ahead && self.version != version {
             let _made: Outcome = self.write(version, WriteBatch::new(), &mut noted)?;
@@ -1006,6 +1018,7 @@ impl<M: Keys> KvStateOn<M> {
             held: None,
             due: self.due.halved(),
             charges,
+            chance: Chance::Call,
         })
     }
 
@@ -1782,6 +1795,7 @@ impl<M: Keys> KvStateOn<M> {
             held: None,
             due: Due::Unknown,
             charges: Charges::Unknown,
+            chance: Chance::Call,
         })
     }
 
@@ -1962,18 +1976,6 @@ impl<M: Keys> KvStateOn<M> {
         *last = Some(key);
         Ok(Ok(()))
     }
-}
-
-/// What [`KvStateOn::expired`] found among the keys it looked at.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Expired {
-    /// Those whose values have expired.
-    pub keys: Vec<Vec<u8>>,
-    /// The key to look on from; `None` past the last.
-    pub next: Option<Vec<u8>>,
-    /// When the first value of the others expires, if any does.
-    pub soonest: Option<Deadline>,
 }
 
 /// A key and what a write records there: its value, or none for a removal.

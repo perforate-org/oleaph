@@ -25,8 +25,8 @@ use oleaph_feed::{Acts, Age, Done, History, Recorder};
 use oleaph_graph::Swap;
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{
-    Abort, AnyMedium, Command, Deadline, Notes as _, Outcome, Restrata, Room, Span, Spans, Version,
-    group,
+    Abort, AnyMedium, Chance, Command, Deadline, Notes as _, Outcome, Restrata, Room, Span, Spans,
+    Version, group,
 };
 use oleaph_wal::{Flusher, disk};
 use oleaph_watches::{Noting, Watches};
@@ -833,7 +833,9 @@ impl Inner {
         let unchanged = Applied::Data(Outcome::Committed(self.state.kv().version()));
         let order = Logged::decode(order).map_err(|error| Error::Io(io::Error::other(error)))?;
         let applied = match order {
-            Logged::Command(moment, command) => self.command(index, moment, command)?,
+            Logged::Command(moment, chance, command) => {
+                self.command((index, moment), (command, chance))?
+            }
             Logged::Split(moment, split, members) => {
                 self.split((index, moment), &split, members)?
             }
@@ -849,8 +851,13 @@ impl Inner {
         Ok(applied)
     }
 
-    /// Applies `command` at `index`, which was logged at `moment`.
-    fn command(&mut self, index: Index, moment: Deadline, command: Command) -> Result<Applied> {
+    /// Applies `command`, which draws of its chance, at `index`: it was logged at
+    /// `moment`.
+    fn command(
+        &mut self,
+        (index, moment): (Index, Deadline),
+        command: (Command, Chance),
+    ) -> Result<Applied> {
         let (version, before) = (Version::new(index.get()), self.state.kv().version());
         let moment = self.held.pledge.applies_at(moment);
         let watches = Arc::clone(&self.watches);
@@ -865,8 +872,8 @@ impl Inner {
     /// notes what it changes, if any of it is watched.
     fn noted(
         &mut self,
-        (version, moment): (Version, Deadline),
-        command: Command,
+        stamp: (Version, Deadline),
+        (command, chance): (Command, Chance),
         (mut noting, before): (Option<Noting<'_>>, Version),
     ) -> Result<Applied> {
         let is_install = matches!(command, Command::Install(_));
@@ -876,7 +883,7 @@ impl Inner {
         let (feeds, announcing) = (&mut self.feeds, &mut self.announcing);
         let applied = self
             .state
-            .apply_noting(version, moment, command, |noted| {
+            .apply_drawing(stamp, (command, chance), |noted| {
                 feeds.noted(noted);
                 announcing.noted(noted);
                 if let Some(acts) = &mut acts {

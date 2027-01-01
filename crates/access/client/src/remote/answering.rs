@@ -8,7 +8,7 @@ use oleaph_graph::GraphRead;
 use oleaph_shard::{Reading, Source};
 use oleaph_storage::group::holds_partition;
 use oleaph_storage::{
-    Abort, Access, Command, Cut, Deadline, Export, Graphing as _, Interpreted, Kept, Keys,
+    Abort, Access, Chance, Command, Cut, Deadline, Export, Graphing as _, Interpreted, Kept, Keys,
     KvStateOn, Lock, LogEntry, Medium, Outcome, ParcelDigest, Quota, Script, Searched, Sought,
     Span, Spans, Stamp, Unreadable, Version, Window,
 };
@@ -282,7 +282,12 @@ async fn called(replica: &impl Replicated, index: Searched, call: oleaph_storage
     if call.cause().is_some() || !WRITERS.tries(&call) {
         return propose(replica, Command::Call(call)).await;
     }
-    let moment = replica.moment();
+    // It answers alone, so what the call draws is to be nobody's to know.
+    let chance = match Chance::fresh_for(&call) {
+        Ok(chance) => chance,
+        Err(error) => return failed(oleaph_consensus::Error::Failed(Box::new(error))),
+    };
+    let moment = (replica.moment(), chance);
     let whose = call.whose(replica.shard().space().get());
     let read = replica
         .read_apart(whose, move |state| {
@@ -336,13 +341,13 @@ fn logs<M>(state: Reading<'_, M>, call: &oleaph_storage::Call, logged: Option<Lo
 }
 
 /// What `call` comes to on the newest values of `state`, judged at `moment` or
-/// later, if it writes nothing there: `None` when it would write, or may and
+/// later and drawing from `chance`, if it writes nothing there: `None` when it would write, or may and
 /// a transaction is prepared there.
 pub(super) fn unwritten_call<M: Medium>(
     state: Reading<'_, M>,
     index: Searched,
     call: &oleaph_storage::Call,
-    moment: Deadline,
+    (moment, chance): (Deadline, Chance),
 ) -> Result<Option<Outcome>, M::Error> {
     let (kv, mut sketch) = (state.kv(), state.sketch());
     if kv.is_locked() && call.access() == Access::Write {
@@ -350,7 +355,7 @@ pub(super) fn unwritten_call<M: Medium>(
     }
     let moment = moment.max(kv.now());
     let kept = match kv.resolve(call, moment)? {
-        Ok(resolved) => answering(state, index, resolved, call),
+        Ok(resolved) => answering(state, index, resolved.drawing_from(chance), call),
         Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
     };
     let mut holding = kv;

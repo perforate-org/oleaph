@@ -9,12 +9,14 @@ use crate::command::body::Digest;
 use crate::command::call::Call;
 use crate::command::install::{DaemonName, Install};
 use crate::command::kept::running::Kept;
+use crate::command::kept::running::chance::Chance;
 use crate::command::kept::running::leaving::Leaving;
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::daemon::{DaemonCall, DaemonTurn};
 use crate::command::outcall::message::{Delivery, MessageId};
 use crate::command::outcall::{OutcallId, Outcalled};
 use crate::command::script::asked::{Asked, Published, Said};
+use crate::command::script::graphing::Graphless;
 use crate::command::script::scout::{Missing, Scout};
 use crate::command::two_phase::{Decide, Decision, Part, Prepare, Whole};
 use crate::command::txn::{ReadSet, Transaction, WriteBatch};
@@ -136,6 +138,27 @@ fn claim_of(call: Call, body: &str, read: Scout) -> Claim {
 fn send(state: &mut KvState, claim: &Claim, place: usize) -> Outcome {
     let ahead = Ahead::new(txn(), claim.clone(), place).unwrap();
     command(state, 3, Command::Ahead(Box::new(ahead)))
+}
+
+#[test]
+fn what_a_call_across_shards_draws_from_is_the_same_on_each() {
+    let body = "chance app/shop/b\nchance app/shop/y";
+    let mut states = shards(body);
+    let claim = claim(body, read(&states, body));
+    let chances = [Chance::Drawn([7; 32]), Chance::Missing];
+    for (place, (state, chance)) in states.iter_mut().zip(chances).enumerate() {
+        let ahead = Ahead::new(txn(), claim.clone(), place).unwrap();
+        let ahead = Command::Ahead(Box::new(ahead));
+        let at = (Version::new(3), Deadline::ZERO);
+        let sent = state.apply_tried(at, (ahead, None, chance), &mut Graphless, |_| {});
+        assert_eq!(sent, Ok(prepared()), "shard {place}");
+    }
+    let of = |state, key| {
+        let written = WriteBatch::new().put(key, "Call");
+        assert_eq!(*part(state).transaction().writes(), written);
+    };
+    of(&states[0], "app/shop/b");
+    of(&states[1], "app/shop/y");
 }
 
 /// What a part told that it prepared comes to: it makes no version.

@@ -31,10 +31,12 @@ use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{Spans, Window};
 
+pub(crate) mod chance;
 pub(crate) mod keeping;
 pub(crate) mod leaving;
 pub(crate) mod log;
 
+use self::chance::Chance;
 use self::log::{Logged, Logging};
 
 /// The body of a script or component a call runs, with its digest, and
@@ -46,6 +48,7 @@ pub struct Body<'body> {
     allowance: Allowance,
     awaited: Awaited,
     writing: Format,
+    chance: Chance,
 }
 
 /// Who waits for a call to end.
@@ -70,6 +73,7 @@ impl<'body> Body<'body> {
             allowance,
             awaited: Awaited::ByShard,
             writing: Format::FIRST,
+            chance: Chance::Call,
         }
     }
 
@@ -83,6 +87,18 @@ impl<'body> Body<'body> {
     #[must_use]
     pub const fn writing_in(self, writing: Format) -> Self {
         Self { writing, ..self }
+    }
+
+    /// The same, whose random values are made of `chance`.
+    #[must_use]
+    pub const fn drawing_from(self, chance: Chance) -> Self {
+        Self { chance, ..self }
+    }
+
+    /// What the random values it draws are made of.
+    #[must_use]
+    pub const fn chance(&self) -> Chance {
+        self.chance
     }
 
     /// The format that its app writes data in.
@@ -143,6 +159,8 @@ pub struct Kept {
     noting: Option<Noting>,
     /// The index of the shard to search.
     index: Searched,
+    /// What the random values it draws are made of.
+    chance: Chance,
 }
 
 impl Kept {
@@ -159,7 +177,10 @@ impl Kept {
             (None, None) => true,
             (Some(_), None) | (None, Some(_)) => false,
         };
-        let rest = |kept: &Self| (kept.allowance, kept.release, kept.graph, kept.awaited);
+        let rest = |kept: &Self| {
+            let may = (kept.allowance, kept.release, kept.graph, kept.awaited);
+            (may, kept.chance)
+        };
         same_body && rest(self) == rest(other) && self.index == other.index
     }
 
@@ -174,7 +195,14 @@ impl Kept {
             awaited: Awaited::ByShard,
             noting: None,
             index: Searched::NONE,
+            chance: Chance::Call,
         }
+    }
+
+    /// The same, for a call whose random values are made of `chance`.
+    #[must_use]
+    pub fn drawing_from(self, chance: Chance) -> Self {
+        Self { chance, ..self }
     }
 
     /// The same, for a call that may reach the graph as `access` says.
@@ -304,6 +332,7 @@ impl Kept {
         Body::new(digest, bytes, self.allowance)
             .awaited_so(self.awaited)
             .writing_in(writing)
+            .drawing_from(self.chance)
     }
 
     /// The body, if kept.
@@ -940,14 +969,13 @@ impl Came {
         if !call.is_web() {
             return Self::Ran(language.interpret(running, call, session));
         }
-        let Some(incoming) = call.incoming() else {
+        let (Some(incoming), Some((_, target))) = (call.incoming(), call.head()) else {
             let reason = b"ERR the call holds no HTTP request".to_vec();
             return Self::Ran(Interpreted::Failed(reason));
         };
-        let target = incoming.target().to_owned();
         let began = Instant::now();
         let visited = language.visit(running, call, incoming, session);
-        Self::Visited(target, began.elapsed(), visited)
+        Self::Visited(target.to_owned(), began.elapsed(), visited)
     }
 
     /// What it is logged as, and what is replied. An answer to an HTTP

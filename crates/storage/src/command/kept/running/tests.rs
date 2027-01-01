@@ -213,6 +213,12 @@ impl Interpret for Lines {
                 session.ran(fuel.parse().unwrap_or(0), oleaph_logs::Lines::NONE);
                 continue;
             }
+            // What its random values are made of, at a key.
+            if let Some(key) = line.strip_prefix(b"chance ") {
+                let chance = format!("{:?}", body.chance());
+                session.write(WriteBatch::new().put(key, chance));
+                continue;
+            }
             let words: Vec<&[u8]> = line.split(|&byte| byte == b' ').collect();
             if asked(call, session, &words) {
                 continue;

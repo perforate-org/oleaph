@@ -41,13 +41,14 @@ use std::task::{Context, Poll, Waker};
 use oleaph_data::Formats;
 use oleaph_rates::Rules;
 use oleaph_storage::{
-    Body, Call, Caller, Calling, Card, Deadline, Digest, Duty, Face, Incoming, Interpret,
+    Abort, Body, Call, Caller, Calling, Card, Deadline, Digest, Duty, Face, Incoming, Interpret,
     Interpreted, Library, Readiness, Response, Sizes, Unadmitted,
 };
 use wasmtime::{Engine, Store, Trap};
 
 use crate::components::depth::is_too_deep;
 use crate::components::{Components, Procedural};
+use crate::host::dice::{Seeds, Undrawn};
 use crate::host::{Host, ProceduresPre};
 use crate::mailbox::{Errand, Mailbox};
 use crate::slots::Slots;
@@ -124,7 +125,7 @@ impl Wasm {
                 metered(self.store(host), fuel, |store| say(store, procedures))
             }
             Procedural::Visited(procedures) => {
-                let visitor = Visitor::new(host, [0; 32]);
+                let visitor = Visitor::new(host, &Seeds::UNUSED);
                 metered(self.store_visited(visitor), fuel, |store| {
                     say(store, procedures)
                 })
@@ -146,14 +147,14 @@ impl Wasm {
         let host = Host::new(mailbox.clone(), (session.now(), call.caller()), &body);
         let fuel = body.fuel().get();
         let printed = host.printed().clone();
-        let seed = web::seed(call, session.now());
+        let seeds = Seeds::of(call, session.now(), body.chance());
         let errands = (&mailbox, &mut *session);
         let metered = match procedures {
             Procedural::Plain(procedures) => metered(self.store(host), fuel, |store| {
                 drive(store, (procedures, name, call), errands, fuel)
             }),
             Procedural::Visited(procedures) => {
-                let visitor = Visitor::new(host, seed);
+                let visitor = Visitor::new(host, &seeds);
                 metered(self.store_visited(visitor), fuel, |store| {
                     drive(store, (procedures, name, call), errands, fuel)
                 })
@@ -192,7 +193,8 @@ impl Wasm {
         let mailbox = Mailbox::default();
         let host = Host::new(mailbox.clone(), (session.now(), call.caller()), &body);
         let printed = host.printed().clone();
-        let visitor = Visitor::new(host, web::seed(call, session.now()));
+        let seeds = Seeds::of(call, session.now(), body.chance());
+        let visitor = Visitor::new(host, &seeds);
         let errands = (&mailbox, call, &mut *session);
         let fuel = body.fuel().get();
         let (served, burned) = metered(self.store_visited(visitor), fuel, |store| {
@@ -269,6 +271,19 @@ fn say<T: Send + 'static>(
     }
 }
 
+/// What a call came to on `session` that stopped with `error`. One that drew a
+/// random value where its shard has none yet comes to nothing.
+fn stopped(error: wasmtime::Error, session: &mut Calling<'_, '_>) -> Ran {
+    if error.is::<web::Waited>() {
+        return Ran::Refused(Refused::Waited);
+    }
+    if error.is::<Undrawn>() {
+        let _unread = session.stop(Abort::Undrawn);
+        return Ran::Refused(Refused::Undrawn);
+    }
+    Ran::Trapped(error)
+}
+
 /// Runs the procedure `name` of `procedures`, as `call` asks, in
 /// `store`, doing each errand the host leaves in `mailbox` on `session`
 /// while they are within `fuel`.
@@ -290,10 +305,7 @@ fn drive<T: Send + 'static>(
         match running.as_mut().poll(&mut context) {
             Poll::Ready(Ok(Ok(reply))) => return Ran::Replied(reply),
             Poll::Ready(Ok(Err(reason))) => return Ran::Failed(reason),
-            Poll::Ready(Err(error)) if error.is::<web::Waited>() => {
-                return Ran::Refused(Refused::Waited);
-            }
-            Poll::Ready(Err(error)) => return Ran::Trapped(error),
+            Poll::Ready(Err(error)) => return stopped(error, session),
             Poll::Pending => {}
         }
         let Some(errand) = mailbox.asked() else {
@@ -461,6 +473,9 @@ enum Refused {
     /// The handler waited on the clock, which stands still while a call
     /// runs.
     Waited,
+    /// The call drew a random value, and its shard has none for it yet: it
+    /// comes to nothing, and nobody is told this.
+    Undrawn,
     /// The handler ended without a response, or with one it could not
     /// finish.
     Unanswered,
@@ -484,6 +499,7 @@ impl Refused {
             Self::NoHandler => "ERR the component exports no HTTP handler",
             Self::Unasked => "ERR the call holds no HTTP request the handler can take",
             Self::Waited => "ERR the handler waited on the clock, which stands still in a call",
+            Self::Undrawn => "ERR there is no random value for the call yet",
             Self::Unanswered => "ERR the handler gave no whole response",
             Self::TooLarge => "ERR the handler's response is too large",
         }

@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use oleaph_beacon::Value;
+use oleaph_codec::Reader;
 use oleaph_storage::{
     Abort, Barred, Command, Deadline, Install, Installed, Span, Window, WriteBatch,
 };
@@ -11,9 +13,12 @@ use super::{
     Tenant, Till, UNIT, both, bytes, called, done, giver, holding, install, kept_by, landed, me,
     proof, ran, settled, shown, told, within,
 };
-use crate::fixture::committee;
-use crate::replica::rules::fixture::shop;
+use crate::fixture::{committee, vouchers};
+use crate::order::{Docket, Order};
+use crate::replica::Settled;
+use crate::replica::rules::fixture::{DRAWS, shop};
 use crate::replica::rules::shared::{Deposit, Errand, Overdue};
+use crate::view::Time;
 
 /// Has the shop of `tenant` set a timer that is due at `millis`.
 fn later(tenant: Tenant, millis: u64) -> Command {
@@ -174,6 +179,34 @@ fn timers_due_at_one_moment_all_fire() {
     assert_eq!(set(&ledger, SHOP), 3);
     empty(&mut ledger, 1);
     assert_eq!((fired(&ledger, SHOP), next(&ledger)), (3, None));
+}
+
+/// Runs a height in `second` that has a random value, all of whose bytes are
+/// `picks`.
+fn with_value(ledger: &mut Ledger, second: u64, picks: u8) {
+    let value = Value::decode(&mut Reader::new(&[picks; 32])).unwrap();
+    let ask = Docket::new(Order::Ask.encode());
+    let time = Time::new(Deadline::from_millis(second.saturating_mul(1000)).nanos());
+    let settled = ledger.run(time, [&ask], &vouchers(), Some(value));
+    assert_eq!(settled.unwrap(), [Settled::Ticked]);
+}
+
+#[test]
+fn a_timer_whose_handler_draws_waits_for_a_height_that_has_a_value() {
+    let mut ledger = both().dealt(&vouchers());
+    done(&mut ledger, vec![install(SHOP, DRAWS)]);
+    done(&mut ledger, vec![later(SHOP, 2000), later(SHOP, 2000)]);
+    let drawn = |on: &Ledger| kept_by(on, SHOP, b"drawn");
+    for second in [2, 3] {
+        empty(&mut ledger, second);
+        assert_eq!((drawn(&ledger), set(&ledger, SHOP)), (None, 2));
+        assert_eq!(next(&ledger), Some(2000), "at the next height");
+        assert_eq!(ledger.take_undrawn().len(), 1);
+    }
+    with_value(&mut ledger, 4, 9);
+    assert_eq!((drawn(&ledger), set(&ledger, SHOP)), (Some(vec![9; 32]), 0));
+    assert!(ledger.take_undrawn().is_empty());
+    assert_eq!(next(&ledger), None);
 }
 
 #[test]

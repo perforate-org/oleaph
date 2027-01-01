@@ -7,15 +7,19 @@
 //! other ahead of their turn wait in [`Tries`].
 
 use std::collections::BTreeSet;
+use std::mem;
 use std::vec::IntoIter;
 
 use oleaph_shard::Applied;
 use oleaph_storage::{Command, Version};
 
-pub(super) use self::tries::Tries;
-use super::Settled;
+pub(super) use self::tries::{Foretries, Tries};
+use super::{Ledger, Settled, telling};
 use crate::order::IngressId;
+use crate::rejection::Fault;
+use crate::replica::imports::moment;
 use crate::replica::receipts::Receipt;
+use crate::replica::rules::shared::Grown;
 use crate::view::Time;
 
 mod tries;
@@ -97,6 +101,36 @@ impl Becomes {
 impl From<Settled> for Becomes {
     fn from(settled: Settled) -> Self {
         Self::Known(settled)
+    }
+}
+
+/// What applies commands that gather.
+pub(super) trait Flushes {
+    /// Applies the commands that gathered, in several threads, as
+    /// [`Ledger::write`] does one, and keeps their receipts: before anything
+    /// that goes by what they did.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::advance`].
+    fn write_gathered(&mut self) -> Result<(), Fault>;
+}
+
+impl Flushes for Ledger {
+    fn write_gathered(&mut self) -> Result<(), Fault> {
+        let commands = self.group.take();
+        let now = moment(self.receipts.now());
+        let mut notes = (mem::take(&mut self.touched), Grown::default());
+        let on = (&mut self.state, self.hands, &mut self.done);
+        let applied = telling::apply_apart(on, (now, commands), &mut notes);
+        let grown;
+        (self.touched, grown) = notes;
+        self.spaces.grew(grown);
+        let applied = applied?;
+        for ((id, expiry), receipt) in self.group.keep(applied) {
+            self.keep(id, expiry, &receipt);
+        }
+        Ok(())
     }
 }
 

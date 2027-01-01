@@ -102,7 +102,8 @@ mod fixture {
     /// `ok`; `mail` sends the daemon its argument names a mail; `both` sets one
     /// whose handler declares them all; `rang`, that handler, writes `rang` to each prefix it
     /// declares, and replies `ok`; `add` adds its argument to what a key of its area counts, and
-    /// `tell` replies that; and `say` publishes, and replies `ok`.
+    /// `tell` replies that; `draw` writes `1` to each key its arguments name, and replies what it may
+    /// draw random values from; and `say` publishes, and replies `ok`.
     struct Shop;
 
     impl Interpret for Shop {
@@ -183,6 +184,12 @@ mod fixture {
                     return Interpreted::Replied(held.unwrap_or_default());
                 }
                 Some(b"given") => return Interpreted::Replied(given(&body)),
+                Some(b"draw") => {
+                    let drawn = format!("{:?}", body.chance()).into_bytes();
+                    let put = |batch: WriteBatch, key: &Vec<u8>| batch.put(key.clone(), "1");
+                    session.write(call.args().iter().fold(WriteBatch::new(), put));
+                    return Interpreted::Replied(drawn);
+                }
                 Some(b"node") => return node(call, session),
                 Some(b"there") => return there(call, session),
                 Some(b"link") => return link(call, session),

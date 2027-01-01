@@ -22,6 +22,7 @@ use oleaph_graph::{Answer, Change, Finding, GlobalVertexId, GraphRead, Place, To
 
 use crate::across::Deadline;
 use crate::command::call::Call;
+use crate::command::kept::running::chance::Chance;
 use crate::command::kept::running::{Kept, Ran};
 use crate::command::script::graphing::{Graphing, Graphless};
 use crate::command::script::{Held, Holding};
@@ -139,6 +140,7 @@ impl Tried {
 pub struct Trials<H> {
     holding: H,
     now: Deadline,
+    chance: Chance,
     /// What the calls wrote, last.
     written: Written,
 }
@@ -149,11 +151,12 @@ pub struct Trials<H> {
 struct Untold;
 
 impl<H: Holding + Copy + Send> Trials<H> {
-    /// For calls that run at `now` on `holding`.
-    const fn new(holding: H, now: Deadline) -> Self {
+    /// For calls that run at `now` on `holding`, and draw of `chance`.
+    const fn new(holding: H, (now, chance): (Deadline, Chance)) -> Self {
         Self {
             holding,
             now,
+            chance,
             written: RwLock::new(BTreeMap::new()),
         }
     }
@@ -206,10 +209,10 @@ impl<M: Medium + Sync> KvStateOn<M>
 where
     Self: Sync,
 {
-    /// To run calls at `moment` on the keys as they are, before their turn:
-    /// nothing changes.
-    pub fn trials(&self, moment: Deadline) -> Trials<&Self> {
-        Trials::new(self, self.clock.now().max(moment))
+    /// To run calls at `moment` on the keys as they are, before their turn, with
+    /// random values made of `chance`: nothing changes.
+    pub fn trials(&self, (moment, chance): (Deadline, Chance)) -> Trials<&Self> {
+        Trials::new(self, (self.clock.now().max(moment), chance))
     }
 }
 
@@ -229,6 +232,7 @@ where
         }
         let state = self.holding();
         let kept = state.resolve(call, state.now()).ok()?.ok()?;
+        let kept = kept.drawing_from(self.chance);
         let opened = state.opened(call, held).into_owned();
         self.run((opened, kept), held)
     }

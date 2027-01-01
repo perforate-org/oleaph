@@ -10,7 +10,7 @@ use oleaph_consensus::Error;
 use oleaph_shard::{ShardId, ShardState, SpaceId};
 use oleaph_storage::{Call, Command, KvState, OutcallId, Version, WriteBatch};
 
-use super::{Cluster, EXPIRY};
+use super::super::{Cluster, EXPIRY};
 use crate::fixture::{caller, ingress, kept, vouchers};
 use crate::order::{Order, SignedBatch, SignedIngress};
 use crate::replica::fixture::{

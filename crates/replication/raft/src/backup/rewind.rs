@@ -31,7 +31,7 @@ use std::sync::Arc;
 use oleaph_cft::{Entry, Fast, Index, Payload};
 use oleaph_codec::DecodeError;
 use oleaph_shard::{Applied, Shard, ShardId, ShardState, Split};
-use oleaph_storage::{Command, Deadline, Digest, Memory, Modules, Sure as _, Version};
+use oleaph_storage::{Chance, Command, Deadline, Digest, Memory, Modules, Sure as _, Version};
 
 use crate::backup::Backup;
 use crate::error::SnapshotDamage;
@@ -391,10 +391,10 @@ impl Track {
     /// applies it.
     fn fast(&mut self, to: Deadline, index: Index, fast: &Fast) -> Result<(), DecodeError> {
         if self.gates.pass(fast) == Passage::Applies {
-            let Logged::Command(moment, command) = Logged::decode(fast.command())? else {
+            let Logged::Command(moment, chance, command) = Logged::decode(fast.command())? else {
                 return Err(DecodeError::Invalid);
             };
-            if let Some(applied) = self.command(to, index, (moment, command)) {
+            if let Some(applied) = self.command(to, index, (moment, chance, command)) {
                 self.gates.passed(fast.id(), &applied);
             }
         }
@@ -410,8 +410,8 @@ impl Track {
         encoded: &[u8],
     ) -> Result<Option<Self>, DecodeError> {
         match Logged::decode(encoded)? {
-            Logged::Command(moment, command) => {
-                let _applied = self.command(to, index, (moment, command));
+            Logged::Command(moment, chance, command) => {
+                let _applied = self.command(to, index, (moment, chance, command));
                 Ok(None)
             }
             Logged::Split(moment, split, _) => Ok(self.split((index, moment), &split)),
@@ -429,7 +429,7 @@ impl Track {
         &mut self,
         to: Deadline,
         index: Index,
-        (moment, command): (Deadline, Command),
+        (moment, chance, command): (Deadline, Chance, Command),
     ) -> Option<Applied> {
         let moment = self.pledge.applies_at(moment);
         if self.state.now_after(moment, &command) > to {
@@ -439,7 +439,7 @@ impl Track {
         let version = Version::new(index.get());
         Some(
             self.state
-                .apply_noting(version, moment, command, |_| {})
+                .apply_drawing((version, moment), (command, chance), |_| {})
                 .sure(),
         )
     }

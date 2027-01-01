@@ -5,7 +5,7 @@ use oleaph_crypto::Principal;
 use oleaph_rollout::Phase;
 use oleaph_storage::{Debut, Digest, Install, Manifest, Packed, Steer};
 
-use super::{Cluster, EXPIRY, Write, put};
+use super::super::{Cluster, EXPIRY, Write, put};
 use crate::fixture::{caller, ingress, whom};
 use crate::order::SignedIngress;
 use crate::replica::fixture::shop;

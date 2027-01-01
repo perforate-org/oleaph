@@ -7,5 +7,8 @@ world app {
   /// Answered by the engine the app carries, if it asks: every app imports
   /// this, so that they share the code of the JS engine.
   import oleaph:db/gql@0.1.0;
+  /// What `Math.random()` draws from: it promises no secret, so it never
+  /// has a call wait for one.
+  import wasi:random/insecure@0.2.6;
   export wasi:http/incoming-handler@0.2.6;
 }
