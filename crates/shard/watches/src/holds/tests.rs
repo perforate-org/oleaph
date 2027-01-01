@@ -11,6 +11,7 @@ use super::{Claim, Holds, LASTS, Patience};
 
 const ANN: RequestId = RequestId::hashed([1; 16]);
 const BOB: RequestId = RequestId::hashed([2; 16]);
+const CAT: RequestId = RequestId::hashed([3; 16]);
 
 fn touches(reads: &[&str], writes: &[&str]) -> Touches {
     let keys = |keys: &[&str]| {
@@ -145,7 +146,54 @@ async fn nothing_is_held_once_another_leads() {
     let holds = Arc::new(Holds::default());
     let seat = touches(&["seat"], &["seat"]);
     held(&holds, ANN, &seat).await;
+    assert!(!holds.is_empty());
+    let began = Instant::now();
     holds.lose();
     holds.clear(BOB, &seat, late()).await;
+    assert_eq!(Instant::now(), began, "at once");
+    assert!(holds.is_empty());
     assert_eq!(holds.held(ANN), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hold_lasts_longer_as_its_call_awaits_another_answer() {
+    let holds = Arc::new(Holds::default());
+    held(&holds, ANN, &touches(&["seat"], &["seat"])).await;
+    advance(LASTS / 2).await;
+    holds.renew(ANN);
+    advance(LASTS / 2).await;
+    assert!(!holds.is_empty());
+    advance(LASTS / 2).await;
+    assert!(holds.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_waits_for_all_who_hold_what_it_wants() {
+    let holds = Arc::new(Holds::default());
+    let price = touches(&["price"], &[]);
+    held(&holds, ANN, &price).await;
+    advance(LASTS / 2).await;
+    held(&holds, CAT, &price).await;
+    let second = Instant::now();
+    holds.clear(BOB, &touches(&[], &["price"]), late()).await;
+    assert_eq!(second.elapsed().as_secs(), LASTS.as_secs());
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_who_holds_something_goes_on_once_the_other_waits_itself() {
+    let holds = Arc::new(Holds::default());
+    let (left, right) = (touches(&[], &["left"]), touches(&[], &["right"]));
+    let both = touches(&[], &["left", "right"]);
+    held(&holds, ANN, &left).await;
+    held(&holds, BOB, &right).await;
+    let waiting = {
+        let (holds, both) = (Arc::clone(&holds), both.clone());
+        tokio::spawn(async move { holds.clear(BOB, &both, late()).await })
+    };
+    tokio::task::yield_now().await;
+    assert!(!waiting.is_finished());
+    let began = Instant::now();
+    assert_eq!(holds.hold(ANN, &both), Claim::InTheWay);
+    waiting.await.unwrap();
+    assert_eq!(Instant::now(), began, "told at once");
 }

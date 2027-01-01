@@ -149,6 +149,14 @@ impl Procedures for Replies {
                 wasip2::clocks::monotonic_clock::subscribe_duration(1).block();
                 Ok(b"waited".to_vec())
             }
+            // What the server its argument names answers to an order.
+            "pays" => {
+                let url = call.args().first().map(|url| String::from_utf8_lossy(url));
+                let url = url.unwrap_or_default().into_owned();
+                let paid = wstd::runtime::block_on(posted(&url, "order".to_owned()));
+                paid.map(String::into_bytes)
+                    .map_err(|status| Failed::with(status.to_string()))
+            }
             _ => Err(Failed::with("no such procedure")),
         }
     }
@@ -206,6 +214,14 @@ async fn buys(seat: u64, url: String) -> Result<String, (StatusCode, String)> {
     let _filled = wstd::rand::get_random_bytes(&mut order);
     let order = format!("{seat} {order:02x?}");
     posted(&url, order).await.map_err(failed)
+}
+
+/// What the server at `url` answers to a body of `len` bytes, and when that came,
+/// by the clock that counts from when the call ran.
+async fn bulk(len: usize, url: String) -> Result<String, StatusCode> {
+    let said = posted(&url, "x".repeat(len)).await?;
+    let now = wasip2::clocks::monotonic_clock::now();
+    Ok(format!("{said} at {now}"))
 }
 
 /// What two servers at `urls`, a line each, answer when asked at once.
@@ -350,6 +366,12 @@ fn main() -> Router {
             "/buy/{seat}",
             axum::routing::post(|Path(seat): Path<u64>, url: String| async move {
                 buys(seat, url).await
+            }),
+        )
+        .route(
+            "/bulk/{len}",
+            axum::routing::post(|Path(len): Path<usize>, url: String| async move {
+                bulk(len, url).await
             }),
         )
         .route(

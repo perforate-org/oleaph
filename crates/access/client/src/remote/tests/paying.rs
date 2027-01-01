@@ -1,12 +1,14 @@
 //! What a leader does with calls of apps that await the answer to a payment.
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use futures_util::future::join;
 use oleaph_consensus::Route;
 use oleaph_logs::RequestId;
 use oleaph_storage::{
-    Answers, Call as Called, Command, Deadline, Interpreted, Level, Outcome, Response, UNSENT,
+    Answers, Call as Called, Command, Deadline, Delivery, Interpreted, Level, MessageId, Outcome,
+    Response, UNSENT,
 };
 use tokio::time::Instant;
 
@@ -180,4 +182,51 @@ async fn an_app_that_pays_before_it_writes_is_warned() {
         assert_eq!(warning.level(), Level::Warn);
         assert!(warning.text().starts_with(key), "{warning:?}");
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_who_pays_holds_what_it_only_read() {
+    let fake = leader();
+    let paying = make(&fake, call(1, &["read price", "pay"])).await;
+    assert!(is_sent(&paying), "{paying:?}");
+    let writes = call(2, &["write price"]);
+    assert_eq!(make(&fake, writes).await, IN_THE_WAY);
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_that_is_written_without_a_try_is_sent_too() {
+    let fake = leader();
+    let writes = make(&fake, call(1, &["write a1"])).await;
+    assert_eq!(said(&writes), "done", "so the next is not tried first");
+    let buys = call(2, &["write b1", "pay"]);
+    let paying = make(&fake, buys.clone()).await;
+    assert!(is_sent(&paying), "{paying:?}");
+    assert_eq!(said(&make(&fake, answered(&buys, &paying)).await), "done");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_is_written_down_while_another_pays() {
+    let fake = leader();
+    let paying = make(&fake, call(1, &["write a1", "pay"])).await;
+    assert!(is_sent(&paying), "{paying:?}");
+    let delivery = Delivery::new(MessageId::new([1; 20]), Deadline::from_millis(9));
+    let message = unsent(2, &["free b1"]).delivering(delivery);
+    assert_eq!(said(&make(&fake, message.clone()).await), "done");
+    assert_eq!(said(&make(&fake, call(3, &["write b1"])).await), "done");
+    let again = make(&fake, message).await;
+    assert_eq!(said(&again), "done", "what it came to the first time");
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_is_tried_once_however_much_is_held() {
+    let fake = leader();
+    let paying = make(&fake, call(1, &["write a1", "pay"])).await;
+    assert!(is_sent(&paying), "{paying:?}");
+    // What the last call comes to does not say that the next writes.
+    assert_eq!(said(&make(&fake, call(2, &["read b1"])).await), "done");
+    let before = fake.reads.load(Ordering::Relaxed);
+    let writes = make(&fake, call(3, &["write b1"])).await;
+    assert_eq!(said(&writes), "done");
+    let tries = fake.reads.load(Ordering::Relaxed).checked_sub(before);
+    assert_eq!(tries, Some(1));
 }

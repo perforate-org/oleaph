@@ -179,6 +179,29 @@ fn a_call_holds_back_those_that_would_change_what_it_saw() {
     assert_eq!(unclaimed, [key("price")], "it read and had not written");
 }
 
+#[test]
+fn a_call_that_lists_keys_holds_back_who_adds_one() {
+    let state = having("all\npay a");
+    let (_, touches) = stopped(&state, &call().hearing(Answers::default()), NOW);
+    let adds = Touches::new(Vec::new(), [key("new")]);
+    assert!(touches.holds_back(&adds), "{touches:?}");
+}
+
+#[test]
+fn each_request_of_each_call_has_a_name_of_its_own() {
+    let request = Request::new(Method::Put, "a", 3);
+    let wants = [0, 1].map(|nth| (Want::of(&request, nth).unwrap(), request.clone()));
+    let names = |draws| {
+        let wanted = Wanted::new(wants.to_vec()).of(([draws; 32], NOW), 0);
+        let named = wanted.requests().map(|(_, name, _)| name);
+        named.collect::<Vec<_>>()
+    };
+    assert_eq!(names(1), names(1), "the same each time it is sent");
+    let all: std::collections::BTreeSet<_> = names(1).into_iter().chain(names(2)).collect();
+    assert_eq!(all.len(), 4);
+    assert!(all.iter().all(|name| name.len() == 32), "{all:?}");
+}
+
 fn deadlines() -> impl Strategy<Value = Deadline> {
     any::<u32>().prop_map(|nanos| Deadline::from_nanos(nanos.into()))
 }

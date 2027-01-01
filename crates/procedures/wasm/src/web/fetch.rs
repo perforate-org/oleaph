@@ -302,3 +302,54 @@ const fn code(why: Unanswered) -> ErrorCode {
         Unanswered::Failed | _ => ErrorCode::DestinationUnavailable,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_storage::Method;
+    use wasmtime_wasi_http::FieldMap;
+    use wasmtime_wasi_http::p2::bindings::http::types;
+    use wasmtime_wasi_http::p2::types::HostOutgoingRequest;
+
+    use super::asked;
+
+    fn sends(method: types::Method, names: &[&'static str]) -> HostOutgoingRequest {
+        let mut headers = FieldMap::new_mutable(1 << 10);
+        for name in names {
+            let name = http::HeaderName::from_static(name);
+            let value = http::HeaderValue::from_static("x");
+            let _before = headers.append_raw(name, value).unwrap();
+        }
+        HostOutgoingRequest {
+            method,
+            scheme: Some(types::Scheme::Http),
+            authority: Some("till".to_owned()),
+            path_with_query: Some("/pay?a".to_owned()),
+            headers,
+            body: None,
+        }
+    }
+
+    #[test]
+    fn a_request_goes_by_the_methods_that_a_shard_knows() {
+        let other = |name: &str| types::Method::Other(name.to_owned());
+        let Ok(writing) = asked(sends(other("QUERY"), &[])) else {
+            panic!("it is known");
+        };
+        assert_eq!(writing.request.method(), Method::Query);
+        assert_eq!(writing.request.url(), "http://till/pay?a");
+        for method in [other("PURGE"), types::Method::Options] {
+            assert!(asked(sends(method, &[])).is_err());
+        }
+    }
+
+    #[test]
+    fn whoever_sends_a_request_says_where_to_and_how_long_it_is() {
+        let names = ["content-length", "x-b", "host", "x-a"];
+        let Ok(writing) = asked(sends(types::Method::Get, &names)) else {
+            panic!("it is known");
+        };
+        let headers = writing.request.headers().iter();
+        let kept: Vec<_> = headers.map(|(name, _)| name.as_ref()).collect();
+        assert_eq!(kept, ["x-a", "x-b"]);
+    }
+}

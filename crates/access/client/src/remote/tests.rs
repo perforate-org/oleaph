@@ -17,6 +17,7 @@ use oleaph_storage::{
     Unreadable, Unsettled, Version, Window, WriteBatch,
 };
 use oleaph_watches::Watches;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::Chunk;
@@ -54,6 +55,8 @@ pub(crate) struct Fake {
     /// The moment its next command applies at.
     clock: Mutex<Deadline>,
     apart: ReadApart,
+    /// How many reads were made apart from its state.
+    reads: AtomicUsize,
     /// What nodes have it watch, if it does that.
     watches: Option<Arc<Watches>>,
     /// What it keeps of what it changed, if it does that.
@@ -108,6 +111,7 @@ impl Fake {
             shard,
             clock: Mutex::new(Deadline::ZERO),
             apart: ReadApart::Copy,
+            reads: AtomicUsize::new(0),
             watches: None,
             past: None,
         }
@@ -217,6 +221,7 @@ impl Replicated for Fake {
         read: impl FnOnce(oleaph_shard::Reading<'_, oleaph_storage::Memory>) -> R + Send + 'static,
     ) -> oleaph_consensus::Result<R> {
         self.leads()?;
+        let _before = self.reads.fetch_add(1, Ordering::Relaxed);
         let state = self.state.lock().unwrap().clone();
         let reading = oleaph_shard::Reading::from(&state);
         Ok(read(match self.apart {
