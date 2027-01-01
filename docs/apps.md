@@ -1039,7 +1039,8 @@ connection closed is not signed: treat it as a hint.
 
 An app can sign people in for the apps of other spaces, and for those of its own. It checks who they
 are in its own way, then gives its word that a key of their browser speaks for them, for two days at
-most. The browser signs its requests with that key, as above.
+most. The browser signs its requests with that key, as above. [Oleaph ID](oleaph-id.md) is such an
+app, ready to run.
 
 Each space says whose word it takes. Find out which app that is at the app's own origin, then name it:
 

@@ -58,8 +58,37 @@ async function pressed(button: HTMLButtonElement, act: () => Promise<void>): Pro
   }
 }
 
+/** How long what just came up takes no clicks, in milliseconds. */
+const SETTLES = 500;
+
+let isGuarded = false;
+let held: ReturnType<typeof setTimeout> | undefined;
+
+/** Has the page take no clicks for a moment: one on its way was meant for another window. */
+function hold(): void {
+  const main = document.querySelector("main");
+  if (main !== null) {
+    main.inert = true;
+    clearTimeout(held);
+    held = setTimeout(() => (main.inert = false), SETTLES);
+  }
+}
+
+/**
+ * From now on, takes no clicks for a moment after something new is shown, or the
+ * window comes to the front. A page that has its visitor click twice, and closes
+ * itself or moves away in between, would have the second click land here.
+ */
+export function guardClicks(): void {
+  isGuarded = true;
+  globalThis.addEventListener("focus", hold);
+}
+
 /** Shows `parts`, and nothing else. */
 export function show(...parts: readonly Part[]): void {
   const main = document.querySelector("main");
   main?.replaceChildren(...parts.filter((part) => part !== undefined));
+  if (isGuarded) {
+    hold();
+  }
 }

@@ -12,11 +12,11 @@ const built = new URL("../../../../../target/debug/oleaph", import.meta.url).pat
 const OLEAPH = process.env["OLEAPH_BIN"] ?? built;
 
 const guest = "../../../../procedures/wasm/tests/web-guest.wasm";
-const APP = new URL(guest, import.meta.url).pathname;
+export const APP = new URL(guest, import.meta.url).pathname;
 
 const CALLING = "calling apps over HTTP at http://127.0.0.1:";
 
-/** A cluster of one node, whose space `default` has the app `web`. */
+/** A cluster of one node. */
 export class Node implements AsyncDisposable {
   readonly #dir = mkdtempSync(join(tmpdir(), "oleaph-page-"));
   readonly #process: ChildProcessWithoutNullStreams;
@@ -26,26 +26,37 @@ export class Node implements AsyncDisposable {
 
   private constructor(options: readonly string[]) {
     const args = ["run", "--id", "1", "--dir", this.#dir, "--listen", "127.0.0.1:0", "--found"];
-    args.push("--http", "127.0.0.1:0", ...options);
+    args.push(...(options.includes("--http") ? [] : ["--http", "127.0.0.1:0"]), ...options);
     this.#process = spawn(OLEAPH, args);
     this.#process.stderr.pipe(process.stderr);
     this.#lines = createInterface({ input: this.#process.stdout })[Symbol.asyncIterator]();
   }
 
-  /** Starts one with `options` besides. */
+  /** Starts one with `options` besides, whose space `default` has the app `web`. */
   static async start(...options: readonly string[]): Promise<Node> {
+    const node = await Node.bare(...options);
+    await node.install("default", "web", APP);
+    return node;
+  }
+
+  /** Starts one with `options` besides, and without apps. */
+  static async bare(...options: readonly string[]): Promise<Node> {
     const node = new Node(options);
     const calling = await node.#hear(CALLING);
     node.origin = `http://localhost:${calling.slice(CALLING.length)}`;
-    await node.say(`install default web ${APP}`, "ok: default's shards install it");
+    return node;
+  }
+
+  /** Installs the app at the path `wasm` as `name` in `space`, and waits until it answers. */
+  async install(space: string, name: string, wasm: string): Promise<void> {
+    await this.say(`install ${space} ${name} ${wasm}`, `ok: ${space}'s shards install it`);
     const end = Date.now() + 10_000;
-    while (!(await fetch(`${node.origin}/default/web/`)).ok) {
+    while (!(await fetch(`${this.origin}/${space}/${name}/`)).ok) {
       if (Date.now() > end) {
         throw new Error("the app does not answer");
       }
       await setTimeout(20);
     }
-    return node;
   }
 
   /** Says `line` to its console, which answers with what starts with `expected`. */

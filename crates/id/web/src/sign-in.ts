@@ -5,7 +5,7 @@
  */
 
 import { NewPasskey, Owner, type Person } from "./account.ts";
-import { button, element, show } from "./page.ts";
+import { button, element, guardClicks, show } from "./page.ts";
 import { type Place, placeAt, shareCookies } from "./place.ts";
 import { words } from "./words.ts";
 
@@ -53,6 +53,7 @@ function isSecure(origin: URL): boolean {
 
 /** Shows the window. */
 export async function signInPage(): Promise<void> {
+  guardClicks();
   const page = globalThis.opener as Window | null;
   if (page === null) {
     show(element("h1", "", words.title), element("p", "", words.askedByNobody));
