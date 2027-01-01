@@ -238,7 +238,7 @@ pub mod testing;
 pub mod __bindings {
     wit_bindgen::generate!({
         path: "../wasm/wit",
-        world: "procedures",
+        world: "keeping-procedures",
         pub_export_macro: true,
         export_macro_name: "__export",
         default_bindings_module: "oleaph_procedure::__bindings",
@@ -247,15 +247,16 @@ pub mod __bindings {
 
 pub use area::place::{Placed, Shared};
 pub use area::search::Hit;
-#[cfg(feature = "gql")]
-pub use call::ForCaller;
 pub use call::caller::{Caller, Principal};
+#[cfg(feature = "gql")]
+pub use call::{Cached, ForCaller};
 pub use call::{Call, Query, Update, handling};
 pub use card::{Card, Kind, RequestLimit};
 pub use error::{Error, Failed, Refusal};
 #[cfg(feature = "gql")]
 pub use graph::gql;
 pub use graph::{Graph, GraphMut, SubGraph};
+pub use kept::cache::{Cache, Caches};
 pub use kept::cell::Cell;
 pub use kept::every::{Due, Every};
 pub use kept::limit::{Limit, Taken};
@@ -303,6 +304,12 @@ pub trait Procedures {
         Migrations::new()
     }
 
+    /// The caches of the app: none unless it names them. See [`Cache`].
+    #[must_use]
+    fn caches() -> Caches {
+        Caches::new()
+    }
+
     /// How often each may ask the app for something over HTTP: as often as
     /// they like unless it says.
     #[must_use]
@@ -339,6 +346,8 @@ macro_rules! procedures {
                         <$procedures as $crate::Procedures>::call,
                     )
                 };
+                let procedures =
+                    |call| <$procedures as $crate::Procedures>::caches().__call(call, procedures);
                 <$procedures as $crate::Procedures>::migrations()
                     .__call($crate::Call::__new(name, prefixes, args), procedures)
                     .map_err($crate::Failed::into_bytes)

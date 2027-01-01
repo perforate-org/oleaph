@@ -30,6 +30,8 @@ pub(crate) struct Held {
     own: Area,
     shared: Area,
     now: u64,
+    /// How much later than `now` the clock says it is.
+    ahead: u64,
     access: Access,
 }
 
@@ -48,6 +50,14 @@ impl Held {
             access: Access::Read,
             ..self
         }
+    }
+
+    /// The database that the call which runs reaches, to be read alone, whose
+    /// clock is `ahead` of what the call is told.
+    pub(crate) fn reached(ahead: u64) -> Self {
+        let held = OPEN.with_borrow(Option::clone).unwrap_or_default();
+        let ahead = after(held.ahead, ahead);
+        Self { ahead, ..held }.read_only()
     }
 
     /// Has `length` pass.
@@ -278,10 +288,10 @@ host! {
 
 /// The clock of the open database.
 pub(crate) mod clock {
-    use super::OPEN;
+    use super::{OPEN, after};
 
     pub(crate) fn now() -> u64 {
-        OPEN.with_borrow(|open| open.as_ref().map_or(0, |held| held.now))
+        OPEN.with_borrow(|open| open.as_ref().map_or(0, |held| after(held.now, held.ahead)))
     }
 }
 

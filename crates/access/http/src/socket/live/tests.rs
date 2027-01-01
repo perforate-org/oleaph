@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, Request, StatusCode};
+use oleaph_client::Results;
 use oleaph_edge::Asker;
 use oleaph_live::News;
 use oleaph_shard::SpaceId;
@@ -89,6 +90,10 @@ impl Keeps for Script {
             script: self.clone(),
             told: BTreeMap::new(),
         })
+    }
+
+    fn results(&self) -> Arc<dyn Results> {
+        panic!("no app works anything out")
     }
 }
 

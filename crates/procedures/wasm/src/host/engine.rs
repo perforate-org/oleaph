@@ -19,6 +19,7 @@ use crate::host::edit;
 use crate::host::oleaph::db::engine::{self, Listing, Named, Page, Paged, Resuming};
 use crate::host::oleaph::db::graph::Refusal;
 use crate::host::reach::{MOST_READ, Served, on, vertex};
+use crate::host::standing::Own;
 
 /// The reads that lie one after another in `bytes`, unless they are more than
 /// one call makes.
@@ -184,6 +185,7 @@ impl Pages {
 
 impl engine::Host for Host {
     async fn now(&mut self) -> u64 {
+        self.standing().asked(Own::Time);
         self.now.nanos()
     }
 
@@ -240,6 +242,7 @@ impl engine::Host for Host {
     }
 
     async fn learn(&mut self, names: Vec<Named>) -> Result<(), Refusal> {
+        self.may_change()?;
         on(self.mailbox(), move |session, call| {
             edit::learn(session, call, names)
         })
@@ -247,6 +250,7 @@ impl engine::Host for Host {
     }
 
     async fn numbers(&mut self, sequence: Vec<u8>, count: u32) -> Result<i64, Refusal> {
+        self.may_change()?;
         on(self.mailbox(), move |session, call| {
             edit::numbers(session, call, (&sequence, count))
         })
@@ -259,6 +263,7 @@ impl engine::Host for Host {
         number: i64,
         how: Resuming,
     ) -> Result<(), Refusal> {
+        self.may_change()?;
         let resume = match how {
             Resuming::At => Resume::With,
             Resuming::After => Resume::After,
@@ -270,6 +275,7 @@ impl engine::Host for Host {
     }
 
     async fn draw(&mut self) -> Result<Vec<u8>, Refusal> {
+        self.standing().asked(Own::Chance);
         let draw = self.drawn();
         on(self.mailbox(), move |session, call| {
             Ok(edit::draw(session, call, draw).map(Vec::from))
@@ -278,6 +284,7 @@ impl engine::Host for Host {
     }
 
     async fn change(&mut self, outline: Vec<u8>) -> Result<Vec<u64>, Refusal> {
+        self.may_change()?;
         let outline = Outline::decode(&outline).map_err(|_no_outline| Refusal::Declined)?;
         if outline.len() > MOST_READ {
             return Err(Refusal::Crowded);

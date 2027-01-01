@@ -5,6 +5,7 @@ pub(crate) mod limits;
 pub(crate) mod meets;
 pub(crate) mod pauses;
 pub(crate) mod reach;
+pub(crate) mod results;
 pub(crate) mod silent;
 pub(crate) mod time;
 pub(crate) mod turns;

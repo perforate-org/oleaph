@@ -2,6 +2,7 @@
 //! volumes, journals, queues, limits, structures of its own, objects in buckets, words on who signed in, and jobs that run
 //! every so often; and how what it keeps is set up, and changed later.
 
+pub(crate) mod cache;
 pub(crate) mod cell;
 pub(crate) mod every;
 pub(crate) mod limit;

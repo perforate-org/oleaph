@@ -131,6 +131,7 @@ pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Metered, Outcome, Stale, Unhanded};
 
 pub use command::script::seek::{Hit, MOST_HITS, Searched, Seek, Seeking};
+pub use command::script::worked::{Recalled, Recalling, Worked, Working};
 pub use lifetime::{Ends, Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;
 pub use oleaph_cow::Packed as KeyRow;

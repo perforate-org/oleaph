@@ -267,6 +267,14 @@ pub(super) fn has_views(text: &Text, parsed: &Parsed, catalog: &Catalog) -> bool
     sources.iter().any(|name| catalog.view(name).is_some())
 }
 
+/// Whether a view that `text`, which reads as `parsed`, reads may ask what time it is:
+/// one of `catalog`, or one that the text alone knows of.
+pub(super) fn ask_the_time(text: &Text, parsed: &Parsed, catalog: &Catalog) -> bool {
+    let views = catalog.views_read(sources(parsed, text.path()));
+    let mut texts = views.iter().map(|(_, view)| view.query());
+    !text.views().is_empty() || texts.any(said::asks_the_time)
+}
+
 /// What `parsed` names that is to be an enumerated type, wherever in `path` that is.
 pub(crate) fn types(parsed: &Parsed, path: &Path) -> BTreeSet<Name> {
     placed(parsed.mentions().types(), path)

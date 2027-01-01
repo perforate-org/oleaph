@@ -20,17 +20,22 @@
  * ```
  *
  * It holds keys and values, so maps, sets, cells, journals, queues, limits,
- * volumes and what is made of them work. Each write applies at once, also where a call then fails. The graph,
+ * volumes, caches and what is made of them work. Each write applies at once, also where a call then fails. The graph,
  * search, files and what an app sends are not there, and throw.
  */
 
 import type * as clockHost from "oleaph:db/clock@0.1.0";
 import type * as formatsHost from "oleaph:db/formats@0.1.0";
 import type * as keysHost from "oleaph:db/keys@0.1.0";
-import { registerHooks } from "node:module";
+import type * as resultsHost from "oleaph:db/results@0.1.0";
+import { createRequire, registerHooks } from "node:module";
 import { t } from "@oleaph/data";
 import { Reader, Writer } from "@oleaph/data/wire";
 import { forget } from "./pages.ts";
+import type * as procedures from "./procedures.ts";
+
+/** Loads what itself imports the host, once an app asks for it. */
+const require = createRequire(import.meta.url);
 
 /** What a key holds, and the moment that ends, if it does. */
 interface Held {
@@ -44,9 +49,12 @@ type Entry = [Uint8Array, Uint8Array];
 class Keys {
   readonly #held = new Map<string, Held>();
   readonly #now: () => bigint;
+  /** Throws where a result is worked out, which only reads. */
+  readonly #writes: () => void;
 
-  constructor(now: () => bigint) {
+  constructor(now: () => bigint, writes: () => void) {
     this.#now = now;
+    this.#writes = writes;
   }
 
   clear(): void {
@@ -59,6 +67,7 @@ class Keys {
     put: (key, value) => this.#put(key, value, undefined),
     putExpiring: (key, value, expiresIn) => this.#put(key, value, this.#now() + expiresIn),
     take: (key) => {
+      this.#writes();
       const held = this.#at(key);
       this.#held.delete(named(key));
       return held?.value;
@@ -99,6 +108,7 @@ class Keys {
       }
     },
     removeEntries: (start, end, limit) => {
+      this.#writes();
       const removed = this.#within(start, end).slice(0, limit);
       for (const [key] of removed) {
         this.#held.delete(named(key));
@@ -117,6 +127,7 @@ class Keys {
   }
 
   #put(key: Uint8Array, value: Uint8Array, ends: bigint | undefined): Uint8Array | undefined {
+    this.#writes();
     const old = this.#at(key);
     this.#held.set(named(key), { value: value.slice(), ends });
     return old?.value;
@@ -150,8 +161,10 @@ function integer(value: Uint8Array): bigint {
 /** The database that an app under test reads and writes. */
 class TestDb {
   #now = 0n;
-  readonly #own = new Keys(() => this.#now);
-  readonly #shared = new Keys(() => this.#now);
+  /** The caches whose results are worked out, one within another. */
+  readonly #working: string[] = [];
+  readonly #own = new Keys(() => this.#now, () => this.#writes());
+  readonly #shared = new Keys(() => this.#now, () => this.#writes());
 
   /** Forgets all it holds, and sets its clock back to 0. */
   clear(): void {
@@ -168,10 +181,42 @@ class TestDb {
 
   /** @internal The functions of the host, by interface. */
   get host(): Record<string, object> {
-    const clock: typeof clockHost = { now: () => this.#now };
+    const clock: typeof clockHost = {
+      now: () => {
+        const cache = this.#working.at(-1);
+        if (cache !== undefined) {
+          throw new Error(`the cache ${cache} cannot depend on the time, unless it is an argument`);
+        }
+        return this.#now;
+      },
+    };
+    const results: typeof resultsHost = { get: (name, argument) => this.#result(name, argument) };
     // No other version of the app runs, so it writes the newest format.
     const formats: typeof formatsHost = { writing: () => undefined };
-    return { keys: this.#own.host, shared: this.#shared.host, clock, formats };
+    return { keys: this.#own.host, shared: this.#shared.host, clock, formats, results };
+  }
+
+  #writes(): void {
+    if (this.#working.length > 0) throw refusal("read-only");
+  }
+
+  /**
+   * The result `name`, worked out each time, and twice: where the two differ,
+   * something else than its argument and the data is part of it.
+   */
+  #result(name: string, argument: Uint8Array): Uint8Array {
+    const { answered } = require("./procedures.ts") as typeof procedures;
+    const work = () => answered("oleaph:result", [new TextEncoder().encode(name), argument]) as Uint8Array;
+    this.#working.push(name);
+    try {
+      const [result, again] = [work(), work()];
+      if (Buffer.compare(result, again) !== 0) {
+        throw new Error(`the cache ${name} came to another result when asked again`);
+      }
+      return result;
+    } finally {
+      this.#working.pop();
+    }
   }
 }
 
@@ -180,6 +225,7 @@ export const testDb: TestDb = new TestDb();
 
 /** What an app may import that a test has none of. */
 const ABSENT: Record<string, readonly string[]> = {
+  cached: ["query"],
   caller: ["get"],
   channels: ["publish"],
   gql: ["query"],

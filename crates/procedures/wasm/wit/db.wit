@@ -422,6 +422,34 @@ interface gql {
   query: func(asked: list<u8>, eyes: eyes) -> result<list<u8>, failure>;
 }
 
+/// GQL whose answers the node keeps for the calls after this one, until
+/// something that they were made from changes: whoever is told one is told
+/// what the engine would answer now.
+///
+/// They are kept for calls that only read, which one node answers. In any
+/// other the engine answers, as if it was asked through `gql`. It answers too
+/// what asks the time or draws something at random.
+interface cached {
+  use gql.{failure};
+
+  /// What the query of the frame `asked` answers to the app's eyes, as `gql`
+  /// says: `rejected` when it would change the graph.
+  query: func(asked: list<u8>) -> result<list<u8>, failure>;
+}
+
+/// Results that the app works out itself, and that the node keeps for the calls
+/// after this one, until something that they were made from changes.
+///
+/// Each is worked out by the app's own procedure `oleaph:result`, given the
+/// name of the result and what it is for. It runs in an instance of its own,
+/// so that nothing the call holds in memory is part of the result, and it only
+/// reads. One that asked the time, the caller or for something random is right
+/// for this call, and is not kept.
+interface results {
+  /// The result `name` for `argument`, or why there is none, as `call` has it.
+  get: func(name: string, argument: list<u8>) -> result<list<u8>, list<u8>>;
+}
+
 /// Searches of the values at the app's keys, by their words and, where the
 /// node has a model for it, by their meaning.
 ///
@@ -909,9 +937,9 @@ world procedures {
 /// every request to its app's mount, `/<space>/<app>/`, its path from
 /// the `/` after the app's name. It runs as a procedure does, on every
 /// replica alike, a `GET` or `HEAD` as a query and the rest as updates,
-/// and reaches the whole of the app's area. Its clocks read the moment
-/// the call runs at and do not move, `wasi:random` is seeded from the
-/// call, it sends no HTTP requests of its own, and what it prints is
+/// and reaches the whole of the app's area. Its clocks do not move: the wall
+/// clock reads the moment the call runs at, and the monotonic one counts from
+/// it. `wasi:random` is seeded from the call, it sends no HTTP requests of its own, and what it prints is
 /// logged. It reads who called as procedures do. To take the replies
 /// of what it sends and the firing of its timers, it exports the
 /// procedures of the `procedures` world too: they run with the same WASI
@@ -936,4 +964,11 @@ world handler {
 world querying {
   import engine;
   export gql;
+}
+
+/// The same of a component that has the node keep its results: what
+/// `oleaph-procedure` builds.
+world keeping-procedures {
+  include procedures;
+  import results;
 }

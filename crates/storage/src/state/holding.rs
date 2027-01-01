@@ -1080,6 +1080,13 @@ impl<M: Medium> KvStateOn<M> {
         Ok(awaited.len().saturating_add(more) <= Asks::MOST)
     }
 
+    /// Whether nothing would be [in the way](KvStateOn::contends) of a call that
+    /// only reads, whatever it read.
+    #[must_use]
+    pub fn is_clear(&self) -> bool {
+        self.locks.is_clear()
+    }
+
     /// What is in the way of `call`, which only read, `ran` so, and `touched`
     /// the graph so: a transaction prepared here changes what it read, and
     /// whether it commits is not known here yet.

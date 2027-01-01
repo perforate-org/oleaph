@@ -917,7 +917,7 @@ A node keeps the pages whose app says how long they last or what data they were 
 incremental static regeneration (ISR) does. Before every answer the
 node checks that the data and the app are still the same, so a change shows on the next view.
 
-An app says so with headers of its answer. `cached` of the package for
+An app says so with headers of its answer. `cachedPage` of the package for
 [JavaScript](../crates/procedures/js/README.md#pages-kept-until-they-change) makes them, and `Cache`
 of that for [Go](../crates/procedures/go/README.md#pages-that-nodes-keep):
 

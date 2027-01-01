@@ -175,6 +175,14 @@ declare module "oleaph:db/gql@0.1.0" {
   export function query(asked: Uint8Array, eyes: Eyes): Uint8Array;
 }
 
+declare module "oleaph:db/cached@0.1.0" {
+  export function query(asked: Uint8Array): Uint8Array;
+}
+
+declare module "oleaph:db/results@0.1.0" {
+  export function get(name: string, argument: Uint8Array): Uint8Array;
+}
+
 declare module "oleaph:db/outcalls@0.1.0" {
   export type Method = "get" | "head" | "post" | "put" | "patch" | "delete";
   export interface Request {

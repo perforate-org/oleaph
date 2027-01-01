@@ -5,7 +5,7 @@ use std::ops::Bound;
 use std::time::Duration;
 
 use oleaph_procedure::{
-    Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired,
+    Answer, Bucket, Cache, Caches, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired,
     GraphMut, Journal, Kind, Map, Message, Method, Migrations, NodeId, NodeLabel, Procedures,
     Property, Queue, Raw, Refusal, Reply, Request, RequestLimit, Returned, Scope, Set, Setup,
     Shared, SubGraph, Timer, Upload, Volume, Voucher, When, Word, WordId, log,
@@ -36,6 +36,14 @@ fn counters() -> Map<Raw, i64> {
 fn stamina() -> Map<String, i64> {
     Map::named("stamina")
 }
+
+/// The stamina that a player has left, which a node keeps.
+const LEFT: Cache<String, i64> = Cache::named("left", |query, player| {
+    Ok(query.get(&stamina(), player)?.unwrap_or(0))
+});
+
+/// What no result may be: the time.
+const LATE: Cache<(), i64> = Cache::named("late", |query, ()| Ok(query.now() as i64));
 
 /// How long each player waits, once in seconds and now in milliseconds.
 fn waits() -> Map<String, u64> {
@@ -163,6 +171,10 @@ impl Procedures for Guest {
         vec![RequestLimit::per_address("/hammered", 1, minute)]
     }
 
+    fn caches() -> Caches {
+        Caches::new().of(&LEFT).of(&LATE)
+    }
+
     fn migrations() -> Migrations {
         Migrations::new()
             .of(&waits())
@@ -241,6 +253,20 @@ impl Procedures for Guest {
                 let left = call.query().get(&stamina(), &player)?.unwrap_or(0);
                 Ok(left.to_string().into_bytes())
             }
+            // The same, as it is kept: before the player spends what the second
+            // argument says, if it says any, and after.
+            "left-kept" => {
+                let (player, cost) = (call.text(0)?, integer(&call, 1, 0));
+                let mut update = call.update();
+                let before = LEFT.get(&update, &player)?;
+                if cost != 0 {
+                    let _left = update.add(&stamina(), &player, -cost)?;
+                }
+                let after = LEFT.get(&update, &player)?;
+                Ok(format!("{before} {after}").into_bytes())
+            }
+            // The time, as it is not kept.
+            "late" => Ok(LATE.get(&call.query(), &())?.to_string().into_bytes()),
             // The same on a typed map: the player is the first argument,
             // the cost the second.
             "stamina" => {

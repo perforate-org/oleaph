@@ -510,6 +510,15 @@ impl Part {
         self.transaction
     }
 
+    /// Whether all stays as it is when it commits, whoever wrote it.
+    #[must_use]
+    pub fn only_reads(&self) -> bool {
+        self.transaction.writes().is_empty()
+            && self.edges.is_read_only()
+            && self.leaves().is_none_or(Leaving::is_empty)
+            && self.handing.is_none()
+    }
+
     /// The digest an outline names it by: the hash of its encoding.
     ///
     /// # Errors
@@ -1525,7 +1534,14 @@ mod tests {
         Prepare, Record, Way,
     };
     use crate::across::{Deadline, Primary, Stamp, TxnId};
+    use crate::command::body::Digest;
+    use crate::command::call::Call;
+    use crate::command::kept::running::leaving::Leaving;
+    use crate::command::outcall::mail::Mail;
+    use crate::command::outcall::{Method, Outcall, Recipient, Request};
+    use crate::command::script::asked::Asked;
     use crate::command::txn::{ReadSet, Transaction, WriteBatch};
+    use crate::outcome::Interpreted;
     use crate::span::{End, SpaceId, Span, Spans};
     use crate::version::Version;
 
@@ -1611,6 +1627,29 @@ mod tests {
     }
 
     #[test]
+    fn a_part_only_reads_while_nothing_of_it_changes_a_thing() {
+        let of = |writes| Transaction::new(Version::new(1), ReadSet::default(), writes);
+        let by = || {
+            Part::new(SpaceId::DEFAULT, of(WriteBatch::new()))
+                .by("shop".parse().unwrap(), Digest::component(b"shop"))
+        };
+        assert!(by().only_reads());
+        assert!(!part(1, "a").only_reads(), "it writes");
+        let vertex = GlobalVertexId::new(Vgp::new(1), 1.into());
+        let adds = by().changing(EdgeIntents::default().adding(vertex));
+        assert!(!adds.only_reads(), "it adds a vertex");
+        let mut asked = Asked::nothing();
+        let mail = Mail::new("bot".parse().unwrap(), Request::new(Method::Post, "", 1));
+        asked.call_out(Outcall::to(Recipient::Daemon(mail), b""));
+        let call = Call::app("shop".parse().unwrap(), vec![], vec![], vec![]);
+        let left = Leaving::of(&call, &Interpreted::Replied(Vec::new()), asked);
+        assert!(!by().leaving(left).only_reads(), "it sends something");
+        let span = Span::new("m", End::Unbounded).unwrap();
+        let hands = by().handing(Handing::new(Way::Give, span, Contents::new([0; 32])));
+        assert!(!hands.only_reads(), "it hands a span over");
+    }
+
+    #[test]
     fn a_part_touches_what_it_decides_writes_or_reaches_in_the_graph() {
         let slot = |at| crate::group::beside(Vgp::new(at));
         let span = Span::new(slot(10), End::Before(slot(20).into())).unwrap();
@@ -1660,7 +1699,7 @@ mod tests {
     #[test]
     fn a_part_a_call_of_an_app_wrote_names_the_app_and_its_version() {
         let app: crate::AppName = "shop".parse().unwrap();
-        let digest = crate::Digest::component(b"shop 1");
+        let digest = Digest::component(b"shop 1");
         let plain = part(1, "a");
         let by = part(1, "a").by(app.clone(), digest);
         let author = by.writer().unwrap();
@@ -1671,7 +1710,7 @@ mod tests {
             plain.digest().unwrap(),
             "the app is part of the part"
         );
-        let other = part(1, "a").by(app, crate::Digest::component(b"shop 2"));
+        let other = part(1, "a").by(app, Digest::component(b"shop 2"));
         assert_ne!(
             by.digest().unwrap(),
             other.digest().unwrap(),

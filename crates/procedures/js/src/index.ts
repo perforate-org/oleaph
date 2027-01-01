@@ -47,6 +47,7 @@ export { defineQueue, TypedQueue } from "./queue.ts";
 export { defineLimit, Limit, type Rate, type Taken } from "./limit.ts";
 export { type FuelRate, limitRequests, type RequestRate } from "./requests.ts";
 export { defineVolume, Volume } from "./volume.ts";
+export { defineCache, TypedCache } from "./results.ts";
 export { defineType, type Defined } from "./structure.ts";
 export { Call, Failed } from "./call.ts";
 export { Card, type Kind, type Parameter } from "./cards.ts";
