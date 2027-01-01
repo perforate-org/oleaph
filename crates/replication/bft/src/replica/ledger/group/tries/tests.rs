@@ -3,7 +3,7 @@
 use std::num::NonZeroUsize;
 
 use oleaph_shard::Applied;
-use oleaph_storage::{Call, Command, Interpreted, Outcome, WriteBatch};
+use oleaph_storage::{Call, Command, Install, Interpreted, Outcome, WriteBatch};
 use proptest::prelude::*;
 
 use super::{FEW, Hurry, turns};
@@ -13,7 +13,7 @@ use crate::replica::Ledger;
 use crate::replica::ledger::group::Trying as _;
 use crate::replica::ledger::tests::rehearsals::rehearsed;
 use crate::replica::rules::calls::HEIGHT_FUEL;
-use crate::replica::rules::fixture::{installed, runs, shop};
+use crate::replica::rules::fixture::{DRAWS, installed, runs, shop, with_value};
 use crate::view::Time;
 use crate::{Annals, Settled};
 
@@ -103,6 +103,38 @@ fn calls_that_meet_nowhere_run_once_before_their_turn() {
     let replied = replies(&mut threads(2), 1, adds(&ids));
     assert_eq!(replied, vec![b"1 "; ids.len()]);
     assert_eq!(ran(), vec![2; ids.len()], "none ran again in its turn");
+}
+
+#[test]
+fn calls_that_ran_before_their_turn_draw_of_the_value_of_their_height() {
+    let draws = ids("draws").into_iter().map(|id| {
+        let declared = vec![id.into_bytes()];
+        Command::Call(Call::app(shop(), b"lottery".to_vec(), declared, Vec::new()))
+    });
+    let draws: Vec<Command> = draws.collect();
+    let (app, body) = (shop(), DRAWS.to_vec());
+    let drawn = |hands: usize| {
+        let mut ledger = threads(hands).dealt(&vouchers());
+        let install = Command::Install(Install::App {
+            app: app.clone(),
+            body: body.clone(),
+        });
+        let _installed = ledger.apply(&tick(1, vec![install]), &vouchers());
+        for (nonce, value) in [(2, 7), (3, 8)] {
+            let settled = with_value(&mut ledger, &tick(nonce, draws.clone()), value);
+            for each in settled {
+                let Settled::Applied(Applied::Data(Outcome::Called { reply, .. })) = each else {
+                    panic!("{each:?}");
+                };
+                assert_eq!(reply, Interpreted::Replied(vec![value; 32]));
+            }
+        }
+        ledger.kv().clone()
+    };
+    let ran = || runs("app/shop/lottery");
+    let beside = drawn(3);
+    assert_eq!(ran(), draws.len() * 2, "none ran again in its turn");
+    assert_eq!(beside, drawn(1));
 }
 
 #[test]

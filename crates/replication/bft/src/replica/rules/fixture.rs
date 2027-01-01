@@ -140,7 +140,9 @@ fn draws(body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpre
         }
         Chance::Call | _ => b"known".to_vec(),
     };
-    session.write(WriteBatch::new().put(own(call, b"drawn"), drawn.clone()));
+    let beside = call.keys().first().cloned().unwrap_or_default();
+    let kept = own(call, &[beside.as_slice(), b"drawn"].concat());
+    session.write(WriteBatch::new().put(kept, drawn.clone()));
     Interpreted::Replied(drawn)
 }
 
