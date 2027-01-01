@@ -374,7 +374,8 @@ fn a_state_someone_takes_stays_until_nobody_does() {
     let hands = |table_of: &mut Table, height: Height, now: Time| {
         let part = Part::Keys(Way::TOP, Tips::default());
         let lending = &mut table_of.members[0].lending;
-        lending.part(height, part, now).is_some()
+        let part = lending.part(NodeId::new(4), (height, part), now);
+        part.is_some_and(|part| part.make().is_some())
     };
     let (first, _) = another(&mut table);
     let (second, began) = another(&mut table);
@@ -407,7 +408,7 @@ fn a_state_goes_after_so_many_others_though_someone_takes_it() {
     let height = table.members[0].settled().unwrap();
     let mut lending = Lending::new(offered);
     let lasted = (0..100).take_while(|_| {
-        let part = lending.part(height, Part::Manifest, Time::ZERO);
+        let part = lending.part(NodeId::new(4), (height, Part::Manifest), Time::ZERO);
         lending.settle(None, Time::ZERO);
         part.is_some()
     });
@@ -424,7 +425,11 @@ fn the_blocks_after_a_state_someone_takes_stay_for_a_while() {
     let (second, began) = another(&mut table);
     assert!(!holds(&table, second), "nobody took the one before");
     let lending = &mut table.members[0].lending;
-    assert!(lending.part(second, Part::Manifest, began).is_some());
+    assert!(
+        lending
+            .part(NodeId::new(4), (second, Part::Manifest), began)
+            .is_some()
+    );
     let (third, _) = another(&mut table);
     let (last, at) = another(&mut table);
     for height in [third, last] {
@@ -448,7 +453,11 @@ fn the_blocks_after_a_state_someone_takes_go_after_so_many_others() {
         "nobody takes it"
     );
     assert_eq!(lending.passes(None), None, "it said so");
-    assert!(lending.part(height, Part::Manifest, Time::ZERO).is_some());
+    assert!(
+        lending
+            .part(NodeId::new(4), (height, Part::Manifest), Time::ZERO)
+            .is_some()
+    );
     let mut kept = 0;
     let passed = loop {
         lending.settle(None, Time::ZERO);

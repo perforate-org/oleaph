@@ -64,7 +64,7 @@ use crate::view::{Epoch, Time};
 
 pub use self::apart::Applying;
 use self::apart::{Applier, Audience, Until};
-pub use self::archive::Attesting;
+pub use self::archive::{Attesting, Handout};
 use self::archive::{Lending, Offered, Word};
 pub use self::consents::Consent;
 use self::consents::{Consents, Posts};
@@ -222,6 +222,7 @@ impl Settling {
 #[derive(Debug, Default)]
 pub struct Done {
     sends: Vec<(NodeId, Message)>,
+    handouts: Vec<Handout>,
     late: Vec<Given>,
     settled: Vec<Settling>,
     timer: Option<Wait>,
@@ -236,6 +237,12 @@ impl Done {
     #[must_use]
     pub fn sends(&self) -> &[(NodeId, Message)] {
         &self.sends
+    }
+
+    /// The parts of a state it kept to read and send, each to one that lags.
+    #[must_use]
+    pub fn handouts(&self) -> &[Handout] {
+        &self.handouts
     }
 
     /// The commands the member was given that no block of its carries, as
@@ -779,8 +786,8 @@ impl Member {
                 done.sends.extend(answer.map(|answer| (from, answer)));
             }
             Told::Heard(from, Message::Part(height, part)) => {
-                let answer = self.lending.part(height, part, now);
-                done.sends.extend(answer.map(|answer| (from, answer)));
+                done.handouts
+                    .extend(self.lending.part(from, (height, part), now));
             }
             Told::Heard(
                 _,
@@ -871,8 +878,9 @@ impl Member {
             Told::Heard(from, Message::Succeeded(told)) => (from, self.whole(&told)),
             Told::Heard(from, Message::Awaits) => (from, self.shown().into_iter().collect()),
             Told::Heard(from, Message::Part(height, part)) => {
-                let part = self.lending.part(height, part, self.now);
-                (from, part.into_iter().collect())
+                done.handouts
+                    .extend(self.lending.part(from, (height, part), self.now));
+                return;
             }
             Told::Start
             | Told::Applied

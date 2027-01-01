@@ -260,6 +260,9 @@ impl Table {
         let sends = done.sends().iter().cloned();
         self.flights
             .extend(sends.map(|(to, message)| (from, to, message)));
+        let handed = done.handouts().iter();
+        let handed = handed.filter_map(|handout| Some((from, handout.to(), handout.make()?)));
+        self.flights.extend(handed);
         self.settled[seat].extend(done.settled().iter().cloned());
         self.ledgers.push(self.members[seat].applied());
         // A member's blocks say it applied a ledger it did apply.

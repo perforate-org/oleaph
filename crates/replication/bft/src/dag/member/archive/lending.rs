@@ -11,7 +11,10 @@
 //! with those. Were they gone, it would need the next state, and the blocks
 //! after that would be gone in turn once it had that.
 
+use std::sync::Arc;
 use std::time::Duration;
+
+use oleaph_consensus::NodeId;
 
 use super::Offered;
 use crate::checkpoint::{Height, Part};
@@ -33,10 +36,48 @@ const TERM: u32 = 64;
 /// little, comes sooner than the blocks between.
 const SPAN: u32 = 8;
 
+/// A part of a state for one that asks for it, yet to be read: that takes long
+/// where much is to be looked through, and holds up nothing else the member
+/// does if it is made elsewhere.
+#[derive(Debug, Clone)]
+pub struct Handout {
+    to: NodeId,
+    whole: Arc<Whole>,
+    part: Part,
+}
+
+impl Handout {
+    /// Who asked for it.
+    #[must_use]
+    pub const fn to(&self) -> NodeId {
+        self.to
+    }
+
+    /// What to send, if the state has such a part and that can be read.
+    #[must_use]
+    pub fn make(&self) -> Option<Message> {
+        let (whole, height) = (&self.whole, self.whole.height());
+        match &self.part {
+            Part::Chunk(index) => {
+                let chunk = whole.chunk(height, *index);
+                chunk.map(|bytes| Message::Chunk(height, *index, bytes))
+            }
+            Part::Manifest => {
+                let manifest = whole.manifest(height);
+                manifest.map(|manifest| Message::Manifest(height, manifest))
+            }
+            Part::Keys(way, tips) => {
+                let portions = whole.help(height, way, tips);
+                portions.map(|portions| Message::Portions(height, way.clone(), portions))
+            }
+        }
+    }
+}
+
 /// A state the member settled on once, which others take.
 #[derive(Debug)]
 struct Lent {
-    whole: Whole,
+    whole: Arc<Whole>,
     /// When someone asked for a part of it last.
     asked: Time,
     /// How many it settled on since.
@@ -128,46 +169,29 @@ impl Lending {
         self.saved.take()
     }
 
-    /// `part` of the state kept at `height`, for one that asks for it at
+    /// `part` of the state kept at `height`, for `to`, which asks for it at
     /// `now`, if the member hands that over.
     pub(in crate::dag::member) fn part(
         &mut self,
-        height: Height,
-        part: Part,
+        to: NodeId,
+        (height, part): (Height, Part),
         now: Time,
-    ) -> Option<Message> {
+    ) -> Option<Handout> {
         if let Some(lent) = self
             .lent
             .as_mut()
             .filter(|lent| lent.whole.height() == height)
         {
             lent.asked = now;
-            return of(&lent.whole, part);
+            let whole = Arc::clone(&lent.whole);
+            return Some(Handout { to, whole, part });
         }
         let whole = &self.offered.as_ref()?.whole;
         if whole.height() != height {
             return None;
         }
         self.asked = Some(now);
-        of(whole, part)
-    }
-}
-
-/// `part` of `whole`.
-fn of(whole: &Whole, part: Part) -> Option<Message> {
-    let height = whole.height();
-    match part {
-        Part::Chunk(index) => {
-            let chunk = whole.chunk(height, index);
-            chunk.map(|bytes| Message::Chunk(height, index, bytes))
-        }
-        Part::Manifest => {
-            let manifest = whole.manifest(height);
-            manifest.map(|manifest| Message::Manifest(height, manifest))
-        }
-        Part::Keys(way, tips) => {
-            let portions = whole.help(height, &way, &tips);
-            portions.map(|portions| Message::Portions(height, way, portions))
-        }
+        let whole = Arc::clone(whole);
+        Some(Handout { to, whole, part })
     }
 }
