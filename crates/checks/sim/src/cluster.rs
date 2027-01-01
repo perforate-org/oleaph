@@ -2,6 +2,7 @@
 //! network, and what a test drives: writes, splits, crashes, restarts,
 //! partitions, and nodes joining and leaving.
 
+use oleaph_release::{Course, Release};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -410,7 +411,9 @@ impl Cluster {
             return None;
         };
         let store = self.up.get(&leader)?;
-        store.found_shard(shard.clone(), voters).ok()?;
+        store
+            .found_shard(shard.clone(), voters, Course::first(Release::OURS))
+            .ok()?;
         self.adopt().await;
         Some(shard)
     }

@@ -470,7 +470,7 @@ impl ShardMachine {
         let snapshots = Arc::new(Mutex::new(Stored {
             dir: SnapshotDir::at(home.snapshot()),
             at: held.applied,
-            imprint: Imprint::of(&state),
+            imprint: Imprint::of(&state, held.carried.course()),
             home: home.clone(),
         }));
         let recorder = Mutex::new(Recorder::at(home.changes()));
@@ -695,8 +695,12 @@ impl ShardMachine {
                     let (held, meta) = meta_of(&inner.held);
                     let sown = nursery.is_sown_through(shard, held.applied);
                     stored = sown.then(|| inner.store_changes()).transpose();
-                    matches!(stored, Ok(Some(())))
-                        .then(|| ((held, Imprint::of(&inner.state)), meta))
+                    matches!(stored, Ok(Some(()))).then(|| {
+                        (
+                            (held, Imprint::of(&inner.state, inner.held.carried.course())),
+                            meta,
+                        )
+                    })
                 },
             )
             .map_err(|error| Error::from(error).into_io())?;
@@ -1026,7 +1030,10 @@ impl Inner {
             });
         }
         self.held = opened;
-        stored.remove(held.applied, Imprint::of(&self.state))
+        stored.remove(
+            held.applied,
+            Imprint::of(&self.state, held.carried.course()),
+        )
     }
 
     /// Takes `state` in place of the applied one, on the medium the
@@ -1214,7 +1221,7 @@ impl Machine for ShardMachine {
                     .map_err(io::Error::other)?;
                 inner.held = held.clone();
                 inner.install(assembled).map_err(Error::into_io)?;
-                let imprint = Imprint::of(&inner.state);
+                let imprint = Imprint::of(&inner.state, held.carried.course());
                 let mut stored = inner.snapshots.lock();
                 let drafted = stored.dir.draft(&held, chunks.iter().map(Ok))?;
                 let imaged = stored.store(drafted, (at, imprint));
@@ -1266,7 +1273,10 @@ impl Imaging for ShardImaging {
             machine.flush_changes()?;
             let stored = machine.0.read().store_changes();
             stored.map_err(Error::into_io)?;
-            return machine.store_image((&held, Imprint::of(&state)), cut(&state));
+            return machine.store_image(
+                (&held, Imprint::of(&state, held.carried.course())),
+                cut(&state),
+            );
         }
         let ((held, imprint), taken) = machine.checkpoint()?;
         match taken {

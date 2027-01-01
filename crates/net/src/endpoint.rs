@@ -828,8 +828,8 @@ async fn copied(bytes: &[u8], inbox: &Inbox) -> Vec<u8> {
 ///
 /// When the shard has no voters, or the node cannot store it.
 pub fn found(inbox: &Inbox, founding: Founding) -> oleaph_raft::Result<()> {
-    let (shard, voters) = founding.into_parts();
-    match inbox.found_shard(shard, voters) {
+    let (shard, voters, course) = founding.into_parts();
+    match inbox.found_shard(shard, voters, course) {
         Err(oleaph_raft::Error::Initialized) => Ok(()),
         made => made,
     }

@@ -1,5 +1,6 @@
 //! Where one shard is: its descriptor and its replicas.
 
+use oleaph_release::Course;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, Write};
@@ -18,6 +19,8 @@ pub struct Placement {
     /// Those of the replicas that do not vote.
     learners: BTreeSet<NodeId>,
     membership: u64,
+    /// The course it is on, where its log says one and its leader told.
+    course: Option<Course>,
 }
 
 /// What a report did to the registry.
@@ -63,6 +66,7 @@ impl Placement {
             replicas,
             learners: BTreeSet::new(),
             membership,
+            course: None,
         }
     }
 
@@ -81,6 +85,19 @@ impl Placement {
         self.replicas.extend(&learners);
         self.learners = learners;
         self
+    }
+
+    /// The same, of a shard that is on `course`.
+    #[must_use]
+    pub const fn on(mut self, course: Course) -> Self {
+        self.course = Some(course);
+        self
+    }
+
+    /// The course the shard is on, if its leader told.
+    #[must_use]
+    pub const fn course(&self) -> Option<Course> {
+        self.course
     }
 
     /// The shard.
@@ -126,19 +143,22 @@ impl Placement {
     }
 
     /// Whether this placement is newer than `other`, a placement of the
-    /// same shard: a later epoch, or the same epoch and a later membership.
+    /// same shard: a later epoch, or the same epoch and a later membership,
+    /// or both the same and a later course.
     #[must_use]
     pub fn supersedes(&self, other: &Self) -> bool {
         self.order() > other.order()
     }
 
-    const fn order(&self) -> (Epoch, u64) {
-        (self.shard.epoch(), self.membership)
+    fn order(&self) -> (Epoch, u64, Option<u64>) {
+        let turn = self.course.map(Course::turn);
+        (self.shard.epoch(), self.membership, turn)
     }
 
     /// Writes the placement as `shard | membership u64 | count u32 | id
-    /// u64 ... | count u32 | id u64 ...`, the shard as [`Shard::encode`]
-    /// writes it, and of the ids those that do not vote again.
+    /// u64 ... | count u32 | id u64 ... | 0 or 1 course`, the shard as
+    /// [`Shard::encode`] writes it, and of the ids those that do not vote
+    /// again.
     ///
     /// # Errors
     ///
@@ -148,7 +168,12 @@ impl Placement {
         self.shard.encode(out)?;
         out.write_all(&self.membership.to_le_bytes())?;
         put_ids(out, &self.replicas)?;
-        put_ids(out, &self.learners)
+        put_ids(out, &self.learners)?;
+        let mut course = vec![u8::from(self.course.is_some())];
+        if let Some(on) = self.course {
+            on.encode(&mut course);
+        }
+        out.write_all(&course)
     }
 
     /// Decodes what [`Placement::encode`] wrote, all of `bytes`.
@@ -163,6 +188,11 @@ impl Placement {
         let membership = reader.read()?;
         let replicas = read_ids(&mut reader)?;
         let learners = read_ids(&mut reader)?;
+        let course = match reader.read::<u8>()? {
+            0 => None,
+            1 => Some(Course::decode(&mut reader)?),
+            other => return Err(DecodeError::Tag(other)),
+        };
         reader.finish()?;
         if !learners.is_subset(&replicas) {
             return Err(DecodeError::Invalid);
@@ -172,6 +202,7 @@ impl Placement {
             replicas,
             learners,
             membership,
+            course,
         })
     }
 }
@@ -216,11 +247,14 @@ pub(crate) mod tests {
 
     use oleaph_codec::DecodeError;
     use oleaph_consensus::NodeId;
+    use oleaph_release::{Course, Release};
     use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
     use oleaph_storage::{End, Span};
     use proptest::prelude::*;
 
     use super::Placement;
+
+    const FIRST: Course = Course::first(Release::OURS);
 
     pub(crate) fn shards() -> impl Strategy<Value = Shard> {
         (
@@ -248,6 +282,10 @@ pub(crate) mod tests {
                 let learners = learners.into_iter().map(NodeId::new).collect();
                 Placement::new(shard, voters, membership).with_learners(learners)
             })
+            .prop_flat_map(|placement| {
+                let on = placement.clone().on(FIRST);
+                prop_oneof![Just(placement), Just(on)]
+            })
     }
 
     fn placement(epoch: u64, membership: u64) -> Placement {
@@ -268,6 +306,11 @@ pub(crate) mod tests {
         assert!(placement(2, 0).supersedes(&base), "a later epoch");
         assert!(placement(1, 6).supersedes(&base), "a later membership");
         assert!(!base.supersedes(&base), "not itself");
+        let (on, raised) = (base.clone().on(FIRST), FIRST.raised().unwrap());
+        assert!(on.supersedes(&base), "its leader told its course");
+        assert!(!base.supersedes(&on));
+        assert!(base.clone().on(raised).supersedes(&on), "a later course");
+        assert!(placement(1, 6).supersedes(&base.clone().on(raised)));
         assert!(!placement(0, 9).supersedes(&base), "an earlier epoch");
         assert!(!placement(1, 4).supersedes(&base), "an earlier membership");
         assert_eq!(
@@ -288,8 +331,8 @@ pub(crate) mod tests {
     fn replicas_out_of_order_or_twice_are_rejected() {
         let mut out = Vec::new();
         placement(1, 5).encode(&mut out).unwrap();
-        // Two ids, then no learners.
-        let (head, rest) = out.split_at(out.len().checked_sub(20).unwrap());
+        // Two ids, then no learners and no course.
+        let (head, rest) = out.split_at(out.len().checked_sub(21).unwrap());
         let (ids, none) = rest.split_at(16);
         let (one, two) = ids.split_at(8);
         let swapped = [head, two, one, none].concat();
@@ -304,7 +347,7 @@ pub(crate) mod tests {
             Err(DecodeError::Invalid),
             "twice"
         );
-        let stranger = [head, ids, &1_u32.to_le_bytes(), &3_u64.to_le_bytes()].concat();
+        let stranger = [head, ids, &1_u32.to_le_bytes(), &3_u64.to_le_bytes(), &[0]].concat();
         assert_eq!(
             Placement::decode(&stranger),
             Err(DecodeError::Invalid),

@@ -208,11 +208,12 @@ impl Backup {
         self.shards.values().map(|held| &held.state)
     }
 
-    /// Every shard, with the index its new log starts after, by id.
-    pub fn planting(&self) -> impl Iterator<Item = (&Shard, u64)> {
+    /// Every shard, with the index its new log starts after and the course it
+    /// is on, by id.
+    pub fn planting(&self) -> impl Iterator<Item = (&Shard, u64, Course)> {
         self.shards
             .values()
-            .map(|held| (held.state.shard(), held.last().get()))
+            .map(|held| (held.state.shard(), held.last().get(), held.course))
     }
 
     /// Leaves `shard` out.
@@ -591,7 +592,7 @@ mod tests {
         ));
         let planting = |held: &Backup| -> Vec<(ShardId, u64)> {
             held.planting()
-                .map(|(shard, last)| (shard.id(), last))
+                .map(|(shard, last, _)| (shard.id(), last))
                 .collect()
         };
         assert_eq!(

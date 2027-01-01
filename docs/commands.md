@@ -155,6 +155,9 @@ shard. Ranges of keys are written `<start>..<end>`, or `<start>..` for all that 
 | `members` | lists the voters and learners of each shard |
 | `add <id> <addr> <key>`, `promote <id>`, `remove <id>` | [change the nodes](cluster.md#add-and-remove-nodes) of the cluster |
 | `drain <id>`, `undrain <id>` | [moves every shard off a node](cluster.md#add-and-remove-nodes) before it is removed, or lets it hold shards again |
+| `level` | shows which [level](cluster.md#levels) the shards of `cft` spaces are on, what comes next, and which nodes may stop now |
+| `level raise`, `level settle`, `level lower` | try the next level now, keep it for good, or go back to the one before |
+| `level hold`, `level resume` | keep the level from going up by itself, or let it again |
 | `lead <shard> <id>` | has the leader of a shard, on this node, hand its lead to another voter |
 | `forfeit <shard>` | has the replica of a shard on this node [go on without what its disk lost](cluster.md#when-a-disk-loses-data) |
 | `senders` | lists [who asks too often](protection.md#who-asks-too-often) of this node |

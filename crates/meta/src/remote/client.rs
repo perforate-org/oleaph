@@ -28,6 +28,7 @@ use crate::apps::rollouts::{self, Rolling, Steering};
 use crate::apps::{self, Installing};
 use crate::nodes::announcement::Announcement;
 use crate::nodes::keepers::{LAYOUTS, Layouts};
+use crate::nodes::levels::{COURSE, Heading};
 use crate::nodes::placement::{Placement, Reported};
 use crate::registry::{
     NEXT, NEXT_SPACE, Registry, next_id, next_space, recorded, retried, shard_key, space_key,
@@ -1077,7 +1078,7 @@ pub async fn announce(meta: &impl Replicated, announcement: &Announcement) -> Re
 async fn try_announce(meta: &impl Replicated, announcement: &Announcement) -> Result<Reported> {
     let (key, value) = (announcement.key(), announcement.value()?);
     let mut txn = meta.begin().await?;
-    if txn.get(&key)? == value {
+    if announcement.is_told_by(txn.get(&key)?.as_deref())? {
         return Ok(Reported::Stale);
     }
     match value {
@@ -1110,6 +1111,28 @@ async fn try_seat(meta: &impl Replicated, layouts: &Layouts) -> Result<Reported>
     Ok(Reported::Recorded)
 }
 
+/// Records `heading`, the next after the one the meta shard records, through
+/// `meta`, its leader: [`Reported::Stale`] when it is not the next, as
+/// someone else recorded another since.
+///
+/// # Errors
+///
+/// As [`report`].
+pub async fn head(meta: &impl Replicated, heading: Heading) -> Result<Reported> {
+    retried(|| try_head(meta, heading)).await
+}
+
+async fn try_head(meta: &impl Replicated, heading: Heading) -> Result<Reported> {
+    let mut txn = meta.begin().await?;
+    let recorded = Heading::from_record(txn.get(COURSE)?.as_deref())?;
+    if !heading.follows(recorded) {
+        return Ok(Reported::Stale);
+    }
+    txn.put(COURSE, heading.record());
+    let _version = txn.commit().await?;
+    Ok(Reported::Recorded)
+}
+
 /// The registry as `meta`, the meta shard's leader, holds it now: a
 /// linearizable read.
 ///
@@ -1123,23 +1146,25 @@ pub async fn registry(meta: &impl Replicated) -> Result<Registry> {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_release::{Course, Release};
     use std::cell::Cell;
     use std::collections::BTreeSet;
     use std::future::ready;
+    use std::time::{Duration, UNIX_EPOCH};
 
     use futures_util::FutureExt as _;
     use oleaph_consensus::{NodeId, Peer, Replicated as _};
     use oleaph_crypto::NodeSecret;
     use oleaph_storage::{Abort, Deadline, Digest, Install, TxnId};
 
-    use super::{Reported, announce, install, registry, retried, seat};
+    use super::{Heading, Reported, announce, head, install, registry, retried, seat};
     use crate::alone::Alone;
     use crate::apps::Installing;
     use crate::apps::bodies::{Module, module};
     use crate::keepers::{Keeper, Layouts, Room};
     use crate::registry::ATTEMPTS;
     use crate::space::{Space, SpaceName};
-    use crate::{Absence, Announcement, Away, MetaError, Result};
+    use crate::{Absence, Announcement, Away, Known, MetaError, Result};
 
     #[test]
     fn a_silent_node_is_away_until_it_is_back() {
@@ -1289,5 +1314,38 @@ mod tests {
         let (outcome, made) = run(|_| Err(aborted()));
         assert!(matches!(outcome, Err(MetaError::Contended)), "{outcome:?}");
         assert_eq!(made, ATTEMPTS, "every attempt");
+    }
+
+    #[test]
+    fn a_heading_is_recorded_only_after_the_one_before_it() {
+        let meta = Alone::empty();
+        let say = |heading| head(&meta, heading).now_or_never().unwrap().unwrap();
+        let recorded = || registry(&meta).now_or_never().unwrap().unwrap().heading();
+        assert_eq!(recorded(), None);
+        let first = Heading::new(Course::first(Release::OURS));
+        assert_eq!(say(first), Reported::Recorded);
+        let raised = first.raised().unwrap();
+        assert_eq!(say(raised.kept().unwrap()), Reported::Stale, "never tried");
+        assert_eq!(say(raised), Reported::Recorded);
+        assert_eq!(say(raised), Reported::Stale, "again");
+        assert_eq!(recorded(), Some(raised));
+    }
+
+    #[test]
+    fn a_node_tells_its_release_once() {
+        let meta = Alone::empty();
+        let at = |secs| UNIX_EPOCH + Duration::from_secs(secs);
+        let say = |release, since| {
+            let known = Known::new(NodeId::new(1), release, since);
+            let known = Announcement::Release(known);
+            let told = announce(&meta, &known);
+            told.now_or_never().unwrap().unwrap()
+        };
+        assert_eq!(say(Release::OURS, at(5)), Reported::Recorded);
+        assert_eq!(say(Release::OURS, at(9)), Reported::Stale, "started again");
+        let next = Release::of(Release::OURS.newest().next());
+        assert_eq!(say(next, at(12)), Reported::Recorded);
+        let told = registry(&meta).now_or_never().unwrap().unwrap();
+        assert_eq!(told.known(NodeId::new(1)).unwrap().release(), next);
     }
 }

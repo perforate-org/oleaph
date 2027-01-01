@@ -16,6 +16,8 @@
 pub mod plan;
 mod roll;
 
+use crate::chores::levels;
+use oleaph_release::Course;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -83,7 +85,8 @@ pub async fn next((store, ask): (&Store, &Quic), witness: &Witness, lost_after: 
         drop(back.make(&replica).await);
     }
     let led = seats(&fares).iter().map(Seats::shard).collect();
-    for founding in unfounded(&registry, &peers, &led) {
+    let course = levels::course(&registry, &replica);
+    for founding in unfounded((&registry, course), &peers, &led) {
         // One that fails is found again in the next round.
         drop(found((&store.inbox(), ask), founding).await);
     }
@@ -150,7 +153,10 @@ pub const SOON: Duration = Duration::from_secs(1);
 
 /// How each of `peers` says it fares: `None` when it answered something
 /// else. Those that do not answer are left out.
-async fn asked(ask: &Quic, peers: &BTreeMap<NodeId, Peer>) -> BTreeMap<NodeId, Option<Fare>> {
+pub(crate) async fn asked(
+    ask: &Quic,
+    peers: &BTreeMap<NodeId, Peer>,
+) -> BTreeMap<NodeId, Option<Fare>> {
     let asked = peers.iter().map(|(node, peer)| async move {
         let look = ask.steer(*node, peer, &Steer::Look);
         match tokio::time::timeout(PATIENCE, look).await {
@@ -221,9 +227,9 @@ pub async fn founders(meta: &Replica, registry: &Registry, ask: &Quic) -> BTreeM
 
 /// The shards that `registry` records of new spaces and that none of the
 /// nodes leads, as `led` tells, nor did any since: whoever made the space may
-/// have stopped before the shard started.
+/// have stopped before the shard started. They begin on `course`.
 fn unfounded(
-    registry: &Registry,
+    (registry, course): (&Registry, Course),
     peers: &BTreeMap<NodeId, Peer>,
     led: &BTreeSet<ShardId>,
 ) -> Vec<Founding> {
@@ -242,7 +248,7 @@ fn unfounded(
             let voters: Option<BTreeMap<_, _>> = voters
                 .map(|node| Some((node, peers.get(&node)?.clone())))
                 .collect();
-            Some(Founding::new(placed.shard().clone(), voters?))
+            Some(Founding::new(placed.shard().clone(), voters?, course))
         })
         .collect()
 }

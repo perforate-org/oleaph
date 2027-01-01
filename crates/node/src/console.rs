@@ -164,6 +164,10 @@
 //! drain <id>               have other nodes take over the shards of a node, or say which it still holds
 //! undrain <id>             let a node hold shards again
 //! remove <id>              take a node out of every shard, once it is drained if there are more than three
+//! level                    which level the shards of the cft spaces are on and what is next, which one each node
+//!                          knows, and whether it may stop now while every shard goes on
+//! level raise|settle|lower have them try the next level now, keep it for good, or go back to the one before
+//! level hold|resume        have the level stay until told otherwise, or go up by itself again
 //! committees               the epoch and committee of each BFT shard this node holds a replica of
 //! renew <id>               have the members of BFT shard <id> post the keys they vote with in the epoch after;
 //!                          prints a proposal under those posted so far, to put the operators in
@@ -204,7 +208,7 @@
 //! The node that leads the meta shard also collects on its own, every
 //! [`sweep::EVERY`](crate::chores::sweep::EVERY), and every node splits the shards
 //! it leads once they pass their ceiling, every
-//! [`split::EVERY`](crate::chores::split::EVERY).
+//! [`split::EVERY`](crate::chores::balance::split::EVERY).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -239,6 +243,7 @@ use crate::charter::registries::{listening, register, registry, replacements, tu
 use crate::charter::restore::Unrestored;
 use crate::charter::votes::Credentials;
 use crate::chores::Chore;
+use crate::chores::balance::fare::Witness;
 use crate::chores::balance::space::{self, Region};
 use crate::chores::committees::convey::Wanted;
 use crate::chores::committees::follow;
@@ -256,8 +261,11 @@ pub use crate::charter::Committees;
 mod elsewhere;
 mod gather;
 mod holding;
+mod levels;
 mod nodes;
 mod senders;
+
+use self::levels::Turn;
 
 /// A key the console names: the key, and the space it is a key of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -367,6 +375,9 @@ pub enum Command {
     Undrain(NodeId),
     /// Removes a node.
     Remove(NodeId),
+    /// Shows the level of the CFT shards and which nodes may stop now, or has
+    /// it go up, go back or stay.
+    Level(Turn),
     /// Shows the epoch and committee of each BFT shard.
     Committees,
     /// Shows, for each member of each BFT shard, how many of its own last
@@ -456,7 +467,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | senders | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> | forfeit <shard> \
-                    | drain <id> | undrain <id> | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | convey <id> <id> <start>..[<end>]|slots <n>..<n> until|within <ms> | carry <name> <id> | renew <id> | endorse <proposal> | change <proposal> \
+                    | drain <id> | undrain <id> | remove <id> | level [raise|settle|lower|hold|resume] | committees | turns | replacements <id> | replace <id> | divide <id> | convey <id> <id> <start>..[<end>]|slots <n>..<n> until|within <ms> | carry <name> <id> | renew <id> | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
                     | find <charter> <name> | tenants <id> \
@@ -516,6 +527,7 @@ impl Command {
             ["drain", id] => Self::Drain(id.parse().ok()?),
             ["undrain", id] => Self::Undrain(id.parse().ok()?),
             ["remove", id] => Self::Remove(id.parse().ok()?),
+            ["level", words @ ..] => Self::Level(Turn::parse(words)?),
             ["committees"] => Self::Committees,
             ["turns"] => Self::Turns,
             ["replacements", id] => Self::Replacements(ShardId::new(id.parse().ok()?)),
@@ -560,7 +572,7 @@ impl Command {
 /// through `ask`, as clients that start from `anchors`, for the node of
 /// `credentials`.
 pub async fn execute(
-    (store, indexes, views): (&Store, &Indexes, &Views),
+    (store, witness, indexes, views): (&Store, &Witness, &Indexes, &Views),
     committees: &Committees,
     (ask, anchors): (&Quic, &Anchors),
     credentials: &Credentials,
@@ -625,6 +637,10 @@ pub async fn execute(
         Command::Drain(id) => nodes::drain(store, ask, id).await,
         Command::Undrain(id) => nodes::undrain(store, ask, id).await,
         Command::Remove(id) => nodes::remove(store, ask, id).await,
+        Command::Level(turn) => {
+            let shown = Box::pin(levels::run((store, ask, witness), turn)).await;
+            shown.unwrap_or_else(|error| format!("error: {error}"))
+        }
         Command::Committees => each_committee(committees, |shard, replica| {
             let mute = replica.mute().map(|why| format!(", without a vote: {why}"));
             let (epoch, mute) = (replica.epoch(), mute.unwrap_or_default());
@@ -1051,7 +1067,7 @@ async fn get(replica: &Replica, key: &str) -> String {
     }
 }
 
-/// Splits the shard that holds `at` there; see [`crate::chores::split::split`].
+/// Splits the shard that holds `at` there; see [`crate::chores::balance::split::split`].
 async fn split(store: &Store, ask: &Quic, at: &Key) -> String {
     match holder(store, ask, &at.space, at.key.as_bytes()).await {
         Ok(holder) => split_at(store, ask, holder, at.key.as_bytes()).await,
@@ -1064,13 +1080,13 @@ async fn split(store: &Store, ask: &Quic, at: &Key) -> String {
 async fn split_at(store: &Store, ask: &Quic, holder: Holder, at: &[u8]) -> String {
     match holder {
         Holder::Here(replica) => {
-            match crate::chores::split::split(store, ask, replica.shard_id(), at).await {
+            match crate::chores::balance::split::split(store, ask, replica.shard_id(), at).await {
                 Ok(halves) => format!("ok: {} | {}", halves.left(), halves.right()),
                 Err(error) => format!("error: {error}"),
             }
         }
         Holder::Elsewhere(space) => {
-            match crate::chores::split::elsewhere(store, ask, space, at).await {
+            match crate::chores::balance::split::elsewhere(store, ask, space, at).await {
                 Ok((left, right)) => format!("ok: {left} splits, and {right} is the new half"),
                 Err(error) => format!("error: {error}"),
             }
@@ -1399,7 +1415,7 @@ mod tests {
     use oleaph_meta::{Assurance, Mix, Space, SpaceName};
     use oleaph_shard::SpaceId;
 
-    use super::{Command, Inquiry, Key, Region, Slot, members};
+    use super::{Command, Inquiry, Key, Region, Slot, Turn, members};
 
     /// The line that changes this of the apps of a space.
     fn changes(name: SpaceName, installation: Installation) -> Command {
@@ -1735,6 +1751,13 @@ mod tests {
             ("drain 2", Some(Command::Drain(NodeId::new(2)))),
             ("undrain 2", Some(Command::Undrain(NodeId::new(2)))),
             ("remove 2", Some(Command::Remove(NodeId::new(2)))),
+            ("level", Some(Command::Level(Turn::Show))),
+            ("level raise", Some(Command::Level(Turn::Raise))),
+            ("level lower", Some(Command::Level(Turn::Lower))),
+            ("level settle", Some(Command::Level(Turn::Settle))),
+            ("level hold", Some(Command::Level(Turn::Hold))),
+            ("level resume", Some(Command::Level(Turn::Resume))),
+            ("level 2", None),
             ("moves", Some(Command::Region(Region::Moves))),
             ("flush 3", Some(Command::Region(Region::Flush(3)))),
             ("stop 3", Some(Command::Region(Region::Stop(3)))),

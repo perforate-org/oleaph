@@ -28,7 +28,7 @@
 //!        | 25 steer bytes(name) bytes(app) bytes(steering)
 //!        | 26 sight sighting | 27 started started
 //!        | 28 progress bytes(name) bytes(app) | 29 looked looked
-//!        | 30 migration bytes(name) bytes(app)
+//!        | 30 migration bytes(name) bytes(app) | 31 head heading
 //! answer = 1 allocated u64 | 2 reported u8 | 3 registry registry
 //!        | 4 not-leader option(u64) | 5 failed bytes(utf-8)
 //!        | 6 created created | 7 mixing mixing | 8 keeping keeping
@@ -69,7 +69,8 @@
 //! `publishers` that of [`Publishers`](crate::Publishers). `publication`,
 //! `published`, `standing`, `rolling`, `reported`, `created`, `mixing`,
 //! `keeping`, `started`, `progress`, `looked`, `migration` and `installing` are as their own `encode`
-//! write them. An announce, a spend, a sighting, a looked and a started are answered as a
+//! write them. `heading` is as the levels module
+//! writes it. An announce, a spend, a sighting, a looked, a head and a started are answered as a
 //! report is.
 
 pub(crate) mod client;
@@ -90,8 +91,8 @@ use oleaph_wal::Protection;
 
 use self::client::{
     Created, Keeping, Mixing, allocate, announce, charter, control, controllers, create, deliver,
-    enrol, enrol_as, history, install_as, keep, looked, migration, mix, part, progress, protect,
-    publish, registry, report, sight, spend, standing, started, steer,
+    enrol, enrol_as, head, history, install_as, keep, looked, migration, mix, part, progress,
+    protect, publish, registry, report, sight, spend, standing, started, steer,
 };
 use crate::apps::Installing;
 use crate::apps::Spending;
@@ -111,6 +112,7 @@ use crate::moving::{
     Advance, Advanced, Moves, Note, Noted, Order, Ordered, advance, moves, note, operate, order,
 };
 use crate::nodes::announcement::Announcement;
+use crate::nodes::levels::Heading;
 use crate::nodes::placement::{Placement, Reported};
 use crate::registry::Registry;
 use crate::space::SpaceName;
@@ -149,6 +151,7 @@ const STARTED: u8 = 27;
 const PROGRESS: u8 = 28;
 const LOOKED: u8 = 29;
 const MIGRATION: u8 = 30;
+const HEAD: u8 = 31;
 
 const ALLOCATED: u8 = 1;
 const REPORTED: u8 = 2;
@@ -214,6 +217,8 @@ pub enum Call {
     /// Read how far the app of this name in the space so called is with the data
     /// it keeps.
     Migration(SpaceName, AppName),
+    /// [`head`](crate::head) the shards on.
+    Head(Heading),
     /// Hand the region to the operator the handover names: [`operate`].
     Operate(Handover),
     /// Record a move the operator signed: [`order`].
@@ -570,6 +575,10 @@ impl Call {
             }
             Self::Progress(name, app) => put_app(&mut out, PROGRESS, (name, app))?,
             Self::Migration(name, app) => put_app(&mut out, MIGRATION, (name, app))?,
+            Self::Head(heading) => {
+                out.push(HEAD);
+                heading.encode(&mut out);
+            }
             Self::Looked(looked) => {
                 out.push(LOOKED);
                 looked.encode(&mut out)?;
@@ -627,6 +636,7 @@ impl Call {
             ADVANCE => Self::Advance(Advance::decode(&mut reader)?),
             NOTE => Self::Note(Note::decode(&mut reader)?),
             ANNOUNCE => Self::Announce(Announcement::decode(&mut reader)?),
+            HEAD => Self::Head(Heading::decode(&mut reader)?),
             SPEND => Self::Spend(Spending::decode(&mut reader)?),
             STARTED => Self::Started(Started::decode(&mut reader)?),
             LOOKED => Self::Looked(Looked::decode(&mut reader)?),
@@ -851,6 +861,7 @@ pub async fn answer(meta: &impl Replicated, call: &Call) -> Answer {
             .await
             .map(Answer::Protecting),
         Call::Announce(announcement) => announce(meta, announcement).await.map(Answer::Reported),
+        Call::Head(heading) => head(meta, *heading).await.map(Answer::Reported),
         Call::Spend(spending) => spend(meta, spending).await.map(Answer::Reported),
         Call::Progress(name, app) => progress(meta, name, app, Installer::Operator)
             .await
@@ -1066,6 +1077,15 @@ impl<'node, R: Replicated, A: Ask> Meta<'node, R, A> {
     /// As [`announce`], and as [`Meta::call`].
     pub async fn announce(&self, announcement: Announcement) -> Result<Reported> {
         expected!(self.call(Call::Announce(announcement)).await?, Reported)
+    }
+
+    /// [`head`](crate::head) on the meta shard's leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`head`](crate::head), and as [`Meta::call`].
+    pub async fn head(&self, heading: Heading) -> Result<Reported> {
+        expected!(self.call(Call::Head(heading)).await?, Reported)
     }
 
     /// [`registry`] on the meta shard's leader.

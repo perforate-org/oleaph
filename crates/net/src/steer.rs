@@ -6,6 +6,7 @@
 //! fares, which a node asks to show it to its operators, and the meta
 //! shard's leader to know where replicas fit.
 
+use oleaph_release::Course;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
@@ -68,13 +69,18 @@ pub enum Steer {
 pub struct Founding {
     shard: Shard,
     voters: BTreeMap<NodeId, Peer>,
+    course: Course,
 }
 
 impl Founding {
-    /// `shard`, on `voters`.
+    /// `shard`, on `voters`, where the region's shards are on `course`.
     #[must_use]
-    pub const fn new(shard: Shard, voters: BTreeMap<NodeId, Peer>) -> Self {
-        Self { shard, voters }
+    pub const fn new(shard: Shard, voters: BTreeMap<NodeId, Peer>, course: Course) -> Self {
+        Self {
+            shard,
+            voters,
+            course,
+        }
     }
 
     /// The voter that starts the shard, which the others take it from: always
@@ -86,9 +92,9 @@ impl Founding {
         Some((*node, peer))
     }
 
-    /// The shard and its voters.
-    pub(crate) fn into_parts(self) -> (Shard, BTreeMap<NodeId, Peer>) {
-        (self.shard, self.voters)
+    /// The shard, its voters and the course it begins on.
+    pub(crate) fn into_parts(self) -> (Shard, BTreeMap<NodeId, Peer>, Course) {
+        (self.shard, self.voters, self.course)
     }
 
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
@@ -99,6 +105,7 @@ impl Founding {
             out.extend_from_slice(&node.get().to_le_bytes());
             peer.encode(out);
         }
+        self.course.encode(out);
         Ok(())
     }
 
@@ -109,7 +116,8 @@ impl Founding {
             let node = NodeId::new(reader.read()?);
             let _twice: Option<Peer> = voters.insert(node, Peer::decode(reader)?);
         }
-        Ok(Self { shard, voters })
+        let course = Course::decode(reader)?;
+        Ok(Self::new(shard, voters, course))
     }
 }
 
@@ -413,6 +421,7 @@ mod tests {
     use oleaph_crypto::NodeSecret;
     use oleaph_raft::NodeId;
     use oleaph_raft::Rate;
+    use oleaph_release::{Course, Release};
     use oleaph_shard::{Shard, ShardId, SpaceId};
 
     use super::{Change, Founding, Leading, Steer, Steered};
@@ -424,6 +433,7 @@ mod tests {
         let founding = Founding::new(
             Shard::whole(SpaceId::new(3), ShardId::new(8)),
             [2, 4].map(|id| (NodeId::new(id), peer.clone())).into(),
+            Course::first(Release::OURS).raised().unwrap(),
         );
         assert_eq!(founding.founder(), Some((NodeId::new(2), &peer)));
         let change = |change| Steer::Change(ShardId::new(7), change);

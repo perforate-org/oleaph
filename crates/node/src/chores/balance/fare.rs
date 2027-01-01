@@ -195,7 +195,41 @@ impl Fare {
     pub(crate) fn led(&self) -> impl Iterator<Item = Led> {
         self.shards.iter().filter_map(HeldShard::led)
     }
+
+    /// Who keeps each shard going that it holds a replica of, as the node `me`.
+    pub(crate) fn kept(&self, me: NodeId) -> impl Iterator<Item = Kept> {
+        let kept = move |shard: &HeldShard| shard.kept(me);
+        self.shards.iter().filter_map(kept)
+    }
+
+    /// The CFT shards that it would do commands of a course before `turn` of
+    /// again, if it started now.
+    pub(crate) fn before(&self, turn: u64) -> BTreeSet<ShardId> {
+        let before = self.shards.iter().filter(|shard| shard.is_before(turn));
+        let ids = before.filter_map(|shard| shard.id.parse().ok());
+        ids.map(ShardId::new).collect()
+    }
 }
+
+/// Who keeps a shard going, as a node that holds a replica of it tells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Kept {
+    /// The shard.
+    pub shard: ShardId,
+    /// The term of its leader, or the epoch of its committee: of two that
+    /// differ, the later one is right.
+    pub round: u64,
+    /// The nodes whose replicas vote.
+    pub voters: BTreeSet<NodeId>,
+    /// How many of them it takes.
+    pub needs: usize,
+    /// Those of them that are known to keep up.
+    pub abreast: BTreeSet<NodeId>,
+}
+
+/// How many entries a replica may lack and still keep up: under load there are
+/// always some on their way.
+const ON_THEIR_WAY: u64 = 1_000;
 
 /// How many bytes a disk has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,6 +328,9 @@ enum Stand {
         applied: Option<u64>,
         /// The bytes that the shard's keys and graph take, if they were read.
         bytes: Option<u64>,
+        /// Which course of the cluster's the shard was on in the state that the
+        /// node's disk holds, if it tells.
+        turn: Option<u64>,
         load: Load,
     },
     /// One of a shard that tolerates nodes that lie.
@@ -402,16 +439,67 @@ impl HeldShard {
         else {
             return None;
         };
-        let those = |votes| {
-            let seats = self.members.iter().filter(move |seat| seat.votes == votes);
-            seats.filter_map(|seat| seat.id.parse().ok()).collect()
-        };
         Some(Led {
             shard: ShardId::new(self.id.parse().ok()?),
-            voters: those(Votes::Voter),
-            learners: those(Votes::Learner),
+            voters: self.those(|seat| seat.votes == Votes::Voter),
+            learners: self.those(|seat| seat.votes == Votes::Learner),
             bytes: bytes.unwrap_or_default(),
         })
+    }
+
+    /// The members that `are` so.
+    fn those(&self, are: impl Fn(&Seat) -> bool) -> BTreeSet<NodeId> {
+        let seats = self.members.iter().filter(|seat| are(seat));
+        seats.filter_map(|seat| seat.id.parse().ok()).collect()
+    }
+
+    /// Who keeps the shard going, as its replica on `me` tells. An id that does
+    /// not read names nobody.
+    fn kept(&self, me: NodeId) -> Option<Kept> {
+        let voters = self.those(|seat| seat.votes == Votes::Voter);
+        let (round, needs, abreast) = match &self.replica {
+            Stand::Cft { role, term, .. } => {
+                let majority = (voters.len() >> 1_u32).saturating_add(1);
+                let keeps_up = |seat: &Seat| {
+                    let behind = seat.behind.filter(|_| seat.votes == Votes::Voter);
+                    behind.is_some_and(|behind| behind <= ON_THEIR_WAY)
+                };
+                // Only the leader knows how the others do.
+                let abreast = match role {
+                    Part::Leader => self.those(keeps_up),
+                    Part::Learner | Part::Follower | Part::Candidate | Part::Stopped => {
+                        BTreeSet::new()
+                    }
+                };
+                (*term, majority, abreast)
+            }
+            Stand::Bft {
+                epoch,
+                standing,
+                tolerates,
+                ..
+            } => {
+                let abreast = (*standing == Pace::Abreast).then_some(me);
+                let needs = voters.len().saturating_sub(*tolerates);
+                (*epoch, needs, abreast.into_iter().collect())
+            }
+        };
+        Some(Kept {
+            shard: ShardId::new(self.id.parse().ok()?),
+            round,
+            voters,
+            needs,
+            abreast,
+        })
+    }
+
+    /// Whether the node's disk holds the shard, a CFT one, from before the
+    /// course `turn`, as far as it tells.
+    fn is_before(&self, turn: u64) -> bool {
+        match &self.replica {
+            Stand::Cft { turn: held, .. } => held.is_none_or(|held| held < turn),
+            Stand::Bft { .. } => false,
+        }
     }
 
     /// The shard of `replica`.
@@ -425,6 +513,7 @@ impl HeldShard {
             last: status.last_log(),
             applied: status.applied(),
             bytes: bytes(replica),
+            turn: replica.footing().map(|footing| footing.course().turn()),
             load: Load {
                 reads: rate.reads(),
                 writes: rate.writes(),

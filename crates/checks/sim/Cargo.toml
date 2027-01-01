@@ -23,6 +23,7 @@ oleaph-crypto.workspace = true
 oleaph-feed.workspace = true
 oleaph-meta.workspace = true
 oleaph-raft.workspace = true
+oleaph-release.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 oleaph-watches.workspace = true
