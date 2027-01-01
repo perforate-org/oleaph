@@ -988,9 +988,14 @@ mod tests {
 
     /// The state with these keys, as one hands it out.
     fn larder(dir: &std::path::Path, keys: &[(u32, u8)]) -> (Larder, StateLeaves) {
+        larder_of(dir, keys, 100)
+    }
+
+    /// The same, where each value is of `size` bytes.
+    fn larder_of(dir: &std::path::Path, keys: &[(u32, u8)], size: usize) -> (Larder, StateLeaves) {
         let mut state = FieldedState::on(Fielded::new(dir).unwrap(), Retention::default());
         let batch = keys.iter().fold(WriteBatch::new(), |batch, (key, value)| {
-            batch.put(key.to_be_bytes(), vec![*value; 100])
+            batch.put(key.to_be_bytes(), vec![*value; size])
         });
         let _applied = state.apply(Version::new(1), Command::Kv(batch)).unwrap();
         let stock = Stock::of(&state.shelving().unwrap().write().unwrap());
@@ -1004,6 +1009,11 @@ mod tests {
 
     /// Takes all the keys that `from` has, and says how many leaves came.
     fn take(catchup: &mut Catchup<()>, from: &Larder, own: &impl Owns) -> usize {
+        take_some(catchup, from, own, usize::MAX)
+    }
+
+    /// The same, until `most` answers came.
+    fn take_some(catchup: &mut Catchup<()>, from: &Larder, own: &impl Owns, most: usize) -> usize {
         let mut came = Vec::new();
         let mut asks = Vec::new();
         while let Some((_, part)) = {
@@ -1019,8 +1029,59 @@ mod tests {
                 Portion::Leaves(leaves) => leaves.len(),
             }));
             assert!(catchup.portions((HEIGHT, way), portions, own));
+            if came.len() >= most {
+                break;
+            }
         }
         came.into_iter().sum()
+    }
+
+    #[test]
+    fn one_that_starts_again_goes_on_with_what_it_took() {
+        const KEYS: usize = 6_000;
+        let mut keys: Vec<(u32, u8)> = (0..).map(|key| (key, 1)).take(KEYS).collect();
+        let [first, later, waits] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+        let path = waits.path().join("taking");
+        let spare = || Spare::new(Spool::new(path.clone()));
+        let (from, all) = larder_of(first.path(), &keys, 4_096);
+        let mut before = taking(&all, spare());
+        let had = take_some(&mut before, &from, &none, 100);
+        assert!((3_000..5_000).contains(&had), "{had}: some");
+        // It stops there, and the shard goes on.
+        drop(before);
+        keys[9].1 = 2;
+        let (next, whole) = larder_of(later.path(), &keys, 4_096);
+        let mut again = taking(&whole, spare());
+        let came = take(&mut again, &next, &none);
+        // What came last may not be written down yet.
+        assert!(came < KEYS - 1_000, "{came} after {had}");
+        let ((), haul) = again.finish(&none).unwrap();
+        let taken = parts(&haul).into_iter().filter_map(|part| {
+            let Mend::Are(leaves) = part else { return None };
+            Some(leaves)
+        });
+        assert!(taken.flatten().eq(whole));
+    }
+
+    #[test]
+    fn what_it_took_and_its_disk_spoilt_makes_no_state() {
+        let keys: Vec<(u32, u8)> = (0..3_000).map(|key| (key, 1)).collect();
+        let [dir, waits] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let path = waits.path().join("taking");
+        let spare = || Spare::new(Spool::new(path.clone()));
+        let (from, all) = larder_of(dir.path(), &keys, 8_192);
+        let mut before = taking(&all, spare());
+        assert_eq!(take(&mut before, &from, &none), keys.len());
+        drop(before);
+        // One byte of a value.
+        let mut bytes = std::fs::read(&path).unwrap();
+        let value = bytes.windows(4_096).position(|run| run == [1; 4_096]);
+        bytes[value.unwrap()] = 2;
+        std::fs::write(&path, bytes).unwrap();
+        let mut again = taking(&all, spare());
+        assert!(take(&mut again, &from, &none) < 2_500, "it had some");
+        let ((), haul) = again.finish(&none).unwrap();
+        assert!(haul.all().is_err());
     }
 
     #[test]

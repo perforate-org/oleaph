@@ -286,12 +286,12 @@ impl Haul {
         self.loads.iter().map(|(_, load)| load.part(|_| true))
     }
 
-    /// The keys, as one without any takes them.
+    /// The keys, as one without any takes them: as [`Self::given`].
     #[cfg(test)]
-    pub(crate) fn all(&self) -> Fielded {
+    pub(crate) fn all(&self) -> io::Result<Fielded> {
         let own = super::Ledger::new(oleaph_shard::ShardState::default());
         let given = self.given(Fielded::default(), (&own.tree, &own), |_| false);
-        given.unwrap().0
+        Ok(given?.0)
     }
 
     /// `keys`, those of `own`, which takes it, made its own, and the tree over
