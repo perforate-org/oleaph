@@ -188,6 +188,11 @@ const TAKEN_IN_SQL: &[(&str, usize)] = &[
         "SELECT first_value(repeat(text, 10)) OVER (ORDER BY no) FROM page",
         31,
     ),
+    // What a window reads of each row is held beside what it makes of it.
+    (
+        "SELECT char_length(lead(text, 1, text) OVER (ORDER BY no)) FROM page",
+        5,
+    ),
     ("SELECT string_agg(text, ',') FROM page", 4),
     ("SELECT array_agg(text) FROM page", 4),
     ("SELECT text FROM page UNION SELECT text FROM page", 3),
