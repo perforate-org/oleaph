@@ -1146,7 +1146,7 @@ impl Call {
     }
 
     /// What it draws of where one that runs it alone answers it: what was
-    /// [chosen](Call::chance) for it, or a fresh chance, if it may draw any.
+    /// chosen for it, or a fresh chance, if it may draw any.
     ///
     /// # Errors
     ///
