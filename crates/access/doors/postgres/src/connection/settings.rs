@@ -1,6 +1,7 @@
 //! What a connection is set to.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -441,8 +442,8 @@ impl Settings {
 
     /// How long the setting `name` says, unless it says nothing.
     fn time(&self, name: &str) -> Option<Duration> {
-        let set = self.course.now.get(name)?;
-        length(set).filter(|length| !length.is_zero())
+        let set = millis(self.course.now.get(name)?).ok()?;
+        (set > 0).then(|| Duration::from_millis(set.into()))
     }
 
     /// Where names are looked for that do not say their schema.
@@ -579,8 +580,8 @@ fn read(name: &str, value: String) -> Result<(String, Option<Refusal>), Refusal>
             style.name().to_owned()
         }
         _ if name == PATIENCE.0 || name == LIMIT.0 => {
-            let _length = length(&value).ok_or_else(|| wrong(name))?;
-            value
+            let millis = millis(&value).map_err(|why| why.told(name, &value))?;
+            lasting(millis)
         }
         _ if name == LANGUAGE.0 => {
             let called = bare(&value);
@@ -626,22 +627,103 @@ const READ_ONLY: &str = "default_transaction_read_only";
 const ON: &str = "on";
 const OFF: &str = "off";
 
-/// How long `text` says, a number of milliseconds or of the unit after it.
-fn length(text: &str) -> Option<Duration> {
+const BILLION: u128 = 1_000_000_000;
+
+/// What a length of time may be told in, each with its milliseconds, or how many
+/// there are in one.
+const UNITS: [(&str, u128, u128); 6] = [
+    ("us", 1, 1_000),
+    ("ms", 1, 1),
+    ("s", 1_000, 1),
+    ("min", 60_000, 1),
+    ("h", 3_600_000, 1),
+    ("d", 86_400_000, 1),
+];
+
+/// Why something is not how long a setting may last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unlasting {
+    /// It is no number.
+    Number,
+    /// It is of no such unit.
+    Unit,
+    /// It is more than there may be.
+    Long,
+    /// It is as many milliseconds less than nothing.
+    Negative(u32),
+}
+
+impl Unlasting {
+    /// That `value` is not for the setting `name`.
+    fn told(self, name: &str, value: &str) -> Refusal {
+        let wrong = || {
+            let said = format!("invalid value for parameter \"{name}\": \"{value}\"");
+            Refusal::new(State::BadSetting, said)
+        };
+        let units = r#"Valid units for this parameter are "us", "ms", "s", "min", "h", and "d"."#;
+        match self {
+            Self::Number => wrong(),
+            Self::Unit => wrong().hinting(units),
+            Self::Long => wrong().hinting("Value exceeds integer range."),
+            Self::Negative(millis) => {
+                let most = i32::MAX;
+                let said = format!(
+                    "-{millis} ms is outside the valid range for parameter \"{name}\" \
+                     (0 ms .. {most} ms)"
+                );
+                Refusal::new(State::BadSetting, said)
+            }
+        }
+    }
+}
+
+/// How many milliseconds `text` says, a number of them or of the unit after it.
+fn millis(text: &str) -> Result<u32, Unlasting> {
     let text = text.trim();
-    let digits = text.find(|letter: char| !letter.is_ascii_digit());
-    let (number, unit) = text.split_at_checked(digits.unwrap_or(text.len()))?;
-    let number = number.parse::<u64>().ok()?;
-    let micros = match unit.trim() {
-        "us" => 1,
-        "" | "ms" => 1_000,
-        "s" => 1_000_000,
-        "min" => 60_000_000,
-        "h" => 3_600_000_000,
-        "d" => 86_400_000_000,
-        _ => return None,
+    let negative = text.strip_prefix('-');
+    let text = negative.unwrap_or(text);
+    let end = text.find(|letter: char| !letter.is_ascii_digit() && letter != '.');
+    let (number, unit) = text
+        .split_at_checked(end.unwrap_or(text.len()))
+        .unwrap_or((text, ""));
+    let (whole, part) = number.split_once('.').unwrap_or((number, ""));
+    if (whole.is_empty() && part.is_empty()) || part.contains('.') {
+        return Err(Unlasting::Number);
+    }
+    let unit = match unit.trim() {
+        "" => "ms",
+        unit => unit,
     };
-    number.checked_mul(micros).map(Duration::from_micros)
+    let unit = UNITS.iter().find(|(known, ..)| *known == unit);
+    let &(_, each, parts) = unit.ok_or(Unlasting::Unit)?;
+    let rounded = || {
+        // What a billionth part of a unit adds to is never seen.
+        let digits = format!("{whole}{part:0<9.9}").parse::<u128>().ok()?;
+        let (told, per) = (digits.checked_mul(each)?, parts.checked_mul(BILLION)?);
+        let (down, rest) = (told.checked_div(per)?, told.checked_rem(per)?);
+        let is_up = match rest.saturating_mul(2).cmp(&per) {
+            Ordering::Less => 0,
+            // Halves go to the even one.
+            Ordering::Equal => down.checked_rem(2)?,
+            Ordering::Greater => 1,
+        };
+        i32::try_from(down.checked_add(is_up)?).ok()
+    };
+    match (rounded().ok_or(Unlasting::Long)?.unsigned_abs(), negative) {
+        (less, Some(_)) if less > 0 => Err(Unlasting::Negative(less)),
+        (all, _) => Ok(all),
+    }
+}
+
+/// So many milliseconds in the largest unit that tells them in a whole number.
+fn lasting(millis: u32) -> String {
+    let mut units = UNITS.iter().rev();
+    let told = units.find_map(|(unit, each, _)| {
+        let each = u32::try_from(*each).ok()?;
+        let count = millis.checked_div(each)?;
+        (count > 0 && millis.is_multiple_of(each)).then(|| format!("{count}{unit}"))
+    });
+    told.unwrap_or_else(|| "0".to_owned())
 }
 
 /// Whether `value` says of `name` that it is to be `only`, in other words.
@@ -674,8 +756,8 @@ mod tests {
     use leaph_sql::{Access, Term};
     use oleaph_query::{INTERVALS, Value, ZONE};
 
-    use super::{Settings, Turned};
-    use crate::refusal::Refusal;
+    use super::{Settings, Turned, Unlasting, lasting, millis};
+    use crate::refusal::{Refusal, State};
 
     /// What is said of `name` being set to `value` for good.
     fn set(settings: &mut Settings, name: &str, value: &str) -> Result<Option<Refusal>, Refusal> {
@@ -695,6 +777,48 @@ mod tests {
         let news = settings.news().into_iter();
         news.map(|(name, value)| format!("{name}={value}"))
             .collect()
+    }
+
+    #[test]
+    fn a_length_of_time_is_told_in_its_largest_unit() {
+        for (text, told) in [
+            ("0", "0"),
+            ("5000", "5s"),
+            ("1.5s", "1500ms"),
+            ("1.0005", "1ms"),
+            ("499us", "0"),
+            ("500us", "0"),
+            ("501us", "1ms"),
+            ("1500us", "2ms"),
+            ("2500us", "2ms"),
+            ("120s", "2min"),
+            (" 90  min ", "90min"),
+            ("60min", "1h"),
+            ("48h", "2d"),
+            (".5s", "500ms"),
+            ("-0.3", "0"),
+            ("2147483647", "2147483647ms"),
+        ] {
+            assert_eq!(millis(text).map(lasting).as_deref(), Ok(told), "{text}");
+        }
+        for (text, why) in [
+            ("", Unlasting::Number),
+            ("soon", Unlasting::Number),
+            (".", Unlasting::Number),
+            ("1.2.3", Unlasting::Number),
+            ("3 parsecs", Unlasting::Unit),
+            ("5 S", Unlasting::Unit),
+            ("2147483648", Unlasting::Long),
+            ("3000000s", Unlasting::Long),
+            ("99999999999999999999999999999999999999", Unlasting::Long),
+            ("-5s", Unlasting::Negative(5000)),
+        ] {
+            assert_eq!(millis(text), Err(why), "{text}");
+        }
+        let said = Unlasting::Negative(1).told("lock_timeout", "-1");
+        let range = "-1 ms is outside the valid range for parameter \"lock_timeout\" \
+                     (0 ms .. 2147483647 ms)";
+        assert_eq!(said, Refusal::new(State::BadSetting, range));
     }
 
     #[test]
@@ -939,7 +1063,8 @@ mod tests {
         let mut settings = Settings::default();
         assert_eq!(settings.patience(), None);
         for (said, micros) in [
-            ("7us", 7),
+            ("7us", 0),
+            ("1.5s", 1_500_000),
             ("7", 7_000),
             (" 7 ms ", 7_000),
             ("7s", 7_000_000),
@@ -949,9 +1074,11 @@ mod tests {
         ] {
             assert!(set(&mut settings, "Lock_Timeout", said).is_ok(), "{said}");
             let patience = settings.patience();
-            assert_eq!(patience, Some(Duration::from_micros(micros)), "{said}");
+            let length = Duration::from_micros(micros);
+            let waited = (!length.is_zero()).then_some(length);
+            assert_eq!(patience, waited, "{said}");
         }
-        for wrong in ["", "s", "-1", "1.5s", "7 weeks", "99999999999999999d"] {
+        for wrong in ["", "s", "-1", "7 weeks", "99999999999999999d"] {
             assert!(
                 set(&mut settings, "lock_timeout", wrong).is_err(),
                 "{wrong}"

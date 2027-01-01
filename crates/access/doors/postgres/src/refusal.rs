@@ -160,6 +160,11 @@ impl Refusal {
         }
     }
 
+    /// What may help with it, for whoever reads it.
+    pub(crate) fn hinting(self, hint: &str) -> Self {
+        self.with(vec![(b'H', hint.to_owned())])
+    }
+
     /// It, with `detail` of why.
     pub(crate) fn because(self, detail: String) -> Self {
         self.with(vec![(b'D', detail)])
