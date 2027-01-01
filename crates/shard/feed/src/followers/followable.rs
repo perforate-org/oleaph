@@ -150,7 +150,7 @@ mod tests {
                 .apply_at(Version::new(version), at(moment), put(value))
                 .unwrap();
         }
-        let state = ShardStateOn::new(Shard::first(), kv.clone());
+        let state = ShardStateOn::new(Shard::first(), kv);
         let told: &dyn Legible = &state;
         assert_eq!(told.shard(), &Shard::first());
         assert_eq!((told.version(), told.clock()), (Version::new(2), at(20)));
@@ -160,20 +160,25 @@ mod tests {
         assert_eq!(then(15, 0), Ok(Ok(Some(b"old".to_vec()))));
         assert_eq!(then(5, 0), Ok(Ok(None)));
         assert_eq!(then(30, 30), Ok(Ok(Some(b"new".to_vec()))), "pledged");
-        let closed = kv.closed_by(Deadline::ZERO);
+        let closed = state.kv().closed_by(Deadline::ZERO);
         let open = Unsettled::Open { closed };
         assert_eq!(then(30, 0), Ok(Err(open)));
         assert_eq!(told.settled(at(30), at(0)), Err(open));
         assert_eq!(told.settled(at(30), at(30)), Ok(()));
         assert_eq!(told.held_before(at(30)), None, "nothing is prepared");
+    }
 
-        let mut draft = Draft::new(Version::new(2));
+    #[test]
+    fn a_state_tells_what_has_to_be_decided_first() {
+        let at = Deadline::from_millis;
+        let mut draft = Draft::new(Version::ZERO);
         draft.put("k", "newer");
         let space = SpaceId::DEFAULT;
         let (primary, part) = (Primary::new(space, "k"), draft.into_part(space));
         let prepare = Prepare::alone(TxnId::new(1), primary, at(100), part).unwrap();
+        let mut kv = KvState::default();
         let _held = kv
-            .apply_at(Version::new(3), at(25), Command::Prepare(prepare))
+            .apply_at(Version::new(1), at(25), Command::Prepare(prepare))
             .unwrap();
         let state = ShardStateOn::new(Shard::first(), kv);
         let told: &dyn Legible = &state;
