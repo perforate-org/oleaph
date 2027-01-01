@@ -89,7 +89,7 @@ An option marked “repeat” may be given several times.
 | `--http-search <space>` | answers [searches](search.md#over-http) of this space from anyone (repeat) |
 | `--http-publish-ca <pem>` | trusts a [CI service](apps.md#let-a-ci-service-publish-an-app) whose certificate these vouch for |
 | `--http-callers classical` | also takes requests signed with keys that a quantum computer could break, such as the P-256 keys of most passkeys |
-| `--http-ic-root-key <key>` | with that, lets people who signed in with Internet Identity call apps: `mainnet`, or the root key of a local network in hex |
+| `--http-ic-root-key <key>` | with that, also takes callers whom the Internet Computer vouches for, which a quantum computer could forge: `mainnet`, or the root key of a local network in hex |
 
 In a `bft` space the charter says which callers are taken, not the last two options.
 

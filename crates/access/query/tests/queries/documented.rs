@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_query::{Queries, Unanswered, Value};
+use oleaph_query::{Broken, Queries, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_support_pages::{Page, Works};
 use openraft_rt_sim::SimRuntime;
@@ -33,7 +33,12 @@ fn the_page_of_gql_tells_what_works() {
                 // No replica of this cluster keeps an index of vectors: it goes as far as
                 // asking for one.
                 Works::Yes if example.contains(" SEARCH ") => {
-                    matches!(&told, Err(Unanswered::Broken(_)))
+                    matches!(
+                        &told,
+                        Err(Unanswered::Broken(Broken::Unread(
+                            oleaph_client::Error::Unanswered
+                        )))
+                    )
                 }
                 Works::Yes => told.is_ok(),
                 Works::No => {
