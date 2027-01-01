@@ -10,8 +10,14 @@ A collector therefore works in two steps. First it puts up a _fence_ on every sh
 the shard prepares nothing more of the old transactions, and a shard that still holds a part does
 not accept the fence. Only when every shard has its fence does any of them forget.
 
+A space may sync its disks only every so often, and a power loss then takes the last steps of a
+shard. Here it may come at any moment, and takes them back to the last step that _binds_, which a
+majority of the disks held before it was answered. All but one do: telling another shard than the
+primary that the transaction committed may be lost, as the shard then holds its part again and is
+told again.
+
 The code is `Collector` in `crates/access/client`, and `Locks` and `KvState::decide` in
-`crates/storage`. The model is [`collect.qnt`](collect.qnt).
+`crates/storage`, and which steps bind is `Effect` in `crates/replication/raft`. The model is [`collect.qnt`](collect.qnt).
 
 ## What it checks
 
