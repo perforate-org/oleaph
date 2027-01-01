@@ -27,7 +27,7 @@ use crate::command::outcall::mail::Mailed;
 use crate::command::outcall::message::Delivery;
 use crate::command::script::{Op, Script};
 use crate::command::two_phase::{Collect, Decide, Prepare, Whole};
-use crate::command::txn::{Transaction, WriteBatch};
+use crate::command::txn::{Telling, Transaction, WriteBatch};
 use crate::error::{Error, Result};
 use crate::group::holds_partition;
 use crate::span::{Prefix, Reach, SpaceId, Spans};
@@ -300,6 +300,30 @@ impl Command {
             Some(area)
         } else {
             self.call().and_then(Call::place)
+        }
+    }
+
+    /// What it tells at once if it commits, as a transaction on this shard
+    /// alone: `None` for a step of one across shards too, which tells only as
+    /// that is decided.
+    #[must_use]
+    pub const fn tells(&self) -> Option<&Telling> {
+        match self {
+            Self::Txn(transaction) => transaction.tells(),
+            Self::Whole(whole) => whole.prepare().transaction().tells(),
+            Self::Kv(_)
+            | Self::Prepare(_)
+            | Self::Ahead(_)
+            | Self::Decide(_)
+            | Self::Collect(_)
+            | Self::Script(_)
+            | Self::Call(_)
+            | Self::Install(_)
+            | Self::Outcalled(_)
+            | Self::Mailed(_)
+            | Self::Graph(_)
+            | Self::Hand(_)
+            | Self::Tick => None,
         }
     }
 

@@ -12,7 +12,6 @@ use oleaph_storage::{
 use oleaph_watches::Watches;
 
 use super::{Ledger, moment};
-use crate::checkpoint::Height;
 use crate::replica::certified::Touched;
 use crate::replica::rules::apps::Apps;
 use crate::replica::rules::spaces::Spaces;
@@ -64,8 +63,8 @@ impl Stood {
 /// What in a ledger is told of all that a command changes.
 #[derive(Debug)]
 pub(super) struct Hearers<'ledger> {
-    /// At which height the command runs, and which tenant's keys it is on.
-    of: (Height, Option<&'ledger Prefix>),
+    /// Which tenant's keys the command is on.
+    area: Option<&'ledger Prefix>,
     apps: &'ledger mut Apps,
     spaces: &'ledger mut Spaces,
     touched: &'ledger mut Touched,
@@ -75,11 +74,11 @@ pub(super) struct Hearers<'ledger> {
 
 impl<'ledger> Hearers<'ledger> {
     pub(super) const fn new(
-        of: (Height, Option<&'ledger Prefix>),
+        area: Option<&'ledger Prefix>,
         (apps, spaces, touched): (&'ledger mut Apps, &'ledger mut Spaces, &'ledger mut Touched),
     ) -> Self {
         Self {
-            of,
+            area,
             apps,
             spaces,
             touched,
@@ -89,10 +88,11 @@ impl<'ledger> Hearers<'ledger> {
 
     /// Tells `change` to whom it is for.
     pub(super) fn hear(&mut self, change: Noted<'_>) {
-        let (height, area) = self.of;
+        let area = self.area;
         match change {
             Noted::Burned(fuel) => self.burned = self.burned.saturating_add(fuel),
-            Noted::Published(app, published) => self.apps.publish(height, (area, app), published),
+            Noted::Published(app, published) => self.apps.publish((area, app), published),
+            Noted::Told(telling) => self.apps.tell(area, telling.message()),
             Noted::Logged(app, entry) => self.apps.log((area, app), entry),
             Noted::Took(..) => self.spaces.note(change),
             Noted::Key(..)
@@ -106,7 +106,7 @@ impl<'ledger> Hearers<'ledger> {
 
     /// Tells what the command came to, once it told of all it changed.
     pub(super) fn end(self, applied: &Applied) {
-        let (_, area) = self.of;
+        let area = self.area;
         self.apps.burn(area, self.burned);
         if let Applied::Data(Outcome::Called { reply, .. }) = applied {
             self.apps.reply(area, reply.bytes().len());

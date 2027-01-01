@@ -28,6 +28,7 @@ mod mails;
 mod publishing;
 mod rewriting;
 mod rollouts;
+mod telling;
 mod timers;
 mod web;
 
