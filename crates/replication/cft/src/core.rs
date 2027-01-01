@@ -1,6 +1,7 @@
 //! One replica of a shard: Raft as a deterministic state machine, which
 //! `specs/raft/raft.qnt` models.
 
+mod arrears;
 mod config;
 mod disk;
 mod peers;
@@ -21,6 +22,10 @@ use std::sync::Arc;
 
 use oleaph_consensus::NodeId;
 
+use self::arrears::Arrears;
+pub(crate) use self::arrears::{Lot, Stow, Unshelved};
+#[cfg(test)]
+pub(crate) use self::config::Flow;
 use self::config::Waits;
 pub use self::config::{Config, Patience};
 use self::disk::Disk;
@@ -28,12 +33,13 @@ pub use self::disk::WriteId;
 use self::peers::{Ack, Emptied, Peers, Told};
 use self::poll::Poll;
 pub use self::refusal::{ChangeError, CompactError, FoundError, HandError, NotLeader, ReadError};
-use self::role::{Handing, Role, Wait};
+use self::role::{Handing, Heard, Role, Wait};
 pub use self::role::{Sprout, Standing};
-use self::sending::Sending;
+use self::sending::{Prompt, Sending};
 use self::staged::{Arrival, Staged};
 pub use self::step::{
-    Ballot, Hard, Keeping, Outgoing, Parts, Proposed, Recall, Request, Snapshot, Step, Until, Write,
+    Ballot, Event, Hard, Keeping, Outgoing, Parts, Proposed, Recall, Request, Snapshot, Step,
+    Until, Write,
 };
 use self::witness::{Gathered, Pool};
 pub use self::witness::{Witnessed, Witnesses};
@@ -43,43 +49,6 @@ use crate::members::{Members, superquorum};
 use crate::message::{self, Answer, Append, Ask, Message, Plea, Reach, Verdict, Voice};
 pub use crate::position::Time;
 use crate::position::{Incarnation, Index, Position, Term};
-
-/// What happens to a replica.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Event {
-    /// The driver's clock reads this time.
-    Tick(Time),
-    /// A message arrived from `from`, which the transport authenticated.
-    Received {
-        /// The sender.
-        from: NodeId,
-        /// What it sent.
-        message: Message,
-    },
-    /// The disk holds every write up to this one.
-    Synced(WriteId),
-}
-
-/// What a replica made of a message from a leader.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Heard {
-    /// It follows the sender in the sender's term.
-    Followed,
-    /// The sender's term is over, or it is the sender's rival: it takes
-    /// nothing from it.
-    Stale,
-}
-
-/// Why a leader may send, or a follower acknowledge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Prompt {
-    /// A heartbeat, which a leader sends even if it has nothing else to, and
-    /// a follower answers even if it holds no more than it said.
-    Heartbeat,
-    /// Its log or its disk may hold more than it sent or said.
-    Growth,
-}
 
 /// One replica of a shard: Raft, with a leader that sends entries before
 /// its own disk holds them.
@@ -150,6 +119,8 @@ pub struct Core {
     config: Config,
     hard: Hard,
     log: Log,
+    /// As the leader, what followers need yet of what went before it.
+    arrears: Arrears,
     /// The members the log's last change names, and its index (0 for
     /// none).
     members: Members,
@@ -209,6 +180,7 @@ impl Core {
             config,
             hard,
             log,
+            arrears: Arrears::default(),
             members: Members::none(),
             changed: Index::ZERO,
             disk,
@@ -398,6 +370,11 @@ impl Core {
         &self.members
     }
 
+    /// Every member besides itself.
+    pub(crate) fn others(&self) -> BTreeSet<NodeId> {
+        self.members.besides(self.me())
+    }
+
     /// A copy of its members, unless `known` names them already.
     #[must_use]
     pub fn members_unlike(&self, known: &Members) -> Option<Members> {
@@ -414,12 +391,8 @@ impl Core {
     /// holds, as far as it heard; otherwise nobody's.
     #[must_use]
     pub fn matched(&self) -> BTreeMap<NodeId, Index> {
-        match &self.role {
-            Role::Leader { peers, .. } => peers.held().collect(),
-            Role::Follower { .. } | Role::PreCandidate { .. } | Role::Candidate { .. } => {
-                BTreeMap::new()
-            }
-        }
+        let peers = self.role.peers().into_iter();
+        peers.flat_map(Peers::held).collect()
     }
 
     /// The entry at `index`, unless its snapshot holds it or it let it go
@@ -460,7 +433,10 @@ impl Core {
     /// not hold it.
     pub fn compact(&mut self, upto: Index) -> Result<Step, CompactError> {
         self.compactable(upto)?;
-        let (base, tail) = self.log.compact(upto).ok_or(CompactError::Held)?;
+        let start = self.log.snapshot();
+        let gone = self.log.compact(upto).ok_or(CompactError::Held)?;
+        self.leave_behind(start, gone);
+        let (base, tail) = self.log.to_parts();
         let mut step = Step::default();
         step.put(Snapshot::Taken { base, tail });
         Ok(step)
@@ -500,8 +476,83 @@ impl Core {
     pub fn shed(&mut self, applied: Index) {
         if self.hard.keeping() == Keeping::Synced {
             let upto = applied.min(self.commit).min(self.disk.durable());
-            self.log.shed(upto, self.config.me());
+            let start = self.log.snapshot();
+            let gone = self.log.shed(upto, self.config.me());
+            self.leave_behind(start, gone);
         }
+    }
+
+    /// As the leader, keeps what followers need yet of `gone`, which went from
+    /// the front of its log as that started at `start`.
+    fn leave_behind(&mut self, start: Base, gone: Vec<Entry>) {
+        if !gone.is_empty() {
+            let flow = self.config.flow();
+            self.arrears.take(start, gone, self.needed(), flow);
+        }
+    }
+
+    /// What its driver is to do next with stretches of the log from before
+    /// its start, asked after each event: it keeps those that followers need
+    /// yet, but not all in memory, and lets go of the others.
+    pub(crate) fn stows(&mut self) -> Vec<Stow> {
+        if self.arrears.is_empty() {
+            return Vec::new();
+        }
+        let reads = self.role.peers().map(|peers| peers.reads(self.now));
+        let reads = reads.unwrap_or_default();
+        let flow = self.config.flow();
+        let stows = self.arrears.settle(self.needed(), &reads, flow);
+        self.give_up();
+        stows
+    }
+
+    /// Has the followers that cannot use the snapshot they take any more take
+    /// the newest.
+    fn give_up(&mut self) {
+        if let Role::Leader { peers, .. } = &mut self.role {
+            let (start, arrears) = (self.log.start(), &self.arrears);
+            peers.give_up(self.now, |at| at >= start || arrears.after(at).is_some());
+        }
+    }
+
+    /// Hears what came of `Stow::Put` of the stretch `name`.
+    pub(crate) fn stowed(&mut self, name: Lot, put: Result<(), Unshelved>) {
+        match put {
+            Ok(()) => self.arrears.stowed(name),
+            Err(Unshelved) => self.arrears.refused(name),
+        }
+    }
+
+    /// Hears what came of `Stow::Get` of the stretch `name`, and sends it to
+    /// the followers that wait for it.
+    pub(crate) fn fetched(&mut self, name: Lot, got: Result<Vec<Entry>, Unshelved>) -> Step {
+        self.arrears.fetched(name, got.ok());
+        let mut step = Step::default();
+        self.replicate_all(Prompt::Growth, &mut step);
+        step
+    }
+
+    /// As the leader, the index after which a follower needs the log yet.
+    fn needed(&self) -> Option<Index> {
+        self.role.peers()?.needs(self.now)
+    }
+
+    /// Notes that its machine's image of the snapshot `base` was offered to
+    /// `peer`: while that takes it, the leader keeps the log after it, and
+    /// goes on sending it that snapshot, whichever it took since.
+    pub fn offered(&mut self, peer: NodeId, base: &Base) {
+        if let Role::Leader { peers, .. } = &mut self.role {
+            peers.offered(peer, base.clone());
+        }
+    }
+
+    /// Where the snapshots end whose images it sends followers, as the leader:
+    /// those it [offered](Self::offered) them, as far as it has all of the log
+    /// after them.
+    #[must_use]
+    pub fn awaited(&self) -> Vec<Position> {
+        let peers = self.role.peers().into_iter();
+        peers.flat_map(Peers::awaited).collect()
     }
 
     /// Takes one event.
@@ -604,9 +655,7 @@ impl Core {
     #[must_use]
     pub fn witnesses(&self) -> Option<Witnesses> {
         let me = self.config.me();
-        let Role::Leader { peers, .. } = &self.role else {
-            return None;
-        };
+        let peers = self.role.peers()?;
         if !self.settled() || self.members.is_joint() || !self.members.votes(me) {
             return None;
         }
@@ -654,27 +703,11 @@ impl Core {
     /// of the voters that elected it: each that enough of them hold and
     /// its log neither holds nor drops.
     fn take_back(&self, gathered: Gathered) -> Vec<Fast> {
-        let held = self.fast_in_log();
+        let held = self.log.fast();
         gathered
             .recovered(&self.members)
             .into_iter()
             .filter(|fast| !held.contains(&fast.id()))
-            .collect()
-    }
-
-    /// The writes on the fast path its log holds or drops, of those it
-    /// holds in memory.
-    fn fast_in_log(&self) -> BTreeSet<FastId> {
-        self.log
-            .after(self.log.start())
-            .iter()
-            .filter_map(|entry| match entry.payload() {
-                Payload::Fast(fast) => Some(fast.id()),
-                Payload::Drop(id) => Some(*id),
-                Payload::Blank | Payload::Command(_) | Payload::Firm(_) | Payload::Change(_) => {
-                    None
-                }
-            })
             .collect()
     }
 
@@ -694,7 +727,7 @@ impl Core {
         if term != self.hard.term() || !matches!(self.role, Role::Leader { .. }) {
             return;
         }
-        let held = self.fast_in_log();
+        let held = self.log.fast();
         let drops: Vec<Payload> = writes
             .into_iter()
             .filter(|id| !held.contains(id))
@@ -1033,7 +1066,7 @@ impl Core {
     /// As the leader, whether a quorum echoed stamps less than `millis`
     /// old (its own counts as now).
     fn heard_within(&self, millis: u64) -> bool {
-        let Role::Leader { peers, .. } = &self.role else {
+        let Some(peers) = self.role.peers() else {
             return false;
         };
         let now = self.now;
@@ -1093,10 +1126,7 @@ impl Core {
     /// snapshot and the entries after it.
     fn rebase(&mut self) {
         let start = self.log.start();
-        (self.changed, self.members) = self
-            .log
-            .last_change(start)
-            .map_or_else(|| (Index::ZERO, Members::none()), |(at, m)| (at, m.clone()));
+        (self.changed, self.members) = self.log.members_at(start);
         self.recount(start);
         self.track();
     }
@@ -1105,10 +1135,7 @@ impl Core {
     /// first `keep` entries and took new ones after them.
     fn recount(&mut self, keep: Index) {
         if self.changed > keep {
-            (self.changed, self.members) = self
-                .log
-                .last_change(keep)
-                .map_or_else(|| (Index::ZERO, Members::none()), |(at, m)| (at, m.clone()));
+            (self.changed, self.members) = self.log.members_at(keep);
         }
         let before = self.changed;
         let mut at = keep.max(self.log.start());
@@ -1134,7 +1161,7 @@ impl Core {
             peers, dismissed, ..
         } = &mut self.role
         {
-            peers.track(me, &self.members, next, dismissed);
+            peers.track(me, &self.members, (next, self.now), dismissed);
         }
     }
 
@@ -1150,6 +1177,7 @@ impl Core {
         if self.now < self.deadline {
             return;
         }
+        self.give_up();
         if let Role::Leader { since, handing, .. } = &mut self.role {
             // A voter that did not catch up in time is given up on: the
             // leader goes on leading.
@@ -1595,7 +1623,7 @@ impl Core {
 
     /// As the leader, sends every follower what it lacks, or a heartbeat.
     fn replicate_all(&mut self, prompt: Prompt, step: &mut Step) {
-        let Role::Leader { peers, .. } = &self.role else {
+        let Some(peers) = self.role.peers() else {
             return;
         };
         for peer in peers.ids() {
@@ -1616,7 +1644,12 @@ impl Core {
         };
         let incarnation = peers.addressed(own, &self.members, peer);
         let to = (incarnation, self.config.flow());
-        let sending = Sending::new(&self.log, (term, self.now), self.commit, to);
+        let sending = Sending::new(
+            (&self.log, &self.arrears),
+            (term, self.now),
+            self.commit,
+            to,
+        );
         sending.send(peers, peer, prompt, step);
     }
 
@@ -1788,7 +1821,8 @@ impl Core {
     }
 
     /// As a follower, tells its leader how much of the leader's log it
-    /// holds, if that grew or the leader sent a heartbeat.
+    /// holds, if that grew or the leader sent a heartbeat. While it has no
+    /// [room](Config::within) for more, it tells of no more than before.
     fn acknowledge(&mut self, prompt: Prompt, step: &mut Step) {
         let held = self.held();
         let term = self.hard.term();
@@ -1805,6 +1839,14 @@ impl Core {
             return;
         };
         let holds = (*verified).min(held);
+        // Its leader sends more only as it learns that what it sent came. Of
+        // what is committed a quorum holds all without this replica.
+        let full = self.log.carries() >= self.config.room();
+        let holds = if full && holds <= self.commit {
+            holds.min(*acked)
+        } else {
+            holds
+        };
         if holds > *acked || prompt == Prompt::Heartbeat {
             *acked = holds;
             step.send(
@@ -1931,7 +1973,7 @@ impl Core {
     /// entry of its own term, and learns how far every member does.
     fn advance(&mut self) {
         let held = self.counted();
-        let Role::Leader { peers, .. } = &self.role else {
+        let Some(peers) = self.role.peers() else {
             return;
         };
         let everywhere = peers.held().map(|(_, matched)| matched);

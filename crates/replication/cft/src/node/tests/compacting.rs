@@ -87,10 +87,14 @@ fn what_was_logged_counts_from_the_last_image() {
     backlog.applied(&[0; 50]);
     assert!(backlog.due(base, applied, 50), "as much as the image");
     backlog.imaging();
-    backlog.imaged();
-    assert!(!backlog.due(base, applied, 50), "the image holds all of it");
     backlog.applied(&[0; 49]);
+    assert!(backlog.due(base, applied, 50), "it has yet to take it");
+    backlog.imaged();
     assert!(!backlog.due(base, applied, 50), "less than the image");
+    backlog.applied(&[0; 1]);
+    assert!(backlog.due(base, applied, 50), "what came meanwhile counts");
+    backlog.restored();
+    assert!(!backlog.due(base, applied, 1), "another's holds all of it");
 }
 
 #[test]
@@ -200,4 +204,31 @@ fn a_replica_counts_how_long_it_applies() {
     assert_eq!(images(Compaction::never()), 0);
     assert_eq!(images(Compaction::never().applied_in(short)), 1);
     assert_eq!(images(Compaction::never().applied_in(short * 1000)), 0);
+}
+
+#[test]
+fn a_replica_that_comes_back_gets_the_log_from_the_leaders_shelf() {
+    let flow = Flow::USUAL.shelving(1_000, 2_000).keeping(5_000);
+    // A busy machine may elect another leader meanwhile, which has no more
+    // than its own log: try again, with others, as a leader puts images off
+    // for a while after one was fetched.
+    let from_the_shelf = (0..10).any(|_| {
+        let mut cluster = Cluster::flowing(Compaction::every(2), flow);
+        let _first = cluster.commit(b"first");
+        let away = after(cluster.leader());
+        cluster.stop(away);
+        for n in 0..60 {
+            let _at = cluster.commit(&[n; 500]);
+        }
+        cluster.start(away);
+        assert!(cluster.catches_up(away, &[&[59; 500]]));
+        cluster.machines[&away].restores.load(Ordering::SeqCst) == 0
+    });
+    assert!(from_the_shelf, "it took an image each time");
+}
+
+#[test]
+fn the_log_past_an_image_has_as_much_room_as_it_may_be_long() {
+    assert_eq!(Compaction::every(1).within(5).room(), 5);
+    assert_eq!(Compaction::every(1).room(), u64::MAX);
 }

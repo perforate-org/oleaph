@@ -16,6 +16,7 @@ use crate::members::Members;
 use crate::message::{Answer, Append, Ask, Disk, Message, Plea, Verdict, Voice};
 use crate::position::{Incarnation, Index, Position, Term};
 
+mod arrears;
 mod electing;
 mod fast;
 mod handover;
@@ -94,6 +95,7 @@ struct Replica {
     disk: Vec<Entry>,
     unsynced: Vec<Write>,
     applied: Index,
+    shelf: arrears::Shelf,
     /// Its records as a witness on its disk, each written before the
     /// witness answers.
     testimony: Vec<Testimony>,
@@ -109,6 +111,7 @@ impl Replica {
             disk: Vec::new(),
             unsynced: Vec::new(),
             applied: Index::ZERO,
+            shelf: arrears::Shelf::default(),
             testimony: Vec::new(),
         }
     }
@@ -204,14 +207,26 @@ impl Cluster {
     }
 
     /// Has the leaders of half of the seeds send a few entries at a time, and
-    /// have few such appends under way.
+    /// have few such appends under way. Some of the others keep nothing of
+    /// what their snapshots took the place of, or little of it in memory.
     fn flow(&mut self, seed: u64) {
         if seed.is_multiple_of(4) || seed.is_multiple_of(3) {
-            for replica in self.replicas.values_mut() {
-                let config = replica.config.clone().flowing(Flow::new(50, 2 << 10));
-                replica.config = config.clone();
-                replica.core.config = config;
-            }
+            self.flowing(Flow::USUAL.sending(50, 2 << 10));
+        } else if seed.is_multiple_of(2) {
+            self.flowing(Flow::FORGETTING);
+        } else if seed % 4 == 1 {
+            self.flowing(Flow::USUAL.sending(50, 2 << 10).shelving(60, 100));
+        }
+        if seed.is_multiple_of(5) {
+            pieces::room(self, 40);
+        }
+    }
+
+    fn flowing(&mut self, flow: Flow) {
+        for replica in self.replicas.values_mut() {
+            let config = replica.config.clone().flowing(flow);
+            replica.config = config.clone();
+            replica.core.config = config;
         }
     }
 
@@ -291,6 +306,7 @@ impl Cluster {
             let lean = self.replicas.get_mut(&id).unwrap();
             lean.core.shed(lean.applied);
         }
+        arrears::stow(self, id);
         self.check_leaders();
         self.check_return(id);
     }
@@ -438,6 +454,7 @@ impl Cluster {
             .get(start.since(Index::ZERO)..)
             .unwrap_or_default();
         replica.core = Core::recover(replica.config.clone(), replica.hard, base, tail.to_vec());
+        replica.shelf = arrears::Shelf::default();
         replica.core.remember(replica.testimony.clone());
         // The driver writes the new incarnation before anything else.
         replica.hard = replica.core.hard();
@@ -656,6 +673,7 @@ impl Cluster {
     /// Runs without crashes or losses until a new proposal, after all that
     /// any log holds, commits everywhere, or fails.
     fn settle(&mut self) {
+        pieces::room(self, u64::MAX);
         let logs = self.replicas.values().map(|held| held.core.last().index());
         let before = logs.max().unwrap_or(Index::ZERO);
         for round in 0_u32..2000 {
@@ -1526,9 +1544,10 @@ fn committed_without_n3() -> Cluster {
     cluster
 }
 
-/// n1 puts a snapshot in place of what it committed.
+/// n1 puts a snapshot in place of what it committed, and keeps none of that.
 fn compacted() -> Cluster {
     let mut cluster = committed_without_n3();
+    cluster.flowing(Flow::FORGETTING);
     let step = cluster
         .replicas
         .get_mut(&node(1))

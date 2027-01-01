@@ -173,7 +173,7 @@ impl Machine for Kv {
         Err(std::io::Error::other("the benchmark takes no snapshots"))
     }
 
-    fn stage(&mut self) -> std::io::Result<Vec<Vec<u8>>> {
+    fn stage(&mut self, _size: u64, _at: Index) -> std::io::Result<Vec<Vec<u8>>> {
         Err(std::io::Error::other("the benchmark takes no snapshots"))
     }
 

@@ -569,13 +569,13 @@ impl Recovered {
                     return Err(JournalError::Gap { lsn, keep, held });
                 }
                 self.entries.truncate(keep.since(start));
-                read_entries(&mut reader, &mut self.entries).map_err(undecodable)?;
+                Entry::decode_all(&mut reader, &mut self.entries).map_err(undecodable)?;
             }
             RESTART => {
                 self.hard = read_hard(&mut reader).map_err(undecodable)?;
                 self.base = Base::decode(&mut reader).map_err(undecodable)?;
                 self.entries.clear();
-                read_entries(&mut reader, &mut self.entries).map_err(undecodable)?;
+                Entry::decode_all(&mut reader, &mut self.entries).map_err(undecodable)?;
                 self.testimony.clear();
                 let count: u32 = reader.read().map_err(undecodable)?;
                 for _ in 0..count {
@@ -623,14 +623,6 @@ fn read_hard(reader: &mut Reader<'_>) -> Result<Hard, DecodeError> {
         .incarnated(incarnation)
         .dropped(ended, Index::new(reader.read()?))
         .renewed_at(Index::new(reader.read()?)))
-}
-
-fn read_entries(reader: &mut Reader<'_>, entries: &mut Vec<Entry>) -> Result<(), DecodeError> {
-    let count: u32 = reader.read()?;
-    for _ in 0..count {
-        entries.push(Entry::decode(reader)?);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

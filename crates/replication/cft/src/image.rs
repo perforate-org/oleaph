@@ -1,48 +1,48 @@
-//! A machine's image: its state where a snapshot ends, cut into chunks,
-//! and how a leader sends it to a replica that is behind.
+//! A machine's image: its state where a snapshot ends, and how a leader
+//! sends it to a replica that is behind, a chunk at a time.
 //!
-//! ```text
-//! offer = 16 | term u64 | base | chunks u32 | (hash [32] | length u64)*
-//! want  = 17 | term u64 | index u64 | term u64 | lacks u32 | chunk u32*
-//! chunk = 18 | term u64 | index u64 | term u64 | chunk u32 | bytes(part)
-//! ```
+//! Replicas take their images where their leader says, so that each holds the
+//! same one, and the replica that is behind has it from several of them: see
+//! [`sources`].
 //!
-//! The leader offers its image by the hash and length of each chunk. The
-//! replica takes from the image it holds a chunk for each hash it already
-//! has, and asks for the chunks it lacks; the leader sends those. The
-//! chunks go into the machine's stage in order, and once the last is in,
-//! the machine takes the stage in place of its state, and the core the
-//! snapshot in place of its log. An image whose key ranges did not change
-//! keeps its chunks from one snapshot to the next, so a replica that was
-//! briefly away fetches little. A chunk whose bytes are not the ones the
-//! offer names drops the image being assembled; the next offer starts it
-//! again.
+//! The leader reads nothing of an image before it is asked for some: it
+//! offers it by its size and the marks that part it into spans of about the
+//! same size, and the replica fetches the spans side by side, each from its
+//! first chunk to its last. The machine cuts the next chunk of a span after
+//! the last one, so neither side ever lists them all.
+//!
+//! A chunk ends where its own keys say, so one that did not change is the
+//! same in the next image, whoever cuts it. The replica names those it has at
+//! hand by their hashes as it asks, and the leader sends the hash alone of one
+//! that is among them. So a replica that was away for a while reads its own
+//! image rather than fetch the leader's, and one that is sent a newer image
+//! before it has the last one whole goes on in the same stage: what is there
+//! stays, and it fetches what changed.
 
-use std::collections::HashMap;
 use std::io;
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+pub(crate) use self::assembly::{Assembled, Assembly, Offered};
+pub(crate) use self::held::Held;
+pub(crate) use self::sources::Sources;
+pub use self::transfer::{Next, Rest, Transfer};
+use crate::position::Index;
 
-use crate::log::{Base, put_u64s, too_long};
-use crate::position::{Index, Position, Term, Time};
-
-const OFFER: u8 = 16;
-const WANT: u8 = 17;
-const CHUNK: u8 = 18;
+mod assembly;
+mod held;
+mod listed;
+mod sources;
+mod transfer;
 
 /// Derives the hash of a chunk: its bytes name it, so a replica that
 /// holds the bytes need not fetch them.
 const CHUNK_CONTEXT: &str = "oleaph 2026-12 cft image chunk";
 
-/// How long a replica waits for the chunks it asked for before a new
-/// offer of the same image makes it ask again.
-const ASK_AGAIN: u64 = 200;
+/// How many spans of an image a replica fetches side by side.
+const SPANS: usize = 8;
 
-/// How many chunks a replica has the leader send before the first of them
-/// is in, and one more for each that is. The leader reads what it sends
-/// between the writes it takes, and its other mail waits behind it, so an
-/// image of any size takes a bounded share of its memory and its time.
-const AHEAD: usize = 8;
+/// The most chunks in an answer, and the most a replica names at once of
+/// those its stage has.
+const CHUNKS: usize = 16;
 
 /// The hash of a chunk.
 type Hash = [u8; 32];
@@ -54,19 +54,114 @@ fn hash(chunk: &[u8]) -> Hash {
         .as_bytes()
 }
 
-/// A machine's state as it was when the image was taken, by chunks. A
-/// machine keeps it durable for as long as a replica's journal rests on
-/// it: until the machine takes its next image.
-pub trait Image: Send + 'static {
-    /// How many chunks it has.
-    fn count(&self) -> u32;
+/// Where a chunk of an image ends, in bytes whose order is that of the
+/// chunks. What they say is the machine's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Mark(Vec<u8>);
 
-    /// The bytes of chunk `index`, or `None` past the last.
+impl Mark {
+    /// Before the first chunk.
+    pub const START: Self = Self(Vec::new());
+
+    /// The mark `bytes`, which are not empty.
+    #[must_use]
+    pub const fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    /// Its bytes: none before the first chunk.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// A chunk of an image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chunk {
+    end: Mark,
+    bytes: Vec<u8>,
+}
+
+impl Chunk {
+    /// `bytes`, which end at `end`.
+    #[must_use]
+    pub const fn new(end: Mark, bytes: Vec<u8>) -> Self {
+        Self { end, bytes }
+    }
+
+    /// Where it ends.
+    #[must_use]
+    pub const fn end(&self) -> &Mark {
+        &self.end
+    }
+
+    /// What it holds.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+/// A part of an image: what comes after a mark, up to another if it is not
+/// the last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    after: Mark,
+    until: Option<Mark>,
+}
+
+impl Span {
+    /// What comes after `after`, up to `until`.
+    #[must_use]
+    pub const fn new(after: Mark, until: Option<Mark>) -> Self {
+        Self { after, until }
+    }
+
+    /// What it comes after.
+    #[must_use]
+    pub const fn after(&self) -> &Mark {
+        &self.after
+    }
+
+    /// Where it ends, if it does not go on to the image's end.
+    #[must_use]
+    pub const fn until(&self) -> Option<&Mark> {
+        self.until.as_ref()
+    }
+
+    /// Whether a chunk of it may end at `end`.
+    fn holds(&self, end: &Mark) -> bool {
+        *end > self.after && self.until.as_ref().is_none_or(|until| end <= until)
+    }
+}
+
+/// A machine's state as it was when the image was taken, by chunks.
+///
+/// A machine keeps it durable for as long as a replica's journal rests on
+/// it: until the machine takes its next image. It can be read for as long as
+/// it is held.
+pub trait Image: Send + 'static {
+    /// About how many bytes it takes, without reading it.
+    fn size(&self) -> u64;
+
+    /// The first chunk of `span`, none past its last. Where it ends follows
+    /// from its own content, the span's end aside. The first of an image comes
+    /// before any other makes sense.
     ///
     /// # Errors
     ///
     /// When the machine cannot read it.
-    fn chunk(&self, index: u32) -> io::Result<Option<Vec<u8>>>;
+    fn first(&self, span: &Span) -> io::Result<Option<Chunk>>;
+
+    /// Up to `count` marks, in order, that part it into spans of about the
+    /// same size, found without reading it whole. The first chunk ends before
+    /// the first of them.
+    ///
+    /// # Errors
+    ///
+    /// When the machine cannot read it.
+    fn parts(&self, count: usize) -> io::Result<Vec<Mark>>;
 }
 
 /// An image a machine started taking ([`Machine::hold`]), which it takes
@@ -101,12 +196,15 @@ pub enum Imaged<I> {
 
 impl<I> Imaged<I> {
     /// The same, with its image as `with` makes it.
-    #[must_use]
-    pub fn map<J>(self, with: impl FnOnce(I) -> J) -> Imaged<J> {
-        match self {
-            Self::At(at, image) => Imaged::At(at, with(image)),
+    ///
+    /// # Errors
+    ///
+    /// When `with` fails.
+    pub fn try_map<J, E>(self, with: impl FnOnce(I) -> Result<J, E>) -> Result<Imaged<J>, E> {
+        Ok(match self {
+            Self::At(at, image) => Imaged::At(at, with(image)?),
             Self::Overtaken => Imaged::Overtaken,
-        }
+        })
     }
 }
 
@@ -134,504 +232,53 @@ impl<I: Image> Imaging for Ready<I> {
 }
 
 /// A new state a machine is given chunk by chunk, to take in place of
-/// its own once every chunk is in.
+/// its own once every chunk is in. The spans of an image come in side by side,
+/// each in order.
+///
+/// A machine may keep what came in of one when it stops, and start another
+/// with it when it opens again: what is there then is some of an image that
+/// ended no later. The replica reads it to fetch only what the new image does
+/// not have.
 pub trait Stage: Send + 'static {
-    /// Puts in the next chunk, after the ones put in before it.
+    /// Another image, of about `size` bytes, comes in over what was put in so
+    /// far. Returns up to where
+    /// that stays: chunks of it that the other image has too are not put in
+    /// again. After that nothing is left.
+    ///
+    /// # Errors
+    ///
+    /// When the machine cannot change it.
+    fn begin(&mut self, size: u64) -> io::Result<Mark>;
+
+    /// Puts in `chunk`, which comes right after `after`, in place of
+    /// all there is between that and its end.
     ///
     /// # Errors
     ///
     /// When the machine cannot keep it.
-    fn put(&mut self, chunk: &[u8]) -> io::Result<()>;
-}
+    fn put(&mut self, after: &Mark, chunk: &Chunk) -> io::Result<()>;
 
-/// Chunks in memory, as a small machine might keep its image.
-impl Image for Vec<Vec<u8>> {
-    fn count(&self) -> u32 {
-        u32::try_from(self.len()).unwrap_or(u32::MAX)
-    }
-
-    fn chunk(&self, index: u32) -> io::Result<Option<Vec<u8>>> {
-        Ok(usize::try_from(index)
-            .ok()
-            .and_then(|at| self.get(at))
-            .cloned())
-    }
-}
-
-/// Chunks kept in memory as they come.
-impl Stage for Vec<Vec<u8>> {
-    fn put(&mut self, chunk: &[u8]) -> io::Result<()> {
-        self.push(chunk.to_vec());
-        Ok(())
-    }
-}
-
-/// What an image is made of: the hash and length of each of its chunks.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Manifest {
-    chunks: Vec<(Hash, u64)>,
-}
-
-impl Manifest {
-    /// How long its chunks are in all.
-    #[must_use]
-    pub fn total(&self) -> u64 {
-        self.chunks
-            .iter()
-            .fold(0, |total, (_, length)| total.saturating_add(*length))
-    }
-
-    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        let count = u32::try_from(self.chunks.len()).map_err(|_| too_long(self.chunks.len()))?;
-        out.extend_from_slice(&count.to_le_bytes());
-        for (hash, length) in &self.chunks {
-            out.extend_from_slice(hash);
-            put_u64s(out, [*length]);
-        }
-        Ok(())
-    }
-
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let count: u32 = reader.read()?;
-        let chunks = (0..count)
-            .map(|_| Ok((reader.read()?, reader.read()?)))
-            .collect::<Result<_, DecodeError>>()?;
-        Ok(Self { chunks })
-    }
-}
-
-/// What replicas send each other to carry an image.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Transfer {
-    /// The leader of `term` offers the image of its snapshot.
-    Offer {
-        /// The leader's term.
-        term: Term,
-        /// Where the snapshot ends.
-        base: Base,
-        /// The image's chunks.
-        manifest: Manifest,
-    },
-    /// A replica asks for the chunks it lacks of the image at `at`.
-    Want {
-        /// The term of the offer.
-        term: Term,
-        /// Where the image's snapshot ends.
-        at: Position,
-        /// The chunks it lacks, by index.
-        lacks: Vec<u32>,
-    },
-    /// One chunk of the image at `at`.
-    Chunk {
-        /// The leader's term.
-        term: Term,
-        /// Where the image's snapshot ends.
-        at: Position,
-        /// Which chunk.
-        index: u32,
-        /// Its bytes.
-        bytes: Vec<u8>,
-    },
-}
-
-impl Transfer {
-    /// Whether `tag` starts a transfer rather than a core's message.
-    pub(crate) const fn tags(tag: u8) -> bool {
-        matches!(tag, OFFER | WANT | CHUNK)
-    }
-
-    /// How many bytes of the image it carries.
-    pub(crate) const fn weight(&self) -> usize {
-        match self {
-            Self::Offer { .. } | Self::Want { .. } => 0,
-            Self::Chunk { bytes, .. } => bytes.len(),
-        }
-    }
-
-    /// Appends its binary form to `out`.
+    /// The image has nothing in `span`.
     ///
     /// # Errors
     ///
-    /// When an image has more than `u32::MAX` chunks or a chunk is longer
-    /// than `u32::MAX` bytes.
-    pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        match self {
-            Self::Offer {
-                term,
-                base,
-                manifest,
-            } => {
-                out.push(OFFER);
-                put_u64s(out, [term.get()]);
-                base.encode(out)?;
-                manifest.encode(out)
-            }
-            Self::Want { term, at, lacks } => {
-                out.push(WANT);
-                put_at(out, *term, *at);
-                let count = u32::try_from(lacks.len()).map_err(|_| too_long(lacks.len()))?;
-                out.extend_from_slice(&count.to_le_bytes());
-                for index in lacks {
-                    out.extend_from_slice(&index.to_le_bytes());
-                }
-                Ok(())
-            }
-            Self::Chunk {
-                term,
-                at,
-                index,
-                bytes,
-            } => {
-                out.push(CHUNK);
-                put_at(out, *term, *at);
-                out.extend_from_slice(&index.to_le_bytes());
-                put_bytes(out, bytes)
-            }
-        }
-    }
+    /// When the machine cannot drop what is there.
+    fn clear(&mut self, span: &Span) -> io::Result<()>;
 
-    /// Reads a transfer that takes up all of `bytes`.
+    /// The first chunk of `span` of what is there, as [`Image::first`] would
+    /// cut it, once the first of the image is in.
     ///
     /// # Errors
     ///
-    /// [`DecodeError::Truncated`] when `bytes` end inside it,
-    /// [`DecodeError::Trailing`] when bytes are left after it, and
-    /// [`DecodeError::Tag`] for an unknown kind.
-    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut reader = Reader::new(bytes);
-        let tag: u8 = reader.read()?;
-        let term = Term::new(reader.read()?);
-        let transfer = match tag {
-            OFFER => Self::Offer {
-                term,
-                base: Base::decode(&mut reader)?,
-                manifest: Manifest::decode(&mut reader)?,
-            },
-            WANT => {
-                let at = position(&mut reader)?;
-                let count: u32 = reader.read()?;
-                let lacks = (0..count)
-                    .map(|_| reader.read())
-                    .collect::<Result<_, DecodeError>>()?;
-                Self::Want { term, at, lacks }
-            }
-            CHUNK => Self::Chunk {
-                term,
-                at: position(&mut reader)?,
-                index: reader.read()?,
-                bytes: reader.bytes()?.to_vec(),
-            },
-            other => return Err(DecodeError::Tag(other)),
-        };
-        reader.finish()?;
-        Ok(transfer)
-    }
-}
+    /// When the machine cannot read it.
+    fn first(&self, span: &Span) -> io::Result<Option<Chunk>>;
 
-fn put_at(out: &mut Vec<u8>, term: Term, at: Position) {
-    put_u64s(out, [term.get(), at.index().get(), at.term().get()]);
-}
-
-fn position(reader: &mut Reader<'_>) -> Result<Position, DecodeError> {
-    let index = Index::new(reader.read()?);
-    let term = Term::new(reader.read()?);
-    Ok(Position::new(index, term))
-}
-
-/// The image a replica took or was sent, with the snapshot it stands for.
-pub(crate) struct Held<I> {
-    base: Base,
-    image: I,
-    manifest: Manifest,
-    /// Each chunk by its hash.
-    by_hash: HashMap<Hash, u32>,
-}
-
-/// An image named chunk by chunk, before it is known where its snapshot
-/// ends.
-pub(crate) struct Named<I> {
-    image: I,
-    manifest: Manifest,
-    /// Each chunk by its hash.
-    by_hash: HashMap<Hash, u32>,
-}
-
-impl<I: Image> Named<I> {
-    /// `image`, named chunk by chunk.
-    pub(crate) fn of(image: I) -> io::Result<Self> {
-        let mut chunks = Vec::new();
-        let mut by_hash = HashMap::new();
-        for index in 0..image.count() {
-            let chunk = image
-                .chunk(index)?
-                .ok_or_else(|| io::Error::other(DecodeError::Truncated))?;
-            let named = hash(&chunk);
-            let _first = by_hash.entry(named).or_insert(index);
-            chunks.push((named, u64::try_from(chunk.len()).unwrap_or(u64::MAX)));
-        }
-        Ok(Self {
-            image,
-            manifest: Manifest { chunks },
-            by_hash,
-        })
-    }
-
-    /// The image of the snapshot `base`.
-    pub(crate) fn at(self, base: Base) -> Held<I> {
-        Held {
-            base,
-            image: self.image,
-            manifest: self.manifest,
-            by_hash: self.by_hash,
-        }
-    }
-}
-
-impl<I: Image> Held<I> {
-    /// `image`, the machine's state where `base` ends, named chunk by
-    /// chunk.
-    pub(crate) fn name(base: Base, image: I) -> io::Result<Self> {
-        Ok(Named::of(image)?.at(base))
-    }
-
-    /// How many bytes its chunks take.
-    pub(crate) fn size(&self) -> u64 {
-        self.manifest.total()
-    }
-
-    /// Whether it stands for the snapshot ending at `at`.
-    pub(crate) fn ends_at(&self, at: Position) -> bool {
-        self.base.last() == at
-    }
-
-    /// The offer of it, from the leader of `term`.
-    pub(crate) fn offer(&self, term: Term) -> Transfer {
-        Transfer::Offer {
-            term,
-            base: self.base.clone(),
-            manifest: self.manifest.clone(),
-        }
-    }
-
-    /// The chunks `lacks` names, from the leader of `term`.
-    pub(crate) fn chunks(&self, term: Term, lacks: &[u32]) -> io::Result<Vec<Transfer>> {
-        let mut chunks = Vec::new();
-        for &index in lacks {
-            if let Some(bytes) = self.image.chunk(index)? {
-                chunks.push(Transfer::Chunk {
-                    term,
-                    at: self.base.last(),
-                    index,
-                    bytes,
-                });
-            }
-        }
-        Ok(chunks)
-    }
-
-    /// The bytes of its chunk named `hash`, if it has one.
-    fn find(&self, hash: &Hash) -> io::Result<Option<Vec<u8>>> {
-        match self.by_hash.get(hash) {
-            Some(&index) => self.image.chunk(index),
-            None => Ok(None),
-        }
-    }
-}
-
-/// What an offer or a chunk did to the image being assembled.
-#[must_use]
-pub(crate) enum Assembled<S> {
-    /// Nothing to do: a stray or repeated chunk or offer.
-    Nothing,
-    /// Ask the leader for these chunks.
-    Ask(Transfer),
-    /// The last chunk is in: the stage, for the snapshot `base` of the
-    /// leader of `term`.
-    Whole { term: Term, base: Base, stage: S },
-}
-
-/// The image a replica is being sent, chunk by chunk.
-pub(crate) struct Assembly<S> {
-    partial: Option<Partial<S>>,
-}
-
-impl<S> Default for Assembly<S> {
-    fn default() -> Self {
-        Self { partial: None }
-    }
-}
-
-/// One chunk of an image being assembled.
-enum Part {
-    /// Still to ask for.
-    Lacking,
-    /// Asked for, and still to come.
-    Asked,
-    /// In, kept until the chunks before it are in the stage.
-    In(Vec<u8>),
-    /// In the stage.
-    Put,
-}
-
-/// An image whose offer is in.
-struct Partial<S> {
-    term: Term,
-    base: Base,
-    manifest: Manifest,
-    parts: Vec<Part>,
-    stage: S,
-    /// The first chunk not in the stage yet.
-    next: usize,
-    asked: Time,
-}
-
-impl<S: Stage> Assembly<S> {
-    /// Takes the leader's offer: starts a new image, taking the chunks
-    /// `held` has, or asks again for what the one being assembled lacks
-    /// once the leader has had a while to send it. `stage` makes the
-    /// stage for a new image.
-    pub(crate) fn offered<I: Image>(
-        &mut self,
-        (term, base, manifest): (Term, Base, Manifest),
-        held: Option<&Held<I>>,
-        stage: impl FnOnce() -> io::Result<S>,
-        now: Time,
-    ) -> io::Result<Assembled<S>> {
-        if let Some(partial) = &mut self.partial
-            && partial.base == base
-            && partial.manifest == manifest
-        {
-            if now < partial.asked.after(ASK_AGAIN) {
-                return Ok(Assembled::Nothing);
-            }
-            partial.term = partial.term.max(term);
-            return Ok(partial.ask_again(now));
-        }
-        let mut parts = Vec::new();
-        for (named, _) in &manifest.chunks {
-            let own = held.map(|held| held.find(named)).transpose()?.flatten();
-            parts.push(own.map_or(Part::Lacking, Part::In));
-        }
-        self.partial = Some(Partial {
-            term,
-            base,
-            manifest,
-            parts,
-            stage: stage()?,
-            next: 0,
-            asked: now,
-        });
-        self.go_on(now)
-    }
-
-    /// Takes chunk `index` of the image at `at`, and asks for the next.
-    pub(crate) fn chunk(
-        &mut self,
-        at: Position,
-        index: u32,
-        bytes: Vec<u8>,
-        now: Time,
-    ) -> io::Result<Assembled<S>> {
-        let Some(partial) = &mut self.partial else {
-            return Ok(Assembled::Nothing);
-        };
-        let Ok(slot) = usize::try_from(index) else {
-            return Ok(Assembled::Nothing);
-        };
-        if partial.base.last() != at {
-            return Ok(Assembled::Nothing);
-        }
-        let (Some(part), Some((named, _))) = (
-            partial.parts.get_mut(slot),
-            partial.manifest.chunks.get(slot),
-        ) else {
-            return Ok(Assembled::Nothing);
-        };
-        if !matches!(part, Part::Lacking | Part::Asked) {
-            return Ok(Assembled::Nothing);
-        }
-        if hash(&bytes) != *named {
-            // Damaged: the next offer starts the image again.
-            self.partial = None;
-            return Ok(Assembled::Nothing);
-        }
-        *part = Part::In(bytes);
-        self.go_on(now)
-    }
-
-    /// Hands the image over if it is whole by now, or asks for more of it.
-    fn go_on(&mut self, now: Time) -> io::Result<Assembled<S>> {
-        if let Some(whole) = self.advance()? {
-            return Ok(whole);
-        }
-        let partial = self.partial.as_mut();
-        Ok(partial.map_or(Assembled::Nothing, |partial| partial.ask(now)))
-    }
-
-    /// Puts the chunks that are in, in order, into the stage, and hands
-    /// the stage over once the last is in.
-    fn advance(&mut self) -> io::Result<Option<Assembled<S>>> {
-        let Some(partial) = &mut self.partial else {
-            return Ok(None);
-        };
-        while let Some(Part::In(bytes)) = partial.parts.get(partial.next) {
-            if let Err(failed) = partial.stage.put(bytes) {
-                self.partial = None;
-                return Err(failed);
-            }
-            if let Some(part) = partial.parts.get_mut(partial.next) {
-                *part = Part::Put;
-            }
-            partial.next = partial.next.saturating_add(1);
-        }
-        if partial.next < partial.parts.len() {
-            return Ok(None);
-        }
-        Ok(self.partial.take().map(|whole| Assembled::Whole {
-            term: whole.term,
-            base: whole.base,
-            stage: whole.stage,
-        }))
-    }
-}
-
-impl<S> Partial<S> {
-    /// Asks at `now` also for what was asked for and did not come.
-    fn ask_again(&mut self, now: Time) -> Assembled<S> {
-        for part in &mut self.parts {
-            if matches!(part, Part::Asked) {
-                *part = Part::Lacking;
-            }
-        }
-        self.ask(now)
-    }
-
-    /// Asks at `now` for the next chunks, so that [`AHEAD`] are to come, if
-    /// any are left to ask for.
-    fn ask(&mut self, now: Time) -> Assembled<S> {
-        // The chunks before `next` are in.
-        let rest = || (0..).zip(&self.parts).skip(self.next);
-        let coming = rest().filter(|(_, part)| matches!(part, Part::Asked));
-        let more = AHEAD.saturating_sub(coming.count());
-        let lacking = rest().filter(|(_, part)| matches!(part, Part::Lacking));
-        let lacks: Vec<u32> = lacking.map(|(index, _)| index).take(more).collect();
-        self.asked = now;
-        if lacks.is_empty() {
-            return Assembled::Nothing;
-        }
-        for index in &lacks {
-            let slot = usize::try_from(*index).ok();
-            if let Some(part) = slot.and_then(|slot| self.parts.get_mut(slot)) {
-                *part = Part::Asked;
-            }
-        }
-        Assembled::Ask(Transfer::Want {
-            term: self.term,
-            at: self.base.last(),
-            lacks,
-        })
-    }
+    /// What came in is not needed: the machine keeps none of it.
+    ///
+    /// # Errors
+    ///
+    /// When the machine cannot drop it.
+    fn discard(self) -> io::Result<()>;
 }
 
 #[cfg(test)]

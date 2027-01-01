@@ -4,11 +4,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use oleaph_consensus::NodeId;
 
-use super::config::Flow;
-
+use super::config::{AWAY, Flow};
+use crate::log::Base;
 use crate::members::Members;
 use crate::message::{Answer, Voice};
-use crate::position::{Incarnation, Index, Time};
+use crate::position::{Incarnation, Index, Position, Time};
 
 /// A follower's answer to an append, as a leader reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,9 +105,28 @@ struct Progress {
     under_way: UnderWay,
     /// When it last went back, if it did.
     rewound: Option<Rewound>,
+    /// When the leader last heard from it, or first knew of it.
+    heard: Time,
+    /// Where the follower's log ended by its latest answer, none before the
+    /// first.
+    ends: Option<Index>,
+    /// The snapshot whose image it was offered, until it took that.
+    taking: Option<Base>,
 }
 
 impl Progress {
+    /// Its log ends at `at`, as it answered.
+    fn ends(&mut self, at: Index) {
+        self.ends = Some(at);
+        let _taken = self.taking.take_if(|base| base.last().index() <= at);
+    }
+
+    /// What of the log it needs next: what follows this index.
+    fn needs(&self) -> Option<Index> {
+        let taking = self.taking.as_ref().map(|base| base.last().index());
+        taking.or(self.ends)
+    }
+
     /// The follower holds the log up to `upto`. If that is more than it held
     /// when the leader went back, it answers what was sent since.
     fn came(&mut self, upto: Index) {
@@ -172,13 +191,13 @@ pub(crate) struct Peers {
 
 impl Peers {
     /// Keeps track of `members` alone from now on, but not of `me`: one
-    /// that joins is sent the log from `next` on, and is in the
+    /// that joins, `now`, is sent the log from `next` on, and is in the
     /// incarnation it was dismissed into, if it was, by `dismissed`.
     pub(crate) fn track(
         &mut self,
         me: NodeId,
         members: &Members,
-        next: Index,
+        (next, now): (Index, Time),
         dismissed: &mut BTreeMap<NodeId, Incarnation>,
     ) {
         let everyone = members.everyone();
@@ -199,6 +218,9 @@ impl Peers {
                 pace: Pace::Streaming,
                 under_way: UnderWay::default(),
                 rewound: None,
+                heard: now,
+                ends: None,
+                taking: None,
             });
         }
     }
@@ -270,6 +292,60 @@ impl Peers {
         }
     }
 
+    /// Notes that `peer` was offered the image of the snapshot `base`.
+    pub(crate) fn offered(&mut self, peer: NodeId, base: Base) {
+        if let Some(progress) = self.known.get_mut(&peer) {
+            progress.taking = Some(base);
+        }
+    }
+
+    /// The snapshot whose image `peer` is taking, if it is.
+    pub(crate) fn taking(&self, peer: NodeId) -> Option<&Base> {
+        self.known.get(&peer)?.taking.as_ref()
+    }
+
+    /// Where the snapshots end whose images followers are taking.
+    pub(crate) fn awaited(&self) -> impl Iterator<Item = Position> {
+        let taking = self
+            .known
+            .values()
+            .filter_map(|progress| progress.taking.as_ref());
+        taking.map(Base::last)
+    }
+
+    /// Has those not heard from for [`AWAY`] before `now`, and those that take
+    /// a snapshot whose end the log no longer `follows`, take the leader's
+    /// newest once it hears from them.
+    pub(crate) fn give_up(&mut self, now: Time, follows: impl Fn(Index) -> bool) {
+        for progress in self.known.values_mut() {
+            let away = now.since(progress.heard) >= AWAY;
+            let _given_up = progress
+                .taking
+                .take_if(|base| away || !follows(base.last().index()));
+        }
+    }
+
+    /// Those heard from within [`AWAY`] before `now`.
+    fn here(&self, now: Time) -> impl Iterator<Item = &Progress> {
+        let all = self.known.values();
+        all.filter(move |progress| now.since(progress.heard) < AWAY)
+    }
+
+    /// The index after which some follower heard from within [`AWAY`] before
+    /// `now` needs the log yet.
+    pub(crate) fn needs(&self, now: Time) -> Option<Index> {
+        self.here(now).filter_map(Progress::needs).min()
+    }
+
+    /// The indexes after which it sends the log to those heard from within
+    /// [`AWAY`] before `now` that take no image first.
+    pub(crate) fn reads(&self, now: Time) -> Vec<Index> {
+        self.here(now)
+            .filter(|progress| progress.taking.is_none())
+            .map(|progress| progress.next.prev())
+            .collect()
+    }
+
     /// Those that echoed a stamp `fresh` lets pass.
     pub(crate) fn echoed(&self, fresh: impl Fn(Time) -> bool) -> BTreeSet<NodeId> {
         self.known
@@ -328,6 +404,7 @@ impl Peers {
         let Some(progress) = self.known.get_mut(&from) else {
             return (Told::Nothing, emptied);
         };
+        progress.heard = now;
         // One from an empty follower counts for nothing but that it is
         // there, in its incarnation.
         if ack.voice == Voice::Counts {
@@ -342,6 +419,8 @@ impl Peers {
         if heard > progress.incarnation {
             progress.incarnation = heard;
             progress.matched = Index::ZERO;
+            progress.ends = None;
+            progress.taking = None;
             progress.since = None;
             if ack.voice == Voice::Idle {
                 progress.since = Some(next);
@@ -359,9 +438,13 @@ impl Peers {
                 }
                 progress.next = progress.next.max(index.next().unwrap_or(index));
                 progress.came(index);
+                progress.ends(index);
                 Told::Holds
             }
-            Answer::Lacks(end) => progress.rewind(end, ack.stamp, now),
+            Answer::Lacks(end) => {
+                progress.ends(end);
+                progress.rewind(end, ack.stamp, now)
+            }
             Answer::Took(index) => {
                 progress.came(index);
                 Told::Took

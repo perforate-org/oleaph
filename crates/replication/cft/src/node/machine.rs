@@ -121,12 +121,14 @@ pub trait Machine: Send + 'static {
     /// When it cannot, which stops the replica.
     fn hold(&mut self, at: Index) -> io::Result<Self::Imaging>;
 
-    /// An empty state to put a leader's image in.
+    /// A state to put a leader's image of about `size` bytes in, which holds
+    /// the log up to `at`: empty, or with some of an image in that ended no
+    /// later ([`Stage`]).
     ///
     /// # Errors
     ///
     /// When it cannot, which stops the replica.
-    fn stage(&mut self) -> io::Result<Self::Stage>;
+    fn stage(&mut self, size: u64, at: Index) -> io::Result<Self::Stage>;
 
     /// Takes `stage`, which holds every command up to `at`, in place of
     /// its state, durably: as [`Machine::image`] keeps an image.

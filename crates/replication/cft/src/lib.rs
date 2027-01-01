@@ -59,7 +59,9 @@ pub use crate::core::{
     NotLeader, Outgoing, Parts, Patience, Proposed, ReadError, Recall, Request, Snapshot, Sprout,
     Standing, Step, Time, Until, Witnessed, Witnesses, Write, WriteId,
 };
-pub use crate::image::{Image, Imaged, Imaging, Manifest, Ready, Stage, Transfer};
+pub use crate::image::{
+    Chunk, Image, Imaged, Imaging, Mark, Next, Ready, Rest, Span, Stage, Transfer,
+};
 pub use crate::journal::{Journal, JournalError, Left, Record, Recovered, recover_journal};
 pub use crate::log::{Base, Entry, Fast, FastId, GivenUp, Payload, Testimony};
 pub use crate::members::{Edit, Members, Part, superquorum};

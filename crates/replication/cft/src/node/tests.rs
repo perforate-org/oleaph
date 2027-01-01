@@ -12,18 +12,20 @@ use oleaph_wal::Options;
 
 use super::answer::{Lookout, channel};
 use super::compaction::Backlog;
+use super::compaction::Plan;
 use super::disk::{self, Disk, Restart};
 use super::imager::{Busy, Imager};
+use super::images::Images;
 use super::status::Status;
 use super::{
     Compaction, Driver, Fence, Handle, Link, Machine, Mail, Node, Outcome, Reads, Start, Stopped,
     Ticket, Waiting, Wall,
 };
 use crate::core::{
-    ChangeError, Config, Core, Event, FoundError, HandError, NotLeader, Patience, Recall, Time,
-    Until, Write, WriteId,
+    ChangeError, Config, Core, Event, Flow, FoundError, HandError, NotLeader, Patience, Recall,
+    Time, Until, Write, WriteId,
 };
-use crate::image::{Assembly, Ready};
+use crate::image::{Chunk, Held, Mark, Next, Ready, Rest, Span, Transfer};
 use crate::journal::{Journal, Left};
 use crate::log::{Entry, Fast, FastId, Payload};
 use crate::members::{Edit, Members};
@@ -252,7 +254,7 @@ impl Machine for Record {
         Ok(Ready::new(at, self.image(at)?))
     }
 
-    fn stage(&mut self) -> io::Result<Vec<Vec<u8>>> {
+    fn stage(&mut self, _size: u64, _at: Index) -> io::Result<Vec<Vec<u8>>> {
         Ok(Vec::new())
     }
 
@@ -313,6 +315,7 @@ struct Cluster {
     nodes: BTreeMap<NodeId, Node>,
     machines: BTreeMap<NodeId, Record>,
     compaction: Compaction,
+    flow: Flow,
     led: Mutex<Option<NodeId>>,
 }
 
@@ -321,8 +324,15 @@ impl Cluster {
         Self::compacting(Compaction::never())
     }
 
-    /// Three replicas that take snapshots as `compaction` says.
+    /// Three replicas that take snapshots as `compaction` says, and send
+    /// images rather than what those took the place of.
     fn compacting(compaction: Compaction) -> Self {
+        Self::flowing(compaction, Flow::FORGETTING)
+    }
+
+    /// Three replicas that take snapshots as `compaction` says, and send what
+    /// `flow` says.
+    fn flowing(compaction: Compaction, flow: Flow) -> Self {
         let handles = Handles::default();
         let mut cluster = Self {
             dir: tempfile::tempdir().unwrap(),
@@ -331,6 +341,7 @@ impl Cluster {
             nodes: BTreeMap::new(),
             machines: BTreeMap::new(),
             compaction,
+            flow,
             led: Mutex::new(None),
         };
         for id in 1..=3 {
@@ -375,7 +386,7 @@ impl Cluster {
     }
 
     fn start(&mut self, me: NodeId) {
-        let config = Config::new(me, Patience::new(30, 60), 5, me.get());
+        let config = Config::new(me, Patience::new(30, 60), 5, me.get()).flowing(self.flow);
         let dir = self.dir.path();
         let opened = Journal::open(dir.join(me.get().to_string()), Options::default()).unwrap();
         let wire = Wire {
@@ -384,9 +395,10 @@ impl Cluster {
         };
         // A replica that comes back finds its machine as it left it.
         let machine = self.machines.entry(me).or_default().clone();
-        let started =
-            Node::start(Start::new(config, opened, wire, machine).compaction(self.compaction))
-                .unwrap();
+        let start = Start::new(config, opened, wire, machine)
+            .compaction(self.compaction)
+            .shelving(dir.to_owned());
+        let started = Node::start(start).unwrap();
         let _old = self.handles.lock().unwrap().insert(me, started.handle());
         let _former_node = self.nodes.insert(me, started);
     }
@@ -833,7 +845,7 @@ impl Machine for Fragile {
         Ok(Ready::new(at, self.image(at)?))
     }
 
-    fn stage(&mut self) -> io::Result<Vec<Vec<u8>>> {
+    fn stage(&mut self, _size: u64, _at: Index) -> io::Result<Vec<Vec<u8>>> {
         Ok(Vec::new())
     }
 
@@ -1044,10 +1056,12 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         watching: Vec::new(),
         fence: Fence::default(),
         clock: Box::new(Wall::new()),
-        held: None,
+        images: Images::default(),
         imager: Imager::AtOnce,
-        assembly: Assembly::default(),
+        shelver: super::shelf::Shelver::AtOnce(super::shelf::Shelf::new(None)),
         backlog: Backlog::new(Compaction::never()),
+        plan: Plan::default(),
+        imaging: None,
         trail: None,
         retained: (Index::ZERO, Index::ZERO),
     }
@@ -1494,10 +1508,11 @@ fn mail_goes_over_the_wire_and_back() {
             term: Term::new(2),
             base: base.clone(),
         }),
-        Mail::Image(crate::image::Transfer::Want {
+        Mail::Image(Transfer::Want {
             term: Term::new(2),
             at: base.last(),
-            lacks: vec![3],
+            span: all(),
+            holds: Vec::new(),
         }),
     ] {
         let mut out = Vec::new();
@@ -1516,11 +1531,12 @@ fn mail_weighs_what_it_carries_of_the_log_or_an_image() {
     let append = crate::message::Append::new(term, at, vec![command.clone(), command], Index::ZERO);
     let append = Mail::from(Message::Append(append));
     assert_eq!(append.weight(), 2 * weight);
-    let chunk = crate::image::Transfer::Chunk {
+    let chunk = Chunk::new(Mark::START, vec![7; 100]);
+    let chunk = Transfer::Chunk {
         term,
         at,
-        index: 0,
-        bytes: vec![7; 100],
+        after: Mark::START,
+        next: Next::Chunk(chunk, Rest::Comes),
     };
     assert_eq!(Mail::Image(chunk).weight(), 100);
 }
@@ -1557,7 +1573,7 @@ fn wired(term: u64) -> (Driver<Wire, Record>, mpsc::Receiver<Post>) {
 }
 
 /// What the driver sent, as image transfers.
-fn transfers(posts: &mpsc::Receiver<Post>) -> Vec<crate::image::Transfer> {
+fn transfers(posts: &mpsc::Receiver<Post>) -> Vec<Transfer> {
     posts
         .try_iter()
         .filter_map(|(_, _, mail)| match mail {
@@ -1567,8 +1583,24 @@ fn transfers(posts: &mpsc::Receiver<Post>) -> Vec<crate::image::Transfer> {
         .collect()
 }
 
+/// All of an image.
+const fn all() -> Span {
+    Span::new(Mark::START, None)
+}
+
+/// The replica holds the leader's image.
+fn hold_leaders_image(driver: &mut Driver<Wire, Record>) {
+    let (base, image) = leaders_state();
+    driver.images.renew(base, image);
+}
+
 /// The leader's image of two chunks, at index 5 of term 4.
-fn leaders_image() -> crate::image::Held<Vec<Vec<u8>>> {
+fn leaders_image() -> Held<Vec<Vec<u8>>> {
+    let (base, image) = leaders_state();
+    Held::new(base, image)
+}
+
+fn leaders_state() -> (crate::log::Base, Vec<Vec<u8>>) {
     // n1 stays a voter: its proposals' outcome is unknown because the
     // image took the place of its state, not because it was left out.
     let voters = Members::new([node(1), node(2)].into_iter().collect(), BTreeSet::new());
@@ -1582,46 +1614,25 @@ fn leaders_image() -> crate::image::Held<Vec<Vec<u8>>> {
             .apply(Index::new(n), &[u8::try_from(n).unwrap()])
             .unwrap();
     }
-    crate::image::Held::name(base, leader.image(Index::new(5)).unwrap()).unwrap()
+    (base, leader.image(Index::new(5)).unwrap())
 }
 
 #[test]
 fn a_replica_takes_an_image_of_its_term_or_later_and_tells_its_proposals() {
-    use crate::image::Transfer;
     let (mut driver, posts) = wired(3);
     let (answer, ticket) = channel(&asleep());
     let _waits = driver.waiting.insert(Index::new(1), (Term::new(3), answer));
     let leader = leaders_image();
-    let Transfer::Offer { base, manifest, .. } = leader.offer(Term::new(4)) else {
-        panic!("an offer")
-    };
-    let offer = |term| Transfer::Offer {
-        term: Term::new(term),
-        base: base.clone(),
-        manifest: manifest.clone(),
-    };
+    let offer = |term| leader.offer(Term::new(term)).unwrap();
     driver.transfer(node(2), offer(2)).unwrap();
     assert!(transfers(&posts).is_empty(), "an older term's offer");
     driver.transfer(node(2), offer(4)).unwrap();
     let asked = transfers(&posts);
     assert!(
-        matches!(asked.as_slice(), [Transfer::Want { lacks, .. }] if *lacks == vec![0, 1]),
+        matches!(asked.as_slice(), [Transfer::Want { span, .. }] if *span == all()),
         "a later term's offer: {asked:?}"
     );
-    let chunks = leader.chunks(Term::new(4), &[0, 1]).unwrap();
-    for chunk in chunks.clone() {
-        let Transfer::Chunk {
-            at, index, bytes, ..
-        } = chunk
-        else {
-            panic!("a chunk")
-        };
-        let stale = Transfer::Chunk {
-            term: Term::new(2),
-            at,
-            index,
-            bytes,
-        };
+    for stale in leader.chunks(Term::new(2), all(), &[]).unwrap() {
         driver.transfer(node(2), stale).unwrap();
     }
     assert_eq!(
@@ -1629,7 +1640,7 @@ fn a_replica_takes_an_image_of_its_term_or_later_and_tells_its_proposals() {
         0,
         "an older term's chunks"
     );
-    for chunk in chunks {
+    for chunk in leader.chunks(Term::new(4), all(), &[]).unwrap() {
         driver.transfer(node(2), chunk).unwrap();
     }
     assert_eq!(driver.machine.restores.load(Ordering::SeqCst), 1);
@@ -1644,11 +1655,10 @@ fn a_replica_takes_an_image_of_its_term_or_later_and_tells_its_proposals() {
 
 #[test]
 fn an_image_the_machine_went_past_while_its_chunks_came_is_not_restored() {
-    use crate::image::Transfer;
     let (mut driver, posts) = wired(3);
     let leader = leaders_image();
     driver
-        .transfer(node(2), leader.offer(Term::new(4)))
+        .transfer(node(2), leader.offer(Term::new(4)).unwrap())
         .unwrap();
     assert!(
         matches!(transfers(&posts).as_slice(), [Transfer::Want { .. }]),
@@ -1656,7 +1666,7 @@ fn an_image_the_machine_went_past_while_its_chunks_came_is_not_restored() {
     );
     // Entries the leader sent meanwhile took the machine past the image.
     driver.applied = Index::new(6);
-    for chunk in leader.chunks(Term::new(4), &[0, 1]).unwrap() {
+    for chunk in leader.chunks(Term::new(4), all(), &[]).unwrap() {
         driver.transfer(node(2), chunk).unwrap();
     }
     assert_eq!(
@@ -1669,23 +1679,24 @@ fn an_image_the_machine_went_past_while_its_chunks_came_is_not_restored() {
 
 #[test]
 fn a_replica_sends_chunks_only_of_its_image_in_its_term() {
-    use crate::image::Transfer;
     let (mut driver, posts) = wired(4);
-    driver.held = Some(leaders_image());
+    hold_leaders_image(&mut driver);
     let at = crate::position::Position::new(Index::new(5), Term::new(4));
     let elsewhere = crate::position::Position::new(Index::new(6), Term::new(4));
     let want = |term, image| Transfer::Want {
         term: Term::new(term),
         at: image,
-        lacks: vec![1],
+        span: all(),
+        holds: Vec::new(),
     };
     driver.transfer(node(2), want(3, at)).unwrap();
     driver.transfer(node(2), want(4, elsewhere)).unwrap();
-    assert!(transfers(&posts).is_empty(), "another term, another image");
+    let lacks = [at, elsewhere].map(|at| Transfer::Lacks { at });
+    assert_eq!(transfers(&posts), lacks, "another term, another image");
     driver.transfer(node(2), want(4, at)).unwrap();
     assert!(matches!(
         transfers(&posts).as_slice(),
-        [Transfer::Chunk { index: 1, .. }]
+        [Transfer::Chunk { .. }, ..]
     ));
 }
 
@@ -1696,13 +1707,11 @@ fn a_replica_offers_the_image_its_machine_holds_at_its_snapshot() {
         .offer(node(2), Term::new(4), &crate::log::Base::default())
         .unwrap();
     assert!(
-        matches!(
-            transfers(&posts).as_slice(),
-            [crate::image::Transfer::Offer { .. }]
-        ),
+        matches!(transfers(&posts).as_slice(), [Transfer::Offer { .. }]),
         "it takes the image there"
     );
-    assert!(driver.held.is_some(), "and keeps it");
+    let at = crate::log::Base::default().last();
+    assert!(driver.images.at(at).is_some(), "and keeps it");
 }
 
 #[test]
@@ -1715,6 +1724,7 @@ fn proposals_of_a_member_stay_waiting() {
     assert_eq!(driver.waiting.len(), 1);
 }
 
+mod aligned;
 mod compacting;
 mod fast;
 mod fetching;

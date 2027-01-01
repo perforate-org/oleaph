@@ -322,7 +322,8 @@ impl Response {
 #[cfg(test)]
 mod tests {
     use oleaph_cft::{
-        Disk, Incarnation, Index, Message as Core, Position, Term, Transfer, Verdict,
+        Chunk, Disk, Incarnation, Index, Mark, Message as Core, Next, Position, Rest, Span, Term,
+        Transfer, Verdict,
     };
     use oleaph_codec::DecodeError;
     use oleaph_shard::ShardId;
@@ -335,10 +336,9 @@ mod tests {
     fn mail() -> impl Strategy<Value = oleaph_cft::Mail> {
         (
             any::<u64>(),
-            any::<u32>(),
             proptest::collection::vec(any::<u8>(), 0..8),
         )
-            .prop_flat_map(|(term, index, bytes)| {
+            .prop_flat_map(|(term, bytes)| {
                 let term = Term::new(term);
                 let at = Position::new(Index::new(7), term);
                 prop_oneof![
@@ -351,13 +351,17 @@ mod tests {
                     Just(oleaph_cft::Mail::Image(Transfer::Want {
                         term,
                         at,
-                        lacks: vec![index],
+                        span: Span::new(Mark::START, Some(Mark::new(bytes.clone()))),
+                        holds: vec![[3; 32]],
                     })),
                     Just(oleaph_cft::Mail::Image(Transfer::Chunk {
                         term,
                         at,
-                        index,
-                        bytes,
+                        after: Mark::START,
+                        next: Next::Chunk(
+                            Chunk::new(Mark::new(bytes.clone()), bytes),
+                            Rest::Waits,
+                        ),
                     })),
                 ]
             })

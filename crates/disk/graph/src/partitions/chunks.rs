@@ -97,6 +97,39 @@ impl Mark {
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self::new(Sheet::decode(reader)?, reader.read()?))
     }
+
+    /// Its bytes, whose order is that of the marks.
+    #[must_use]
+    pub fn in_order(self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        self.encode(&mut bytes);
+        turned(&mut bytes);
+        bytes
+    }
+
+    /// The mark of the bytes [`Mark::in_order`] gave.
+    ///
+    /// # Errors
+    ///
+    /// When `bytes` are not such.
+    pub fn from_ordered(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut bytes = bytes.to_vec();
+        turned(&mut bytes);
+        let mut reader = Reader::new(&bytes);
+        let mark = Self::decode(&mut reader)?;
+        reader.finish()?;
+        Ok(mark)
+    }
+}
+
+/// Turns each number in the bytes of a mark from the least significant byte
+/// first to the most, or back.
+fn turned(mark: &mut [u8]) {
+    let (sheet, page) = mark.split_at_mut(mark.len().min(Sheet::LEN));
+    let tract = sheet.chunks_exact_mut(4);
+    tract
+        .chain(page.chunks_exact_mut(4))
+        .for_each(<[u8]>::reverse);
 }
 
 /// What a shard makes of a tract put back together from its chunks.
@@ -734,6 +767,24 @@ mod tests {
         assert_eq!(written, [0x70, 0x11, 1, 0, 0x71, 0x11, 1, 0, 1, 9, 0, 0, 0]);
         assert_eq!(Mark::decode(&mut Reader::new(&written)), Ok(mark));
         assert!(Mark::decode(&mut Reader::new(&written[..12])).is_err());
+    }
+
+    #[test]
+    fn a_marks_bytes_sort_as_the_marks_do() {
+        let marks: Vec<Mark> = [(1, 2), (1, 256), (255, 255), (256, 300)]
+            .into_iter()
+            .flat_map(|(first, last)| {
+                let tract = Tract::new(Vgp::new(first), Vgp::new(last)).unwrap();
+                let sheet = Sheet::new(tract, Layer::Whole);
+                [1, 255, 256].map(|page| Mark::new(sheet, page))
+            })
+            .collect();
+        let all: Vec<Vec<u8>> = marks.iter().map(|mark| mark.in_order()).collect();
+        assert!(marks.is_sorted() && all.is_sorted(), "{all:?}");
+        for (mark, bytes) in marks.iter().zip(&all) {
+            assert_eq!(Mark::from_ordered(bytes), Ok(*mark));
+            assert!(Mark::from_ordered(&bytes[1..]).is_err());
+        }
     }
 
     #[test]

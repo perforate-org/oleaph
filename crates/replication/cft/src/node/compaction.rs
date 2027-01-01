@@ -91,16 +91,26 @@ impl Backlog {
         self.since = self.beyond;
     }
 
+    /// It holds an image of another replica in place of all it applied.
+    pub(super) const fn restored(&mut self) {
+        self.imaging();
+        self.imaged();
+    }
+
     /// Another replica asked for chunks of its image.
     pub(super) const fn fetched(&mut self, now: Time) {
         self.waits = Some(now.after(FETCHES));
     }
 
+    /// Whether another replica is fetching its image.
+    pub(super) fn fetching(&self, now: Time) -> bool {
+        self.waits.is_some_and(|until| now < until)
+    }
+
     /// Whether the next image waits for a replica that is fetching the
     /// last, of `size` bytes, which would begin again.
     pub(super) fn puts_off(&self, now: Time, size: u64) -> bool {
-        let fetching = self.waits.is_some_and(|until| now < until);
-        fetching && self.compaction.put_off((self.since.logged, size))
+        self.fetching(now) && self.compaction.put_off((self.since.logged, size))
     }
 
     /// Whether `applied` is far enough past `base`, whose image took `size`
@@ -109,6 +119,51 @@ impl Backlog {
         let Commands { logged, spent } = self.since;
         self.compaction.overlong(spent, (logged, size))
             || self.compaction.due(base, applied, (logged, size))
+    }
+}
+
+/// How long a follower that applied enough for its next image waits for its
+/// leader to say where it ends, in milliseconds: the leader had it as soon, and
+/// says so at once, unless it is far ahead.
+pub(super) const LEADS: u64 = 250;
+
+/// Where a replica takes its next image, as its leader has it.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Plan {
+    at: Option<Index>,
+    /// Since when it waits for the leader to say so.
+    since: Option<Time>,
+}
+
+impl Plan {
+    /// The leader had all take the next image once the log is applied up to
+    /// `at`: nobody waits for it to say so any more.
+    pub(super) const fn agreed(&mut self, at: Index) {
+        self.at = Some(at);
+        self.since = None;
+    }
+
+    /// Whether it is past `applied` in a log that ends at `last`.
+    pub(super) fn lies_in(&self, applied: Index, last: Index) -> bool {
+        self.at.is_some_and(|at| at > applied && at <= last)
+    }
+
+    /// Where the next image is taken, if the log up to `commit` reaches there:
+    /// only once.
+    pub(super) fn reached(&mut self, commit: Index) -> Option<Index> {
+        self.at.take_if(|at| *at <= commit)
+    }
+
+    /// The replica has enough applied at `now` for its next image: whether it
+    /// waited long enough to take it where it is.
+    pub(super) fn ripe(&mut self, now: Time) -> bool {
+        let since = *self.since.get_or_insert(now);
+        now >= since.after(LEADS)
+    }
+
+    /// It takes an image.
+    pub(super) const fn done(&mut self) {
+        self.since = None;
     }
 }
 
@@ -207,6 +262,15 @@ impl Compaction {
     #[must_use]
     pub const fn never() -> Self {
         Self::every(u64::MAX)
+    }
+
+    /// The most bytes the commands it keeps past an image take. A replica that
+    /// is to catch up takes no more of them until the next.
+    pub(super) const fn room(self) -> u64 {
+        match self.limit {
+            Some(limit) => limit,
+            None => u64::MAX,
+        }
     }
 
     /// Whether to put off the next image while a replica fetches the last,

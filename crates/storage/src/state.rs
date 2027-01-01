@@ -30,8 +30,8 @@ use crate::outcome::{Abort, Outcome, Stale};
 use crate::span::Spans;
 use crate::version::{HistoryLimit, Lookback, Retention, Unreadable, Unsettled, Version};
 
-pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
-use self::chunks::{HeldAt, cut_after, put_record, read_record};
+pub use self::chunks::{Chunk, ChunkBytes, Chunks, Cut, Held, Uncut};
+use self::chunks::{HeldAt, append, clear, cut_after, put_record, read_record};
 use self::clock::{Clock, Stamped};
 use self::holding::charges::Charges;
 pub use self::holding::{Left, Notes, Trials, Tried, fits_in_area};
@@ -1029,7 +1029,7 @@ impl<M: Keys> KvStateOn<M> {
     /// [`Uncut::Moved`] when the state no longer holds the version: it
     /// split, was held again or is another state. [`Uncut::Io`] when a key
     /// or value is too long for its prefix, or the medium fails.
-    pub fn next_chunk(&mut self, held: &mut Held, cut: Cut) -> Result<Option<Vec<u8>>, Uncut>
+    pub fn next_chunk(&mut self, held: &mut Held, cut: Cut) -> Result<Option<ChunkBytes>, Uncut>
     where
         M: Medium,
     {
@@ -1699,7 +1699,7 @@ impl<M: Keys> KvStateOn<M> {
         let mut last = None;
         for _ in 0..count {
             let (key, history) = read_record(reader, version)?;
-            state.append(&mut last, key, history).sure()?;
+            append(&mut state.keys, version, &mut last, (key, history)).sure()?;
         }
         state.locks = Locks::decode(reader, version)?;
         state.procedures = Procedures::decode(reader)?;
@@ -1729,7 +1729,7 @@ impl<M: Keys> KvStateOn<M> {
     }
 
     /// The chunk after the one whose last key is `after`, or the first
-    /// when it is `None`, cut by `cut` and encoded as [`Chunk::encode`]
+    /// when it is `None`, with no key past `until`, cut by `cut` and encoded as [`Chunk::encode`]
     /// writes it, with its last key: `None` past the last. Cut from one
     /// chunk to the next, they are the chunks [`KvState::chunks`] cuts.
     ///
@@ -1740,10 +1740,16 @@ impl<M: Keys> KvStateOn<M> {
     pub fn chunk_after(
         &self,
         cut: Cut,
-        after: Option<&[u8]>,
-    ) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
+        (after, until): (Option<&[u8]>, Option<&[u8]>),
+    ) -> io::Result<Option<ChunkBytes>> {
         let after = after.map_or(Bound::Unbounded, Bound::Excluded);
-        cut_after(&self.keys, cut, (self.version, self.version), after)
+        let until = until.map_or(Bound::Unbounded, Bound::Included);
+        cut_after(
+            &self.keys,
+            cut,
+            (self.version, self.version),
+            (after, until),
+        )
     }
 
     /// Writes all of the state but its keys: `version u64 | lookback |
@@ -1892,6 +1898,24 @@ impl<M: Keys> KvStateOn<M> {
         Ok(state)
     }
 
+    /// Removes the keys after `after` up to `until`, or from the first or to
+    /// the last, as if they had never been written.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails: some may then be left.
+    pub fn clear(&mut self, after: Option<&[u8]>, until: Option<&[u8]>) -> Result<(), M::Error>
+    where
+        M: Medium,
+    {
+        clear(&mut self.keys, self.version, (after, until))
+    }
+
+    /// Where its keys are kept, to [`reopen`](Self::reopen) under another head.
+    pub fn into_keys(self) -> M {
+        self.keys
+    }
+
     /// Puts the keys of `chunk`, as [`Chunk::encode`] wrote it, read
     /// whole, into the state, past `after`, the last key of the chunk put
     /// in before it: a state put back together a chunk at a time, as
@@ -1925,7 +1949,7 @@ impl<M: Keys> KvStateOn<M> {
                 Err(error) => return Ok(Err(error)),
             };
             let _first = first.get_or_insert_with(|| key.clone());
-            if let Err(error) = self.append(&mut last, key, history)? {
+            if let Err(error) = append(&mut self.keys, self.version, &mut last, (key, history))? {
                 return Ok(Err(error));
             }
         }
@@ -1936,31 +1960,6 @@ impl<M: Keys> KvStateOn<M> {
             .zip(last)
             .map(|(first, last)| first..=last)
             .ok_or(DecodeError::Invalid))
-    }
-
-    /// Adds `key` with `history` past `last`, the last key added, as a
-    /// state being read back does.
-    ///
-    /// # Errors
-    ///
-    /// The outer error when the medium fails; the inner one,
-    /// [`DecodeError::Invalid`], when `key` is not past `last`.
-    fn append(
-        &mut self,
-        last: &mut Option<Vec<u8>>,
-        key: Vec<u8>,
-        history: Versions,
-    ) -> Result<Result<(), DecodeError>, M::Error>
-    where
-        M: Medium,
-    {
-        if last.as_ref().is_some_and(|last| *last >= key) {
-            return Ok(Err(DecodeError::Invalid));
-        }
-        self.keys
-            .write(&key, self.version, |versions| *versions = history)?;
-        *last = Some(key);
-        Ok(Ok(()))
     }
 }
 

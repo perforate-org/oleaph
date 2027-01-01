@@ -25,7 +25,7 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use super::medium::Forgetting;
+use super::medium::{Forgetting, Medium, Swept};
 use super::{Depth, Footprint, History, Keys, Record, Version, Versions};
 
 /// Why a held version was not cut into chunks.
@@ -287,8 +287,8 @@ fn cut_from<'a, E>(
     Ok(ends)
 }
 
-/// The chunk of the keys of `medium` after `after`, as [`Chunks`] cuts it
-/// at `at`, none of the versions newer than `newest`, encoded as
+/// The chunk of the keys of `medium` after `after`, and none past `until`, as
+/// [`Chunks`] cuts it at `at`, none of the versions newer than `newest`, encoded as
 /// [`Chunk::encode`] writes it while it is cut, in one pass over its keys,
 /// with its last key: `None` past the last.
 ///
@@ -299,9 +299,9 @@ pub(super) fn cut_after<M: Keys>(
     medium: &M,
     cut: Cut,
     (at, newest): (Version, Version),
-    after: Bound<&[u8]>,
-) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
-    let mut keys = medium.range(excluded(after), Bound::Unbounded, Depth::whole(newest));
+    (after, until): (Bound<&[u8]>, Bound<&[u8]>),
+) -> io::Result<Option<ChunkBytes>> {
+    let mut keys = medium.range(excluded(after), until, Depth::whole(newest));
     // The count goes first, once known.
     let mut bytes = vec![0; 8];
     let mut failed = Ok(());
@@ -328,6 +328,9 @@ impl<'a, M: Keys> Iterator for Chunks<'a, M> {
         self.cut_next().transpose()
     }
 }
+
+/// A chunk as [`Chunk::encode`] writes it, and its last key.
+pub type ChunkBytes = (Vec<u8>, Vec<u8>);
 
 /// A version of a state held to be cut a chunk at a time, and how far it is
 /// cut: see [`KvState::hold`](crate::KvState::hold).
@@ -365,14 +368,14 @@ impl Held {
         keys: &M,
         cut: Cut,
         newest: Version,
-    ) -> io::Result<Option<Vec<u8>>> {
+    ) -> io::Result<Option<ChunkBytes>> {
         let Some(after) = &self.after else {
             return Ok(None);
         };
         let after = after.as_ref().map(Vec::as_slice);
-        let (chunk, last) = cut_after(keys, cut, (self.at, newest), after)?.unzip();
-        self.after = last.map(Bound::Excluded);
-        Ok(chunk)
+        let cut = cut_after(keys, cut, (self.at, newest), (after, Bound::Unbounded))?;
+        self.after = cut.as_ref().map(|(_, last)| Bound::Excluded(last.clone()));
+        Ok(cut)
     }
 }
 
@@ -400,6 +403,60 @@ impl HeldAt {
     pub(super) const fn forgetting(self) -> Forgetting {
         self.forgetting
     }
+}
+
+/// How many keys [`clear`] reads before it removes them.
+const CLEARED: usize = 1024;
+
+/// Removes the keys of `medium` after `after` up to `until`, none of whose
+/// versions is newer than `newest`, with all their versions.
+///
+/// # Errors
+///
+/// When the medium fails: some may then be left.
+pub(super) fn clear<M: Medium>(
+    medium: &mut M,
+    newest: Version,
+    (after, until): (Option<&[u8]>, Option<&[u8]>),
+) -> Result<(), M::Error> {
+    let end = until.map_or(Bound::Unbounded, Bound::Included);
+    let mut last = after.map(<[u8]>::to_vec);
+    loop {
+        let start = last.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
+        let keys = medium
+            .range(start, end, Depth::last(newest))
+            .take(CLEARED)
+            .map(|record| record.map(|(key, _)| key.into_owned()))
+            .collect::<Result<Vec<_>, _>>()?;
+        for key in &keys {
+            let _gone = medium.sweep_key(key, newest, |_| true, |_, _| (Swept::Gone, ()))?;
+        }
+        match keys.into_iter().next_back() {
+            Some(key) => last = Some(key),
+            None => return Ok(()),
+        }
+    }
+}
+
+/// Adds `key` with `history` past `last`, the last key added, to `medium`, as a
+/// state being read back does, none of whose versions is newer than `newest`.
+///
+/// # Errors
+///
+/// The outer error when the medium fails; the inner one,
+/// [`DecodeError::Invalid`], when `key` is not past `last`.
+pub(super) fn append<M: Medium>(
+    medium: &mut M,
+    newest: Version,
+    last: &mut Option<Vec<u8>>,
+    (key, history): (Vec<u8>, Versions),
+) -> Result<Result<(), DecodeError>, M::Error> {
+    if last.as_ref().is_some_and(|last| *last >= key) {
+        return Ok(Err(DecodeError::Invalid));
+    }
+    medium.write(&key, newest, |versions| *versions = history)?;
+    *last = Some(key);
+    Ok(Ok(()))
 }
 
 /// Writes one key's record as [`KvState::encode`](crate::KvState::encode) writes it: the length
@@ -718,6 +775,7 @@ mod tests {
         // One more than a chunk a key, so a cutter that never ends stops.
         let chunks: Vec<_> =
             std::iter::from_fn(|| state.next_chunk(&mut held, cut(1, u64::MAX)).unwrap())
+                .map(|(chunk, _)| chunk)
                 .take(5)
                 .collect();
         assert_eq!(chunks.len(), 4, "a chunk a key");
@@ -846,6 +904,7 @@ mod tests {
             then.encode_head(&mut head).unwrap();
             // At most a chunk a key, so a cutter that never ends stops.
             let cut_held: Vec<_> = std::iter::from_fn(|| state.next_chunk(&mut held, by).unwrap())
+                .map(|(chunk, _)| chunk)
                 .take(then.keys().count().saturating_add(1))
                 .collect();
             let back = assembled(&head, &cut_held).unwrap();

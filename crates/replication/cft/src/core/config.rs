@@ -56,11 +56,19 @@ pub(super) const fn xorshift(mut x: u64) -> u64 {
     x
 }
 
+/// How long after it last heard from a follower a leader keeps what that one
+/// needs of its log, in milliseconds: a follower that puts a large image in
+/// its machine's place answers nothing meanwhile.
+pub(super) const AWAY: u64 = 60_000;
+
 /// How much of its log a leader sends a follower at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Flow {
     piece: usize,
     window: usize,
+    lot: usize,
+    resident: usize,
+    behind: usize,
 }
 
 impl Flow {
@@ -68,12 +76,46 @@ impl Flow {
     pub(crate) const USUAL: Self = Self {
         piece: 512 << 10,
         window: 16 << 20,
+        lot: 8 << 20,
+        resident: 64 << 20,
+        behind: 256 << 20,
     };
 
-    /// `piece` bytes in one append, and `window` under way.
+    /// What every leader keeps to, but that it keeps nothing of what its
+    /// snapshot took the place of.
     #[cfg(test)]
-    pub(crate) const fn new(piece: usize, window: usize) -> Self {
-        Self { piece, window }
+    pub(crate) const FORGETTING: Self = Self {
+        behind: 0,
+        ..Self::USUAL
+    };
+
+    /// The same, but `piece` bytes in one append, and `window` under way.
+    #[cfg(test)]
+    pub(crate) const fn sending(self, piece: usize, window: usize) -> Self {
+        Self {
+            piece,
+            window,
+            ..self
+        }
+    }
+
+    /// The same, but of what it keeps of what its snapshot took the place of,
+    /// stretches of `lot` bytes go to the shelf once it takes more than
+    /// `resident`.
+    #[cfg(test)]
+    pub(crate) const fn shelving(self, lot: usize, resident: usize) -> Self {
+        Self {
+            lot,
+            resident,
+            ..self
+        }
+    }
+
+    /// The same, but at most `behind` bytes in memory of what its snapshot took
+    /// the place of.
+    #[cfg(test)]
+    pub(crate) const fn keeping(self, behind: usize) -> Self {
+        Self { behind, ..self }
     }
 
     /// The most a leader sends in one append, in bytes, unless one entry
@@ -91,6 +133,26 @@ impl Flow {
     pub(crate) const fn window(self) -> usize {
         self.window
     }
+
+    /// About how many bytes a leader reads at once of what its snapshot took
+    /// the place of, once that is on its driver's shelf.
+    pub(crate) const fn lot(self) -> usize {
+        self.lot
+    }
+
+    /// How many bytes a leader keeps in memory of what its snapshot took the
+    /// place of before the rest goes to its driver's shelf.
+    pub(crate) const fn resident(self) -> usize {
+        self.resident
+    }
+
+    /// The most a leader keeps in memory of that, in bytes, where the shelf
+    /// does not take it, or not as fast as it comes: a follower that needs it
+    /// takes the snapshot then. What came at once and is on its way there may
+    /// be more.
+    pub(crate) const fn behind(self) -> usize {
+        self.behind
+    }
 }
 
 /// What a replica needs to know to start.
@@ -101,6 +163,7 @@ pub struct Config {
     heartbeat: u64,
     seed: u64,
     flow: Flow,
+    room: u64,
 }
 
 impl Config {
@@ -118,14 +181,29 @@ impl Config {
             heartbeat,
             seed,
             flow: Flow::USUAL,
+            room: u64::MAX,
         }
     }
 
     /// The same, whose leader sends as `flow` says.
     #[cfg(test)]
-    pub(super) const fn flowing(mut self, flow: Flow) -> Self {
+    pub(crate) const fn flowing(mut self, flow: Flow) -> Self {
         self.flow = flow;
         self
+    }
+
+    /// The same, but as a follower it takes no more of the log than what is
+    /// under way to it, once the commands in the log it has in memory come to
+    /// `room` bytes: until a snapshot takes the place of some. A replica may
+    /// be sent the log faster than its machine takes images.
+    pub(crate) const fn within(mut self, room: u64) -> Self {
+        self.room = room;
+        self
+    }
+
+    /// How many bytes of commands it has room for in memory.
+    pub(super) const fn room(&self) -> u64 {
+        self.room
     }
 
     /// How much of its log it sends a follower at once.
