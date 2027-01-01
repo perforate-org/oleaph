@@ -45,15 +45,17 @@ impl Shared {
     /// Counts what each had until `now`.
     fn pass(&mut self, now: Deadline, cores: u32) {
         let passed = now.since(self.at);
-        let share = passed.saturating_mul(cores) / self.count.max(cores).max(1);
-        self.had = self.had.saturating_add(share);
+        let share = passed
+            .saturating_mul(cores)
+            .checked_div(self.count.max(cores));
+        self.had = self.had.saturating_add(share.unwrap_or_default());
         self.at = self.at.max(now);
     }
 
     /// One took `own` by `now`. When what all took is made up for.
     fn settle(&mut self, own: Duration, now: Deadline, cores: u32) -> Deadline {
-        let length = own.saturating_mul(PART) / cores.max(1);
-        self.settled = self.settled.max(now).after(length);
+        let length = own.saturating_mul(PART).checked_div(cores);
+        self.settled = self.settled.max(now).after(length.unwrap_or_default());
         self.settled
     }
 }
