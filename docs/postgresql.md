@@ -231,7 +231,17 @@ cursors of psycopg. All rows are read when the cursor is declared, and
 - Every node of the cluster is sent every notice, whether or not anyone listens there.
 - A client that leaves 32 MiB of notices unread is disconnected.
 - Only those can listen or notify to whom the whole space is open: nobody who was granted a part of
-  it, and nobody in a space of kind `bft`, where what a single node says is not to be believed.
+  it.
+
+On a space of kind `bft`, a single node is not to be believed, so the members of its shard tell the
+others. That changes three things:
+
+- A notice is part of its transaction. `NOTIFY` by itself is one too, and takes as long as a write.
+  The notices of one transaction come to at most 1 MiB, or the transaction fails.
+- Everyone hears the notices of all connections, not just of one, in the same order: the one in
+  which their transactions were committed.
+- A node passes a notice on once `f + 1` members tell the same, one more than may lie. So a member
+  that lies cannot make up a notice. It can have one lost, as a broken connection can.
 
 ## Not supported yet
 

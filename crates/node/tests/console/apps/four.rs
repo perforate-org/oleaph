@@ -39,13 +39,48 @@ impl Four {
     }
 
     /// Starts them all by the charter that begins with `lines`, each told
-    /// what `more` says for it, and trusting the client of `client_key`.
+    /// what `more` says for it, and trusting the client of `client_key`. Each
+    /// makes a cluster of its own.
     pub(in super::super) fn start(
         &self,
         lines: &str,
         client_key: &str,
         more: [Vec<&str>; 4],
     ) -> Vec<Console> {
+        self.run(
+            lines,
+            client_key,
+            more.map(|told| [&["--found"], &*told].concat()),
+        )
+    }
+
+    /// The same, where the first makes the cluster that the others are to be
+    /// [added](Self::add_to) to.
+    pub(in super::super) fn start_together(
+        &self,
+        lines: &str,
+        client_key: &str,
+        more: &[&str],
+    ) -> Vec<Console> {
+        let peers = self.peers();
+        let joins: Vec<_> = peers.iter().flat_map(|peer| ["--peer", peer]).collect();
+        let joins = [&joins, more].concat();
+        let founds = [&["--found"], more].concat();
+        self.run(
+            lines,
+            client_key,
+            [founds, joins.clone(), joins.clone(), joins],
+        )
+    }
+
+    /// Adds the others to the cluster of the `first`.
+    pub(in super::super) fn add_to(&self, first: &mut Console) {
+        for (id, home, listen) in self.seats().skip(1) {
+            first.adds(id, listen, &key_of(home));
+        }
+    }
+
+    fn run(&self, lines: &str, client_key: &str, more: [Vec<&str>; 4]) -> Vec<Console> {
         let members = self.seats().map(|(id, home, listen)| {
             member_line(
                 home,
@@ -62,20 +97,24 @@ impl Four {
                 std::fs::write(path, &charter).unwrap();
                 let id = id.to_string();
                 let run = ["--id", &id, "--listen", listen, "--client", client_key];
-                let run = [&run[..], &["--bft", path, "--found"], &told].concat();
+                let run = [&run[..], &["--bft", path], &told].concat();
                 Console::start(&run, home)
             })
             .collect()
+    }
+
+    /// Where each is reached, as `--peer` says so.
+    pub(in super::super) fn peers(&self) -> Vec<String> {
+        let peer =
+            |(id, home, listen): (u64, &Path, &String)| format!("{id}={listen},{}", key_of(home));
+        self.seats().map(peer).collect()
     }
 
     /// What a client with the keys in `keys` gets for `args` on the
     /// space `name`.
     pub(in super::super) fn ask(&self, keys: &Path, name: &str, args: &[&str]) -> String {
         let [charter, ..] = self.each("charter");
-        let peers = self
-            .seats()
-            .map(|(id, home, listen)| format!("{id}={listen},{}", key_of(home)));
-        let peers: Vec<_> = peers.collect();
+        let peers = self.peers();
         let peers = peers.iter().flat_map(|peer| ["--peer", peer.as_str()]);
         let joins = ["--dir", keys.to_str().unwrap(), "--charter", &charter];
         let joins = joins.into_iter().chain(peers);
