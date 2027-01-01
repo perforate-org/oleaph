@@ -3,6 +3,7 @@
 
 mod counted;
 pub(super) mod fits;
+pub(super) mod glimpse;
 mod kept;
 pub(super) mod near;
 

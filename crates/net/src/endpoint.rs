@@ -998,7 +998,7 @@ async fn score<R: Followable + 'static>(
         Ok(Told::Fits(fits)) => Reply::Worded(Some(fits)),
         Ok(Told::Unread) => Reply::Worded(None),
         Ok(Told::Elsewhere(held)) => Reply::Misrouted(held),
-        Ok(Told::Unsettled { why, held }) => Reply::waiting(why, held),
+        Ok(Told::Unsettled { why, held }) => oleaph_client::unsettled(why, held),
         Err(why) => Reply::Failed(why),
     };
     let scored = tokio::task::spawn_blocking(score).await;

@@ -6,7 +6,6 @@ mod docids;
 mod error;
 mod folder;
 mod fuse;
-mod glimpse;
 mod held;
 mod key;
 mod part;
@@ -30,9 +29,9 @@ use crate::text::Document;
 pub use dense::Encoder;
 pub use error::IndexError;
 use folder::Folder;
-pub use glimpse::Glimpse;
 use part::{Cut, Part};
 pub use snapshot::fits::{Among, Counting};
+pub use snapshot::glimpse::Glimpse;
 use snapshot::{Scope, Snapshot};
 
 /// The most documents [`Index::settle`] takes in before searches see them.

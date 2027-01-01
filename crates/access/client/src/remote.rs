@@ -75,6 +75,7 @@ mod places;
 mod procedure;
 mod search;
 
+pub use self::answering::as_of::unsettled;
 pub use self::answering::history::Since;
 use self::answering::history::{put_history, read_history};
 #[cfg(feature = "bft")]
@@ -1176,15 +1177,6 @@ impl Call {
 }
 
 impl Reply {
-    /// The answer to what was asked as of a moment that the shard cannot tell of
-    /// yet, or no more, which is `why`. `held` is the transaction that it is to
-    /// have decided before it can, if there is one.
-    #[must_use]
-    pub fn waiting(why: Unsettled, held: Option<Abort>) -> Self {
-        let held = held.filter(|_| matches!(why, Unsettled::Open { .. }));
-        held.map_or(Self::Unsettled(why), Self::Refused)
-    }
-
     /// Where to ask instead, when this reply is not the answer: `Some`
     /// with the leader the node named, if it named one, when the node
     /// does not lead, dropped the command for a new leader, or holds no

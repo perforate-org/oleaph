@@ -58,7 +58,7 @@ pub use remote::{
     Parted, Parting, Piece, Place, Placed, Procedure, Progress, Proof, Publishing, Quality, Query,
     Ranked, Ranking, Read, Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search, Share,
     Sharing, Sight, Since, Slice, Sliced, Slicing, Sorted, Sought, Standing, Status, Swept, Told,
-    UnknownQuality, Until, Walk, Walked, What, Wording, answer, answer_indexed,
+    UnknownQuality, Until, Walk, Walked, What, Wording, answer, answer_indexed, unsettled,
 };
 pub use shards::reach::{Mismatch, Reach, Unheard};
 pub use shards::time::Time;

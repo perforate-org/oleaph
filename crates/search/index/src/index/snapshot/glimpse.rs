@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use super::error::IndexError;
-use super::snapshot::Snapshot;
-use super::snapshot::fits::{Among, Counting, fits};
-use super::snapshot::near::near;
+use super::Snapshot;
+use super::fits::{Among, Counting, fits};
+use super::near::near;
+use crate::index::error::IndexError;
 
 /// An index as it was when it was looked at: nothing that is done to it later
 /// shows here.
@@ -17,7 +17,7 @@ use super::snapshot::near::near;
 pub struct Glimpse(Arc<Snapshot>);
 
 impl Glimpse {
-    pub(super) const fn of(snapshot: Arc<Snapshot>) -> Self {
+    pub(in crate::index) const fn of(snapshot: Arc<Snapshot>) -> Self {
         Self(snapshot)
     }
 
@@ -26,7 +26,7 @@ impl Glimpse {
     /// have any of the words, and the others are left out.
     ///
     /// The words stand for themselves and their other forms: unlike
-    /// [`Index::search`](super::Index::search), this takes none for mistyped or
+    /// [`Index::search`](crate::Index::search), this takes none for mistyped or
     /// not all typed yet.
     ///
     /// It is as if there were no documents but those `counted`: no other is told
@@ -47,7 +47,7 @@ impl Glimpse {
     /// The `most` documents nearest `vector`, the nearest first, each by the
     /// nearest of its passages and with the dot product of the two: their cosine,
     /// where both are as long as 1, as what a model makes is. A passage that is
-    /// not [embedded](super::Index::embed) yet is none.
+    /// not [embedded](crate::Index::embed) yet is none.
     ///
     /// It is as if there were no documents but those `counted`.
     ///
