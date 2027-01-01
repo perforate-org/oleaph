@@ -38,7 +38,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::time::Duration;
 
-use oleaph_bft::dag::{Applied, Recollection};
+use oleaph_bft::dag::Recollection;
 use oleaph_bft::{
     Awaited, Bygone, Credits, Deposit, Entries, Errand, Grounds, Residence, Tenancy, Tenant,
 };
@@ -626,7 +626,6 @@ pub struct Returning {
     tenant: Tenant,
     to: ShardId,
     from: Bygone,
-    state: Option<Applied>,
 }
 
 impl Returning {
@@ -634,12 +633,6 @@ impl Returning {
     #[must_use]
     pub const fn from(&self) -> &Bygone {
         &self.from
-    }
-
-    /// The state of that shard it comes from, once the first of it came.
-    #[must_use]
-    pub const fn state(&self) -> Option<Applied> {
-        self.state
     }
 }
 
@@ -1144,12 +1137,11 @@ impl<'client, C: Lodges> Lodging<'client, C> {
             let Some(Residence::Awaited(awaited)) = self.resides(to, tenant, None).await? else {
                 continue;
             };
-            if let Some((from, state, _)) = awaited.recalled(tenant) {
+            if let Some((from, ..)) = awaited.recalled(tenant) {
                 returning.push(Returning {
                     tenant,
                     to,
                     from: from.clone(),
-                    state,
                 });
             }
         }
@@ -1161,9 +1153,8 @@ impl<'client, C: Lodges> Lodging<'client, C> {
     ///
     /// # Errors
     ///
-    /// [`Unopened::Refused`] when it comes back from another state: another node
-    /// may have brought the first of it. Or another [`Unopened`]; asked again, it
-    /// goes on where it stopped.
+    /// [`Unopened::Refused`] when `past` is not the shard as it was then. Or another
+    /// [`Unopened`]; asked again, it goes on where it stopped.
     pub async fn bring_back(
         &self,
         directory: ShardId,
@@ -1179,18 +1170,19 @@ impl<'client, C: Lodges> Lodging<'client, C> {
             let Some((_, state, window)) = awaited.recalled(tenant) else {
                 break;
             };
-            let shown = past.show(&window).map_err(|_| Unopened::Refused)?;
-            let command = match state {
+            let (command, shown) = match state {
                 None => {
-                    let testimony = past.testimony(tenant).ok_or(Unopened::Refused)?;
-                    testimony.to_bytes().map_err(|_| Unopened::Refused)?
+                    let (testimony, shown) = past.begin(tenant).map_err(|_| Unopened::Refused)?;
+                    let testimony = testimony.to_bytes().map_err(|_| Unopened::Refused)?;
+                    (testimony, shown)
                 }
-                Some(state) if state == past.state() => {
+                Some(state) if state == past.root() => {
                     if !furnished {
                         furnish(self.client, (tenant, to), past).await;
                         furnished = true;
                     }
-                    tenant.landing()
+                    let shown = past.show(&window).map_err(|_| Unopened::Refused)?;
+                    (tenant.landing(), shown)
                 }
                 Some(_) => return Err(Unopened::Refused),
             };

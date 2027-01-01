@@ -1,6 +1,6 @@
 //! A space is brought back as it was at a moment gone by.
 
-use oleaph_bft::{Bygone, Testimony};
+use oleaph_bft::Bygone;
 use oleaph_meta::tenants::recalling;
 
 use super::*;
@@ -126,14 +126,14 @@ impl Sides {
     fn recalls(&mut self, to: ShardId, second: usize) {
         while let Some((from, state, window)) = awaited(self.side(to)).unwrap().recalled(SHOP) {
             let then = &self.past[second][place(from.shard())];
-            let command = match state {
-                Some(_) => SHOP.landing(),
-                None => Testimony::new(SHOP, vouchers(from.shard()))
-                    .to_bytes()
-                    .unwrap(),
+            let then = then.recollected(from.at());
+            let (command, proofs) = if state.is_some() {
+                (SHOP.landing(), then.show(&window).unwrap())
+            } else {
+                let (testimony, proofs) = then.begin(SHOP).unwrap();
+                (testimony.to_bytes().unwrap(), proofs)
             };
-            let proof = then.proof_of(&window);
-            done(&self.side(to).settle(&owner(), command, Some(proof)));
+            done(&self.side(to).takes(command, proofs));
         }
     }
 
@@ -159,7 +159,12 @@ impl Sides {
     }
 }
 
+/// Asks for `SHOP` as it was at the end of `second`, which is as the next begins.
 fn back_to(second: u64) -> Ask {
+    at(second.strict_add(1))
+}
+
+fn at(second: u64) -> Ask {
     Ask::Recall(SHOP, Deadline::from_nanos(seconds(second).get()))
 }
 
@@ -276,7 +281,7 @@ fn only_its_owner_brings_a_space_back_and_only_from_a_moment_that_is_kept() {
     let unkept = "nothing is kept of what was there at";
     assert!(why(sides.asks(&back_to(2))).contains(unkept), "it is now");
     let days = 90 * 86_400;
-    let now = seconds(days + 1);
+    let now = seconds(days + 2);
     sides.directory.clock = now;
     let _none = sides.directory.height(now, &[]);
     assert!(why(sides.asks(&back_to(1))).contains(unkept), "long ago");
@@ -343,7 +348,7 @@ fn whoever_decided_a_shard_about_then_may_say_what_it_held() {
         (40, 3, 4),
         (49, 3, 4),
     ] {
-        done(&sides.asks(&back_to(second)));
+        done(&sides.asks(&at(second)));
         let (to_shard, bygone) = sides.bygone();
         let expected = Bygone::new(
             EAST,

@@ -8,8 +8,11 @@ pub use self::receipts::{DRIFT, KEPT, LIFETIME, Lookup, Receipt, SLOT, WINDOW};
 pub(crate) use self::receipts::{Page, Receipts};
 
 pub use self::annals::Annals;
+pub(crate) use self::certified::Lookback;
 pub(crate) use self::certified::{Between, Near};
-pub use self::certified::{Certified, Claim, Keys, Outline, Proof, Summary, Unproved, Vouched};
+pub use self::certified::{
+    Certified, Claim, Eve, Keys, Outline, Proof, Summary, Unproved, Vouched,
+};
 pub(crate) use self::imports::moment;
 pub use self::imports::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,

@@ -5,7 +5,7 @@ use std::iter;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_bft::dag::Applied as Said;
+use oleaph_bft::dag::{Applied as Said, Recollection};
 use oleaph_bft::{
     Addressee, Awaited, Burden, Certified, Credits, Deposit, Epoch, Errand, Grounds, Ingress,
     Ledger, Nonce, Order, Overdue, Prices, Quota, Residence, Roll, Rules, Setting, Settled, Shared,
@@ -97,6 +97,18 @@ impl Side {
         command: Vec<u8>,
         proofs: impl IntoIterator<Item = Certified>,
     ) -> Vec<u8> {
+        let grounds = proofs.into_iter().map(|proof| Grounds::new(vec![proof]));
+        let grounds = grounds.reduce(|all, more| all?.and(more?)).flatten();
+        self.grounded(client, command, grounds)
+    }
+
+    /// `command`, which `client` signs, on `grounds`, as a block holds it.
+    fn grounded(
+        &mut self,
+        client: &SigningKey,
+        command: Vec<u8>,
+        grounds: Option<Grounds>,
+    ) -> Vec<u8> {
         self.nonce = self.nonce.checked_add(1).unwrap();
         let sender = Principal::of(&client.verifying_key());
         let ingress = Ingress::new(
@@ -108,8 +120,6 @@ impl Side {
         let here = self.ledger.shard();
         let whom = Addressee::new(here, &vouchers(here.id()));
         let signed = SignedIngress::sign(client, &whom, ingress);
-        let grounds = proofs.into_iter().map(|proof| Grounds::new(vec![proof]));
-        let grounds = grounds.reduce(|all, more| all?.and(more?)).flatten();
         let order = match grounds {
             None => Order::Command(signed),
             Some(grounds) => grounds.order(signed).unwrap(),
@@ -135,9 +145,26 @@ impl Side {
         self.height(self.clock, &[order]).remove(0)
     }
 
+    /// What becomes of `command`, which the owner signs, on `grounds`.
+    fn takes(&mut self, command: Vec<u8>, grounds: Option<Grounds>) -> Settled {
+        let order = self.grounded(&owner(), command, grounds);
+        self.height(self.clock, &[order]).remove(0)
+    }
+
     /// What becomes of `order`, which a member offers.
     fn take(&mut self, order: &Order) -> Settled {
         self.height(self.clock, &[order.encode()]).remove(0)
+    }
+
+    /// What it was, as its record gives it back as the second of `at` begins, which it
+    /// is to be in by then.
+    fn recollected(&self, at: Deadline) -> Recollection {
+        let mut later = self.clone();
+        later.clock = Time::at(at);
+        let _none = later.height(later.clock, &[]);
+        let any = Window::from(Span::only(&[]));
+        let word = (later.proof_of(&any), vouchers(self.ledger.shard().id()));
+        Recollection::new(self.ledger.clone(), Vec::new(), word)
     }
 
     /// The proof of what it holds under `key`.

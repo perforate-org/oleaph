@@ -7,9 +7,10 @@
 //! it is as new as the committee that decides the shard now, and the shard
 //! that takes it goes by who decided it then, as the directory wrote down.
 //!
-//! Anyone brings their [`Testimony`] first: with it, a proof of the space's
-//! record in a state that they certified, of the moment or shortly before.
-//! The shard keeps the root of that state, and takes the rest of the space
+//! Anyone brings their [`Testimony`] first: with it, a proof of a state that
+//! they certified shortly after, what leads from there back to the last state
+//! before the second of the moment began, and a proof of the space's record in
+//! that. The shard keeps the root of that state, and takes the rest of the space
 //! chunk by chunk in proofs of that same state, which so are all of one
 //! moment, whoever brings them.
 //!
@@ -20,7 +21,6 @@
 
 use std::collections::BTreeSet;
 use std::io::{self, Write};
-use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::Digest;
@@ -32,18 +32,15 @@ use super::super::usage::Stored;
 use super::super::{Disallowed, Proofs};
 use super::{CHUNK, Residence};
 use crate::committee::Vouchers;
-use crate::vertex::Applied;
+use crate::replica::certified::{Lookback, Summary};
+use crate::view::Time;
 use crate::wire::{put_count, read_count};
 
 /// What a [`Testimony`] starts with. No command of the key-value model does.
 const TESTIMONY: &[u8] = b"testimony";
 
-/// How long before the moment the state may be that a shard takes for that of
-/// the moment: long enough that a committee certified one, also where nobody
-/// wrote.
-const BEFORE: Duration = Duration::from_secs(60);
-
-/// What a shard held of a space at a moment gone by, and who may say so.
+/// What a shard held of a space as the second of a moment gone by began, and who
+/// may say so.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bygone {
     shard: ShardId,
@@ -52,6 +49,14 @@ pub struct Bygone {
 }
 
 impl Bygone {
+    /// When the second of `at` began: a space that comes back as it was at `at` is
+    /// as it was right before, as a shard proves of old only what it held as a
+    /// second of its clock began.
+    #[must_use]
+    pub fn begun(at: Deadline) -> Deadline {
+        Deadline::from_nanos(Time::at(at).second().saturating_mul(1_000_000_000))
+    }
+
     /// What `shard` held at the moment `at` of its clock, on the word of
     /// vouchers of one of these [names](Vouchers::name).
     #[must_use]
@@ -79,14 +84,6 @@ impl Bygone {
     #[must_use]
     pub fn believes(&self, vouchers: &Vouchers) -> bool {
         self.vouchers.contains(&vouchers.name())
-    }
-
-    /// Whether the state the shard had at `moment` of its clock passes for that
-    /// of the moment.
-    #[must_use]
-    pub fn is_of(&self, moment: Deadline) -> bool {
-        let before = self.at.nanos().checked_sub(moment.nanos());
-        before.is_some_and(|before| Duration::from_nanos(before) < BEFORE)
     }
 
     /// Writes the shard's id and the moment, `u64` each, then the count of
@@ -117,19 +114,35 @@ impl Bygone {
 }
 
 /// Who decided a shard at the moment as which a space is brought back: the
-/// command that begins to bring it, with a proof of its record by their word.
-/// Anyone's to send.
+/// command that begins to bring it, with a proof of a state by their word, and of
+/// the space's record in the state it was in then. Anyone's to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Testimony {
     tenant: Tenant,
     vouchers: Vouchers,
+    lookback: Lookback,
 }
 
 impl Testimony {
-    /// That of `vouchers`, for `tenant`.
-    #[must_use]
-    pub const fn new(tenant: Tenant, vouchers: Vouchers) -> Self {
-        Self { tenant, vouchers }
+    /// That of `vouchers`, for `tenant`, where `lookback` leads back from the
+    /// state they certified.
+    pub(crate) const fn new(tenant: Tenant, vouchers: Vouchers, lookback: Lookback) -> Self {
+        Self {
+            tenant,
+            vouchers,
+            lookback,
+        }
+    }
+
+    /// Who decided the shard.
+    pub(crate) const fn vouchers(&self) -> &Vouchers {
+        &self.vouchers
+    }
+
+    /// The attested root of the state the shard was in as `bygone` asks, if the
+    /// state of `summary` leads there.
+    pub(crate) fn shown(&self, summary: &Summary, bygone: &Bygone) -> Option<Digest> {
+        self.lookback.shown(summary, bygone.at)
     }
 
     /// The space.
@@ -137,8 +150,8 @@ impl Testimony {
         self.tenant
     }
 
-    /// The command: `testimony`, then the space's number, `u64`, and the
-    /// vouchers.
+    /// The command: `testimony`, then the space's number, `u64`, the
+    /// vouchers, and what leads back to the state.
     ///
     /// # Errors
     ///
@@ -146,6 +159,7 @@ impl Testimony {
     pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
         let mut out = [TESTIMONY, &self.tenant.get().to_le_bytes()].concat();
         self.vouchers.encode(&mut out)?;
+        self.lookback.encode(&mut out)?;
         Ok(out)
     }
 
@@ -154,15 +168,17 @@ impl Testimony {
         let mut reader = Reader::new(command.strip_prefix(TESTIMONY)?);
         let tenant = Tenant::new(reader.read().ok()?);
         let vouchers = Vouchers::decode(&mut reader).ok()?;
+        let lookback = Lookback::decode(&mut reader).ok()?;
         reader.finish().ok()?;
-        Some(Self { tenant, vouchers })
+        Some(Self::new(tenant, vouchers, lookback))
     }
 }
 
 /// The state a space is brought back from, and how far it came.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Found {
-    state: Applied,
+    /// Its attested root.
+    state: Digest,
     /// What the space held in it.
     stored: Stored,
     /// The last key that came.
@@ -188,8 +204,8 @@ impl Recalled {
         &self.from
     }
 
-    /// The state it comes from, once that is known.
-    pub(super) fn state(&self) -> Option<Applied> {
+    /// The attested root of the state it comes from, once that is known.
+    pub(super) fn state(&self) -> Option<Digest> {
         self.found.as_ref().map(|found| found.state)
     }
 
@@ -229,7 +245,7 @@ impl Recalled {
         if !self.from.believes(&testimony.vouchers) {
             return Err(unshown());
         }
-        let shown = proofs.bygone(&self.from, &testimony.vouchers, &tenant.record());
+        let shown = proofs.bygone(&self.from, testimony, &tenant.record());
         let (state, record) = shown.ok_or_else(unshown)?;
         let stored = Residence::from_bytes(&record)
             .ok()
@@ -253,7 +269,7 @@ impl Recalled {
         let unshown = || Disallowed::new(format_args!("no proof shows more of {tenant}"));
         let window = self.chunk(tenant).ok_or_else(unshown)?;
         let found = self.found.ok_or_else(unshown)?;
-        let entries = proofs.within(found.state.root(), &window);
+        let entries = proofs.within(found.state, &window);
         let entries = entries.ok_or_else(unshown)?;
         let last = entries.last().ok_or_else(unshown)?.0.clone();
         let batch = entries
@@ -274,7 +290,7 @@ impl Recalled {
         self.is_copied(tenant).then_some(found.stored)
     }
 
-    /// Writes where it comes from, then 0, or 1, the state's height, `u64`, and
+    /// Writes where it comes from, then 0, or 1, the state's attested
     /// root, what the space held, and the last key that came, with its length.
     pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.from.encode(out)?;
@@ -282,9 +298,7 @@ impl Recalled {
             return out.write_all(&[0]);
         };
         out.write_all(&[1])?;
-        let mut state = Vec::new();
-        found.state.encode(&mut state);
-        out.write_all(&state)?;
+        out.write_all(found.state.as_bytes())?;
         found.stored.encode(out)?;
         put_bytes(out, &found.last)
     }
@@ -295,7 +309,7 @@ impl Recalled {
         let found = match reader.read::<u8>()? {
             0 => None,
             1 => Some(Found {
-                state: Applied::decode(reader)?,
+                state: Digest::new(reader.read()?),
                 stored: Stored::decode(reader)?,
                 last: reader.bytes()?.to_vec(),
             }),
@@ -315,10 +329,10 @@ pub(super) mod tests {
     use oleaph_storage::Deadline;
     use proptest::prelude::*;
 
-    use super::{BEFORE, Bygone, Found, Recalled, Stored, Tenant, Testimony};
-    use crate::checkpoint::Height;
+    use super::{Bygone, Found, Recalled, Stored, Tenant, Testimony};
     use crate::fixture::vouchers;
-    use crate::vertex::Applied;
+    use crate::replica::certified::{Before, Eve, Lookback};
+    use crate::view::Time;
 
     const SHOP: Tenant = Tenant::new(7);
 
@@ -332,12 +346,11 @@ pub(super) mod tests {
 
     pub(in super::super) fn recalled() -> impl Strategy<Value = Recalled> {
         let last = prop::collection::vec(any::<u8>(), 0..20);
-        let found =
-            (any::<u64>(), any::<[u8; 32]>(), last).prop_map(|(height, root, last)| Found {
-                state: Applied::new(Height::new(height), Digest::new(root)),
-                stored: Stored::default(),
-                last,
-            });
+        let found = (any::<[u8; 32]>(), last).prop_map(|(root, last)| Found {
+            state: Digest::new(root),
+            stored: Stored::default(),
+            last,
+        });
         (bygones(), prop::option::of(found)).prop_map(|(from, found)| Recalled { from, found })
     }
 
@@ -357,20 +370,23 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_state_passes_for_that_of_the_moment_for_a_minute_and_not_before() {
-        let at = Deadline::from_nanos(200_000_000_000);
-        let bygone = Bygone::new(ShardId::new(3), at, BTreeSet::new());
-        let before = u64::try_from(BEFORE.as_nanos()).unwrap();
-        let passes = |nanos| bygone.is_of(Deadline::from_nanos(nanos));
-        assert!(passes(at.nanos()));
-        assert!(!passes(at.nanos() + 1), "what it held after");
-        assert!(passes(at.nanos() - before + 1));
-        assert!(!passes(at.nanos() - before), "long before");
+    fn a_moment_is_as_its_second_began() {
+        for (at, begun) in [
+            (0, 0),
+            (999_999_999, 0),
+            (1_000_000_000, 1_000_000_000),
+            (2_999_999_999, 2_000_000_000),
+        ] {
+            let of = Bygone::begun(Deadline::from_nanos(at));
+            assert_eq!(of, Deadline::from_nanos(begun), "{at}");
+        }
     }
 
     #[test]
     fn a_testimony_round_trips() {
-        let testimony = Testimony::new(SHOP, vouchers());
+        let eve = |nanos| Eve::new(Time::new(nanos), Digest::new([3; 32]));
+        let lookback = Lookback::new(Before::NONE, eve(5), vec![eve(6), eve(7)]);
+        let testimony = Testimony::new(SHOP, vouchers(), lookback);
         let mut bytes = testimony.to_bytes().unwrap();
         assert_eq!(Testimony::from_bytes(&bytes), Some(testimony));
         assert_eq!(Testimony::from_bytes(&bytes[1..]), None);

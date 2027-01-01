@@ -39,7 +39,7 @@ pub use self::reunion::{Unwhole, reunite};
 use self::runs::{Received, Tells as _};
 pub use self::settled::Settled;
 use super::annals::Annals;
-use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
+use super::certified::{Before, Claim, Eve, Outline, Proof, StateTree, Summary, Touched};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
 use super::listing::{self, Directing, Directory, Listed, Unlisted};
 use super::pieces::{Grain, Piece};
@@ -145,9 +145,9 @@ pub struct Ledger {
     /// The version the last command of the height it is applying took:
     /// none before the first, nor between heights.
     taken: Option<Version>,
-    /// The state it kept at its last checkpoint before its height, which
-    /// its attested root says.
-    kept: Milestone,
+    /// What its attested root says of its states before: of them, the one it
+    /// kept at its last checkpoint before its height.
+    before: Before,
     /// The state it kept at its height, which its attested root says
     /// from the next height on: the state holds what the root says, so
     /// the root cannot say the state.
@@ -207,7 +207,7 @@ impl Ledger {
             tries: Tries::default(),
             hands: oleaph_hands::most(),
             taken: None,
-            kept: Milestone::NONE,
+            before: Before::NONE,
             keeping: None,
             brink: Brink::Unasked,
             upkeep: Upkeep::default(),
@@ -381,7 +381,7 @@ impl Ledger {
     /// When the kept state does not decode, or a key cannot be read.
     pub(crate) fn resume(self, stored: Stored) -> io::Result<Self> {
         let cuts = stored.cuts();
-        let ((state, receipts, imports, apps, terms, _annals, callers), graph, [kept, held]) =
+        let ((state, receipts, imports, apps, terms, _annals, callers), graph, (before, held)) =
             stored.decode().map_err(undecodable)?;
         let beside = (&receipts, &imports);
         let tree = StateTree::planted((&state, graph, cuts), beside, apps.all_came_to())
@@ -396,7 +396,7 @@ impl Ledger {
             terms,
             height: held.height(),
             course: self.course.taken(),
-            kept,
+            before,
             keeping: Some(held),
             ..self
         })
@@ -412,6 +412,26 @@ impl Ledger {
     ) -> Vec<Settled> {
         self.advance(decided.time(), decided.commands(), vouchers)
             .unwrap()
+    }
+
+    /// The state it is in, if a second of its clock begins before `time`, that
+    /// of its next height.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(crate) fn eve(&mut self, time: Time) -> Result<Option<Eve>, Fault> {
+        let clock = self.receipts.now();
+        if !Eve::is_due(clock, time) {
+            return Ok(None);
+        }
+        self.grow()?;
+        Ok(Some(Eve::new(clock, self.attested())))
+    }
+
+    /// What its attested root says of the states before its own.
+    pub(crate) const fn before(&self) -> Before {
+        self.before
     }
 
     /// Applies `commands`, those of the height decided after the last one
@@ -464,9 +484,22 @@ impl Ledger {
         dockets: impl IntoIterator<Item = &'a Docket>,
         vouchers: &Vouchers,
     ) -> Result<Vec<Settled>, Fault> {
+        let eve = self.eve(time)?;
+        self.before = self.before.past(eve);
+        self.execute(time, dockets, vouchers)
+    }
+
+    /// As [`Ledger::run`], but for what the attested root says of the seconds
+    /// that began.
+    fn execute<'a>(
+        &mut self,
+        time: Time,
+        dockets: impl IntoIterator<Item = &'a Docket>,
+        vouchers: &Vouchers,
+    ) -> Result<Vec<Settled>, Fault> {
         let began = self.state.kv().version();
         self.height = self.height.next().unwrap_or(self.height);
-        self.kept = self.keeping.take().unwrap_or(self.kept);
+        self.before = self.before.keeping(self.keeping.take());
         let touched = &mut self.touched;
         self.receipts.advance(time, |page| touched.page(page));
         let theirs = self.services()?;
@@ -767,7 +800,7 @@ impl Ledger {
             annals,
             &self.callers,
         );
-        let mut pieces = leading(own, start, self.kept)?;
+        let mut pieces = leading(own, start, self.before)?;
         pieces.push(Piece::fresh(self.state.head()?));
         self.grow()?;
         let drawn = self.draw();
@@ -902,7 +935,7 @@ impl Ledger {
         let (keys, mut tree) = haul.given(keys, (&self.tree, self), is_due)?;
         let own = self.state.graph();
         let (graph, roots) = haul.graph(|list| self.tree.renewal(own, list))?;
-        let ((shard, receipts, imports, apps, terms, _annals, callers), kept) =
+        let ((shard, receipts, imports, apps, terms, _annals, callers), before) =
             decode(haul.framed(), keys, graph).map_err(undecodable)?;
         let held = (&receipts, &imports);
         // The tree has the keys by now.
@@ -918,7 +951,7 @@ impl Ledger {
         tree.leap(touched, (&shard, roots), held)
             .map_err(Fault::from)?;
         self.tree = tree;
-        self.kept = kept;
+        self.before = before;
         self.keeping = Some(state);
         self.state = shard;
         self.receipts = receipts;
@@ -941,7 +974,7 @@ impl Ledger {
 
     /// The state the shard kept last before the ledger's height.
     pub(crate) const fn kept(&self) -> Milestone {
-        self.kept
+        self.before.kept()
     }
 
     /// Applies the next height as [`Ledger::pass`] does, when the shard
@@ -1056,14 +1089,14 @@ impl Ledger {
             &annals,
             &self.callers,
         );
-        let framed = super::states::encode(parts, start, self.kept).unwrap();
+        let framed = super::states::encode(parts, start, self.before).unwrap();
         Haul::of(&self.state, framed)
     }
 
     /// What the attested root says of the shard besides its keys and
     /// receipts.
     fn summary(&self) -> Summary {
-        Summary::of(&self.state, self.receipts.now(), &self.terms, self.kept)
+        Summary::of(&self.state, self.receipts.now(), &self.terms, self.before)
     }
 
     /// A proof of what the shard holds in `span`, against

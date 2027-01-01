@@ -7,10 +7,11 @@ use oleaph_storage::{Deadline, Install, Installed, Packed, Span, Window, WriteBa
 
 use super::{
     Bygone, Errand, Ledger, Move, NUMBER, Prices, Quota, Residence, SECOND, SHOP, Shared, Tenancy,
-    Testimony, Till, awaited, bytes, called, holding, in_all, install, kept_by, leaving_by, me,
-    proof, ran, says, shown, tenancy, told, within,
+    Till, awaited, bytes, called, holding, in_all, install, kept_by, leaving_by, me, proof, ran,
+    says, shown, tenancy, told, within,
 };
 use crate::committee::Vouchers;
+use crate::dag::Recollection;
 use crate::replica::rules::fixture::peer;
 
 const BODY: &[u8] = b"the app as it was";
@@ -58,11 +59,15 @@ fn wanted(taker: &Ledger) -> Window {
 }
 
 /// Why `taker` does not begin with what `past`, as shard `id`, shows by the word
-/// of `vouchers`.
-fn begun(taker: &mut Ledger, (past, id): (&Ledger, u64), vouchers: Vouchers) -> String {
-    let testimony = Testimony::new(SHOP, vouchers).to_bytes().unwrap();
-    let record = Span::only(&SHOP.record()).into();
-    shown(taker, (testimony, proof(past, id, &record)))
+/// of `vouchers`, and with what it came to by second `later`.
+fn begun(taker: &mut Ledger, (past, id, later): (&Ledger, u64, u64), vouchers: Vouchers) -> String {
+    let mut since = past.clone();
+    let _none = ran(&mut since, later, Vec::new());
+    let any = Span::only(&SHOP.record()).into();
+    let later = proof(&since, id, &any).proofs()[0].clone();
+    let past = Recollection::new(past.clone(), Vec::new(), (later, vouchers));
+    let (testimony, grounds) = past.begin(SHOP).unwrap();
+    shown(taker, (testimony.to_bytes().unwrap(), grounds.unwrap()))
 }
 
 /// Why `taker` does not take the next of what `past` held.
@@ -100,24 +105,25 @@ fn a_space_is_brought_back_only_from_the_moment_and_shard_asked_for() {
     assert!(!here.is_copied(SHOP));
 
     says(&further(&mut taker, &before), "no proof shows more");
-    for (held, id, word) in [
-        (&past, PAST, peer(PAST)),  // after the moment
-        (&before, PAST, peer(1)),   // another's word
-        (&before, 1, peer(PAST)),   // not theirs
-        (&giver, PAST, peer(PAST)), // of another shard
-        (&before, 1, peer(1)),      // nobody asked for theirs
+    for (held, (id, later), word) in [
+        (&past, (PAST, 132), peer(PAST)),   // after the moment
+        (&before, (PAST, 129), peer(PAST)), // it may have changed since
+        (&before, (PAST, 130), peer(1)),    // another's word
+        (&before, (1, 130), peer(PAST)),    // not theirs
+        (&giver, (PAST, 130), peer(PAST)),  // of another shard
+        (&before, (1, 130), peer(1)),       // nobody asked for theirs
     ] {
         says(
-            &begun(&mut taker, (held, id), word),
+            &begun(&mut taker, (held, id, later), word),
             "no proof shows t7 as it was",
         );
     }
     says(&part(&mut taker, &before), "no proof shows it is of t7");
-    assert_eq!(begun(&mut taker, (&before, PAST), peer(PAST)), "");
+    assert_eq!(begun(&mut taker, (&before, PAST, 140), peer(PAST)), "");
     let state = awaited(&taker).unwrap().recalled(SHOP).unwrap().1;
-    assert_eq!(state.unwrap().root(), before.attested());
+    assert_eq!(state.unwrap(), before.attested());
     says(
-        &begun(&mut taker, (&before, PAST), peer(PAST)),
+        &begun(&mut taker, (&before, PAST, 140), peer(PAST)),
         "found already",
     );
 }
@@ -130,7 +136,7 @@ fn a_space_comes_back_as_it_was_to_those_it_is_of_now() {
     let before = past.clone();
     let later = vec![called(SHOP, "note", "b")];
     assert_eq!(told(&ran(&mut past, 131, later)), [None]);
-    assert_eq!(begun(&mut taker, (&before, PAST), peer(PAST)), "");
+    assert_eq!(begun(&mut taker, (&before, PAST, 140), peer(PAST)), "");
 
     says(&further(&mut taker, &past), "no proof shows more");
     says(&further(&mut taker, &before), "no part");

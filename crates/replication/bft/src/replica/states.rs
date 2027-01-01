@@ -45,7 +45,7 @@ use oleaph_shard::FieldedShard;
 use oleaph_storage::{Fielded, Gathered, Gathering, Shelf, Shelved, Shelving, Stock, Version};
 use oleaph_wal::{disk, sync_dir};
 
-use super::certified::Cuts;
+use super::certified::{Before, Cuts};
 use super::imports::Imports;
 use super::pieces::{Grain, Larder, Piece, Portion};
 use super::receipts::Receipts;
@@ -240,10 +240,10 @@ impl Stored {
     /// # Errors
     ///
     /// When it holds none.
-    pub(crate) fn decode(self) -> Result<(Kept, Roots, [Milestone; 2]), DecodeError> {
+    pub(crate) fn decode(self) -> Result<(Kept, Roots, (Before, Milestone)), DecodeError> {
         let (graph, roots) = self.graph;
         let (kept, before) = decode(&self.framed, self.keys, graph)?;
-        Ok((kept, roots, [before, self.milestone]))
+        Ok((kept, roots, (before, self.milestone)))
     }
 }
 
@@ -267,7 +267,7 @@ pub(crate) fn leading(
         &Callers,
     ),
     start: &[u8],
-    kept: Milestone,
+    before: Before,
 ) -> io::Result<Vec<Piece>> {
     let mut own = Vec::new();
     annals.encode(&mut own)?;
@@ -277,7 +277,7 @@ pub(crate) fn leading(
     let apps = apps.cut(&mut own)?;
     let chains = callers.encode(&mut own)?;
     terms.encode(&mut own)?;
-    kept.encode(&mut own)?;
+    before.encode(&mut own)?;
     let mut pieces = vec![Piece::fresh(own)];
     pieces.extend(rolls);
     pieces.extend(parcels.into_iter().map(Piece::fresh));
@@ -294,11 +294,11 @@ pub(crate) fn leading(
 ///
 /// When a part does not encode.
 #[cfg(test)]
-pub(crate) fn encode(parts: Parts<'_>, start: &[u8], kept: Milestone) -> io::Result<Vec<u8>> {
+pub(crate) fn encode(parts: Parts<'_>, start: &[u8], before: Before) -> io::Result<Vec<u8>> {
     let (state, receipts, imports, apps, terms, annals, callers) = parts;
     let (mut receipts, mut apps) = (receipts.clone(), apps.clone());
     let own = (&mut receipts, imports, &mut apps, terms, annals, callers);
-    let mut chunks: Vec<Vec<u8>> = leading(own, start, kept)?
+    let mut chunks: Vec<Vec<u8>> = leading(own, start, before)?
         .into_iter()
         .map(|piece| match piece {
             Piece::Fresh(_, bytes) => Ok(bytes),
@@ -331,7 +331,7 @@ pub(crate) fn decode(
     framed: &[u8],
     keys: Fielded,
     graph: Partitions,
-) -> Result<(Kept, Milestone), DecodeError> {
+) -> Result<(Kept, Before), DecodeError> {
     let mut chunks = Framed::read(framed)?.chunks();
     let mut own = Reader::new(chunks.next().ok_or(DecodeError::Truncated)?);
     let annals = Annals::decode(&mut own)?;
@@ -341,7 +341,7 @@ pub(crate) fn decode(
     let apps = Apps::decode(&mut own, &mut chunks)?;
     let callers = Callers::decode(&mut own, &mut chunks)?;
     let terms = Terms::decode(&mut own)?;
-    let kept = Milestone::decode(&mut own)?;
+    let before = Before::decode(&mut own)?;
     own.finish()?;
     let head = chunks.next().ok_or(DecodeError::Truncated)?;
     if chunks.next().is_some() {
@@ -350,7 +350,7 @@ pub(crate) fn decode(
     let state = FieldedShard::beside(keys, head, graph)?;
     Ok((
         (state, receipts, imports, apps, terms, annals, callers),
-        kept,
+        before,
     ))
 }
 
@@ -1233,8 +1233,8 @@ mod tests {
     use super::super::receipts::Receipts;
     use super::super::rules::apps::Apps;
     use super::{
-        BTreeSet, Depot, Drawn, Height, Keeps, Lasts, PATCHES, Patches, Piece, Roots, SUFFIX,
-        Scribe, Snapshot, States, Whole, Writing, leading, leaves, name, parse,
+        BTreeSet, Before, Depot, Drawn, Height, Keeps, Lasts, PATCHES, Patches, Piece, Roots,
+        SUFFIX, Scribe, Snapshot, States, Whole, Writing, leading, leaves, name, parse,
     };
     use crate::checkpoint::Tips;
     use crate::checkpoint::{ChunkHash, Milestone};
@@ -1269,7 +1269,7 @@ mod tests {
             &Annals::default(),
             &Callers::default(),
         );
-        let mut pieces = leading(own, &[], Milestone::NONE).unwrap();
+        let mut pieces = leading(own, &[], Before::NONE).unwrap();
         pieces.push(Piece::fresh(state.head().unwrap()));
         let graph = Drawn::of(
             state.graph(),
@@ -1524,7 +1524,7 @@ mod tests {
         );
         assert!(states.manifest(Height::new(4)).is_err(), "not kept");
         let (stored, ..) = states.newest().unwrap().unwrap();
-        let ((loaded, ..), _, [_, kept]) = stored.decode().unwrap();
+        let ((loaded, ..), _, (_, kept)) = stored.decode().unwrap();
         assert_eq!((kept, loaded), (milestone, state), "loads whole");
     }
 

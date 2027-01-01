@@ -30,7 +30,7 @@ use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
 use hyper::Request;
-use oleaph_bft::{Credits, Posted, Standing, Tenancy, Till, second_of};
+use oleaph_bft::{Bygone, Credits, Posted, Standing, Tenancy, Till, second_of};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
     Across, Client, Controller, Coordinator, Direct, Faced, Reach, Shards as _, Time as _,
@@ -162,7 +162,8 @@ pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
             lodging.recall(name, at.deadline()).await?;
             lodging.returned(name).await?;
             // What it held until now is in the record too.
-            let before = Moment::at(Deadline::of(SystemTime::now()));
+            let now = Deadline::of(SystemTime::now());
+            let [at, before] = [at.deadline(), now].map(|at| Moment::at(Bygone::begun(at)));
             lodging.came(name).await?;
             Ok(format!(
                 "ok: {name} is as it was at {at}; to undo that, restore it --at {before}"

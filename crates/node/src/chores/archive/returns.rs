@@ -31,7 +31,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use crate::charter::chronicle::{Chronicle, Sought, Untold};
+use crate::charter::chronicle::{Chronicle, Untold};
 use crate::charter::founding;
 use crate::complaints::complain;
 
@@ -53,8 +53,8 @@ enum Unreturned {
     /// Its records do not show the shard as it was.
     #[error(transparent)]
     Untold(#[from] Untold),
-    /// What it shows is of long before the moment.
-    #[error("no certificate of {0} is close enough before the moment")]
+    /// They do not reach the moment yet.
+    #[error("the record of {0} does not reach the moment yet")]
     Early(ShardId),
     /// The shard that is to take it does not.
     #[error(transparent)]
@@ -124,8 +124,8 @@ impl Returns {
 struct Round {
     client: Client<Near, Wall>,
     past: Past,
-    /// What it sought of which shard in vain lately, and when.
-    failed: Vec<((ShardId, Sought), Instant)>,
+    /// Which shard it sought in vain lately, as it was at which moment, and when.
+    failed: Vec<((ShardId, Time), Instant)>,
 }
 
 impl Round {
@@ -159,8 +159,7 @@ impl Round {
         last: Option<Played>,
     ) -> Option<Played> {
         let from = returning.from();
-        let by = Sought::By(Time::new(from.at().nanos()));
-        let sought = (from.shard(), returning.state().map_or(by, Sought::At));
+        let sought = (from.shard(), Time::at(from.at()));
         self.failed.retain(|(_, at)| at.elapsed() < AGAIN);
         if self.failed.iter().any(|(failed, _)| *failed == sought) {
             return last;
@@ -170,7 +169,6 @@ impl Round {
             None => self.past.played(sought).await,
         };
         let brought = match played {
-            Ok(past) if !from.is_of(past.moment()) => Err(Unreturned::Early(from.shard())),
             Ok(past) => {
                 let brought = self.client.lodging();
                 let brought = brought.bring_back(directory, returning, &past).await;
@@ -180,8 +178,12 @@ impl Round {
         };
         match brought {
             Ok(past) => Some((sought, past)),
-            // Another node was first: it goes on from that state on the next look.
-            Err(Unreturned::Untaken(Unopened::Refused)) => None,
+            // The clock of a shard that nobody writes to rests: it is to go past the
+            // moment, and the record gets that before one of the next looks.
+            Err(Unreturned::Early(shard)) => {
+                let _did = self.client.rouse(shard, from.at()).await;
+                None
+            }
             Err(why) => {
                 self.failed.push((sought, Instant::now()));
                 let shard = from.shard();
@@ -194,7 +196,7 @@ impl Round {
 }
 
 /// A shard as it was, and what was sought of it.
-type Played = ((ShardId, Sought), Recollection);
+type Played = ((ShardId, Time), Recollection);
 
 /// The records of a node, and what it takes to play them.
 #[derive(Debug, Clone)]
@@ -217,9 +219,9 @@ impl Past {
         Ok(all.iter().map(Chronicle::shard).collect())
     }
 
-    /// The shard as it was where `sought` says, as the first record that shows it
-    /// does, played on a thread of its own.
-    async fn played(&self, sought: (ShardId, Sought)) -> Result<Recollection, Unreturned> {
+    /// A shard as it was as the second of a moment began, as the first record that
+    /// shows it does, played on a thread of its own.
+    async fn played(&self, sought: (ShardId, Time)) -> Result<Recollection, Unreturned> {
         let (past, (told, played)) = (self.clone(), oneshot::channel());
         let play = move || {
             give_way();
@@ -231,22 +233,27 @@ impl Past {
         played.await.map_err(|_| Unreturned::Ended)?
     }
 
-    fn play(&self, (shard, sought): (ShardId, Sought)) -> Result<Recollection, Unreturned> {
-        let mut untold = Untold::Late(shard);
+    fn play(&self, (shard, at): (ShardId, Time)) -> Result<Recollection, Unreturned> {
+        let mut untold = Unreturned::Untold(Untold::Late(shard));
         for (chronicle, ledger, vouchers) in self.beginnings(shard)? {
+            let covered = chronicle.covered().map_err(Untold::from)?;
+            if covered.is_none_or(|covered| covered.until().second() < at.second()) {
+                untold = Unreturned::Early(shard);
+                continue;
+            }
             self.clear()?;
             let ledger = ledger.keeping_in(KeysIn::Files(Slack::DEFAULT));
             let ledger = ledger.housed(&self.dir)?;
             let lineage = chronicle.lineage(vouchers);
-            let past = lineage.and_then(|all| chronicle.recollect(&ledger, &all, sought));
+            let past = lineage.and_then(|all| chronicle.recollect(&ledger, &all, at));
             match past {
                 // One that holds nothing of then says less than any other.
                 Err(Untold::Late(_)) => {}
-                Err(why) => untold = why,
+                Err(why) => untold = why.into(),
                 Ok(past) => return Ok(past),
             }
         }
-        Err(untold.into())
+        Err(untold)
     }
 
     /// An empty folder to play in.

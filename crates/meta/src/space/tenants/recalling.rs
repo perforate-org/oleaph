@@ -215,15 +215,15 @@ pub(super) fn recall(
     if entry.copy().is_some() {
         return Err(Unlistable::Moving(tenant));
     }
-    if at >= now || at <= forgotten(now) {
+    if at > now || at <= forgotten(now) {
         return Err(Unlistable::Unrecorded(at));
     }
     let here = entry.shard();
     if let Taking::Only(_) = Load::holding(kv, here)?.taking() {
         return Err(Unlistable::Alone(tenant));
     }
-    let after = at.nanos().saturating_add(1);
-    let was = of(kv, WAS, (tenant.get(), after), shard)?;
+    let begun = Bygone::begun(at).nanos();
+    let was = of(kv, WAS, (tenant.get(), begun), shard)?;
     let then = was.first().map_or(here, |(_, shard)| *shard);
     let (to, load) = Tenants::emptiest(kv, Some(here))?;
     let number = next(held(kv, MOVED, count)?.unwrap_or(0))?;

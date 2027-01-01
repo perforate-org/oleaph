@@ -35,14 +35,13 @@
 //! shard a split made has no charter: another shard of the space, once
 //! shown, tells who decides it ([`Told::is_of`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
 use std::time::{Duration, SystemTime};
 
 use oleaph_bft::dag::{
-    Applied, Certificate, Climb, Inventory, Lineage, Picture, Recollection, Replay, Rewind,
-    Stretch, Unfounded,
+    Climb, Inventory, Lineage, Picture, Recollection, Replay, Rewind, Stretch, Unfounded,
 };
 use oleaph_bft::{ChunkHash, Domain, Epoch, Height, Ledger, Parted, Succession, Time, Vouchers};
 use oleaph_codec::{DecodeError, Format, Reader};
@@ -117,15 +116,6 @@ impl Told {
         self.vouchers.domain() == Domain::of(shard, self.vouchers.committee())
             && lineage.has(believed)
     }
-}
-
-/// Which of the states that a shard's committee signed to go back to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Sought {
-    /// The last up to this moment.
-    By(Time),
-    /// This one.
-    At(Applied),
 }
 
 /// The record of one BFT shard.
@@ -561,9 +551,9 @@ impl Chronicle {
         })
     }
 
-    /// The shard as it was where `sought` says, in the heights that `lineage`
-    /// decided after `founding`, which it started from: to show others what it
-    /// held.
+    /// The shard as it was when the second of `at` began, in the heights that
+    /// `lineage` decided after `founding`, which it started from: to show others
+    /// what it held.
     ///
     /// # Errors
     ///
@@ -572,55 +562,20 @@ impl Chronicle {
         &self,
         founding: &Ledger,
         lineage: &Lineage,
-        sought: Sought,
+        at: Time,
     ) -> Result<Recollection, Untold> {
-        let word = match sought {
-            Sought::By(to) => self.word_by(to)?.ok_or(Untold::Late(self.shard))?,
-            Sought::At(state) => Certificate::of(state, []),
-        };
-        let to = word.applied().height();
-        let before = |kept: &Kept| kept.height < to;
+        let before = |kept: &Kept| kept.time.second() < at.second();
         self.played((founding, lineage), before, |replay, pages| {
             let from = replay.height();
-            let mut climb = Climb::new(replay, to);
+            let mut climb = Climb::new(replay, at);
             for page in pages.iter().filter(|page| page.last > from) {
                 if climb.is_there() {
                     break;
                 }
                 climb.play(&self.page(*page)?)?;
             }
-            let there = match sought {
-                Sought::By(_) => climb.finish(&word),
-                Sought::At(state) => climb.finish_at(state),
-            };
-            Ok(Some(there?))
+            Ok(Some(climb.finish()?))
         })
-    }
-
-    /// The last certificate of a height of time `to` or before.
-    fn word_by(&self, to: Time) -> Result<Option<Certificate>, Broken> {
-        let pages = self.pages()?;
-        let mut shown = Time::ZERO;
-        let begun = pages.iter().take_while(|page| {
-            let before = shown;
-            shown = shown.max(page.shown);
-            before <= to
-        });
-        let begun = begun.count();
-        // That of a page's last height may be in the next one.
-        let mut words = BTreeMap::new();
-        for page in pages.iter().take(begun).rev() {
-            let stretch = self.page(*page)?;
-            let signed = stretch.words().iter().cloned();
-            words.extend(signed.map(|word| (word.applied().height(), word)));
-            let passed = stretch.passed().iter().rev();
-            let mut passed = passed.filter(|passed| passed.time() <= to);
-            let word = passed.find_map(|passed| words.remove(&passed.height()));
-            if word.is_some() {
-                return Ok(word);
-            }
-        }
-        Ok(None)
     }
 
     /// What `play` gives with a replay and the pages: one from the last state it

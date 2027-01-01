@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_crypto::merkle;
 use oleaph_shard::ShardId;
 use oleaph_storage::{
     AppName, Backed, Command, Deadline, Digest, FieldedState, Install, Installed, Lifetime, Limit,
@@ -33,7 +34,6 @@ use super::{
     second_of,
 };
 use crate::rejection::{Faulty as _, Undone};
-use crate::vertex::Applied;
 
 pub use self::bygone::{Bygone, Testimony};
 pub use self::trail::Leaving;
@@ -114,11 +114,11 @@ impl Awaited {
     }
 
     /// Where the next chunk of `tenant` comes from, if it is brought back as it
-    /// was, and not all that it held then came yet; the state to read it in,
-    /// once the first came; and what it holds: a proof of this window is what
-    /// the shard takes.
+    /// was, and not all that it held then came yet; the attested root of the state
+    /// to read it in, once the first came; and what it holds: a proof of this
+    /// window is what the shard takes.
     #[must_use]
-    pub fn recalled(&self, tenant: Tenant) -> Option<(&Bygone, Option<Applied>, Window)> {
+    pub fn recalled(&self, tenant: Tenant) -> Option<(&Bygone, Option<merkle::Digest>, Window)> {
         let Source::Record(recalled) = &self.from else {
             return None;
         };
@@ -639,7 +639,7 @@ pub(super) fn part(
             (other, proofs.value(other, &key))
         }
         Source::Record(recalled) => {
-            let held = |state: Applied| proofs.within(state.root(), &Span::only(&key).into());
+            let held = |state| proofs.within(state, &Span::only(&key).into());
             let held = recalled.state().and_then(held);
             let made = held.and_then(|mut held| held.pop());
             (recalled.from().shard(), made.map(|(_, made, _)| made))

@@ -1,29 +1,42 @@
-//! A shard as it was at one of its heights, to show others what it held then.
+//! A shard as it was as a second of its clock began, to show others what it held
+//! then.
 
 use std::borrow::Cow;
+use std::iter::Peekable;
 
-use oleaph_storage::{Deadline, Digest, Packed, Window};
+use oleaph_crypto::merkle::Digest;
+use oleaph_storage::{self, Packed, Span, Window};
 
 use super::{Replay, Stretch, Unfounded};
-use crate::checkpoint::Height;
 use crate::committee::Vouchers;
 use crate::dag::Certificate;
 use crate::rejection::Fault;
-use crate::replica::{Certified, Grounds, Ledger, Tenant, Testimony, moment};
+use crate::replica::{Certified, Eve, Grounds, Ledger, Lookback, Tenant, Testimony};
 use crate::vertex::Applied;
+use crate::view::Time;
 
-/// A replay up to a height.
+/// A replay up to the last state the shard was in before a second began, and on to
+/// the next that its committee certified.
 #[derive(Debug, Clone)]
 pub struct Climb {
-    to: Height,
+    to: Time,
     replay: Replay,
+    /// The shard then, once the second began, and as it was as each since did.
+    there: Option<(Ledger, Vec<Eve>)>,
+    /// What shows the state the committee certified after, and who did.
+    word: Option<(Certified, Vouchers)>,
 }
 
 impl Climb {
-    /// Plays `replay`, which is before `to`, up to the height `to`.
+    /// Plays `replay` up to where the second of `to` begins.
     #[must_use]
-    pub const fn new(replay: Replay, to: Height) -> Self {
-        Self { to, replay }
+    pub const fn new(replay: Replay, to: Time) -> Self {
+        Self {
+            to,
+            replay,
+            there: None,
+            word: None,
+        }
     }
 
     /// Plays `stretch`, or as much of it as it takes: heights it played
@@ -35,97 +48,109 @@ impl Climb {
     pub fn play(&mut self, stretch: &Stretch) -> Result<(), Unfounded> {
         let mut words = stretch.words().iter().peekable();
         for passed in stretch.passed() {
-            let _shown = self.replay.hear(&mut words)?;
+            self.hear(&mut words)?;
             if self.is_there() {
                 return Ok(());
             }
-            if passed.height() > self.replay.height() {
-                self.replay.pass(passed)?;
+            if passed.height() <= self.replay.height() {
+                continue;
             }
+            if let Some(eve) = self.replay.eve(passed.time())? {
+                match &mut self.there {
+                    Some((_, since)) => since.push(eve),
+                    there if !Eve::is_due(passed.time(), self.to) => {
+                        *there = Some((self.replay.ledger().clone(), Vec::new()));
+                    }
+                    None => {}
+                }
+            }
+            self.replay.pass(passed)?;
         }
-        self.replay.hear(&mut words).map(drop)
+        self.hear(&mut words)
     }
 
-    /// Whether it is at the height.
+    /// Has the replay [hear](Replay::hear) `words`, and keeps the first that
+    /// certifies a state after the second began.
+    fn hear<'a>(
+        &mut self,
+        words: &mut Peekable<impl Iterator<Item = &'a Certificate>>,
+    ) -> Result<(), Unfounded> {
+        let word = self.replay.hear(words)?;
+        if let (Some(word), Some(_), None) = (word, &self.there, &self.word) {
+            let ledger = self.replay.ledger();
+            // Any proof says what leads back: that of one key is as small as any.
+            let first = Window::from(Span::only(&[]));
+            let proof = ledger.prove_keys_at(&first, ledger.kv().version())?;
+            let vouchers = self.replay.signers(word)?.clone();
+            self.word = Some((Certified::new(proof, word.clone()), vouchers));
+        }
+        Ok(())
+    }
+
+    /// Whether it played enough.
     #[must_use]
-    pub fn is_there(&self) -> bool {
-        self.replay.height() >= self.to
+    pub const fn is_there(&self) -> bool {
+        self.word.is_some()
     }
 
-    /// The shard at the height, if `word` shows it.
+    /// The shard as it was.
     ///
     /// # Errors
     ///
-    /// [`Unfounded::Short`] when it did not play enough, or as
-    /// [`Replay::show`].
-    pub fn finish(self, word: &Certificate) -> Result<Recollection, Unfounded> {
-        let mut replay = self.ended()?;
-        replay.show(word)?;
-        let vouchers = replay.signers(word)?.clone();
-        Ok(Recollection {
-            certificate: word.clone(),
-            vouchers: Some(vouchers),
-            ledger: replay.into_ledger(),
-        })
-    }
-
-    /// The shard at the height, if `state`, which is known to be the shard's, is
-    /// what it came to: nothing in it says who vouched for that.
-    ///
-    /// # Errors
-    ///
-    /// [`Unfounded::Short`] when it did not play enough, [`Unfounded::Other`]
-    /// when it is another, or when the ledger fails.
-    pub fn finish_at(self, state: Applied) -> Result<Recollection, Unfounded> {
-        let mut replay = self.ended()?;
-        replay.comes_to(state.root())?;
-        Ok(Recollection {
-            certificate: Certificate::of(state, []),
-            vouchers: None,
-            ledger: replay.into_ledger(),
-        })
-    }
-
-    /// What it played, once that is enough.
-    fn ended(self) -> Result<Replay, Unfounded> {
-        if self.is_there() {
-            Ok(self.replay)
-        } else {
-            Err(Unfounded::Short(self.replay.now().get()))
-        }
+    /// [`Unfounded::Short`] when it did not play enough.
+    pub fn finish(self) -> Result<Recollection, Unfounded> {
+        let short = Unfounded::Short(self.replay.now().get());
+        let (ledger, since) = self.there.ok_or(short.clone())?;
+        let word = self.word.ok_or(short)?;
+        Ok(Recollection::new(ledger, since, word))
     }
 }
 
-/// A shard as it was at one of its heights, which may be long ago: what shows
-/// another shard what it held then ([`Bygone`](crate::Bygone)).
+/// A shard as it was as a second of its clock began, which may be long ago: what
+/// shows another shard what it held then ([`Bygone`](crate::Bygone)).
 #[derive(Debug, Clone)]
 pub struct Recollection {
     ledger: Ledger,
-    /// Of what it is, or a blank one.
-    certificate: Certificate,
-    /// Who made that.
-    vouchers: Option<Vouchers>,
+    lookback: Lookback,
+    /// A state its committee certified since.
+    later: Certified,
+    /// Who did.
+    vouchers: Vouchers,
 }
 
 impl Recollection {
-    /// The state it is of.
+    /// Of the shard as it was in `ledger` when a second began, and as it was as
+    /// each `since` did: `later` shows a state it was in after, which `vouchers`
+    /// certified.
     #[must_use]
-    pub const fn state(&self) -> Applied {
-        self.certificate.applied()
+    pub fn new(ledger: Ledger, since: Vec<Eve>, (later, vouchers): (Certified, Vouchers)) -> Self {
+        let eve = Eve::new(ledger.now(), ledger.attested());
+        let lookback = Lookback::new(ledger.before(), eve, since);
+        Self {
+            ledger,
+            lookback,
+            later,
+            vouchers,
+        }
     }
 
-    /// When it was so, by its clock.
+    /// The attested root of the state it is of.
     #[must_use]
-    pub const fn moment(&self) -> Deadline {
-        moment(self.ledger.now())
+    pub const fn root(&self) -> Digest {
+        self.lookback.root()
     }
 
-    /// Who vouches for it, for a shard to bring `tenant` back from it: `None`
-    /// when it does not know.
-    #[must_use]
-    pub fn testimony(&self, tenant: Tenant) -> Option<Testimony> {
-        let vouchers = self.vouchers.clone()?;
-        Some(Testimony::new(tenant, vouchers))
+    /// What begins to bring `tenant` back from it, and what proves that; no proof
+    /// when it did not hold the space.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub fn begin(&self, tenant: Tenant) -> Result<(Testimony, Option<Grounds>), Fault> {
+        let lookback = self.lookback.clone();
+        let testimony = Testimony::new(tenant, self.vouchers.clone(), lookback);
+        let record = self.proof(&Span::only(&tenant.record()).into())?;
+        Ok((testimony, Grounds::new(vec![self.later.clone(), record])))
     }
 
     /// What proves what it held of `window`, all of it or none.
@@ -134,10 +159,15 @@ impl Recollection {
     ///
     /// When a key cannot be read.
     pub fn show(&self, window: &Window) -> Result<Option<Grounds>, Fault> {
+        Ok(Grounds::new(vec![self.proof(window)?]))
+    }
+
+    /// A proof against its root, which nobody certified.
+    fn proof(&self, window: &Window) -> Result<Certified, Fault> {
         let version = self.ledger.kv().version();
         let proof = self.ledger.prove_keys_at(window, version)?;
-        let one = Certified::new(proof, self.certificate.clone());
-        Ok(Grounds::new(vec![one]))
+        let state = Applied::new(self.ledger.height(), self.root());
+        Ok(Certified::new(proof, Certificate::of(state, [])))
     }
 
     /// What it held under `key`.
@@ -152,7 +182,7 @@ impl Recollection {
 
     /// The body of an app of it, packed.
     #[must_use]
-    pub fn part(&self, digest: Digest) -> Option<Packed> {
+    pub fn part(&self, digest: oleaph_storage::Digest) -> Option<Packed> {
         self.ledger.part(digest)
     }
 }

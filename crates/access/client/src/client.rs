@@ -1031,6 +1031,18 @@ impl<R: Reach, T: Time> Client<R, T> {
             .is_some_and(|anchor| anchor.keeps_up(now))
     }
 
+    /// Has the committee of `shard` vouch for a state of it at `moment` or later, also
+    /// where nobody writes to it, so that its clock rests: whether it did.
+    #[cfg(feature = "bft")]
+    pub async fn rouse(&self, shard: ShardId, moment: Deadline) -> bool {
+        let Some(anchor) = self.sitting(shard).await else {
+            return false;
+        };
+        let any = vec![Window::from(oleaph_storage::Span::only(&[]))];
+        let listed = self.listed(shard, anchor.committee(), (any, moment), |_| true);
+        listed.await.is_some()
+    }
+
     /// Proofs of the keys of `registry` that each of `windows` asks for, all
     /// of one state its committee vouched for at `since` or later, which a shard that acts on them, as one that follows a
     /// registry does, `takes`: from one member

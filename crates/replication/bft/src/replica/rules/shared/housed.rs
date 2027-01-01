@@ -13,7 +13,7 @@ use oleaph_storage::{
 
 use super::{
     Awaited, Burden, Bygone, Credits, Deposit, Errand, Leaving, Move, Prices, Quota, Residence,
-    Shared, Tenancy, Tenant, Testimony, Till,
+    Shared, Tenancy, Tenant, Till,
 };
 use crate::fixture::{Tick, caller, ingress, kept, vouchers};
 use crate::order::{Order, SignedIngress};

@@ -84,7 +84,7 @@ impl Rehearsing {
             tries: ledger.tries.clone(),
             hands: ledger.hands,
             taken: ledger.taken,
-            kept: ledger.kept,
+            before: ledger.before,
             keeping: ledger.keeping,
             brink: Brink::Unasked,
             upkeep: ledger.upkeep,
@@ -100,7 +100,8 @@ impl Rehearsing {
         self.0.height
     }
 
-    /// Runs the next height, as [`Ledger::run`] does.
+    /// Runs the next height, as [`Ledger::run`] does, but for the chain of
+    /// seconds, which takes the tree: the ledger's goes on from its own.
     ///
     /// # Errors
     ///
@@ -112,7 +113,7 @@ impl Rehearsing {
         vouchers: &Vouchers,
     ) -> Result<Rehearsed, Fault> {
         let mut after = self.0;
-        let settled = after.run(time, dockets, vouchers)?;
+        let settled = after.execute(time, dockets, vouchers)?;
         Ok(Rehearsed { after, settled })
     }
 }
@@ -129,18 +130,25 @@ impl Rehearsed {
     /// else changed the ledger since it was copied.
     ///
     /// The copy is of `ledger`, and ran what the height holds.
-    pub(crate) fn adopted_by(self, ledger: &mut Ledger) -> Option<Vec<Settled>> {
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(crate) fn adopted_by(self, ledger: &mut Ledger) -> Result<Option<Vec<Settled>>, Fault> {
         let Self { mut after, settled } = self;
         let is_next = ledger.height.next() == Some(after.height);
         if !is_next || !ledger.upkeep.is(after.upkeep) || ledger.brink != Brink::Unasked {
-            return None;
+            return Ok(None);
         }
+        let eve = ledger.eve(after.receipts.now())?;
+        let chained = ledger.before.past(eve);
         mem::swap(ledger, &mut after);
+        ledger.before = ledger.before.chained_as(chained);
         ledger.tree = mem::take(&mut after.tree);
         let touched = mem::replace(&mut ledger.touched, mem::take(&mut after.touched));
         ledger.touched.join(touched);
         after.done.append(&mut ledger.done);
         ledger.done = after.done;
-        Some(settled)
+        Ok(Some(settled))
     }
 }

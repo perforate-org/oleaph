@@ -1467,12 +1467,16 @@ fn the_owner_takes_a_space_back_to_a_moment_and_forward_again() {
         puts(name, "a", "apple");
     }
     let before = shard_past(&mut console, &[archive], ("s91", ""));
-    let then = shard_past(&mut console, &[archive], ("s91", &before));
+    // It comes back as it was when the second of the moment began.
+    let second = |moment: &str| moment.split('.').next().unwrap().to_owned();
+    let mut then = before.clone();
+    while second(&then) == second(&before) {
+        then = shard_past(&mut console, &[archive], ("s91", &then));
+    }
     for name in ["shop", "game"] {
         puts(name, "a", "pear");
         puts(name, "b", "plum");
     }
-    let _until = shard_past(&mut console, &[archive], ("s91", &then));
     assert_eq!(console.ask("tenant 90 share 92", 1), "ok", "shared too");
 
     let restore = |at: &str| lodge(ann.path(), directory, &["restore", "shop", "--at", at]);

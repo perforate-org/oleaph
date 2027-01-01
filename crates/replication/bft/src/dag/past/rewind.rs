@@ -78,7 +78,7 @@ impl Rewind {
         words: &mut Peekable<impl Iterator<Item = &'a Certificate>>,
     ) -> Result<(), Unfounded> {
         let shown = self.replay.hear(words)?;
-        self.shown = shown.unwrap_or(self.shown);
+        self.shown = shown.map_or(self.shown, |_word| self.replay.now());
         Ok(())
     }
 

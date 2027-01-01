@@ -63,8 +63,9 @@ pub use replica::{
     Till, Trace, Usage, second_of,
 };
 pub use replica::{
-    Admit, Annals, Certified, Claim, DRIFT, Grounds, KEPT, Keys, LIFETIME, Ledger, Lookup, Outline,
-    Proof, Receipt, SLOT, Settled, Summary, Ungrounded, Unproved, Vouched, WINDOW, Writers,
+    Admit, Annals, Certified, Claim, DRIFT, Eve, Grounds, KEPT, Keys, LIFETIME, Ledger, Lookup,
+    Outline, Proof, Receipt, SLOT, Settled, Summary, Ungrounded, Unproved, Vouched, WINDOW,
+    Writers,
 };
 pub use replica::{
     Amendment, AmendmentCertificate, Feed, Feeds, Grant, Granted, Heir, Peers, Setting, Terms,

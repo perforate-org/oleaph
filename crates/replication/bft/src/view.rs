@@ -82,6 +82,12 @@ impl Time {
         self.0
     }
 
+    /// The second it is in, counted from the Unix epoch.
+    #[must_use]
+    pub const fn second(self) -> u64 {
+        Duration::from_nanos(self.0).as_secs()
+    }
+
     /// The time `after` later, or the last there is.
     #[must_use]
     pub fn after(self, after: Duration) -> Self {

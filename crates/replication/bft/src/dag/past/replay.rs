@@ -3,7 +3,6 @@
 use std::io;
 use std::iter::Peekable;
 
-use oleaph_crypto::merkle::Digest;
 use oleaph_storage::Version;
 
 use super::{Lineage, Passed};
@@ -12,7 +11,7 @@ use crate::committee::Vouchers;
 use crate::dag::Certificate;
 use crate::dag::Inventory;
 use crate::rejection::{Fault, Rejection};
-use crate::replica::{Ledger, moment};
+use crate::replica::{Eve, Ledger, moment};
 use crate::view::{Epoch, Time};
 
 /// Why a record does not give the state it should.
@@ -168,7 +167,10 @@ impl Replay {
             });
         }
         let _signers = self.signers(certificate)?;
-        self.comes_to(certified.root())?;
+        self.ledger.name()?;
+        if self.ledger.attested() != certified.root() {
+            return Err(Unfounded::Other(height.get()));
+        }
         // The state's name holds every version the state keeps, and those
         // before it no longer; and the one state the shard kept last.
         let kv = self.ledger.kv();
@@ -182,19 +184,10 @@ impl Replay {
         Ok(())
     }
 
-    /// Checks that the state it reached is the one whose attested root is `root`.
-    pub(super) fn comes_to(&mut self, root: Digest) -> Result<(), Unfounded> {
-        self.ledger.name()?;
-        if self.ledger.attested() == root {
-            Ok(())
-        } else {
-            Err(Unfounded::Other(self.ledger.height().get()))
-        }
-    }
-
-    /// The ledger, as far as it played, to go on without it.
-    pub(super) fn into_ledger(self) -> Ledger {
-        self.ledger
+    /// The state it reached, if a second begins before `time`, that of the next
+    /// height.
+    pub(super) fn eve(&mut self, time: Time) -> Result<Option<Eve>, Unfounded> {
+        Ok(self.ledger.eve(time)?)
     }
 
     /// Who signed `certificate`, of the height it is at.
@@ -206,17 +199,17 @@ impl Replay {
 
     /// Checks those of `words` that come next and are of the height it is at,
     /// unless it applied none since it started or moved on to a state, and passes
-    /// over those of heights before: the time of its height, if one showed it.
+    /// over those of heights before: the one that showed it, if one did.
     pub(super) fn hear<'a>(
         &mut self,
         words: &mut Peekable<impl Iterator<Item = &'a Certificate>>,
-    ) -> Result<Option<Time>, Unfounded> {
+    ) -> Result<Option<&'a Certificate>, Unfounded> {
         let at = self.ledger.height();
         let mut shown = None;
         while let Some(word) = words.next_if(|word| word.applied().height() <= at) {
             if word.applied().height() == at && self.epoch.is_some() {
                 self.show(word)?;
-                shown = Some(self.now());
+                shown = Some(word);
             }
         }
         Ok(shown)

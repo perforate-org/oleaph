@@ -262,16 +262,18 @@ moment:
 
 ```sh
 oleaph space --dir me --charter directory restore shop --at 2026-12-31T15:00:00+09:00
-# ok: shop is as it was at 2026-12-31T06:00:00Z; to undo that, restore it --at 2027-01-01T02:10:07.25Z
+# ok: shop is as it was at 2026-12-31T06:00:00.000000000Z; to undo that, restore it --at 2027-01-01T02:10:07.000000000Z
 ```
 
 - The space then holds what it held at that moment, and its apps are the versions of then. What was
   written later is no longer in it. Clients need no change, and the other spaces on its shard stay as
   they are.
+- Moments are whole seconds: with `--at 15:00:07.5`, the space is as it was when 15:00:07 began, on the
+  clock of its shard.
 - Another shared shard gets the old contents, and the space moves there once they are complete. Until
   then it can be used as before, and `restore shop --cancel` calls it off.
-- To undo it, run the command that it prints. What was written in the last second before the space
-  moved may be missing then.
+- To undo it, run the command that it prints. What was written in the last second or two before
+  the space moved may be missing then.
 
 It works when:
 
@@ -284,7 +286,10 @@ It works when:
 
 Some things do not go back:
 
-- What apps sent to other services. A timer or a request that was waiting at that moment goes off again.
+- What apps sent to other services. A timer that was set at that moment goes off again, and an app that
+  was waiting for an answer to a request is told `TimedOut`.
+- Signed calls from the minutes before the space moved. One that has not expired runs again if somebody
+  sends it again.
 - Values whose expiry has passed since.
 - What was paid, and the units used.
 

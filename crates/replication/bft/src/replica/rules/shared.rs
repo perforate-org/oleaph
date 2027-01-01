@@ -48,12 +48,13 @@ use oleaph_storage::{
 use super::makeup::Makeup;
 use super::{Disallowed, Proofs, Reaps, Rules, Sight, calls};
 use crate::rejection::{Faulty as _, Undone};
+use crate::view::Time;
 use crate::wire::{put_count, put_principal, read_count, read_principal};
 
 /// The second of a shard's clock that `now` is in.
 #[must_use]
 pub const fn second_of(now: Deadline) -> u64 {
-    Duration::from_nanos(now.nanos()).as_secs()
+    Time::at(now).second()
 }
 
 /// What a shard keeps of one of the spaces that share it.
@@ -936,7 +937,7 @@ mod tests {
             let mut watching = ledger.clone().watching(Time::new(u64::MAX));
             let settled = ledger.apply(&block, &vouchers());
             assert_eq!(watching.apply(&block, &vouchers()), settled, "one by one");
-            let foretold = ran.unwrap().adopted_by(&mut other);
+            let foretold = ran.unwrap().adopted_by(&mut other).unwrap();
             assert_eq!(foretold.as_ref(), Some(&settled), "as a copy of it says");
             other.name().unwrap();
             assert!(other == ledger, "a copy counts the same");

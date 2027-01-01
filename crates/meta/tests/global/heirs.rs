@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oleaph_bft::{Heir, Move, Testimony, reunite};
+use oleaph_bft::{Heir, Move, reunite};
 use oleaph_meta::tenants::founding::{self, Purpose, Stage};
 use oleaph_meta::tenants::heirs;
 use proptest::prelude::*;
@@ -155,22 +155,20 @@ impl World {
         };
         let at = from.at().nanos() / SECOND.get();
         let mut then = self.record.iter().rev();
-        let Some((_, _, then)) = then.find(|(one, clock, _)| *one == from.shard() && *clock <= at)
+        let Some((_, _, then)) = then.find(|(one, clock, _)| *one == from.shard() && *clock < at)
         else {
             return false;
         };
-        let command = match state {
-            Some(state) => {
-                assert_eq!(state.root(), then.ledger.attested());
-                tenant.landing()
-            }
-            None => Testimony::new(tenant, vouchers(from.shard()))
-                .to_bytes()
-                .unwrap(),
+        let then = then.recollected(from.at());
+        let (command, proofs) = if let Some(state) = state {
+            assert_eq!(state, then.root());
+            (tenant.landing(), then.show(&window).unwrap())
+        } else {
+            let (testimony, proofs) = then.begin(tenant).unwrap();
+            (testimony.to_bytes().unwrap(), proofs)
         };
-        let proof = then.proof_of(&window);
         let taker = self.shards.get_mut(&shard).unwrap();
-        let came = taker.settle(&owner(), command, Some(proof));
+        let came = taker.takes(command, proofs);
         matches!(came, Settled::Applied(_))
     }
 
@@ -479,7 +477,8 @@ impl Seen {
     /// Has the owner of `tenant` ask for it as it was `ago` seconds ago.
     fn recall(&mut self, tenant: Tenant, ago: u64) {
         let then = self.world.clock.strict_sub(ago);
-        let at = Deadline::from_nanos(seconds(then).get());
+        // At the end of the second, which is as the next begins.
+        let at = Deadline::from_nanos(seconds(then.strict_add(1)).get());
         if !matches!(
             self.world.asks(&Ask::Recall(tenant, at)),
             Settled::Applied(_)

@@ -5,11 +5,10 @@ use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, End, Span, Version, Window};
 
 use super::grounds::Grounds;
-use super::shared::Bygone;
-use crate::committee::{Vouchers, Weight};
+use super::shared::{Bygone, Testimony};
+use crate::committee::Weight;
 use crate::replica::certified::{Kept, Keys, Vouched};
 use crate::replica::terms::{Heir, Terms};
-use crate::vertex::Applied;
 use crate::view::Time;
 
 /// The proofs that came with a command, as a shard's [`Rules`](super::Rules)
@@ -101,25 +100,23 @@ impl<'order> Proofs<'order> {
         })
     }
 
-    /// What a shard held under `key` at a moment gone by, as the first proof
-    /// shows it that is of a state that passes for that of the moment, which a
-    /// quorum of `vouchers` certified: that state, and the value.
+    /// What a shard held under `key` as the second of a moment gone by began: the
+    /// attested root of the state it was in, which a later one leads back to
+    /// that a quorum of `testimony`'s vouchers certified, and the value.
     pub(super) fn bygone(
         &self,
         bygone: &Bygone,
-        vouchers: &Vouchers,
+        testimony: &Testimony,
         key: &[u8],
-    ) -> Option<(Applied, Vec<u8>)> {
-        let alone = alone(key)?;
-        self.grounds.proofs().iter().find_map(|certified| {
-            let vouched = certified.open(vouchers, Weight::Quorum).ok()?;
+    ) -> Option<(Digest, Vec<u8>)> {
+        let root = self.grounds.proofs().iter().find_map(|certified| {
+            let vouched = certified.open(testimony.vouchers(), Weight::Quorum).ok()?;
             let state = vouched.state().ok()?;
-            if state.shard().id() != bygone.shard() || !bygone.is_of(state.moment()) {
-                return None;
-            }
-            let (_, value) = entries(vouched, &alone)?.pop()?;
-            Some((certified.applied(), value))
-        })
+            let is_its = state.shard().id() == bygone.shard();
+            is_its.then(|| testimony.shown(state, bygone))?
+        })?;
+        let (_, value, _) = self.within(root, &alone(key)?)?.pop()?;
+        Some((root, value))
     }
 
     /// What a shard held of `window` in the state whose attested root is

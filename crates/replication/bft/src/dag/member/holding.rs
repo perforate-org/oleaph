@@ -100,7 +100,8 @@ impl Holding {
         let readied = self.recorder.lock().ready(ledger.state(), age(ledger));
         readied.map_err(io::Error::other)?;
         let stood = Stood::of(runner.ledger());
-        let came = match ahead.and_then(|ahead| runner.adopt(ahead)) {
+        let adopted = ahead.map(|ahead| runner.adopt(ahead)).transpose()?;
+        let came = match adopted.flatten() {
             Some(settled) => (By::Copy, settled),
             None => (By::Ledger, runner.pass(due.load())?),
         };
