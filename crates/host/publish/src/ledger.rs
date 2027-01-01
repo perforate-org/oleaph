@@ -95,7 +95,7 @@ impl Running {
     }
 
     /// Which it is.
-    pub(crate) const fn digest(&self) -> Digest {
+    pub const fn digest(&self) -> Digest {
         self.digest
     }
 

@@ -54,7 +54,10 @@ pub(crate) const SETTINGS: &str = "oleaph.toml";
 /// How long an app is waited for that is installed for the first time: the
 /// node that sets it up looks for it every [`KEPT_EVERY`], and compiles it.
 const BEGINS_WITHIN: Duration = Duration::from_secs(60);
-/// How often it is asked for meanwhile.
+/// How long the shards are waited for that are to run another version: they look
+/// for it every [`KEPT_EVERY`], and compile it.
+const SWITCHES_WITHIN: Duration = Duration::from_secs(60);
+/// How often either is asked for meanwhile.
 const ASKED_EVERY: Duration = Duration::from_millis(500);
 
 /// A space whose cluster a controller joined.
@@ -272,8 +275,29 @@ impl<'a> Joined<'a> {
 
     /// What the live version of `app` says it was built with and from, if it does.
     async fn makings(&self, app: &AppName) -> Result<Option<Makings>, NodeError> {
-        let running = publishing::running(&self.client, self.id, app).await?;
+        let found = tokio::time::timeout(SWITCHES_WITHIN, self.running(app));
+        let running = found
+            .await
+            .map_err(|_late| Untold::Unswitched(app.clone()))??;
         Ok(running.and_then(Running::into_makings))
+    }
+
+    /// The version of `app` that the shards run, once it is the one that is to be
+    /// live: they run the one before for some seconds after another was recorded.
+    async fn running(&self, app: &AppName) -> Result<Option<Running>, NodeError> {
+        loop {
+            let running = publishing::running(&self.client, self.id, app).await?;
+            let Some(digest) = running.as_ref().map(Running::digest) else {
+                return Ok(None);
+            };
+            let wanted = self.editions(app).await?.map(|kept| kept.live());
+            if wanted == Some(digest) {
+                return Ok(running);
+            }
+            tokio::time::sleep(ASKED_EVERY).await;
+            // What is wanted may be what this client does not know of yet.
+            let _shards = self.client.refresh_of(self.id).await;
+        }
     }
 
     /// What nobody may ask `app` for a while: as the registry tells of a CFT

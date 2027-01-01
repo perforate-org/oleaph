@@ -200,13 +200,16 @@ pub(super) fn none<T: 'static>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
-    use oleaph_storage::{Allowance, Body, Caller, Deadline, Digest};
+    use oleaph_storage::{Allowance, Body, Caller, Deadline, Digest, Interpret as _};
     use wasmtime::component::{Component, Linker};
     use wasmtime::{Engine, Store};
 
+    use super::{MOST_BUILT, built};
+    use crate::Wasm;
     use crate::components::Components;
     use crate::host::{Host, Hosting, ProceduresPre};
     use crate::limits::Limits;
@@ -275,5 +278,26 @@ mod tests {
         assert!(used() > first, "used again");
         assert_eq!(kept(), once);
         assert!(components.engine(b"none").is_err());
+    }
+
+    /// A component with the custom section `oleaph:built`, of `said`.
+    fn saying(said: &[u8]) -> Vec<u8> {
+        let name = b"oleaph:built";
+        let size = said.len() + name.len() + 1;
+        let low = u8::try_from(size % 128).unwrap();
+        let sizes = [0, low | 0x80, u8::try_from(size / 128).unwrap(), 12];
+        [b"\0asm\x0d\0\x01\0", sizes.as_slice(), name, said].concat()
+    }
+
+    #[test]
+    fn an_app_says_little_of_its_build() {
+        assert_eq!(built(&saying(b"{}")), Some(b"{}".as_slice()));
+        let most = vec![b' '; MOST_BUILT];
+        assert_eq!(built(&saying(&most)), Some(most.as_slice()));
+        assert_eq!(built(&saying(&[most, vec![b' ']].concat())), None);
+        assert_eq!(built(b"\0asm\x0d\0\x01\0"), None, "it says nothing");
+
+        let wasm = Wasm::new(Limits::new(4 << 20, NonZeroU32::MIN)).unwrap();
+        assert_eq!(wasm.built(&saying(b"{}")), Some(b"{}".to_vec()));
     }
 }
