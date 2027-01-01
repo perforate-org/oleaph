@@ -7,7 +7,7 @@ pub(crate) mod txn;
 use std::net::SocketAddr;
 
 use oleaph_consensus::Role;
-use oleaph_crypto::{KeyPurpose, NodeSecret};
+use oleaph_crypto::NodeSecret;
 use oleaph_metrics::{Exposition, Histograms, Label, Values};
 use oleaph_shard::Reading;
 use oleaph_storage::{AnyMedium, PagedError};
@@ -64,7 +64,7 @@ impl Member {
     /// How others reach it when it listens on `addr`.
     #[must_use]
     pub fn peer(&self, addr: SocketAddr) -> Peer {
-        Peer::new(addr, self.secret.public_key(KeyPurpose::Transport))
+        Peer::new(addr, self.secret.transport_key())
     }
 }
 

@@ -58,7 +58,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use oleaph_consensus::{NodeId, Peer};
-    use oleaph_crypto::{Algorithm, SigningKey};
+    use oleaph_crypto::NodeSecret;
     use oleaph_shard::ShardId;
 
     use super::Leaders;
@@ -66,7 +66,7 @@ mod tests {
 
     #[test]
     fn the_one_that_answered_last_is_asked_first() {
-        let key = SigningKey::from_seed(Algorithm::MlDsa65, [1; 32]).verifying_key();
+        let key = NodeSecret::from_seed([1; 32]).transport_key();
         let peer = Peer::new("127.0.0.1:1".parse().unwrap(), key);
         let peers: BTreeMap<_, _> = (1..=3).map(|id| (NodeId::new(id), peer.clone())).collect();
         let order = |leaders: &Leaders| -> Vec<u64> {

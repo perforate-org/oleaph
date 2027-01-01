@@ -688,7 +688,7 @@ fn replicas_that_all_crashed_find_each_other_by_what_their_logs_hold() {
         for node in 1..=3 {
             let started = cluster.start(node);
             for other in 1..=3 {
-                let is_listed = started.lists(id(other), peer(other).key());
+                let is_listed = started.lists(id(other), peer(other).key().key());
                 assert!(is_listed, "n{node} does not list n{other}");
             }
         }

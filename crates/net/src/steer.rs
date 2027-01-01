@@ -410,7 +410,7 @@ impl Steered {
 mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_consensus::Peer;
-    use oleaph_crypto::{Algorithm, SigningKey};
+    use oleaph_crypto::NodeSecret;
     use oleaph_raft::NodeId;
     use oleaph_raft::Rate;
     use oleaph_shard::{Shard, ShardId, SpaceId};
@@ -419,7 +419,7 @@ mod tests {
 
     #[test]
     fn steers_and_answers_decode_as_they_were() {
-        let key = SigningKey::from_seed(Algorithm::Ed25519, [4; 32]).verifying_key();
+        let key = NodeSecret::from_seed([4; 32]).transport_key();
         let peer = Peer::new(([10, 0, 0, 4], 7000).into(), key);
         let founding = Founding::new(
             Shard::whole(SpaceId::new(3), ShardId::new(8)),

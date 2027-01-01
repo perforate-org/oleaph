@@ -91,7 +91,7 @@ mod fixture {
     use std::path::Path;
 
     use oleaph_consensus::{NodeId, Peer};
-    use oleaph_crypto::{Algorithm, Principal, SigningKey};
+    use oleaph_crypto::{Algorithm, Principal, ResistantKey, SigningKey};
     use oleaph_shard::{Shard, ShardState};
     use oleaph_wal::Options;
 
@@ -324,7 +324,7 @@ mod fixture {
                 let addr = SocketAddr::from(([127, 0, 0, 1], port));
                 (
                     NodeId::new(*node),
-                    Peer::new(addr, key(*node).verifying_key()),
+                    Peer::new(addr, ResistantKey::new(key(*node).verifying_key()).unwrap()),
                 )
             })
             .collect()

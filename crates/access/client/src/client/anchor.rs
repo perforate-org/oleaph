@@ -330,7 +330,7 @@ mod tests {
     use oleaph_codec::put_bytes;
     use oleaph_consensus::{NodeId, Peer};
 
-    use oleaph_crypto::{Algorithm, Principal, SigningKey};
+    use oleaph_crypto::{Algorithm, Principal, ResistantKey, SigningKey};
     use oleaph_meta::global::{Finding, Found, Region, Standing, Step};
     use oleaph_meta::{Assurance, Registry, Space, SpaceName};
     use oleaph_shard::{Shard, ShardId, SpaceId};
@@ -364,7 +364,7 @@ mod tests {
                 let addr = SocketAddr::from(([127, 0, 0, 1], port));
                 (
                     NodeId::new(*node),
-                    Peer::new(addr, key(*node).verifying_key()),
+                    Peer::new(addr, ResistantKey::new(key(*node).verifying_key()).unwrap()),
                 )
             })
             .collect();

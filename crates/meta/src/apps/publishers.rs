@@ -664,7 +664,10 @@ pub(crate) mod tests {
         let leader = Leader(meta());
         let them = key(1).to_string().parse().unwrap();
         drop(control(&leader.0, &name("default"), &them).now_or_never());
-        let at = oleaph_consensus::Peer::new(([127, 0, 0, 1], 7000).into(), key(9));
+        let at = oleaph_consensus::Peer::new(
+            ([127, 0, 0, 1], 7000).into(),
+            NodeSecret::from_seed([9; 32]).transport_key(),
+        );
         let nodes = BTreeMap::from([(NodeId::new(1), at)]);
         let adds = Enrolling::Add(id(1), enrolment("shop", 1));
         let enrolled = crate::Outside::new(&nodes, &leader)
