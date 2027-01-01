@@ -499,7 +499,7 @@ mod tests {
         };
         assert_eq!(
             format!("{expected:?}"),
-            format!("Expected {{ holder: Key(Some(VerifyingKey({key}))), .. }}"),
+            format!("Expected {{ holder: Key(Some(ResistantKey(VerifyingKey({key})))), .. }}"),
             "debug"
         );
     }
