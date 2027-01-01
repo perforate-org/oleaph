@@ -3,11 +3,13 @@
 use std::time::Duration;
 
 use oleaph_crypto::{Algorithm, Principal, SigningKey};
+use oleaph_procedure::WordId;
 use oleaph_procedure::testing::TestDb;
 use serde_json::{Value, json};
 
 use crate::hex::Hex;
 use crate::key::{digest, principal_of};
+use crate::person::persons;
 use crate::{Asked, answer};
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -220,12 +222,43 @@ fn another_way_comes_by_a_secret_once_and_soon() {
     app.refuses(&third, ("POST ways", &next), (404, "missing"));
 
     app.does(&ann, "POST invitations", &inviting("passkey", 9));
+    app.0.advance(9 * MINUTE);
+    app.does(&key(4), "POST ways", &joining(&key(4), "passkey", 9));
+    app.does(&ann, "POST invitations", &inviting("passkey", 9));
     app.0.advance(10 * MINUTE);
     app.refuses(&third, ("POST ways", &next), (404, "missing"));
     // Who was put out since lets nobody in.
     app.does(&other, "POST invitations", &inviting("passkey", 9));
     app.does(&ann, &format!("DELETE ways/{}", other.name()), &Value::Null);
     app.refuses(&third, ("POST ways", &next), (404, "missing"));
+}
+
+#[test]
+fn a_way_has_a_name_that_can_be_shown() {
+    let named = |name: &str| {
+        let mut opening = passkey(&key(1));
+        opening["name"] = json!(name);
+        opening
+    };
+    let mut app = App::default();
+    for name in ["", "a\nb", &"a".repeat(101)] {
+        let opening = named(name);
+        app.refuses(&key(1), ("POST account", &opening), (400, "malformed"));
+    }
+    app.does(&key(1), "POST account", &named(&"a".repeat(100)));
+}
+
+#[test]
+fn an_account_has_fifty_ways_in() {
+    let ann = key(1);
+    let mut app = App::opened(&ann);
+    for other in 2..=50 {
+        app.lets_in(&ann, &key(other), "browser");
+    }
+    assert_eq!(app.seen(&ann).0.len(), 50);
+    app.does(&ann, "POST invitations", &inviting("browser", 9));
+    let more = joining(&key(51), "browser", 9);
+    app.refuses(&key(51), ("POST ways", &more), (409, "full"));
 }
 
 #[test]
@@ -394,6 +427,8 @@ fn a_sign_in_names_an_app_a_key_and_a_number() {
     }
     app.refuses(&ann, ("GET spaces/x", &Value::Null), (404, "missing"));
     app.does(&ann, "POST sign-ins", &good);
+    let longest = signing(21, &"a".repeat(259), &new(2));
+    app.does(&ann, "POST sign-ins", &longest);
 }
 
 #[test]
@@ -411,6 +446,10 @@ fn the_owner_signs_out_of_one_place_or_of_all_and_a_day_ends_each() {
     let one = format!("DELETE sign-ins/{}", first["id"].as_str().unwrap());
     app.does(&ann, &one, &Value::Null);
     app.refuses(&ann, (&one, &Value::Null), (404, "missing"));
+    let id: Hex = serde_json::from_value(first["id"].clone()).unwrap();
+    let word = WordId::new(id.array().unwrap());
+    let stood = app.0.update(|update| word.withdraw(update));
+    assert!(!stood.unwrap(), "the app's word stands no more");
     assert_eq!(app.seen(&ann).1, 2);
     app.does(&ann, "DELETE sign-ins", &Value::Null);
     assert_eq!(app.seen(&ann).1, 0);
@@ -418,6 +457,30 @@ fn the_owner_signs_out_of_one_place_or_of_all_and_a_day_ends_each() {
     app.does(&ann, "POST sign-ins", &signing(30, "a.example", &new(1)));
     app.0.advance(DAY);
     assert_eq!(app.seen(&ann).1, 0);
+}
+
+#[test]
+fn a_way_that_goes_takes_only_its_own_sign_ins_along() {
+    let (ann, browser) = (key(1), key(2));
+    let mut app = App::opened(&ann);
+    app.lets_in(&ann, &browser, "browser");
+    let used = |asked: &mut App| {
+        let said = asked.tells(&ann, "GET account", &Value::Null);
+        let ways = said["ways"].as_array().unwrap();
+        ways.iter().filter(|way| !way["used"].is_null()).count()
+    };
+    assert_eq!(used(&mut app), 0);
+    app.does(&ann, "POST sign-ins", &signing(20, "a.example", &new(1)));
+    assert_eq!(used(&mut app), 1, "the way that signed in");
+    app.does(
+        &browser,
+        "POST sign-ins",
+        &signing(21, "b.example", &new(2)),
+    );
+    assert_eq!(app.seen(&ann).1, 2);
+    let gone = format!("DELETE ways/{}", browser.name());
+    app.does(&ann, &gone, &Value::Null);
+    assert_eq!(app.seen(&ann).1, 1, "what the passkey signed in to");
 }
 
 #[test]
@@ -433,4 +496,8 @@ fn a_closed_account_leaves_nothing() {
     let id = ann.id();
     let read = app.ask(None, &format!("GET passkeys/{id}"), &Value::Null);
     assert_eq!(read.0, 404);
+    let everybody =
+        (Vec::new(), String::new(), Vec::new())..(vec![u8::MAX; 64], String::new(), Vec::new());
+    let known = app.0.query(|query| query.range(&persons(), &everybody, 1));
+    assert!(known.unwrap().is_empty(), "no space's number stays");
 }

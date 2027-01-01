@@ -24,7 +24,10 @@ impl Hex {
             return None;
         };
         Some(Self(
-            pairs.iter().map(|[high, low]| (high << 4) | low).collect(),
+            pairs
+                .iter()
+                .map(|[high, low]| (high << 4).wrapping_add(*low))
+                .collect(),
         ))
     }
 

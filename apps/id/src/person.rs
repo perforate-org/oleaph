@@ -60,7 +60,7 @@ pub(crate) struct Person {
 }
 
 /// The numbers that an account has: by the account, the space and the number.
-fn persons() -> Map<(Vec<u8>, String, Vec<u8>), Kept<Person>> {
+pub(crate) fn persons() -> Map<(Vec<u8>, String, Vec<u8>), Kept<Person>> {
     Map::named("persons")
 }
 
@@ -150,6 +150,6 @@ pub(crate) fn put(
 pub(crate) fn forget(update: &mut Update<'_>, account: &Account) -> Result<(), Refused> {
     let first = (account.bytes(), String::new(), Vec::new());
     let last = (account.after(), String::new(), Vec::new());
-    while update.remove_range(&persons(), &(first.clone()..last.clone()), MOST)? == MOST {}
+    let _all = update.remove_range(&persons(), &(first..last), u32::MAX)?;
     Ok(())
 }
