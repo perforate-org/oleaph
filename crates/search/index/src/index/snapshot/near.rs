@@ -22,6 +22,9 @@ pub(in crate::index) fn near(
         let picked = snapshot.picked(vector, &within, wanted)?;
         let is_all = picked.len() < wanted.saturating_mul(PICKED);
         let mut nearest = snapshot.nearest(&picked, vector, usize::MAX)?;
+        // In the same order wherever each of them is.
+        nearest
+            .sort_by(|(one, near), (other, far)| far.total_cmp(near).then_with(|| one.cmp(other)));
         let mut seen = BTreeSet::new();
         nearest.retain(|(spot, _)| seen.insert(spot.key.clone()));
         // Many passages may be of few documents.
