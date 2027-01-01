@@ -7,7 +7,7 @@ use oleaph_data::Record;
 use oleaph_graph::{EdgeValue, Ends, GlobalVertexId};
 
 use super::reckon::Reckoner;
-use super::{Doomed, Outcome, Rewriting, of_edge, recorded};
+use super::{Doomed, Outcome, Rewriting, Triggers, of_edge, recorded};
 use crate::plan::expr::Labels;
 use crate::plan::{Along, Slot, Taken};
 use crate::row::Row;
@@ -55,7 +55,8 @@ pub(super) async fn join<G: Graph>(
     }
     known.facts_mut().note(|| Deed::Rewrite(noted));
     moved.add(known.facts_mut(), records);
-    Doomed::these(gone, edges).delete(known).await
+    let doomed = Doomed::these(gone, edges);
+    done(&doomed.delete(known, Triggers::Fire).await?)
 }
 
 /// Moves the edge in place `edge` of each of `rows` as [`join`] does, and
@@ -88,7 +89,17 @@ pub(super) async fn carry<G: Graph>(
     let moved = Moved::of(&edges, &into, &values);
     let records = known.settle(|sight| moved.records(sight)).await?;
     moved.add(known.facts_mut(), records);
-    Doomed::these(BTreeSet::new(), edges).delete(known).await
+    let doomed = Doomed::these(BTreeSet::new(), edges);
+    done(&doomed.delete(known, Triggers::Fire).await?)
+}
+
+/// Nothing, unless something was `left` that was to go.
+fn done<E>(left: &BTreeSet<Owner>) -> Result<(), Broken<E>> {
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(Fault::NotJoined.into())
+    }
 }
 
 /// Edges with the ends that they are to have, and what they carry for the
@@ -224,7 +235,8 @@ fn outcomes(
     let reckoner = Reckoner::default();
     let outcomes = all.iter().map(|(keep, others)| {
         let rewriting = Rewriting::inheriting(sight, *keep, others)?;
-        rewriting.outcome((sight, &reckoner), Owner::Node(*keep))
+        let outcome = rewriting.outcome((sight, &reckoner), Owner::Node(*keep))?;
+        outcome.ok_or(Fault::NotJoined)
     });
     outcomes.collect()
 }

@@ -73,21 +73,7 @@ pub(super) fn rows(
             let references = constraints.filter_map(|one: &Constraint| one.reference(database));
             references.collect()
         }
-        "sequences" => {
-            let relations = schema.declared().iter();
-            let rows = relations.filter_map(|relation| match relation.shape() {
-                Shape::Sequence(sequence) => {
-                    let names = [
-                        ("sequence_catalog", database.cell()),
-                        ("sequence_schema", relation.home().name().cell()),
-                        ("sequence_name", relation.name().cell()),
-                    ];
-                    Some(names.into_iter().chain(sequence.information()))
-                }
-                Shape::Table(..) | Shape::View(_) | Shape::Kept(..) | Shape::Index(_) => None,
-            });
-            rows.collect()
-        }
+        "sequences" => sequences(schema, database),
         "views" => {
             let relations = schema.relations();
             let rows = views(relations).map(|(relation, shown)| {
@@ -104,6 +90,20 @@ pub(super) fn rows(
             });
             rows.collect()
         }
+        "triggers" => {
+            let triggers = schema.triggers().iter();
+            let searched = schema.searched();
+            let rows = triggers.flat_map(|one| one.information(database, searched));
+            rows.collect()
+        }
+        "routines" => {
+            let routines = schema.routines().iter();
+            routines.map(|one| one.information(database)).collect()
+        }
+        "parameters" => {
+            let routines = schema.routines().iter();
+            routines.flat_map(|one| one.parameters(database)).collect()
+        }
         "table_privileges" => tabled(schema, roles, database),
         "column_privileges" => columned(schema, roles, database),
         "enabled_roles" => Sheet::from_iter([[("role_name", roles.user().cell())]]),
@@ -115,6 +115,22 @@ pub(super) fn rows(
         ]]),
         _ => return None,
     })
+}
+
+fn sequences(schema: &Schema, database: &str) -> Sheet {
+    let relations = schema.declared().iter();
+    let rows = relations.filter_map(|relation| match relation.shape() {
+        Shape::Sequence(sequence) => {
+            let names = [
+                ("sequence_catalog", database.cell()),
+                ("sequence_schema", relation.home().name().cell()),
+                ("sequence_name", relation.name().cell()),
+            ];
+            Some(names.into_iter().chain(sequence.information()))
+        }
+        Shape::Table(..) | Shape::View(_) | Shape::Kept(..) | Shape::Index(_) => None,
+    });
+    rows.collect()
 }
 
 /// The columns of `relation`, if it is a table.

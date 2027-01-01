@@ -70,6 +70,26 @@ target = "docs/postgresql.md#settings"
 quote = "nothing of it is changed"
 
 [[spec]]
+target = "docs/postgresql.md#settings"
+quote = "The time of a `COPY` includes that in which the client sends its rows."
+
+[[spec]]
+target = "docs/postgresql.md#settings"
+quote = "`idle_session_timeout` ends a connection whose client asks for nothing"
+
+[[spec]]
+target = "docs/postgresql.md#settings"
+quote = "`idle_in_transaction_session_timeout` one that leaves a transaction open"
+
+[[spec]]
+target = "docs/postgresql.md#settings"
+quote = "`transaction_timeout` one whose transaction takes longer"
+
+[[spec]]
+target = "docs/postgresql.md#settings"
+quote = "What the transaction did is undone, and the locks of the connection are free."
+
+[[spec]]
 target = "docs/postgresql.md#locks"
 quote = "hold across all nodes"
 

@@ -13,11 +13,11 @@ use oleaph_graph::GlobalVertexId;
 
 use super::conform::conform;
 use super::seek::{Sought, check, find};
-use super::{Assigned, Doomed, assign_all, kept};
+use super::{Assigned, Doomed, Triggers, assign_all, kept};
 use crate::catalog::Catalog;
 use crate::catalog::table::Rows;
-use crate::catalog::table::reference::timing::Timed;
-use crate::catalog::table::reference::{Action, Reference};
+use crate::catalog::table::constraint::reference::{Action, Reference};
+use crate::catalog::table::constraint::timing::Timed;
 use crate::catalog::table::rules::{Breach, Why};
 use crate::plan::lower;
 use crate::run::Broken;
@@ -292,11 +292,18 @@ async fn carry_on<G: Graph>(
         }
     }
     having.retain(|vertex, _| !going.contains(vertex));
-    if !having.is_empty() {
-        assign_all(known, &having).await?;
+    let is_had = having.is_empty() || assign_all(known, &having).await?;
+    let is_gone = going.is_empty() || {
+        let doomed = Doomed::bare(going);
+        doomed.delete(known, Triggers::Fire).await?.is_empty()
+    };
+    if is_had && is_gone {
+        return Ok(());
     }
-    if !going.is_empty() {
-        Doomed::bare(going).delete(known).await?;
-    }
-    Ok(())
+    // A trigger had one stay that names what is no more.
+    let mut left = lost.iter().filter(|one| !matches!(one.then, Then::Stop));
+    left.next().map_or(Ok(()), |one| {
+        let (table, place) = one.through;
+        Err(Fault::Breach(Breach::new(table, Why::Named(place))).into())
+    })
 }

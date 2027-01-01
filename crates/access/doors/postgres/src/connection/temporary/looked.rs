@@ -328,7 +328,7 @@ mod tests {
         let emptied = looked("TRUNCATE pg_temp.t, u").unwrap();
         let states = [referring, emptied].map(|looked| {
             let refused = looked.is_of_one_side().unwrap_err();
-            refused.code()
+            refused.code().to_owned()
         });
         assert_eq!(states, ["42P16", "0A000"]);
     }

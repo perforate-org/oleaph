@@ -30,6 +30,8 @@ pub(crate) enum Sort {
     Reference,
     /// What each row of a table meets.
     Condition,
+    /// What is done before a row of a table is written.
+    Trigger,
 }
 
 impl Sort {
@@ -44,6 +46,7 @@ impl Sort {
             Self::Sequence => 6,
             Self::Reference => 7,
             Self::Condition => 8,
+            Self::Trigger => 11,
         }
     }
 }
@@ -107,6 +110,12 @@ impl Labelled {
 impl Oid {
     /// None.
     pub(crate) const NONE: Self = Self(0);
+
+    /// `record`: the type of rows of which nothing is known before a statement says it.
+    pub(crate) const RECORD: Self = Self(2249);
+
+    /// `trigger`: what a function returns that triggers call.
+    pub(crate) const TRIGGER: Self = Self(2279);
 
     /// The one that `PostgreSQL` knows something by itself.
     pub(crate) const fn new(number: u32) -> Self {

@@ -12,7 +12,7 @@ use oleaph_shard::SpaceId;
 use oleaph_statements::Statements;
 use openraft_rt_sim::SimRuntime;
 
-use super::client::{Asks, Client, over, over_known};
+use super::client::{Asks, Client, Server, over, over_known};
 use super::{fill, follow};
 
 /// A lock that is waited for is told as an empty text of the column `l`.
@@ -200,6 +200,131 @@ fn a_statement_runs_no_longer_than_is_set() {
         // The shorter of the two has it stop.
         follow(&mut other, &[("SET lock_timeout = '100ms'", "SET, idle")]).await;
         assert_eq!(other.sql(waits).await, "error 55P03, idle");
+    });
+}
+
+/// A connection is told `why` once nobody goes on with what was `asked` there.
+async fn tires(server: &'static Server, asked: &[(&str, &str)], why: &str) {
+    let mut one = Client::of(server).await;
+    follow(&mut one, asked).await;
+    assert_eq!(one.until(b'Z').await, why, "{asked:?}");
+}
+
+/// A connection goes on with what was `asked` there, however long that is after, and is
+/// told `then`.
+async fn stays(server: &'static Server, asked: &[(&str, &str)], then: &str) {
+    let mut one = Client::of(server).await;
+    follow(&mut one, asked).await;
+    SimRuntime::sleep(Duration::from_millis(600)).await;
+    assert_eq!(one.sql("SELECT 1").await, then, "{asked:?}");
+}
+
+const BEGUN: (&str, &str) = ("BEGIN", "BEGIN, within");
+
+//= docs/postgresql.md#settings
+//# `idle_session_timeout` ends a connection whose client asks for nothing
+//= docs/postgresql.md#settings
+//# `idle_in_transaction_session_timeout` one that leaves a transaction open
+//= docs/postgresql.md#settings
+//# `transaction_timeout` one whose transaction takes longer
+//= docs/postgresql.md#settings
+//# What the transaction did is undone, and the locks of the connection are free.
+#[test]
+fn a_client_that_is_silent_for_too_long_is_told_to_leave() {
+    over(186, async |server| {
+        let idle = ("SET idle_session_timeout = '300ms'", "SET, idle");
+        let within = (
+            "SET idle_in_transaction_session_timeout = '300ms'",
+            "SET, idle",
+        );
+        let whole = ("SET transaction_timeout = '300ms'", "SET, idle");
+        let failed = ("SELECT 1/0", "error 22012, failed");
+        let runs = "gives [?column?:23], (1), SELECT 1, idle";
+        tires(server, &[idle], "error 57P05, left").await;
+        tires(server, &[within, BEGUN], "error 25P03, left").await;
+        tires(server, &[within, BEGUN, failed], "error 25P03, left").await;
+        tires(server, &[whole, BEGUN], "error 25P04, left").await;
+        // The one that is over first says why, and the whole of it where both are.
+        tires(server, &[whole, within, BEGUN], "error 25P04, left").await;
+        // Each is of its own time only.
+        stays(server, &[within, whole], runs).await;
+        let aborted = "error 25P02, failed";
+        stays(server, &[whole, BEGUN, failed], aborted).await;
+        let inside = "gives [?column?:23], (1), SELECT 1, within";
+        stays(server, &[idle, BEGUN], inside).await;
+        // What was changed is gone, and so are the locks.
+        let mut one = Client::of(server).await;
+        fill(&mut one).await;
+        let add = (
+            "INSERT INTO t (k, v) VALUES (3, 'three')",
+            "INSERT 0 1, within",
+        );
+        let lock = ("SELECT pg_advisory_lock(4) AS l", WITHIN);
+        tires(server, &[within, BEGUN, add, lock], "error 25P03, left").await;
+        follow(&mut one, &[("SELECT pg_try_advisory_lock(4) AS l", YES)]).await;
+        let left = (
+            "SELECT k FROM t WHERE k = 3",
+            "gives [k:23], SELECT 0, idle",
+        );
+        follow(&mut one, &[left]).await;
+    });
+}
+
+#[test]
+fn a_transaction_that_takes_too_long_ends_with_its_connection() {
+    over(187, async |server| {
+        let mut one = Client::of(server).await;
+        follow(&mut one, &[("SELECT pg_advisory_lock(4) AS l", TAKEN)]).await;
+        let waits = "SELECT pg_advisory_lock(4) AS l";
+        let whole = ("SET transaction_timeout = '300ms'", "SET, idle");
+        let same = ("SET statement_timeout = '300ms'", "SET, idle");
+        // A statement by itself is one, and that is said where both are over.
+        for set in [vec![whole], vec![same, whole]] {
+            let mut other = Client::of(server).await;
+            follow(&mut other, &set).await;
+            assert_eq!(other.sql(waits).await, "error 25P04, left");
+        }
+        let mut apart = Client::of(server).await;
+        let asks = Asks::default().run("SET transaction_timeout = '300ms'", &[]);
+        assert_eq!(apart.told(asks.sync()).await, "parsed, bound, SET, idle");
+        let next = Asks::default().run(waits, &[]);
+        assert_eq!(
+            apart.told(next.sync()).await,
+            "parsed, bound, error 25P04, left"
+        );
+        // What is set while it goes on counts from there.
+        let mut third = Client::of(server).await;
+        follow(&mut third, &[BEGUN]).await;
+        SimRuntime::sleep(Duration::from_millis(600)).await;
+        let set = ("SET LOCAL transaction_timeout = '400ms'", "SET, within");
+        let runs = "gives [?column?:23], (1), SELECT 1, within";
+        follow(&mut third, &[set]).await;
+        SimRuntime::sleep(Duration::from_millis(200)).await;
+        follow(&mut third, &[("SELECT 1", runs)]).await;
+        assert_eq!(third.until(b'Z').await, "error 25P04, left");
+    });
+}
+
+//= docs/postgresql.md#settings
+//# The time of a `COPY` includes that in which the client sends its rows.
+#[test]
+fn a_copy_runs_no_longer_than_is_set() {
+    over(188, async |server| {
+        let mut one = Client::of(server).await;
+        fill(&mut one).await;
+        follow(
+            &mut one,
+            &[("SET statement_timeout = '300ms'", "SET, idle")],
+        )
+        .await;
+        // The time that the client takes to send them counts.
+        let copy = "COPY t (k, v) FROM STDIN";
+        one.send(Asks::default().query(copy)).await;
+        SimRuntime::sleep(Duration::from_millis(600)).await;
+        let rest = Asks::default().copied("7\tx\n").copied_all();
+        let told = one.told(rest.query("SELECT k FROM t WHERE k = 7")).await;
+        assert_eq!(told, "in 0 [0, 0], error 57014, idle");
+        assert_eq!(one.until(b'Z').await, "gives [k:23], SELECT 0, idle");
     });
 }
 

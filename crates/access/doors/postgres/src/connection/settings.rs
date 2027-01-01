@@ -153,11 +153,69 @@ const IDLE: [&str; 5] = [
     "row_security",
 ];
 
-/// How long a statement waits for a lock: for good, at first.
-const PATIENCE: (&str, &str) = ("lock_timeout", "0");
+/// What lasts no longer than a setting says, which is as long as it takes at first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Span {
+    /// The wait for a lock.
+    Lock,
+    /// A statement.
+    Statement,
+    /// A transaction.
+    Transaction,
+    /// The wait for the next statement of a transaction.
+    Within,
+    /// The wait for the next one where there is no transaction.
+    Idle,
+}
 
-/// How long a statement runs: as long as it takes, at first.
-const LIMIT: (&str, &str) = ("statement_timeout", "0");
+impl Span {
+    const fn setting(self) -> &'static str {
+        match self {
+            Self::Lock => "lock_timeout",
+            Self::Statement => "statement_timeout",
+            Self::Transaction => "transaction_timeout",
+            Self::Within => "idle_in_transaction_session_timeout",
+            Self::Idle => "idle_session_timeout",
+        }
+    }
+
+    /// What is said of what lasts longer.
+    pub(super) fn over(self) -> Refusal {
+        let (state, said) = match self {
+            Self::Lock => (State::NoLock, "canceling statement due to lock timeout"),
+            Self::Statement => (
+                State::Canceled,
+                "canceling statement due to statement timeout",
+            ),
+            Self::Transaction => (
+                State::LongTransaction,
+                "terminating connection due to transaction timeout",
+            ),
+            Self::Within => (
+                State::IdleTransaction,
+                "terminating connection due to idle-in-transaction timeout",
+            ),
+            Self::Idle => (
+                State::IdleSession,
+                "terminating connection due to idle-session timeout",
+            ),
+        };
+        let refusal = Refusal::new(state, said);
+        match self {
+            Self::Lock | Self::Statement => refusal,
+            Self::Transaction | Self::Within | Self::Idle => refusal.fatal(),
+        }
+    }
+}
+
+/// The settings that say so.
+const TIMES: [(&str, &str); 5] = [
+    (Span::Lock.setting(), "0"),
+    (Span::Statement.setting(), "0"),
+    (Span::Transaction.setting(), "0"),
+    (Span::Within.setting(), "0"),
+    (Span::Idle.setting(), "0"),
+];
 
 /// Where names are looked for that do not say their schema.
 const SEARCHED: (&str, &str) = ("search_path", "\"$user\", public");
@@ -184,8 +242,7 @@ const FOREIGN: &str = "array_nulls backend_flush_after backslash_quote backtrace
     exit_on_error extension_control_path file_copy_method from_collapse_limit geqo \
     geqo_effort geqo_generations geqo_pool_size geqo_seed geqo_selection_bias \
     geqo_threshold gin_fuzzy_search_limit gin_pending_list_limit hash_mem_multiplier \
-    icu_validation_level idle_in_transaction_session_timeout idle_session_timeout \
-    io_combine_limit jit_above_cost jit_dump_bitcode jit_expressions \
+    icu_validation_level io_combine_limit jit_above_cost jit_dump_bitcode jit_expressions \
     jit_inline_above_cost jit_optimize_above_cost jit_tuple_deforming join_collapse_limit \
     lc_messages lc_monetary lc_numeric lc_time lo_compat_privileges local_preload_libraries \
     log_duration log_error_verbosity log_executor_stats log_lock_failures log_lock_waits \
@@ -205,7 +262,7 @@ const FOREIGN: &str = "array_nulls backend_flush_after backslash_quote backtrace
     tcp_keepalives_idle tcp_keepalives_interval tcp_user_timeout temp_buffers \
     temp_file_limit temp_tablespaces timezone_abbreviations trace_notify trace_sort \
     track_activities track_cost_delay_timing track_counts track_functions track_io_timing \
-    track_wal_io_timing transaction_deferrable transaction_read_only transaction_timeout \
+    track_wal_io_timing transaction_deferrable transaction_read_only \
     transform_null_equals update_process_title vacuum_buffer_usage_limit vacuum_cost_delay \
     vacuum_cost_limit vacuum_cost_page_dirty vacuum_cost_page_hit vacuum_cost_page_miss \
     vacuum_failsafe_age vacuum_freeze_min_age vacuum_freeze_table_age \
@@ -290,7 +347,8 @@ impl Settings {
         let fixed = TOLD.into_iter().chain(ASKED);
         let first = fixed
             .chain(IDLE.map(|name| (name, "")))
-            .chain([PATIENCE, LIMIT, SEARCHED, LANGUAGE]);
+            .chain(TIMES)
+            .chain([SEARCHED, LANGUAGE]);
         let mut all: BTreeMap<_, _> = first
             .map(|(name, value)| (name.to_ascii_lowercase(), value))
             .collect();
@@ -314,7 +372,8 @@ impl Settings {
         let mut fixed = TOLD
             .iter()
             .chain(&ASKED)
-            .chain([&PATIENCE, &LIMIT, &SEARCHED, &LANGUAGE]);
+            .chain(&TIMES)
+            .chain([&SEARCHED, &LANGUAGE]);
         let fixed = fixed.find(|(known, _)| is_called(known));
         if let Some((_, value)) = fixed {
             return Ok(value);
@@ -430,19 +489,9 @@ impl Settings {
         self.zone.as_ref()
     }
 
-    /// How long a statement waits for a lock, unless that is for good.
-    pub(super) fn patience(&self) -> Option<Duration> {
-        self.time(PATIENCE.0)
-    }
-
-    /// How long a statement runs, unless that is as long as it takes.
-    pub(super) fn limit(&self) -> Option<Duration> {
-        self.time(LIMIT.0)
-    }
-
-    /// How long the setting `name` says, unless it says nothing.
-    fn time(&self, name: &str) -> Option<Duration> {
-        let set = millis(self.course.now.get(name)?).ok()?;
+    /// How long `span` may last, unless that is as long as it takes.
+    pub(super) fn most(&self, span: Span) -> Option<Duration> {
+        let set = millis(self.course.now.get(span.setting())?).ok()?;
         (set > 0).then(|| Duration::from_millis(set.into()))
     }
 
@@ -515,7 +564,8 @@ fn known(name: &str) -> Result<(), Refusal> {
     let mut valued = TOLD
         .iter()
         .chain(&ASKED)
-        .chain([&PATIENCE, &LIMIT, &SEARCHED, &LANGUAGE]);
+        .chain(&TIMES)
+        .chain([&SEARCHED, &LANGUAGE]);
     if valued.any(is_known) || IDLE.contains(&name) || is_foreign(name) {
         return Ok(());
     }
@@ -579,7 +629,7 @@ fn read(name: &str, value: String) -> Result<(String, Option<Refusal>), Refusal>
             let style = IntervalStyle::named(&value).ok_or_else(|| wrong(INTERVAL_STYLE))?;
             style.name().to_owned()
         }
-        _ if name == PATIENCE.0 || name == LIMIT.0 => {
+        _ if TIMES.iter().any(|(known, _)| *known == name) => {
             let millis = millis(&value).map_err(|why| why.told(name, &value))?;
             lasting(millis)
         }
@@ -756,7 +806,7 @@ mod tests {
     use leaph_sql::{Access, Term};
     use oleaph_query::{INTERVALS, Value, ZONE};
 
-    use super::{Settings, Turned, Unlasting, lasting, millis};
+    use super::{Settings, Span, Turned, Unlasting, lasting, millis};
     use crate::refusal::{Refusal, State};
 
     /// What is said of `name` being set to `value` for good.
@@ -1061,7 +1111,7 @@ mod tests {
     #[test]
     fn a_lock_is_waited_for_as_long_as_is_set() {
         let mut settings = Settings::default();
-        assert_eq!(settings.patience(), None);
+        assert_eq!(settings.most(Span::Lock), None);
         for (said, micros) in [
             ("7us", 0),
             ("1.5s", 1_500_000),
@@ -1073,7 +1123,7 @@ mod tests {
             ("2d", 172_800_000_000),
         ] {
             assert!(set(&mut settings, "Lock_Timeout", said).is_ok(), "{said}");
-            let patience = settings.patience();
+            let patience = settings.most(Span::Lock);
             let length = Duration::from_micros(micros);
             let waited = (!length.is_zero()).then_some(length);
             assert_eq!(patience, waited, "{said}");
@@ -1085,11 +1135,11 @@ mod tests {
             );
         }
         assert!(set(&mut settings, "lock_timeout", "0s").is_ok());
-        assert_eq!(settings.patience(), None);
-        assert_eq!(settings.limit(), None);
+        assert_eq!(settings.most(Span::Lock), None);
+        assert_eq!(settings.most(Span::Statement), None);
         assert_eq!(set(&mut settings, "statement_timeout", "3s"), Ok(None));
-        assert_eq!(settings.limit(), Some(Duration::from_secs(3)));
-        assert_eq!(settings.patience(), None);
+        assert_eq!(settings.most(Span::Statement), Some(Duration::from_secs(3)));
+        assert_eq!(settings.most(Span::Lock), None);
         assert!(set(&mut settings, "statement_timeout", "soon").is_err());
     }
 }

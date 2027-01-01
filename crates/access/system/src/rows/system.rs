@@ -2,30 +2,21 @@
 
 use oleaph_gql::{Sheet, Value};
 
+use super::fixed::{
+    ARRAY_INPUT, DOMAIN_INPUT, LABEL_INPUT, ROW_INPUT, function, functions, public,
+};
 use crate::cell::Cell as _;
 use crate::home::Home;
 use crate::kind::Kind;
 use crate::object::Oid;
-use crate::schema::Schema;
 use crate::schema::comment::{Comment, Shelf};
 use crate::schema::constraint::Constraint;
 use crate::schema::domain::{Domain, Ruled};
 use crate::schema::enumerated::{Enumerated, Labels};
 use crate::schema::relation::{Company, Relation, Shape};
-use crate::schema::roles::{KEEPER, KEEPER_NAME, OWNER, Roles};
+use crate::schema::roles::{KEEPER, OWNER, Roles};
 use crate::schema::view::View;
-
-/// What reads an array.
-pub(super) const ARRAY_INPUT: (&str, Oid) = ("array_in", Oid::new(750));
-
-/// What reads a label.
-pub(super) const LABEL_INPUT: (&str, Oid) = ("enum_in", Oid::new(3504));
-
-/// What reads a value of a domain.
-pub(super) const DOMAIN_INPUT: (&str, Oid) = ("domain_in", Oid::new(2597));
-
-/// What reads a row of a table.
-pub(super) const ROW_INPUT: (&str, Oid) = ("record_in", Oid::new(2290));
+use crate::schema::{Schema, Trigger};
 
 /// The rows of `table`, if it is of what is declared.
 pub(super) fn rows(table: &str, schema: &Schema, roles: &Roles) -> Option<Sheet> {
@@ -85,6 +76,12 @@ pub(super) fn rows(table: &str, schema: &Schema, roles: &Roles) -> Option<Sheet>
             let types = schema.enumerated().iter();
             types.flat_map(|one| one.rows(&mut ids)).collect()
         }
+        "pg_proc" => {
+            let declared = schema.routines().iter().map(|one| one.row(OWNER));
+            let own = functions().map(|(name, id)| function(name, id).into());
+            own.chain(declared).collect()
+        }
+        "pg_trigger" => schema.triggers().iter().map(Trigger::row).collect(),
         "pg_policy" => {
             let policies = privileges.policies().enumerate();
             let rows = policies.map(|(nth, (of, policy))| policy.row((nth, of), roles));
@@ -92,13 +89,6 @@ pub(super) fn rows(table: &str, schema: &Schema, roles: &Roles) -> Option<Sheet>
         }
         _ => return None,
     })
-}
-
-/// What may be done in the schema `public`: all may see it.
-pub(super) fn public() -> Value {
-    let whom = [format!("{KEEPER_NAME}=UC"), "=U".to_owned()];
-    let granted = whom.map(|whom| Value::Text(format!("{whom}/{KEEPER_NAME}")));
-    Value::List(granted.into())
 }
 
 /// The rows of `pg_namespace` for `homes`.
@@ -118,7 +108,7 @@ fn namespaces(homes: &[Home]) -> Sheet {
     homes.collect()
 }
 
-/// Whether `relation` has indexes, and ties to other tables, and how many
+/// Whether `relation` has indexes, and triggers or ties to other tables, and how many
 /// conditions its rows meet.
 pub(super) fn company(relation: &Relation, schema: &Schema) -> (Company, (Company, i16)) {
     let indexes = schema.declared().iter().filter(|other| {
@@ -128,10 +118,13 @@ pub(super) fn company(relation: &Relation, schema: &Schema) -> (Company, (Compan
     });
     let ties = schema.constraints().iter();
     let ties = ties.filter(|constraint| constraint.ties(relation.id()));
+    let triggers = schema.triggers().iter();
+    let triggers = triggers.filter(|trigger| trigger.table() == relation.id());
+    let seen = ties.map(|_| ()).chain(triggers.map(|_| ()));
     let checks = schema.constraints().iter();
     let checks = checks.filter(|constraint| constraint.checks(relation.id()));
     let checks = i16::try_from(checks.count()).unwrap_or(i16::MAX);
-    (Company::of(indexes), (Company::of(ties), checks))
+    (Company::of(indexes), (Company::of(seen), checks))
 }
 
 /// The views among `relations`.
@@ -160,7 +153,9 @@ fn depend(schema: &Schema) -> Sheet {
         Shape::Table(..) => fillings(relation, schema),
         Shape::Index(_) => Vec::new(),
     });
-    rows.chain(domains).collect()
+    let routines = schema.routines().iter();
+    let routines = routines.flat_map(|one| one.needs((Shelf::Routines.oid(), types)));
+    rows.chain(domains).chain(routines).collect()
 }
 
 /// Those of what the rows of `table` have where they say nothing: it goes with
@@ -253,6 +248,24 @@ impl Told {
             others: (of(kind.entry()), of(kind.array())),
             input,
             collation: scalar.collation(),
+            ruled: Ruled::NONE,
+        }
+    }
+
+    /// The type of rows that are of no table, which no column can be of.
+    fn record() -> Self {
+        Self {
+            id: Oid::RECORD,
+            name: "record".to_owned(),
+            home: Home::System,
+            made: 'p',
+            size: -1,
+            letters: ['d', 'x', 'P'],
+            rank: Rank::Other,
+            relation: Oid::NONE,
+            others: (Oid::NONE, Oid::NONE),
+            input: ROW_INPUT.1,
+            collation: Oid::NONE,
             ruled: Ruled::NONE,
         }
     }
@@ -370,6 +383,7 @@ fn types(schema: &Schema) -> Sheet {
     let declared = declared.filter_map(Told::of_rows).flatten();
     let labelled = schema.enumerated().iter().flat_map(Told::of_labels);
     let domains = schema.domains().iter().map(Told::of_domain);
-    let own = Kind::all().map(Told::own).chain(labelled).chain(domains);
+    let own = Kind::all().map(Told::own).chain([Told::record()]);
+    let own = own.chain(labelled).chain(domains);
     own.chain(declared).map(Told::row).collect()
 }
