@@ -626,7 +626,7 @@ impl<C: Config> Replica<C> {
     ///
     /// # Errors
     ///
-    /// As [`Replica::split`].
+    /// As `Replica::split`.
     pub async fn take_course(&self, course: Course) -> Result<()> {
         let started = Instant::now();
         // By another level a write may apply otherwise.
