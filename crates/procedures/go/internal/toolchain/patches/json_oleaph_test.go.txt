@@ -1,0 +1,334 @@
+// Copyright 2026 The Oleaph authors. Licensed under MIT or Apache-2.0.
+
+package json
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/json/internal/jsonopts"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"math/rand/v2"
+	"reflect"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// Plans do what this package does without them, whatever they are given. There is none with options that no
+// dialect has, which may say nothing.
+var dialects = sync.OnceValue(func() [][2][]Options {
+	none := JoinOptions(WithMarshalers(new(Marshalers)), WithUnmarshalers(new(Unmarshalers)))
+	strict := JoinOptions(RejectUnknownMembers(true), Deterministic(true))
+	unsafe := JoinOptions(&jsonopts.DefaultOptionsV1, jsontext.EscapeForHTML(false), RejectUnknownMembers(true))
+	return [][2][]Options{
+		{nil, {none}},
+		{{strict, jsontext.EscapeForHTML(true)}, {strict, jsontext.EscapeForHTML(true), none}},
+		{{&jsonopts.DefaultOptionsV1}, {&jsonopts.DefaultOptionsV1, none}},
+		{{unsafe}, {unsafe, none}},
+	}
+})
+
+type (
+	named   string
+	shouts  string
+	byValue struct{ n int }
+	inner   struct {
+		A int     `json:"a,omitempty"`
+		B *inner  `json:"b,omitzero"`
+		C []inner `json:"c,omitempty"`
+	}
+	embedded struct {
+		E string `json:"e"`
+		f int
+	}
+	everything struct {
+		Bool    bool             `json:"bool"`
+		I8      int8             `json:"i8"`
+		I16     int16            `json:"i16"`
+		I32     int32            `json:"i32"`
+		I64     int64            `json:"i64"`
+		Int     int              `json:"int,omitempty"`
+		U8      uint8            `json:"u8"`
+		U16     uint16           `json:"u16"`
+		U32     uint32           `json:"u32"`
+		U64     uint64           `json:"u64,omitzero"`
+		F32     float32          `json:"f32"`
+		F64     float64          `json:"f64"`
+		String  string           `json:"string"`
+		Named   named            `json:"named,omitempty"`
+		Shouts  shouts           `json:"shouts"`
+		ByValue byValue          `json:"byValue"`
+		Bytes   []byte           `json:"bytes"`
+		Time    time.Time        `json:"time"`
+		Raw     jsontext.Value   `json:"raw,omitempty"`
+		Inner   inner            `json:"inner,omitempty"`
+		Pointer *int             `json:"pointer"`
+		Array   [2]string        `json:"array"`
+		List    []string         `json:"list"`
+		Lists   [][]float64      `json:"lists,omitempty"`
+		Map     map[string]int   `json:"map"`
+		Maps    map[named]*inner `json:"maps,omitempty"`
+		Any     any              `json:"any"`
+		Anys    map[string]any   `json:"anys,omitzero"`
+		NoTag   string
+		Hidden  string `json:"-"`
+		hidden  string
+		embedded
+	}
+)
+
+func (s *shouts) UnmarshalText(b []byte) error {
+	if len(b) == 3 {
+		return fmt.Errorf("three")
+	}
+	*s = shouts(strings.ToLower(string(b)))
+	return nil
+}
+func (s shouts) MarshalText() ([]byte, error) { return []byte(strings.ToUpper(string(s))), nil }
+
+func (v *byValue) MarshalJSON() ([]byte, error) { return fmt.Appendf(nil, "[%d]", v.n), nil }
+func (v *byValue) UnmarshalJSON(b []byte) error {
+	_, err := fmt.Sscanf(string(b), "[%d]", &v.n)
+	return err
+}
+
+// The pieces that texts are made of: what most are, and what few are.
+var pieces = []string{
+	"{", "}", "[", "]", ",", ":", " ", "\n", "\t", "\v", "null", "true", "false", "nul", "0", "-0", "01", "1", "-1", "127", "128",
+	"-129", "65536", "4294967296", "18446744073709551615", "9223372036854775808", "1.5", "0.1", "3.4e38", "1e400", "1e-7", "1.", ".5",
+	"123456789012345678901234567890", "0.30000000000000004", "9007199254740993", "9007199254740992.5", `"`, `""`, `"a"`, `"abc"`, `"é"`, `"\u00e9\n"`, `"\ud800"`, "\"\xff\"",
+	`"<&>"`, `"\u2028"`, `"2026-12-31T00:00:00Z"`, `"AQI="`, `"AQI"`, "[3]", "{}", "[]", `{"a":1}`, `{"a":1,"a":2}`, `{"a":1,"A":2}`,
+}
+
+func text(r *rand.Rand, names []string) []byte {
+	var b []byte
+	var value func(deep int)
+	value = func(deep int) {
+		switch n := r.IntN(12); {
+		case n < 2 && deep < 4:
+			b = append(b, '{')
+			for i := range r.IntN(5) {
+				if i > 0 {
+					b = append(b, ',')
+				}
+				b = fmt.Appendf(b, "%q:", names[r.IntN(len(names))])
+				value(deep + 1)
+			}
+			b = append(b, '}')
+		case n < 4 && deep < 4:
+			b = append(b, '[')
+			for i := range r.IntN(4) {
+				if i > 0 {
+					b = append(b, ',')
+				}
+				value(deep + 1)
+			}
+			b = append(b, ']')
+		default:
+			b = append(b, pieces[r.IntN(len(pieces))]...)
+		}
+	}
+	value(0)
+	return b
+}
+
+// same compares what is done to in by a plan with what is done without.
+func same[T any](t *testing.T, in []byte, opts [2][]Options) (planned bool) {
+	t.Helper()
+	var by, without T
+	planned = unmarshalPlanned(in, &by, opts[0])
+	if !planned && !reflect.ValueOf(&by).Elem().IsZero() {
+		t.Fatalf("%T from %q: a plan gave up and left %+v", by, in, by)
+	}
+	by = *new(T)
+	err, want := Unmarshal(in, &by, opts[0]...), Unmarshal(in, &without, opts[1]...)
+	if fmt.Sprint(err) != fmt.Sprint(want) || !reflect.DeepEqual(by, without) {
+		t.Fatalf("%T from %q:\n%+v, %v\nwithout a plan:\n%+v, %v", by, in, by, err, without, want)
+	}
+	var streamed, streams T
+	err, want = UnmarshalRead(&slowly{text: in}, &streamed, opts[0]...), UnmarshalRead(&slowly{text: in}, &streams, opts[1]...)
+	if said(err) != said(want) || !reflect.DeepEqual(streamed, streams) {
+		t.Fatalf("%T read from %q:\n%+v, %v\nwithout a plan:\n%+v, %v", by, in, streamed, err, streams, want)
+	}
+	if err != nil {
+		return planned
+	}
+	for _, v := range []any{without, &without} {
+		sorted := append(opts[1][:len(opts[1]):len(opts[1])], Deterministic(true))
+		text, err := Marshal(v, opts[0]...)
+		want, missing := Marshal(v, sorted...)
+		// The order of a map is anyone's.
+		if len(opts[0]) == 0 && err == nil {
+			canonical(t, &text)
+			canonical(t, &want)
+		}
+		var out bytes.Buffer
+		if got := MarshalWrite(&out, v, opts[0]...); fmt.Sprint(got) != fmt.Sprint(missing) ||
+			got == nil && len(opts[0]) > 0 && !bytes.Equal(out.Bytes(), want) {
+			t.Fatalf("%+v:\nwrote %s, %v", v, out.Bytes(), got)
+		}
+		if fmt.Sprint(err) != fmt.Sprint(missing) || !bytes.Equal(text, want) {
+			t.Fatalf("%+v:\n%s, %v\nwithout a plan:\n%s, %v", v, text, err, want, missing)
+		}
+	}
+	return planned
+}
+
+// said is what err says, less what differs by how much of the text had come by then: what it quotes, and the
+// names around it, some of which Go forgets.
+func said(err error) string {
+	return quoted.ReplaceAllString(fmt.Sprint(err), "")
+}
+
+var quoted = regexp.MustCompile("(?s)[`\"].*[`\"]")
+
+// slowly gives a text in pieces of any size.
+type slowly struct {
+	text []byte
+	n    int
+	err  error
+}
+
+var errAway = errors.New("gone away")
+
+func (s *slowly) Read(b []byte) (int, error) {
+	if len(s.text) == 0 {
+		return 0, cmp.Or(s.err, io.EOF)
+	}
+	s.n = s.n*5%97 + 1
+	n := copy(b[:min(len(b), s.n)], s.text)
+	s.text = s.text[n:]
+	return n, nil
+}
+
+func canonical(t *testing.T, text *[]byte) {
+	t.Helper()
+	if err := (*jsontext.Value)(text).Format(jsontext.CanonicalizeRawFloats(false), jsontext.CanonicalizeRawInts(false), jsontext.ReorderRawObjects(true)); err != nil {
+		t.Fatalf("%s: %v", *text, err)
+	}
+}
+
+func TestPlansDoTheSame(t *testing.T) {
+	var names []string
+	for field := range reflect.TypeFor[everything]().Fields() {
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		names = append(names, name, field.Name)
+	}
+	names = append(names, "a", "b", "c", "e", "other", "é")
+	r := rand.New(rand.NewPCG(1, 2))
+	planned := 0
+	for range 100_000 {
+		in := text(r, names)
+		for _, opts := range dialects() {
+			var by bool
+			switch r.IntN(6) {
+			case 0:
+				by = same[inner](t, in, opts)
+			case 1:
+				by = same[map[string]any](t, in, opts)
+			case 2:
+				by = same[[]map[named]float32](t, in, opts)
+			case 3:
+				by = same[any](t, in, opts)
+			default:
+				by = same[everything](t, in, opts)
+			}
+			if by {
+				planned++
+			}
+		}
+	}
+	if planned < 20_000 {
+		t.Errorf("plans read %d", planned)
+	}
+}
+
+func FuzzPlansDoTheSame(f *testing.F) {
+	for _, piece := range pieces {
+		f.Add([]byte(piece))
+		f.Add([]byte(`{"any":` + piece + `,"list":[` + piece + `]}`))
+	}
+	f.Fuzz(func(t *testing.T, in []byte) {
+		for _, opts := range dialects() {
+			same[everything](t, in, opts)
+			same[map[string]inner](t, in, opts)
+			same[any](t, in, opts)
+		}
+	})
+}
+
+// A plan reads and writes numbers as they are.
+func TestPlansAreExact(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	for range 200_000 {
+		f := math.Float64frombits(r.Uint64())
+		if r.IntN(2) == 0 {
+			f = float64(r.Int64N(1<<60)) / math.Pow10(r.IntN(18))
+		}
+		in := fmt.Appendf(nil, "[%.*f]", r.IntN(18), math.Mod(f, 1e9))
+		same[[]float64](t, in, dialects()[0])
+		same[[]float32](t, in, dialects()[0])
+		same[[]int32](t, fmt.Appendf(nil, "[%d]", r.Int64()>>r.IntN(64)), dialects()[0])
+		same[[]uint64](t, fmt.Appendf(nil, "[%d]", r.Uint64()>>r.IntN(64)), dialects()[0])
+	}
+}
+
+// What was there is kept as this package keeps it, and what goes wrong leaves it.
+func TestPlansAreForWhatIsZero(t *testing.T) {
+	for _, opts := range dialects() {
+		by, without := inner{A: 7, C: []inner{{A: 1}}}, inner{A: 7, C: []inner{{A: 1}}}
+		in := []byte(`{"c":[{"b":{}}]}`)
+		if err := Unmarshal(in, &by, opts[0]...); err != nil {
+			t.Fatal(err)
+		}
+		if err := Unmarshal(in, &without, opts[1]...); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(by, without) {
+			t.Errorf("%+v, not %+v", by, without)
+		}
+	}
+}
+
+// A value that holds itself, and a text that goes too deep, come to an end.
+func TestPlansEnd(t *testing.T) {
+	round := &inner{}
+	round.B = round
+	for _, opts := range dialects() {
+		if _, err := Marshal(round, opts[0]...); err == nil {
+			t.Error("a round value was written")
+		}
+		for _, deep := range []int{900, 1100, 20_000} {
+			same[any](t, []byte(strings.Repeat("[", deep)+strings.Repeat("]", deep)), opts)
+			same[inner](t, []byte(strings.Repeat(`{"c":[`, deep/2)+strings.Repeat("]}", deep/2)), opts)
+		}
+	}
+}
+
+// What fails is the reader or the writer's own.
+func TestPlansTellWhoFailed(t *testing.T) {
+	for _, opts := range dialects() {
+		for _, in := range []string{"", " ", "{", `{"a":1`, `{"a":1}`, `{"a":1} `} {
+			for _, planned := range opts {
+				var by inner
+				if err := UnmarshalRead(&slowly{text: []byte(in), err: errAway}, &by, planned...); !errors.Is(err, errAway) {
+					t.Errorf("%q: %v", in, err)
+				}
+			}
+		}
+		by, without := MarshalWrite(full{}, inner{A: 1}, opts[0]...), MarshalWrite(full{}, inner{A: 1}, opts[1]...)
+		if !errors.Is(by, errAway) || by.Error() != without.Error() {
+			t.Errorf("%v, not %v", by, without)
+		}
+	}
+}
+
+type full struct{}
+
+func (full) Write([]byte) (int, error) { return 0, errAway }

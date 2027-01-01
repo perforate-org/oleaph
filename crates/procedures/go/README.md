@@ -177,6 +177,15 @@ show.
 A node has the page drawn from a request without the visitor's cookies and headers, so none is shown
 to another visitor, and keeps none that sets a cookie.
 
+## JSON
+
+Write it with `encoding/json`, `encoding/json/v2` or a router's own functions, as anywhere. An app is
+built with the same packages, changed to read and write a value by the layout of its type, which the
+build works out. So reading a megabyte into a slice of structs takes about 40% of the fuel that it
+takes otherwise, with the same outcome and the same errors. That is for a whole value with the usual
+options, read into a variable that is zero. What is rarer, such as a type that streams itself with
+`MarshalJSONTo`, goes the way of Go.
+
 ## The graph, in GQL and SQL
 
 ```go
