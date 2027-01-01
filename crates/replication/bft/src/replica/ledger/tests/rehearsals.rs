@@ -27,11 +27,11 @@ pub(in crate::replica::ledger) fn rehearsed(ledger: &Ledger, ticks: &[Tick]) -> 
     };
     let mut copy = Rehearsing::of(ledger).unwrap();
     let mut foreseen = Tries::default();
-    let mut all = Vec::new();
+    let (mut all, vouchers) = (Vec::new(), vouchers());
     for (next, height) in (1..).zip(0..heights.len()) {
         let beside = (foreseen, coming(next));
         let (ran, tries) = copy
-            .run(coming(height).unwrap(), &vouchers(), beside)
+            .run(coming(height).unwrap(), &vouchers, beside)
             .unwrap();
         foreseen = tries;
         copy = ran.next().unwrap();

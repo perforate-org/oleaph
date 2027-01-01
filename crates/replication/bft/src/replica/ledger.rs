@@ -30,7 +30,7 @@ use oleaph_storage::{
 use self::brought::Shares as _;
 pub(crate) use self::course::Course;
 pub(crate) use self::group::Tries;
-use self::group::{Becomes, Group, Trying as _};
+use self::group::{Becomes, Group, Trying as _, Writing as _};
 pub(crate) use self::haul::{Haul, Load, Owns, Paged, Placed, Spool, Spooled, in_memory};
 pub use self::parted::Parted;
 use self::parted::issued;
@@ -51,7 +51,7 @@ use super::rules::apps::{
 };
 use super::rules::grounds::{self, Grounds, Ungrounded};
 use super::rules::shared::timetable;
-use super::rules::shared::{Grown, Quota, Tenant};
+use super::rules::shared::{Quota, Tenant};
 use super::rules::spaces::Spaces;
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
@@ -1453,6 +1453,16 @@ impl Ledger {
         let wanted = wanted.apart(self.state.kv(), signed, grounds);
         // One that watches for a moment looks at each command.
         let watches = matches!(self.brink, Brink::Ahead(_));
+        let may_wait = !watches && grounds.proofs().is_empty();
+        let by = (id, expiry, sender);
+        let wanted = if may_wait {
+            match self.gather(by, wanted, asked)? {
+                Some(wanted) => wanted,
+                None => return Ok(Becomes::Gathered),
+            }
+        } else {
+            wanted
+        };
         match wanted {
             Wanted::Own(command) if command.is_of_keys() && !watches => {
                 if let Err(refused) = self.charge((id, expiry), metered, &command)? {
@@ -1466,7 +1476,6 @@ impl Ledger {
             }
             alone @ (Wanted::Own(_) | Wanted::Ruled(..) | Wanted::Garbled) => {
                 self.write_gathered()?;
-                let by = (id, expiry, sender);
                 let settled = self.command(by, (alone, metered), asked, grounds)?;
                 Ok(settled.into())
             }
@@ -1804,29 +1813,6 @@ impl Ledger {
         let next = last.get().checked_add(1).map(Version::new)?;
         self.taken = Some(next);
         Some(next)
-    }
-
-    /// Applies the commands that gathered, in several threads, as
-    /// [`Ledger::write`] does one, and keeps their receipts: before anything
-    /// that goes by what they did.
-    ///
-    /// # Errors
-    ///
-    /// As [`Ledger::advance`].
-    fn write_gathered(&mut self) -> Result<(), Fault> {
-        let commands = self.group.take();
-        let now = moment(self.receipts.now());
-        let mut notes = (mem::take(&mut self.touched), Grown::default());
-        let on = (&mut self.state, self.hands, &mut self.done);
-        let applied = telling::apply_apart(on, (now, commands), &mut notes);
-        let grown;
-        (self.touched, grown) = notes;
-        self.spaces.grew(grown);
-        let applied = applied?;
-        for ((id, expiry), receipt) in self.group.keep(applied) {
-            self.keep(id, expiry, &receipt);
-        }
-        Ok(())
     }
 
     /// Applies `command` at the version after the last command's, with the

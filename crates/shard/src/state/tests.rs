@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_storage::{
-    Abort, AnyMedium, AppName, Body, Budget, Call, Calling, Command, Deadline, Decide, Decision,
-    Draft, End, Incoming, Install, Interpret, Interpreted, KvState, Language, Layering, Library,
-    Lives, Memory, Method, Moments, Noted, Notes, Op, Outcome, Paged, Prepare, Primary, Response,
-    Restrata, Span, Spans, TxnId, Uncut, Unsettled, Version, When, WriteBatch, Writers,
+    Abort, AnyMedium, AppName, Body, Budget, Call, Calling, Coming, Command, Deadline, Decide,
+    Decision, Draft, End, Incoming, Install, Interpret, Interpreted, KvState, Language, Layering,
+    Library, Lives, Memory, Method, Moments, Noted, Notes, Op, Outcome, Paged, Prepare, Primary,
+    Response, Restrata, Span, Spans, TxnId, Uncut, Unsettled, Version, When, WriteBatch, Writers,
     interpret_with,
 };
 
@@ -452,9 +452,12 @@ fn commands_apply_in_lanes_as_one_after_another() {
                 .sure()
         })
         .collect();
+    let coming = commands.into_iter();
+    let coming = coming.map(|(version, command)| (version, Coming::Command(command)));
     let applied = laned
-        .apply_apart(moment, commands, hands, &mut apart)
-        .sure();
+        .apply_apart(moment, coming.collect(), hands, &mut apart)
+        .sure()
+        .unwrap();
     assert_eq!(applied, expected);
     assert_eq!(apart.threads, 4, "two for those before the tick and after");
     assert!(matches!(applied[0], Applied::Misrouted(_)), "a0 is outside");

@@ -127,6 +127,11 @@ impl Burned {
         self.each.get(area).copied().unwrap_or_default()
     }
 
+    /// Whether this height is to run no more once `fuel` more is burned.
+    pub(super) const fn is_spent_after(&self, fuel: u64) -> bool {
+        self.all.saturating_add(fuel) >= HEIGHT_FUEL
+    }
+
     /// Whether what apps asked for burned its share of the height, half:
     /// the rest is for the calls clients make.
     pub(super) const fn is_half(&self) -> bool {
@@ -151,6 +156,11 @@ impl Burned {
 /// Whether `install` installs an app that runs from then on.
 const fn is_app(install: &Install) -> bool {
     matches!(install, Install::App { .. })
+}
+
+/// What a call counts as that burned `fuel` and replied `bytes` bytes.
+pub(crate) fn of_call(fuel: u64, bytes: usize) -> u64 {
+    fuel.saturating_add(for_each_kib(bytes, REPLY_FUEL))
 }
 
 /// `fuel` for each whole KiB of `bytes`.
