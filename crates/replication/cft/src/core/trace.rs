@@ -1010,7 +1010,8 @@ fn replay(path: &Path) -> Result<(), Fault> {
             // compared below check what they rest on.
             // The code's clock is its own, which the replayer moves on only
             // when a model's replica stops waiting, past any deadline.
-            "sendAppend" | "sendPiece" | "sendSnapshot" | "ack" | "inquire" | "pass" => {}
+            "sendAppend" | "sendPiece" | "sendSnapshot" | "ack" | "ackUpTo" | "inquire"
+            | "pass" => {}
             "advanceCommit" => {
                 // `progress` commits as far as it may, without a choice
                 // to record: what the model commits is its new commit.

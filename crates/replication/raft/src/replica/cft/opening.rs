@@ -1,6 +1,7 @@
 //! What a replica finds on its disk as it opens, and what it makes of it.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use oleaph_cft::{
     Config, Hard, Incarnation, Index, Journal, Keeping, Left, Payload, Recall, Recovered, Sprout,
@@ -113,6 +114,7 @@ impl Loaded {
             planted,
             left: self.left,
             lost,
+            dir: home.dir().to_owned(),
         })
     }
 }
@@ -124,6 +126,8 @@ pub(super) struct Restored {
     planted: Planted,
     left: Left,
     lost: Option<String>,
+    /// Where its files are.
+    dir: PathBuf,
 }
 
 impl Restored {
@@ -166,7 +170,7 @@ impl Restored {
         link: L,
         sprout: Sprout,
     ) -> Start<L, ShardMachine> {
-        let start = Start::new(config, self.journal, link, self.machine);
+        let start = Start::new(config, self.journal, link, self.machine).shelving(self.dir);
         match self.planted {
             Planted::Before => start,
             Planted::Now => start.sprouting(sprout),

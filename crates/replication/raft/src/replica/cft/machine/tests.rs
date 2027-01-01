@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use lara_graph::NodeLabel;
 use oleaph_cft::{
-    Fast, FastId, Footprint, Image as _, Imaged, Imaging as _, Index, Machine as _, Members,
-    Position, Stage as _, Term,
+    Chunk, Fast, FastId, Footprint, Image as _, Imaged, Imaging as _, Index, Machine as _, Mark,
+    Members, Position, Stage as _, Term,
 };
 use oleaph_graph::{AnyProperty, Bounds, Change, GlobalVertexId, PropertyValue, Roster, Spot, Vgp};
 use oleaph_shard::{
@@ -331,11 +331,10 @@ fn a_split_that_applies_again_makes_no_seed_for_a_home_with_a_state() {
 fn send(from: &mut ShardMachine, to: &mut ShardMachine) {
     let at = from.applied();
     let image = from.image(at).unwrap();
-    let mut stage = to.stage().unwrap();
-    for index in 0..image.count() {
-        stage.put(&image.chunk(index).unwrap().unwrap()).unwrap();
+    let mut stage = to.stage(image.size(), at).unwrap();
+    for (after, chunk) in chunks(&image) {
+        stage.put(&after, &chunk).unwrap();
     }
-    assert_eq!(image.chunk(image.count()).unwrap(), None, "past the last");
     to.restore(stage, at).unwrap();
 }
 
@@ -395,11 +394,329 @@ fn an_image_is_durable_once_taken() {
     }
 }
 
+/// Every chunk of `image` in `span`, in order, with what it comes after.
+fn within(image: &ShardImage, span: &oleaph_cft::Span) -> Vec<(Mark, Chunk)> {
+    let mut chunks = Vec::new();
+    let (mut after, until) = (span.after().clone(), span.until().cloned());
+    while let Some(chunk) = image
+        .first(&oleaph_cft::Span::new(after.clone(), until.clone()))
+        .unwrap()
+    {
+        assert!(*chunk.end() > after, "it goes on");
+        let next = chunk.end().clone();
+        chunks.push((std::mem::replace(&mut after, next), chunk));
+    }
+    chunks
+}
+
 /// Every chunk of `image`, in order.
-fn chunks(image: &ShardImage) -> Vec<Vec<u8>> {
-    (0..image.count())
-        .map(|index| image.chunk(index).unwrap().unwrap())
-        .collect()
+fn chunks(image: &ShardImage) -> Vec<(Mark, Chunk)> {
+    within(image, &oleaph_cft::Span::new(Mark::START, None))
+}
+
+/// A large image goes into pages, also where the replica kept its keys in
+/// memory, or had begun on a small one there.
+#[test]
+fn a_large_image_goes_into_pages_whatever_the_replica_had() {
+    const MOST: u64 = 64 << 20;
+    for (first, second) in [(MOST + 1, MOST + 1), (MOST, MOST + 1), (MOST, MOST)] {
+        let (leader, follower) = (Replica::new(Keys::InPages), Replica::new(Keys::InMemory));
+        let mut sent = filled(&leader, 40);
+        let mut taken = filled(&follower, 3);
+        let _stored = taken.image(taken.applied()).unwrap();
+        let at = sent.applied();
+        let image = sent.image(at).unwrap();
+        let mut stage = taken.stage(first, at).unwrap();
+        for (after, chunk) in chunks(&image) {
+            stage.put(&after, &chunk).unwrap();
+        }
+        let stays = stage.begin(second).unwrap();
+        assert_eq!(stays == Mark::START, first < second, "it starts again");
+        for (after, chunk) in chunks(&image) {
+            stage.put(&after, &chunk).unwrap();
+        }
+        taken.restore(stage, at).unwrap();
+        assert_eq!(keys(&taken), keys(&sent), "the same keys");
+        let pages = follower.layout.home(SHARD).pages();
+        assert_eq!(pages.is_dir(), second > MOST, "where it went");
+        drop(taken);
+        let mut again = follower.open();
+        assert_eq!(again.applied(), at, "it opens where the image was");
+        assert_eq!(keys(&again), keys(&sent));
+        assert!(again.apply(Index::new(at.get() + 1), &put(&[99])).is_ok());
+    }
+}
+
+/// A newer image takes the place of an older one that is in but for its last
+/// chunk, its spans in any order.
+#[test]
+fn an_image_comes_in_over_part_of_an_older_one() {
+    let ways = [Keys::InMemory, Keys::InPages];
+    for (from, to) in ways.into_iter().flat_map(|from| ways.map(|to| (from, to))) {
+        let (leader, follower) = (Replica::new(from), Replica::new(to));
+        let mut sent = filled(&leader, 40);
+        let mut taken = follower.open();
+        large(&mut sent, 100..112);
+        let older = sent.image(sent.applied()).unwrap();
+        let mut stage = taken.stage(0, sent.applied()).unwrap();
+        assert_eq!(stage.begin(0).unwrap(), Mark::START, "nothing is in");
+        let (_, most) = chunks(&older)
+            .split_last()
+            .map(|(l, m)| (l.clone(), m.to_vec()))
+            .unwrap();
+        for (after, chunk) in most {
+            stage.put(&after, &chunk).unwrap();
+        }
+        large(&mut sent, 105..115);
+        let at = sent.applied();
+        let newer = sent.image(at).unwrap();
+        let stays = stage.begin(0).unwrap();
+        assert!(stays > most_key(), "the keys stay");
+        let parts = newer.parts(3).unwrap();
+        assert_eq!(parts.is_empty(), matches!(from, Keys::InMemory));
+        let mut chunks = chunks(&newer).into_iter();
+        let (_, head) = chunks.next().unwrap();
+        stage.put(&Mark::START, &head).unwrap();
+        let starts = std::iter::once(head.end().clone()).chain(parts.clone());
+        let ends = parts.iter().cloned().map(Some).chain([None]);
+        let spans: Vec<_> = starts.zip(ends).collect();
+        for (start, until) in spans.into_iter().rev() {
+            let mut last = start.clone();
+            let span = oleaph_cft::Span::new(start, until.clone());
+            for (after, chunk) in within(&newer, &span) {
+                stage.put(&after, &chunk).unwrap();
+                last = chunk.end().clone();
+            }
+            stage.clear(&oleaph_cft::Span::new(last, until)).unwrap();
+        }
+        taken.restore(stage, at).unwrap();
+        assert_eq!(taken.applied(), at);
+        assert_eq!(keys(&taken), keys(&sent), "the same keys");
+    }
+}
+
+/// A stage has nothing any more where an image has nothing.
+#[test]
+fn what_an_image_lacks_goes_from_the_stage() {
+    for to in [Keys::InMemory, Keys::InPages] {
+        let (leader, follower) = (Replica::new(Keys::InMemory), Replica::new(to));
+        let mut sent = filled(&leader, 3);
+        let at = sent.applied();
+        let image = sent.image(at).unwrap();
+        let mut taken = follower.open();
+        let mut stage = taken.stage(0, at).unwrap();
+        for (after, chunk) in chunks(&image) {
+            stage.put(&after, &chunk).unwrap();
+        }
+        let (_, head) = &chunks(&image)[0];
+        let rest = oleaph_cft::Span::new(head.end().clone(), None);
+        stage.clear(&rest).unwrap();
+        taken.restore(stage, at).unwrap();
+        assert_eq!(keys(&taken).kv().len(), Ok(0));
+    }
+}
+
+/// An image is of the state as it was held, whatever applies before it is
+/// taken.
+#[test]
+fn an_image_is_of_when_it_was_held() {
+    for place in [Keys::InMemory, Keys::InPages] {
+        let (leader, follower) = (Replica::new(place), Replica::new(place));
+        let mut machine = filled(&leader, 3);
+        let (at, then) = (machine.applied(), keys(&machine));
+        let held = machine.hold(at).unwrap();
+        assert!(machine.apply(at.next().unwrap(), &put(b"later")).is_ok());
+        let Imaged::At(of, image) = held.take().unwrap() else {
+            panic!("nothing newer was kept")
+        };
+        assert_eq!(of, at);
+        let mut taken = follower.open();
+        let mut stage = taken.stage(0, at).unwrap();
+        for (after, chunk) in chunks(&image) {
+            stage.put(&after, &chunk).unwrap();
+        }
+        taken.restore(stage, at).unwrap();
+        assert_eq!(keys(&taken), then);
+    }
+}
+
+/// Pages that lie elsewhere still as an image of them is held are in the home
+/// once it is taken, whether they moved there before or not.
+#[test]
+fn an_image_of_pages_that_lie_elsewhere_brings_them_home() {
+    for seeded in [Seeded::Before, Seeded::Never] {
+        let replica = Replica::new(Keys::InPages);
+        let mut left = filled(&replica, 4);
+        let _files = left.image(Index::new(6)).unwrap();
+        let _left = split_unseeded_off(&replica, left);
+        let shard = ShardId::new(9);
+        let home = replica.layout.home(shard);
+        let mut right = replica.open_shard(shard);
+        assert!(right.apply(Index::new(8), &put(&[5])).is_ok());
+        let held = right.hold(Index::new(8)).unwrap();
+        if matches!(seeded, Seeded::Before) {
+            replica.nursery.sown(shard).unwrap();
+            right.seed().unwrap();
+        }
+        assert!(matches!(held.take().unwrap(), Imaged::At(..)));
+        assert!(home.holds_state() && !home.is_unseeded());
+        let now = keys(&right);
+        drop(right);
+        let again = replica.open_shard(shard);
+        assert_eq!(again.applied(), Index::new(8));
+        assert_eq!(keys(&again), now);
+    }
+}
+
+/// Whether the seed of a half was planted before an image of it was taken.
+#[derive(Clone, Copy)]
+enum Seeded {
+    Before,
+    Never,
+}
+
+/// Writes `keys`, each with a value of its own of 1 MiB.
+fn large(machine: &mut ShardMachine, keys: std::ops::Range<u8>) {
+    for key in keys {
+        let at = machine.applied().next().unwrap();
+        let batch = WriteBatch::new().put(vec![key], vec![key; 1 << 20]);
+        assert!(machine.apply(at, &order(Command::Kv(batch))).is_ok());
+    }
+}
+
+/// A replica that stops while an image comes in goes on with what its pages
+/// were checkpointed with, for as long as it needs that.
+#[test]
+fn a_replica_that_opens_again_goes_on_with_the_image_it_was_sent() {
+    let leader = Replica::new(Keys::InPages);
+    let mut sent = filled(&leader, 4);
+    large(&mut sent, 100..170);
+    let (older, at) = (sent.image(sent.applied()).unwrap(), sent.applied());
+    large(&mut sent, 105..108);
+    let newer = sent.image(sent.applied()).unwrap();
+    let cut = chunks(&newer);
+    for to in [Keys::InMemory, Keys::InPages] {
+        let follower = Replica::new(to);
+        let incoming = follower.layout.home(SHARD).incoming();
+        let begin = || {
+            let mut stage = follower.open().stage(older.size(), at).unwrap();
+            for (after, chunk) in chunks(&older).iter().take(70) {
+                stage.put(after, chunk).unwrap();
+            }
+        };
+        // What is there of `cut`, once its first chunk is in.
+        let there = |stage: &mut super::ShardStage| {
+            let (_, head) = &cut[0];
+            stage.put(&Mark::START, head).unwrap();
+            let found = cut[1..].iter().filter(|(after, chunk)| {
+                let next = oleaph_cft::Span::new(after.clone(), None);
+                stage.first(&next).unwrap().as_ref() == Some(chunk)
+            });
+            found.count()
+        };
+
+        begin();
+        assert!(follower.open().applied() < at, "only some of it is in");
+        let mut taken = follower.open();
+        let _before = taken.image(Index::new(at.get() - 1)).unwrap();
+        let mut stage = taken.stage(newer.size(), sent.applied()).unwrap();
+        let found = there(&mut stage);
+        assert!((55..cut.len() - 4).contains(&found), "{found} of them");
+        for (after, chunk) in &cut[1..] {
+            stage.put(after, chunk).unwrap();
+        }
+        taken.restore(stage, sent.applied()).unwrap();
+        assert_eq!(keys(&taken), keys(&sent), "the same keys");
+        assert!(!incoming.exists(), "it took its place");
+        drop(taken);
+
+        begin();
+        let sooner = Index::new(at.get() - 1);
+        let mut other = follower.open().stage(older.size(), sooner).unwrap();
+        assert_eq!(there(&mut other), 0, "what is there goes further");
+        assert!(incoming.exists());
+        other.discard().unwrap();
+        assert!(!incoming.exists(), "let go");
+    }
+}
+
+/// What is left of an image goes once the replica holds the log as far, or
+/// when it does not read.
+#[test]
+fn what_is_left_of_an_image_goes_when_it_is_of_no_use() {
+    let leader = Replica::new(Keys::InPages);
+    let mut sent = filled(&leader, 4);
+    large(&mut sent, 100..170);
+    let (image, at) = (sent.image(sent.applied()).unwrap(), sent.applied());
+    let follower = Replica::new(Keys::InPages);
+    let incoming = follower.layout.home(SHARD).incoming();
+    let begin = |most: usize| {
+        let mut stage = follower.open().stage(image.size(), at).unwrap();
+        for (after, chunk) in chunks(&image).iter().take(most) {
+            stage.put(after, chunk).unwrap();
+        }
+    };
+    begin(70);
+    let mut taken = follower.open();
+    let _sooner = taken.image(Index::new(at.get() - 1)).unwrap();
+    assert!(incoming.exists(), "the image may come again");
+    let _as_far = taken.image(at).unwrap();
+    assert!(!incoming.exists());
+    drop(taken);
+
+    begin(3);
+    assert!(incoming.exists());
+    let _opened = follower.open();
+    assert!(!incoming.exists(), "it was never checkpointed");
+
+    begin(70);
+    let mut stage = follower.open().stage(image.size(), at).unwrap();
+    let (_, head) = &chunks(&image)[0];
+    stage.put(&Mark::START, head).unwrap();
+    let stray = Chunk::new(most_key(), vec![1, 2, 3]);
+    assert!(stage.put(head.end(), &stray).is_err());
+    assert!(!incoming.exists(), "it starts anew when it opens again");
+}
+
+/// A mark past every key's.
+fn most_key() -> Mark {
+    Mark::new(oleaph_shard::Mark::Key(vec![0xff; 40]).to_bytes())
+}
+
+/// What an image is said to take is about what its chunks do.
+#[test]
+fn an_image_tells_its_size() {
+    for place in [Keys::InMemory, Keys::InPages] {
+        let replica = Replica::new(place);
+        let mut machine = filled(&replica, 200);
+        let image = machine.image(machine.applied()).unwrap();
+        let chunks = chunks(&image);
+        let bytes: usize = chunks.iter().map(|(_, chunk)| chunk.bytes().len()).sum();
+        let bytes = u64::try_from(bytes).unwrap();
+        let size = image.size();
+        assert!(
+            (bytes >> 1..=bytes << 1).contains(&size),
+            "{size} of {bytes}"
+        );
+        assert_eq!(image.parts(8).unwrap(), [], "too few to part");
+    }
+}
+
+/// A chunk is in a span that ends where it does.
+#[test]
+fn a_chunk_of_an_image_ends_in_its_span() {
+    for place in [Keys::InMemory, Keys::InPages] {
+        let replica = Replica::new(place);
+        let mut machine = filled(&replica, 3);
+        let image = machine.image(machine.applied()).unwrap();
+        let chunks = chunks(&image);
+        assert!(chunks.len() > 1, "its head and its keys");
+        for (after, chunk) in chunks {
+            let span = oleaph_cft::Span::new(after, Some(chunk.end().clone()));
+            let found = image.first(&span).unwrap();
+            assert_eq!(found.as_ref(), Some(&chunk));
+        }
+    }
 }
 
 #[test]
@@ -462,13 +779,13 @@ fn a_stage_restores_only_the_index_its_image_holds() {
     let at = sent.applied();
     let image = sent.image(at).unwrap();
     let mut taken = follower.open();
-    let mut stage = taken.stage().unwrap();
-    for index in 0..image.count() {
-        stage.put(&image.chunk(index).unwrap().unwrap()).unwrap();
+    let mut stage = taken.stage(0, at).unwrap();
+    for (after, chunk) in chunks(&image) {
+        stage.put(&after, &chunk).unwrap();
     }
     let later = Index::new(at.get() + 1);
     assert!(taken.restore(stage, later).is_err(), "another index");
-    let empty = taken.stage().unwrap();
+    let empty = taken.stage(0, at).unwrap();
     assert!(taken.restore(empty, at).is_err(), "no chunk came");
 }
 
@@ -476,8 +793,9 @@ fn a_stage_restores_only_the_index_its_image_holds() {
 fn a_stage_refuses_a_first_chunk_that_is_no_meta() {
     let follower = Replica::new(Keys::InMemory);
     let mut taken = follower.open();
-    let mut stage = taken.stage().unwrap();
-    assert!(stage.put(&[1, 2, 3]).is_err());
+    let mut stage = taken.stage(0, Index::new(1)).unwrap();
+    let chunk = Chunk::new(most_key(), vec![1, 2, 3]);
+    assert!(stage.put(&Mark::START, &chunk).is_err());
 }
 
 #[test]

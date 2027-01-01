@@ -20,6 +20,7 @@ use oleaph_consensus::NodeId;
 
 use super::Stopped;
 use crate::core::Time;
+use crate::image::Footprint;
 use crate::members::Members;
 use crate::position::Index;
 
@@ -38,30 +39,6 @@ const KNOWN: usize = 64;
 const ASKS: u8 = 32;
 const TELLS: u8 = 33;
 const ASTRAY: u8 = 34;
-
-/// What all the commands a machine applied did to its state, in short.
-///
-/// Two machines that applied the same log have the same one if each command did
-/// the same to both, and do not have the same again once one did not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct Footprint(u128);
-
-impl Footprint {
-    /// That of a machine that applied nothing.
-    pub const NONE: Self = Self(0);
-
-    /// The one of this number.
-    #[must_use]
-    pub const fn new(footprint: u128) -> Self {
-        Self(footprint)
-    }
-
-    /// Its number.
-    #[must_use]
-    pub const fn get(self) -> u128 {
-        self.0
-    }
-}
 
 /// What replicas tell each other of their footprints.
 ///
@@ -112,8 +89,8 @@ impl Likeness {
         let at = Index::new(reader.read()?);
         let likeness = match tag {
             ASKS => Self::Asks(at),
-            TELLS => Self::Tells(at, Footprint(reader.read()?)),
-            ASTRAY => Self::Astray(at, Footprint(reader.read()?)),
+            TELLS => Self::Tells(at, Footprint::new(reader.read()?)),
+            ASTRAY => Self::Astray(at, Footprint::new(reader.read()?)),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
