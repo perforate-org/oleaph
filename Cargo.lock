@@ -4067,7 +4067,6 @@ dependencies = [
  "oleaph-data",
  "oleaph-deploy",
  "oleaph-doors",
- "oleaph-driver",
  "oleaph-edge",
  "oleaph-fetch",
  "oleaph-filecoin",

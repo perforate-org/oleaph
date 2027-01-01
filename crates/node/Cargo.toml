@@ -35,7 +35,6 @@ oleaph-makings.workspace = true
 oleaph-meta = { workspace = true, features = ["bft"] }
 oleaph-consensus.workspace = true
 oleaph-crypto = { workspace = true, features = ["ic"] }
-oleaph-driver.workspace = true
 oleaph-data.workspace = true
 oleaph-jobs.workspace = true
 oleaph-join.workspace = true
