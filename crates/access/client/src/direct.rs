@@ -112,7 +112,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     }
 
     /// The same, where `fetches` sends the HTTP requests that a call of an app on
-    /// one crash fault tolerant shard awaits the answers to: it fails at them
+    /// crash fault tolerant shards awaits the answers to: it fails at them
     /// anywhere else.
     #[must_use]
     pub const fn fetching(self, fetches: Option<&'shards dyn Fetches>) -> Self {

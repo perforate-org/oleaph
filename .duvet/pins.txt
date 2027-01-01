@@ -23,6 +23,7 @@ c77cb61e125da7b3 crates/access/client/src/client/tests.rs a_client_in_a_node_is_
 3081ac10e545fc6b crates/access/client/src/client/tests/mails.rs mails_are_shown_by_one_member_whatever_another_says
 0594bfc0384a7620 crates/access/client/src/client/tests/signed.rs a_member_cannot_lie_about_a_write
 cfdd3f5ef9e100c6 crates/access/client/src/client/tests/signed.rs a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then
+8c14d0faac51cca5 crates/access/client/src/direct/tests/ahead/paying.rs of_two_that_want_seats_on_two_shards_one_pays
 c381fc9d44b1bbd3 crates/access/client/src/direct/tests/fast.rs a_write_a_superquorum_recorded_in_the_leaders_term_is_done_in_one_round
 7c29151f89fcf8b4 crates/access/client/src/direct/tests/fetching.rs a_call_carries_answers_only_where_they_are_sent_for
 b0e93c2ff58a9109 crates/access/client/src/direct/tests/fetching.rs a_call_sends_no_more_requests_than_it_may
@@ -513,7 +514,7 @@ e46d7190e6256dfa crates/node/tests/console/apps/logs.rs a_controller_reads_what_
 763360dbf8436949 crates/node/tests/console/apps/logs.rs an_operator_reads_what_happened_to_the_node
 d804ff6654b73c7d crates/node/tests/console/apps/migrations.rs an_app_changes_its_data_while_it_runs_and_goes_back
 5ff946e3c77f2774 crates/node/tests/console/apps/paying.rs an_app_on_a_bft_space_is_told_to_ask_for_a_reply_instead
-ce8f78c4953762e8 crates/node/tests/console/apps/paying.rs of_all_who_want_a_seat_only_one_pays
+c01efdd0fd66fe64 crates/node/tests/console/apps/paying.rs of_all_who_want_a_seat_only_one_pays
 c6dab65db347a889 crates/node/tests/console/apps/rollout.rs a_version_goes_on_and_back_by_itself_in_a_space_that_shares_a_shard
 acf827d863bb8fd5 crates/node/tests/console/archive.rs a_bft_space_starts_again_as_a_new_one_as_of_a_moment
 c2e8eb2a7fbf163b crates/node/tests/console/archive.rs a_node_archives_a_bft_shard_no_longer_than_its_charter_lets_it

@@ -92,15 +92,33 @@ fn of_all_who_want_a_seat_only_one_pays() {
     let dir = tempfile::tempdir().unwrap();
     let (port, asked) = till();
     let (console, addr) = selling(dir.path(), port);
+    one_pays(&addr, (port, &asked));
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// The count that each reads is on the first shard, and the seats on the second.
+#[test]
+fn of_all_who_want_a_seat_on_another_shard_only_one_pays() {
+    let dir = tempfile::tempdir().unwrap();
+    let (port, asked) = till();
+    let (mut console, addr) = selling(dir.path(), port);
+    drop(ask_for(&mut console, "split app/web/m", 1, "ok"));
+    one_pays(&addr, (port, &asked));
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// Asserts that of many who want to buy a few seats at `addr`, one pays for
+/// each, as the server at `port` is `asked`.
+fn one_pays(addr: &str, (port, asked): (u16, &Receiver<Order>)) {
     let url = format!("http://127.0.0.1:{port}/pay");
-    let buys = |seat: u32| http(&addr, "POST", &format!("/default/web/buy/{seat}"), &url);
+    let buys = |seat: u32| http(addr, "POST", &format!("/default/web/buy/{seat}"), &url);
     let came: Vec<(u32, String)> = thread::scope(|all| {
         let (buys, mut buyers) = (&buys, Vec::new());
         for buyer in 0..12 {
             let seat = buyer % 3;
             buyers.push(all.spawn(move || (seat, buys(seat))));
         }
-        let first = orders(&asked, 3);
+        let first = orders(asked, 3);
         let more = asked.recv_timeout(Duration::from_millis(300));
         assert!(more.is_err(), "nobody pays for what another is buying");
         let head = first[0].asked.to_ascii_lowercase();
@@ -125,12 +143,11 @@ fn of_all_who_want_a_seat_only_one_pays() {
     // Both are asked before either answers.
     let urls = format!("{url}\n{url}2");
     let both = thread::scope(|all| {
-        let both = all.spawn(|| http(&addr, "POST", "/default/web/both", &urls));
-        orders(&asked, 2).into_iter().for_each(Order::pay);
+        let both = all.spawn(|| http(addr, "POST", "/default/web/both", &urls));
+        orders(asked, 2).into_iter().for_each(Order::pay);
         both.join().unwrap()
     });
     assert!(both.ends_with("\r\n\r\npaid paid"), "{both}");
-    assert!(console.quit().is_empty(), "nothing more");
 }
 
 #[test]
@@ -159,8 +176,7 @@ fn who_leaves_after_they_paid_has_their_seat() {
 
 /// What the members of a committee would each be answered may differ.
 //= docs/apps.md#await-the-answer
-//# It works only while the app answers an HTTP request, on one shard of a
-//# `cft` space.
+//# It works only while the app answers an HTTP request, in a `cft` space.
 #[test]
 fn an_app_on_a_bft_space_is_told_to_ask_for_a_reply_instead() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

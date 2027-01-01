@@ -1216,8 +1216,8 @@ If the node stops while it waits, the request may have been sent and the call wr
 twice. A payment that must never be lost track of belongs in
 [another call](#take-the-answer-in-another-call).
 
-- It works only while the app answers an HTTP request, on one shard of a `cft` space. Elsewhere, as
-  in a task or a `bft` space, the call fails and says so.
+- It works only while the app answers an HTTP request, in a `cft` space. Elsewhere, as in a task or
+  a `bft` space, the call fails and says so.
 - A call sends at most 16 requests, and waits at most 30 seconds in all. Those sent at once, by
   goroutines or `Promise.all`, are waited for at once.
 - A request and its response may have 2 MiB each.
