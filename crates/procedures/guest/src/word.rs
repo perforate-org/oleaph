@@ -2,7 +2,11 @@
 
 use std::time::Duration;
 
-use crate::__bindings::oleaph::db::words::{self as host, Fault};
+#[cfg(not(any(test, feature = "testing")))]
+use crate::__bindings::oleaph::db::words as host;
+use crate::__bindings::oleaph::db::words::Fault;
+#[cfg(any(test, feature = "testing"))]
+use crate::area::memory::words as host;
 use crate::call::Update;
 
 /// An app's word that a session key speaks for a person, to the apps of one

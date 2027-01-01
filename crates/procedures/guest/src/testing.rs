@@ -20,7 +20,8 @@
 //! ```
 //!
 //! It holds keys and values, so maps, sets, cells, journals, queues, limits,
-//! volumes and what is made of them work. The graph, search, files and what an app sends are not there.
+//! volumes and what is made of them work, and it takes an app's words on who
+//! signed in. The graph, search, files and what an app sends are not there.
 
 use std::time::Duration;
 

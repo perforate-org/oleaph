@@ -1,5 +1,7 @@
 //! The database in memory that takes the host's place in tests: what the
-//! interfaces `keys`, `shared`, `formats` and `clock` answer.
+//! interfaces `keys`, `shared`, `formats`, `clock` and `words` answer.
+
+pub(crate) mod words;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
