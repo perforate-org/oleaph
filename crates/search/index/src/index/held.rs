@@ -159,7 +159,9 @@ impl Held {
     }
 
     /// [`Self::documents_among`], as if there were no documents but those
-    /// `counted`: no other is told of, nor counted for how rare a word is.
+    /// `counted`, or but the live ones: no other is told of, nor counted for
+    /// how rare a word is. Two indexes of the same texts so tell the same,
+    /// whatever was deleted from each and however they merged since.
     pub(super) fn documents_counting<'a>(
         &'a self,
         among: Option<&'a Among>,
@@ -167,7 +169,7 @@ impl Held {
     ) -> View<'a, Section> {
         let documents = self.documents_among(among);
         match counted {
-            None => documents,
+            None => documents.without(&self.gone.documents),
             Some(Among::Matching {
                 documents: only, ..
             }) => documents.without(only),
