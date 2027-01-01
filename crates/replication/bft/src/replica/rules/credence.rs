@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use oleaph_crypto::{Principal, Trust};
+use oleaph_crypto::{Broken, Principal, Trust};
 use oleaph_shard::Shard;
 use oleaph_storage::{
     Call, Caller, DaemonName, Deadline, Face, FieldedState, Forged, Kept, Language, face,
@@ -29,6 +29,8 @@ pub(crate) struct Credence<'ledger> {
     name: Option<&'ledger str>,
     /// The shard, and what it owes the handlers of its apps.
     owing: Option<(&'ledger Shard, &'ledger Apps)>,
+    /// The shard, and what it keeps for its apps: the words that it heard.
+    hearing: (&'ledger Shard, &'ledger Apps),
     /// What the ingress asks whose call it is to vouch for: it knows whether
     /// its user asks for that, once checked.
     asked: &'ledger Asked,
@@ -37,16 +39,19 @@ pub(crate) struct Credence<'ledger> {
 impl<'ledger> Credence<'ledger> {
     /// In what `trust` checks, of the space called `name`, to vouch for
     /// the call that `asked` makes, or for one that no ingress carries if it
-    /// asks nothing.
+    /// asks nothing. The shard is the one `hearing` names, with what it keeps for
+    /// its apps.
     pub(crate) const fn new(
         trust: &'ledger Trust,
         name: Option<&'ledger str>,
+        hearing: (&'ledger Shard, &'ledger Apps),
         asked: &'ledger Asked,
     ) -> Self {
         Self {
             trust,
             name,
             owing: None,
+            hearing,
             asked,
         }
     }
@@ -119,7 +124,9 @@ impl<'ledger> Credence<'ledger> {
             .place()
             .map_or_else(|| self.name.map(Cow::Borrowed), of_area);
         let name = name.ok_or_else(|| Disallowed::new("the space has no name to sign for"))?;
-        let (to, when) = ((&*name, met(kv, call, now)), (now, self.trust));
+        let (here, apps) = self.hearing;
+        let trust = apps.trusting(self.trust, call, (here, kv));
+        let (to, when) = ((&*name, met(kv, call, now)), (now, &*trust));
         let by_user = match call.by_daemon() {
             Some(daemon) => {
                 let principal = let_in(kv, call, daemon);
@@ -132,6 +139,7 @@ impl<'ledger> Credence<'ledger> {
         };
         by_user.map_err(|unproven| match unproven {
             Unproven::Forged(Forged::Expiry) => Disallowed::expired(unproven),
+            Unproven::Forged(Forged::Broken(Broken::Unheard)) => Disallowed::unheard(unproven),
             Unproven::Forged(_) | Unproven::Unsigned | Unproven::Another | _ => {
                 Disallowed::new(unproven)
             }

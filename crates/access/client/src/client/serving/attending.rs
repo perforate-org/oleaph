@@ -8,9 +8,9 @@ use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{Abort, Outcome, Version};
 use parking_lot::Mutex;
 
-use super::agree::{self, Asks, Chance};
-use super::anchor::Anchor;
-use super::tenant::{Home, Lodges, Lodging, Sight};
+use crate::client::agree::{self, Asks, Chance};
+use crate::client::anchor::Anchor;
+use crate::client::tenant::{Home, Lodges, Lodging, Sight};
 use crate::remote::{Call, Findings, Live, Reply, Request, Sight as Seen, Told, What};
 use crate::shards::Shards;
 use crate::shards::limits::{CALL_TIMEOUT, whole};
@@ -18,7 +18,7 @@ use crate::shards::time::Time;
 use crate::shards::voices::{Attended, Trusting, Voice};
 
 /// What knows which committees keep which shards.
-pub(super) trait Seats: Asks + Lodges + Sync {
+pub(in crate::client) trait Seats: Asks + Lodges + Sync {
     /// What it tells the time by.
     type Clock: Time;
 
@@ -56,7 +56,7 @@ pub(super) trait Seats: Asks + Lodges + Sync {
 /// What `read` makes of the members that keep `shard`, as `client` knows it, for
 /// `call`: those of `committee`, or, if it comes to nothing in time, once more
 /// of the committee that took over.
-pub(super) async fn each_chance<Came: Send, F>(
+pub(in crate::client) async fn each_chance<Came: Send, F>(
     client: &impl Seats,
     committee: BTreeSet<NodeId>,
     (shard, call): (ShardId, &Call),
@@ -79,7 +79,10 @@ where
 }
 
 /// The committee that keeps `shard` now, as far as it tells in time.
-pub(super) async fn seated(client: &impl Seats, shard: ShardId) -> Option<BTreeSet<NodeId>> {
+pub(in crate::client) async fn seated(
+    client: &impl Seats,
+    shard: ShardId,
+) -> Option<BTreeSet<NodeId>> {
     let sitting = client.stand(shard);
     let sitting = client.clock().within(CALL_TIMEOUT, sitting).await;
     Some(sitting.flatten()?.committee())
@@ -87,7 +90,7 @@ pub(super) async fn seated(client: &impl Seats, shard: ShardId) -> Option<BTreeS
 
 /// What `live` comes to on the Byzantine fault tolerant `shard` by the word of
 /// those that `trusting` names: `None` when nobody gives it.
-pub(super) async fn attend(
+pub(in crate::client) async fn attend(
     client: &impl Seats,
     asked: (ShardId, Live),
     trusting: Trusting<'_>,

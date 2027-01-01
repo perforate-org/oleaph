@@ -67,6 +67,21 @@ fn a_key_that_a_quantum_computer_breaks_lets_nobody_in() {
     assert!(matches!(holder(&pass, "db"), Err(Invalid::Broken(_))));
 }
 
+/// Else its holder would write as whoever they gave the pass to.
+#[test]
+fn a_pass_is_nobody_elses_who_lets_its_key_speak() {
+    let (own, other) = (key(Algorithm::MlDsa65, 1), key(Algorithm::MlDsa65, 2));
+    let (expiry, until) = (
+        NOW.after(Duration::from_secs(1)),
+        NOW.after(Duration::from_secs(9)),
+    );
+    let delegation = Delegation::new(own.verifying_key(), until.nanos());
+    let signed = SignedDelegation::sign(&other, delegation);
+    let mut pass = made(Algorithm::MlDsa65, expiry);
+    pass.chain = Chain::new(other.verifying_key(), vec![signed]);
+    assert_eq!(holder(&pass, "db"), Err(Invalid::Signature));
+}
+
 #[test]
 fn a_session_signs_for_whom_it_speaks() {
     let (root, session) = (key(Algorithm::MlDsa65, 1), key(Algorithm::MlDsa65, 2));

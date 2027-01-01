@@ -16,6 +16,7 @@ import (
 	objects "github.com/perforate-org/oleaph-go/internal/db/imports/oleaph_db_objects"
 	outcalls "github.com/perforate-org/oleaph-go/internal/db/imports/oleaph_db_outcalls"
 	search "github.com/perforate-org/oleaph-go/internal/db/imports/oleaph_db_search"
+	vouched "github.com/perforate-org/oleaph-go/internal/db/imports/oleaph_db_words"
 )
 
 // imports is every function of the database. Each app imports them all, used or not: a function that is
@@ -29,7 +30,7 @@ var (
 		outcalls.Send, outcalls.SendMessage, outcalls.CallDaemon, outcalls.Schedule,
 		gql.Query, search.Find, formats.Writing,
 		objects.Create, objects.Head, objects.Read, objects.Put, objects.Delete, objects.List,
-		objects.Vouch, objects.Revoke, objects.Open, objects.Close,
+		objects.Vouch, objects.Revoke, objects.Open, objects.Close, vouched.Give, vouched.Withdraw,
 	}
 	imported *[len(imports)]any
 )
@@ -238,6 +239,24 @@ func objectOf(told objects.Object) Object {
 		object.Metadata[field.F0] = field.F1
 	}
 	return object
+}
+
+func (shard) GiveWord(word Word) ([]byte, Ungiven) {
+	given := vouched.Give(vouched.Word{
+		Audience: word.Audience, Person: word.Person, Key: word.Key, Until: word.Until,
+	})
+	if given.IsErr() {
+		return nil, Ungiven(given.Err()) + 1
+	}
+	return given.Ok(), Given
+}
+
+func (shard) WithdrawWord(name []byte) (bool, Ungiven) {
+	stood := vouched.Withdraw(name)
+	if stood.IsErr() {
+		return false, Ungiven(stood.Err()) + 1
+	}
+	return stood.Ok(), Given
 }
 
 func (shard) CreateBucket(bucket string) Fault {

@@ -10,6 +10,7 @@
 //! fuel/<id u32 BE>        the fuel a call may burn, u64 LE
 //! readfuel/<id u32 BE>    the fuel a call that only reads may burn, as text
 //! outcalls/<id u32 BE>    where its apps may call out to, as text
+//! signins/<id u32 BE>     the apps whose sign-ins it takes, as text
 //! searchable/<id u32 BE>  1 when its replicas index values' text, 2
 //!                         when they also judge searches unless asked
 //! recording/<id u32 BE>     `kept` when its replicas keep what writes changed
@@ -35,7 +36,8 @@
 //! A space without a `writers` record lets anyone write it, one
 //! without a `fuel` record gives each call [`Fuel::DEFAULT`], one
 //! without a `readfuel` record each that only reads [`ReadFuel::DEFAULT`], one
-//! without an `outcalls` record lets its apps call nowhere, and one
+//! without an `outcalls` record lets its apps call nowhere, one
+//! without a `signins` record takes nobody's sign-ins, and one
 //! without a `searchable` record is not indexed for search, one without a
 //! `recording` record keeps no changes, and an app
 //! without a `grants` record reaches nothing outside its area, one
@@ -58,7 +60,7 @@ use oleaph_shard::SpaceId;
 use oleaph_storage::{
     Allowance, AppName, Bodies, Config, Curb, Debut, Destinations, Digest, Edition, Editions, Fuel,
     Grants, Heap, Install, KvStateOn, Lacked, Limits, Manifest, Medium, Pauses, ReadFuel,
-    Recording, Revision, Searchable, Sizes, Spent, Start, Unadmitted, Writers,
+    Recording, Revision, Searchable, SignIns, Sizes, Spent, Start, Unadmitted, Writers,
 };
 
 use self::data::stand_ins::{Leaving, STANDS, STANDS_END};
@@ -116,6 +118,10 @@ const BODIES_END: &[u8] = b"bodies0";
 const OUTCALLS: &[u8] = b"outcalls/";
 /// The first key after every space's destinations'.
 const OUTCALLS_END: &[u8] = b"outcalls0";
+/// The prefix of the key of whose sign-ins every space takes.
+const SIGN_INS: &[u8] = b"signins/";
+/// The first key after those of whose sign-ins every space takes.
+const SIGN_INS_END: &[u8] = b"signins0";
 /// The prefix of every space's searchable record's key.
 const SEARCHABLE: &[u8] = b"searchable/";
 /// The first key after every space's searchable record's.
@@ -155,6 +161,7 @@ pub(crate) struct Apps {
     heaps: BTreeMap<SpaceId, Heap>,
     bodies: BTreeMap<SpaceId, Bodies>,
     destinations: BTreeMap<SpaceId, Destinations>,
+    sign_ins: BTreeMap<SpaceId, SignIns>,
     searchable: BTreeMap<SpaceId, Searchable>,
     recording: BTreeMap<SpaceId, Recording>,
     grants: BTreeMap<SpaceId, BTreeMap<AppName, Grants>>,
@@ -226,6 +233,12 @@ impl Apps {
         let heap = self.heaps.get(&space).copied().unwrap_or_default();
         let bodies = self.bodies.get(&space).copied().unwrap_or_default();
         Allowance::new(fuel, read_fuel.unwrap_or_default(), heap, bodies)
+    }
+
+    /// The apps whose sign-ins `space` takes: none unless the operator said
+    /// which.
+    pub(crate) fn sign_ins(&self, space: SpaceId) -> SignIns {
+        self.sign_ins.get(&space).cloned().unwrap_or_default()
     }
 
     /// Where the apps of `space` may call out to: nowhere unless the
@@ -374,6 +387,11 @@ impl Apps {
                 .destinations
                 .insert(installs(id_of(&key, OUTCALLS)?)?, destinations(&value)?);
         }
+        for entry in kv.range(Bound::Included(SIGN_INS), Bound::Excluded(SIGN_INS_END)) {
+            let (key, value) = entry.map_err(Unread::Medium)?;
+            let space = installs(id_of(&key, SIGN_INS)?)?;
+            let _earlier = apps.sign_ins.insert(space, sign_ins(&value)?);
+        }
         for entry in kv.range(Bound::Included(SEARCHABLE), Bound::Excluded(SEARCHABLE_END)) {
             let (key, value) = entry.map_err(Unread::Medium)?;
             let [record] = value.as_ref() else {
@@ -417,8 +435,8 @@ impl Apps {
     /// Writes `count u32 | (space u32 | count u32 | (name |
     /// versions)*)* | count u32 | space u32* | count u32 | (space u32 |
     /// fuel u64)* | (count u32 | (space u32 | record)*){3} | count u32 |
-    /// (space u32 | destinations)* | count u32 | (space u32 | record
-    /// u8)* | count u32 | (space u32 | count u32 | (name | grants)*)* |
+    /// (space u32 | destinations)* | count u32 | (space u32 | sign-ins)* |
+    /// count u32 | (space u32 | record u8)* | count u32 | (space u32 | count u32 | (name | grants)*)* |
     /// count u32 | (space u32 | count u32 | (name | fuel u64 | stored
     /// u64)*)* | count u32 | (space u32 | count u32 | (name | limits |
     /// day u64 | fuel u64)*)* | count u32 | (space u32 | count u32 | (name |
@@ -428,14 +446,15 @@ impl Apps {
     /// pauses)*)*`: the apps of each space that has any, then
     /// the spaces only apps write, then the fuel, the fuel of reads, the
     /// memory, the bodies and the destinations of each space that records
-    /// them, then the spaces indexed for search, then the grants of each
+    /// them, whose sign-ins each that takes any does, then the spaces indexed
+    /// for search, then the grants of each
     /// app granted any, what each app that spent anything spent, the
     /// limits and the window of each app with limits, until when each
     /// stand-in for a pull request lasts, the revision of each space whose
     /// apps ever changed, what each app's setup is told and why each that
     /// failed did, the formats of the data of each app where they change, and
     /// what nobody may ask each app for a while, all in order, the
-    /// records of reads, memory and bodies, the destinations, the grants,
+    /// records of reads, memory and bodies, the destinations, the sign-ins, the grants,
     /// the limits and the pauses as text, length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_count(out, self.installed.len())?;
@@ -456,36 +475,17 @@ impl Apps {
             out.extend_from_slice(&id.get().to_le_bytes());
             out.extend_from_slice(&fuel.get().to_le_bytes());
         }
-        put_count(out, self.read_fuels.len())?;
-        for (id, fuel) in &self.read_fuels {
-            out.extend_from_slice(&id.get().to_le_bytes());
-            put_bytes(out, fuel.to_string().as_bytes())?;
-        }
-        put_count(out, self.heaps.len())?;
-        for (id, heap) in &self.heaps {
-            out.extend_from_slice(&id.get().to_le_bytes());
-            put_bytes(out, heap.to_string().as_bytes())?;
-        }
-        put_count(out, self.bodies.len())?;
-        for (id, bodies) in &self.bodies {
-            out.extend_from_slice(&id.get().to_le_bytes());
-            put_bytes(out, bodies.to_string().as_bytes())?;
-        }
-        put_count(out, self.destinations.len())?;
-        for (id, destinations) in &self.destinations {
-            out.extend_from_slice(&id.get().to_le_bytes());
-            put_bytes(out, destinations.to_string().as_bytes())?;
-        }
+        put_spelt(out, &self.read_fuels)?;
+        put_spelt(out, &self.heaps)?;
+        put_spelt(out, &self.bodies)?;
+        put_spelt(out, &self.destinations)?;
+        put_spelt(out, &self.sign_ins)?;
         put_count(out, self.searchable.len())?;
         for (id, searchable) in &self.searchable {
             out.extend_from_slice(&id.get().to_le_bytes());
             out.push(record_of(*searchable));
         }
-        put_count(out, self.recording.len())?;
-        for (id, recording) in &self.recording {
-            out.extend_from_slice(&id.get().to_le_bytes());
-            put_bytes(out, recording.to_string().as_bytes())?;
-        }
+        put_spelt(out, &self.recording)?;
         put_named(out, &self.grants, spelt)?;
         put_count(out, self.spent.len())?;
         for (id, apps) in &self.spent {
@@ -565,6 +565,7 @@ impl Apps {
                 }
                 Ok(named)
             })?,
+            sign_ins: by_space(reader, &installs, |reader| sign_ins(reader.bytes()?))?,
             searchable: by_space(reader, &installs, |reader| searchable_of(reader.read()?))?,
             recording: by_space(reader, &installs, |reader| spelled(reader.bytes()?))?,
             grants: by_space(reader, &installs, |reader| {
@@ -691,6 +692,16 @@ fn put_named<V>(
             put_bytes(out, app.as_str().as_bytes())?;
             put_bytes(out, &bytes(value))?;
         }
+    }
+    Ok(())
+}
+
+/// Appends `count u32 | (space u32 | bytes(text))*`, what each space said.
+fn put_spelt(out: &mut Vec<u8>, spelt: &BTreeMap<SpaceId, impl ToString>) -> io::Result<()> {
+    put_count(out, spelt.len())?;
+    for (id, said) in spelt {
+        out.extend_from_slice(&id.get().to_le_bytes());
+        put_bytes(out, said.to_string().as_bytes())?;
     }
     Ok(())
 }
@@ -1074,6 +1085,20 @@ fn installed(
     kept.map_or(Ok(None), |kept| bodies::manifest(txn, kept.live()))
 }
 
+/// Records at `key` in `txn` what was `said`, as text: nothing where that is
+/// what holds of a space that says nothing.
+fn say<T: PartialEq + ToString>(
+    txn: &mut impl Transaction,
+    key: Vec<u8>,
+    (said, unsaid): (&T, &T),
+) {
+    if said == unsaid {
+        txn.delete(key);
+    } else {
+        txn.put(key, said.to_string().into_bytes());
+    }
+}
+
 /// Records `install` for the space `space` in `txn`: all but an
 /// app's version, which [`record_version`] and [`switch_version`] do.
 ///
@@ -1117,11 +1142,14 @@ pub(crate) fn record(
             }
         }
         Install::Destinations(destinations) => {
-            if *destinations == Destinations::NONE {
-                txn.delete(outcalls_key(space));
-            } else {
-                txn.put(outcalls_key(space), destinations.to_string());
-            }
+            say(
+                txn,
+                outcalls_key(space),
+                (destinations, &Destinations::NONE),
+            );
+        }
+        Install::SignIns(apps) => {
+            say(txn, sign_ins_key(space), (apps, &SignIns::default()));
         }
         Install::Fuel(fuel) => {
             if *fuel == Fuel::DEFAULT {
@@ -1131,25 +1159,13 @@ pub(crate) fn record(
             }
         }
         Install::ReadFuel(fuel) => {
-            if *fuel == ReadFuel::DEFAULT {
-                txn.delete(read_fuel_key(space));
-            } else {
-                txn.put(read_fuel_key(space), fuel.to_string().into_bytes());
-            }
+            say(txn, read_fuel_key(space), (fuel, &ReadFuel::DEFAULT));
         }
         Install::Heap(heap) => {
-            if *heap == Heap::DEFAULT {
-                txn.delete(heap_key(space));
-            } else {
-                txn.put(heap_key(space), heap.to_string().into_bytes());
-            }
+            say(txn, heap_key(space), (heap, &Heap::DEFAULT));
         }
         Install::Bodies(bodies) => {
-            if *bodies == Bodies::DEFAULT {
-                txn.delete(bodies_key(space));
-            } else {
-                txn.put(bodies_key(space), bodies.to_string().into_bytes());
-            }
+            say(txn, bodies_key(space), (bodies, &Bodies::DEFAULT));
         }
         Install::Searchable(searchable) => {
             if *searchable == Searchable::Not {
@@ -1159,25 +1175,13 @@ pub(crate) fn record(
             }
         }
         Install::Recording(recording) => {
-            if *recording == Recording::Nothing {
-                txn.delete(recording_key(space));
-            } else {
-                txn.put(recording_key(space), recording.to_string().into_bytes());
-            }
+            say(txn, recording_key(space), (recording, &Recording::Nothing));
         }
         Install::Grants { app, grants } => {
-            if *grants == Grants::NONE {
-                txn.delete(grants_key(space, app));
-            } else {
-                txn.put(grants_key(space, app), grants.to_string().into_bytes());
-            }
+            say(txn, grants_key(space, app), (grants, &Grants::NONE));
         }
         Install::Sizes(sizes) => {
-            if *sizes == Sizes::DEFAULT {
-                txn.delete(sizes_key(space));
-            } else {
-                txn.put(sizes_key(space), sizes.to_string().into_bytes());
-            }
+            say(txn, sizes_key(space), (sizes, &Sizes::DEFAULT));
         }
         // What curbs an app is the meta shard's judgement, not the
         // operator's record, and a pause is recorded with who asked for it. How
@@ -1413,6 +1417,11 @@ const fn record_of(searchable: Searchable) -> u8 {
     }
 }
 
+/// The key of whose sign-ins the space `space` takes.
+fn sign_ins_key(space: SpaceId) -> Vec<u8> {
+    [SIGN_INS, &space.get().to_be_bytes()].concat()
+}
+
 /// The key of whether the space `space` is indexed for search.
 fn searchable_key(space: SpaceId) -> Vec<u8> {
     [SEARCHABLE, &space.get().to_be_bytes()].concat()
@@ -1428,6 +1437,14 @@ fn recording_key(space: SpaceId) -> Vec<u8> {
 fn destinations(bytes: &[u8]) -> Result<Destinations, DecodeError> {
     Some(spelled(bytes)?)
         .filter(|named| *named != Destinations::NONE)
+        .ok_or(DecodeError::Invalid)
+}
+
+/// The apps a record of whose sign-ins a space takes spells: some, since a
+/// space that takes none keeps no record.
+fn sign_ins(bytes: &[u8]) -> Result<SignIns, DecodeError> {
+    Some(spelled(bytes)?)
+        .filter(|apps| *apps != SignIns::default())
         .ok_or(DecodeError::Invalid)
 }
 

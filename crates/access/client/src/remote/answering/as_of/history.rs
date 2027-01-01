@@ -54,7 +54,7 @@ impl Since {
 
     /// The answer of `replica`: any one tells what it knows, and the one that
     /// leads the shard sees to it that an idle shard ends nothing early.
-    pub(super) async fn answer(self, replica: &impl Replicated) -> Reply {
+    pub(in crate::remote::answering) async fn answer(self, replica: &impl Replicated) -> Reply {
         let known = match self.find(replica, Deadline::ZERO) {
             Ok(known) => known,
             Err(error) => return failed(error),

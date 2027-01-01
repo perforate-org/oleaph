@@ -165,6 +165,11 @@ impl Peers {
         self.committees.get(&shard).map(|peer| &peer.vouchers)
     }
 
+    /// The space whose keys `shard` holds, if it is a peer and that is known.
+    pub(crate) fn space_of(&self, shard: ShardId) -> Option<SpaceId> {
+        self.committees.get(&shard)?.keeps
+    }
+
     /// Writes the count of peers, `u32`, then each shard's id, `u64`, and
     /// what is known of it, in id order.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
@@ -332,6 +337,12 @@ impl Terms {
     pub fn peers(&self) -> impl Iterator<Item = (ShardId, &Vouchers)> {
         let committees = self.peers.committees.iter();
         committees.map(|(shard, peer)| (*shard, &peer.vouchers))
+    }
+
+    /// The shards whose proofs of what their apps did it believes, whomever it
+    /// takes at their word for transactions.
+    pub(crate) const fn witnesses(&self) -> &Peers {
+        &self.peers
     }
 
     /// The committee and domain the terms believe for `shard`, if it is

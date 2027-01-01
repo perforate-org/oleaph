@@ -248,6 +248,7 @@ pub mod __bindings {
 pub use area::place::{Placed, Shared};
 pub use area::search::Hit;
 pub use call::caller::{Caller, Principal};
+pub use call::word::{NotGiven, Word, WordId};
 #[cfg(feature = "gql")]
 pub use call::{Cached, ForCaller};
 pub use call::{Call, Query, Update, handling};

@@ -19,6 +19,8 @@ use super::Client;
 #[cfg(feature = "bft")]
 use super::attending;
 #[cfg(feature = "bft")]
+use super::hearing;
+#[cfg(feature = "bft")]
 use super::tenant::Home;
 #[cfg(feature = "bft")]
 use crate::proved;
@@ -94,13 +96,14 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
             .told(|on, changed| on == shard && changed.meets_any(&call))
             .await;
         #[cfg(feature = "bft")]
-        if let Some((home, sight)) = self.housed(shard) {
-            // Its state would weigh on every call, of any shard.
-            let ask = |asked| self.call_held(home.shard(), asked);
-            let own = self.mapped(shard)?;
-            return Box::pin(self.lodging().call((own, home, sight), call, ask)).await;
+        if let Some(word) = hearing::shown(&call).cloned() {
+            let again = || self.call_routed(shard, call.clone());
+            let is_unheard: fn(&Reply) -> bool = hearing::is_unheard;
+            let came = (again().await, is_unheard);
+            let at = self.known_as(shard);
+            return Box::pin(hearing::heard(self, (at, &word), came, again)).await;
         }
-        self.call_held(shard, call).await
+        self.call_routed(shard, call).await
     }
 
     /// Of a Byzantine fault tolerant shard, as many members as must agree find
@@ -108,7 +111,17 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
     async fn attend(&self, shard: ShardId, live: Live, trusting: Trusting<'_>) -> Option<Attended> {
         #[cfg(feature = "bft")]
         if self.committee(shard).is_some() || self.housed(shard).is_some() {
-            return Box::pin(attending::attend(self, (shard, live), trusting)).await;
+            let call = Call::Live(Box::new(live.clone()));
+            let attend = || attending::attend(self, (shard, live.clone()), trusting);
+            let came = Box::pin(attend()).await;
+            let Some(word) = hearing::shown(&call) else {
+                return came;
+            };
+            let is_unheard: fn(&Attended) -> bool =
+                |told| matches!(told, Attended::Unwatched(reply) if hearing::is_unheard(reply));
+            let at = self.known_as(shard);
+            let heard = hearing::heard(self, (at, word), (came, is_unheard), attend);
+            return Box::pin(heard).await;
         }
         if !matches!(trusting, Trusting::Shard(_)) {
             return None;

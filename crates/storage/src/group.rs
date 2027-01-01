@@ -86,6 +86,10 @@ const GRANTS: &[u8] = b"grants";
 /// that it goes by.
 const DONE: &[u8] = b"done";
 
+/// What the key that says that someone signed out holds past its slot, before the
+/// digest of the word that they were signed in by.
+const SIGNED_OUT: &[u8] = b"signed out";
+
 /// What the keys that say who holds a lock begin with past their slot, which
 /// is that of the lock, and the ones that say that a holder is still there,
 /// each in its own slot.
@@ -171,6 +175,18 @@ const SET_UP: u8 = b'.';
 /// The first byte of a key of an app's area that belongs to a plot,
 /// after the area.
 pub const PLOT: u8 = 0xFF;
+
+/// What the keys of an app's area begin with, after the area, that say which
+/// words it gave on whom a key speaks for: a byte that no text holds, below
+/// that of plots.
+const WORDS: &[u8] = b"\xFEword/";
+
+/// The key, within the area of an app that signs people in, that says whether it
+/// gave the word that it [names](oleaph_crypto::Said::name) `name`.
+#[must_use]
+pub fn word(name: &[u8; 32]) -> Vec<u8> {
+    [WORDS, name].concat()
+}
 
 /// The bytes of the mark and the slot, before the name.
 const SLOTTED: usize = 3;
@@ -522,6 +538,13 @@ pub fn grants() -> Vec<u8> {
 #[must_use]
 pub fn done(id: &[u8]) -> Vec<u8> {
     reserved(Slot::of(id), &[DONE, id].concat())
+}
+
+/// The key under which a space keeps that whoever is signed in by the word of an
+/// app whose digest is `word` signed out of it.
+#[must_use]
+pub fn signed_out(word: &[u8; 32]) -> Vec<u8> {
+    reserved(Slot::of(word), &[SIGNED_OUT, word].concat())
 }
 
 /// What the keys begin with under which a space keeps who holds `lock`,

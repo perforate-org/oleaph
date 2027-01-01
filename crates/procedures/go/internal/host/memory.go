@@ -22,6 +22,8 @@ type Memory struct {
 	errands []Errand
 	// buckets is the buckets that were made, by their names.
 	buckets map[string]bucketed
+	// words is the words that were given, by their names.
+	words map[[32]byte]said
 }
 
 // A lasting entry is there until the moment ends, if that is not [Lasts].
