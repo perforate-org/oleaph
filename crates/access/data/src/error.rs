@@ -42,6 +42,10 @@ pub enum Malformed {
     /// write.
     #[error("the map does not know format {0}")]
     Format(Format),
+    /// A value of a structure that an app makes, which is of a version that
+    /// the app does not bring the structure to.
+    #[error("the scope of the structure says no upgrade to the version it is of")]
+    Unsaid,
 }
 
 /// A record of more properties, or of longer values, than one keeps.

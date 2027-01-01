@@ -103,6 +103,14 @@ pub enum Error {
     /// does not have.
     #[error("out of the bounds of the volume")]
     OutOfBounds,
+    /// A record of a [`Journal`](crate::Journal) or a [`Queue`](crate::Queue)
+    /// takes more than 16 MiB.
+    #[error("a record of more than 16 MiB")]
+    RecordTooLong,
+    /// A [`Volume`](crate::Volume) that is to be
+    /// [rewritten](crate::Volume::rewrite) goes on past its first 16 MiB.
+    #[error("a volume of more than 16 MiB is not rewritten at once")]
+    VolumeTooLarge,
     /// A volume, a journal or a queue is in a layout that this version of the
     /// SDK does not know: a later one wrote it.
     #[error("it is kept in layout {0}, which this version of the SDK does not know")]

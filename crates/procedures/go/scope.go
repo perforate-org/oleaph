@@ -96,8 +96,9 @@ func plotted[P any](prefix []byte, plot P) []byte {
 
 // Type is a type of data of your own, made of maps, sets and the others: what [NewType] defines.
 type Type[T any] struct {
-	kind string
-	make func(Scope) T
+	kind  string
+	make  func(Scope) T
+	steps []func(Scope) []Migration
 }
 
 // NewType defines a type of data that make makes in the scope it is given, which is its own:
@@ -114,31 +115,56 @@ type Type[T any] struct {
 //	var game = rankings.Named("game")
 //
 // Then game.Of(room) is the ranking of one room. Types of different kinds share no data, whatever the
-// names: change kind when the parts come to mean something else.
-func NewType[T any](kind string, make func(Scope) T) Type[T] {
-	made := Type[T]{kind, make}
+// names: change kind when the parts come to mean something else. When the parts change, say how in its
+// [Versions].
+func NewType[T any](kind string, make func(Scope) T, versions ...Versions) Type[T] {
+	made := Type[T]{kind, make, stepsOf(kind, versions)}
+	before := moment
+	moment = trying
+	defer func() { moment = before }()
 	// What cannot be kept fails the build here.
 	made.In(scopeNamed(""))
 	return made
 }
 
 // Named is the data of the type with the name.
-func (t Type[T]) Named(name string) Named[T] { return Named[T]{t, scopeNamed(name)} }
+func (t Type[T]) Named(name string) Named[T] {
+	return Named[T]{t, scopeNamed(name), fmt.Sprintf("%s %q", t.kind, name)}
+}
 
-// In is the data of the type that is a part of another, in a [Scope.Scope] of that.
-func (t Type[T]) In(s Scope) T { return t.make(s.further(layout.StepKind, []byte(t.kind))) }
+// At is the data of the type that is a part of another, in a [Scope.Scope] of that: one, or one for each key.
+func (t Type[T]) At(s Scope) Named[T] {
+	return Named[T]{t, s, fmt.Sprintf("the %s within another type", t.kind)}
+}
 
-// Named is data of a type of your own, by name: one, or one for each key.
+// In is [Type.At] for what is not split by any key.
+func (t Type[T]) In(s Scope) T { return t.At(s).One() }
+
+// Named is data of a type of your own, by name or within another type: one, or one for each key.
 type Named[T any] struct {
 	of    Type[T]
 	scope Scope
+	label string
+}
+
+// versioned is the data, as one of the versions of its type.
+func (n Named[T]) versioned() versioned {
+	return versioned{n.label, n.scope.further(layout.StepKind, []byte(n.of.kind)), n.of.steps}
+}
+
+// in is the data in the scope.
+func (n Named[T]) in(s Scope) T {
+	n.scope = s
+	own := n.versioned()
+	own.note()
+	return n.of.make(own.scope)
 }
 
 // One is the data of the name itself, for what is not split by any key.
-func (n Named[T]) One() T { return n.of.In(n.scope) }
+func (n Named[T]) One() T { return n.in(n.scope) }
 
 // Of is the data for key.
-func (n Named[T]) Of[P Part](key P) T { return n.of.In(scopeOf(n.scope, key)) }
+func (n Named[T]) Of[P Part](key P) T { return n.in(scopeOf(n.scope, key)) }
 
 // InPlot is the data in the plot: all that lies in one plot lies on one shard.
-func (n Named[T]) InPlot[P any](plot P) T { return n.of.In(n.scope.in(plot)) }
+func (n Named[T]) InPlot[P any](plot P) T { return n.in(n.scope.in(plot)) }

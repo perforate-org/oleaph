@@ -59,7 +59,8 @@ npx oleaph-js build app.ts app.wasm
   call, when a space installs the app for the first time (see
   [Oleaph Apps](../../../docs/apps.md#set-an-app-up-once)).
 - `defineData({ migrations: { 2: change(…) } })` says how the data changes its
-  format from one version to the next, while the app runs (see
+  format from one version to the next, while the app runs, and
+  `upgrade(data, version)` does so for a type made with `defineType` (see
   [Oleaph Apps](../../../docs/apps.md#change-the-data-an-app-keeps)).
 - `every(name, period, job)` declares a job run every `period`
   milliseconds once `start`ed (from an update), until `stop`ped: what
