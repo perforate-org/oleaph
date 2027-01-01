@@ -6,7 +6,7 @@ use super::fits::Counting;
 use super::{PICKED, Snapshot};
 use crate::index::error::IndexError;
 
-/// See [`crate::index::Index::near`].
+/// See [`crate::Glimpse::near`].
 pub(in crate::index) fn near(
     snapshot: &Snapshot,
     vector: &[f32],
