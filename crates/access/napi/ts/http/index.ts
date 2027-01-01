@@ -16,8 +16,8 @@ import { OleaphError } from "../error.ts";
 import { SpaceView } from "../graph.ts";
 import { Cluster } from "../space.ts";
 import { Traced } from "../trace.ts";
-import { Door } from "./door.ts";
 import { ClientKey, drawn, User } from "./key.ts";
+import { Posted } from "./posted.ts";
 import { Cluster as Reached } from "./space.ts";
 
 export * from "../shared.ts";
@@ -29,7 +29,16 @@ export type KeyOptions = {
 };
 
 /** How to join a cluster. */
-export type ConnectOptions = KeyOptions;
+export type ConnectOptions = KeyOptions & {
+  /**
+   * The charters of Byzantine fault tolerant spaces to use, or of the registry
+   * that finds them by name: each the text of the file that
+   * a member was given by `--bft`. With them the client checks itself what the
+   * members of committees sign, so it need not trust the node behind the URL, and
+   * it uses only the spaces that they lead to.
+   */
+  charters?: readonly string[];
+};
 
 /** What {@link generateKey} returns. */
 export type GeneratedKey = {
@@ -85,7 +94,14 @@ const HERE = ["localhost", "127.0.0.1", "[::1]"];
 export async function connect(url?: string, options: ConnectOptions = {}): Promise<Cluster> {
   const { base, space } = located(url ?? environment("OLEAPH_URL"));
   const calls = new Calls();
-  const door = new Door(base, keyOf(options), calls);
+  const key = keyOf(options);
+  const { charters = [] } = options;
+  if (charters.length === 0) {
+    return new Cluster(new Reached(new Posted(base, key, calls), space), calls);
+  }
+  // Only who needs it loads it.
+  const { Letters } = await import("./letters.ts");
+  const door = await Letters.behind(base, key.secret, charters, calls);
   return new Cluster(new Reached(door, space), calls);
 }
 
@@ -123,7 +139,7 @@ export function view(space: string, options: ViewOptions = {}): SpaceView {
     throw unfit("no URL was given, and there is no page whose origin it is");
   }
   const calls = new Calls();
-  const door = new Door(baseOf(String(url)), signer && new User(signer), calls);
+  const door = new Posted(baseOf(String(url)), signer && new User(signer), calls);
   const reached = new Reached(door, space);
   calls.cluster = reached;
   return new SpaceView(reached.at(space).graph(), new Traced(calls, space));

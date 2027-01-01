@@ -7,13 +7,13 @@ use std::time::Duration;
 
 use oleaph_client::{Client, Reach, Signer, Unheard};
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, VerifyingKey};
+use oleaph_crypto::{KeyPurpose, Principal};
 use oleaph_net::{Endpoint, Quic, Wall};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
-use crate::secret::{SecretFile, SecretText};
-use crate::{Anchors, ClusterUrl, Error, client, local};
+use crate::entry::{client, local};
+use crate::{Anchors, ClusterUrl, Error, Identity};
 
 /// How long it asks again while no node answers: one that just started does
 /// not at once.
@@ -25,42 +25,6 @@ const PAUSE: Duration = Duration::from_millis(250);
 /// Until a client learns the numbers of the nodes, the one it asks goes by
 /// this, which no node of a cluster has.
 const UNNUMBERED: NodeId = NodeId::new(u64::MAX);
-
-/// Who a client is: where its secret is kept.
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum Identity {
-    /// In a directory of its own, made when there is none. It also keeps there
-    /// how far it followed the committees of its charters.
-    Dir(PathBuf),
-    /// Nowhere here: whoever runs the client gives it.
-    Text(SecretText),
-}
-
-impl Identity {
-    /// The public key a node lets it in by.
-    ///
-    /// # Errors
-    ///
-    /// When the secret can be neither read nor made.
-    pub fn key(&self) -> io::Result<VerifyingKey> {
-        Ok(self.secret()?.public_key(KeyPurpose::Transport))
-    }
-
-    fn secret(&self) -> io::Result<NodeSecret> {
-        match self {
-            Self::Dir(dir) => Ok(SecretFile::of_node(dir).load_or_create()?.0),
-            Self::Text(text) => Ok(text.secret()),
-        }
-    }
-
-    fn dir(&self) -> Option<&Path> {
-        match self {
-            Self::Dir(dir) => Some(dir),
-            Self::Text(_) => None,
-        }
-    }
-}
 
 /// How a program enters a cluster: who it is, where the cluster is, and whom
 /// it believes.
@@ -107,7 +71,7 @@ impl Visit {
         through: impl Fn(Quic) -> R + Send + Sync,
     ) -> Result<(Endpoint, Client<R, Wall>), Error> {
         let secret = self.identity.secret()?;
-        let anchors = Anchors::read(self.identity.dir(), &self.charters, &[])?;
+        let anchors = Anchors::read(dir(&self.identity), &self.charters, &[])?;
         let sites = match self.sites().await {
             Err(_) if !anchors.is_empty() => Vec::new(),
             sites => sites?,
@@ -225,14 +189,23 @@ impl Met<'_> {
     }
 }
 
+/// The directory that `identity` keeps, where it remembers what it followed.
+fn dir(identity: &Identity) -> Option<&Path> {
+    match identity {
+        Identity::Dir(dir) => Some(dir),
+        Identity::Text(_) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Identity, SecretText};
+    use super::{Identity, dir};
+    use crate::secret::SecretText;
 
     #[test]
     fn only_a_client_with_a_directory_remembers_what_it_followed() {
-        let dir = std::path::PathBuf::from("client");
-        assert_eq!(Identity::Dir(dir.clone()).dir(), Some(&*dir));
-        assert_eq!(Identity::Text(SecretText::draw().unwrap()).dir(), None);
+        let kept = std::path::PathBuf::from("client");
+        assert_eq!(dir(&Identity::Dir(kept.clone())), Some(&*kept));
+        assert_eq!(dir(&Identity::Text(SecretText::draw().unwrap())), None);
     }
 }

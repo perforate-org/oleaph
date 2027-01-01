@@ -8,10 +8,10 @@ use parking_lot::Mutex;
 use crate::failure::{Code, Failure};
 use crate::frame::{self, Answer};
 use crate::graph::Graph;
-use crate::kept::{Ask, Kept, Session};
+use crate::ground::stop::Stop;
 use crate::link::Link;
+use crate::link::kept::{Ask, Kept, Session};
 use crate::space::Space;
-use crate::stop::Stop;
 
 /// Some questions, whose answers are of one moment each time they are told.
 #[derive(Debug, Clone)]

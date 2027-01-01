@@ -30,7 +30,7 @@ thiserror.workspace = true
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 
 [lints]
 workspace = true

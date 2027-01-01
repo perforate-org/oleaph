@@ -91,7 +91,7 @@ futures-util.workspace = true
 hyper.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "io-std", "io-util", "net", "signal"] }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 tracing-subscriber.workspace = true
 zeroize.workspace = true
 

@@ -143,11 +143,12 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 | --- | --- |
 | `client`, `join`, `charter` | the Rust client and the coordinator of transactions; how a client joins and whom it believes |
 | `data`, `sdk` | how typed keys and values are stored; typed maps and the typed graph |
+| `client/letters`, `client/js`, `client/web` | [requests and answers that are signed one by one](bft.md#over-https), so that a node passes them on; the Rust client as WebAssembly, for where only HTTP goes |
 | `driver`, `napi`, `python` | the clients for TypeScript and Python, and what they share |
 | `gql/paths` | shortest paths, for queries and the typed graph |
 | `gql`, `query`, `system` | GQL and SQL, their execution across shards, and `pg_catalog`; parsing and planning come from [leaph](https://github.com/perforate-org/leaph) |
 | `doors/resp`, `doors/postgres`, `http`, `objects` | the Redis, PostgreSQL, HTTP and S3 servers |
-| `doors/remote` | what the TypeScript client asks over HTTP, for programs and for users of web pages, answered by `driver` inside a node |
+| `doors/remote` | what the TypeScript client asks over HTTP, for programs and for users of web pages, answered by `driver` inside a node, and the letters that it passes on |
 | `doors/search` | the HTTP server of [Oleaph Search](search-engine.md), and its clients in `js` and `python` |
 | `mcp` | an MCP server over one space, for AI assistants |
 | `lenticel` | the state of [daemons](daemons.md) |

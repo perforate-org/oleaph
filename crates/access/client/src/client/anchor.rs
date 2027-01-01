@@ -810,9 +810,19 @@ mod tests {
             successions: BTreeMap::from([(NodeId::new(2), vec![next])]),
             ..Members::default()
         });
-        client.follow_on().now_or_never().unwrap();
+        assert!(client.follow_on().now_or_never().unwrap(), "a quorum sits");
         let epoch = client.standings().get(&GLOBAL).map(Standing::epoch);
         assert_eq!(epoch, Some(Epoch::new(1)), "to the newest told");
+    }
+
+    #[test]
+    fn a_client_says_so_when_no_quorum_of_a_committee_answers() {
+        let mut client = client(Members::default());
+        client.reach.down = (1..=4).map(NodeId::new).collect();
+        assert!(
+            !client.follow_on().now_or_never().unwrap(),
+            "nobody is there"
+        );
     }
 
     /// What `node` answers that knows of nothing newer than `domain`, and
@@ -1244,7 +1254,7 @@ mod tests {
 
         /// Who `client` believes decides the global meta shard, once it asked.
         fn followed(client: &Client<Members, Now>) -> Vec<u64> {
-            client.follow_on().now_or_never().unwrap();
+            let _heard = client.follow_on().now_or_never().unwrap();
             let anchor = client.anchor(GLOBAL).unwrap();
             anchor.committee().into_iter().map(NodeId::get).collect()
         }

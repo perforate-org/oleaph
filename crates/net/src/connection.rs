@@ -65,6 +65,9 @@ pub(crate) enum Channel {
     /// A question about what the apps of a node logged, answered as
     /// [`Logging`](crate::Logging) does.
     Logs,
+    /// A letter that a client wrote to the node, which whoever asks passes on,
+    /// answered by what the node signs.
+    Letter,
 }
 
 impl Channel {
@@ -77,6 +80,7 @@ impl Channel {
     const INTRODUCED: u8 = 7;
     const COPY: u8 = 8;
     const LOGS: u8 = 9;
+    const LETTER: u8 = 10;
 
     const fn tag(self) -> u8 {
         match self {
@@ -89,6 +93,7 @@ impl Channel {
             Self::Introduced => Self::INTRODUCED,
             Self::Copy => Self::COPY,
             Self::Logs => Self::LOGS,
+            Self::Letter => Self::LETTER,
         }
     }
 
@@ -105,6 +110,7 @@ impl Channel {
             Self::INTRODUCED => Self::Introduced,
             Self::COPY => Self::Copy,
             Self::LOGS => Self::Logs,
+            Self::LETTER => Self::Letter,
             _ => return None,
         };
         Some((channel, rest))
@@ -454,6 +460,45 @@ impl Quic {
             .ok_or_else(|| io::Error::other("the node showed no key"))
     }
 
+    /// What `node`, reached as `peer`, answers to `letter`, which a client wrote
+    /// to it.
+    ///
+    /// # Errors
+    ///
+    /// When it does not answer in time.
+    #[cfg(feature = "bft")]
+    pub async fn pass_on(&self, node: NodeId, peer: &Peer, letter: &[u8]) -> io::Result<Vec<u8>> {
+        self.sent((node, peer), Sent::Letter(letter), ASK_TIMEOUT)
+            .await
+    }
+
+    /// What `node`, reached as `peer`, answers to what is `sent` over the
+    /// connection kept for it, within `patience`.
+    async fn sent(
+        &self,
+        (node, peer): (NodeId, &Peer),
+        sent: Sent<'_>,
+        patience: Duration,
+    ) -> io::Result<Vec<u8>> {
+        let mut link = self.opened(node, peer).await.map_err(unsent)?;
+        let reply = timeout(patience, link.sent(sent))
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))
+            .and_then(|reply| reply)
+            // A peer that turns the client down does so before it reads.
+            .map_err(|error| match Mismatch::of(&error) {
+                Some(_) => unsent(error),
+                None => error,
+            });
+        let outcome = if reply.is_ok() {
+            Outcome::Answered
+        } else {
+            Outcome::Failed
+        };
+        self.kept(node, peer, link, outcome);
+        reply
+    }
+
     fn client_config(&self, peer: &Peer) -> io::Result<quinn::ClientConfig> {
         self.configured(self.identity.client(peer.key()))
     }
@@ -575,6 +620,15 @@ impl QuicLink {
         send.write_all(request).await.map_err(cut)?;
         send.finish().map_err(io::Error::other)?;
         Ok(recv)
+    }
+
+    /// Sends `sent` and reads the answer.
+    async fn sent(&mut self, sent: Sent<'_>) -> io::Result<Vec<u8>> {
+        match sent {
+            Sent::Request(request) => self.requested(request).await,
+            #[cfg(feature = "bft")]
+            Sent::Letter(letter) => self.exchange(Channel::Letter, letter).await,
+        }
     }
 
     /// Sends a client's `request` and reads the answer, saying whom the
@@ -715,6 +769,16 @@ impl Ask for Quic {
     }
 }
 
+/// What goes over a kept connection.
+#[derive(Debug, Clone, Copy)]
+enum Sent<'a> {
+    /// A request of the client's own, as it encodes.
+    Request(&'a [u8]),
+    /// A letter that another client wrote.
+    #[cfg(feature = "bft")]
+    Letter(&'a [u8]),
+}
+
 /// How a request over a kept connection went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
@@ -733,24 +797,10 @@ impl Reach for Quic {
             Request::Map | Request::Shard(..) | _ => ASK_TIMEOUT,
         };
         let request = request.encode()?;
-        let mut link = self.opened(node, peer).await.map_err(unsent)?;
-        let reply = timeout(patience, link.requested(&request))
-            .await
-            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))
-            .and_then(|reply| reply)
-            // A peer that turns the client down does so before it reads.
-            .map_err(|error| match Mismatch::of(&error) {
-                Some(_) => unsent(error),
-                None => error,
-            });
-        let outcome = if reply.is_ok() {
-            Outcome::Answered
-        } else {
-            Outcome::Failed
-        };
-        self.kept(node, peer, link, outcome);
+        let reply = self.sent((node, peer), Sent::Request(&request), patience);
+        let reply = reply.await?;
         // Builds between two releases share a name, not always what they say.
-        Reply::decode(&reply?)
+        Reply::decode(&reply)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, Mismatch::Release))
     }
 }

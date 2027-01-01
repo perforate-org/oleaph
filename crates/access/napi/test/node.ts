@@ -1,7 +1,7 @@
 /** A real node, run as a test's cluster and driven through its console. */
 
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +17,7 @@ const target = new URL("../../../../target/debug/oleaph", import.meta.url).pathn
 export const OLEAPH = process.env["OLEAPH_BIN"] ?? target;
 
 /** A port nothing listens on, as far as the system knows. */
-async function port(): Promise<number> {
+export async function port(): Promise<number> {
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -29,7 +29,7 @@ async function port(): Promise<number> {
 }
 
 /** What `oleaph key` prints, given `args`. */
-function key(...args: string[]): string {
+export function keyOf(...args: string[]): string {
   const { status, stdout, stderr } = spawnSync(OLEAPH, ["key", ...args], { encoding: "utf8" });
   if (status !== 0) {
     throw new Error(`oleaph key: ${stderr}`);
@@ -39,10 +39,10 @@ function key(...args: string[]): string {
 
 /** The secret key that is kept in `dir`. */
 export function secretOf(dir: string): string {
-  return key(dir, "--secret");
+  return keyOf(dir, "--secret");
 }
 
-/** A cluster of one node, with the space `ledger` Byzantine fault tolerant. */
+/** A cluster of one node, with the spaces `ledger` and `letters` Byzantine fault tolerant. */
 export class Node implements AsyncDisposable {
   readonly #dir: string;
   readonly #process: ChildProcessWithoutNullStreams;
@@ -51,6 +51,8 @@ export class Node implements AsyncDisposable {
   readonly url: string;
   /** The charter of `ledger`. */
   readonly charter: string;
+  /** That of `letters`. */
+  readonly #lettered: string;
   /** Where it answers HTTP. */
   origin = "";
   /** Where the client the node lets in keeps its secret. */
@@ -59,16 +61,20 @@ export class Node implements AsyncDisposable {
   private constructor(dir: string, listen: string) {
     this.#dir = dir;
     this.client = join(dir, "client");
-    this.charter = join(dir, "charter");
     const home = join(dir, "node");
-    const transport = key(home);
-    this.url = key(home, "--url", listen);
-    writeFileSync(
-      this.charter,
-      `shard 40\nspace 7 ledger\nmember 1 ${listen} ${transport} ${key(home, "--vote", "40")} alice\n`,
-    );
+    const transport = keyOf(home);
+    this.url = keyOf(home, "--url", listen);
+    const charter = (shard: number, space: string): string => {
+      const file = join(dir, `charter-${shard}`);
+      const member = `member 1 ${listen} ${transport} ${keyOf(home, "--vote", `${shard}`)} alice`;
+      writeFileSync(file, `shard ${shard}\nspace ${space}\n${member}\n`);
+      return file;
+    };
+    this.charter = charter(40, "7 ledger");
+    this.#lettered = charter(41, "8 letters");
     const args = ["run", "--id", "1", "--dir", home, "--listen", listen];
-    args.push("--client", publicKey({ keyDir: this.client }), "--bft", this.charter, "--found");
+    args.push("--client", publicKey({ keyDir: this.client }), "--bft", this.charter);
+    args.push("--bft", this.#lettered, "--found");
     args.push("--http", "127.0.0.1:0", "--http-gql", "default", "--http-gql", "ledger");
     this.#process = spawn(OLEAPH, args);
     this.#process.stderr.pipe(process.stderr);
@@ -109,6 +115,12 @@ export class Node implements AsyncDisposable {
   async web(): Promise<Cluster> {
     await this.ask("space web cft", "ok");
     return connect(`${this.origin}/web`, { key: secretOf(this.client) });
+  }
+
+  /** The same, whose space is `letters`: it checks itself what the node says. */
+  async letters(): Promise<Cluster> {
+    const [key, charter] = [secretOf(this.client), readFileSync(this.#lettered, "utf8")];
+    return connect(`${this.origin}/letters`, { key, charters: [charter] });
   }
 
   /** Asks every 20 ms whether `holds`, for ten seconds at most. */

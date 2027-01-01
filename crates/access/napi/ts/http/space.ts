@@ -7,7 +7,6 @@ import type * as binding from "../binding.ts";
 import { OleaphError } from "../error.ts";
 import { type Act, type Door, opened } from "./door.ts";
 import { Live, Rows } from "./flow.ts";
-import { Transaction } from "./talk.ts";
 
 /** The names of spaces, as `SpaceName` has them. */
 const NAME = /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -101,8 +100,8 @@ export class Space implements binding.Space {
     return new Live(this.#door, this.name);
   }
 
-  transact(): Transaction {
-    return new Transaction(this.#door, this.name);
+  transact(): binding.Transaction {
+    return this.#door.transact(this.name);
   }
 
   async look(key: Uint8Array): Promise<binding.Look> {

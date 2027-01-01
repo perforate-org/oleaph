@@ -23,6 +23,8 @@ let node: Node;
 let cluster: Cluster;
 /** The same over HTTP, whose space is one of its own. */
 let remote: Cluster;
+/** The same, which checks itself what the node says. */
+let checking: Cluster;
 let db: Space;
 
 before(async () => {
@@ -30,11 +32,13 @@ before(async () => {
   cluster = await connect(node.url, { keyDir: node.client, charters: [node.charter] });
   db = await cluster.space();
   remote = await node.web();
+  checking = await node.letters();
 });
 
 after(async () => {
   cluster?.close();
   remote?.close();
+  checking?.close();
   await node?.[Symbol.asyncDispose]();
 });
 
@@ -141,9 +145,14 @@ test("a column of json keeps documents", async () => {
   assert.deepEqual(same.rows, [{ id: 0 }, { id: 1 }]);
 });
 
-for (const kind of ["default", "ledger", "web"]) {
+/** The cluster whose space `name` a test is to use. */
+function behind(name: string): Cluster {
+  return { web: remote, letters: checking }[name] ?? cluster;
+}
+
+for (const kind of ["default", "ledger", "web", "letters"]) {
   test(`${kind}: a query sees nodes, edges and paths by their names`, async () => {
-    const here = await (kind === "web" ? remote : cluster).space(kind);
+    const here = await behind(kind).space(kind);
     const graph = here.graph;
     const [alice, bob] = await two(graph);
     const result = await here.gql(
@@ -162,9 +171,9 @@ for (const kind of ["default", "ledger", "web"]) {
   });
 }
 
-for (const kind of ["default", "ledger", "web"]) {
+for (const kind of ["default", "ledger", "web", "letters"]) {
   test(`${kind}: a query changes the graph, all of it or not at all`, async () => {
-    const here = await (kind === "web" ? remote : cluster).space(kind);
+    const here = await behind(kind).space(kind);
     const text = "INSERT (r:Robot {name: $name})-[:MADE]->(:Robot {name: 'R2'}) RETURN r";
     const made = await here.gql(text, { name: "R1" });
     const [row] = made.as({ r: t.node });

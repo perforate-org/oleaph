@@ -30,7 +30,7 @@ oleaph-system.workspace = true
 oleaph-tls.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "macros", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
 [dev-dependencies]
 futures-util.workspace = true

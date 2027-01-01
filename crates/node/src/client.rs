@@ -510,12 +510,12 @@ impl Serving {
     }
 
     /// The same, which answers the programs that hold any of the keys
-    /// `clients` too, through `client`, and the pages of users who ask of the
+    /// `clients` too, through `client` or by `way`, and the pages of users who ask of the
     /// spaces that are open to queries.
     #[must_use]
     pub fn programs(
         mut self,
-        client: Client<oleaph_net::Way, Wall>,
+        (client, way): (Client<oleaph_net::Way, Wall>, oleaph_net::Way),
         clients: &[oleaph_crypto::VerifyingKey],
     ) -> Self {
         let open = self.open.iter();
@@ -523,9 +523,9 @@ impl Serving {
         let open: BTreeSet<_> = open.map(|(_, name)| name.clone()).collect();
         if !(clients.is_empty() && open.is_empty()) {
             let known = Known::counting(Arc::clone(&self.statements));
-            let cluster = oleaph_driver::Cluster::beside(client, known);
-            let remote =
-                oleaph_remote::Remote::new(cluster, clients.iter().cloned(), self.trust.clone());
+            let clients = clients.iter().cloned();
+            let reached = (Arc::new(client), way);
+            let remote = oleaph_remote::Remote::new(reached, known, clients, self.trust.clone());
             self.remote = Some(Arc::new(remote.opening(open)));
         }
         self

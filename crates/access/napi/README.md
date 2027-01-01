@@ -374,14 +374,37 @@ says how.
 - `connect` asks nothing, so it may stand outside of what answers a request. A key
   or a space that is wrong shows with the first call.
 - `transact` opens a `WebSocket`, and the rest are requests of `fetch`.
-- Only crash fault tolerant (`cft`) spaces are reached so. The clients of a `bft`
-  space check what its members sign, and here one node would have to be taken at
-  its word.
+- A Byzantine fault tolerant (`bft`) space needs [its charter](#byzantine-fault-tolerant-spaces).
 - `db.cached` reads from the node each time: nothing would tell the program that a
   copy is old. `graph.snapshot()` is of the moment of its first query.
 - A write whose connection breaks fails with `"unknown-result"`, and is not tried
   again. Reads are.
 - Spans have no text of queries.
+
+### Byzantine fault tolerant spaces
+
+Give the text of the charter of a `bft` space, or of the registry that finds it:
+
+```ts
+const cluster = await connect("https://db.example.com/ledger", {
+  key: env.OLEAPH_KEY,
+  charters: [env.OLEAPH_CHARTER],
+});
+```
+
+Each request is then signed for the members of the committee, and each answer by
+the member that gave it. The client checks those itself, so the node behind the
+URL need not be trusted: it can hold requests and answers back, and read them, but not
+change them. [Byzantine fault tolerant
+spaces](https://github.com/perforate-org/oleaph/blob/main/docs/bft.md#over-https)
+says what that node has to know.
+
+- Only the spaces that the charters lead to are used. For the others of the
+  cluster, `connect` once more without `charters`.
+- The client that checks is WebAssembly of 16 MB, or 5 MB compressed, which loads
+  with the first `connect` that has `charters`. In a Worker it is part of the
+  bundle.
+- `transact` needs no `WebSocket` here.
 
 ### In a web page
 

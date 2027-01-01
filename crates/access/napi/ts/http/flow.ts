@@ -1,18 +1,12 @@
-/** Answers that come bit by bit: the other side of `remote/src/lib.rs`'s `flowing`. */
+/** Answers that come bit by bit: the other side of `driver/src/acts.rs`'s `Flow`. */
 
 import { Reader, Writer } from "@oleaph/data/wire";
 
 import { pause } from "../again.ts";
 import type * as binding from "../binding.ts";
 import { OleaphError } from "../error.ts";
-import { type Asked, type Door, failed, opened } from "./door.ts";
+import { type Asked, type Door, failed, type Frames, opened } from "./door.ts";
 import type { Graph, Space } from "./space.ts";
-
-/**
- * How long nothing may come, in milliseconds, before the connection counts as
- * lost: a node says every ten seconds that it is there.
- */
-const SILENT = 35_000;
 
 /** The pauses before a question is asked again, in milliseconds, doubled up to the most. */
 const FIRST_PAUSE = 100;
@@ -22,71 +16,6 @@ const MOST_PAUSE = 5_000;
 const VALUES = 0;
 const ENTRIES = 1;
 const GRAPH = 2;
-
-/** The frames of one response. */
-class Frames {
-  readonly #body: ReadableStreamDefaultReader<Uint8Array>;
-  readonly #stop: AbortController;
-  /** What came of the next frames. */
-  #came: Uint8Array = new Uint8Array();
-
-  constructor(body: ReadableStream<Uint8Array>, stop: AbortController) {
-    this.#body = body.getReader();
-    this.#stop = stop;
-  }
-
-  /** What a node answers `asked` with, until `stop` aborts. */
-  static async of(door: Door, asked: Asked, stop: AbortController): Promise<Frames> {
-    const response = await door.post(asked, stop.signal);
-    if (response.status !== 200 || response.body === null) {
-      if (response.headers.get("content-type") === "application/x-oleaph") {
-        opened(new Uint8Array(await response.arrayBuffer()));
-      }
-      await response.body?.cancel();
-      throw new OleaphError("unavailable", `the server answered ${response.status}`);
-    }
-    return new Frames(response.body, stop);
-  }
-
-  /** The next frame. */
-  async next(): Promise<Uint8Array> {
-    while (true) {
-      const length = await this.#take(4);
-      const frame = await this.#take(new Reader(length).unsigned());
-      if (frame.length > 0) {
-        return frame;
-      }
-    }
-  }
-
-  /** The next `length` bytes, which are nobody else's. */
-  async #take(length: number): Promise<Uint8Array> {
-    const parts = [this.#came];
-    let held = this.#came.length;
-    while (held < length) {
-      const part = await this.#more();
-      parts.push(part);
-      held += part.length;
-    }
-    const whole = new Uint8Array(held);
-    parts.reduce((at, part) => (whole.set(part, at), at + part.length), 0);
-    this.#came = whole.subarray(length);
-    return whole.slice(0, length);
-  }
-
-  async #more(): Promise<Uint8Array> {
-    const silent = setTimeout(() => this.#stop.abort(), SILENT);
-    try {
-      const { value } = await this.#body.read();
-      if (value === undefined) {
-        throw new OleaphError("unavailable", "the connection ended before the answer did");
-      }
-      return value;
-    } finally {
-      clearTimeout(silent);
-    }
-  }
-}
 
 /** The pages of an answer. */
 export class Rows implements binding.Rows {
@@ -103,7 +32,7 @@ export class Rows implements binding.Rows {
   next(id: number): void {
     this.#door.settle(id, async (signal) => {
       signal?.addEventListener("abort", () => this.close(), { once: true });
-      const frames = await (this.#frames ??= Frames.of(this.#door, this.#asked, this.#stop));
+      const frames = await (this.#frames ??= this.#door.frames(this.#asked, this.#stop));
       return frames.next();
     });
   }
@@ -176,7 +105,7 @@ export class Live implements binding.Live {
     if (this.#frames === undefined) {
       this.#stop = new AbortController();
       const asked = { space: this.#space, act: "live", body: this.#questions.frame } as const;
-      this.#frames = await Frames.of(this.#door, asked, this.#stop);
+      this.#frames = await this.#door.frames(asked, this.#stop);
     }
     const came = opened(await this.#frames.next());
     if (came === undefined) {

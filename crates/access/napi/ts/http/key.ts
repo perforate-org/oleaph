@@ -109,6 +109,7 @@ export class User implements Shows {
 
 /** The key that a node lets a client in by. */
 export class ClientKey implements Shows {
+  readonly #text: string;
   /** What the key is derived from. */
   readonly #seed: Bytes;
   #held: SessionKey | undefined;
@@ -120,8 +121,14 @@ export class ClientKey implements Shows {
       const why = `the key of a client is \`${MARK}\` and 64 hex digits, as \`generateKey\` makes it`;
       throw new OleaphError("invalid-argument", why);
     }
+    this.#text = given;
     const secret = unhex(given.slice(MARK.length));
     this.#seed = new Uint8Array(blake3(secret, { context: CONTEXT }));
+  }
+
+  /** Its secret, as text. */
+  get secret(): string {
+    return this.#text;
   }
 
   /** Its public half, as `--client` takes it. */

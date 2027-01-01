@@ -1,7 +1,9 @@
 //! The bytes that cross between a language and Rust. `napi/ts/frame.ts` and
 //! `python/oleaph/_frame.py` are the other side of each function here.
 
+use std::future::Future;
 use std::io;
+use std::pin::Pin;
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -29,6 +31,9 @@ const FAILED: u8 = 2;
 
 /// What a call is answered: the bytes it asked for, if there are any.
 pub type Answer = Result<Option<Vec<u8>>, Failure>;
+
+/// An answer that is on its way.
+pub type Coming = Pin<Box<dyn Future<Output = Answer> + Send>>;
 
 /// How long a value put stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -5,17 +5,18 @@ use std::sync::Arc;
 use std::thread::available_parallelism;
 
 use futures_util::FutureExt as _;
+use futures_util::future::AbortHandle;
 use oleaph_client::{Shards, Snapshot};
 use oleaph_live::{Found, Keeper, Listening, Source, Unfound};
 use oleaph_query::Statement;
 use oleaph_sdk::Raw;
 use oleaph_shard::SpaceId;
-use tokio::task::AbortHandle;
 
-use crate::asker::Asker;
-use crate::asker::{Names, Reached};
 use crate::failure::{Code, Failure};
 use crate::frame;
+use crate::ground;
+use crate::link::asker::Asker;
+use crate::link::asker::{Names, Reached};
 
 /// The questions that one loop of a program follows, by their places.
 pub(crate) type Session = oleaph_live::Session<Reached, Reader, usize>;
@@ -160,7 +161,7 @@ impl Kept {
         let keeper = Keeper::new(Arc::clone(client), reader, cores);
         let keeper = Arc::new(keeper.map_err(|error| Failure::new(Code::Io, &error))?);
         let heard = Arc::clone(&keeper);
-        let listening = tokio::spawn(async move { heard.listen().await }).abort_handle();
+        let listening = ground::go_on(async move { heard.listen().await });
         Ok(Self { keeper, listening })
     }
 

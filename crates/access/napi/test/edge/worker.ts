@@ -5,11 +5,13 @@ import { connect, defineMap, OleaphError, t } from "../../ts/http/index.ts";
 /** What the bundler puts here. */
 declare const ORIGIN: string;
 declare const KEY: string;
+/** The charter of the space, if the client is to check what the node says. */
+declare const CHARTER: string | undefined;
 
 const counts = defineMap("counts", t.text, t.u32);
 
 // Outside of a request, where nothing may be asked yet, nor drawn at random.
-const joining = connect(ORIGIN, { key: KEY });
+const joining = connect(ORIGIN, { key: KEY, charters: CHARTER === undefined ? [] : [CHARTER] });
 
 /** All that a program can ask, about the key that the URL ends in. */
 async function told(key: string): Promise<unknown[]> {

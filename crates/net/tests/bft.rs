@@ -13,6 +13,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use futures_util::{StreamExt as _, stream};
 use oleaph_bft::dag::{Config, Keyring, Restart, Voter};
 use oleaph_bft::{
     Certified, Change, ChangeCertificate, Committee, Directory, Disallowed, Domain, Epoch, Granted,
@@ -25,6 +26,7 @@ use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, Principal};
 use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey, VoteSecret};
 use oleaph_doors::senders::{Act, Senders};
+use oleaph_letters::{Bag, Carried, Carrier, Coming, Mail};
 use oleaph_net::{
     Asker, BftReplica, Birth, Endpoint, Logging, Quic, Replicas, Server, Steer, Steered, Store,
     Taken, Tidings, Wall, Wiring,
@@ -546,6 +548,86 @@ async fn hosted() {
     let long = Request::Shard(SHARD, Call::Submit(vec![0; 9 << 20]));
     let cut_off = ann.reach(NodeId::new(2), &peer, &long).await;
     assert!(cut_off.is_err(), "{cut_off:?}");
+}
+
+/// Has the nodes take letters to one another, as one that clients do not trust
+/// does.
+#[derive(Debug)]
+struct Between {
+    way: Quic,
+    members: BTreeMap<NodeId, Peer>,
+}
+
+impl Carrier for Between {
+    fn carry(&self, bag: Vec<u8>) -> Coming {
+        let (way, members) = (self.way.clone(), self.members.clone());
+        let letters: Vec<_> = Bag::decode(&bag).unwrap().deliveries().collect();
+        Box::pin(stream::iter(letters).then(move |letter| {
+            let (way, members) = (way.clone(), members.clone());
+            async move {
+                let to = |(_, peer): &(&NodeId, &Peer)| Principal::of(peer.key()) == *letter.to();
+                let (node, peer) = members.iter().find(to).unwrap();
+                let answer = way.pass_on(*node, peer, &letter.letter()).await?;
+                Ok(Carried::Answered(answer).encode(letter.place()))
+            }
+        }))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn letters_ask_as_whoever_wrote_them_and_not_as_who_passes_them_on() {
+    tokio::time::timeout(TEST_TIMEOUT, passed_on())
+        .await
+        .unwrap_or_else(|_| panic!("the test did not finish within {TEST_TIMEOUT:?}"));
+}
+
+async fn passed_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (endpoints, peers) = bind(4);
+    let ruled = |ledger: Ledger| ledger.ruled(Arc::new(Welcome));
+    let nodes: BTreeMap<_, _> = endpoints
+        .into_iter()
+        .map(|(id, endpoint)| (id, started(&dir, id, (endpoint, ruled), &peers)))
+        .collect();
+    for key in [HERS, "his"] {
+        put(&client(), &nodes, 1, key).await;
+        everywhere(&nodes, key).await;
+    }
+    // A client passes them on, which reads whatever it likes itself.
+    let between = Between {
+        way: client(),
+        members: peers.clone(),
+    };
+    let between: Arc<dyn Carrier> = Arc::new(between);
+    let by = |id, signer: &Signer| {
+        let carrier = Arc::clone(&between);
+        Mail::new(&secret(id), signer, (carrier, Wall::default())).unwrap()
+    };
+    let key = secret(CLIENT + 1).signing_key(KeyPurpose::Caller);
+    let (known, guest) = (
+        by(CLIENT, &Signer::key(key.clone())),
+        by(CLIENT + 1, &Signer::key(key)),
+    );
+    let latest = |of: &str| {
+        let call = Call::Latest(vec![of.as_bytes().to_vec()], Quota::MOST);
+        Request::Shard(SHARD, call)
+    };
+    let (node, peer) = peers.iter().nth(2).unwrap();
+    let unallowed = Reply::Refused(Abort::Barred(Barred::Unallowed));
+    for (mail, of, shown) in [
+        (&known, HERS, true),
+        (&known, "his", true),
+        (&guest, HERS, true),
+        (&guest, "his", false),
+    ] {
+        let told = mail.reach(*node, peer, &latest(of)).await.unwrap();
+        let held = [Some(b"v".to_vec())];
+        let is_shown = matches!(&told, Reply::Values(_, values) if *values == held);
+        assert!(
+            if shown { is_shown } else { told == unallowed },
+            "{of}: {told:?}"
+        );
+    }
 }
 
 /// Tells back whom who asks speaks for, and what they asked.

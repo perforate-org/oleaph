@@ -27,10 +27,13 @@ let node: Node;
 let cluster: Cluster;
 /** The same over HTTP, whose space is one of its own. */
 let remote: Cluster;
+/** The same, which checks itself what the node says. */
+let checking: Cluster;
 /** A crash fault tolerant space split at `m`, and a Byzantine one. */
 let plain: Space;
 let ledger: Space;
 let http: Space;
+let letters: Space;
 
 before(async () => {
   node = await Node.start();
@@ -38,20 +41,23 @@ before(async () => {
   cluster = await connect(node.url, { keyDir: node.client, charters: [node.charter] });
   [plain, ledger] = await Promise.all([cluster.space(), cluster.space("ledger")]);
   remote = await node.web();
+  checking = await node.letters();
   http = await remote.space();
+  letters = await checking.space();
 });
 
 after(async () => {
   cluster?.close();
   remote?.close();
+  checking?.close();
   await node?.[Symbol.asyncDispose]();
 });
 
 const failing = (code: ErrorCode) => (error: unknown) =>
   error instanceof OleaphError && error.code === code;
 
-for (const kind of ["plain", "ledger", "http"] as const) {
-  const db = () => ({ plain, ledger, http })[kind];
+for (const kind of ["plain", "ledger", "http", "letters"] as const) {
+  const db = () => ({ plain, ledger, http, letters })[kind];
 
   test(`${kind}: maps read back what a batch wrote`, async () => {
     const batch = new Batch()
