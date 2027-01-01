@@ -10,14 +10,15 @@ use std::collections::BTreeSet;
 use lara_graph::NodeLabel;
 use oleaph_data::PropertyId;
 
+use super::is_seen;
 use super::permits::Labels;
 use super::wrote::{Fate, Origin, Touched, Wrote};
-use super::{is_seen, shows};
 use crate::catalog::Catalog;
 use crate::catalog::index::by::By;
 use crate::catalog::permit::visible::Visible;
 use crate::catalog::source::Clause;
 use crate::catalog::table::constraint::reference::{Action, Reference};
+use crate::catalog::table::constraint::trigger::reactions::Reactions;
 use crate::catalog::table::{Orphan, Rows, Table};
 use crate::row::element::Owner;
 
@@ -45,6 +46,29 @@ pub(super) fn tells(
     })
 }
 
+/// Whether one of `reactions` reads what `shows` says is hidden of a table that someone
+/// `wrote` something in, who saw vertices for `labels` before.
+pub(super) fn reacts(
+    reactions: &Reactions,
+    (wrote, labels): (&Wrote, &Labels),
+    shows: impl Fn(Rows, PropertyId) -> bool,
+) -> bool {
+    wrote.iter().any(|(owner, touched)| {
+        let had = owner.vertex().and_then(|vertex| labels.get(&vertex));
+        let had = had.map(Vec::as_slice).unwrap_or_default();
+        let mut tables = match owner {
+            Owner::Node(_) => {
+                let labels = touched.labels(had).into_iter().chain(had.iter().copied());
+                labels.map(Rows::Nodes).collect()
+            }
+            Owner::Edge(edge) => vec![Rows::Edges(edge.label())],
+        };
+        tables.dedup();
+        let mut tables = tables.into_iter();
+        tables.any(|rows| reactions.read_hidden(rows, |property| shows(rows, property)))
+    })
+}
+
 /// What someone does not see.
 struct Secrets<'s> {
     catalog: &'s Catalog,
@@ -56,7 +80,7 @@ impl Secrets<'_> {
     /// under each of `by`.
     fn are_none(&self, rows: Rows, mut by: impl Iterator<Item = PropertyId>) -> bool {
         is_seen(self.visible, self.catalog, rows)
-            && by.all(|property| shows(self.visible, rows, property))
+            && by.all(|property| rows.are_shown(self.visible, property))
     }
 
     /// Whether something that is in the table of `rows` for what was `touched`

@@ -71,6 +71,8 @@ pub enum Thing {
     Rule(Name),
     /// A function.
     Function(Callee),
+    /// The trigger of the first name, of the table of the second.
+    Trigger(Name, Name),
 }
 
 /// What calls a function for as long as it is there.
@@ -87,6 +89,8 @@ pub enum Caller {
     Default(Owner),
     /// The index of this name.
     Index(Name),
+    /// The trigger of this name, of the rows of a table.
+    Trigger(Rows, Name),
     /// The domain of the first name, by its rule of the second.
     Rules(Name, Name),
     /// What the columns of the domain of this name have where a row says nothing.
@@ -109,6 +113,7 @@ impl Thing {
             | Self::Column(name, _)
             | Self::Constraint(name, _)
             | Self::Default(name, _)
+            | Self::Trigger(name, _)
             | Self::Rule(name) => name,
             Self::Function(callee) => callee.name(),
         }
@@ -136,6 +141,9 @@ impl fmt::Display for Thing {
             ),
             Self::Rule(name) => write!(f, "constraint {name}"),
             Self::Function(callee) => write!(f, "function {callee}"),
+            Self::Trigger(name, table) => {
+                write!(f, "trigger {name} on table {}", Quoted::new(table))
+            }
         }
     }
 }
@@ -314,6 +322,16 @@ pub enum Undeclared {
     /// This calls the function that was to go.
     #[error("something that is there calls the function")]
     Calling(Caller),
+    /// The table of the second name has a trigger of the first.
+    #[error("trigger \"{0}\" for relation \"{table}\" already exists", table = .1.halves().1)]
+    TriggerExists(Name, Name),
+    /// It has none.
+    #[error("trigger \"{0}\" for table \"{table}\" does not exist", table = .1.halves().1)]
+    NoTrigger(Name, Name),
+    /// The trigger of the first name, of the table of the second, names the column that was to
+    /// go.
+    #[error("the trigger {0} needs that")]
+    Firing(Name, Name),
     /// There is a schema of that name.
     #[error("there is a schema called {0}")]
     SchemaExists(Name),

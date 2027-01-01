@@ -30,6 +30,7 @@ use crate::catalog::source::Clause;
 use crate::catalog::table::preset::{Giving, Mint};
 use crate::catalog::table::{Openness, Rows, Table};
 use crate::catalog::{Catalog, Named};
+use crate::plan::change::Left;
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property};
 use crate::plan::given::{INTERVALS, NOW, USER, ZONE};
 use crate::plan::{Repeats, Score, Slot, Step};
@@ -197,6 +198,15 @@ impl<'q> Terms<'q> {
         match &self.zone {
             Some(zone) => Expr::Local(Arc::clone(zone), Box::new(expr)),
             None => expr,
+        }
+    }
+
+    /// What becomes of a row for which a trigger has a change not be done, as
+    /// the query is written.
+    pub(super) const fn left(&self) -> Left {
+        match self.speech {
+            Speech::Gql => Left::Kept,
+            Speech::Sql | Speech::System => Left::Dropped,
         }
     }
 
@@ -378,6 +388,12 @@ impl<'q> Terms<'q> {
         );
         now.map(Expr::Constant)
             .map_err(|_| Refused::unsupported("a time that is none"))
+    }
+
+    /// Whether the table of `rows` has triggers.
+    pub(super) fn has_triggers(&self, rows: Rows) -> bool {
+        let table = self.catalog.table(rows);
+        table.is_some_and(|table| !table.triggers().is_empty())
     }
 
     /// The columns of the table of `rows` that have a default, with it.
@@ -990,13 +1006,36 @@ pub(crate) fn clause(clause: &Clause) -> Result<(Expr, Vec<(PropertyId, Slot)>),
     Ok((says, reads))
 }
 
+/// What a trigger is to do, as `value` says by the variables `reads`, with the place of each.
+/// It may ask what of `parameters` is not the query's, and who asks is nobody if they do not
+/// say.
+pub(crate) fn reaction<'r>(
+    value: &ast::Expr,
+    reads: impl Iterator<Item = &'r str>,
+    parameters: &BTreeMap<String, Value>,
+) -> Result<(Expr, Vec<Slot>), Refused> {
+    let mut scope = Scope::default();
+    let slots = reads.map(|read| scope.bind(read)).collect();
+    let catalog = Catalog::default();
+    let by_nobody;
+    let parameters = if parameters.contains_key(USER) {
+        parameters
+    } else {
+        let nobody = (USER.to_owned(), Value::Null);
+        by_nobody = parameters.clone().into_iter().chain([nobody]).collect();
+        &by_nobody
+    };
+    let says = Terms::new(&catalog, parameters)?.expr(value, &mut scope)?;
+    Ok((says, slots))
+}
+
 /// Not `expr`.
 fn not(expr: Expr) -> Expr {
     Expr::Apply(Function::Not, vec![expr])
 }
 
 /// Whether `expr` is not NULL.
-fn is_there(expr: Expr) -> Expr {
+pub(super) fn is_there(expr: Expr) -> Expr {
     not(Expr::Apply(Function::IsNull, vec![expr]))
 }
 

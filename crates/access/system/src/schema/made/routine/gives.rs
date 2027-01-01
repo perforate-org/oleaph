@@ -19,6 +19,8 @@ enum Each {
     Columns(Vec<Column>),
     /// What a row is of a table, by the type of those.
     Table(Typed),
+    /// What a trigger makes of the row that it is for.
+    Trigger,
 }
 
 /// What a function gives.
@@ -48,6 +50,7 @@ impl Gives {
                 let spoken = ground.searched.spoken(&placed);
                 Each::Table(Typed::new(Oid::of(Sort::Row, rows, 0)?, placed, spoken))
             }
+            Row::Trigger => Each::Trigger,
         };
         let rows = returns.rows();
         Some(Self { each, rows })
@@ -57,7 +60,7 @@ impl Gives {
     pub(super) fn columns(&self) -> &[Column] {
         match &self.each {
             Each::Columns(columns) => columns,
-            Each::Value(_) | Each::Table(_) => &[],
+            Each::Value(_) | Each::Table(_) | Each::Trigger => &[],
         }
     }
 
@@ -69,6 +72,7 @@ impl Gives {
             }
             Each::Value(value) => spoken(value),
             Each::Table(typed) => typed.spoken().to_owned(),
+            Each::Trigger => "trigger".to_owned(),
         };
         match self.rows {
             Rows::First => one,
@@ -89,7 +93,7 @@ impl Gives {
                 [only] => Some(only),
                 _ => None,
             },
-            Each::Table(_) => None,
+            Each::Table(_) | Each::Trigger => None,
         }
     }
 
@@ -97,6 +101,7 @@ impl Gives {
     pub(super) fn type_id(&self) -> Oid {
         match &self.each {
             Each::Table(typed) => typed.oid(),
+            Each::Trigger => Oid::TRIGGER,
             Each::Value(_) | Each::Columns(_) => {
                 self.only().map_or(Oid::RECORD, |one| one.type_id().0)
             }
@@ -108,7 +113,7 @@ impl Gives {
         let (own, table) = match &self.each {
             Each::Value(value) => (Some(value), None),
             Each::Table(typed) => (None, Some(typed.oid())),
-            Each::Columns(_) => (None, None),
+            Each::Columns(_) | Each::Trigger => (None, None),
         };
         let own = own.into_iter().chain(self.columns());
         let own = own.filter_map(|value| Some(value.of_declared()?.oid()));
@@ -127,6 +132,9 @@ impl Gives {
         };
         if let Each::Table(typed) = &self.each {
             return told("USER-DEFINED", typed.home(), typed.name());
+        }
+        if self.each == Each::Trigger {
+            return told("trigger", &Home::System, "trigger");
         }
         let Some(one) = self.only() else {
             return told("record", &Home::System, "record");

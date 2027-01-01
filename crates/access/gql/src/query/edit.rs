@@ -18,6 +18,7 @@ use crate::catalog::table::Rows;
 use crate::catalog::table::alteration::{Alteration, Moving};
 use crate::catalog::table::constraint::timing::Timed;
 use crate::catalog::table::sequence::Sequence;
+use crate::parsed::defining::views::triggers::reacted;
 use crate::parsed::indexing::Dependents;
 use crate::parsed::prepared::Prepared;
 use crate::parsed::{Parsed, Unfit};
@@ -95,6 +96,11 @@ impl Edit {
         }
     }
 
+    /// Whether its answer is what it returns.
+    pub(super) fn returns(&self) -> bool {
+        matches!(self.prepared.lowered.plan.ending, Ending::Result)
+    }
+
     /// Whether it may have [others told](crate::Answer::notices) of something.
     #[must_use]
     pub fn notifies(&self) -> bool {
@@ -161,7 +167,7 @@ impl<'q, G: Graph> Draft<'q, G> {
     #[must_use]
     pub fn of(graph: &'q G, catalog: &Catalog) -> Self {
         Self {
-            run: Run::changing(graph, catalog),
+            run: Run::changing(graph, catalog, reacted(catalog)),
         }
     }
 
@@ -194,7 +200,9 @@ impl<'q, G: Graph> Draft<'q, G> {
     /// It from here on by `catalog`, a newer one than it went by.
     #[must_use]
     pub fn by(mut self, catalog: &Catalog) -> Self {
-        self.run.known().facts_mut().go_by(catalog);
+        let facts = self.run.known().facts_mut();
+        facts.go_by(catalog);
+        facts.react_by(reacted(catalog));
         self
     }
 

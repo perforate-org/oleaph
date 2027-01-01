@@ -30,6 +30,7 @@ use crate::catalog::permit::visible::Visible;
 use crate::catalog::permit::writable::{Act, Writable};
 use crate::catalog::table::{Column, Rows, Table};
 use crate::catalog::{Catalog, Named};
+use crate::plan::given::Given;
 use crate::plan::lower::unseen_presets;
 use crate::query::answer::{Answered, Unplaced};
 use crate::query::edit::{Draft, Edit};
@@ -146,6 +147,7 @@ impl Writer {
         if !done.deeds.is_empty() {
             let unseen = unseen_presets((&self.whole, self.catalog()), parameters);
             let unseen = unseen.map_err(|_| Fault::NotKept)?;
+            run = run.given(Given::new(parameters.clone()));
             let replayed = Box::pin(replay(run.known(), &done.deeds, &unseen)).await;
             replayed.map_err(|broken| self.heard(broken))?;
             let after = run.known().facts();
@@ -194,6 +196,13 @@ impl Writer {
         let known = (&self.whole, self.view.visible());
         if self.unseen == Unseen::Secret && unwitting::tells(known, (&wrote, &labels), shows) {
             return Err(Fault::Unwitting.into());
+        }
+        // What a trigger makes of what they do not see is nothing to answer.
+        if self.unseen == Unseen::Secret && edit.returns() {
+            let shows = |rows: Rows, property| rows.are_shown(self.view.visible(), property);
+            if unwitting::reacts(facts.reactions(), (&wrote, &labels), shows) {
+                return Err(Fault::Unwitting.into());
+            }
         }
         Ok(Done {
             answer,
@@ -248,7 +257,7 @@ impl Writer {
             return false;
         };
         let mut columns = table.columns().iter().map(Column::property);
-        is_seen(visible, &self.whole, rows) && columns.all(|column| shows(visible, rows, column))
+        is_seen(visible, &self.whole, rows) && columns.all(|column| rows.are_shown(visible, column))
     }
 }
 
@@ -265,13 +274,5 @@ fn is_seen(visible: &Visible, catalog: &Catalog, rows: Rows) -> bool {
             let are_all = table.is_some_and(|table| !table.ends().is_empty()) && are_seen;
             visible.always_has_edges(label) && (visible.has_all_nodes() || are_all)
         }
-    }
-}
-
-/// Whether each of those that is seen shows what it has under `property`.
-fn shows(visible: &Visible, rows: Rows, property: oleaph_data::PropertyId) -> bool {
-    match rows {
-        Rows::Nodes(label) => visible.nodes_show(label, property),
-        Rows::Edges(label) => visible.edge_shows(label, property),
     }
 }

@@ -9,7 +9,7 @@ use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::window::WindowError;
 use leaph_gql_eval::wrong::{Misreading, Undefined, Unknown};
 use leaph_gql_planner::PlannerError;
-use leaph_sql::{Misroutine, Miswindow, SqlError};
+use leaph_sql::{Misroutine, Mistrigger, Miswindow, SqlError};
 use oleaph_client::Error as Failure;
 use oleaph_gql::{
     Missed, NotStored, Refused, Target, Undeclared, Unfit, Unindexed, Untimed, Untold, Why,
@@ -161,6 +161,7 @@ impl From<&SqlError> for State {
             SqlError::Overloaded { .. } => Self::AmbiguousFunction,
             SqlError::NoParameter { .. } => Self::NoParameter,
             SqlError::Routine { why, .. } => Self::from(why),
+            SqlError::Trigger { why, .. } => Self::from(why),
             SqlError::Mistyped { .. }
             | SqlError::Unmatched { .. }
             | SqlError::Misassigned { .. }
@@ -212,6 +213,22 @@ impl From<&Misroutine> for State {
     clippy::wildcard_enum_match_arm,
     reason = "these reasons grow, and one that has no state of its own has a general one"
 )]
+impl From<&Mistrigger> for State {
+    fn from(why: &Mistrigger) -> Self {
+        match why {
+            Mistrigger::Twice => Self::Syntax,
+            Mistrigger::Called => Self::Unsupported,
+            Mistrigger::Query | Mistrigger::Takes => Self::InvalidFunction,
+            Mistrigger::NoField { .. } => Self::UndefinedColumn,
+            _ => Self::InvalidObject,
+        }
+    }
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "these reasons grow, and one that has no state of its own has a general one"
+)]
 impl From<&Undeclared> for State {
     fn from(why: &Undeclared) -> Self {
         match why {
@@ -237,12 +254,14 @@ impl From<&Undeclared> for State {
             | Undeclared::Housing(..)
             | Undeclared::Speaking(_)
             | Undeclared::Calling(_)
+            | Undeclared::Firing(..)
             | Undeclared::Viewed(_) => Self::Depended,
             Undeclared::Unreferred(_) => Self::Unreferred,
             Undeclared::Busy(_) => Self::Busy,
-            Undeclared::KeyExists(_) | Undeclared::TypeExists(_) | Undeclared::LabelExists(_) => {
-                Self::DuplicateObject
-            }
+            Undeclared::KeyExists(_)
+            | Undeclared::TypeExists(_)
+            | Undeclared::LabelExists(_)
+            | Undeclared::TriggerExists(..) => Self::DuplicateObject,
             Undeclared::FunctionExists(_) => Self::DuplicateFunction,
             Undeclared::NoFunction(_) | Undeclared::Uncallable(_) => Self::UndefinedFunction,
             Undeclared::Several(_) => Self::AmbiguousFunction,
@@ -251,7 +270,9 @@ impl From<&Undeclared> for State {
             | Undeclared::Taking(..)
             | Undeclared::Omitting(_) => Self::InvalidFunction,
             Undeclared::NoLabel(_) => Self::BadSetting,
-            Undeclared::NoType(_) | Undeclared::NoKey(_) => Self::NoSetting,
+            Undeclared::NoType(_) | Undeclared::NoKey(_) | Undeclared::NoTrigger(..) => {
+                Self::NoSetting
+            }
             Undeclared::SchemaExists(_) | Undeclared::Unhoused(..) => Self::DuplicateSchema,
             Undeclared::NoSchema(_) => Self::NoSchema,
             Undeclared::Unnamed(_) => Self::TooLongName,

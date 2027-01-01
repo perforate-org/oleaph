@@ -45,6 +45,7 @@ use self::table::comment::{Comments, Subject};
 use self::table::constraint::condition::{Binds, Condition};
 use self::table::constraint::key::Key;
 use self::table::constraint::reference::{Reference, left_by, serving};
+use self::table::constraint::trigger::reactions::Made;
 use self::table::domain::{Domain, Domains};
 use self::table::kind::Enumerated;
 use self::table::preset::{Filling, Occasion};
@@ -86,6 +87,7 @@ pub struct Catalog {
     comments: Arc<Comments>,
     views: Arc<Virtuals>,
     schemas: Arc<Schemas>,
+    made: Made,
 }
 
 impl Default for Catalog {
@@ -102,6 +104,7 @@ impl Default for Catalog {
             comments: Arc::default(),
             views: Arc::default(),
             schemas: Arc::default(),
+            made: Made::default(),
         }
     }
 }
@@ -1924,6 +1927,7 @@ impl Catalog {
             comments: Arc::default(),
             views: Arc::default(),
             schemas: Arc::clone(&self.schemas),
+            made: self.made.clone(),
         }
     }
 
@@ -1980,6 +1984,7 @@ impl Catalog {
             comments: Arc::new(Comments::decode(&mut reader)?),
             views: Arc::new(Virtuals::decode(&mut reader, tables.enumerations())?),
             schemas: Arc::new(Schemas::decode(&mut reader)?),
+            made: Made::default(),
             tables,
         };
         reader.finish()?;

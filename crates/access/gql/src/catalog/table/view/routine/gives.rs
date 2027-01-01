@@ -12,6 +12,7 @@ use crate::catalog::table::kind::{Enumerations, Kind};
 const VALUE: u8 = 0;
 const COLUMNS: u8 = 1;
 const TABLE: u8 = 2;
+const TRIGGER: u8 = 3;
 
 /// What a row is of those that a function gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +22,8 @@ enum Each {
     Columns(Vec<(Box<str>, Kind)>),
     /// What a row is of the table of this name.
     Table(Name),
+    /// What a trigger makes of the row that it is for.
+    Trigger,
 }
 
 /// What a function gives.
@@ -42,6 +45,7 @@ impl Gives {
                 Each::Columns(columns.collect::<Option<_>>()?)
             }
             Row::Table(name) => Each::Table(Name::new(name).ok()?),
+            Row::Trigger => Each::Trigger,
         };
         let rows = returns.rows();
         Some(Self { each, rows })
@@ -60,6 +64,7 @@ impl Gives {
                 Row::Columns(columns.collect::<Result<_, E>>()?)
             }
             Each::Table(name) => Row::Table(name.to_string()),
+            Each::Trigger => Row::Trigger,
         };
         Ok(Returns::new(row, self.rows))
     }
@@ -69,7 +74,7 @@ impl Gives {
         let (value, columns) = match &self.each {
             Each::Value(kind) => (Some(kind), &[][..]),
             Each::Columns(columns) => (None, columns.as_slice()),
-            Each::Table(_) => (None, &[][..]),
+            Each::Table(_) | Each::Trigger => (None, &[][..]),
         };
         value
             .into_iter()
@@ -80,7 +85,7 @@ impl Gives {
     pub(super) const fn table(&self) -> Option<&Name> {
         match &self.each {
             Each::Table(name) => Some(name),
-            Each::Value(_) | Each::Columns(_) => None,
+            Each::Value(_) | Each::Columns(_) | Each::Trigger => None,
         }
     }
 
@@ -104,6 +109,7 @@ impl Gives {
                         && pairs.all(|(one, other)| one.0 == other.0 && same(&one.1, &other.1))
                 }
                 (Each::Table(now), Each::Table(was)) => now == was,
+                (Each::Trigger, Each::Trigger) => true,
                 _ => {
                     let [own, other] = [self, before].map(Self::only);
                     own.zip(other).is_some_and(|(own, other)| same(own, other))
@@ -141,6 +147,7 @@ impl Gives {
                 out.push(TABLE);
                 name.encode(out)?;
             }
+            Each::Trigger => out.push(TRIGGER),
         }
         out.push(match self.rows {
             Rows::First => 0,
@@ -163,6 +170,7 @@ impl Gives {
                 Each::Columns(columns.collect::<Result<_, DecodeError>>()?)
             }
             TABLE => Each::Table(Name::decode(reader)?),
+            TRIGGER => Each::Trigger,
             other => return Err(DecodeError::Tag(other)),
         };
         let rows = choice(reader, [Rows::First, Rows::All])?;

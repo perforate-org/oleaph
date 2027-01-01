@@ -227,6 +227,9 @@ fn subject(change: &TableChange, catalog: &Catalog) -> Option<Thing> {
         TableChange::Uncount(name, ..) => Thing::Whole(Sort::Sequence, name.clone()),
         TableChange::Unshow(name, ..) => Thing::Whole(Sort::View, name.clone()),
         TableChange::Unteach(callee, ..) => Thing::Function(callee.clone()),
+        TableChange::Untrigger(rows, name, ..) => {
+            Thing::Trigger(name.clone(), catalog.called(*rows))
+        }
         TableChange::Unenumerate(name, ..) => Thing::Whole(Sort::Type, name.clone()),
         TableChange::Unhouse(name, ..) => Thing::Whole(Sort::Schema, name.clone()),
         TableChange::Index(IndexChange::Drop { name, .. }) => {
@@ -247,6 +250,7 @@ fn subject(change: &TableChange, catalog: &Catalog) -> Option<Thing> {
         | TableChange::Recount(_)
         | TableChange::Show(..)
         | TableChange::Teach(..)
+        | TableChange::Trigger(..)
         | TableChange::Fill(..)
         | TableChange::Blank(_)
         | TableChange::Enumerate(..)

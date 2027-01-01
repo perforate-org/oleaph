@@ -345,7 +345,7 @@ impl Telltale<'_> {
                 self.0.hold(*slot, "drawn".to_owned());
                 return from;
             }
-            Step::Change(change) => return self.change(from, change),
+            Step::Change(change, _) => return self.change(from, change),
             Step::Merge(branch, merge) => self.merge(from, branch, merge),
         })
     }

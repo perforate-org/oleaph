@@ -37,7 +37,7 @@ use leaph_gql_planner::plan::{
 use self::closing::closing;
 use self::declared::{Declared, declared};
 use self::drawing::Draws;
-pub(crate) use self::expr::{Filler, clause, preset, unseen_presets};
+pub(crate) use self::expr::{Filler, clause, preset, reaction, unseen_presets};
 use self::expr::{Hearing, Terms};
 use self::names::Scope;
 use self::narrow::{counting_rows, narrow};
@@ -431,7 +431,7 @@ impl<'q> Lower<'q> {
             }
             PlanOp::Let { bindings } => self.bind(bindings, scope, steps)?,
             PlanOp::CallProcedure { .. } => self.call(op, scope, steps)?,
-            PlanOp::For { .. } => steps.push(self.unnest(op, scope)?),
+            PlanOp::For { .. } => self.unnest(op, scope, steps)?,
             PlanOp::DistinctEdges { edges } => steps.push(walking::trail(edges, scope)),
             PlanOp::DistinctNodes { .. } => steps.extend(walking::apart(op, scope)?),
             PlanOp::HopFilter { .. } => self.was_asked()?,
@@ -506,7 +506,8 @@ impl<'q> Lower<'q> {
             }
             other if other.is_dml() && !matches!(self.purpose, Purpose::Read(_)) => {
                 scope.close(steps);
-                change::change(&mut self.terms, other, scope, steps)?;
+                let rest = rest.get(1..).unwrap_or_default();
+                change::change(&mut self.terms, (other, rest), scope, steps)?;
             }
             other => return Err(refused(other)),
         }
@@ -579,7 +580,12 @@ impl<'q> Lower<'q> {
     }
 
     /// A row for each entry of the list of `op`, a `FOR`.
-    fn unnest(&mut self, op: &PlanOp, scope: &mut Scope) -> Result<Step, Refused> {
+    fn unnest(
+        &mut self,
+        op: &PlanOp,
+        scope: &mut Scope,
+        steps: &mut Vec<Step>,
+    ) -> Result<(), Refused> {
         let PlanOp::For {
             variable,
             list,
@@ -589,14 +595,19 @@ impl<'q> Lower<'q> {
         else {
             return Err(refused(op));
         };
-        let list = self.terms.expr(list, scope)?;
+        let values = self.terms.expr(list, scope)?;
         let first = i64::from(!*offset_keyword);
-        Ok(Step::Unnest {
-            entry: scope.bind(variable),
-            list,
+        let before = scope.clone();
+        let entry = scope.bind(variable);
+        let is_made = change::is_made(&self.terms, (entry, list), (&before, steps));
+        steps.push(Step::Unnest {
+            entry,
+            list: values,
             number: ordinality.as_ref().map(|name| (scope.bind(name), first)),
             unnested: Unnested::Kept,
-        })
+        });
+        steps.extend(is_made);
+        Ok(())
     }
 
     /// Adds the grouping of the rows by `keys`, whose aggregates are filled

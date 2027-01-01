@@ -63,6 +63,8 @@ pub(crate) enum Change {
         label: EdgeLabel,
         /// The vertex it enters.
         to: Slot,
+        /// Those of its ends that are new too: there is no edge where one was left out.
+        ends: Vec<Slot>,
         /// Its properties.
         properties: Fresh,
     },
@@ -77,6 +79,15 @@ pub(crate) enum Change {
     /// None, unless there is something in this place: a path that an edge to
     /// add would close to a cycle.
     Close(Slot),
+}
+
+/// What becomes of a row for which a trigger has a change not be done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Left {
+    /// It stays, with nothing in the place of something new.
+    Kept,
+    /// It goes.
+    Dropped,
 }
 
 /// The properties of something new.
@@ -105,6 +116,18 @@ pub(crate) struct Merge {
     pub on_match: Vec<(Slot, Rewrite)>,
     /// And of the others.
     pub on_create: Vec<(Slot, Rewrite)>,
+}
+
+impl Merge {
+    /// The places that it reads or fills, but for its expressions.
+    pub(super) fn places(&self) -> Vec<Slot> {
+        let new = self.new.iter().flat_map(|(slot, change)| {
+            let places = change.places().into_iter();
+            places.chain([*slot])
+        });
+        let written = self.on_match.iter().chain(&self.on_create);
+        new.chain(written.map(|(slot, _)| *slot)).collect()
+    }
 }
 
 /// What tells what a [`Merge`] makes for one row from what it makes for others.
@@ -164,6 +187,19 @@ impl Rewrite {
 }
 
 impl Change {
+    /// The places that it reads or fills, but for its expressions.
+    pub(super) fn places(&self) -> Vec<Slot> {
+        match self {
+            Self::Mint(all) => all.iter().map(|(slot, _)| *slot).collect(),
+            Self::Node { slot, .. } => vec![*slot],
+            Self::Edge { slot, from, to, .. } => vec![*slot, *from, *to],
+            Self::Rewrite(all) => all.iter().map(|(slot, _)| *slot).collect(),
+            Self::Delete(all) => all.iter().map(|(slot, _)| *slot).collect(),
+            Self::Join(nodes, edge) => nodes.iter().copied().chain(*edge).collect(),
+            Self::Close(path) => vec![*path],
+        }
+    }
+
     /// It, where a vertex that gets a label is to be there.
     pub(super) fn enlist(&mut self) {
         let Self::Rewrite(all) = self else {

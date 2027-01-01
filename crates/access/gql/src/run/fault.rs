@@ -13,6 +13,7 @@ use crate::catalog::index::entry::Doubled;
 use crate::catalog::index::part::Unordered;
 use crate::catalog::permit::writable::Act;
 use crate::catalog::system::Untold;
+use crate::catalog::table::constraint::trigger::reactions::Misfired;
 use crate::catalog::table::rules::Breach;
 use crate::catalog::table::sequence::Sequence;
 use crate::run::graph::Untellable;
@@ -87,6 +88,9 @@ pub enum Fault {
     /// edges carry what the program says.
     #[error("an edge whose label a program numbered keeps no properties")]
     EdgeProperties,
+    /// A trigger whose function is none any more for the table that it is of.
+    #[error("{}", .0.why())]
+    Misfired(Misfired),
     /// Labels of something that has none.
     #[error("only a node or an edge has labels")]
     NoLabels,

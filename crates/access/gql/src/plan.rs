@@ -24,7 +24,7 @@ use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::SetOp;
 use leaph_gql_planner::plan::PathEnds;
 
-use self::change::{Change, Drawing, Merge};
+use self::change::{Change, Drawing, Left, Merge};
 use self::column::ResultColumn;
 use self::expr::{Expr, Fold, Labels, Order};
 use self::given::Given;
@@ -128,7 +128,7 @@ fn enlist(steps: &mut [Step]) {
     for step in steps {
         if let Step::Aside(aside) = step {
             enlist(&mut aside.steps);
-        } else if let Step::Change(change) = step {
+        } else if let Step::Change(change, _) = step {
             change.enlist();
         }
     }
@@ -826,8 +826,9 @@ pub(crate) enum Step {
     },
     /// The same rows, each with a value that nobody can tell before.
     Draw(Slot, Drawing),
-    /// The same rows, after a change of the graph.
-    Change(Change),
+    /// The same rows, after a change of the graph, but for those that go where a trigger
+    /// has it not done.
+    Change(Change, Left),
     /// A row for each match of a branch, or the row itself with what is made
     /// where it has none.
     Merge(Branch, Box<Merge>),
@@ -881,7 +882,7 @@ impl Step {
             | Self::Aside(_)
             | Self::Current
             | Self::Draw(..)
-            | Self::Change(_)
+            | Self::Change(..)
             | Self::Merge(..) => false,
         }
     }
@@ -965,7 +966,7 @@ impl Step {
             | Self::Slice { .. }
             | Self::Current
             | Self::Draw(..)
-            | Self::Change(_) => Vec::new(),
+            | Self::Change(..) => Vec::new(),
         }
     }
 
@@ -1029,14 +1030,14 @@ impl Step {
             | Self::Combine { .. }
             | Self::Aside(_)
             | Self::Current
-            | Self::Change(_)
+            | Self::Change(..)
             | Self::Merge(..) => Vec::new(),
         }
     }
 
     /// Whether it may change the graph, but for the steps within it.
     pub(crate) const fn changes(&self) -> bool {
-        matches!(self, Self::Change(_) | Self::Merge(..))
+        matches!(self, Self::Change(..) | Self::Merge(..))
     }
 
     /// The steps within it.
@@ -1078,7 +1079,7 @@ impl Step {
             | Self::Slice { .. }
             | Self::Current
             | Self::Draw(..)
-            | Self::Change(_) => Vec::new(),
+            | Self::Change(..) => Vec::new(),
         }
     }
 
@@ -1163,12 +1164,9 @@ impl Step {
                 let columns = aside.columns.iter().map(|(_, slot)| *slot);
                 columns.chain([aside.rows]).collect()
             }
-            Self::Filter(_)
-            | Self::Sort(_)
-            | Self::Slice { .. }
-            | Self::Current
-            | Self::Change(_)
-            | Self::Merge(..) => Vec::new(),
+            Self::Change(change, _) => change.places(),
+            Self::Merge(_, merge) => merge.places(),
+            Self::Filter(_) | Self::Sort(_) | Self::Slice { .. } | Self::Current => Vec::new(),
         }
     }
 }

@@ -264,10 +264,13 @@ fn column(
 ) -> Result<Catalog, Undeclared> {
     let (moving, rows) = (moving(held, of, now)?, of.0);
     let [from, to] = moving.properties();
-    let called = held.called(rows);
+    let (called, before) = (held.called(rows), held.property_called(from));
     let next = held.recolumned(
         (rows, [from, to]),
-        |tables| alteration::moved(tables, (moving, &called), held.mark().next()),
+        |tables| {
+            let names = ([&before, now], &called);
+            alteration::moved(tables, (moving, names), held.mark().next())
+        },
         |indexes| {
             indexes.moved(
                 |carriers| rows.are(carriers),
@@ -277,7 +280,7 @@ fn column(
     )?;
     let table = next.table(rows);
     next.is_uncalled(rows, table.and_then(|table| table.column(to)))?;
-    let names = [held.property_called(from), now.clone()];
+    let names = [before, now.clone()];
     let names = names.each_ref().map(Name::as_str);
     let again = |catalog: &Catalog, its, clause: &Clause| {
         let written = recalled_in(clause.written(), names).ok()?;

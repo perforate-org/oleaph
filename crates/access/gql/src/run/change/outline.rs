@@ -17,7 +17,7 @@ use oleaph_graph::{Change, Ends, GlobalVertexId};
 
 use super::join::join;
 use super::refer::confirm;
-use super::{Doomed, of_edge};
+use super::{Doomed, Triggers, of_edge};
 use crate::run::Broken;
 
 use crate::catalog::Catalog;
@@ -220,7 +220,8 @@ impl Outline {
         self.write(known.facts_mut())?;
         let unlinked = self.unlinked().collect();
         let removed = self.removed.iter().copied().collect();
-        Doomed::these(removed, unlinked).delete(&mut known).await?;
+        let gone = Doomed::these(removed, unlinked);
+        let _none = gone.delete(&mut known, Triggers::Rest).await?;
         self.link(known.facts_mut())?;
         self.number(known.facts_mut())?;
         join(&mut known, self.joined.iter().copied()).await?;

@@ -9,8 +9,8 @@ use oleaph_gql::{
     Draft, Finds, IndexChange, IndexExtent, IndexId, IndexKey, IndexPart, Key, Labeled, Mark, More,
     Name, Named, Occasion, Otherwise, Parsed, Part, Phase, Recounting, Reference, Relabelling,
     Renaming, Rows, Table, TableChange, Text, Undeclared, Unfit, Unindexed, Value, Wanted,
-    Whereabouts, adapt, adopted, ends_from, fill, fill_edges, numbered_edges, taught, unenumerated,
-    untaught,
+    Whereabouts, adapt, adopted, ends_from, fill, fill_edges, numbered_edges, taught, triggered,
+    unenumerated, untaught, untriggered,
 };
 
 use super::edited::{changed, edit, learn, now};
@@ -233,6 +233,14 @@ fn tried(held: &mut Held, change: &TableChange) -> (Result<(), Failed>, Otherwis
         TableChange::Unteach(callee, _, otherwise) => {
             (turn(held, |catalog| untaught(catalog, callee)), *otherwise)
         }
+        TableChange::Trigger(rows, trigger, instead) => {
+            let next = |catalog: &Catalog| triggered(catalog, (*rows, trigger), *instead);
+            (turn(held, next), Otherwise::Fails)
+        }
+        TableChange::Untrigger(rows, name, _, otherwise) => (
+            turn(held, |catalog| untriggered(catalog, *rows, name)),
+            *otherwise,
+        ),
         TableChange::Enumerate(name, labels) => {
             let next = turn(held, |catalog| catalog.enumerate(name, labels));
             (next, Otherwise::Fails)

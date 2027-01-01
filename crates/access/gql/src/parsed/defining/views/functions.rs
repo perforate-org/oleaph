@@ -10,6 +10,7 @@ use crate::catalog::Catalog;
 use crate::catalog::index::Phase;
 use crate::catalog::name::{Name, Path};
 use crate::catalog::source::{Callee, Clause};
+use crate::catalog::table::constraint::trigger;
 use crate::catalog::table::domain::{Check, Domain};
 use crate::catalog::table::preset::Filling;
 use crate::catalog::table::undeclared::Caller;
@@ -31,7 +32,36 @@ pub(in crate::parsed::defining) fn made(
     let callee = Callee::new(name(routine.name())?, kinds());
     let callee = callee.ok_or_else(|| refused("a function of values of these types"))?;
     let said = (create.volatility(), create.written());
-    let query = reads((&callee, routine), said, catalog)?;
+    // What one of triggers does is for each of those to say, by the table that it is of.
+    let is_called = *routine.returns().row() != Row::Trigger;
+    let virtually = if is_called {
+        asking((&callee, routine), said, catalog)?
+    } else {
+        Virtual::new(routine.query(), Vec::new(), BTreeMap::new())
+    };
+    let function = Function::new(routine, said, virtually);
+    let function = function.ok_or_else(|| refused("a function of values of these types"))?;
+    let instead = super::instead(create.there());
+    let is_new = catalog.functions().all(|(other, _)| *other != callee);
+    let next = taught(catalog, (&callee, &function), instead)?;
+    if is_called {
+        // One that takes the place of another may call itself by now.
+        let _shape = calling(routine, &probe(&next, (&callee, &function))?)?;
+    }
+    if is_new && shaken(catalog, &next, callee.name()).is_some() {
+        let what = "a function that something which is there would call from then on";
+        return Err(refused(what).into());
+    }
+    Ok(TableChange::Teach(callee, Box::new(function), instead))
+}
+
+/// What `routine`, which `callee` is to tell from the others of `catalog`, asks.
+fn asking(
+    (callee, routine): (&Callee, &Routine),
+    said: (Volatility, &str),
+    catalog: &Catalog,
+) -> Result<Virtual, Unmade> {
+    let query = reads((callee, routine), said, catalog)?;
     let path = Path::default();
     let (mut of, mut needs) = (types(&query, &path), calls(&query, &path, catalog));
     for default in routine.params().iter().filter_map(Param::default) {
@@ -50,19 +80,7 @@ pub(in crate::parsed::defining) fn made(
         let _before = known.insert(table, columns.collect());
     }
     let virtually = Virtual::new(routine.query(), Vec::new(), known);
-    let virtually = virtually.typed(of).calling(needs);
-    let function = Function::new(routine, said, virtually);
-    let function = function.ok_or_else(|| refused("a function of values of these types"))?;
-    let instead = super::instead(create.there());
-    let is_new = catalog.functions().all(|(other, _)| *other != callee);
-    let next = taught(catalog, (&callee, &function), instead)?;
-    // One that takes the place of another may call itself by now.
-    let _shape = calling(routine, &probe(&next, (&callee, &function))?)?;
-    if is_new && shaken(catalog, &next, callee.name()).is_some() {
-        let what = "a function that something which is there would call from then on";
-        return Err(refused(what).into());
-    }
-    Ok(TableChange::Teach(callee, Box::new(function), instead))
+    Ok(virtually.typed(of).calling(needs))
 }
 
 /// What `routine`, which `callee` is to tell from the others of `catalog`, says it does.
@@ -202,7 +220,16 @@ pub(in crate::parsed::defining) fn shaken(
     };
     let table = || held.each_table().find_map(|of| change.of_table(of));
     let domain = || held.confined().find_map(|of| change.of_domain(of));
-    query.or_else(table).or_else(index).or_else(domain)
+    let trigger = || {
+        let calls = |catalog: &Catalog| {
+            let mut routines = catalog.routines(name).map(|(_, routine)| routine);
+            routines.any(|routine| *routine.returns().row() == Row::Trigger)
+        };
+        let (rows, trigger) = trigger::calling(held, name).filter(|_| !calls(next))?;
+        Some(Caller::Trigger(rows, trigger.name().clone()))
+    };
+    let clause = query.or_else(table).or_else(index).or_else(domain);
+    clause.or_else(trigger)
 }
 
 /// What a function that comes or goes may be to what there is.

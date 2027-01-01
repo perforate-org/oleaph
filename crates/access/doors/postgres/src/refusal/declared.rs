@@ -131,6 +131,7 @@ const fn is_needed(why: &Undeclared) -> bool {
             | Undeclared::Housing(..)
             | Undeclared::Speaking(_)
             | Undeclared::Calling(_)
+            | Undeclared::Firing(..)
     )
 }
 
@@ -203,9 +204,11 @@ fn found(why: &Undeclared, target: &Target) -> Option<Told> {
             let hint = format!("Use DROP {verb} to remove {}.", sort.one());
             return Some(told.with(HINT, hint));
         }
-        Undeclared::FunctionExists(_) | Undeclared::NoFunction(_) | Undeclared::Uncallable(_) => {
-            why.to_string()
-        }
+        Undeclared::FunctionExists(_)
+        | Undeclared::NoFunction(_)
+        | Undeclared::Uncallable(_)
+        | Undeclared::TriggerExists(..)
+        | Undeclared::NoTrigger(..) => why.to_string(),
         Undeclared::Several(_) => {
             let hint = "Specify the argument list to select the function unambiguously.";
             return Some(Told::new(why.to_string()).with(HINT, hint));

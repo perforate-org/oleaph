@@ -1,7 +1,7 @@
 //! The columns of tables as statements declare them and change them.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ExprKind, ValueType};
@@ -22,7 +22,7 @@ use crate::catalog::table::column::Under;
 use crate::catalog::table::kind::{self, Kind};
 use crate::catalog::table::preset::{Filling, Giving, Preset, Uuids};
 use crate::catalog::table::{Column, Need, Rows, Storage, Undeclared};
-use crate::plan::given::{NOW, USER};
+use crate::plan::given::some;
 use crate::plan::lower::{self, Refused};
 use crate::run::eval::constant;
 
@@ -373,12 +373,9 @@ fn preset(
     catalog: &Catalog,
 ) -> Result<Preset, Refused> {
     let refuse = |why: &dyn std::fmt::Display| refused(&format!("a default that is {why}"));
-    let some = BTreeMap::from([
-        (NOW.to_owned(), Value::ZonedDateTime(0, 0, 0)),
-        (USER.to_owned(), Value::Text("anyone".to_owned())),
-    ]);
+    let given = some();
     let made = |expression: &Expr| {
-        let made = constant(&lower::preset(expression, catalog, &some)?);
+        let made = constant(&lower::preset(expression, catalog, &given)?);
         made.map_err(|fault| refuse(&fault))
     };
     let given = made(value)?;

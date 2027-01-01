@@ -10,6 +10,7 @@ pub(crate) mod tests;
 use oleaph_data::{PropertyId, Record};
 
 use super::constraint::condition::Condition;
+use super::constraint::trigger;
 use super::rows::Owner;
 use super::sequence::Sequence;
 use super::{Column, Rows, Tables, Undeclared};
@@ -220,10 +221,10 @@ pub(in crate::catalog) fn recalled(
 /// [`Undeclared::Missing`] and [`Undeclared::Busy`].
 pub(in crate::catalog) fn moved(
     tables: &Tables,
-    (moving, table): (Moving, &Name),
+    (moving, names): (Moving, ([&Name; 2], &Name)),
     since: Mark,
 ) -> Result<Tables, Undeclared> {
-    let mut own = tables.settled_one(moving.rows(), table)?.clone();
+    let mut own = tables.settled_one(moving.rows(), names.1)?.clone();
     let [from, to] = moving.properties();
     let mut recalled = Vec::new();
     for column in &mut own.columns {
@@ -236,6 +237,7 @@ pub(in crate::catalog) fn moved(
         *key = key.over(moving.by(key.by()));
     }
     own.since = since;
+    trigger::moved(&mut own, [from, to], names)?;
     let mut next = tables.having(moving.rows(), own);
     for (rows, other) in &mut next.held {
         for reference in &mut other.references {

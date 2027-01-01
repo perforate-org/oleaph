@@ -141,6 +141,16 @@ impl Views for Named<'_> {
         routines.map(|(_, routine)| routine).collect()
     }
 
+    fn columns(&self, table: &str) -> Option<Vec<(String, ValueType)>> {
+        let rows = self.catalog.rows_called(&Name::new(table).ok()?)?;
+        let columns = self.catalog.table(rows)?.columns().iter();
+        let columns = columns.map(|column| {
+            let name = self.catalog.property_called(column.property());
+            (name.to_string(), column.kind().clone())
+        });
+        Some(columns.collect())
+    }
+
     fn placed(&self, schema: Option<&str>, name: &str, naming: Naming) -> Place {
         let Some(schema) = schema else {
             let found = self.found(name, naming);

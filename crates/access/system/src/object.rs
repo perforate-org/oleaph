@@ -110,6 +110,7 @@ impl Oid {
 
     /// `record`: the type of rows of which nothing is known before a statement says it.
     pub(crate) const RECORD: Self = Self(2249);
+    pub(crate) const TRIGGER: Self = Self(2279);
 
     /// The one that `PostgreSQL` knows something by itself.
     pub(crate) const fn new(number: u32) -> Self {

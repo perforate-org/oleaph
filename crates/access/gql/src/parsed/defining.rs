@@ -12,7 +12,7 @@ mod references;
 pub(crate) mod renames;
 mod sequences;
 pub(crate) mod types;
-mod views;
+pub(crate) mod views;
 
 pub use self::views::functions::untaught;
 
@@ -34,7 +34,7 @@ use self::keys::Keys;
 use self::references::Referring;
 use self::renames::Renaming;
 use self::types::Relabelling;
-use self::views::functions;
+use self::views::{functions, triggers};
 use super::Unfit;
 use super::indexing::{Dependents, IndexChange, Otherwise};
 use super::tables::Named as Schema;
@@ -50,6 +50,7 @@ use crate::catalog::table::comment::Subject;
 use crate::catalog::table::constraint::condition::Condition;
 use crate::catalog::table::constraint::key::Key;
 use crate::catalog::table::constraint::reference::Reference;
+use crate::catalog::table::constraint::trigger::{Trigger, untriggered};
 use crate::catalog::table::domain::Domain;
 use crate::catalog::table::rows::Owner;
 use crate::catalog::table::sequence::{Separate, Sequence};
@@ -158,6 +159,10 @@ pub enum TableChange {
     Teach(Callee, Box<Function>, Instead),
     /// There is to be no such function any more.
     Unteach(Callee, Dependents, Otherwise),
+    /// It is to have this trigger, and one that is there of its name does that.
+    Trigger(Rows, Box<Trigger>, Instead),
+    /// It is to be without the trigger of this name.
+    Untrigger(Rows, Name, Dependents, Otherwise),
     /// There is to be an enumerated type of this name, with these labels.
     Enumerate(Name, Vec<String>),
     /// There is to be a domain of this name.
@@ -233,7 +238,10 @@ impl TableChange {
             (
                 Self::Drop(gone, ..),
                 Undeclared::Calling(
-                    Caller::Rule(rows, _) | Caller::Column((rows, _)) | Caller::Default((rows, _)),
+                    Caller::Rule(rows, _)
+                    | Caller::Trigger(rows, _)
+                    | Caller::Column((rows, _))
+                    | Caller::Default((rows, _)),
                 ),
             ) => gone == rows,
             (
@@ -272,6 +280,7 @@ impl TableChange {
                     | Undeclared::NoType(_)
                     | Undeclared::NoFunction(_)
                     | Undeclared::Uncallable(_)
+                    | Undeclared::NoTrigger(..)
                     | Undeclared::SchemaExists(_)
                     | Undeclared::NoSchema(_)
             )
@@ -292,6 +301,7 @@ impl TableChange {
             | Self::Uncount(_, _, otherwise)
             | Self::Unshow(_, _, otherwise)
             | Self::Unteach(_, _, otherwise)
+            | Self::Untrigger(_, _, _, otherwise)
             | Self::Unenumerate(_, _, otherwise)
             | Self::House(_, otherwise)
             | Self::Unhouse(_, _, otherwise)
@@ -308,6 +318,7 @@ impl TableChange {
             | Self::Recount(_)
             | Self::Show(..)
             | Self::Teach(..)
+            | Self::Trigger(..)
             | Self::Fill(..)
             | Self::Blank(_)
             | Self::Enumerate(..)
@@ -328,6 +339,7 @@ impl TableChange {
             | Self::Uncount(_, dependents, _)
             | Self::Unshow(_, dependents, _)
             | Self::Unteach(_, dependents, _)
+            | Self::Untrigger(_, _, dependents, _)
             | Self::Unenumerate(_, dependents, _)
             | Self::Unhouse(_, dependents, _) => *dependents,
             Self::Make(..)
@@ -345,6 +357,7 @@ impl TableChange {
             | Self::Recount(_)
             | Self::Show(..)
             | Self::Teach(..)
+            | Self::Trigger(..)
             | Self::Fill(..)
             | Self::Blank(_)
             | Self::Enumerate(..)
@@ -371,6 +384,7 @@ impl TableChange {
             Self::Uncount(name, ..) => catalog.uncount(name),
             Self::Unshow(name, ..) => catalog.unshow(name),
             Self::Unteach(callee, ..) => untaught(catalog, callee),
+            Self::Untrigger(rows, name, ..) => untriggered(catalog, *rows, name),
             Self::Unenumerate(name, ..) => unenumerated(catalog, name),
             Self::Unhouse(name, ..) => catalog.unhouse(name),
             Self::Index(IndexChange::Drop { name, finds, .. }) => {
@@ -394,6 +408,7 @@ impl TableChange {
             | Self::Recount(_)
             | Self::Show(..)
             | Self::Teach(..)
+            | Self::Trigger(..)
             | Self::Fill(..)
             | Self::Blank(_)
             | Self::Enumerate(..)
@@ -442,6 +457,13 @@ impl TableChange {
             (Undeclared::Speaking(callee), _) => Some(Self::Unteach(callee.clone(), goes, holds)),
             (Undeclared::Calling(Caller::Rule(rows, name)), _) => {
                 Some(Self::Unbind(*rows, name.clone(), goes, holds))
+            }
+            (Undeclared::Calling(Caller::Trigger(rows, name)), _) => {
+                Some(Self::Untrigger(*rows, name.clone(), goes, holds))
+            }
+            (Undeclared::Firing(name, table), _) => {
+                let rows = catalog.rows_called(table)?;
+                Some(Self::Untrigger(rows, name.clone(), goes, holds))
             }
             (Undeclared::Calling(Caller::Default((rows, property))), _) => {
                 let column = catalog.table(*rows)?.column(*property)?;
@@ -631,6 +653,8 @@ impl Definition {
             | SchemaChange::DropView(_)
             | SchemaChange::CreateFunction(_)
             | SchemaChange::DropFunction(_)
+            | SchemaChange::CreateTrigger(_)
+            | SchemaChange::DropTrigger(_)
             | SchemaChange::FillTable(_)
             | SchemaChange::RefreshView(_)
             | SchemaChange::DropMaterializedView(_)
@@ -820,6 +844,8 @@ impl Piece<'_> {
             }
             SchemaChange::CreateFunction(create) => functions::made(create, catalog),
             SchemaChange::DropFunction(drop) => functions::dropped(drop, self.place, catalog),
+            SchemaChange::CreateTrigger(create) => triggers::made(create, catalog),
+            SchemaChange::DropTrigger(drop) => triggers::dropped(drop, catalog),
             SchemaChange::FillTable(fill) if let Some(view) = fill.view() => {
                 refreshed::made((fill, view), catalog)
             }

@@ -5,7 +5,7 @@ use std::slice;
 use std::sync::Arc;
 
 use leaph_gql::Value;
-use leaph_gql::ast::{ExprKind, PropertyMapWrite};
+use leaph_gql::ast::{self, ExprKind, PropertyMapWrite};
 use leaph_gql::types::EdgeDirection;
 use leaph_gql_planner::plan::{
     KeyPart, MergeBy, OnConflict, Overriding, PlanOp, PropertyAssignment, RemovePlanItem, RowKey,
@@ -14,11 +14,11 @@ use leaph_gql_planner::plan::{
 use oleaph_data::PropertyId;
 
 use super::Refused;
-use super::expr::{Filler, Terms};
+use super::expr::{Filler, Terms, is_there};
 use super::names::Scope;
 use crate::catalog::table::Rows;
 use crate::catalog::table::preset::{Giving, Mint};
-use crate::plan::change::{Apart, Change, Fresh, Leaving, Merge, Met, Rewrite};
+use crate::plan::change::{Apart, Change, Fresh, Leaving, Left, Merge, Met, Rewrite};
 use crate::plan::expr::{Expr, Property};
 use crate::plan::{Landing, Slot, Step};
 
@@ -33,7 +33,7 @@ type Mints = Vec<(Slot, Mint)>;
 )]
 pub(super) fn change(
     terms: &mut Terms<'_>,
-    op: &PlanOp,
+    (op, rest): (&PlanOp, &[PlanOp]),
     scope: &mut Scope,
     steps: &mut Vec<Step>,
 ) -> Result<(), Refused> {
@@ -54,7 +54,13 @@ pub(super) fn change(
                 Some(name) => scope.bind(name),
                 None => scope.fresh(),
             };
-            let (change, mints) = added(terms, op, (slot, properties), scope)?;
+            let (mut change, mints) = added(terms, op, (slot, properties), scope)?;
+            know_ends(&mut change, |end| {
+                let mut steps = steps.iter();
+                steps.any(|step| {
+                    matches!(step, Step::Change(Change::Node { slot, .. }, _) if *slot == end)
+                })
+            });
             mint(mints, steps);
             change
         }
@@ -70,15 +76,75 @@ pub(super) fn change(
             Change::Rewrite(items.collect::<Result<_, _>>()?)
         }
         PlanOp::DetachDeleteVertex { variable } => {
-            return delete(variable, Leaving::WithEdges, scope, steps);
+            return delete((variable, Leaving::WithEdges), terms.left(), scope, steps);
         }
         PlanOp::DeleteVertex { variable } | PlanOp::DeleteEdge { variable } => {
-            return delete(variable, Leaving::Bare, scope, steps);
+            return delete((variable, Leaving::Bare), terms.left(), scope, steps);
         }
         other => return Err(super::refused(other)),
     };
-    steps.push(Step::Change(change));
+    steps.push(Step::Change(change, left(terms, op, rest)));
     Ok(())
+}
+
+/// What becomes of a row that `op`, before `rest`, is not done to. In SQL each row is of what
+/// the statement is about, but for one that holds several that `rest` has a row each of.
+fn left(terms: &Terms<'_>, op: &PlanOp, rest: &[PlanOp]) -> Left {
+    let (PlanOp::InsertVertex { variable, .. } | PlanOp::InsertEdge { variable, .. }) = op else {
+        return terms.left();
+    };
+    let Some(variable) = variable else {
+        return Left::Kept;
+    };
+    let is_it =
+        |one: &ast::Expr| matches!(&one.kind, ExprKind::Variable(name) if **name == **variable);
+    let is_among = |op: &PlanOp| {
+        let PlanOp::For { list, .. } = op else {
+            return false;
+        };
+        matches!(&list.kind, ExprKind::ListLiteral(all) if all.iter().any(is_it))
+    };
+    if rest.iter().any(is_among) {
+        Left::Kept
+    } else {
+        terms.left()
+    }
+}
+
+/// The condition on `entry`, which `list` has, that a trigger did not leave it out, where the
+/// list is of new rows of a table that has any.
+pub(super) fn is_made(
+    terms: &Terms<'_>,
+    (entry, list): (Slot, &ast::Expr),
+    (scope, steps): (&Scope, &[Step]),
+) -> Option<Step> {
+    let (ExprKind::ListLiteral(all), Left::Dropped) = (&list.kind, terms.left()) else {
+        return None;
+    };
+    let ExprKind::Variable(first) = &all.first()?.kind else {
+        return None;
+    };
+    let first = scope.slot(first)?;
+    let mut steps = steps.iter();
+    let rows = steps.find_map(|step| match step {
+        Step::Change(Change::Node { slot, labels, .. }, _) if *slot == first => {
+            Some(labels.iter().copied().map(Rows::Nodes).collect())
+        }
+        Step::Change(Change::Edge { slot, label, .. }, _) if *slot == first => {
+            Some(vec![Rows::Edges(*label)])
+        }
+        _ => None,
+    });
+    let mut rows = rows.unwrap_or_else(Vec::new).into_iter();
+    let has_triggers = rows.any(|rows| terms.has_triggers(rows));
+    has_triggers.then(|| Step::Filter(vec![is_there(Expr::Bound(entry))]))
+}
+
+/// Has `change` know which of its ends are new too, as `is_new` says.
+fn know_ends(change: &mut Change, is_new: impl Fn(Slot) -> bool) {
+    if let Change::Edge { from, to, ends, .. } = change {
+        ends.extend([*from, *to].into_iter().filter(|end| is_new(*end)));
+    }
 }
 
 /// Has `steps` make `mints` for the rows, together with those for the changes
@@ -88,7 +154,7 @@ fn mint(mints: Mints, steps: &mut Vec<Step>) {
         return;
     }
     for step in steps.iter_mut().rev() {
-        let Step::Change(change) = step else {
+        let Step::Change(change, _) = step else {
             break;
         };
         match change {
@@ -100,7 +166,7 @@ fn mint(mints: Mints, steps: &mut Vec<Step>) {
             }
         }
     }
-    steps.push(Step::Change(Change::Mint(mints)));
+    steps.push(Step::Change(Change::Mint(mints), Left::Kept));
 }
 
 /// What becomes of rows that were matched with a pattern: the operators of
@@ -148,7 +214,8 @@ pub(super) fn merge(
             let between = [src, dst].map(|end| before.slot(end));
             ends.extend(between.into_iter().flatten());
         }
-        let (change, mints) = added(terms, op, (slot, properties), scope)?;
+        let (mut change, mints) = added(terms, op, (slot, properties), scope)?;
+        know_ends(&mut change, |end| made.iter().any(|(slot, _)| *slot == end));
         let mints = mints.into_iter();
         let mints = mints.map(|(place, of)| (place, Change::Mint(vec![(place, of)])));
         made.extend(mints.chain([(slot, change)]));
@@ -287,6 +354,7 @@ fn added(
         from,
         label,
         to,
+        ends: Vec::new(),
         properties,
     };
     Ok((edge, mints))
@@ -568,7 +636,7 @@ pub(super) fn call(
         (Some(CLOSE), [path]) => Change::Close(place(path)?),
         _ => return Err(Refused::unsupported("a call with these arguments")),
     };
-    steps.push(Step::Change(change));
+    steps.push(Step::Change(change, Left::Kept));
     Ok(())
 }
 
@@ -576,16 +644,16 @@ pub(super) fn call(
 /// deletes too, for a vertex may go when the last of its edges goes beside
 /// it.
 fn delete(
-    variable: &str,
-    leaving: Leaving,
+    (variable, leaving): (&str, Leaving),
+    left: Left,
     scope: &Scope,
     steps: &mut Vec<Step>,
 ) -> Result<(), Refused> {
     let gone = (place(variable, scope)?, leaving);
-    if let Some(Step::Change(Change::Delete(all))) = steps.last_mut() {
+    if let Some(Step::Change(Change::Delete(all), _)) = steps.last_mut() {
         all.push(gone);
     } else {
-        steps.push(Step::Change(Change::Delete(vec![gone])));
+        steps.push(Step::Change(Change::Delete(vec![gone]), left));
     }
     Ok(())
 }

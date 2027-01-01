@@ -52,6 +52,8 @@ pub enum State {
     InvalidFunction,
     /// What no table is declared like.
     InvalidTable,
+    /// An object that is declared so cannot be.
+    InvalidObject,
     /// Two tables of one query with one name.
     DuplicateAlias,
     /// Two columns of one name.
@@ -247,6 +249,7 @@ impl State {
             Self::AmbiguousFunction => "42725 ambiguous_function",
             Self::InvalidFunction => "42P13 invalid_function_definition",
             Self::InvalidTable => "42P16 invalid_table_definition",
+            Self::InvalidObject => "42P17 invalid_object_definition",
             Self::DuplicateAlias => "42712 duplicate_alias",
             Self::DuplicateColumn => "42701 duplicate_column",
             Self::WrongObject => "42809 wrong_object_type",

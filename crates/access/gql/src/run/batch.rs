@@ -205,7 +205,7 @@ impl<G: Graph> Taking<'_, '_, G> {
             | Step::Window(_)
             | Step::Combine { .. }
             | Step::Draw(..)
-            | Step::Change(_)
+            | Step::Change(..)
             | Step::Merge(..) => Ok(None),
         }
     }

@@ -86,6 +86,8 @@ pub(crate) fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared
         | TableChange::Unshow(..)
         | TableChange::Teach(..)
         | TableChange::Unteach(..)
+        | TableChange::Trigger(..)
+        | TableChange::Untrigger(..)
         | TableChange::Fill(..)
         | TableChange::Blank(..)
         | TableChange::Enumerate(..)

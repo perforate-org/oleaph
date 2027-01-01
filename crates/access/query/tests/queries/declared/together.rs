@@ -7,6 +7,7 @@ mod functions;
 mod kept;
 mod notices;
 mod stopped;
+mod triggers;
 
 use std::collections::BTreeMap;
 

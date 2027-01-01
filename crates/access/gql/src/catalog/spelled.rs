@@ -116,6 +116,7 @@ pub(in crate::catalog) fn seen(
         comments: Arc::clone(&held.comments),
         views: Arc::clone(&held.views),
         schemas: Arc::clone(&held.schemas),
+        ..Catalog::default()
     };
     // One of whose rows something is hidden is nobody's to know of, whoever may
     // change them.

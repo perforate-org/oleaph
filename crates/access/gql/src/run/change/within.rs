@@ -8,7 +8,7 @@ use oleaph_graph::GlobalVertexId;
 
 use super::adapt::{adapt_all, work_all};
 use super::refer::follow;
-use super::{Doomed, know};
+use super::{Doomed, Triggers, know};
 use crate::catalog::Catalog;
 use crate::catalog::index::{Carriers, IndexId};
 use crate::catalog::table::Rows;
@@ -115,9 +115,8 @@ pub(crate) async fn emptied<G: Graph>(
             Rows::Edges(label) => gone_edges.extend(edges(known, *label, *extent).await?),
         }
     }
-    Doomed::of_tables(bounded(gone)?, bounded(gone_edges)?, leaving)
-        .delete(known)
-        .await?;
+    let gone = Doomed::of_tables(bounded(gone)?, bounded(gone_edges)?, leaving);
+    let _none = gone.delete(known, Triggers::Rest).await?;
     let is_emptied = |label: &NodeLabel| tables.contains_key(&Rows::Nodes(*label));
     known.facts_mut().unlearn_turned(is_emptied);
     follow(known).await

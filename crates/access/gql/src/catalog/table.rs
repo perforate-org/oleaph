@@ -33,6 +33,7 @@ pub use self::column::{Column, Need, Storage};
 use self::constraint::condition::{Binds, Condition};
 use self::constraint::key::{Key, Rank};
 use self::constraint::reference::Reference;
+use self::constraint::trigger::Trigger;
 use self::domain::{Domain, Domains};
 use self::kind::{Enumerated, Enumerations, Kind};
 use self::preset::{Filling, Mint, Occasion};
@@ -115,6 +116,8 @@ pub struct Table {
     references: Vec<Reference>,
     /// What each of its rows meets.
     conditions: Vec<Condition>,
+    /// What is made of its rows before they are written, in that order.
+    triggers: Vec<Trigger>,
     openness: Openness,
     /// The labels that an edge goes from and to, one pair of these. None
     /// for vertices.
@@ -154,6 +157,7 @@ impl Table {
             keys,
             references: Vec::new(),
             conditions: Vec::new(),
+            triggers: Vec::new(),
             openness: Openness::Open,
             ends: Vec::new(),
             telling: Telling::All,
@@ -204,6 +208,8 @@ impl Table {
             let mut reads = condition.says().properties();
             reads.all(|property| rows.may_be_shown(visible, property))
         });
+        seen.triggers
+            .retain(|trigger| trigger.names_only(|property| rows.may_be_shown(visible, property)));
         seen.ends
             .retain(|(from, to)| visible.has_nodes(*from) && visible.has_nodes(*to));
         if seen.ends.len() < self.ends.len() {
@@ -222,6 +228,7 @@ impl Table {
             keys: self.primary().into_iter().cloned().collect(),
             references: Vec::new(),
             conditions: Vec::new(),
+            triggers: Vec::new(),
             ..self.clone()
         }
     }
@@ -459,6 +466,9 @@ impl Table {
         put_count(out, self.conditions.len())?;
         let mut conditions = self.conditions.iter();
         conditions.try_for_each(|condition| condition.encode(out))?;
+        put_count(out, self.triggers.len())?;
+        let mut triggers = self.triggers.iter();
+        triggers.try_for_each(|trigger| trigger.encode(out))?;
         put_count(out, self.ends.len())?;
         for end in self.ends.iter().flat_map(|(from, to)| [from, to]) {
             out.extend_from_slice(&end.id().to_le_bytes());
@@ -494,6 +504,8 @@ impl Table {
         let references = references.collect::<Result<_, _>>()?;
         let conditions = (0..reader.read::<u32>()?).map(|_| Condition::decode(reader));
         let conditions = conditions.collect::<Result<_, _>>()?;
+        let triggers = (0..reader.read::<u32>()?).map(|_| Trigger::decode(reader));
+        let triggers = triggers.collect::<Result<_, _>>()?;
         let ends = (0..reader.read::<u32>()?).map(|_| {
             let ends = (reader.read()?, reader.read()?);
             Ok((NodeLabel::new(ends.0), NodeLabel::new(ends.1)))
@@ -505,6 +517,7 @@ impl Table {
             keys,
             references,
             conditions,
+            triggers,
             openness,
             ends,
             telling,
@@ -535,6 +548,12 @@ impl Table {
     #[must_use]
     pub fn conditions(&self) -> &[Condition] {
         &self.conditions
+    }
+
+    /// What is made of its rows before they are written, in that order.
+    #[must_use]
+    pub fn triggers(&self) -> &[Trigger] {
+        &self.triggers
     }
 
     /// Those that rows which were there before may not meet, each with its place
@@ -1059,6 +1078,9 @@ impl Tables {
         }
         self.is_unneeded(rows, |key| key.by().has(property))?;
         self.is_uncounted(rows, Some(property))?;
+        if let Some(trigger) = held.triggers.iter().find(|one| one.has(property)) {
+            return Err(Undeclared::Firing(trigger.name().clone(), table.clone()));
+        }
         let mut narrower = held.clone();
         narrower
             .columns

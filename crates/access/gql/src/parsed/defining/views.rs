@@ -1,6 +1,7 @@
 //! Views as statements declare them and drop them.
 
 pub(super) mod functions;
+pub(crate) mod triggers;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -60,7 +61,7 @@ fn instead(there: OnView) -> Instead {
 }
 
 /// The view that `query` is, whose columns have no names yet, and what it gives.
-pub(crate) fn read_by(query: &str, catalog: &Catalog) -> Result<(Virtual, Shape), Unmade> {
+pub(super) fn read_by(query: &str, catalog: &Catalog) -> Result<(Virtual, Shape), Unmade> {
     let parsed = Parsed::sql(query)?;
     let shape = parsed.shape(catalog)?;
     if parsed.asks_beside(catalog) {
