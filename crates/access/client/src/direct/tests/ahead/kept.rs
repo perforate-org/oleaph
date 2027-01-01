@@ -160,6 +160,6 @@ async fn a_call_that_pays_does_without_the_results_it_found_before() {
         let ran = direct.fetching(Some(&bank));
         let came = ran.run_call(SpaceId::DEFAULT, &call).await;
         assert_eq!(came, Ok(replied("done")));
-        assert_eq!((&*log.lock(), *bank.paid.lock()), (&asked, 1), "{steps:?}");
+        assert_eq!((&*log.lock(), bank.paid()), (&asked, 1), "{steps:?}");
     }
 }

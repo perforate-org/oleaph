@@ -20,7 +20,7 @@ pub(super) const TAKES: Duration = Duration::from_millis(100);
 /// back.
 #[derive(Debug)]
 pub(super) struct Bank {
-    pub(super) paid: Mutex<usize>,
+    paid: Mutex<usize>,
     takes: Duration,
 }
 
@@ -30,6 +30,11 @@ impl Bank {
             paid: Mutex::new(0),
             takes,
         }
+    }
+
+    /// How many requests that cannot be taken back came.
+    pub(super) fn paid(&self) -> usize {
+        *self.paid.lock()
     }
 }
 
@@ -113,7 +118,7 @@ async fn of_two_that_want_seats_on_two_shards_one_pays() {
     let mut said = [ann.0.as_str(), bob.0.as_str()];
     said.sort_unstable();
     assert_eq!(said, ["done", "taken"]);
-    assert_eq!(*bank.paid.lock(), 1, "nobody pays for nothing");
+    assert_eq!(bank.paid(), 1, "nobody pays for nothing");
     assert_eq!([pair.value("b1"), pair.value("z1")], [b"x", b"x"]);
     assert!(is_free(&pair));
 }
@@ -144,7 +149,7 @@ async fn one_that_only_writes_waits_too() {
             ran(&pair, &bank, 2, writes).await
         })
         .await;
-        assert_eq!((ann.0.as_str(), *bank.paid.lock()), ("done", 1));
+        assert_eq!((ann.0.as_str(), bank.paid()), ("done", 1));
         assert_eq!((bob.0.as_str(), bob.1), ("done", TAKES), "{writes:?}");
         assert!(is_free(&pair));
     }
@@ -168,7 +173,7 @@ async fn one_that_paid_nothing_holds_nothing_while_it_waits() {
     assert_eq!((cat.0.as_str(), cat.1), ("done", TAKES / 2), "b1 is free");
     assert_eq!((ann.0.as_str(), ann.1), ("done", TAKES));
     assert_eq!((bob.0.as_str(), bob.1), ("done", TAKES * 2));
-    assert_eq!(*bank.paid.lock(), 2);
+    assert_eq!(bank.paid(), 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -195,7 +200,7 @@ async fn of_two_that_paid_and_want_what_the_other_holds_one_goes_on() {
         (TAKES * 2, TAKES * 3),
         "the first does not wait"
     );
-    assert_eq!(*bank.paid.lock(), 4);
+    assert_eq!(bank.paid(), 4);
     assert!(is_free(&pair));
 }
 
@@ -249,7 +254,7 @@ async fn one_waits_for_others_no_longer_than_half_a_minute() {
     )
     .await;
     assert_eq!((said, at.as_secs()), (Err(Error::Contended), 30));
-    assert_eq!(*bank.paid.lock(), 0);
+    assert_eq!(bank.paid(), 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -277,7 +282,7 @@ async fn what_changed_before_it_is_held_is_read_again_first() {
     };
     let steps = ["write b1", "free z1", "write z1", "pay"];
     let (_, (said, _)) = join(commits, ran(&pair, &bank, 1, &steps)).await;
-    assert_eq!((said.as_str(), *bank.paid.lock()), ("taken", 0));
+    assert_eq!((said.as_str(), bank.paid()), ("taken", 0));
     assert!(is_free(&pair));
 }
 
@@ -301,7 +306,7 @@ async fn a_call_that_paid_on_one_shard_goes_on_across_two_once_that_split() {
     let (said, at) = ran(&pair, &bank, 1, &["write z1", "pay"]).await;
     assert_eq!(said, "done");
     assert!(at < TAKES * 2, "{at:?}");
-    assert_eq!(*bank.paid.lock(), 1, "it does not pay again");
+    assert_eq!(bank.paid(), 1, "it does not pay again");
     assert_eq!(pair.value("z1"), b"x");
     assert!(is_free(&pair), "nor does the shard hold what it did");
 }
@@ -344,11 +349,7 @@ async fn what_a_daemon_paid_for_is_not_paid_for_again() {
                 Ok("done"),
                 "{number} of {half:?}, {unheard} unheard"
             );
-            assert_eq!(
-                *bank.paid.lock(),
-                1,
-                "{number} of {half:?}, {unheard} unheard"
-            );
+            assert_eq!(bank.paid(), 1, "{number} of {half:?}, {unheard} unheard");
         }
         assert_eq!(pair.unheard.load(Ordering::Relaxed), 0, "one was lost");
         assert!(is_free(&pair));

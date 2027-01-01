@@ -535,9 +535,9 @@ impl Part {
     /// transaction as [`Transaction`] encodes it, `by` a 0 for no app, or
     /// a 1, the app's name length prefixed and its release, or a 2, the same
     /// and the digest of the claim the shard found it from, each followed
-    /// by what it leaves, as [`Leaving::encode`] writes it,
+    /// by what it leaves, as `Leaving::encode` writes it,
     /// the edges as [`EdgeIntents::encode`] writes them, and `handing` a 0
-    /// for none, or as [`Handing::encode`] writes it.
+    /// for none, or as `Handing::encode` writes it.
     ///
     /// # Errors
     ///
