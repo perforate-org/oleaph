@@ -76,7 +76,7 @@ func (j Journal[V]) InPlot[P any](plot P) Journal[V] {
 	return j
 }
 
-func (j Journal[V]) records() records.Records { return records.Under(j.scope.keys(layout.AJournal)) }
+func (j Journal[V]) records() recorded[V] { return recordedAt(j.scope.keys(layout.AJournal), j.held) }
 
 // released is how many pages one write lets go of at most, beside as many as it took: as in the Rust
 // SDK.
@@ -85,21 +85,18 @@ const released = 64
 // Append adds values at the end, and returns the number of the first, which the others go on from. To
 // add many at once takes much less time than to add each by itself.
 func (j Journal[V]) Append(values ...V) int {
-	kept := make([][]byte, len(values))
-	for i, value := range values {
-		kept[i] = j.held.bytes(value)
-	}
 	r, now := j.records(), host.DB.Now()
 	s := r.State()
 	first := s.Next
 	if len(values) == 0 {
 		return first
 	}
-	if grown := r.Append(&s, kept, now, j.keeping.millis); grown > 0 {
-		r.Release(s, j.outlived(r, s, now, grown+released))
+	format := r.format()
+	if grown := r.Append(&s, format, r.laid(values, format), now, j.keeping.millis); grown > 0 {
+		r.Release(s, format, j.outlived(r, s, now, grown+released))
 	} else if j.keeping.millis != host.Lasts {
 		// Its last page may expire, and the number with it.
-		r.SetState(s)
+		r.SetState(s, format)
 	}
 	return first
 }
@@ -159,7 +156,10 @@ func (j Journal[V]) Before(number int) iter.Seq2[int, V] {
 }
 
 // Clear takes every record out. The next one's number goes on from theirs.
-func (j Journal[V]) Clear() { j.records().Clear() }
+func (j Journal[V]) Clear() {
+	r := j.records()
+	r.Clear(r.format())
+}
 
 // Delete removes the journal, as if there had never been one: it takes no space, and the next record
 // is number 0.
@@ -175,11 +175,11 @@ func (j Journal[V]) between(start, end int) iter.Seq2[int, V] {
 			return
 		}
 		for walk := r.From(s, start); ; {
-			kept, number, came, ok := walk.Step(end)
+			record, ok := walk.Step(end)
 			if !ok {
 				return
 			}
-			if j.lives(came, now) && !yield(number, j.held.read(j.scope.path, kept)) {
+			if j.lives(record.Came, now) && !yield(record.Number, r.value(record)) {
 				return
 			}
 		}
@@ -195,7 +195,7 @@ func (j Journal[V]) lives(came, now uint64) bool {
 }
 
 // outlived is the first page that has a record to keep, or that comes after most that have none.
-func (j Journal[V]) outlived(r records.Records, s records.State, now uint64, most uint32) uint32 {
+func (j Journal[V]) outlived(r recorded[V], s records.State, now uint64, most uint32) uint32 {
 	first, start := j.first(s), s.Start
 	for gone := uint32(0); gone < most && start < s.End-1; gone++ {
 		next, last, ok := r.Page(start)

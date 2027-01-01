@@ -3,6 +3,7 @@
 package formats
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/perforate-org/oleaph-go/internal/calls"
 	"github.com/perforate-org/oleaph-go/internal/host"
 	"github.com/perforate-org/oleaph-go/internal/layout"
+	"github.com/perforate-org/oleaph-go/internal/pages"
 )
 
 // The procedures that the database calls to migrate, which no one else may, and the card that tells it of
@@ -29,12 +31,15 @@ const (
 // Newest is what an app writes that is told of no older format to write.
 const Newest = math.MaxUint32
 
-// Data is what keeps values that may change: a map, or a cell.
+// Data is what keeps values that may change.
 type Data struct {
 	// Prefix is what its keys begin with, in no plot and split by nothing.
 	Prefix []byte
-	// Holds is the type of its values.
+	// Holds is the type of its values: nil for a volume, whose bytes only the app knows.
 	Holds reflect.Type
+	// Pages has what a slot of its pages holds, whose keys begin with prefix, be as the app is to write
+	// it that writes the format given. It is nil for what keeps each value under a key.
+	Pages func(prefix []byte, slot int64, writing uint32)
 }
 
 // Migration is one of an app's.
@@ -43,13 +48,14 @@ type Migration struct {
 	Of *Data
 	// Change makes values of another type of those from before it.
 	Change *Change
-	// Visit does something with the value at a key.
-	Visit func(at layout.Located, value reflect.Value)
+	// Visit does something with the value at a key, which lies there.
+	Visit func(key []byte, at layout.Located, value reflect.Value)
 	// Run does something once.
 	Run func()
 }
 
-// Change makes a value of the type After of one of the type Before, and back, if Down is not nil.
+// Change makes a value of the type After of one of the type Before, and back, if Down is not nil. That of
+// a volume has no types, and is given the volume.
 type Change struct {
 	Before, After reflect.Type
 	Up, Down      func(reflect.Value) reflect.Value
@@ -78,29 +84,22 @@ var (
 	last, past uint32 = layout.FirstFormat, layout.FirstFormat
 )
 
-// Declare says what the migrations are, by their numbers. It panics if there is something wrong with them.
-func Declare(all map[int]Migration) {
+// Declare says what the migrations are of each number. It panics if there is something wrong with them.
+func Declare(all map[int][]Migration) {
 	if last != layout.FirstFormat {
 		panic("oleaph: the app's migrations are declared already")
 	}
 	for range all {
 		last++
-		m, ok := all[int(last)]
+		each, ok := all[int(last)]
 		if !ok {
 			panic(fmt.Sprintf("oleaph: there is no migration %d: they are numbered from 2 on, and each stays", last))
 		}
-		switch {
-		case m.Run != nil:
-			runs[last] = m.Run
-		case m.Of == nil:
+		if !slices.ContainsFunc(each, func(m Migration) bool { return m.Run != nil || m.Of != nil }) {
 			past = last
-		default:
-			of := kept[string(m.Of.Prefix)]
-			if of == nil {
-				of = &Kept{Data: *m.Of}
-				kept[string(m.Of.Prefix)] = of
-			}
-			of.steps = append(of.steps, step{m, last})
+		}
+		for _, m := range each {
+			declare(m, last)
 		}
 	}
 	for _, of := range kept {
@@ -113,13 +112,33 @@ func Declare(all map[int]Migration) {
 	}
 }
 
+// declare adds the migration, of the number that is its format.
+func declare(m Migration, format uint32) {
+	if m.Run != nil {
+		runs[format] = m.Run
+	}
+	if m.Of == nil {
+		return
+	}
+	of := kept[string(m.Of.Prefix)]
+	if of == nil {
+		of = &Kept{Data: *m.Of}
+		kept[string(m.Of.Prefix)] = of
+	}
+	of.steps = append(of.steps, step{m, format})
+}
+
 // Runs is the numbers of the migrations that run once.
 func Runs() []uint32 { return slices.Sorted(maps.Keys(runs)) }
 
 // check panics unless each change begins with what the one before it made.
 func (k *Kept) check() {
 	for at := range k.steps {
-		if c := k.steps[at].Change; c != nil && c.After != k.typeAt(at) {
+		c := k.steps[at].Change
+		if c != nil && k.Holds == nil && c.Before != nil {
+			panic(fmt.Sprintf("oleaph: migration %d is of a volume: make it with ChangeVolume", k.steps[at].format))
+		}
+		if c != nil && c.After != k.typeAt(at) {
 			panic(fmt.Sprintf("oleaph: migration %d makes a %v, and a %v is kept after it", k.steps[at].format, c.After, k.typeAt(at)))
 		}
 	}
@@ -175,33 +194,59 @@ func (k *Kept) Old(held []byte) bool {
 	return err == nil && k.at(format) < len(k.steps)-1
 }
 
-// Read is the value that is held, as the app has it now.
-func (k *Kept) Read(held []byte) (reflect.Value, error) {
-	var none reflect.Value
-	format, laid, err := layout.Unmark(held)
-	if err != nil {
-		return none, err
-	}
+// Since is the changes of what is in the format until now, the first one first.
+func (k *Kept) Since(format uint32) ([]*Change, error) {
 	at := k.at(format)
 	later := k.steps[at+1:]
 	if k.formatAt(at) != format || slices.ContainsFunc(later, func(s step) bool { return s.settled() }) {
-		return none, fmt.Errorf("the app knows no format %d of it", format)
+		return nil, fmt.Errorf("the app knows no format %d of it", format)
 	}
-	before := k.typeAt(at)
-	value := reflect.New(before).Elem()
-	if err := layout.ValueOf(before).Take(laid, value); err != nil {
-		return none, err
-	}
+	var changes []*Change
 	for _, s := range later {
 		if s.Change != nil {
-			value = s.Change.Up(value)
+			changes = append(changes, s.Change)
 		}
+	}
+	return changes, nil
+}
+
+// Read is the value that is held, as the app has it now.
+func (k *Kept) Read(held []byte) (reflect.Value, error) {
+	format, laid, err := layout.Unmark(held)
+	if err != nil {
+		return reflect.Value{}, err
+	}
+	return k.Take(laid, format)
+}
+
+// Take is the value that is laid in the format, as the app has it now.
+func (k *Kept) Take(laid []byte, format uint32) (reflect.Value, error) {
+	changes, err := k.Since(format)
+	if err != nil {
+		return reflect.Value{}, err
+	}
+	before := k.typeAt(k.at(format))
+	value := reflect.New(before).Elem()
+	if err := layout.ValueOf(before).Take(laid, value); err != nil {
+		return reflect.Value{}, err
+	}
+	for _, c := range changes {
+		value = c.Up(value)
 	}
 	return value, nil
 }
 
+// At is the format of what is written while the app is to write the one given.
+func (k *Kept) At(writing uint32) uint32 { return k.formatAt(k.at(writing)) }
+
 // Write is what holds the value while the app is to write the format.
 func (k *Kept) Write(value reflect.Value, writing uint32) ([]byte, error) {
+	laid, err := k.Lay(value, writing)
+	return layout.Mark(k.At(writing), laid), err
+}
+
+// Lay is the bytes of the value, as they are while the app is to write the format.
+func (k *Kept) Lay(value reflect.Value, writing uint32) ([]byte, error) {
 	at := k.at(writing)
 	for _, s := range slices.Backward(k.steps[at+1:]) {
 		switch {
@@ -211,8 +256,16 @@ func (k *Kept) Write(value reflect.Value, writing uint32) ([]byte, error) {
 			value = s.Change.Down(value)
 		}
 	}
-	laid, err := layout.ValueOf(k.typeAt(at)).Put(value)
-	return layout.Mark(k.formatAt(at), laid), err
+	return layout.ValueOf(k.typeAt(at)).Put(value)
+}
+
+// Anew is a value that is laid in a format, in another.
+func (k *Kept) Anew(laid []byte, from, to uint32) ([]byte, error) {
+	value, err := k.Take(laid, from)
+	if err != nil {
+		return nil, err
+	}
+	return k.Lay(value, to)
 }
 
 // Writing is the format that the app is to write.
@@ -235,6 +288,16 @@ func rewrite(args [][]byte) ([]byte, error) {
 		if of == nil {
 			continue
 		}
+		if of.Pages != nil {
+			// What it held is to be read again: an earlier page that was given may have written in this one.
+			page := at.Key[len(of.Prefix):]
+			slot := int64(pages.Beside)
+			if len(page) >= 4 {
+				slot = int64(binary.BigEndian.Uint32(page))
+			}
+			of.Pages(entry[0][:len(entry[0])-len(page)], slot, writing)
+			continue
+		}
 		before, _, _ := layout.Unmark(entry[1])
 		value, err := of.Read(entry[1])
 		if err != nil {
@@ -242,7 +305,7 @@ func rewrite(args [][]byte) ([]byte, error) {
 		}
 		for _, s := range of.steps {
 			if s.Visit != nil && before < s.format && s.format <= writing {
-				s.Visit(at, value)
+				s.Visit(entry[0], at, value)
 			}
 		}
 		held, err := of.Write(value, writing)
@@ -279,11 +342,18 @@ func say() string {
 			}
 		}
 		fmt.Fprintf(&told, "map %s %d", hex.EncodeToString([]byte(prefix)), oldest)
-		for _, s := range steps {
-			fmt.Fprintf(&told, " %d", s.format)
-			if s.Change != nil && s.Change.Down == nil {
+		lost := func(s step) bool { return s.Change != nil && s.Change.Down == nil }
+		// An upgrade by several versions may change a map more than once.
+		for len(steps) > 0 {
+			next := slices.IndexFunc(steps, func(s step) bool { return s.format != steps[0].format })
+			if next < 0 {
+				next = len(steps)
+			}
+			fmt.Fprintf(&told, " %d", steps[0].format)
+			if slices.ContainsFunc(steps[:next], lost) {
 				told.WriteString("!")
 			}
+			steps = steps[next:]
 		}
 		told.WriteString("\n")
 	}

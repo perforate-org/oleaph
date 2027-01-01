@@ -9,8 +9,17 @@ const held = () => (globalThis as unknown as Record<symbol, (() => void)[] | und
 /** Whether the app is being built still. */
 export const building = (): boolean => (held()?.length ?? 0) > 0;
 
+/** What is done as the first call begins. */
+const first: (() => void)[] = [];
+
+/** Does `work` before the first call. */
+export function beforeCalls(work: () => void): void {
+  first.push(work);
+}
+
 /** Says that a call began. */
 export function begin(): void {
+  for (const work of first.splice(0)) work();
   for (const end of held()?.splice(0) ?? []) end();
 }
 

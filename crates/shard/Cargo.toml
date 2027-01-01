@@ -19,6 +19,7 @@ oleaph-storage.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+oleaph-data.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 

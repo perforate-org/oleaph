@@ -1,16 +1,22 @@
-//! How an app changes the data that it keeps.
+//! What an app's changes are of, and how the database has them made.
 
 use std::fmt;
 
-use oleaph_data::{Format, Formats, Key, Located, Malformed, Map, ScopePart, Value, unmarked};
+use oleaph_data::{Format, Formats, Key, Located, Map, Value, unmarked};
 
 #[cfg(not(any(test, feature = "testing")))]
 use crate::__bindings::oleaph::db::{formats, keys};
 #[cfg(any(test, feature = "testing"))]
 use crate::area::memory::{formats, keys};
+use crate::area::pages::Slot;
 use crate::call::{Call, Update};
 use crate::card::Card;
 use crate::error::{Error, Failed, Refusal};
+use crate::kept::cell::Cell;
+use crate::kept::records::Records;
+use crate::kept::records::journal::Journal;
+use crate::kept::records::queue::Queue;
+use crate::kept::volume::Volume;
 
 /// The procedure that the database calls to rewrite values: no one else may.
 const REWRITE: &str = "oleaph:migrate";
@@ -21,69 +27,21 @@ const ONCE: &str = "oleaph:once";
 /// The card whose description is the [`Formats`] of the app's data.
 const FORMATS: &str = "oleaph:migrations";
 
-/// Writes the value kept under a key in the format asked for: what is kept
-/// from then on.
-type Rewrite = Box<dyn Fn(&[u8], Format) -> Result<Vec<u8>, Malformed>>;
+/// Writes what a key keeps, which is given, in the format asked for.
+type Rewrite = Box<dyn Fn(&[u8], &[u8], Format) -> Result<(), Error>>;
 
 /// Does something with the value kept under a key.
 type Visit = Box<dyn Fn(&mut Update<'_>, &[u8], &[u8]) -> Result<(), Failed>>;
 
 /// What an app does once, whatever it keeps.
-type Run = fn(&mut Update<'_>) -> Result<(), Failed>;
+pub(super) type Run = fn(&mut Update<'_>) -> Result<(), Failed>;
 
-/// The changes of the data that an app keeps, by their numbers.
-///
-/// The database makes them while the app runs, a few values at a time and on
-/// each shard for itself. It begins once the version that knows them runs for
-/// everyone, and a version that cannot read what is kept is not installed. A
-/// value that was not rewritten yet is changed as it is read, so the app's code
-/// sees only new ones.
-///
-/// ```no_run
-/// use oleaph_procedure::{Call, Failed, Map, Migrations, Procedures};
-///
-/// struct Shop;
-///
-/// // Seconds, and since the change 2 milliseconds.
-/// fn waits() -> Map<String, u64> {
-///     Map::<String, u32>::named("waits").change(
-///         2,
-///         |seconds| u64::from(seconds) * 1000,
-///         |ms| u32::try_from(ms / 1000).unwrap_or(u32::MAX),
-///     )
-/// }
-///
-/// // Each has an entry in `by_buyer` since the change 3.
-/// fn orders() -> Map<u64, String> {
-///     Map::named("orders").revisit(3)
-/// }
-///
-/// fn by_buyer() -> Map<(String, u64), u8> {
-///     Map::named("by_buyer")
-/// }
-///
-/// impl Procedures for Shop {
-///     fn migrations() -> Migrations {
-///         Migrations::new()
-///             .of(&waits())
-///             .each(3, &orders(), |update, order| {
-///                 update.put(&by_buyer(), &(order.value().clone(), *order.key()), &1)?;
-///                 Ok(())
-///             })
-///     }
-///
-///     fn call(_call: Call) -> Result<Vec<u8>, Failed> {
-///         Err(Failed::with("no such procedure"))
-///     }
-/// }
-///
-/// oleaph_procedure::procedures!(Shop);
-/// ```
+/// What changes in an app's data: what [`Migrations`](crate::Migrations) gather.
 #[derive(Default)]
-pub struct Migrations {
+pub struct Changes {
     formats: Formats,
-    /// How to rewrite each map's values, by what its keys begin with.
-    maps: Vec<(Vec<u8>, Rewrite)>,
+    /// How to rewrite what each structure keeps, by what its keys begin with.
+    data: Vec<(Vec<u8>, Rewrite)>,
     /// What is done with each value of a map, by the same and the number.
     each: Vec<(Vec<u8>, Format, Visit)>,
     once: Vec<(Format, Run)>,
@@ -91,114 +49,128 @@ pub struct Migrations {
     wrong: Option<String>,
 }
 
-/// A value that a change does something with.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Visited<'kept, K, V> {
-    key: K,
-    value: V,
-    located: Located<'kept>,
+/// What keeps values that may change as the app runs.
+pub trait Changing: sealed::Sealed {
+    /// `all`, and what changed of its values.
+    #[doc(hidden)]
+    fn __told(&self, all: Changes) -> Changes;
 }
 
-impl<K, V> Visited<'_, K, V> {
-    /// Its key.
-    pub const fn key(&self) -> &K {
-        &self.key
-    }
+pub(in crate::kept) mod sealed {
+    pub trait Sealed {}
+}
 
-    /// The value, in the newest format.
-    pub const fn value(&self) -> &V {
-        &self.value
-    }
+impl<K, V> sealed::Sealed for Map<K, V> {}
+impl<V> sealed::Sealed for Cell<V> {}
+impl<V> sealed::Sealed for Journal<V> {}
+impl<V> sealed::Sealed for Queue<V> {}
+impl sealed::Sealed for Volume {}
 
-    /// The plot that it lies in, if it lies in one: what is
-    /// [written there](Map::in_plot) is on the same shard.
-    ///
-    /// # Errors
-    ///
-    /// When it is of another type.
-    pub fn plot<P: Key>(&self) -> Result<Option<P>, Error> {
-        let plot = self.located.plot().map(P::decode);
-        Ok(plot.transpose()?)
-    }
-
-    /// The keys that the scope of its map is split by, in order: for a map of
-    /// each room, which room's it is.
-    #[must_use]
-    pub fn parts(&self) -> Vec<ScopePart<'_>> {
-        self.located.parts()
+impl<K: Key + 'static, V: Value + 'static> Changing for Map<K, V> {
+    fn __told(&self, all: Changes) -> Changes {
+        let map = self.clone();
+        all.with(self, move |key, value, format| {
+            let value = map.write(&map.read(value)?, format)?;
+            let _was = keys::put(key, &value).map_err(Refusal::from)?;
+            Ok(())
+        })
     }
 }
 
-impl Migrations {
-    /// None.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+impl<V: Value + 'static> Changing for Cell<V> {
+    fn __told(&self, all: Changes) -> Changes {
+        self.as_map().__told(all)
     }
+}
 
-    /// The same, and the changes of the values of `map`, if any
-    /// [`change`](Map::change) made them what they are.
-    #[must_use]
-    pub fn of<K, V>(mut self, map: &Map<K, V>) -> Self
-    where
-        K: Key + 'static,
-        V: Value + 'static,
-    {
+impl<V: Value + 'static> Changing for Journal<V> {
+    fn __told(&self, all: Changes) -> Changes {
+        records(self.records(), all)
+    }
+}
+
+impl<V: Value + 'static> Changing for Queue<V> {
+    fn __told(&self, all: Changes) -> Changes {
+        records(self.records(), all)
+    }
+}
+
+impl Changing for Volume {
+    fn __told(&self, all: Changes) -> Changes {
+        let (volume, after) = (self.clone(), named(self.formats()).len());
+        all.with(self.formats(), move |key, _value, _format| {
+            let (prefix, slot) = lying(key, after)?;
+            volume.rewrite_slot(&prefix, slot)
+        })
+    }
+}
+
+/// `all`, and what changed of `kept`.
+fn records<V: Value + 'static>(kept: &Records<V>, all: Changes) -> Changes {
+    let (records, after) = (kept.clone(), named(kept.values()).len());
+    all.with(kept.values(), move |key, _value, format| {
+        let (prefix, slot) = lying(key, after)?;
+        records.moved(prefix).rewrite(slot, format)
+    })
+}
+
+/// What the keys begin with of the pages that `key` is of, and which of them it
+/// is, where it goes on past `after` bytes in no plot and in a scope that
+/// nothing splits.
+///
+/// What it held is to be read again: an earlier page that was given may have
+/// written in this one.
+fn lying(key: &[u8], after: usize) -> Result<(Vec<u8>, Slot), Error> {
+    let located = Located::of(key);
+    let page = located.key().get(after..).unwrap_or_default();
+    let prefix = key.strip_suffix(page).unwrap_or(key).to_vec();
+    let slot = if page.is_empty() {
+        Slot::Extent
+    } else {
+        Slot::Page(u32::decode(page)?)
+    };
+    Ok((prefix, slot))
+}
+
+impl Changes {
+    /// The same, and the changes of `map`, whose values `rewrite` writes again.
+    fn with<K: Key, V: Value>(
+        mut self,
+        map: &Map<K, V>,
+        rewrite: impl Fn(&[u8], &[u8], Format) -> Result<(), Error> + 'static,
+    ) -> Self {
         let name = named(map);
-        if map.is_changed() && self.maps.iter().all(|(known, _)| *known != name) {
-            let kept = map.clone();
-            let rewrite = move |value: &[u8], format| kept.write(&kept.read(value)?, format);
-            self.maps.push((name, Box::new(rewrite)));
+        if map.is_changed() && self.data.iter().all(|(known, _)| *known != name) {
+            self.data.push((name, Box::new(rewrite)));
         }
         let formats = self.formats.of(map);
         Self { formats, ..self }
     }
 
-    /// The same, and `visit`, which the change `number` runs for each value of
-    /// `map` that is there and that no version of the app wrote which knows the
-    /// change. [`Map::revisit`] says the same number of the map.
-    ///
-    /// It runs on the shard that keeps the value, and writes only what is
-    /// kept there too: keys of the same plot always are. Where it fails, the
-    /// value stays as it is, and the change goes on once another version of
-    /// the app is there.
-    #[must_use]
-    pub fn each<K, V>(
-        self,
-        number: u32,
-        map: &Map<K, V>,
-        visit: fn(&mut Update<'_>, &Visited<'_, K, V>) -> Result<(), Failed>,
-    ) -> Self
+    /// The same, and `visit`, which the change `number` runs for each value of `map`.
+    pub(super) fn each<K, V>(self, number: u32, map: &Map<K, V>, visit: Visit) -> Self
     where
         K: Key + 'static,
         V: Value + 'static,
     {
-        let mut all = self.of(map);
+        let mut all = map.__told(self);
         if !all.formats.has(map, number) {
-            let wrong = || format!("the map of the change {number} is not one to revisit then");
-            let _first = all.wrong.get_or_insert_with(wrong);
+            all = all.wrong(format!(
+                "the map of the change {number} is not one to revisit then"
+            ));
         }
-        let (name, kept) = (named(map), map.clone());
-        let run = move |update: &mut Update<'_>, key: &[u8], value: &[u8]| {
-            let located = Located::of(key);
-            let encoded = located.key().strip_prefix(name.as_slice());
-            let visited = Visited {
-                key: K::decode(encoded.ok_or(Malformed::Outside)?)?,
-                value: kept.read(value)?,
-                located,
-            };
-            visit(update, &visited)
-        };
-        let format = Format::new(number);
-        all.each.push((named(map), format, Box::new(run)));
+        all.each.push((named(map), Format::new(number), visit));
         all
     }
 
-    /// The same, and `run`, which the change `number` does once for the space:
-    /// on the shard that keeps the first of the app's keys, and before the
-    /// changes of a later number there.
-    #[must_use]
-    pub fn once(mut self, number: u32, run: Run) -> Self {
+    /// The same, where `wrong` was said.
+    pub(super) fn wrong(mut self, wrong: String) -> Self {
+        let _first = self.wrong.get_or_insert(wrong);
+        self
+    }
+
+    /// The same, and `run`, which the change `number` does once for the space.
+    pub(super) fn once(mut self, number: u32, run: Run) -> Self {
         self.once.push((Format::new(number), run));
         let formats = self.formats.once(number);
         Self { formats, ..self }
@@ -206,20 +178,21 @@ impl Migrations {
 
     /// The same, where the changes up to `number` are of maps that the app
     /// has no more.
-    #[must_use]
-    pub fn settled(self, number: u32) -> Self {
+    pub(super) fn settled(self, number: u32) -> Self {
         let formats = self.formats.settled(number);
         Self { formats, ..self }
     }
 
     /// What `call` replies: the database's call of what is here, or else what
     /// `procedures` do.
-    #[doc(hidden)]
-    pub fn __call(
+    pub(super) fn call(
         self,
         mut call: Call,
         procedures: impl FnOnce(Call) -> Result<Vec<u8>, Failed>,
     ) -> Result<Vec<u8>, Failed> {
+        if let Some(wrong) = self.wrong {
+            return Err(Failed::with(wrong));
+        }
         match call.name() {
             REWRITE => {
                 let entries = call.args().to_vec();
@@ -250,7 +223,7 @@ impl Migrations {
                 visit(update, key, value)?;
             }
             if let Some(rewrite) = self.rewriting(key) {
-                let _was = keys::put(key, &rewrite(value, writing)?).map_err(Refusal::from)?;
+                rewrite(key, value, writing)?;
             }
         }
         Ok(())
@@ -269,36 +242,32 @@ impl Migrations {
     /// How the value of `key` is rewritten, if it is one of a map.
     fn rewriting(&self, key: &[u8]) -> Option<&Rewrite> {
         let located = Located::of(key);
-        let maps = self.maps.iter();
+        let maps = self.data.iter();
         let maps = maps.filter(|(name, _)| located.key().starts_with(name));
         // The map of every key has the shortest name.
         let map = maps.max_by_key(|(name, _)| name.len());
         map.map(|(_, rewrite)| rewrite)
     }
 
-    /// `cards`, and the one that says the formats of the app's data, if any
-    /// change is known.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn __cards(self, mut cards: Vec<Card>) -> Vec<Card> {
+    /// The card that says the formats of the app's data, if any change is known.
+    pub(super) fn card(&self) -> Option<Card> {
         if let Some(wrong) = &self.wrong {
-            cards.push(Card::update(FORMATS, wrong));
-        } else if !self.formats.is_first() {
-            cards.push(Card::update(FORMATS, &self.formats.to_string()));
+            return Some(Card::update(FORMATS, wrong));
         }
-        cards
+        let changed = !self.formats.is_first();
+        changed.then(|| Card::update(FORMATS, &self.formats.to_string()))
     }
 }
 
 /// What the keys of `map` begin with, in no plot and in a scope that nothing
 /// splits.
-fn named<K: Key, V: Value>(map: &Map<K, V>) -> Vec<u8> {
+pub(super) fn named<K: Key, V: Value>(map: &Map<K, V>) -> Vec<u8> {
     Located::of(map.prefix()).key().to_vec()
 }
 
-impl fmt::Debug for Migrations {
+impl fmt::Debug for Changes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Migrations")
+        f.debug_struct("Changes")
             .field("formats", &self.formats)
             .field("wrong", &self.wrong)
             .finish_non_exhaustive()
@@ -307,12 +276,14 @@ impl fmt::Debug for Migrations {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_data::{Format, Formats, Map, Value as _};
+    use oleaph_data::{Format, Formats, Map, Raw, Value as _};
 
-    use super::{Migrations, Visited};
+    use super::Changes;
     use crate::call::{Call, Update};
     use crate::card::Card;
     use crate::error::Failed;
+    use crate::kept::data::migrations::{Migrations, Visited};
+    use crate::testing::TestDb;
     use crate::{Cell, Scope};
 
     fn waits() -> Map<String, u64> {
@@ -328,6 +299,13 @@ mod tests {
         let plot = order.plot::<String>()?;
         let (key, value, parts) = (order.key(), order.value(), order.parts());
         Err(Failed::with(format!("{key} {value} {plot:?} {parts:?}")))
+    }
+
+    /// What `say` adds to none.
+    fn of(say: impl FnOnce(Migrations) -> Migrations) -> Changes {
+        Migrations::within(Changes::default(), &Scope::named("any"), |_, none| {
+            say(none)
+        })
     }
 
     fn said(migrations: Migrations) -> Vec<(String, String)> {
@@ -346,15 +324,16 @@ mod tests {
     #[test]
     fn an_app_says_its_formats_beside_its_cards() {
         assert_eq!(said(Migrations::new()).len(), 1, "it has but one");
-        let changes = Migrations::new()
-            .of(&waits())
-            .of(&waits().in_plot(&7_u32))
-            .of(&Map::<u32, String>::named("words"))
-            .each(3, &orders(), fails)
-            .once(4, |_update| Ok(()))
-            .settled(1);
-        assert_eq!(changes.maps.len(), 2, "each map once");
-        let cards = said(changes);
+        let changes = |none: Migrations| {
+            none.of(&waits())
+                .of(&waits().in_plot(&7_u32))
+                .of(&Map::<u32, String>::named("words"))
+                .each(3, &orders(), fails)
+                .once(4, |_update| Ok(()))
+                .settled(1)
+        };
+        assert_eq!(of(changes).data.len(), 2, "each map once");
+        let cards = said(changes(Migrations::new()));
         let formats = Formats::default().of(&waits()).of(&orders()).once(4);
         let card = ("oleaph:migrations".to_owned(), formats.to_string());
         assert_eq!(cards.get(1), Some(&card));
@@ -395,7 +374,7 @@ mod tests {
 
     #[test]
     fn a_change_is_done_with_the_values_of_its_map_from_before_it() {
-        let changes = Migrations::new().each(3, &orders(), fails).of(&waits());
+        let changes = of(|none| none.each(3, &orders(), fails).of(&waits()));
         let due = |key: &[u8], [before, writing]: [u32; 2]| {
             let formats = (Format::new(before), Format::new(writing));
             changes.due(key, formats).count()
@@ -410,15 +389,20 @@ mod tests {
     #[test]
     fn a_value_is_rewritten_as_its_own_map_says() {
         let all = Map::<String, u32>::under(Vec::new()).change_for_good(2, |_| 0_u64);
-        let changes = Migrations::new().of(&waits()).of(&all);
-        let rewritten = |key: &[u8]| {
-            let rewrite = changes.rewriting(key).unwrap();
-            let value = rewrite(&7_u32.to_bytes(), Format::new(2)).unwrap();
-            waits().read(&value).unwrap()
+        let changes = of(|none| none.of(&waits()).of(&all));
+        let rewritten = |key: Vec<u8>| {
+            let rewrite = changes.rewriting(&key).unwrap();
+            let mut db = TestDb::new();
+            let value = 7_u32.to_bytes();
+            db.update(|_| rewrite(&key, &value, Format::new(2)))
+                .unwrap();
+            let kept = db
+                .query(|query| query.get(&Map::<Raw, Vec<u8>>::whole(), &Raw::new(key.as_slice())));
+            waits().read(&kept.unwrap().unwrap()).unwrap()
         };
-        assert_eq!(rewritten(&waits().key(&"ann".to_owned())), 7);
-        assert_eq!(rewritten(b"other"), 0);
-        assert!(Migrations::new().rewriting(b"other").is_none());
+        assert_eq!(rewritten(waits().key(&"ann".to_owned())), 7);
+        assert_eq!(rewritten(b"other".to_vec()), 0);
+        assert!(Changes::default().rewriting(b"other").is_none());
         assert!(
             format!("{changes:?}").contains("wrong: None"),
             "{changes:?}"
@@ -427,7 +411,7 @@ mod tests {
 
     #[test]
     fn a_visit_is_told_the_key_the_value_and_the_plot() {
-        let changes = Migrations::new().each(3, &orders(), fails);
+        let changes = of(|none| none.each(3, &orders(), fails));
         let mut call = Call::__new(String::new(), Vec::new(), Vec::new());
         let (_, _, visit) = changes.each.first().unwrap();
         let mut told = |key: &[u8]| {
@@ -446,10 +430,11 @@ mod tests {
             let map = Scope::named("shop").of(&(room, 7_u8)).map("orders");
             Map::<u64, String>::revisit(map, 3)
         };
-        let changes = Migrations::new()
-            .each(3, &orders("hall"), fails)
-            .of(Cell::<u32>::named("open").of("hall").revisit(3).as_map());
-        assert_eq!(changes.maps.len(), 2);
+        let changes = of(|none| {
+            none.each(3, &orders("hall"), fails)
+                .of(Cell::<u32>::named("open").of("hall").revisit(3).as_map())
+        });
+        assert_eq!(changes.data.len(), 2);
         let mut call = Call::__new(String::new(), Vec::new(), Vec::new());
         let entries = [orders("bar").key(&1), b"tea".to_vec()];
         let failed = changes.rewrite(&mut call.update(), &entries).unwrap_err();

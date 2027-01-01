@@ -55,11 +55,12 @@
 //! assert_eq!(group::start(b"plain"), None);
 //! ```
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::ops::{Range, RangeInclusive};
 
 use lara_graph::NodeLabel;
-use oleaph_data::{Beside, NodeId};
+use oleaph_data::{Beside, NodeId, together};
 use oleaph_graph::{GlobalVertexId, Roster, Vgp};
 
 use crate::{Span, Spans};
@@ -678,23 +679,69 @@ pub fn start(key: &[u8]) -> Option<&[u8]> {
     key.get(..SLOTTED)
 }
 
-/// Where the slot, the graph partition or the plot of `key` begins, the place
-/// before which a shard may split so that it stays whole; `None` for a key
-/// that belongs to none of them.
+/// Keys that a shard never splits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Whole<'k> {
+    start: Cow<'k, [u8]>,
+    end: Vec<u8>,
+}
+
+impl<'k> Whole<'k> {
+    /// The first place that is theirs, before which a shard may split.
+    #[must_use]
+    pub fn start(&self) -> &[u8] {
+        &self.start
+    }
+
+    /// The same as [`start`](Self::start), to keep.
+    #[must_use]
+    pub fn into_start(self) -> Cow<'k, [u8]> {
+        self.start
+    }
+
+    /// The first place past them; empty when there is none.
+    #[must_use]
+    pub fn end(&self) -> &[u8] {
+        &self.end
+    }
+
+    /// All that begin with `start`.
+    fn under(start: &'k [u8]) -> Self {
+        let end = past(start);
+        Self {
+            start: Cow::Borrowed(start),
+            end,
+        }
+    }
+}
+
+/// The keys that stay whole with `key`, and `None` when it may leave any.
 ///
-/// So does the first key an app's area may hold, which stays with the one
-/// before it that says that the app's setup ran.
+/// They are those of its slot, its graph partition or its plot, or as many pages
+/// of a volume, a journal or a queue as lie [together]. The first key an app's area may hold stays with the one before it that says
+/// that the app's setup ran.
 #[must_use]
-pub fn whole(key: &[u8]) -> Option<&[u8]> {
+pub fn whole(key: &[u8]) -> Option<Whole<'_>> {
     let beside = || partition(key).and_then(|_vgp| key.get(..PARTITIONED));
     let area = || {
         key.strip_suffix(b"/")
             .filter(|_| area_end(key) == Some(key.len()))
     };
-    start(key)
+    let begun = start(key)
         .or_else(beside)
         .or_else(|| plotted(key))
-        .or_else(area)
+        .or_else(area);
+    begun.map(Whole::under).or_else(|| pages(key))
+}
+
+/// The pages that stay whole with `key`, if it is that of one in an app's area.
+fn pages(key: &[u8]) -> Option<Whole<'_>> {
+    let (area, known) = key.split_at_checked(area_end(key)?)?;
+    let pages = together(known)?;
+    Some(Whole {
+        start: Cow::Owned([area, pages.start()].concat()),
+        end: [area, pages.end()?].concat(),
+    })
 }
 
 /// The key that says that the setup of `app` ran.
@@ -802,10 +849,12 @@ fn escaped_end(key: &[u8], mut at: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_data::{Map, Path, Standard, TOGETHER};
     use proptest::prelude::*;
 
     use super::{
-        MARK, PLOT, Slot, Slots, end, is_near_apps, key, plot, prefix, slot, split, start, whole,
+        MARK, PLOT, Slot, Slots, Whole, end, is_near_apps, key, past, plot, prefix, slot, split,
+        start, whole,
     };
     use crate::{End, Span};
 
@@ -909,21 +958,30 @@ mod tests {
     fn a_plot_of_an_apps_area_is_whole_through_its_end() {
         let plotted = [b"app/shop/".as_slice(), &plot(b"c\x00t"), b"rest"].concat();
         assert_eq!(plot(b"c\x00t"), [PLOT, b'c', 0, 0xFF, b't', 0, 1]);
-        assert_eq!(
-            whole(&plotted),
-            Some(
-                [b"app/shop/".as_slice(), &plot(b"c\x00t")]
-                    .concat()
-                    .as_slice()
-            )
-        );
+        let begins = |key: &[u8]| Some(whole(key)?.into_start().into_owned());
+        let area = [b"app/shop/".as_slice(), &plot(b"c\x00t")].concat();
+        assert_eq!(whole(&plotted), Some(Whole::under(&area)));
+        assert_eq!(whole(&plotted).unwrap().end(), past(&area));
         assert_eq!(start(&plotted), None, "no slot's");
         let name = key(b"n", b"x");
-        assert_eq!(whole(&name), start(&name), "a slot's");
+        assert_eq!(begins(&name).as_deref(), start(&name), "a slot's");
         assert_eq!(whole(b"app/shop/plain"), None, "not in a plot");
         assert_eq!(whole(b"app/shop"), None, "no area");
-        assert_eq!(whole(b"app/shop/"), Some(&b"app/shop"[..]), "its first");
+        let setup = begins(b"app/shop/");
+        assert_eq!(setup.as_deref(), Some(&b"app/shop"[..]), "its first");
         assert_eq!(whole(b"app/shop/a/"), None, "one of its own");
+        let text: Map<u32, ()> = Path::named("text").holding(Standard::Volume);
+        let page = |page| [b"app/shop/", text.key(&page).as_slice()].concat();
+        let pages = [b"app/shop/", text.prefix()].concat();
+        let (beside, next) = (whole(&pages), page(TOGETHER));
+        let first = beside.expect("what lies beside its pages");
+        assert_eq!((first.start(), first.end()), (&pages[..], &next[..]));
+        assert_eq!(whole(&page(TOGETHER - 1)).as_ref(), Some(&first));
+        let within = page(TOGETHER + 7);
+        let later = whole(&within).expect("a later one");
+        let end = page(2 * TOGETHER);
+        assert_eq!((later.start(), later.end()), (&next[..], &end[..]));
+        assert_eq!(whole(&text.key(&7)), None, "in no app's area");
         assert_eq!(whole(b"apps/shop/\xFFa\x00\x01"), None, "no app's area");
         assert_eq!(whole(b"app/shop/\xFFa\x00"), None, "a plot never ended");
         assert_eq!(

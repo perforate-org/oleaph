@@ -90,3 +90,11 @@ quote = "it is never older than what the function would return now"
 [[spec]]
 target = "docs/app-data.md#cache"
 quote = "it fails if it asks for the time, for who called or for something random."
+
+[[spec]]
+target = "docs/app-data.md#change-what-a-type-keeps"
+quote = "One migration changes the data of every room, and of every plot."
+
+[[spec]]
+target = "docs/app-data.md#change-what-a-type-keeps"
+quote = "An app that uses the new type and does not say `upgrade` is refused"

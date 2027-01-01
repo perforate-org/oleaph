@@ -78,6 +78,12 @@ impl<S: Shards + Send + 'static> Reached<S> {
         self.wait(async move { Direct::new(&*shards).page(space, &start).await })
     }
 
+    /// Returns once no power loss takes back what the shard of `key` told of
+    /// before.
+    pub(crate) async fn firm(&self, key: &[u8]) -> Result<(), Error> {
+        Direct::new(&*self.shards).firm(self.space, key).await
+    }
+
     /// The moment it is by the cluster's clock.
     pub(crate) fn now(&self) -> Deadline {
         self.shards.now()

@@ -29,8 +29,20 @@ const LONGEST: usize = 5;
 /// `bytes`, a value in `format`, as an app's area keeps them.
 #[must_use]
 pub fn marked(format: Format, bytes: Vec<u8>) -> Vec<u8> {
-    if format == Format::FIRST && bytes.first() != Some(&MARK) {
+    let mut marked = mark_of(format, &bytes);
+    if marked.is_empty() {
         return bytes;
+    }
+    marked.extend_from_slice(&bytes);
+    marked
+}
+
+/// What an app's area keeps before `bytes`, a value in `format`, for them to
+/// say that: nothing before most of the first format.
+#[must_use]
+pub fn mark_of(format: Format, bytes: &[u8]) -> Vec<u8> {
+    if format == Format::FIRST && bytes.first() != Some(&MARK) {
+        return Vec::new();
     }
     let mut marked = vec![MARK];
     let mut left = format.get();
@@ -43,7 +55,6 @@ pub fn marked(format: Format, bytes: Vec<u8>) -> Vec<u8> {
         }
         marked.push(part.saturating_add(MORE));
     }
-    marked.extend_from_slice(&bytes);
     marked
 }
 
