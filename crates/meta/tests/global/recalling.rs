@@ -233,6 +233,29 @@ fn a_space_takes_the_place_of_what_it_is_once_it_came_back() {
 }
 
 #[test]
+fn a_space_comes_back_with_what_was_written_right_after_it_moved() {
+    let mut sides = Sides::new();
+    sides.writes(EAST, "one");
+    sides.moves(EAST, WEST);
+    sides.writes(WEST, "two");
+    sides.tick();
+    sides.writes(WEST, "three");
+    done(&sides.asks(&back_to(1)));
+    let (to, bygone) = sides.bygone();
+    assert_eq!(
+        bygone.shard(),
+        WEST,
+        "where it was by the end of the second"
+    );
+    sides.runs();
+    sides.recalls(to, 1);
+    done(&sides.learns());
+    sides.runs();
+    sides.comes(WEST, to);
+    assert_eq!(sides.says(to), "two");
+}
+
+#[test]
 fn a_space_stays_as_it_is_if_its_owner_wants_so() {
     for erases in [false, true] {
         let mut sides = Sides::new();

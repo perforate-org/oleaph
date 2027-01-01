@@ -16,7 +16,7 @@ if runs mutants; then
   # The scenarios also show that the states which make `safety` worth
   # checking are reachable: a neighbour that used up its share, or what was
   # paid for it, a space on its way, back where it was, on a shard it
-  # has to itself, and erased.
+  # has to itself, brought back, and erased.
   step "scenarios"
   quint test "${backend[@]}" --main s2n3 "$spec"
 
@@ -62,6 +62,14 @@ if runs mutants; then
     "a space moved to another's own shard|s/not\(isKept\(taker, number\)\),\n//"
     "a name given twice|s/directory.keys\(\).forall\(n => directory.get\(n\).name == name implies directory.get\(n\).stage == \"gone\"\),\n//"
     "a number given twice|s/val number = directory.keys\(\).size\(\) \+ 1/val number = directory.keys().filter(n => directory.get(n).stage != \"gone\").size() + 1/"
+    "gives way before all came|s/record.came.contains\(\{ shard: entry.to, number: number, serial: entry.serial \}\),\n//"
+    "comes back as it is|s/\{ ...tenant, data: h.brought.get\(number\), idle: Keep \+ 1 \}/tenant/"
+    "brought from where the directory had it|s/if \(came\) taker else/if (false) taker else/"
+    "what was brought of it is kept|s/expected: without\(h.expected, n\),\n        recalled: without\(h.recalled, n\), brought: without\(h.brought, n\),//"
+    "left as it is though it moves|s/entry.stage == \"recalling\",\n      directory' = directory.set\(number, \{\n        ...entry, stage: \"open\"/directory' = directory.set(number, {\n        ...entry, stage: \"open\"/"
+    "brought back while the giver keeps it|s/entry.behind == Nowhere,\n      taker != entry.shard,\n      not\(reserved.keys\(\).contains\(taker\)\),\n      not/taker != entry.shard,\n      not(reserved.keys().contains(taker)),\n      not/"
+    "brought back from a shard of its own|s/not\(reserved.keys\(\).contains\(entry.shard\)\),\n//"
+    "reserved where one is brought back|s/Set\(\"moving\", \"recalling\"\)/Set(\"moving\")/"
   )
   check_mutants "$spec" s2n3
 fi
@@ -72,7 +80,7 @@ if runs simulate; then
   quint run "${backend[@]}" --main s2n3 --step roam --invariant safety \
     --max-samples "$samples" --max-steps "$steps" "$spec"
   # The runs above say little unless they reach these.
-  for reached in roam:noneReturned roam:noneFollowed roam:noneReserved step:noneCrowded step:noneBroke; do
+  for reached in roam:noneReturned roam:noneFollowed roam:noneReserved roam:noneBroughtBack step:noneCrowded step:noneBroke; do
     witness="${reached#*:}"
     step "simulation of s2n3 reaches: not $witness"
     if quint run "${backend[@]}" --main s2n3 --step "${reached%%:*}" --invariant "$witness" \

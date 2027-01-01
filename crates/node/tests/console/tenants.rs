@@ -12,7 +12,8 @@ use super::apps::{
     GUEST, Running, WEB_GUEST, edition_of, files, heard, http, http_signed, sent_to, unchanged,
     waits_of, websocket,
 };
-use super::archive::{rewind, shard_past, tells};
+use super::apps::four::Four;
+use super::archive::{chartered, rewind, shard_past, tells};
 use super::{
     ANSWER_TIMEOUT, Console, OLEAPH, alone, apart, awaited, client, key_of, once, own_addr,
     principal_of, redis, renewal, talk,
@@ -58,6 +59,40 @@ fn believe(console: &mut Console, dir: &Path, (shard, serial): (u64, u64), peer:
         format!("ok: s{shard} is on terms {}", serial.saturating_add(1)),
         "believes its peer"
     );
+}
+
+/// The same, of a shard whose members `members` run, as three of them consent.
+fn believe_together(
+    members: &mut [Console],
+    dir: &Path,
+    (shard, serial): (u64, u64),
+    peer: &str,
+) {
+    let file = dir.join("amendment");
+    let file = file.to_str().unwrap();
+    let mut amendment = format!("shard {shard}\nserial {serial}\n{peer}\n");
+    std::fs::write(file, &amendment).unwrap();
+    for console in members.iter_mut().take(3) {
+        amendment.push_str(&console.ask(&format!("consent {file}"), 1));
+        amendment.push('\n');
+    }
+    std::fs::write(file, amendment).unwrap();
+    assert_eq!(
+        members[0].ask(&format!("amend {file}"), 1),
+        format!("ok: s{shard} is on terms {}", serial.saturating_add(1)),
+        "believe their peer"
+    );
+}
+
+/// A moment past the second of `before` that the record of s91 in `archive`
+/// reaches: a space comes back as it was when the second of the moment began.
+fn next_second(console: &mut Console, archive: &str, before: &str) -> String {
+    let second = |moment: &str| moment.split('.').next().unwrap().to_owned();
+    let mut then = before.to_owned();
+    while second(&then) == second(before) {
+        then = shard_past(console, &[archive], ("s91", &then));
+    }
+    then
 }
 
 /// A node with the keys in `dir`, which lets the clients of the transport
@@ -1467,12 +1502,7 @@ fn the_owner_takes_a_space_back_to_a_moment_and_forward_again() {
         puts(name, "a", "apple");
     }
     let before = shard_past(&mut console, &[archive], ("s91", ""));
-    // It comes back as it was when the second of the moment began.
-    let second = |moment: &str| moment.split('.').next().unwrap().to_owned();
-    let mut then = before.clone();
-    while second(&then) == second(&before) {
-        then = shard_past(&mut console, &[archive], ("s91", &then));
-    }
+    let then = next_second(&mut console, archive, &before);
     for name in ["shop", "game"] {
         puts(name, "a", "pear");
         puts(name, "b", "plum");
@@ -1497,6 +1527,67 @@ fn the_owner_takes_a_space_back_to_a_moment_and_forward_again() {
     let (is_kept, why) = lodge(ann.path(), directory, &["restore", "shop", "--cancel"]);
     assert!(!is_kept, "nothing to cancel: {why}");
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// One of the four nodes that held the space keeps an archive, and one of them has
+/// stopped since. The shard that takes it back is on a node that has no record.
+//= docs/shared-shards.md#take-a-space-back
+//# If its nodes are not the ones that keep the archive, they need
+//# the keys of those with `--client`, as [above](#set-it-up).
+#[test]
+fn a_space_comes_back_on_other_nodes_from_the_one_archive_there_is() {
+    let [host, ann, states] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let (host, four) = (host.path(), Four::new());
+    let (own, ann_key) = (key_of(host), key_of(ann.path()));
+    let steward = format!("shard 90\nsteward {}\n", principal_of(host));
+    let (listen, directory) = chartered(host, &host.join("directory"), &steward);
+    let west = host.join("west");
+    let member = alone(host, 92, &listen);
+    std::fs::write(&west, format!("shard 92\nshared 90 100 0\n{member}")).unwrap();
+
+    let archive = states.path().join("archive");
+    let archive = archive.to_str().unwrap();
+    let knows = ["--charter", &directory, "--client", &ann_key];
+    let more = [None, None, Some(["--archive", archive]), None];
+    let more = more.map(|archive| [&knows[..], archive.as_ref().map_or(&[], |all| all)].concat());
+    let mut members = four.start("shard 91\nshared 90 100 0\n", &own, more);
+    let [east, ..] = four.each("charter");
+    let keys: Vec<_> = four.homes().map(key_of).collect();
+    let mut args = vec!["--id", "1", "--listen", &listen, "--bft", &directory];
+    args.extend(["--bft", west.to_str().unwrap(), "--charter", &east]);
+    let clients = keys.iter().chain([&ann_key]);
+    args.extend(clients.flat_map(|key| ["--client", key]));
+    let mut console = Console::start(&args, host);
+    let vouchers = console.ask("vouchers", 4);
+    let peer = vouchers.lines().take(2).collect::<Vec<_>>().join("\n");
+    believe(&mut console, host, (92, 0), &peer);
+    believe_together(&mut members, host, (91, 0), &peer);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+
+    let directory = std::slice::from_ref(&directory);
+    let on = |ops: &[&str]| ask(ann.path(), directory, ("shop", ops)).1;
+    let (is_open, said) = lodge(ann.path(), directory, &["open", "shop"]);
+    assert!(is_open, "{said}");
+    assert!(on(&["put", "a", "apple"]).starts_with("committed at"));
+    let before = shard_past(&mut members[2], &[archive], ("s91", ""));
+    let then = next_second(&mut members[2], archive, &before);
+    assert!(on(&["put", "a", "pear"]).starts_with("committed at"));
+    let stopped = members.pop().unwrap();
+    assert!(stopped.quit().is_empty(), "nothing more");
+    assert_eq!(console.ask("tenant 90 share 92", 1), "ok", "shared too");
+
+    let (is_back, said) = lodge(
+        ann.path(),
+        directory,
+        &["restore", "shop", "--at", &then],
+    );
+    assert!(is_back, "{said}");
+    let held = on(&["get", "a"]);
+    assert!(held.starts_with("a = apple"), "{held}");
+    assert!(console.ask("tenants 90", 1).contains("shop s92 "), "there");
+    for console in members.into_iter().chain([console]) {
+        assert!(console.quit().is_empty(), "nothing more");
+    }
 }
 
 /// Has the directory begin `step` once no step before it is still going on: a

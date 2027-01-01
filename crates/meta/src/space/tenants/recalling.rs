@@ -222,8 +222,10 @@ pub(super) fn recall(
     if let Taking::Only(_) = Load::holding(kv, here)?.taking() {
         return Err(Unlistable::Alone(tenant));
     }
-    let begun = Bygone::begun(at).nanos();
-    let was = of(kv, WAS, (tenant.get(), begun), shard)?;
+    // One that came to a shard in the last second before held its writes there by
+    // its end.
+    let after = Bygone::begun(at).nanos().saturating_add(1);
+    let was = of(kv, WAS, (tenant.get(), after), shard)?;
     let then = was.first().map_or(here, |(_, shard)| *shard);
     let (to, load) = Tenants::emptiest(kv, Some(here))?;
     let number = next(held(kv, MOVED, count)?.unwrap_or(0))?;
