@@ -26,12 +26,36 @@ const PRICES: [Price; 7] = [
     ("NULL", None),
 ];
 
-/// How many of the walks that cost the least are kept.
+/// Which of the walks are kept, the cheapest first.
 #[derive(Debug, Clone, Copy)]
 enum Kept {
     Any,
     All,
+    First(usize),
+    /// All of the lowest costs, this many.
+    Costs(usize),
 }
+
+/// No more costs than these are kept of.
+const MOST_COSTS: usize = 3;
+
+impl Kept {
+    /// What the walks cost that it keeps of those with `costs`.
+    fn of(self, costs: Costs) -> Vec<usize> {
+        let (paths, different) = match self {
+            Self::Any => (1, 1),
+            Self::All => (usize::MAX, 1),
+            Self::First(most) => (most, usize::MAX),
+            Self::Costs(most) => (usize::MAX, most),
+        };
+        let costs = costs.into_iter().take(different);
+        let each = costs.flat_map(|(cost, count)| std::iter::repeat_n(cost, count.min(MOST_ROWS)));
+        each.take(paths).collect()
+    }
+}
+
+/// Walks that are as many as this are not asked for.
+const MOST_ROWS: usize = 2_000;
 
 /// What is asked of each edge.
 #[derive(Debug, Clone, Copy)]
@@ -41,6 +65,8 @@ enum Each {
     IsDear,
     /// That it leads to a node with a greater `x`.
     Rises,
+    /// That it leads to a node whose `x` is more than nothing.
+    IsAbove,
 }
 
 #[derive(Debug, Clone)]
@@ -60,15 +86,17 @@ impl Display for Asked {
         if matches!(self.end, End::Known) {
             f.write_str("MATCH (a), (b) ")?;
         }
-        let kept = match self.kept {
-            Kept::Any => "ANY",
-            Kept::All => "ALL",
-        };
-        write!(f, "MATCH {kept} CHEAPEST {}(a)", self.mode.word())?;
+        let mode = self.mode.word();
+        match self.kept {
+            Kept::Any => write!(f, "MATCH ANY CHEAPEST {mode}(a)"),
+            Kept::All => write!(f, "MATCH ALL CHEAPEST {mode}(a)"),
+            Kept::First(most) => write!(f, "MATCH CHEAPEST {most} {mode}(a)"),
+            Kept::Costs(most) => write!(f, "MATCH CHEAPEST {most} {mode}GROUPS (a)"),
+        }?;
         let label = self.label.map(|label| format!(":{label}"));
         let asks = match self.each {
             Each::IsDear => " WHERE e.tenths > 2",
-            Each::Nothing | Each::Rises => "",
+            Each::Nothing | Each::Rises | Each::IsAbove => "",
         };
         let edge = format!("[e{}{asks} COST e.cost]", label.unwrap_or_default());
         let edge = match self.way {
@@ -79,6 +107,7 @@ impl Display for Asked {
         match self.each {
             Each::Nothing | Each::IsDear => f.write_str(&edge),
             Each::Rises => write!(f, "((u){edge}(v) WHERE u.x < v.x)"),
+            Each::IsAbove => write!(f, "((){edge}(v) WHERE v.x > 0)"),
         }?;
         match self.most {
             Some(most) => write!(f, "{{{},{most}}}", self.least),
@@ -111,7 +140,8 @@ type Costs = BTreeMap<usize, usize>;
 fn add(costs: &mut [Costs], more: &[Costs]) {
     for (all, one) in costs.iter_mut().zip(more) {
         for (cost, count) in one {
-            *all.entry(*cost).or_default() += count;
+            let all = all.entry(*cost).or_default();
+            *all = count.saturating_add(*all);
         }
     }
 }
@@ -134,6 +164,7 @@ impl Asked {
                 Each::Nothing => true,
                 Each::IsDear => cost > 2,
                 Each::Rises => x(at).zip(x(next)).is_some_and(|(one, other)| one < other),
+                Each::IsAbove => x(next).is_some_and(|x| x > 0),
             };
             let has_label = self.label.is_none_or(|wanted| wanted == *label);
             (fits && has_label).then_some([edge, cost, next])
@@ -154,8 +185,9 @@ impl Asked {
             self.go_on(graph, &first, &mut costs);
             return costs;
         }
-        // The cheapest walk comes to no node again that it need not.
-        let most = self.most.unwrap_or(self.least + nodes);
+        // The cheapest walk comes to no node again that it need not, and each after that goes
+        // round once more than another at most.
+        let most = self.most.unwrap_or(self.least + 4 * nodes);
         let mut so_far = vec![Costs::new(); nodes];
         let _first = so_far[first].insert(0, 1);
         for length in 0..=most {
@@ -171,12 +203,13 @@ impl Asked {
     fn one_longer(&self, graph: (&Drawing, &[Price]), so_far: &[Costs]) -> Vec<Costs> {
         let mut longer = vec![Costs::new(); so_far.len()];
         for (at, costs) in so_far.iter().enumerate() {
-            // No walk that goes on from a dearer one is the cheapest.
-            let Some((cost, count)) = costs.first_key_value() else {
-                continue;
-            };
-            for [_, more, next] in self.steps(graph, at) {
-                *longer[next].entry(cost + more).or_default() += count;
+            // No walk that goes on from one that costs more is one of the cheapest.
+            let costs = costs.iter().take(MOST_COSTS);
+            let steps = self.steps(graph, at);
+            let each = costs.flat_map(|cost| steps.iter().map(move |step| (cost, step)));
+            for ((cost, count), [_, more, next]) in each {
+                let all = longer[*next].entry(cost + more).or_default();
+                *all = count.saturating_add(*all);
             }
         }
         longer
@@ -220,13 +253,9 @@ impl Asked {
                 End::At(x) => graph.0.spots[*last].x == Some(x),
                 End::WhereItBegan => first == *last,
             });
-            let best = ends.filter_map(|(last, mut found)| Some((last, found.pop_first()?)));
-            rows.extend(best.flat_map(|(last, (cost, count))| {
-                let count = match self.kept {
-                    Kept::Any => 1,
-                    Kept::All => count,
-                };
-                std::iter::repeat_n([first, last, cost], count)
+            rows.extend(ends.flat_map(|(last, all)| {
+                let kept = self.kept.of(all).into_iter();
+                kept.map(move |cost| [first, last, cost])
             }));
         }
         rows
@@ -234,7 +263,12 @@ impl Asked {
 }
 
 fn asked() -> impl Strategy<Value = Asked> {
-    let kept = prop::sample::select(vec![Kept::Any, Kept::All]);
+    let kept = prop_oneof![
+        2 => Just(Kept::Any),
+        2 => Just(Kept::All),
+        1 => (2_usize..=3).prop_map(Kept::First),
+        1 => (2..=MOST_COSTS).prop_map(Kept::Costs),
+    ];
     let mode = prop_oneof![
         3 => Just(Mode::Walk),
         1 => Just(Mode::Trail),
@@ -247,6 +281,7 @@ fn asked() -> impl Strategy<Value = Asked> {
         3 => Just(Each::Nothing),
         1 => Just(Each::IsDear),
         1 => Just(Each::Rises),
+        1 => Just(Each::IsAbove),
     ];
     let end = prop_oneof![
         3 => Just(End::Anywhere),
@@ -256,23 +291,15 @@ fn asked() -> impl Strategy<Value = Asked> {
     ];
     let times = (0_usize..=3, option::weighted(0.5, 0_usize..=3));
     ((kept, mode, end), label, way, each, times).prop_map(
-        |((kept, mode, end), label, way, each, (least, more))| {
-            // Another walk than these may have to be longer than it need be.
-            let least = if mode == Mode::Walk {
-                least
-            } else {
-                least.min(1)
-            };
-            Asked {
-                kept,
-                mode,
-                label,
-                way,
-                each,
-                least,
-                most: more.map(|more| (least + more).max(1)),
-                end,
-            }
+        |((kept, mode, end), label, way, each, (least, more))| Asked {
+            kept,
+            mode,
+            label,
+            way,
+            each,
+            least,
+            most: more.map(|more| (least + more).max(1)),
+            end,
         },
     )
 }
@@ -318,6 +345,9 @@ proptest! {
         for asked in all {
             let text = asked.to_string();
             let wanted = asked.answer((&drawing, &prices));
+            if wanted.len() >= MOST_ROWS {
+                continue;
+            }
             for (how, answer) in [
                 ("one shard", held.gql(&text, &BTreeMap::new())),
                 ("two shards", held.spread(&text, &BTreeMap::new())),

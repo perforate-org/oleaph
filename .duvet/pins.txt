@@ -138,7 +138,7 @@ d7d8a3e9b11ad12f crates/access/gql/tests/queries/declared/views.rs what_a_view_r
 aa984edb96fa8d34 crates/access/gql/tests/queries/edits.rs a_value_that_has_no_place_in_an_index_is_not_kept
 84ef14e546a57226 crates/access/gql/tests/queries/lookups.rs edges_of_a_value_are_found_in_their_index_with_both_ends
 3c079b4e94ee0389 crates/access/gql/tests/queries/lookups/beside.rs a_few_edges_of_a_node_are_read_and_no_others
-b2e6a1860d60e13f crates/access/gql/tests/queries/made_up/cheapest.rs made_up_cheapest_paths_are_the_cheapest_there_are
+d9e8b1a179865a1f crates/access/gql/tests/queries/made_up/cheapest.rs made_up_cheapest_paths_are_the_cheapest_there_are
 67f9a7a77402c80a crates/access/gql/tests/queries/made_up/parted.rs a_search_chooses_among_whole_paths_of_several_parts
 6c5d4f90d6ee00d7 crates/access/gql/tests/queries/made_up/shortest.rs made_up_shortest_paths_are_the_shortest_there_are
 67d7fa523cc5c5e9 crates/access/gql/tests/queries/made_up/viewed.rs a_vertex_shows_only_the_labels_that_are_seen

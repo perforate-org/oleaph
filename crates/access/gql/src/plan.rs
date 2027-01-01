@@ -376,7 +376,6 @@ impl Reach {
         let all = Walks {
             once: Once::Nothing,
             chosen: Chosen::All,
-            measure: Measure::Length,
             ..walks.as_ref().clone()
         };
         Some(mem::replace(walks, all))
@@ -396,9 +395,13 @@ impl Walks {
     /// Whether they are simply the shortest that there are, which can be looked
     /// for from both ends: such a one comes to nothing twice but where it began.
     pub(crate) const fn are_shortest(&self) -> bool {
-        let is_first = matches!(self.chosen, Chosen::Paths(1) | Chosen::Lengths(1));
         let is_by_length = matches!(self.measure, Measure::Length);
-        is_first && is_by_length && self.least <= 1 && self.asked.is_empty()
+        self.are_first() && is_by_length && self.least <= 1 && self.asked.is_empty()
+    }
+
+    /// Whether only the best are chosen, one or all that are as good.
+    pub(crate) const fn are_first(&self) -> bool {
+        matches!(self.chosen, Chosen::Paths(1) | Chosen::Lengths(1))
     }
 
     /// Whether they are looked for from both ends.

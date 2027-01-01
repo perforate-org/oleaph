@@ -12,6 +12,7 @@ use oleaph_paths::{Cheapest, Cost, Priced, Side, Wanted};
 
 use super::shortest::{Ends, back, goal, is_ring, kept, lead, rows};
 use super::walks::asking;
+use super::{chosen, once};
 use crate::plan::{Asked, Hop, Landing, Once, Price, Walks};
 use crate::row::Row;
 use crate::row::element::{Edge, Element};
@@ -41,6 +42,13 @@ pub(super) async fn cheapest<G: Graph>(
         wanted.mirrored()
     } else {
         wanted
+    };
+    // One that is longer than it need be may have to go around what it came to.
+    let is_plain = walks.are_first() && (walks.least <= 1 || walks.once == Once::Nothing);
+    let wanted = if is_plain {
+        wanted
+    } else {
+        wanted.ranked(chosen(walks.chosen), once(walks.once))
     };
     let may_be =
         |ends: &Ends| !is_ring(walks, *ends) || walks.once != Once::Vertices(PathEnds::Apart);

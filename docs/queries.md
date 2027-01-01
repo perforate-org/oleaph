@@ -131,8 +131,10 @@ RETURN p, SUM(r.km) AS km
 - It is more than zero. A query fails if it comes to an edge that costs zero or less.
 - No path takes an edge whose cost is `NULL`, as when it has no `km`.
 - Costs are added up as decimal numbers, so that `0.1` and `0.2` make `0.3`.
-- The path is one edge, or edges of one kind repeated. `CHEAPEST 3`, and paths of several parts, do
-  not work yet.
+- `CHEAPEST 3` finds the three cheapest paths to each node, and `CHEAPEST 2 GROUPS` all paths of
+  the two lowest costs. Write `CHEAPEST 3 ACYCLIC` for paths that come to no node twice, or the
+  second cheapest may be the first with a detour back and forth.
+- The path is one edge, or edges of one kind repeated. Paths of several parts do not work yet.
 - Name both ends where you can, as for a shortest path.
 
 ## Making two nodes one

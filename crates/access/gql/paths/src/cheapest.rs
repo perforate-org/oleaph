@@ -14,13 +14,18 @@
 //! or to where it ends, so either tree comes to it (as in Orionet, arXiv 2506.16488).
 
 mod cost;
+mod ground;
+mod ordered;
+mod ranked;
 mod tree;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::Hash;
 
 pub use self::cost::Cost;
+use self::ordered::Ordered;
 use self::tree::Tree;
+use super::parted::{Chosen, Once};
 use super::{Kept, Side, Taking};
 
 /// The edges that lead from each vertex, what each costs, and the vertices at their other ends.
@@ -40,6 +45,7 @@ pub struct Wanted {
     most: Option<usize>,
     taking: Taking,
     back: Back,
+    ranked: Option<(Chosen, Once)>,
 }
 
 /// How the edges that lead to a vertex are known, where edges are taken either way.
@@ -64,6 +70,7 @@ impl Wanted {
             most: None,
             taking,
             back: Back::Apart,
+            ranked: None,
         }
     }
 
@@ -85,6 +92,28 @@ impl Wanted {
             most,
             ..self
         }
+    }
+
+    /// The ways that are `chosen`, not only the cheapest, of those that come `once` to some
+    /// things. What ways cost counts here where [`Chosen`] tells of how long they are.
+    #[must_use]
+    pub const fn ranked(self, chosen: Chosen, once: Once) -> Self {
+        Self {
+            ranked: Some((chosen, once)),
+            ..self
+        }
+    }
+
+    /// Which of them are chosen, and what they come to once, if they are wanted in order.
+    const fn order(self) -> Option<(Chosen, Once)> {
+        self.ranked
+    }
+
+    /// Whether ways back to where they began are to be told apart by their first edge, as one
+    /// may take no edge twice.
+    fn are_told_apart(self) -> bool {
+        let is_taken_twice = self.taking == Taking::EitherWay && self.least == 1;
+        is_taken_twice && self.ranked.is_none()
     }
 
     /// How many of `many` ways are wanted.
@@ -164,6 +193,8 @@ pub struct Cheapest<V, E> {
     batch: usize,
     /// The vertices from which each tree goes on next.
     reading: BTreeMap<Root<V>, Vec<V>>,
+    /// The ways in order, if they are wanted so.
+    ordered: Option<Ordered<V, E>>,
 }
 
 impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Cheapest<V, E> {
@@ -189,6 +220,7 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Cheapest<V, E> {
             around,
             batch: FIRST,
             reading: BTreeMap::new(),
+            ordered: Ordered::new(wanted),
         };
         search.settle();
         search
@@ -215,7 +247,11 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Cheapest<V, E> {
     pub fn held(&self) -> usize {
         let places = self.trees.values().map(Tree::len);
         let edges = self.known.values().flat_map(HashMap::values).map(Vec::len);
-        places.chain(edges).fold(0, usize::saturating_add)
+        let ways = self.ordered.iter().map(Ordered::held);
+        places
+            .chain(edges)
+            .chain(ways)
+            .fold(0, usize::saturating_add)
     }
 
     /// Goes on with the edges that lead from each vertex that was wanted on each side, what each
@@ -224,6 +260,10 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Cheapest<V, E> {
         for (side, mut told) in [(Side::Begin, begin), (Side::End, end)] {
             let wanted = self.wanted(side).into_iter();
             let edges = wanted.map(|vertex| (vertex, told.remove(&vertex).unwrap_or_default()));
+            let edges: Priced<V, E> = edges.collect();
+            if let Some(ordered) = &mut self.ordered {
+                ordered.add(side, &edges);
+            }
             self.known.entry(side).or_default().extend(edges);
         }
         self.batch = self.batch.saturating_mul(MORE);
@@ -262,11 +302,18 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Cheapest<V, E> {
         for tree in self.trees.values_mut() {
             tree.seen();
         }
-        let Self {
-            trees, open, best, ..
-        } = self;
+        if let Some(ordered) = &mut self.ordered {
+            let met = self.open.iter().filter(|pair| self.best.contains_key(pair));
+            ordered.look(met.map(ends));
+        }
+        let enough: BTreeMap<_, _> = self
+            .open
+            .iter()
+            .filter_map(|pair| Some((*pair, self.enough(pair)?)))
+            .collect();
+        let Self { trees, open, .. } = self;
         open.retain(|pair| {
-            let cost = best.get(pair).copied();
+            let cost = enough.get(pair).copied();
             let goes_on = |root| {
                 let tree = trees.get(root);
                 tree.is_some_and(|tree| tree.nearest(cost).next().is_some())
@@ -278,7 +325,7 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Cheapest<V, E> {
         // The most that a way for which a tree goes on may cost; `None` where that is anything.
         let mut within: BTreeMap<Root<V>, Option<Cost>> = BTreeMap::new();
         let roots = open.iter().flat_map(|pair| {
-            let cost = best.get(pair).copied();
+            let cost = enough.get(pair).copied();
             [(pair.0, cost), (pair.1, cost)]
         });
         for (root, cost) in roots {
@@ -293,6 +340,28 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Cheapest<V, E> {
             (!nearest.is_empty()).then_some((root, nearest))
         });
         self.reading = reading.collect();
+        if self.reading.is_empty() {
+            self.look_around();
+        }
+    }
+
+    /// What is enough for the ways of `pair` to cost, as far as that is known.
+    fn enough(&self, pair: &Pair<V>) -> Option<Cost> {
+        let best = || self.best.get(pair).copied();
+        let ordered = self.ordered.as_ref();
+        ordered.map_or_else(best, |ordered| ordered.whole(ends(pair)))
+    }
+
+    /// Looks for the ways in order to all that were come to from where searches begin that end
+    /// anywhere, if they are wanted so. All edges around are known.
+    fn look_around(&mut self) {
+        if let Some(ordered) = &mut self.ordered {
+            let trees = self.around.iter().map(|start| (start, ahead(*start)));
+            for (start, root) in trees {
+                let near = self.trees.get(&root).into_iter();
+                near.for_each(|near| ordered.look_around(*start, near));
+            }
+        }
     }
 
     /// What the cheapest of the ways of `pair` costs by a vertex that either tree came to just
@@ -338,8 +407,11 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Cheapest<V, E> {
     /// `most` of them.
     #[must_use]
     pub fn ways(&self, (begin, end): (V, V), most: usize) -> Vec<Vec<E>> {
-        let most = self.wanted.at_most(most);
+        if let Some(ordered) = &self.ordered {
+            return ordered.ways((begin, end), most);
+        }
         let pair = pair(self.wanted, (begin, end));
+        let most = self.wanted.at_most(most);
         let Some(cost) = self.best.get(&pair).copied() else {
             let is_around = self.around.contains(&begin) && !self.is_ring(&pair);
             let tree = self.trees.get(&ahead(begin)).filter(|_| is_around);
@@ -391,10 +463,14 @@ const fn ahead<V>(start: V) -> Root<V> {
     (Side::Begin, start, Apart::Nothing)
 }
 
+/// Where the ways begin and end that two trees are to meet for.
+const fn ends<V: Copy>(pair: &Pair<V>) -> (V, V) {
+    (pair.0.1, pair.1.1)
+}
+
 /// The trees for the ways that are `wanted` from `begin` to `end`.
 fn pair<V: Copy + Eq>(wanted: Wanted, (begin, end): (V, V)) -> Pair<V> {
-    let is_ring = begin == end && wanted.least == 1;
-    if is_ring && wanted.taking == Taking::EitherWay {
+    if begin == end && wanted.are_told_apart() {
         let root = (Side::Begin, begin, Apart::Begun);
         match wanted.back {
             Back::Apart => (root, (Side::End, end, Apart::Begun)),

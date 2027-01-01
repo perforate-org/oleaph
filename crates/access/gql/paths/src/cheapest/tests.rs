@@ -5,7 +5,7 @@ use proptest::collection::vec;
 use proptest::prelude::{Just, Strategy, prop_oneof};
 use proptest::{prop_assert, prop_assert_eq, proptest};
 
-use super::{Cheapest, Cost, Kept, Side, Taking, Wanted};
+use super::{Cheapest, Chosen, Cost, Kept, Once, Side, Taking, Wanted};
 
 /// An edge: its number, the vertices it leads from and to, and what it costs.
 type Edge = (usize, u8, u8, u64);
@@ -13,6 +13,10 @@ type Edge = (usize, u8, u8, u64);
 type Priced = super::Priced<u8, usize>;
 
 const VERTICES: u8 = 6;
+
+/// More edges than any of the ways has that are looked for: each after the cheapest goes round
+/// once more than another at most.
+const LONGEST: usize = 33;
 
 /// No search takes more turns: each comes to all of the few vertices at once at most.
 const TURNS: Range<usize> = 0..100;
@@ -221,6 +225,154 @@ proptest! {
     }
 }
 
+fn chosen() -> impl Strategy<Value = Chosen> {
+    prop_oneof![
+        (1..5_usize).prop_map(Chosen::Ways),
+        (1..4_usize).prop_map(Chosen::Lengths),
+    ]
+}
+
+fn once() -> impl Strategy<Value = Once> {
+    prop_oneof![
+        Just(Once::Nothing),
+        Just(Once::Edges),
+        Just(Once::Inner),
+        Just(Once::Vertices),
+    ]
+}
+
+/// What a way from `start` costs and where it comes to, if it takes edges of `priced` and comes
+/// `once` to some things.
+fn walked(priced: &Priced, once: Once, start: u8, way: &[usize]) -> Vec<(Cost, u8)> {
+    // An edge may lead on both ways.
+    let mut ahead = vec![(Cost::NOTHING, vec![start])];
+    for (nth, edge) in way.iter().enumerate() {
+        let may = match once {
+            Once::Edges => !way[..nth].contains(edge),
+            Once::Nothing | Once::Inner | Once::Vertices => true,
+        };
+        let longer = ahead.iter().filter(|_| may).flat_map(|(cost, vertices)| {
+            let steps = priced.get(vertices.last().unwrap()).into_iter().flatten();
+            let steps = steps.filter(|(step, _, far)| {
+                let inner = match once {
+                    Once::Nothing | Once::Edges => &[],
+                    Once::Inner => &vertices[1..],
+                    Once::Vertices => &vertices[..],
+                };
+                let is_back = once == Once::Inner && nth > 0 && vertices[1..].contains(&start);
+                step == edge && !inner.contains(far) && !is_back
+            });
+            steps.map(|(_, more, far)| (cost.and(*more), [vertices.as_slice(), &[*far]].concat()))
+        });
+        ahead = longer.collect();
+    }
+    ahead
+        .into_iter()
+        .map(|(cost, vertices)| (cost, *vertices.last().unwrap()))
+        .collect()
+}
+
+/// What the ways cost from `start` to each vertex that take at least `least` edges and at most
+/// `most`, and come `once` to some things, in order, as far as `up_to`.
+fn costs(
+    priced: &Priced,
+    (start, end): (u8, u8),
+    (least, most): (usize, usize),
+    once: Once,
+) -> Vec<Cost> {
+    /// A way: what it costs, and its vertices and edges.
+    type Way = (Cost, Vec<u8>, Vec<usize>);
+    /// So many of the cheapest of each length to each vertex are enough.
+    const ENOUGH: usize = 400;
+    let mut ahead: Vec<Way> = vec![(Cost::NOTHING, vec![start], Vec::new())];
+    let mut found = Vec::new();
+    for length in 0..=most {
+        let there = ahead.iter().filter(|(_, at, _)| at.last() == Some(&end));
+        found.extend(there.filter(|_| length >= least).map(|(cost, ..)| *cost));
+        let longer = ahead.iter().flat_map(|(cost, at, edges)| {
+            let steps = priced.get(at.last().unwrap()).into_iter().flatten();
+            let is_back = once == Once::Inner && at[1..].contains(&start);
+            let steps = steps.filter(move |(edge, _, far)| match once {
+                Once::Nothing => true,
+                Once::Edges => !edges.contains(edge),
+                Once::Inner => !is_back && !at[1..].contains(far),
+                Once::Vertices => !at.contains(far),
+            });
+            steps.map(|(edge, more, far)| {
+                let at = [at.as_slice(), &[*far]].concat();
+                (cost.and(*more), at, [edges.as_slice(), &[*edge]].concat())
+            })
+        });
+        let mut longer: Vec<Way> = longer.collect();
+        if once == Once::Nothing {
+            longer.sort_by_key(|(cost, ..)| *cost);
+            let mut left = [ENOUGH; 256];
+            longer.retain(|(_, at, _)| {
+                let left = &mut left[usize::from(*at.last().unwrap())];
+                let fewer = left.checked_sub(1);
+                *left = fewer.unwrap_or_default();
+                fewer.is_some()
+            });
+        }
+        ahead = longer;
+    }
+    found.sort_unstable();
+    found
+}
+
+/// Those of `costs` that are `chosen`.
+fn those(costs: Vec<Cost>, chosen: Chosen) -> Vec<Cost> {
+    match chosen {
+        Chosen::Ways(most) => costs.into_iter().take(most).collect(),
+        Chosen::Lengths(most) => {
+            let first: BTreeSet<_> = costs.iter().copied().collect();
+            let first: BTreeSet<_> = first.into_iter().take(most).collect();
+            costs
+                .into_iter()
+                .filter(|cost| first.contains(cost))
+                .collect()
+        }
+    }
+}
+
+proptest! {
+    #[test]
+    fn ways_are_found_in_order(
+        edges in edges(),
+        led in led(),
+        (chosen, once) in (chosen(), once()),
+        (least, most) in (0..4_usize, most()),
+        ends in vec((0..VERTICES, 0..VERTICES), 1..4),
+        starts in vec(0..VERTICES, 0..3),
+    ) {
+        let begin = priced(&edges, led, Side::Begin);
+        let wanted = led.wanted(Kept::All).long(least, most).ranked(chosen, once);
+        let search = Cheapest::new(wanted, ends.iter().copied(), starts.iter().copied());
+        let search = over(search, &edges, led);
+        let around = starts
+            .iter()
+            .flat_map(|start| (0..VERTICES).map(move |end| (*start, end)));
+        for asked in ends.iter().copied().chain(around) {
+            let longest = most.unwrap_or(LONGEST);
+            let expected = those(costs(&begin, asked, (least, longest), once), chosen);
+            let ways = search.ways(asked, usize::MAX);
+            let different: BTreeSet<_> = ways.iter().collect();
+            // Those by parallel vertices may take the same edges.
+            prop_assert!(different.len() <= ways.len());
+            let mut found = Vec::new();
+            for way in &ways {
+                let walked = walked(&begin, once, asked.0, way);
+                let there = walked.iter().filter(|(_, end)| *end == asked.1);
+                let cost = there.map(|(cost, _)| *cost).min();
+                prop_assert!(cost.is_some(), "{:?}: {:?}", asked, way);
+                found.extend(cost);
+                prop_assert!(way.len() >= least && way.len() <= longest);
+            }
+            prop_assert_eq!(found, expected, "{:?}", asked);
+        }
+    }
+}
+
 /// How many vertices each turn of a search between 0 and `end` reads, by edges with two ends and
 /// what they cost.
 fn read(
@@ -274,4 +426,68 @@ fn more_is_read_with_each_turn() {
     assert!(search.ways((0, 5_000), 9).is_empty());
     assert_eq!(turns, [2, 129, 257, 501, 117]);
     assert!(search.held() > 1_000);
+}
+
+#[test]
+fn nothing_is_read_where_no_way_can_end() {
+    // All around the end is known at once.
+    let leaves = (1..=500).map(|leaf| (0, leaf, 1));
+    let (turns, search) = read(leaves, 1_000);
+    assert!(search.ways((0, 1_000), 9).is_empty());
+    assert_eq!(turns, [2]);
+}
+
+#[test]
+fn a_way_back_takes_no_edge_twice_that_costs_half_of_it() {
+    // There and back by the edge 0 costs as much as around by the others.
+    let edges = [(0, 0, 1, 3), (1, 0, 2, 2), (2, 2, 3, 2), (3, 3, 0, 2)];
+    for led in [Led::Both, Led::Mixed] {
+        let wanted = led.wanted(Kept::All).long(1, None);
+        let search = over(Cheapest::new(wanted, [(0, 0)], []), &edges, led);
+        let ways: BTreeSet<_> = search.ways((0, 0), 9).into_iter().collect();
+        let around = [vec![1, 2, 3], vec![3, 2, 1]];
+        let expected = match led {
+            Led::Both => around.as_slice(),
+            Led::On | Led::Mixed => &around[..1],
+        };
+        assert_eq!(ways, expected.iter().cloned().collect(), "{led:?}");
+    }
+}
+
+#[test]
+fn a_way_back_by_edges_that_lead_either_way_is_read_from_one_side() {
+    for (led, sides) in [(Led::Both, 1), (Led::Mixed, 2)] {
+        let wanted = led.wanted(Kept::One).long(1, None);
+        let search = Cheapest::<u8, usize>::new(wanted, [(0, 0)], []);
+        let asked = [Side::Begin, Side::End].map(|side| search.wanted(side).len());
+        assert_eq!(asked.iter().sum::<usize>(), sides, "{led:?}");
+    }
+}
+
+#[test]
+fn a_longer_way_that_costs_more_is_not_held() {
+    // To each of a line there are ways of many lengths, of which the short one is the cheapest.
+    let line = (0..5).map(|at| (usize::from(at), at, at + 1, 1));
+    let loops = (0..5).map(|at| (usize::from(at) + 5, at, at, 1));
+    let edges: Vec<_> = line.chain(loops).collect();
+    let wanted = Led::On.wanted(Kept::One).long(0, Some(20));
+    let search = over(Cheapest::new(wanted, [], [0]), &edges, Led::On);
+    assert_eq!(search.ways((0, 5), 9), [vec![0, 1, 2, 3, 4]]);
+    // Each vertex once, and each edge.
+    assert_eq!(search.held(), 6 + 10);
+}
+
+#[test]
+fn too_many_ways_to_look_at_are_told() {
+    // At each of 40 vertices there are two ways on, which cost the same.
+    let steps = (0..40_u8).flat_map(|at| [(at, at + 1), (at, at + 1)]);
+    let edges: Vec<_> = steps
+        .enumerate()
+        .map(|(nth, (from, to))| (nth, from, to, 1))
+        .collect();
+    let wanted = Led::On
+        .wanted(Kept::One)
+        .ranked(Chosen::Lengths(1), Once::Nothing);
+    let search = over(Cheapest::new(wanted, [(0, 40)], []), &edges, Led::On);
+    assert_eq!(search.held(), usize::MAX);
 }

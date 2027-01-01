@@ -165,15 +165,6 @@ pub(super) fn many(number: u64) -> Result<usize, Refused> {
 
 /// Nothing, if the cheapest of `walks` can be looked for.
 fn may_be_cheapest(walks: &Walks) -> Result<(), Refused> {
-    if !matches!(walks.chosen, Chosen::Paths(1) | Chosen::Lengths(1)) {
-        return Err(Refused::unsupported("CHEAPEST and a number of paths"));
-    }
-    // One that is longer than it need be may have to take an edge again.
-    if walks.least > 1 && walks.once != Once::Nothing {
-        return Err(Refused::unsupported(
-            "a CHEAPEST path of two edges or more, unless it is a WALK",
-        ));
-    }
     if !walks.reads().is_empty() {
         return Err(Refused::unsupported(
             "an edge of a CHEAPEST path that asks something of what is not beside it",

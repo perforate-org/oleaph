@@ -29,7 +29,7 @@ fn roads() -> Asked {
 
 /// The rows that `text` comes to on one shard, which are those on two, in order.
 fn rows(held: &Held, text: &str) -> Vec<Vec<Value>> {
-    let given = BTreeMap::from([("more".to_owned(), Value::Int64(2))]);
+    let given = BTreeMap::from([("more".to_owned(), Value::Int64(3))]);
     let answers = [held.gql(text, &given), held.spread(text, &given)];
     let [one, apart] = answers.map(|answer| {
         let answer = answer.unwrap_or_else(|error| panic!("{text}: {error}"));
@@ -102,6 +102,23 @@ const PATHS: &[(&str, &str)] = &[
         "ANY CHEAPEST (a)-[e:ROAD COST e.km]->{3,}(d {name: 'D'}) RETURN SUM(e.no) AS roads",
         "17",
     ),
+    (
+        "ANY CHEAPEST TRAIL (a)-[e:ROAD COST e.km]->{3,}(d {name: 'D'}) RETURN SUM(e.no) AS roads",
+        "16",
+    ),
+    // So many of them, and all of the lowest costs.
+    (
+        "p = CHEAPEST 3 (a)-[e:ROAD COST e.km]->+(d {name: 'D'}) RETURN SUM(e.no) AS roads",
+        "4 ; 4 ; 5",
+    ),
+    (
+        "CHEAPEST 2 ACYCLIC PATHS (a)-[e:ROAD COST e.km]-+(z {name: 'E'}) RETURN SUM(e.no) AS roads",
+        "13 ; 15",
+    ),
+    (
+        "CHEAPEST 2 GROUPS (a)-[e:ROAD COST e.km]->+(d {name: 'D'}) RETURN SUM(e.no) AS roads",
+        "4 ; 5",
+    ),
     // Back to where it began, and to everywhere.
     (
         "ANY CHEAPEST (a)-[e:ROAD COST e.km]->+(a) RETURN COLLECT_LIST(e.no) AS roads",
@@ -158,16 +175,8 @@ fn what_is_not_done_yet_is_refused() {
     let mut roads = roads();
     for (pattern, why) in [
         (
-            "CHEAPEST 2 (a)-[e:ROAD COST e.km]->+(b)",
-            "CHEAPEST and a number of paths",
-        ),
-        (
-            "CHEAPEST 2 GROUPS (a)-[e:ROAD COST e.km]->+(b)",
-            "CHEAPEST and a number of paths",
-        ),
-        (
-            "ANY CHEAPEST TRAIL (a)-[e:ROAD COST e.km]->{2,}(b)",
-            "a CHEAPEST path of two edges or more, unless it is a WALK",
+            "ANY CHEAPEST (a)-[e:ROAD COST e.km]->+(b)-[f:RAIL COST 1]->(c)",
+            "",
         ),
         (
             "ANY CHEAPEST (a)-[e:ROAD COST e.km * t.high]->+(b)",
