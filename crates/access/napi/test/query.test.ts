@@ -101,6 +101,32 @@ test("a Float is a float, and a plain number without a fraction an integer", asy
   assert.deepEqual(rows, [{ a: 2.5, b: new Decimal(25n, 1) }]);
 });
 
+test("a number is a float where a column is declared one, whoever writes it", async () => {
+  await db.sql("CREATE TABLE cup (id INT PRIMARY KEY, ml DOUBLE PRECISION, sold BIGINT)");
+  await db.sql("INSERT INTO cup (id, ml) VALUES ($1, $2)", [1, 5]);
+  await db.gql("INSERT (:cup {id: 2, ml: $ml})", { ml: 5 });
+  const third = await db.graph.addNode({ labels: ["cup"], properties: { id: 3, ml: 5 } });
+  await db.graph.addNode({ labels: ["cup"], properties: { id: 4 } });
+  await db.gql("MATCH (c:cup {id: 4}) SET c.ml = $ml", { ml: 5 });
+  await db.transact(async (tx) => {
+    await tx.graph.addNode({ labels: ["cup"], properties: { id: 5, ml: 5 } });
+  });
+
+  const { rows } = await db.gql("MATCH (c:cup) RETURN c.ml AS ml, c.ml / 2 AS half");
+  assert.deepEqual(rows, Array(5).fill({ ml: 5, half: 2.5 }));
+
+  await db.graph.setProperties(third, { ml: 2n ** 53n + 1n, sold: 2 ** 53 });
+  const rounded = await db.sql("SELECT ml, sold FROM cup WHERE id = 3");
+  assert.deepEqual(rounded.rows, [{ ml: 2 ** 53, sold: 2n ** 53n }]);
+  await assert.rejects(db.sql("UPDATE cup SET sold = $1", [5.5]), failing("type-mismatch"));
+});
+
+test("an integer and a float are equal where nothing is declared", async () => {
+  await db.gql("INSERT (:Jug {ml: $a}), (:Jug {ml: $b})", { a: 5, b: new Float(5) });
+  const found = await db.gql("MATCH (c:Jug {ml: $ml}) RETURN c.ml AS ml", { ml: 5 });
+  assert.deepEqual(found.as({ ml: t.number }), [{ ml: 5 }, { ml: 5 }]);
+});
+
 test("an integral number is an integer, and a date a datetime", async () => {
   const when = new Date(-1500);
   const result = await db.gql("RETURN $n / 2 AS half, $moment AS moment", { n: 5, moment: when });

@@ -58,7 +58,7 @@ type User = { name: string; visits: number };
 const users = defineMap("users", t.text, t.json<User>());
 const scores = defineMap("scores", t.tuple(t.text, t.u32), t.i64);
 const sessions = defineMap("sessions", t.text, t.text);
-const orders = defineMap("orders", t.text, t.nodeId);
+const orders = defineMap("orders", t.nodeId, t.text);
 
 const cluster = await connect("oleaph://<id>@db.example:7000", { key: secrets.oleaph });
 const db = await cluster.space();
@@ -101,7 +101,7 @@ await db.transact(async (tx) => {
   const id = await tx.graph.addNode({ labels: ["Order"], properties: { of: "alice" } });
   const { rows } = await tx.gql("MATCH (o:Order {of: $of}) RETURN count(*) AS n", { of: "alice" });
   if (rows[0]?.["n"] === 11n) throw new Error("ten at most"); // nothing is written
-  tx.put(orders, "alice", id);
+  tx.put(orders, id, "alice");
 });
 
 cluster.close();
@@ -215,8 +215,19 @@ await db.gql("INSERT (:Person {name: $name, born: $born})", { name: "Dave", born
   reads its text.
 - A `Date` may be given for a `DATETIME`, and `t.date` reads one as a `Date`.
 
-JavaScript does not tell `5.0` from `5`, so a number without a fraction is an
-integer to a query. `new Float(5)` is a float.
+JavaScript does not tell `5.0` from `5`. A column that SQL declares takes either as
+what it is declared to be, whether SQL, GQL or `db.graph` writes it:
+
+```ts
+await db.sql("CREATE TABLE cup (ml DOUBLE PRECISION)");
+await db.graph.addNode({ labels: ["cup"], properties: { ml: 250 } }); // 250.0
+```
+
+Where nothing is declared, a number without a fraction is an integer, and
+`new Float(250)` is a float. Both are equal to a query, and `t.number` reads both as
+a number. Only a division tells them apart: that of two integers is exact, and a
+`Decimal`. A float holds integers up to 2^53 exactly and rounds those beyond, a
+bigint too.
 
 Queries change the graph too, each making all of its changes or none:
 

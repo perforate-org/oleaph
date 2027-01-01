@@ -66,7 +66,7 @@ from oleaph import Batch, Map, Transaction, t
 users = Map("users", t.text, t.json)
 scores = Map("scores", t.tuple(t.text, t.u32), t.i64)
 sessions = Map("sessions", t.text, t.text)
-orders = Map("orders", t.text, t.node_id)
+orders = Map("orders", t.node_id, t.text)
 
 
 async def main() -> None:
@@ -120,7 +120,7 @@ async def main() -> None:
             )
             if found.rows == [{"n": 11}]:
                 raise ValueError("ten at most")  # nothing is written
-            tx.put(orders, "alice", id)
+            tx.put(orders, id, "alice")
 
         await db.transact(order)
 
