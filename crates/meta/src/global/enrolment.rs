@@ -47,27 +47,6 @@ pub(super) enum Unseat {
     Unfit(Shortfall),
 }
 
-/// Checks that `committee` seats `members`, the nodes recorded under its
-/// members' ids, one of each operator, and that they meet `requirements`.
-pub(super) fn seat(
-    committee: &Committee,
-    members: &[Node],
-    requirements: &Requirements,
-) -> Result<(), Unseat> {
-    let mut operators = BTreeSet::new();
-    for node in members {
-        if !operators.insert(node.operator) {
-            return Err(Unseat::Crowded(node.operator));
-        }
-    }
-    requirements
-        .met(
-            committee,
-            members.iter().map(|node| (node.id, &node.declared)),
-        )
-        .map_err(Unseat::Unfit)
-}
-
 /// An operator's admission: its key, with the consent of a quorum of the
 /// meta shard's committee of today and of the operator itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,6 +155,27 @@ impl Node {
     #[must_use]
     pub const fn id(&self) -> NodeId {
         self.id
+    }
+
+    /// Checks that `committee` seats `members`, the nodes recorded under its
+    /// members' ids, one of each operator, and that they meet `requirements`.
+    pub(super) fn seat(
+        committee: &Committee,
+        members: &[Self],
+        requirements: &Requirements,
+    ) -> Result<(), Unseat> {
+        let mut operators = BTreeSet::new();
+        for node in members {
+            if !operators.insert(node.operator) {
+                return Err(Unseat::Crowded(node.operator));
+            }
+        }
+        requirements
+            .met(
+                committee,
+                members.iter().map(|node| (node.id, &node.declared)),
+            )
+            .map_err(Unseat::Unfit)
     }
 
     /// Whether it is enrolled under `key`.

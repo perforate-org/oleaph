@@ -59,7 +59,7 @@ use super::anchor::{Anchor, AnchorCertificate};
 use super::conveying::{ConveyanceCertificate, Turn, parties};
 use super::division::DivisionCertificate;
 use super::enrolment::{
-    Dissent, Node, NodeCertificate, OperatorCertificate, Pledge, PledgeCertificate, Unseat, seat,
+    Dissent, Node, NodeCertificate, OperatorCertificate, Pledge, PledgeCertificate, Unseat,
 };
 use super::feeding::{FeedingCertificate, feed_of, recorded};
 use super::listening::{Listening, ListeningCertificate, Successor};
@@ -1447,10 +1447,12 @@ fn fit(kv: &FieldedState, committee: &Committee) -> Result<Vec<Node>, Refusal> {
         .members()
         .map(|member| Registry::node(kv, member)?.ok_or(Refusal::Unrecorded(member)))
         .collect::<Result<Vec<_>, _>>()?;
-    seat(committee, &members, &Registry::requirements(kv)?).map_err(|unseat| match unseat {
-        Unseat::Crowded(operator) => Refusal::Crowded(operator),
-        Unseat::Unfit(shortfall) => Refusal::Unfit(shortfall),
-    })?;
+    Node::seat(committee, &members, &Registry::requirements(kv)?).map_err(
+        |unseat| match unseat {
+            Unseat::Crowded(operator) => Refusal::Crowded(operator),
+            Unseat::Unfit(shortfall) => Refusal::Unfit(shortfall),
+        },
+    )?;
     Ok(members)
 }
 
