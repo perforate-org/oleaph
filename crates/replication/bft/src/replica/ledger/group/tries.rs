@@ -14,28 +14,86 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oleaph_hands::Turns;
-use oleaph_storage::{Call, End, Tried};
+use oleaph_storage::{Call, End, Left, Tried};
 
-use crate::order::{Docket, IngressId, Order};
-use crate::replica::imports::moment;
-use crate::replica::ledger::Ledger;
-use crate::replica::rules::Commands;
+use crate::order::IngressId;
 use crate::replica::rules::calls::HEIGHT_FUEL;
-use crate::view::Time;
 
 /// The calls that need not wait for the longest row of those that do, for
 /// each thread it is worth waking for them: to wake one takes about as long as
 /// a call or two run.
 const FEW: usize = 32;
 
+/// The same for calls of a height that is yet to come, if it is worth waking
+/// more than one: nobody waits for those to wake.
+const FEW_LATER: usize = 4;
+
+/// Who waits for calls to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::replica::ledger) enum Hurry {
+    /// The height they are of.
+    Now,
+    /// Nobody yet: they run in threads beside the one that applies the height
+    /// before theirs.
+    Later,
+}
+
+impl Hurry {
+    /// In how many threads to run calls of which `beside` need not wait for
+    /// the longest row of the others: `None` is in their turn alone.
+    fn hands(self, most: NonZeroUsize, beside: usize) -> Option<NonZeroUsize> {
+        match self {
+            Self::Now => {
+                let others = NonZeroUsize::new(beside.checked_div(FEW)?)?;
+                Some(most.min(others.saturating_add(1)))
+            }
+            Self::Later => {
+                let hands = beside.checked_div(FEW_LATER).filter(|hands| *hands > 1)?;
+                NonZeroUsize::new(hands.min(most.get().saturating_sub(1)))
+            }
+        }
+    }
+}
+
 /// Calls that ran before their turn, by the ingress each came in.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(in crate::replica::ledger) struct Tries(BTreeMap<IngressId, Tried>);
+pub(crate) struct Tries {
+    tried: BTreeMap<IngressId, Tried>,
+    /// What they wrote.
+    left: Left,
+}
 
 impl Tries {
     /// Takes out the one that ingress `id` carries.
     pub(in crate::replica::ledger) fn take(&mut self, id: IngressId) -> Option<Tried> {
-        self.0.remove(&id)
+        self.tried.remove(&id)
+    }
+
+    /// Whether the one that ingress `id` carries ran.
+    pub(in crate::replica::ledger) fn holds(&self, id: IngressId) -> bool {
+        self.tried.contains_key(&id)
+    }
+
+    /// What they wrote.
+    pub(in crate::replica::ledger) fn left(&self) -> Left {
+        self.left.clone()
+    }
+
+    /// None yet, after those of `earlier`, as they left the keys.
+    pub(in crate::replica::ledger) fn after(earlier: &Self) -> Self {
+        Self::default().leaving(earlier.left())
+    }
+
+    /// The same, which wrote what is `left`.
+    pub(in crate::replica::ledger) fn leaving(self, left: Left) -> Self {
+        Self { left, ..self }
+    }
+
+    /// These and `others`, which ran after them.
+    pub(in crate::replica::ledger) fn join(mut self, others: Self) -> Self {
+        self.tried.extend(others.tried);
+        self.left = self.left.then(others.left);
+        self
     }
 
     /// Runs `calls`, those of a height, in up to `hands` threads, each by its
@@ -45,15 +103,13 @@ impl Tries {
     /// writes.
     pub(in crate::replica::ledger) fn of(
         calls: &[(IngressId, &Call)],
-        hands: NonZeroUsize,
+        (most, hurry): (NonZeroUsize, Hurry),
         run: impl Fn(usize) -> Option<Tried> + Sync,
     ) -> Self {
         let turns = turns(calls.iter().map(|(_, call)| *call));
-        let others = turns.beside().checked_div(FEW).unwrap_or(0);
-        if others == 0 {
+        let Some(hands) = hurry.hands(most, turns.beside()) else {
             return Self::default();
-        }
-        let hands = hands.min(NonZeroUsize::MIN.saturating_add(others));
+        };
         let burned = AtomicU64::new(0);
         let tried = turns.run(hands, |place| {
             // As far as the calls of a height may burn.
@@ -66,43 +122,10 @@ impl Tries {
         });
         let tried = calls.iter().zip(tried);
         let tried = tried.filter_map(|((id, _), tried)| Some((*id, tried?)));
-        Self(tried.collect())
-    }
-}
-
-/// What runs calls before their turn.
-pub(in crate::replica::ledger) trait Foretries {
-    /// Runs the calls that `dockets`, those of a height in a block made at
-    /// `time`, ask of apps, before their turn: nothing changes.
-    fn try_calls(&self, dockets: &[&Docket], time: Time) -> Tries;
-}
-
-impl Foretries for Ledger {
-    fn try_calls(&self, dockets: &[&Docket], time: Time) -> Tries {
-        if self.hands == NonZeroUsize::MIN || self.commands != Commands::KeyValue {
-            return Tries::default();
+        Self {
+            tried: tried.collect(),
+            left: Left::default(),
         }
-        let gists = dockets.iter().filter_map(|docket| {
-            let gist = docket.read(&self.callers).ok()?;
-            matches!(**gist, Order::Command(_) | Order::Batch(_)).then_some(gist)
-        });
-        let gists: Vec<_> = gists.collect();
-        let spoken = gists.iter().filter_map(|gist| {
-            let spoken = gist.spoken((self.state.shard(), &self.callers), time, &self.trust);
-            spoken.ok()
-        });
-        let asks: Vec<_> = spoken
-            .flatten()
-            .filter_map(|(ingress, asked)| Some((ingress, asked, asked.call()?)))
-            .collect();
-        let calls = asks.iter().map(|(ingress, _, call)| (ingress.id(), *call));
-        let at = (moment(self.receipts.now()), self.chances.chance());
-        let trials = self.state.kv().trials(at);
-        Tries::of(&calls.collect::<Vec<_>>(), self.hands, |place| {
-            let (ingress, asked, call) = asks.get(place)?;
-            let open = self.is_open_to((ingress, asked), call);
-            open.then(|| self.state.try_call(&trials, call))?
-        })
     }
 }
 

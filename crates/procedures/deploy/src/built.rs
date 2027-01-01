@@ -157,7 +157,11 @@ impl Built {
     }
 
     /// The app's body.
-    pub(crate) fn body(&self) -> Result<Vec<u8>, Unbuilt> {
+    ///
+    /// # Errors
+    ///
+    /// When it is not there any more.
+    pub fn body(&self) -> Result<Vec<u8>, Unbuilt> {
         plain(&self.folder.join("app.wasm"))
     }
 

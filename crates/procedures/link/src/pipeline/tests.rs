@@ -1,19 +1,29 @@
 use super::*;
 
 const GITHUB: &str = include_str!("tests/github.yml");
+const GO: &str = include_str!("tests/go.yml");
 const GITLAB_S: &str = include_str!("tests/gitlab.yml");
 
 /// The jobs of the repository at `url` that deploy the shop.
 fn pipeline(url: &str, publishing: Publishing) -> Pipeline {
+    built_by(r#"npm ci && npm run "build""#, url, publishing)
+}
+
+/// The same, which the command `build` builds.
+fn built_by(build: &str, url: &str, publishing: Publishing) -> Pipeline {
     let facts = Facts {
         repository: 1,
         owner: 2,
         branch: None,
     };
-    let build = r#"npm ci && npm run "build""#.to_owned();
     let branch = ("main".parse().unwrap(), publishing);
     let repository = url.parse().unwrap();
-    Pipeline::new("shop".parse().unwrap(), (repository, facts), branch, build)
+    Pipeline::new(
+        "shop".parse().unwrap(),
+        (repository, facts),
+        branch,
+        build.to_owned(),
+    )
 }
 
 /// How its publishers read.
@@ -34,6 +44,17 @@ fn github_runs_a_file_of_the_app_s_own() {
     let who = format!("github https://token.actions.githubusercontent.com 1 2 {path}");
     let both = [format!("{who} live branch:main"), format!("{who} pr")];
     assert_eq!(publishers(&shop), both);
+}
+
+#[test]
+fn an_app_in_go_is_built_again_for_the_fixes_of_go() {
+    let build = "go tool oleaph-go build . dist/oleaph";
+    let github = "https://github.com/octocat/shop";
+    let shop = built_by(build, github, Publishing::Live);
+    assert_eq!(shop.jobs().text, GO);
+    let tried = built_by(build, github, Publishing::Candidate);
+    let asks = "run: oleaph deploy shop --preview --after \"$TURN\"\n";
+    assert!(tried.jobs().text.contains(asks), "a controller decides");
 }
 
 #[test]

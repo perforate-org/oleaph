@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io;
+use std::mem;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -452,7 +453,7 @@ impl Haul {
             let rest = rest.collect();
             let (took, written) = oleaph_hands::both(
                 || mending.split(first, rest, |lane, stretch| taking.take(lane, &stretch)),
-                || relief.write(),
+                || mem::take(&mut relief).write(),
             );
             took.map_err(|Untaken(error)| error)?;
             relief = written.map_err(Fault::from)?;
@@ -591,7 +592,7 @@ impl<O: Owns> Taking<'_, O> {
                 continue;
             }
             bytes = 0;
-            let are = together.mend(std::mem::take(&mut taken));
+            let are = together.mend(mem::take(&mut taken));
             together = Between::Nothing;
             for next in std::iter::once(are).chain(other) {
                 take(next)?;

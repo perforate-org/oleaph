@@ -405,6 +405,37 @@ fn chance_and_time_are_the_calls() {
     assert_eq!(slept, answers(200, "1798000000000 true"));
 }
 
+/// Orders, and what reading them has to get right: an escape, a map, a list in a
+/// list and a member that is no field.
+const ORDERS: &str = r#"[{"id":1,"item":"caf\u00e9","price":0.1,"notes":{"b":"<","a":"é"}},
+    {"price":1e-3,"more":[{}],"parts":[{"id":-2}]}]"#;
+
+#[test]
+fn json_is_read_and_written_as_go_does() {
+    let mut shard = Shard::of("app");
+    let said = r#"[{"id":1,"item":"café","price":0.2,"notes":{"a":"é","b":"\u003c"},"parts":null},{"id":0,"item":"","price":0.002,"parts":[{"id":-2,"item":"","price":0,"parts":null}]}]"#;
+    assert_eq!(
+        shard.at(1, (Method::Post, "/orders", ORDERS)),
+        answers(200, &format!("{said}\n"))
+    );
+    let wrong = "json: cannot unmarshal string into Go struct field .0.id of type int64\n";
+    assert_eq!(
+        shard.at(2, (Method::Post, "/orders", r#"[{"id":"1"}]"#)),
+        answers(400, wrong)
+    );
+}
+
+/// The standard library alone burns more than twice as much.
+#[test]
+fn a_megabyte_of_json_leaves_most_of_a_calls_fuel() {
+    let orders = vec![r#"{"id":1234567,"item":"a cup of coffee","price":12.5,"parts":[]}"#; 16_000];
+    let body = format!("[{}]", orders.join(","));
+    let asked = (Method::Post, "/orders", body.as_str());
+    let (status, said, burned) = Shard::of("app").burning(1, asked);
+    assert_eq!((status, said.len()), (200, body.len() - 16_000 * 2 + 1));
+    assert!(burned < 450_000_000, "it burned {burned}");
+}
+
 /// What a member of a BFT space has to come to as every other does, whatever its
 /// processor: one that burned more fuel, say, would hold another state than they.
 ///
@@ -420,6 +451,7 @@ fn every_run_answers_alike_and_burns_as_much() {
                 &[
                     (Method::Get, "/chance", ""),
                     (Method::Get, "/work", ""),
+                    (Method::Post, "/orders", ORDERS),
                     (Method::Post, "/rooms/a", r#"{"by":"ann","text":"<hi>"}"#),
                     (Method::Get, "/rooms/a?page", ""),
                     (Method::Post, "/kept/k?word=a", ""),

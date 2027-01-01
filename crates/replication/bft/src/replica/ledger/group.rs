@@ -13,7 +13,9 @@ use std::vec::IntoIter;
 use oleaph_shard::Applied;
 use oleaph_storage::{Command, Version};
 
-pub(super) use self::tries::{Foretries, Tries};
+pub(super) use self::tries::Hurry;
+pub(crate) use self::tries::Tries;
+pub(super) use self::trying::Trying;
 use super::{Ledger, Settled, telling};
 use crate::order::IngressId;
 use crate::rejection::Fault;
@@ -23,6 +25,7 @@ use crate::replica::rules::shared::Grown;
 use crate::view::Time;
 
 mod tries;
+mod trying;
 
 /// Commands of keys alone, each at its version, in the order they came.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

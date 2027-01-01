@@ -35,7 +35,7 @@ pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
 use self::chunks::{HeldAt, cut_after, put_record, read_record};
 use self::clock::{Clock, Stamped};
 use self::holding::charges::Charges;
-pub use self::holding::{Notes, Trials, Tried, fits_in_area};
+pub use self::holding::{Left, Notes, Trials, Tried, fits_in_area};
 use self::locks::Locks;
 pub use self::medium::InMemory;
 pub use self::medium::{

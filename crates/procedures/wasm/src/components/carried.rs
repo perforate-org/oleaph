@@ -1,4 +1,5 @@
-//! The query engine an app carries.
+//! What an app carries beside its program: the engine for its queries, and what
+//! it says of its build.
 //!
 //! An app in a language that links no engine imports `oleaph:db/gql`, and
 //! carries what answers it: a component of the world `querying`, in its
@@ -20,6 +21,10 @@ use crate::web::Visitor;
 
 /// The custom section of an app that holds its engine.
 const SECTION: &str = "oleaph:gql";
+/// The custom section of an app that says what it was built with and from.
+const BUILT: &str = "oleaph:built";
+/// The most bytes that it says: a node tells them of each app.
+const MOST_BUILT: usize = 1024;
 /// What an engine exports, and an app that carries one imports.
 const INTERFACE: &str = "oleaph:db/gql@0.1.0";
 const QUERY: &str = "query";
@@ -27,6 +32,12 @@ const QUERY: &str = "query";
 /// The engine the app `body` carries, if it does.
 pub(crate) fn carried(body: &[u8]) -> Option<&[u8]> {
     named(&sections(body)?, SECTION)
+}
+
+/// What the app `body` says it was built with and from, if it does.
+#[must_use]
+pub fn built(body: &[u8]) -> Option<&[u8]> {
+    named(&sections(body)?, BUILT).filter(|said| said.len() <= MOST_BUILT)
 }
 
 /// What kind of failure left a query without an answer, by the names of the
@@ -189,13 +200,17 @@ pub(super) fn none<T: 'static>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
-    use oleaph_storage::{Allowance, Body, Caller, Deadline, Digest};
+    use oleaph_storage::{Allowance, Body, Caller, Deadline, Digest, Interpret as _};
+    use wasm_encoder::CustomSection;
     use wasmtime::component::{Component, Linker};
     use wasmtime::{Engine, Store};
 
+    use super::{BUILT, MOST_BUILT, built};
+    use crate::Wasm;
     use crate::components::Components;
     use crate::host::dice::Seeds;
     use crate::host::{Host, Hosting, ProceduresPre};
@@ -265,5 +280,28 @@ mod tests {
         assert!(used() > first, "used again");
         assert_eq!(kept(), once);
         assert!(components.engine(b"none").is_err());
+    }
+
+    /// A component with the custom section `oleaph:built`, of `said`.
+    fn saying(said: &[u8]) -> Vec<u8> {
+        let mut app = wasm_encoder::Component::new();
+        let _app = app.section(&CustomSection {
+            name: BUILT.into(),
+            data: said.into(),
+        });
+        app.finish()
+    }
+
+    #[test]
+    fn an_app_says_little_of_its_build() {
+        assert_eq!(built(&saying(b"{}")), Some(b"{}".as_slice()));
+        let most = vec![b' '; MOST_BUILT];
+        assert_eq!(built(&saying(&most)), Some(most.as_slice()));
+        assert_eq!(built(&saying(&[most, vec![b' ']].concat())), None);
+        let none = wasm_encoder::Component::new().finish();
+        assert_eq!(built(&none), None, "it says nothing");
+
+        let wasm = Wasm::new(Limits::new(4 << 20, NonZeroU32::MIN)).unwrap();
+        assert_eq!(wasm.built(&saying(b"{}")), Some(b"{}".to_vec()));
     }
 }

@@ -486,7 +486,7 @@ service's file. Look them over, and commit them.
 | `--candidate` | those versions are kept to try until a controller switches to them | so in a `bft` space |
 | `--live` | they go live at once | so in a `cft` space |
 | `--bucket <name>` | where the files of the versions go | they have none |
-| `--build <command>` | what leaves the app in `dist/oleaph` | `npm ci && npm run build` |
+| `--build <command>` | what leaves the app in `dist/oleaph`, such as `go tool oleaph-go build . dist/oleaph` | `npm ci && npm run build` |
 | `--ca <pem>` | the authority of a GitLab's certificate, if it is your own | |
 
 For a private repository, `GITHUB_TOKEN` or `GITLAB_TOKEN` holds a token that may read it, and
@@ -559,6 +559,55 @@ A quantum computer could forge the signature of such a service, so `live` is for
 controller: name yourself with `--dir`.
 
 Pull requests are shown as in a `cft` space.
+
+### Take the fixes of Go
+
+An app in Go has Go's standard library in it. When Go fixes a vulnerability there, the app gets the
+fix only once it is built again. A patch release of `oleaph-go` builds with the version of Go that
+has the fix, and a job of your repository can do the rest each day:
+
+1. It asks the node what the live version was built with, and from which commit.
+2. If there is a later patch release of `oleaph-go`, it builds that commit again with it, and runs
+   the tests. Nothing else changes, whatever is on the branch meanwhile.
+3. It deploys the result. In a `cft` space [some people get it
+   first](#give-a-new-version-to-some-people-first), and it stops by itself when it fails too many of
+   them. In a `bft` space it waits for a controller.
+4. It opens a pull request that has `go.mod` name the new release, as the next push would go back to
+   the one before.
+
+`oleaph link` writes such a job for GitHub if the app is built with `oleaph-go`:
+
+```sh
+oleaph link shop --to https://db.example --dir <dir> --charter <charter> \
+  --build "go tool oleaph-go build . dist/oleaph"
+```
+
+- If the tests fail, nothing is deployed, and GitHub writes to whoever changed the schedule last.
+- GitHub lets no workflow open a pull request until **Settings > Actions > General** allows it. The
+  job then leaves the branch `oleaph-shop-fixes`, and says so.
+- In a public repository where nothing happened for 60 days GitHub turns schedules off, and writes to
+  you before.
+- To build the app yourself instead, write `security-updates = "manual"` below `[deploy.shop]` in
+  `oleaph.toml`. The job then builds nothing.
+
+Without such a job, as for an app that you deploy from your machine, the [console in a
+browser](browser.md) shows **Outdated Go** beside the app once its Go has a known vulnerability, and
+which. For that a node reads the database of Go's vulnerabilities at `vuln.go.dev`, once a day at
+most and only while somebody looks at the apps. It tells nobody which apps it runs or how they were
+built. The app goes on running. The Go project fixes the two newest releases, such as 1.27 and 1.26,
+and so does `oleaph-go`: for an older one, change to a later release yourself.
+
+`oleaph deploy` refuses a version that would bring a vulnerability back: one built with an older Go
+than the live version, if that Go has one that the newer does not. `--older-go` deploys it all the
+same.
+
+For a job at another service, these are the parts:
+
+| Option of `oleaph deploy` | What it does |
+| --- | --- |
+| `--live` | prints `turn=`, `go=`, `sdk=` and `commit=` of the live version, a line each, and deploys nothing. There is no `commit=` with `security-updates = "manual"`, or if the build had changes that were not committed |
+| `--after <turn>` | deploys only if the live version is still that turn's, and does nothing if the space has the same version already |
+| `--older-go` | deploys an app of an older Go, whatever that has |
 
 ## Give a new version to some people first
 
