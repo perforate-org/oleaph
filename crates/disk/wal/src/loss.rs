@@ -139,7 +139,9 @@ mod tests {
     fn what_is_gone_or_does_not_read_is_lost_and_what_may_read_later_is_not() {
         let gone = [io::ErrorKind::NotFound, io::ErrorKind::UnexpectedEof];
         assert!(gone.map(io::Error::from).iter().all(unread));
-        assert!(unread(&io::Error::from_raw_os_error(5)), "a bad sector");
+        // The same number is a file that may not be opened on Windows.
+        let sector = io::Error::from_raw_os_error(5);
+        assert_eq!(unread(&sector), cfg!(unix), "a bad sector");
         let later = [io::ErrorKind::PermissionDenied, io::ErrorKind::StorageFull];
         assert!(!later.map(io::Error::from).iter().any(unread));
         assert!(misread(DecodeError::Checksum) && misread(DecodeError::Magic));

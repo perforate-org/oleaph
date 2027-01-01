@@ -175,6 +175,8 @@ mod tests {
         let quic = endpoint.transport();
         let mut found = Whereabouts::whole(quic.clone(), BTreeMap::new(), SpaceId::new(7));
         assert_eq!(found.unknown(), None);
+        found.unknown = Some("nobody tells".to_owned());
+        assert_eq!(found.unknown(), Some("nobody tells"));
 
         let before = [1, 2].map(|space| {
             let nobody = Asking::new(quic.clone(), BTreeMap::new());

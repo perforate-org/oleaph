@@ -2,8 +2,8 @@
 //! changes.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use lara_graph::NodeLabel;
 use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
@@ -19,10 +19,11 @@ use crate::catalog::table::alteration::{Alteration, Moving};
 use crate::catalog::table::reference::timing::Timed;
 use crate::catalog::table::sequence::Sequence;
 use crate::parsed::indexing::Dependents;
+use crate::parsed::prepared::Prepared;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::change::{Drawing, Leaving};
-use crate::plan::column::ResultColumn;
-use crate::plan::lower::{Ending, Lowered, Purpose};
+use crate::plan::given::Given;
+use crate::plan::lower::{Ending, Purpose};
 use crate::run::change::clear;
 use crate::run::change::reckon::Reckoner;
 use crate::run::change::refer;
@@ -41,8 +42,8 @@ use oleaph_shares::{Lease, Room};
 /// its own changes on top of that, and says in the end what they come to.
 #[derive(Debug)]
 pub struct Edit {
-    lowered: Lowered,
-    columns: Vec<ResultColumn>,
+    prepared: Arc<Prepared>,
+    given: Given,
 }
 
 impl Edit {
@@ -60,34 +61,35 @@ impl Edit {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Self, Unfit> {
         let purpose = Purpose::Change(parsed.ending());
-        let (lowered, columns) = parsed.answered(purpose, catalog, parameters)?;
-        Ok(Self { lowered, columns })
+        let prepared = parsed.prepared_for(purpose, catalog, parameters)?;
+        let given = Given::new(parameters.clone());
+        Ok(Self { prepared, given })
     }
 
     /// The names that it looks for and the catalog has no number for.
     /// Nothing goes by them, unless the catalog is an old one.
     #[must_use]
     pub fn unknown(&self) -> &[String] {
-        &self.lowered.unknown
+        &self.prepared.lowered.unknown
     }
 
     /// As [`Query::indexes`](crate::Query::indexes).
     #[must_use]
     pub fn indexes(&self) -> BTreeSet<&Name> {
-        self.lowered.plan.indexes()
+        self.prepared.lowered.plan.indexes()
     }
 
     /// As [`Query::holds_by`](crate::Query::holds_by).
     #[must_use]
     pub fn holds_by(&self, newer: &Catalog) -> bool {
-        self.lowered.holds_by(newer)
+        self.prepared.lowered.holds_by(newer)
     }
 
     /// Whether its answer tells anything: what it returns, or how many rows
     /// it changed.
     #[must_use]
-    pub const fn tells(&self) -> bool {
-        match self.lowered.plan.ending {
+    pub fn tells(&self) -> bool {
+        match self.prepared.lowered.plan.ending {
             Ending::Result | Ending::Counted => true,
             Ending::Silent => false,
         }
@@ -107,7 +109,7 @@ impl Edit {
 
     /// Whether it draws what `is_so`.
     fn draws_any(&self, is_so: fn(&Drawing) -> bool) -> bool {
-        let mut steps = self.lowered.plan.steps.iter();
+        let mut steps = self.prepared.lowered.plan.steps.iter();
         steps.any(|step| step.draws_any(is_so))
     }
 
@@ -115,7 +117,7 @@ impl Edit {
     /// without the graph: near it is a good place to run.
     #[must_use]
     pub fn heading(&self) -> Option<GlobalVertexId> {
-        heading(&self.lowered.plan.steps)
+        heading(&self.prepared.lowered.plan.steps, &self.given)
     }
 
     /// What it comes to after the edits of `draft`, all of whose graph is
@@ -140,7 +142,8 @@ impl Edit {
         &'q self,
         run: Run<'run, G>,
     ) -> Result<Found<'q, 'run, G>, Broken<G::Error>> {
-        Found::of(&self.lowered.plan, &self.columns, run).await
+        let run = run.given(self.given.clone());
+        Found::of(&self.prepared.lowered.plan, &self.prepared.columns, run).await
     }
 }
 
@@ -286,18 +289,18 @@ impl<'q, G: Graph> Draft<'q, G> {
     }
 
     /// Nothing, unless one of `vertices` or of those that it writes has an edge that
-    /// is in the way of `label`, whose table is on its way out in `catalog`: one of
-    /// no table that goes too, or with what it is at.
+    /// is in the way once the rows of `going` go by `catalog`: one of none of these
+    /// that does not go with what it is at.
     ///
     /// # Errors
     ///
     /// [`Broken`]: with [`Fault::HasEdges`] when one has.
     pub async fn part_with(
         &mut self,
-        (catalog, label): (&Catalog, NodeLabel),
+        (catalog, going): (&Catalog, &BTreeSet<Rows>),
         vertices: &[GlobalVertexId],
     ) -> Result<(), Broken<G::Error>> {
-        if clear::is_tied(self.run.known(), (catalog, label), vertices).await? {
+        if clear::is_tied(self.run.known(), (catalog, going), vertices).await? {
             return Err(Fault::HasEdges.into());
         }
         Ok(())

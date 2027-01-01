@@ -56,7 +56,7 @@ use super::{
 use crate::checkpoint::{ChunkHash, Height, Milestone, Succession};
 use crate::committee::{Change, Domain, Tenure, Vouchers};
 use crate::order::callers::Callers;
-use crate::order::{Addressee, Order};
+use crate::order::{Addressee, Docket, Order};
 use crate::rejection::Rejection;
 use crate::replica::{Course as Checkpoints, Ledger, Logged, Posted, Settled, moment, start};
 use crate::vertex::Section;
@@ -143,7 +143,7 @@ impl Told {
 /// A command a height ran, and what became of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ran {
-    command: Vec<u8>,
+    command: Docket,
     settled: Settled,
 }
 
@@ -151,7 +151,7 @@ impl Ran {
     /// The command, as its client gave it.
     #[must_use]
     pub fn command(&self) -> &[u8] {
-        &self.command
+        self.command.as_bytes()
     }
 
     /// What became of it.

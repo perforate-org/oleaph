@@ -316,8 +316,8 @@ async fn held(cluster: &Cluster) -> usize {
 //# `DROP TABLE` takes a table away with all of its rows at one moment, however
 //# many there are.
 //= docs/tables.md#what-a-table-checks
-//# The rows of a large table that was dropped give their room back little by
-//# little, while others read and write.
+//# The rows of a large table that was dropped or emptied give their room back
+//# little by little, while others read and write.
 #[test]
 fn what_is_left_of_a_large_table_is_there_for_nobody() {
     over(797, async |cluster| {

@@ -13,8 +13,9 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use oleaph_storage::{
-    AppName, Call, Command, Deadline, Incoming, Install, Interpret as _, Interpreted, KvState,
-    Language, Method, Outcome, Response, Sizes, Version, interpret_with,
+    Allowance, AppName, Body, Call, Caller, Command, Deadline, Digest, Face, Header, Incoming,
+    Install, Interpret as _, Interpreted, KvState, Language, Method, Noted, Outcalled, Outcome,
+    Recipient, Request, Response, Said, Sizes, Unanswered, Version, interpret_with,
 };
 use oleaph_wasm::{Limits, Wasm};
 
@@ -34,6 +35,8 @@ fn wasm(instances: u32) -> Wasm {
 struct Shard {
     state: KvState,
     version: u64,
+    /// What the app published, on which channel.
+    published: Vec<(String, Said)>,
 }
 
 impl Shard {
@@ -50,7 +53,11 @@ impl Shard {
             .apply(version, Command::Install(install))
             .unwrap_or_else(|never| match never {});
         assert_eq!(installed, Outcome::Committed(version));
-        Self { state, version: 1 }
+        Self {
+            state,
+            version: 1,
+            published: Vec::new(),
+        }
     }
 
     /// The status and body that `method` on `target` answers at `moment`.
@@ -65,26 +72,88 @@ impl Shard {
         moment: u64,
         (method, target, body): (Method, &str, &str),
     ) -> (u16, String, u64) {
-        self.version = self.version.saturating_add(1);
         let incoming = Incoming::new(method, target, Vec::new(), body.as_bytes().to_vec());
-        let outcome = self
-            .state
-            .apply_at(
-                Version::new(self.version),
-                Deadline::from_millis(moment),
-                Command::Call(Call::web(app(), &incoming).unwrap()),
-            )
-            .unwrap_or_else(|never| match never {});
-        let Outcome::Called {
-            reply: Interpreted::Replied(reply),
-            burned,
-            ..
-        } = outcome
-        else {
-            panic!("{target}: no response: {outcome:?}");
+        let ((status, _, said), burned) = self.answers(moment, &incoming, Caller::Anonymous);
+        (status, said, burned)
+    }
+
+    /// What the app answers `incoming` of `caller`, and the fuel that it burns.
+    fn answers(
+        &mut self,
+        moment: u64,
+        incoming: &Incoming,
+        caller: Caller,
+    ) -> ((u16, Vec<Header>, String), u64) {
+        let call = Call::web(app(), incoming).unwrap().by(caller);
+        let (reply, burned) = self.apply(moment, Command::Call(call));
+        let Interpreted::Replied(reply) = reply else {
+            panic!("no response: {reply:?}");
         };
-        let (status, _, said) = Response::try_from(reply.as_slice()).unwrap().into_parts();
-        (status, String::from_utf8(said).unwrap(), burned)
+        let (status, headers, said) = Response::try_from(reply.as_slice()).unwrap().into_parts();
+        let said = String::from_utf8(said).unwrap();
+        ((status, headers, said), burned)
+    }
+
+    /// What `command` has a procedure reply, and the fuel that it burns.
+    fn apply(&mut self, moment: u64, command: Command) -> (Interpreted, u64) {
+        self.version = self.version.saturating_add(1);
+        let published = &mut self.published;
+        let applied = self.state.apply_noting(
+            Version::new(self.version),
+            Deadline::from_millis(moment),
+            command,
+            |noted| {
+                if let Noted::Published(_, message) = noted {
+                    published.push((message.channel().to_owned(), message.said().clone()));
+                }
+            },
+        );
+        let outcome = applied.unwrap_or_else(|never| match never {});
+        let Outcome::Called { reply, burned, .. } = outcome else {
+            panic!("not called: {outcome:?}");
+        };
+        (reply, burned)
+    }
+
+    /// The procedure `name` as the app's space has it called.
+    fn procedure(&mut self, name: &str, args: &[&str]) -> Interpreted {
+        let args = args.iter().map(|arg| arg.as_bytes().to_vec()).collect();
+        let call = Call::app(app(), name.as_bytes().to_vec(), Vec::new(), args);
+        self.apply(1_000, Command::Call(call)).0
+    }
+
+    /// Does what the app has asked for, where that is due at `moment`: what comes of
+    /// each. `server` answers the requests.
+    fn settle(
+        &mut self,
+        moment: u64,
+        server: impl Fn(&Request) -> Result<Response, Unanswered>,
+    ) -> Vec<Interpreted> {
+        let now = Deadline::from_millis(moment);
+        let asked: Vec<_> = self
+            .state
+            .outbox()
+            .map(|(id, sent)| (id, sent.clone()))
+            .collect();
+        let mut came = Vec::new();
+        for (id, sent) in asked {
+            let outcalled = match sent.outcall().sending(now) {
+                Some(Recipient::Web(request)) => Outcalled::new(id, server(&request)),
+                Some(Recipient::App(_)) => {
+                    let delivered = Command::Call(Call::delivered(&sent).unwrap());
+                    Outcalled::replied(id, Ok(self.apply(moment, delivered).0))
+                }
+                _ if sent.outcall().due().is_some_and(|due| due <= now) => Outcalled::fired(id),
+                _ => continue,
+            };
+            came.push(self.apply(moment, Command::Outcalled(outcalled)).0);
+        }
+        came
+    }
+
+    /// The lines that the app has logged.
+    fn logged(&mut self) -> String {
+        self.get("/log").1
     }
 
     fn get(&mut self, target: &str) -> (u16, String) {
@@ -151,6 +220,169 @@ fn each_type_keeps_what_a_call_gives_it() {
     assert!(later.starts_with("[a b] a  3 ["), "a minute on: {later}");
 }
 
+/// No server answers what is asked.
+const fn nobody(_: &Request) -> Result<Response, Unanswered> {
+    Err(Unanswered::Failed)
+}
+
+const fn done() -> Interpreted {
+    Interpreted::Replied(Vec::new())
+}
+
+fn failed(why: &str) -> Interpreted {
+    Interpreted::Failed(why.as_bytes().to_vec())
+}
+
+#[test]
+fn a_task_runs_in_a_call_of_its_own_once_it_is_due() {
+    let mut shard = Shard::of("app");
+    assert_eq!(shard.post("/later?words=buy+milk", "").0, 200);
+    assert_eq!(shard.post("/later?words=bad", "").0, 200);
+    assert_eq!(shard.settle(60_999, nobody), [], "a minute after the call");
+    let came = shard.settle(61_000, nobody);
+    assert_eq!(came, [done(), failed("the procedure failed")]);
+    assert_eq!(
+        shard.logged(),
+        "61000 [buy milk]\n",
+        "the other wrote nothing"
+    );
+    let milk = ("log".to_owned(), Said::Text("buy milk".into()));
+    assert_eq!(shard.published, [milk]);
+    let forged = shard.procedure("task:remind", &["[]", "\t"]);
+    assert_eq!(forged, failed("only the database calls this procedure"));
+}
+
+#[test]
+fn a_job_runs_once_in_each_period() {
+    let mut shard = Shard::of("app");
+    let _started = shard.post("/sweep", "");
+    assert_eq!(shard.settle(61_000, nobody), [done()], "the tick");
+    assert_eq!(shard.settle(61_000, nobody), [done()], "the run it sets");
+    assert_eq!(shard.logged(), "sweep 61000\n");
+    assert_eq!(shard.settle(121_000, nobody).len(), 1, "the next tick");
+}
+
+#[test]
+fn a_reply_takes_what_a_server_answers() {
+    let mut shard = Shard::of("app");
+    let server = |request: &Request| {
+        assert_eq!(request.url(), "https://pay.example/charge?a=b");
+        assert_eq!((request.method(), request.limit()), (Method::Put, 1_000));
+        let is_order =
+            |(name, value): &Header| name.eq_ignore_ascii_case("x-order") && value == b"7";
+        assert!(request.headers().iter().any(is_order), "{request:?}");
+        let headers = vec![("content-type".into(), b"text/plain".to_vec())];
+        Ok(Response::new(402, headers, request.body().to_vec()))
+    };
+    let _sent = shard.post("/pay?order=o1", "");
+    assert_eq!(shard.settle(1_000, server), [done()]);
+    let _again = shard.post("/pay?order=o2", "");
+    assert_eq!(shard.settle(1_000, |_| Err(Unanswered::TimedOut)), [done()]);
+    let said = "o1 402 1200 text/plain\no2 oleaph: no answer came in time\n";
+    assert_eq!(shard.logged(), said);
+}
+
+#[test]
+fn procedures_are_called_by_name() {
+    let mut shard = Shard::of("app");
+    let replied = |said: &str| Interpreted::Replied(said.as_bytes().to_vec());
+    assert_eq!(shard.procedure("double", &["4"]), replied("8"));
+    assert_eq!(shard.procedure("double", &["4", "3"]), replied("32"));
+    assert_eq!(
+        shard.procedure("double", &["0"]),
+        failed("nothing to double")
+    );
+    assert_eq!(
+        shard.procedure("double", &[]),
+        failed(r#"no argument "number""#)
+    );
+    assert_eq!(shard.procedure("none", &[]), failed("no such procedure"));
+    assert_eq!(shard.procedure("note", &["hi"]), replied("noted hi"));
+    assert_eq!(shard.procedure("note", &[""]), failed("an empty line"));
+    assert_eq!(shard.logged(), "hi\n", "one that fails writes nothing");
+    let _sent = shard.post("/double", "");
+    assert_eq!(shard.settle(1_000, nobody), [done()]);
+    assert_eq!(shard.logged(), "hi\ntwice 21 42 <nil>\n");
+}
+
+#[test]
+fn an_app_says_the_cards_of_its_procedures() {
+    let _given = interpret_with(Language::Wasm, Arc::new(wasm(1)));
+    let bytes = go_guest("app");
+    let body = Body::new(Digest::component(&bytes), &bytes, Allowance::DEFAULT);
+    assert_eq!(oleaph_storage::face(Language::Wasm, body), Face::Handler);
+    let cards = oleaph_storage::catalog(Language::Wasm, body).unwrap();
+    let [double, note] = cards.as_slice() else {
+        panic!("{cards:?}");
+    };
+    assert_eq!((double.name(), note.name()), ("double", "note"));
+    let said = format!("{double:?}");
+    assert!(said.contains("how often, once if left out"), "{said}");
+}
+
+#[test]
+fn an_app_sees_who_calls_it() {
+    let mut shard = Shard::of("app");
+    let mut who = |caller| {
+        let incoming = Incoming::new(Method::Get, "/who", Vec::new(), Vec::new());
+        shard.answers(1_000, &incoming, caller).0.2
+    };
+    assert_eq!(who(Caller::Anonymous), "falsefalse");
+    assert_eq!(who(Caller::Shard), "falsefalse");
+    let bot = Caller::Daemon("bot".parse().unwrap());
+    assert_eq!(who(bot), "falsebottrue");
+    let someone = "un4fu-tqaaa-aaaab-qadjq-cai";
+    let signed = Caller::Principal(someone.parse().unwrap());
+    assert_eq!(who(signed), format!("{someone}truefalse"));
+}
+
+#[test]
+fn an_app_answers_what_happens_on_a_websocket() {
+    let mut shard = Shard::of("app");
+    let mut room = |events: &str| {
+        let headers = vec![
+            (
+                "content-type".into(),
+                b"application/websocket-events".to_vec(),
+            ),
+            ("connection-id".into(), b"ann".to_vec()),
+        ];
+        let incoming = Incoming::new(Method::Post, "/room", headers, events.as_bytes().to_vec());
+        let ((status, fields, said), _) = shard.answers(1_000, &incoming, Caller::Anonymous);
+        assert_eq!(status, 200, "{said}");
+        let grip = ("sec-websocket-extensions".into(), b"grip".to_vec());
+        assert!(fields.contains(&grip), "{fields:?}");
+        said
+    };
+    let subscribe = r#"c:{"type":"subscribe","channel":"log"}"#;
+    let opened = format!("OPEN\r\nTEXT 26\r\n{subscribe}\r\nTEXT d\r\nm:welcome ann\r\n");
+    assert_eq!(room("OPEN\r\n"), opened);
+    assert_eq!(room("TEXT 2\r\nhi\r\n"), "");
+    let hi = ("log".to_owned(), Said::Text("hi".into()));
+    assert_eq!(shard.published, [hi]);
+}
+
+#[test]
+fn a_page_is_kept_while_its_tags_hold() {
+    let mut shard = Shard::of("app");
+    let mut kept = |method| {
+        let incoming = Incoming::new(method, "/page", Vec::new(), Vec::new());
+        let ((_, fields, _), _) = shard.answers(1_000, &incoming, Caller::Anonymous);
+        let kept = fields
+            .into_iter()
+            .find(|(name, _)| &**name == "oleaph-kept-while");
+        kept.map_or_else(String::new, |(_, tags)| String::from_utf8(tags).unwrap())
+    };
+    let first = kept(Method::Get);
+    assert_eq!(first, kept(Method::Get));
+    let _changed = kept(Method::Post);
+    let then = kept(Method::Get);
+    assert!(
+        then.starts_with(&format!("{first}=")),
+        "{first}, then {then}"
+    );
+}
+
 #[test]
 fn a_call_that_fails_writes_nothing() {
     let mut shard = Shard::of("app");
@@ -194,6 +426,10 @@ fn every_run_answers_alike_and_burns_as_much() {
                     (Method::Post, "/kept/k?word=b", ""),
                     (Method::Get, "/kept/k", ""),
                     (Method::Post, "/panic", ""),
+                    (Method::Post, "/later?words=a+b", ""),
+                    (Method::Post, "/pay?order=o", ""),
+                    (Method::Post, "/page", ""),
+                    (Method::Get, "/page", ""),
                 ][..],
             ),
             ("chi", &[(Method::Get, "/users/42", "")]),

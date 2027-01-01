@@ -210,6 +210,7 @@ f9770964351724fa crates/access/query/tests/queries/counted.rs a_statement_has_th
 af44a1e614b55338 crates/access/query/tests/queries/declared.rs what_is_left_of_a_large_table_is_there_for_nobody
 8fe9a157ff442158 crates/access/query/tests/queries/declared.rs whoever_writes_keeps_to_a_table_in_either_language
 8028ea67c053c0d2 crates/access/query/tests/queries/declared/altered.rs a_statement_makes_all_of_its_changes_or_none
+cd748cd95bc9e780 crates/access/query/tests/queries/declared/renames.rs a_large_table_that_is_emptied_is_as_it_was_but_for_its_rows
 e220fef355d2a80a crates/access/query/tests/queries/edits.rs what_queries_at_once_insert_conflicts_with_what_the_others_did
 6800d4c01b9134c6 crates/access/query/tests/queries/edits/led.rs only_an_app_changes_what_a_committee_keeps_for_someone
 10248866e500d790 crates/access/query/tests/queries/granted.rs nobody_reads_a_secret_that_was_written_once_they_may_not
@@ -255,7 +256,7 @@ b4344cca8dc6c7df crates/checks/sim/tests/sim/layout/placement.rs a_replica_moves
 352233bc89a3b3b1 crates/checks/sim/tests/sim/layout/splits.rs a_node_that_missed_the_split_comes_to_hold_both_halves
 0c051f9516ba0a72 crates/checks/sim/tests/sim/layout/splits.rs both_halves_keep_their_keys_and_take_writes
 300a8b010817ab13 crates/checks/sim/tests/sim/live.rs a_listener_has_the_answers_as_of_the_moment_it_is_told_of
-580681a6d19a5a52 crates/checks/sim/tests/sim/live/lied.rs no_member_that_lies_shows_in_an_answer
+e6e479f8ad7c000f crates/checks/sim/tests/sim/live/lied.rs no_member_that_lies_shows_in_an_answer
 3358fb22e819e03a crates/checks/sim/tests/sim/locks.rs decisions_long_past_their_deadline_are_forgotten
 956ed71476703c51 crates/checks/sim/tests/sim/locks.rs whoever_runs_into_a_lock_past_its_deadline_resolves_it
 ca4b4f53ca6c299d crates/checks/sim/tests/sim/simulation.rs every_acknowledged_write_survives_a_full_cluster_restart
@@ -395,7 +396,7 @@ b186aefc97d94db3 crates/meta/tests/global/tenants.rs a_reserved_shard_that_is_fu
 2af60d78c0c305de crates/meta/tests/global/tenants.rs a_shard_makes_room_from_nine_tenths_where_there_is_ample
 e9673259724eb299 crates/meta/tests/global/tenants.rs a_space_has_the_shard_reserved_for_it_to_itself
 15806cc96f53a5be crates/meta/tests/global/tenants.rs a_space_moves_off_a_shard_that_is_about_to_be_full
-aae1ac33f5453314 crates/meta/tests/global/tenants.rs a_space_moves_with_all_it_holds_and_back
+6f5da5a658ecab6f crates/meta/tests/global/tenants.rs a_space_moves_with_all_it_holds_and_back
 45a8120dd782ddcb crates/meta/tests/global/tenants.rs a_space_opens_on_no_shard_that_is_nearly_full
 49b7dbef5cc2ae81 crates/meta/tests/global/tenants.rs a_space_past_its_share_writes_again_the_next_second
 82e859cb4d4411f1 crates/meta/tests/global/tenants.rs a_steward_corrects_where_a_shard_stands_until_a_space_is_on_its_way

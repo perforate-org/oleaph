@@ -6,6 +6,7 @@ use leaph_sql::schema::{Numbering, Truncate};
 
 use super::{TableChange, Unmade, dependents, is_changed_by_hand, name};
 use crate::catalog::Catalog;
+use crate::catalog::table::sequence::Separate;
 use crate::catalog::table::{Column, Rows, Table, Undeclared};
 use crate::parsed::indexing::Dependents;
 
@@ -36,7 +37,12 @@ pub(super) fn made(truncate: &Truncate, catalog: &Catalog) -> Result<TableChange
             let columns = table.into_iter().flat_map(Table::columns);
             columns.filter_map(move |column: &Column| column.sequence(rows))
         });
-        columns.collect()
+        let separate = catalog.separate().map(|(_, separate)| separate);
+        let owned = separate.filter(|separate| {
+            let owner = separate.owner();
+            owner.is_some_and(|(rows, _)| emptied.contains(&rows))
+        });
+        columns.chain(owned.map(Separate::sequence)).collect()
     } else {
         Vec::new()
     };
@@ -64,7 +70,7 @@ fn needing(emptied: &BTreeSet<Rows>, catalog: &Catalog) -> Option<(Rows, Undecla
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::table::alteration::tests::{KNOWS, PERSON, done};
+    use crate::catalog::table::alteration::tests::{KNOWS, PERSON, counting, done};
     use crate::parsed::{Parsed, Unfit};
     use crate::{Definition, Text};
 
@@ -110,6 +116,17 @@ mod tests {
         assert_eq!(gone("TRUNCATE person CASCADE"), (all.clone(), 0));
         let anew = "TRUNCATE person RESTART IDENTITY CASCADE";
         assert_eq!(gone(anew), (all, 1));
+        let owned = counting(&catalog, "CREATE SEQUENCE its OWNED BY person.age");
+        let owned = counting(&owned, "CREATE SEQUENCE alone");
+        let its = owned.sequence("its").unwrap();
+        let TableChange::Empty(_, restarted) = emptied(&owned, anew) else {
+            panic!("{anew} empties nothing");
+        };
+        assert_eq!(restarted.len(), 2);
+        assert!(
+            restarted.contains(&its),
+            "a sequence that goes with a column"
+        );
         assert_eq!(gone("TRUNCATE pet"), (BTreeSet::from([pet]), 0));
     }
 }

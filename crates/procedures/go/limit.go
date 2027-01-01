@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/perforate-org/oleaph-go/internal/host"
+	"github.com/perforate-org/oleaph-go/internal/layout"
 )
 
 // Limit is how often something may be done.
@@ -102,7 +103,7 @@ func (l Limit) Left() int { return max(l.times-counted(l.takes()), 0) }
 // password, say.
 func (l Limit) Clear() { host.DB.Take(l.key()) }
 
-func (l Limit) key() []byte { return l.scope.keys(aLimit) }
+func (l Limit) key() []byte { return l.scope.keys(layout.ALimit) }
 
 // takes is those that still count, the oldest first.
 func (l Limit) takes() []take {

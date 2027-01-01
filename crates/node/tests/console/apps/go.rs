@@ -46,6 +46,12 @@ fn an_app_in_go_comes_to_the_same_on_every_member_of_a_committee() {
         let written = http(addr, "POST", &format!("/ledger/go{target}"), body);
         assert!(written.ends_with(&format!("\r\n\r\n{reply}")), "{written}");
     }
+    let set = http(&addrs[0], "POST", "/ledger/go/later?in=1s&words=milk", "");
+    assert!(set.starts_with("HTTP/1.1 200 "), "{set}");
+    let is_done = consoles[1].rounds_until("send", |_| {
+        http(&addrs[1], "GET", "/ledger/go/log", "").ends_with("[milk]\n")
+    });
+    assert!(is_done, "no task ran");
     let failed = http(&addrs[0], "POST", "/ledger/go/panic", "");
     assert!(failed.starts_with("HTTP/1.1 500 "), "{failed}");
     for target in ["/work", "/chance", "/kept/k"] {

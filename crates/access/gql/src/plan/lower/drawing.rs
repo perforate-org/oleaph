@@ -126,7 +126,8 @@ impl<'l, 'q> Draws<'l, 'q> {
 
     /// As [`Self::sequence`], for what takes no number of it.
     fn named(&mut self, names: &ast::Expr, scope: &mut Scope) -> Result<Option<Sequence>, Refused> {
-        let names = self.terms.expr(names, scope)?;
+        let mut names = self.terms.expr(names, scope)?;
+        self.terms.settle(&mut names);
         let Expr::Apply(Function::List, names) = &names else {
             return Err(Refused::unsupported("a sequence that nothing names"));
         };

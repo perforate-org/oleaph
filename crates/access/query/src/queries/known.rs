@@ -205,7 +205,7 @@ impl Locking {
 
 /// A query that is counted as it ends, if any is.
 #[must_use = "it is counted as it ends"]
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Counted(Option<Asked>);
 
 impl Counted {
@@ -233,8 +233,14 @@ impl Counted {
     /// It was answered with `answer`.
     pub(crate) fn answered(self, answer: &Answer) {
         if let Some(asked) = self.0 {
-            let rows = u64::try_from(answer.count()).unwrap_or(u64::MAX);
-            asked.end(Ended::Answered(rows));
+            asked.end(answered(answer.count()));
+        }
+    }
+
+    /// It was answered with so many `rows` in all.
+    pub(crate) fn finished(self, rows: usize) {
+        if let Some(asked) = self.0 {
+            asked.end(answered(rows));
         }
     }
 
@@ -279,6 +285,11 @@ impl Counted {
             asked.forget();
         }
     }
+}
+
+/// The end of a query that was answered with so many `rows`.
+fn answered(rows: usize) -> Ended {
+    Ended::Answered(u64::try_from(rows).unwrap_or(u64::MAX))
 }
 
 /// The last `T` that was read of each space.

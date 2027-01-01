@@ -8,18 +8,25 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use futures_util::future::{Either, pending, select};
-use oleaph_client::{AsOf, Look, Mind, Read, Shards};
-use oleaph_shard::SpaceId;
+use oleaph_client::{AsOf, Findings, Look, Mind, Read, Shards, Sight};
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Deadline, Reads};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
-use crate::ear::{Bell, Hears};
-use crate::ears::{Came, Ears, Watch};
+use crate::ear::{Bell, Hears, PATIENCE};
+use crate::ears::{BEHIND, Came, Ears, Watch};
+
+pub use self::copies::{Copies, Value};
+
+mod copies;
 
 /// How long to wait at most before the clock is looked at again: it may be set
 /// forward.
 const LOOK: Duration = Duration::from_secs(1);
+
+/// How long something is believed to stand by the last word of it.
+const BELIEVED: Duration = BEHIND.saturating_add(PATIENCE);
 
 /// Tells once that what somebody minds may be another than it was: whoever
 /// keeps a copy of what they read after they minded it hears before the copy
@@ -34,8 +41,17 @@ pub struct Tidings<S> {
 /// Something that is minded for as long as this is there.
 #[derive(Debug)]
 pub struct Minded {
-    _watch: Watch,
-    _end: Option<End>,
+    watch: Watch,
+    end: Option<End>,
+}
+
+impl Minded {
+    /// Whether it is known at `now` to be what it was, by a word that is not
+    /// too old: nobody is told of anything while the process sleeps.
+    fn stands(&self, now: Deadline) -> bool {
+        self.end.as_ref().is_none_or(|end| now < end.at.0)
+            && self.watch.through() >= now.ago(BELIEVED)
+    }
 }
 
 impl<S: Shards> Tidings<S> {
@@ -67,14 +83,41 @@ impl<S: Shards> Tidings<S> {
     /// changed already.
     pub async fn mind(&self, space: SpaceId, mind: Mind, hears: Weak<dyn Hears>) -> Option<Minded> {
         let shard = self.shards.locate(space, mind.span().start())?;
-        let read = Read::Looks(AsOf::new(self.shards.now(), vec![Look::Mind(mind)]));
+        let (minded, _nothing) = self.look((shard, Look::Mind(mind)), hears).await?;
+        Some(minded)
+    }
+
+    /// The value of `key` in `space`, which one leader answers for, and minds
+    /// it: the newest there is, by the leader that tells of the next. `None` as
+    /// for [`Self::mind`].
+    async fn value(
+        &self,
+        (space, key): (SpaceId, &[u8]),
+        hears: Weak<dyn Hears>,
+    ) -> Option<(Minded, Option<Vec<u8>>)> {
+        let shard = self.shards.locate(space, key)?;
+        let look = Look::Value(key.to_vec());
+        let (minded, sight) = self.look((shard, look), hears).await?;
+        let Sight::Value(value) = sight else {
+            return None;
+        };
+        Some((minded, value))
+    }
+
+    /// What `look` finds on `shard`, once that is minded.
+    async fn look(
+        &self,
+        (shard, look): (ShardId, Look),
+        hears: Weak<dyn Hears>,
+    ) -> Option<(Minded, Sight)> {
+        let read = Read::Looks(AsOf::new(self.shards.now(), vec![look]));
         let bell = Arc::new(Bell::of(Weak::clone(&hears)));
         let asked = (shard, read, Reads::Agreed);
         let came = self.ears.read(&self.shards, asked, &bell).await?;
         let Came::Found {
+            findings: Findings::Sights(mut sights),
             until,
             watch: Some(watch),
-            ..
         } = came
         else {
             return None;
@@ -82,10 +125,8 @@ impl<S: Shards> Tidings<S> {
         if watch.end().is_some() {
             return None;
         }
-        Some(Minded {
-            _watch: watch,
-            _end: until.map(|until| Ends::add(&self.ends, until, hears)),
-        })
+        let end = until.map(|until| Ends::add(&self.ends, until, hears));
+        Some((Minded { watch, end }, sights.pop()?))
     }
 }
 
