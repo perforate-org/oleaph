@@ -11,6 +11,7 @@ use oleaph_graph::GlobalVertexId;
 
 use super::{listed, scored};
 use crate::catalog::index::IndexId;
+use crate::catalog::index::scoring::{Among, Population, Scoring, Topic};
 use crate::plan::Worded;
 use crate::plan::expr::{Expr, Order};
 use crate::row::Row;
@@ -20,7 +21,6 @@ use crate::run::eval::Sight;
 use crate::run::eval::known::Known;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::graph::scoring::{Among, Population, Scoring, Topic};
 
 /// How many times as many are asked for when more are wanted.
 const MORE: u32 = 4;

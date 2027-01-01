@@ -13,7 +13,7 @@ use super::names::Scope;
 use crate::catalog::index::Nearing;
 use crate::catalog::name::Name;
 use crate::plan::expr::{Expr, reads_outside};
-use crate::plan::nearest::{Candidates, Labeled, Nearest, Nearness};
+use crate::plan::looking::{Candidates, Labeled, Nearest, Nearness};
 use crate::plan::{Listed, Slot, Step};
 
 /// What a `SEARCH` asks for that no index of vectors does.
@@ -146,8 +146,11 @@ pub(super) fn lower(
         ..
     } = provider;
     let name = index_name.join(".");
-    let index = Name::new(&name).ok();
-    let index = index.and_then(|known| terms.catalog().nearing(&known));
+    let called = Name::new(&name).ok();
+    let index = called.and_then(|called| {
+        let (id, index) = terms.catalog().index_named(&called)?;
+        index.nearing(id)
+    });
     let index = index.ok_or(Refused::Unsearchable(name))?;
     let nearness = nearness(output, index.reading)?;
     let vertex = scope.slot(binding);

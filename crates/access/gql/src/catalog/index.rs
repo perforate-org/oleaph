@@ -21,6 +21,7 @@ pub(crate) mod fence;
 mod id;
 pub(crate) mod part;
 pub(crate) mod readable;
+pub(crate) mod scoring;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
@@ -647,6 +648,25 @@ impl Index {
         is_read.then(|| Self { sought, ..seen() })
     }
 
+    /// It as one that tells which vertices are nearest to something, where its
+    /// number is `id`, if queries read it for that.
+    pub(crate) fn nearing(&self, id: IndexId) -> Option<Nearing> {
+        let (Finds::Read(reading), Carriers::Nodes(label)) = (self.finds, self.of) else {
+            return None;
+        };
+        let is_so = reading != Reading::Words && self.phase == Phase::Ready;
+        let beside = match self.sought {
+            Sought::Any => self.by().beside(),
+            Sought::One | Sought::Seen => &[],
+        };
+        is_so.then(|| Nearing {
+            index: id,
+            label,
+            reading,
+            beside: beside.into(),
+        })
+    }
+
     /// How its entries lie.
     const fn layout(&self) -> Layout {
         match self.of {
@@ -1052,26 +1072,6 @@ impl Indexes {
             } else {
                 None
             }
-        })
-    }
-
-    /// The index called `name` that tells which vertices are nearest to something,
-    /// if queries read it.
-    pub(crate) fn nearing(&self, name: &Name) -> Option<Nearing> {
-        let (id, index) = self.named(name)?;
-        let (Finds::Read(reading), Carriers::Nodes(label)) = (index.finds, index.of) else {
-            return None;
-        };
-        let is_so = reading != Reading::Words && index.phase == Phase::Ready;
-        let beside = match index.sought {
-            Sought::Any => index.by().beside(),
-            Sought::One | Sought::Seen => &[],
-        };
-        is_so.then(|| Nearing {
-            index: id,
-            label,
-            reading,
-            beside: beside.into(),
         })
     }
 

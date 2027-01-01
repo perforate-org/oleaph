@@ -19,11 +19,11 @@ use crate::catalog::Catalog;
 use crate::catalog::index::Index;
 use crate::catalog::index::part::Part;
 use crate::parsed::{Parsed, Unfit};
+use crate::plan::access::compared_alone;
 use crate::plan::change::{Apart, Change, Merge, Met};
 use crate::plan::expr::{Expr, Fold};
-use crate::plan::looking::{Alike, Lookup};
+use crate::plan::looking::{Alike, Candidates, Labeled, Lookup, Nearest, Nearness};
 use crate::plan::lower::Purpose;
-use crate::plan::nearest::{Candidates, Labeled, Nearest, Nearness};
 use crate::plan::searched::Search;
 use crate::plan::window::Window;
 use crate::plan::{
@@ -571,7 +571,7 @@ impl Telltale<'_> {
     /// says which they are, or else a look at all.
     fn candidates(&mut self, slot: Slot, labeled: &Labeled) -> Explained {
         let listed = Listed::With(labeled.label);
-        let is_told = labeled.asked(slot).is_some();
+        let is_told = compared_alone(labeled, slot).is_some();
         let kind = if is_told { "Vector Scan" } else { "Seq Scan" };
         let scan = self.found(slot, kind, listed);
         let whose = labeled.whose.iter().map(|one| self.0.expr(one));

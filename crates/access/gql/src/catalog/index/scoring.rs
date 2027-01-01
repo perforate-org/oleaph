@@ -7,7 +7,7 @@ use leaph_gql::Value;
 use oleaph_data::narrowed;
 use oleaph_graph::GlobalVertexId;
 
-use crate::catalog::index::IndexId;
+use super::IndexId;
 use crate::catalog::permit::criterion::Criterion;
 
 /// What is asked of an index of texts or vectors.

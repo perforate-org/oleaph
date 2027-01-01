@@ -7,9 +7,9 @@ use leaph_gql::value::uuid::Uuid;
 use oleaph_graph::{Ask, Bounds, Fans, GlobalVertexId, Refusal, Vgp};
 
 use crate::catalog::index::entry::Stretch;
+use crate::catalog::index::scoring::{Scored, Scoring};
 use crate::catalog::table::preset::Uuids;
 use crate::catalog::table::sequence::{Resume, Sequence};
-use crate::run::graph::scoring::{Scored, Scoring};
 use crate::run::graph::{
     Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf,
 };
@@ -211,11 +211,11 @@ mod tests {
     use crate::IndexId;
     use crate::catalog::Catalog;
     use crate::catalog::index::entry::Stretch;
+    use crate::catalog::index::scoring::{Among, Population, Scored, Scoring, Topic};
     use crate::catalog::mark::Mark;
     use crate::catalog::table::alteration::tests::done;
     use crate::catalog::table::preset::Uuids;
     use crate::catalog::table::sequence::{Resume, Sequence};
-    use crate::run::graph::scoring::{Among, Population, Scored, Scoring, Topic};
     use crate::run::graph::{
         Beginning, Counted, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf,
     };

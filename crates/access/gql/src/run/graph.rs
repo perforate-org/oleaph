@@ -1,7 +1,5 @@
 //! What a query runs over.
 
-pub(crate) mod scoring;
-
 use std::error::Error;
 use std::future::{Future, ready};
 use std::io;
@@ -15,12 +13,12 @@ use oleaph_graph::{
 };
 
 use crate::catalog::index::entry::Stretch;
+use crate::catalog::index::scoring::{Scored, Scoring};
 use crate::catalog::layout::{Bond, Numbered, node_of};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::as_named;
 use crate::catalog::table::preset::Uuids;
 use crate::catalog::table::sequence::{Resume, Sequence};
-use crate::run::graph::scoring::{Scored, Scoring};
 
 /// How many bytes the name of a channel has at most, as names have in
 /// `PostgreSQL`.
