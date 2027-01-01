@@ -599,19 +599,23 @@ async fn a_text_is_found_by_what_it_means_once_it_is_embedded() {
     assert!(matches!(scored().as_slice(), [fit] if fit.score() > 0.999));
 }
 
-/// What is asked as of a moment is told of what was there then, whatever was
-/// written since and whichever rounds took it in.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn what_was_is_told_whenever_the_changes_were_taken() {
+/// When an index is asked of each of several moments.
+#[derive(Clone, Copy)]
+enum Asked {
+    /// As each comes, so that it takes each change by itself.
+    AsTheyCome,
+    /// After them all, so that it takes all changes at once.
+    AfterAll,
+}
+
+/// What the words "tea" and the vector (1, 0) find in a shard after each of some
+/// changes, the first before any: the same whichever way it is `asked`.
+async fn history(asked: Asked) -> Vec<[Vec<Fit>; 2]> {
     let alone = Alone::start().await;
     let replica = alone.replica().await;
-    let water = NodeId::new(3, 3);
     let words = alone.words();
     words.keep_up(&held(&replica));
-    // It takes each change as it comes, and the other all at once.
-    let beside = Words::new(alone.dir.path().join("beside"), Encoder::Lexical);
-    beside.keep_up(&held(&replica));
-    let before = clock(&replica);
+    let water = NodeId::new(3, 3);
     let faces = (
         SAID + 1,
         Reading::Vector(Shape::new(2, Likeness::Dot).unwrap()),
@@ -630,60 +634,83 @@ async fn what_was_is_told_whenever_the_changes_were_taken() {
     let tea = best(SAID, "tea", 9);
     let near = Topic::Vector(vec![1.0, 0.0].into());
     let near = about(SAID + 1, near, Among::Best(9), Population::all());
-    let both =
-        |by: &Words, moment| [&tea, &near].map(|scoring| fits_then(by, &replica, scoring, moment));
-    let mut told = vec![(before, both(&words, before))];
+    let both = |moment| [&tea, &near].map(|scoring| fits_then(&words, &replica, scoring, moment));
+    let mut moments = vec![clock(&replica)];
+    let mut told = Vec::new();
     for step in steps {
+        if let (Asked::AsTheyCome, Some(moment)) = (asked, moments.last()) {
+            told.push(both(*moment));
+        }
         write(&replica, step).await;
-        let now = clock(&replica);
-        told.push((now, both(&words, now)));
+        moments.push(clock(&replica));
     }
-    let nodes = |at: usize| {
-        let [by_words, _] = &told[at].1;
-        by_words
-            .iter()
-            .copied()
-            .map(Fit::vertex)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(nodes(0), []);
-    assert_eq!(nodes(2), [vertex(TEA), vertex(COFFEE)]);
-    assert_eq!(nodes(3), [vertex(COFFEE)]);
-    assert_eq!(nodes(4), [vertex(water)]);
-    assert_eq!(nodes(7), [], "nothing is left");
-    let scores = |at: usize| {
-        let [_, by_vector] = &told[at].1;
-        by_vector
-            .iter()
-            .copied()
-            .map(Fit::score)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        [scores(4), scores(5), scores(6), scores(7)],
-        [vec![], vec![3.0], vec![1.0], vec![]]
-    );
-    for (moment, then) in told.iter().rev() {
-        assert_eq!(&both(&words, *moment), then, "as it was told then");
-        assert_eq!(&both(&beside, *moment), then, "whoever tells it");
-    }
+    let after: Vec<_> = moments.iter().map(|moment| both(*moment)).collect();
+    assert!(after.starts_with(&told), "{after:?}, and not {told:?}");
+    after
+}
 
-    // One that read everything later does not know what was before.
-    let late = Words::new(alone.dir.path().join("late"), Encoder::Lexical);
-    late.keep_up(&held(&replica));
-    let forgotten = told_then(&late, &replica, &tea, before).unwrap();
+/// What is asked as of a moment is told of what was there then, whatever was
+/// written since and whichever rounds took it in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_is_told_whenever_the_changes_were_taken() {
+    let told = history(Asked::AsTheyCome).await;
+    assert_eq!(history(Asked::AfterAll).await, told);
+    let nodes = told.iter().map(|[by_words, _]| {
+        let nodes = by_words.iter().map(|fit| fit.vertex());
+        nodes.collect::<Vec<_>>()
+    });
+    let water = vertex(NodeId::new(3, 3));
+    let (tea, coffee) = (vertex(TEA), vertex(COFFEE));
+    assert_eq!(
+        nodes.collect::<Vec<_>>(),
+        [
+            vec![],
+            vec![tea],
+            vec![tea, coffee],
+            vec![coffee],
+            vec![water],
+            vec![water],
+            vec![water],
+            vec![]
+        ]
+    );
+    let scores = told.iter().map(|[_, by_vector]| {
+        let scores = by_vector.iter().map(|fit| fit.score());
+        scores.collect::<Vec<_>>()
+    });
+    let none = Vec::new;
+    assert_eq!(
+        scores.collect::<Vec<_>>(),
+        [
+            none(),
+            none(),
+            none(),
+            none(),
+            none(),
+            vec![3.0],
+            vec![1.0],
+            none()
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_node_cannot_tell_of_it_says() {
+    let alone = Alone::start().await;
+    let replica = alone.replica().await;
+    let before = clock(&replica);
+    write(&replica, saying(WriteBatch::new(), SAID, TEA, "tea")).await;
+    // It reads everything only now, and does not know what was before.
+    let words = alone.words();
+    words.keep_up(&held(&replica));
+    let tea = best(SAID, "tea", 9);
+    let forgotten = told_then(&words, &replica, &tea, before).unwrap();
     let why = Unsettled::Forgotten;
     assert_eq!(forgotten, Told::Unsettled { why, held: None });
     let ahead = Deadline::from_nanos(u64::MAX);
     let open = told_then(&words, &replica, &tea, ahead).unwrap();
-    assert!(
-        matches!(
-            open,
-            Told::Unsettled {
-                why: Unsettled::Open { .. },
-                held: None
-            }
-        ),
-        "{open:?}"
-    );
+    let why = Unsettled::Open {
+        closed: clock(&replica),
+    };
+    assert_eq!(open, Told::Unsettled { why, held: None });
 }
