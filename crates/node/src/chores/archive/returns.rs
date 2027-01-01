@@ -14,7 +14,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,7 +39,7 @@ use crate::complaints::complain;
 const EVERY: Duration = Duration::from_secs(5);
 
 /// How long it waits before it tries one again that it could not.
-const AGAIN: Duration = Duration::from_secs(10 * 60);
+const AGAIN: Duration = Duration::from_secs(600);
 
 /// How many spaces that were on one shard it sees to at a time.
 const MOST: u64 = 64;
@@ -106,7 +106,7 @@ impl Returns {
             let round = Round {
                 client,
                 past,
-                failed: Vec::new(),
+                failed: Failed::default(),
             };
             let _abort = task.spawn(round.go_on());
         }
@@ -119,8 +119,40 @@ impl Returns {
 struct Round {
     client: Client<Near, Wall>,
     past: Past,
-    /// Which shard it sought in vain lately, as it was at which moment, and when.
-    failed: Vec<((ShardId, Time), Instant)>,
+    failed: Failed,
+}
+
+/// Which shard, as it was as the second of a moment began.
+type Sought = (ShardId, Time);
+
+/// What was sought in vain lately, and when.
+#[derive(Debug, Default)]
+struct Failed(Vec<(Sought, Instant)>);
+
+impl Failed {
+    fn add(&mut self, sought: Sought) {
+        self.0.push((sought, Instant::now()));
+    }
+
+    /// Whether `sought` is to wait before it is tried again.
+    fn holds(&mut self, sought: Sought) -> bool {
+        self.0.retain(|(_, at)| at.elapsed() < AGAIN);
+        self.0.iter().any(|(failed, _)| *failed == sought)
+    }
+}
+
+/// What came of what was sought last.
+#[derive(Debug)]
+struct Last<T> {
+    sought: Sought,
+    past: T,
+}
+
+impl<T> Last<T> {
+    /// What came of it, if that was `sought`.
+    fn of(self, sought: Sought) -> Option<T> {
+        (self.sought == sought).then_some(self.past)
+    }
 }
 
 impl Round {
@@ -159,16 +191,15 @@ impl Round {
         &mut self,
         directory: ShardId,
         returning: &Returning,
-        last: Option<Played>,
-    ) -> Option<Played> {
+        last: Option<Last<Recollection>>,
+    ) -> Option<Last<Recollection>> {
         let from = returning.from();
         let sought = (from.shard(), Time::at(from.at()));
-        self.failed.retain(|(_, at)| at.elapsed() < AGAIN);
-        if self.failed.iter().any(|(failed, _)| *failed == sought) {
+        if self.failed.holds(sought) {
             return last;
         }
-        let played = match last.filter(|(of, _)| *of == sought) {
-            Some((_, past)) => Ok(past),
+        let played = match last.and_then(|last| last.of(sought)) {
+            Some(past) => Ok(past),
             None => self.past.played(sought).await,
         };
         let brought = match played {
@@ -180,7 +211,7 @@ impl Round {
             Err(why) => Err(why),
         };
         match brought {
-            Ok(past) => Some((sought, past)),
+            Ok(past) => Some(Last { sought, past }),
             // The clock of a shard that nobody writes to rests: it is to go past the
             // moment, and the record gets that before one of the next looks.
             Err(Unreturned::Early(shard)) => {
@@ -188,7 +219,7 @@ impl Round {
                 None
             }
             Err(why) => {
-                self.failed.push((sought, Instant::now()));
+                self.failed.add(sought);
                 let shard = from.shard();
                 let told = format!("a space does not come back as it was on {shard}: {why}");
                 drop(complain(&told).await);
@@ -198,8 +229,11 @@ impl Round {
     }
 }
 
-/// A shard as it was, and what was sought of it.
-type Played = ((ShardId, Time), Recollection);
+/// Whether a record that leaves nothing out before `until` shows its shard as it
+/// was as the second of `at` began.
+const fn reaches(until: Time, at: Time) -> bool {
+    until.second() >= at.second()
+}
 
 /// The records of a node, and what it takes to play them.
 #[derive(Debug, Clone)]
@@ -224,7 +258,7 @@ impl Past {
 
     /// A shard as it was as the second of a moment began, as the first record that
     /// shows it does, played on a thread of its own.
-    async fn played(&self, sought: (ShardId, Time)) -> Result<Recollection, Unreturned> {
+    async fn played(&self, sought: Sought) -> Result<Recollection, Unreturned> {
         let (past, (told, played)) = (self.clone(), oneshot::channel());
         let play = move || {
             give_way();
@@ -236,11 +270,11 @@ impl Past {
         played.await.map_err(|_| Unreturned::Ended)?
     }
 
-    fn play(&self, (shard, at): (ShardId, Time)) -> Result<Recollection, Unreturned> {
+    fn play(&self, (shard, at): Sought) -> Result<Recollection, Unreturned> {
         let mut untold = Unreturned::Untold(Untold::Late(shard));
         for (chronicle, ledger, vouchers) in self.beginnings(shard)? {
             let covered = chronicle.covered().map_err(Untold::from)?;
-            if covered.is_none_or(|covered| covered.until().second() < at.second()) {
+            if !covered.is_some_and(|covered| reaches(covered.until(), at)) {
                 untold = Unreturned::Early(shard);
                 continue;
             }
@@ -261,9 +295,8 @@ impl Past {
 
     /// An empty folder to play in.
     fn clear(&self) -> io::Result<()> {
-        match fs::remove_dir_all(&self.dir) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-            Ok(()) | Err(_) => {}
+        if self.dir.try_exists()? {
+            fs::remove_dir_all(&self.dir)?;
         }
         fs::create_dir_all(&self.dir)
     }
@@ -303,5 +336,84 @@ impl Past {
             }
         }
         Ok(beginnings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_crypto::{KeyPurpose, NodeSecret};
+    use oleaph_storage::SpaceId;
+
+    use super::*;
+    use crate::charter::chronicle::Told;
+
+    const SHARD: ShardId = ShardId::new(40);
+    const BESIDE: ShardId = ShardId::new(41);
+
+    /// The moment `nanos` after the second `second` begins.
+    fn moment(second: u64, nanos: u64) -> Time {
+        let began = second.checked_mul(1_000_000_000).unwrap();
+        Time::new(began.checked_add(nanos).unwrap())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_was_sought_in_vain_waits_before_it_is_tried_again() {
+        let mut failed = Failed::default();
+        let sought = (SHARD, moment(3, 0));
+        assert!(!failed.holds(sought));
+        failed.add(sought);
+        assert!(failed.holds(sought));
+        assert!(!failed.holds((BESIDE, moment(3, 0))));
+        assert!(!failed.holds((SHARD, moment(4, 0))));
+        tokio::time::advance(AGAIN.saturating_sub(Duration::from_nanos(1))).await;
+        assert!(failed.holds(sought));
+        tokio::time::advance(Duration::from_nanos(1)).await;
+        assert!(!failed.holds(sought), "it may have come meanwhile");
+    }
+
+    #[test]
+    fn only_what_is_sought_again_comes_of_the_last() {
+        let last = || Last {
+            sought: (SHARD, moment(3, 0)),
+            past: "then",
+        };
+        assert_eq!(last().of((SHARD, moment(3, 0))), Some("then"));
+        assert_eq!(last().of((SHARD, moment(4, 0))), None);
+        assert_eq!(last().of((BESIDE, moment(3, 0))), None);
+    }
+
+    #[test]
+    fn a_record_reaches_a_moment_once_it_shows_any_of_its_second() {
+        assert!(!reaches(moment(2, 999_999_999), moment(3, 0)));
+        assert!(reaches(moment(3, 0), moment(3, 5)));
+        assert!(reaches(moment(4, 0), moment(3, 5)));
+    }
+
+    #[test]
+    fn a_shard_begins_as_its_own_charter_and_records_say() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = |purpose| NodeSecret::from_seed([1; 32]).public_key(purpose);
+        let (transport, vote) = (key(KeyPurpose::Transport), key(KeyPurpose::Enrolment));
+        let member = format!("member 1 127.0.0.1:7000 {transport} {vote} alice");
+        let charter = Charter::parse(&format!("shard 40\n{member}")).unwrap();
+        let archive = Archive::new(dir.path().join("archive"));
+        // One that was founded beside it, whose record says who decided it.
+        let vouchers = Vouchers::first(BESIDE, charter.first());
+        let beside = Chronicle::of(archive.clone(), BESIDE, vouchers.domain());
+        let told = Told::new(SpaceId::DEFAULT, vouchers);
+        beside.begin(&told, None).unwrap();
+
+        let past = Past {
+            archive,
+            shared: Arc::new([(ShardId::new(50), charter, dir.path().join("charter"))]),
+            dir: dir.path().join(PLAYED),
+        };
+        for shard in [SHARD, BESIDE] {
+            let beginnings = past.beginnings(shard).unwrap();
+            let of = beginnings
+                .iter()
+                .map(|(chronicle, ledger, _)| (chronicle.shard(), ledger.shard().id()));
+            assert_eq!(of.collect::<Vec<_>>(), [(shard, shard)]);
+        }
     }
 }

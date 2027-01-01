@@ -131,11 +131,15 @@ impl Alone {
         panic!("no state after {last} in {TRIES} heights");
     }
 
+    /// The shard at `to`, as `chronicle` says.
+    fn rewound(&self, chronicle: &Chronicle, to: Time) -> Result<Ledger, Untold> {
+        let lineage = chronicle.lineage(founding::vouchers(&self.charter))?;
+        chronicle.rewind(&founded(&self.charter), &lineage, to)
+    }
+
     /// What `a` held at `to`, as `chronicle` says.
     fn then(&self, chronicle: &Chronicle, to: Time) -> Result<Option<Vec<u8>>, Untold> {
-        let vouchers = founding::vouchers(&self.charter);
-        let lineage = chronicle.lineage(vouchers)?;
-        let ledger = chronicle.rewind(&founded(&self.charter), &lineage, to)?;
+        let ledger = self.rewound(chronicle, to)?;
         let value = ledger.kv().get(b"a");
         let value = value.map_err(|error| Broken::Io(io::Error::other(error)))?;
         Ok(value.map(Cow::into_owned))
@@ -211,6 +215,49 @@ async fn a_record_gives_a_shard_back_as_it_was() {
     assert_eq!(covered.since(), Some(since));
     assert_eq!(alone.then(&chronicle, since).unwrap().unwrap(), b"2");
     let early = alone.then(&chronicle, first);
+    assert!(matches!(early, Err(Untold::Late(SHARD))), "{early:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_shows_a_shard_as_it_was_as_a_second_began() {
+    let alone = Alone::start(64 * MIB);
+    let mut lines = alone.lines();
+    let first = alone.put(b"1".to_vec()).await;
+    let now = clock(first, Duration::ZERO);
+    lines.record(&alone.committees, now).unwrap();
+    let state = alone.keep(alone.replica.height()).await;
+    lines.record(&alone.committees, now).unwrap();
+    let chronicle = alone.chronicle();
+    assert!(states(&chronicle).contains(&state));
+    let kept = chronicle.states().unwrap().pop().unwrap().time();
+    let mut after = kept;
+    for _ in 0..TRIES {
+        if after.second() > kept.second() {
+            break;
+        }
+        after = alone.put(b"2".to_vec()).await;
+    }
+    let _shown = alone.keep(alone.replica.height()).await;
+    lines.record(&alone.committees, now).unwrap();
+
+    let vouchers = founding::vouchers(&alone.charter);
+    let lineage = chronicle.lineage(vouchers).unwrap();
+    let founding = founded(&alone.charter);
+    for at in [kept, after] {
+        let began = Time::new(at.second() * 1_000_000_000);
+        let before = Time::new(began.get() - 1);
+        let then = alone.rewound(&chronicle, before).unwrap();
+        let shown = chronicle.recollect(&founding, &lineage, at).unwrap();
+        assert_eq!(shown.root(), then.attested(), "as {began:?} began");
+    }
+
+    // Without its first heights, it plays from the state before.
+    let day = Duration::from_secs(86_400);
+    let _trimmed = chronicle.trim(kept, clock(kept, day)).unwrap();
+    assert!(chronicle.covered().unwrap().unwrap().since().is_some());
+    let shown = chronicle.recollect(&founding, &lineage, after);
+    assert!(shown.is_ok(), "{:?}", shown.err());
+    let early = chronicle.recollect(&founding, &lineage, kept);
     assert!(matches!(early, Err(Untold::Late(SHARD))), "{early:?}");
 }
 

@@ -1,5 +1,5 @@
 //! Where the spaces of a directory were, and who decided its shards, for
-//! [as long](KEPT) as a space may be [brought back](super::Ask::Recall) as it was;
+//! as long as a space may be [brought back](super::Ask::Recall) as it was;
 //! and which are to be.
 //!
 //! ```text
@@ -180,7 +180,7 @@ fn key(shard: ShardId, tenant: Tenant) -> Vec<u8> {
 
 /// Where the directory lists the spaces that are to come from the record of
 /// `shard`, `most` of them: whoever keeps that record looks there, and which
-/// shard [takes](Listed::goes_to) each.
+/// shard [takes](super::Listed::goes_to) each.
 #[must_use]
 pub fn from(shard: ShardId, most: u64) -> Option<Window> {
     let of = |number| twice(RECALLING, (shard.get(), number));

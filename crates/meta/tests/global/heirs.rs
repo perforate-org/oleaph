@@ -1164,3 +1164,39 @@ fn a_shard_is_had_erase_one_stray_after_another() {
         assert_eq!(residence(world.side(NEAR), tenant), None);
     }
 }
+
+/// The shard that it is on is gone once all that it once held is where it goes:
+/// the one in its place lets it go, and nothing has to come again.
+#[test]
+fn what_came_of_a_space_as_it_was_is_good_whoever_lets_it_go() {
+    let (mut world, _) = shop();
+    assert!(world.write((SHOP, EAST), "old"));
+    world.tick();
+    assert!(world.write((SHOP, EAST), "new"));
+    world.tick();
+    let then = Deadline::from_nanos(seconds(1).get());
+    done(&world.asks(&Ask::Recall(SHOP, then)));
+    assert!(world.run(WEST), "expected there");
+    let awaited = |all: &World| match residence(all.side(WEST), SHOP) {
+        Some(Residence::Awaited(awaited)) => awaited,
+        other => panic!("not on its way: {other:?}"),
+    };
+    while awaited(&world).recalled(SHOP).is_some() {
+        assert!(world.bring(SHOP, WEST), "it comes");
+    }
+    assert!(world.learn(SHOP), "all came");
+    let past = world.side(EAST).clone();
+    done(&world.replace(EAST, NEAR, &past));
+    done(&world.adopt(SHOP, Told::Now));
+    while world.run(WEST) {}
+    let now = awaited(&world);
+    assert_eq!(now.by().other(), NEAR);
+    assert!(now.recalled(SHOP).is_none(), "nothing comes again");
+    world.settle();
+    assert_eq!(stage(&world), (WEST, Phase::Open));
+    let held = |key: &str| {
+        let kv = world.side(WEST).ledger.kv();
+        kv.get(&SHOP.key(key.as_bytes())).unwrap().is_some()
+    };
+    assert_eq!(["old", "new"].map(held), [true, false]);
+}

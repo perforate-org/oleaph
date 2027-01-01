@@ -38,7 +38,8 @@
 //! tenants/errand/<shard><place>    an errand of a shard, in its order
 //! ```
 //!
-//! What it keeps to bring a space back as it was is in [`recalling`].
+//! What it keeps to bring a space back as it was is in its module
+//! `recalling`.
 //!
 //! Numbers, shards and places in keys are big-endian, so that they sort in
 //! order. A space erased leaves nothing here once its shard is proved to
@@ -231,7 +232,7 @@ pub enum Ask {
     /// there, on a proof that it has it: anyone's to ask, of a shard that
     /// goes on in place of another.
     Clear(ShardId, Tenant),
-    /// To [bring](recalling) this space back as it was at this moment: its owner's
+    /// To bring this space back as it was at this moment: its owner's
     /// to ask, of one that shares a shard.
     Recall(Tenant, Deadline),
     /// To have this space stay as it is, and bring it back no more: its owner's

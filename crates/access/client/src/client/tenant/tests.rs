@@ -1,6 +1,7 @@
 //! Spaces that share a shard, through a client: a directory and a shard,
 //! each a ledger that four members keep alike.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
@@ -29,6 +30,7 @@ use parking_lot::Mutex;
 
 mod apps;
 mod mails;
+mod recalls;
 
 use super::patience::MOST_STEPS;
 use super::{Home, Homes, Lodges, Lodging, Sight, Unopened};
@@ -58,6 +60,8 @@ struct Town {
     ledgers: Mutex<BTreeMap<ShardId, Ledger>>,
     /// How many calls on the eastern shard are lost before one reaches it.
     lost: AtomicU32,
+    /// The time of the next heights.
+    clock: Mutex<Moment>,
     /// What happens once the western shard awaits a space and took so many
     /// orders more.
     meanwhile: Mutex<Option<(u32, Meanwhile)>>,
@@ -114,6 +118,7 @@ impl Town {
         let town = Self {
             ledgers: Mutex::new(BTreeMap::from(ledgers)),
             lost: AtomicU32::new(0),
+            clock: Mutex::new(ATTESTED),
             meanwhile: Mutex::new(None),
         };
         let town = Arc::new(town);
@@ -139,12 +144,13 @@ impl Town {
     /// Has the committee of `shard` decide `order`: what became of each of
     /// its ingresses.
     fn settle(&self, shard: ShardId, order: &[u8]) -> Vec<crate::Status> {
+        let now = *self.clock.lock();
         let settled = self
             .ledgers
             .lock()
             .get_mut(&shard)
             .unwrap()
-            .advance(ATTESTED, [order], &vouchers())
+            .advance(now, [order], &vouchers())
             .unwrap();
         settled.into_iter().map(told).collect()
     }
@@ -313,6 +319,11 @@ impl Reach for Roads {
     }
 }
 
+thread_local! {
+    /// What happens as somebody on this thread pauses next.
+    static PAUSE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
 /// A clock that stands where the members attested what they hold.
 #[derive(Debug)]
 struct Noon;
@@ -322,7 +333,11 @@ impl Time for Noon {
         ATTESTED.moment()
     }
 
-    async fn pause(&self, _length: Duration) {}
+    async fn pause(&self, _length: Duration) {
+        if let Some(happens) = PAUSE.take() {
+            happens();
+        }
+    }
 
     async fn within<F>(&self, _limit: Duration, future: F) -> Option<F::Output>
     where

@@ -245,6 +245,38 @@ fn a_space_comes_back_with_what_was_written_right_after_it_moved() {
 }
 
 #[test]
+fn a_move_is_shown_by_no_proof_of_one_before_it() {
+    let mut sides = Sides::new();
+    sides.writes(EAST, "one");
+    done(&shift(&mut sides.directory, WEST));
+    sides.runs();
+    let (mut giver, mut taker) = (sides.side(EAST).clone(), sides.side(WEST).clone());
+    bring(&mut giver, &mut taker);
+    let [parting, landed] = [&giver, &taker].map(|side| side.proof(&SHOP.record()));
+    sides.comes(EAST, WEST);
+    sides.moves(WEST, EAST);
+    sides.tick();
+
+    done(&sides.asks(&back_to(1)));
+    let (to, _) = sides.bygone();
+    assert_eq!(to, WEST);
+    sides.runs();
+    sides.recalls(WEST, 1);
+    done(&sides.learns());
+    sides.runs();
+    let old = Grounds::new(vec![parting]);
+    let refused = sides.side(WEST).takes(SHOP.landing(), old);
+    assert!(
+        refusal(&refused).contains("no proof shows that s3 let t1 go"),
+        "{refused:?}"
+    );
+    let known = ask(&mut sides.directory, &Ask::Learn(SHOP), Some(landed));
+    assert!(refusal(&known).contains("no proof shows"), "{known:?}");
+    sides.comes(EAST, WEST);
+    assert_eq!(listed(&sides.directory).shard(), WEST);
+}
+
+#[test]
 fn a_space_stays_as_it_is_if_its_owner_wants_so() {
     for erases in [false, true] {
         let mut sides = Sides::new();

@@ -265,7 +265,7 @@ fn expected(
     let is_known = match Residence::of(kv, tenant)? {
         Some(Residence::Here { since, .. }) => since == by.number(),
         Some(Residence::Awaited(awaited)) => {
-            if let Some(same) = bygone.and_then(|bygone| awaited.given_by(by, bygone)) {
+            if let Some(same) = awaited.given_by(by) {
                 let put = Residence::Awaited(same).put(tenant, WriteBatch::new())?;
                 return Ok(ControlFlow::Break(put));
             }

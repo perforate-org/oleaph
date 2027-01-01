@@ -125,13 +125,13 @@ impl Awaited {
         recalled.next(tenant)
     }
 
-    /// The same, if it is brought back by this move as `bygone` tells, whose
-    /// giver is that of `by` now: what came so far is no less good for that.
-    pub(super) fn given_by(&self, by: Move, bygone: &Bygone) -> Option<Self> {
-        let Source::Record(recalled) = &self.from else {
+    /// The same, if it is brought back as it was by the move `by`, whose giver may
+    /// be another than before: what came so far is no less good for that.
+    pub(super) fn given_by(&self, by: Move) -> Option<Self> {
+        let Source::Record(_) = &self.from else {
             return None;
         };
-        let is_same = self.by.number() == by.number() && recalled.is_from(bygone);
+        let is_same = self.by.number() == by.number();
         is_same.then(|| Self { by, ..self.clone() })
     }
 

@@ -204,11 +204,6 @@ impl Recalled {
         Self { from, found: None }
     }
 
-    /// Whether it comes from where `bygone` tells.
-    pub(super) fn is_from(&self, bygone: &Bygone) -> bool {
-        self.from == *bygone
-    }
-
     /// Where what comes next of `tenant` does come from, unless all came; the
     /// attested root of the state to read it in, once that is known; and what it
     /// holds.

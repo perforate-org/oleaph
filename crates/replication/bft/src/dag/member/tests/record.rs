@@ -233,8 +233,7 @@ fn a_record_gives_the_shard_back_as_it_was_as_a_second_began() {
         let of = of.filter(|word| certified.contains(&word.applied().height().get()));
         Stretch::new(passed.clone(), of.collect())
     };
-    let last = of(&[9]);
-    let all = of(&heights);
+    let [none, last, all] = [&[], &[9][..], &heights].map(of);
     let climb = |to, stretches: &[&Stretch]| {
         let stretches = stretches.iter().map(|stretch| Ok((*stretch).clone()));
         Recollection::play(replay(keeping()), Time::new(to), stretches)
@@ -248,11 +247,12 @@ fn a_record_gives_the_shard_back_as_it_was_as_a_second_began() {
         (3 * SECOND, 6),
         (4 * SECOND, 7),
     ] {
-        for stretches in [vec![&all, &all], vec![&last]] {
+        // The second of two may hold heights that the first did.
+        for stretches in [vec![&all, &all], vec![&last], vec![&none, &last]] {
             let there = climb(to, &stretches).unwrap();
             assert_eq!(there.value(&key(held)).unwrap().as_deref(), Some(&b"1"[..]));
-            let after = there.value(&key(held + 1)).unwrap();
-            assert_eq!(after, None, "written later: {to}");
+            let later = there.value(&key(held + 1)).unwrap();
+            assert_eq!(later, None, "written later: {to}");
             let signed = table.words.iter().map(Certificate::applied);
             let mut signed = signed.filter(|one| one.height().get() == u64::from(held));
             assert!(signed.all(|one| one.root() == there.root()), "{to}");
@@ -266,8 +266,17 @@ fn a_record_gives_the_shard_back_as_it_was_as_a_second_began() {
             };
             let opened = since.open(&vouchers(), Weight::Quorum).unwrap();
             let summary = opened.state().unwrap();
-            let bygone = Bygone::new(shard, at, [vouchers().name()].into());
-            assert_eq!(testimony.leads(summary, &bygone), Some(there.root()));
+            let leads = |at| {
+                let bygone = Bygone::new(shard, at, [vouchers().name()].into());
+                testimony.leads(summary, &bygone)
+            };
+            assert_eq!(leads(at), Some(there.root()));
+            let after = usize::from(held);
+            let [own, next] = [seconds[after - 1], seconds[after]];
+            for other in [own, next + 1] {
+                let led = leads(Deadline::from_nanos(other * SECOND));
+                assert_eq!(led, None, "not as {other} began");
+            }
 
             let parts = there.show(&window(held)).unwrap().unwrap();
             let [proof] = parts.proofs() else {
@@ -284,7 +293,7 @@ fn a_record_gives_the_shard_back_as_it_was_as_a_second_began() {
     let now = passed[8].time().get();
     let early = climb(5 * SECOND, &[&all]);
     assert_eq!(early.unwrap_err(), Unfounded::Short(now));
-    let unsigned = climb(SECOND, &[&of(&[])]);
+    let unsigned = climb(SECOND, &[&none]);
     assert_eq!(unsigned.unwrap_err(), Unfounded::Short(now));
     // The heights before those it is at are passed over, and none left out.
     let rest = Stretch::new(later, Vec::new());
