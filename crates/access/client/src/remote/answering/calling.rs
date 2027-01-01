@@ -7,6 +7,8 @@
 //! touched is [held](Holds), if the request cannot be taken back. That is
 //! `specs/payments/payments.qnt`.
 
+pub(in crate::remote) mod holding;
+
 use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -221,7 +223,7 @@ impl<R: Replicated> Leader<'_, R> {
                 Next::Trace => traces = true,
                 Next::Settle(flying) => {
                     let settling = turn.holds.settle(turn.number, &flying, turn.patience);
-                    settling.await;
+                    let _settled = settling.await;
                 }
                 Next::Wait(touches) => {
                     let clearing = turn.holds.clear(turn.number, &touches, turn.patience);
@@ -302,7 +304,7 @@ const fn may_pass(outcome: &Outcome) -> bool {
 /// What is to be logged of `call`, which runs with `kept` at `now`, if it wrote
 /// a key only after it sent a request that cannot be taken back, when it had
 /// touched no more than `held`.
-fn late(
+pub(crate) fn late(
     call: &Call,
     (kept, now): (&Kept, Deadline),
     touches: &Touches,

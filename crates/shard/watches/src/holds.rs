@@ -8,6 +8,11 @@
 //! request is for nothing: the last run of a call reads what the keys hold
 //! then. So it is kept in memory alone, a new leader knows of none, and each
 //! hold runs out.
+//!
+//! What a call touches on several shards, its coordinator has the leader of
+//! each [take](Holds::take), as `specs/payments/spread.qnt` has it: a leader
+//! knows of one shard alone, so it is the coordinator who tells it how the
+//! call [stands](Footing).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -93,6 +98,19 @@ enum Stage {
     Waiting,
 }
 
+/// Whether a call awaited the answer to a request that cannot be taken back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "whoever tells how a call stands has to tell them apart"
+)]
+pub enum Footing {
+    /// It did not: it waits for others, and holds nothing as it does.
+    New,
+    /// It did. It does not wait to write, and passes those that yield.
+    Paid,
+}
+
 /// What became of a call that wants keys [held](Holds::hold).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
@@ -130,15 +148,27 @@ impl Inner {
         self.held.retain(|_, hold| hold.until > now);
     }
 
-    /// Whether another call than `call` holds what it touches as `wants`: a
-    /// call that holds something does not wait for one that waits itself.
-    fn is_barred(&self, call: RequestId, wants: &Touches) -> bool {
-        let holds = self.held.contains_key(&call);
+    /// The first of the calls that hold what `call`, of this `footing`,
+    /// touches as `wants`: one that paid does not wait for one that waits
+    /// itself.
+    fn bars(&self, (call, footing): (RequestId, Footing), wants: &Touches) -> Option<RequestId> {
         let mut others = self.held.iter().filter(|(other, _)| **other != call);
-        others.any(|(_, hold)| {
-            let passes = holds && hold.stage == Stage::Waiting;
+        let first = others.find(|(_, hold)| {
+            let passes = footing == Footing::Paid && hold.stage == Stage::Waiting;
             !passes && hold.touches.holds_back(wants)
-        })
+        });
+        first.map(|(other, _)| *other)
+    }
+
+    /// Whether another call than `call`, which is known by this shard alone,
+    /// holds what it touches as `wants`.
+    fn is_barred(&self, call: RequestId, wants: &Touches) -> bool {
+        let footing = if self.held.contains_key(&call) {
+            Footing::Paid
+        } else {
+            Footing::New
+        };
+        self.bars((call, footing), wants).is_some()
     }
 
     /// When the first hold runs out, if another than `call` holds what it touches
@@ -160,15 +190,50 @@ impl Inner {
         landed
     }
 
+    /// Until when `call`, of this `footing`, has to wait for `other`, if it
+    /// has to.
+    fn bars_until(&mut self, footing: Footing, other: RequestId) -> Option<Instant> {
+        self.sweep();
+        let hold = self.held.get(&other)?;
+        let passes = footing == Footing::Paid && hold.stage == Stage::Waiting;
+        (!passes).then_some(hold.until)
+    }
+
     /// Sets off a write if it `may` go, by what is held now.
     fn fly(&mut self, may: impl FnOnce(&Self) -> bool) -> Option<u64> {
         self.sweep();
-        may(self).then(|| {
-            let number = self.next;
-            self.next = number.wrapping_add(1);
-            let _new = self.flying.insert(number);
-            number
-        })
+        may(self).then(|| self.set_off())
+    }
+
+    fn set_off(&mut self) -> u64 {
+        let number = self.next;
+        self.next = number.wrapping_add(1);
+        let _new = self.flying.insert(number);
+        number
+    }
+
+    /// Holds `touches` for `call` too, or tells the first that holds some.
+    fn take(
+        &mut self,
+        (call, footing): (RequestId, Footing),
+        touches: &Touches,
+    ) -> Result<BTreeSet<u64>, RequestId> {
+        self.sweep();
+        if let Some(other) = self.bars((call, footing), touches) {
+            return Err(other);
+        }
+        let mut both = touches.clone();
+        if let Some(before) = self.held.get(&call) {
+            both.add(&before.touches);
+        }
+        let _before = self.held.insert(call, Hold::settling(both));
+        Ok(self.flying.clone())
+    }
+
+    fn yields(&mut self, call: RequestId) {
+        if let Some(hold) = self.held.get_mut(&call) {
+            hold.stage = Stage::Waiting;
+        }
     }
 
     /// The write `number` applied, or came to nothing.
@@ -198,9 +263,7 @@ impl Inner {
             return Claim::Settled;
         }
         if self.is_barred(call, touches) {
-            if let Some(hold) = self.held.get_mut(&call) {
-                hold.stage = Stage::Waiting;
-            }
+            self.yields(call);
             return Claim::InTheWay;
         }
         let _before = self.held.insert(call, Hold::settling(touches.clone()));
@@ -242,6 +305,58 @@ impl Holds {
         Some(self.flight(number))
     }
 
+    /// Sets off a write of `call`, of this `footing`, which touches `touches`
+    /// here and more on other shards. One that did not pay has to wait if
+    /// another holds some.
+    ///
+    /// # Errors
+    ///
+    /// The first that holds some.
+    pub fn launch(
+        self: &Arc<Self>,
+        (call, footing): (RequestId, Footing),
+        touches: &Touches,
+    ) -> Result<Flight, RequestId> {
+        let mut inner = self.inner.lock();
+        inner.sweep();
+        if footing == Footing::New
+            && let Some(other) = inner.bars((call, footing), touches)
+        {
+            return Err(other);
+        }
+        let number = inner.set_off();
+        drop(inner);
+        Ok(self.flight(number))
+    }
+
+    /// Holds `touches` for `call`, of this `footing`, beside what is held for
+    /// it, and yields no longer. What it holds stays as it is once the writes
+    /// that come back [settled](Holds::settle).
+    ///
+    /// # Errors
+    ///
+    /// The first of the others that hold some, in the order of all calls.
+    pub fn take(
+        &self,
+        call: (RequestId, Footing),
+        touches: &Touches,
+    ) -> Result<BTreeSet<u64>, RequestId> {
+        self.inner.lock().take(call, touches)
+    }
+
+    /// Has others that paid pass what is held for `call`, which waits.
+    pub fn yields(&self, call: RequestId) {
+        self.inner.lock().yields(call);
+        self.ended.notify_waiters();
+    }
+
+    /// Waits until a call of this `footing` need not wait for `other`, no
+    /// longer than `patience` lasts.
+    pub async fn outlast(&self, footing: Footing, other: RequestId, patience: Patience) {
+        let until = || self.inner.lock().bars_until(footing, other);
+        let _outlasted = self.wait(until, patience).await;
+    }
+
     fn flight(self: &Arc<Self>, number: u64) -> Flight {
         let holds = Arc::clone(self);
         Flight { holds, number }
@@ -260,33 +375,37 @@ impl Holds {
 
     /// Waits until the writes `flying` applied, or came to nothing: what is
     /// held for `call` stays as it is from then on. It waits no longer than
-    /// `patience` lasts.
-    pub async fn settle(&self, call: RequestId, flying: &BTreeSet<u64>, patience: Patience) {
-        loop {
-            let ended = self.ended.notified();
-            tokio::pin!(ended);
-            let _heard = ended.as_mut().enable();
-            if self.inner.lock().settles(call, flying)
-                || timeout_at(patience.0, ended).await.is_err()
-            {
-                return;
-            }
-        }
+    /// `patience` lasts, and tells whether they did.
+    pub async fn settle(
+        &self,
+        call: RequestId,
+        flying: &BTreeSet<u64>,
+        patience: Patience,
+    ) -> bool {
+        let until = || (!self.inner.lock().settles(call, flying)).then_some(patience.0);
+        self.wait(until, patience).await
     }
 
     /// Waits until no other holds what `call` touches as `wants`, no longer
     /// than `patience` lasts.
     pub async fn clear(&self, call: RequestId, wants: &Touches, patience: Patience) {
+        let until = || self.inner.lock().barred_until(call, wants);
+        let _cleared = self.wait(until, patience).await;
+    }
+
+    /// Waits while `until` tells when to look again at the latest, no longer
+    /// than `patience` lasts, and tells whether it waited to the end.
+    async fn wait(&self, until: impl Fn() -> Option<Instant>, patience: Patience) -> bool {
         loop {
             let ended = self.ended.notified();
             tokio::pin!(ended);
             let _heard = ended.as_mut().enable();
-            let Some(first) = self.inner.lock().barred_until(call, wants) else {
-                return;
+            let Some(first) = until() else {
+                return true;
             };
             let wakes = first.min(patience.0);
             if timeout_at(wakes, ended).await.is_err() && patience.is_over() {
-                return;
+                return false;
             }
         }
     }

@@ -54,14 +54,14 @@ pub use oleaph_storage::{Hit, MOST_HITS};
 pub use remote::json;
 pub use remote::{
     ASKED_PASSAGES, Answered, Applied, AsOf, Ask, Asking, Call, Changes, Chosen, Chunk, ChunkName,
-    Depth, Faced, Findings, Fit, Fits, Heed, Indexed, Indexing, JUDGE_PATIENCE, Judging, Kept,
-    Known, Leaf, Live, Look, MOST_CHUNK, MOST_JUDGED, MOST_LATEST, MOST_LEFT, MOST_PROCEDURES,
-    MOST_RANKED, MailPlace, Mind, ModelDigest, Moved, Moving, NotAChunkName, NotAPart, Noted, Part,
-    Parted, Parting, Piece, Place, Placed, Procedure, Progress, Proof, Publishing, Quality, Query,
-    Ranked, Ranking, Read, Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search, Share,
-    Sharing, Sight, Since, Slice, Sliced, Slicing, Sorted, Sought, Standing, Status, Stopped,
-    Swept, Told, UnknownQuality, Until, Walk, Walked, What, Wording, answer, answer_indexed,
-    unsettled,
+    Depth, Faced, Findings, Fit, Fits, Grasp, Heed, Holding, Indexed, Indexing, JUDGE_PATIENCE,
+    Judging, Kept, Known, Leaf, Live, Look, MOST_CHUNK, MOST_JUDGED, MOST_LATEST, MOST_LEFT,
+    MOST_PROCEDURES, MOST_RANKED, MailPlace, Mind, ModelDigest, Moved, Moving, NotAChunkName,
+    NotAPart, Noted, Part, Parted, Parting, Piece, Place, Placed, Procedure, Progress, Proof,
+    Publishing, Quality, Query, Ranked, Ranking, Read, Rehearsal, Rehearse, Rehearsed, Reply,
+    Request, Routed, Search, Share, Sharing, Sight, Since, Slice, Sliced, Slicing, Sorted, Sought,
+    Standing, Status, Stopped, Swept, Told, UnknownQuality, Until, Walk, Walked, What, Wording,
+    answer, answer_indexed, unsettled,
 };
 pub use shards::reach::{Mismatch, Reach, Unheard};
 pub use shards::results::{Drawn, Later, Remains, Results, Work};
@@ -111,8 +111,8 @@ mod fixture {
     /// whose handler declares them all; `rang`, that handler, writes `rang` to each prefix it
     /// declares, and replies `ok`; `add` adds its argument to what a key of its area counts, and
     /// `tell` replies that; `say` publishes, and replies `ok`; and `steps` does what its
-    /// arguments say: `read k`, `write k`, `pay`, `look`, or `free k`, which ends the call unless
-    /// nobody has `k`.
+    /// arguments say: `read k`, `write k`, `pay`, `tip`, `look`, or `free k`, which ends the call
+    /// unless nobody has `k`.
     struct Shop;
 
     impl Interpret for Shop {
@@ -434,6 +434,7 @@ mod fixture {
                 return taken.map(|_| Interpreted::Replied(b"taken".to_vec()));
             }
             b"pay" => sent(Method::Post),
+            b"tip" => sent(Method::Put),
             _ => sent(Method::Get),
         };
         let mut asking = Asking::new(call.answers().cloned());

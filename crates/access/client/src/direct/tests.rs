@@ -595,7 +595,7 @@ fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
         .lock()
         .iter()
         .filter_map(|sent| {
-            if let Call::Propose(Command::Prepare(prepare)) = sent {
+            if let Some(Command::Prepare(prepare)) = sent.proposes() {
                 let by = prepare.part().writer();
                 Some(by.map(|by| (by.app().clone(), by.release().digest())))
             } else {

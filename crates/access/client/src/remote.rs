@@ -76,6 +76,9 @@ mod procedure;
 mod search;
 
 pub use self::answering::as_of::unsettled;
+pub(crate) use self::answering::calling::holding::Asked;
+pub use self::answering::calling::holding::{Grasp, Holding};
+pub(crate) use self::answering::calling::late;
 pub use self::answering::history::Since;
 use self::answering::history::{put_history, read_history};
 #[cfg(feature = "bft")]
@@ -169,6 +172,7 @@ const MAILS: u8 = 47;
 const LIVE: u8 = 48;
 const HISTORY: u8 = 49;
 const STORED: u8 = 50;
+pub(in crate::remote) const HOLD: u8 = 51;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -223,6 +227,7 @@ const NOTED: u8 = 51;
 const TOLD: u8 = 52;
 const TRACED: u8 = 53;
 const STOPPED: u8 = 54;
+const GRASPED: u8 = 55;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -377,6 +382,11 @@ pub enum Call {
     },
     /// Replicate and apply a command.
     Propose(Command),
+    /// What whoever makes a call of an app that touches several shards asks
+    /// about the keys it touches on this one, as it awaits an answer: a
+    /// [`Reply::Grasped`], or what its write came to. A crash fault tolerant
+    /// shard's leader answers it.
+    Hold(Box<Holding>),
     /// Decide on an ingress its sender signed, as a Byzantine fault
     /// tolerant shard's ledger reads it, and say what became of it.
     Submit(Vec<u8>),
@@ -664,6 +674,8 @@ pub enum Reply {
     /// The call of an app that was proposed did nothing yet, and is to be made
     /// again.
     Stopped(Stopped),
+    /// The answer to [`Call::Hold`].
+    Grasped(Grasp),
     /// The answer to [`Call::Run`]: what became of the query, as
     /// `oleaph-query` writes it.
     Ran(Vec<u8>),
@@ -850,6 +862,7 @@ impl Call {
             | Self::Locked(_)
             | Self::Begin
             | Self::Propose(_)
+            | Self::Hold(_)
             | Self::Submit(_)
             | Self::Status { .. }
             | Self::Watch { .. }
@@ -891,17 +904,26 @@ impl Call {
     /// what it did not do.
     #[must_use]
     pub const fn is_repeatable(&self) -> bool {
-        if let Self::Propose(command) = self {
+        if let Some(command) = self.proposes() {
             command.is_repeatable()
         } else {
             !matches!(self, Self::Run(_))
         }
     }
 
+    /// What it has the shard's log take, if it is to take a command as it is.
+    pub(crate) const fn proposes(&self) -> Option<&Command> {
+        match self {
+            Self::Propose(command) => Some(command),
+            Self::Hold(asked) => asked.writes(),
+            _ => None,
+        }
+    }
+
     /// How long the call may take where it runs.
     pub(crate) fn takes(&self) -> Takes {
         if matches!(self, Self::Query(_) | Self::Live(_))
-            || matches!(self, Self::Propose(command) if answering::calling::is_long(command))
+            || self.proposes().is_some_and(answering::calling::is_long)
         {
             Takes::Long
         } else {
@@ -968,6 +990,7 @@ impl Call {
                 put_tagged(out, PROPOSE, encoded.payload())?;
                 put_sender(out, asked_from(command));
             }
+            Self::Hold(asked) => asked.encode(out)?,
             Self::Submit(order) => put_tagged(out, SUBMIT, order)?,
             Self::Status { ingress, expiry } => put_ingress(out, STATUS, ingress, *expiry),
             Self::Watch { ingresses, within } => put_watch(out, ingresses, *within)?,
@@ -1027,6 +1050,7 @@ impl Call {
             | Self::Locked(_)
             | Self::Await { .. }
             | Self::Propose(_)
+            | Self::Hold(_)
             | Self::Submit(_)
             | Self::Watch { .. }
             | Self::Certified(_)
@@ -1140,6 +1164,7 @@ impl Call {
                 let from = read_sender(reader)?;
                 Ok(Self::Propose(sent(command, from)))
             }
+            HOLD => Ok(Self::Hold(Box::new(Holding::decode(reader)?))),
             SUBMIT => Ok(Self::Submit(reader.bytes()?.to_vec())),
             STATUS => Ok(Self::Status {
                 ingress: reader.read()?,
@@ -1238,6 +1263,7 @@ impl Reply {
             | Self::Parted(_)
             | Self::Noted(_)
             | Self::Stopped(_)
+            | Self::Grasped(_)
             | Self::Ran(_)
             | Self::Rehearsed(_)
             | Self::Held(_)
@@ -1348,6 +1374,10 @@ impl Reply {
                 out.push(STOPPED);
                 stopped.encode(&mut out)?;
             }
+            Self::Grasped(grasp) => {
+                out.push(GRASPED);
+                grasp.encode(&mut out)?;
+            }
             Self::Ran(report) => put_tagged(&mut out, RAN, report)?,
             Self::Procedures(procedures) => procedure::put_procedures(&mut out, procedures)?,
             Self::Held(name) => chunk::put_name(&mut out, HELD, *name),
@@ -1457,6 +1487,7 @@ impl Reply {
             PARTED => Self::Parted(Parted::decode(&mut reader)?),
             NOTED => Self::Noted(Noted::decode(&mut reader)?),
             STOPPED => Self::Stopped(Stopped::decode(&mut reader)?),
+            GRASPED => Self::Grasped(Grasp::decode(&mut reader)?),
             RAN => Self::Ran(reader.bytes()?.to_vec()),
             PROCEDURES => Self::Procedures(procedure::read_procedures(&mut reader)?),
             HELD => Self::Held(ChunkName::decode(&mut reader)?),

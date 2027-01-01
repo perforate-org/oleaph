@@ -131,6 +131,7 @@ impl Tally {
             | Reply::Shares(_)
             // Only a leader has a call made again.
             | Reply::Stopped(_)
+            | Reply::Grasped(_)
             | Reply::Proof(_) => None,
             other @ (Reply::Map { .. }
             | Reply::Value(_)

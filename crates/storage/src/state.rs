@@ -22,7 +22,7 @@ use crate::command::kept::usage::Usage;
 use crate::command::script::Graphing;
 use crate::command::script::graphing::Graphless;
 use crate::command::script::scout::{Scout, holds_just};
-use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare, Way, Whole};
+use crate::command::two_phase::{Collect, Decide, Decided, Decision, Part, Prepare, Way, Whole};
 use crate::command::txn::{KvOp, ReadOnly, ReadSet, Transaction, WriteBatch};
 use crate::group;
 use crate::lifetime::{Lifetime, Stored};
@@ -1186,6 +1186,17 @@ impl<M: Keys> KvStateOn<M> {
         Ok(self
             .check(self.version, transaction)?
             .map(|()| transaction.read_at()))
+    }
+
+    /// Whether what `part` read still is as it read it, and no transaction
+    /// prepared here is to change what it touches, or why not. What it does in
+    /// the graph is not looked at.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn stands(&self, part: &Part) -> Result<Result<(), Abort>, M::Error> {
+        self.check(self.version, part.transaction())
     }
 
     /// Whether `transaction` may commit at `version`, at the clock's

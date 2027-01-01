@@ -101,6 +101,7 @@ impl Tells {
             | Call::Run(_)
             | Call::Rehearse(_)
             | Call::Share(_)
+            | Call::Hold(_)
             | Call::Digests(_)
             | Call::Accept { .. }
             | Call::Witness { .. } => Self::Any,

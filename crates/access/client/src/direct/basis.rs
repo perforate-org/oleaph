@@ -416,6 +416,7 @@ fn settled(ending: Ending) -> Result<(), Unmade> {
         Ending::Out(Transacted::Barred(why)) => Err(refused(why.into())),
         Ending::Out(Transacted::Unknown) => Err(Unmade::Failed(Error::Uncertain)),
         Ending::Refused(abort) => Err(refused(abort)),
+        Ending::InTheWay(..) => Err(Unmade::Outrun(Error::Contended)),
     }
 }
 

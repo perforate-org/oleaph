@@ -32,8 +32,7 @@ impl Awaited {
     /// Whether none of them does more than read: those may be sent for
     /// nothing.
     pub(super) fn only_reads(&self) -> bool {
-        let mut requests = self.wanted.requests();
-        requests.all(|(_, _, request)| request.method().only_reads())
+        self.wanted.only_reads()
     }
 
     /// What whoever made the call is told.

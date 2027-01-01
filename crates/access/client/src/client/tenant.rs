@@ -436,6 +436,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Within(..)
         | Call::Rehearse(_)
         | Call::Share(_)
+        | Call::Hold(_)
         | Call::Digests(_)
         | Call::Accept { .. }
         | Call::Witness { .. }
@@ -496,6 +497,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Rehearsed(_)
         | Reply::Held(_)
         | Reply::Stopped(_)
+        | Reply::Grasped(_)
         | Reply::Shares(_)
         | Reply::Proof(_)
         | Reply::Certified(_)

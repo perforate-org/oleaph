@@ -164,6 +164,11 @@ impl Finds {
         used
     }
 
+    /// Whether the call used any.
+    pub(crate) fn is_used(&self) -> bool {
+        !self.used().is_empty()
+    }
+
     /// Whether all that the call used is right still.
     pub(crate) async fn remain(&self) -> bool {
         let used = self.used();

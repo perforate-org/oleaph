@@ -7,17 +7,19 @@ use std::fmt;
 use std::time::Duration;
 
 use futures_util::future::join_all;
+use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Answers, Call, Deadline, Destinations, Fetched, Interpreted, Outcome, Request, Stamp, Version,
-    Wanted,
+    Answers, Call, Deadline, Destinations, Fetched, Interpreted, Metered, Outcome, Request, Stamp,
+    Version, Wanted,
 };
+use oleaph_watches::Footing;
 
 use crate::remote::Reply;
 use crate::shards::Shards;
 use crate::shards::results::Later;
 
 /// How long a call that awaits answers may take, all its runs together.
-const LASTS: Duration = Duration::from_secs(30);
+pub(crate) const LASTS: Duration = Duration::from_secs(30);
 
 /// How long one request may take.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -42,6 +44,10 @@ pub(crate) struct Fetching<'call> {
     /// Until when it may run.
     until: Deadline,
     answers: Answers,
+    footing: Footing,
+    /// The shard that it stopped on by itself last: that may hold something for
+    /// it.
+    stopped_on: Option<ShardId>,
 }
 
 impl<'call> Fetching<'call> {
@@ -53,7 +59,29 @@ impl<'call> Fetching<'call> {
             call,
             until: now.after(LASTS),
             answers: Answers::default(),
+            footing: Footing::New,
+            stopped_on: None,
         }
+    }
+
+    /// Notes that `shard` stopped it, which may hold something for it now.
+    pub(crate) const fn stop_on(&mut self, shard: ShardId) {
+        self.stopped_on = Some(shard);
+    }
+
+    /// The shard that may hold something for it, if it ran on one by itself.
+    pub(crate) const fn stopped_on(&self) -> Option<ShardId> {
+        self.stopped_on
+    }
+
+    /// Whether it sent a request that cannot be taken back.
+    pub(crate) const fn footing(&self) -> Footing {
+        self.footing
+    }
+
+    /// Until when it may run.
+    pub(crate) const fn until(&self) -> Deadline {
+        self.until
     }
 
     /// The call, with the answers that came so far.
@@ -64,6 +92,12 @@ impl<'call> Fetching<'call> {
     /// Whether it may run no longer at `now`.
     pub(crate) fn is_over(&self, now: Deadline) -> bool {
         now >= self.until
+    }
+
+    /// `came`, what the call came to, with the fuel that all its runs burned.
+    pub(crate) fn metered(&self, came: Metered) -> Metered {
+        let burned = came.burned().saturating_add(self.answers.burned());
+        Metered::new(came.into_reply(), burned)
     }
 
     /// `reply`, to the call, with the fuel that all its runs burned.
@@ -87,6 +121,9 @@ impl<'call> Fetching<'call> {
         shards: &impl Shards,
         (wanted, places): (&Wanted, &Destinations),
     ) -> Result<(), Outcome> {
+        if !wanted.only_reads() {
+            self.footing = Footing::Paid;
+        }
         let Some(mut answers) = self.answers.clone().after(wanted) else {
             let why = format!(
                 "ERR the app sent more than {} HTTP requests in a call",

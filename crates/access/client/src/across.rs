@@ -37,6 +37,7 @@ pub(crate) mod glance;
 mod handover;
 mod listing;
 mod passing;
+pub(crate) mod paying;
 mod pieces;
 pub(crate) mod resolve;
 pub(crate) mod telling;
@@ -51,15 +52,17 @@ use oleaph_codec::Order;
 use oleaph_graph::{
     EdgeIntent, EdgeIntents, Finding, GlobalVertexId, GraphRead, Refusal, Removal, Roster, Vgp,
 };
+use oleaph_logs::RequestId;
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, AppName, Barred, Command, Deadline, Decide, Decided, Decision, Draft, Ends, KeyValue,
     KvOp, Leaving, Limit, Lock, LogEntry, Metered, Missing, Moments, Outcome, Outline,
-    Part as Piece, PartDigest, Prepare, Primary, Quota, Release, Scout, Span, TxnId, Version,
-    Whole, Window, WriteBatch, run_apart,
+    Part as Piece, PartDigest, Prepare, Primary, Quota, Release, Scout, Span, Touches, TxnId,
+    Version, Wanted, Whole, Window, WriteBatch, run_apart,
 };
+use oleaph_watches::Footing;
 
 use self::ahead::too_many;
 use self::glance::glance;
@@ -67,7 +70,7 @@ use self::listing::listed_at;
 use self::pieces::{Entries, Valued, entries_at, value_at};
 use self::resolve::{clear, decide, decision, grounded, proving};
 use self::telling::{Telling, caught_up, caught_up_on};
-use crate::remote::{Call, MOST_LATEST, Progress, Reply, bounds};
+use crate::remote::{Asked, Call, Grasp, Holding, MOST_LATEST, Progress, Reply, bounds, late};
 use crate::shards::results::Finds;
 use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
@@ -123,6 +126,9 @@ pub(crate) enum Ending {
     Out(Transacted),
     /// It wrote nothing, as a shard refused its part for this reason.
     Refused(Abort),
+    /// It wrote nothing, as on this shard something is held for this call,
+    /// which awaits an answer.
+    InTheWay(ShardId, RequestId),
 }
 
 /// Leave for one transaction to span two spaces of different
@@ -169,16 +175,24 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             mixes: BTreeSet::new(),
             parts: BTreeMap::new(),
             by: None,
-            logged: None,
+            logged: Vec::new(),
+            turn: None,
+            wanted: None,
             waits: Waits::ForAll,
         }
     }
 
     /// As [`Coordinator::begin`], for a transaction that is `call` alone, once
-    /// the shards are told of what this client changed that `call` may touch.
-    async fn begin_for(self, space: SpaceId, call: &oleaph_storage::Call) -> Across<'shards, S> {
+    /// the shards are told of what this client changed that `call` may touch. It
+    /// waits for others as its `turn` says, if it does.
+    async fn begin_for(
+        self,
+        (space, call): (SpaceId, &oleaph_storage::Call),
+        turn: Option<Turn>,
+    ) -> Across<'shards, S> {
         caught_up(self.shards, |_, changed| changed.meets_call(call)).await;
         Across {
+            turn: turn.map(Box::new),
             waits: Waits::ForNone,
             ..self.begin(space)
         }
@@ -226,9 +240,9 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
     }
 
     /// Proposes `prepare`, a [`Command::Prepare`] or a [`Command::Ahead`],
-    /// on `shard`'s leader.
-    async fn prepare(self, shard: ShardId, prepare: Command) -> Prepared {
-        prepared(self.shards.call(shard, Call::Propose(prepare)).await)
+    /// on `shard`'s leader, as what `caller` wrote, if it waits for others.
+    async fn prepare(self, shard: ShardId, prepare: Command, caller: Option<Caller>) -> Prepared {
+        prepared(self.shards.call(shard, proposal(prepare, caller)).await)
     }
 
     /// A new transaction decided at `primary`, on `shard`, which takes `ttl`.
@@ -238,6 +252,7 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             deadline: self.shards.now().after(ttl),
             shard,
             primary,
+            caller: None,
         }
     }
 
@@ -249,7 +264,7 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         let Ok(Some(whole)) = Whole::new(id, primary.clone(), deadline, piece) else {
             return Ending::Out(Transacted::Rejected);
         };
-        let call = Call::Propose(Command::Whole(whole));
+        let call = proposal(Command::Whole(whole), plan.caller);
         let refusal = match self.shards.call(shard, call).await {
             Some(Reply::Applied(Outcome::Decided(at))) => {
                 return Ending::Out(Transacted::Committed(at.version()));
@@ -259,6 +274,7 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
                 return Ending::Out(Transacted::Committed(at));
             }
             Some(Reply::TooLarge) => return Ending::Out(Transacted::Rejected),
+            Some(Reply::Grasped(Grasp::Barred(other))) => return Ending::InTheWay(shard, other),
             Some(Reply::Applied(Outcome::Aborted(abort))) => {
                 clear(self.shards, shard, &abort).await;
                 if !matches!(abort, Abort::Held { .. }) {
@@ -283,7 +299,7 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
     /// Commits `plan` in two phases: sends each of `prepares`, then decides
     /// it at the primary, and tells the other shards.
     async fn carry_out(self, plan: Plan, prepares: Vec<Outgoing>, changed: Changed) -> Ending {
-        let answers = self.prepare_all(prepares).await;
+        let answers = self.prepare_all(prepares, plan.caller).await;
         self.conclude(plan, answers, changed).await
     }
 
@@ -298,7 +314,7 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         let (leads, follow): (Vec<_>, Vec<_>) = prepares
             .into_iter()
             .partition(|(shard, ..)| *shard == first);
-        let mut answers = self.prepare_all(leads).await;
+        let mut answers = self.prepare_all(leads, plan.caller).await;
         let is_held = |(_, answer): &(ShardId, Prepared)| matches!(answer, Prepared::Locked(_));
         if answers.iter().all(is_held) {
             let shown = follow.into_iter().map(|(shard, prepare)| async move {
@@ -312,12 +328,14 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
     }
 
     /// What each of `prepares`, sent at once, came to.
-    async fn prepare_all(self, prepares: Vec<Outgoing>) -> Vec<(ShardId, Prepared)> {
-        join_all(
-            prepares
-                .into_iter()
-                .map(|(shard, prepare)| async move { (shard, self.prepare(shard, prepare).await) }),
-        )
+    async fn prepare_all(
+        self,
+        prepares: Vec<Outgoing>,
+        caller: Option<Caller>,
+    ) -> Vec<(ShardId, Prepared)> {
+        join_all(prepares.into_iter().map(|(shard, prepare)| async move {
+            (shard, self.prepare(shard, prepare, caller).await)
+        }))
         .await
     }
 
@@ -343,6 +361,10 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         let is_unfit = answers
             .iter()
             .any(|(_, prepared)| *prepared == Prepared::TooLarge);
+        let barred = answers.iter().find_map(|(shard, prepared)| match prepared {
+            Prepared::Barred(other) => Some(Ending::InTheWay(*shard, *other)),
+            _ => None,
+        });
         let refusal = answers
             .into_iter()
             .find_map(|(shard, prepared)| Some((shard, prepared.reason()?)));
@@ -365,6 +387,10 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             Some(self.end(decided, txn, (others, changed)).await)
         };
         let (ended, ()) = join(deciding, clearing).await;
+        // It waits for the other with nothing prepared.
+        if let (Some(barred), None | Some(Transacted::Aborted)) = (barred, ended) {
+            return barred;
+        }
         match (ended, refusal) {
             // The rules that bar a part may keep the abort off the primary
             // too. Nobody commits it: it was never prepared on every shard.
@@ -404,6 +430,29 @@ struct Plan {
     deadline: Deadline,
     shard: ShardId,
     primary: Primary,
+    /// The call that wrote it, if it waits for others.
+    caller: Option<Caller>,
+}
+
+/// A call of an app that waits for what is held for others, and whether it
+/// awaited the answer to a request that cannot be taken back.
+type Caller = (RequestId, Footing);
+
+/// `command`, which writes what a call of an app wrote, as it goes to a shard:
+/// as what `caller` wrote, if it waits for others.
+fn proposal(command: Command, caller: Option<Caller>) -> Call {
+    match caller {
+        Some(caller) => Call::Hold(Box::new(Holding::new(caller, Asked::Write(command)))),
+        None => Call::Propose(command),
+    }
+}
+
+/// How a call of an app that waits for others runs ahead.
+#[derive(Debug, Clone)]
+pub(crate) struct Turn {
+    caller: Caller,
+    /// What it had touched as it last sent a request that cannot be taken back.
+    paid_for: Option<Touches>,
 }
 
 impl Plan {
@@ -426,7 +475,11 @@ pub struct Across<'shards, S> {
     /// lives in futures that grow with it.
     by: Option<Box<Author>>,
     /// What is to be logged of that call, once the transaction commits.
-    logged: Option<Box<LogEntry>>,
+    logged: Vec<LogEntry>,
+    /// Whose turn it is, where that call waits for others.
+    turn: Option<Box<Turn>>,
+    /// The requests whose answers that call stopped for.
+    wanted: Option<Box<Wanted>>,
     waits: Waits,
 }
 
@@ -439,6 +492,8 @@ impl<S> Clone for Across<'_, S> {
             parts: self.parts.clone(),
             by: self.by.clone(),
             logged: self.logged.clone(),
+            turn: self.turn.clone(),
+            wanted: self.wanted.clone(),
             waits: self.waits,
         }
     }
@@ -527,6 +582,9 @@ enum Prepared {
     /// holds a lock in the way, or the transaction was decided already.
     /// The part locked nothing.
     Aborted(Abort),
+    /// It refused, as something is held for this call, which awaits an answer.
+    /// The part locked nothing.
+    Barred(RequestId),
     /// No answer: the part may be locked.
     Unknown,
 }
@@ -537,7 +595,7 @@ impl Prepared {
     const fn may_hold(&self) -> bool {
         match self {
             Self::Locked(_) | Self::Unknown => true,
-            Self::Refused | Self::TooLarge | Self::Aborted(_) => false,
+            Self::Refused | Self::TooLarge | Self::Aborted(_) | Self::Barred(_) => false,
         }
     }
 
@@ -545,7 +603,9 @@ impl Prepared {
     fn reason(self) -> Option<Abort> {
         match self {
             Self::Aborted(abort) => Some(abort),
-            Self::Locked(_) | Self::Refused | Self::TooLarge | Self::Unknown => None,
+            Self::Locked(_) | Self::Refused | Self::TooLarge | Self::Barred(_) | Self::Unknown => {
+                None
+            }
         }
     }
 }
@@ -861,9 +921,34 @@ impl<S: Shards> Across<'_, S> {
 
     /// Takes out what is to be logged of the call that ran ahead in it, and
     /// the first of the shards it touched.
-    fn take_logged(&mut self) -> Option<(ShardId, LogEntry)> {
+    fn take_logged(&mut self) -> Option<(ShardId, Vec<LogEntry>)> {
         let shard = *self.parts.first_key_value()?.0;
-        Some((shard, *self.logged.take()?))
+        Some((shard, std::mem::take(&mut self.logged)))
+    }
+
+    /// The requests whose answers the call that ran ahead in it stopped for, and
+    /// what it touched on each shard, if it did.
+    fn into_wanted(mut self) -> Option<(Box<Wanted>, Vec<Placed>)> {
+        let wanted = self.wanted.take()?;
+        let parts = self.parts.into_iter();
+        let placed = parts.map(|(shard, part)| (shard, part.draft.into_part(part.shard.space())));
+        Some((wanted, placed.collect()))
+    }
+
+    /// Notes that the call stopped for the answers to `wanted`, where `touched`
+    /// tells what it touched: also on the shard of its first key, which tells
+    /// where its app may send them.
+    async fn await_answers(
+        &mut self,
+        (space, home): (SpaceId, &[u8]),
+        (wanted, touched): (&Wanted, &Touches),
+    ) -> Result<(), Error> {
+        let _home = self.part(space, home).await?;
+        for key in touched.written() {
+            self.delete_in(space, key).await?;
+        }
+        self.wanted = Some(Box::new(wanted.clone()));
+        Ok(())
     }
 
     /// Runs `call` as [`Across::run_in`] does, on what `scout` holds, and on the
@@ -891,7 +976,15 @@ impl<S: Shards> Across<'_, S> {
                     continue;
                 }
             };
-            self.logged = ran.logged().cloned().map(Box::new);
+            if let Some(wanted) = ran.wanted() {
+                let on = (space, call.home());
+                self.await_answers((on.0, &on.1), (wanted, ran.touches()))
+                    .await?;
+                return Ok(Err(Abort::Wanting));
+            }
+            let paid_for = self.turn.as_ref().and_then(|turn| turn.paid_for.as_ref());
+            let late = paid_for.and_then(|held| late(call, (kept, now), ran.touches(), held));
+            self.logged = ran.logged().cloned().into_iter().chain(late).collect();
             let burned = ran.burned();
             let (reply, writes, asked, stopped) = ran.into_parts();
             if let Some(abort) = stopped {
@@ -1176,7 +1269,7 @@ impl<S: Shards> Across<'_, S> {
             Ending::Out(transacted) => Ok(transacted),
             Ending::Refused(Abort::Barred(why)) => Ok(Transacted::Barred(why)),
             Ending::Refused(abort @ Abort::Unheard(_)) => Err(Error::Refused(abort)),
-            Ending::Refused(_) => Ok(Transacted::Aborted),
+            Ending::Refused(_) | Ending::InTheWay(..) => Ok(Transacted::Aborted),
         }
     }
 
@@ -1188,7 +1281,8 @@ impl<S: Shards> Across<'_, S> {
         };
         let ttl = self.parts.values().map(|part| lock_ttl(part.assurance));
         let ttl = ttl.max().unwrap_or(LOCK_TTL);
-        let plan = self.coordinator.plan(shard, primary, ttl);
+        let mut plan = self.coordinator.plan(shard, primary, ttl);
+        plan.caller = self.turn.as_ref().map(|turn| turn.caller);
         self.settle_by(plan).await
     }
 
@@ -1213,7 +1307,9 @@ impl<S: Shards> Across<'_, S> {
             }
             Ending::Refused(abort @ Abort::Unheard(_)) => Err(Error::Refused(abort)),
             Ending::Out(Transacted::Rejected) => Err(Error::TooLarge),
-            Ending::Out(Transacted::Aborted) | Ending::Refused(_) => Ok(Err(Error::Contended)),
+            Ending::Out(Transacted::Aborted) | Ending::Refused(_) | Ending::InTheWay(..) => {
+                Ok(Err(Error::Contended))
+            }
         }
     }
 
@@ -1233,6 +1329,7 @@ impl<S: Shards> Across<'_, S> {
             deadline: lock.deadline(),
             shard,
             primary,
+            caller: None,
         };
         Ok(self.settle_by(plan).await)
     }
@@ -1447,6 +1544,7 @@ fn proposed<'answers>(answers: impl IntoIterator<Item = &'answers Prepared>) -> 
                 Prepared::Refused
                 | Prepared::TooLarge
                 | Prepared::Aborted(_)
+                | Prepared::Barred(_)
                 | Prepared::Unknown => None,
             },
         )
@@ -1460,6 +1558,7 @@ fn prepared(reply: Option<Reply>) -> Prepared {
         Some(Reply::Applied(Outcome::Decided(at))) => Prepared::Locked(Moments::past(at.moment())),
         Some(Reply::Applied(Outcome::Aborted(abort))) => Prepared::Aborted(abort),
         Some(Reply::Misrouted(_)) => Prepared::Refused,
+        Some(Reply::Grasped(Grasp::Barred(other))) => Prepared::Barred(other),
         Some(Reply::TooLarge) => Prepared::TooLarge,
         _ => Prepared::Unknown,
     }

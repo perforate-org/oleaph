@@ -105,6 +105,7 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
             Box::pin(called(replica, beside, call)).await
         }
         Call::Propose(command) => propose(replica, command).await,
+        Call::Hold(asked) => Box::pin(asked.answer(replica)).await,
         Call::Accept {
             id,
             given_up,

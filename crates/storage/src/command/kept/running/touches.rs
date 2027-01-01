@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::ops::Bound;
 
+use crate::command::two_phase::Part;
 use crate::command::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
 
 /// The keys that a call read and wrote, also where it stopped to await an
@@ -35,6 +36,31 @@ impl Touches {
         }
     }
 
+    /// Those of the `part` of a transaction that a call wrote.
+    #[must_use]
+    pub fn of_part(part: &Part) -> Self {
+        let transaction = part.transaction();
+        Self::of(transaction.reads().clone(), transaction.writes())
+    }
+
+    /// That those of `other` were touched too.
+    pub fn add(&mut self, other: &Self) {
+        let mut ranges = self.read.ranges().to_vec();
+        for range in other.read.ranges() {
+            if !ranges.contains(range) {
+                ranges.push(range.clone());
+            }
+        }
+        let keys = self.read.keys().union(other.read.keys());
+        self.read = ReadSet::new(keys.cloned().collect(), ranges);
+        self.written.extend(other.written.iter().cloned());
+    }
+
+    /// The keys that were written, or would be.
+    pub fn written(&self) -> impl Iterator<Item = &[u8]> {
+        self.written.iter().map(Vec::as_slice)
+    }
+
     fn reads(&self, key: &[u8]) -> bool {
         self.read.keys().contains(key) || self.read.ranges().iter().any(|read| read.contains(key))
     }
@@ -53,8 +79,8 @@ impl Touches {
     /// touched when it sent a request that cannot be taken back, had only read
     /// them: two such calls side by side both send theirs.
     pub fn unclaimed<'own>(&'own self, before: &'own Self) -> impl Iterator<Item = &'own [u8]> {
-        let written = self.written.iter().map(Vec::as_slice);
-        written.filter(|key| before.reads(key) && !before.written.contains(*key))
+        self.written()
+            .filter(|key| before.reads(key) && !before.written.contains(*key))
     }
 }
 

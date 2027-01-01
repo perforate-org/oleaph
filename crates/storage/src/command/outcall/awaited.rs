@@ -96,6 +96,14 @@ impl Wanted {
         requests.map(|(want, request)| (*want, want.name(self.draws), request))
     }
 
+    /// Whether none of them does more than read: those may be sent for
+    /// nothing.
+    #[must_use]
+    pub fn only_reads(&self) -> bool {
+        let mut requests = self.requests.iter();
+        requests.all(|(_, request)| request.method().only_reads())
+    }
+
     /// Appends `draws | at | burned u64 | count u32 | (nth u32 | request)*`.
     ///
     /// # Errors

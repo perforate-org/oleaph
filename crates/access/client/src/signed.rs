@@ -457,6 +457,7 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::Run(_)
         | Call::Rehearse(_)
         | Call::Share(_)
+        | Call::Hold(_)
         | Call::Await { .. }
         | Call::Scan { .. }
         | Call::Parcel { .. }

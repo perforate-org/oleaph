@@ -2,9 +2,12 @@
 //! Byzantine fault tolerant, against replicas that apply what they are sent.
 
 mod kept;
+mod paying;
 
+use std::collections::VecDeque;
 use std::mem;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use oleaph_consensus::{Replicated as _, Route};
@@ -18,6 +21,7 @@ use oleaph_storage::{
     Prepare, Primary, Quota, Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
+use tokio::time::Instant;
 
 use super::super::{Direct, outrun};
 use crate::across::Coordinator;
@@ -55,6 +59,10 @@ struct Pair {
     pauses: Mutex<usize>,
     /// What the client knows that nobody may ask the app.
     paused: Pauses,
+    /// Since when its clock runs, if it does.
+    began: Option<Instant>,
+    /// What the first shard answers to the next calls it is to run.
+    scripted: Mutex<VecDeque<Reply>>,
 }
 
 impl Pair {
@@ -98,6 +106,8 @@ impl Pair {
             ending: Mutex::new(None),
             pauses: Mutex::new(0),
             paused: Pauses::NONE,
+            began: None,
+            scripted: Mutex::default(),
         }
     }
 
@@ -209,14 +219,18 @@ impl Shards for Pair {
                 self.count_rehearsal();
                 asked.answer(replica, Deadline::from_millis(NOW)).await
             }
-            Call::Propose(command) => {
+            Call::Propose(Command::Call(_)) if !self.scripted.lock().is_empty() => {
+                self.scripted.lock().pop_front()?
+            }
+            Call::Propose(_) | Call::Hold(_) if call.proposes().is_some() => {
+                let command = call.proposes()?.clone();
                 self.sent.lock().push((shard, command.clone()));
                 let ran = matches!(command, Command::Ahead(_) | Command::Prepare(_));
                 let late = ran.then(|| self.late.lock().take()).flatten();
                 if let Some(late) = late {
                     assert_eq!(self.run_call(&late), Ok(replied(&self.told.lock())));
                 }
-                answer(replica, Call::Propose(command)).await
+                answer(replica, call).await
             }
             Call::Grounded(command, proofs) => {
                 if matches!(*command, Command::Ahead(_)) {
@@ -229,10 +243,14 @@ impl Shards for Pair {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::from_millis(NOW)
+        let ran = self.began.map_or(Duration::ZERO, |began| began.elapsed());
+        Deadline::from_millis(NOW).after(ran)
     }
 
-    async fn pause(&self, _length: std::time::Duration) {
+    async fn pause(&self, length: Duration) {
+        if self.began.is_some() {
+            tokio::time::sleep(length).await;
+        }
         let mut pauses = self.pauses.lock();
         *pauses = pauses.checked_add(1).unwrap();
         let now = |(nth, _): &mut (usize, Command)| *nth == *pauses;
