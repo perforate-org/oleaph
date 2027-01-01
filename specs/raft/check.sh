@@ -48,6 +48,7 @@ if runs mutants; then
     "a revival counts no grant|s/revives\(s, granted\.union\(forgot\), hurt\)/revives(s, forgot, hurt)/"
     "any append ends forgetting|s/val known = m\.incarnation == s\.incarnation/val known = true/"
     "an append up to the commit ends forgetting|s/val known = m\.incarnation == s\.incarnation/val known = m.commit <= last/"
+    "an append that stops short ends forgetting|s/ and m\.whole$//m"
     "a new incarnation keeps what the old told|s/if \(m\.incarnation > known\) \(if \(m\.empty\) 0 else m\.index\)\n      else if \(m\.empty\) s\.matched\.get\(m\.from\)\n      else if \(m\.incarnation == known\)/if (m.empty) s.matched.get(m.from)\n      else if (m.incarnation >= known)/"
     "an old incarnation tells|s/      else s\.matched\.get\(m\.from\)\n/      else max(s.matched.get(m.from), m.index)\n/"
     "tightens before it syncs|s/      s\.disk == s\.log,\n      replicas' = replicas\.set\(r, \{ \.\.\.s, loose: false \}\),/      replicas' = replicas.set(r, { ...s, loose: false }),/"
@@ -142,6 +143,7 @@ if runs mutants; then
     "an empty replica takes the incarnation named|s/    else if \(s\.recall == Empty or s\.recall == Founding\) named \+ 1\n//"
     "a wiped replica starts from its seed again|s/      not\(planted\.contains\(r\)\),\n//"
     "a late append cuts what is committed|s/      common\(s\.log, log\) >= s\.commit,\n//"
+    "an append leaves the log ending in an earlier term|s/      common\(s\.log, log\) == s\.log\.length\(\) or lastTerm\(log\) == m\.term,\n//"
     "a machine applied what did not commit|s/      n <= s\.commit,\n      behind implies/      n <= s.log.length(),\n      behind implies/"
     "a log goes on from before what the state holds|s/val behind = durable\(s\) < n/val behind = false/"
     "a crash forgets the vote|s/    log: s\.disk,\n    role: Follower,/    log: s.disk,\n    voted: Nobody,\n    role: Follower,/"
@@ -211,15 +213,15 @@ if runs simulate; then
   done
   simulations+=(
     "witness installedSnapshot n3long 0x97e9d81d31b9f"
-    "witness refilledADisk n3long 0x1c53e0ec95f4ba"
-    "witness committedInALaterTerm m4long 0xece402ba7fa67"
-    "witness heldLease n3long 0xe08cebcaecf30"
+    "witness refilledADisk n3long 0x153f70fb9a17e"
+    "witness committedInALaterTerm m4long 0x1f94fee0b28ba0"
+    "witness heldLease n3long 0x557833647778e"
     "witness committedSomething n3 0x987"
-    "witness changedVoters m4 0x13ec65c9dc0aa9"
-    "witness ledByHandover m4 0x43b5bb43d9c65"
-    "witness tookBackAVoter m4 0xd809b27ca2d8b"
-    "witness droppedAndCameBack left 0xcf7f480b85703"
-    "witness cameBackUntold left 0xd92ac8a0c83d5"
+    "witness changedVoters m4 0x13f739713ea456"
+    "witness ledByHandover m4 0x11bf59a8d8d26e"
+    "witness tookBackAVoter m4 0x139573f0065b41"
+    "witness droppedAndCameBack left 0x14d6da0758b30e"
+    "witness cameBackUntold left 0x9901cc9ff5f31"
   )
   kept=()
   for position in "${!simulations[@]}"; do

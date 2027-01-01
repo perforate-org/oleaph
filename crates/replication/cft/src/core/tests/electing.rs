@@ -93,17 +93,15 @@ fn refuse(core: &mut Core, from: u64) {
 }
 
 #[test]
-fn a_candidate_that_cannot_win_asks_again_soon() {
+fn a_candidate_that_those_who_answered_do_not_elect_asks_again_soon() {
     let mut waits = BTreeSet::new();
     for seed in 1..40 {
         let mut core = standing();
         core.waits = Waits::new(seed);
         let (now, patient) = (core.now, core.deadline);
-        refuse(&mut core, 2);
-        refuse(&mut core, 2);
-        refuse(&mut core, 3);
-        assert_eq!(core.deadline, patient, "n4 and n5 may still elect it");
         refuse(&mut core, 4);
+        assert_eq!(core.deadline, patient, "n2 and n3 would vote for it");
+        refuse(&mut core, 2);
         let wait = core.deadline.as_millis().saturating_sub(now.as_millis());
         assert!((HEARTBEAT..=HEARTBEAT * 2).contains(&wait), "{wait}");
         let _new = waits.insert(wait);
@@ -112,6 +110,38 @@ fn a_candidate_that_cannot_win_asks_again_soon() {
         waits.len() > 10,
         "two that split the votes seldom draw the same: {waits:?}"
     );
+}
+
+/// `from` votes for `core`.
+fn grant(core: &mut Core, from: u64) {
+    let _leads = core.handle(Event::Received {
+        from: node(from),
+        message: Message::Vote {
+            term: core.term(),
+            verdict: Verdict::Granted(Disk::Kept),
+            testimony: Vec::new(),
+            asked: Incarnation::new(0),
+        },
+    });
+}
+
+#[test]
+fn a_candidate_is_elected_by_one_that_answers_late() {
+    let mut core = standing();
+    refuse(&mut core, 2);
+    grant(&mut core, 3);
+    assert_eq!(core.standing(), Standing::Candidate, "no quorum yet");
+    grant(&mut core, 5);
+    assert_eq!(core.standing(), Standing::Leader);
+}
+
+#[test]
+fn a_candidate_waits_for_one_that_would_vote_for_it_while_that_may_elect_it() {
+    let mut core = standing();
+    let patient = core.deadline;
+    grant(&mut core, 4);
+    refuse(&mut core, 2);
+    assert_eq!(core.deadline, patient, "n3 may still elect it");
 }
 
 #[test]
