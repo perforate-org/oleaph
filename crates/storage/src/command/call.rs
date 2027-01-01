@@ -15,6 +15,7 @@
 //! [`Abort::Unscripted`]: crate::Abort::Unscripted
 //! [`Abort::Undeclared`]: crate::Abort::Undeclared
 
+use std::io;
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -25,7 +26,7 @@ use oleaph_data::Format;
 use oleaph_logs::{RequestId, Trigger};
 use oleaph_turns::{Sender, Whose};
 
-use super::body::{Access, Digest, Release};
+use super::body::{Access, Chance, Digest, Release};
 use super::install::{Config, DaemonName, Edition, Editions, Pauses, Shown};
 use super::outcall::cause::{Cause, Once};
 use super::outcall::daemon::DaemonCall;
@@ -1099,6 +1100,30 @@ impl Call {
         let mut out = Vec::new();
         self.encode(&mut out).ok()?;
         Some(out)
+    }
+
+    /// What it draws of where one that runs it alone answers it: a fresh chance,
+    /// if it may draw any.
+    ///
+    /// # Errors
+    ///
+    /// As [`Chance::fresh`].
+    pub fn fresh_chance(&self) -> io::Result<Chance> {
+        match self.language() {
+            Language::Wasm => Chance::fresh(),
+            Language::Lua => Ok(Chance::Call),
+        }
+    }
+
+    /// What it draws of where whoever asks what it comes to chose `chance`: of
+    /// that, if it only reads, which changes nothing and is answered to them
+    /// alone. Of one that writes, they would choose what it writes.
+    #[must_use]
+    pub const fn chance_of(&self, chosen: Chance) -> Chance {
+        match self.access() {
+            Access::Read => chosen,
+            Access::Write => Chance::Call,
+        }
     }
 
     /// What the call and the moment `now` that it runs at draw: whoever runs

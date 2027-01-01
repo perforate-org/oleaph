@@ -21,8 +21,8 @@ use oleaph_codec::Order;
 use oleaph_graph::{Answer, Change, Finding, GlobalVertexId, GraphRead, Place, Touched};
 
 use crate::across::Deadline;
+use crate::command::body::Chance;
 use crate::command::call::Call;
-use crate::command::kept::running::chance::Chance;
 use crate::command::kept::running::{Kept, Ran};
 use crate::command::script::graphing::{Graphing, Graphless};
 use crate::command::script::{Held, Holding};

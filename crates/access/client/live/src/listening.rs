@@ -134,7 +134,7 @@ impl<'ears, S: Shards> Listening<'ears, S> {
         call: oleaph_storage::Call,
         reads: Reads,
     ) -> Option<Reply> {
-        let chance = match Chance::fresh_for(&call) {
+        let chance = match call.fresh_chance() {
             Ok(chance) => chance,
             Err(error) => return Some(Reply::Failed(error.to_string())),
         };

@@ -85,10 +85,10 @@ impl Rehearse {
     }
 
     /// The same, drawing of `chance`, as far as whoever asks it may choose that
-    /// ([`Chance::chosen_for`]).
+    /// ([`chance_of`](oleaph_storage::Call::chance_of)).
     #[must_use]
     pub fn drawing_from(self, chance: Chance) -> Self {
-        let chance = chance.chosen_for(&self.call);
+        let chance = self.call.chance_of(chance);
         Self { chance, ..self }
     }
 

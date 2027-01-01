@@ -54,6 +54,7 @@ mod version;
 pub use across::{Deadline, Moments, Primary, Stamp, TxnId};
 pub use command::ahead::{Ahead, Claim, Nearby, Scouting, run_apart};
 pub use command::app::{AppName, BadAppName, is_label};
+pub use command::body::Chance;
 pub use command::body::{Access, Card, Digest, Kind, Need, Parameter, Release, Writing};
 pub use command::call::Caller;
 pub use command::call::{CONNECTION_ID, CONNECTION_MESSAGE, connection_of};
@@ -77,7 +78,6 @@ pub use command::kept::modules::{
     keep as keep_module,
 };
 pub use command::kept::rewriting::{Rewriting, Snag, Stopped};
-pub use command::kept::running::chance::Chance;
 pub use command::kept::running::keeping::{
     CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, KEPT_WHILE_READ, drawn_by,
 };

@@ -39,9 +39,9 @@ use oleaph_graph::{
 use oleaph_logs::Entry;
 
 use crate::across::{Deadline, Primary, TxnId};
+use crate::command::body::Chance;
 use crate::command::body::Release;
 use crate::command::call::Call;
-use crate::command::kept::running::chance::Chance;
 use crate::command::kept::running::leaving::Leaving;
 use crate::command::kept::running::{Kept, Ran};
 use crate::command::script::Holding;
@@ -324,10 +324,10 @@ impl Claim {
     }
 
     /// The same, of a call that drew of `chance`, as far as its coordinator
-    /// may choose that ([`Chance::chosen_for`]).
+    /// may choose that ([`Call::chance_of`]).
     #[must_use]
     pub fn drawing_from(self, chance: Chance) -> Self {
-        let chance = chance.chosen_for(&self.call);
+        let chance = self.call.chance_of(chance);
         Self { chance, ..self }
     }
 

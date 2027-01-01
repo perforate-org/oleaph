@@ -184,7 +184,7 @@ impl Query {
     }
 
     /// The same, whose random values are made of `chance`, which whoever asks
-    /// it may choose ([`Chance::chosen_for`]), and which is the same for every
+    /// it may choose, as it only reads, and which is the same for every
     /// member.
     #[must_use]
     pub fn drawing_from(self, chance: Chance) -> Self {

@@ -265,7 +265,7 @@ fn awaiting(call: &oleaph_storage::Call, touched: &[Touched]) -> Option<ShardId>
 
 /// What `call` draws random values of where whoever asks it chooses that.
 pub(crate) fn chance_for(call: &oleaph_storage::Call) -> Result<Chance, Error> {
-    Chance::fresh_for(call)
+    call.fresh_chance()
         .map_err(|error| Error::Failed(format!("the system has no random bytes: {error}")))
 }
 

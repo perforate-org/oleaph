@@ -24,9 +24,9 @@ use std::num::NonZeroUsize;
 use std::ops::Bound;
 
 use crate::across::Deadline;
+use crate::command::body::Chance;
 use crate::command::install::Writers;
 use crate::command::kept::Procedures;
-use crate::command::kept::running::chance::Chance;
 use crate::command::kept::usage::charge::OBJECTS;
 use crate::command::script::{Op, Script, Watch};
 use crate::command::txn::{KeyRange, KvOp, ReadSet, WriteBatch};

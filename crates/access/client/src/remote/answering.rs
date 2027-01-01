@@ -288,7 +288,7 @@ async fn called(replica: &impl Replicated, beside: Beside, call: oleaph_storage:
         return propose(replica, Command::Call(call)).await;
     }
     // It answers alone, so what the call draws is to be nobody's to know.
-    let chance = match Chance::fresh_for(&call) {
+    let chance = match call.fresh_chance() {
         Ok(chance) => chance,
         Err(error) => return failed(oleaph_consensus::Error::Failed(Box::new(error))),
     };

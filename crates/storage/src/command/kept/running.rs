@@ -32,13 +32,12 @@ use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{Spans, Window};
 
-pub(crate) mod chance;
 pub(crate) mod keeping;
 pub(crate) mod leaving;
 pub(crate) mod log;
 
-use self::chance::Chance;
 use self::log::{Logged, Logging};
+use crate::command::body::Chance;
 
 /// The body of a script or component a call runs, with its digest, and
 /// what it may use as it runs.
