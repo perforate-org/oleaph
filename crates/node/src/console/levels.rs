@@ -4,7 +4,7 @@
 
 use oleaph_consensus::Replicated as _;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use oleaph_levels::Step;
 use oleaph_meta::{Heading, Known, Lacking, Meta, Pace, Ready, Registry, Reported};
@@ -135,7 +135,7 @@ fn shown(
         .filter_map(|(node, fare)| Some((*node, fare.as_ref()?)));
     let quorums = Quorums::of(told);
     let next = match ready {
-        Ok(ready) => goes(ready, SystemTime::now()),
+        Ok(ready) => goes(last, ready.rest(SystemTime::now())),
         Err(lacking) => lacks(last, &lacking),
     };
     let mut lines = vec![headed(last), next];
@@ -194,10 +194,11 @@ fn headed(heading: Heading) -> String {
     format!("{}{held}", heading.course())
 }
 
-/// What a cluster that is `ready` for the next level waits for at `now`.
-fn goes(ready: Ready, now: SystemTime) -> String {
-    let next = ready.raised().course().level();
-    match ready.rest(now) {
+/// What comes after `last` where every node knows it: the cluster goes there by
+/// itself after `rest`, if it does.
+fn goes(last: Heading, rest: Option<Duration>) -> String {
+    let next = last.course().level().next();
+    match rest {
         None => format!("every node knows {next}: `level raise` tries it"),
         Some(rest) if rest.is_zero() => format!("{next} is next, in a moment"),
         Some(rest) => format!(
@@ -275,6 +276,18 @@ mod tests {
         assert!(said(Lacking::Settling).starts_with("`level settle` keeps"));
         assert!(said(Lacking::Shards([ShardId::new(4)].into())).ends_with("change: s4"));
         assert_eq!(said(Lacking::Course), NO_COURSE);
+    }
+
+    #[test]
+    fn a_cluster_says_when_it_goes_on() {
+        let said = |rest| goes(settled(), rest);
+        assert_eq!(
+            said(None),
+            "every node knows level 2: `level raise` tries it"
+        );
+        assert_eq!(said(Some(Duration::ZERO)), "level 2 is next, in a moment");
+        let waits = said(Some(Duration::from_mins(3)));
+        assert!(waits.starts_with("level 2 is next, in 3 min: "), "{waits}");
     }
 
     #[test]

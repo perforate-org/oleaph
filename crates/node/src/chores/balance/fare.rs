@@ -580,7 +580,7 @@ mod tests {
     use oleaph_consensus::{NodeId, Role};
     use oleaph_shard::ShardId;
 
-    use super::{Fare, Led, Room, SCARCE, free, lacks, serves, size_of_disk};
+    use super::{Fare, Kept, Led, Room, SCARCE, free, lacks, serves, size_of_disk};
 
     #[test]
     fn a_unix_tells_how_large_the_disk_of_a_directory_is() {
@@ -658,5 +658,77 @@ mod tests {
         };
         assert_eq!(fare.led().collect::<Vec<_>>(), [led]);
         assert_eq!(Fare::told(b"{}"), None);
+    }
+    #[test]
+    fn a_node_tells_who_keeps_its_shards_going_and_which_its_disk_holds_from_before() {
+        let shard = |id: u64, replica: serde_json::Value| {
+            let seat = |(id, votes, behind): (u64, &str, Option<u64>)| {
+                serde_json::json!({
+                    "id": id.to_string(), "addr": "a", "votes": votes, "behind": behind,
+                })
+            };
+            let seats = [
+                (1, "voter", Some(0)),
+                (2, "voter", Some(1_000)),
+                (3, "voter", Some(1_001)),
+                (4, "voter", None),
+                (5, "learner", Some(0)),
+            ];
+            serde_json::json!({
+                "id": id.to_string(),
+                "space": "0",
+                "members": seats.map(seat),
+                "replica": replica,
+            })
+        };
+        let cft = |role: &str, turn: Option<u64>| {
+            serde_json::json!({
+                "assurance": "cft", "role": role, "term": 6, "turn": turn,
+                "load": {"reads": 0, "writes": 0, "bytes": 0},
+            })
+        };
+        let bft = |standing: &str| {
+            serde_json::json!({
+                "assurance": "bft", "epoch": 8, "height": 9, "standing": standing,
+                "tolerates": 1,
+            })
+        };
+        let told = serde_json::json!({
+            "version": "1",
+            "started": 0,
+            "reserve": 10,
+            "shards": [
+                shard(1, cft("leader", Some(1))),
+                shard(2, cft("follower", Some(2))),
+                shard(3, cft("leader", None)),
+                shard(4, cft("leader", Some(3))),
+                shard(5, bft("abreast")),
+                shard(6, bft("behind")),
+            ],
+        });
+        let fare = Fare::told(told.to_string().as_bytes()).unwrap();
+        assert_eq!(fare.before(2), [1, 3].map(ShardId::new).into());
+
+        let nodes = |ids: &[u64]| ids.iter().copied().map(NodeId::new).collect();
+        let kept = |shard, round, abreast: &[u64]| Kept {
+            shard: ShardId::new(shard),
+            round,
+            voters: nodes(&[1, 2, 3, 4]),
+            needs: 3,
+            abreast: nodes(abreast),
+        };
+        let all: Vec<_> = fare.kept(NodeId::new(2)).collect();
+        let led: &[u64] = &[1, 2];
+        assert_eq!(
+            all,
+            [
+                kept(1, 6, led),
+                kept(2, 6, &[]),
+                kept(3, 6, led),
+                kept(4, 6, led),
+                kept(5, 8, &[2]),
+                kept(6, 8, &[]),
+            ]
+        );
     }
 }

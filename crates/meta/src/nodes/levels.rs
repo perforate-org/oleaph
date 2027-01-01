@@ -38,7 +38,7 @@ const KNOWN_END: &[u8] = b"release0";
 
 /// How long the meta shard waits to raise the level from when the last node told
 /// that it knows the next one.
-pub const PATIENCE: Duration = Duration::from_secs(24 * 60 * 60);
+pub const PATIENCE: Duration = Duration::from_hours(24);
 
 const BY_ITSELF: u8 = 1;
 const HELD: u8 = 2;
@@ -168,12 +168,6 @@ impl Known {
             newest: release.newest(),
             since: Deadline::of(since),
         }
-    }
-
-    /// The node.
-    #[must_use]
-    pub const fn node(&self) -> NodeId {
-        self.node
     }
 
     /// Its release.

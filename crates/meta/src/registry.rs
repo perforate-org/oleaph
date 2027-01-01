@@ -1538,19 +1538,22 @@ mod tests {
     #[test]
     fn a_registry_restored_goes_on_from_the_latest_course_of_its_shards() {
         let first = Course::first(Release::OURS);
-        let raised = first.then(Step::Raise).unwrap();
+        let raised = Heading::new(first).then(Step::Raise).unwrap();
+        let held = raised.then(Step::Lower).unwrap();
         let mut state = KvState::default();
-        record(&mut state, 1, COURSE.to_vec(), Heading::new(first).record());
+        record(&mut state, 1, COURSE.to_vec(), held.record());
         let registry = Registry::read(&state).unwrap();
         let heading = |course| {
             let planted = [placed(&Shard::first()).on(course)];
             let batch = registry.reconcile(&planted, &BTreeMap::new()).unwrap();
             let mut state = state.clone();
             let _applied = state.apply(Version::new(2), Command::Kv(batch));
-            Registry::read(&state).unwrap().heading().unwrap().course()
+            Registry::read(&state).unwrap().heading().unwrap()
         };
-        assert_eq!(heading(raised), raised);
-        assert_eq!(heading(first), first);
+        let later = held.course().then(Step::Raise).unwrap();
+        assert_eq!(heading(later), Heading::new(later));
+        assert_eq!(heading(held.course()), held, "nor does it go on by itself");
+        assert_eq!(heading(raised.course()), held);
     }
 
     #[test]

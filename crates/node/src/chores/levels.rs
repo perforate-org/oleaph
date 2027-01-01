@@ -64,9 +64,11 @@ async fn take(replica: &Replica, course: Course) {
         // One that did not is asked again on the next round.
         drop(replica.take_course(course).await);
     }
-    let turn = replica.course().turn();
-    let is_behind = |footing: oleaph_raft::Footing| footing.course().turn() < turn;
-    if replica.footing().is_some_and(is_behind) {
+    let on = replica.course();
+    if replica
+        .footing()
+        .is_some_and(|footing| footing.course() != on)
+    {
         replica.compact();
     }
 }
@@ -157,6 +159,7 @@ mod tests {
         let heading = recorded().heading();
         assert_eq!(heading, Some(Heading::new(first)), "the one it is on");
         assert_eq!(course(&recorded(), &meta), first);
+        assert_eq!(members(&meta), BTreeSet::from([meta.id()]));
 
         let now = SystemTime::UNIX_EPOCH;
         let after = |rest| decided(&recorded(), &meta, now.checked_add(rest).unwrap());
@@ -173,5 +176,9 @@ mod tests {
 
         brought(&store, &ask, raised).await;
         brought(&store, &ask, raised.then(Step::Lower).unwrap()).await;
+
+        let applied = data.status().applied();
+        follow(&store, &ask).await.unwrap();
+        assert_eq!(data.status().applied(), applied, "it is asked once");
     }
 }

@@ -10,7 +10,9 @@ use oleaph_storage::{
     Version, WriteBatch,
 };
 
-use super::{Keys, Replica, SHARD, ShardMachine, meet, order, send, split};
+use super::{
+    Course, Keys, Order, Release, Replica, SHARD, ShardMachine, Step, meet, order, send, split,
+};
 
 const VGP: Vgp = Vgp::new(3);
 
@@ -93,11 +95,18 @@ fn orders(commands: Vec<Command>) -> Vec<Vec<u8>> {
     commands.into_iter().map(order).collect()
 }
 
-/// The footprint of a replica that applied `commands` alone.
-fn alone(commands: Vec<Command>) -> Footprint {
+/// The footprint of a replica that applied `orders` alone.
+fn alone(orders: &[Vec<u8>]) -> Footprint {
     let replica = Replica::new(Keys::InMemory);
-    let of = footprints(&mut replica.open(), &orders(commands));
-    *of.last().unwrap()
+    *footprints(&mut replica.open(), orders).last().unwrap()
+}
+
+/// A shard goes on at the level it was on after `times` tries of the next one.
+fn went_back(times: usize) -> Vec<u8> {
+    let steps = [Step::Raise, Step::Lower].into_iter().cycle();
+    let mut steps = steps.take(2 * times);
+    let course = steps.try_fold(Course::first(Release::OURS), Course::then);
+    Order::Course(course.unwrap()).encode().unwrap()
 }
 
 #[test]
@@ -180,8 +189,10 @@ fn whatever_an_entry_did_otherwise_shows() {
         across()[..1].to_vec(),
         across().to_vec(),
     ];
+    let mut ways: Vec<_> = ways.map(orders).into();
+    ways.extend([1, 2].map(|times| vec![went_back(times)]));
     let count = ways.len();
-    let mut told: Vec<_> = ways.map(|way| alone(way).get()).into();
+    let mut told: Vec<_> = ways.iter().map(|way| alone(way).get()).collect();
     told.sort_unstable();
     told.dedup();
     assert_eq!(told.len(), count);

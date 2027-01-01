@@ -257,6 +257,9 @@ mod tests {
         assert_eq!(first.taking(second), second, "one it did not hear of");
         assert_eq!(first.taking(third), first);
         assert_eq!(second.taking(third), third);
+        let raised = first.then(Step::Raise).unwrap();
+        let [back, kept] = [Step::Lower, Step::Settle].map(|step| raised.then(step).unwrap());
+        assert_eq!(back.taking(kept), back, "of one turn, the one it is on");
     }
 
     #[test]
