@@ -144,6 +144,10 @@ li {
   align-items: center;
 }
 
+header {
+  flex-wrap: wrap;
+}
+
 li > div,
 header > span:first-child {
   min-width: 0;
