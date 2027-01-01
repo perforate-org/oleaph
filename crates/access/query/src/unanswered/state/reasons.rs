@@ -2,6 +2,7 @@
 
 use super::State;
 use crate::{Bounding, Broken, Error as Uncataloged, Fault, Unanswered, Ungranted};
+use leaph_gql::value::vector::VectorError;
 use leaph_gql_eval::aggregate::AggregateError;
 use leaph_gql_eval::postgres::NotSearched;
 use leaph_gql_eval::scalar::ExprEvaluationError;
@@ -41,6 +42,7 @@ impl From<&Unanswered> for State {
             Unanswered::Taken(_) => Self::Unique,
             Unanswered::Undone => Self::Failed,
             Unanswered::Unheard => Self::Unknown,
+            Unanswered::Stopped => Self::Canceled,
             _ => Self::Internal,
         }
     }
@@ -80,9 +82,11 @@ impl From<&Unfit> for State {
             Unfit::Refused(Refused::Unbound(_)) => Self::UndefinedColumn,
             Unfit::Refused(Refused::Given(_)) => Self::Generated,
             Unfit::Refused(Refused::NoSequence(_)) => Self::UndefinedTable,
-            Unfit::Refused(Refused::Untimed(Untimed::Unknown(_)) | Refused::Unsearchable(_)) => {
-                Self::NoSetting
-            }
+            Unfit::Refused(
+                Refused::Untimed(Untimed::Unknown(_))
+                | Refused::Unsearchable(_)
+                | Refused::Wordless(_),
+            ) => Self::NoSetting,
             Unfit::Refused(Refused::Untimed(Untimed::Fixed(_)) | Refused::Kept(_)) => {
                 Self::WrongObject
             }
@@ -265,7 +269,11 @@ impl From<&Fault> for State {
             Fault::Spent(_) => Self::Spent,
             Fault::Negative(Bounding::Limit) => Self::Limit,
             Fault::Negative(Bounding::Offset) => Self::Offset,
-            Fault::NotACount | Fault::Untellable(_) => Self::BadSetting,
+            Fault::NotACount
+            | Fault::Weightless
+            | Fault::Costless
+            | Fault::Shareless
+            | Fault::Untellable(_) => Self::BadSetting,
             Fault::HasEdges | Fault::NoEnd | Fault::NoRow => Self::ForeignKey,
             Fault::Crowded => Self::OutOfMemory,
             Fault::Taken(_) => Self::Unique,
@@ -346,6 +354,7 @@ impl From<&ExprEvaluationError> for State {
             ExprEvaluationError::OutsideDomain => Self::Check,
             ExprEvaluationError::NullInDomain => Self::NullValue,
             ExprEvaluationError::Search(why) => Self::from(*why),
+            ExprEvaluationError::Vector(why) => Self::from(*why),
             ExprEvaluationError::Misspelt(why) => match why.how() {
                 Misreading::Malformed => Self::Unreadable,
                 Misreading::MalformedTime => Self::UnreadableTime,
@@ -423,6 +432,23 @@ impl From<NotSearched> for State {
     }
 }
 
+impl From<VectorError> for State {
+    fn from(why: VectorError) -> Self {
+        match why {
+            VectorError::Malformed => Self::Unreadable,
+            VectorError::TooLong => Self::TooLarge,
+            VectorError::TooGreat => Self::OutOfRange,
+            VectorError::Null => Self::NoValue,
+            VectorError::Empty
+            | VectorError::NotANumber
+            | VectorError::Infinite
+            | VectorError::Unequal(..)
+            | VectorError::Unexpected { .. }
+            | _ => Self::Unusable,
+        }
+    }
+}
+
 impl From<NotStored> for State {
     fn from(why: NotStored) -> Self {
         match why {
@@ -430,6 +456,7 @@ impl From<NotStored> for State {
             NotStored::OutOfRange => Self::OutOfRange,
             NotStored::TooLong => Self::TooLong,
             NotStored::Mistyped => Self::Mistyped,
+            NotStored::Vector(why) => Self::from(why),
         }
     }
 }
@@ -441,6 +468,7 @@ mod tests {
     use leaph_gql::Value;
     use leaph_gql::ast::{BinaryOp, Keyword, ValueType};
     use leaph_gql::spelling::Kind;
+    use leaph_gql::value::vector::VectorError;
     use leaph_gql_eval::aggregate::AggregateError;
     use leaph_gql_eval::cast::eval_cast_expr;
     use leaph_gql_eval::postgres::NotSearched;
@@ -483,6 +511,7 @@ mod tests {
             (Unanswered::Broken(Broken::TooMany), State::TooLarge),
             (Unanswered::Undone, State::Failed),
             (Unanswered::Unheard, State::Unknown),
+            (Unanswered::Stopped, State::Canceled),
         ]);
         all([
             (Failure::Contended, State::Contended),
@@ -503,6 +532,11 @@ mod tests {
             (Wrong::Search(NotSearched::TooLong), State::TooLarge),
             (Wrong::Search(NotSearched::Word), State::NoValue),
             (Wrong::Search(NotSearched::Letter), State::BadSetting),
+            (Wrong::Vector(VectorError::Malformed), State::Unreadable),
+            (Wrong::Vector(VectorError::TooLong), State::TooLarge),
+            (Wrong::Vector(VectorError::TooGreat), State::OutOfRange),
+            (Wrong::Vector(VectorError::Null), State::NoValue),
+            (Wrong::Vector(VectorError::Unequal(1, 2)), State::Unusable),
         ] {
             assert_eq!(State::from(&why), state, "{why:?}");
         }
@@ -735,6 +769,7 @@ mod tests {
             (Refused::Unbound(some()).into(), State::UndefinedColumn),
             (Refused::Given(some()).into(), State::Generated),
             (Refused::Unsearchable(some()).into(), State::NoSetting),
+            (Refused::Wordless(some()).into(), State::NoSetting),
             (Refused::Unsupported(some()).into(), State::Unsupported),
             (Refused::Unlearned(Vec::new()).into(), State::Unsupported),
             (Unfit::Indexing(Vec::new()), State::Within),
@@ -943,6 +978,9 @@ mod tests {
             (Fault::Window(WindowError::Shift), State::Mistyped),
             (Fault::Window(WindowError::TooMany), State::TooLarge),
             (Fault::NotACount, State::BadSetting),
+            (Fault::Weightless, State::BadSetting),
+            (Fault::Costless, State::BadSetting),
+            (Fault::Shareless, State::BadSetting),
             (Fault::Negative(Bounding::Limit), State::Limit),
             (Fault::Negative(Bounding::Offset), State::Offset),
             (Fault::Untellable(Untellable::Channel), State::BadSetting),

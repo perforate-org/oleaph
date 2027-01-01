@@ -113,20 +113,27 @@ impl Origin<'_> {
 
     /// The row that `asked` read to tell of `edge` from `near`.
     fn asks(&self, asked: &[Asked], edge: Edge, near: GlobalVertexId) -> Row {
-        let mut row = self.read.clone().unwrap_or_default();
-        for one in asked {
-            let ends = [
-                (one.near, near),
-                (one.far, Walk::at(near).along(edge).end()),
-            ]
-            .into_iter();
-            for (slot, vertex) in ends.filter_map(|(slot, vertex)| Some((slot?, vertex))) {
+        let row = self.read.clone().unwrap_or_default();
+        asking(asked, row, edge, [near, Walk::at(near).along(edge).end()])
+    }
+}
+
+/// `row` with what `asked` reads of `edge`, which leads from the first of `ends` to the second.
+pub(super) fn asking(
+    asked: &[Asked],
+    mut row: Row,
+    edge: Edge,
+    [near, far]: [GlobalVertexId; 2],
+) -> Row {
+    for one in asked {
+        for (slot, vertex) in [(one.near, near), (one.far, far)] {
+            if let Some(slot) = slot {
                 row.put(slot, Element::Node(vertex));
             }
-            row.put(one.edge, Element::Edge(edge));
         }
-        row
+        row.put(one.edge, Element::Edge(edge));
     }
+    row
 }
 
 /// What was found so far of the walks that a hop takes.

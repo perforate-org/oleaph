@@ -25,16 +25,14 @@ func (r Records) walk(start, end uint32) *Walk {
 	return w
 }
 
-// Place is the page of the next record and its place in the body there, if there is one.
-func (w *Walk) Place() (page uint32, at int, ok bool) {
+// HeadAt has s say that its first record is the next one, and returns its page: not ok if there is none.
+func (w *Walk) HeadAt(s *State) (page uint32, ok bool) {
 	if w.page == nil {
-		return 0, 0, false
+		return 0, false
 	}
-	return w.after - 1, w.at - head, true
+	s.Head, s.at, s.times = w.number, w.at-head, w.page.times
+	return w.after - 1, true
 }
-
-// Number is the next record's.
-func (w *Walk) Number() int { return w.number }
 
 func (w *Walk) skipTo(number int) *Walk {
 	for w.page != nil && w.number < number {
@@ -47,30 +45,40 @@ func (w *Walk) skipTo(number int) *Walk {
 	return w
 }
 
-// Step is the next record, with its number and when it came, if its number is before end.
-func (w *Walk) Step(end int) (held []byte, number int, came uint64, ok bool) {
+// Record is one as it is read.
+type Record struct {
+	Number int
+	// Came is when it came.
+	Came uint64
+	// Format is the one that its bytes are in.
+	Format uint32
+	Bytes  []byte
+	// lies is how many of them lie in each page.
+	lies []int
+}
+
+// Step is the next record, if its number is before end.
+func (w *Walk) Step(end int) (r Record, ok bool) {
 	if w.page == nil || w.number >= end {
-		return nil, 0, 0, false
+		return r, false
 	}
 	length := w.begun()
-	number, came = w.number, w.before
+	r = Record{Number: w.number, Came: w.before, Format: w.page.format}
 	w.number++
-	held = make([]byte, 0, length)
-	if part := w.page.bytes[w.at:w.page.end]; len(part) >= length {
-		held = append(held, part[:length]...)
-		w.at += length
-	} else {
-		held = append(held, part...)
-		for len(held) < length {
-			w.turn()
-			if w.page == nil {
-				host.Refuse("a record ends too soon")
-			}
-			held = append(held, w.page.bytes[head:min(head+length-len(held), w.page.begins)]...)
+	part := w.page.bytes[w.at:min(w.at+length, len(w.page.bytes))]
+	w.at += len(part)
+	r.lies = []int{len(part)}
+	r.Bytes = append(make([]byte, 0, min(length, longest)), part...)
+	for len(r.Bytes) < length {
+		if w.turn(); w.page == nil {
+			host.Refuse("a record ends too soon")
 		}
+		part := w.page.bytes[head:min(head+length-len(r.Bytes), w.page.begins)]
+		r.lies = append(r.lies, len(part))
+		r.Bytes = append(r.Bytes, part...)
 	}
 	w.settle()
-	return held, number, came, true
+	return r, true
 }
 
 // begun reads what the next record begins with, and goes on to its bytes: how many it has.
@@ -81,7 +89,7 @@ func (w *Walk) begun() int {
 }
 
 func (w *Walk) varint() uint64 {
-	n, read := binary.Uvarint(w.page.bytes[w.at:w.page.end])
+	n, read := binary.Uvarint(w.page.bytes[w.at:])
 	if read <= 0 {
 		host.Refuse("a page of records is malformed")
 	}

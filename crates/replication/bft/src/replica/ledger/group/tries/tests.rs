@@ -6,7 +6,7 @@ use oleaph_shard::Applied;
 use oleaph_storage::{Call, Command, Interpreted, Outcome, WriteBatch};
 use proptest::prelude::*;
 
-use super::{FEW, Hurry, Tries, turns};
+use super::{FEW, Hurry, turns};
 use crate::fixture::{tick, vouchers};
 use crate::order::Docket;
 use crate::replica::Ledger;
@@ -44,7 +44,7 @@ fn tried(ledger: &Ledger, commands: Vec<Command>) -> usize {
         .map(|order| Docket::new(order.to_vec()))
         .collect();
     let dockets: Vec<&Docket> = dockets.iter().collect();
-    let tries = ledger.try_calls((Time::new(1), &dockets), (&Tries::default(), Hurry::Now));
+    let tries = ledger.try_calls((Time::new(1), &dockets));
     tries.tried.len()
 }
 

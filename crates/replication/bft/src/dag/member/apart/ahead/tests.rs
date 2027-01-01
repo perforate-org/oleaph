@@ -252,9 +252,11 @@ fn a_height_runs_beside_the_calls_of_the_next() {
     ahead.expect(Height::new(2), [adding(2, "one"), adding(3, "two")]);
     ahead.await_claim().unwrap().run(&holding);
     assert!(all("one"));
-    // On one core there is no thread to run them in.
-    let beside = oleaph_hands::most().get() > 2;
-    assert_eq!(all("two"), beside);
+    // Nothing waits for those but their own height. On one core there is no
+    // thread to run them in.
+    while oleaph_hands::most().get() > 2 && !all("two") {
+        thread::yield_now();
+    }
     ahead.run_all(&holding);
     assert_eq!(ahead.ran(), [2, 3]);
     assert!(all("two"), "none ran again in its turn");

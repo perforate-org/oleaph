@@ -19,7 +19,7 @@ below are covered so far.
 | Promise | Backed by |
 | --- | --- |
 | Everything a call writes applies together, or not at all when it fails. | Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs) |
-| all lay it out in the same bytes | Test: [`TestRecordsLieAsInEveryLanguage`](../crates/procedures/go/kept_test.go); Test: [`TestTakesLieAsInEveryLanguage`](../crates/procedures/go/kept_test.go); Test: [`TestAScopeLiesAsInEveryLanguage`](../crates/procedures/go/scope_test.go); Test: [`TestMapsAreLaidOutAsInEveryLanguage`](../crates/procedures/go/scope_test.go); Test: [`takes_lie_as_the_js_sdk_lays_them_out`](../crates/procedures/guest/src/kept/limit/tests.rs); Test: [`a_scope_lies_as_the_js_sdk_lays_it_out`](../crates/procedures/guest/src/kept/scope/tests.rs); Test: [`a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out`](../crates/procedures/wasm/src/tests.rs) |
+| all lay it out in the same bytes | Test: [`TestTakesLieAsInEveryLanguage`](../crates/procedures/go/kept_test.go); Test: [`TestRecordsLieAsInEveryLanguage`](../crates/procedures/go/oleaphtest/records_test.go); Test: [`TestAScopeLiesAsInEveryLanguage`](../crates/procedures/go/scope_test.go); Test: [`TestMapsAreLaidOutAsInEveryLanguage`](../crates/procedures/go/scope_test.go); Test: [`takes_lie_as_the_js_sdk_lays_them_out`](../crates/procedures/guest/src/kept/limit/tests.rs); Test: [`a_scope_lies_as_the_js_sdk_lays_it_out`](../crates/procedures/guest/src/kept/scope/tests.rs); Test: [`a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out`](../crates/procedures/wasm/src/tests.rs) |
 | A map is sorted by its keys, so it also gives its two ends and clears a part of itself | Test: [`a_map_does_what_a_sorted_map_does`](../crates/procedures/guest/src/testing/tests.rs); Test: [`a_map_gives_its_ends_and_removes_a_range`](../crates/procedures/wasm/src/tests.rs); Test: [`a_map_gives_its_ends_and_deletes_a_range`](../crates/procedures/wasm/tests/js.rs) |
 | `getMany` and `putMany` do in one step what `get` and `put` would do once for each entry. | Test: [`many_entries_are_put_and_got_at_once`](../crates/procedures/wasm/tests/js.rs) |
 | For a thousand entries they take about half the time | **Nothing yet.** It was measured by hand, and no benchmark that runs again does. |
@@ -35,6 +35,8 @@ below are covered so far.
 | A read or a write past the end fails | Test: [`nothing_is_read_or_written_out_of_bounds`](../crates/procedures/guest/src/kept/volume/tests.rs) |
 | A page of zeros takes no space. | Test: [`a_page_keeps_no_zeros_it_ends_in`](../crates/procedures/guest/src/kept/volume/tests.rs) |
 | Two types never share a key, whatever they are called. | Test: [`nothing_shares_a_key_with_another`](../crates/procedures/guest/src/kept/scope/tests.rs) |
+| One migration changes the data of every room, and of every plot. | Test: [`each_part_of_a_structure_is_written_again_as_its_versions_say`](../crates/procedures/guest/src/kept/data/structure/tests.rs) |
+| An app that uses the new type and does not say `upgrade` is refused | Test: [`a_structure_that_is_not_brought_to_its_version_is_refused`](../crates/procedures/guest/src/kept/data/structure/tests.rs) |
 | it is never older than what the function would return now | Model: [`exact`](../specs/results/across.qnt); Model: [`exact`](../specs/results/results.qnt); Test: [`a_result_is_never_older_than_the_last_write_nor_torn`](../crates/access/client/live/src/tests/told/worked.rs); Test: [`what_an_app_keeps_goes_with_the_write_that_changes_it`](../crates/node/tests/console/apps/cached.rs) |
 | it fails if it asks for the time, for who called or for something random. | Test: [`what_is_of_the_call_alone_is_no_result`](../crates/procedures/wasm/src/tests/results.rs) |
 | Its clock stands still until the test moves it | Test: [`values_live_until_their_time_is_over`](../crates/procedures/guest/src/testing/tests.rs) |
@@ -63,6 +65,8 @@ below are covered so far.
 | installing it is refused at first, with a reason that names the format the data would leave. | Test: [`a_version_without_a_way_back_writes_its_format_at_once`](../crates/meta/src/apps/data/tests.rs) |
 | Install a version that handles the value, and it goes on. | Test: [`a_value_that_the_app_cannot_read_stops_it_until_another_version_runs`](../crates/storage/src/command/kept/running/tests/rewriting.rs) |
 | A version that cannot read all the data is refused | Test: [`a_version_that_lacks_a_format_kept_here_is_not_taken`](../crates/storage/src/command/kept/running/tests/rewriting.rs) |
+| A record of a journal or a queue keeps its number. | Test: [`records_stay_what_they_are_as_their_format_changes`](../crates/procedures/guest/src/kept/records/tests.rs) |
+| The volume is to end within its first 16 MiB. | Test: [`a_volume_that_is_too_large_is_left_as_it_is`](../crates/procedures/guest/src/kept/volume/tests.rs); Test: [`a_volume_of_16_mib_is_written_again_by_one_call`](../crates/procedures/wasm/src/tests/rewriting.rs) |
 | only then does the app change. Files that are there already are not sent again. | Test: [`files_go_first_and_then_the_app`](../crates/procedures/deploy/src/tests.rs) |
 | next to a script or a style that replaces one of the last four versions, what changed since that one | Test: [`the_next_version_is_told_by_what_changed`](../crates/procedures/deploy/src/tests.rs) |
 | The files of a version stay while the space keeps it, and for a day more. Then the next deploy removes them. | Test: [`the_files_of_a_version_stay_while_it_is_kept_and_a_day_more`](../crates/procedures/deploy/src/tests.rs) |
@@ -376,6 +380,9 @@ below are covered so far.
 | the leader's log holds it | Model: [`earlyApplies`](../specs/early/early.qnt); Model: [`readsSeeEarly`](../specs/early/early.qnt); Test: [`a_client_answered_early_sees_what_it_wrote`](../crates/checks/sim/tests/sim/isolation/early.rs) |
 | as safe as `sync` | Proof: [`fast_never_lost`](../lean/Raft/Theorems.lean); Model: [`doneStays`](../specs/curp/curp.qnt); Model: [`doneStays`](../specs/curp/replicas.qnt); Test: [`a_write_on_the_fast_path_that_was_done_stays`](../crates/checks/sim/tests/sim/answering/fast.rs) |
 | a write that only sets or removes keys, which no other touched for a while, takes one round trip | Test: [`a_write_on_the_fast_path_takes_one_round_trip`](../crates/checks/sim/tests/sim/answering/fast.rs) |
+| a power loss never leaves it applied in only some of them | Model: [`alike`](../specs/collect/collect.qnt); Test: [`a_power_loss_of_every_node_leaves_no_transfer_across_shards_by_half`](../crates/checks/sim/tests/sim/transactions.rs) |
+| a power loss never leaves a message that ran though nobody sent it | Model: [`noneMadeUp`](../specs/messages/messages.qnt); Test: [`a_power_loss_of_every_node_leaves_no_message_heard_but_not_taken`](../crates/checks/sim/tests/sim/direct.rs) |
+| an answer to one that did not run | Model: [`toldTruly`](../specs/messages/messages.qnt) |
 | One transaction may span spaces of the same kind freely. | Test: [`spaces_alike_mix_freely`](../crates/access/client/src/across/tests.rs); Test: [`a_transaction_spans_spaces_alike_in_assurance`](../crates/checks/sim/tests/sim/layout/spaces.rs) |
 | To span a `cft` and a `bft` space, an operator allows that pair first, with `mix <name> <name>`. | Test: [`assurances_mix_only_with_leave`](../crates/access/client/src/across/tests.rs); Test: [`pairs_given_leave_mix_and_name_spaces_there_are`](../crates/meta/src/registry.rs) |
 | Such a transaction is decided on the `cft` side, so it is only as safe as that side | Test: [`a_mixed_transaction_is_decided_on_the_cft_side`](../crates/access/client/src/across/tests.rs) |
@@ -501,6 +508,10 @@ below are covered so far.
 | `ALTER TABLE` takes several changes separated by commas, all or none. | Test: [`a_statement_makes_all_of_its_changes_or_none`](../crates/access/query/tests/queries/declared/altered.rs) |
 | Such a column cannot be `UNIQUE`. | Test: [`an_index_has_no_place_for_a_document`](../crates/access/gql/tests/queries/declared.rs) |
 | `SET TimeZone = 'Asia/Tokyo'` changes how a connection shows and reads `timestamptz`. | Test: [`moments_are_found_by_the_clocks_of_the_zone_that_is_set`](../crates/access/doors/postgres/src/serve/tests.rs); Test: [`moments_are_told_by_the_clocks_of_the_zone_that_is_set`](../crates/access/doors/postgres/src/serve/tests.rs) |
+| `SET LOCAL` and `set_config(…, true)` last until the transaction ends | Test: [`what_a_transaction_sets_is_set_as_it_is_done`](../crates/access/doors/postgres/src/serve/tests.rs) |
+| `SET` is undone with the transaction or the savepoint that is rolled back | Test: [`what_a_transaction_sets_is_set_as_it_is_done`](../crates/access/doors/postgres/src/serve/tests.rs) |
+| `statement_timeout` stops a statement that runs longer with `57014` | Test: [`a_statement_runs_no_longer_than_is_set`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
+| nothing of it is changed | Test: [`a_change_that_is_stopped_is_made_whole_or_not_at_all`](../crates/access/query/tests/queries/declared/together/stopped.rs) |
 | hold across all nodes | Model: [`oneAtATime`](../specs/locks/locks.qnt); Test: [`a_lock_keeps_others_out_until_it_is_given_back`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
 | A connection whose node dies or is cut off loses its locks 20 seconds later at most. | Test: [`one_who_falls_silent_loses_its_locks_for_good`](../crates/access/doors/postgres/src/connection/locks/tests.rs) |
 | a transaction that it began while it held a lock is not committed | Model: [`nonePast`](../specs/locks/locks.qnt); Test: [`what_began_with_a_lock_that_is_gone_is_not_done`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
@@ -577,6 +588,8 @@ below are covered so far.
 | Such a request takes effect once, however often it arrives. | Model: [`once`](../specs/grants/edits.qnt); Test: [`what_is_signed_is_done_once`](../crates/access/query/tests/queries/granted/written.rs) |
 | `ANY SHORTEST` finds one shortest path between two nodes, and `ALL SHORTEST` every path of that length. | Test: [`made_up_shortest_paths_are_the_shortest_there_are`](../crates/access/gql/tests/queries/made_up/shortest.rs) |
 | Several edges after the prefix are one path, and it is the whole of it that counts. | Test: [`a_search_chooses_among_whole_paths_of_several_parts`](../crates/access/gql/tests/queries/made_up/parted.rs) |
+| `ANY CHEAPEST` finds one path between two nodes that costs the least in all, and `ALL CHEAPEST` every path that costs as little. | Test: [`made_up_cheapest_paths_are_the_cheapest_there_are`](../crates/access/gql/tests/queries/made_up/cheapest.rs) |
+| No path takes an edge whose cost is `NULL`, as when it has no `km`. | Test: [`made_up_cheapest_paths_are_the_cheapest_there_are`](../crates/access/gql/tests/queries/made_up/cheapest.rs) |
 | moves those of a larger node too, some at a time | Test: [`a_node_with_too_many_edges_becomes_another_too`](../crates/access/query/tests/queries/statements.rs) |
 | It holds when two people add edges at once: if both together would close a cycle, one of them fails. | Test: [`edges_that_are_to_close_no_cycle_close_none`](../crates/access/query/tests/queries/statements.rs) |
 | `MATCH (f:Folder {name: 'Photos'}), (g:Folder {name: 'Trips'}) OPTIONAL MATCH back = ANY SHORTEST (g)-[:CONTAINS]->*(f) FILTER back IS NULL INSERT (f)-[:CONTAINS]->(g)` | Test: [`a_query_adds_no_edge_where_there_is_a_way_back`](../crates/access/query/tests/queries/statements.rs) |
@@ -596,6 +609,7 @@ below are covered so far.
 | A vector of your own is found as soon as it is written, and a text once the model has read it. | Test: [`a_node_finds_the_nearest_of_what_a_graph_has`](../crates/node/tests/console/gql.rs) |
 | Someone finds the nearest of the nodes they see, and as many as if there were no others. | Test: [`the_nearest_are_of_those_seen`](../crates/access/gql/tests/queries/made_up/viewed/nearest.rs) |
 | In a BFT space `SEARCH` finds vectors of your own, but no texts by what they mean: the members may have different models. | Test: [`the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors`](../crates/node/tests/console/gql.rs) |
+| A node is found by either. | Test: [`a_query_finds_what_is_nearest_to_something`](../crates/access/gql/tests/queries/declared/nearest.rs) |
 | The first change to anything that the query read drops it | Test: [`a_result_is_made_of_what_was_read_for_it`](../crates/shard/watches/src/shelf/tests.rs) |
 | A query that asks for the time runs each time | Test: [`what_is_of_the_call_alone_is_not_kept`](../crates/procedures/wasm/src/tests/cached.rs) |
 | how often each statement was asked on all nodes together | Test: [`what_all_nodes_counted_is_one_line_for_each_statement`](../crates/node/src/client/watch/statements.rs) |

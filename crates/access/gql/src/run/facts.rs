@@ -23,7 +23,9 @@ use leaph_gql::Value;
 use leaph_gql::ast::{CmpOp, Expr as Said};
 use leaph_gql::postgres::CatalogFunction;
 use oleaph_data::{PropertyId, Record};
-use oleaph_graph::{Bounds, Degree, EdgeValue, EdgesBetween, Ends, GlobalVertexId, PropertiesOf};
+use oleaph_graph::{
+    Bounds, Degree, EdgeValue, EdgesBetween, Ends, GlobalVertexId, Incident, PropertiesOf,
+};
 
 use self::afar::Afar;
 use self::beside::Beside;
@@ -1129,6 +1131,55 @@ impl Facts {
             linked.filter(move |edge| is_taken(*edge, vertex, ways, taken))
         };
         Ok(edges.change(stays, vertices, linked)?)
+    }
+
+    /// Where the edges of each of `vertices` lead, whichever way they go and whatever their
+    /// label: of all of them, or of as many as the number beside it.
+    pub(super) async fn linked<G: Graph>(
+        &self,
+        graph: &G,
+        vertices: &BTreeMap<GlobalVertexId, u32>,
+    ) -> Result<BTreeMap<GlobalVertexId, Vec<GlobalVertexId>>, Broken<G::Error>> {
+        let kept = vertices.iter().filter(|(vertex, _)| !is_new(**vertex));
+        let asks = kept.map(|(vertex, most)| {
+            let gone = self.changed.unlinked(*vertex).count();
+            let gone = u32::try_from(gone).unwrap_or(u32::MAX);
+            Incident::new(*vertex, most.saturating_add(gone))
+        });
+        let asks: Vec<_> = asks.collect();
+        let read = if asks.is_empty() {
+            Vec::new()
+        } else {
+            graph.read(&asks).await.map_err(Broken::Unread)?
+        };
+        let old = vertices.keys().filter(|vertex| !is_new(**vertex));
+        let mut found = BTreeMap::new();
+        for (vertex, ends) in old.zip(read) {
+            let _none = found.insert(*vertex, ends?);
+        }
+        let linked = vertices.keys().map(|vertex| {
+            let ends = found.remove(vertex).unwrap_or_default();
+            (*vertex, self.led_to(*vertex, ends))
+        });
+        Ok(linked.collect())
+    }
+
+    /// Where the edges of `vertex` lead once all is changed: those with `ends` were there.
+    fn led_to(&self, vertex: GlobalVertexId, mut ends: Vec<Ends>) -> Vec<GlobalVertexId> {
+        for gone in self.changed.unlinked(vertex) {
+            let at = ends.iter().position(|ends| *ends == gone.ends());
+            let _gone = at.map(|at| ends.swap_remove(at));
+        }
+        let new = self.changed.linked(vertex).map(Edge::ends);
+        let led = ends.into_iter().chain(new);
+        let led = led.map(|edge| {
+            if edge.from() == vertex {
+                edge.to()
+            } else {
+                edge.from()
+            }
+        });
+        led.collect()
     }
 
     /// The edges without properties that `hop` takes from each of `vertices`,

@@ -63,6 +63,7 @@ fn methods() -> Sheet {
         (Method::Btree, 'i'),
         (Method::Words, 'i'),
         (Method::Vector, 'i'),
+        (Method::Nearest, 'i'),
         (Method::Gin, 'i'),
     ];
     let rows = methods.map(|(method, sort)| {

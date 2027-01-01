@@ -31,6 +31,8 @@ pub enum Likeness {
     Cosine,
     /// Their dot product.
     Dot,
+    /// How far apart they are.
+    Euclidean,
 }
 
 impl Shape {
@@ -57,7 +59,8 @@ impl Shape {
         self.likeness
     }
 
-    /// `vector` as it is compared, so that the dot product tells how near it is;
+    /// `vector` as it is compared, so that the dot product tells how near it is where
+    /// the angle counts;
     /// `None` where it is none of these: it has another length, something in it
     /// is no number, or it points nowhere and the angle counts.
     #[must_use]
@@ -105,6 +108,7 @@ impl Reading {
             Self::Vector(Shape { length, likeness }) => match likeness {
                 Likeness::Cosine => (2, length),
                 Likeness::Dot => (3, length),
+                Likeness::Euclidean => (4, length),
             },
         };
         let [high, low] = u16::to_be_bytes(length);
@@ -121,6 +125,7 @@ impl Reading {
             1 if length == 0 => Some(Self::Meaning),
             2 => shaped(Likeness::Cosine),
             3 => shaped(Likeness::Dot),
+            4 => shaped(Likeness::Euclidean),
             _ => None,
         }
     }
@@ -158,13 +163,16 @@ mod tests {
             assert_eq!(cosine.fit(other.clone()), None, "{other:?}");
             assert_eq!(dot.fit(other.clone()), None, "{other:?}");
         }
+        let apart = shape(2, Likeness::Euclidean);
+        assert_eq!(apart.fit(vec![3.0, -4.0]), Some(vec![3.0, -4.0]));
+        assert_eq!(apart.fit(vec![0.0, 0.0]), Some(vec![0.0, 0.0]));
         let long = cosine.fit(vec![f32::MAX, f32::MAX]).unwrap();
         assert!((long[0] - 0.5_f32.sqrt()).abs() < 1e-6, "{long:?}");
     }
 
     proptest! {
         #[test]
-        fn bytes_are_one_reading_or_none(bytes: [u8; 3], tag in 0..5_u8) {
+        fn bytes_are_one_reading_or_none(bytes: [u8; 3], tag in 0..6_u8) {
             for bytes in [bytes, [tag, 0, 0], [tag, 0, bytes[2]]] {
                 if let Some(read) = Reading::from_bytes(bytes) {
                     prop_assert_eq!(read.to_bytes(), bytes);
@@ -175,7 +183,8 @@ mod tests {
 
     #[test]
     fn each_reading_is_read_as_it_was_written() {
-        let vectors = [Likeness::Cosine, Likeness::Dot].map(|by| Reading::Vector(shape(300, by)));
+        let vectors = [Likeness::Cosine, Likeness::Dot, Likeness::Euclidean];
+        let vectors = vectors.map(|by| Reading::Vector(shape(300, by)));
         for reading in [Reading::Words, Reading::Meaning]
             .into_iter()
             .chain(vectors)

@@ -11,6 +11,10 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+# Keeps a volume whose bytes changed: built to tests/dump-guest.wasm.
+dump = []
+
 [dependencies]
 oleaph-procedure = { path = "../../../guest", features = ["tracing"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }

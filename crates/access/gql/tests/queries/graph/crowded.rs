@@ -305,6 +305,14 @@ const LED: &[(&str, usize)] = &[
         "MATCH p = SHORTEST 2 (a:Hub)-[:TO|BACK]-{1,2}(b) RETURN count(b) AS n",
         140,
     ),
+    (
+        "MATCH p = ANY CHEAPEST (a:Hub)-[e:TO COST 2]->+(b) RETURN count(b) AS n",
+        65,
+    ),
+    (
+        "MATCH p = CHEAPEST 2 (a:Hub)-[e:TO COST 2]->+(b) RETURN count(b) AS n",
+        228,
+    ),
 ];
 
 //= docs/protection.md#memory-for-requests

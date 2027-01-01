@@ -9,6 +9,10 @@
 //! A transaction across two shards is binding on both, so each of its steps
 //! waits for the disks even where writes do not: the bench `across` tells
 //! what that costs it, and the writes beside it.
+//!
+//! A message between apps waits for them too, before it goes and once it was
+//! heard: the bench `firm` tells what such a wait takes, and the writes beside
+//! some.
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
@@ -388,5 +392,75 @@ async fn beside(
     took
 }
 
-criterion_group!(benches, writes, across);
+/// Waits until the disks hold what the leader of `replicas` applied, which
+/// one write more makes worth a wait.
+async fn write_firm(replicas: &[Arc<Replica>], key: Vec<u8>) {
+    write(replicas, key).await;
+    while leader(replicas).await.firm().await.is_err() {}
+}
+
+/// How long `iterations` rounds of one writer take while every `period` a
+/// write waits for the disks.
+async fn beside_firm(
+    replicas: &Arc<[Arc<Replica>]>,
+    iterations: u64,
+    rounds: &mut u64,
+    period: Duration,
+) -> Duration {
+    let waiting = Arc::clone(replicas);
+    let waits = tokio::spawn(async move {
+        loop {
+            write_firm(&waiting, b"firm".to_vec()).await;
+            tokio::time::sleep(period).await;
+        }
+    });
+    let took = timed(replicas, 1, iterations, rounds).await;
+    waits.abort();
+    took
+}
+
+fn firm(c: &mut Criterion) {
+    let runtime = Runtime::new().unwrap();
+    let mut group = c.benchmark_group("firm");
+    let _: &mut _ = group.sample_size(10);
+    for (name, flush) in [
+        ("sync", Flush::EachAppend),
+        ("interval-1s", Flush::Every(Duration::from_secs(1))),
+    ] {
+        measure_firm(&mut group, &runtime, name, flush);
+    }
+    group.finish();
+}
+
+/// Waits for the disks of a shard that syncs as `flush` says, and the writes
+/// of one writer beside some, as the benches `name`.
+fn measure_firm(
+    group: &mut BenchmarkGroup<'_, WallTime>,
+    runtime: &Runtime,
+    name: &str,
+    flush: Flush,
+) {
+    let (nodes, replicas) = runtime.block_on(cluster(flush));
+    let _: &mut _ = group.throughput(Throughput::Elements(1));
+    let _: &mut _ = group.bench_function(BenchmarkId::new(name, "a write and a wait"), |bench| {
+        bench.iter(|| runtime.block_on(write_firm(&replicas, b"firm".to_vec())));
+    });
+    let mut rounds = 0_u64;
+    let _: &mut _ = group.throughput(Throughput::Elements(WRITES_PER_WRITER));
+    for (beside, period) in [
+        ("a write beside 10 waits a second", 100),
+        ("a write beside up to 500 waits a second", 2),
+    ] {
+        let period = Duration::from_millis(period);
+        let _: &mut _ = group.bench_function(BenchmarkId::new(name, beside), |bench| {
+            bench.iter_custom(|iterations| {
+                runtime.block_on(beside_firm(&replicas, iterations, &mut rounds, period))
+            });
+        });
+    }
+    drop(replicas);
+    shutdown(nodes);
+}
+
+criterion_group!(benches, writes, across, firm);
 criterion_main!(benches);

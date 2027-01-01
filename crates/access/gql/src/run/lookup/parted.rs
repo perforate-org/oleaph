@@ -13,18 +13,17 @@ use std::sync::Arc;
 
 use futures_util::future::try_join_all;
 use leaph_gql::Value;
-use leaph_gql_planner::plan::PathEnds;
 use oleaph_graph::GlobalVertexId;
 use oleaph_paths::Held as Holds;
 use oleaph_paths::Side;
-use oleaph_paths::parted::{self, At, Parted, Read, Sought, Told as Apart, Way};
+use oleaph_paths::parted::{At, Parted, Read, Sought, Told as Apart, Way};
 use oleaph_shares::{Full, Lease};
 
 use self::shown::Shown;
-use super::walk::look_for_another;
+use super::walk::{chosen, look_for_another, once};
 use crate::plan::searched::later::Later;
 use crate::plan::searched::{Part, Search};
-use crate::plan::{Along, Asked as OfEdge, Chosen, Landing, Once, Reach, Told};
+use crate::plan::{Along, Asked as OfEdge, Landing, Reach, Told};
 use crate::row::element::{Edge, Element, Walk};
 use crate::row::{Held, Row};
 use crate::run::Broken;
@@ -119,23 +118,6 @@ pub(in crate::run) async fn search<G: Graph>(
         }
     }
     Ok(found)
-}
-
-const fn chosen(chosen: Chosen) -> parted::Chosen {
-    match chosen {
-        Chosen::All => parted::Chosen::Lengths(usize::MAX),
-        Chosen::Paths(most) => parted::Chosen::Ways(most),
-        Chosen::Lengths(most) => parted::Chosen::Lengths(most),
-    }
-}
-
-const fn once(once: Once) -> parted::Once {
-    match once {
-        Once::Nothing => parted::Once::Nothing,
-        Once::Edges => parted::Once::Edges,
-        Once::Vertices(PathEnds::MayMeet) => parted::Once::Inner,
-        Once::Vertices(PathEnds::Apart) => parted::Once::Vertices,
-    }
 }
 
 /// Those of `rows` that find the same together.

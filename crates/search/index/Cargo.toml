@@ -19,6 +19,7 @@ crc32c.workspace = true
 leaph-gql.workspace = true
 oleaph-codec.workspace = true
 oleaph-data.workspace = true
+oleaph-fuse.workspace = true
 oleaph-infer.workspace = true
 oleaph-storage.workspace = true
 oleaph-wal.workspace = true

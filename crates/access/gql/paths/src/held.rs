@@ -1,5 +1,8 @@
 //! How much a search holds.
 
+/// As many entries as a map in order makes room for at once.
+const LEAF: usize = 11;
+
 /// How much a search holds of what it came to.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Held {
@@ -13,7 +16,8 @@ impl Held {
     }
 
     /// How many vertices, each as often as the search tells its places there
-    /// apart.
+    /// apart. In a search for what costs the least, the edges that it knows and the
+    /// ways that it found are among them.
     #[must_use]
     pub const fn vertices(self) -> usize {
         self.vertices
@@ -41,6 +45,15 @@ impl Held {
             vertices: self.vertices.saturating_sub(less.vertices),
             bytes: self.bytes.saturating_sub(less.bytes),
         }
+    }
+}
+
+/// What a map in order of `many` entries of a type takes.
+pub(super) const fn bytes_in_order<T>(many: usize) -> usize {
+    match many {
+        0 => 0,
+        1..=LEAF => bytes_of::<T>(LEAF),
+        _ => bytes_of::<T>(many),
     }
 }
 
