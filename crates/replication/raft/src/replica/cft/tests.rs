@@ -22,8 +22,8 @@ use oleaph_crypto::NodeSecret;
 use oleaph_shard::SpaceId;
 use oleaph_shard::{Applied, ShardId, Source};
 use oleaph_storage::{
-    Command, Deadline, Draft, Install, KvStateOn, Lineup, Prepare, Primary, Restrata, Revision,
-    Room, Span, Spans, TxnId, WriteBatch,
+    Collect, Command, Deadline, Decide, Decision, Draft, Install, KvStateOn, Lineup, Prepare,
+    Primary, Restrata, Revision, Room, Span, Spans, TxnId, WriteBatch,
 };
 use oleaph_turns::Whose;
 use openraft_rt::AsyncRuntime as _;
@@ -32,7 +32,7 @@ use parking_lot::Mutex;
 
 use super::machine::{Ground, Held, Heralds, Nursery, ShardMachine};
 use super::opening::{Planted, catch_up, founded, goes_with, opened};
-use super::{Directory, Loaded, Reach, Replica};
+use super::{Directory, Effect, Loaded, Reach, Replica};
 use crate::config::{Drive, Settings};
 use crate::error::Error;
 use crate::keys::empty;
@@ -733,6 +733,29 @@ fn prepare(at: oleaph_storage::Version, key: &str) -> Command {
     let deadline = Deadline::from_millis(1 << 62);
     let part = draft.into_part(SpaceId::DEFAULT);
     Command::Prepare(Prepare::alone(TxnId::new(1), primary, deadline, part).unwrap())
+}
+
+/// A power loss takes no step that another shard goes by, except that a
+/// shard was told of a commit, which it asks for again.
+#[test]
+fn what_another_shard_goes_by_binds() {
+    let at = Deadline::from_millis(7);
+    let decide = |decision| {
+        let primary = Primary::new(SpaceId::DEFAULT, "k");
+        Command::Decide(Decide::new(TxnId::new(1), primary, at, decision))
+    };
+    let binding = [
+        prepare(oleaph_storage::Version::ZERO, "k"),
+        decide(Decision::Abort),
+        Command::Collect(Collect::Fence(at)),
+        Command::Collect(Collect::Forget(at)),
+    ];
+    for step in binding {
+        assert!(matches!(Effect::of(&step), Effect::Binds), "{step:?}");
+    }
+    for step in [decide(Decision::Committed(at)), put("k")] {
+        assert!(matches!(Effect::of(&step), Effect::Writes), "{step:?}");
+    }
 }
 
 /// Polls `future` once: what it gives, if it is ready.
