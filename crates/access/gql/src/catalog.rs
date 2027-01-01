@@ -313,12 +313,6 @@ impl Catalog {
         self.indexes.worded(property)
     }
 
-    /// The index called `name` that tells which vertices are nearest to something,
-    /// if queries read it.
-    pub(crate) fn nearing(&self, name: &Name) -> Option<index::Nearing> {
-        self.indexes.nearing(name)
-    }
-
     /// The mark of a partition whose vertices are changed by this catalog.
     #[must_use]
     pub fn mark(&self) -> Mark {
