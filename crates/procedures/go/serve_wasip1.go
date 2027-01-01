@@ -9,6 +9,7 @@ import (
 
 	_ "github.com/perforate-org/oleaph-go/internal/base"
 	"github.com/perforate-org/oleaph-go/internal/calls"
+	_ "github.com/perforate-org/oleaph-go/internal/db/exports/wit_exports" // the app's procedures
 	"github.com/perforate-org/oleaph-go/internal/host"
 )
 
@@ -27,16 +28,10 @@ func init() {
 	debug.SetGCPercent(-1)
 	debug.SetMemoryLimit(mostMemory)
 	wasihttp.HandleFunc(func(w http.ResponseWriter, r *http.Request) {
-		reseed()
 		host.Begin()
 		calls.Of(served, r).To(w)
 	})
 }
-
-// reseed has math/rand and the order of maps follow the call.
-//
-//go:linkname reseed runtime.oleaphReseed
-func reseed()
 
 //go:linkname appMain main.main
 func appMain()

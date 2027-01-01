@@ -28,11 +28,12 @@ on reading and writing meanwhile.
 - `DROP TABLE` takes a table away with all of its rows at one moment, however many there are. It is
   refused while an edge, a foreign key or a view needs the table. With `CASCADE` the edges and their
   tables, the foreign keys and the views go too.
-- The rows of a large table that was dropped give their room back little by little, while others read
-  and write. So do the entries of an index.
+- The rows of a large table that was dropped or emptied give their room back little by little, while
+  others read and write. So do the entries of an index.
 - `DROP COLUMN` removes the declaration, and the values stay as properties.
-- `TRUNCATE task` empties a table, in one transaction, and `RESTART IDENTITY` has its numbers begin
-  anew. `CASCADE` empties those that refer to it too.
+- `TRUNCATE task` empties a table at one moment, however many rows it has, and `RESTART IDENTITY`
+  has its numbers begin anew. `CASCADE` empties those that refer to it too. A vertex that has
+  another label besides stays with that one.
 - `ALTER TABLE … RENAME TO`, `RENAME COLUMN`, `RENAME CONSTRAINT` and `ALTER INDEX … RENAME TO` change
   a name and no row. GQL knows the table and the column by the new name as well. What a view reads
   keeps its name, unlike in PostgreSQL.
