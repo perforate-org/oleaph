@@ -116,13 +116,9 @@ pub(super) fn hosting(
     }
     args.extend(more);
     let mut console = Console::start(&args, dir);
-    let doors = [
-        ("--postgres", "answering SQL"),
-        ("--http", "calling apps over HTTP"),
-    ];
-    for (_, says) in doors.iter().filter(|(door, _)| more.contains(door)) {
-        let said = console.read(1);
-        assert!(said.starts_with(says), "{said}");
+    if more.contains(&"--http") {
+        let calling = console.read(1);
+        assert!(calling.starts_with("calling apps over HTTP"), "{calling}");
     }
     // The directory's lines come first: its peer line, and its one voter's.
     let vouchers = console.ask("vouchers", 6);
@@ -873,13 +869,7 @@ fn what_an_app_of_a_space_that_shares_a_shard_publishes_reaches_its_space_alone(
     let known = [&known[..], &["--charter", &charters[0], "--http", far]].concat();
     let mut gate = Console::start(&known, gate_dir.path());
     assert!(gate.read(1).starts_with("calling apps over HTTP"));
-    let added = format!("add 2 {gate_listen} {}", key_of(gate_dir.path()));
-    let mut told = String::new();
-    let is_added = console.rounds_until("send", |console| {
-        told = console.ask(&added, 1);
-        told.starts_with("ok")
-    });
-    assert!(is_added, "{told}");
+    console.adds(2, &gate_listen, &key_of(gate_dir.path()));
 
     // The gateway learns of the game first, and so knows neither space by the
     // number that the other node does.

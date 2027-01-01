@@ -115,7 +115,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let basis = self.access.basis(space);
         let told = self.access.have_told(&basis, notices);
         told.map_err(Broken::Unread)?;
-        let made = basis.insist(&Changes::default(), Tries::default()).await;
+        let none = Changes::default();
+        let made = apart(|| basis.insist(&none, Tries::default())).await;
         Ok(made?)
     }
 

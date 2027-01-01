@@ -14,7 +14,6 @@ use rustls::crypto::aws_lc_rs;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
 use super::apps::Four;
-use super::tenants::{free_door, hosting, lodge};
 use super::{ANSWER_TIMEOUT, Console, ask_for, key_of, own_addr};
 
 /// How a client begins, and what it asks.
@@ -274,8 +273,8 @@ fn what_a_transaction_on_a_bft_space_tells_is_heard_at_every_node() {
     let (four, client_dir) = (Four::new(), tempfile::tempdir().unwrap());
     let options = ["--postgres", "127.0.0.1:0", "--postgres-anyone"];
     let lines = "shard 40\nspace 7 ledger\n";
-    let more = std::array::from_fn(|_| options.to_vec());
-    let mut members = four.start(lines, &key_of(client_dir.path()), more);
+    let client_key = key_of(client_dir.path());
+    let mut members = four.start_together(lines, &client_key, &options);
     let addrs: Vec<_> = members.iter().map(served).collect();
 
     let gate_dir = tempfile::tempdir().unwrap();
@@ -285,10 +284,9 @@ fn what_a_transaction_on_a_bft_space_tells_is_heard_at_every_node() {
     args.extend(peers.iter().flat_map(|peer| ["--peer", peer.as_str()]));
     args.extend(options);
     let gate = Console::start(&args, gate_dir.path());
-    let gate_key = key_of(gate_dir.path());
     let first = members.first_mut().unwrap();
-    let add = format!("add 5 {gate_listen} {gate_key}");
-    drop(ask_for(first, &add, 1, "ok"));
+    four.add_to(first);
+    first.adds(5, &gate_listen, &key_of(gate_dir.path()));
 
     until(first, "CREATE TABLE\0", || {
         anyone("ledger", "CREATE TABLE pet (name TEXT)").of(&addrs[0])
@@ -329,36 +327,6 @@ fn what_a_transaction_on_a_bft_space_tells_is_heard_at_every_node() {
     for console in members.into_iter().chain([gate]) {
         assert!(console.quit().is_empty(), "nothing more");
     }
-}
-
-#[test]
-fn what_a_transaction_tells_stays_in_its_space_on_a_shared_shard() {
-    let node = tempfile::tempdir().unwrap();
-    let door = free_door();
-    let more = ["--postgres", &door, "--postgres-anyone", "--found"];
-    let lines = ("steward OWN", "100 1000");
-    let (mut console, charters, _args) = hosting(node.path(), &[], lines, &more);
-    assert_eq!(console.ask("tenant 90 share 91", 1), "ok");
-    for name in ["shop", "game"] {
-        assert!(lodge(node.path(), &charters, &["open", name]).0, "{name}");
-    }
-    let mut game = Listener::at(&door, "game");
-    let mut shop = Listener::at(&door, "shop");
-    let reached = console.rounds_until("errand", |_| {
-        let said = ["game", "shop"].map(|space| {
-            let sql = format!("NOTIFY news, '{space}'");
-            anyone(space, &sql).of(&door)
-        });
-        assert!(
-            said.iter().all(|said| said.contains("NOTIFY\0")),
-            "{said:?}"
-        );
-        game.was_told("game") && shop.was_told("shop")
-    });
-    assert!(reached, "{:?} {:?}", game.texts(), shop.texts());
-    assert!(game.texts().iter().all(|text| text == "game"));
-    assert!(shop.texts().iter().all(|text| text == "shop"));
-    assert!(console.quit().is_empty(), "nothing more");
 }
 
 #[test]

@@ -562,7 +562,7 @@ impl<'a, S: Shards> Block<'a, S> {
         let together = self.open.take_if(|open| open.begun == Begun::Unsaid);
         match together {
             Some(open) => {
-                let done = self.end(open).await;
+                let done = apart(|| self.end(open)).await;
                 self.locks.end(Term::Transaction).await?;
                 done
             }
@@ -844,7 +844,7 @@ impl<'a, S: Shards> Block<'a, S> {
         let new = || Open::new((Begun::Unsaid, now), Access::Unsaid);
         self.open.get_or_insert_with(new).words.push(word);
         if is_alone {
-            self.settle().await
+            apart(|| self.settle()).await
         } else {
             Ok(())
         }
@@ -912,9 +912,9 @@ impl<'a, S: Shards> Block<'a, S> {
                 self.temporary.back(0);
                 Ok(("ROLLBACK", None))
             }
-            Begun::Said => self.end(open).await.map(|()| ("COMMIT", None)),
+            Begun::Said => apart(|| self.end(open)).await.map(|()| ("COMMIT", None)),
             Begun::Unsaid => {
-                let done = self.end(open).await;
+                let done = apart(|| self.end(open)).await;
                 done.map(|()| ("COMMIT", Some(nothing_open())))
             }
         }
@@ -1046,7 +1046,7 @@ impl<'a, S: Shards> Open<'a, S> {
                 transaction.commit().await?;
             }
             Work::Nothing(_) | Work::Reads(..) if notices.is_empty() => {}
-            Work::Nothing(_) | Work::Reads(..) => queries.tell(space, notices).await?,
+            Work::Nothing(_) | Work::Reads(..) => apart(|| queries.tell(space, notices)).await?,
         }
         Ok(())
     }
