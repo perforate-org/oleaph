@@ -1451,3 +1451,48 @@ impl Reading<'_> {
         self.segment.corrupt(len_u64(offset), reason)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Read};
+
+    use super::{Batch, Readable, read_through};
+    use crate::frame::SyncMark;
+    use crate::lsn::Lsn;
+
+    /// Three bytes, and then the system's error `code`.
+    fn failing(code: i32) -> impl Read {
+        struct Failing(i32);
+        impl Read for Failing {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::from_raw_os_error(self.0))
+            }
+        }
+        [7_u8; 3].as_slice().chain(Failing(code))
+    }
+
+    #[test]
+    fn a_file_is_read_up_to_what_the_disk_lost_and_no_other_error_is_taken_for_that() {
+        let lost = if cfg!(windows) { 23 } else { 5 };
+        let part = read_through(failing(lost)).unwrap();
+        assert_eq!(part, (vec![7; 3], Readable::Part));
+        let other = read_through(failing(13)).unwrap_err();
+        assert_eq!(other.raw_os_error(), Some(13));
+        let whole = read_through([1, 2].as_slice()).unwrap();
+        assert_eq!(whole, (vec![1, 2], Readable::Whole));
+    }
+
+    #[test]
+    fn a_mark_vouches_for_what_was_read_only_if_it_names_the_next_record() {
+        let mut batch = Batch {
+            records: Vec::new(),
+            next: Lsn::new(4),
+            len: 90,
+            synced_len: 20,
+        };
+        batch.synced(SyncMark::new(Lsn::new(3)));
+        assert_eq!(batch.synced_len, 20, "a record after it is not vouched for");
+        batch.synced(SyncMark::new(Lsn::new(4)));
+        assert_eq!(batch.synced_len, 90, "all of them are");
+    }
+}

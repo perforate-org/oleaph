@@ -324,13 +324,12 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
         let query = derived.query();
         let path = self.settings.path();
         let shape = self.block.tables(path).told(&query).await?;
-        let steps = match self.block.temporary.catalog() {
-            Some(catalog) => derived.steps(&shape, catalog)?,
-            None => Vec::new(),
-        };
+        let catalog = self.block.temporary.catalog();
+        let skipped = catalog.and_then(|catalog| derived.skipped(catalog));
+        let steps = catalog.map_or_else(|| Ok(Vec::new()), |held| derived.steps(&shape, held))?;
         let mut steps = steps.into_iter();
         let Some(declaring) = steps.next() else {
-            return Ok(Answer::default());
+            return Ok(Answer::declaring(skipped.into_iter().collect()));
         };
         let shown = Shown::new(0, &shape.columns);
         self.learn(&shown).await?;
@@ -356,8 +355,8 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
         parameters: &Parameters,
     ) -> Result<Answer, Refusal> {
         let catalog = self.block.temporary.catalog();
-        if catalog.is_some_and(|catalog| likened.is_done(catalog)) {
-            return Ok(Answer::default());
+        if let Some(skipped) = catalog.and_then(|catalog| likened.skipped(catalog)) {
+            return Ok(Answer::declaring(vec![skipped]));
         }
         let more = likened.more();
         let mut columns = Vec::new();

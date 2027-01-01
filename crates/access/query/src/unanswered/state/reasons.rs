@@ -9,7 +9,9 @@ use leaph_gql_eval::window::WindowError;
 use leaph_gql_planner::PlannerError;
 use leaph_sql::{Miswindow, SqlError};
 use oleaph_client::Error as Failure;
-use oleaph_gql::{Missed, NotStored, Refused, Undeclared, Unfit, Unindexed, Untimed, Untold, Why};
+use oleaph_gql::{
+    Missed, NotStored, Refused, Target, Undeclared, Unfit, Unindexed, Untimed, Untold, Why,
+};
 
 #[expect(
     clippy::wildcard_enum_match_arm,
@@ -23,6 +25,11 @@ impl From<&Unanswered> for State {
             | Unanswered::Ungranted(Ungranted::Client(why))
             | Unanswered::Broken(Broken::Unread(why)) => Self::from(why),
             Unanswered::Catalog(Uncataloged::Undeclared(why)) => Self::from(why),
+            Unanswered::Unchanged(unchanged) => match (unchanged.why(), unchanged.target()) {
+                // Whoever names an index means nothing else.
+                (Undeclared::NoIndex(_), Target::Gone(_)) => Self::NoSetting,
+                (other, _) => Self::from(other),
+            },
             Unanswered::Catalog(Uncataloged::Unindexed(why)) => Self::from(why),
             Unanswered::Broken(Broken::Fault(why)) => Self::from(why),
             Unanswered::Broken(Broken::TooMany) => Self::TooLarge,
@@ -114,11 +121,11 @@ impl From<&SqlError> for State {
             SqlError::NoTable { .. } | SqlError::UnknownTable(_) | SqlError::NoColumns { .. } => {
                 Self::UndefinedTable
             }
-            SqlError::AmbiguousColumn(_) | SqlError::AmbiguousName(_) => Self::AmbiguousColumn,
-            SqlError::DuplicateTable(_) => Self::DuplicateAlias,
+            SqlError::AmbiguousColumn { .. } | SqlError::AmbiguousName(_) => Self::AmbiguousColumn,
+            SqlError::DuplicateTable(_) | SqlError::NamedTwice { .. } => Self::DuplicateAlias,
             SqlError::TableExists(_) => Self::DuplicateTable,
             SqlError::DuplicateColumn(_)
-            | SqlError::RedeclaredColumn(_)
+            | SqlError::RedeclaredColumn { .. }
             | SqlError::ImplicitColumn(_) => Self::DuplicateColumn,
             SqlError::ImplicitColumnWrite { .. } => Self::Generated,
             SqlError::MissingEndpoint(_) => Self::NullValue,
@@ -130,12 +137,14 @@ impl From<&SqlError> for State {
                 ..
             } => Self::WrongObject,
             SqlError::Number(_) => Self::OutOfRange,
-            SqlError::UngroupedColumn(_) | SqlError::Grouping => Self::Ungrouped,
+            SqlError::UngroupedColumn { .. } | SqlError::Grouping => Self::Ungrouped,
+            SqlError::Misapplied { .. } => Self::UndefinedFunction,
             SqlError::Recursion { .. } => Self::Recursion,
             SqlError::Window { .. } => Self::Window,
-            SqlError::Position(_) | SqlError::NotUnique { .. } | SqlError::ColumnNames { .. } => {
-                Self::BadPosition
-            }
+            SqlError::Position { .. }
+            | SqlError::Unsorted { .. }
+            | SqlError::NotUnique { .. }
+            | SqlError::ColumnNames { .. } => Self::BadPosition,
             SqlError::Type { .. }
             | SqlError::NoType(_)
             | SqlError::NoWindow(_)
@@ -352,7 +361,7 @@ mod tests {
     use leaph_gql_eval::scalar::ExprEvaluationError as Wrong;
     use leaph_gql_eval::window::WindowError;
     use leaph_gql_planner::PlannerError;
-    use leaph_sql::SqlError;
+    use leaph_sql::{Clause, Location, SqlError};
     use oleaph_client::Error as Failure;
     use oleaph_data::PropertyId;
     use oleaph_gql::{
@@ -430,6 +439,42 @@ mod tests {
     }
 
     #[test]
+    fn a_statement_that_is_wrong_somewhere_is_told_by_its_reason() {
+        all([
+            (
+                SqlError::Position {
+                    clause: Clause::OrderBy,
+                    position: 2,
+                    at: Location::START,
+                },
+                State::BadPosition,
+            ),
+            (
+                SqlError::Unsorted {
+                    at: Location::START,
+                },
+                State::BadPosition,
+            ),
+            (
+                SqlError::NamedTwice {
+                    name: some(),
+                    at: Location::START,
+                },
+                State::DuplicateAlias,
+            ),
+            (
+                SqlError::Misapplied {
+                    name: "sum",
+                    of: some(),
+                    at: Location::START,
+                },
+                State::UndefinedFunction,
+            ),
+            (SqlError::AssignedTwice(some()), State::Syntax),
+        ]);
+    }
+
+    #[test]
     fn a_statement_that_means_nothing_is_told_by_its_reason() {
         let planned = || PlannerError::UnsupportedPattern(some());
         all([
@@ -460,29 +505,59 @@ mod tests {
             column: some(),
         };
         all([
-            (SqlError::NoTable { name: some() }, State::UndefinedTable),
+            (
+                SqlError::NoTable {
+                    name: some(),
+                    alias: None,
+                    at: None,
+                },
+                State::UndefinedTable,
+            ),
             (SqlError::UnknownTable(some()), State::UndefinedTable),
-            (SqlError::NoColumns { table: some() }, State::UndefinedTable),
-            (SqlError::AmbiguousColumn(some()), State::AmbiguousColumn),
+            (
+                SqlError::NoColumns {
+                    table: some(),
+                    at: None,
+                },
+                State::UndefinedTable,
+            ),
+            (
+                SqlError::AmbiguousColumn {
+                    column: some(),
+                    at: None,
+                },
+                State::AmbiguousColumn,
+            ),
             (SqlError::AmbiguousName(some()), State::AmbiguousColumn),
             (SqlError::DuplicateTable(some()), State::DuplicateAlias),
             (SqlError::TableExists(some()), State::DuplicateTable),
             (SqlError::DuplicateColumn(some()), State::DuplicateColumn),
-            (SqlError::RedeclaredColumn(some()), State::DuplicateColumn),
+            (
+                SqlError::RedeclaredColumn {
+                    column: some(),
+                    at: None,
+                },
+                State::DuplicateColumn,
+            ),
             (SqlError::ImplicitColumn(some()), State::DuplicateColumn),
             (write, State::Generated),
             (SqlError::MissingEndpoint(some()), State::NullValue),
             (SqlError::UndirectedEdgeTable(some()), State::WrongObject),
             (SqlError::NotLabel(some()), State::WrongObject),
             (SqlError::Number(some()), State::OutOfRange),
-            (SqlError::UngroupedColumn(some()), State::Ungrouped),
+            (
+                SqlError::UngroupedColumn {
+                    column: some(),
+                    at: None,
+                },
+                State::Ungrouped,
+            ),
             (SqlError::Grouping, State::Ungrouped),
             (SqlError::NoWindow(some()), State::NoSetting),
             (SqlError::NoType(some()), State::NoSetting),
             (SqlError::NoCondition(some()), State::NoSetting),
             (SqlError::NoSchema(None), State::NoSchema),
             (SqlError::LabelTwice(some()), State::Unique),
-            (SqlError::Position(some()), State::BadPosition),
             (SqlError::Plan(planned()), State::Unsupported),
             (SqlError::SchemaStatement, State::Syntax),
             (SqlError::Ties, State::Syntax),

@@ -4,9 +4,10 @@ use std::collections::BTreeSet;
 
 use leaph_sql::schema::{Numbering, Truncate};
 
-use super::{TableChange, Unmade, dependents, is_changed_by_hand, name};
+use super::{TableChange, Unmade, absent, dependents, is_changed_by_hand, name};
 use crate::catalog::Catalog;
 use crate::catalog::table::sequence::Separate;
+use crate::catalog::table::undeclared::{Reliance, Sort, Thing};
 use crate::catalog::table::{Column, Rows, Table, Undeclared};
 use crate::parsed::indexing::Dependents;
 
@@ -15,21 +16,13 @@ use crate::parsed::indexing::Dependents;
 /// Whatever has something of a table that goes is to go too, for nobody looks
 /// at each of its rows: the edges of a vertex, and rows that name others.
 pub(super) fn made(truncate: &Truncate, catalog: &Catalog) -> Result<TableChange, Unmade> {
-    let mut emptied = BTreeSet::new();
-    for table in truncate.tables() {
-        let table = name(table)?;
-        let rows = catalog.rows_called(&table);
-        let rows = rows.filter(|rows| catalog.table(*rows).is_some());
-        let rows = rows.ok_or(Undeclared::Missing(table))?;
-        is_changed_by_hand(rows, catalog)?;
-        let _new = emptied.insert(rows);
-    }
+    let mut emptied = named(truncate, catalog)?;
     let goes_too = dependents(truncate.dependents()) == Dependents::Go;
-    while let Some((rows, why)) = needing(&emptied, catalog) {
+    while let Some(needing) = needing(&emptied, catalog) {
         if !goes_too {
-            return Err(why.into());
+            return Err(needing.why.into());
         }
-        let _new = emptied.insert(rows);
+        let _new = emptied.insert(needing.rows);
     }
     let restarted = if truncate.numbers() == Numbering::Restart {
         let tables = emptied.iter().map(|rows| (*rows, catalog.table(*rows)));
@@ -49,9 +42,42 @@ pub(super) fn made(truncate: &Truncate, catalog: &Catalog) -> Result<TableChange
     Ok(TableChange::Empty(emptied, restarted))
 }
 
-/// A table that is not among `emptied` whose rows cannot do without those, and
-/// why.
-fn needing(emptied: &BTreeSet<Rows>, catalog: &Catalog) -> Option<(Rows, Undeclared)> {
+/// The tables that `truncate` names, by the numbers of `catalog`.
+fn named(truncate: &Truncate, catalog: &Catalog) -> Result<BTreeSet<Rows>, Unmade> {
+    let rows = truncate.tables().iter().map(|table| {
+        let table = name(table)?;
+        let rows = catalog.rows_called(&table);
+        let Some(rows) = rows else {
+            return Err(absent(table, catalog)?.into());
+        };
+        is_changed_by_hand(rows, catalog)?;
+        Ok(rows)
+    });
+    rows.collect()
+}
+
+/// The tables that need those which `truncate` names, each after what it needs.
+pub(super) fn needs(truncate: &Truncate, catalog: &Catalog) -> Vec<Reliance> {
+    let mut emptied = named(truncate, catalog).unwrap_or_default();
+    let mut needs = Vec::new();
+    while let Some(needing) = needing(&emptied, catalog) {
+        let _new = emptied.insert(needing.rows);
+        let [what, on] =
+            [needing.rows, needing.on].map(|rows| Thing::Whole(Sort::Table, catalog.called(rows)));
+        needs.push(Reliance::new(what, on));
+    }
+    needs
+}
+
+/// A table whose rows cannot do without those of another.
+struct Needing {
+    rows: Rows,
+    on: Rows,
+    why: Undeclared,
+}
+
+/// A table that is not among `emptied` whose rows cannot do without those.
+fn needing(emptied: &BTreeSet<Rows>, catalog: &Catalog) -> Option<Needing> {
     let mut tables = catalog.each_table();
     tables.find_map(|(rows, table)| {
         if emptied.contains(&rows) {
@@ -59,11 +85,15 @@ fn needing(emptied: &BTreeSet<Rows>, catalog: &Catalog) -> Option<(Rows, Undecla
         }
         let mut references = table.references().iter();
         let named = references.find(|reference| emptied.contains(&Rows::Nodes(reference.to())));
-        let named = named.map(|named| Undeclared::Referred(rows, named.name().clone()));
-        let mut anchors = table.anchors();
-        let is_anchored = anchors.any(|label| emptied.contains(&Rows::Nodes(label)));
-        let anchored = is_anchored.then(|| Undeclared::Needed(catalog.called(rows)));
-        Some((rows, named.or(anchored)?))
+        let named = named.map(|named| {
+            let why = Undeclared::Referred(rows, named.name().clone());
+            (Rows::Nodes(named.to()), why)
+        });
+        let mut anchors = table.anchors().map(Rows::Nodes);
+        let anchor = anchors.find(|anchor| emptied.contains(anchor));
+        let anchored = anchor.map(|on| (on, Undeclared::Needed(catalog.called(rows))));
+        let (on, why) = named.or(anchored)?;
+        Some(Needing { rows, on, why })
     })
 }
 

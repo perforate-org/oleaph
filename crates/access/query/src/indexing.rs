@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use oleaph_gql::{
     By, Carriers, Catalog, Clause, Finds, IndexChange, IndexExtent, IndexId, IndexKey, Key,
-    Labeled, Name, Named, Otherwise, Phase, Refused, Unfit, Unindexed, Unsorted, Wanted, apart,
+    Labeled, Name, Named, Otherwise, Phase, Refused, Undeclared, Unfit, Unindexed, Unsorted,
+    Wanted, apart,
 };
 
 use crate::catalogs::Error;
@@ -41,12 +42,15 @@ impl<L: Site> Indexing<L> {
         self.site
     }
 
-    /// Makes `change`.
+    /// Makes `change`, or says why there is nothing to do.
     ///
     /// # Errors
     ///
     /// As [`Self::make`] and [`Self::drop`], unless it is to hold already.
-    pub(crate) async fn change(&mut self, change: &IndexChange) -> Result<(), Unanswered> {
+    pub(crate) async fn change(
+        &mut self,
+        change: &IndexChange,
+    ) -> Result<Option<Undeclared>, Unanswered> {
         let (done, otherwise) = match change {
             IndexChange::Make {
                 name,
@@ -68,12 +72,14 @@ impl<L: Site> Indexing<L> {
         };
         match (done, otherwise) {
             (
-                Err(Unanswered::Catalog(Error::Unindexed(
-                    Unindexed::Named(_) | Unindexed::Unknown(_),
-                ))),
+                Err(Unanswered::Catalog(Error::Unindexed(Unindexed::Named(name)))),
                 Otherwise::Holds,
-            ) => Ok(()),
-            (done, _) => done,
+            ) => Ok(Some(Undeclared::IndexExists(name))),
+            (
+                Err(Unanswered::Catalog(Error::Unindexed(Unindexed::Unknown(name)))),
+                Otherwise::Holds,
+            ) => Ok(Some(Undeclared::NoIndex(name))),
+            (done, _) => done.map(|()| None),
         }
     }
 

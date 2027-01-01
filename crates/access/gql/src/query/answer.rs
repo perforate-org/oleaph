@@ -12,6 +12,7 @@ use oleaph_graph::GlobalVertexId;
 use super::aftermath::Aftermath;
 use super::recalled::Recalled;
 use crate::catalog::Catalog;
+use crate::parsed::defining::falling::Remark;
 use crate::plan::Slot;
 use crate::plan::column::ResultColumn;
 use crate::row::element::Element;
@@ -71,6 +72,22 @@ impl Answer {
             count,
             after: Aftermath::none(),
         }
+    }
+
+    /// That of what declares something and returns nothing, of which `remarks` are to be
+    /// made.
+    #[must_use]
+    pub fn declaring(remarks: Vec<Remark>) -> Self {
+        Self {
+            after: Aftermath::declaring(remarks),
+            ..Self::counting(0)
+        }
+    }
+
+    /// What there is to say of what was declared.
+    #[must_use]
+    pub fn remarks(&self) -> &[Remark] {
+        self.after.remarks()
     }
 
     /// How many rows it has, or of the table that a change was made to where

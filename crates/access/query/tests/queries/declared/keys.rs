@@ -207,7 +207,7 @@ fn a_row_is_read_beside_a_group_that_its_primary_key_settles() {
         for key in ["a", "mail"] {
             let sql = format!("SELECT says FROM pay GROUP BY {key}");
             asked
-                .sql_fails(&sql, "pay.says must appear in GROUP BY")
+                .sql_fails(&sql, "\"pay.says\" must appear in the GROUP BY clause")
                 .await;
         }
     });

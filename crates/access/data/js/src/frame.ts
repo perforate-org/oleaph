@@ -143,6 +143,13 @@ export class Reader {
     return this.#bytes.subarray(start, end);
   }
 
+  /** The bytes that are left: a view of the frame. */
+  rest(): Uint8Array {
+    const start = this.#at;
+    this.#at = this.#bytes.length;
+    return this.#bytes.subarray(start);
+  }
+
   byte(): number {
     const value = this.#view.getUint8(this.#at);
     this.#at += 1;

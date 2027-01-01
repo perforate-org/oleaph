@@ -81,7 +81,7 @@ fn tables_of_a_connection_stand_beside_all_others() {
             ("CREATE TEMP TABLE t (a INT)", "error 42P07, idle"),
             (
                 "CREATE TEMP TABLE IF NOT EXISTS t (a INT)",
-                "CREATE TABLE, idle",
+                "note 00000, CREATE TABLE, idle",
             ),
             (
                 "EXPLAIN (COSTS off) SELECT * FROM t WHERE id = 1",

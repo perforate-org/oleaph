@@ -90,6 +90,13 @@ duplicate is `Key (mail)=(a@b.example) already exists.`, that of a reference nam
 not there or is still referenced, and that of `NOT NULL` or a `CHECK` is the whole row. Who may not
 see all of a table is not told of it.
 
+A `DROP` or `TRUNCATE` that something is in the way of names all of that in the detail, and what to
+do about it in the hint. With `CASCADE`, a notice names what went too, and `IF EXISTS` and
+`IF NOT EXISTS` have a notice say what was skipped. The words are those of PostgreSQL.
+
+A statement that is wrong in itself, such as one that names a column that is not there, is refused
+with the place of that, which `psql` shows by a `^` and editors go to.
+
 ## EXPLAIN
 
 ```text

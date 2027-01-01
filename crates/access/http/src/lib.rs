@@ -340,6 +340,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::header::{HeaderMap, HeaderValue};
@@ -452,7 +453,10 @@ impl fmt::Display for Door {
 
 /// What came of a request that a server hands to another: the response, or
 /// the request, handed back.
-pub type Handed = ControlFlow<Response<Full<Bytes>>, Request<Arriving>>;
+pub type Handed<B = Full<Bytes>> = ControlFlow<Response<B>, Request<Arriving>>;
+
+/// A body that comes as it is made.
+pub type Flowing = UnsyncBoxBody<Bytes, Infallible>;
 
 /// The spaces and the calls of their apps a server reaches.
 pub trait Apps: Send + Sync + 'static {
@@ -582,6 +586,13 @@ pub trait Apps: Send + Sync + 'static {
         std::future::ready(ControlFlow::Continue(request))
     }
 
+    /// The response to `request`, to any origin, if a program or a page asks the
+    /// database in it as its client does: it is handed back unless the server
+    /// says otherwise.
+    fn program(&self, request: Request<Arriving>) -> impl Future<Output = Handed<Flowing>> + Send {
+        std::future::ready(ControlFlow::Continue(request))
+    }
+
     /// Whether anyone who reaches the server is let at `space` by `door`.
     /// By queries they see and do what they were granted of its graph, or see all
     /// of it where nobody ever granted anything; a search can show them all of
@@ -633,6 +644,10 @@ pub async fn serve_with<A: Apps>(
                 let told = socket::live::answer((apps, &live), counting, request.into_parts());
                 return Ok(told.await);
             }
+            let request = match apps.program(request).await {
+                ControlFlow::Break(told) => return Ok(told),
+                ControlFlow::Continue(request) => request,
+            };
             let taking = Taking::of(request.headers());
             let answer = answer((apps, kept), request).await?;
             Ok(taking.sent(answer).await.map(BodyExt::boxed_unsync))

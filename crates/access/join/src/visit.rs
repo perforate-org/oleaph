@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use oleaph_client::{Client, Signer, Unheard};
+use oleaph_client::{Client, Reach, Signer, Unheard};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_net::{Endpoint, Quic, Wall};
@@ -93,6 +93,19 @@ impl Visit {
     /// no host of the URL has an address, or no node tells where the shards
     /// are.
     pub async fn join(&self) -> Result<(Endpoint, Client<Quic, Wall>), Error> {
+        self.join_through(|quic| quic).await
+    }
+
+    /// Joins as [`Self::join`] does, with a client that asks nodes through what
+    /// `through` makes of the endpoint's transport.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::join`].
+    pub async fn join_through<R: Reach>(
+        &self,
+        through: impl Fn(Quic) -> R + Send + Sync,
+    ) -> Result<(Endpoint, Client<R, Wall>), Error> {
         let secret = self.identity.secret()?;
         let anchors = Anchors::read(self.identity.dir(), &self.charters, &[])?;
         let sites = match self.sites().await {
@@ -108,7 +121,11 @@ impl Visit {
         let transport = endpoint.transport().introduced(&caller);
         let entering = |entry: Option<Peer>| {
             let entry = entry.map(|peer| (UNNUMBERED, peer)).into_iter().collect();
-            client((transport.clone(), caller.clone()), entry, &anchors)
+            client(
+                (through(transport.clone()), caller.clone()),
+                entry,
+                &anchors,
+            )
         };
         let met = Met {
             transport: &transport,
@@ -156,10 +173,10 @@ struct Met<'a> {
 impl Met<'_> {
     /// A client, `entering` by the first node that tells where the shards are,
     /// asking them all again for a while when none answers.
-    async fn patiently(
+    async fn patiently<R: Reach>(
         &self,
-        entering: impl Fn(Option<Peer>) -> Result<Client<Quic, Wall>, Error> + Sync,
-    ) -> Result<Client<Quic, Wall>, Error> {
+        entering: impl Fn(Option<Peer>) -> Result<Client<R, Wall>, Error> + Sync,
+    ) -> Result<Client<R, Wall>, Error> {
         let asking = async {
             loop {
                 match self.once(&entering).await {
@@ -173,10 +190,10 @@ impl Met<'_> {
     }
 
     /// Asks all at once, and enters by the first that answers.
-    async fn once(
+    async fn once<R: Reach>(
         &self,
-        entering: impl Fn(Option<Peer>) -> Result<Client<Quic, Wall>, Error> + Sync,
-    ) -> Result<Client<Quic, Wall>, Error> {
+        entering: impl Fn(Option<Peer>) -> Result<Client<R, Wall>, Error> + Sync,
+    ) -> Result<Client<R, Wall>, Error> {
         let mut asked = self.asked();
         let mut unheard = Unheard::Silent;
         while let Some(shown) = asked.join_next().await {

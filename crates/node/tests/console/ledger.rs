@@ -1,9 +1,14 @@
 //! What becomes of the shard s40, a ledger, whose committee is the node of
-//! the console alone: it splits, goes on under other keys and is handed over.
+//! the console alone: it starts as its charter says, splits, goes on under
+//! other keys and is handed over.
 
 use std::path::Path;
+use std::process::{Command, Stdio};
 
-use super::{Console, amend, awaited, conveying};
+use super::{
+    Console, OLEAPH, alone, amend, awaited, conveying, enrolment_key_of, http_get, key_of,
+    metrics_at, renewal, vote_key_of,
+};
 
 /// Has s40, which the node `console` runs alone with its files in `dir`,
 /// follow the registry s90, whose committee sets a ceiling of one byte
@@ -122,4 +127,121 @@ pub(super) fn hand_ledger_over(console: &mut Console) {
     conveying(console, 2);
     // No one carries it.
     conveying(console, 0);
+}
+
+//= docs/bft.md#when-a-disk-fails
+//# It keeps no other shard and no other member from anything.
+#[test]
+fn a_ledger_whose_files_are_damaged_keeps_no_other_from_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let charters = [40, 41].map(|shard| {
+        let charter = dir.path().join(format!("charter{shard}"));
+        let member = alone(dir.path(), shard, "127.0.0.1:1");
+        std::fs::write(&charter, format!("shard {shard}\n{member}")).unwrap();
+        charter.to_str().unwrap().to_owned()
+    });
+    let args = ["--id", "1", "--listen", "127.0.0.1:0"];
+    let args = [&args[..], &["--bft", &charters[0], "--bft", &charters[1]]].concat();
+    let mut whole = Console::start(&args, dir.path());
+    // Which has it write a block that holds its next key.
+    let _proposal = renewal(&mut whole, 40);
+    assert!(whole.quit().is_empty(), "nothing more");
+    let ledger = dir.path().join("bft/40");
+    for file in std::fs::read_dir(ledger.join("blocks")).unwrap() {
+        let file = file.unwrap().path();
+        let mut held = std::fs::read(&file).unwrap();
+        held.iter_mut().take(64).for_each(|byte| *byte ^= 0xff);
+        std::fs::write(&file, held).unwrap();
+    }
+
+    let mut console = Console::start(&args, dir.path());
+    let shown = console.ask("committees", 4);
+    assert!(
+        shown.starts_with("s40 epoch 0, without a vote: "),
+        "{shown}"
+    );
+    assert!(shown.contains("\ns41 epoch 0\n"), "{shown}");
+    assert!(ledger.join("damaged").is_dir(), "kept for a look");
+    let proposal = renewal(&mut console, 41);
+    let file = dir.path().join("proposal");
+    std::fs::write(&file, &proposal).unwrap();
+    let endorsement = console.ask(&format!("endorse {}", file.display()), 1);
+    std::fs::write(&file, format!("{proposal}{endorsement}\n")).unwrap();
+    assert_eq!(
+        console.ask(&format!("change {}", file.display()), 1),
+        "ok: s41 goes on in epoch 1",
+        "as ever"
+    );
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// What a node that keeps its files in `dir` says as it will not start by
+/// `charter`.
+fn refused(charter: &Path, dir: &Path) -> String {
+    let output = Command::new(OLEAPH)
+        .args(["run", "--id", "1", "--listen", "127.0.0.1:0", "--bft"])
+        .arg(charter)
+        .arg("--dir")
+        .arg(dir)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "fails");
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn a_node_runs_the_bft_shards_its_charters_seat_it_in() {
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (transport, vote) = (key_of(dir.path()), vote_key_of(dir.path(), 40));
+    assert!(vote.starts_with("ml-dsa-65-ed25519:"), "a key: {vote}");
+    assert_ne!(vote, transport, "of its own");
+    assert_eq!(vote, vote_key_of(dir.path(), 40), "drawn once");
+    assert_ne!(vote, vote_key_of(dir.path(), 41), "for one shard");
+    let charter = dir.path().join("charter");
+
+    // A charter that seats the node under keys not its own.
+    let swapped = format!("member 1 127.0.0.1:1 {vote} {transport} alice\n");
+    std::fs::write(&charter, format!("shard 40\n{swapped}")).unwrap();
+    let stderr = refused(&charter, other.path());
+    assert!(
+        stderr.contains("another transport key"),
+        "explains: {stderr}"
+    );
+
+    // Under a key it does not vote with there it runs, and says so: a node
+    // whose disk lost that key serves its other shards.
+    let enrolment = enrolment_key_of(dir.path());
+    let another = format!("member 1 127.0.0.1:1 {transport} {enrolment} alice\n");
+    std::fs::write(&charter, format!("shard 40\n{another}")).unwrap();
+    let errors = dir.path().join("errors");
+    let mute = ["--id", "1", "--listen", "127.0.0.1:0", "--bft"];
+    let mute = [&mute[..], &[charter.to_str().unwrap()]].concat();
+    let says = |args: &[&str]| {
+        let into = Stdio::from(std::fs::File::create(&errors).unwrap());
+        let answers = Console::telling(args, dir.path(), into).quit();
+        (answers, std::fs::read_to_string(&errors).unwrap())
+    };
+    let (_, said) = says(&mute);
+    assert!(said.contains("--vote"), "explains: {said}");
+    std::fs::remove_dir_all(dir.path().join("bft/40")).unwrap();
+
+    // A committee of one runs, and runs again from its journal.
+    let seat = alone(dir.path(), 40, "127.0.0.1:1");
+    std::fs::write(&charter, format!("shard 40\n{seat}")).unwrap();
+    let charter = charter.to_str().unwrap();
+    let args = ["--id", "1", "--listen", "127.0.0.1:0", "--bft", charter];
+    let (answers, vain) = says(&args);
+    assert!(answers.is_empty(), "runs");
+    assert!(!vain.contains("--vote"), "it votes: {vain}");
+    assert!(dir.path().join("bft/40").is_dir(), "its journal");
+    let args = [&args[..], &["--metrics", "127.0.0.1:0"]].concat();
+    let mut again = Console::start(&args, dir.path());
+    let page = http_get(&metrics_at(&again), "/metrics");
+    let abreast = "oleaph_committee_member_behind{shard=\"40\"} 0\n";
+    assert!(page.contains(abreast), "of itself alone: {page}");
+    let backup = other.path().join("backup");
+    let told = again.ask(&format!("backup {}", backup.display()), 1);
+    assert!(told.starts_with("ok: 0 shards in "), "{told}");
+    assert!(told.contains("1 BFT shards are not in it"), "{told}");
+    assert!(again.quit().is_empty(), "again");
 }

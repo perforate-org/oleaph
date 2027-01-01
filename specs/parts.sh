@@ -5,7 +5,8 @@
 # one after the other. The parts are `mutants`, `simulate` and `replay` (see
 # common.sh), and only those a spec's check.sh has. A check.sh that sets
 # `simulate_shards=N` has its simulations run as N shards (QUINT_SHARD in
-# common.sh); every other part is one shard, 0/1.
+# common.sh), and one that sets `mutants_shards=N` its mutants; every other part
+# is one shard, 0/1.
 #
 # Most parts take under a minute, and one job each of them held a runner
 # for as long to set it up, some fifty for a change to every spec: they run
@@ -82,11 +83,8 @@ for check in specs/*/check.sh; do
     else
       continue
     fi
-    shards=1
-    if [ "$part" = simulate ]; then
-      shards="$(sed -n 's/^simulate_shards=\([0-9][0-9]*\)$/\1/p' "$check")"
-      shards="${shards:-1}"
-    fi
+    shards="$(sed -n "s/^${part}_shards=\([0-9][0-9]*\)\$/\1/p" "$check")"
+    shards="${shards:-1}"
     own=false
     case " $(sed -n 's/^own_jobs="\(.*\)"$/\1/p' "$check") replay " in
       *" $part "*) own=true ;;

@@ -2,10 +2,14 @@
 
 use std::path::PathBuf;
 
+use oleaph_client::{Client, Shards as _};
 use oleaph_join::secret::SecretText;
 use oleaph_join::{ClusterUrl, Identity, Visit, resolve};
-use oleaph_meta::SpaceName;
+use oleaph_meta::{Assurance, SpaceName};
+use oleaph_net::{Wall, Way};
+use oleaph_query::Known;
 
+use crate::asker::Names;
 use crate::failure::{Code, Failure};
 use crate::link::Link;
 use crate::near::USUAL;
@@ -127,11 +131,47 @@ impl Cluster {
         let url = located(url, &charters, environment)?;
         let usual = url.as_ref().and_then(ClusterUrl::space).cloned();
         let visit = Visit::new(key.identity(environment)?, url, charters);
-        let (endpoint, client) = visit.join().await?;
+        let (endpoint, client) = visit.join_through(Way::Far).await?;
         Ok(Self {
-            link: Link::new(endpoint, client, cache.unwrap_or(USUAL)),
+            link: Link::new(
+                Some(endpoint),
+                (client, Names::own()),
+                cache.unwrap_or(USUAL),
+            ),
             usual: usual.unwrap_or_else(SpaceName::default_name),
         })
+    }
+
+    /// The cluster that `client` reaches from inside one of its nodes, by the
+    /// names that are `known`.
+    #[must_use]
+    pub fn beside(client: Client<Way, Wall>, known: Known) -> Self {
+        Self {
+            link: Link::new(None, (client, Names::shared(known)), 0),
+            usual: SpaceName::default_name(),
+        }
+    }
+
+    /// The crash fault tolerant space named `name`, for somebody who takes the
+    /// word of whoever asks here.
+    ///
+    /// # Errors
+    ///
+    /// When the cluster has none, or it is Byzantine fault tolerant: who uses
+    /// one checks what its members sign.
+    pub async fn trusting(&self, name: &str) -> Result<Space, Failure> {
+        let name: SpaceName = name.parse().map_err(|error| unfit(&error))?;
+        let joined = self.link.joined()?;
+        let id = match joined.client().usable(&name) {
+            Some(id) => id,
+            None => resolve(joined.client(), &name).await?,
+        };
+        if joined.client().assurance(id) != Some(Assurance::Cft) {
+            let why = "a `bft` space is not used over HTTP, where a node could change what is \
+                       asked and answered: connect by an `oleaph://` URL and its charter";
+            return Err(unfit(&why));
+        }
+        Ok(Space::new(self.link.clone(), id, name))
     }
 
     /// The space named `name`, or else the one that the URL names, or else

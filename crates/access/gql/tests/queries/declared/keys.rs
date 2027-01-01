@@ -118,7 +118,7 @@ fn a_row_meets_another_by_all_of_a_key() {
     assert_eq!(numbers(&books), [4, 5, 6]);
     asked.change_fails(
         "INSERT INTO line VALUES (1, 1, 'a') ON CONFLICT (book) DO NOTHING",
-        "no unique constraint on (book) of line",
+        "line has none on (book)",
     );
 }
 

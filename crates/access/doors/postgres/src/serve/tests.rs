@@ -829,7 +829,7 @@ fn a_view_is_told_who_reads_it_and_when() {
                 "SELECT * FROM again",
                 "gives [who:25], (me), SELECT 1, within",
             ),
-            ("DROP VIEW asked CASCADE", "DROP VIEW, within"),
+            ("DROP VIEW asked CASCADE", "note 00000, DROP VIEW, within"),
             ("COMMIT", "COMMIT, idle"),
             ("DROP VIEW again", "error 42P01, idle"),
         ];
