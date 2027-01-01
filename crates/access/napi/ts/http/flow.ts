@@ -1,6 +1,6 @@
 /** Answers that come bit by bit: the other side of `driver/src/acts.rs`'s `Flow`. */
 
-import { Reader, Writer } from "@oleaph/data/wire";
+import { Writer } from "@oleaph/data/wire";
 
 import { pause } from "../again.ts";
 import type * as binding from "../binding.ts";
@@ -47,8 +47,6 @@ export class Live implements binding.Live {
   readonly #door: Door;
   readonly #space: string;
   readonly #questions = new Writer();
-  /** What each question was answered last. */
-  readonly #told: Uint8Array[] = [];
   #stop = new AbortController();
   #frames: Frames | undefined;
   #closed = false;
@@ -79,11 +77,7 @@ export class Live implements binding.Live {
       signal?.addEventListener("abort", () => this.close(), { once: true });
       for (let rest = FIRST_PAUSE; ; rest = Math.min(rest * 2, MOST_PAUSE)) {
         try {
-          const changed = await this.#changed();
-          if (changed !== undefined) {
-            return changed;
-          }
-          rest = FIRST_PAUSE;
+          return await this.#changed();
         } catch (error) {
           this.#frames = undefined;
           this.#stop.abort();
@@ -98,40 +92,25 @@ export class Live implements binding.Live {
   }
 
   /**
-   * The next answers that are others than were told before, if any of those that
-   * come next are: a node that is asked anew tells all of them.
+   * The next answers that changed, as the node tells them. One that is asked
+   * anew tells all of them, whatever the one before it told.
    */
-  async #changed(): Promise<Uint8Array | undefined> {
+  async #changed(): Promise<Uint8Array> {
     if (this.#frames === undefined) {
       this.#stop = new AbortController();
       const asked = { space: this.#space, act: "live", body: this.#questions.frame } as const;
       this.#frames = await this.#door.frames(asked, this.#stop);
     }
-    const came = opened(await this.#frames.next());
-    if (came === undefined) {
+    const came = await this.#frames.next();
+    if (opened(came) === undefined) {
       // The node stops: another goes on.
       throw new OleaphError("unavailable", "the node ended the answer");
     }
-    const others = new Writer();
-    const read = new Reader(came);
-    while (read.more) {
-      const [place, answer] = [read.unsigned(), read.bytes()];
-      if (!same(this.#told[place], answer)) {
-        this.#told[place] = answer;
-        others.unsigned(place).bytes(answer);
-      }
-    }
-    const { frame } = others;
-    // As a node answers a call: its number, that something follows, and that.
-    return frame.length === 0 ? undefined : new Writer().unsigned(0).byte(1).bytes(frame).frame;
+    return came;
   }
 
   close(): void {
     this.#closed = true;
     this.#stop.abort();
   }
-}
-
-function same(told: Uint8Array | undefined, answer: Uint8Array): boolean {
-  return told?.length === answer.length && told.every((byte, at) => byte === answer[at]);
 }

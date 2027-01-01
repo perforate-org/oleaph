@@ -278,7 +278,7 @@ fn a_transaction_that_wrote_nothing_ends_without_a_commit() {
             drop(txn.get(b"a").await?);
             assert!(txn.is_begun(), "it read");
             for key in writes {
-                txn.put(*key, "1").await?;
+                txn.put(key, "1").await?;
             }
             txn.try_end().await
         };

@@ -6,7 +6,7 @@ use std::io;
 use std::pin::Pin;
 use std::time::Duration;
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_sdk::{Batch, Guarded, Map, Raw};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Bounds, Ends, KeyValue, Window, WriteBatch};
@@ -243,8 +243,12 @@ pub(crate) fn sums(sums: &[i64]) -> Vec<u8> {
     sums.iter().flat_map(|sum| sum.to_le_bytes()).collect()
 }
 
-/// `held`, or nothing: a byte that says which, then its bytes.
-fn put_held(out: &mut Vec<u8>, held: Option<&[u8]>) -> io::Result<()> {
+/// Appends `held`, or nothing: a byte that says which, then its bytes.
+///
+/// # Errors
+///
+/// When it is longer than a frame can say.
+pub(crate) fn put_held(out: &mut Vec<u8>, held: Option<&[u8]>) -> io::Result<()> {
     let Some(bytes) = held else {
         out.push(NONE);
         return Ok(());
@@ -304,27 +308,27 @@ pub(crate) fn entries(entries: &[KeyValue]) -> io::Result<Vec<u8>> {
 }
 
 fn put_entries(out: &mut Vec<u8>, entries: &[KeyValue]) -> io::Result<()> {
-    entries.iter().try_for_each(|(key, value)| {
-        put_bytes(out, key)?;
-        put_bytes(out, value)
-    })
+    entries.iter().try_for_each(|entry| put_entry(out, entry))
 }
 
-/// Some `answers`, each after its place among the questions.
+/// Appends an entry: its key, then its value.
 ///
 /// # Errors
 ///
 /// As [`values`].
-pub(crate) fn placed<'a>(
-    answers: impl IntoIterator<Item = (usize, &'a [u8])>,
-) -> io::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    for (place, answer) in answers {
-        let place = u32::try_from(place).map_err(io::Error::other)?;
-        out.extend(place.to_le_bytes());
-        put_bytes(&mut out, answer)?;
-    }
-    Ok(out)
+pub(crate) fn put_entry(out: &mut Vec<u8>, (key, value): &KeyValue) -> io::Result<()> {
+    put_bytes(out, key)?;
+    put_bytes(out, value)
+}
+
+/// Appends what is told of the answer at `place` among the questions, after that.
+///
+/// # Errors
+///
+/// As [`values`].
+pub(crate) fn put_placed(out: &mut Vec<u8>, place: usize, told: &[u8]) -> io::Result<()> {
+    put_count(out, place)?;
+    put_bytes(out, told)
 }
 
 /// A page: the window to ask for the next with, if there may be one, then
@@ -367,8 +371,8 @@ mod tests {
     use proptest::prop_assert_eq;
 
     use super::{
-        Act, Stays, Writes, acts, entries, guarded, keys, page, placed, plain, put_answer, sums,
-        values, whole, window, writes,
+        Act, Stays, Writes, acts, entries, guarded, keys, page, plain, put_answer, put_placed,
+        sums, values, whole, window, writes,
     };
     use crate::failure::{Code, Failure};
 
@@ -623,7 +627,9 @@ mod tests {
 
     #[test]
     fn each_answer_comes_after_its_place() {
-        let frame = placed([(0, b"ab".as_slice()), (258, b"")]).unwrap();
+        let mut frame = Vec::new();
+        put_placed(&mut frame, 0, b"ab").unwrap();
+        put_placed(&mut frame, 258, b"").unwrap();
         let first = [&0_u32.to_le_bytes(), after_length(b"ab").as_slice()].concat();
         let second = [&258_u32.to_le_bytes(), after_length(b"").as_slice()].concat();
         assert_eq!(frame, [first, second].concat());

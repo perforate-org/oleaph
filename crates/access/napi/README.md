@@ -341,6 +341,31 @@ for await (const { rows } of db.live.gql("MATCH (o:Order {open: true}) RETURN o.
 - `break` ends it, and so does a `signal`, also while the loop waits. While no
   node can be reached it waits; a question that has no answer throws.
 
+Ask for the `changes` of a query to hear what became of each row, and not go
+through all of them. Name the columns that say which row is which:
+
+```ts
+const open = db.live.gql("MATCH (o:Order {open: true}) RETURN o.id AS id, o.item AS item");
+for await (const { rows, changes } of open.changes("id")) {
+  for (const change of changes) {
+    if (change.type === "removed") hide(change.row.id);
+    else show(change.row); // "added", or "modified": what it was is `change.before`
+  }
+}
+```
+
+- At first every row is `added`. A loop that is slow hears what became of the rows
+  since its last turn, not each step between.
+- `rows` is the whole answer still, in its order. A row that did not change is the
+  same object as before. Where rows only changed places, `changes` is empty.
+- Without a column, a row with another value is one `removed` and one `added`.
+- Columns have types after `as`, as in `db.live.gql(query).as({ id: t.text, item:
+  t.text }).changes("id")`.
+- `db.live.range(map).changes()` tells the same of a map's entries, by their keys:
+  each `row` is `[key, value]`.
+
+Only what changed is sent, whether you ask for `changes` or not.
+
 `live.all` follows several questions as one. Their answers are always of the same
 moment, so they fit together:
 

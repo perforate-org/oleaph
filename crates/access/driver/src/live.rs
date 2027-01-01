@@ -1,5 +1,6 @@
 //! Answers that a program is given again whenever they change.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -11,6 +12,7 @@ use crate::graph::Graph;
 use crate::ground::stop::Stop;
 use crate::link::Link;
 use crate::link::kept::{Ask, Kept, Session};
+use crate::link::told::Rows;
 use crate::space::Space;
 
 /// Some questions, whose answers are of one moment each time they are told.
@@ -27,6 +29,8 @@ pub struct Live {
 #[derive(Debug)]
 struct Following {
     session: Session,
+    /// The answers that it was told last, by their places.
+    told: BTreeMap<usize, Arc<Rows>>,
     /// It hears of changes for as long as somebody follows something.
     _kept: Arc<Kept>,
 }
@@ -40,13 +44,25 @@ impl Following {
                 // They still stand.
                 continue;
             }
-            let answers = changed.iter().filter_map(|place| {
-                let answer = self.session.answer(place)?;
-                Some(answer.as_ref().map(|answer| (*place, answer.as_slice())))
-            });
-            let answers: Vec<_> = answers.collect::<Result<_, _>>().map_err(Clone::clone)?;
-            return Ok(Some(frame::placed(answers)?));
+            let mut out = Vec::new();
+            for place in changed {
+                self.tell(place, &mut out)?;
+            }
+            return Ok(Some(out));
         }
+    }
+
+    /// Appends what there is to be told of the answer at `place`.
+    fn tell(&mut self, place: usize, out: &mut Vec<u8>) -> Result<(), Failure> {
+        let Some(answer) = self.session.answer(&place) else {
+            return Ok(());
+        };
+        let answer = Arc::clone(answer.as_ref().map_err(Clone::clone)?);
+        let last = self.told.insert(place, Arc::clone(&answer));
+        let mut told = Vec::new();
+        answer.tell(&last.unwrap_or_default(), &mut told)?;
+        frame::put_placed(out, place, &told)?;
+        Ok(())
     }
 }
 
@@ -106,7 +122,8 @@ impl Live {
 
     /// Those answers that are others than were told before, all of them at
     /// first, as a frame: each after its place among the questions, in the
-    /// order they were asked in. It waits until there is one, `stop` comes, or
+    /// order they were asked in, by what differs from the one told last
+    /// ([`Rows::tell`]). It waits until there is one, `stop` comes, or
     /// the cluster is left. One that is slow to ask misses the answers
     /// between, not the last. One that is stopped follows nothing any more, so
     /// the next is told all of them again.
@@ -151,6 +168,7 @@ impl Live {
         }
         Ok(Following {
             session,
+            told: BTreeMap::new(),
             _kept: kept,
         })
     }

@@ -344,6 +344,34 @@ async for result in db.live.gql(query):
 - `break` ends it, and so does cancelling its task or `asyncio.timeout`. While no
   node can be reached it waits; a question that has no answer raises.
 
+Ask for the `changes` of a query to hear what became of each row, and not go
+through all of them. Name the columns that say which row is which:
+
+```python
+from oleaph import Added, Modified, Removed
+
+query = "MATCH (o:Order {open: true}) RETURN o.id AS id, o.item AS item"
+async for orders in db.live.gql(query).changes("id"):
+    for change in orders.changes:
+        match change:
+            case Added(row) | Modified(row):
+                show(row)  # what a modified one was is change.before
+            case Removed(row):
+                hide(row["id"])
+```
+
+- At first every row is `Added`. A loop that is slow hears what became of the rows
+  since its last turn, not each step between.
+- `orders.rows` is the whole answer still, in its order. A row that did not change
+  is the same object as before. Where rows only changed places, `changes` is empty.
+- Without a column, a row with another value is one `Removed` and one `Added`.
+- Rows are of a dataclass after `into`, as in
+  `db.live.gql(query).into(Order).changes("id")`.
+- `db.live.range(map).changes()` tells the same of a map's entries, by their keys:
+  each `row` is `(key, value)`.
+
+Only what changed is sent, whether you ask for `changes` or not.
+
 `live.all` follows several questions as one. Their answers are always of the same
 moment, so they fit together:
 

@@ -145,10 +145,10 @@ fn a_transaction_is_begun_anew_when_a_name_it_did_not_find_is_there() {
             let mut transaction = Queries::new(&cluster).begin(HERE);
             let none = rows(&mut transaction, ghosts, &[]).await.unwrap();
             assert_eq!(none, number(0));
-            let note = "INSERT (:Person {name: 'nobody'})";
-            drop(rows(&mut transaction, note, &[]).await.unwrap());
-            if let Some(insert) = appears {
-                change(&cluster, insert).await;
+            let insert = "INSERT (:Person {name: 'nobody'})";
+            drop(rows(&mut transaction, insert, &[]).await.unwrap());
+            if let Some(ghost) = appears {
+                change(&cluster, ghost).await;
             }
             let ended = transaction.commit().await;
             assert_eq!(ended.is_ok(), appears.is_none(), "{ended:?}");

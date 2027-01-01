@@ -15,6 +15,7 @@ from ._connect import (
 )
 from ._delete import DELETE
 from ._json import Json
+from ._lines import Added, Change, Modified, Removed
 from .batch import Batch
 from .cached import CachedSpace
 from .client import Cluster, Space
@@ -29,7 +30,7 @@ from .graph import (
     Step,
     SubGraph,
 )
-from .live import Live, LiveSpace, LiveView
+from .live import Changed, Live, LiveRange, LiveResult, LiveRows, LiveSpace, LiveView
 from .maps import Bounds, Map, RangeOptions
 from .nodes import NodeId
 from .query import Edge, Node, Path, QueryResult
@@ -38,9 +39,12 @@ from .transaction import Transaction
 
 __all__ = [
     "DELETE",
+    "Added",
     "Batch",
     "Bounds",
     "CachedSpace",
+    "Change",
+    "Changed",
     "Cluster",
     "Connecting",
     "DecodeError",
@@ -52,15 +56,20 @@ __all__ = [
     "GraphReads",
     "Json",
     "Live",
+    "LiveRange",
+    "LiveResult",
+    "LiveRows",
     "LiveSpace",
     "LiveView",
     "Map",
+    "Modified",
     "Node",
     "NodeId",
     "OleaphError",
     "Path",
     "QueryResult",
     "RangeOptions",
+    "Removed",
     "RowStream",
     "Snapshot",
     "Space",
