@@ -19,11 +19,12 @@ use oleaph_consensus::{
     Watched,
 };
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey, VerifyingKey};
+use oleaph_feed::{Followable, Followed, Following, Legible, Looked, Unread};
 use oleaph_graph::Swap;
 use oleaph_hands::Patience;
 use oleaph_jobs::{Issuer, ServiceKey};
 use oleaph_rollout::Rollout;
-use oleaph_shard::{Applied, Ceiling, Reading, Shard, ShardId, SpaceId};
+use oleaph_shard::{Applied, Ceiling, FieldedShard, Reading, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     AppName, Call, Command, Deadline, Destinations, Digest, Fetched, Fielded, Lacked, MessageId,
     OutcallId, Outcome, Packed, Prefix, Request, Span, Window,
@@ -1793,6 +1794,29 @@ impl<H: Host> Recorded for Replica<H> {
         pledged: Deadline,
     ) -> Result<oleaph_feed::History, oleaph_feed::Error> {
         self.holding.changed(time, pledged)
+    }
+}
+
+impl<H: Host> Followable for Replica<H> {
+    fn of(&self) -> Shard {
+        self.shard()
+    }
+
+    fn follow(&self, following: Following, follow: &mut dyn FnMut(&dyn Legible, Followed)) {
+        let follow = |state: &FieldedShard, followed| follow(state, followed);
+        self.holding.follow(following, follow);
+    }
+
+    fn look(&self, look: &mut dyn FnMut(&dyn Legible)) {
+        look(self.holding.ledger().state());
+    }
+
+    fn words_in(&self, span: &Span) -> std::result::Result<Looked, Unread> {
+        Looked::at(self.holding.ledger().state(), span).map_err(|_| Unread)
+    }
+
+    fn unfollow(&self, following: Following) {
+        self.holding.unfollow(following);
     }
 }
 

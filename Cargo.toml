@@ -155,19 +155,19 @@ glev-decide = { git = "https://github.com/perforate-org/glev", rev = "21711a79dd
 glev-judge = { git = "https://github.com/perforate-org/glev", rev = "21711a79dddeba3badcab1c96212bbcbb2d69c39" }
 # concorde's immutable inverted-index segments, searched with BM25, and its
 # highlights.
-concorde-highlight = { git = "https://github.com/perforate-org/concorde", rev = "505116eb961cbc83e5f239a3a3440789ffb6c42d" }
-concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "505116eb961cbc83e5f239a3a3440789ffb6c42d" }
-concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "505116eb961cbc83e5f239a3a3440789ffb6c42d" }
+concorde-highlight = { git = "https://github.com/perforate-org/concorde", rev = "50145197faa3da03d0e161e8fabb285c3dd7a4ff" }
+concorde-segment = { git = "https://github.com/perforate-org/concorde", rev = "50145197faa3da03d0e161e8fabb285c3dd7a4ff" }
+concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "50145197faa3da03d0e161e8fabb285c3dd7a4ff" }
 # sextant's distance kernels, the same on every target.
 # GQL's syntax, planner and value-level evaluation (crates/access/gql).
 # Their default features need a nightly compiler for a 128-bit float. `cypher`
 # adds what Cypher has and GQL lacks: MERGE, `SET +=`. `gleaph` adds what neither
 # has: indexes, GRANT and REVOKE.
-leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "fc03ac54c6f01196197c7f36ba94bcec9915b116", default-features = false, features = ["cypher", "format", "gleaph"] }
-leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "fc03ac54c6f01196197c7f36ba94bcec9915b116", default-features = false, features = ["cypher", "zones", "languages"] }
-leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "fc03ac54c6f01196197c7f36ba94bcec9915b116", default-features = false, features = ["cypher"] }
+leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "f93b256cdf6a7d401fb091df9d574393595f2599", default-features = false, features = ["cypher", "format", "gleaph"] }
+leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "f93b256cdf6a7d401fb091df9d574393595f2599", default-features = false, features = ["cypher", "zones", "languages"] }
+leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "f93b256cdf6a7d401fb091df9d574393595f2599", default-features = false, features = ["cypher"] }
 # SQL as the GQL that means the same. `cypher` is what `LIKE` becomes.
-leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "fc03ac54c6f01196197c7f36ba94bcec9915b116", default-features = false, features = ["cypher"] }
+leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "f93b256cdf6a7d401fb091df9d574393595f2599", default-features = false, features = ["cypher"] }
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
 lara-graph = { git = "https://github.com/perforate-org/lara", rev = "23f3da8844d208343362e34ddf9fd0518b231067", default-features = false, features = ["std"] }
 leb128fmt = "0.1"

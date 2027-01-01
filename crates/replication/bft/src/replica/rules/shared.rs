@@ -11,12 +11,11 @@ pub use self::errand::Errand;
 pub(crate) use self::meter::{Grown, Remade};
 pub use self::meter::{Meter, Quota};
 pub use self::moves::{Move, Trace};
-pub use self::residence::{Awaited, Residence};
+pub use self::residence::{Awaited, Bygone, Leaving, Residence, Testimony};
 pub use self::roll::Roll;
 pub use self::standing::Standing;
 pub use self::strain::{Burden, Strain};
 pub use self::tenant::Tenant;
-pub use self::trail::Leaving;
 pub use self::usage::{Stored, Usage};
 
 mod account;
@@ -32,7 +31,6 @@ mod standing;
 mod strain;
 mod tenant;
 pub(crate) mod timetable;
-mod trail;
 mod usage;
 
 use std::collections::BTreeSet;
@@ -50,12 +48,13 @@ use oleaph_storage::{
 use super::makeup::Makeup;
 use super::{Disallowed, Proofs, Reaps, Rules, Sight, calls};
 use crate::rejection::{Faulty as _, Undone};
+use crate::view::Time;
 use crate::wire::{put_count, put_principal, read_count, read_principal};
 
 /// The second of a shard's clock that `now` is in.
 #[must_use]
 pub const fn second_of(now: Deadline) -> u64 {
-    Duration::from_nanos(now.nanos()).as_secs()
+    Time::at(now).second()
 }
 
 /// What a shard keeps of one of the spaces that share it.
@@ -130,11 +129,28 @@ impl Tenancy {
         &self.trace
     }
 
+    /// From when on, by the clock of its shard, it was there for sure.
+    fn since(&self) -> Option<Deadline> {
+        self.trace.since()
+    }
+
     /// The same, once it went from one shard to another, `from` the first to
     /// the second, in `second`.
     fn moved(self, from: (ShardId, ShardId), second: u64) -> Self {
         let trace = self.trace.on(from, second);
         Self { trace, ..self }
+    }
+
+    /// The same, once it holds from `second` on what it once `stored`, in place
+    /// of what it holds, and was billed for that at `prices`.
+    fn holding(self, stored: Stored, prices: Option<Prices>, second: u64) -> Self {
+        let (usage, account) = (self.usage, self.account);
+        let billed = |at| account.held(at, usage.stored(), second);
+        Self {
+            usage: usage.holding(stored, second),
+            account: prices.map_or(account, billed),
+            ..self
+        }
     }
 
     /// What it has left in `second` of its shard's clock, at `prices`.
@@ -268,7 +284,8 @@ impl Tenancy {
 /// the number of one that [leaves](Leaving) the shard, with a proof that the
 /// other shard has nearly all of it: the shard lets it go then. The parts of
 /// the bodies of its apps go before what names them ([`Makeup`]): anyone brings
-/// each with a proof that the giver's apps are made of it.
+/// each with a proof that the giver's apps are made of it. One that is brought
+/// back [as it was](Bygone) begins with a [`Testimony`], anyone's too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shared {
     directory: ShardId,
@@ -443,7 +460,11 @@ impl Rules for Shared {
     ) -> Result<Command, Undone<Disallowed>> {
         if !command.is_empty() {
             if let Some(tenant) = Tenant::landed(command) {
-                return residence::go_on(kv, proofs, tenant);
+                let prices = self.till.map(Till::prices);
+                return residence::go_on(kv, proofs, (tenant, prices));
+            }
+            if let Some(testimony) = Testimony::from_bytes(command) {
+                return residence::recall(kv, proofs, &testimony);
             }
             if let Ok(Command::Install(Install::Within { area, install })) =
                 Command::decode(command)
@@ -926,7 +947,7 @@ mod tests {
             let settled = ledger.apply(&block, &vouchers());
             assert_eq!(watching.apply(&block, &vouchers()), settled, "one by one");
             let (ran, _none) = ran.unwrap();
-            let foretold = ran.adopted_by(&mut other);
+            let foretold = ran.adopted_by(&mut other).unwrap();
             assert_eq!(foretold.as_ref(), Some(&settled), "as a copy of it says");
             other.name().unwrap();
             assert!(other == ledger, "a copy counts the same");

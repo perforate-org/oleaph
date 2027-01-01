@@ -16,7 +16,7 @@
 //! ```
 
 use oleaph_shard::ShardId;
-use oleaph_storage::{FieldedState, WriteBatch};
+use oleaph_storage::{Deadline, FieldedState, WriteBatch};
 
 use super::founding::{self, Stage};
 use super::{Load, SHARED, Unlistable, heirs, numbered, standings};
@@ -96,8 +96,12 @@ fn removable(kv: &FieldedState, shard: ShardId) -> Result<(), Unlistable> {
     Ok(())
 }
 
-/// What the directory in `kv` holds once it removed `shard`.
-pub(super) fn remove(kv: &FieldedState, shard: ShardId) -> Result<WriteBatch, Unlistable> {
+/// What the directory in `kv` holds once it removed `shard` at `now`.
+pub(super) fn remove(
+    kv: &FieldedState,
+    shard: ShardId,
+    now: Deadline,
+) -> Result<WriteBatch, Unlistable> {
     let waits = founding::all(kv)?;
     let waiting = waits.iter().find(|(_, wanted)| wanted.shard() == shard);
     let batch = waiting.map_or_else(WriteBatch::new, |(beside, _)| {
@@ -112,7 +116,7 @@ pub(super) fn remove(kv: &FieldedState, shard: ShardId) -> Result<WriteBatch, Un
         .ok_or(Unlistable::Unfounded(shard))?;
     removable(kv, shard)?;
     let batch = heirs::unclear(kv, batch, shard)?;
-    Ok(standings::forget(kv, batch, shard)?
+    Ok(standings::forget(kv, batch, shard, now)?
         .delete(numbered(SHARED, shard.get()))
         .delete(founding::born_key(beside, shard))
         .put(key(shard), []))

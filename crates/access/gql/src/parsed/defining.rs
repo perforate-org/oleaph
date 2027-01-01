@@ -444,6 +444,15 @@ impl Defining {
         Some(Likened::new(&self.text, table))
     }
 
+    /// The query of the view that it makes, if it makes one: what is wrong with it is found
+    /// by the places in that.
+    #[must_use]
+    pub fn viewed(&self) -> Option<&str> {
+        self.parsed
+            .shows()
+            .map(leaph_sql::schema::CreateView::query)
+    }
+
     /// What it means by the names in `catalog`.
     fn meant(&self, catalog: &Catalog) -> Result<leaph_sql::Parsed, SqlError> {
         by(&self.text, catalog)
