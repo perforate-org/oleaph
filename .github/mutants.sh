@@ -9,8 +9,8 @@
 #
 # Usage: .github/mutants.sh K/N [OPTIONS OF `cargo mutants` THAT SELECT MUTANTS]
 #
-# Takes every Nth mutant, so that the slow crates' do not all land in one of
-# the N shards.
+# The shards take a crate's mutants in parts of about thirty, and the parts of
+# all crates in turn, so that the slow crates' do not all land in one of the N.
 #
 # What came of it is in target/mutants/left.tsv, once all of them were tested:
 # "verdict<TAB>mutant" for each that no test caught (`missed`), that made one
@@ -112,24 +112,35 @@ echo "== the tests of each mutant's own crate"
 # minute or two to build, not some seconds. Told of the crate that has the
 # mutants, it leaves it to rustc's incremental compilation from the start.
 crates="$(.github/mutated-crates.sh "$@")"
-position=0
-for crate in $crates; do
-  # From another mutant on in each crate: the first shards would get the one
-  # more that is left over in every one of them.
-  part="$(((shard + position) % shards))/$shards"
-  position=$((position + 1))
+# A shard builds a crate's tests before its first mutant there, some minutes for
+# many a crate. With a few mutants of every crate in each of twenty shards, each
+# of them built those of forty crates, and ran out of time (January 2027).
+most=30
+# How many parts were dealt out.
+dealt=0
+while IFS=$'\t' read -r crate mutants; do
+  [ -n "$crate" ] || continue
+  parts="$(((mutants + most - 1) / most))"
+  if [ "$parts" -gt "$shards" ]; then parts="$shards"; fi
+  mine="$(((shard + shards - dealt % shards) % shards))"
+  dealt=$((dealt + parts))
+  if [ "$mine" -ge "$parts" ]; then continue; fi
+  part="$mine/$parts"
   echo "-- $crate, $part"
   KACHE_INCREMENTAL_CRATES="$(cargo metadata --no-deps --format-version 1 \
     | jq -r --arg crate "$crate" '
         [.packages[] | select(.name == $crate) | .targets[].name | gsub("-"; "_")]
         | unique | join(",")')" \
     mutate "$own/$crate" --package "$crate" --sharding round-robin --shard "$part" \
-    "${own_timeout[@]}" --test-workspace=false "$@" || true
-done
+    "${own_timeout[@]}" --test-workspace=false "$@" < /dev/null || true
+done <<< "$crates"
 
 left="$all/left.txt"
-cat "$own"/*/mutants.out/{missed,timeout}.txt > "$left"
+: > "$left"
 for crate in "$own"/*; do
+  # A shard may have got no part.
+  [ -d "$crate" ] || continue
+  cat "$crate"/mutants.out/{missed,timeout}.txt >> "$left"
   unjudged "$crate" >> "$left"
 done
 count="$(wc -l < "$left")"
