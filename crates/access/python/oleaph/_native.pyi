@@ -1,6 +1,9 @@
-# The native half, `src/bridge.rs`: what is awaited fails as `errors` says.
+# The native half, `src/bridge.rs`: what is awaited fails as `errors` says, as do
+# the calls of a cluster that `connect_now` joined, which wait for their answers.
 
 from asyncio import Future
+from types import TracebackType
+from typing import Self
 
 def connect(
     url: str | None,
@@ -8,10 +11,26 @@ def connect(
     charters: list[str],
     cache: int | None,
 ) -> Future[Cluster]: ...
+def connect_now(
+    url: str | None,
+    holding: tuple[str | None, str | None],
+    charters: list[str],
+    cache: int | None,
+) -> Cluster: ...
 def public_key(key: str | None, key_dir: str | None) -> str: ...
 def new_key() -> tuple[str, str]: ...
 def principal_of(id: str) -> str: ...
 def shape(language: str, text: str) -> str: ...
+
+class Timeout:
+    def __new__(cls, seconds: float) -> Self: ...
+    def __enter__(self) -> None: ...
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        at: TracebackType | None,
+    ) -> None: ...
 
 class Cluster:
     def space(self, name: str | None) -> Future[Space]: ...

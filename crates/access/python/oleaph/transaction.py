@@ -1,13 +1,14 @@
 """Reads and writes of any keys of a space, made as one."""
 
-import asyncio
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import suppress
 from datetime import timedelta
-from inspect import isawaitable
-from typing import Unpack, cast, override
+from typing import Unpack, override
 
 from . import _ask, _native
 from ._again import Outrun
+from ._asking import ask
+from ._await import Gets, settled
 from ._frame import Reader, sized
 from ._told import Told
 from ._value import QueryParameter
@@ -17,31 +18,6 @@ from .errors import ConflictError
 from .graph import GraphChanges
 from .maps import Map, RangeOptions
 from .query import QueryResult, decode_result
-
-type _Held = list[bytes | None]
-
-
-class _Gets:
-    """Keys to read in one call, and who waits for the values of which."""
-
-    __slots__ = ("keys", "waiting")
-
-    def __init__(self) -> None:
-        self.keys: list[bytes] = []
-        self.waiting: list[tuple[int, asyncio.Future[_Held]]] = []
-
-    def settle(self, answered: asyncio.Future[bytes | None]) -> None:
-        """Gives each who waits what it asked for of what was ``answered``."""
-        failed = answered.exception()
-        read = None if failed else Reader(answered.result())
-        for count, waiter in self.waiting:
-            held = [] if read is None else [read.held() for _ in range(count)]
-            if waiter.done():
-                continue
-            if failed is None:
-                waiter.set_result(held)
-            else:
-                waiter.set_exception(failed)
 
 
 class TransactionGraph(GraphChanges):
@@ -83,7 +59,7 @@ class Transaction:
         self._told = told
         self._begun: _native.Transaction | None = None
         self._writes = Batch()
-        self._gets: _Gets | None = None
+        self._gets = Gets(self._going_on, told)
         self._conflict: ConflictError | None = None
         self._ended = False
 
@@ -99,14 +75,7 @@ class Transaction:
         """The values ``keys`` of ``map`` hold, in their order."""
         self._check()
         places = [sized(map.key(key)) for key in keys]
-        loop = asyncio.get_running_loop()
-        if self._gets is None:
-            self._gets = _Gets()
-            loop.call_soon(self._send, self._gets)
-        waiter: asyncio.Future[_Held] = loop.create_future()
-        self._gets.keys += places
-        self._gets.waiting.append((len(places), waiter))
-        held = await self._noting(waiter)
+        held = await self._noting(lambda: self._gets.of(places))
         return [None if value is None else map.value.decode(value) for value in held]
 
     async def range[K, V](
@@ -121,10 +90,10 @@ class Transaction:
         asked = encode_window(map, options)
         if asked is None:
             return []
-        self._send(self._gets)
+        self._gets.send()
         with self._told.call("range", map):
-            came = self._native().range(self._taken(), asked)
-            read = Reader(await self._noting(came))
+            begun, writes = self._going_on()
+            read = Reader(await self._noting(lambda: begun.range(writes, asked)))
         return [*entries(map, read)]
 
     def put[K, V](
@@ -140,13 +109,13 @@ class Transaction:
         ``expires_in`` counts from then.
         """
         self._check()
-        self._send(self._gets)
+        self._gets.send()
         self._writes.put(map, key, value, expires_in=expires_in)
 
     def delete[K, V](self, map: Map[K, V], key: K) -> None:
         """Deletes ``key`` of ``map`` when the transaction commits."""
         self._check()
-        self._send(self._gets)
+        self._gets.send()
         self._writes.delete(map, key)
 
     @property
@@ -172,44 +141,38 @@ class Transaction:
     async def _query(self, asked: bytes) -> bytes | None:
         """What the graph answers to the statement that ``asked`` lays out."""
         self._check()
-        self._send(self._gets)
+        self._gets.send()
 
         def query(asked: bytes) -> Awaitable[bytes | None]:
-            return self._noting(self._native().query(self._taken(), asked))
+            begun, writes = self._going_on()
+            return self._noting(lambda: begun.query(writes, asked))
 
-        return await self._told.ask(query, asked)
+        return await ask(self._told, query, asked)
 
     def _check(self) -> None:
         if self._ended:
             raise RuntimeError(
-                "the transaction has ended: await all that it reads before you return"
+                "the transaction has ended: it reads nothing after the function returned"
             )
 
-    def _native(self) -> _native.Transaction:
-        """The native side of it, begun by the first read."""
+    def _going_on(self) -> tuple[_native.Transaction, bytes]:
+        """The native side of it, begun by the first read.
+
+        What was written since the last call goes with the next.
+        """
         if self._begun is None:
             self._begun = self._space.transact()
-        return self._begun
+        return self._begun, self._taken()
 
     def _taken(self) -> bytes:
-        """What was written since the last call, which goes with the next."""
+        """What was written since the last call."""
         writes, self._writes = self._writes, Batch()
         return bytes(writes)
 
-    def _send(self, gets: _Gets | None) -> None:
-        """Reads the keys of ``gets``, unless that is done."""
-        if gets is None or gets is not self._gets:
-            return
-        self._gets = None
-        telling = self._told.call("get_many")
-        came = self._native().get_many(self._taken(), b"".join(gets.keys))
-        came.add_done_callback(gets.settle)
-        came.add_done_callback(telling.settle)
-
-    async def _noting[T](self, call: Awaitable[T]) -> T:
+    async def _noting[T](self, call: Callable[[], Awaitable[T]]) -> T:
         """What ``call`` answers. A conflict is noted, whoever catches it."""
         try:
-            return await call
+            return await call()
         except ConflictError as error:
             self._conflict = self._conflict or error
             raise
@@ -223,10 +186,11 @@ class Transaction:
         if self._begun is None and not writes:
             return
         with self._told.call("commit"):
-            if self._begun is None:
+            begun = self._begun
+            if begun is None:
                 await self._space.write(writes)
             else:
-                await self._noting(self._begun.commit(writes))
+                await self._noting(lambda: begun.commit(writes))
 
     async def _outrun(self) -> ConflictError | None:
         """Why what failed in the transaction means nothing, if it does.
@@ -235,9 +199,8 @@ class Transaction:
         """
         committed, self._ended = self._ended, True
         if self._conflict is None and self._begun is not None and not committed:
-            await asyncio.gather(
-                self._noting(self._begun.verify()), return_exceptions=True
-            )
+            with suppress(Exception):
+                await self._noting(self._begun.verify)
         return self._conflict
 
 
@@ -251,8 +214,7 @@ class Attempt(Transaction):
     ) -> T | Outrun:
         """What ``run`` returns, if what it read and wrote was made as one."""
         try:
-            came = run(self)
-            value = cast("T", await came if isawaitable(came) else came)
+            value = await settled(run(self))
             await self._commit()
         except Exception:
             why = await self._outrun()

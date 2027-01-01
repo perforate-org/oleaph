@@ -3,13 +3,12 @@
 use std::sync::Arc;
 
 use futures_util::future::join_all;
-use oleaph_client::Client;
 use oleaph_live::{Copies, Value};
-use oleaph_net::{Quic, Wall};
 use oleaph_sdk::Raw;
 use oleaph_shard::SpaceId;
 use tokio::task::AbortHandle;
 
+use crate::asker::Reached;
 use crate::failure::{Code, Failure};
 
 /// How many bytes of copies are kept, unless the program says.
@@ -19,7 +18,7 @@ pub(crate) const USUAL: usize = 16 << 20;
 /// dropped.
 #[derive(Debug)]
 pub(crate) struct Near {
-    copies: Arc<Copies<Arc<Client<Quic, Wall>>>>,
+    copies: Arc<Copies<Reached>>,
     listening: AbortHandle,
 }
 
@@ -30,7 +29,7 @@ impl Near {
     /// # Errors
     ///
     /// When the system has no randomness.
-    pub(crate) fn new(client: &Arc<Client<Quic, Wall>>, most: usize) -> Result<Self, Failure> {
+    pub(crate) fn new(client: &Reached, most: usize) -> Result<Self, Failure> {
         let copies = Copies::new(Arc::clone(client), most);
         let copies = Arc::new(copies.map_err(|error| Failure::new(Code::Io, &error))?);
         let heard = Arc::clone(&copies);

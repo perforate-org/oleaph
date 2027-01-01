@@ -20,6 +20,11 @@ export type Secret =
   | { readonly held: "browser"; readonly key: CryptoKey }
   | { readonly held: "page"; readonly seed: Bytes };
 
+/** What newer platforms add to `crypto.subtle`. */
+type Published = {
+  getPublicKey(key: CryptoKey, uses: readonly KeyUsage[]): Promise<CryptoKey>;
+};
+
 /** A key a page signs with. */
 export class SessionKey {
   readonly public: PublicKey;
@@ -52,6 +57,27 @@ export class SessionKey {
   static ofSeed(seed: Bytes): SessionKey {
     const { publicKey } = ml_dsa65.keygen(seed);
     return new SessionKey(new Uint8Array(publicKey), { held: "page", seed });
+  }
+
+  /**
+   * The same key as {@link SessionKey.ofSeed}, held and signed with by the
+   * platform if it can.
+   */
+  static async holding(seed: Bytes): Promise<SessionKey> {
+    // TypeScript's types name neither these formats nor `getPublicKey` yet.
+    const { subtle } = crypto as unknown as { subtle: SubtleCrypto & Partial<Published> };
+    try {
+      const raw = "raw-seed" as "raw";
+      const key = await subtle.importKey(raw, seed, { name: NATIVE }, false, ["sign"]);
+      const shown = await subtle.getPublicKey?.(key, ["verify"]);
+      if (shown !== undefined) {
+        const publicKey = await subtle.exportKey("raw-public" as "raw", shown);
+        return new SessionKey(new Uint8Array(publicKey), { held: "browser", key });
+      }
+    } catch {
+      // It knows no such keys: each platform says so in its own way.
+    }
+    return SessionKey.ofSeed(seed);
   }
 
   /** The signature over `message`, with an empty context. */

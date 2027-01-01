@@ -64,7 +64,7 @@ An option marked “repeat” may be given several times.
 
 | Option | What it does |
 | --- | --- |
-| `--client <key>` | a client that may read everything the node holds (repeat) |
+| `--client <key>` | a client that may read everything the node holds, also [over HTTPS](https.md#programs) (repeat) |
 | `--guests <n>` | how many connections it takes from clients it does not know ([Sharing a shard](shared-shards.md)) |
 | `--connections-each <n>` | how many connections over TCP it takes from one address ([Protection](protection.md#connections)) |
 | `--unanswered <MiB>` | how much memory it uses for what clients sent over TCP and it has not answered (512; [Protection](protection.md#memory-for-requests)) |
@@ -85,7 +85,7 @@ An option marked “repeat” may be given several times.
 | `--http-apps <origin>` | serves each app at an origin of its own |
 | `--http-domains <addr>` | serves apps at your own domains too, as the name server at `<addr>` tells |
 | `--http-pages <MiB>,<MiB>` | how many [kept pages](apps.md#kept-pages) it holds in memory and on disk (64 and 1024) |
-| `--http-gql <space>` | answers [queries](queries.md#over-http) on this space from anyone (repeat) |
+| `--http-gql <space>` | answers [queries](queries.md#over-http) on this space from anyone, [web pages](queries.md#in-a-web-page) included (repeat) |
 | `--http-search <space>` | answers [searches](search.md#over-http) of this space from anyone (repeat) |
 | `--http-publish-ca <pem>` | trusts a [CI service](apps.md#let-a-ci-service-publish-an-app) whose certificate these vouch for |
 | `--http-callers classical` | also takes requests signed with keys that a quantum computer could break, such as the P-256 keys of most passkeys |
