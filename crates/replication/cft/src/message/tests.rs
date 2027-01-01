@@ -10,7 +10,7 @@ use oleaph_consensus::NodeId;
 use super::{ACK, APPEND, Ask, SNAPSHOT, VOTE};
 use crate::log::{Base, Entry, Fast, FastId, Payload, Testimony};
 use crate::members::Members;
-use crate::message::{Answer, Append, Disk, Message, Plea, Verdict, Voice};
+use crate::message::{Answer, Append, Disk, Message, Plea, Reach, Verdict, Voice};
 use crate::position::{Incarnation, Index, Position, Term, Time};
 
 fn payload() -> impl Strategy<Value = Payload> {
@@ -80,25 +80,24 @@ fn plea() -> impl Strategy<Value = Plea> {
 fn ack() -> impl Strategy<Value = Message> {
     (
         any::<u64>().prop_map(Term::new),
-        any::<u64>().prop_map(Index::new),
-        any::<bool>(),
+        any::<u64>().prop_map(Index::new).prop_flat_map(|index| {
+            prop_oneof![
+                Just(Answer::Holds(index)),
+                Just(Answer::Lacks(index)),
+                Just(Answer::Took(index))
+            ]
+        }),
         prop::option::of(time()),
         incarnation(),
         prop_oneof![Just(Voice::Counts), Just(Voice::Idle)],
     )
-        .prop_map(
-            |(term, index, holds, stamp, incarnation, voice)| Message::Ack {
-                term,
-                answer: if holds {
-                    Answer::Holds(index)
-                } else {
-                    Answer::Lacks(index)
-                },
-                stamp,
-                incarnation,
-                voice,
-            },
-        )
+        .prop_map(|(term, answer, stamp, incarnation, voice)| Message::Ack {
+            term,
+            answer,
+            stamp,
+            incarnation,
+            voice,
+        })
 }
 
 fn message() -> impl Strategy<Value = Message> {
@@ -159,15 +158,17 @@ fn message() -> impl Strategy<Value = Message> {
             index.clone(),
             time(),
             prop::option::of(incarnation()),
-            index.clone()
+            index.clone(),
+            prop_oneof![Just(Reach::End), Just(Reach::Short)]
         )
             .prop_map(
-                |(term, prev, entries, commit, stamp, incarnation, everywhere)| {
+                |(term, prev, entries, commit, stamp, incarnation, everywhere, reach)| {
                     Message::Append(
                         Append::new(term, prev, entries, commit)
                             .stamped(stamp)
                             .addressed(incarnation)
-                            .spread(everywhere),
+                            .spread(everywhere)
+                            .reaching(reach),
                     )
                 }
             ),
@@ -245,6 +246,15 @@ fn unknown_tags_are_refused() {
         Err(DecodeError::Tag(2)),
         "an incarnation"
     );
+    let mut reaching = vec![APPEND];
+    reaching.extend_from_slice(&[0; 49]);
+    reaching.push(2);
+    assert_eq!(
+        Message::decode(&reaching),
+        Err(DecodeError::Tag(2)),
+        "a reach"
+    );
+    append.insert(49, 0);
     append.insert(49, 0);
     assert_eq!(
         Message::decode(&append),

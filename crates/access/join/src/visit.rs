@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use oleaph_client::{Client, Reach, Signer, Unheard};
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, VerifyingKey};
+use oleaph_crypto::{KeyPurpose, NodeSecret, Principal, ResistantKey};
 use oleaph_net::{Endpoint, Quic, Wall};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
@@ -43,8 +43,8 @@ impl Identity {
     /// # Errors
     ///
     /// When the secret can be neither read nor made.
-    pub fn key(&self) -> io::Result<VerifyingKey> {
-        Ok(self.secret()?.public_key(KeyPurpose::Transport))
+    pub fn key(&self) -> io::Result<ResistantKey> {
+        Ok(self.secret()?.transport_key())
     }
 
     fn secret(&self) -> io::Result<NodeSecret> {

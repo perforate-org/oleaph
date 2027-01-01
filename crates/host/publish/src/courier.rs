@@ -17,6 +17,7 @@ use oleaph_deploy::{
 };
 use oleaph_fetch::Fetcher;
 use oleaph_jobs::{Ask, Contents, Errand, Machine, PublisherId, Right};
+use oleaph_makings::Makings;
 use oleaph_meta::{Consignment, SpaceName};
 use oleaph_objects::ObjectKey;
 use oleaph_rollout::Plan;
@@ -146,6 +147,44 @@ struct Standing {
     bucket: Option<String>,
 }
 
+/// The live version of an app, as a node says.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Live {
+    turn: u64,
+    built: Option<Makings>,
+    kept: Vec<String>,
+}
+
+impl Live {
+    /// What it says it was built with and from, if it does.
+    #[must_use]
+    pub fn into_makings(self) -> Option<Makings> {
+        self.built
+    }
+
+    /// What a job has to know to build it again, each by its name: the `turn`, which is how
+    /// often the live version has changed, and the `go`, the `sdk` and the `commit` that it
+    /// says it was built with and from.
+    pub fn told(&self) -> impl Iterator<Item = (&'static str, String)> {
+        let built = self.built.as_ref();
+        let go = built.and_then(Makings::go).map(|go| go.to_string());
+        let sdk = built.and_then(Makings::sdk).map(str::to_owned);
+        let commit = built.and_then(Makings::commit).map(str::to_owned);
+        let told = [("go", go), ("sdk", sdk), ("commit", commit)];
+        let told = told
+            .into_iter()
+            .filter_map(|(name, said)| Some((name, said?)));
+        std::iter::once(("turn", self.turn.to_string())).chain(told)
+    }
+
+    /// Whether the space keeps the version `edition`: it runs, is tried, or was once.
+    #[must_use]
+    pub fn keeps(&self, edition: Edition) -> bool {
+        let edition = edition.to_string();
+        self.kept.contains(&edition)
+    }
+}
+
 /// What the node says of the files.
 #[derive(Debug, Default, Deserialize)]
 struct Noted {
@@ -224,6 +263,9 @@ pub struct Courier<W> {
     /// Where the node takes what is of the publisher.
     at: String,
     id: PublisherId,
+    /// The turn that a version is to follow: as the node says when it is put, if none is
+    /// named.
+    after: Option<u64>,
 }
 
 impl Courier<Arc<Fetcher>> {
@@ -247,6 +289,18 @@ impl<W: Line> Courier<W> {
             line,
             at: format!("{node}{PATH}{space}/{id}"),
             id,
+            after: None,
+        }
+    }
+
+    /// The same, whose versions go live only while the live one has changed as often as
+    /// `turn` says, if it says: so a version that was built of the live one does not replace
+    /// a newer one.
+    #[must_use]
+    pub fn after(self, turn: Option<u64>) -> Self {
+        Self {
+            after: turn,
+            ..self
         }
     }
 
@@ -259,6 +313,17 @@ impl<W: Line> Courier<W> {
     /// changed.
     pub async fn ask(&self, built: &Built, app: &AppName, wanted: Wanted) -> Result<Ask, Unsent> {
         Ok(self.parcel(built, app, &wanted).await?.0.ask(self.id))
+    }
+
+    /// The live version of the publisher's app.
+    ///
+    /// # Errors
+    ///
+    /// When the node has no such publisher, or does not answer.
+    pub async fn live(&self) -> Result<Live, Unsent> {
+        let at = format!("{}/live", self.at);
+        let request = request(Method::GET, &at, None, Bytes::new())?;
+        told(NODE, self.line.send(request).await)
     }
 
     /// All that the job asks for to remove what stands in for the publisher's
@@ -336,7 +401,7 @@ impl<W: Line> Courier<W> {
         let body = body.bytes().try_into().map_err(|_| Unsent::Unread(NODE))?;
         let wish = Wish {
             right: wanted.right,
-            turn: stands.turn,
+            turn: self.after.unwrap_or(stands.turn),
             contents: Contents::new(body, Sha256::digest(&list).into()),
             // The first version has none before it that the others could get.
             plan: wanted.plan().filter(|_| stands.turn > 0),

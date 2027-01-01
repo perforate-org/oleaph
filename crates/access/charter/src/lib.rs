@@ -147,7 +147,7 @@ use oleaph_bft::{
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::ic::RootKey;
-use oleaph_crypto::{Callers, Principal, Trust, VerifyingKey, from_hex};
+use oleaph_crypto::{Callers, Principal, ResistantKey, Trust, VerifyingKey, from_hex};
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::{Naming, Tenants};
 use oleaph_meta::{Chartered, SpaceName};
@@ -846,7 +846,7 @@ impl Charter {
     pub fn check_transport(
         &self,
         node: NodeId,
-        transport: &VerifyingKey,
+        transport: &ResistantKey,
     ) -> Result<(), CharterError> {
         let named = self.peers().get(&node).map(Peer::key);
         if named.is_none_or(|key| key == transport) {
@@ -899,18 +899,14 @@ mod tests {
         assert_eq!(charter.first().committee().size(), 2, "members");
         let peer = &charter.peers()[&NodeId::new(2)];
         assert_eq!(peer.addr().port(), 7002, "addr");
-        assert_eq!(
-            peer.key(),
-            &secret(2).public_key(KeyPurpose::Transport),
-            "transport key"
-        );
+        assert_eq!(peer.key(), &secret(2).transport_key(), "transport key");
         assert_eq!(
             charter.first().committee().key(NodeId::new(1)),
             Some(&secret(1).public_key(KeyPurpose::Enrolment)),
             "vote key"
         );
         let reached = |node, secret: &NodeSecret| {
-            let transport = secret.public_key(KeyPurpose::Transport);
+            let transport = secret.transport_key();
             charter.check_transport(NodeId::new(node), &transport)
         };
         assert_eq!(reached(1, &secret(1)), Ok(()), "seated");

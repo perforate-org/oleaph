@@ -87,7 +87,7 @@ impl<'registry> Roll<'registry> {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_crypto::{Algorithm, SigningKey};
+    use oleaph_crypto::NodeSecret;
 
     use super::*;
 
@@ -98,7 +98,7 @@ mod tests {
     }
 
     fn peer() -> Peer {
-        let key = SigningKey::from_seed(Algorithm::Ed25519, [4; 32]).verifying_key();
+        let key = NodeSecret::from_seed([4; 32]).transport_key();
         Peer::new(([10, 0, 0, 4], 7000).into(), key)
     }
 

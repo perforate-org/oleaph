@@ -8,6 +8,10 @@ use oleaph_storage::AppName;
 
 use crate::{Facts, Repository};
 
+use self::mends::Mends;
+
+mod mends;
+
 /// The branch whose versions go to the app: its name is written as it is into
 /// what a service runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +184,11 @@ impl Pipeline {
             "" => String::new(),
             option => format!(" || '{option}'"),
         };
+        let mends = Mends::of(&self.app, self.publishing, &self.build);
+        let (daily, group) = (mends.trigger(), mends.group());
+        let (go, unless) = (mends.toolchain(), mends.unless());
+        let (fixes, needs) = (mends.job(), mends.needs());
+        let (deploys, mended) = (mends.condition(), mends.deploys());
         format!(
             r#"# Deploys {app}, and shows its pull requests. `oleaph link` wrote it for you to change.
 name: oleaph-{app}
@@ -188,25 +197,25 @@ on:
     branches: ["{branch}"]
   pull_request:
     types: [opened, synchronize, reopened, closed]
-permissions:
+{daily}permissions:
   contents: read
-concurrency: oleaph-{app}-${{{{ github.event.number || github.ref }}}}
+concurrency: oleaph-{app}-${{{{ {group}github.event.number || github.ref }}}}
 jobs:
   build:
-    if: github.event.action != 'closed'
+    if: {unless}github.event.action != 'closed'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - run: {build}
+{go}      - run: {build}
       - uses: actions/upload-artifact@v6
         with:
           name: built
           path: {BUILT}
-  # It may ask for a token, so it runs nothing of the repository, whose settings
+{fixes}  # It may ask for a token, so it runs nothing of the repository, whose settings
   # cargo would read too. GitHub gives no token to a pull request from a fork.
   deploy:
-    needs: build
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.id == github.event.repository.id
+    needs: {needs}
+    if: {deploys}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -218,7 +227,7 @@ jobs:
         with:
           name: built
           path: {BUILT}
-      - run: oleaph deploy {app} ${{{{ github.event.number && format('--pr {{0}}', github.event.number){otherwise} }}}}
+{mended}oleaph deploy {app} ${{{{ github.event.number && format('--pr {{0}}', github.event.number){otherwise} }}}}
   close:
     if: github.event.action == 'closed' && github.event.pull_request.head.repo.id == github.event.repository.id
     runs-on: ubuntu-latest

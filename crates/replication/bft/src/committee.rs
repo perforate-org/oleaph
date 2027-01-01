@@ -317,6 +317,11 @@ impl Committee {
         self.tolerance.quorum()
     }
 
+    /// Every member with the key it votes with, in id order.
+    pub fn seats(&self) -> impl Iterator<Item = (NodeId, &ResistantKey)> {
+        self.members.iter().map(|(node, key)| (*node, key))
+    }
+
     /// The key `node` votes with, if it is a member.
     #[must_use]
     pub fn key(&self, node: NodeId) -> Option<&VerifyingKey> {
@@ -1186,6 +1191,17 @@ mod tests {
             Err(DecodeError::Invalid),
             "nor read back"
         );
+    }
+
+    #[test]
+    fn every_member_has_a_seat_with_the_key_it_votes_with() {
+        let committee = fixture::committee();
+        let seated: Vec<_> = committee.seats().collect();
+        let nodes: Vec<_> = seated.iter().map(|(node, _)| *node).collect();
+        assert_eq!(nodes, [1, 2, 3, 4].map(NodeId::new));
+        for (node, key) in seated {
+            assert_eq!(committee.key(node), Some(key.key()));
+        }
     }
 
     #[test]

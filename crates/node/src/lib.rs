@@ -31,7 +31,7 @@ use std::time::{Duration, SystemTime};
 
 use oleaph_allowance::Allowance;
 use oleaph_bft::{Directory as _, Listed};
-use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
+use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, ResistantKey, VerifyingKey};
 use oleaph_http::Views;
 use oleaph_logs::{Journal, Level};
 use oleaph_meta::global::Listings;
@@ -65,6 +65,7 @@ use crate::charter::{Committees, Hosting, Seat};
 use crate::chores::balance::fare::Witness;
 use crate::chores::balance::space::{self, Uncreated};
 use crate::chores::committees::{self, errand, follow};
+use crate::chores::install::makers::Makers;
 use crate::chores::install::{Unrecorded, finding, shadow, widening};
 use crate::chores::{
     Chore, Rounds, Turns, archive, balance, index, install, outcall, reap, report, split, sweep,
@@ -142,6 +143,9 @@ pub enum NodeError {
     /// What a Radicle node's CI broker told of was not put in place.
     #[error(transparent)]
     Unfollowed(#[from] client::installing::radicle::Unfollowed),
+    /// An app was built with a Go that is not to replace that of the live version.
+    #[error(transparent)]
+    Dated(#[from] client::installing::dated::Dated),
     /// A CI job has nothing to show whose it is.
     #[error(
         "the job has no token: GitHub Actions needs `permissions: id-token: write`, and other \
@@ -289,7 +293,7 @@ pub fn key(dir: &Path, purpose: KeyPurpose) -> io::Result<VerifyingKey> {
 ///
 /// When the keys cannot be read or written, or the node runs and has them
 /// open.
-pub fn vote(dir: &Path, seating: Seating) -> io::Result<VerifyingKey> {
+pub fn vote(dir: &Path, seating: Seating) -> io::Result<ResistantKey> {
     Votes::new(dir).next(seating)
 }
 
@@ -349,7 +353,7 @@ fn url_of(me: &Peer) -> ClusterUrl {
         ip @ (IpAddr::V4(_) | IpAddr::V6(_)) => ip,
     };
     let at = SocketAddr::new(host, addr.port());
-    ClusterUrl::of_node(Principal::of(me.key()), at.into())
+    ClusterUrl::of_node(Principal::of(me.key().key()), at.into())
 }
 
 /// The principal of the key for `purpose` of the node in `dir`, creating its
@@ -1419,6 +1423,7 @@ async fn desk(
             quic.clone(),
             client::installing::linking::authorities(vouching)?,
         ),
+        Makers::new()?,
     );
     Ok(Some(Desk::start(listener, settings.dir(), view)?))
 }
@@ -1888,8 +1893,7 @@ mod tests {
 
     #[test]
     fn clients_on_this_machine_connect_to_a_node_that_listens_everywhere() {
-        let key = oleaph_crypto::NodeSecret::from_seed([1; 32])
-            .public_key(oleaph_crypto::KeyPurpose::Transport);
+        let key = oleaph_crypto::NodeSecret::from_seed([1; 32]).transport_key();
         for (listens, at) in [
             ("0.0.0.0:7000", "127.0.0.1:7000"),
             ("[::]:7000", "[::1]:7000"),
