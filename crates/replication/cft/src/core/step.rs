@@ -1,4 +1,5 @@
-//! What a replica asks its driver to do after each event.
+//! What happens to a replica, and what it asks its driver to do after each
+//! event.
 
 use std::sync::Arc;
 
@@ -7,7 +8,24 @@ use oleaph_consensus::NodeId;
 use super::disk::WriteId;
 use crate::log::{Base, Entry, Fast, Testimony};
 use crate::message::{Ask, Disk, Message, Plea, Voice};
-use crate::position::{Incarnation, Index, Position, Term};
+use crate::position::{Incarnation, Index, Position, Term, Time};
+
+/// What happens to a replica.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Event {
+    /// The driver's clock reads this time.
+    Tick(Time),
+    /// A message arrived from `from`, which the transport authenticated.
+    Received {
+        /// The sender.
+        from: NodeId,
+        /// What it sent.
+        message: Message,
+    },
+    /// The disk holds every write up to this one.
+    Synced(WriteId),
+}
 
 /// Where [`Core::propose`](super::Core::propose) put a batch of commands.
 ///
