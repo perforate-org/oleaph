@@ -66,7 +66,9 @@ fn seeds() -> Vec<u64> {
 ///   of the half the first one made.
 /// - 484: a replica that opened on the half of a split led without knowing
 ///   what was committed, and sent no snapshot to those that lacked one.
-const REGRESSIONS: [u64; 4] = [16, 62, 205, 484];
+/// - 232: a node left right after a split, before the registry held the new
+///   shard, which counted on it for good.
+const REGRESSIONS: [u64; 5] = [16, 62, 205, 232, 484];
 
 /// Simulated time since the start.
 fn elapsed() -> Duration {

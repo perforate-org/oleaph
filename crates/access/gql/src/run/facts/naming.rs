@@ -10,7 +10,7 @@ use leaph_gql::{Value, value_to_index_key_bytes};
 use leaph_sql::Heeded;
 use oleaph_data::{PropertyId, Record};
 
-use crate::catalog::by::By;
+use crate::catalog::index::by::By;
 use crate::catalog::index::part::Unordered;
 use crate::catalog::table::Rows;
 use crate::catalog::table::reference::timing::Timed;

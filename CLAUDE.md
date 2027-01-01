@@ -61,7 +61,8 @@ docs/check.sh                            # what backs the promises of docs/ (doc
 - Protocols (consensus, cross-shard commit) get a Quint spec in `specs/`
   that names the code it models; a change to the protocol changes the spec
   in the same pull request. A change to the rules of `specs/dag` changes
-  `lean/Dag/Protocol.lean` too, and its proofs.
+  `lean/Dag/Protocol.lean` too, and one to those of `specs/raft` or
+  `specs/curp` `lean/Raft/Protocol.lean` or `Fast.lean`, and the proofs.
 
 ## Documentation
 

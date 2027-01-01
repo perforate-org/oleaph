@@ -1,6 +1,7 @@
 name: lean proofs
 
-# Lean proves that the consensus of a `bft` shard is safe (lean/README.md).
+# Lean proves that the consensus of a shard, `bft` or `cft`, is safe
+# (lean/README.md).
 # It needs a toolchain of its own, so it runs in a workflow of its own, and
 # only when the proofs, their setup or the model they follow change: on a
 # pull request, ci.yml decides that.
@@ -13,6 +14,7 @@ on:
     paths:
       - "lean/**"
       - "specs/dag/**"
+      - "specs/raft/**"
       - ".github/workflows/lean.yml"
   workflow_dispatch:
 
@@ -28,7 +30,7 @@ jobs:
   lean:
     name: lean proofs
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

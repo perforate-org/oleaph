@@ -20,6 +20,7 @@ oleaph-client = { workspace = true, features = ["bft"] }
 oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
 oleaph-crypto.workspace = true
+oleaph-feed.workspace = true
 oleaph-meta.workspace = true
 oleaph-raft.workspace = true
 oleaph-shard.workspace = true

@@ -74,8 +74,19 @@ mod tests {
     }
 }
 """,
+    "crates/procedures/go/keys_test.go": """\
+package keys
+
+// = docs/bft.md#keys
+// # A key is for one epoch.
+//
+// Said again.
+func TestAKeyIsUsedOnce(t *testing.T) {
+	t.Log("once")
 }
-LEAN, QUINT, RUST = list(TREE)[3:]
+""",
+}
+LEAN, QUINT, RUST, GO = list(TREE)[3:]
 
 
 class Notices(unittest.TestCase):
@@ -110,7 +121,8 @@ class Notices(unittest.TestCase):
         self.assertIn(
             "| A key is for one epoch. | Proof: [`once`](../lean/Dag/Theorems.lean)"
             "; Model: [`once`](../specs/keys/keys.qnt)"
-            "; Test: [`a_key_is_used_once`](../crates/keys/src/lib.rs) |",
+            "; Test: [`a_key_is_used_once`](../crates/keys/src/lib.rs)"
+            "; Test: [`TestAKeyIsUsedOnce`](../crates/procedures/go/keys_test.go) |",
             listed,
         )
         self.assertIn("| Nobody waits. | **Nothing yet.** Not proved. |", listed)
@@ -151,6 +163,7 @@ class Notices(unittest.TestCase):
             (LEAN, "n = n", "n = n ∨ True"),
             (QUINT, "k.epochs == 1", "true"),
             (RUST, "assert!(true)", "assert!(1 == 1)"),
+            (GO, 't.Log("once")', "t.Fail()"),
         ]:
             with self.subTest(path):
                 self.assertIn(f"{path} ", self.after(path, old, new))
@@ -164,6 +177,7 @@ class Notices(unittest.TestCase):
             (QUINT, "keys.forall(k =>\n    k", "keys.forall(k => k"),
             (QUINT, "twice: bool = true", "twice: bool = false"),
             (RUST, "// Said again.", "// Said anew."),
+            (GO, "// Said again.", "// Said anew."),
         ]:
             with self.subTest(path, new=new):
                 self.assertEqual(self.after(path, old, new), "")
@@ -179,6 +193,7 @@ class Notices(unittest.TestCase):
             (LEAN, "theorem once", "def once", "not right above a theorem"),
             (QUINT, "    once,\n", "    twice,\n", "`safety` does not check `once`"),
             (RUST, "#[test]", "#[inline]", "is no test"),
+            (GO, "func TestAKey", "func aKey", "is not right above a test"),
             (RUST, "#[inline]", "#[test]\n    #[ignore]", "is ignored"),
         ]:
             with self.subTest(path, why=why):

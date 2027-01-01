@@ -3164,6 +3164,7 @@ dependencies = [
  "oleaph-cow",
  "oleaph-crypto",
  "oleaph-data",
+ "oleaph-feed",
  "oleaph-field",
  "oleaph-graph",
  "oleaph-hands",
@@ -3243,6 +3244,7 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-data",
+ "oleaph-feed",
  "oleaph-gql",
  "oleaph-graph",
  "oleaph-jobs",
@@ -3304,6 +3306,7 @@ dependencies = [
  "futures-util",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-feed",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-turns",
@@ -3463,6 +3466,20 @@ dependencies = [
  "oleaph-gql",
  "oleaph-procedure",
  "wit-bindgen 0.64.1",
+]
+
+[[package]]
+name = "oleaph-feed"
+version = "0.0.1"
+dependencies = [
+ "oleaph-codec",
+ "oleaph-graph",
+ "oleaph-shard",
+ "oleaph-storage",
+ "oleaph-wal",
+ "proptest",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
@@ -4035,6 +4052,7 @@ dependencies = [
  "oleaph-statements",
  "oleaph-storage",
  "oleaph-tls",
+ "oleaph-trail",
  "oleaph-turns",
  "oleaph-vault",
  "oleaph-wal",
@@ -4285,6 +4303,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-feed",
  "oleaph-graph",
  "oleaph-hands",
  "oleaph-metrics",
@@ -4458,6 +4477,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-feed",
  "oleaph-graph",
  "oleaph-history",
  "oleaph-live",
@@ -4547,6 +4567,32 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-rustls",
+]
+
+[[package]]
+name = "oleaph-trail"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "lara-graph",
+ "oleaph-client",
+ "oleaph-consensus",
+ "oleaph-data",
+ "oleaph-feed",
+ "oleaph-gql",
+ "oleaph-graph",
+ "oleaph-meta",
+ "oleaph-raft",
+ "oleaph-resp",
+ "oleaph-shard",
+ "oleaph-sim",
+ "oleaph-storage",
+ "openraft-rt-sim",
+ "parking_lot",
+ "proptest",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

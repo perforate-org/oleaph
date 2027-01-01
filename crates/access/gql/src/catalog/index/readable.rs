@@ -5,7 +5,7 @@ use oleaph_graph::GlobalVertexId;
 use super::entry::{self, Shelf};
 use super::part::Part;
 use super::{Finds, Index, IndexId, Sharing, Sought};
-use crate::catalog::by::By;
+use crate::catalog::index::by::By;
 use crate::catalog::layout::Numbered;
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;

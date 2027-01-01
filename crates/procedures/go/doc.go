@@ -16,6 +16,15 @@
 // "go run ." answers on this machine, from a database in memory that is empty each time.
 // "go tool oleaph-go build . app.wasm" builds the app that a space installs.
 //
+// # Data
+//
+// An app declares each piece of its data once, in a variable of the package, by a name and the types
+// of what it holds: a [Map], [Set], [Cell], [Counter], [Journal], [Queue], [Limit] or [Volume], or a
+// [Type] of its own made of those. Of picks one of many, each with a key: likes.Of(post) is the set of
+// that post. There is nothing to create first, and an empty one takes no space.
+//
+// In "go test", all of it is in memory: see package oleaphtest.
+//
 // # Calls
 //
 // Each request is a call of its own: it runs in a fresh copy of the program as main left it, so what

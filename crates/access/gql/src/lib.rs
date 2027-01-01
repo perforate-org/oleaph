@@ -27,8 +27,8 @@ mod row;
 mod run;
 mod spread;
 
-pub use catalog::by::{By, Direction, Nulls, Sorted, Unsorted};
 pub use catalog::columns::Laying;
+pub use catalog::index::by::{By, Direction, Nulls, Sorted, Unsorted};
 pub use catalog::index::entry::{Doubled, Place, Seen, Sought, Stretch, Upkeep};
 pub use catalog::index::part::{Extent as IndexExtent, Part as IndexPart, Unordered};
 pub use catalog::index::{
@@ -50,6 +50,7 @@ pub use catalog::permit::writable::Act;
 pub use catalog::permit::written::{Requirement, wording};
 pub use catalog::permit::{Allowed, Extent, Permit, Right, Selected};
 pub use catalog::source::Clause;
+pub use catalog::spelled::{Properties, Spelled};
 pub use catalog::system::{Lore, Missed, Sheet, Untold};
 pub use catalog::table::alteration::recounting::Recounting;
 pub use catalog::table::alteration::renaming::{adopted, recalls, unenumerated};

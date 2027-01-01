@@ -52,6 +52,7 @@ Each list says yes or no with an example, and tests compare it with the code.
 | [In front of a node](front.md) | a firewall, a service that takes attacks, and what to do during one |
 | [The console in a browser](browser.md) | seeing nodes, shards and committees, and who may |
 | [Backup and restore](backup.md) | going back to any moment of the last days |
+| [Follow what a space changes](changes.md) | keeping a copy in another system up to date |
 | [Copies outside the cluster](copies.md) | long-term copies on S3, Filecoin or a disk |
 | [Byzantine fault tolerant spaces](bft.md) | committees of operators, and the registry |
 | [Sharing a shard](shared-shards.md) | many small spaces on one shard |
@@ -64,5 +65,6 @@ Each list says yes or no with an example, and tests compare it with the code.
 | [Specifications](../specs/README.md) | models of the protocols, in Quint |
 | [Proofs](../verus/README.md) | what Verus proves |
 | [What backs the promises](promises.md) | which of these pages' promises are proved, checked or tested |
-| [Proof of the consensus](../lean/README.md) | what Lean proves of the `bft` consensus |
+| [Proof of the `bft` consensus](../lean/README.md) | what Lean proves of it |
+| [Proof of the `cft` consensus](../lean/Raft/README.md) | what Lean proves of it |
 | [Breaking real nodes](../outside/README.md) | tests from outside |
