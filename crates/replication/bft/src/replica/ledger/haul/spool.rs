@@ -3,6 +3,7 @@
 //! before that.
 
 use std::io;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -351,10 +352,8 @@ impl Extents {
             if taken > 0 {
                 front.push((at, taken));
             }
-            if taken < long {
-                let left = long.saturating_sub(taken);
-                rest.push((at.saturating_add(u64::from(taken)), left));
-            }
+            let left = NonZeroU32::new(long.saturating_sub(taken));
+            rest.extend(left.map(|left| (at.saturating_add(u64::from(taken)), left.get())));
         }
         self.runs = rest;
         Self {
@@ -495,11 +494,11 @@ mod tests {
             }
             let runs = one.runs(4).unwrap();
             assert_eq!(runs.len(), 8);
-            for (_, leaves) in &runs {
-                if let Spooled::There(extents) = leaves {
-                    assert_eq!(extents.runs.len(), 1, "none of no bytes beside it");
-                }
-            }
+            let in_runs = |(_, leaves): &(Twig, Spooled)| match leaves {
+                Spooled::There(extents) => extents.runs.len(),
+                Spooled::Here(_) => 1,
+            };
+            assert!(runs.iter().all(|run| in_runs(run) == 1), "none of no bytes");
             for ((twig, leaves), at) in runs.iter().zip(0_u8..) {
                 let (own, part) = held(at * 4..at * 4 + 4, 1);
                 assert_eq!((twig, leaves.read().unwrap()), (&own, part));

@@ -61,13 +61,12 @@ impl Pile {
     pub fn open(path: &Path) -> io::Result<Self> {
         let file = Apart::make(path)?;
         let len = file.get()?.metadata()?.len();
-        let end = if len < Self::START {
-            0
-        } else {
-            let mut until = [0; 8];
+        let mut until = [0; 8];
+        // One just made says nothing yet.
+        if let Some(_held) = len.checked_sub(Self::START) {
             file.get()?.read_exact_at(&mut until, 0)?;
-            u64::from_le_bytes(until).min(len)
-        };
+        }
+        let end = u64::from_le_bytes(until).min(len);
         let end = end.max(Self::START);
         let pile = Self {
             path: path.to_path_buf(),

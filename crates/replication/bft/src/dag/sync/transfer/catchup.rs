@@ -850,14 +850,11 @@ mod tests {
         [&[1, 0, 0, 0, at, 0, 0, 0, 0, 0, 0, 0, 1][..], &[0; 4]].concat()
     }
 
-    /// The versions of a key whose only value is so long that they are `len`
-    /// bytes, encoded.
-    fn version_of(len: usize) -> Vec<u8> {
-        let short = wrote(1);
-        let value = len - short.len();
-        let (head, _) = short.split_at(short.len() - 4);
-        let value_len = u32::try_from(value).unwrap().to_le_bytes();
-        [head, &value_len, &vec![7; value]].concat()
+    /// The versions of a key that version 1 alone wrote, of `len` bytes, encoded.
+    fn of_bytes(len: usize) -> Vec<u8> {
+        let value = u32::try_from(len).unwrap().to_le_bytes();
+        let head = [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1];
+        [&head[..], &value, &vec![7; len]].concat()
     }
 
     /// `count` keys that version `content` wrote.
@@ -950,47 +947,56 @@ mod tests {
         );
     }
 
+    /// `leaves` four at a time, as they come together.
+    fn in_fours(leaves: &StateLeaves) -> Vec<Portion> {
+        let runs = leaves.chunks(4);
+        runs.map(|run| Portion::Leaves(run.to_vec())).collect()
+    }
+
+    /// Takes in `leaves`, which came together: with how many parts it keeps.
+    fn came_together(leaves: &StateLeaves, spare: Spare) -> (Catchup<()>, usize) {
+        let mut catchup = taking(leaves, spare);
+        assert!(catchup.portions((HEIGHT, Path::TOP), in_fours(leaves), &none));
+        let kept = catchup.keys.found.len();
+        (catchup, kept)
+    }
+
     #[test]
-    fn what_came_together_it_keeps_as_one_unless_it_lacks_some_or_it_is_much() {
-        let portions = |leaves: &StateLeaves| {
-            let runs = leaves.chunks(4);
-            runs.map(|run| Portion::Leaves(run.to_vec()))
-                .collect::<Vec<_>>()
-        };
-        let kept = |catchup: &Catchup<()>| catchup.keys.found.len();
+    fn what_came_together_it_keeps_as_one_unless_that_is_much() {
         let dir = tempfile::tempdir().unwrap();
         for spool in [Spool::default(), Spool::new(dir.path().join("taking"))] {
             let whole = leaves(16, 1);
-            let mut catchup = taking(&whole, Spare::new(spool));
-            assert!(catchup.portions((HEIGHT, Path::TOP), portions(&whole), &none));
-            assert_eq!(kept(&catchup), 1, "as one");
+            let (catchup, kept) = came_together(&whole, Spare::new(spool));
+            assert_eq!(kept, 1);
             let ((), haul) = catchup.finish(&none).unwrap();
             assert_eq!(parts(&haul), [Mend::Are(whole)]);
         }
-        // Its first half it still lacks: what came is the other alone.
+        let (_, two) = came_together(&leaves(8, 1), Spare::default());
+        assert_eq!(two, 1, "two as well");
+        // One of 17 bytes beside its value and a label each, and one that fills
+        // what may go together.
+        let fills = TOGETHER - 16 * 18;
+        for (len, parts) in [(fills, 1), (fills + 1, 4)] {
+            let mut large: StateLeaves = (0..16).map(|key| (vec![key], of_bytes(0))).collect();
+            large[15].1 = of_bytes(len);
+            let (_, kept) = came_together(&large, Spare::default());
+            assert_eq!(kept, parts, "{len}");
+        }
+    }
+
+    #[test]
+    fn what_came_beside_some_that_it_lacks_stays_where_it_goes() {
         let whole = leaves(16, 1);
         let (halves, below) = cut(&whole, 8);
-        let mut came = portions(&whole);
+        let mut came = in_fours(&whole);
         drop(came.splice(..2, [Portion::Twig(halves[0].clone())]));
         let mut catchup = taking(&whole, Spare::default());
         assert!(catchup.portions((HEIGHT, Path::TOP), came, &none));
-        assert_eq!(kept(&catchup), 2);
         let first = whole_of(whole[..8].to_vec());
         assert!(catchup.portions((HEIGHT, below[0].clone()), first, &none));
         let ((), haul) = catchup.finish(&none).unwrap();
         let all = [0..8, 8..12, 12..16].map(|run| Mend::Are(whole[run].to_vec()));
         assert_eq!(parts(&haul), all, "in the order of the keys");
-        // So many bytes together, a label of one among them for each leaf.
-        for (more, entries) in [(0, 1), (1, 4)] {
-            let mut large: StateLeaves = leaves(16, 1);
-            let weight = |(label, content): &(Vec<u8>, Vec<u8>)| label.len() + content.len();
-            let lacks = TOGETHER + more - large.iter().map(weight).sum::<usize>();
-            large[15].1 = version_of(large[15].1.len() + lacks);
-            assert_eq!(large.iter().map(weight).sum::<usize>(), TOGETHER + more);
-            let mut catchup = taking(&large, Spare::default());
-            assert!(catchup.portions((HEIGHT, Path::TOP), portions(&large), &none));
-            assert_eq!(kept(&catchup), entries, "{more} over");
-        }
     }
 
     #[test]

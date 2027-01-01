@@ -211,8 +211,9 @@ mod tests {
     #[test]
     fn it_tells_the_small_subtrees_apart_unless_that_is_much_to_read() {
         // One of 17 bytes beside the value, and a label.
-        let each = LOOKS / 64 - 18;
-        for (len, apart) in [(10, 64 / RUN), (each, 64 / RUN), (each + 1, 1)] {
+        let each = LOOKS.div_euclid(64) - 18;
+        let small = 64_usize.div_euclid(RUN);
+        for (len, apart) in [(10, small), (each, small), (each + 1, 1)] {
             let (twig, leaves) = held(64, len);
             let mut spare = Spare::default();
             let waits = spare.wait(&twig, leaves);
