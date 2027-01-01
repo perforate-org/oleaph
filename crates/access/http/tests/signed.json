@@ -5,6 +5,15 @@
   "principal": "jsa33-ecayj-mx7hi-po2y5-rck6i-gpimm-46h2b-bzxim-tliua-fjuz4-cqe",
   "delegation": { "expiration": "1798086400000000000", "challenge": "5b4aa7e16297bd2ee7973fd1ccb301c96ed778a90156fdf5df3f0c91956bcaf8" },
   "voucher": { "secret": "8PHy8_T19vf4-fr7_P3-_wABAgMEBQYHCAkKCwwNDg8", "id": "4bb4138571737ebfd5119142385169476408f73992902aa122ac189d38f6e643" },
+  "word": {
+    "issuer": "7/id",
+    "audience": "1+2a01",
+    "person": 7,
+    "until": 1798086400000,
+    "principal": "27lp5-7w5sa-mbjs7-vbxbf-mwusk-yx5mf-ve2ds-ucwxz-e7ft3-t6lhb-oqg",
+    "chain": "632d9dd7cd7ac4d841a9a516c30387248c25468981332c7027fc78743d7d6bf2",
+    "left": "85a0b27f38982bdbe7a9ea9b01585705a16fa96785dc27179940fbce39c4f610"
+  },
   "request": {
     "method": "POST",
     "host": "app.example:8080",

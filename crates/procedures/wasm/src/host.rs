@@ -9,6 +9,7 @@ mod packed;
 pub(crate) mod printed;
 mod reach;
 mod serve;
+mod words;
 
 use std::time::Duration;
 

@@ -62,7 +62,7 @@ use oleaph_statements::Statements;
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
     Allowance, AppName, Bodies, Body, Candidate, Deadline, Delivery, Digest, Edition, Face, Person,
-    Published, Reads, Release, Shown,
+    Published, Reads, Release, Shown, Whereabouts,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
@@ -691,6 +691,10 @@ impl oleaph_http::Apps for Apps {
 
     fn trust(&self) -> &oleaph_crypto::Trust {
         &self.serving.trust
+    }
+
+    fn place(&self, space: SpaceId) -> Option<Whereabouts> {
+        self.client.place(space)
     }
 
     async fn heard(&self, space: SpaceId, word: &Word) -> bool {

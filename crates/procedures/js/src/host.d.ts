@@ -144,6 +144,18 @@ declare module "oleaph:db/caller@0.1.0" {
   export function daemon(): string | undefined;
 }
 
+declare module "oleaph:db/words@0.1.0" {
+  export type Fault = "undeclared" | "read-only" | "malformed" | "untimely" | "withdrawn";
+  export interface Word {
+    audience: string;
+    person: Uint8Array;
+    key: Uint8Array;
+    until: bigint;
+  }
+  export function give(word: Word): Uint8Array;
+  export function withdraw(name: Uint8Array): boolean;
+}
+
 declare module "oleaph:db/gql@0.1.0" {
   export type Code =
     | "invalid-argument"

@@ -30,7 +30,7 @@ use hyper::header::{HOST, HeaderMap, HeaderName, HeaderValue};
 use hyper::http::request::Parts;
 use hyper::{Method, StatusCode};
 use oleaph_edge::{host, target_of};
-use oleaph_storage::{AppName, is_label};
+use oleaph_storage::{AppName, SignInApp, is_label};
 use parking_lot::Mutex;
 use tokio::sync::{OwnedMutexGuard, Semaphore};
 use tokio::time::Instant;
@@ -48,6 +48,13 @@ pub const LISTED: &str = "/.well-known/oleaph-domains";
 /// The path at which each app's origin and domain tells the host that
 /// requests to it are signed for: that of its origin.
 const SIGNED_FOR: &str = "/.well-known/oleaph-host";
+
+/// The path at which each app's origin and domain tells which app it is, as the
+/// setting of a space that takes its sign-ins names it, or with
+/// `?host=<host>`, which one is served there: so the page of an app that signs
+/// people in learns from its own server, and not from who asks it to, for which
+/// space that is.
+const PLACED: &str = "/.well-known/oleaph-place";
 
 /// The path that tells a proxy in front of the server, which asks with
 /// `?domain=<domain>`, whether an app is served there: Caddy's `ask`.
@@ -204,8 +211,34 @@ impl Domains {
         let Some((space, shown)) = hosting.hosted(&parts.uri, &parts.headers) else {
             return self.served(apps, hosting, parts).await;
         };
-        (parts.method == Method::GET && parts.uri.path() == SIGNED_FOR)
-            .then(|| Answer::why(StatusCode::OK, hosting.host(&space, &shown)))
+        if parts.method != Method::GET {
+            return None;
+        }
+        match parts.uri.path() {
+            SIGNED_FOR => Some(Answer::why(StatusCode::OK, hosting.host(&space, &shown))),
+            PLACED => {
+                let site = match queried(&parts.uri, "host") {
+                    None => Some((space, shown.app().clone())),
+                    Some(host) => self.served_at(apps, hosting, &host).await,
+                };
+                Some(placed(apps, site).await)
+            }
+            _ => None,
+        }
+    }
+
+    /// The app served at `host`, in lowercase: at its origin or a domain of its
+    /// own.
+    async fn served_at<A: Apps>(
+        &self,
+        apps: &Arc<A>,
+        hosting: &Hosting,
+        host: &str,
+    ) -> Option<Site> {
+        if let Some((space, shown)) = hosting.at(host) {
+            return Some((space, shown.app().clone()));
+        }
+        self.site(apps, domain(host, hosting)?).await
     }
 
     /// Makes the request of `parts`, if it is to a domain of an app's own,
@@ -244,22 +277,45 @@ impl Domains {
         if parts.method != Method::GET || parts.uri.path() != SERVED {
             return None;
         }
-        let asked = parts.uri.query().and_then(|query| {
-            let mut fields = query.split('&').filter_map(|field| field.split_once('='));
-            fields.find_map(|(name, value)| (name == "domain").then(|| value.to_ascii_lowercase()))
-        });
+        let asked = queried(&parts.uri, "domain");
         let site = match asked.as_deref().and_then(|asked| domain(asked, hosting)) {
             Some(domain) => self.site(apps, domain).await,
             None => None,
         };
         Some(match site {
             Some((space, app)) => Answer::why(StatusCode::OK, format!("{}.{space}", app.as_str())),
-            None => Answer::why(
-                StatusCode::NOT_FOUND,
-                "no app is served at that domain".to_owned(),
-            ),
+            None => unserved(),
         })
     }
+}
+
+/// What the query of `uri` says `name` is, in lowercase.
+fn queried(uri: &Uri, name: &str) -> Option<String> {
+    let mut fields = uri
+        .query()?
+        .split('&')
+        .filter_map(|field| field.split_once('='));
+    fields.find_map(|(field, value)| (field == name).then(|| value.to_ascii_lowercase()))
+}
+
+/// The answer to who asks of a host at which no app is served.
+fn unserved() -> Answer {
+    let why = "no app is served at that domain".to_owned();
+    Answer::why(StatusCode::NOT_FOUND, why)
+}
+
+/// Where the app of `site` is.
+async fn placed(apps: &impl Apps, site: Option<Site>) -> Answer {
+    let Some((name, app)) = site else {
+        return unserved();
+    };
+    let place = match apps.space(&name).await {
+        Some(space) => apps.place(space),
+        None => None,
+    };
+    place.map_or_else(unserved, |place| {
+        Answer::why(StatusCode::OK, SignInApp::new(place, app).to_string())
+    })
 }
 
 /// The domain the host `named`, in lowercase, names, if it may be one of an

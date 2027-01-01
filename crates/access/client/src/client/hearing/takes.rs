@@ -115,8 +115,7 @@ const UNHEARD: Reply = Reply::Refused(Abort::Barred(Barred::Unheard));
 
 /// Whether `issuer` says now that it gave `word`, and did not take it back.
 async fn gives(client: &impl Takes, issuer: &SignInApp, word: &Word) -> bool {
-    let digest = word.digest();
-    let leaf = issuer.leaf(&digest);
+    let leaf = issuer.leaf(word.said());
     let space = issuer.place().space();
     let held = if client.assurance(space) == Some(Assurance::Cft) {
         Direct::new(client).get(space, &leaf).await.ok().flatten()

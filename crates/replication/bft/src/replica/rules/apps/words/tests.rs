@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use oleaph_codec::Reader;
 use oleaph_cow::{Id as _, Lasts as _};
-use oleaph_crypto::{Algorithm, Chain, Delegation, Principal, Root, SigningKey, Word, to_hex};
+use oleaph_crypto::{
+    Algorithm, Chain, Delegation, Principal, Root, Said, SigningKey, Word, to_hex,
+};
 use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Call, Caller, Command, Deadline, End, Face, Given, Install, KvState, RequestHead, SignInApp,
@@ -85,17 +87,13 @@ fn session() -> SigningKey {
 /// person until `until`.
 fn word(issuer: &SignInApp, to: &Whereabouts, until: Duration) -> Word {
     let lasts = Delegation::new(session().verifying_key(), at(until).nanos());
-    Word::new(
-        (issuer.bytes().unwrap(), to.bytes().unwrap()),
-        PERSON,
-        lasts,
-    )
+    Said::new(to.bytes().unwrap(), PERSON, lasts).by(issuer.bytes().unwrap())
 }
 
 /// Has the app on the ledger of `shard` say that `word` is `given`.
 fn gives(ledger: &mut Ledger, shard: &Shard, nonce: u8, (word, given): (&Word, Given)) {
     let area = shop().area();
-    let leaf = issuer().leaf(&word.digest());
+    let leaf = issuer().leaf(word.said());
     let args = vec![
         leaf.strip_prefix(area.as_slice()).unwrap().to_vec(),
         given.leaf().to_vec(),
@@ -124,7 +122,7 @@ fn given(word: &Word) -> (Ledger, Ledger) {
 
 /// The proof from `signing` of what it says of `words`.
 fn proof(signing: &Ledger, words: &[Word]) -> Carried {
-    let leaves = words.iter().map(|word| issuer().leaf(&word.digest()));
+    let leaves = words.iter().map(|word| issuer().leaf(word.said()));
     let proof = signing.prove(&Claim::Newest(leaves.collect())).unwrap();
     Carried::Words(words.to_vec(), vouched(signing, 3, proof))
 }
@@ -232,7 +230,7 @@ fn nothing_but_a_fresh_proof_of_the_app_s_own_shard_tells_its_word() {
     let mut alone = games.clone().on(controlling(Terms::first()));
     assert!(refused(&mut alone, &proof).contains("no peer"));
     // The app says it of another word.
-    let of_other = signing.prove(&Claim::Newest([issuer().leaf(&word.digest())].into()));
+    let of_other = signing.prove(&Claim::Newest([issuer().leaf(word.said())].into()));
     let forged = Carried::Words(vec![unsaid], vouched(&signing, 3, of_other.unwrap()));
     assert!(!lets_in(&games, &word));
     let _why = refused(&mut games, &forged);

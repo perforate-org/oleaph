@@ -225,6 +225,7 @@ mod outcall;
 mod said;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod word;
 
 #[doc(hidden)]
 #[expect(
@@ -277,6 +278,7 @@ pub use outcall::{
     Answer, Fired, Message, Method, Reply, Request, Response, Returned, Timer, Unanswered,
 };
 pub use said::Said;
+pub use word::{NotGiven, Word, WordId};
 
 /// A component's procedures: each call runs [`Procedures::call`] in a new
 /// instance, so it keeps nothing between calls but what it writes.

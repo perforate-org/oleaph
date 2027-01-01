@@ -2,7 +2,7 @@
 
 import { sha224 } from "@noble/hashes/sha2.js";
 
-import { type Bytes, concat, hex, prefixed } from "./bytes.ts";
+import { type Bytes, concat, hex, prefixed, unhex, utf8 } from "./bytes.ts";
 
 /** What each algorithm is called by, and how its keys lie. */
 const ALGORITHMS = {
@@ -28,10 +28,6 @@ export interface PublicKey {
 /** `bytes`, a key or a signature of `algorithm`, as Oleaph encodes either. */
 export function tagged(algorithm: Algorithm, bytes: Uint8Array): Bytes {
   return concat(Uint8Array.of(ALGORITHMS[algorithm].id), prefixed(bytes));
-}
-
-function unhex(text: string): Bytes {
-  return Uint8Array.from(text.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
 }
 
 /** `key` as a DER `SubjectPublicKeyInfo`. */
@@ -89,7 +85,19 @@ export function principalOf(key: PublicKey): string {
 
 /** The text of the principal that the key whose DER is `der` authenticates. */
 export function principalOfDer(der: Bytes): string {
-  const principal = concat(sha224(der), Uint8Array.of(2));
+  return principalText(concat(sha224(der), Uint8Array.of(2)));
+}
+
+/** What a principal made of an app's name and the number it gave someone starts with. */
+const ISSUERS = utf8("\u000doleaph issuer");
+
+/** The text of the principal of whom the app `issuer` names gave the number `person`. */
+export function principalOfPerson(issuer: Bytes, person: Bytes): string {
+  return principalText(concat(sha224(concat(ISSUERS, issuer, person)), Uint8Array.of(3)));
+}
+
+/** The text of the principal whose bytes are `principal`. */
+function principalText(principal: Bytes): string {
   const text = base32(concat(crc32(principal), principal));
   return (text.match(/.{1,5}/g) ?? []).join("-");
 }

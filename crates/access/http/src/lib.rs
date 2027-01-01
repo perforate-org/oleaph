@@ -79,7 +79,9 @@
 //! told of the domain in `x-forwarded-host`, which such a server takes from
 //! every other request. It is signed for the origin's
 //! host, not the domain's (below), which `/.well-known/oleaph-host` tells a
-//! page at either. A proxy in front of the server that makes certificates as
+//! page at either. `/.well-known/oleaph-place` tells there which app it is,
+//! such as `7/shop`, or with `?host=<host>` which one the server serves at
+//! another origin or domain. A proxy in front of the server that makes certificates as
 //! domains are asked for, as Caddy does, asks the server itself
 //!
 //! ```text
@@ -375,7 +377,7 @@ use oleaph_shard::SpaceId;
 pub use oleaph_storage::MOST_AHEAD;
 use oleaph_storage::{
     AppName, Bodies, Call, Candidate, Deadline, Delivery, Digest, Edition, Face, Metered, Person,
-    Shown,
+    Shown, Whereabouts,
 };
 pub use oleaph_web::MOUNTED;
 
@@ -477,6 +479,12 @@ pub trait Apps: Send + Sync + 'static {
     /// stands against a quantum computer.
     fn trust(&self) -> &Trust {
         &KEYS_ONLY
+    }
+
+    /// Where `space` is, as words on whom a session key speaks for name it:
+    /// `None` when that is not known.
+    fn place(&self, space: SpaceId) -> Option<Whereabouts> {
+        Some(Whereabouts::new(space, None))
     }
 
     /// Whether `space` takes `word`, which an app gave someone who signed in with

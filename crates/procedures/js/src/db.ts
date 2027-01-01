@@ -28,6 +28,7 @@ import { type DaemonRequest, handled, type Message, type Request, type Timer } f
 export { forCaller, gql, GraphError, sql } from "./gql.ts";
 export { graph } from "./graph.ts";
 export { bucket } from "./objects.ts";
+export { giveWord, withdrawWord } from "./words.ts";
 export { type Refusal, Refused } from "./refused.ts";
 export { type Hit, search, type SearchOptions } from "./search.ts";
 

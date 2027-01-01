@@ -145,7 +145,7 @@ async fn tell(
     let Some(app) = SignInApp::read(word.issuer()) else {
         return Told::Nobody;
     };
-    let leaf = app.leaf(&digest);
+    let leaf = app.leaf(word.said());
     let Some(from) = client.seek((app.place().space(), &leaf), known).await else {
         return Told::Nobody;
     };

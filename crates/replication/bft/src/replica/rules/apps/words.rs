@@ -193,7 +193,7 @@ pub(super) fn given_here(
 /// The key that says what `word` is, if an app of `space` gave it.
 pub(crate) fn leaf(word: &Word, space: SpaceId) -> Option<Vec<u8>> {
     let app = SignInApp::read(word.issuer())?;
-    (app.place().space() == space).then(|| app.leaf(&word.digest()))
+    (app.place().space() == space).then(|| app.leaf(word.said()))
 }
 
 /// The key that says what each of `words` is, of those of the apps of `space`.

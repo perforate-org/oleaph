@@ -62,4 +62,5 @@ export { sockets, type Handlers, type Said, type Socket } from "./socket.ts";
 export * as db from "./db.ts";
 export type { Graph, SubGraph } from "./graph.ts";
 export { GraphError, Refused, shared, type Caller, type Hit, type Refusal, type SearchOptions } from "./db.ts";
+export type { Word } from "./words.ts";
 export type { Bucket, Listing, StoredObject, Upload, Voucher } from "./objects.ts";

@@ -2,7 +2,7 @@
 //!
 //! An app holds no secret key: every replica of its shard runs it, and would
 //! hold the key too. So an app that signs people in does not sign. It writes
-//! its [`Word`] among its keys, where the committee of its shard attests it as
+//! what it [says](Said) among its keys, as its [`Word`], where the committee of its shard attests it as
 //! it does all the shard holds. Whoever checks that certificate, such as a
 //! shard whose apps take the word of this one, keeps the word's
 //! [digest](Word::digest), and lets the session key speak from then on
@@ -24,37 +24,81 @@ use crate::{Principal, Signature, VerifyingKey};
 /// What the digest of a [`Word`] covers before the word.
 const DOMAIN: &[u8] = b"oleaph 2027-01 word of an app";
 
+/// What the [name](Said::name) of what an app says covers before it.
+const SAID: &[u8] = b"oleaph 2027-01 said by an app";
+
 /// What a [farewell](Word::farewell) starts with.
 const FAREWELL: &[u8] = b"oleaph 2027-01 farewell";
 
 verus! {
 
-/// An app's word that a session key speaks for a person, to the apps of one
-/// space, until a time.
+/// What an app says of someone to the apps of one space: that a session key
+/// speaks for them, until a time.
+///
+/// It names no app: an app need not know how others name it, as it says so
+/// among its own keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[verifier::external_derive]
-pub struct Word {
-    issuer: Vec<u8>,
+pub struct Said {
     audience: Vec<u8>,
     person: [u8; 32],
     delegation: Delegation,
 }
 
-impl Word {
-    /// The word of the app that `issuer` names, to the space that `audience`
-    /// names, that `delegation` lets its key speak for `person`: a number that
-    /// the app gave someone for that space alone, so that no two spaces can
-    /// tell that someone is the same.
+/// What an app [said](Said), and which app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[verifier::external_derive]
+pub struct Word {
+    issuer: Vec<u8>,
+    said: Said,
+}
+
+impl Said {
+    /// That `delegation` lets its key speak for `person` to the space that
+    /// `audience` names: a number that the app gave someone for that space
+    /// alone, so that no two spaces can tell that someone is the same.
     #[must_use]
     #[verifier::external]
-    pub fn new(
-        (issuer, audience): (Vec<u8>, Vec<u8>),
-        person: [u8; 32],
-        delegation: Delegation,
-    ) -> Self {
-        Self { issuer, audience, person, delegation }
+    pub const fn new(audience: Vec<u8>, person: [u8; 32], delegation: Delegation) -> Self {
+        Self { audience, person, delegation }
     }
 
+    /// What the app names it by among its keys.
+    #[must_use]
+    #[verifier::external]
+    pub fn name(&self) -> [u8; 32] {
+        let mut said = Vec::new();
+        // Writing to memory does not fail, and no name is too long to count.
+        let _written = self.encode(&mut said);
+        Sha256::new().chain_update(SAID).chain_update(said).finalize().into()
+    }
+
+    /// The word of the app that `issuer` names, which said so.
+    #[must_use]
+    #[verifier::external]
+    pub const fn by(self, issuer: Vec<u8>) -> Word {
+        Word { issuer, said: self }
+    }
+
+    /// Appends the audience, length prefixed, the person's number and the
+    /// delegation.
+    #[verifier::external]
+    fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        put_bytes(out, &self.audience)?;
+        out.write_all(&self.person)?;
+        put_delegation(out, &self.delegation)
+    }
+
+    /// Reads what [`Said::encode`] wrote.
+    #[verifier::external]
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let audience = reader.bytes()?.to_vec();
+        let person = reader.read()?;
+        Ok(Self::new(audience, person, read_delegation(reader)?))
+    }
+}
+
+impl Word {
     /// Names the app whose word it is.
     #[must_use]
     #[verifier::external]
@@ -62,18 +106,25 @@ impl Word {
         &self.issuer
     }
 
+    /// What the app said.
+    #[must_use]
+    #[verifier::external]
+    pub const fn said(&self) -> &Said {
+        &self.said
+    }
+
     /// Names the space it is for.
     #[must_use]
     #[verifier::external]
     pub fn audience(&self) -> &[u8] {
-        &self.audience
+        &self.said.audience
     }
 
     /// The session key, and until when it speaks.
     #[must_use]
     #[verifier::external]
     pub const fn delegation(&self) -> &Delegation {
-        &self.delegation
+        &self.said.delegation
     }
 
     /// The principal of the person: of the app's name and the number it gave
@@ -81,7 +132,7 @@ impl Word {
     #[must_use]
     #[verifier::external]
     pub fn principal(&self) -> Principal {
-        Principal::of_person(&self.issuer, &self.person)
+        Principal::of_person(&self.issuer, &self.said.person)
     }
 
     /// What tells it from every other word, in proofs, of which nothing is
@@ -119,7 +170,7 @@ impl Word {
     #[must_use]
     #[verifier::external]
     pub fn is_ended_by(&self, signature: &Signature) -> bool {
-        self.delegation.key().verify(&self.farewell(), signature)
+        self.said.delegation.key().verify(&self.farewell(), signature)
     }
 
     /// Whether it lets its key speak at `now` under `trust`, in proofs:
@@ -127,12 +178,12 @@ impl Word {
     /// past.
     pub(super) closed spec fn holds(self, now: u64, trust: Trust) -> bool {
         &&& trust.heard == Some(self.told())
-        &&& self.delegation.lets_speak(now, trust)
+        &&& self.said.delegation.lets_speak(now, trust)
     }
 
     /// The key the word is on, in proofs.
     pub(super) closed spec fn key(self) -> VerifyingKey {
-        self.delegation.key
+        self.said.delegation.key
     }
 
     /// The key it lets speak at `now`, in nanoseconds since the Unix epoch.
@@ -146,8 +197,8 @@ impl Word {
         if !trust.heard_of(self.hashed()) {
             return Err(Broken::Unheard);
         }
-        trust.admits(&self.delegation.key)?;
-        self.delegation.live(now, 0)
+        trust.admits(&self.said.delegation.key)?;
+        self.said.delegation.live(now, 0)
     }
 
     /// The key the word is on, whether it lets it speak or not.
@@ -155,11 +206,10 @@ impl Word {
         ensures
             *last == self.key(),
     {
-        &self.delegation.key
+        &self.said.delegation.key
     }
 
-    /// Appends the issuer and the audience, each length prefixed, the
-    /// person's number and the delegation.
+    /// Appends the issuer, length prefixed, and what it said.
     ///
     /// # Errors
     ///
@@ -167,9 +217,7 @@ impl Word {
     #[verifier::external]
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_bytes(out, &self.issuer)?;
-        put_bytes(out, &self.audience)?;
-        out.write_all(&self.person)?;
-        put_delegation(out, &self.delegation)
+        self.said.encode(out)
     }
 
     /// Reads what [`Word::encode`] wrote.
@@ -180,10 +228,7 @@ impl Word {
     #[verifier::external]
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let issuer = reader.bytes()?.to_vec();
-        let audience = reader.bytes()?.to_vec();
-        let person = reader.read()?;
-        let delegation = read_delegation(reader)?;
-        Ok(Self::new((issuer, audience), person, delegation))
+        Ok(Said::decode(reader)?.by(issuer))
     }
 }
 
@@ -194,7 +239,7 @@ mod tests {
     use oleaph_codec::Reader;
     use proptest::prelude::*;
 
-    use super::Word;
+    use super::{Said, Word};
     use crate::delegation::Root;
     use crate::{
         Algorithm, Broken, Callers, Chain, Delegation, Principal, SignedDelegation, SigningKey,
@@ -210,8 +255,8 @@ mod tests {
     /// The word of `issuer` to `shop` on the session key, until 100.
     fn word(issuer: &str, person: [u8; 32]) -> Word {
         let key = session(Algorithm::MlDsa65).verifying_key();
-        let names = (issuer.as_bytes().to_vec(), b"shop".to_vec());
-        Word::new(names, person, Delegation::new(key, 100))
+        let said = Said::new(b"shop".to_vec(), person, Delegation::new(key, 100));
+        said.by(issuer.as_bytes().to_vec())
     }
 
     fn chain(word: Word, delegations: Vec<SignedDelegation>) -> Chain {
@@ -234,23 +279,16 @@ mod tests {
     #[test]
     fn a_word_heard_is_that_one_alone() {
         let key = session(Algorithm::MlDsa65).verifying_key();
-        let names = |issuer: &[u8], to: &[u8]| (issuer.to_vec(), to.to_vec());
+        let says =
+            |to: &[u8], until| Said::new(to.to_vec(), PERSON, Delegation::new(key.clone(), until));
         let heard = word("id", PERSON);
         let others = [
             word("ie", PERSON),
             word("id", [6; 32]),
-            Word::new(
-                names(b"id", b"bank"),
-                PERSON,
-                Delegation::new(key.clone(), 100),
-            ),
-            Word::new(
-                names(b"id", b"shop"),
-                PERSON,
-                Delegation::new(key.clone(), 101),
-            ),
+            says(b"bank", 100).by(b"id".to_vec()),
+            says(b"shop", 101).by(b"id".to_vec()),
             // The names end where they say they do.
-            Word::new(names(b"ids", b"hop"), PERSON, Delegation::new(key, 100)),
+            says(b"hop", 100).by(b"ids".to_vec()),
         ];
         let trust = Trust::keys_only().hearing(heard.digest());
         for other in others {
@@ -262,8 +300,8 @@ mod tests {
     #[test]
     fn a_word_on_a_classical_key_speaks_only_where_those_do() {
         let key = session(Algorithm::EcdsaP256).verifying_key();
-        let names = (b"id".to_vec(), b"shop".to_vec());
-        let word = Word::new(names, PERSON, Delegation::new(key, 100));
+        let said = Said::new(b"shop".to_vec(), PERSON, Delegation::new(key, 100));
+        let word = said.by(b"id".to_vec());
         let heard = Trust::keys_only().hearing(word.digest());
         let chain = chain(word, Vec::new());
         assert_eq!(
@@ -288,6 +326,25 @@ mod tests {
     }
 
     #[test]
+    fn an_app_names_what_it_says_by_all_of_it() {
+        let key = session(Algorithm::MlDsa65).verifying_key();
+        let says = |to: &[u8], person, until| {
+            Said::new(to.to_vec(), person, Delegation::new(key.clone(), until)).name()
+        };
+        let name = says(b"shop", PERSON, 100);
+        // Whoever said it, which its app need not know.
+        assert_eq!(word("id", PERSON).said().name(), name);
+        assert_eq!(word("ie", PERSON).said().name(), name);
+        assert_ne!(word("id", PERSON).digest(), name);
+        let others = [
+            says(b"bank", PERSON, 100),
+            says(b"shop", [6; 32], 100),
+            says(b"shop", PERSON, 101),
+        ];
+        assert!(!others.contains(&name));
+    }
+
+    #[test]
     fn a_person_goes_by_their_number_and_who_gave_it() {
         let of = |issuer, person| chain(word(issuer, person), Vec::new()).sender();
         let ada = of("id", PERSON);
@@ -300,7 +357,7 @@ mod tests {
         #[test]
         fn a_word_decodes_as_it_encodes(issuer: Vec<u8>, audience: Vec<u8>, person: [u8; 32], until: u64) {
             let key = session(Algorithm::MlDsa65).verifying_key();
-            let word = Word::new((issuer, audience), person, Delegation::new(key, until));
+            let word = Said::new(audience, person, Delegation::new(key, until)).by(issuer);
             let chain = chain(word, Vec::new());
             let mut bytes = Vec::new();
             chain.encode(&mut bytes).unwrap();

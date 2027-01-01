@@ -225,6 +225,18 @@ A bucket is files in [Oleaph Storage](../../../docs/storage.md). A call puts and
 16 KiB. For larger ones it vouches for a page, which then puts or reads them itself, and
 `covers.Open(key, until)` lets anyone read one.
 
+## Signing people in
+
+```go
+word := oleaph.Word{Audience: "9", Person: person, Key: key, Until: time.Now().Add(time.Hour)}
+id := word.Give()
+id.Withdraw() // as they sign out, or lose the device
+```
+
+An app can [sign people in](../../../docs/apps.md#have-one-app-sign-people-in) for the apps of other
+spaces. Once it knows who someone is, it gives its word that a key of their browser speaks for them.
+`Person` is a number that it draws at random for that person and that space.
+
 ## Setup, changes of the data, and limits
 
 `main` also says how the app is [set up](../../../docs/apps.md#set-an-app-up-once) (`oleaph.Setup`),

@@ -64,7 +64,8 @@ pub use algorithm::{Algorithm, Resistance};
 #[cfg(feature = "ic")]
 pub use delegation::CanisterRoot;
 pub use delegation::{
-    Assertion, Broken, Callers, Chain, Delegation, PasskeyRoot, Root, SignedDelegation, Trust, Word,
+    Assertion, Broken, Callers, Chain, Delegation, PasskeyRoot, Root, Said, SignedDelegation,
+    Trust, Word,
 };
 pub use derived::Derived;
 pub use key::{

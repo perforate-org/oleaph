@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use hyper::{HeaderMap, Method, Request, StatusCode};
 use oleaph_crypto::{
-    Algorithm, Chain, Delegation, Principal, Root, SignedDelegation, SigningKey, Trust, Word,
+    Algorithm, Chain, Delegation, Principal, Root, Said, SignedDelegation, SigningKey, Trust, Word,
 };
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Caller, Deadline};
@@ -28,7 +28,7 @@ impl SignedIn {
         // Words end in nanoseconds since the Unix epoch.
         let ends = (NOW + LASTS) * 1_000_000;
         let speaks = Delegation::new(session.verifying_key(), ends);
-        let word = Word::new((b"id".to_vec(), b"games".to_vec()), [7; 32], speaks);
+        let word = Said::new(b"games".to_vec(), [7; 32], speaks).by(b"id".to_vec());
         let chain = Chain::from_root(Root::Word(Box::new(word.clone())), Vec::new());
         Self {
             signer: Signer::new(chain, session),

@@ -181,10 +181,10 @@ pub const PLOT: u8 = 0xFF;
 const WORDS: &[u8] = b"\xFEword/";
 
 /// The key, within the area of an app that signs people in, that says whether it
-/// gave the word whose digest is `digest`.
+/// gave the word that it [names](oleaph_crypto::Said::name) `name`.
 #[must_use]
-pub fn word(digest: &[u8; 32]) -> Vec<u8> {
-    [WORDS, digest].concat()
+pub fn word(name: &[u8; 32]) -> Vec<u8> {
+    [WORDS, name].concat()
 }
 
 /// The bytes of the mark and the slot, before the name.

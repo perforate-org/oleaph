@@ -68,6 +68,25 @@ run with `--http-callers classical`, and few authenticators have such keys
 yet: `create` then fails. On a node run so, pass
 `algorithms: ["ecdsa-p256"]`, which every authenticator signs with.
 
+## An app that signs people in
+
+An app may give its word that a key of the page speaks for someone, which the
+spaces whose setting `sign-ins` names that app take:
+
+```ts
+import { SessionKey, encodedKey, signOut, signedIn } from "@oleaph/signer";
+
+const key = await SessionKey.generate();
+// Hand `encodedKey(key)` to the app that signs people in, which answers:
+const signer = signedIn(key, { issuer: "7/id", audience: "9", person, until });
+
+await signer.fetch("/orders");
+await signOut(signer); // the space takes the key no more
+```
+
+Make a new key for each word. A key that has two speaks for both at once, and
+signing out ends one of them.
+
 ## Vouchers
 
 A page puts or reads an app's objects in Oleaph Storage without the app

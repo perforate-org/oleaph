@@ -24,7 +24,7 @@ use oleaph_meta::{Assurance, Durability, Gateway, JudgeNode, Mix, Registry, Spac
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Allowance, AppName, Editions, Pauses, Searchable, SignIns};
 #[cfg(feature = "bft")]
-use oleaph_storage::{Deadline, Outcome, TxnId, Version};
+use oleaph_storage::{Deadline, Outcome, TxnId, Version, Whereabouts};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
@@ -609,6 +609,19 @@ impl<R: Reach, T: Time> Client<R, T> {
         let known = self.known.lock();
         let own = known.maps.get(&space)?.iter().next()?.id();
         known.homes.of(own).map(Home::place)
+    }
+
+    /// Where `space` is, as [words](Word) name it: `None` when this client has
+    /// not learned it.
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub fn place(&self, space: SpaceId) -> Option<Whereabouts> {
+        let Some((home, tenant)) = self.home(space) else {
+            let known = self.known.lock();
+            return (known.maps.contains_key(&space)).then(|| Whereabouts::new(space, None));
+        };
+        let shared = self.shards().into_iter().find(|shard| shard.id() == home)?;
+        Some(Whereabouts::new(shared.space(), Some(tenant.prefix())))
     }
 
     /// Whether `space` takes `word`, which an app gave someone who signed in with

@@ -6,7 +6,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_crypto::{from_hex, to_hex};
+use oleaph_crypto::{Said, from_hex, to_hex};
 
 use crate::command::app::AppName;
 use crate::error::{Error, Result};
@@ -168,11 +168,10 @@ impl SignInApp {
         Ok(Self::new(place, AppName::decode(reader)?))
     }
 
-    /// The key that says whether it [gave](Given) the word whose digest is
-    /// `digest`.
+    /// The key that says whether it [said](Given) `said`.
     #[must_use]
-    pub fn leaf(&self, digest: &[u8; 32]) -> Vec<u8> {
-        let own = [self.app.area(), group::word(digest)].concat();
+    pub fn leaf(&self, said: &Said) -> Vec<u8> {
+        let own = [self.app.area(), group::word(&said.name())].concat();
         match &self.place.area {
             None => own,
             Some(area) => area.key(&own),
@@ -294,6 +293,7 @@ impl FromStr for SignIns {
 #[cfg(test)]
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
+    use oleaph_crypto::{Algorithm, Delegation, Said, SigningKey};
 
     use super::{BadSignIns, Given, SignInApp, SignIns, Whereabouts};
     use crate::span::{Prefix, SpaceId};
@@ -354,13 +354,14 @@ mod tests {
 
     #[test]
     fn a_word_lies_among_the_keys_of_its_app() {
-        let digest = [9; 32];
+        let key = SigningKey::from_seed(Algorithm::MlDsa65, [9; 32]).verifying_key();
+        let said = Said::new(Vec::new(), [7; 32], Delegation::new(key, 100));
         let own: SignInApp = "7/id".parse().unwrap();
-        let leaf = own.leaf(&digest);
+        let leaf = own.leaf(&said);
         assert!(own.app.keys().contains(&leaf));
-        assert!(leaf.ends_with(&digest));
+        assert!(leaf.ends_with(&said.name()));
         let shared: SignInApp = "1+2a01/id".parse().unwrap();
-        assert_eq!(shared.leaf(&digest), [&[0x2A, 1], leaf.as_slice()].concat());
+        assert_eq!(shared.leaf(&said), [&[0x2A, 1], leaf.as_slice()].concat());
     }
 
     #[test]

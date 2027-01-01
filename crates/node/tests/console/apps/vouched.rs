@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use oleaph_client::Time as _;
-use oleaph_crypto::{Algorithm, Chain, Delegation, Principal, Root, SigningKey, Word};
+use oleaph_crypto::{Algorithm, Chain, Delegation, Principal, Root, Said, SigningKey, Word};
 use oleaph_http::Signer;
 use oleaph_storage::{Deadline, Given, SignInApp, SpaceId, Whereabouts};
 
@@ -37,11 +37,11 @@ impl SignedIn {
         let speaks = Delegation::new(session.verifying_key(), ends.nanos());
         let place = |number| Whereabouts::new(SpaceId::new(number), None);
         let app = SignInApp::new(place(issuer), "id".parse().unwrap());
-        let parties = (app.bytes().unwrap(), place(audience).bytes().unwrap());
-        let word = Word::new(parties, [seed; 32], speaks);
+        let said = Said::new(place(audience).bytes().unwrap(), [seed; 32], speaks);
+        let word = said.by(app.bytes().unwrap());
         let mut leaf = String::new();
         // The app writes among its own keys.
-        let own = app.leaf(&word.digest());
+        let own = app.leaf(word.said());
         for byte in own.strip_prefix(b"app/id/").unwrap() {
             write!(leaf, "%{byte:02X}").unwrap();
         }
