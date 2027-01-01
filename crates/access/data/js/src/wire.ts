@@ -3,8 +3,9 @@
  * for the two packages and nobody else.
  */
 
+export { isMarked, markOf } from "./format.ts";
 export { Reader, Writer } from "./frame.ts";
-export { locate, SCOPE, Standard, Step } from "./path.ts";
+export { locate, pathIn, SCOPE, Standard, Step, TOGETHER } from "./path.ts";
 export * as asks from "./query/ask.ts";
 export { holdTemporal, loadTemporal } from "./query/engine.ts";
 export type { Ask, Within } from "./query/ask.ts";

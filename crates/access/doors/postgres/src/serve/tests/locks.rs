@@ -147,6 +147,62 @@ fn a_transaction_does_not_go_by_a_lock_that_was_given_back() {
     });
 }
 
+//= docs/postgresql.md#settings
+//# `statement_timeout` stops a statement that runs longer with `57014`
+#[test]
+fn a_statement_runs_no_longer_than_is_set() {
+    over(185, async |server| {
+        let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);
+        follow(&mut one, &[("SELECT pg_advisory_lock(4) AS l", TAKEN)]).await;
+        let waits = "SELECT pg_advisory_lock(4) AS l";
+        let both = format!("SELECT 1; {waits}");
+        let told = other.sql("SET statement_timeout = '300ms'").await;
+        assert_eq!(told, "SET, idle");
+        assert_eq!(other.sql(waits).await, "error 57014, idle");
+        let said = other.fields(waits).await;
+        let late = "M canceling statement due to statement timeout";
+        assert!(said.iter().any(|field| field == late), "{said:?}");
+        // Each of them has as long, and those that are faster run.
+        assert!(
+            other
+                .sql(&both)
+                .await
+                .ends_with("SELECT 1, error 57014, idle")
+        );
+        assert!(other.sql("SELECT 1").await.ends_with("SELECT 1, idle"));
+        let script = [
+            (
+                "BEGIN; SET LOCAL statement_timeout = 0",
+                "BEGIN, SET, within",
+            ),
+            ("COMMIT", "COMMIT, idle"),
+            (
+                "SHOW statement_timeout",
+                "gives [statement_timeout:25], (300ms), SHOW, idle",
+            ),
+            ("BEGIN", "BEGIN, within"),
+            (waits, "error 57014, failed"),
+            ("ROLLBACK", "ROLLBACK, idle"),
+        ];
+        follow(&mut other, &script).await;
+        // What changes something by itself is made whole, or stopped and not at all.
+        let made = other
+            .sql("CREATE TABLE kept (id INT PRIMARY KEY, n INT)")
+            .await;
+        assert_eq!(made, "CREATE TABLE, idle");
+        let filled = other.sql("INSERT INTO kept VALUES (1, 0)").await;
+        assert_eq!(filled, "INSERT 0 1, idle");
+        let changes = "SET statement_timeout = 1; UPDATE kept SET n = n + 1";
+        assert_eq!(other.sql(changes).await, "SET, error 57014, idle");
+        let rest = "SET statement_timeout = 0; SELECT n FROM kept";
+        let there = "SET, gives [n:23], (0), SELECT 1, idle";
+        follow(&mut other, &[(rest, there)]).await;
+        // The shorter of the two has it stop.
+        follow(&mut other, &[("SET lock_timeout = '100ms'", "SET, idle")]).await;
+        assert_eq!(other.sql(waits).await, "error 55P03, idle");
+    });
+}
+
 #[test]
 fn a_connection_that_leaves_has_no_locks() {
     over(33, async |server| {

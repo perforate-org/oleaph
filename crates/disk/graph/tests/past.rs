@@ -13,7 +13,7 @@ use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Bounds, Change, Deed, Degree, EdgeValue, EdgesBetween,
-    EdgesDirected, Ends, Failure, Fans, Finding, Found, GlobalVertexId, GraphRead, Incident,
+    EdgesDirected, Ends, Failure, Fans, Finding, Found, GlobalVertexId, GraphRead, Incident, Made,
     Neighbors, NodeLabels, Partitions, Past, PropertiesOf, PropertyOf, PropertyType, PropertyValue,
     Refusal, Roster, Spot, Spots, Vgp,
 };
@@ -64,7 +64,7 @@ impl Shard {
     fn apply(&mut self, change: &Change) -> Applied {
         self.version = self.version.checked_add(1).unwrap();
         let effect = self.graph.make(change).unwrap();
-        self.past.note(self.version, change, &effect);
+        self.past.note(self.version, Made::change(change, &effect));
         effect.applied()
     }
 

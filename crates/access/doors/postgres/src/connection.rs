@@ -275,7 +275,7 @@ impl<'a, S: Shards> Connection<'a, S> {
             let values = prepared.read(Giver::Nobody, (&[], &Formats::TEXT), None)?;
             if let Some(copying) = prepared.copying() {
                 let rest = Then::Statements(statements);
-                let rest = self.copy(copying, (company, rest), replies).await?;
+                let rest = apart(|| self.copy(copying, (company, rest), replies)).await?;
                 match rest {
                     Some(Then::Statements(rest)) => statements = rest,
                     Some(Then::Heed) | None => return Ok(()),
@@ -284,7 +284,7 @@ impl<'a, S: Shards> Connection<'a, S> {
             }
             let with = (Formats::TEXT, self.load.another());
             let mut portal = Portal::new(Arc::new(prepared), values, with)?;
-            let run = apart(|| self.run(&mut portal, company, replies)).await;
+            let run = apart(|| self.timed(&mut portal, company, replies)).await;
             run.map_err(|why| statement.refused_about(portal.words(), why))?;
             let _rows = portal.announce(replies);
             portal.send(0, self.settings.zone(), replies).await?;
@@ -336,7 +336,7 @@ impl<'a, S: Shards> Connection<'a, S> {
                 let mut portal = self.take(&name)?;
                 if portal.is_vague() {
                     // What it finds says of which types its columns are.
-                    let run = apart(|| self.run(&mut portal, company, replies)).await;
+                    let run = apart(|| self.timed(&mut portal, company, replies)).await;
                     run.map_err(Refusal::elsewhere)?;
                 }
                 portal.describe(replies);
@@ -352,7 +352,7 @@ impl<'a, S: Shards> Connection<'a, S> {
                     let _then = self.copy(&copying, with, replies).await?;
                     return Ok(());
                 }
-                let run = apart(|| self.run(&mut portal, company, replies)).await;
+                let run = apart(|| self.timed(&mut portal, company, replies)).await;
                 run.map_err(Refusal::elsewhere)?;
                 let limit = usize::try_from(limit).unwrap_or(usize::MAX);
                 portal.send(limit, self.settings.zone(), replies).await?;
@@ -495,6 +495,23 @@ impl<'a, S: Shards> Connection<'a, S> {
             return Ok(());
         }
         counted
+    }
+
+    /// The same, for no longer than a statement may run.
+    async fn timed(
+        &mut self,
+        portal: &mut Portal,
+        company: Company,
+        replies: &mut Replies,
+    ) -> Result<(), Refusal> {
+        let Some(limit) = self.settings.limit() else {
+            return apart(|| self.run(portal, company, replies)).await;
+        };
+        let limit = self.block.pause(limit);
+        let timer = self.entry.timer();
+        timer
+            .during(limit, apart(|| self.run(portal, company, replies)))
+            .await
     }
 
     /// Keeps the rows that `query` comes to with `parameters` as `name`.

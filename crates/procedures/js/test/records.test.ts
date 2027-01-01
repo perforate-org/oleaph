@@ -4,11 +4,17 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { beforeEach, test } from "node:test";
 
-import { db, defineJournal, defineQueue, t, wholeMap } from "../src/index.ts";
+import { split, TypedMap } from "@oleaph/data";
+import { type Changes, stepsOf } from "../src/formats.ts";
+import { change, db, defineJournal, defineQueue, t, wholeMap } from "../src/index.ts";
+import { define } from "../src/migrations.ts";
+import { procedures } from "../src/procedures.ts";
 import { testDb } from "../src/testing.ts";
 
 const journal = defineJournal("j", t.bytes);
 const queue = defineQueue("q", t.bytes);
+const words = defineJournal("words", t.text);
+const line = defineQueue("line", t.text);
 const every = wholeMap(t.raw, t.bytes);
 
 beforeEach(() => testDb.clear());
@@ -18,17 +24,32 @@ const numbers = <V>(read: Array<[number, V]>) => read.map(([number]) => number);
 const keys = () => db.range(every).length;
 
 interface Layout {
-  steps: Array<{ after: number; append: number[]; pop: number }>;
+  steps: Array<{ after: number; writes?: number; append: number[]; pop: number }>;
   keys: Array<{ key: string; length: number; sum: number; head: string }>;
 }
 
 test("records lie as the Rust SDK lays them out", () => {
   const url = new URL("../../guest/src/kept/records/layout.json", import.meta.url);
   const layout = JSON.parse(readFileSync(url, "utf8")) as Layout;
+  const up = (once: Uint8Array) => Uint8Array.of(...once, ...once);
+  const down = (twice: Uint8Array) => twice.slice(0, twice.length / 2);
+  const how = { up, down } as Changes<unknown, unknown>;
+  for (const [format, { held }] of [[2, journal], [3, queue]] as const) {
+    stepsOf(held as TypedMap<never, unknown>, [{ format, layout: held.value, how }]);
+  }
   let each = 0;
-  for (const { after, append, pop } of layout.steps) {
+  testDb.writing = 1;
+  for (const { after, writes, append, pop } of layout.steps) {
     testDb.advance(after);
-    const values = append.map((length) => bytes(length, (each += 1)));
+    if (writes !== undefined) {
+      testDb.writing = writes;
+      for (const [key] of db.range(every)) {
+        const paged = [journal, queue].find(({ prefix }) => prefix.every((byte, at) => key[at] === byte));
+        const page = key.subarray(journal.prefix.length);
+        paged?.rewrite(page.length === 0 ? undefined : t.u32.key.decode(page), writes);
+      }
+    }
+    const values = append.map((length) => bytes(2 * length, (each += 1)));
     journal.appendMany(values);
     queue.pushMany(values);
     queue.popMany(pop);
@@ -43,8 +64,86 @@ test("records lie as the Rust SDK lays them out", () => {
   assert.deepEqual(kept, layout.keys);
 });
 
+const thrice: Changes<string, string> = {
+  up: (once) => once.repeat(3),
+  down: (after) => after.slice(0, after.length / 3),
+};
+const third: Changes<string, string> = { up: (after) => after.slice(0, after.length / 3), down: (once) => once.repeat(3) };
+
+test("records stay what they are as their format changes", () => {
+  const migrations = { 2: change(words, thrice), 3: change(line, thrice), 4: change(words, third), 5: change(line, third) };
+  define({ migrations }, { writing: () => writing, put: () => assert.fail("no page is a value") });
+  let writing = 1;
+  const { call } = procedures({});
+  /** Has the app write the format `format`, and the database have `most` values written in it. */
+  const migrate = (format: number, most: number) => {
+    testDb.writing = writing = format;
+    // Each of the two has a change at every other number.
+    const entries = db.range(every).filter(([key, kept]) => {
+      const first = key[2] === line.prefix[2] ? 1 : 0;
+      const at = format <= 1 + first ? 1 : format - ((format - first) % 2);
+      return split(kept)[0] !== at;
+    });
+    call("oleaph:migrate", [], entries.slice(0, most).flat());
+    return entries.length;
+  };
+  // As random as they have to be, and the same each time.
+  let seed = 7;
+  const random = (below: number) => (seed = (seed * 48_271) % (2 ** 31 - 1)) % below;
+  const all: string[] = [];
+  const waiting: string[] = [];
+  let each = 0;
+  for (let turn = 0; turn < 300; turn += 1) {
+    const what = random(3);
+    if (what === 0) {
+      const length = () => (random(20) === 0 ? 1_000 + random(9_000) : random(90));
+      const values = Array.from({ length: random(60) }, () => `${(each += 1)}`.padStart(length(), "0"));
+      words.appendMany(values);
+      line.pushMany(values);
+      all.push(...values);
+      waiting.push(...values);
+    } else if (what === 1) {
+      const limit = random(70);
+      assert.deepEqual(line.popMany(limit), waiting.splice(0, limit));
+    } else {
+      migrate(1 + random(5), random(9));
+    }
+    assert.deepEqual([line.peek(), line.length], [waiting[0], waiting.length]);
+    const number = random(all.length + 1);
+    assert.equal(words.get(number), all[number]);
+  }
+  assert.deepEqual(words.range(), [...all.entries()]);
+  for (const format of [5, 2, 1]) {
+    migrate(format, Infinity);
+    assert.equal(migrate(format, 0), 0, "once is enough");
+    assert.deepEqual(words.range(), [...all.entries()]);
+  }
+  assert.deepEqual(line.popMany(waiting.length), waiting);
+});
+
+test("no record runs over pages that do not lie together", () => {
+  const long = (megabytes: number) => bytes(megabytes * 2 ** 20);
+  // The third has no room left before where the first pages end.
+  const values = [long(7), long(6), long(5), bytes(1, 2), long(12), bytes(1, 3)];
+  testDb.writing = 1;
+  const whole = defineJournal("whole", t.bytes);
+  const inLine = defineQueue("whole", t.bytes);
+  for (const value of values) {
+    whole.append(value);
+    inLine.push(value);
+  }
+  const kept = db.range(new TypedMap(whole.prefix, t.u32.key, t.bytes.value, new Uint8Array()), { gte: 0 });
+  const pages = new Map(kept.map(([page, held]) => [page, new DataView(held.buffer, held.byteOffset).getUint32(0, true)]));
+  assert.deepEqual([pages.get(4095), pages.get(4096), pages.get(8192)], [undefined, 2, 4]);
+  for (const [number, value] of values.entries()) {
+    assert.equal(Buffer.compare(whole.get(number) as Uint8Array, value), 0);
+    assert.equal(Buffer.compare(inLine.pop() as Uint8Array, value), 0);
+  }
+  assert.throws(() => whole.append(long(16)), /too long/);
+});
+
 test("a journal numbers what it is given", () => {
-  const said = defineJournal("j", t.text);
+  const said = defineJournal("said", t.text);
   assert.equal(said.append("a"), 0);
   assert.equal(said.appendMany(["b", "", "d"]), 1);
   assert.equal(said.appendMany([]), 4);

@@ -221,6 +221,27 @@ fn a_moment_is_open_while_something_may_commit_by_it() {
 }
 
 #[test]
+fn what_only_read_here_changes_nothing_though_it_is_held() {
+    let mut shard = Shard::new();
+    shard.now = 5;
+    let _written = shard.put("a", "1");
+    let mut reads = Draft::new(Version::new(1));
+    reads.note_read(b"a");
+    let [_, writes] = Across::new(1, "b").parts;
+    let parts = [reads.into_part(SpaceId::new(0)), writes];
+    let _reading = Across { id: 1, parts }.prepare(&mut shard, 0);
+    assert!(shard.state.held_before(moment(6)).is_some());
+    assert!(!shard.state.may_change_before(moment(6)));
+    shard.now = 7;
+    let across = Across::new(2, "b");
+    let _prepared = across.prepare(&mut shard, 0);
+    assert!(!shard.state.may_change_before(moment(7)), "prepared at 7");
+    assert!(shard.state.may_change_before(moment(8)));
+    let _aborted = across.decide(&mut shard, Decision::Abort);
+    assert!(!shard.state.may_change_before(moment(8)));
+}
+
+#[test]
 fn a_moment_past_the_retention_is_forgotten() {
     let mut shard = Shard::new();
     shard.state = KvState::new(Retention::new(std::num::NonZeroU64::new(2).unwrap()));

@@ -27,8 +27,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use oleaph_cft::{
-    Config, Fast, FastId, Handle, Index, Journal, Link, Machine, Mail, Node, NotLeader, Outcome,
-    Patience, Ready, Start,
+    Config, Fast, FastId, Footprint, Handle, Index, Journal, Link, Machine, Mail, Node, NotLeader,
+    Outcome, Patience, Ready, Start,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Algorithm, SigningKey};
@@ -159,6 +159,10 @@ impl Machine for Kv {
 
     fn applied(&self) -> Index {
         self.at
+    }
+
+    fn footprint(&self) -> Footprint {
+        Footprint::NONE
     }
 
     fn noted(&self) -> std::io::Result<Index> {

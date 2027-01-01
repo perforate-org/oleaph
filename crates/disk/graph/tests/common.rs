@@ -13,8 +13,8 @@ use lara_graph::{Direction, EdgeLabel, NodeId};
 use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
-    Applied, Change, Common, EdgeValue, Ends, Failure, GlobalVertexId, Partitions, Past, Refusal,
-    Step, Vgp,
+    Applied, Change, Common, EdgeValue, Ends, Failure, GlobalVertexId, Made, Partitions, Past,
+    Refusal, Step, Vgp,
 };
 use oleaph_pages as _;
 use proptest::collection::vec;
@@ -58,7 +58,7 @@ impl Shard {
     fn apply(&mut self, change: &Change) -> Applied {
         self.version += 1;
         let effect = self.graph.make(change).unwrap();
-        self.past.note(self.version, change, &effect);
+        self.past.note(self.version, Made::change(change, &effect));
         effect.applied()
     }
 

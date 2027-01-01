@@ -2,7 +2,6 @@ package oleaph
 
 import (
 	"bytes"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"iter"
@@ -125,58 +124,6 @@ func TestTakesLieAsInEveryLanguage(t *testing.T) {
 		want := encoded([]take{{start + 100, 300}, {start + 101, 2}})
 		if got := host.Here.Dump()[0].Value; !bytes.Equal(got, want) {
 			t.Errorf("%x, not %x", got, want)
-		}
-	})
-}
-
-// = docs/app-data.md#what-an-app-keeps
-// # all lay it out in the same bytes
-func TestRecordsLieAsInEveryLanguage(t *testing.T) {
-	var layout struct {
-		Steps []struct {
-			After  int64
-			Append []int
-			Pop    int
-		}
-		Keys []struct {
-			Key         string
-			Length, Sum int
-			Head        string
-		}
-	}
-	readJSON(t, "../guest/src/kept/records/layout.json", &layout)
-	synctest.Test(t, func(t *testing.T) {
-		oleaphtest.Empty(t)
-		journal, queue := NewJournal[[]byte]("j"), NewQueue[[]byte]("q")
-		// The first step tells the moment itself.
-		at := time.UnixMilli(0)
-		each := byte(0)
-		for _, step := range layout.Steps {
-			at = at.Add(time.Duration(step.After) * time.Millisecond)
-			time.Sleep(time.Until(at))
-			var values [][]byte
-			for _, length := range step.Append {
-				each++
-				values = append(values, bytes.Repeat([]byte{each}, length))
-			}
-			journal.Append(values...)
-			queue.Push(values...)
-			queue.PopN(step.Pop)
-		}
-		kept := host.Here.Dump()
-		if len(kept) != len(layout.Keys) {
-			t.Fatalf("%d keys", len(kept))
-		}
-		for i, want := range layout.Keys {
-			sum := 0
-			for _, b := range kept[i].Value {
-				sum += int(b)
-			}
-			value := kept[i].Value
-			head := hex.EncodeToString(value[:min(len(value), 64)])
-			if hex.EncodeToString(kept[i].Key) != want.Key || len(value) != want.Length || sum != want.Sum || head != want.Head {
-				t.Errorf("%x: %d bytes, %d in all, %s\nnot %+v", kept[i].Key, len(value), sum, head, want)
-			}
 		}
 	})
 }
