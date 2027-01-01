@@ -1,9 +1,22 @@
 import asyncio
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 
 import pytest
 
-from oleaph import Batch, Live, Map, errors, principal_of, t
+from oleaph import (
+    Added,
+    Batch,
+    Changed,
+    DecodeError,
+    Live,
+    Map,
+    Modified,
+    Removed,
+    errors,
+    principal_of,
+    t,
+)
 
 from .node import Node, opened
 
@@ -121,3 +134,62 @@ async def test_a_loop_that_waits_is_cancelled_or_closed(node: Node) -> None:
         cluster.close()
         with pytest.raises(errors.ClosedError):
             await waits
+
+
+@dataclass
+class Cup:
+    id: str
+    n: int
+
+
+@both
+async def test_what_became_of_each_row_is_told(node: Node, name: str) -> None:
+    async with opened(node, name) as db:
+        query = "MATCH (c:LiveCup) RETURN c.id AS id, c.n AS n ORDER BY n"
+        cups = following(db.live.gql(query).into(Cup).changes("id"))
+        assert await anext(cups) == Changed([], [])
+        await db.gql("INSERT (:LiveCup {id: 'a', n: 1}), (:LiveCup {id: 'b', n: 2})")
+        small, large = Cup("a", 1), Cup("b", 2)
+        first = await anext(cups)
+        assert first == Changed([small, large], [Added(small), Added(large)])
+        await db.gql("MATCH (c:LiveCup) WHERE c.id = 'a' SET c.n = 9")
+        second = await anext(cups)
+        larger = Cup("a", 9)
+        assert second == Changed([large, larger], [Modified(larger, small)])
+        # What is as before is the same object.
+        assert second.rows[0] is first.rows[1]
+        await db.gql("MATCH (c:LiveCup) WHERE c.id = 'b' DELETE c")
+        assert await anext(cups) == Changed([larger], [Removed(large)])
+
+
+def shelf(name: str, score: int) -> tuple[str, int]:
+    return f"shelf-{name}", score
+
+
+@both
+async def test_what_became_of_each_entry_is_told(node: Node, name: str) -> None:
+    async with opened(node, name) as db:
+        told = following(db.live.range(scores, prefix="shelf").changes())
+        assert await anext(told) == Changed([], [])
+        await db.write(Batch().put(scores, "shelf-a", 1).put(scores, "shelf-b", 1))
+        first, second = shelf("a", 1), shelf("b", 1)
+        assert (await anext(told)).changes == [Added(first), Added(second)]
+        await db.write(Batch().delete(scores, "shelf-a").put(scores, "shelf-b", 2))
+        more = shelf("b", 2)
+        changed = Changed([more], [Removed(first), Modified(more, second)])
+        assert await anext(told) == changed
+
+
+async def test_a_key_names_columns(node: Node) -> None:
+    async with opened(node) as db:
+        await db.gql("INSERT (:LiveJar {n: 1})")
+        jars = db.live.gql("MATCH (j:LiveJar) RETURN j.n AS n")
+        with pytest.raises(DecodeError, match="there is no id"):
+            await anext(following(jars.changes("id")))
+        pair = following(db.live.all(jars.changes(), db.live.get(scores, "jar")))
+        await anext(pair)
+        await db.put(scores, "jar", 1)
+        assert (await anext(pair))[0] == Changed([{"n": 1}], [])
+        await db.gql("MATCH (j:LiveJar) SET j.n = 3")
+        # Nothing says that it is the same row.
+        assert (await anext(pair))[0].changes == [Removed({"n": 1}), Added({"n": 3})]

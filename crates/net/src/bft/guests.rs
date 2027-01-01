@@ -65,6 +65,11 @@ const QUESTION: usize = 64 << 10;
 /// How many connections the guests from one place have.
 const SEATS_EACH: usize = 32;
 
+/// How many letters of guests are worked on at once, and how many bytes they
+/// hold of what all do.
+const LETTERS: usize = 1024;
+const ROOM_LETTERS: usize = ROOM >> 1;
+
 /// How long a request may take, from its first byte to when its answer has
 /// arrived: an order may wait for its height for some of that.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -78,6 +83,9 @@ pub(crate) struct Guests {
     room: Arc<Semaphore>,
     /// How many requests may be worked on: each takes a core.
     turns: Arc<Semaphore>,
+    /// What is left to those whose letters nodes pass on, which see to it that
+    /// none from one place takes too much.
+    written: Arc<Lot>,
     /// The places that someone is here from, this machine among them.
     places: Mutex<BTreeMap<Option<Network>, Weak<Lot>>>,
 }
@@ -89,13 +97,20 @@ struct Lot {
     room: Arc<Semaphore>,
 }
 
-impl Default for Lot {
-    fn default() -> Self {
+impl Lot {
+    /// So many `seats`, and so many bytes of `room`.
+    fn of(seats: usize, room: usize) -> Self {
         let left = |most| Arc::new(Semaphore::new(most));
         Self {
-            seats: left(SEATS_EACH),
-            room: left(ROOM_EACH),
+            seats: left(seats),
+            room: left(room),
         }
+    }
+}
+
+impl Default for Lot {
+    fn default() -> Self {
+        Self::of(SEATS_EACH, ROOM_EACH)
     }
 }
 
@@ -110,6 +125,7 @@ impl Guests {
             seats: left(most.min(Semaphore::MAX_PERMITS)),
             room: left(ROOM),
             turns: left(cores.div_ceil(2)),
+            written: Arc::new(Lot::of(LETTERS, ROOM_LETTERS)),
             places: Mutex::default(),
         }
     }
@@ -143,9 +159,22 @@ impl Guests {
     }
 
     fn visit(self: &Arc<Self>, address: IpAddr) -> Option<Visit> {
-        let lot = self.lot(address);
+        self.visit_of(Network::of(address), self.lot(address))
+    }
+
+    /// Takes who holds `key` and speaks for whom `chain` does, for as long as one
+    /// letter of theirs is worked on, which another node passed on.
+    pub(crate) fn writes(self: &Arc<Self>, key: VerifyingKey, chain: Chain) -> Option<Guest> {
+        Some(Guest {
+            key: Arc::new(key),
+            visit: self.visit_of(None, Arc::clone(&self.written))?,
+            chain: Mutex::new(Some(Arc::new(chain))),
+        })
+    }
+
+    fn visit_of(self: &Arc<Self>, network: Option<Network>, lot: Arc<Lot>) -> Option<Visit> {
         Some(Visit {
-            network: Network::of(address),
+            network,
             _each: Arc::clone(&lot.seats).try_acquire_owned().ok()?,
             _seat: Arc::clone(&self.seats).try_acquire_owned().ok()?,
             lot,
@@ -316,6 +345,27 @@ impl Guest {
             }
             _ => return None,
         };
+        self.told(request, turn, hosting).await
+    }
+
+    /// What is answered to the letter in which the guest asks `request`.
+    pub(crate) async fn written(&self, request: &[u8], committees: Replicas) -> Option<Vec<u8>> {
+        let hosting = Hosting::new(committees, None);
+        let answer = async {
+            let _asked = self.visit.room(request.len()).await?;
+            let turn = Arc::clone(&self.visit.guests.turns).acquire_owned();
+            self.told(request, turn.await.ok()?, &hosting).await
+        };
+        timeout(PATIENCE, answer).await.ok().flatten()
+    }
+
+    /// The reply to `request`, as it encodes, which is worked on by `turn`.
+    async fn told(
+        &self,
+        request: &[u8],
+        turn: OwnedSemaphorePermit,
+        hosting: &Hosting,
+    ) -> Option<Vec<u8>> {
         let Request::Shard(shard, call) = Request::decode(request).ok()? else {
             return Reply::Refused(Abort::Barred(Barred::Unallowed))
                 .encode()

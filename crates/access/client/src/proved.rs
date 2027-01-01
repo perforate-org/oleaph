@@ -72,6 +72,17 @@ pub(crate) fn answer(
                 Reply::Values(at, keys.iter().map(|key| held.get(key).cloned()).collect())
             })
         }
+        Call::Stored(key) => {
+            // As fresh as a read of the newest keys.
+            let at = vouched.state().ok()?.version();
+            if !fresh || at < floor {
+                return None;
+            }
+            Some(match vouched.stored_newest(key).ok()? {
+                Ok(held) => Reply::Values(at, vec![held]),
+                Err(astray) => read(astray, Reply::Entries)?,
+            })
+        }
         Call::LatestGraph(read) => {
             // As fresh as a read of the newest keys.
             let at = vouched.state().ok()?.version();
@@ -416,7 +427,8 @@ mod tests {
     use oleaph_consensus::NodeId;
     use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
     use oleaph_storage::{
-        Abort, Command, End, Outcome, Quota, Span, Unreadable, Version, WriteBatch,
+        Abort, Command, End, Lifetime, Outcome, Quota, Span, Stored, Unreadable, Version,
+        WriteBatch,
     };
     use oleaph_storage::{Deadline, Moments, Stamp};
 
@@ -542,6 +554,25 @@ mod tests {
             Some(Reply::Values(Version::new(3), vec![None])),
             "absent"
         );
+        let stored = |key: &str| Call::Stored(key.as_bytes().to_vec());
+        let three = Stored::new(b"3", Lifetime::Lasting).encode();
+        assert_eq!(
+            proved(&stored("a"), after(fresh), 3),
+            Some(Reply::Values(Version::new(3), vec![Some(three)])),
+            "with how long it lives"
+        );
+        assert_eq!(
+            proved(&stored("c"), after(0), 0),
+            Some(Reply::Values(Version::new(3), vec![None])),
+            "absent, too"
+        );
+        assert_eq!(
+            proved(&stored("z"), after(0), 0),
+            Some(Reply::Misrouted(left())),
+            "past the shard"
+        );
+        assert_eq!(proved(&stored("a"), after(fresh + 1), 0), None, "stale");
+        assert_eq!(proved(&stored("a"), after(0), 4), None, "behind its writes");
         assert_eq!(proved(&latest("a"), after(fresh + 1), 0), None, "stale");
         assert_eq!(proved(&latest("a"), after(0), 4), None, "behind its writes");
         let two = Call::Latest(vec![b"a".to_vec(), b"b".to_vec()], Quota::MOST);

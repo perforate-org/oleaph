@@ -210,6 +210,11 @@ impl Keeper {
         }
     }
 
+    /// Whether `key` is a client's.
+    pub(crate) fn knows(&self, key: &VerifyingKey) -> bool {
+        self.clients.contains_key(&Principal::of(key))
+    }
+
     /// Who asks at `host` and shows `shown`, at the moment `now`.
     ///
     /// # Errors

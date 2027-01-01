@@ -9,7 +9,7 @@ import { Writer } from "@oleaph/data/wire";
 
 import type * as binding from "./binding.ts";
 import { isConflict, Outrun, retried } from "./again.ts";
-import { Batch, type PutOptions, type SumLimits } from "./batch.ts";
+import { Batch, type Expiring, expiring, type PutOptions, type SumLimits } from "./batch.ts";
 import { CachedSpace } from "./cached.ts";
 import { Calls } from "./calls.ts";
 import { answered, returned } from "./error.ts";
@@ -149,6 +149,33 @@ export class Space extends SpaceView {
       options,
     );
     return held === undefined ? undefined : map.value.fromBytes(held);
+  }
+
+  /**
+   * The value `key` of `map` holds, and how much longer it is there, or
+   * `undefined` if it holds none:
+   *
+   * ```ts
+   * const session = await db.getWithExpiry(sessions, id);
+   * if (session?.expiresIn !== undefined && session.expiresIn < 5 * 60_000) {
+   *   await db.put(sessions, id, session.value, { expiresIn: 30 * 60_000 }); // half an hour more
+   * }
+   * ```
+   *
+   * One round trip, as {@link Space.get}. `expiresIn` is `undefined` for a value
+   * that lasts.
+   */
+  async getWithExpiry<K, V>(
+    map: TypedMap<K, V>,
+    key: K,
+    options: CallOptions = {},
+  ): Promise<Expiring<V> | undefined> {
+    const held = await this.#calls.answer(
+      { operation: "getWithExpiry", map },
+      (id) => this.#native.getExpiring(id, map.key(key)),
+      options,
+    );
+    return held === undefined ? undefined : expiring(map, held);
   }
 
   /**

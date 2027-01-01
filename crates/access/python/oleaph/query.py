@@ -7,7 +7,8 @@ side.
 from dataclasses import dataclass
 from typing import Any
 
-from ._frame import BYTE, UNSIGNED, Reader
+from ._frame import BYTE, Reader
+from ._lines import Layout
 from ._shape import row_reader
 from ._value import QueryValue, decode_value, padded
 from .nodes import NodeId
@@ -79,12 +80,17 @@ class QueryResult:
         return [read(each) for each in self.rows]
 
 
+def decode_columns(read: Reader) -> Layout[dict[str, QueryValue]]:
+    """The columns that are next in ``read``, and what reads a row of them."""
+    columns = read.many(lambda each: (each.text(), each.one(BYTE)))
+
+    def row(read: Reader) -> dict[str, QueryValue]:
+        return {name: padded(decode_value(read), scale) for name, scale in columns}
+
+    return Layout((*(name for name, _ in columns),), row)
+
+
 def decode_result(read: Reader) -> QueryResult:
     """The result that ``read`` holds."""
-    columns = read.many(lambda each: (each.text(), each.one(BYTE)))
-    count = read.one(UNSIGNED)
-    rows = [
-        {name: padded(decode_value(read), scale) for name, scale in columns}
-        for _ in range(count)
-    ]
-    return QueryResult((*(name for name, _ in columns),), rows)
+    names, row = decode_columns(read)
+    return QueryResult((*names,), read.many(row))

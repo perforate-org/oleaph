@@ -1,6 +1,8 @@
 /** A time of day at an offset from UTC, for which `Temporal` has no type. */
 
-import { Temporal } from "temporal-polyfill";
+import type { Temporal } from "temporal-polyfill";
+
+import { temporal } from "./engine.ts";
 
 /** `Z`, or how far ahead of UTC a clock is. */
 const OFFSET = /^(?:Z|([+-])([01][0-9]|2[0-3]):([0-5][0-9])(?::([0-5][0-9]))?)$/;
@@ -31,7 +33,7 @@ export class ZonedTime {
     if (time === undefined || offset === undefined) {
       throw new RangeError(`${text} is no time at an offset from UTC`);
     }
-    return new ZonedTime(Temporal.PlainTime.from(time), offset);
+    return new ZonedTime(temporal().PlainTime.from(time), offset);
   }
 
   get [Symbol.toStringTag](): "ZonedTime" {

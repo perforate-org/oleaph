@@ -16,7 +16,8 @@ use oleaph_turns::Whose;
 
 pub(super) use self::beside::Beside;
 use self::writers::Writers;
-use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds, failed, locked};
+use super::moving::MAX_DIGESTS;
+use super::{Call, Indexing, Ranking, Reply, Routed, Slicing, bounds, failed, locked};
 
 pub(super) mod as_of;
 mod beside;
@@ -142,6 +143,7 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
             Reply::Failed("only a Byzantine fault tolerant shard takes signed ingress".to_owned())
         }
         Call::Certified(_)
+        | Call::Stored(_)
         | Call::Txn(..)
         | Call::Deliver(..)
         | Call::Listed(..)

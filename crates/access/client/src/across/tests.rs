@@ -149,6 +149,7 @@ impl Shards for Two {
             Call::Propose(Command::Decide(decide)) => self.decide(id, &decide),
             other @ (Call::Get { .. }
             | Call::Latest(..)
+            | Call::Stored(_)
             | Call::LatestRange(_)
             | Call::LatestRanking(_)
             | Call::LatestIndexing(_)
@@ -267,6 +268,47 @@ fn what_was_read_is_checked_without_the_writes() {
     );
     let parts = [ShardId::FIRST, ShardId::new(2)].map(|id| (id, Vec::new()));
     assert_eq!(*shards.prepared.lock(), parts, "reads alone");
+}
+
+#[test]
+fn a_transaction_that_wrote_nothing_ends_without_a_commit() {
+    let shards = Two::new(None);
+    let ended = |writes: &[&[u8]]| {
+        let ending = async {
+            let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
+            assert!(!txn.is_begun(), "it did nothing");
+            drop(txn.get(b"a").await?);
+            assert!(txn.is_begun(), "it read");
+            for key in writes {
+                txn.put(key, "1").await?;
+            }
+            txn.try_end().await
+        };
+        ending.now_or_never().unwrap()
+    };
+    let read = Transacted::Committed(Version::new(1));
+    assert_eq!(ended(&[]), Ok(read), "what one shard held");
+    assert_eq!(*shards.prepared.lock(), [], "which needs no check");
+    let written = Transacted::Committed(Version::new(3));
+    assert_eq!(ended(&[b"b", b"z"]), Ok(written), "what it wrote");
+    let wrote: usize = shards
+        .prepared
+        .lock()
+        .iter()
+        .map(|(_, ops)| ops.len())
+        .sum();
+    assert_eq!(wrote, 2, "both writes");
+}
+
+#[test]
+fn a_shard_that_decided_already_is_as_good_as_prepared() {
+    let decided = Reply::Applied(Outcome::Decided(COMMITTED));
+    let shards = Two::new(Some((ShardId::new(2), decided)));
+    assert_eq!(put_a_and_z(&shards), Transacted::Committed(Version::new(3)));
+    let at = Moments::past(COMMITTED.moment());
+    let expected = Decision::Commit(moments_on(ShardId::FIRST).and(at));
+    let (_, primary) = shards.decided.lock()[0];
+    assert_eq!(primary, expected, "no earlier than it was decided at");
 }
 
 #[test]
@@ -765,6 +807,7 @@ impl Shards for Spaces {
                 Reply::Applied(Outcome::Decided(COMMITTED))
             }
             other @ (Call::Scan { .. }
+            | Call::Stored(_)
             | Call::LatestRange(_)
             | Call::LatestRanking(_)
             | Call::LatestIndexing(_)

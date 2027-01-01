@@ -78,6 +78,7 @@ impl Changed {
     /// ([`Errand::send`](crate::Errand::send)).
     pub(crate) fn meets_any(&self, call: &Call) -> bool {
         match call {
+            Call::Stored(key) => self.has(key),
             Call::Latest(keys, _) | Call::Await { keys, .. } => {
                 keys.iter().any(|key| self.has(key))
             }

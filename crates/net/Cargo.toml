@@ -13,7 +13,7 @@ categories.workspace = true
 [features]
 # BFT replicas on the same transport. Off by default: a Raft-only build
 # does not depend on the BFT crate.
-bft = ["dep:oleaph-bft", "dep:oleaph-idle", "oleaph-client/bft"]
+bft = ["dep:oleaph-bft", "dep:oleaph-idle", "dep:oleaph-letters", "oleaph-client/bft"]
 
 [dependencies]
 oleaph-bft = { workspace = true, optional = true }
@@ -26,6 +26,7 @@ oleaph-consensus.workspace = true
 oleaph-crypto.workspace = true
 oleaph-doors.workspace = true
 oleaph-idle = { workspace = true, optional = true }
+oleaph-letters = { workspace = true, optional = true }
 oleaph-raft.workspace = true
 oleaph-release.workspace = true
 oleaph-shard.workspace = true
@@ -38,7 +39,7 @@ quinn-proto.workspace = true
 rustls.workspace = true
 socket2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1.1", features = ["net"] }
@@ -47,6 +48,7 @@ rustix = { version = "1.1", features = ["net"] }
 # Itself, so that the tests of this crate alone are those of its `bft` too.
 oleaph-net = { path = ".", features = ["bft"] }
 criterion.workspace = true
+futures-util.workspace = true
 oleaph-gql.workspace = true
 oleaph-graph.workspace = true
 oleaph-wal.workspace = true

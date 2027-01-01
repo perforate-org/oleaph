@@ -68,6 +68,7 @@ pub(in crate::client) fn proposed(call: Call) -> Option<(Command, Option<Grounds
         Call::Begin
         | Call::Get { .. }
         | Call::Latest(..)
+        | Call::Stored(_)
         | Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)

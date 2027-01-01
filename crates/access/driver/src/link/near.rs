@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use futures_util::future::join_all;
+use futures_util::future::{AbortHandle, join_all};
 use oleaph_live::{Copies, Value};
 use oleaph_sdk::Raw;
 use oleaph_shard::SpaceId;
-use tokio::task::AbortHandle;
 
-use crate::asker::Reached;
 use crate::failure::{Code, Failure};
+use crate::ground;
+use crate::link::asker::Reached;
 
 /// How many bytes of copies are kept, unless the program says.
 pub(crate) const USUAL: usize = 16 << 20;
@@ -33,7 +33,7 @@ impl Near {
         let copies = Copies::new(Arc::clone(client), most);
         let copies = Arc::new(copies.map_err(|error| Failure::new(Code::Io, &error))?);
         let heard = Arc::clone(&copies);
-        let listening = tokio::spawn(async move { heard.listen().await }).abort_handle();
+        let listening = ground::go_on(async move { heard.listen().await });
         Ok(Self { copies, listening })
     }
 

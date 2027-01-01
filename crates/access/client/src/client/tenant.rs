@@ -401,6 +401,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         Call::LatestRange(_)
         | Call::Begin
         | Call::Latest(..)
+        | Call::Stored(_)
         | Call::Scan { .. }
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)

@@ -51,7 +51,7 @@ interface Signed {
 const file = new URL("../../tests/signed.json", import.meta.url);
 const signed: Signed = JSON.parse(readFileSync(file, "utf8"));
 
-const key = SessionKey.ofSeed(new Uint8Array(32).fill(signed.seed));
+const key = await SessionKey.ofSeed(new Uint8Array(32).fill(signed.seed));
 const signer = Signer.of(key);
 const { request } = signed;
 const url = `https://${request.host}${request.target}`;
@@ -147,7 +147,7 @@ test("a session that ended signs nothing", async () => {
   assert.equal(signer.expires, undefined);
 });
 
-test("Internet Identity may let only this page's key speak, for anything", () => {
+test("Internet Identity may let only this page's key speak, for anything", async () => {
   const ends = (milliseconds: number): string => `${BigInt(milliseconds) * 1_000_000n}`;
   const answer = (pubkey: Bytes, more: object, ...later: number[]) => ({
     publicKey: base64(utf8("the user's")),
@@ -160,7 +160,7 @@ test("Internet Identity may let only this page's key speak, for anything", () =>
   assert.equal(signerOf(key, answer(own, {})).expires?.getTime(), signed.now + 5000);
   const shorter = signerOf(key, answer(own, {}, signed.now + 3000, signed.now + 4000));
   assert.equal(shorter.expires?.getTime(), signed.now + 3000, "it ends with the first to end");
-  const other = spki(SessionKey.ofSeed(new Uint8Array(32)).public);
+  const other = spki((await SessionKey.ofSeed(new Uint8Array(32))).public);
   const empty = { ...answer(own, {}), signerDelegation: [] };
   for (const refused of [
     answer(other, {}),
