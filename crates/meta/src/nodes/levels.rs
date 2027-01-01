@@ -38,7 +38,7 @@ const KNOWN_END: &[u8] = b"release0";
 
 /// How long the meta shard waits to raise the level from when the last node told
 /// that it knows the next one.
-pub const PATIENCE: Duration = Duration::from_hours(24);
+pub const PATIENCE: Duration = Duration::from_secs(86_400);
 
 const BY_ITSELF: u8 = 1;
 const HELD: u8 = 2;
