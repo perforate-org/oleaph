@@ -516,7 +516,7 @@ impl Serving {
     pub fn programs(
         mut self,
         client: Client<oleaph_net::Way, Wall>,
-        clients: &[oleaph_crypto::VerifyingKey],
+        clients: &[oleaph_crypto::ResistantKey],
     ) -> Self {
         let open = self.open.iter();
         let open = open.filter(|(door, _)| *door == Door::Queries);
