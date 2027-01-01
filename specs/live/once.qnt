@@ -17,7 +17,8 @@
 ///   them. The others may have it prepared only. A leader that has
 ///   any prepared says so, with its clock; the node then asks again, until none
 ///   that began by then is left. Those that began later were not
-///   answered before the view came.
+///   answered before the view came. One that only read on a shard, and writes on
+///   another, changes nothing where it read: only the other leader says so.
 /// - A page that was just drawn is asked for in the same way before it is served:
 ///   the moment it was drawn as of is one by the node's clock too.
 /// - Another leader watches nothing. The node takes the page to have changed.
@@ -26,14 +27,22 @@ module once {
   pure val Keys: Set[str] = ShardOf.keys()
   pure val Shards: Set[str] = Set("A", "B")
   pure val Writes: str -> Set[str] =
-    Map("T" -> Set("x", "y"), "U" -> Set("x", "y"), "W" -> Set("x"), "V" -> Set("y"))
+    Map("T" -> Set("x", "y"), "U" -> Set("x", "y"), "W" -> Set("x"), "V" -> Set("y"),
+      "R" -> Set("x"), "S" -> Set("y"))
+  /// What some only read: `R` on the shard that is told last, `S` on that where it
+  /// is decided.
+  pure val Reads: str -> Set[str] = Map("R" -> Set("y"), "S" -> Set("x"))
   pure val Txns: Set[str] = Writes.keys()
   pure val Latest: int = 6
   pure val Reigns: int = 1
   pure val Initial: str = "init"
   pure val Never: int = 0
 
-  pure def shardsOf(t: str): Set[str] = Writes.get(t).map(k => ShardOf.get(k))
+  pure def readBy(t: str): Set[str] = if (Reads.keys().contains(t)) Reads.get(t) else Set()
+  pure def shardsOf(t: str): Set[str] =
+    Writes.get(t).union(readBy(t)).map(k => ShardOf.get(k))
+  /// Whether `t` changes something on the shard `s` if it commits.
+  pure def changes(t: str, s: str): bool = Writes.get(t).exists(k => ShardOf.get(k) == s)
   pure def later(a: int, b: int): int = if (a > b) a else b
 
   /// Whether the leader watches what the page rests on, or has a word that it
@@ -84,12 +93,12 @@ module once {
 
   def isCommitted(t: str): bool = commits.indices().exists(i => commits[i].by == t)
 
-  pure def applying(sh: Shard, t: str, at: int): Shard = {
+  pure def applying(sh: Shard, s: str, t: str, at: int): Shard = {
     ...sh,
     clock: later(sh.clock, at),
     prepared: sh.prepared.keys().exclude(Set(t)).mapBy(u => sh.prepared.get(u)),
     applied: sh.applied.append({ by: t, at: at }),
-    watch: Tells,
+    watch: if (changes(t, s)) Tells else sh.watch,
   }
 
   action init = all {
@@ -136,7 +145,7 @@ module once {
       at <= Latest,
       if (shardsOf(t).size() == 1) shards.get(s).prepared.keys() == Set()
       else shardsOf(t).forall(o => shards.get(o).prepared.keys() == Set(t)),
-      shards' = shards.setBy(s, sh => applying(sh, t, at)),
+      shards' = shards.setBy(s, sh => applying(sh, s, t, at)),
       commits' = commits.append({ by: t, at: at }),
       nodeSame,
     }
@@ -147,7 +156,7 @@ module once {
     isCommitted(t),
     shards.get(s).prepared.keys().contains(t),
     shards' = shards.setBy(s, sh =>
-      applying(sh, t, commits.select(c => c.by == t).head().at)),
+      applying(sh, s, t, commits.select(c => c.by == t).head().at)),
     commits' = commits,
     nodeSame,
   }
@@ -175,7 +184,7 @@ module once {
     }),
     shards' = Shards.mapBy(s => {
       val sh = shards.get(s)
-      val past = sh.applied.select(c => c.at > at).length() > 0
+      val past = sh.applied.select(c => c.at > at and changes(c.by, s)).length() > 0
       { ...sh, watch: if (past) Tells else Watches }
     }),
     looks' = Shards.mapBy(_ => Unasked),
@@ -198,7 +207,7 @@ module once {
         val sh = shards.get(s)
         val by = match looks.get(s) { | Open(at) => at | _ => sh.clock }
         val stands = sh.watch == Watches and sh.reign == page.reigns.get(s)
-        val open = sh.prepared.keys().exists(t => sh.prepared.get(t) <= by)
+        val open = sh.prepared.keys().exists(t => sh.prepared.get(t) <= by and changes(t, s))
         all {
           came >= 0,
           looks.get(s) != Same,
@@ -294,6 +303,22 @@ module once {
       .then(come).then(look("B"))
       .expect(looks.get("B") == Open(2) and kept != Nothing)
       .then(tell("T", "B")).then(look("B"))
+      .expect(kept == Nothing and safety)
+
+  /// One that only read on a shard keeps nobody there.
+  run oneThatOnlyReadTest =
+    drawn.then(prepare("R", "A")).then(prepare("R", "B")).then(come)
+      .then(look("B")).expect(looks.get("B") == Same)
+      .then(look("A")).expect(looks.get("A") == Open(2))
+      .then(commit("R")).then(look("A"))
+      .expect(kept == Nothing and safety)
+
+  /// It does where it writes, though it was decided where it only read.
+  run oneThatOnlyReadWhereItWasDecidedTest =
+    drawn.then(prepare("S", "A")).then(prepare("S", "B")).then(commit("S")).then(come)
+      .then(look("A")).expect(looks.get("A") == Same)
+      .then(look("B")).expect(looks.get("B") == Open(2))
+      .then(tell("S", "B")).then(look("B"))
       .expect(kept == Nothing and safety)
 
   /// A page drawn as of a moment before a change is not shown.

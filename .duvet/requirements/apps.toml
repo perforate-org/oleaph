@@ -488,6 +488,14 @@ quote = "A version that cannot read all the data is refused"
 
 [[spec]]
 target = "docs/apps.md#change-the-data-an-app-keeps"
+quote = "A record of a journal or a queue keeps its number."
+
+[[spec]]
+target = "docs/apps.md#change-what-a-volume-holds"
+quote = "The volume is to end within its first 16 MiB."
+
+[[spec]]
+target = "docs/apps.md#change-the-data-an-app-keeps"
 quote = "installing it is refused at first, with a reason that names the format the data would leave."
 
 [[spec]]

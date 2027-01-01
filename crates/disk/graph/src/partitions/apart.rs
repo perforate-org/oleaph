@@ -18,6 +18,7 @@
 
 pub(crate) mod answer;
 pub(crate) mod gathered;
+pub(crate) mod made;
 pub(crate) mod past;
 
 use std::collections::{BTreeMap, BTreeSet};

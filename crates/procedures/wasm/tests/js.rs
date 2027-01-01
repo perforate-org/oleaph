@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use oleaph_data::{Path, Standard};
 use oleaph_gql::{Granting, Permit, Right, Selected, Whom};
 use oleaph_grants::Grants;
 use oleaph_objects::{Secret, VoucherId};
@@ -190,6 +191,32 @@ fn an_app_reads_the_format_from_before_and_writes_its_newest() {
     assert_eq!(told, (409, "Refused: refused: not-an-integer".to_owned()));
     let held = state.get(&key).unwrap_or_else(|never| match never {});
     assert_eq!(held.as_deref(), Some(b"\xC1\x0212000".as_slice()));
+}
+
+/// A volume of 16 MiB is the largest that an app changes: that takes no more than
+/// what each call has of memory and fuel.
+#[test]
+fn an_app_changes_a_large_volume_and_what_its_own_types_keep() {
+    let mut state = KvState::default();
+    let dump = Path::named("dump").holding::<u32, Vec<u8>>(Standard::Volume);
+    let guests = Path::named("guests").kind("tally").name("of");
+    let guests = guests.holding::<String, u64>(Standard::Map);
+    let of_app = |key: &[u8]| [js().area().as_slice(), key].concat();
+    let pages = 4096_u32;
+    let extent = [&[1], pages.to_le_bytes().as_slice(), &[0; 4]].concat();
+    let before = WriteBatch::new()
+        .put(of_app(dump.prefix()), extent)
+        .put(of_app(&guests.key(&"ann".to_owned())), b"3".to_vec());
+    let before = (0..pages).fold(before, |batch, page| {
+        batch.put(of_app(&dump.key(&page)), vec![7; 4096])
+    });
+    applied(&mut state, 1, Command::Kv(before));
+    install(&mut state, 2, js_guest());
+    let mut changed =
+        |version, method| visit(&mut state, (version, 1_000), (method, "/changed", ""));
+    assert_eq!(changed(3, Method::Get), (200, "8,7,8,7 6".to_owned()));
+    assert_eq!(changed(4, Method::Post), (200, "8,1,8,7 6".to_owned()));
+    assert_eq!(changed(5, Method::Get), (200, "8,1,8,7 6".to_owned()));
 }
 
 #[test]

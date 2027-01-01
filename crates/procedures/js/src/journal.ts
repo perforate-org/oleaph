@@ -1,8 +1,9 @@
 /** Journals: records that are only ever added. */
 
-import { type Bounds, type KeyType, type RangeOptions, readLimit, type ValueType } from "@oleaph/data";
+import { type Bounds, type KeyType, type RangeOptions, readLimit, t, type TypedMap, type ValueType } from "@oleaph/data";
 import { Standard } from "@oleaph/data/wire";
 import * as db from "./db.ts";
+import type { Paged } from "./formats.ts";
 import { items } from "./items.ts";
 import { Records, type State } from "./records.ts";
 import { type Of, Scope, type ScopeKey } from "./scope.ts";
@@ -19,30 +20,43 @@ export interface JournalOptions {
 const RELEASED = 64;
 
 /** Records in the order they came, each with a number: what {@link defineJournal} defines. */
-export class TypedJournal<V> implements Of<TypedJournal<V>> {
+export class TypedJournal<V> implements Of<TypedJournal<V>>, Paged<V> {
   readonly #scope: Scope;
   readonly #type: ValueType<V>;
   readonly #options: JournalOptions;
-  readonly #records: Records;
+  readonly #records: Records<V>;
+  /** @internal */
+  readonly held: TypedMap<number, V>;
 
   constructor(scope: Scope, type: ValueType<V>, options: JournalOptions = {}) {
     this.#scope = scope;
     this.#type = type;
     this.#options = options;
-    this.#records = new Records(scope, Standard.journal);
+    this.held = scope.holding(Standard.journal, t.u32, type);
+    this.#records = new Records(this.held);
   }
 
   of(...key: [ScopeKey, ...ScopeKey[]]): TypedJournal<V> {
-    return new TypedJournal(this.#scope.of(...key), this.#type, this.#options);
+    return this.over(this.#scope.of(...key));
   }
 
   inPlot<P>(type: KeyType<P>, plot: P): TypedJournal<V> {
-    return new TypedJournal(this.#scope.inPlot(type, plot), this.#type, this.#options);
+    return this.over(this.#scope.inPlot(type, plot));
+  }
+
+  /** @internal */
+  over(scope: Scope): TypedJournal<V> {
+    return new TypedJournal(scope, this.#type, this.#options);
+  }
+
+  /** @internal */
+  rewrite(page: number | undefined, writing: number): void {
+    this.#records.rewrite(page, writing);
   }
 
   /** The prefix of its keys. */
   get prefix(): Uint8Array {
-    return this.#records.prefix;
+    return this.held.prefix;
   }
 
   /** Adds `value` at the end: its number. */
@@ -58,8 +72,7 @@ export class TypedJournal<V> implements Of<TypedJournal<V>> {
     const { maxAge } = this.#options;
     const [state, now] = [this.#records.state, Number(db.now())];
     const first = state.next;
-    const bytes = items(values).map((value) => this.#type.value.toBytes(value));
-    const grown = this.#records.append(state, bytes, now, maxAge === undefined ? {} : { expiresIn: maxAge });
+    const grown = this.#records.append(state, items(values), now, maxAge === undefined ? {} : { expiresIn: maxAge });
     if (grown > 0) {
       this.#records.release(state, this.#outlived(state, now, grown + RELEASED));
     } else if (maxAge !== undefined) {
@@ -107,7 +120,7 @@ export class TypedJournal<V> implements Of<TypedJournal<V>> {
       const bytes = walk.step(end);
       if (bytes === undefined) break;
       if (this.#lives(walk.came, now)) {
-        read.push([number, this.#type.value.fromBytes(bytes)]);
+        read.push([number, this.#records.value(walk.format, bytes)]);
       }
     }
     return options.reverse ? read.reverse() : read;

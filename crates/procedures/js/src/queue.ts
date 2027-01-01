@@ -1,34 +1,48 @@
 /** Queues: first in, first out. */
 
-import { type KeyType, readLimit, type ValueType } from "@oleaph/data";
+import { type KeyType, readLimit, t, type TypedMap, type ValueType } from "@oleaph/data";
 import { Standard } from "@oleaph/data/wire";
+import type { Paged } from "./formats.ts";
 import { items } from "./items.ts";
 import { Records, type State, Walk } from "./records.ts";
 import { type Of, Scope, type ScopeKey } from "./scope.ts";
 
 /** Values in line, added at the end and taken from the front: what {@link defineQueue} defines. */
-export class TypedQueue<V> implements Of<TypedQueue<V>> {
+export class TypedQueue<V> implements Of<TypedQueue<V>>, Paged<V> {
   readonly #scope: Scope;
   readonly #type: ValueType<V>;
-  readonly #records: Records;
+  readonly #records: Records<V>;
+  /** @internal */
+  readonly held: TypedMap<number, V>;
 
   constructor(scope: Scope, type: ValueType<V>) {
     this.#scope = scope;
     this.#type = type;
-    this.#records = new Records(scope, Standard.queue);
+    this.held = scope.holding(Standard.queue, t.u32, type);
+    this.#records = new Records(this.held);
   }
 
   of(...key: [ScopeKey, ...ScopeKey[]]): TypedQueue<V> {
-    return new TypedQueue(this.#scope.of(...key), this.#type);
+    return this.over(this.#scope.of(...key));
   }
 
   inPlot<P>(type: KeyType<P>, plot: P): TypedQueue<V> {
-    return new TypedQueue(this.#scope.inPlot(type, plot), this.#type);
+    return this.over(this.#scope.inPlot(type, plot));
+  }
+
+  /** @internal */
+  over(scope: Scope): TypedQueue<V> {
+    return new TypedQueue(scope, this.#type);
+  }
+
+  /** @internal */
+  rewrite(page: number | undefined, writing: number): void {
+    this.#records.rewrite(page, writing);
   }
 
   /** The prefix of its keys. */
   get prefix(): Uint8Array {
-    return this.#records.prefix;
+    return this.held.prefix;
   }
 
   /** How many values are in it. */
@@ -45,17 +59,17 @@ export class TypedQueue<V> implements Of<TypedQueue<V>> {
   /** Adds each of `values` at the end. It takes much less time than a {@link push} for each. */
   pushMany(values: Iterable<V>): void {
     const state = this.#records.state;
-    const bytes = items(values).map((value) => this.#type.value.toBytes(value));
     // Nobody asks when a value came, so that is not told apart.
-    if (this.#records.append(state, bytes, 0) > 0) {
+    if (this.#records.append(state, items(values), 0) > 0) {
       this.#records.state = state;
     }
   }
 
   /** The value at the front, which stays there. */
   peek(): V | undefined {
-    const bytes = this.#front(this.#records.state).step(Infinity);
-    return bytes && this.#type.value.fromBytes(bytes);
+    const front = this.#front(this.#records.state);
+    const bytes = front.step(Infinity);
+    return bytes && this.#records.value(front.format, bytes);
   }
 
   /** Takes the value at the front. */
@@ -69,7 +83,7 @@ export class TypedQueue<V> implements Of<TypedQueue<V>> {
     const [front, end] = [this.#front(state), state.head + (readLimit({ limit }) ?? 0)];
     const taken: V[] = [];
     for (let bytes = front.step(end); bytes !== undefined; bytes = front.step(end)) {
-      taken.push(this.#type.value.fromBytes(bytes));
+      taken.push(this.#records.value(front.format, bytes));
     }
     const place = front.place;
     if (taken.length === 0) {
@@ -78,8 +92,8 @@ export class TypedQueue<V> implements Of<TypedQueue<V>> {
     if (place === undefined) {
       this.#records.erase();
     } else {
-      const [page, at] = place;
-      this.#records.release({ ...state, head: front.number, at }, page);
+      const { page, at, times } = place;
+      this.#records.release({ ...state, head: front.number, at, times }, page);
     }
     return taken;
   }
@@ -90,8 +104,8 @@ export class TypedQueue<V> implements Of<TypedQueue<V>> {
   }
 
   /** The values from the front on. */
-  #front({ start, end, head, at }: State): Walk {
-    return new Walk(this.#records, start, end).from(head, at);
+  #front(state: State): Walk {
+    return new Walk(this.#records, state.start, state.end).toFront(state);
   }
 }
 

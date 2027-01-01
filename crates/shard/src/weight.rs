@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use oleaph_graph::Partitions;
-use oleaph_storage::group::{beside, past, whole};
+use oleaph_storage::group::{Whole, beside, whole};
 use oleaph_storage::{Footprint, KvStateOn, Medium};
 
 /// What a shard holds: its keys, and the bytes each partition of its graph
@@ -59,7 +59,7 @@ impl<'s, M: Medium> Weight<'s, M> {
             }
             before = before.saturating_add(*bytes);
             if before >= half || reached(before)?.is_some() {
-                return self.around(start);
+                return whole(start).map_or(Ok(None), |keys| self.around(&keys));
             }
         }
         let Some(key) = self.kv.reaching(half.saturating_sub(before))? else {
@@ -70,8 +70,8 @@ impl<'s, M: Medium> Weight<'s, M> {
 
     /// The first place past `key` to split at.
     fn past(&self, key: &[u8]) -> Result<Option<Vec<u8>>, M::Error> {
-        if let Some(start) = whole(key) {
-            return self.around(start);
+        if let Some(keys) = whole(key) {
+            return self.around(&keys);
         }
         let next = self.kv.after(key)?;
         let following = self.partitions.iter().map(|(start, _)| start);
@@ -79,22 +79,21 @@ impl<'s, M: Medium> Weight<'s, M> {
             .map(<[u8; 6]>::as_slice)
             .find(|start| *start >= key);
         let at = match (next.as_deref(), partition) {
-            (Some(next), Some(start)) if next >= start => start,
-            (Some(next), _) => whole(next).unwrap_or(next),
-            (None, Some(start)) => start,
-            (None, None) => key,
+            (Some(next), Some(start)) if next >= start => Cow::Borrowed(start),
+            (Some(next), _) => whole(next).map_or(Cow::Borrowed(next), Whole::into_start),
+            (None, Some(start)) => Cow::Borrowed(start),
+            (None, None) => Cow::Borrowed(key),
         };
-        Ok(self.holds_before(at)?.then(|| at.to_vec()))
+        Ok(self.holds_before(&at)?.then(|| at.into_owned()))
     }
 
-    /// The end of what begins at `start` and stays whole, or `start` when
-    /// nothing is past that end.
-    fn around(&self, start: &[u8]) -> Result<Option<Vec<u8>>, M::Error> {
-        let end = past(start);
+    /// The end of `keys`, or where they begin when nothing is past that end.
+    fn around(&self, keys: &Whole<'_>) -> Result<Option<Vec<u8>>, M::Error> {
+        let (start, end) = (keys.start(), keys.end());
         let last = self.partitions.last();
-        let is_followed = last.is_some_and(|(last, _)| last.as_slice() >= end.as_slice());
-        if is_followed || self.kv.after(&end)?.is_some() {
-            return Ok(Some(end));
+        let is_followed = last.is_some_and(|(last, _)| last.as_slice() >= end);
+        if is_followed || self.kv.after(end)?.is_some() {
+            return Ok(Some(end.to_vec()));
         }
         Ok(self.holds_before(start)?.then(|| start.to_vec()))
     }
@@ -138,10 +137,12 @@ pub(crate) fn graph_middle(graph: &Partitions) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
     use std::collections::BTreeMap;
 
+    use oleaph_data::{Map, Path, Standard, TOGETHER};
     use oleaph_graph::{Change, Vgp};
-    use oleaph_storage::group::{Slot, beside, reserved, whole};
+    use oleaph_storage::group::{Slot, Whole, beside, reserved, whole};
     use oleaph_storage::{Command, Sure as _, Version, WriteBatch};
     use proptest::prelude::*;
 
@@ -162,6 +163,12 @@ mod tests {
     fn contents() -> impl Strategy<Value = Contents> {
         let slots = || prop_oneof![0_u16..6, Just(Slot::LAST.get())];
         let vgps = || prop_oneof![0_u32..6, Just(Vgp::LAST.get())];
+        let text: Map<u32, ()> = Path::named("text").holding(Standard::Volume);
+        let (pages, past) = (
+            0..3_u32,
+            TOGETHER.saturating_sub(1)..TOGETHER.saturating_add(3),
+        );
+        let page = prop_oneof![pages, past];
         let keys = prop_oneof![
             "[a-f]".prop_map(String::into_bytes),
             Just(vec![0]),
@@ -169,6 +176,7 @@ mod tests {
                 .prop_map(|(number, own)| { reserved(Slot::new(number).unwrap(), &[own]) }),
             (vgps(), 0_u8..3).prop_map(|(vgp, own)| [&beside(Vgp::new(vgp)), &[own][..]].concat()),
             Just(vec![0xFF, 0xFF, 1]),
+            page.prop_map(move |page| [b"app/shop/", text.key(&page).as_slice()].concat()),
         ];
         // A partition takes 16 KiB and more.
         let sizes = prop_oneof![0_usize..100, 0_usize..60_000];
@@ -201,6 +209,12 @@ mod tests {
         state
     }
 
+    /// Where what no split takes apart begins of which `key` is.
+    fn begins(key: &[u8]) -> Vec<u8> {
+        let start = whole(key).map_or(Cow::Borrowed(key), Whole::into_start);
+        start.into_owned()
+    }
+
     /// What no split takes apart, by where it begins, with the bytes it
     /// takes: a key that may lie alone, the keys of a slot, or a partition
     /// with those beside it. The graph of `whole_state` is of them all.
@@ -215,10 +229,9 @@ mod tests {
         };
         let mut units = BTreeMap::<Vec<u8>, u64>::new();
         for (key, len) in &contents.keys {
-            let begins = whole(key).unwrap_or(key).to_vec();
             let mut one = empty.clone();
             let _none = one.keys.insert(key.clone(), *len);
-            let unit = units.entry(begins).or_default();
+            let unit = units.entry(begins(key)).or_default();
             *unit = unit.checked_add(alone(&one)).unwrap();
         }
         for (vgp, bytes) in whole_state.graph().footprints() {
@@ -252,6 +265,10 @@ mod tests {
                 .map(|others| reached.unwrap().saturating_add(1).min(others));
             let cut = reading.middle().sure();
             prop_assume!(!contents.partitions.is_empty());
+            for key in contents.keys.keys() {
+                let parted = |at: &Vec<u8>| (key < at) != (begins(key) < *at);
+                prop_assert!(!cut.as_ref().is_some_and(parted), "{key:?} is taken apart");
+            }
             let before = cut.map(|at| units.iter().filter(|(begins, _)| *begins < at).count());
             prop_assert_eq!(before, left);
         }
