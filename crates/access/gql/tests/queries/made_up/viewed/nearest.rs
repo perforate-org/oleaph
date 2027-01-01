@@ -125,6 +125,33 @@ fn the_nearest_are_of_those_seen() {
 }
 
 #[test]
+fn what_is_linked_is_by_what_is_seen_alone() {
+    let mut asked = photos("");
+    for (from, to) in [(6, 5), (6, 4), (5, 2), (4, 1)] {
+        asked.writes(&format!(
+            "MATCH (p:photo {{id: {from}}}), (q:photo {{id: {to}}}) INSERT (p)-[:like]->(q)"
+        ));
+    }
+    let text = "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [1, 0.5] LIMIT 1) \
+                EXPAND TO (q:photo) LIMIT 9 SCORE AS s RETURN q.id ORDER BY q.id";
+    let likes = "MATCH ON EDGES like";
+    for (said, wanted) in [
+        (&[ALL, READ, likes][..], "1 2 4 5 6"),
+        (&[ALL, READ], "6"),
+        // Nothing is passed on by way of one that is not seen.
+        (&[OWN, READ, likes], "6"),
+        // 5 is seen as pinned, and not as a photo.
+        (&[OWN, "MATCH ON NODES pinned", READ, likes], "2 6"),
+    ] {
+        let access = granted(said, Some("ada"));
+        let found = listed(&gql(asked.held(), &access, text));
+        assert_eq!(found.join(" "), wanted, "{said:?}");
+        let seen = listed(&gql(asked.held(), &access, "MATCH (p:photo) RETURN p.id"));
+        assert!(found.iter().all(|id| seen.contains(id)), "{said:?}");
+    }
+}
+
+#[test]
 fn an_index_finds_the_same_as_a_look_at_the_graph() {
     let [plain, keeping] = ["", "WITH [p.owner, p.rank, p.open]"].map(photos);
     let config = ProptestConfig::with_cases(128);

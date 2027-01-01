@@ -2,14 +2,14 @@
 
 use leaph_gql::Value;
 use oleaph_data::{PropertyId, Reading};
-use oleaph_fuse::{Fusion, Share, Weights, fused, reranked};
+use oleaph_fuse::{Fusion, Pulls, Share, Weights, fused, reranked};
 use oleaph_graph::GlobalVertexId;
 
 use super::with;
 use crate::catalog::index::scoring::{Look, Told, Topic, Vector};
 use crate::catalog::permit::criterion::Criterion;
 use crate::plan::expr::Expr;
-use crate::plan::looking::{Again, Alike, Asked, Counts, Nearest, Wanted};
+use crate::plan::looking::{Again, Alike, Asked, Counts, Nearest, Onward, Wanted};
 use crate::row::Row;
 use crate::run::eval::Sight;
 use crate::run::fault::{Bounding, Fault};
@@ -33,6 +33,9 @@ pub(super) struct Question {
     again: Option<Closer>,
     /// How many vertices there are to be at most.
     most: usize,
+    /// How much the links of what is found by way of these count for, and how many of
+    /// that there are to be at most.
+    onward: (Pulls, usize),
 }
 
 /// A closer look at the best.
@@ -139,6 +142,35 @@ fn fusion(sight: &Sight<'_>, wanted: &Wanted, row: &Row) -> Result<Fusion, Fault
     Weights::new(words, near).map(by).ok_or(Fault::Weightless)
 }
 
+/// How much links count for where `said` says it, each as it does by itself where it does
+/// not.
+fn pulls(said: &Value) -> Option<Pulls> {
+    let Value::Record(fields) = said else {
+        return None;
+    };
+    let own = Pulls::default();
+    let (mut rank, mut beside) = (own.rank(), own.beside());
+    for (name, value) in fields {
+        let pull = match name.as_str() {
+            "pagerank" => &mut rank,
+            "adjacent" => &mut beside,
+            _ => return None,
+        };
+        *pull = value.as_f64()?;
+    }
+    Pulls::new(rank, beside)
+}
+
+/// What `onward` asks for, for `row`.
+fn linked(sight: &Sight<'_>, onward: &Onward, row: &Row) -> Result<(Pulls, usize), Fault> {
+    let pulls = match &onward.pulls {
+        None => Pulls::default(),
+        Some(said) => pulls(&sight.eval(said, row)?).ok_or(Fault::Pulless)?,
+    };
+    let most = Bounding::Limit.rows(&sight.eval(&onward.most, row)?)?;
+    Ok((pulls, most))
+}
+
 impl Closer {
     /// That of `again` for `row`; `None` where it is for NULL.
     fn of(sight: &Sight<'_>, again: &Again, row: &Row) -> Result<Option<Self>, Fault> {
@@ -204,6 +236,9 @@ impl Question {
             .map(|again| Closer::of(sight, again, row))
             .transpose()?;
         let most = Bounding::Limit.rows(&sight.eval(&nearest.most, row)?)?;
+        let onward = nearest.onward.as_ref();
+        let onward = onward.map(|onward| linked(sight, onward, row));
+        let onward = onward.transpose()?.unwrap_or_default();
         // Nothing is near to NULL, nor goes with it.
         let is_null = again.as_ref().is_some_and(Option::is_none);
         let looks = looks.into_iter().collect::<Option<Vec<_>>>();
@@ -213,6 +248,7 @@ impl Question {
             fusion: by,
             again: again.flatten(),
             most,
+            onward,
         }))
     }
 
@@ -250,6 +286,12 @@ impl Question {
     /// How many vertices there are to be at most.
     pub(super) const fn most(&self) -> usize {
         self.most
+    }
+
+    /// How much the links of what is found by way of these count for, and how many of that
+    /// there are to be at most.
+    pub(super) const fn onward(&self) -> (Pulls, usize) {
+        self.onward
     }
 
     /// How many of the best there are to be by each look.

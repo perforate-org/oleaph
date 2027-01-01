@@ -119,6 +119,12 @@ pub enum Fault {
     /// A second ranking that counts for no such share of both.
     #[error("the WEIGHT of RERANK wants a number from 0 to 1")]
     Shareless,
+    /// Links that count for nothing that can be told.
+    #[error(
+        "WEIGHTS of EXPAND TO wants a record of pagerank and adjacent, each a number that is not \
+         less than zero"
+    )]
+    Pulless,
     /// A search for what no vector of an index can be compared with.
     #[error("SEARCH wants a vector of {0} numbers to look for in this index, not all of them zero")]
     Unlike(u16),

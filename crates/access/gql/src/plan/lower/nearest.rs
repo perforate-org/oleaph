@@ -6,8 +6,8 @@ use std::sync::Arc;
 use leaph_gql::ast;
 use leaph_gql_planner::PlanOp;
 use leaph_gql_planner::plan::{
-    SearchFusion, SearchOutputKind, SearchOutputPlan, SearchProviderPlan, SearchRerankPlan, Str,
-    TextRetrieverPlan,
+    SearchExpandHops, SearchExpandPlan, SearchFusion, SearchOutputKind, SearchOutputPlan,
+    SearchProviderPlan, SearchRerankPlan, Str, TextRetrieverPlan,
 };
 use oleaph_data::{Likeness, PropertyId, Reading};
 
@@ -17,7 +17,7 @@ use super::names::Scope;
 use crate::catalog::index::Nearing;
 use crate::catalog::name::Name;
 use crate::plan::expr::{Expr, reads_outside};
-use crate::plan::looking::{Again, Candidates, Counts, Labeled, Nearest, Nearness, Wanted};
+use crate::plan::looking::{Again, Candidates, Counts, Labeled, Nearest, Nearness, Onward, Wanted};
 use crate::plan::{Listed, Slot, Step};
 
 /// How `output` says how near something is that an index `reading` so finds, and that
@@ -112,6 +112,21 @@ fn again(
         index: found,
         to: terms.expr(&rerank.query, scope)?,
         share: share.map(|share| terms.expr(share, scope)).transpose()?,
+    })
+}
+
+/// What `expand` looks for by way of the vertices that are found.
+fn onward_of(
+    expand: &SearchExpandPlan,
+    (terms, scope): (&mut Terms<'_>, &mut Scope),
+) -> Result<Onward, Refused> {
+    let pulls = expand.weights.as_ref();
+    Ok(Onward {
+        most: terms.expr(&expand.limit, scope)?,
+        pulls: pulls.map(|pulls| terms.expr(pulls, scope)).transpose()?,
+        label: terms.known_node_label(&expand.label),
+        reach: expand.hops.map(SearchExpandHops::count),
+        vertex: scope.bind(&expand.binding),
     })
 }
 
@@ -210,9 +225,6 @@ pub(super) fn lower(
     else {
         return Ok(());
     };
-    if provider.expand().is_some() {
-        return Err(Refused::unsupported("EXPAND TO in a SEARCH"));
-    }
     let SearchProviderPlan::VectorIndex {
         index_name,
         query,
@@ -225,6 +237,7 @@ pub(super) fn lower(
     let (text, rerank) = (provider.text(), provider.rerank());
     let mixed = text.map(|_| "a TEXT INDEX");
     let mixed = mixed.or_else(|| rerank.map(|_| "RERANK"));
+    let mixed = mixed.or_else(|| provider.expand().map(|_| "EXPAND TO"));
     let nearness = nearness(output, index.reading, mixed)?;
     let vertex = scope.slot(binding);
     let vertex = vertex.ok_or_else(|| Refused::Unbound(binding.to_string()))?;
@@ -242,8 +255,12 @@ pub(super) fn lower(
     }
     let again = rerank.map(|rerank| again(rerank, &index, (terms, scope)));
     let mut again = again.transpose()?;
+    let onward = provider.expand();
+    let onward = onward.map(|expand| onward_of(expand, (terms, scope)));
+    let mut onward = onward.transpose()?;
     let more = words.iter_mut().flat_map(Wanted::exprs);
     let more = more.chain(again.iter_mut().flat_map(Again::exprs));
+    let more = more.chain(onward.iter_mut().flat_map(Onward::exprs));
     let once = more.flat_map(|one| reads_outside(one));
     let once = once.chain([&to, &most].into_iter().flat_map(reads_outside));
     let once: BTreeSet<_> = once.collect();
@@ -267,6 +284,9 @@ pub(super) fn lower(
             beside: index.beside,
         };
         (Candidates::Labeled(labeled), read)
+    } else if onward.is_some() {
+        let what = "EXPAND TO of nodes that the query asks more of before its SEARCH";
+        return Err(Refused::unsupported(what));
     } else {
         let read = whose.iter().flat_map(reads_outside).chain(once).collect();
         if !whose.is_empty() {
@@ -289,6 +309,7 @@ pub(super) fn lower(
         most,
         by,
         among,
+        onward,
     })));
     Ok(())
 }

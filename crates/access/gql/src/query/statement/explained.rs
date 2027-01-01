@@ -24,7 +24,7 @@ use crate::plan::access::compared_alone;
 use crate::plan::change::{Apart, Change, Merge, Met};
 use crate::plan::expr::{Expr, Fold};
 use crate::plan::looking::{
-    Alike, Candidates, Closest, Counts, Labeled, Lookup, Nearest, Nearness,
+    Alike, Candidates, Closest, Counts, Labeled, Lookup, Nearest, Nearness, Onward,
 };
 use crate::plan::lower::Purpose;
 use crate::plan::searched::Search;
@@ -620,8 +620,30 @@ impl Telltale<'_> {
         let scan = beside
             .into_iter()
             .fold(scan, |scan, (key, value)| scan.tell(key, value));
+        let (found, told) = match &nearest.onward {
+            None => (scan, told),
+            Some(onward) => (self.onward(onward, scan), format!("linked({told})")),
+        };
         self.0.hold(put, told);
-        Self::beside(others, scan)
+        Self::beside(others, found)
+    }
+
+    /// What finds vertices that are linked to those that `scan` finds.
+    fn onward(&mut self, onward: &Onward, scan: Explained) -> Explained {
+        let most = self.0.expr(&onward.most);
+        let pulls = onward.pulls.as_ref().map(|pulls| self.0.expr(pulls));
+        let listed = onward.label.map_or(Listed::None, Listed::With);
+        let found = self.found(onward.vertex, "Link Expansion", listed);
+        let found = found.tell("Limit", most);
+        let reach = onward.reach.map(|reach| ("Hops", reach.to_string()));
+        let more = reach
+            .into_iter()
+            .chain(pulls.map(|pulls| ("Weights", pulls)));
+        let found = more.fold(found, |found, (key, value)| found.tell(key, value));
+        Explained {
+            from: vec![scan],
+            ..found
+        }
     }
 
     /// What the index whose number is `id` is called, and the property that it is of.

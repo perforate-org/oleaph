@@ -349,6 +349,33 @@ MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR $asks, TEXT INDEX words FOR $a
   RANK` say otherwise. It does not compare with that of another search. There is no `DISTANCE`.
 - For a condition to be judged by the indexes themselves, both keep what it compares.
 
+#### On to what is linked
+
+What answers a question is often not what is like it, but something linked to several nodes that
+are. `EXPAND TO` goes on from what was found along the edges, and gives the best of what it
+reaches:
+
+```text
+MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR $asks LIMIT 20)
+  EXPAND TO (p:person) LIMIT 5 SCORE AS s RETURN p.name, s ORDER BY s DESC
+```
+
+- It goes along edges of every label, either way, and to other shards as well. `(p:person)` is
+  what it gives, and may be of the same label as what was searched. It can pass over others on the
+  way there.
+- It starts from the best 20 that were found, and goes at most 5 edges away. `HOPS 1`, before
+  `LIMIT`, stays with what is linked directly, and `HOPS 2` goes one edge further.
+- A node counts for more the better what leads to it is, and the more ways lead to it. This is the
+  page rank of the graph as seen from what was found, brought onto a scale from 0 to 1. To that
+  comes 0.3 if the node is linked directly to one that was found, and, if it was found itself, how
+  good it was. `WEIGHTS {pagerank: 0.5, adjacent: 1}`, after `LIMIT`, says other numbers than 1 and
+  0.3.
+- A node with very many edges is reached, but passes little on to each, so the search ends there
+  and does not read them all. So a tag that half of the notes have does not link them.
+- Someone is led only along edges, and by way of nodes, that they see.
+- `RERANK` may stand before `EXPAND TO`. There is no `DISTANCE`. What the query asks of the nodes
+  that it searches has to be a condition that the index can judge.
+
 ### Vectors in columns
 
 SQL has the `vector` type of pgvector, with its operators, its functions and its statements:
@@ -365,7 +392,7 @@ SELECT id FROM photo WHERE id <> 7
 - `vector_l2_ops`, which goes without saying, is for `<->`, `vector_cosine_ops` for `<=>` and
   `vector_ip_ops` for `<#>`. An index is read where a query sorts by that operator, the nearest
   first, and wants 1,024 rows at most. Other queries work each distance out.
-- `hnsw` and `ivfflat` make the same index, the one that [`SEARCH`](#what-is-most-alike) reads too.
+- `hnsw` and `ivfflat` make the same index, the one that [`SEARCH`](#what-is-nearest-to-something) reads too.
   It takes their options, such as `m` and `lists`, and `hnsw.ef_search` and `ivfflat.probes`, which
   change nothing.
 - Conditions on columns of `INCLUDE` are judged by the index, before it picks the nearest. Those on

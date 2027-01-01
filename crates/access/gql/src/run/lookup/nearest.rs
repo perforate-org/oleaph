@@ -21,6 +21,7 @@ use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 use crate::run::group::places;
 
+mod onward;
 pub(super) mod question;
 
 /// Which vertices an index is to tell of.
@@ -217,10 +218,13 @@ async fn found<G: Graph>(
         open = again;
     }
     look_again(known, questions, &mut found).await?;
-    let each = questions.iter().zip(found).map(|(question, best)| {
-        let most = question.as_ref().map_or(0, Question::most);
-        best.into_iter().take(most).collect()
-    });
+    for (question, best) in questions.iter().zip(&mut found) {
+        best.truncate(question.as_ref().map_or(0, Question::most));
+    }
+    if let Some(onward) = &nearest.onward {
+        found = onward::linked(known, onward, (questions, found)).await?;
+    }
+    let each = found.into_iter().map(Found::from_iter);
     Ok(each.collect())
 }
 
@@ -317,7 +321,7 @@ pub(in crate::run) async fn nearest<G: Graph>(
         };
         if let Candidates::Labeled(_) = nearest.among {
             out.add(found.iter().map(|(vertex, score)| {
-                let mut beside = with(nearest, row, *vertex);
+                let mut beside = row.with([(nearest.found(), Element::Node(*vertex))]);
                 beside.put(put, told(nearness, *score));
                 beside
             }))?;

@@ -446,12 +446,6 @@ fn what_cannot_be_searched_for_is_refused() {
             of_notes("", "RERANK FOR 'a' ON n.says DISTANCE"),
             "DISTANCE beside RERANK",
         ),
-        (
-            "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 1) \
-             EXPAND TO (p:photo) LIMIT 3 SCORE AS s RETURN p.no"
-                .to_owned(),
-            "EXPAND TO",
-        ),
     ] {
         asked.gql_fails(&text, why);
     }
@@ -463,6 +457,44 @@ fn what_cannot_be_searched_for_is_refused() {
     asked.gql_fails(&text, "still being built");
     asked.held_mut().unbuild("texts");
     asked.gql_fails(&texts("'a'"), "still being built");
+}
+
+#[test]
+fn what_cannot_be_gone_on_to_is_refused() {
+    let mut asked = kept();
+    let expand = |more: &str| {
+        format!(
+            "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 1) \
+             EXPAND TO (p:photo) {more} SCORE AS s RETURN p.no"
+        )
+    };
+    for (text, why) in [
+        (
+            "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 1) \
+             EXPAND TO (p:photo) LIMIT 3 DISTANCE AS s RETURN p.no"
+                .to_owned(),
+            "DISTANCE beside EXPAND TO",
+        ),
+        (
+            "MATCH (n:note)-[:shows]->(q) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 1) \
+             EXPAND TO (p:photo) LIMIT 3 SCORE AS s RETURN p.no"
+                .to_owned(),
+            "EXPAND TO of nodes",
+        ),
+        (
+            expand("LIMIT 3 WEIGHTS {pagerank: -1}"),
+            "WEIGHTS of EXPAND TO",
+        ),
+        (
+            expand("LIMIT 3 WEIGHTS {pagerank: 'a'}"),
+            "WEIGHTS of EXPAND TO",
+        ),
+        (expand("LIMIT 3 WEIGHTS {rank: 1}"), "WEIGHTS of EXPAND TO"),
+        (expand("LIMIT 3 WEIGHTS 1"), "WEIGHTS of EXPAND TO"),
+        (expand("LIMIT -1"), "LIMIT must not be negative"),
+    ] {
+        asked.gql_fails(&text, why);
+    }
 }
 
 #[test]
@@ -508,10 +540,136 @@ fn a_plan_says_which_index_finds_the_nearest() {
              Text Index: texts\n  Fused By: RANK\n  Vector Weight: 2\n  Text Weight: 1\n  \
              Rerank Index: said\n  Rerank Weight: 0.3",
         ),
+        (
+            "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 2) \
+             EXPAND TO (p:photo) HOPS 2 LIMIT 3 WEIGHTS {adjacent: 0.5} SCORE AS s \
+             RETURN p.no, s ORDER BY s DESC",
+            "Sort\n  Sort Key: linked(similarity(note.says, 'a')) DESC\n  \
+             ->  Link Expansion on photo\n        Limit: 3\n        Hops: 2\n        \
+             Weights: ROW(0.5)\n        ->  Vector Scan using said on note\n              \
+             Order By: similarity(note.says, 'a') DESC\n              Nearest: 2",
+        ),
     ] {
         let told = asked.explained_as(&Text::gql(text), &BTreeMap::new());
         assert_eq!(told, wanted, "{text}");
     }
+}
+
+/// Each query for what is linked to what it finds, and what it comes to.
+const LINKED: [(&str, &str); 9] = [
+    // Both of the notes show 3 and 4, and one of them shows 1.
+    (
+        "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 2) \
+         EXPAND TO (p:photo) LIMIT 9 SCORE AS s RETURN p.no ORDER BY s DESC, p.no",
+        "3 ; 4 ; 1",
+    ),
+    (
+        "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 1) \
+         EXPAND TO (p:photo) HOPS 1 LIMIT 9 SCORE AS s RETURN p.no, s ORDER BY p.no",
+        "3 | 1.3 ; 4 | 1.3",
+    ),
+    (
+        "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 1) \
+         EXPAND TO (m:note) HOPS 2 LIMIT 9 SCORE AS s RETURN m.no ORDER BY s DESC, m.no",
+        "2 ; 1",
+    ),
+    (
+        "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 1) \
+         EXPAND TO (m:note) HOPS 1 LIMIT 9 WEIGHTS {pagerank: 0, adjacent: 0} SCORE AS s \
+         RETURN m.no, s ORDER BY m.no",
+        "2 | 1",
+    ),
+    (
+        "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 2) \
+         EXPAND TO (p:photo) LIMIT 1 SCORE AS s RETURN p.no",
+        "3",
+    ),
+    (
+        "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 2) \
+         EXPAND TO (p:photo) LIMIT 0 SCORE AS s RETURN p.no",
+        "",
+    ),
+    (
+        "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 2) \
+         EXPAND TO (p:nothing) LIMIT 9 SCORE AS s RETURN p.no",
+        "",
+    ),
+    // Once for each photo, whose text is looked for.
+    (
+        "MATCH (q:photo) MATCH (n:note) \
+         SEARCH n IN (VECTOR INDEX said FOR q.about WHERE n.owner = 'ada' LIMIT 1) \
+         EXPAND TO (p:photo) HOPS 1 LIMIT 9 SCORE AS s RETURN q.no, p.no ORDER BY q.no, p.no",
+        "2 | 1 ; 2 | 3 ; 2 | 4 ; 3 | 1 ; 3 | 3 ; 3 | 4",
+    ),
+    (
+        "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR $nothing LIMIT 2) \
+         EXPAND TO (p:photo) LIMIT 9 SCORE AS s RETURN p.no",
+        "",
+    ),
+];
+
+#[test]
+fn a_search_goes_on_to_what_is_linked_to_what_it_finds() {
+    let asked = kept();
+    let mut wrong = Vec::new();
+    for (text, wanted) in LINKED {
+        let found = asked.held().gql(text, &given());
+        let found = found.unwrap_or_else(|error| panic!("{text}: {error}"));
+        let found = listed(found.rows()).join(" ; ");
+        if found != wanted {
+            wrong.push(format!("{text}\n  {found}, not {wanted}"));
+        }
+        assert_eq!(told(asked.held(), text), found, "{text}");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn what_is_linked_is_by_the_edges_that_a_transaction_has() {
+    let mut asked = kept();
+    let linked = "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 1) \
+                  EXPAND TO (p:photo) HOPS 1 LIMIT 9 SCORE AS s RETURN p.no ORDER BY p.no";
+    let told = asked.held_mut().edits(&[
+        linked,
+        "MATCH (n:note {no: 2}), (p:photo {no: 1}) INSERT (n)-[:shows]->(p), (p)-[:of]->(n)",
+        linked,
+        "MATCH (n:note {no: 2})-[e:shows]->(p:photo {no: 3}) DELETE e",
+        linked,
+        "MATCH (n:note {no: 2}) INSERT (n)<-[:of]-(:photo {no: 7})",
+        linked,
+        "MATCH (p:photo {no: 4}) DETACH DELETE p",
+        linked,
+        "MATCH (p:photo {no: 1}) REMOVE p:photo",
+        linked,
+    ]);
+    let told = told.unwrap();
+    let told = told.iter().map(|answer| listed(answer.rows()).join(" "));
+    let told: Vec<_> = told.filter(|told| !told.is_empty()).collect();
+    assert_eq!(told, ["3 4", "1 3 4", "1 4", "1 4 7", "1 7", "7"]);
+}
+
+#[test]
+fn links_are_read_together() {
+    let asked = kept();
+    let spreads = |more: &str| {
+        let text = format!(
+            "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 3) {more} \
+             SCORE AS s RETURN s"
+        );
+        let before = asked.held().spreads();
+        let found = asked.held().gql(&text, &BTreeMap::new()).unwrap();
+        assert!(!found.rows().is_empty(), "{text}");
+        asked.held().spreads() - before
+    };
+    let [alone, near, far] = [
+        "",
+        "EXPAND TO (p:photo) HOPS 1 LIMIT 9",
+        "EXPAND TO (p:photo) LIMIT 9",
+    ]
+    .map(spreads);
+    // Those of all that was found at once, then of all that they lead to.
+    assert_eq!([alone, near], [0, 1]);
+    assert!((2..=5).contains(&far), "{far}");
 }
 
 #[test]

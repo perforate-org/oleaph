@@ -89,6 +89,23 @@ pub(crate) struct Nearest {
     pub by: Vec<Slot>,
     /// Which vertices there are to choose from.
     pub among: Candidates,
+    /// What is found by way of them, and instead of them, if anything is.
+    pub onward: Option<Onward>,
+}
+
+/// Vertices that are linked to much of what a search found.
+#[derive(Debug, Clone)]
+pub(crate) struct Onward {
+    /// The place of the vertex.
+    pub vertex: Slot,
+    /// The label that they have; `None` where none has it.
+    pub label: Option<NodeLabel>,
+    /// How many links they are away at most, where something says it.
+    pub reach: Option<u8>,
+    /// How many of them there are to be at most.
+    pub most: Expr,
+    /// How much their links count for, where something says it.
+    pub pulls: Option<Expr>,
 }
 
 /// Words that what is near to something is to go with too.
@@ -277,6 +294,13 @@ impl Again {
     }
 }
 
+impl Onward {
+    /// The expressions that it is made of.
+    pub(super) fn exprs(&mut self) -> impl Iterator<Item = &mut Expr> {
+        std::iter::once(&mut self.most).chain(&mut self.pulls)
+    }
+}
+
 impl Closest {
     /// The expressions it is made of.
     pub(crate) fn exprs(&mut self) -> Vec<&mut Expr> {
@@ -296,15 +320,24 @@ impl Nearest {
             .into_iter()
             .chain(self.words.iter_mut().flat_map(Wanted::exprs))
             .chain(self.again.iter_mut().flat_map(Again::exprs))
+            .chain(self.onward.iter_mut().flat_map(Onward::exprs))
             .chain(whose)
             .collect()
+    }
+
+    /// The place of the vertices that rows have from then on.
+    pub(crate) const fn found(&self) -> Slot {
+        match &self.onward {
+            Some(onward) => onward.vertex,
+            None => self.vertex,
+        }
     }
 
     /// The places that it reads besides, or fills.
     pub(super) fn places(&self) -> Vec<Slot> {
         let (put, _) = self.put;
         let by = self.by.iter().copied();
-        by.chain([self.vertex, put]).collect()
+        by.chain([self.vertex, self.found(), put]).collect()
     }
 }
 
@@ -313,11 +346,11 @@ mod tests {
     use leaph_gql::Value;
     use leaph_gql::ast::CmpOp;
 
-    use oleaph_data::{PropertyId, Reading as Read};
+    use oleaph_data::{Likeness, PropertyId, Reading as Read, Shape};
 
     use super::{
-        Again, Candidates, Counts, IndexId, Labeled, Nearest, Nearness, NodeLabel, Reading, Slot,
-        Wanted,
+        Again, Candidates, Closest, Counts, IndexId, Labeled, Nearest, Nearness, NodeLabel, Onward,
+        Reading, Slot, Wanted,
     };
     use crate::Catalog;
     use crate::catalog::table::alteration::tests::{PERSON, done, indexed};
@@ -334,6 +367,25 @@ mod tests {
             by: vec![(CmpOp::Gt, one(3))],
         };
         assert_eq!(reading.exprs(), [&one(1), &one(2), &one(3)]);
+    }
+
+    #[test]
+    fn all_that_the_closest_are_found_by_is_of_it() {
+        let one = |number| Expr::Constant(Value::Int64(number));
+        let mut closest = Closest {
+            vertex: Slot(0),
+            index: IndexId::new(1),
+            shape: Shape::new(2, Likeness::Cosine).unwrap(),
+            to: one(1),
+            among: Labeled {
+                label: NodeLabel::new(1),
+                whose: vec![one(2), one(3)],
+                beside: [PropertyId::new(1)].into(),
+            },
+            first: 1,
+            rest: Slot(1),
+        };
+        assert_eq!(closest.exprs(), [&one(2), &one(3), &one(1)]);
     }
 
     #[test]
@@ -364,13 +416,23 @@ mod tests {
                 whose: vec![one(8)],
                 beside: [PropertyId::new(1)].into(),
             }),
+            onward: None,
         };
+        assert_eq!(nearest.places(), [Slot(0), Slot(0), Slot(1)]);
+        nearest.onward = Some(Onward {
+            vertex: Slot(2),
+            label: None,
+            reach: None,
+            most: one(9),
+            pulls: Some(one(10)),
+        });
+        assert_eq!(nearest.places(), [Slot(0), Slot(2), Slot(1)]);
         let mut all: Vec<_> = nearest
             .exprs()
             .into_iter()
             .map(|read| read.clone())
             .collect();
         all.sort_by_key(|read| format!("{read:?}"));
-        assert_eq!(all, [1, 2, 3, 4, 5, 6, 7, 8].map(one));
+        assert_eq!(all, [1, 10, 2, 3, 4, 5, 6, 7, 8, 9].map(one));
     }
 }

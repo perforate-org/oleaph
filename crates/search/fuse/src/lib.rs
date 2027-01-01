@@ -1,12 +1,17 @@
 //! Puts a ranking by words and one by meaning together, and ranks the best of
 //! both again: by scores that are each brought onto a `[0, 1]` scale, a convex
-//! combination (Bruch, Gai and Ingber, TOIS 2023), or by places alone.
+//! combination (Bruch, Gai and Ingber, TOIS 2023), or by places alone. And
+//! [spreads](Spread) a ranking over a graph, for what is linked to much of it.
 #![expect(
     clippy::float_arithmetic,
     reason = "the scores are a model's and BM25's, fused on a [0, 1] scale"
 )]
 
+mod spread;
+
 use std::collections::BTreeMap;
+
+pub use spread::{Pulls, ROUNDS, Spread};
 
 /// What was found and its score in one ranking: higher is better.
 pub type Scored<P> = (P, f64);
@@ -143,10 +148,14 @@ pub fn fused<P: Ord + Clone>(
         let mixed = weights.mixed(score, near.get(&found).copied());
         let _alone = all.insert(found, mixed);
     }
-    let mut ranked: Vec<_> = all.into_iter().collect();
-    ranked.sort_by(|(_, one), (_, other)| other.total_cmp(one));
-    ranked.truncate(most);
-    ranked
+    best_first(all.into_iter().collect(), most)
+}
+
+/// The `most` best of `ranking`, the best first: ties keep their order.
+fn best_first<P>(mut ranking: Vec<Scored<P>>, most: usize) -> Vec<Scored<P>> {
+    ranking.sort_by(|(_, one), (_, other)| other.total_cmp(one));
+    ranking.truncate(most);
+    ranking
 }
 
 /// A ranking by words alone, each from 0, which whatever has none of them scores,

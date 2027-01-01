@@ -167,4 +167,4 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | `CREATE VECTOR INDEX` and `DROP VECTOR INDEX` (not in the standard) | yes | `CREATE VECTOR INDEX said FOR (p:Person) ON (p.says) WITH [p.age]` `DROP VECTOR INDEX likes` |
 | `SEARCH` by a vector index (not in the standard) | yes | `MATCH (p:Person) SEARCH p IN (VECTOR INDEX likes FOR [1, 0.5] WHERE p.age < $age LIMIT 10) SCORE AS s RETURN p, s` |
 | `SEARCH` with `TEXT INDEX` or `RERANK` | yes | `MATCH (p:Person) SEARCH p IN (VECTOR INDEX likes FOR [1, 0.5], TEXT INDEX bio FOR 'chess' WEIGHT 0.3 FUSE BY RANK LIMIT 10) SCORE AS s RETURN p, s` `MATCH (p:Person) SEARCH p IN (VECTOR INDEX likes FOR [1, 0.5] LIMIT 10) RERANK FOR 'chess' ON p.bio SCORE AS s RETURN p, s` |
-| `SEARCH` with `EXPAND TO` | no | `MATCH (p:Person) SEARCH p IN (VECTOR INDEX likes FOR [1, 0.5] LIMIT 10) EXPAND TO (q:Person) LIMIT 5 SCORE AS s RETURN q, s` |
+| `SEARCH` with `EXPAND TO` | yes | `MATCH (p:Person) SEARCH p IN (VECTOR INDEX likes FOR [1, 0.5] LIMIT 10) EXPAND TO (q:Person) LIMIT 5 SCORE AS s RETURN q, s` |
