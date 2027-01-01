@@ -162,7 +162,13 @@ pub(crate) enum Emptied {
 
 /// What a leader knows of every member but itself.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct Peers(BTreeMap<NodeId, Progress>);
+pub(crate) struct Peers {
+    known: BTreeMap<NodeId, Progress>,
+    /// The latest incarnation it had heard from of each member when the
+    /// members changed. An answer of an earlier one may still come once one
+    /// that left joins again.
+    before: BTreeMap<NodeId, Incarnation>,
+}
 
 impl Peers {
     /// Keeps track of `members` alone from now on, but not of `me`: one
@@ -176,9 +182,15 @@ impl Peers {
         dismissed: &mut BTreeMap<NodeId, Incarnation>,
     ) {
         let everyone = members.everyone();
-        self.0.retain(|peer, _| everyone.contains(peer));
+        for (peer, progress) in &self.known {
+            if let Some(heard) = progress.incarnation {
+                let last = self.before.entry(*peer).or_default();
+                *last = (*last).max(heard);
+            }
+        }
+        self.known.retain(|peer, _| everyone.contains(peer));
         for peer in everyone.into_iter().filter(|peer| *peer != me) {
-            let _progress = self.0.entry(peer).or_insert_with(|| Progress {
+            let _progress = self.known.entry(peer).or_insert_with(|| Progress {
                 next,
                 matched: Index::ZERO,
                 incarnation: dismissed.remove(&peer),
@@ -193,32 +205,43 @@ impl Peers {
 
     /// Whom it knows of.
     pub(crate) fn ids(&self) -> Vec<NodeId> {
-        self.0.keys().copied().collect()
+        self.known.keys().copied().collect()
     }
 
     /// How much of the log each holds.
     pub(crate) fn held(&self) -> impl Iterator<Item = (NodeId, Index)> {
-        self.0
+        self.known
             .iter()
             .map(|(&peer, progress)| (peer, progress.matched))
     }
 
     /// How much of the log `peer` holds, nothing for one it knows not of.
     pub(crate) fn matched(&self, peer: NodeId) -> Index {
-        self.0
+        self.known
             .get(&peer)
             .map_or(Index::ZERO, |progress| progress.matched)
     }
 
+    /// The voters of `members` that acknowledged some of the log, and the
+    /// latest incarnation in which each did: none it knows to be over.
+    pub(crate) fn holding(&self, members: &Members) -> BTreeMap<NodeId, Incarnation> {
+        self.known
+            .iter()
+            .filter(|(peer, progress)| members.votes(**peer) && progress.matched > Index::ZERO)
+            .filter_map(|(peer, progress)| Some((*peer, progress.incarnation?)))
+            .filter(|(peer, heard)| self.before.get(peer).is_none_or(|last| last <= heard))
+            .collect()
+    }
+
     /// The index of the next entry to send `peer`.
     pub(crate) fn next(&self, peer: NodeId) -> Option<Index> {
-        self.0.get(&peer).map(|progress| progress.next)
+        self.known.get(&peer).map(|progress| progress.next)
     }
 
     /// Whether `peer` is to be sent more now, or first to answer what is
     /// under way to it.
     pub(crate) fn has_room(&self, peer: NodeId, flow: Flow) -> bool {
-        self.0.get(&peer).is_some_and(|progress| {
+        self.known.get(&peer).is_some_and(|progress| {
             let most = match progress.pace {
                 Pace::Streaming => flow.window(),
                 Pace::Probing => flow.piece(),
@@ -230,7 +253,7 @@ impl Peers {
     /// Notes that it sent `peer` an append of entries of `bytes` that end
     /// before `next`.
     pub(crate) fn sent(&mut self, peer: NodeId, next: Index, bytes: usize) {
-        if let Some(progress) = self.0.get_mut(&peer) {
+        if let Some(progress) = self.known.get_mut(&peer) {
             progress.next = next;
             let bytes = bytes.saturating_add(BESIDES);
             progress.under_way.sent(next.prev(), bytes);
@@ -241,7 +264,7 @@ impl Peers {
     /// which ends before `next`, the follower asks for once it took the
     /// snapshot, and cannot take before.
     pub(crate) fn sent_snapshot(&mut self, peer: NodeId, next: Index) {
-        if let Some(progress) = self.0.get_mut(&peer) {
+        if let Some(progress) = self.known.get_mut(&peer) {
             progress.next = next;
             progress.pace = Pace::Probing;
         }
@@ -249,7 +272,7 @@ impl Peers {
 
     /// Those that echoed a stamp `fresh` lets pass.
     pub(crate) fn echoed(&self, fresh: impl Fn(Time) -> bool) -> BTreeSet<NodeId> {
-        self.0
+        self.known
             .iter()
             .filter(|(_, progress)| progress.stamp.is_some_and(&fresh))
             .map(|(peer, _)| *peer)
@@ -286,7 +309,7 @@ impl Peers {
         members: &Members,
         peer: NodeId,
     ) -> Option<Incarnation> {
-        let progress = self.0.get(&peer)?;
+        let progress = self.known.get(&peer)?;
         match progress.since {
             Some(since) if !self.vouch(own, members, (peer, since)) => None,
             _ => progress.incarnation,
@@ -302,7 +325,7 @@ impl Peers {
         (next, now): (Index, Time),
     ) -> (Told, Emptied) {
         let mut emptied = Emptied::No;
-        let Some(progress) = self.0.get_mut(&from) else {
+        let Some(progress) = self.known.get_mut(&from) else {
             return (Told::Nothing, emptied);
         };
         // One from an empty follower counts for nothing but that it is
@@ -351,7 +374,7 @@ impl Peers {
     /// it was empty, and the latest stamp it echoed.
     #[cfg(test)]
     pub(crate) fn told(&self, peer: NodeId) -> (Option<Incarnation>, Option<Index>, Option<Time>) {
-        self.0
+        self.known
             .get(&peer)
             .map_or((None, None, None), |p| (p.incarnation, p.since, p.stamp))
     }

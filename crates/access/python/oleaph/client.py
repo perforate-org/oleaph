@@ -14,16 +14,15 @@ from inspect import isawaitable
 from os import PathLike, fspath
 from typing import Any, Final, Literal, NamedTuple, Unpack, cast
 
-from . import _ask, _native
+from . import _native
 from ._again import Outrun, retried
 from ._frame import LONG, Reader, sized
-from ._value import QueryParameter
+from ._trace import told
 from ._window import encode_window, entries
 from .batch import Batch, replacement
 from .errors import ConflictError
-from .graph import Graph
+from .graph import SpaceView
 from .maps import Map, RangeOptions
-from .query import QueryResult, decode_result
 from .transaction import Attempt, Transaction
 
 
@@ -65,6 +64,21 @@ def public_key(*, key: str | None = None, key_dir: _Path | None = None) -> str:
     The client is the one that :func:`connect` joins as, given the same.
     """
     return _native.public_key(key, _path(key_dir))
+
+
+def principal_of(id: str) -> str:
+    """The principal of the user whom your program knows as ``id``.
+
+    It is for a program that signs its users in itself: ``GRANT`` and
+    :meth:`Space.for_user` go by principals::
+
+        owner = principal_of(session.user_id)  # "g6dxd-...-wqg", the same each time
+        await db.gql("INSERT (:Post {title: $title, owner: $owner})", title=t, owner=owner)
+
+    ``MSG_CALLER()`` in a permission is this text. No key goes with it, so nobody
+    can sign a request as that user.
+    """
+    return _native.principal_of(id)
 
 
 def connect(
@@ -157,7 +171,7 @@ class Cluster:
         self._inner.close()
 
 
-class Space:
+class Space(SpaceView):
     """Typed reads and writes of the maps in one space, and its graph.
 
     Giving up a call, as ``asyncio.timeout`` does, does not call it back: a
@@ -167,50 +181,40 @@ class Space:
     __slots__ = ("_inner",)
 
     def __init__(self, native: _native.Space) -> None:
+        super().__init__(native.graph(), told(native.name))
         self._inner = native
 
-    @property
-    def graph(self) -> Graph:
-        """The space's graph."""
-        return Graph(self._inner)
+    def for_user(self, user: str | None) -> SpaceView:
+        """The space's graph as ``user`` may see and change it.
 
-    async def gql(self, query: str, /, **parameters: QueryParameter) -> QueryResult:
-        """What the space's graph answers ``query``, in GQL (ISO/IEC 39075).
+        That is what ``GRANT`` gave them, so a program that answers many users
+        need not check who may do what::
 
-        The query's parameters ``$name`` are the values of ``parameters``::
+            mine = db.for_user(principal_of(session.user_id))
+            await mine.gql("MATCH (p:Post) RETURN p.title AS title")  # theirs
 
-            query = "MATCH (p:Person) WHERE p.age > $age RETURN p.name AS name"
-            result = await db.gql(query, age=30)
-            result.rows  # [{"name": "Alice"}, ...]
+            anyone = db.for_user(None)
+            await anyone.gql("MATCH (p:Post) RETURN p.title AS title")
 
-        It sees the graph as of one moment, whichever shards hold it. One that
-        changes the graph makes all its changes at one moment, or none. Give
-        what comes from outside as a parameter, never as a part of ``query``. A
-        query that is not valid or not supported fails as
-        ``InvalidArgumentError``, and one that fails over the values it finds as
-        ``QueryFailedError``.
+        ``user`` is a principal: the one that signed the user's request, or what
+        :func:`principal_of` makes of your own id of them. ``None`` is someone
+        who did not sign in. The program says who it is, so it has to know.
+
+        What the user may not see is not there, in no count and with no error.
+        A change that was not granted fails as ``RejectedError``, and so does
+        each in a Byzantine fault tolerant space, where users change the graph
+        through an app. Until the space grants anything, users see all of the
+        graph and change none of it.
+
+        It asks nothing, so make one for each request. Maps know no permissions,
+        so it has none.
         """
-        return await self._query(_ask.gql(query, parameters))
-
-    async def sql(self, query: str, /, *parameters: QueryParameter) -> QueryResult:
-        """What the space's graph answers ``query``, in SQL.
-
-        The query's parameters ``$1``, ``$2``, … are ``parameters`` in order::
-
-            result = await db.sql("SELECT name FROM person WHERE age > $1", 30)
-
-        Each label is a table: one of nodes has their properties as its
-        columns, and one of edges has ``id``, ``src`` and ``dst`` too. It
-        answers, changes the graph and fails as :meth:`gql` does.
-        """
-        return await self._query(_ask.sql(query, parameters))
-
-    async def _query(self, asked: bytes) -> QueryResult:
-        return decode_result(Reader(await self._inner.query(asked)))
+        return SpaceView(self._inner.graph().for_user(user), self._told)
 
     async def get[K, V](self, map: Map[K, V], key: K) -> V | None:
         """The value ``key`` of ``map`` holds, or ``None`` if it holds none."""
-        return _value(map, await self._inner.get(map.key(key)))
+        with self._told.call("get", map):
+            return _value(map, await self._inner.get(map.key(key)))
 
     async def get_many[K, V](self, map: Map[K, V], keys: Sequence[K]) -> list[V | None]:
         """The values ``keys`` of ``map`` hold, in their order.
@@ -219,7 +223,8 @@ class Space:
         of it.
         """
         asked = b"".join([sized(map.key(key)) for key in keys])
-        read = Reader(await self._inner.get_many(asked))
+        with self._told.call("get_many", map):
+            read = Reader(await self._inner.get_many(asked))
         return [_value(map, read.held()) for _ in keys]
 
     async def range[K, V](
@@ -242,7 +247,8 @@ class Space:
         asked = encode_window(map, options)
         if asked is None:
             return []
-        read = Reader(await self._inner.range(asked))
+        with self._told.call("range", map):
+            read = Reader(await self._inner.range(asked))
         return [*entries(map, read)]
 
     async def scan[K, V](
@@ -256,7 +262,8 @@ class Space:
         """
         asked = encode_window(map, options)
         while asked is not None:
-            page = Reader(await self._inner.page(asked))
+            with self._told.call("scan", map):
+                page = Reader(await self._inner.page(asked))
             asked = page.held()
             for entry in entries(map, page):
                 yield entry
@@ -279,7 +286,9 @@ class Space:
         Once a value expires, its key holds nothing. A later ``put`` without
         ``expires_in`` has it last.
         """
-        await self.write(Batch().put(map, key, value, expires_in=expires_in))
+        batch = Batch().put(map, key, value, expires_in=expires_in)
+        with self._told.call("put", map):
+            await self._inner.write(bytes(batch))
 
     async def insert[K, V](
         self,
@@ -294,7 +303,9 @@ class Space:
         It fails as ``AlreadyExistsError`` otherwise. ``expires_in`` is as
         :meth:`put` has it.
         """
-        await self.write(Batch().insert(map, key, value, expires_in=expires_in))
+        batch = Batch().insert(map, key, value, expires_in=expires_in)
+        with self._told.call("insert", map):
+            await self._inner.write(bytes(batch))
 
     async def add[K](
         self,
@@ -313,11 +324,13 @@ class Space:
         integer would have.
         """
         batch = Batch().add(map, key, by, min=min, max=max)
-        return Reader(await self._inner.write(bytes(batch))).one(LONG)
+        with self._told.call("add", map):
+            return Reader(await self._inner.write(bytes(batch))).one(LONG)
 
     async def delete[K, V](self, map: Map[K, V], key: K) -> None:
         """Deletes ``key`` of ``map``, if it holds anything."""
-        await self.write(Batch().delete(map, key))
+        with self._told.call("delete", map):
+            await self._inner.write(bytes(Batch().delete(map, key)))
 
     async def write(self, batch: Batch) -> None:
         """Applies ``batch``, all of it or none.
@@ -325,7 +338,8 @@ class Space:
         It takes one round trip when one shard holds its keys, and is one
         transaction across the shards otherwise.
         """
-        await self._inner.write(bytes(batch))
+        with self._told.call("write", writes=len(batch)):
+            await self._inner.write(bytes(batch))
 
     async def update[K, V](
         self,
@@ -382,7 +396,8 @@ class Space:
                 return Outrun(why)
             return value
 
-        return await retried(attempt)
+        with self._told.call("update", map):
+            return await retried(attempt)
 
     async def transact[T](self, run: Callable[[Transaction], T | Awaitable[T]]) -> T:
         """What ``run`` returns, once all that it read and wrote is made as one.
@@ -398,9 +413,10 @@ class Space:
 
             await db.transact(pay)
 
-        It may read and write any keys of the space. ``tx`` sees what it wrote
-        itself, and others see it once ``run`` has returned; if ``run`` raises,
-        nothing is written.
+        It may read and write any keys of the space, and its graph, with
+        ``tx.graph``, ``tx.gql`` and ``tx.sql``. ``tx`` sees what it wrote itself,
+        and others see it once ``run`` has returned; if ``run`` raises, nothing is
+        written.
 
         If another write changes what ``run`` read, ``run`` is called again, so
         it should do nothing but read and write with ``tx``. After many tries it
@@ -410,7 +426,8 @@ class Space:
         To change one key, :meth:`update` is shorter; to write without reading,
         use :meth:`write`.
         """
-        return await retried(lambda: Attempt(self._inner).make(run))
+        with self._told.call("transact"):
+            return await retried(lambda: Attempt(self._inner, self._told).make(run))
 
 
 def _value[K, V](map: Map[K, V], held: bytes | None) -> V | None:

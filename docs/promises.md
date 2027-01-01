@@ -19,7 +19,7 @@ below are covered so far.
 | Promise | Backed by |
 | --- | --- |
 | Everything a call writes applies together, or not at all when it fails. | Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs) |
-| both lay it out in the same bytes | Test: [`takes_lie_as_the_js_sdk_lays_them_out`](../crates/procedures/guest/src/kept/limit/tests.rs); Test: [`a_scope_lies_as_the_js_sdk_lays_it_out`](../crates/procedures/guest/src/kept/scope/tests.rs); Test: [`a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out`](../crates/procedures/wasm/src/tests.rs) |
+| all lay it out in the same bytes | Test: [`TestRecordsLieAsInEveryLanguage`](../crates/procedures/go/kept_test.go); Test: [`TestTakesLieAsInEveryLanguage`](../crates/procedures/go/kept_test.go); Test: [`TestAScopeLiesAsInEveryLanguage`](../crates/procedures/go/scope_test.go); Test: [`TestMapsAreLaidOutAsInEveryLanguage`](../crates/procedures/go/scope_test.go); Test: [`takes_lie_as_the_js_sdk_lays_them_out`](../crates/procedures/guest/src/kept/limit/tests.rs); Test: [`a_scope_lies_as_the_js_sdk_lays_it_out`](../crates/procedures/guest/src/kept/scope/tests.rs); Test: [`a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out`](../crates/procedures/wasm/src/tests.rs) |
 | A map is sorted by its keys, so it also gives its two ends and clears a part of itself | Test: [`a_map_does_what_a_sorted_map_does`](../crates/procedures/guest/src/testing/tests.rs); Test: [`a_map_gives_its_ends_and_removes_a_range`](../crates/procedures/wasm/src/tests.rs); Test: [`a_map_gives_its_ends_and_deletes_a_range`](../crates/procedures/wasm/tests/js.rs) |
 | `getMany` and `putMany` do in one step what `get` and `put` would do once for each entry. | Test: [`many_entries_are_put_and_got_at_once`](../crates/procedures/wasm/tests/js.rs) |
 | For a thousand entries they take about half the time | **Nothing yet.** It was measured by hand, and no benchmark that runs again does. |
@@ -27,7 +27,7 @@ below are covered so far.
 | each post has a set of its own | Test: [`a_set_holds_each_thing_once_apart_for_each_key_and_place`](../crates/procedures/guest/src/testing/tests.rs); Test: [`a_set_holds_each_thing_once_and_apart_for_each_key`](../crates/procedures/wasm/src/tests.rs); Test: [`a_set_and_a_cell_are_apart_for_each_key`](../crates/procedures/wasm/tests/js.rs) |
 | A number is never used again | Test: [`a_journal_numbers_what_it_is_given`](../crates/procedures/guest/src/kept/records/tests.rs) |
 | It keeps every record, or the last `maxLength` (`max_len`), or each for `maxAge` milliseconds | Test: [`a_journal_keeps_as_many_as_it_is_told`](../crates/procedures/guest/src/kept/records/tests.rs); Test: [`a_journal_keeps_each_as_long_as_it_is_told`](../crates/procedures/guest/src/kept/records/tests.rs) |
-| `appendMany` (`extend` in Rust) is much faster than `append` for each. | **Nothing yet.** It was measured by hand, and no benchmark that runs again does. |
+| `appendMany` (`extend` in Rust, `Append` of them all in Go) is much faster than `append` for each. | **Nothing yet.** It was measured by hand, and no benchmark that runs again does. |
 | Values leave in the order they came. | Test: [`a_queue_gives_back_in_order`](../crates/procedures/guest/src/kept/records/tests.rs) |
 | It never lets more than `times` through in any stretch of `per` | Test: [`no_stretch_of_time_has_more`](../crates/procedures/guest/src/kept/limit/tests.rs) |
 | A take that is refused writes nothing and counts for nothing. | Test: [`a_take_is_let_through_again_once_it_is_old_enough`](../crates/procedures/guest/src/kept/limit/tests.rs) |
@@ -142,7 +142,7 @@ below are covered so far.
 | `key` is a prefix of the keys that the call may touch | Test: [`a_procedure_reaches_only_the_prefixes_it_declares`](../crates/procedures/wasm/src/tests.rs) |
 | `422` when it fails, in which case nothing is written | Test: [`a_call_that_ended_well_or_failed_answers_its_reply`](../crates/access/http/src/answer.rs); Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs) |
 | A call over prefixes on several shards runs as a transaction across them | Model: [`atomic`](../specs/ahead/ahead.qnt) |
-| Before every answer the node checks that the data and the app are still the same, so a change shows on the next view. | Model: [`current`](../specs/pages/pages.qnt); Model: [`ofVersion`](../specs/pages/pages.qnt); Test: [`a_page_kept_is_served_until_what_it_shows_changes`](../crates/access/http/src/pages/tests.rs) |
+| Before every answer the node checks that the data and the app are still the same, so a change shows on the next view. | Model: [`current`](../specs/live/once.qnt); Model: [`current`](../specs/pages/pages.qnt); Model: [`ofVersion`](../specs/pages/pages.qnt); Test: [`a_page_kept_is_served_until_what_it_shows_changes`](../crates/access/http/src/pages/tests.rs); Test: [`a_page_is_served_until_anything_it_read_changes`](../crates/access/http/src/pages/tests/watched.rs); Test: [`a_page_is_kept_until_what_it_read_changes`](../crates/node/tests/console/apps/live.rs) |
 | in memory and in files that outlast a restart | Test: [`a_page_on_disk_outlasts_the_server`](../crates/access/http/src/pages/tests.rs) |
 | sends the best one that the browser reads | Test: [`an_object_goes_in_the_smallest_form_the_browser_reads`](../crates/access/http/src/tests/objects.rs) |
 | So a page that is open while a new version takes over still finds the scripts it loads later. | Test: [`a_version_that_ran_before_still_has_its_files`](../crates/access/http/src/tests/objects.rs) |
@@ -195,7 +195,7 @@ below are covered so far.
 | --- | --- |
 | The leader sends an entry while its own disk still writes it, and commits once a majority of the disks hold it. | Model: [`durability`](../specs/raft/raft.qnt); Test: [`the_leader_commits_with_two_follower_disks_before_its_own`](../crates/replication/cft/src/core/tests.rs); Test: [`the_leader_sends_before_its_disk_holds_the_entry`](../crates/replication/cft/src/core/tests.rs) |
 | New nodes catch up as learners before they vote. | Test: [`a_new_node_votes_only_after_it_caught_up_and_then_counts_in_the_quorum`](../crates/checks/sim/tests/sim/layout/membership.rs) |
-| a superquorum of the voters records a write as the leader appends it, and the client has its answer after one round trip | Test: [`a_write_a_superquorum_recorded_in_the_leaders_term_is_done_in_one_round`](../crates/access/client/src/direct/tests/fast.rs); Test: [`a_write_on_the_fast_path_takes_one_round_trip`](../crates/checks/sim/tests/sim/fast.rs) |
+| a superquorum of the voters records a write as the leader appends it, and the client has its answer after one round trip | Test: [`a_write_a_superquorum_recorded_in_the_leaders_term_is_done_in_one_round`](../crates/access/client/src/direct/tests/fast.rs); Test: [`a_write_on_the_fast_path_takes_one_round_trip`](../crates/checks/sim/tests/sim/answering/fast.rs) |
 | With `3f + 1` members, the shard stays correct even if `f` of them fail or lie. | Proof: [`agreement`](../lean/Dag/Theorems.lean); Proof: [`one_ledger`](../lean/Dag/Theorems.lean); Test: [`a_lying_member_cannot_break_serializability`](../crates/checks/sim/tests/sim/byzantine.rs) |
 | a client can check an answer against `f + 1` signatures | Model: [`clientsBelieveOnlyTheTruth`](../specs/attest/attest.qnt) |
 | Vote keys change every epoch and the old ones are deleted. | Model: [`oneLine`](../specs/tenure/tenure.qnt) |
@@ -300,6 +300,19 @@ below are covered so far.
 | The page therefore opens on any node that runs, even when the others are gone. | Test: [`a_console_opens_while_no_shard_has_a_leader`](../crates/node/tests/console/browser.rs) |
 | Browsers sign only on `localhost` or over HTTPS. | Test: [`a_console_is_opened_where_a_browser_signs`](../crates/host/console/src/origin.rs) |
 
+## [Follow what a space changes](changes.md)
+
+| Promise | Backed by |
+| --- | --- |
+| **Nothing is missed**, though shards split, move or change their leaders. | Model: [`noneMissed`](../specs/changes/changes.qnt); Test: [`all_is_told_once_and_in_order`](../crates/access/client/trail/src/tests.rs) |
+| **The lines are in the order of their moments, and a transaction is on one line**, whichever shards it wrote to. | Model: [`noneMissed`](../specs/changes/changes.qnt); Test: [`all_is_told_once_and_in_order`](../crates/access/client/trail/src/tests.rs) |
+| **The first copy fits what follows.** It is read in parts while others go on writing. | Model: [`copyIsTrue`](../specs/changes/changes.qnt); Test: [`a_copy_made_while_others_change_the_space_comes_to_what_it_holds`](../crates/access/client/trail/src/trail/tests.rs) |
+| The first line without it says that you have all that the space held at that moment. | Test: [`whoever_follows_a_space_has_all_it_holds_and_then_what_changes`](../crates/node/tests/console/doors/changes.rs) |
+| One that lies can neither make a change up nor hide one. | Test: [`one_that_lies_neither_adds_nor_hides_a_change`](../crates/access/client/src/client/agree.rs); Test: [`a_member_that_lies_changes_nothing_of_what_a_committee_tells`](../crates/access/client/trail/src/trail/tests.rs) |
+| start again with `--from` and that moment | Test: [`whoever_follows_a_space_has_all_it_holds_and_then_what_changes`](../crates/node/tests/console/doors/changes.rs) |
+| If you were away for longer than that, `oleaph changes` says so and stops. | Test: [`what_the_leader_forgot_another_replica_tells`](../crates/access/client/trail/src/tests.rs) |
+| A space keeps nothing until you say `changes <name> kept` | Test: [`whoever_follows_a_space_has_all_it_holds_and_then_what_changes`](../crates/node/tests/console/doors/changes.rs) |
+
 ## [Running a cluster](cluster.md)
 
 | Promise | Backed by |
@@ -320,8 +333,12 @@ below are covered so far.
 | clients go on to it without waiting for the node. | Test: [`a_call_goes_on_from_a_silent_node_to_the_leader_another_names`](../crates/access/client/src/client/tests/kept.rs) |
 | The replicas on it stop, and the others go on. | Test: [`a_replica_that_does_not_open_keeps_no_other_from_it_and_opens_once_it_can`](../crates/replication/raft/src/replica/cft/store/tests/mending.rs) |
 | The node tries them again after a second, then less and less often, up to every 30 seconds. | Test: [`a_replica_that_fails_again_and_again_is_opened_less_and_less_often`](../crates/replication/raft/src/replica/cft/store/ward.rs) |
+| a node that leads no shard | Test: [`a_shard_goes_on_when_a_follower_goes`](../crates/checks/sim/tests/sim/answering/standstill.rs) |
+| until another leads: in tests, mostly within 0.3 seconds | Test: [`a_shard_whose_leader_goes_answers_again_once_a_follower_would_wait_no_longer`](../crates/checks/sim/tests/sim/answering/standstill.rs) |
+| none, however many | Proof: [`fast_never_lost`](../lean/Raft/Theorems.lean); Proof: [`never_lost`](../lean/Raft/Theorems.lean) |
+| It stays so while nodes are added and removed. | Proof: [`fast_never_lost`](../lean/Raft/Theorems.lean); Proof: [`never_lost`](../lean/Raft/Theorems.lean) |
 | the replica takes what it lacks from the other nodes. | Test: [`a_node_whose_disk_is_new_has_nobody_lose_what_was_written`](../crates/replication/raft/src/replica/cft/store/tests/mending.rs); Test: [`a_replica_that_finds_a_page_damaged_as_it_runs_takes_its_state_from_the_others`](../crates/replication/raft/src/replica/cft/store/tests/mending.rs); Test: [`a_replica_whose_state_does_not_read_takes_it_from_the_others`](../crates/replication/raft/src/replica/cft/store/tests/mending.rs) |
-| no write that `sync` or `fast` answered is lost as long as the disks of a majority hold what they held. | Model: [`durability`](../specs/raft/raft.qnt); Test: [`random_runs_in_which_disks_lose_what_they_held_lose_nothing_written`](../crates/replication/cft/src/core/tests/losing.rs); Test: [`a_node_whose_disk_is_new_has_nobody_lose_what_was_written`](../crates/replication/raft/src/replica/cft/store/tests/mending.rs); Test: [`a_replica_whose_disk_lost_a_part_of_its_log_has_nobody_lose_what_was_written`](../crates/replication/raft/src/replica/cft/store/tests/mending.rs) |
+| no write that `sync` or `fast` answered is lost as long as the disks of a majority hold what they held. | Proof: [`fast_never_lost`](../lean/Raft/Theorems.lean); Proof: [`never_lost`](../lean/Raft/Theorems.lean); Model: [`durability`](../specs/raft/raft.qnt); Test: [`random_runs_with_fast_writes_in_which_disks_lose_what_they_held_keep_what_is_done`](../crates/replication/cft/src/core/tests/fast.rs); Test: [`random_runs_in_which_disks_lose_what_they_held_lose_nothing_written`](../crates/replication/cft/src/core/tests/losing.rs); Test: [`a_node_whose_disk_is_new_has_nobody_lose_what_was_written`](../crates/replication/raft/src/replica/cft/store/tests/mending.rs); Test: [`a_replica_whose_disk_lost_a_part_of_its_log_has_nobody_lose_what_was_written`](../crates/replication/raft/src/replica/cft/store/tests/mending.rs) |
 | A state that did not read is kept in `shards/<n>/damaged` until the replica is whole. | Test: [`a_replica_whose_state_does_not_read_takes_it_from_the_others`](../crates/replication/raft/src/replica/cft/store/tests/mending.rs) |
 | Once a majority runs again, the replica that holds the most leads. | Test: [`a_shard_that_lost_most_of_its_disks_goes_on_once_its_operator_gives_them_up`](../crates/replication/raft/src/replica/cft/store/tests/mending.rs) |
 | a replica that the others can still help refuses. | Test: [`a_shard_that_lost_most_of_its_disks_goes_on_once_its_operator_gives_them_up`](../crates/replication/raft/src/replica/cft/store/tests/mending.rs) |
@@ -342,11 +359,11 @@ below are covered so far.
 | A shard keeps working while a majority of them run | Test: [`another_replica_leads_once_the_leader_stops`](../crates/replication/cft/src/node/tests.rs) |
 | the data stays correct even if fewer than a third of them fail or lie | Proof: [`agreement`](../lean/Dag/Theorems.lean); Proof: [`one_ledger`](../lean/Dag/Theorems.lean) |
 | A name is 1 to 63 lowercase letters, digits and `-`. It starts with a letter and does not end with `-`. | Test: [`names_follow_the_rule`](../crates/meta/src/space.rs) |
-| A `cft` space syncs every write to the disks of a majority before it answers. | Model: [`durability`](../specs/raft/raft.qnt); Test: [`every_acknowledged_write_survives_a_full_cluster_restart`](../crates/checks/sim/tests/sim/simulation.rs); Test: [`random_faults_never_lose_an_acknowledged_write`](../crates/checks/sim/tests/sim/simulation.rs) |
+| A `cft` space syncs every write to the disks of a majority before it answers. | Proof: [`on_disk`](../lean/Raft/Theorems.lean); Model: [`durability`](../specs/raft/raft.qnt); Test: [`every_acknowledged_write_survives_a_full_cluster_restart`](../crates/checks/sim/tests/sim/simulation.rs); Test: [`random_faults_never_lose_an_acknowledged_write`](../crates/checks/sim/tests/sim/simulation.rs) |
 | a power loss of a majority in between loses it | Test: [`logs_synced_every_so_often_lose_only_what_a_power_loss_caught`](../crates/checks/sim/tests/sim/simulation.rs) |
 | the leader's log holds it | Model: [`earlyApplies`](../specs/early/early.qnt); Model: [`readsSeeEarly`](../specs/early/early.qnt); Test: [`a_client_answered_early_sees_what_it_wrote`](../crates/checks/sim/tests/sim/isolation/early.rs) |
-| as safe as `sync` | Model: [`doneStays`](../specs/curp/curp.qnt); Test: [`a_write_on_the_fast_path_that_was_done_stays`](../crates/checks/sim/tests/sim/fast.rs) |
-| a write that only sets or removes keys, which no other touched for a while, takes one round trip | Test: [`a_write_on_the_fast_path_takes_one_round_trip`](../crates/checks/sim/tests/sim/fast.rs) |
+| as safe as `sync` | Proof: [`fast_never_lost`](../lean/Raft/Theorems.lean); Model: [`doneStays`](../specs/curp/curp.qnt); Model: [`doneStays`](../specs/curp/replicas.qnt); Test: [`a_write_on_the_fast_path_that_was_done_stays`](../crates/checks/sim/tests/sim/answering/fast.rs) |
+| a write that only sets or removes keys, which no other touched for a while, takes one round trip | Test: [`a_write_on_the_fast_path_takes_one_round_trip`](../crates/checks/sim/tests/sim/answering/fast.rs) |
 | One transaction may span spaces of the same kind freely. | Test: [`spaces_alike_mix_freely`](../crates/access/client/src/across/tests.rs); Test: [`a_transaction_spans_spaces_alike_in_assurance`](../crates/checks/sim/tests/sim/layout/spaces.rs) |
 | To span a `cft` and a `bft` space, an operator allows that pair first, with `mix <name> <name>`. | Test: [`assurances_mix_only_with_leave`](../crates/access/client/src/across/tests.rs); Test: [`pairs_given_leave_mix_and_name_spaces_there_are`](../crates/meta/src/registry.rs) |
 | Such a transaction is decided on the `cft` side, so it is only as safe as that side | Test: [`a_mixed_transaction_is_decided_on_the_cft_side`](../crates/access/client/src/across/tests.rs) |
@@ -445,6 +462,10 @@ below are covered so far.
 | so a `REVOKE` takes effect on answers that are followed too | Test: [`what_a_client_follows_is_sent_again_whenever_it_is_another`](../crates/node/tests/console/apps/live.rs) |
 | A client is told every few seconds that its answers still stand. | Test: [`a_change_is_told_soon_and_that_there_is_none_from_time_to_time`](../crates/access/client/live/src/tests/told.rs); Test: [`a_client_is_told_every_few_seconds_that_its_answers_stand`](../crates/node/tests/console/apps/live.rs) |
 | A statement that writes is refused. | Test: [`a_statement_that_writes_is_not_followed`](../crates/node/tests/console/apps/live.rs) |
+| **a member that lies cannot keep a change from you**, nor show you a value that nobody wrote | Model: [`heldStands`](../specs/live/committee.qnt); Test: [`no_member_that_lies_shows_in_an_answer`](../crates/checks/sim/tests/sim/live/lied.rs) |
+| is asked last once it was alone with that three times in a minute | Test: [`who_alone_says_that_it_changed_three_times_is_asked_last`](../crates/access/client/live/src/ears/tests.rs) |
+| the node that you are connected to tells of the changes alone | Test: [`a_node_that_is_believed_alone_tells_of_changes_alone`](../crates/access/client/src/client/tests/attending.rs) |
+| A signed request goes to the members with its signature, so they do not take a node's word for who asks. | Test: [`a_space_that_believes_only_callers_is_given_what_they_signed`](../crates/access/http/src/socket/live/tests.rs) |
 | A page of another origin may connect, but its cookies count for nothing, so another site cannot read what a person sees. | Test: [`a_page_of_another_origin_brings_nobody`](../crates/access/http/src/socket/live/tests.rs) |
 | A [signed](apps.md#who-calls) request is followed for as long as its signature lasts | Test: [`a_signed_request_is_followed_until_its_signature_expires`](../crates/access/http/src/socket/live/tests.rs) |
 | When an app answers with `cache-control: public`, one answer serves everyone who follows the same path on a node | Test: [`what_is_everybodys_is_asked_once_for_all_until_it_is_not`](../crates/access/http/src/socket/live/tests.rs) |
@@ -612,6 +633,9 @@ below are covered so far.
 | `SCAN` and `KEYS` show only keys that were written through Redis. | Test: [`keys_written_other_ways_are_no_redis_keys`](../crates/access/doors/resp/src/connection/tests.rs) |
 | If the sum would leave the bounds, nothing is written and the answer is nil. | Test: [`an_add_within_bounds_spends_only_what_is_there`](../crates/access/doors/resp/src/connection/tests.rs) |
 | Inside `MULTI`, a sum out of bounds fails the whole `EXEC`. | Test: [`an_add_out_of_bounds_fails_the_whole_transaction`](../crates/access/doors/resp/src/connection/tests.rs) |
+| Whenever a key that it read may hold another value, it is sent `invalidate` with the name of the key. | Model: [`wrongIsTold`](../specs/live/mind.qnt); Test: [`a_redis_client_hears_once_that_what_it_read_changed`](../crates/node/tests/console/doors/redis.rs) |
+| It hears so once, until it reads the key again. | Test: [`whoever_read_a_key_hears_once_that_it_changed`](../crates/access/doors/resp/src/connection/tests/tracking.rs) |
+| the end of its lifetime | Test: [`a_key_that_runs_out_is_told_of`](../crates/access/doors/resp/src/connection/tests/tracking.rs) |
 | For a key that another node leads it answers `MOVED <slot> <addr>` | Test: [`a_key_of_another_gateway_s_slot_is_moved`](../crates/access/doors/resp/src/connection/tests/cluster.rs); Test: [`a_gateway_sends_a_client_to_the_slot_s_leader`](../crates/access/doors/resp/src/keyspace/cluster/tests.rs) |
 | If the leader serves no Redis, the node that was asked passes the command on. | Test: [`slots_without_a_leader_with_a_gateway_are_the_gateway_s_own`](../crates/access/doors/resp/src/keyspace/cluster/tests.rs) |
 

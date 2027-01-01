@@ -20,10 +20,12 @@ oleaph-client = { workspace = true, features = ["bft"] }
 oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
 oleaph-crypto.workspace = true
+oleaph-feed.workspace = true
 oleaph-meta.workspace = true
 oleaph-raft.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+oleaph-watches.workspace = true
 oleaph-wal = { workspace = true, features = ["power-loss"] }
 openraft-rt-sim.workspace = true
 parking_lot.workspace = true

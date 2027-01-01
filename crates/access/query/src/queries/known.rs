@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use oleaph_client::{Basis, Shards};
 use oleaph_gql::{Answer, Catalog, Name, Shape, Text, Value};
@@ -19,6 +20,9 @@ use crate::{State, Unanswered};
 /// How many statements are known to have been looked at, at most.
 const MOST_SHAPED: usize = 4096;
 
+/// For how long a query is not sent to a node once none answered it in time.
+const LENGTHY: Duration = Duration::from_secs(60);
+
 /// The catalogs that queries have read, and who sees what of the graphs, for
 /// the next ones.
 ///
@@ -32,6 +36,9 @@ pub struct Known {
     grants: Latest<Grants>,
     /// The statements whose types the newest catalog was read for.
     shaped: Mutex<BTreeSet<(SpaceId, String)>>,
+    /// The queries that took longer than a node runs them for another, and
+    /// until when they are not sent to one again.
+    lengthy: Mutex<BTreeMap<(SpaceId, String), Deadline>>,
     /// The numbers for new rows that were taken already.
     numbers: Numbers,
     /// Where what is asked is counted, if anywhere.
@@ -46,6 +53,7 @@ impl Known {
             catalogs: Latest::nothing(),
             grants: Latest::nothing(),
             shaped: Mutex::new(BTreeSet::new()),
+            lengthy: Mutex::new(BTreeMap::new()),
             numbers: Numbers::none(),
             statements: None,
         }
@@ -145,6 +153,27 @@ impl Known {
             shaped.clear();
         }
         let _is_new = shaped.insert((space, text.as_str().to_owned()));
+    }
+
+    /// Whether `text` took so long shortly before `now` that no node is to run it
+    /// for this one.
+    pub(super) fn is_lengthy(&self, space: SpaceId, text: &Text, now: Deadline) -> bool {
+        let lengthy = held(&self.lengthy);
+        // Most often there is none, and then nothing is copied to look.
+        !lengthy.is_empty()
+            && lengthy
+                .get(&(space, text.as_str().to_owned()))
+                .is_some_and(|until| now < *until)
+    }
+
+    /// It just did, at `now`.
+    pub(super) fn lasted(&self, space: SpaceId, text: &Text, now: Deadline) {
+        let mut lengthy = held(&self.lengthy);
+        lengthy.retain(|_, until| now < *until);
+        if lengthy.len() < MOST_SHAPED {
+            let until = now.after(LENGTHY);
+            let _before = lengthy.insert((space, text.as_str().to_owned()), until);
+        }
     }
 }
 

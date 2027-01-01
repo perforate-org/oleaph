@@ -25,6 +25,7 @@ oleaph-hands.workspace = true
 oleaph-idle.workspace = true
 oleaph-turns.workspace = true
 oleaph-consensus.workspace = true
+oleaph-feed.workspace = true
 oleaph-field.workspace = true
 # Callers who sign in with Internet Identity need its canister signatures.
 oleaph-crypto = { workspace = true, features = ["ic"] }
@@ -35,6 +36,7 @@ oleaph-shard.workspace = true
 oleaph-shares.workspace = true
 oleaph-storage.workspace = true
 oleaph-wal.workspace = true
+oleaph-watches.workspace = true
 oleaph-web.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true

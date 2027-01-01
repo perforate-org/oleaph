@@ -37,7 +37,8 @@ use crate::command::body::{Digest, Release};
 use crate::command::call::{Call, Duty};
 use crate::command::install::{Allowance, Config, Grants, Reads, Writers};
 use crate::command::install::{
-    Curb, DaemonName, Daemons, Destinations, Editions, Install, Pauses, Revision, Searchable,
+    Curb, DaemonName, Daemons, Destinations, Editions, Install, Pauses, Recording, Revision,
+    Searchable,
 };
 use crate::command::kept::area::asks::Asks;
 use crate::command::kept::area::mails::{Mails, Posting};
@@ -509,6 +510,12 @@ impl<M> KvStateOn<M> {
         self.procedures.searchable()
     }
 
+    /// Whether replicas keep what each write here changed.
+    #[must_use]
+    pub const fn recording(&self) -> Recording {
+        self.procedures.recording()
+    }
+
     /// Who may write the keys here.
     #[must_use]
     pub const fn writers(&self) -> Writers {
@@ -781,7 +788,7 @@ impl<M: Medium> KvStateOn<M> {
             Some(held) => self.opened(&setup, held).into_owned(),
             None => setup,
         };
-        let ended = self.call(version, (&call, None), graph, noted)?;
+        let ended = self.call(version, (call, None), graph, noted)?;
         let failed = setup::failed(ended);
         if failed != Some(Abort::Uninterpreted) {
             return Ok(failed);
@@ -802,13 +809,14 @@ impl<M: Medium> KvStateOn<M> {
     pub(super) fn call(
         &mut self,
         version: Version,
-        (call, tried): (&Call, Option<Tried>),
+        (call, tried): (Call, Option<Tried>),
         graph: &mut (dyn Graphing + Send),
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
-        if let Some(area) = call.place().filter(|_| !self.procedures.are_of_area()) {
+        let area = call.place().filter(|_| !self.procedures.are_of_area());
+        if let Some(area) = area.cloned() {
             // What it changes besides its keys, an area does not keep.
-            return self.amid(area, |state| {
+            return self.amid(&area, |state| {
                 state.call(version, (call, tried), graph, noted)
             });
         }
@@ -828,6 +836,7 @@ impl<M: Medium> KvStateOn<M> {
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         }
         let now = self.clock.now();
+        let call = &call.placed(version, now);
         let kept = match self.procedures.resolve(call, now) {
             Ok(resolved) => resolved,
             Err(abort) => return Ok(Outcome::Aborted(abort)),
@@ -850,14 +859,10 @@ impl<M: Medium> KvStateOn<M> {
         ran.add_reads(&mut reads);
         let logged = ran.logged().cloned();
         let (reply, writes, asked, stopped) = ran.into_parts();
-        if let Some(abort) = self.locks.conflict(&reads, &writes) {
-            return Ok(Outcome::Aborted(abort));
-        }
-        // What it leaves for its first key, besides its writes, stays there.
-        if let Some(abort) = self.locks.shuts(&call.home()) {
-            return Ok(Outcome::Aborted(abort));
-        }
-        if let Some(abort) = self.locks.holds_touched(graph.touched()) {
+        let barred = self
+            .locks
+            .bars(&call.home(), (&reads, &writes), graph.touched());
+        if let Some(abort) = barred {
             return Ok(Outcome::Aborted(abort));
         }
         if let Some(abort) = stopped {
@@ -1116,7 +1121,7 @@ impl<M: Medium> KvStateOn<M> {
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         let outcome = if graph.keys().is_none_or(|held| call.fits(held)) {
-            self.call(version, (&call, None), graph, noted)?
+            self.call(version, (call, None), graph, noted)?
         } else {
             let met = self.unmet(&Cause::Answer(id)).err();
             Outcome::Aborted(met.unwrap_or(Abort::Ungraphed))
@@ -1237,7 +1242,7 @@ impl<M: Medium> KvStateOn<M> {
             .keys()
             .map_or_else(|| call.clone(), |held| self.opened(call, held).into_owned());
         let mut burned = 0;
-        let ended = self.call(version, (&call, None), graph, &mut |note| {
+        let ended = self.call(version, (call, None), graph, &mut |note| {
             if let Noted::Burned(fuel) = note {
                 burned = fuel;
             }

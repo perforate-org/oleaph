@@ -57,7 +57,7 @@ mod position;
 pub use crate::core::{
     Ballot, ChangeError, CompactError, Config, Core, Event, FoundError, HandError, Hard, Keeping,
     NotLeader, Outgoing, Parts, Patience, Proposed, ReadError, Recall, Request, Snapshot, Sprout,
-    Standing, Step, Time, Until, Witnessed, Write, WriteId,
+    Standing, Step, Time, Until, Witnessed, Witnesses, Write, WriteId,
 };
 pub use crate::image::{Image, Imaged, Imaging, Manifest, Ready, Stage, Transfer};
 pub use crate::journal::{Journal, JournalError, Left, Record, Recovered, recover_journal};

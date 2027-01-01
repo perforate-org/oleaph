@@ -6,9 +6,10 @@ use std::ops::Bound;
 
 use futures_util::FutureExt as _;
 use oleaph_consensus::{
-    Accepted, Duty, FastId, FastPath, GivenUp, Members, NodeId, Reads, Replicated, Route,
+    Accepted, Duty, FastId, FastPath, GivenUp, Members, NodeId, Reads, Recorded, Replicated, Route,
     Transaction, Wait, Watched, Witnessed,
 };
+use oleaph_feed::History;
 use oleaph_graph::Partitions;
 use oleaph_shard::{Applied, Epoch, Manifest, Missing, Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{
@@ -22,7 +23,7 @@ use super::Chunk;
 use super::Search;
 #[cfg(feature = "bft")]
 use super::Sought;
-use super::{AsOf, Look, Sight};
+use super::{AsOf, Look, Mind, Sight};
 use super::{
     Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Reply, Request, answer,
 };
@@ -30,6 +31,7 @@ use super::{Known, Sliced, Slicing};
 use super::{Moved, Moving, Parting};
 
 /// How calls and replies are encoded.
+mod history;
 mod live;
 mod wire;
 
@@ -53,6 +55,8 @@ pub(crate) struct Fake {
     apart: ReadApart,
     /// What nodes have it watch, if it does that.
     watches: Option<Arc<Watches>>,
+    /// What it keeps of what it changed, if it does that.
+    past: Option<oleaph_feed::Changes>,
 }
 
 /// No transactions: a client builds its own.
@@ -104,7 +108,14 @@ impl Fake {
             clock: Mutex::new(Deadline::ZERO),
             apart: ReadApart::Copy,
             watches: None,
+            past: None,
         }
+    }
+
+    /// It, as one that keeps what it changed: `past`, and nothing past its end.
+    fn keeping(self, past: oleaph_feed::Changes) -> Self {
+        let past = Some(past);
+        Self { past, ..self }
     }
 
     /// It, as one that watches what nodes read.
@@ -232,6 +243,26 @@ impl Replicated for Fake {
     }
 }
 
+impl Recorded for Fake {
+    fn changed(
+        &self,
+        (after, until): (Deadline, Deadline),
+        pledged: Deadline,
+    ) -> Result<History, oleaph_feed::Error> {
+        let Some(past) = &self.past else {
+            return Ok(History::Unkept);
+        };
+        let until = until.min(past.until.max(pledged));
+        let entries = past.entries.iter();
+        let due = entries.filter(|entry| entry.moment > after && entry.moment <= until);
+        let changes = oleaph_feed::Changes::new(due.cloned().collect(), until);
+        Ok(History::Changed {
+            shard: self.shard(),
+            changes,
+        })
+    }
+}
+
 impl Watched for Fake {
     fn watches(&self) -> Option<Arc<Watches>> {
         self.watches.clone()
@@ -239,8 +270,8 @@ impl Watched for Fake {
 }
 
 impl FastPath for Fake {
-    /// Appended in term 1 at index 9 among nodes 1 to 3, if it may
-    /// answer before it applied; applied otherwise.
+    /// Appended in term 1 at index 9, with nodes 2 and 3 as witnesses, if
+    /// it may answer before it applied; applied otherwise.
     async fn accept(
         &self,
         _id: FastId,
@@ -253,17 +284,28 @@ impl FastPath for Fake {
             return Ok(Accepted::Appended {
                 term: 1,
                 index: 9,
-                voters: (1..=3).map(NodeId::new).collect(),
-                needed: 3,
+                witnesses: witnesses(),
+                needed: 2,
             });
         }
         Ok(Accepted::Applied(self.propose(Command::Kv(batch)).await?))
     }
 
-    /// Recorded in the term of the write's gateway, by way of a test.
+    /// Recorded in the term of the write's gateway, in the incarnation of
+    /// its number, by way of a test.
     async fn witness(&self, id: FastId, _batch: WriteBatch) -> oleaph_consensus::Result<Witnessed> {
-        Ok(Witnessed::Recorded(id.gate()))
+        Ok(Witnessed::Recorded {
+            term: id.gate(),
+            incarnation: id.seq(),
+        })
     }
+}
+
+/// Nodes 2 and 3, in the incarnations 5 and 6.
+fn witnesses() -> BTreeMap<NodeId, u64> {
+    [(2, 5), (3, 6)]
+        .map(|(node, incarnation)| (NodeId::new(node), incarnation))
+        .into()
 }
 
 fn put(key: &str, value: &str) -> Call {
@@ -653,6 +695,29 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
 }
 
 #[test]
+fn who_minds_keys_is_told_the_version_and_reads_none() {
+    let replica = Fake::whole(Route::Here);
+    replica.tick(10);
+    let _put = replica.apply(Command::Kv(WriteBatch::new().put("k", "v")));
+    let at = applied(&replica);
+    replica.tick(20);
+    let _later = replica.apply(Command::Kv(WriteBatch::new().put("k", "w")));
+    let mind = |from: &str, past: &str| {
+        let span = Span::new(from, End::Before(past.into())).unwrap();
+        let look = Look::Mind(Mind::new(span, vec!["k".into()]));
+        Call::AsOf(AsOf::new(Deadline::from_millis(15), vec![look]))
+    };
+    let minded = Reply::AsOf(vec![Sight::Minded(at)]);
+    assert_eq!(ask(&replica, mind("k", "l")), minded);
+    let half = Fake::new(Route::Here);
+    half.tick(20);
+    let apart = [mind("a", "zz"), mind("y", "z")];
+    for unheld in apart {
+        assert_eq!(ask(&half, unheld), Reply::Misrouted(left()), "not its all");
+    }
+}
+
+#[test]
 fn a_leader_that_pledges_reads_as_of_a_moment_and_moves_no_clock() {
     let replica = Fake::whole(Route::Here);
     replica.tick(10);
@@ -782,8 +847,8 @@ fn a_write_on_the_fast_path_is_appended_applied_or_witnessed() {
         Reply::Appended {
             term: 1,
             index: 9,
-            voters: (1..=3).map(NodeId::new).collect(),
-            needed: 3,
+            witnesses: witnesses(),
+            needed: 2,
         },
         "appended"
     );
@@ -798,7 +863,10 @@ fn a_write_on_the_fast_path_is_appended_applied_or_witnessed() {
     };
     assert_eq!(
         ask(&replica, witness),
-        Reply::Witnessed(Witnessed::Recorded(4)),
+        Reply::Witnessed(Witnessed::Recorded {
+            term: 4,
+            incarnation: 1,
+        }),
         "witnessed"
     );
     let follower = Fake::new(Route::Leader(NodeId::new(2)));

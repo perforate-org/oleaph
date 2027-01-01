@@ -283,6 +283,16 @@ fn a_call_draws_the_same_for_whoever_runs_it_and_nothing_twice() {
 }
 
 #[test]
+fn the_same_call_of_a_component_by_its_digest_draws_apart_each_time() {
+    let mut state = ShardState::default();
+    let mut drawn = |version| {
+        let query = asking(&[b"d".to_vec()]);
+        text(&command(&mut state, version, Command::Call(query)))
+    };
+    assert_ne!(drawn(1), drawn(2), "at one moment");
+}
+
+#[test]
 fn nodes_and_edges_come_and_go_with_what_they_keep() {
     let mut state = shard(&names());
     let query = outline(&[

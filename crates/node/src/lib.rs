@@ -105,6 +105,15 @@ pub enum NodeError {
     /// A replica failed.
     #[error(transparent)]
     Raft(#[from] oleaph_raft::Error),
+    /// What a space changes could not be followed.
+    #[error(transparent)]
+    Trail(#[from] oleaph_trail::Error),
+    /// A space keeps not what it changes.
+    #[error("{0} does not keep what it changes: `changes {0} kept` in the console has it do so")]
+    Unfollowable(oleaph_meta::SpaceName),
+    /// What a space changed by a moment is kept no more.
+    #[error("what changed by {0} is kept no more: start without --from, with a new copy")]
+    Forgotten(args::archival::moment::Moment),
     /// It did not join its cluster as a client, or a charter is wrong.
     #[error(transparent)]
     Join(#[from] oleaph_join::Error),
@@ -441,7 +450,7 @@ pub(crate) const fn speak_wasm(_dir: &Path) -> Result<(), NodeError> {
 
 /// Runs what this node is built to run in this process's states, keeping
 /// what it compiles under `dir`.
-fn speak(dir: &Path) -> Result<(), NodeError> {
+pub(crate) fn speak(dir: &Path) -> Result<(), NodeError> {
     speak_lua();
     speak_wasm(dir)
 }
@@ -1832,11 +1841,27 @@ mod tests {
     use oleaph_bft::Shared;
     use oleaph_charter::Keeps;
     use oleaph_meta::tenants::Tenants;
-    use oleaph_raft::Waiting;
+    use oleaph_raft::{Peer, Waiting};
     use oleaph_shard::ShardId;
 
-    use super::{archive, divisible, timing, told_of_room};
+    use super::{archive, divisible, timing, told_of_room, url_of};
     use crate::args::{Invocation, parse};
+
+    #[test]
+    fn clients_on_this_machine_connect_to_a_node_that_listens_everywhere() {
+        let key = oleaph_crypto::NodeSecret::from_seed([1; 32])
+            .public_key(oleaph_crypto::KeyPurpose::Transport);
+        for (listens, at) in [
+            ("0.0.0.0:7000", "127.0.0.1:7000"),
+            ("[::]:7000", "[::1]:7000"),
+            ("10.1.2.3:7000", "10.1.2.3:7000"),
+            ("[fd00::1]:7000", "[fd00::1]:7000"),
+        ] {
+            let me = Peer::new(listens.parse().unwrap(), key.clone());
+            let url = url_of(&me).to_string();
+            assert!(url.ends_with(&format!("@{at}")), "{url}");
+        }
+    }
 
     #[test]
     fn replicas_wait_as_told_and_keep_logs_for_an_archive_alone() {

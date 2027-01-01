@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import Literal, TypedDict, cast
 
-from ._frame import BYTE, NODE, UNSIGNED, sized
+from ._frame import BYTE, NODE, UNSIGNED, Reader, sized
 from ._value import QueryParameter, encode_record, encode_value
 from .nodes import NodeId
 
@@ -80,6 +80,29 @@ class _Tag(IntEnum):
     MERGE_NODES = 16
     ADD_EDGE_ACYCLIC = 17
     WITHIN = 18
+
+
+_NAMES = {
+    _Tag.NODES: "get_nodes",
+    _Tag.DEGREES: "degree",
+    _Tag.LINKED: "has_edge",
+    _Tag.FOLLOW: "traverse",
+    _Tag.SHORTEST: "shortest_path",
+    _Tag.ADD_EDGE_ACYCLIC: "add_edge",
+}
+"""What a program calls those by that it calls by another name."""
+
+
+def operation(asked: bytes) -> str:
+    """The name of the method that asks what ``asked`` does."""
+    tag = _Tag(asked[0])
+    return _NAMES.get(tag, tag.name.lower())
+
+
+def query(asked: bytes) -> str | None:
+    """The text of the query that ``asked`` asks, if it asks one."""
+    reader = Reader(asked)
+    return reader.text() if reader.one(BYTE) in (_Tag.GQL, _Tag.SQL) else None
 
 
 def _asking(tag: _Tag, *parts: bytes) -> bytes:

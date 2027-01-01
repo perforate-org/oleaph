@@ -7,6 +7,7 @@
 use std::io;
 use std::sync::Arc;
 
+use oleaph_feed::Done;
 use oleaph_shard::{FieldedShard, Shard};
 use oleaph_storage::Version;
 
@@ -167,6 +168,11 @@ impl Due {
     /// before, if it did.
     pub(super) fn with(self, word: Option<Word>) -> Self {
         Self { word, ..self }
+    }
+
+    /// Whether a state is to be kept there.
+    pub(super) const fn keeps_state(&self) -> bool {
+        self.base.is_some()
     }
 
     /// What it runs.
@@ -361,6 +367,13 @@ impl Runner {
             consents,
             config,
         }
+    }
+
+    /// Takes what the heights since the last time did, for whoever keeps that,
+    /// and the state they came to.
+    pub(super) fn did(&mut self) -> (Vec<Done>, &FieldedShard) {
+        let done = replica::take_done(&mut self.ledger);
+        (done, self.ledger.state())
     }
 
     /// The ledger, as far as it applied it.

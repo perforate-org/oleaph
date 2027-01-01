@@ -251,6 +251,18 @@ impl Naming {
         }
     }
 
+    /// Whoever `signing` says, if anyone. Another signature of the same makes
+    /// no other question, but where `witness` says that only the caller is
+    /// believed: what was asked with the last one is refused once that expired.
+    fn signed(self, (signing, witness): (Option<&Signing>, Witness)) -> Result<Self, Answer> {
+        let naming = self.signer(signing.map(Signing::sender));
+        let (Some(signing), Witness::Caller) = (signing, witness) else {
+            return Ok(naming);
+        };
+        let (_, delivery) = signing.identity().map_err(Answer::unasked)?;
+        Ok(naming.put(format!("{delivery:?}").as_bytes()))
+    }
+
     fn done(self) -> [u8; 32] {
         *self.0.finalize().as_bytes()
     }
@@ -364,7 +376,7 @@ impl Followable {
         let signer = signing.map(Signing::sender);
         let Some(visit) = visit else {
             return Ok((
-                self.apart((apps, signer), Tab::of(whom.network()), whom)
+                self.apart((apps, signing), Tab::of(whom.network()), whom)
                     .await?,
                 None,
             ));
@@ -372,7 +384,6 @@ impl Followable {
         let Some((space, faced)) = visit.met(apps).await else {
             return Err(Answer::unnamed(visit.space()));
         };
-        followable(apps, space)?;
         let come = visit.wish(space, method, whom.network());
         let refused = |refusal: crate::asked::rates::Refusal| refusal.into_answer();
         come.pause(faced.pauses(), Deadline::of(apps.now()))
@@ -384,7 +395,7 @@ impl Followable {
         let limits = (&before, faced.limits());
         let tab = rates.known(known, limits, signer).map_err(refused)?;
         if faced.face() != Face::Handler {
-            return Ok((self.apart((apps, signer), tab, whom).await?, None));
+            return Ok((self.apart((apps, signing), tab, whom).await?, None));
         }
         if ![
             Method::GET,
@@ -394,20 +405,30 @@ impl Followable {
         {
             return Err(Answer::unfollowed(READS));
         }
-        let visited = |sent: &HeaderMap, body: Vec<u8>, by: Option<&Principal>| {
+        let witness = apps.witness(space);
+        let visited = |sent: &HeaderMap, body: Vec<u8>, by: Option<&Signing>| {
             let naming = Naming::new().put(b"visit").put(&space.get().to_le_bytes());
             let name = naming
                 .put(method.as_str().as_bytes())
                 .put(oleaph_edge::target_of(uri).as_bytes())
                 .headers(sent)
-                .signer(by)
+                .signed((by, witness))?
                 .put(&body)
                 .done();
-            let call = visit.clone().call(method, sent, body);
+            let call = match (by, witness) {
+                (Some(by), Witness::Caller) => {
+                    let by = (Some(by.clone()), witness);
+                    visit.clone().signed((method, sent), body, by)
+                }
+                (by, _) => {
+                    let call = visit.clone().call(method, sent, body);
+                    call.map(|call| signed::by(call, by.map(Signing::sender)))
+                }
+            };
             let call = call.map_err(Answer::unasked)?;
             Ok(Ask {
                 name,
-                what: Arc::new(What::Call(space, signed::by(call, by), Face::Handler)),
+                what: Arc::new(What::Call(space, call, Face::Handler)),
                 tab: tab.clone(),
                 whom,
             })
@@ -416,20 +437,21 @@ impl Followable {
         let is_anyones =
             method == Method::GET && signer.is_none() && !headers.contains_key(AUTHORIZATION);
         let shared = is_anyones.then(|| visited(&origin(headers), Vec::new(), None));
-        let own = visited(headers, self.body.clone(), signer)?;
+        let own = visited(headers, self.body.clone(), signing)?;
         Ok((own, shared.transpose()?))
     }
 
     /// The question it is of an app of procedures or of a space's graph, by
-    /// `signer`, which `tab` pays for and `whom` asked first.
+    /// whoever `signing` says, which `tab` pays for and `whom` asked first.
     async fn apart<A: Apps>(
         self,
-        (apps, signer): (&A, Option<&Principal>),
+        (apps, signing): (&A, Option<&Signing>),
         tab: Tab,
         whom: Asker,
     ) -> Result<Ask, Answer> {
         let naming = Naming::new().put(oleaph_edge::target_of(&self.uri).as_bytes());
-        let naming = naming.put(&self.body).signer(signer);
+        let naming = naming.put(&self.body);
+        let signer = signing.map(Signing::sender);
         let asked = Asked::new(&self.method, &self.uri, self.body).map_err(Answer::unasked)?;
         let named = |space: String| async move {
             let id = apps.space(&space).await;
@@ -437,17 +459,28 @@ impl Followable {
         };
         let (naming, what) = match asked {
             Asked::Call { space, call } if call.access() == oleaph_storage::Access::Read => {
-                let space = named(space).await?;
+                let id = named(space.clone()).await?;
                 let person = person(&self.headers);
-                let call = signed::by(call.of_person(person), signer);
+                let call = call.of_person(person);
+                let witness = apps.witness(id);
+                let naming = naming.signed((signing, witness))?;
+                let call = match (signing, witness) {
+                    (Some(signing), Witness::Caller) => {
+                        let on = (space.as_str(), Face::Procedures);
+                        let call = signing.clone().sign(call, on, witness);
+                        call.map_err(Answer::unasked)?
+                    }
+                    _ => signed::by(call, signer),
+                };
                 let naming = naming.put(format!("{person:?}").as_bytes());
-                (naming, What::Call(space, call, Face::Procedures))
+                (naming, What::Call(id, call, Face::Procedures))
             }
             Asked::Query { space, request } => {
                 let id = named(space.clone()).await?;
                 if !apps.is_open(id, Door::Queries) {
                     return Err(Answer::closed(&space, Door::Queries));
                 }
+                let naming = naming.signer(signer);
                 (naming, What::Query(id, signer.copied(), request))
             }
             Asked::Call { .. } | Asked::Search { .. } | Asked::Ask { .. } => {
@@ -455,7 +488,6 @@ impl Followable {
             }
         };
         let (What::Call(space, ..) | What::Query(space, ..)) = &what;
-        followable(apps, *space)?;
         Ok(Ask {
             name: naming.put(&space.get().to_le_bytes()).done(),
             what: Arc::new(what),
@@ -468,13 +500,3 @@ impl Followable {
 /// What may be followed, in words.
 const READS: &str =
     "what is followed only reads: a GET or QUERY of an app, or a query to _gql or _sql";
-
-/// Nothing, if what `space` holds can be followed.
-fn followable(apps: &impl Apps, space: SpaceId) -> Result<(), Answer> {
-    match apps.witness(space) {
-        Witness::Node => Ok(()),
-        Witness::Caller => Err(Answer::unfollowed(
-            "what a Byzantine fault tolerant space holds cannot be followed yet",
-        )),
-    }
-}

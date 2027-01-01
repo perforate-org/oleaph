@@ -15,7 +15,7 @@ use oleaph_graph::{Listed, Renewal, Unrenewed};
 #[cfg(test)]
 use oleaph_shard::FieldedShard;
 use oleaph_storage::{
-    Fielded, Gathered, Gathering, Mend, Mending, PagedError, StateLeaves, Version,
+    Fielded, Footprint, Gathered, Gathering, Mend, Mending, PagedError, StateLeaves, Version,
 };
 use oleaph_wal::disk::Scratch;
 
@@ -27,6 +27,20 @@ use crate::replica::pieces::{read_leaves, write_leaves};
 use crate::replica::states::leaves;
 use crate::replica::states::{Grown, undecodable};
 use crate::view::Height;
+
+/// About how many bytes a key in memory takes beside what
+/// [`Footprint`] counts: its leaf in the tree, a
+/// part of the branches above that, and what is left free around both.
+const BESIDE_KEY: u64 = 128;
+
+/// About how many bytes `waiting` keys that are in memory, `changed`, take
+/// there, with what the tree has of each. The rest of what a ledger holds,
+/// which writing keys into files makes no less, does not count.
+pub(crate) fn in_memory(changed: Footprint, waiting: usize) -> u64 {
+    let waiting = u64::try_from(waiting).unwrap_or(u64::MAX);
+    let beside = waiting.saturating_mul(BESIDE_KEY);
+    changed.bytes().saturating_add(beside)
+}
 
 /// The keys that a member which takes a state has already.
 pub(crate) trait Owns {

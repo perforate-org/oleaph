@@ -172,6 +172,11 @@ ael.Component("shard") {
     statement = "Key spans, shard maps for routing, and the state of one shard with its splits."
 }
 
+ael.Component("feed") {
+    title = "What a shard changed"
+    statement = "Files in which a replica keeps, for a space that says so, what each version of a shard changed and to what. The oldest go first once they take too much room, and whoever asks for what is gone is told."
+}
+
 ael.Component("watches") {
     title = "Watches of what was read"
     statement = "What a shard's leader watches for the nodes that keep answers up to date: what a question read there. The first write to some of it is told once. It is in memory alone, and a node learns when it is gone."
@@ -232,6 +237,11 @@ ael.Component("deploy") {
 ael.Component("link") {
     title = "Linking a repository"
     statement = "Has the CI jobs of a repository at GitHub or a GitLab deploy an app: asks the service for the numbers it is known by, has its jobs added to the publishers of a space, and says which files the repository is to have. No job that may ask for a token runs what is in the repository."
+}
+
+ael.Component("trail") {
+    title = "The changes of a space in order"
+    statement = "Follows what every shard of a space changed, though they split, and tells of it in the order of its moments, each transaction whole and nothing missed. It can start with a copy of what the space holds, made in parts while others change it."
 }
 
 ael.Component("live") {
@@ -332,6 +342,11 @@ ael.Component("procedure") {
 ael.Component("js") {
     title = "Apps in JavaScript"
     statement = "Write an app's HTTP handler (Hono) and procedures in JavaScript with the typed maps of the data layout, built into a component of the same worlds a Rust app exports by ComponentizeJS."
+}
+
+ael.Component("go") {
+    title = "Apps in Go"
+    statement = "Write an app's HTTP handler in Go on net/http with the typed maps of the data layout. The standard toolchain builds it, with a linker changed so that the standard library is the same in every app, its main run once at the build."
 }
 
 ael.Component("sdk") {
@@ -544,6 +559,7 @@ impl.Bind(ref.component("tree")) { owns = [impl.glob("crates/disk/tree/**")] }
 impl.Bind(ref.component("field")) { owns = [impl.glob("crates/disk/field/**")] }
 impl.Bind(ref.component("storage")) { owns = [impl.glob("crates/storage/**")] }
 impl.Bind(ref.component("shard")) { owns = [impl.glob("crates/shard/**")] }
+impl.Bind(ref.component("feed")) { owns = [impl.glob("crates/shard/feed/**")] }
 impl.Bind(ref.component("watches")) { owns = [impl.glob("crates/shard/watches/**")] }
 impl.Bind(ref.component("consensus")) { owns = [impl.glob("crates/consensus/**")] }
 impl.Bind(ref.component("cft")) { owns = [impl.glob("crates/replication/cft/**")] }
@@ -556,6 +572,7 @@ impl.Bind(ref.component("changes")) { owns = [impl.glob("crates/procedures/chang
 impl.Bind(ref.component("deploy")) { owns = [impl.glob("crates/procedures/deploy/**")] }
 impl.Bind(ref.component("link")) { owns = [impl.glob("crates/procedures/link/**")] }
 impl.Bind(ref.component("search")) { owns = [impl.glob("crates/access/doors/search/**")] }
+impl.Bind(ref.component("trail")) { owns = [impl.glob("crates/access/client/trail/**")] }
 impl.Bind(ref.component("live")) { owns = [impl.glob("crates/access/client/live/**")] }
 impl.Bind(ref.component("http")) { owns = [impl.glob("crates/access/http/**")] }
 impl.Bind(ref.component("mcp")) { owns = [impl.glob("crates/access/mcp/**")] }
@@ -572,6 +589,7 @@ impl.Bind(ref.component("words")) { owns = [impl.glob("crates/search/words/**")]
 impl.Bind(ref.component("judge")) { owns = [impl.glob("crates/search/judge/**")] }
 impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**"), impl.glob("crates/procedures/engine/**")] }
 impl.Bind(ref.component("js")) { owns = [impl.glob("crates/procedures/js/**")] }
+impl.Bind(ref.component("go")) { owns = [impl.glob("crates/procedures/go/**")] }
 impl.Bind(ref.component("gql")) { owns = [impl.glob("crates/access/gql/**")] }
 impl.Bind(ref.component("system")) { owns = [impl.glob("crates/access/system/**")] }
 impl.Bind(ref.component("grants")) { owns = [impl.glob("crates/access/gql/grants/**")] }

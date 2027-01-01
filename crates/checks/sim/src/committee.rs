@@ -23,15 +23,18 @@ use oleaph_bft::{
     LIFETIME, Ledger, Nonce, Pace, Setting, Settled, SignedIngress, Slack, Tenure, Time, Vouchers,
 };
 use oleaph_client::{
-    Call, Client, Reach, Reply, Request, Shards as _, Sight, Signer, Status, answer_bft,
+    Call, Changes, Client, Findings, Kept, Reach, Reply, Request, Shards as _, Sight, Signer,
+    Status, Told, What, answer_bft,
 };
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, KeyPurpose, NodeSecret, Principal, SigningKey};
+use oleaph_feed::{Act, Changes as Recorded, Entry, History};
 use oleaph_meta::global::Standing;
 use oleaph_meta::{Created, Registry, SpaceName};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{Ceiling, Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{Command, KvState, Outcome, Span, Version, WriteBatch};
+use oleaph_watches::{Placed, Reign};
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
@@ -78,7 +81,8 @@ const PACE: Pace = Pace::new(Duration::from_secs(1));
 #[non_exhaustive]
 pub enum Lie {
     /// It reads values that no one wrote, and versions far ahead of or
-    /// behind the decided one.
+    /// behind the decided one, and tells of changes that no one made, or of
+    /// none.
     Values,
     /// It says writes applied that did not, and that writes it saw apply
     /// did not.
@@ -88,6 +92,12 @@ pub enum Lie {
     Impersonation,
     /// It answers no client, and sends the other members nothing.
     Silence,
+    /// It says of whatever it watches for a client that it changed, each time
+    /// that it is asked, and otherwise answers truly.
+    Alarm,
+    /// It says for good that nothing changed of what it watches for a client,
+    /// and otherwise answers truly.
+    Hush,
 }
 
 /// A committee of the simulator, and the client's view of it.
@@ -252,7 +262,8 @@ impl Committee {
     /// When the committee does not take the amendment.
     pub async fn feed(&self, from: SpaceId) -> Result<u64, SimError> {
         let operator = Principal::of(&self.writer.verifying_key());
-        self.amend_feed(Feed::new(operator, from, Span::FULL)).await
+        let feed = Feed::new(operator, from, Span::FULL);
+        self.amend(Setting::Feed(feed)).await
     }
 
     /// Amends the committee's terms so that its clients import the keys
@@ -263,16 +274,33 @@ impl Committee {
     /// When the committee does not take the amendment.
     pub async fn unfeed(&self, from: SpaceId) -> Result<u64, SimError> {
         let operator = Principal::of(&self.writer.verifying_key());
-        self.amend_feed(Feed::withdrawn(operator, from)).await
+        let feed = Feed::withdrawn(operator, from);
+        self.amend(Setting::Feed(feed)).await
     }
 
-    /// Amends the committee's terms with `feed`: what the serial of the
+    /// Amends the committee's terms so that its clients control what the shard
+    /// has installed, as [`Committee::feed`] does.
+    ///
+    /// # Errors
+    ///
+    /// When the committee does not take the amendment.
+    pub async fn control(&self) -> Result<u64, SimError> {
+        let operator = Principal::of(&self.writer.verifying_key());
+        self.amend(Setting::Control(operator)).await
+    }
+
+    /// Amends the committee's terms with `setting`: what the serial of the
     /// terms it made is.
-    async fn amend_feed(&self, feed: Feed) -> Result<u64, SimError> {
-        let Some(first) = self.members.values().next() else {
+    async fn amend(&self, setting: Setting) -> Result<u64, SimError> {
+        // One that lies may tell the others nothing of it.
+        let mut honest = self
+            .members
+            .iter()
+            .filter(|(id, _)| self.liar.is_none_or(|(liar, _)| liar != **id));
+        let Some((_, first)) = honest.next() else {
             return Err(SimError::Uncharted);
         };
-        let amendment = Amendment::new(first.terms().serial(), Setting::Feed(feed));
+        let amendment = Amendment::new(first.terms().serial(), setting);
         let signatures = self
             .members
             .values()
@@ -375,6 +403,8 @@ impl Committee {
         Ok(match lie {
             Some(Lie::Values) => self.misread(reply),
             Some(Lie::Results) => self.misreport(reply),
+            Some(Lie::Alarm) => self.alarm(reply),
+            Some(Lie::Hush) => hush(reply),
             Some(Lie::Impersonation | Lie::Silence) | None => reply,
         })
     }
@@ -418,6 +448,10 @@ impl Committee {
                     .collect(),
             ),
             Reply::AsOf(seen) => Reply::AsOf(seen.into_iter().map(misseen).collect()),
+            told @ Reply::Told(_) => retold(told, |reign, what| (reign, misfound(what))),
+            Reply::History(history) => {
+                Reply::History(Box::new(misremember(&mut self.rng.lock(), *history)))
+            }
             Reply::Begun { shard, at } => {
                 let at = if self.rng.lock().chance(500) {
                     Version::new(at.get().saturating_add(1_000))
@@ -439,6 +473,17 @@ impl Committee {
             | Reply::NoReplica
             | _) => other,
         }
+    }
+
+    /// `reply`, after which whatever the member watched is over: it says that
+    /// it starts to watch anew.
+    fn alarm(&self, reply: Reply) -> Reply {
+        retold(reply, |reign, what| {
+            if matches!(what, What::Kept(_)) {
+                return (reign, what);
+            }
+            (Reign::new(self.rng.lock().next_u64()), what)
+        })
     }
 
     /// `reply`, with what became of a write turned around.
@@ -497,6 +542,23 @@ fn forge(mut value: Vec<u8>) -> Vec<u8> {
     value
 }
 
+/// `history`, with one change more than were made, or with none, and up to a
+/// moment that is still to come.
+fn misremember(rng: &mut Rng, history: History) -> History {
+    let History::Changed { shard, changes } = history else {
+        return history;
+    };
+    let mut entries = changes.entries;
+    if rng.chance(500) {
+        entries.clear();
+    } else {
+        let act = Act::Removed(FORGED.to_vec());
+        entries.push(Entry::new(Version::ZERO, changes.until, vec![act]));
+    }
+    let changes = Recorded::new(entries, changes.until.after(SILENCE));
+    History::Changed { shard, changes }
+}
+
 /// `sight`, with the value it shows, if it shows one, turned into another.
 fn misseen(sight: Sight) -> Sight {
     if let Sight::Value(value) = sight {
@@ -504,6 +566,49 @@ fn misseen(sight: Sight) -> Sight {
     } else {
         sight
     }
+}
+
+/// `reply`, if it tells whoever keeps an answer up to date something, with what
+/// `tells` makes of that.
+fn retold(reply: Reply, tells: impl FnOnce(Reign, What) -> (Reign, What)) -> Reply {
+    let Reply::Told(told) = reply else {
+        return reply;
+    };
+    let (reign, what) = told.into_parts();
+    let (reign, what) = tells(reign, what);
+    Reply::Told(Box::new(Told::new(reign, what)))
+}
+
+/// `what`, with values no one wrote.
+fn misfound(what: What) -> What {
+    let What::Kept(Kept {
+        placed,
+        until,
+        findings: Findings::Sights(sights),
+        ..
+    }) = what
+    else {
+        return what;
+    };
+    let sights = sights.into_iter().map(misseen).collect();
+    What::Kept(Kept::new(placed, until, Findings::Sights(sights)))
+}
+
+/// `reply`, in which nothing changed, and nothing will for a while.
+fn hush(reply: Reply) -> Reply {
+    retold(reply, |reign, what| {
+        let what = match what {
+            What::Changes(changes) => {
+                let quiet = changes.quiet.after(SILENCE);
+                let hushed = Changes::new(Vec::new(), changes.heard, quiet);
+                What::Changes(hushed.once(changes.applied))
+            }
+            // It watches it, it says.
+            What::Kept(kept) => What::Kept(Kept::new(Placed::Watching, kept.until, kept.findings)),
+            other => other,
+        };
+        (reign, what)
+    })
 }
 
 /// The client reaches each member across the network: a request or its

@@ -27,11 +27,13 @@ impl Nowhere {
             Look::Vertices(_) => Sight::Vertices(Vec::new()),
             Look::Count(_) => Sight::Count(0),
             Look::Value(_) => Sight::Value(None),
+            Look::Lifetime(_) => Sight::Lifetime(None),
             Look::Sweep(_) => Sight::Swept(Swept::new(Vec::new(), None)),
             Look::Start(_) => Sight::Start {
                 shard: Shard::whole(SpaceId::DEFAULT, ShardId::FIRST),
                 at: Version::ZERO,
             },
+            Look::Mind(_) => Sight::Minded(Version::ZERO),
             Look::Rows(_) | Look::Walk(_) | Look::Common(_) | _ => return None,
         })
     }

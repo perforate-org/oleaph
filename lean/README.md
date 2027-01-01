@@ -1,4 +1,7 @@
-# Lean proof of the consensus
+# Lean proofs of the consensus
+
+This page is about `bft` shards. [`Raft`](Raft/README.md) has the proof for `cft` shards: a write
+that was answered is never lost, also when disks fail.
 
 Can two honest members of a `bft` shard ever disagree? Can liars bring them to a halt, or keep them
 from changing their committee?
@@ -223,12 +226,12 @@ It does four things:
 2. It checks them again with [nanoda](https://github.com/ammkrn/nanoda_lib), a separate checker that
    comes with Lean, and allows no axioms but Lean's own three.
 3. It breaks the rules in small ways and requires the proofs to fail each time.
-4. It follows recorded runs of the Quint model. With `quint` on the `PATH` it records new ones first.
+4. It follows recorded runs of the Quint models. With `quint` on the `PATH` it records new ones first.
 
 ## Changing a rule
 
 Change `Protocol.lean` with `dag.qnt` and the code, and `Epochs.lean` with `tenure.qnt`. If the
-proofs still pass, add a variant to `check.sh` that breaks the new rule. A change to when members wait
-or who leads changes `Live.lean` and `pace.qnt`, and one to how they consent to a change of the committee
-`Consent.lean` and `consent.qnt`. If they fail, the change
-may be unsafe: look for a run in which two members disagree before you repair the proof.
+proofs still pass, add a variant to `Dag.variants` that breaks the new rule. A change to when
+members wait or who leads changes `Live.lean` and `pace.qnt`, and one to how they consent to a
+change of the committee `Consent.lean` and `consent.qnt`. If they fail, the change may be unsafe:
+look for a run in which two members disagree before you repair the proof.

@@ -7,11 +7,12 @@
 //! look      = 1 graph-read | 2 roster | 3 bytes(key) | 4 bytes(fragment)
 //!           | 5 u32(vgp) | 6 walk | 7 common
 //!           | 8 sweep | 9 roster | 10 bytes(question)
+//!           | 11 span count u32 bytes(key)*
 //! found     = count u32 sight*
 //! walk      = count u32 step* count u32 vertex*
 //! sight     = 1 finding | 2 page | 3 value | 4 bytes(carried)
 //!           | 5 shard u64(version) | 6 walked
-//!           | 8 swept | 9 u64
+//!           | 8 swept | 9 u64 | 11 u64(version)
 //! walked    = u32(taken) finding
 //! sweep     = window
 //! swept     = count u32 (bytes(key) bytes(value))* value(next)
@@ -29,7 +30,7 @@ use oleaph_graph::{
     found,
 };
 use oleaph_shard::Shard;
-use oleaph_storage::{Deadline, Unsettled, Version, Window};
+use oleaph_storage::{Deadline, Lifetime, Span, Unsettled, Version, Window};
 
 use super::places::Swept;
 use super::{AS_OF, MOST_LATEST, THEN, UNSETTLED, put_bytes, put_count, put_value, read_value};
@@ -44,6 +45,9 @@ const COMMON: u8 = 7;
 const SWEEP: u8 = 8;
 const COUNT: u8 = 9;
 const QUERY: u8 = 10;
+const MIND: u8 = 11;
+const LIFETIME: u8 = 12;
+const GONE: u8 = 13;
 
 const OPEN: u8 = 1;
 const FORGOTTEN: u8 = 2;
@@ -58,6 +62,8 @@ pub enum Look {
     Vertices(Roster),
     /// Of what a key holds: a [`Sight::Value`].
     Value(Vec<u8>),
+    /// Of how long that is there: a [`Sight::Lifetime`].
+    Lifetime(Vec<u8>),
     /// Of how far the shard takes some rows of a query: a [`Sight::Rows`].
     /// The bytes are of a [`Fragment`](oleaph_gql::Fragment) whose rows all
     /// want partitions that the shard holds.
@@ -80,6 +86,54 @@ pub enum Look {
     /// Of what a whole query comes to, all of whose space the shard holds: a
     /// [`Sight::Rows`]. The bytes are of a [`Question`](oleaph_gql::Question).
     Query(Vec<u8>),
+    /// Of nothing that a span holds: whoever has it watched hears once any of
+    /// that changes. A [`Sight::Minded`].
+    Mind(Mind),
+}
+
+/// A span whose changes somebody wants to hear of, without reading it: all of
+/// it is on one shard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mind {
+    span: Span,
+    ends: Vec<Vec<u8>>,
+}
+
+impl Mind {
+    /// `span`. That what one of `ends`, some of its keys, holds is gone by
+    /// itself is a change too.
+    #[must_use]
+    pub const fn new(span: Span, ends: Vec<Vec<u8>>) -> Self {
+        Self { span, ends }
+    }
+
+    /// The span.
+    #[must_use]
+    pub const fn span(&self) -> &Span {
+        &self.span
+    }
+
+    /// The keys of it whose lifetimes count.
+    pub(crate) fn ends(&self) -> &[Vec<u8>] {
+        &self.ends
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        self.span.encode(out)?;
+        put_count(out, self.ends.len())?;
+        self.ends.iter().try_for_each(|key| put_bytes(out, key))
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let span = Span::decode(reader)?;
+        let count = reader.read::<u32>()?;
+        if usize::try_from(count).map_or(true, |count| count > MOST_LATEST) {
+            return Err(DecodeError::Invalid);
+        }
+        let ends = (0..count).map(|_| Ok(reader.bytes()?.to_vec()));
+        let ends = ends.collect::<Result<_, DecodeError>>()?;
+        Ok(Self { span, ends })
+    }
 }
 
 /// Hops one after another, from some vertices on.
@@ -177,6 +231,8 @@ pub enum Sight {
     Vertices(Vec<GlobalVertexId>),
     /// The value, if the key held one.
     Value(Option<Vec<u8>>),
+    /// How long the value is there, if the key held one.
+    Lifetime(Option<Lifetime>),
     /// Where the rows came to: the bytes of a
     /// [`Carried`](oleaph_gql::Carried).
     Rows(Vec<u8>),
@@ -194,6 +250,9 @@ pub enum Sight {
     Swept(Swept),
     /// How many vertices there are.
     Count(u64),
+    /// The last version of which all is seen: what is read from then on is to
+    /// be of that at least, for no change to be missed.
+    Minded(Version),
 }
 
 impl Look {
@@ -209,6 +268,10 @@ impl Look {
             }
             Self::Value(key) => {
                 out.push(VALUE);
+                put_bytes(out, key)?;
+            }
+            Self::Lifetime(key) => {
+                out.push(LIFETIME);
                 put_bytes(out, key)?;
             }
             Self::Rows(fragment) => {
@@ -239,6 +302,10 @@ impl Look {
                 out.push(QUERY);
                 put_bytes(out, question)?;
             }
+            Self::Mind(mind) => {
+                out.push(MIND);
+                mind.encode(out)?;
+            }
         }
         Ok(())
     }
@@ -248,6 +315,7 @@ impl Look {
             VERTEX => Ok(Self::Vertex(GraphRead::decode(reader)?)),
             VERTICES => Ok(Self::Vertices(Roster::decode(reader)?)),
             VALUE => Ok(Self::Value(reader.bytes()?.to_vec())),
+            LIFETIME => Ok(Self::Lifetime(reader.bytes()?.to_vec())),
             ROWS => Ok(Self::Rows(reader.bytes()?.to_vec())),
             START => Ok(Self::Start(reader.bytes()?.to_vec())),
             WALK => Ok(Self::Walk(Walk::decode(reader)?)),
@@ -255,6 +323,7 @@ impl Look {
             SWEEP => Ok(Self::Sweep(Window::decode(reader)?)),
             COUNT => Ok(Self::Count(Roster::decode(reader)?)),
             QUERY => Ok(Self::Query(reader.bytes()?.to_vec())),
+            MIND => Ok(Self::Mind(Mind::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -274,6 +343,15 @@ impl Sight {
             Self::Value(value) => {
                 out.push(VALUE);
                 put_value(out, value.as_deref())
+            }
+            Self::Lifetime(None) => {
+                out.push(GONE);
+                Ok(())
+            }
+            Self::Lifetime(Some(lifetime)) => {
+                out.push(LIFETIME);
+                lifetime.encode(out);
+                Ok(())
             }
             Self::Rows(carried) => {
                 out.push(ROWS);
@@ -298,6 +376,11 @@ impl Sight {
                 out.extend_from_slice(&count.to_le_bytes());
                 Ok(())
             }
+            Self::Minded(at) => {
+                out.push(MIND);
+                out.extend_from_slice(&at.get().to_le_bytes());
+                Ok(())
+            }
         }
     }
 
@@ -306,6 +389,8 @@ impl Sight {
             VERTEX => Ok(Self::Vertex(found::decode(reader)?)),
             VERTICES => Ok(Self::Vertices(found::decode_page(reader)?)),
             VALUE => Ok(Self::Value(read_value(reader)?)),
+            LIFETIME => Ok(Self::Lifetime(Some(Lifetime::decode(reader)?))),
+            GONE => Ok(Self::Lifetime(None)),
             ROWS => Ok(Self::Rows(reader.bytes()?.to_vec())),
             START => Ok(Self::Start {
                 shard: Shard::decode(reader)?,
@@ -314,6 +399,7 @@ impl Sight {
             WALK => Ok(Self::Walked(Walked::decode(reader)?)),
             SWEEP => Ok(Self::Swept(Swept::decode(reader)?)),
             COUNT => Ok(Self::Count(reader.read()?)),
+            MIND => Ok(Self::Minded(Version::new(reader.read()?))),
             other => Err(DecodeError::Tag(other)),
         }
     }

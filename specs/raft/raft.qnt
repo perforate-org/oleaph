@@ -946,6 +946,7 @@ module raft {
       followed(membersOf(s.log)).contains(peer),
       s.base <= prev,
       prev <= upto,
+      upto > 0,
       upto <= s.log.length(),
       messages' = messages.union(Set(Append({
         term: s.term,

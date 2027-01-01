@@ -166,9 +166,99 @@ pub(crate) fn named(key: &[u8]) -> Option<(Vec<u8>, Kind)> {
     }
 }
 
+/// What one of the space's keys holds of a Redis key.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Piece {
+    /// The string.
+    String,
+    /// The value of this field of the hash.
+    Field(Vec<u8>),
+    /// That this is a member of the set.
+    Member(Vec<u8>),
+    /// The score of this member of the sorted set ([`oleaph_storage::Score::decode`]).
+    Scored(Vec<u8>),
+    /// The value at this place of the list: the others lie before and after it
+    /// as their places do.
+    Place(u64),
+    /// What follows from the others: how many there are, or the order of their
+    /// scores.
+    Implied,
+}
+
+impl Piece {
+    /// The Redis key that `key` holds something of, and what; `None` for a key
+    /// that holds nothing of any.
+    #[must_use]
+    pub fn of(key: &[u8]) -> Option<(Vec<u8>, Self)> {
+        let (name, rest) = group::split(key)?;
+        let (tag, rest) = rest.split_first()?;
+        let kind = Kind::of_tag(*tag)?;
+        if rest.is_empty() {
+            let is_whole = kind == Kind::String;
+            let piece = if is_whole {
+                Self::String
+            } else {
+                Self::Implied
+            };
+            return Some((name, piece));
+        }
+        let members = kind.members(&name)?;
+        let member = key.strip_prefix(members.prefix())?;
+        let piece = match kind {
+            Kind::String => return None,
+            Kind::Hash => Self::Field(member.to_vec()),
+            Kind::Set => Self::Member(member.to_vec()),
+            Kind::List => Self::Place(u64::from_be_bytes(member.try_into().ok()?)),
+            Kind::Sorted if scores(&name).read_ranked(key).is_some() => Self::Implied,
+            Kind::Sorted => {
+                let named = scores(&name).scored(b"").key().to_vec();
+                Self::Scored(key.strip_prefix(named.as_slice())?.to_vec())
+            }
+        };
+        Some((name, piece))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use oleaph_storage::Score;
+
     use super::*;
+
+    #[test]
+    fn each_key_tells_what_it_holds_of_a_redis_key() {
+        let score = Score::new(1.5).unwrap();
+        for (key, piece) in [
+            (string(b"k"), Piece::String),
+            (head(b"k"), Piece::Implied),
+            (set(b"k").head().to_vec(), Piece::Implied),
+            (
+                fields(b"k").member(b"gold").key().to_vec(),
+                Piece::Field(b"gold".to_vec()),
+            ),
+            (
+                set(b"k").member(b"").key().to_vec(),
+                Piece::Member(Vec::new()),
+            ),
+            (
+                scores(b"k").scored(b"ann").key().to_vec(),
+                Piece::Scored(b"ann".to_vec()),
+            ),
+            (scores(b"k").ranked(score, b"ann"), Piece::Implied),
+            (
+                list(b"k").member(&7_u64.to_be_bytes()).key().to_vec(),
+                Piece::Place(7),
+            ),
+        ] {
+            assert_eq!(Piece::of(&key), Some((b"k".to_vec(), piece)));
+        }
+        let short = list(b"k").member(b"7").key().to_vec();
+        for other in [&b"plain"[..], &short, &group::key(b"k", b"?")] {
+            assert_eq!(Piece::of(other), None, "{other:?}");
+        }
+        assert_eq!(Piece::of(&group::key(b"k", b"sx")), None);
+    }
 
     #[test]
     fn a_string_comes_back_with_its_name() {

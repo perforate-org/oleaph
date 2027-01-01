@@ -1,5 +1,6 @@
 //! Apps a space installs, called over HTTP from inside a node.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 
@@ -23,6 +24,10 @@ use super::{
 mod calls;
 #[path = "apps/deploying.rs"]
 mod deploying;
+#[path = "apps/four.rs"]
+mod four;
+#[path = "apps/go.rs"]
+mod go;
 #[path = "apps/ledger.rs"]
 mod ledger;
 #[path = "apps/live.rs"]
@@ -39,6 +44,7 @@ mod searching;
 
 pub(super) use self::committee::{committee_of_one, committee_with, on_ledger};
 pub(super) use self::deploying::{answers, built};
+pub(super) use self::four::{Four, shard_of};
 pub(super) use self::migrations::{unchanged, waits_of};
 
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
@@ -231,7 +237,7 @@ fn an_app_runs_within_what_its_space_gives(console: &mut Console, addr: &str) {
     let starving = console.ask("apps", 1);
     assert!(
         starving.starts_with(
-            "default apps writes 1000000000 fuel 100 read-fuel 128MiB memory 2MiB 4MiB http calls none searches none shop "
+            "default apps writes 1000000000 fuel 100 read-fuel 128MiB memory 2MiB 4MiB http calls none searches none changes none shop "
         ),
         "{starving}"
     );
@@ -313,7 +319,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
     let apps = console.ask("apps", 1);
     assert!(
         apps.starts_with(
-            "default anyone writes 1000000000 fuel 5000000000 read-fuel 128MiB memory 2MiB 4MiB http calls none searches none shop "
+            "default anyone writes 1000000000 fuel 5000000000 read-fuel 128MiB memory 2MiB 4MiB http calls none searches none changes none shop "
         ),
         "{apps}"
     );
@@ -324,7 +330,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
     let indexed = console.ask("apps", 1);
     assert!(
         indexed.starts_with(
-            "default anyone writes 1000000000 fuel 5000000000 read-fuel 128MiB memory 2MiB 4MiB http calls none searches text shop "
+            "default anyone writes 1000000000 fuel 5000000000 read-fuel 128MiB memory 2MiB 4MiB http calls none searches text changes none shop "
         ),
         "{indexed}"
     );
@@ -336,7 +342,7 @@ fn an_app_the_operator_installs_answers_http_requests() {
     let guarding = console.ask("apps", 1);
     assert!(
         guarding.starts_with(
-            "default apps writes 1000000000 fuel 5000000000 read-fuel 128MiB memory 2MiB 4MiB http calls none searches none shop "
+            "default apps writes 1000000000 fuel 5000000000 read-fuel 128MiB memory 2MiB 4MiB http calls none searches none changes none shop "
         ),
         "{guarding}"
     );
@@ -600,7 +606,7 @@ fn an_app_calls_out_where_its_space_lets_it_and_takes_the_answer() {
     let apps = console.ask("apps", 1);
     assert!(
         apps.starts_with(&format!(
-            "default anyone writes 1000000000 fuel 5000000000 read-fuel 128MiB memory 2MiB 4MiB http calls 127.0.0.1:{port} searches none shop "
+            "default anyone writes 1000000000 fuel 5000000000 read-fuel 128MiB memory 2MiB 4MiB http calls 127.0.0.1:{port} searches none changes none shop "
         )),
         "{apps}"
     );
@@ -1622,6 +1628,17 @@ pub(super) fn signer_of(seed: u8) -> (oleaph_http::Signer, Principal, oleaph_sto
 pub(super) fn http_signed(addr: &str, asked: (&str, &str), seed: u8) -> (Vec<u8>, Principal) {
     let (request, principal) = signed_request(asked, seed);
     (respond(addr, &request), principal)
+}
+
+/// The headers that `asked` is signed with by the caller whose key `seed`
+/// makes.
+fn signed_headers(asked: (&str, &str), seed: u8) -> BTreeMap<String, String> {
+    let (request, _) = signed_request(asked, seed);
+    let request = String::from_utf8(request).unwrap();
+    let named = request.lines().filter_map(|line| line.split_once(": "));
+    let named = named.map(|(name, value)| (name.to_owned(), value.to_owned()));
+    let of_the_request = |name: &str| ["host", "connection", "content-length"].contains(&name);
+    named.filter(|(name, _)| !of_the_request(name)).collect()
 }
 
 /// The request [`http_signed`] sends, to send as often as one likes.

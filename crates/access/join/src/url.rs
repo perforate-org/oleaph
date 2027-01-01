@@ -209,6 +209,7 @@ mod tests {
     use std::net::SocketAddr;
 
     use oleaph_crypto::{KeyPurpose, NodeSecret, Principal};
+    use oleaph_meta::SpaceName;
     use proptest::prelude::{any, prop_assert_eq, proptest};
 
     use super::{BadUrl, ClusterUrl, HostPort, NoHostPort};
@@ -227,6 +228,8 @@ mod tests {
         ] {
             let url: ClusterUrl = text.parse().unwrap();
             assert_eq!(url.to_string(), text);
+            let space = url.space().map(SpaceName::as_str);
+            assert_eq!(space, text.ends_with("/games").then_some("games"));
         }
         let slashed: ClusterUrl = format!("oleaph://{one}@db:7000/").parse().unwrap();
         assert_eq!(slashed.space(), None);
@@ -237,7 +240,14 @@ mod tests {
             HostPort::from(addr).to_string().parse(),
             Ok(HostPort::from(addr))
         );
-        for wrong in ["db", "db:7000/a", "a@db:7000", "a:1,b:2"] {
+        for wrong in [
+            "db",
+            "db:7000/a",
+            "a@db:7000",
+            "a:1,b:2",
+            "[::1:7000",
+            "::1]:7000",
+        ] {
             assert_eq!(wrong.parse::<HostPort>(), Err(NoHostPort), "{wrong}");
         }
     }

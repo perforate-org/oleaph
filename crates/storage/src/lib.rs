@@ -62,11 +62,11 @@ pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
     Allowance, Backed, BadBodies, BadBucketName, BadConfig, BadCurb, BadDaemonName, BadDaemons,
     BadDestination, BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadPauses,
-    BadReads, BadSearchable, BadShown, BadSizes, BadWriters, Bodies, BucketName, Candidate, Config,
-    Curb, DaemonName, Daemons, Debut, Destination, Destinations, Edition, Editions, Exceeds, Fuel,
-    Grant, Grants, Heap, Install, Lacked, Limits, Lineup, Listed, Manifest, Measure, Packed, Pause,
-    Pauses, Pausing, ReadFuel, Reads, Revision, Role, Searchable, Shown, Sizes, Start, Steer,
-    Unmade, Unpacked, Writers,
+    BadReads, BadRecording, BadSearchable, BadShown, BadSizes, BadWriters, Bodies, BucketName,
+    Candidate, Config, Curb, DaemonName, Daemons, Debut, Destination, Destinations, Edition,
+    Editions, Exceeds, Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Lineup, Listed,
+    Manifest, Measure, Packed, Pause, Pauses, Pausing, ReadFuel, Reads, Recording, Revision, Role,
+    Searchable, Shown, Sizes, Start, Steer, Unmade, Unpacked, Writers,
 };
 pub use command::kept::area::Installed;
 pub use command::kept::area::mails::Posting;
@@ -76,7 +76,9 @@ pub use command::kept::modules::{
     Held as HeldModules, Modules, body as module, fetch_modules_with, keep as keep_module,
 };
 pub use command::kept::rewriting::{Rewriting, Snag, Stopped};
-pub use command::kept::running::keeping::{CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, drawn_by};
+pub use command::kept::running::keeping::{
+    CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, KEPT_WHILE_READ, drawn_by,
+};
 pub use command::kept::running::leaving::Leaving;
 pub use command::kept::running::log::{Scribe, log, log_with, place_of};
 pub use command::kept::running::{

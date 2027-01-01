@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use oleaph_client::Error;
+use oleaph_client::{Basis, Error, Shards};
 use oleaph_gql::{
-    Aftermath, Allowed, Broken, Catalog, Draft, Graph, Mark, Named, Unplaced, Writer,
+    Aftermath, Allowed, Broken, Catalog, Draft, Edit, Graph, Mark, Named, Unplaced, Writer,
 };
 use oleaph_grants::Grants;
 
@@ -84,6 +84,14 @@ impl Hand {
     /// Whether all of the names are those in `catalog`.
     pub(super) fn goes_by(&self, catalog: &Catalog) -> bool {
         *self.catalog == *catalog
+    }
+
+    /// Has the changes of `basis` be made only while nothing goes by a name that
+    /// one of `edits` looked for in vain.
+    pub(super) fn rely<S: Shards>(&self, basis: &Basis<'_, S>, edits: &[Edit]) {
+        if edits.iter().any(|edit| !edit.unknown().is_empty()) {
+            basis.lack_names(&self.catalog);
+        }
     }
 
     /// The `graph`, of which they changed nothing yet.

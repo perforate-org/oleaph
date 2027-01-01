@@ -28,7 +28,7 @@ pub const REQUEST: HeaderName = HeaderName::from_static("oleaph-request");
 const WORDS: &str = "text/plain; charset=utf-8";
 
 /// What a call came to, and the number of the request it was made for.
-type Called = (Option<RequestId>, Result<Interpreted, Error>);
+pub(crate) type Called = (Option<RequestId>, Result<Interpreted, Error>);
 
 /// What a request is answered.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,9 +1,13 @@
 # Oleaph Apps
 
-An app is a Wasm component, written in [JavaScript](../crates/procedures/js/README.md) or in Rust
-with [`oleaph-procedure`](../crates/procedures/guest), that a space holds. Its procedures run
-inside the database, next to the data. A call that writes runs on every replica alike, as part of
-applying the write. [What an app keeps](app-data.md) shows the types it keeps its data in.
+An app is a Wasm component, written in [JavaScript](../crates/procedures/js/README.md), in
+[Go](../crates/procedures/go/README.md) or in Rust with
+[`oleaph-procedure`](../crates/procedures/guest), that a space holds. Its procedures run inside the
+database, next to the data. A call that writes runs on every replica alike, as part of applying the
+write. [What an app keeps](app-data.md) shows the types it keeps its data in.
+
+In Go, an app answers HTTP requests and keeps maps so far. What this page says of code is for
+JavaScript and Rust, and what it says of the console and `oleaph` for all three.
 
 ## Install an app
 
@@ -35,6 +39,9 @@ Apps built on the same engine, as all JavaScript apps are, share the parts that 
 kept once, and only the parts that the space does not have yet are sent, packed with Brotli.
 Where the version before has another part in the same place, the new one is packed over it, so that
 a version that changes little is little to send and to keep.
+
+Apps in Go share the standard library instead: a node compiles it once, and then only what is each
+app's own.
 
 ### Set an app up once
 
@@ -823,11 +830,24 @@ A page can [follow an answer](live.md) of an app, and is sent it again whenever 
 ### Kept pages
 
 A node keeps the pages whose app says how long they last or what data they were drawn from, as
-incremental static regeneration (ISR) does. The
-[JavaScript package](../crates/procedures/js/README.md) shows how to say so. Before every answer the
+incremental static regeneration (ISR) does. Before every answer the
 node checks that the data and the app are still the same, so a change shows on the next view.
 
-Pages are kept in Brotli, in memory and in files that outlast a restart. `--http-pages 64,1024`
+An app says so with headers of its answer. In JavaScript, `cached` of the
+[package](../crates/procedures/js/README.md) makes them:
+
+| Header | The page is kept |
+| --- | --- |
+| `oleaph-kept-while: *` | until anything changes that the app read as it drew the page |
+| `oleaph-kept-while: <key>=<value>, …` | while these keys of the app hold these values |
+| `cdn-cache-control: max-age=<seconds>` | for so long, or less if one of the others ends it |
+
+With `*` the node finds out by itself what a page depends on, as it does for
+[live queries](live.md). The time and chance are not data: a page that shows them needs a `max-age`
+too. A page that reads more than a node can have watched is drawn for each view.
+
+Pages are kept in Brotli, in memory and in files that outlast a restart. A page kept with `*` is in
+memory only, and is drawn again after a restart. `--http-pages 64,1024`
 gives them 64 MiB of memory and 1024 MiB of disk, which is the default; a disk of `0` keeps them in
 memory only.
 

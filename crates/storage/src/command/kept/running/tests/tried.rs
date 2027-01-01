@@ -18,10 +18,10 @@ use crate::version::Version;
 
 const NOW: Deadline = Deadline::from_nanos(9);
 
-/// A call of the lines `body`, which may touch every key.
+/// A call of the lines `body`, which may touch every key, with a number.
 fn lines(body: &str) -> Call {
     let digest = Digest::component(body.as_bytes());
-    Call::procedure(digest, b"p".to_vec(), vec![Vec::new()], Vec::new())
+    Call::procedure(digest, b"p".to_vec(), vec![Vec::new()], Vec::new()).told_apart([1; 16])
 }
 
 /// A shard that keeps `bodies`, where `a` holds `1`.
@@ -147,6 +147,7 @@ fn a_call_that_is_to_be_told_in_its_turn_alone_is_not_tried() {
     let brings = lines("read a").with_body(b"read a".to_vec());
     assert_eq!(trying(&state, &[brings]), [None], "it brings its body");
     let script = Call::new(Digest::component(b"read a"), Vec::new(), Vec::new());
+    let script = script.told_apart([1; 16]);
     assert_eq!(trying(&state, &[script]), [None], "its body is a key");
     let unknown = lines("read b");
     assert_eq!(trying(&state, &[unknown]), [None], "no one has its body");
@@ -159,7 +160,7 @@ fn a_call_that_is_to_be_told_in_its_turn_alone_is_not_tried() {
 fn a_call_that_may_reach_for_the_graph_stands_where_its_shard_holds_the_same() {
     interpreting();
     let shop: AppName = "shop".parse().unwrap();
-    let call = Call::app(shop.clone(), Vec::new(), Vec::new(), Vec::new());
+    let call = Call::app(shop.clone(), Vec::new(), Vec::new(), Vec::new()).told_apart([1; 16]);
     let before_m = Spans::from(Span::new("", End::Before(b"m".to_vec())).unwrap());
     let whole = Spans::from(Span::FULL);
     let mut state = KvState::default();
@@ -232,4 +233,35 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn a_call_that_nothing_tells_apart_waits_for_its_turn_to_do_so() {
+    interpreting();
+    let shop: AppName = "shop".parse().unwrap();
+    let mut state = KvState::default();
+    let install = Install::App {
+        app: shop.clone(),
+        body: b"beside".to_vec(),
+    };
+    let _app = turn(&mut state, Command::Install(install), None);
+    let alike = Call::app(shop, Vec::new(), Vec::new(), Vec::new());
+    let told = alike.clone().told_apart([1; 16]);
+    let digest = Digest::component(b"read a");
+    let by_digest = Call::procedure(digest, b"p".to_vec(), Vec::new(), Vec::new());
+    assert!(by_digest.is_like_another());
+    assert!(alike.is_like_another() && !told.is_like_another());
+    assert_eq!(told.clone().told_apart([2; 16]), told, "told apart once");
+    let tried = trying(&state, &[alike.clone(), told.clone()]);
+    assert_eq!(
+        tried.iter().map(Option::is_some).collect::<Vec<_>>(),
+        [false, true]
+    );
+
+    let placed = |call: &Call, version| call.clone().placed(Version::new(version), NOW);
+    assert_eq!(placed(&alike, 2), placed(&alike, 2), "on every replica");
+    assert_eq!(placed(&by_digest, 2), placed(&by_digest, 2));
+    assert_ne!(placed(&alike, 2), placed(&alike, 3));
+    assert_ne!(placed(&by_digest, 2), placed(&by_digest, 3));
+    assert_eq!(placed(&told, 2), told);
 }

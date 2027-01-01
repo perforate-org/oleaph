@@ -14,6 +14,7 @@ the page that explains it. A test compares this page with the program.
 | `oleaph deploy` | puts [an app and its files](apps.md#deploy-a-site) in place |
 | `oleaph logs <app>` | shows [what the calls of an app logged](apps.md#read-its-logs), on every node |
 | `oleaph statements` | shows [how often each statement was asked](queries.md#see-what-costs-time) of a space, and how long it took |
+| `oleaph changes` | prints [what a space holds and changes](changes.md), a line of JSON for each moment |
 | `oleaph forward <places>` | sends [what a space logs on](apps.md#send-the-logs-elsewhere) to a collector or to files |
 | `oleaph link <app>` | has [the CI jobs of a repository](apps.md#link-a-repository) deploy an app from then on |
 | `oleaph follow <app>` | builds an app and puts it in place whenever [a branch](apps.md#follow-a-branch) has a new commit |

@@ -272,6 +272,7 @@ fn what_one_version_answered_the_next_is_tried_on() {
     let mut state = replacing("echo", "fail", "0%");
     assert!(state.shadowing().is_none(), "nothing was asked");
     let call = Call::web(shop(), &incoming(Method::Get)).unwrap();
+    let call = call.told_apart([1; 16]);
     let _answered = answered(apply(&mut state, 3, call.clone()));
     let shadowing = state.shadowing().unwrap();
     assert_eq!(shadowing.call(), &call);
@@ -337,7 +338,8 @@ fn what_an_app_of_an_area_answers_is_noted_as_its_own() {
     assert!(state.shadowing().is_none(), "nothing replaces the shard's");
     let _theirs = answered(apply(&mut state, 5, call.clone()));
     let shadowing = state.shadowing().unwrap();
-    assert_eq!(shadowing.call(), &call);
+    let ran = call.clone().placed(Version::new(5), shadowing.at());
+    assert_eq!(shadowing.call(), &ran, "with the number that it ran by");
     assert!(is_answered(&state, &shadowing, Trying::Before));
     assert!(!is_answered(&state, &shadowing, Trying::AfterForGood));
     let failing = |of: &KvState, place| of.told((place, &shop())).failing().map(Failing::counts);

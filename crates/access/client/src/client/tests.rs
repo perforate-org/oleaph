@@ -29,6 +29,8 @@ use crate::shards::untold::Changed;
 use crate::shards::{Ended, Shards as _, Witnesses};
 
 #[cfg(feature = "bft")]
+mod attending;
+#[cfg(feature = "bft")]
 mod away;
 /// Of the writes a client signs and hands to a committee.
 mod kept;
@@ -182,14 +184,14 @@ fn laid_with(
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
         put_bytes(&mut out, allowance.bodies().to_string().as_bytes()).unwrap();
-        out.extend_from_slice(&[0; 40]);
+        out.extend_from_slice(&[0; 44]);
         out.extend_from_slice(&1_u32.to_le_bytes());
         out.extend_from_slice(&default);
         out.extend_from_slice(&1_u32.to_le_bytes());
         put_bytes(&mut out, app.as_bytes()).unwrap();
         put_bytes(&mut out, PAUSED.as_bytes()).unwrap();
     } else {
-        out.extend_from_slice(&[0; 68]);
+        out.extend_from_slice(&[0; 72]);
     }
     // Node 1 serves Redis clients.
     out.extend_from_slice(&1_u32.to_le_bytes());

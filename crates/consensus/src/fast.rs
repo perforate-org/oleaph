@@ -3,7 +3,7 @@
 //! once the leader appended it and a superquorum of voters, the leader
 //! among them, recorded it in the leader's term.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 
@@ -91,17 +91,18 @@ pub enum Wait {
 #[non_exhaustive]
 pub enum Accepted {
     /// It appended it to its log, durably, in `term` at `index`, and it
-    /// applies as its state tells: done once `needed` of `voters`, a
-    /// superquorum with the leader among them, recorded it in `term`. No
+    /// applies as its state tells: done once `needed` of `witnesses`, a
+    /// superquorum of the voters with the leader, recorded it in `term`. No
     /// change of members was under way.
     Appended {
         /// The leader's term.
         term: u64,
         /// Where it went in the log.
         index: u64,
-        /// The voters as the leader appended it.
-        voters: BTreeSet<NodeId>,
-        /// How many of `voters`, the leader among them, must record it.
+        /// The other voters whose records count, each in the incarnation
+        /// the leader heard from: one that lost its disk since has another.
+        witnesses: BTreeMap<NodeId, u64>,
+        /// How many of `witnesses` must record it.
         needed: usize,
     },
     /// It committed and applied it, which did this: done, whatever the
@@ -113,9 +114,14 @@ pub enum Accepted {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Witnessed {
-    /// It recorded it, durably, in `term`: the writer counts the record
-    /// if that is the term the leader appended it in.
-    Recorded(u64),
+    /// It holds a record of it, durably: the writer counts the record if
+    /// both are what the leader's answer names.
+    Recorded {
+        /// The term it recorded it in.
+        term: u64,
+        /// The incarnation of the voter, another once it lost its disk.
+        incarnation: u64,
+    },
     /// It did not record it: it holds another write of one of its keys,
     /// leads, takes no part in deciding, or takes no writes on the fast
     /// path.

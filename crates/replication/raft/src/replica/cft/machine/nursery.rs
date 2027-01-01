@@ -217,11 +217,11 @@ impl<P: InPages> Nursery<P> {
         };
         if written.is_ok() {
             self.sowing.ended(shard, Fate::Written);
-            self.plant();
         } else {
             self.later.lock().push(seedling);
             self.sowing.ended(shard, Fate::Failed);
         }
+        self.plant();
     }
 
     /// Calls `plant` each time a new shard's first state can be opened on,
@@ -235,6 +235,12 @@ impl<P: InPages> Nursery<P> {
     /// Whether the seed of `shard` is not written yet, or could not be.
     pub(crate) fn sowing(&self, shard: ShardId) -> bool {
         self.sowing.is_pending(shard)
+    }
+
+    /// Whether the replica of `shard` will open on the state kept for it, and
+    /// did not yet: not while its seed cannot be written.
+    pub(crate) fn awaits(&self, shard: ShardId) -> bool {
+        self.starts.lock().contains_key(&shard) && !self.sowing.failed(shard)
     }
 
     /// Waits until the seed of `shard` is written, if one is being.
@@ -387,6 +393,12 @@ impl Sowing {
     /// Whether the seed of `shard` is being written, or failed to be.
     fn is_pending(&self, shard: ShardId) -> bool {
         self.pending.lock().contains_key(&shard)
+    }
+
+    /// Whether the seed of `shard` could not be written.
+    fn failed(&self, shard: ShardId) -> bool {
+        let pending = self.pending.lock();
+        pending.get(&shard).map(|seed| seed.fate) == Some(Fate::Failed)
     }
 
     /// Waits until the seed of `shard` is written, if one is being.
