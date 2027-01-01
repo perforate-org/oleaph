@@ -103,8 +103,7 @@ fn alone(orders: &[Vec<u8>]) -> Footprint {
 
 /// A shard goes on at the level it was on after `times` tries of the next one.
 fn went_back(times: usize) -> Vec<u8> {
-    let steps = [Step::Raise, Step::Lower].into_iter().cycle();
-    let mut steps = steps.take(2 * times);
+    let mut steps = [Step::Raise, Step::Lower].repeat(times).into_iter();
     let course = steps.try_fold(Course::first(Release::OURS), Course::then);
     Order::Course(course.unwrap()).encode().unwrap()
 }
