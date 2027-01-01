@@ -165,6 +165,24 @@ impl Keyring {
         Ok(None)
     }
 
+    /// Lets go of the key it votes with, for a member that no longer holds all
+    /// it signed: it might sign another block in the place of one it does not
+    /// know of. It votes in no epoch up to the one it sat in any more. The
+    /// key it is to vote with in the epoch after is there still, and signed
+    /// nothing yet.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be written.
+    pub fn forfeit(&mut self) -> io::Result<()> {
+        self.vault.forfeit()
+    }
+
+    /// Whether it holds the key of an epoch it sits in.
+    pub(super) const fn is_seated(&self) -> bool {
+        self.vault.is_seated()
+    }
+
     /// The key the member is to vote with in the epoch after the one it
     /// is in, on its disk: the same until it goes there.
     ///
@@ -270,25 +288,37 @@ impl Voter {
     }
 
     /// Goes to the epoch `handover` started, or stays in the one it is of
-    /// if there is none, and returns the member there and its keys.
+    /// if there is none, and returns the member there.
     ///
     /// # Errors
     ///
     /// As [`Keyring::enter`].
-    pub(super) fn enter(self, handover: Option<&Handover>) -> io::Result<(Config, Keyring)> {
-        let Self {
-            config,
-            mut keyring,
-        } = self;
-        let config = if let Some(handover) = handover {
-            let key = keyring.enter(handover.epoch(), handover.key(config.node()))?;
+    pub(super) fn enter(&mut self, handover: Option<&Handover>) -> io::Result<Config> {
+        let config = self.config.clone();
+        Ok(if let Some(handover) = handover {
+            let known = handover.key(config.node());
+            let key = self.keyring.enter(handover.epoch(), known)?;
             handover.seat(config, key)
         } else {
             let known = config.vouchers().committee().key(config.node());
-            let key = keyring.enter(config.epoch(), known)?;
+            let key = self.keyring.enter(config.epoch(), known)?;
             config.voting(key)
-        };
-        Ok((config, keyring))
+        })
+    }
+
+    /// As [`Keyring::is_seated`].
+    pub(super) const fn is_seated(&self) -> bool {
+        self.keyring.is_seated()
+    }
+
+    /// As [`Keyring::forfeit`].
+    pub(super) fn forfeit(&mut self) -> io::Result<()> {
+        self.keyring.forfeit()
+    }
+
+    /// The keys alone.
+    pub(super) fn into_keyring(self) -> Keyring {
+        self.keyring
     }
 }
 
@@ -375,6 +405,11 @@ impl Vault {
         Self::open(file)
     }
 
+    /// Whether it holds the key of an epoch the member sits in.
+    const fn is_seated(&self) -> bool {
+        self.held.seat.is_some()
+    }
+
     /// Whether the member went past `epoch`.
     fn passed(&self, epoch: Epoch) -> bool {
         epoch < self.held.epoch
@@ -430,6 +465,14 @@ impl Vault {
         self.held.epoch = epoch;
         self.held.seat = secret;
         self.write()
+    }
+
+    /// Goes past the epoch it sits in, without the key of that.
+    fn forfeit(&mut self) -> io::Result<()> {
+        if self.held.seat.is_none() {
+            return Ok(());
+        }
+        self.seat(self.held.epoch.next().unwrap_or(self.held.epoch), None)
     }
 
     /// The next key, drawn from `source` if there is none.
@@ -622,6 +665,33 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "owner only");
         }
+    }
+
+    /// It signed blocks with it that it does not know of any more.
+    #[test]
+    fn a_key_forfeited_signs_nothing_and_the_next_one_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("7");
+        let mut ring = open(&path, 1);
+        let first = ring.upcoming().unwrap();
+        ring.forfeit().unwrap();
+        assert_eq!(enter(&mut ring, 3, &first), Some(first.clone()), "not yet");
+        assert!(ring.is_seated());
+        let second = ring.upcoming().unwrap();
+        ring.forfeit().unwrap();
+        assert!(!ring.is_seated());
+        assert!(!holds(&path, 1) && holds(&path, 2), "off the disk");
+        let written = std::fs::read(&path).unwrap();
+        ring.forfeit().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), written, "once");
+        drop(ring);
+
+        ring = open(&path, 9);
+        let seat = first.verifying_key();
+        assert!(ring.fits(Epoch::new(3), &seat).unwrap(), "past it");
+        assert_eq!(enter(&mut ring, 3, &first), None, "no way back");
+        assert_eq!(enter(&mut ring, 3, &second), None, "nor with the next");
+        assert_eq!(enter(&mut ring, 4, &second), Some(second), "votes again");
     }
 
     #[test]

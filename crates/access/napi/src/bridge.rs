@@ -343,7 +343,7 @@ impl Graph {
     #[must_use]
     pub fn live(&self) -> Live {
         Live {
-            live: oleaph_driver::Live::new(self.graph.space()),
+            live: oleaph_driver::Live::beside(&self.graph),
             answers: self.answers.clone(),
         }
     }

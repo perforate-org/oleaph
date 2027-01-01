@@ -2,6 +2,7 @@
 
 mod knocks;
 pub(crate) mod socket;
+pub(crate) mod way;
 
 use std::collections::BTreeMap;
 use std::io;

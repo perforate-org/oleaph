@@ -100,6 +100,29 @@ Until then it counts as one that failed: of four members, stop the next only onc
 A member on a slower machine may fall behind under load as well. It then hands the writes it is given
 to the others, and the page says `1` until it caught up. If that lasts, move it to a faster machine.
 
+## When a disk fails
+
+A member checks what it reads from its disk. If files of a shard are damaged or gone, it says so on
+stderr and in its log, lets go of the key it voted with, and takes the shard from the others again.
+It keeps no other shard and no other member from anything. The damaged files stay in the shard's
+directory under `damaged` until it votes again.
+
+It does not vote for now, as it no longer knows what it signed: it counts as one that failed, and
+`committees` in its console says `without a vote` beside the shard. It votes again once the
+committee knows it by a new key:
+
+- In a shard that follows the [registry](#the-registry) that happens by itself. A standby node takes
+  its place, or if there is none, it gets its seat back.
+- In any other shard, [change the committee](#change-the-committee) with the same members. In the
+  `member` line of the one that lost its files, put the key that `oleaph key <dir> --vote standby`
+  prints on its node.
+
+With more members without a vote than the faults it survives, a shard decides nothing. If a disk
+was only away, start the node with it again. Otherwise
+[restore the space](backup.md#restore-a-bft-space) from an archive.
+
+A member whose disk fails or is full stops, and starts again by itself once it can.
+
 ## Change the committee
 
 1. A member runs `renew <shard>` in the console. Each member posts its next vote key, and the
@@ -120,6 +143,9 @@ member 1 127.0.0.1:7001 <transport key> <vote key> alice
 `epoch` is the one after the current, which `committees` shows, and the `member` lines name the
 whole new committee. No more members than the faults it survives may keep their old vote key. A new
 member starts with the same charter and catches up from the others.
+
+Shards that [believe this one](commands.md#committees) learn of the change by themselves. That takes
+some ten seconds, and transactions that span both wait until then.
 
 ## The registry
 

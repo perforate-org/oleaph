@@ -161,6 +161,7 @@ pub enum Syncs {
     EachWrite,
     /// At most this long after a write: it counts its log in memory, and
     /// an entry a quorum holds may be on no disk yet ([`Keeping::Loose`](crate::Keeping::Loose)).
+    /// A change of members or a [firm](Handle::firm) command it syncs at once.
     Every(Duration),
 }
 
@@ -198,6 +199,17 @@ impl<O> Handle<O> {
         let (answer, ticket) = answer::channel(self.0.lookout());
         self.0
             .propose(Request::Command(command.into()), Awaits::Fence(answer));
+        ticket
+    }
+
+    /// Proposes `command`, which others than the shard act on once it
+    /// applied, as [`Handle::fence`] does: a power loss does not take it
+    /// back, even while the replicas sync their journals only every so often
+    /// ([`Syncs::Every`]).
+    pub fn firm(&self, command: impl Into<Arc<[u8]>>) -> Ticket<Outcome<O>> {
+        let (answer, ticket) = answer::channel(self.0.lookout());
+        self.0
+            .propose(Request::Firm(command.into()), Awaits::Fence(answer));
         ticket
     }
 
@@ -1829,7 +1841,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 machine.enter(term);
             }
             let output = match entry.payload() {
-                Payload::Command(command) => {
+                Payload::Command(command) | Payload::Firm(command) => {
                     backlog.applied(command);
                     Some(machine.apply(index, command).map_err(Stopped::Machine)?)
                 }
@@ -1841,7 +1853,11 @@ impl<L: Link, M: Machine> Driver<L, M> {
                     machine.withhold(index, *id);
                     None
                 }
-                Payload::Blank | Payload::Change(_) => None,
+                Payload::Change(members) => {
+                    machine.change(index, members);
+                    None
+                }
+                Payload::Blank => None,
             };
             self.applied = index;
             self.decide(index, term, output);

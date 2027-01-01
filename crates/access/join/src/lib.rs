@@ -190,11 +190,11 @@ impl Entry {
 
 /// A client that reaches the cluster through `transport` and signs as
 /// `caller`, asks the nodes `entry` first, and starts from `anchors`.
-fn client(
-    (transport, caller): (Quic, Signer),
+fn client<R: Reach>(
+    (transport, caller): (R, Signer),
     entry: BTreeMap<NodeId, Peer>,
     anchors: &Anchors,
-) -> Result<Client<Quic, Wall>, Error> {
+) -> Result<Client<R, Wall>, Error> {
     let client = Client::new(transport, Wall::default(), entry, origin()?);
     Ok(anchors.give(client.signing(caller)))
 }

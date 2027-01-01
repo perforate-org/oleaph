@@ -11,12 +11,15 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+base64.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 oleaph-doors.workspace = true
 oleaph-tls.workspace = true
+sha1_smol.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "time"] }
+tokio-tungstenite.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true

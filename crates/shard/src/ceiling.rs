@@ -19,12 +19,15 @@ use crate::reading::Reading;
 pub struct Ceiling(NonZeroU64);
 
 impl Ceiling {
-    /// 128 MiB, for a CFT shard that keeps its keys in memory. Snapshots
-    /// go in chunks, so their size is not bounded by one request's
-    /// deadline; but such a shard is encoded whole for each snapshot, so it
-    /// stays below what disk-based stores split at (`TiKV` 256 MiB,
-    /// `CockroachDB` 512 MiB).
-    pub const DEFAULT: Self = match NonZeroU64::new(128 << 20) {
+    /// 512 MiB, for a CFT shard that keeps its keys in memory. Measured with
+    /// three nodes on one machine of four cores, and a graph of 10 million edges
+    /// at random, which takes 380 MiB as one shard: as seven of up to
+    /// 128 MiB it took twice the memory, most of it for the vertices that
+    /// stand for those of other shards; it was read at a half to a twentieth
+    /// of the speed, and changed at half. Of 768 MiB, one was as fast as of
+    /// 380 MiB, but a member that was away took 25 s to have all of it, and up to
+    /// 3.4 GB of memory meanwhile.
+    pub const DEFAULT: Self = match NonZeroU64::new(512 << 20) {
         Some(bytes) => Self(bytes),
         None => Self(NonZeroU64::MIN),
     };
@@ -59,7 +62,10 @@ impl Ceiling {
     /// copies and hashes all of its pages, wherever they are, while the member
     /// stands still: measured on four cores, for 65 ms with 127 MiB of pages, and
     /// for 530 ms with 957 MiB.
-    pub const GRAPH: Self = Self::DEFAULT;
+    pub const GRAPH: Self = match NonZeroU64::new(128 << 20) {
+        Some(bytes) => Self(bytes),
+        None => Self(NonZeroU64::MIN),
+    };
 
     /// A ceiling of `bytes`.
     #[must_use]
@@ -205,7 +211,7 @@ mod tests {
         let one = Reading::from(&one);
         assert_eq!(ceiling(1).split_point(one).sure(), None, "one key");
         assert_eq!(Ceiling::default(), Ceiling::DEFAULT, "default");
-        assert_eq!(Ceiling::DEFAULT.bytes().get(), 128 << 20, "128 MiB");
+        assert_eq!(Ceiling::DEFAULT.bytes().get(), 512 << 20, "512 MiB");
         assert_eq!(ceiling(12).to_string(), "12 B", "display");
     }
 

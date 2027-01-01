@@ -17,7 +17,9 @@ pub enum Keeping {
     Synced,
     /// Its disk syncs now and then: a follower acknowledges what its log
     /// holds in memory, and a leader commits on a quorum's memories. A
-    /// crash may lose what it acknowledged.
+    /// crash may lose what it acknowledged, but no change of members and no
+    /// [firm](crate::Payload::Firm) command, nor what came before one: these it
+    /// syncs at once, and counts only then.
     Loose,
 }
 
@@ -404,6 +406,12 @@ impl Write {
         &self.entries
     }
 
+    /// Whether the replica counts it only once it is durable, however it
+    /// keeps its log.
+    pub(crate) fn is_firm(&self) -> bool {
+        self.entries.iter().any(Entry::is_firm)
+    }
+
     /// The term of the entry it puts at `at`, if it puts one there.
     #[must_use]
     pub fn term_at(&self, at: Index) -> Option<Term> {
@@ -610,5 +618,51 @@ impl Step {
         }
         self.commit = (commit > before.1).then_some(commit);
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Hard, Keeping, Recall, Step, Until};
+    use crate::position::{Index, Position, Term};
+
+    /// What a step from `before` to `after` waits for.
+    fn until(before: Hard, after: Hard) -> Until {
+        let step = Step::default();
+        step.close((before, Index::ZERO), after, Index::ZERO)
+            .until()
+    }
+
+    #[test]
+    fn a_step_waits_for_what_it_changed_unless_it_only_regained_something() {
+        let hard = Hard::new(Term::new(3), None);
+        let of = |keeping, recall| hard.kept(keeping, recall);
+        let damaged = of(Keeping::Loose, Recall::Damaged);
+        assert_eq!(until(hard, hard), Until::Queued, "nothing changed");
+        for (regained, what) in [
+            (of(Keeping::Synced, Recall::Damaged), "its disk counts"),
+            (
+                of(Keeping::Loose, Recall::Whole).renewed_at(Index::new(5)),
+                "it is whole",
+            ),
+        ] {
+            assert_eq!(until(damaged, regained), Until::Queued, "{what}");
+            assert_eq!(until(regained, damaged), Until::Durable, "not: {what}");
+        }
+        for (changed, what) in [
+            (Hard::new(Term::new(4), None), "its term"),
+            (of(Keeping::Loose, Recall::Whole), "its memory counts"),
+            (of(Keeping::Synced, Recall::Lost), "it lost its log"),
+        ] {
+            assert_eq!(until(hard, changed), Until::Durable, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_replica_that_dropped_its_log_knows_where_and_over_what() {
+        let ended = Position::new(Index::new(7), Term::new(2));
+        let hard = Hard::new(Term::new(3), None).dropped(ended, Index::new(6));
+        assert_eq!((hard.ended(), hard.left()), (ended, Index::new(6)));
+        assert_eq!(hard.term(), Term::new(3), "it votes as before");
     }
 }

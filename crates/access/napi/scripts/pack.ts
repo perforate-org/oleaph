@@ -1,6 +1,6 @@
 // Packs what `npm install @oleaph/client` takes, as tarballs in the directory
-// it is given: `@oleaph/data`, `@oleaph/client`, and a package for each
-// platform the native half was built for, of which npm installs the one that
+// it is given: `@oleaph/data`, `@oleaph/signer`, `@oleaph/client`, and a package
+// for each platform the native half was built for, of which npm installs the one that
 // fits.
 //
 // Node strips the types of no file under `node_modules`, so the packages hold
@@ -21,6 +21,7 @@ type Manifest = Record<string, unknown> & {
 
 const CLIENT = resolve(import.meta.dirname, "..");
 const DATA = resolve(CLIENT, "../data/js");
+const SIGNER = resolve(CLIENT, "../http/js");
 const REPOSITORY = resolve(CLIENT, "../../..");
 const NATIVE = join(CLIENT, "native");
 
@@ -46,9 +47,11 @@ try {
     .map((built) => platform(client, version, built));
   if (platforms.length === 0) throw new Error(`nothing built in ${NATIVE}`);
 
-  library(DATA, "src", version, { dependencies: manifest(DATA)["dependencies"] });
+  for (const source of [DATA, SIGNER]) {
+    library(source, "src", version, { dependencies: manifest(source)["dependencies"] });
+  }
   const packed = library(CLIENT, "ts", version, {
-    dependencies: { ...(client["dependencies"] as object), "@oleaph/data": version },
+    dependencies: { ...(client["dependencies"] as object), "@oleaph/data": version, "@oleaph/signer": version },
     optionalDependencies: Object.fromEntries(platforms.map((name) => [name, version])),
   });
   for (const file of ["binding.cjs", "binding.d.cts"]) cpSync(join(NATIVE, file), join(packed, "native", file));

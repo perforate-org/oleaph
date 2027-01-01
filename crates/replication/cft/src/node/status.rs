@@ -213,3 +213,28 @@ impl Published {
         self.0.lock().ok().map(|members| Arc::clone(&members))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_consensus::NodeId;
+
+    use super::Status;
+    use crate::core::{Config, Core, Hard, Keeping, Patience, Recall};
+    use crate::log::Base;
+    use crate::position::{Index, Term};
+
+    #[test]
+    fn a_replica_applies_for_the_first_time_what_comes_after_its_last_loss() {
+        let first = |recall, index| {
+            let config = Config::new(NodeId::new(1), Patience::new(30, 60), 10, 1);
+            let hard = Hard::new(Term::new(1), None)
+                .kept(Keeping::Synced, recall)
+                .renewed_at(Index::new(5));
+            let core = Core::recover(config, hard, Base::default(), Vec::new());
+            Status::of(&core, Index::ZERO).first_applies(Index::new(index))
+        };
+        assert!(!first(Recall::Whole, 5), "it may have held that before");
+        assert!(first(Recall::Whole, 6));
+        assert!(!first(Recall::Damaged, 6), "nor can it tell yet");
+    }
+}

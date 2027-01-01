@@ -17,6 +17,7 @@ fn payload() -> impl Strategy<Value = Payload> {
     prop_oneof![
         Just(Payload::Blank),
         prop::collection::vec(any::<u8>(), 0..40).prop_map(|bytes| Payload::Command(bytes.into())),
+        prop::collection::vec(any::<u8>(), 0..40).prop_map(|bytes| Payload::Firm(bytes.into())),
         testimony().prop_map(|record| Payload::Fast(record.fast().clone())),
         (any::<u64>(), any::<u64>()).prop_map(|(gate, seq)| Payload::Drop(FastId::new(gate, seq))),
         (nodes(), nodes(), nodes()).prop_map(|(old, new, learners)| {
@@ -235,7 +236,7 @@ fn unknown_tags_are_refused() {
     append.extend_from_slice(&[0; 48]);
     append.extend_from_slice(&1_u32.to_le_bytes());
     append.extend_from_slice(&[0; 8]);
-    append.push(5);
+    append.push(6);
     let mut addressed = vec![APPEND];
     addressed.extend_from_slice(&[0; 48]);
     addressed.push(2);
@@ -247,7 +248,7 @@ fn unknown_tags_are_refused() {
     append.insert(49, 0);
     assert_eq!(
         Message::decode(&append),
-        Err(DecodeError::Tag(5)),
+        Err(DecodeError::Tag(6)),
         "a payload"
     );
     let mut snapshot = vec![SNAPSHOT];

@@ -1,8 +1,8 @@
 """Work on what others may write to meanwhile, tried again when they did."""
 
-import asyncio
 from collections.abc import Awaitable, Callable
 
+from ._await import pause
 from .errors import ConflictError
 
 _TRIES = 96
@@ -30,7 +30,7 @@ async def retried[T](attempt: Callable[[], Awaitable[T | Outrun]]) -> T:
     for _ in range(_TRIES - 1):
         if not isinstance(came, Outrun):
             return came
-        await asyncio.sleep(rest)
+        await pause(rest)
         rest = min(rest * 2, _MOST_PAUSE)
         came = await attempt()
     if isinstance(came, Outrun):
