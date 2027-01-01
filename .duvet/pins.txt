@@ -213,7 +213,7 @@ f9770964351724fa crates/access/query/tests/queries/counted.rs a_statement_has_th
 1f55680c86a5cd43 crates/access/query/tests/queries/counted.rs what_a_statement_read_is_told_however_it_is_asked
 6faec9e2d0a25de7 crates/access/query/tests/queries/declared.rs a_column_numbers_the_rows_that_say_nothing_of_it
 7e1f9d48ec4d1450 crates/access/query/tests/queries/declared.rs a_table_is_declared_while_others_write
-af44a1e614b55338 crates/access/query/tests/queries/declared.rs what_is_left_of_a_large_table_is_there_for_nobody
+164cea33bfd464f8 crates/access/query/tests/queries/declared.rs what_is_left_of_a_large_table_is_there_for_nobody
 8fe9a157ff442158 crates/access/query/tests/queries/declared.rs whoever_writes_keeps_to_a_table_in_either_language
 8028ea67c053c0d2 crates/access/query/tests/queries/declared/altered.rs a_statement_makes_all_of_its_changes_or_none
 cd748cd95bc9e780 crates/access/query/tests/queries/declared/renames.rs a_large_table_that_is_emptied_is_as_it_was_but_for_its_rows
@@ -248,7 +248,7 @@ c60debc3b5661947 crates/access/system/tests/clients/granted.rs numbers_are_for_w
 aa8d9de98121903f crates/checks/sim/tests/sim/answering/fast.rs a_write_on_the_fast_path_takes_one_round_trip
 98660cc5cc3882cf crates/checks/sim/tests/sim/answering/fast.rs a_write_on_the_fast_path_that_was_done_stays
 944e0f612ea93269 crates/checks/sim/tests/sim/answering/standstill.rs a_shard_goes_on_when_a_follower_goes
-1c8de420b0f6c2db crates/checks/sim/tests/sim/answering/standstill.rs a_shard_whose_leader_goes_answers_again_once_a_follower_would_wait_no_longer
+3d3cd46d2276f97d crates/checks/sim/tests/sim/answering/standstill.rs a_shard_whose_leader_goes_answers_again_once_a_follower_would_wait_no_longer
 46587fb27c0a4197 crates/checks/sim/tests/sim/byzantine.rs a_lying_member_cannot_break_serializability
 512dcb34dae4f051 crates/checks/sim/tests/sim/direct.rs an_mset_over_two_shards_sets_all_or_none
 4788b453a74bbbce crates/checks/sim/tests/sim/direct.rs concurrent_increments_apply_once_each
@@ -481,6 +481,7 @@ dc1a79b635abdf31 crates/node/src/shown/noticing.rs a_disk_that_fills_up_is_told_
 95b67c30a573aa5a crates/node/src/shown/noticing.rs a_node_that_is_silent_or_whose_clock_goes_apart_is_told_of
 69f113e8c0b9f595 crates/node/src/shown/noticing.rs a_replica_that_broke_is_told_of_at_once_with_what_broke_it
 654dad8c5fc7830f crates/node/src/shown/noticing.rs a_replica_that_goes_astray_is_told_of_at_once
+509073bfd0d139e2 crates/node/src/shown/noticing.rs replicas_of_which_no_majority_agrees_are_told_of_at_once
 aaeee2b5b309d1d9 crates/node/src/shown/noticing.rs what_passes_by_itself_is_not_told_and_what_lasts_is_told_once
 d94dfba57fc724e3 crates/node/src/shown/others.rs what_a_node_said_last_is_kept_once_it_is_silent
 4105941c1f4ba5a0 crates/node/tests/console.rs a_charter_makes_a_bft_space_clients_are_routed_to
@@ -737,6 +738,8 @@ ad3ddd3439c828a0 crates/replication/keeper/src/tests.rs nothing_is_put_where_fil
 7d2916642b69365a crates/replication/keeper/src/tests.rs what_all_places_damaged_is_copied_anew
 5fd531737426c55c crates/replication/raft/src/backup.rs a_backup_of_another_release_is_refused
 3219297b02dac215 crates/replication/raft/src/replica/cft/store/tests/archive.rs an_archive_of_another_release_is_refused
+0bea50c1d4ada036 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_follower_that_went_astray_takes_its_state_from_the_others
+39b9ad930e3b79a3 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_leader_that_went_astray_takes_its_state_from_the_others
 9ff9d5502d4e2320 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_node_whose_disk_is_new_has_nobody_lose_what_was_written
 8bff00529b982a12 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_that_does_not_open_keeps_no_other_from_it_and_opens_once_it_can
 0bad3d123d572bfa crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_that_finds_a_page_damaged_as_it_runs_takes_its_state_from_the_others

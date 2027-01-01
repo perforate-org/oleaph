@@ -46,6 +46,17 @@ use crate::plan::column::ResultColumn;
 use crate::plan::given::{Given, NOW, time};
 use crate::plan::lower::{self, Ending, Lowered, Purpose, Refused, Speech};
 
+/// All that `why` says, for one who is shown no more than a text: where SQL stops being that, and
+/// what may help.
+fn in_full(why: &SqlError) -> String {
+    let at = why.at().filter(|_| matches!(why, SqlError::Syntax { .. }));
+    let at = at.map_or_else(String::new, |at| format!(" (at {at})"));
+    let more = why
+        .more()
+        .map_or_else(String::new, |more| format!(". {more}"));
+    format!("{why}{at}{more}")
+}
+
 /// Why a text cannot be asked. Nothing was read for it.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -54,8 +65,11 @@ pub enum Unfit {
     #[error(transparent)]
     Invalid(#[from] GqlError),
     /// It is no SQL, or SQL that means nothing over the tables there are.
-    #[error(transparent)]
+    #[error("{}", in_full(.0))]
     Sql(#[from] SqlError),
+    /// It leaves something else that is kept with what means nothing.
+    #[error(transparent)]
+    Spoiling(SqlError),
     /// There is no plan for it.
     #[error(transparent)]
     Unplanned(#[from] PlannerError),

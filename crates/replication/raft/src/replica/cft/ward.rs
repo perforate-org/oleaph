@@ -19,11 +19,12 @@ const LONGEST: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Notice {
-    /// The disk lost a part of the replica, which takes it from the others.
+    /// The disk lost a part of the replica, or its state was not the one the
+    /// others came to: it takes what it lacks from them.
     Lost {
         /// Its shard.
         shard: ShardId,
-        /// What the disk lost, as far as it is known.
+        /// What was lost or wrong, as far as it is known.
         what: String,
     },
     /// It holds all that its shard does again.
@@ -38,8 +39,7 @@ impl fmt::Display for Notice {
         match self {
             Self::Lost { shard, what } => write!(
                 f,
-                "the disk lost a part of the replica of {shard} here, which takes it from the \
-                 other nodes: {what}"
+                "the replica of {shard} here takes what it lacks from the other nodes: {what}"
             ),
             Self::Mended { shard } => {
                 write!(f, "the replica of {shard} here holds all of it again")
@@ -308,7 +308,7 @@ mod tests {
             what: "the end".to_owned(),
         };
         for (notice, words) in [
-            (lost, "takes it from the other nodes: the end"),
+            (lost, "takes what it lacks from the other nodes: the end"),
             (Notice::Mended { shard: SHARD }, "holds all of it again"),
         ] {
             let told = notice.to_string();

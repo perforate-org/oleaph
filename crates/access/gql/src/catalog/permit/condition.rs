@@ -131,9 +131,19 @@ impl From<CmpOp> for Comparison {
 pub(crate) struct Kept(Vec<u8>);
 
 impl Kept {
-    /// `value`, unless it is of a kind that nothing keeps.
+    /// `value`, unless it is of a kind that nothing keeps. An integer is as
+    /// wide as it is written, whatever it was reckoned in.
     pub(crate) fn of(value: &Value) -> Option<Self> {
-        value.to_binary_bytes().ok().map(Self)
+        let whole = value
+            .as_i128()
+            .and_then(|number| i64::try_from(number).ok());
+        let whole = whole.map(Value::Int64);
+        whole
+            .as_ref()
+            .unwrap_or(value)
+            .to_binary_bytes()
+            .ok()
+            .map(Self)
     }
 
     /// The value.

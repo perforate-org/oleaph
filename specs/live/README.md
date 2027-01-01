@@ -69,7 +69,7 @@ And of `mind.qnt`:
 - Whether a page is still so is not asked as of a moment, since the clock of the node may be late.
   The leaders tell of all that they applied instead. A transaction that a leader has prepared may
   have been answered already, so the node asks again until those that began before the question
-  ended.
+  ended. One that only read on that shard is not waited for, as it changes nothing there.
 - When the leader is another, the node of the model may ask it to watch what the former one did. The
   code reads again instead, which the model lets a node do at any time.
 
@@ -80,6 +80,6 @@ And of `mind.qnt`:
 - Whether a new answer always comes in the end, and how soon.
 
 There are two shards, three keys, four transactions and two queries. A query reads other keys
-depending on what the first ones hold. `once.qnt` has two shards, two keys, four transactions, one
+depending on what the first ones hold. `once.qnt` has two shards, two keys, six transactions, one
 page and one visitor at a time. `mind.qnt` has one key, two clients and one change of leader. A key
 that expires there is one that is written.

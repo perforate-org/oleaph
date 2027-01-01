@@ -67,6 +67,7 @@ impl Announcing {
             | Noted::Took(..)
             | Noted::Moment(_)
             | Noted::Partition(_)
+            | Noted::Graphed(_)
             | Noted::Handed(_)
             | Noted::Burned(_)
             | _ => {}

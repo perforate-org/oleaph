@@ -939,6 +939,31 @@ impl<C: Config> Replica<C> {
         self.handle.dropped()
     }
 
+    /// Has it alone hold what `wrote` does and nothing else, which nobody
+    /// wrote, as memory that fails may: only a simulation does so.
+    ///
+    /// # Errors
+    ///
+    /// When `wrote` cannot be written.
+    pub fn errs(&self, wrote: WriteBatch) -> Result<()> {
+        self.machine.errs(wrote)
+    }
+
+    /// Whether it stopped as it came to another state than most of the
+    /// others, which it is to take theirs for.
+    #[must_use]
+    pub fn astray(&self) -> bool {
+        self.handle.astray()
+    }
+
+    /// As the leader, those whose state is not its own, while no majority
+    /// holds the same one: nobody can tell then which is right.
+    #[must_use]
+    pub fn unlike(&self) -> BTreeSet<NodeId> {
+        let status = self.handle.status();
+        status.map_or_else(BTreeSet::new, |status| status.unlike().clone())
+    }
+
     /// What broke it, if it stopped by itself: its disk failed, say, or
     /// its log holds what this release cannot read. It serves the shard
     /// no more: its store opens another in its place.

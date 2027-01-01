@@ -29,7 +29,9 @@ use crate::group;
 use crate::lifetime::{Lifetime, Stored};
 use crate::outcome::{Abort, Outcome, Stale};
 use crate::span::Spans;
-use crate::version::{HistoryLimit, Lookback, Retention, Unreadable, Unsettled, Version};
+use crate::version::{
+    HistoryLimit, Lookback, Retention, Unreadable, Unsettled, Version, left_behind,
+};
 
 pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
 use self::chunks::{HeldAt, cut_after, put_record, read_record};
@@ -69,10 +71,6 @@ mod view;
 
 /// The most keys that one command erases of an app.
 const MOST_ERASED: usize = 1024;
-
-/// About how many bytes a version that is kept takes beside its value: what it is
-/// filed under, and its share of the pages and boxes around it.
-const TRACE: usize = 64;
 
 /// The key-value state, versioned: each key keeps the values it had at
 /// every version its [`Retention`] still reads.
@@ -1395,6 +1393,15 @@ impl<M: Keys> KvStateOn<M> {
         self.locks.held_before(moment)
     }
 
+    /// Whether a transaction across shards prepared here may still change
+    /// something here at or before `moment`. One that only read here, as a
+    /// call of an app that reads several shards does, never will, though
+    /// [`KvState::held_before`] finds it too.
+    #[must_use]
+    pub fn may_change_before(&self, moment: Deadline) -> bool {
+        self.locks.may_change_before(moment)
+    }
+
     /// The state as of `moment`: what had committed by then, whenever the
     /// shard was told, and nothing after. Reads of several shards as of
     /// one moment see each transaction across them whole or not at all,
@@ -1980,17 +1987,6 @@ impl<M: Keys> KvStateOn<M> {
 
 /// A key and what a write records there: its value, or none for a removal.
 type Recorded = (Vec<u8>, Option<Vec<u8>>);
-
-/// About how many bytes a write to `key` leaves to be kept for reads at older
-/// versions, where it `held` a value: that value, and what it is found by. A key
-/// that is removed would be gone but for them, whatever its value took.
-fn left_behind(key: &[u8], held: Option<&[u8]>) -> u64 {
-    let Some(value) = held else {
-        return 0;
-    };
-    let kept = value.len().saturating_add(key.len()).saturating_add(TRACE);
-    u64::try_from(kept).unwrap_or(u64::MAX)
-}
 
 #[cfg(test)]
 mod tests;
