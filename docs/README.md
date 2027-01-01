@@ -28,6 +28,7 @@ Each list says yes or no with an example, and tests compare it with the code.
 | --- | --- |
 | [SQL](support/sql.md) | statements, functions and types of PostgreSQL |
 | [GQL](support/gql.md) | patterns, statements and functions |
+| [Cypher](support/cypher.md) | the same, for queries that begin with `CYPHER` |
 | [Redis](support/redis.md) | commands and their options |
 | [S3](support/s3.md) | operations of the S3 protocol |
 | [Commands and options](commands.md) | `oleaph`, `oleaph run` and the console |

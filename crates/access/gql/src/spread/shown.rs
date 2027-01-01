@@ -1,15 +1,14 @@
 //! How what rows hold of the graph is shown, once the graph is out of it.
 
-use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
 use crate::catalog::Catalog;
-use crate::catalog::name::Name;
 use crate::row::element::{Edge, Element, Owner, Walk};
 use crate::run::eval::Sight;
+use crate::run::eval::named::Named;
 use crate::run::facts::Facts;
 use crate::run::facts::held::Want;
 use crate::run::fault::Fault;
@@ -17,9 +16,7 @@ use crate::run::fault::Fault;
 /// Shows what rows hold of the graph, by the names in a catalog.
 pub(crate) struct Shown<'a> {
     sight: &'a Sight<'a>,
-    catalog: &'a Catalog,
-    /// Whether the catalog had no name for something.
-    is_strange: Cell<bool>,
+    named: Named<'a>,
 }
 
 impl<'a> Shown<'a> {
@@ -27,25 +24,13 @@ impl<'a> Shown<'a> {
     pub(crate) const fn new(sight: &'a Sight<'a>, catalog: &'a Catalog) -> Self {
         Self {
             sight,
-            catalog,
-            is_strange: Cell::new(false),
+            named: Named::new(catalog),
         }
     }
 
     /// Whether the catalog had no name for something that was shown.
     pub(crate) const fn is_strange(&self) -> bool {
-        self.is_strange.get()
-    }
-
-    /// `name`, or the number that has none.
-    fn name(&self, name: Option<&Name>, number: u16) -> String {
-        name.map_or_else(
-            || {
-                self.is_strange.set(true);
-                format!("#{number}")
-            },
-            ToString::to_string,
-        )
+        self.named.is_strange()
     }
 
     /// `value` without the graph in it.
@@ -69,34 +54,22 @@ impl<'a> Shown<'a> {
     }
 
     fn node(&self, vertex: GlobalVertexId) -> Result<Value, Fault> {
-        let labels = self.sight.labels(vertex)?.iter();
-        let labels = labels
-            .map(|label| self.name(self.catalog.node_label_name(*label), label.id()))
-            .map(Value::Text);
+        let labels = self.named.labels(self.sight.labels(vertex)?);
+        let properties = self.sight.properties(Owner::Node(vertex))?;
         Ok(record([
             ("id", self.sight.id(vertex)),
-            ("labels", Value::List(labels.collect())),
-            ("properties", self.properties(Owner::Node(vertex))?),
+            ("labels", labels),
+            ("properties", self.named.properties(properties)?),
         ]))
     }
 
-    /// The properties of `owner`, by their names.
-    fn properties(&self, owner: Owner) -> Result<Value, Fault> {
-        let properties = self.sight.properties(owner)?.map(|(number, value)| {
-            let name = self.name(self.catalog.property_name(number), number.get());
-            Ok((name, Value::from_binary_bytes(value)?))
-        });
-        Ok(Value::Record(properties.collect::<Result<_, Fault>>()?))
-    }
-
     fn edge(&self, edge: Edge) -> Result<Value, Fault> {
-        let label = self.sight.label(edge)?;
-        let name = self.name(self.catalog.edge_label_name(label), label.id());
+        let properties = self.sight.properties(Owner::Edge(edge))?;
         Ok(record([
-            ("label", Value::Text(name)),
+            ("label", self.named.label(self.sight.label(edge)?)),
             ("from", self.sight.id(edge.from())),
             ("to", self.sight.id(edge.to())),
-            ("properties", self.properties(Owner::Edge(edge))?),
+            ("properties", self.named.properties(properties)?),
         ]))
     }
 

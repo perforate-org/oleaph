@@ -30,6 +30,7 @@ use crate::grants::{Ungranted, standing};
 use crate::numbers::Numbering;
 use crate::queries::hand::Hand;
 use crate::queries::known::{Counted, Known};
+use crate::queries::labels::Labels;
 use crate::sent::{self, Asked, Task};
 use crate::site::Live;
 use crate::unanswered::{Broken, Denial, Unanswered};
@@ -74,6 +75,13 @@ impl<'shards, S: Shards> Access<'shards, S> {
             request: None,
             room: Room::default(),
         }
+    }
+
+    /// The labels of `space` now that whoever asks may see something of.
+    pub(super) async fn labels(&self, space: SpaceId) -> Result<Labels, Unanswered> {
+        let grants = self.settled(space).await?;
+        let catalog = self.catalog(space).await?;
+        Ok(Labels::of(&catalog, self.asking.sees(&grants).as_deref()))
     }
 
     /// The same, for whoever is `asking`.
@@ -245,7 +253,7 @@ impl<'shards, S: Shards> Access<'shards, S> {
         match self.asker() {
             Asker::Trusted(Heeded::Whoever) => Ok(()),
             Asker::Trusted(_) => Err(Broken::Unheard.into()),
-            Asker::Caller(_) | Asker::Signed(..) => Err(Denial::Telling.into()),
+            Asker::Caller(_) | Asker::Granted(_) | Asker::Signed(..) => Err(Denial::Telling.into()),
         }
     }
 

@@ -1,6 +1,7 @@
 //! Who sees and changes what of the graph, as it is granted and revoked.
 
 mod explained;
+mod looked;
 mod sub_graph;
 mod tabled;
 pub(crate) mod written;

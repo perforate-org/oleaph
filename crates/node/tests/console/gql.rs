@@ -169,6 +169,8 @@ fn the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors() {
     let worded =
         "MATCH (n:note) RETURN n.no AS no ORDER BY text_score(n.says, 'red boat') DESC LIMIT 3";
     finds(&mut consoles[0], worded, "[[1],[4],[2]]");
+    let phrased = "MATCH (n:note) WHERE text_score(n.says, '\"red boat\" lake') > 0 RETURN n.no";
+    finds(&mut consoles[3], phrased, "[[1]]");
     let near = "MATCH (n:note) SEARCH n IN (VECTOR INDEX face FOR [0.5, 0.9] LIMIT 2) SCORE AS s \
                 RETURN n.no AS no ORDER BY s DESC";
     finds(&mut consoles[1], near, "[[2],[3]]");
@@ -179,6 +181,12 @@ fn the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors() {
         );
         finds(&mut consoles[2], &both, best);
     }
+    let quoted = "MATCH (n:note) SEARCH n IN (VECTOR INDEX face FOR [0.5, 0.9] WEIGHT 0, \
+                  TEXT INDEX said FOR '\"green tea\"' LIMIT 1) SCORE AS s RETURN n.no AS no";
+    finds(&mut consoles[3], quoted, "[[3]]");
+    let cypher = "CYPHER MATCH (n:note) WITH n.no % 2 AS odd, count(*) AS many \
+                  RETURN odd, many ORDER BY odd";
+    finds(&mut consoles[0], cypher, "[[0,2],[1,2]]");
 
     // What a write changed is seen by whoever asks after it, and the same by all.
     let scores = "gql notes MATCH (n:note) WHERE text_score(n.says, 'red boat') > 0 \

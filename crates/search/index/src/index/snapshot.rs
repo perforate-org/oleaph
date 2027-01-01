@@ -7,6 +7,7 @@ pub(super) mod glimpse;
 mod kept;
 mod late;
 pub(super) mod near;
+mod phrased;
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -19,6 +20,7 @@ use concorde_segment::{CorruptSegment, FieldPart, Run, View, best_in_runs, searc
 use oleaph_codec::DecodeError;
 use oleaph_fuse::{Fusion, Share};
 use oleaph_storage::{Span, Version};
+use oleaph_terms::{Quoted, Words};
 use sextant_index::U4Query;
 
 use super::asked::Asked;
@@ -38,9 +40,9 @@ use crate::filter::Filter;
 use crate::found::{Facet, Found, Hit};
 use crate::query::{Order, Query, Telling};
 use crate::reader::Reader;
-use crate::words::Words;
 use counted::Counted;
 use kept::{Kept, Place};
+use phrased::holding;
 
 /// The documents and the passages a search looks at in each ranking before
 /// fusing them, at least.
@@ -298,8 +300,10 @@ impl Snapshot {
         (query, scope): (&str, Scope<'_>),
         k: usize,
     ) -> Result<Vec<Hit>, IndexError> {
-        let within = self.within(scope)?;
-        let mut ranked = self.ranked(encoder, &self.sought(query, &within)?, k)?;
+        let words = Quoted::of(query);
+        let within = holding(&self.parts, words.phrases(), self.within(scope)?)?;
+        let sought = self.sought((query, &words), &within)?;
+        let mut ranked = self.ranked(encoder, &sought, k)?;
         ranked.truncate(k);
         self.hits(&ranked)
     }
@@ -312,8 +316,14 @@ impl Snapshot {
         k: usize,
         reader: &Reader,
     ) -> Result<Vec<Hit>, IndexError> {
-        let within = self.within(Scope::Everything)?;
-        let ranked = self.ranked(encoder, &self.sought(query, &within)?, k.max(READ))?;
+        let words = Quoted::of(query);
+        let within = holding(
+            &self.parts,
+            words.phrases(),
+            self.within(Scope::Everything)?,
+        )?;
+        let sought = self.sought((query, &words), &within)?;
+        let ranked = self.ranked(encoder, &sought, k.max(READ))?;
         let mut ranked = self.read(query, ranked, reader)?;
         ranked.truncate(k);
         self.hits(&ranked)
@@ -326,8 +336,10 @@ impl Snapshot {
         query: &Query,
         reader: Option<&Reader>,
     ) -> Result<Found, IndexError> {
+        let quoted = Quoted::of(query.text());
         let within = self.within(query.filter().map_or(Scope::Everything, Scope::Matching))?;
-        let sought = self.sought(query.text(), &within)?;
+        let within = holding(&self.parts, quoted.phrases(), within)?;
+        let sought = self.sought((query.text(), &quoted), &within)?;
         let (skip, most) = query.page();
         let wanted = if most == 0 {
             0
@@ -376,13 +388,17 @@ impl Snapshot {
         self.parts.iter().map(|held| scope.within(held)).collect()
     }
 
-    /// What `query` looks for in the documents `within`.
-    fn sought<'a>(&'a self, query: &'a str, within: &'a Within) -> Result<Sought<'a>, IndexError> {
+    /// What `query`, which has `words`, looks for in the documents `within`.
+    fn sought<'a>(
+        &'a self,
+        (query, words): (&'a str, &Quoted),
+        within: &'a Within,
+    ) -> Result<Sought<'a>, IndexError> {
         let documents: Vec<View<'_, Section>> = self
             .each(within)
             .map(|(held, among)| held.documents_among(among))
             .collect();
-        let asked = Asked::of(query, &documents)?;
+        let asked = Asked::of(words, &documents)?;
         Ok(Sought {
             query,
             within,
@@ -903,7 +919,8 @@ mod tests {
 
     use oleaph_storage::Version;
 
-    use super::{LIKE, Scope, Snapshot, first};
+    use super::phrased::having_stems;
+    use super::{LIKE, Quoted, Scope, Snapshot, first};
     use crate::Measure;
     use crate::facts::Facts;
     use crate::index::Hit;
@@ -965,6 +982,23 @@ mod tests {
             assert_eq!(found(&tidied, query), old, "each with its own text");
         }
         assert!(tidied.merge(None).unwrap().is_none(), "tidy");
+    }
+
+    #[test]
+    fn only_documents_with_all_words_of_a_phrase_are_looked_at() {
+        let texts: [(&str, &[&str]); 4] = [
+            ("both", &["green tea"]),
+            ("first", &["green"]),
+            ("second", &["tea"]),
+            ("turned", &["tea is green"]),
+        ];
+        let snapshot = after(&Snapshot::default(), 1, &texts);
+        let quoted = Quoted::of("\"green tea\"");
+        let [held] = snapshot.parts.as_slice() else {
+            panic!("one part");
+        };
+        let maybe = having_stems(&held.documents_among(None), quoted.phrases()).unwrap();
+        assert_eq!(maybe.len(), 2, "both, and turned");
     }
 
     #[test]
@@ -1108,7 +1142,9 @@ mod tests {
         let read = |word: &str| {
             let query = format!("{word} ");
             let within = snapshot.within(Scope::Everything).unwrap();
-            let sought = snapshot.sought(&query, &within).unwrap();
+            let sought = snapshot
+                .sought((&query, &Quoted::of(&query)), &within)
+                .unwrap();
             let ranked = snapshot.ranked(&Encoder::Lexical, &sought, 1).unwrap();
             let [(spot, _)] = &ranked[..] else {
                 panic!("one is found: {ranked:?}");

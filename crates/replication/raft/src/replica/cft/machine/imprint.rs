@@ -1,5 +1,6 @@
 //! What a replica's disk says of its shard, apart from its log.
 
+use oleaph_levels::Course;
 use std::collections::BTreeSet;
 
 use oleaph_shard::{Shard, ShardStateOn};
@@ -12,14 +13,16 @@ use crate::types::NodeId;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Imprint {
     shard: Shard,
+    course: Course,
     revision: Revision,
 }
 
 impl Imprint {
-    /// What `state` says, once it is on the disk.
-    pub(super) fn of<M: Medium>(state: &ShardStateOn<M>) -> Self {
+    /// What `state` says, once it is on the disk, of a shard on `course` then.
+    pub(super) fn of<M: Medium>(state: &ShardStateOn<M>, course: Course) -> Self {
         Self {
             shard: state.shard().clone(),
+            course,
             revision: state.kv().revision(),
         }
     }
@@ -28,6 +31,7 @@ impl Imprint {
     pub(crate) fn among(self, replicas: BTreeSet<NodeId>, membership: u64) -> Footing {
         Footing {
             shard: self.shard,
+            course: self.course,
             revision: self.revision,
             replicas,
             membership,
@@ -40,6 +44,7 @@ impl Imprint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Footing {
     shard: Shard,
+    course: Course,
     revision: Revision,
     replicas: BTreeSet<NodeId>,
     membership: u64,
@@ -51,6 +56,13 @@ impl Footing {
     #[must_use]
     pub const fn shard(&self) -> &Shard {
         &self.shard
+    }
+
+    /// The course it was on in that state. Whatever the replica applies again
+    /// is of that one or a later one.
+    #[must_use]
+    pub const fn course(&self) -> Course {
+        self.course
     }
 
     /// The revision of the space's apps in that state. Whatever the replica

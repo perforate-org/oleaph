@@ -389,9 +389,11 @@ fn whoever_is_slow_to_ask_is_told_the_last_answer_and_none_before() {
             follower.world.put("a", value).await;
             follower.world.pause(secs(1)).await;
         }
+        let begun = follower.world.now();
         let (news, waited) = follower.next().await;
         assert_eq!(news.changed, ["a"]);
         assert_eq!(follower.answer("a"), Some(r#"Some(Ok("3"))"#));
+        assert!(news.moment >= begun, "{} before {begun}", news.moment);
         assert!(waited < secs(1), "{waited:?}");
     });
 }

@@ -1,5 +1,6 @@
 //! The records of the meta shard, and the registry they make.
 
+use oleaph_levels::Course;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
@@ -27,6 +28,7 @@ use crate::nodes::announcement::{GATEWAYS, GATEWAYS_END, Gateway};
 use crate::nodes::announcement::{JUDGES, JUDGES_END, JudgeNode};
 use crate::nodes::keepers::layout::Layout;
 use crate::nodes::keepers::{self, Keeper, LAYOUTS, Layouts};
+use crate::nodes::levels::{COURSE, Heading, Known, Lacking, Levels, Ready};
 use crate::nodes::placement::Placement;
 use crate::space::durability::{DURABILITIES, DURABILITIES_END, Durability};
 use crate::space::mix::{MIXES, MIXES_END, Mix};
@@ -224,6 +226,8 @@ pub struct Registry {
     layouts: Layouts,
     /// The nodes that are to hold no replicas.
     absences: Absences,
+    /// Which course the shards are to take, and which release each node runs.
+    levels: Levels,
     next: ShardId,
 }
 
@@ -236,7 +240,8 @@ impl Registry {
     ///
     /// The shards of a space may be `ahead` of its records: the latest
     /// revision that any of them is at. The records then go past it, so that
-    /// the shards take what they say.
+    /// the shards take what they say. So may they be on a later course than it
+    /// records, which it then goes on from.
     ///
     /// # Errors
     ///
@@ -247,11 +252,7 @@ impl Registry {
         ahead: &BTreeMap<SpaceId, Revision>,
     ) -> io::Result<WriteBatch> {
         let kept: BTreeSet<ShardId> = planted.iter().map(Placement::id).collect();
-        let crash_tolerant: BTreeSet<SpaceId> = self
-            .spaces()
-            .filter(|(_, space)| space.assurance() == Assurance::Cft)
-            .map(|(_, space)| space.id())
-            .collect();
+        let crash_tolerant = self.crash_tolerant();
         let gone = self.placements().filter(|placement| {
             placement.is_among(&crash_tolerant) && !kept.contains(&placement.id())
         });
@@ -268,6 +269,13 @@ impl Registry {
                 let past = revision.next().get().to_le_bytes();
                 batch = batch.put(revision_key(*space), past);
             }
+        }
+        let courses = planted.iter().filter_map(Placement::course);
+        let recorded = self.heading().map(|heading| heading.course().turn());
+        if let Some(course) = courses.max_by_key(|course| course.turn())
+            && recorded.is_some_and(|turn| turn < course.turn())
+        {
+            batch = batch.put(COURSE, Heading::new(course).record());
         }
         let after = kept.last().map_or(0, |id| id.get().saturating_add(1));
         let next = self.next().get().max(after);
@@ -354,6 +362,7 @@ impl Registry {
             keepers: keepers::read(kv)?,
             layouts: Layouts::from_record(kv.get(LAYOUTS).map_err(Unread::Medium)?.as_deref())?,
             absences: Absences::from_kv(kv)?,
+            levels: Levels::read(kv)?,
             next: next_id(kv.get(NEXT).map_err(Unread::Medium)?.as_deref())?,
         })
     }
@@ -580,6 +589,47 @@ impl Registry {
         self.absences.iter()
     }
 
+    /// The course the shards are to take, and how it goes on: `None` until the
+    /// meta shard's leader recorded the first.
+    #[must_use]
+    pub const fn heading(&self) -> Option<Heading> {
+        self.levels.heading()
+    }
+
+    /// Which release `node` runs, if it told.
+    #[must_use]
+    pub fn known(&self, node: NodeId) -> Option<&Known> {
+        self.levels.known(node)
+    }
+
+    /// Whether the shards may go on to the next level, where the cluster has
+    /// `nodes` besides those that hold replicas, and the meta shard is on
+    /// `course`.
+    ///
+    /// # Errors
+    ///
+    /// What it lacks.
+    pub fn ready(&self, nodes: &BTreeSet<NodeId>, course: Course) -> Result<Ready, Lacking> {
+        let crash_tolerant = self.crash_tolerant();
+        let placed = || {
+            let placements = self.placements();
+            placements.filter(|placement| placement.is_among(&crash_tolerant))
+        };
+        let holding = placed().flat_map(Placement::replicas);
+        let nodes = nodes.iter().chain(holding).copied().collect();
+        let shards = placed().map(|placement| (placement.id(), placement.course()));
+        self.levels
+            .lacking(&nodes, shards.chain([(ShardId::META, Some(course))]))
+    }
+
+    /// The crash fault tolerant spaces.
+    fn crash_tolerant(&self) -> BTreeSet<SpaceId> {
+        self.spaces()
+            .filter(|(_, space)| space.assurance() == Assurance::Cft)
+            .map(|(_, space)| space.id())
+            .collect()
+    }
+
     /// The nodes their operator drains.
     #[must_use]
     pub fn draining(&self) -> BTreeSet<NodeId> {
@@ -639,10 +689,10 @@ impl Registry {
     /// | count u32 (bytes(name) bytes(space))* | count u32 (low u32
     /// high u32)* | count u32 (space u32 durability)* | count u32
     /// space u32* | apps | count u32 (node u64 addr)* | count u32 (node u64
-    /// model [u8; 32])* | keepers | layouts | absences`, placements by
+    /// model [u8; 32])* | keepers | layouts | absences | levels`, placements by
     /// id, spaces by name, pairs given leave to mix, durabilities and
     /// the spaces that sign by space in order, the apps as
-    /// the apps module encodes them, the keepers, layouts and absences as theirs do, and
+    /// the apps module encodes them, the keepers, layouts, absences and levels as theirs do, and
     /// gateways and judges by node,
     /// each as [`Placement::encode`],
     /// [`Space::encode`] and a durability's record write it. The
@@ -698,7 +748,8 @@ impl Registry {
         }
         keepers::encode(&self.keepers, out)?;
         self.layouts.encode(out)?;
-        self.absences.encode(out)
+        self.absences.encode(out)?;
+        self.levels.encode(out)
     }
 
     /// Reads a registry written by [`Registry::encode`] off the front of
@@ -791,6 +842,7 @@ impl Registry {
         let keepers = keepers::decode(reader)?;
         let layouts = Layouts::decode(reader)?;
         let absences = Absences::decode(reader)?;
+        let levels = Levels::decode(reader)?;
         Ok(Self {
             spaces,
             mixes,
@@ -803,6 +855,7 @@ impl Registry {
             keepers,
             layouts,
             absences,
+            levels,
             next,
         })
     }
@@ -841,6 +894,7 @@ pub(crate) fn recorded(
 
 #[cfg(test)]
 mod tests {
+    use oleaph_levels::{Course, Release, Step};
     use std::collections::{BTreeMap, BTreeSet};
 
     use oleaph_codec::DecodeError;
@@ -850,7 +904,10 @@ mod tests {
 
     use oleaph_codec::{Reader, put_bytes};
 
-    use super::{NEXT, Registry, next_space, revision_key, shard_key, space_key};
+    use super::{
+        COURSE, Heading, Known, Lacking, NEXT, Registry, next_space, revision_key, shard_key,
+        space_key,
+    };
     use crate::Unread;
     use crate::nodes::announcement::Gateway;
     use crate::nodes::announcement::{JudgeNode, Model, judge_key};
@@ -1101,13 +1158,13 @@ mod tests {
         );
         let mixed_wire = |pairs: &[Mix]| {
             let mut listed = wire(&[("ledger", 3), ("payments", 4)]);
-            let at = listed.len().saturating_sub(114);
+            let at = listed.len().saturating_sub(119);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(pairs.len()).unwrap().to_le_bytes());
             for pair in pairs {
                 pair.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 110]);
+            listed.extend_from_slice(&[0; 115]);
             let mut rest = Reader::new(&listed);
             let decoded = Registry::decode(&mut rest)?;
             rest.finish().map(|()| decoded)
@@ -1180,14 +1237,14 @@ mod tests {
 
         let kept_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(110);
+            let at = listed.len().saturating_sub(115);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
                 interval.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 106]);
+            listed.extend_from_slice(&[0; 111]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(kept_wire(&[1, 2]).is_ok(), "in order");
@@ -1257,13 +1314,13 @@ mod tests {
 
         let signed_wire = |ids: &[u32]| {
             let mut listed = wire(&[("ledger", 1), ("payments", 2)]);
-            let at = listed.len().saturating_sub(106);
+            let at = listed.len().saturating_sub(111);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(ids.len()).unwrap().to_le_bytes());
             for id in ids {
                 listed.extend_from_slice(&id.to_le_bytes());
             }
-            listed.extend_from_slice(&[0; 102]);
+            listed.extend_from_slice(&[0; 107]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(signed_wire(&[1, 2]).is_ok(), "in order");
@@ -1303,13 +1360,13 @@ mod tests {
         assert!(Registry::read(&bad).is_err(), "a short key");
         let listed = |gateways: &[Gateway]| {
             let mut listed = wire(&[]);
-            let at = listed.len().saturating_sub(26);
+            let at = listed.len().saturating_sub(31);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(gateways.len()).unwrap().to_le_bytes());
             for gateway in gateways {
                 gateway.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 26]);
+            listed.extend_from_slice(&[0; 31]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(listed(&[one, two]).is_ok(), "in order");
@@ -1352,13 +1409,13 @@ mod tests {
         assert!(Registry::read(&bad).is_err(), "a short key");
         let listed = |judges: &[JudgeNode]| {
             let mut listed = wire(&[]);
-            let at = listed.len().saturating_sub(22);
+            let at = listed.len().saturating_sub(27);
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(judges.len()).unwrap().to_le_bytes());
             for judge in judges {
                 judge.encode(&mut listed);
             }
-            listed.extend_from_slice(&[0; 22]);
+            listed.extend_from_slice(&[0; 27]);
             Registry::decode(&mut Reader::new(&listed))
         };
         assert!(listed(&[one, two]).is_ok(), "in order");
@@ -1394,8 +1451,9 @@ mod tests {
         // app calls out, none is searchable or keeps changes, no app is granted keys outside its
         // area or spent anything or stands in for another, no app ever changed,
         // no node serves Redis clients, none runs a judge, none keeps pieces,
-        // nor ever did, and none is away.
-        out.extend_from_slice(&[0; 114]);
+        // nor ever did, none is away, no course was recorded, and no node told
+        // its release.
+        out.extend_from_slice(&[0; 119]);
         out
     }
 
@@ -1482,5 +1540,48 @@ mod tests {
             Err(Unread::Record(DecodeError::Invalid)),
             "a short next"
         );
+    }
+
+    #[test]
+    fn a_registry_restored_goes_on_from_the_latest_course_of_its_shards() {
+        let first = Course::first(Release::OURS);
+        let raised = Heading::new(first).then(Step::Raise).unwrap();
+        let held = raised.then(Step::Lower).unwrap();
+        let mut state = KvState::default();
+        record(&mut state, 1, COURSE.to_vec(), held.record());
+        let registry = Registry::read(&state).unwrap();
+        let heading = |course| {
+            let planted = [placed(&Shard::first()).on(course)];
+            let batch = registry.reconcile(&planted, &BTreeMap::new()).unwrap();
+            let mut state = state.clone();
+            let _applied = state.apply(Version::new(2), Command::Kv(batch));
+            Registry::read(&state).unwrap().heading().unwrap()
+        };
+        let later = held.course().then(Step::Raise).unwrap();
+        assert_eq!(heading(later), Heading::new(later));
+        assert_eq!(heading(held.course()), held, "nor does it go on by itself");
+        assert_eq!(heading(raised.course()), held);
+    }
+
+    #[test]
+    fn every_node_and_shard_of_crash_fault_tolerant_spaces_has_to_be_ready() {
+        let first = Course::first(Release::OURS);
+        let next = Release::of(first.level().next());
+        let known = |node| Known::new(NodeId::new(node), next, std::time::UNIX_EPOCH);
+        let mut state = KvState::default();
+        record(&mut state, 1, COURSE.to_vec(), Heading::new(first).record());
+        let on_one = encoded(&placed(&Shard::first()).on(first));
+        record(&mut state, 2, shard_key(ShardId::FIRST), on_one);
+        record(&mut state, 3, known(2).key(), known(2).value());
+        let ready = |kv: &KvState, course| {
+            let registry = Registry::read(kv).unwrap();
+            registry.ready(&BTreeSet::from([NodeId::new(2)]), course)
+        };
+        let silent = Lacking::Nodes([NodeId::new(1)].into());
+        assert_eq!(ready(&state, first), Err(silent), "it holds a replica");
+        record(&mut state, 4, known(1).key(), known(1).value());
+        assert!(ready(&state, first).is_ok());
+        let meta = Lacking::Shards([ShardId::META].into());
+        assert_eq!(ready(&state, first.then(Step::Raise).unwrap()), Err(meta));
     }
 }

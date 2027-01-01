@@ -191,6 +191,7 @@ impl Outbox for Post {
 
 #[cfg(test)]
 mod tests {
+    use super::super::firm;
     use super::*;
 
     #[test]
@@ -256,6 +257,7 @@ mod tests {
         use oleaph_crypto::NodeSecret;
         use oleaph_net::{Endpoint, Store};
         use oleaph_raft::{Member, NodeId, Settings};
+        use oleaph_storage::WriteBatch;
 
         let me = Member::new(NodeId::new(1), NodeSecret::from_seed([1; 32]));
         let any = "127.0.0.1:0".parse().unwrap();
@@ -286,6 +288,18 @@ mod tests {
             settled = post.settled(&asked).await;
         }
         assert_eq!(settled, Ok(vec![mail]), "it awaits no answer to it");
+
+        // What goes to other shards waits for a tick on the disks.
+        let applied = || replica.status().applied();
+        let before = applied();
+        assert_eq!(post.firm().await, Ok(()));
+        assert!(applied() > before, "{before:?}");
+        assert!(firm(Arc::clone(&replica)).await.is_some());
+        let more = WriteBatch::new().put(b"k".to_vec(), b"v".to_vec());
+        let _written = replica.write(more).await.unwrap();
+        store.shutdown().unwrap();
+        assert_eq!(post.firm().await, Err(Error::Uncertain));
+        assert!(firm(replica).await.is_none(), "nothing is sent");
     }
 
     #[test]

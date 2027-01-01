@@ -21,7 +21,7 @@ use oleaph_storage::{Abort, Command, Destinations, Medium, Part, Touches};
 use oleaph_watches::{Footing, Holds, Patience};
 
 use crate::remote::answering::{failed, propose, told};
-use crate::remote::{GRASPED, HOLD, Reply};
+use crate::remote::{ASKED, GRASPED, HOLD, Reply};
 
 /// How long a leader has a call wait for what another holds, before whoever
 /// proposed it is to ask again: shorter than they wait for an answer.
@@ -146,7 +146,7 @@ impl Holding {
             RENEW => Asked::Renew,
             YIELD => Asked::Yield,
             RELEASE => Asked::Release,
-            WRITE => Asked::Write(Command::decode(reader.bytes()?)?),
+            WRITE => Asked::Write(Command::decode(ASKED, reader.bytes()?)?),
             other => return Err(DecodeError::Tag(other)),
         };
         Ok(Self::new((number, footing), asked))

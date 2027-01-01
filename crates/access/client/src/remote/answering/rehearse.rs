@@ -32,7 +32,7 @@ use oleaph_storage::{
 };
 
 use super::held_apart;
-use crate::remote::{REHEARSE, REHEARSED, Reply, put_count};
+use crate::remote::{ASKED, REHEARSE, REHEARSED, Reply, put_count};
 use crate::remote::{put_sender, read_sender};
 use oleaph_turns::Whose;
 
@@ -99,7 +99,7 @@ impl Rehearse {
     pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let at = Version::new(reader.read()?);
         let now = Deadline::from_nanos(reader.read()?);
-        let Command::Call(call) = Command::decode(reader.bytes()?)? else {
+        let Command::Call(call) = Command::decode(ASKED, reader.bytes()?)? else {
             return Err(DecodeError::Invalid);
         };
         let call = call.sent_from(read_sender(reader)?);

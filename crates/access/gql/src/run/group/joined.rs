@@ -7,7 +7,7 @@ use leaph_gql::ast::CmpOp;
 use leaph_gql::{GroupKey, Value};
 use leaph_gql_eval::scalar::eval_compare_expr;
 
-use crate::plan::Beside;
+use crate::plan::{Beside, Misfit};
 use crate::row::Row;
 use crate::run::Broken;
 use crate::run::branch::beside as each;
@@ -51,9 +51,13 @@ impl Keys {
     }
 
     /// Whether each is equal to that of `other`.
-    fn are(&self, other: &Self) -> Result<bool, Fault> {
+    fn are(&self, other: &Self, misfit: Misfit) -> Result<bool, Fault> {
         for (left, right) in self.values.iter().zip(&other.values) {
-            if eval_compare_expr(left.clone(), CmpOp::Eq, right.clone())? != Value::Bool(true) {
+            let is = match eval_compare_expr(left.clone(), CmpOp::Eq, right.clone()) {
+                Err(_) if misfit == Misfit::Unequal => return Ok(false),
+                is => is?,
+            };
+            if is != Value::Bool(true) {
                 return Ok(false);
             }
         }
@@ -102,6 +106,8 @@ struct Table<'r> {
     /// Rows that go together, as they have the same values. There are none in the
     /// place 0.
     alike: BTreeMap<usize, Vec<&'r Row>>,
+    /// What becomes of a row and another that do not compare.
+    misfit: Misfit,
 }
 
 impl<'r> Table<'r> {
@@ -134,6 +140,7 @@ impl<'r> Table<'r> {
             kinds,
             places,
             alike,
+            misfit: beside.misfit,
         }
     }
 
@@ -146,7 +153,7 @@ impl<'r> Table<'r> {
         *seen = seen.saturating_add(self.rows.len());
         let mut matching = Vec::new();
         for (other, row) in &self.rows {
-            if keys.are(other)? {
+            if keys.are(other, self.misfit)? {
                 matching.push(*row);
             }
         }
@@ -237,7 +244,7 @@ mod tests {
     use leaph_gql::Value;
 
     use super::Joined;
-    use crate::plan::{Around, Beside, Slot, Unmatched};
+    use crate::plan::{Around, Beside, Misfit, Slot, Unmatched};
     use crate::row::Row;
     use crate::run::facts::gathered::Gathered;
     use oleaph_shares::Room;
@@ -250,6 +257,7 @@ mod tests {
             steps: Vec::new(),
             fills: Vec::new(),
             on: vec![[Slot::FIRST; 2]],
+            misfit: Misfit::Refused,
             then: Vec::new(),
             unmatched: Unmatched::Dropped,
         };

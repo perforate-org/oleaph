@@ -378,6 +378,12 @@ impl Apps {
         gives.then(|| Unhanded::Busy.into())
     }
 
+    /// Whether a call is not for now once those before it burned `fuel` more
+    /// at this height.
+    pub(crate) const fn is_spent_after(&self, fuel: u64) -> bool {
+        self.burned.is_spent_after(fuel)
+    }
+
     /// Whether what they asked for has to wait for another height, as the
     /// calls burned as much as leaves the clients theirs.
     pub(crate) const fn rests(&self) -> bool {

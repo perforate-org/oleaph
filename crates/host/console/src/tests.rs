@@ -73,6 +73,20 @@ impl Watched for Counted {
         (space == 7).then(|| vec!["shop"])
     }
 
+    type Labels = String;
+
+    async fn labels(&self, by: &Principal, space: u64) -> Result<String, String> {
+        let known = (space == 7).then(|| format!("what {by} sees"));
+        known.ok_or_else(|| "there is no such space".to_owned())
+    }
+
+    type Question = String;
+    type Found = String;
+
+    async fn query(&self, by: &Principal, question: String) -> Result<String, String> {
+        Ok(format!("{by} asks {question}"))
+    }
+
     type Link = String;
     type Linked = String;
 
@@ -456,7 +470,7 @@ fn only_what_names_some_work_is_long() {
     for path in ["/", "/api/operators", "/api/overview", "/api/none"] {
         assert_eq!(most(path), MOST_BODY, "{path}");
     }
-    for path in ["/api/links", "/api/rollouts", "/api/github"] {
+    for path in ["/api/queries", "/api/links", "/api/rollouts", "/api/github"] {
         assert_eq!(most(path), MOST_WORK, "{path}");
     }
 }
@@ -482,7 +496,17 @@ async fn posts(
     browser: &Browser,
     (path, body): (&str, &'static str),
 ) -> (StatusCode, String) {
-    let parts = browser.asks(Method::POST, path, body, NOW);
+    waits(console, browser, (Method::POST, path, body)).await
+}
+
+/// What `console` answers when `browser` asks for what the console itself waits
+/// for.
+async fn waits(
+    console: &Arc<Console<Counted>>,
+    browser: &Browser,
+    (method, path, body): (Method, &str, &'static str),
+) -> (StatusCode, String) {
+    let parts = browser.asks(method, path, body, NOW);
     let console = Arc::clone(console);
     let answered = move || console.answer(&parts, body.as_bytes(), NOW);
     let response = tokio::task::spawn_blocking(answered).await.unwrap();
@@ -521,6 +545,35 @@ async fn an_operator_steers_a_version_on_its_way() {
     assert_eq!(stranger.0, StatusCode::FORBIDDEN);
     let done = posts(&console, &operator(&console), hold).await;
     assert_eq!(done, (StatusCode::OK, r#""hold is done""#.to_owned()));
+}
+
+#[tokio::test]
+async fn an_operator_asks_a_graph_and_nobody_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let console = Arc::new(console(dir.path()));
+    let asks = [
+        (Method::GET, "/api/labels/7", ""),
+        (Method::POST, "/api/queries", r#""who""#),
+    ];
+    for ask in asks.clone() {
+        let stranger = waits(&console, &Browser::new(2), ask).await;
+        assert_eq!(stranger.0, StatusCode::FORBIDDEN);
+    }
+    let browser = operator(&console);
+    let who = browser.principal();
+    let told = [
+        format!("\"what {who} sees\""),
+        format!("\"{who} asks who\""),
+    ];
+    for (ask, body) in asks.into_iter().zip(told) {
+        let answered = waits(&console, &browser, ask).await;
+        assert_eq!(answered, (StatusCode::OK, body));
+    }
+    let other = waits(&console, &browser, (Method::GET, "/api/labels/8", "")).await;
+    let why = r#"{"error":"there is no such space"}"#.to_owned();
+    assert_eq!(other, (StatusCode::UNPROCESSABLE_ENTITY, why));
+    let nameless = waits(&console, &browser, (Method::GET, "/api/labels/x", "")).await;
+    assert_eq!(nameless.0, StatusCode::NOT_FOUND);
 }
 
 /// An operator's browser on the console of a node.

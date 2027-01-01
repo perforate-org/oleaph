@@ -1,5 +1,7 @@
 //! Cutting a document's text into passages.
 
+use oleaph_terms::is_cjk;
+
 /// The most characters a passage holds. The embedding model reads about
 /// 128 tokens of late-interaction vectors per passage; this many characters
 /// of Japanese or English stay near that.
@@ -7,12 +9,13 @@ pub const MAX_PASSAGE_CHARS: usize = 320;
 
 /// Tells how passages are cut: a change to [`passages`] or to what text a
 /// value has gives it a new number, so that no index mixes two ways.
-pub(crate) const CUTTING: u32 = 2;
+pub(crate) const CUTTING: u32 = 3;
 
 /// The passages of `text`, in order: its non-empty lines, packed together
 /// up to [`MAX_PASSAGE_CHARS`] characters, and a line longer than that cut
-/// at its last sentence end (or else its last space) in the second half of
-/// the limit, or else at the limit. Without any there is one that is empty.
+/// after its last sentence end in the second half of the limit, or else its
+/// last space there, or else whatever there is in no word, or else at the
+/// limit. Without any there is one that is empty.
 pub(crate) fn passages(text: &str) -> Vec<String> {
     let mut passages = Vec::new();
     let mut open: Vec<char> = Vec::new();
@@ -58,8 +61,9 @@ fn pieces(line: &str) -> Vec<Vec<char>> {
 }
 
 /// Where to cut `chars`, longer than [`MAX_PASSAGE_CHARS`]: after the last
-/// sentence end within the limit, else after its last space, as long as
-/// that keeps at least half the limit; else at the limit.
+/// sentence end within the limit, else after its last space, else after what
+/// else is in no word, as long as that keeps at least half the limit; else at
+/// the limit.
 fn cut_at(chars: &[char]) -> usize {
     let half = MAX_PASSAGE_CHARS.div_ceil(2);
     let within = chars.get(..MAX_PASSAGE_CHARS).unwrap_or(chars);
@@ -72,6 +76,7 @@ fn cut_at(chars: &[char]) -> usize {
     };
     after(ends_sentence)
         .or_else(|| after(char::is_whitespace))
+        .or_else(|| after(|c| !c.is_alphanumeric() && !is_cjk(c)))
         .unwrap_or(MAX_PASSAGE_CHARS)
 }
 
@@ -120,6 +125,20 @@ mod tests {
         let text = sentence.repeat(3);
         let cut = passages(&text);
         assert_eq!(cut, [sentence.clone(), sentence.clone(), sentence]);
+    }
+
+    #[test]
+    fn a_line_without_sentences_is_cut_between_words() {
+        let words = "あ・".repeat(90) + "、" + &"い".repeat(200);
+        let cut = passages(&words);
+        assert_eq!(cut, ["あ・".repeat(90) + "、", "い".repeat(200)]);
+    }
+
+    #[test]
+    fn a_line_without_spaces_is_cut_after_what_is_in_no_word() {
+        let [first, second] = ["a", "b"].map(|c| c.repeat(MAX_PASSAGE_CHARS - 50));
+        let cut = passages(&format!("{first}-{second}"));
+        assert_eq!(cut, [first + "-", second]);
     }
 
     #[test]

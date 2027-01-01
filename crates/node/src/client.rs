@@ -604,16 +604,24 @@ impl Runs {
         server.run_with(Arc::<Self>::downgrade(&runs));
         runs
     }
+
+    /// The space that goes by `name`, if the cluster has one.
+    pub(crate) async fn space(&self, name: &SpaceName) -> Option<SpaceId> {
+        known(&self.client, name).await
+    }
+
+    /// What somebody asks this node, which shares with whoever else does.
+    pub(crate) fn queries(&self) -> Queries<'_, Client<Near, Wall>> {
+        Queries::knowing(&self.client, Arc::clone(&self.known))
+            .in_room(Room::sharing(Load::from(None)))
+    }
 }
 
 impl Running for Runs {
     fn run(self: Arc<Self>, queries: Vec<u8>) -> Pin<Box<dyn Future<Output = Vec<u8>> + Send>> {
         Box::pin(async move {
             // Whoever asks is unknown here, so they share with this machine.
-            Queries::knowing(&self.client, Arc::clone(&self.known))
-                .in_room(Room::sharing(Load::from(None)))
-                .run_sent(&queries)
-                .await
+            self.queries().run_sent(&queries).await
         })
     }
 }

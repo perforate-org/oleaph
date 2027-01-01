@@ -7,6 +7,9 @@
 //! hold a shard up. So would signatures, of which a message may bring many:
 //! those have threads of their own.
 //!
+//! So would what is [started](start) for the height after, while one applies:
+//! that has threads of its own too.
+//!
 //! So would work for later, such as the writing of a state to disk, which goes
 //! on for long: a thread that does such work says so with [`give_way`], and
 //! has other threads to split it among.
@@ -20,7 +23,7 @@ use std::thread;
 pub use self::pools::give_way;
 pub use self::turns::Turns;
 
-use self::pools::{EYES, Pool, helpers};
+use self::pools::{AHEAD, EYES, Pool, helpers};
 
 mod pools;
 mod turns;
@@ -74,11 +77,14 @@ pub fn both<A, B: Send>(one: impl FnOnce() -> A, mut other: impl FnMut() -> B + 
 
 /// Runs `job` in another thread, or at once where there is none.
 ///
+/// It is as [`split`] and [`both`] run tasks, but in threads that whoever calls
+/// those does not wait for, whatever the jobs take.
+///
 /// Nobody is told if it panics but by what it drops then.
 pub fn start(job: impl FnOnce() + Send + 'static) {
     // A thread of these that panicked would end the process.
     let job = move || catch_unwind(AssertUnwindSafe(job)).unwrap_or_default();
-    match helpers().as_ref() {
+    match AHEAD.as_ref() {
         Some(pool) => pool.spawn(job),
         None => job(),
     }
@@ -275,6 +281,32 @@ mod tests {
             hand.send(()).unwrap();
         }
         assert_eq!(shard.join().unwrap(), Ok(vec![(); every.get()]));
+    }
+
+    #[test]
+    fn a_height_is_split_while_jobs_have_all_their_threads() {
+        let every = cores().get().max(2);
+        let (busy, begun) = channel();
+        let (held, let_go): (Vec<_>, Vec<_>) = (0..every).map(|_| channel()).unzip();
+        for own in let_go {
+            let tells = busy.clone();
+            start(move || {
+                let _told = tells.send(());
+                let _let_go = comes(&own);
+            });
+        }
+        assert!(comes(&begun), "a job runs");
+        // Two that wait for each other take two threads.
+        let ((to_one, by_one), (to_other, by_other)) = (channel(), channel());
+        let ends = vec![(to_one, by_other), (to_other, by_one)];
+        let met = split(ends, hands(2), |(other, own)| {
+            other.send(()).map_err(|_gone| ())?;
+            comes(&own).then_some(()).ok_or(())
+        });
+        assert_eq!(met, Ok(vec![(), ()]));
+        for hand in held {
+            hand.send(()).unwrap();
+        }
     }
 
     #[test]

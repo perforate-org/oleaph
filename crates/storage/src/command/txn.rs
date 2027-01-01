@@ -89,6 +89,14 @@ pub struct WriteBatch {
     ops: Vec<KvOp>,
 }
 
+impl FromIterator<KvOp> for WriteBatch {
+    fn from_iter<I: IntoIterator<Item = KvOp>>(iter: I) -> Self {
+        Self {
+            ops: iter.into_iter().collect(),
+        }
+    }
+}
+
 impl WriteBatch {
     /// An empty batch.
     #[must_use]

@@ -30,14 +30,14 @@ use std::sync::Arc;
 
 use oleaph_cft::{Entry, Fast, Index, Payload};
 use oleaph_codec::DecodeError;
+use oleaph_levels::{Course, Release};
 use oleaph_shard::{Applied, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{Command, Deadline, Digest, Memory, Modules, Sure as _, Version};
 
 use crate::backup::Backup;
 use crate::error::SnapshotDamage;
-use crate::replica::cft::machine::{Gates, Held, Passage};
+use crate::replica::cft::machine::{Carried, Held as Kept, Passage};
 use crate::replica::cft::order::Logged;
-use crate::replica::cft::pledge::Pledge;
 use crate::snapshot::SnapshotBytes;
 
 /// The shards of a cluster on their way to one moment.
@@ -53,8 +53,7 @@ pub struct Rewind {
 #[derive(Debug)]
 struct Track {
     state: ShardState,
-    gates: Gates,
-    pledge: Pledge,
+    carried: Carried,
     /// The last entry it saw.
     seen: Index,
     reach: Reach,
@@ -173,7 +172,7 @@ impl Rewind {
     /// [`Unplayable::Late`] when the image is of after the moment, and
     /// [`Unplayable::Damaged`] when it does not decode.
     pub fn start(&mut self, image: &SnapshotBytes) -> Result<(), Unplayable> {
-        let (held, state) = image.decode::<Held>()?;
+        let (held, state) = image.decode::<Kept>(Release::OURS)?;
         let shard = state.shard().id();
         let clock = state.kv().now();
         if clock > self.to {
@@ -184,12 +183,12 @@ impl Rewind {
         Ok(())
     }
 
-    /// Starts `shard` as it was founded: empty, its log starting after
-    /// `founded`.
-    pub fn found(&mut self, shard: Shard, founded: Index) {
+    /// Starts `shard` as it was founded: empty, on `course`, its log starting
+    /// after `founded`.
+    pub fn found(&mut self, shard: Shard, founded: Index, course: Course) {
         let id = shard.id();
         let state = reading(crate::keys::founded(shard), self.modules.clone());
-        let track = Track::new(state, (founded, Gates::new(), Pledge::new()));
+        let track = Track::new(state, (founded, Carried::new(course)));
         drop(self.tracks.insert(id, track));
     }
 
@@ -240,13 +239,19 @@ impl Rewind {
     pub fn finish(self) -> Result<Backup, Unplayable> {
         let shards = self.tracks.into_iter().map(|(shard, track)| {
             if track.reach == Reach::There {
-                Ok((track.state, track.seen.get()))
+                let held = super::Held {
+                    applied: track.seen.get(),
+                    course: track.carried.course(),
+                    state: track.state,
+                };
+                Ok((shard, held))
             } else {
                 let clock = track.state.kv().now();
                 Err(Unplayable::Short { shard, clock })
             }
         });
-        let mut backup = Backup::new(shards.collect::<Result<Vec<_>, _>>()?);
+        let shards = shards.collect::<Result<_, _>>()?;
+        let mut backup = Backup { shards };
         backup.settle();
         Ok(backup)
     }
@@ -272,7 +277,7 @@ impl Replay {
         until: Index,
         modules: Arc<dyn Modules>,
     ) -> Result<Self, Unplayable> {
-        let (held, state) = image.decode::<Held>()?;
+        let (held, state) = image.decode::<Kept>(Release::OURS)?;
         Ok(Self {
             track: Track::new(state.reading_from(modules), held.into_applied()),
             until,
@@ -298,11 +303,11 @@ impl Replay {
         self.track.seen >= self.until
     }
 
-    /// The last entry it played, and the writes on the fast path, how far
-    /// the shard's leaders may answer, and the state, as of it.
-    pub(super) const fn at(&self) -> ((Index, &Gates, Pledge), &ShardState) {
+    /// The last entry it played, and what goes on from there and the state, as
+    /// of it.
+    pub(super) const fn at(&self) -> ((Index, &Carried), &ShardState) {
         let track = &self.track;
-        ((track.seen, &track.gates, track.pledge), &track.state)
+        ((track.seen, &track.carried), &track.state)
     }
 }
 
@@ -315,13 +320,12 @@ fn reading(state: ShardState, modules: Option<Arc<dyn Modules>>) -> ShardState {
 }
 
 impl Track {
-    /// A shard whose state holds its log up to `seen`, with the writes on the
-    /// fast path and how far its leaders may answer as of it.
-    fn new(state: ShardState, (seen, gates, pledge): (Index, Gates, Pledge)) -> Self {
+    /// A shard whose state holds its log up to `seen`, which goes on with
+    /// `carried`.
+    fn new(state: ShardState, (seen, carried): (Index, Carried)) -> Self {
         Self {
             state,
-            gates,
-            pledge,
+            carried,
             seen,
             reach: Reach::Under,
         }
@@ -351,7 +355,7 @@ impl Track {
             });
         }
         self.seen = index;
-        self.pledge.enter(entry.term());
+        self.carried.pledge_mut().enter(entry.term());
         let right = self
             .next(to, index, entry)
             .map_err(|_: DecodeError| Unplayable::Garbled { shard, index })?;
@@ -379,7 +383,7 @@ impl Track {
                 Ok(None)
             }
             Payload::Drop(id) => {
-                self.gates.drop_write(*id);
+                self.carried.gates_mut().drop_write(*id);
                 Ok(None)
             }
             Payload::Blank | Payload::Change(_) => Ok(None),
@@ -390,12 +394,16 @@ impl Track {
     /// Plays the write `fast` on the fast path, as a replica's machine
     /// applies it.
     fn fast(&mut self, to: Deadline, index: Index, fast: &Fast) -> Result<(), DecodeError> {
-        if self.gates.pass(fast) == Passage::Applies {
-            let Logged::Command(moment, command) = Logged::decode(fast.command())? else {
-                return Err(DecodeError::Invalid);
+        if self.carried.gates_mut().pass(fast) == Passage::Applies {
+            let (moment, command) = match Logged::decode(self.carried.level(), fast.command())? {
+                Logged::Command(moment, command) => (moment, command),
+                Logged::Foreign => return Ok(()),
+                Logged::Split(..) | Logged::Meet(..) | Logged::Pledge(_) | Logged::Course(_) => {
+                    return Err(DecodeError::Invalid);
+                }
             };
             if let Some(applied) = self.command(to, index, (moment, command)) {
-                self.gates.passed(fast.id(), &applied);
+                self.carried.gates_mut().passed(fast.id(), &applied);
             }
         }
         Ok(())
@@ -409,15 +417,19 @@ impl Track {
         index: Index,
         encoded: &[u8],
     ) -> Result<Option<Self>, DecodeError> {
-        match Logged::decode(encoded)? {
+        match Logged::decode(self.carried.level(), encoded)? {
             Logged::Command(moment, command) => {
                 let _applied = self.command(to, index, (moment, command));
                 Ok(None)
             }
             Logged::Split(moment, split, _) => Ok(self.split((index, moment), &split)),
-            Logged::Meet(..) => Ok(None),
+            Logged::Meet(..) | Logged::Foreign => Ok(None),
             Logged::Pledge(moment) => {
-                self.pledge.raise(moment);
+                self.carried.pledge_mut().raise(moment);
+                Ok(None)
+            }
+            Logged::Course(next) => {
+                let _course = self.carried.take(next, Release::OURS)?;
                 Ok(None)
             }
         }
@@ -431,7 +443,7 @@ impl Track {
         index: Index,
         (moment, command): (Deadline, Command),
     ) -> Option<Applied> {
-        let moment = self.pledge.applies_at(moment);
+        let moment = self.carried.pledge().applies_at(moment);
         if self.state.now_after(moment, &command) > to {
             self.reach = Reach::There;
             return None;
@@ -449,10 +461,7 @@ impl Track {
     /// it applies.
     fn split(&mut self, (index, moment): (Index, Deadline), split: &Split) -> Option<Self> {
         let (_, right) = self.state.split(split, Memory::default()).sure().ok()?;
-        Some(Self::new(
-            right,
-            (index, Gates::new(), self.pledge.parted(moment)),
-        ))
+        Some(Self::new(right, (index, self.carried.parted(moment))))
     }
 }
 

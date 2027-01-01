@@ -32,10 +32,10 @@ use std::time::{Duration, SystemTime};
 use oleaph_allowance::Allowance;
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, ResistantKey, VerifyingKey};
-use oleaph_http::Views;
+use oleaph_http::{Door, Views};
 use oleaph_logs::{Journal, Level};
 use oleaph_meta::global::Listings;
-use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
+use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, Known, MetaError, Model};
 use oleaph_net::{
     Endpoint, NetError, Offer, Quic, Replicas, Server, Store, Taken, Telling, Tidings,
 };
@@ -55,7 +55,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::args::seating::Seating;
-use crate::args::{Numbered, Redis, Settings, Start};
+use crate::args::{Http, Numbered, Redis, Settings, Start};
 use crate::charter::bodies;
 use crate::charter::founding::{self, Unfounded};
 use crate::charter::lineage::{self, Born, Cradles, Lineage, Nursery, Told};
@@ -64,14 +64,16 @@ use crate::charter::votes::{Credentials, Votes};
 use crate::charter::{Committees, Hosting, Seat};
 use crate::chores::balance::fare::Witness;
 use crate::chores::balance::space::{self, Uncreated};
+use crate::chores::balance::split;
 use crate::chores::committees::{self, errand, follow};
 use crate::chores::install::makers::Makers;
 use crate::chores::install::{Unrecorded, finding, shadow, widening};
 use crate::chores::{
-    Chore, Rounds, Turns, archive, balance, index, install, outcall, reap, report, split, sweep,
+    Chore, Rounds, Turns, archive, balance, index, install, levels, outcall, reap, report, sweep,
 };
 use crate::complaints::complain;
 use crate::console::{Reply, execute};
+use crate::shown::Graphs;
 use crate::shown::noticing;
 use crate::shown::others::Others;
 use crate::shown::overview::{Desk, Doors, Protocol, View};
@@ -505,10 +507,12 @@ impl oleaph_storage::Modules for FromMeta {
 }
 
 /// Keeps each replica `store` holds as its space's records say: how
-/// it syncs and protects its log, and the apps its shard installs. What is
+/// it syncs and protects its log, the apps its shard installs, and its level. What is
 /// left as it was is kept on the next round.
 async fn keep_spaces(store: &Store, ask: &Quic) {
     drop(space::keep(store));
+    // What the meta shard did not record is told it again on the next round.
+    drop(levels::follow(store, ask).await);
     let _applied = install::install(&store.inbox(), ask).await;
 }
 
@@ -881,7 +885,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         while let Some(line) = commands.next().await? {
             let held = replicas.all();
             let (net, own) = ((&quic, &anchors), &credentials);
-            match execute((&store, &indexes, &views), &held, net, own, &line).await {
+            match execute((&store, &witness, &indexes, &views), &held, net, own, &line).await {
                 Reply::Show(text) => say(&mut out, &text).await?,
                 Reply::After(chore) => {
                     let came = turns.after(chore).await;
@@ -1023,8 +1027,8 @@ struct Serving {
     /// Keeps what its shards' apps publish spreading to the other nodes.
     #[expect(dead_code, reason = "held for its drop, which stops the aiming")]
     aiming: client::Aiming,
-    /// Runs the queries that clients send this node.
-    #[expect(dead_code, reason = "held, as the server does not hold it")]
+    /// Runs the queries that clients send this node, and those of its
+    /// operators.
     runs: Arc<client::Runs>,
     /// Notes what happens to the node, until it drops.
     noticing: JoinSet<()>,
@@ -1104,8 +1108,8 @@ impl Serving {
 }
 
 /// What a node announces of itself to the meta shard once it runs: where
-/// it serves Redis clients, if it does, whether it runs a judge, and whether
-/// it keeps pieces of chunks.
+/// it serves Redis clients, if it does, whether it runs a judge, whether
+/// it keeps pieces of chunks, and which levels it knows.
 fn announcements(settings: &Settings, server: &Serving) -> VecDeque<Announcement> {
     let gateway = server.redis().map(|redis| {
         Announcement::Gateway(Gateway::serving(settings.id(), redis, settings.listen()))
@@ -1123,7 +1127,13 @@ fn announcements(settings: &Settings, server: &Serving) -> VecDeque<Announcement
         || Announcement::NoKeeper(settings.id()),
         |keeper| Announcement::Keeper(keeper.clone()),
     );
-    gateway.into_iter().chain([judge, keeper]).collect()
+    let known = Known::new(
+        settings.id(),
+        oleaph_levels::Release::OURS,
+        SystemTime::now(),
+    );
+    let known = Announcement::Release(known);
+    gateway.into_iter().chain([judge, keeper, known]).collect()
 }
 
 /// Orders the passages of the judged searches clients ask this node to,
@@ -1418,6 +1428,10 @@ async fn desk(
     };
     let vouching = settings.http().and_then(|http| http.services());
     let listener = TcpListener::bind(addr).await?;
+    let open = settings.http().into_iter().flat_map(Http::open);
+    let open = open.filter(|(door, _)| *door == Door::Queries);
+    let open = open.map(|(_, name)| name.clone()).collect();
+    let graphs = Graphs::new(Arc::clone(&serving.runs), open);
     let view = View::new(
         (settings.id(), me, settings.dir()),
         serving.doors(),
@@ -1426,7 +1440,7 @@ async fn desk(
             quic.clone(),
             client::installing::linking::authorities(vouching)?,
         ),
-        Makers::new()?,
+        (Makers::new()?, graphs),
     );
     Ok(Some(Desk::start(listener, settings.dir(), view)?))
 }

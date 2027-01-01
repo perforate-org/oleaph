@@ -54,6 +54,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_feed::History;
 use oleaph_graph::{Finding, GraphRead};
+use oleaph_levels::Level;
 use oleaph_meta::{Left, Registry};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Shard, ShardId, SpaceId};
@@ -119,6 +120,10 @@ pub use self::search::{
     ASKED_PASSAGES, Answered, Depth, JUDGE_PATIENCE, Judging, MOST_JUDGED, Placed, Quality, Search,
     UnknownQuality,
 };
+
+/// The level of the commands in a request, which any release reads: a request
+/// does not say which one its shard is at.
+const ASKED: Level = Level::FIRST;
 
 const MAP: u8 = 1;
 const SHARD: u8 = 2;
@@ -1172,7 +1177,7 @@ impl Call {
                 window: Window::decode(reader)?,
             }),
             PROPOSE => {
-                let command = Command::decode(reader.bytes()?)?;
+                let command = Command::decode(ASKED, reader.bytes()?)?;
                 let from = read_sender(reader)?;
                 Ok(Self::Propose(sent(command, from)))
             }
@@ -1689,7 +1694,7 @@ fn put_fast(out: &mut Vec<u8>, tag: u8, id: FastId, batch: &WriteBatch) -> io::R
 /// Reads what [`put_fast`] wrote after its tag.
 fn read_fast(reader: &mut Reader<'_>) -> Result<(FastId, WriteBatch), DecodeError> {
     let id = FastId::new(reader.read()?, reader.read()?);
-    match Command::decode(reader.bytes()?)? {
+    match Command::decode(ASKED, reader.bytes()?)? {
         Command::Kv(batch) => Ok((id, batch)),
         Command::Txn(_)
         | Command::Prepare(_)

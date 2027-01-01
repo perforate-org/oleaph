@@ -16,6 +16,12 @@ ael.Component("codec") {
     statement = "Little-endian, length-prefixed binary encoding shared by the on-disk and wire formats."
 }
 
+ael.Component("levels") {
+    parent = ref.component("codec")
+    title = "Levels"
+    statement = "How commands are read and what they do, which of that a release knows, and the numbered courses by which a shard goes from one to another and back."
+}
+
 ael.Component("crypto") {
     title = "Signature keys"
     statement = "Signature keys and signatures, each tagged with the algorithm that made it."
@@ -324,6 +330,11 @@ ael.Component("fuse") {
     statement = "How a ranking by words and one by meaning become one, by their scores or by their places, and how a second look at the best moves them: the same for a search of a space and of a graph."
 }
 
+ael.Component("terms") {
+    title = "How searches read texts"
+    statement = "What the words and phrases of a text and of a query are, and where a text has them: the same for an index of texts and for whoever shows what one found."
+}
+
 ael.Component("index") {
     title = "Search index of a replica"
     statement = "Derived data outside consensus: each replica indexes the values it applied, in version order up to a watermark, as passages searched by BM25 and by embedding together."
@@ -540,6 +551,7 @@ impl.Bind(ref.component("checks")) { owns = [impl.glob("crates/checks/**")] }
 impl.Bind(ref.component("outside")) { owns = [impl.glob("outside/**")] }
 impl.Bind(ref.component("site")) { owns = [impl.glob("site/**")] }
 impl.Bind(ref.component("promises")) { owns = [impl.glob(".duvet/**")] }
+impl.Bind(ref.component("levels")) { owns = [impl.glob("crates/codec/levels/**")] }
 impl.Bind(ref.component("codec")) { owns = [impl.glob("crates/codec/**")] }
 impl.Bind(ref.component("jobs")) { owns = [impl.glob("crates/crypto/jobs/**")] }
 impl.Bind(ref.component("crypto")) {
@@ -600,6 +612,7 @@ impl.Bind(ref.component("makings")) { owns = [impl.glob("crates/procedures/makin
 impl.Bind(ref.component("web")) { owns = [impl.glob("crates/procedures/web/**")] }
 impl.Bind(ref.component("infer")) { owns = [impl.glob("crates/search/infer/**")] }
 impl.Bind(ref.component("fuse")) { owns = [impl.glob("crates/search/fuse/**")] }
+impl.Bind(ref.component("terms")) { owns = [impl.glob("crates/search/terms/**")] }
 impl.Bind(ref.component("index")) { owns = [impl.glob("crates/search/index/**")] }
 impl.Bind(ref.component("route")) { owns = [impl.glob("crates/search/route/**")] }
 impl.Bind(ref.component("follow")) { owns = [impl.glob("crates/search/follow/**")] }

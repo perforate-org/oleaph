@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Format};
+use oleaph_levels::Release;
 use oleaph_shard::{Mark, Marked, ShardCheckpoint, ShardState, ShardStateOn};
 use oleaph_storage::Medium;
 use oleaph_wal::At as _;
@@ -169,9 +170,12 @@ impl SnapshotBytes {
         Ok(Self::from_vec(bytes))
     }
 
-    /// The metadata and the state.
-    pub(crate) fn decode<T: Meta>(&self) -> Result<(T, ShardState), SnapshotDamage> {
-        decode(&self.0).map_err(SnapshotDamage::Format)
+    /// The metadata and the state, for `release` to go on from.
+    pub(crate) fn decode<T: Meta>(
+        &self,
+        release: Release,
+    ) -> Result<(T, ShardState), SnapshotDamage> {
+        decode(release, &self.0).map_err(SnapshotDamage::Format)
     }
 }
 
@@ -202,9 +206,9 @@ fn offset(len: usize) -> u64 {
     u64::try_from(len).unwrap_or(u64::MAX)
 }
 
-fn decode<T: Meta>(framed: &[u8]) -> Result<(T, ShardState), DecodeError> {
+fn decode<T: Meta>(release: Release, framed: &[u8]) -> Result<(T, ShardState), DecodeError> {
     let mut reader = FORMAT.read(framed)?;
-    let meta = T::read(&mut reader)?;
+    let meta = T::read(release, &mut reader)?;
     let state = state(&mut reader)?;
     reader.finish()?;
     Ok((meta, state))
@@ -254,8 +258,8 @@ impl SnapshotDir {
     /// # Errors
     ///
     /// When it cannot be read, or is damaged.
-    pub(crate) fn load<T: Meta>(&self) -> Result<Option<(T, ShardState)>> {
-        let decoded = self.bytes()?.map(|bytes| bytes.decode());
+    pub(crate) fn load<T: Meta>(&self, release: Release) -> Result<Option<(T, ShardState)>> {
+        let decoded = self.bytes()?.map(|bytes| bytes.decode(release));
         let read = decoded.transpose();
         read.map_err(|damage| Error::Snapshot {
             path: self.path(),
@@ -347,6 +351,7 @@ impl SnapshotDir {
 #[cfg(test)]
 mod tests {
     use oleaph_codec::{DecodeError, Format};
+    use oleaph_levels::{Course, Release};
     use oleaph_shard::ShardState;
     use oleaph_storage::{Command, WriteBatch};
 
@@ -362,6 +367,7 @@ mod tests {
     fn meta() -> Held {
         let ids = |ids: &[u64]| ids.iter().copied().map(NodeId::new).collect();
         Held::founding(
+            Course::first(Release::OURS),
             Index::new(9),
             Members::new(ids(&[1, 2, 3]), ids(&[4])),
             BTreeMap::new(),
@@ -380,11 +386,15 @@ mod tests {
     #[test]
     fn snapshots_roundtrip() {
         let bytes = SnapshotBytes::encode(&meta(), &state()).unwrap();
-        assert_eq!(bytes.decode(), Ok((meta(), state())), "roundtrip");
+        assert_eq!(
+            bytes.decode(Release::OURS),
+            Ok((meta(), state())),
+            "roundtrip"
+        );
         let empty = Held::default();
         let empty_bytes = SnapshotBytes::encode(&empty, &ShardState::default()).unwrap();
         assert_eq!(
-            empty_bytes.decode::<Held>(),
+            empty_bytes.decode::<Held>(Release::OURS),
             Ok((empty, ShardState::default())),
             "empty roundtrip"
         );
@@ -402,12 +412,12 @@ mod tests {
         let mut flipped = bytes.as_slice().to_vec();
         flipped[10] ^= 1;
         assert_eq!(
-            SnapshotBytes::from_vec(flipped).decode::<Held>(),
+            SnapshotBytes::from_vec(flipped).decode::<Held>(Release::OURS),
             Err(SnapshotDamage::Format(DecodeError::Checksum)),
             "bit flip"
         );
         assert_eq!(
-            SnapshotBytes::from_vec(vec![1, 2]).decode::<Held>(),
+            SnapshotBytes::from_vec(vec![1, 2]).decode::<Held>(Release::OURS),
             Err(SnapshotDamage::Format(DecodeError::Checksum)),
             "too short"
         );
@@ -415,7 +425,7 @@ mod tests {
             .write(Vec::new(), |_| Ok(()))
             .unwrap();
         assert_eq!(
-            SnapshotBytes::from_vec(foreign).decode::<Held>(),
+            SnapshotBytes::from_vec(foreign).decode::<Held>(Release::OURS),
             Err(SnapshotDamage::Format(DecodeError::Magic)),
             "other magic"
         );
