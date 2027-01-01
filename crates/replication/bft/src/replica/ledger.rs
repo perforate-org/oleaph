@@ -736,6 +736,17 @@ impl Ledger {
         })
     }
 
+    /// What becomes of `call`, which asks for a random value to draw of, as
+    /// [`Apps::pledge`] tells.
+    fn pledge(&mut self, call: Call) -> Result<Applied, Fault> {
+        let now = moment(self.receipts.now());
+        let drew = Drew::of(&Command::Call(call.clone()));
+        let drawn = self.chances.drawn();
+        let pledged = Applied::Data(self.apps.pledge(call, (&self.state, now), drawn)?);
+        self.chances.learn(drew, &pledged);
+        Ok(pledged)
+    }
+
     /// What the shard's apps published at the height it applied last, in
     /// order, unless it was taken: the member's node hands it out.
     pub(crate) fn take_posted(&mut self) -> Vec<Posted> {
@@ -1848,12 +1859,16 @@ impl Ledger {
     }
 
     /// Applies `command` as [`Ledger::write`] does, which `tried` ran before
-    /// its turn, if it did.
+    /// its turn, if it did. A call that asks for a random value is given one, and
+    /// does not run.
     fn write_tried(
         &mut self,
         command: Command,
         tried: Option<Tried>,
     ) -> Result<Option<Applied>, Fault> {
+        if let Some(call) = command.call().filter(|call| call.awaits_draw()) {
+            return self.pledge(call.clone()).map(Some);
+        }
         let Some(next) = self.allot() else {
             return Ok(None);
         };

@@ -295,7 +295,8 @@ impl Provers {
             Outcome::Committed(at)
             | Outcome::Prepared { version: at, .. }
             | Outcome::Ran { at, .. }
-            | Outcome::Graphed { at, .. } => *at,
+            | Outcome::Graphed { at, .. }
+            | Outcome::Pledged { at, .. } => *at,
             Outcome::Decided(at) | Outcome::Called { at, .. } => at.version(),
             Outcome::Aborted(_) | _ => return,
         };

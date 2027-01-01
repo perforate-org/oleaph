@@ -181,6 +181,7 @@ below are covered so far.
 | Every replica draws the same, no two calls do, and nobody knows a value ahead | Test: [`whatever_is_lost_each_height_has_one_value_and_no_two_the_same`](../crates/replication/bft/src/dag/member/tests/draws.rs) |
 | the leader takes 32 bytes from its operating system for each call, and the log hands them to the other replicas. | Test: [`every_replica_gives_a_call_the_same_to_draw_from`](../crates/replication/raft/src/replica/cft/tests.rs) |
 | No `f` members can know it earlier, or choose it. | Model: [`agreed`](../specs/beacon/beacon.qnt); Model: [`unforeseen`](../specs/beacon/beacon.qnt) |
+| Whoever asked sees the value then, but cannot get another for the call, or stop it: if they do not go on, the members of that shard run it. | Model: [`kept`](../specs/ahead/ahead.qnt); Test: [`a_call_runs_with_the_value_it_was_given_and_no_other`](../crates/replication/bft/src/replica/rules/apps/handlers/tests/pledges.rs) |
 | the node that asks for it draws the value, and tells the members with the call | Test: [`a_call_that_only_reads_across_shards_draws_what_its_client_chose`](../crates/access/client/src/direct/tests/ahead.rs) |
 | A name that resolves to a private address is refused; to call one, list the address itself. | Test: [`only_places_named_are_called_and_a_name_may_not_lead_inside`](../crates/access/http/src/calls/outcall/tests.rs) |
 | Each request carries an `Idempotency-Key`. | Test: [`an_outcall_brings_back_the_answer_and_names_itself`](../crates/access/http/src/calls/outcall/tests.rs) |

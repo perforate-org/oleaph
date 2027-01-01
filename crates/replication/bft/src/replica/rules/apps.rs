@@ -12,7 +12,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_crypto::{Callers, Principal};
 use oleaph_jobs::{Issuer, ServiceKey};
-use oleaph_shard::{Applied, Shard};
+use oleaph_shard::{Applied, FieldedShard, Shard};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Digest, Editions, FieldedState, Install, Installed,
     KvOp, Lacked, LogEntry, MessageId, OutcallId, Outcalled, Outcome, Packed, Prefix, Published,
@@ -134,10 +134,12 @@ impl Apps {
 
     /// Takes over what `other`, of a shard whose keys came here, keeps for the
     /// same apps. The outcalls it awaits come under ids of this shard, so the
-    /// members bring their answers and messages again, also those owed a handler.
+    /// members bring their answers and messages again, also those owed a handler:
+    /// but the calls it gave random values it owes here.
     pub(crate) fn join(&mut self, other: &Self) {
         self.bodies.join(other.bodies.split_off());
         self.letters.join(&other.letters);
+        self.handlers.join(&other.handlers);
         self.publishing.join(&other.publishing);
     }
 
@@ -153,7 +155,7 @@ impl Apps {
         self.bodies.advance(now);
         self.publishing.advance(now, theirs);
         self.answers.clear_but(kv);
-        self.handlers.clear_but((here, kv));
+        self.handlers.clear_but((here, kv), moment(now));
         self.burned = Burned::new();
         self.posts = Posts::new();
         self.logs = Logs::new();
@@ -211,6 +213,47 @@ impl Apps {
     /// As [`Handlers::owe_message`].
     pub(crate) fn owe_message(&mut self, sent: OutcallId, call: Box<Call>) {
         self.handlers.owe_message(sent, call);
+    }
+
+    /// What becomes at `now` of `call`, which writes across shards and asks for
+    /// a random value to draw of: `state`, that of the shard of its first key,
+    /// gives it one, made of `drawn`, as [`Handlers::pledge`] does, unless it ran
+    /// already or may not run. It counts as the fuel a reply as long does.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(crate) fn pledge(
+        &mut self,
+        call: Call,
+        (state, now): (&FieldedShard, Deadline),
+        drawn: Option<[u8; 32]>,
+    ) -> Result<Outcome, Fault> {
+        let kv = state.kv();
+        let may_run = if state.shard().keys().contains(&call.home()) {
+            kv.resolve(&call, now)?.map(drop)
+        } else {
+            Err(Abort::Ungraphed)
+        };
+        let is_given = self.handlers.given(&call).is_some();
+        let met = kv.comes_to(&call).filter(|_| !is_given);
+        if let Some(met) = met.or_else(|| may_run.err().map(Outcome::Aborted)) {
+            return Ok(met);
+        }
+        let area = call.place().cloned();
+        Ok(match self.handlers.pledge(call, (drawn, now)) {
+            Ok((pledge, bytes)) => {
+                self.burned.reply(area.as_ref(), bytes);
+                let at = kv.version();
+                Outcome::Pledged { at, pledge }
+            }
+            Err(abort) => Outcome::Aborted(abort),
+        })
+    }
+
+    /// As [`Handlers::given`].
+    pub(crate) fn given(&self, call: &Call) -> Option<[u8; 32]> {
+        self.handlers.given(call)
     }
 
     /// Keeps what the messages for handlers across shards came to that `kv`

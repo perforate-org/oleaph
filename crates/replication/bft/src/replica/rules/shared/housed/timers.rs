@@ -2,8 +2,6 @@
 
 use std::sync::Arc;
 
-use oleaph_beacon::Value;
-use oleaph_codec::Reader;
 use oleaph_storage::{
     Abort, Barred, Command, Deadline, Install, Installed, Span, Window, WriteBatch,
 };
@@ -13,10 +11,10 @@ use super::{
     Tenant, Till, UNIT, both, bytes, called, done, giver, holding, install, kept_by, landed, me,
     proof, ran, settled, shown, told, within,
 };
-use crate::fixture::{committee, vouchers};
-use crate::order::{Docket, Order};
+use crate::fixture::{Tick, committee, vouchers};
+use crate::order::Order;
 use crate::replica::Settled;
-use crate::replica::rules::fixture::{DRAWS, shop};
+use crate::replica::rules::fixture::{DRAWS, shop, with_value as valued};
 use crate::replica::rules::shared::{Deposit, Errand, Overdue};
 use crate::view::Time;
 
@@ -184,11 +182,9 @@ fn timers_due_at_one_moment_all_fire() {
 /// Runs a height in `second` that has a random value, all of whose bytes are
 /// `picks`.
 fn with_value(ledger: &mut Ledger, second: u64, picks: u8) {
-    let value = Value::decode(&mut Reader::new(&[picks; 32])).unwrap();
-    let ask = Docket::new(Order::Ask.encode());
     let time = Time::new(Deadline::from_millis(second.saturating_mul(1000)).nanos());
-    let settled = ledger.run(time, [&ask], &vouchers(), Some(value));
-    assert_eq!(settled.unwrap(), [Settled::Ticked]);
+    let tick = Tick::at(time, vec![Order::Ask.encode()]);
+    assert_eq!(valued(ledger, &tick, picks), [Settled::Ticked]);
 }
 
 #[test]

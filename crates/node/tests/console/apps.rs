@@ -1,6 +1,6 @@
 //! Apps a space installs, called over HTTP from inside a node.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 
@@ -1550,6 +1550,43 @@ fn an_app_on_a_bft_space_runs_across_the_shards_a_split_made() {
     assert_eq!(body(&respond(&addr, &request)), body(&first));
     let (_, kept) = ours("client", &["get", "users/1"]);
     assert!(kept.starts_with("users/1 = three"), "it ran once: {kept}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// The shard of the app's first key gives a call its random values before it
+/// runs on both, once for each.
+#[test]
+fn an_app_on_a_bft_space_draws_across_the_shards_a_split_made() {
+    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let keeps = (dir.path(), client_dir.path());
+    let (mut console, addr, [registry, file]) = registered_committee(keeps);
+    let ours = ("apps", client_dir.path(), registry.as_str());
+    let installed = on_ledger(ours, &["install", "site", WEB_GUEST]);
+    assert_eq!(installed, took("site", WEB_GUEST));
+    let path = "/ledger/site/draw";
+    let read = |method| {
+        let answered = http(&addr, method, path, "");
+        assert!(answered.starts_with("HTTP/1.1 200 "), "{answered}");
+        answered.split_once("\r\n\r\n").unwrap().1.to_owned()
+    };
+    let mut drawn = BTreeSet::from([read("POST")]);
+    split_ledger(&mut console, dir.path(), (&file, "app/site/drawn"));
+
+    for _ in 0..3 {
+        let own = read("POST");
+        assert_eq!(read("GET"), format!("{own} {own}"), "on both shards");
+        assert!(drawn.insert(own), "each draws its own: {drawn:?}");
+    }
+    // Sent again, a signed one is answered as it was, and draws no other.
+    let (request, _) = signed_request(("POST", path), 1);
+    let [first, again] = [(); 2].map(|()| {
+        let answered = String::from_utf8(respond(&addr, &request)).unwrap();
+        assert!(answered.starts_with("HTTP/1.1 200 "), "{answered}");
+        answered.split_once("\r\n\r\n").unwrap().1.to_owned()
+    });
+    assert_eq!(first, again);
+    assert_eq!(read("GET"), format!("{first} {first}"));
+    assert!(drawn.insert(first), "{drawn:?}");
     assert!(console.quit().is_empty(), "nothing more");
 }
 

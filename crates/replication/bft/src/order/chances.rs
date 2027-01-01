@@ -112,6 +112,14 @@ impl Chances {
         self.chance
     }
 
+    /// The random value of the height, if it has one.
+    pub(crate) const fn drawn(&self) -> Option<[u8; 32]> {
+        match self.chance {
+            Chance::Drawn(value) => Some(value),
+            Chance::Call | Chance::Given(_) | Chance::Missing | _ => None,
+        }
+    }
+
     /// Learns that a command, of which `drew` may draw, came to `applied`.
     pub(crate) fn learn(&mut self, drew: Option<Drew>, applied: &Applied) {
         if *applied == Applied::Data(Outcome::Aborted(Abort::Undrawn)) {

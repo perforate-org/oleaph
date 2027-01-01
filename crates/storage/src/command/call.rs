@@ -26,12 +26,12 @@ use oleaph_data::Format;
 use oleaph_logs::{RequestId, Trigger};
 use oleaph_turns::{Sender, Whose};
 
-use super::body::{Access, Chance, Digest, Release};
+use super::body::{Access, Chance, Digest, Random, Release};
 use super::install::{Config, DaemonName, Edition, Editions, Pauses, Shown};
 use super::outcall::cause::{Cause, Once};
 use super::outcall::daemon::DaemonCall;
 use super::outcall::inbound::{self, Incoming};
-use super::outcall::message::Delivery;
+use super::outcall::message::{Delivery, MessageId};
 use super::outcall::signed::SignedRequest;
 use super::outcall::{Header, Method, Outcalled, Response, Sent};
 use super::txn::{KeyRange, ReadSet};
@@ -39,7 +39,7 @@ use crate::across::Deadline;
 use crate::command::app::AppName;
 use crate::error::{Error, Result};
 use crate::group::{self, Slot};
-use crate::outcome::{Abort, Interpreted};
+use crate::outcome::{Abort, Interpreted, Pledge};
 use crate::span::{End, Prefix, Reach, Span, Spans};
 use crate::version::Version;
 
@@ -99,6 +99,9 @@ struct Beyond {
     /// the word of the node that made the call of it. Shared, as copies of
     /// a call are many and the keys and signatures in it are long.
     proof: Option<Arc<SignedRequest>>,
+    /// What a shard gave it to draw of, or that it is to, where it writes
+    /// across shards that trust no coordinator.
+    draw: Option<Random>,
     /// Where it comes from. It is no part of what the call does, and not
     /// written with it.
     from: Option<Sender>,
@@ -117,6 +120,9 @@ const DRAWN: &str = "oleaph 2027-01 what a call draws";
 
 /// What sets apart the hash that tells a call apart by where it applies.
 const PLACED: &str = "oleaph 2027-01 where a call applies";
+
+/// What a value is given to a call across shards as.
+const GIVEN: &str = "oleaph 2027-01 what a call is given to draw";
 
 impl Call {
     /// A call of the script of `digest`, which touches the keys of the
@@ -678,15 +684,27 @@ impl Call {
             .and_then(|beyond| beyond.cause.as_ref())
     }
 
-    /// Whether a shard makes it, of a message or an answer it holds: no
-    /// caller signed a request that tells another shard so.
+    /// What names the call of a daemon's program that it is among all that they
+    /// make: `None` of any other call.
+    #[must_use]
+    pub fn of_daemon(&self) -> Option<MessageId> {
+        match self.cause()? {
+            Cause::Daemon(call) => MessageId::try_from(call).ok(),
+            Cause::Message(_) | Cause::Answer(_) => None,
+        }
+    }
+
+    /// Whether a shard makes it, of a message or an answer it holds, or with a
+    /// random value that it gave it: no caller signed a request that tells
+    /// another shard so.
     #[must_use]
     pub fn is_by_shard(&self) -> bool {
         let of_what_it_holds = match self.cause() {
             Some(Cause::Message(_) | Cause::Answer(_)) => true,
             Some(Cause::Daemon(_)) | None => false,
         };
-        of_what_it_holds && self.proof().is_none()
+        let given = matches!(self.draw(), Some(Random::Given(_)));
+        given || (of_what_it_holds && self.proof().is_none())
     }
 
     /// That it ran and replied `reply`, if it is to run once.
@@ -1117,12 +1135,100 @@ impl Call {
 
     /// What it draws of where whoever asks what it comes to chose `chance`: of
     /// that, if it only reads, which changes nothing and is answered to them
-    /// alone. Of one that writes, they would choose what it writes.
+    /// alone. Of one that writes, they would choose what it writes: it draws of
+    /// what the shard of its first key gave it ([`Random`]), and of nothing before.
     #[must_use]
-    pub const fn chance_of(&self, chosen: Chance) -> Chance {
+    pub fn chance_of(&self, chosen: Chance) -> Chance {
         match self.access() {
             Access::Read => chosen,
-            Access::Write => Chance::Call,
+            Access::Write => self.given().unwrap_or(Chance::Missing),
+        }
+    }
+
+    /// What it draws of, if a shard gave it that.
+    pub(crate) fn given(&self) -> Option<Chance> {
+        match self.draw()? {
+            Random::Given(value) => Some(Chance::Given(value)),
+            Random::Wanted => None,
+        }
+    }
+
+    /// What it comes to, which replied `reply` and was stopped by `stopped`, if
+    /// it was. One that knows its random values, and that it runs, could reach
+    /// for what it may not where it dislikes them, and come to nothing: that is
+    /// a failure of its, as any other, and it ran.
+    pub(crate) fn settling(
+        &self,
+        reply: Interpreted,
+        stopped: Option<Abort>,
+    ) -> (Interpreted, Option<Abort>) {
+        match (self.given(), stopped) {
+            (
+                Some(_),
+                Some(abort @ (Abort::Undeclared(_) | Abort::Ungranted | Abort::Graph(_))),
+            ) => (Interpreted::Failed(format!("ERR {abort}").into()), None),
+            (_, stopped) => (reply, stopped),
+        }
+    }
+
+    /// What a shard gave it to draw of, or that it is to.
+    #[must_use]
+    pub fn draw(&self) -> Option<Random> {
+        self.beyond.as_ref().and_then(|beyond| beyond.draw)
+    }
+
+    /// The call of an app, which draws as `draw` says: one by digest is as it
+    /// was.
+    #[must_use]
+    pub fn drawing(mut self, draw: Option<Random>) -> Self {
+        if matches!(self.target, Target::App(_)) {
+            if draw.is_some() || self.beyond.is_some() {
+                self.beyond.get_or_insert_default().draw = draw;
+            }
+            self.trim();
+        }
+        self
+    }
+
+    /// Whether it asks the shard of its first key for what it draws of, rather
+    /// than to run.
+    #[must_use]
+    pub fn awaits_draw(&self) -> bool {
+        self.draw() == Some(Random::Wanted)
+    }
+
+    /// What a shard pledges it, that has the random value `drawn` at the height
+    /// where it asks: a value of its own, made of that and of all the call says.
+    /// Nobody who made the call knew it. It is known again until `until` by the
+    /// value, if nothing else tells it. `None` when it is too long to encode.
+    #[must_use]
+    pub fn pledging(&self, drawn: [u8; 32], until: Deadline) -> Option<Pledge> {
+        let mut asked = drawn.to_vec();
+        self.encode(&mut asked).ok()?;
+        let value = blake3::derive_key(GIVEN, &asked);
+        let is_told_by_it = self.cause().is_none();
+        Some(Pledge::new(value, is_told_by_it.then_some(until)))
+    }
+
+    /// Whether it was given a value, and nothing else tells it from others: who
+    /// knows that value was told it, or is of the shard that gave it.
+    #[must_use]
+    pub fn is_known_by_its_draw(&self) -> bool {
+        match (self.draw(), self.delivery()) {
+            (Some(Random::Given(value)), Some(delivery)) => {
+                delivery == Delivery::from((value, delivery.until()))
+            }
+            _ => false,
+        }
+    }
+
+    /// The call as the shard that gave `pledge` has it run.
+    #[must_use]
+    pub fn pledged(self, pledge: &Pledge) -> Self {
+        let call = self.drawing(Some(Random::Given(pledge.value())));
+        match pledge.until() {
+            Some(until) => call.delivering(Delivery::from((pledge.value(), until))),
+            None => call,
         }
     }
 
@@ -1145,7 +1251,8 @@ impl Call {
     /// or `1 | version` when it runs one that is not installed,
     /// `count u32 | shared prefix*`, what brought it as [`Cause`] puts it,
     /// the caller as [`Caller`] puts it, the request that proves them as
-    /// [`SignedRequest`] puts it, and whom it is of as [`Person::put`] does,
+    /// [`SignedRequest`] puts it, whom it is of as [`Person::put`] does, and
+    /// what it draws of as [`Random::put`] does,
     /// then `0`, or `1 | number` when the request it is made for has one,
     /// then `0`,
     /// or `1 | body` in place of that 0 when it carries its body, then
@@ -1190,6 +1297,7 @@ impl Call {
             self.caller().put(out)?;
             SignedRequest::put(self.proof(), out)?;
             Person::put(self.beyond.as_ref().and_then(|beyond| beyond.person), out);
+            Random::put(self.draw(), out);
         }
         put_request(self.beyond.as_ref().and_then(|beyond| beyond.request), out);
         match &self.body {
@@ -1253,6 +1361,7 @@ impl Call {
                 request: None,
                 proof: SignedRequest::read(reader)?.map(Arc::new),
                 person: Person::read(reader)?,
+                draw: Random::read(reader)?,
                 from: None,
             }
         } else {

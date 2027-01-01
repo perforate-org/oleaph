@@ -504,6 +504,29 @@ impl<M> KvStateOn<M> {
         })
     }
 
+    /// What becomes of `call`, which runs once, as [`KvState::apply`](super::KvState::apply)
+    /// says of it now whatever it does: what it came to, or why it cannot run.
+    /// `None` while it may run.
+    #[must_use]
+    pub fn comes_to(&self, call: &Call) -> Option<Outcome> {
+        match self.unmet(call.cause()?) {
+            Ok(None) => None,
+            Ok(Some((at, reply))) => Some(Outcome::Called {
+                at: Stamp::new(at, self.clock.now()),
+                reply,
+                burned: 0,
+            }),
+            Err(abort) => Some(Outcome::Aborted(abort)),
+        }
+    }
+
+    /// Whether `call`, which runs once, ran, as far as the shard remembers.
+    #[must_use]
+    pub fn has_run(&self, call: &Call) -> bool {
+        let brought = call.cause();
+        brought.is_some_and(|cause| self.procedures.recall(cause).is_some())
+    }
+
     /// Whether replicas index the values here for search.
     #[must_use]
     pub const fn searchable(&self) -> Searchable {
@@ -838,7 +861,7 @@ impl<M: Medium> KvStateOn<M> {
         let now = self.clock.now();
         let call = &call.placed(version, now);
         let kept = match self.procedures.resolve(call, now) {
-            Ok(resolved) => resolved.drawing_from(self.chance),
+            Ok(resolved) => resolved.drawing_from(call.given().unwrap_or(self.chance)),
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         let mut holding = &*self;

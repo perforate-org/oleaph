@@ -171,7 +171,9 @@ fn draws(call: Call, drawn: &str) {
 #[test]
 fn a_coordinator_chooses_what_only_a_call_that_reads_draws() {
     draws(call().with_access(Access::Read), "Drawn");
-    draws(call(), "Call");
+    draws(call(), "Missing");
+    let given = call().drawing(Some(crate::Random::Given([5; 32])));
+    draws(given, "Given");
 }
 
 /// What a part told that it prepared comes to: it makes no version.
@@ -385,6 +387,23 @@ fn a_call_that_writes_on_no_shard_it_names_is_refused() {
         send(&mut states[0].clone(), &claim, 0),
         Outcome::Aborted(Abort::Unfounded(ID))
     );
+}
+
+/// It knows its values and that it runs, so that it could else get out of it
+/// by reaching for what it may not.
+#[test]
+fn a_call_that_was_given_its_values_and_strays_has_run_and_failed() {
+    let strays = "put elsewhere 1";
+    for body in [strays, "put app/shop/b 1\nput elsewhere 1"] {
+        let given = call().drawing(Some(crate::Random::Given([5; 32])));
+        let mut states = shards(body);
+        let claim = claim_of(given, body, read(&states, body));
+        for (place, state) in states.iter_mut().enumerate() {
+            assert_eq!(send(state, &claim, place), prepared(), "shard {place}");
+            let writes = part(state).transaction().writes();
+            assert_eq!(*writes, WriteBatch::new(), "shard {place}");
+        }
+    }
 }
 
 #[test]

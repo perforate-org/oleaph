@@ -366,6 +366,10 @@ target = "docs/apps.md#draw-random-values"
 quote = "the node that asks for it draws the value, and tells the members with the call"
 
 [[spec]]
+target = "docs/apps.md#draw-random-values"
+quote = "Whoever asked sees the value then, but cannot get another for the call, or stop it: if they do not go on, the members of that shard run it."
+
+[[spec]]
 target = "docs/apps.md#call-out-over-http"
 quote = "A name that resolves to a private address is refused; to call one, list the address itself."
 

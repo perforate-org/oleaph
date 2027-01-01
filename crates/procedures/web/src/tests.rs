@@ -4,7 +4,7 @@
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey, Trust};
 use oleaph_storage::{
     Access, AppName, Call, Caller, Clock, Command, Deadline, Delivery, Digest, Edition, Encoded,
-    Face, Forged, Incoming, Person, Prefix, RequestHead, Shown, SignedRequest,
+    Face, Forged, Incoming, Person, Prefix, Random, RequestHead, Shown, SignedRequest,
 };
 
 use super::{PERSON, Unasked, Unproven, asks, cookies, proven, stands, unescaped, vouched};
@@ -100,6 +100,10 @@ fn what_a_request_asks_is_the_same_whenever_and_whether_it_stands_is_not() {
     assert_eq!(stands(&call, NOW, &TRUST), Ok(()));
     assert_eq!(stands(&call, late, &TRUST), expired);
     assert_eq!(asks(&call, "games", Face::Procedures), Ok(()));
+    for random in [Random::Wanted, Random::Given([7; 32])] {
+        let drawing = call.clone().drawing(Some(random));
+        assert_eq!(asks(&drawing, "games", Face::Procedures), Ok(()));
+    }
     assert_eq!(
         asks(&call, "other", Face::Procedures),
         Err(Unproven::Another)

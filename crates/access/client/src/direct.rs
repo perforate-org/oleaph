@@ -29,16 +29,17 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Failure, Finished, Hit,
-    Interpreted, KeyValue, KvOp, Metered, Op, Order, Outcome, Parcel, Quota, Reads, Script,
+    Interpreted, KeyValue, KvOp, Metered, Op, Order, Outcome, Parcel, Quota, Random, Reads, Script,
     Settling, Shown, Span, Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
-use self::fast::{Finishing, Sent};
+use self::fast::{Finishing, Sent, Settled};
 pub use self::held::{Audited, Seats, Stake};
 use self::newest::{Lasting, Newest, fitting, unfit, whole};
 use self::outcome::{
-    answer_to, called, committed, graphed, misrouted, outrun, overlaps, ran, spans, strays,
+    Promised, answer_to, called, committed, graphed, misrouted, outrun, overlaps, promised, ran,
+    spans, strays,
 };
 use self::removing::{Heard, Removing};
 pub use self::snapshot::{Moment, Snapshot};
@@ -46,7 +47,7 @@ pub use self::watched::Watched;
 use crate::across::glance::glance;
 use crate::across::resolve::clear;
 use crate::across::telling::caught_up_on;
-use crate::across::{Across, Coordinator, Ending, Transacted, ahead, partition_start};
+use crate::across::{Coordinator, Ending, Transacted, ahead, partition_start};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Call, Faced, Indexed, Indexing, Judging, MOST_JUDGED, Procedure,
     Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, is_told,
@@ -1299,7 +1300,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// Byzantine fault tolerant space, whose shards run only the apps
     /// they installed, or when the keys a call by digest may touch lie on
     /// more than one shard. A call of an app whose keys do runs ahead in a
-    /// transaction across them: here ([`Across::run_in`]), or, on a
+    /// transaction across them: here ([`Across::run_in`](crate::across::Across::run_in)), or, on a
     /// Byzantine fault tolerant space, at the members of one of them,
     /// each shard then running it again itself; as many times as writes to
     /// what it read come first: [`Error::Contended`] when they always do;
@@ -1516,24 +1517,22 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         Some((result.into(), burned))
     }
 
-    /// Runs `call` of an app, whose keys lie on more than one shard, ahead in a
-    /// transaction across them, and commits what it wrote: what it
-    /// replied. A transaction that a write to a key it read came before
-    /// runs again, on the new value; and one that another took the number of a
-    /// vertex from, with its vertices elsewhere.
+    /// Runs `call` of an app, whose keys lie on more than one shard of `space`, as
+    /// [`Direct::run_ahead`] does.
     ///
     /// No one shard gives it its place among the others, so here it is
     /// [told apart](oleaph_storage::Call::told_apart), once for every run.
+    ///
+    /// One that draws random values where its shards trust no coordinator first
+    /// comes to nothing. It then asks the shard of its first key for one, and runs
+    /// with that. From then on it is no longer this client's to stop: the members
+    /// of the shard run it too, so that what it comes to is uncertain as long as
+    /// this client did not learn it.
     async fn run_across(
         self,
         space: SpaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Metered, Error> {
-        let Some(app) = call.app_name() else {
-            return Err(Error::Failed(
-                "the keys the call may touch lie on more than one shard".to_owned(),
-            ));
-        };
         let told;
         let call = if call.is_like_another() {
             let hash = self.shards.next_txn().get().to_le_bytes();
@@ -1542,15 +1541,59 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         } else {
             call
         };
-        let kept = || {
-            let installed = self.shards.installed(space, app);
-            let (release, allowance) = installed
-                .and_then(|(kept, allowance)| {
-                    Some((kept.release(call.edition(), || call.person())?, allowance))
-                })
-                .ok_or(Error::Refused(Abort::Uninstalled))?;
-            let body = oleaph_storage::module(release.digest());
-            Ok(oleaph_storage::Kept::installed(body, allowance, release))
+        let ran = self.run_ahead(space, call).await;
+        let is_undrawn = matches!(ran, Err(Error::Refused(Abort::Undrawn)));
+        if !is_undrawn || call.draw().is_some() {
+            return ran;
+        }
+        let pledge = match self.pledged(space, call).await? {
+            Promised::Ran(came) => return Ok(came),
+            Promised::Pledged(pledge) => pledge,
+        };
+        let given = call.clone().pledged(&pledge);
+        let went_on = self.run_ahead(space, &given).await;
+        went_on.map_err(|_stopped| Error::Uncertain)
+    }
+
+    /// The random value that the shard of the first key of `call`, of `space`,
+    /// gives it to draw of, with the pledge that it runs; or what it came to, if
+    /// it ran before.
+    async fn pledged(self, space: SpaceId, call: &oleaph_storage::Call) -> Result<Promised, Error> {
+        let asks = call.clone().drawing(Some(Random::Wanted));
+        let mut pauses = pauses();
+        loop {
+            let shard = self.locate(space, &call.home())?;
+            let asked = self.propose(shard, Command::Call(asks.clone()), promised);
+            let error = match asked.await {
+                Ok(Ok(promised)) => return Ok(promised),
+                Ok(Err(abort)) => self.refused(shard, abort).await?,
+                Err(error) => {
+                    let error = misrouted(error)?;
+                    let _shards = self.shards.refresh_of(space).await;
+                    error
+                }
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// Runs `call` of an app, whose keys lie on more than one shard, ahead in a
+    /// transaction across them, and commits what it wrote: what it
+    /// replied. A transaction that a write to a key it read came before
+    /// runs again, on the new value; and one that another took the number of a
+    /// vertex from, with its vertices elsewhere.
+    async fn run_ahead(
+        self,
+        space: SpaceId,
+        call: &oleaph_storage::Call,
+    ) -> Result<Metered, Error> {
+        let Some(app) = call.app_name() else {
+            return Err(Error::Failed(
+                "the keys the call may touch lie on more than one shard".to_owned(),
+            ));
         };
         let barred = self.shards.paused(space, app);
         if let Some(until) = call.paused(&barred, self.shards.now()) {
@@ -1562,7 +1605,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let mut results = iter::repeat_n(self.results, WITH_RESULTS);
         loop {
             let coordinator = Coordinator::new(self.shards);
-            let place = self.place((space, call), kept, results.next().flatten())?;
+            let place =
+                ahead::Place::of(self.shards, (space, app, call), results.next().flatten())?;
             let ran = ahead::run(coordinator, space, (call, settling), place).await;
             let error = match ran {
                 Ok(Ok((ran, Ending::Out(Transacted::Committed(_))))) => return Ok(ran),
@@ -1603,30 +1647,6 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             self.shards.pause(pause).await;
         }
-    }
-
-    /// Where `call` of `space` runs ahead, with the version of its app that
-    /// `kept` tells, if `results` keeps those that it may find.
-    ///
-    /// Only crash fault tolerant shards take this client's word for what a call
-    /// writes. One that only reads runs here on others too, if that is where
-    /// results are kept and this client has what runs it: they look whether all
-    /// that it read stands still, as they do for any transaction.
-    fn place(
-        self,
-        (space, call): (SpaceId, &oleaph_storage::Call),
-        kept: impl Fn() -> Result<oleaph_storage::Kept, Error>,
-        results: Option<&'shards Arc<dyn Results>>,
-    ) -> Result<ahead::Place<'shards>, Error> {
-        if self.shards.assurance(space) == Some(Assurance::Cft) {
-            return Ok(ahead::Place::Here(Box::new(kept()?), results));
-        }
-        let results = results.filter(|_| call.access() == Access::Read);
-        let here = results.and_then(|results| {
-            let kept = kept().ok().filter(|kept| kept.body().is_some())?;
-            Some(ahead::Place::Here(Box::new(kept), Some(results)))
-        });
-        Ok(here.unwrap_or(ahead::Place::Home))
     }
 
     /// What `call`, across shards, replied when it was made before, as the
@@ -1920,7 +1940,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let mut pauses = pauses();
         loop {
             let mut txn = Coordinator::new(self.shards).begin(space);
-            stage(&mut txn, space, batch).await?;
+            txn.write_in(space, batch).await?;
             match txn.try_commit().await? {
                 Transacted::Committed(version) => return Ok(version),
                 Transacted::Rejected => return Err(Error::TooLarge),
@@ -1936,23 +1956,6 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     }
 }
 
-/// Writes the operations of `batch` in `txn`.
-async fn stage<S: Shards>(
-    txn: &mut Across<'_, S>,
-    space: SpaceId,
-    batch: &WriteBatch,
-) -> Result<(), Error> {
-    for op in batch.ops() {
-        match op {
-            KvOp::Put { key, value, ends } => {
-                txn.put_in_for(space, key, value.clone(), *ends).await?;
-            }
-            KvOp::Delete { .. } | _ => txn.delete(op.key()).await?,
-        }
-    }
-    Ok(())
-}
-
 /// Where a key was read, at which version, and the value it held.
 type Read = ((ShardId, Version), Option<Vec<u8>>);
 
@@ -1960,15 +1963,6 @@ type Read = ((ShardId, Version), Option<Vec<u8>>);
 /// shard, whose replicas keep no callers waiting, waits before it looks
 /// again.
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
-
-/// What became of a write on the fast path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Settled {
-    /// It applied.
-    Applied,
-    /// It changed nothing: the shard does not hold its keys.
-    Elsewhere,
-}
 
 /// Whether a write waits before it asks again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

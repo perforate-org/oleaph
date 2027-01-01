@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use oleaph_beacon::Value;
+use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
 use oleaph_data::{BadFormats, Formats, marked, unmarked};
 use oleaph_shard::{Epoch, Shard, ShardId, ShardState};
@@ -17,7 +19,7 @@ use oleaph_storage::{
 
 use crate::committee::{Domain, Vouchers};
 use crate::fixture::{Tick, caller, certificate, committee, ingress, kept, tick, vouchers};
-use crate::order::{Order, SignedIngress};
+use crate::order::{Docket, Order, SignedIngress};
 use crate::replica::certified::{Certified, Proof};
 use crate::replica::ledger::{Ledger, Settled};
 use crate::replica::rules::apps::Sitting;
@@ -427,6 +429,19 @@ pub(crate) fn apply(ledger: &mut Ledger, order: Vec<u8>) -> Settled {
     let view = ledger.height().get().checked_add(1).unwrap();
     let block = Tick::at(Time::new(view), vec![order]);
     ledger.apply(&block, &vouchers()).remove(0)
+}
+
+/// What became of the orders of `tick`, the next height of `ledger`, whose
+/// committee dealt: one that has a random value, all of whose bytes are `picks`.
+pub(crate) fn with_value(ledger: &mut Ledger, tick: &Tick, picks: u8) -> Vec<Settled> {
+    let value = Value::decode(&mut Reader::new(&[picks; 32])).unwrap();
+    let asking = tick.commands().map(|order| Docket::from(order).asking());
+    let dockets: Vec<Docket> = asking.collect();
+    let settled = ledger.run(tick.time(), &dockets, &vouchers(), Some(value));
+    let mut settled = settled.unwrap();
+    ledger.hand_on(&mut settled).unwrap();
+    ledger.name().unwrap();
+    settled
 }
 
 /// Jobs of a CI service, whose tokens the tests sign.

@@ -5,10 +5,11 @@
 use std::sync::Arc;
 
 use futures_util::future::join;
+use oleaph_meta::Assurance;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Access, Ahead, Chance, Claim, Command, Deadline, Kept, Metered, Primary, Release, Scout,
-    Settling, Spans, Version,
+    Abort, Access, Ahead, AppName, Chance, Claim, Command, Deadline, Kept, Metered, Primary,
+    Release, Scout, Settling, Spans, Version,
 };
 
 use super::passing::{locked, pass};
@@ -116,6 +117,43 @@ pub(crate) enum Place<'shelf> {
     Here(Box<Kept>, Option<&'shelf Arc<dyn Results>>),
     /// At the members of the shard that holds its first key.
     Home,
+}
+
+impl<'shelf> Place<'shelf> {
+    /// Where `call`, of `app` of `space`, runs, as far as `shards` tells, if
+    /// `results` keeps those that it may find.
+    ///
+    /// Only crash fault tolerant shards take this client's word for what a call
+    /// writes. One that only reads runs here on others too, if that is where
+    /// results are kept and this client has what runs it: they look whether all
+    /// that it read stands still, as they do for any transaction.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] when it is to run here, and this client knows of no
+    /// such app.
+    pub(crate) fn of<S: Shards>(
+        shards: &S,
+        (space, app, call): (SpaceId, &AppName, &oleaph_storage::Call),
+        results: Option<&'shelf Arc<dyn Results>>,
+    ) -> Result<Self, Error> {
+        let kept = || {
+            let (versions, allowance) = shards.installed(space, app)?;
+            let release = versions.release(call.edition(), || call.person())?;
+            let body = oleaph_storage::module(release.digest());
+            Some(Box::new(Kept::installed(body, allowance, release)))
+        };
+        if shards.assurance(space) == Some(Assurance::Cft) {
+            let kept = kept().ok_or(Error::Refused(Abort::Uninstalled))?;
+            return Ok(Self::Here(kept, results));
+        }
+        let results = results.filter(|_| call.access() == Access::Read);
+        let here = results.and_then(|results| {
+            let kept = kept().filter(|kept| kept.body().is_some())?;
+            Some(Self::Here(kept, Some(results)))
+        });
+        Ok(here.unwrap_or(Self::Home))
+    }
 }
 
 /// A call that ran ahead.

@@ -4,7 +4,7 @@
 
 use oleaph_graph::{Answer as GraphAnswer, Ask, Finding, Refusal};
 use oleaph_shard::Shard;
-use oleaph_storage::{Abort, Answer, Call, Metered, Outcome, Stamp, Version};
+use oleaph_storage::{Abort, Answer, Call, Metered, Outcome, Pledge, Stamp, Version};
 
 use crate::shards::Error;
 
@@ -23,6 +23,22 @@ pub(super) fn called(outcome: Outcome) -> Result<(Metered, Stamp), Outcome> {
     match outcome {
         Outcome::Called { at, reply, burned } => Ok((Metered::new(reply, burned), at)),
         other @ (Outcome::Committed(_) | Outcome::Aborted(_) | _) => Err(other),
+    }
+}
+
+/// What a call came to that asks for a random value to draw of.
+pub(super) enum Promised {
+    /// The shard gave it this one, and has it run.
+    Pledged(Pledge),
+    /// It ran before, and came to this.
+    Ran(Metered),
+}
+
+/// What a call that asks for a random value came to.
+pub(super) fn promised(outcome: Outcome) -> Result<Promised, Outcome> {
+    match outcome {
+        Outcome::Pledged { pledge, .. } => Ok(Promised::Pledged(pledge)),
+        other @ (Outcome::Called { .. } | _) => called(other).map(|(ran, _)| Promised::Ran(ran)),
     }
 }
 

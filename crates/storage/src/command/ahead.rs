@@ -312,12 +312,13 @@ impl Claim {
         });
         let runs = call.app_name().is_some() && call.body().is_none();
         let stands = runs && apart && (1..=MAX_PARTS).contains(&shards.len());
+        let chance = call.chance_of(Chance::Missing);
         stands.then_some(Self {
             space,
             call,
             release,
             now,
-            chance: Chance::Call,
+            chance,
             read,
             shards,
         })

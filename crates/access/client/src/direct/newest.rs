@@ -8,7 +8,7 @@ use oleaph_storage::{
     Abort, Failure, KeyValue, Lifetime, Limit, Order, Quota, Span, Stored, Window,
 };
 
-use super::misrouted;
+use super::outcome::misrouted;
 use crate::across::glance::glance;
 use crate::remote::{Call, MOST_LATEST, Reply};
 use crate::shards::pauses::pauses;

@@ -649,6 +649,7 @@ bc1a629925fdbc66 crates/replication/bft/src/replica/rules/apps/answers/tests.rs 
 ec2940bf4d0ba024 crates/replication/bft/src/replica/rules/apps/bodies/tests.rs a_body_is_made_ready_before_it_is_put_together
 20f5148b1a444705 crates/replication/bft/src/replica/rules/apps/errands/tests.rs a_mail_that_nothing_is_brought_of_is_given_up_an_hour_after_its_moment
 38430da97bc2a091 crates/replication/bft/src/replica/rules/apps/errands/tests.rs a_mail_to_a_daemon_that_is_not_let_in_is_refused_at_once
+ae16251d7b7015be crates/replication/bft/src/replica/rules/apps/handlers/tests/pledges.rs a_call_runs_with_the_value_it_was_given_and_no_other
 7f15ad7a7a17a2c1 crates/replication/bft/src/replica/rules/apps/letters/tests.rs a_message_runs_once_on_the_shard_of_its_keys_and_its_reply_is_handed_on
 6d5043a63bdb4fb3 crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs a_job_puts_a_candidate_that_a_controller_makes_live
 bac71f095da978d3 crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs a_key_counts_once_a_quorum_saw_it_lately
@@ -772,7 +773,7 @@ b152b908dd123c9c crates/storage/src/command/install/parts/tests.rs a_part_packs_
 602a06f4611854f0 crates/storage/src/command/kept/area/turns.rs a_turn_that_keeps_as_much_as_it_may_makes_no_more_calls
 10f04f5b5830aafe crates/storage/src/command/kept/outbox.rs there_is_room_for_so_many_mails_and_bytes
 c45db34b0ae4bd18 crates/storage/src/command/kept/running/tests/ahead.rs a_shard_refuses_a_claim_its_keys_do_not_bear_out
-a9a75c7451a9fde1 crates/storage/src/command/kept/running/tests/apps.rs a_daemon_s_call_runs_once_until_its_next_turn
+7e1272c015e6495e crates/storage/src/command/kept/running/tests/apps.rs a_daemon_s_call_runs_once_until_its_next_turn
 a8a353f95a6e1297 crates/storage/src/command/kept/running/tests/apps.rs a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number
 2b2ce0a617c17355 crates/storage/src/command/kept/running/tests/apps.rs only_apps_write_a_guarded_shard_and_anyone_reads_it
 0784cd502e3a7955 crates/storage/src/command/kept/running/tests/area.rs an_app_of_an_area_reaches_no_key_outside_its_own
@@ -800,6 +801,7 @@ b05423c92caa2365 lean/Dag/Theorems.lean commits_never_end
 7f7a935756db7c1c lean/Raft/Theorems.lean on_disk
 0ccba003a12eb930 specs/ahead/ahead.qnt atomic
 d940ce094ed9c3c4 specs/ahead/ahead.qnt genuine
+bd3f1a17b5577783 specs/ahead/ahead.qnt kept
 d6c53fa7aeb334ba specs/attest/attest.qnt clientsBelieveOnlyTheTruth
 688927ec57e06c69 specs/audit/audit.qnt honestPass
 c1f5438cd2e58f36 specs/beacon/beacon.qnt agreed

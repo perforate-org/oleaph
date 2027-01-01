@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use oleaph_crypto::{Principal, Trust};
 use oleaph_shard::Shard;
 use oleaph_storage::{
-    Call, Caller, DaemonName, Deadline, Face, FieldedState, Forged, Kept, Language, face,
+    Call, Caller, DaemonName, Deadline, Face, FieldedState, Forged, Kept, Language, Random, face,
 };
 use oleaph_web::{Unproven, vouched};
 
@@ -86,6 +86,9 @@ impl<'ledger> Credence<'ledger> {
         call: &Call,
         (sender, now): (Principal, Deadline),
     ) -> Result<(), Disallowed> {
+        if let Some(as_given) = self.as_given(kv, call) {
+            return as_given;
+        }
         match call.by_daemon() {
             Some(daemon) if call.proof().is_none() => {
                 if let_in(kv, call, daemon) == Some(sender) {
@@ -96,6 +99,35 @@ impl<'ledger> Credence<'ledger> {
             }
             Some(_) | None => self.vouches(kv, call, now),
         }
+    }
+
+    /// Whether `call` is as it may be made where a shard gives random values:
+    /// `None` when that is for what brought it to say.
+    ///
+    /// One that says it has a value is the one that the shard owes, whoever makes
+    /// it: the shard has it run. Once it ran, whoever may make it, or knows the
+    /// value, is told what it came to. And one that the same brought runs with
+    /// that value or not at all, or its caller would have a choice.
+    fn as_given(self, kv: &FieldedState, call: &Call) -> Option<Result<(), Disallowed>> {
+        let (_, apps) = self.owing?;
+        let is_given = matches!(call.draw(), Some(Random::Given(_)));
+        if is_given && apps.owes(kv, call) {
+            return Some(Ok(()));
+        }
+        if is_given && !kv.has_run(call) {
+            return Some(Err(Disallowed::new(
+                "the shard gave the call no such value",
+            )));
+        }
+        if is_given && call.is_known_by_its_draw() {
+            return Some(Ok(()));
+        }
+        let is_another = !is_given && !call.awaits_draw() && apps.given(call).is_some();
+        is_another.then(|| {
+            Err(Disallowed::new(
+                "the shard gave the call a value to draw of",
+            ))
+        })
     }
 
     /// Checks at `now` that the request `call` carries is its caller's, to

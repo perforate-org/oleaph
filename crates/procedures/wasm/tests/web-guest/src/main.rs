@@ -45,6 +45,30 @@ fn wrote(at: (u64, u64), text: &String) -> Result<&'static str, StatusCode> {
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
+/// The keys that keep what [`drew`] drew.
+const DRAWN: [&str; 2] = ["count", "drawn"];
+
+/// Draws a number that nobody knows ahead, and keeps it under each of [`DRAWN`].
+fn drew() -> Result<String, StatusCode> {
+    let mut bytes = [0_u8; 4];
+    let _filled = wstd::rand::get_random_bytes(&mut bytes);
+    let drawn = i64::from(u32::from_le_bytes(bytes));
+    for key in DRAWN {
+        let _before = handling()
+            .put(&counts(), &Raw::new(key), &drawn)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    Ok(drawn.to_string())
+}
+
+/// What each of [`DRAWN`] holds.
+fn drawn() -> Result<String, StatusCode> {
+    let held = DRAWN.map(|key| handling().get(&counts(), &Raw::new(key)));
+    let [one, other] = held.map(|held| held.map(Option::unwrap_or_default));
+    let failed = |_| StatusCode::INTERNAL_SERVER_ERROR;
+    Ok(format!("{} {}", one.map_err(failed)?, other.map_err(failed)?))
+}
+
 /// The notes of `whose` that `query` finds, best first, a line each, or why
 /// it was not searched.
 fn found(whose: u64, query: &str) -> (StatusCode, String) {
@@ -240,6 +264,10 @@ fn main() -> Router {
                 let _filled = wstd::rand::get_random_bytes(&mut bytes);
                 format!("{bytes:02x?}")
             }),
+        )
+        .route(
+            "/draw",
+            get(|| async { drawn() }).post(|| async { drew() }),
         )
         .route(
             "/sleep",

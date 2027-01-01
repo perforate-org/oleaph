@@ -8,11 +8,11 @@ use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Abort, Access, Ahead, Barred, Bodies, Call, Caller, Claim, Command, DaemonCall, DaemonTurn,
     Deadline, Delivery, Digest, Editions, Face, Fuel, Incoming, Install, Interpreted, Lineup,
-    Listed, MessageId, Method, Outcall, OutcallId, Outcalled, Outcome, Prefix, Primary, Recipient,
-    RequestHead, Revision, Scout, Sent, SpaceId, Span, Stamp, TxnId, Version,
+    Listed, MessageId, Method, Outcall, OutcallId, Outcalled, Outcome, Prefix, Primary, Random,
+    Recipient, RequestHead, Revision, Scout, Sent, SpaceId, Span, Stamp, TxnId, Version,
 };
 
-use super::super::fixture::{TOLD, called, installed, shop};
+use super::super::fixture::{TOLD, called, installed, shop, with_value};
 use super::{BODY_FUEL, Burned, HEIGHT_FUEL, REPLY_FUEL};
 use crate::fixture::{caller, client, tick, vouchers};
 use crate::order::Asked;
@@ -89,6 +89,7 @@ fn a_call_that_claims_what_its_sender_cannot_show_is_refused() {
         burning(1).with_body(body.clone()),
         by_digest.clone(),
         by_digest.with_body(body),
+        from_daemon("bot", "bot", 1).by(Caller::Anonymous),
     ];
     let version = ledger.kv().version();
     let calls = calls.map(Command::Call).to_vec();
@@ -555,5 +556,51 @@ fn a_request_to_an_app_that_is_not_installed_is_still_its_signer_s() {
             ),
             "{face:?}: {ended:?}"
         );
+    }
+}
+
+/// Who signed a request could else choose between a value and another, or none.
+#[test]
+fn what_a_user_or_a_daemon_asks_for_is_taken_with_its_one_value_alone() {
+    let signed = || requested(5, "POST", 1);
+    let daemon = || from_daemon("bot", "bot", 1);
+    for call in [signed(), daemon()] {
+        let mut ledger = letting_in(MINE).dealt(&vouchers());
+        let wanted = Command::Call(call.clone().drawing(Some(Random::Wanted)));
+        let undrawn = settled(&mut ledger, 2, vec![wanted.clone()]).remove(0);
+        let why = Settled::Applied(Applied::Data(Outcome::Aborted(Abort::Undrawn)));
+        assert_eq!(undrawn, why, "the height has none");
+        let given = |asked: &mut Ledger, nonce| {
+            let settled = with_value(asked, &tick(nonce, vec![wanted.clone()]), 9).remove(0);
+            let Settled::Applied(Applied::Data(Outcome::Pledged { pledge, .. })) = settled else {
+                panic!("{settled:?}");
+            };
+            pledge
+        };
+        let pledge = given(&mut ledger, 3);
+        assert_eq!(given(&mut ledger, 4), pledge, "asked again");
+        assert_eq!(pledge.until(), None, "its request tells it");
+
+        let other = call.clone().drawing(Some(Random::Given([7; 32])));
+        for refused in [call.clone(), other] {
+            for command in [Command::Call(refused.clone()), ahead(refused)] {
+                let ended = settled(&mut ledger, 5, vec![command]).remove(0);
+                assert!(matches!(ended, Settled::Disallowed(_)), "{ended:?}");
+            }
+        }
+        let run = Command::Call(call.clone().pledged(&pledge));
+        let ran = settled(&mut ledger, 6, vec![run]).remove(0);
+        let is_called = |ended: &Settled| {
+            matches!(
+                ended,
+                Settled::Applied(Applied::Data(Outcome::Called { .. }))
+            )
+        };
+        assert!(is_called(&ran), "{ran:?}");
+        // From then on whoever may ask is told that, however they do.
+        for again in [wanted.clone(), Command::Call(call.clone())] {
+            let ended = settled(&mut ledger, 7, vec![again]).remove(0);
+            assert!(is_called(&ended), "{ended:?}");
+        }
     }
 }

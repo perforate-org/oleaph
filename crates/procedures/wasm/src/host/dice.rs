@@ -21,6 +21,9 @@ const SEEDED: &str = "oleaph 2026-12 randomness of a handler";
 /// What sets apart the seed that is also made of what nobody knew ahead.
 const DRAWN: &str = "oleaph 2026-12 drawn randomness of a handler";
 
+/// What sets apart the seed that is made of what its shard gave the call.
+const GIVEN: &str = "oleaph 2027-01 given randomness of a handler";
+
 /// Why a handler stopped: it drew a random value, and its shard has none for
 /// it yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -47,13 +50,14 @@ impl Seeds {
 
     /// Those of `call`, run at `now` with `chance`: the same on every replica,
     /// and others for each call, as each has a number of its own, and for each
-    /// moment.
+    /// moment, unless the call was given a value of its own.
     pub(crate) fn of(call: &Call, now: Deadline, chance: Chance) -> Self {
         let drawn = call.draws(now).unwrap_or_default();
         let seed = blake3::derive_key(SEEDED, &drawn);
         let secure = match chance {
             Chance::Call => Some(seed),
             Chance::Drawn(value) => Some(blake3::derive_key(DRAWN, &[value, drawn].concat())),
+            Chance::Given(value) => Some(blake3::derive_key(GIVEN, &value)),
             Chance::Missing | _ => None,
         };
         Self {

@@ -465,6 +465,7 @@ impl From<Digest> for Release {
 const CALL: u8 = 0;
 const DRAWN: u8 = 1;
 const MISSING: u8 = 2;
+const GIVEN: u8 = 3;
 
 /// What the random values that a call draws are made of, where it draws those
 /// that nobody may know ahead: `crypto` of the web, `wasi:random/random`.
@@ -475,13 +476,16 @@ const MISSING: u8 = 2;
 #[non_exhaustive]
 pub enum Chance {
     /// The call alone, and the moment it runs at: whoever knows both can work
-    /// them out. So does a script, a try that nobody gets to see, and a call that
-    /// writes across shards that trust no coordinator.
+    /// them out. So does a script, and a try that nobody gets to see.
     #[default]
     Call,
     /// The call, and this, which nobody knew before the call had its place in
     /// the log of its shard; or, where it only reads, but who asks it.
     Drawn([u8; 32]),
+    /// This alone, which the shard of the call's first key gave the call
+    /// ([`Random::Given`](crate::Random::Given)): not the moment, which whoever runs
+    /// it may choose.
+    Given([u8; 32]),
     /// Nothing: the shard has yet to be asked for that. A call that draws any
     /// comes to nothing ([`Abort::Undrawn`](crate::Abort::Undrawn)).
     Missing,
@@ -507,6 +511,10 @@ impl Chance {
                 out.push(DRAWN);
                 out.extend_from_slice(value);
             }
+            Self::Given(value) => {
+                out.push(GIVEN);
+                out.extend_from_slice(value);
+            }
             Self::Call => out.push(CALL),
             Self::Missing => out.push(MISSING),
         }
@@ -522,6 +530,7 @@ impl Chance {
             CALL => Ok(Self::Call),
             MISSING => Ok(Self::Missing),
             DRAWN => Ok(Self::Drawn(reader.read()?)),
+            GIVEN => Ok(Self::Given(reader.read()?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -533,7 +542,60 @@ impl std::fmt::Debug for Chance {
         f.write_str(match self {
             Self::Call => "Call",
             Self::Drawn(_) => "Drawn",
+            Self::Given(_) => "Given",
             Self::Missing => "Missing",
+        })
+    }
+}
+
+/// The tag of no [`Random`].
+const UNDRAWN: u8 = 0;
+/// The tag of [`Random::Wanted`].
+const WANTED: u8 = 1;
+/// The tag of [`Random::Given`].
+const HELD: u8 = 2;
+
+/// What a call across shards that draws random values makes them of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "a call awaits its value or has it")]
+pub enum Random {
+    /// The value that it asks the shard of its first key for, with a pledge
+    /// that it runs.
+    Wanted,
+    /// This one, which that shard gave it.
+    Given([u8; 32]),
+}
+
+impl Random {
+    /// Appends `0` for none, `1` for one that is wanted, or `2 | value [u8; 32]`.
+    pub(crate) fn put(draw: Option<Self>, out: &mut Vec<u8>) {
+        match draw {
+            None => out.push(UNDRAWN),
+            Some(Self::Wanted) => out.push(WANTED),
+            Some(Self::Given(value)) => {
+                out.push(HELD);
+                out.extend_from_slice(&value);
+            }
+        }
+    }
+
+    /// Reads what [`Random::put`] wrote off the front of `reader`.
+    pub(crate) fn read(reader: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
+        match reader.read::<u8>()? {
+            UNDRAWN => Ok(None),
+            WANTED => Ok(Some(Self::Wanted)),
+            HELD => Ok(Some(Self::Given(reader.read()?))),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
+/// It does not say the value, which is to be known to the call alone.
+impl std::fmt::Debug for Random {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Wanted => "Wanted",
+            Self::Given(_) => "Given",
         })
     }
 }
@@ -543,7 +605,20 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_data::Format;
 
-    use super::{Chance, Digest, Kind, Release, Writing};
+    use super::{Chance, Digest, Kind, Random, Release, Writing};
+
+    #[test]
+    fn what_a_call_is_to_draw_of_reads_back_and_tells_no_value() {
+        for draw in [None, Some(Random::Wanted), Some(Random::Given([7; 32]))] {
+            let mut bytes = Vec::new();
+            Random::put(draw, &mut bytes);
+            assert_eq!(Random::read(&mut Reader::new(&bytes)), Ok(draw));
+        }
+        let read = Random::read(&mut Reader::new(&[9]));
+        assert_eq!(read, Err(DecodeError::Tag(9)));
+        assert_eq!(format!("{:?}", Random::Given([7; 32])), "Given");
+        assert_eq!(format!("{:?}", Random::Wanted), "Wanted");
+    }
 
     #[test]
     fn text_spells_an_argument_of_each_kind() {
@@ -651,7 +726,12 @@ mod tests {
 
     #[test]
     fn each_chance_reads_back() {
-        for chance in [Chance::Call, Chance::Drawn([7; 32]), Chance::Missing] {
+        for chance in [
+            Chance::Call,
+            Chance::Drawn([7; 32]),
+            Chance::Given([8; 32]),
+            Chance::Missing,
+        ] {
             assert_eq!(told(chance), Ok(chance));
         }
         assert!(Chance::decode(&mut Reader::new(&[3])).is_err(), "no tag");

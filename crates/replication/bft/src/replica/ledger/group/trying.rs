@@ -48,6 +48,7 @@ impl Trying for Ledger {
             .flatten()
             .filter(|(ingress, _)| !earlier.holds(ingress.id()))
             .filter_map(|(ingress, asked)| Some((ingress, asked, asked.call()?)))
+            .filter(|(_, _, call)| !call.awaits_draw())
             .collect();
         let calls = asks.iter().map(|(ingress, _, call)| (ingress.id(), *call));
         let now = moment(self.receipts.now().max(time));

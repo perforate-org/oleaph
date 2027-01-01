@@ -357,6 +357,7 @@ const fn dropping(outcome: &Outcome) -> Told {
         | Outcome::Ran { .. }
         | Outcome::Called { .. }
         | Outcome::Graphed { .. }
+        | Outcome::Pledged { .. }
         | _ => Told::Settled,
     }
 }

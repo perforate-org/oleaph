@@ -494,6 +494,8 @@ impl Kept {
                 Abort::Undeclared(key)
             }
         };
+        let stopped = strayed.or(undeclared).map(astray).or(stopped);
+        let (interpreted, stopped) = call.settling(interpreted, stopped);
         let mut writes = match (&interpreted, effect) {
             (Interpreted::Replied(_), Effect::Applied) => by_graph.written_with(batch),
             (Interpreted::Failed(_), _) | (_, Effect::Dropped) => {
@@ -512,7 +514,7 @@ impl Kept {
             reply: interpreted,
             writes,
             keeps,
-            stopped: strayed.or(undeclared).map(astray).or(stopped),
+            stopped,
             asked,
             burned,
             read,
