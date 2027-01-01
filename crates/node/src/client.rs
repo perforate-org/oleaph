@@ -1532,9 +1532,8 @@ mod tests {
 
     use super::Relay as _;
     use super::{
-        Aiming, Attending, Attends, Broadcasting, Buckets, Channels, Credits, Duration, Hearers,
-        Inside, Notice, Plane, Published, Scheme, Spread, Standing, Till, Web, mpsc, outlook, seen,
-        stays, writes,
+        Aiming, Broadcasting, Buckets, Channels, Credits, Duration, Hearers, Inside, Notice, Plane,
+        Published, Scheme, Spread, Standing, Till, Web, mpsc, outlook, seen, stays, writes,
     };
 
     #[test]
@@ -1572,6 +1571,46 @@ mod tests {
         assert_eq!(says((owing, till), day), "waits", "it is kept");
         let ended = says((Standing::Ended, till), day);
         assert_eq!(ended, "was not paid for, and is being erased");
+    }
+
+    #[test]
+    fn what_a_transaction_told_goes_to_those_who_listen_on_its_space() {
+        use super::{Attending, Attends};
+
+        #[derive(Debug, Default)]
+        struct Heard(std::sync::Mutex<Vec<(SpaceId, Vec<u8>)>>);
+
+        impl Attends for Heard {
+            fn whose(channel: &[u8]) -> Option<SpaceId> {
+                oleaph_postgres::Channels::whose(channel)
+            }
+
+            fn attend(&self, space: SpaceId, _channel: &[u8], message: &[u8]) {
+                self.0.lock().unwrap().push((space, message.to_vec()));
+            }
+        }
+
+        let (space, shard) = (SpaceId::new(300), ShardId::new(40));
+        let channel = space.get().to_le_bytes();
+        let noticed = Notice::new(shard, (1, 0)).on(&channel).unwrap();
+        let attending = Attending::<Heard>::default();
+        let whole = oleaph_client::Occupants::whole(space);
+        let committee = (1..=4).map(NodeId::new).collect();
+        attending
+            .vouching
+            .believe([(shard, (whole, committee))].into());
+        attending.hear(NodeId::new(1), &noticed, b"before anybody is served");
+        let channels = Arc::new(Heard::default());
+        attending.channels.set(Arc::clone(&channels)).unwrap();
+        attending.hear(NodeId::new(1), &noticed, b"x");
+        assert!(channels.0.lock().unwrap().is_empty());
+        attending.hear(NodeId::new(2), &noticed, b"x");
+        assert_eq!(*channels.0.lock().unwrap(), [(space, b"x".to_vec())]);
+        let own = Notice::new(shard, (2, 0));
+        attending.own(&own, (space, &channel), b"y");
+        attending.own(&own, (space, &channel), b"y");
+        assert_eq!(channels.0.lock().unwrap().len(), 2, "once");
+        assert_eq!(Heard::whose(b"abc"), None);
     }
 
     #[test]
@@ -1640,44 +1679,6 @@ mod tests {
         assert_eq!(one, None);
         let two = hearers.apps.vouched(NodeId::new(2), &noticed, &message);
         assert_eq!(two, Some((SpaceId::new(7), &*channel)));
-    }
-
-    #[test]
-    fn what_a_transaction_told_goes_to_those_who_listen_on_its_space() {
-        #[derive(Debug, Default)]
-        struct Heard(std::sync::Mutex<Vec<(SpaceId, Vec<u8>)>>);
-
-        impl Attends for Heard {
-            fn whose(channel: &[u8]) -> Option<SpaceId> {
-                oleaph_postgres::Channels::whose(channel)
-            }
-
-            fn attend(&self, space: SpaceId, _channel: &[u8], message: &[u8]) {
-                self.0.lock().unwrap().push((space, message.to_vec()));
-            }
-        }
-
-        let (space, shard) = (SpaceId::new(300), ShardId::new(40));
-        let channel = space.get().to_le_bytes();
-        let noticed = Notice::new(shard, (1, 0)).on(&channel).unwrap();
-        let attending = Attending::<Heard>::default();
-        let whole = oleaph_client::Occupants::whole(space);
-        let committee = (1..=4).map(NodeId::new).collect();
-        attending
-            .vouching
-            .believe([(shard, (whole, committee))].into());
-        attending.hear(NodeId::new(1), &noticed, b"before anybody is served");
-        let channels = Arc::new(Heard::default());
-        attending.channels.set(Arc::clone(&channels)).unwrap();
-        attending.hear(NodeId::new(1), &noticed, b"x");
-        assert!(channels.0.lock().unwrap().is_empty());
-        attending.hear(NodeId::new(2), &noticed, b"x");
-        assert_eq!(*channels.0.lock().unwrap(), [(space, b"x".to_vec())]);
-        let own = Notice::new(shard, (2, 0));
-        attending.own(&own, (space, &channel), b"y");
-        attending.own(&own, (space, &channel), b"y");
-        assert_eq!(channels.0.lock().unwrap().len(), 2, "once");
-        assert_eq!(Heard::whose(b"abc"), None);
     }
 
     #[tokio::test]
