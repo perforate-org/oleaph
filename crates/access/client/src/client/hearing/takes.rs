@@ -60,7 +60,7 @@ pub(in crate::client) async fn takes(client: &impl Takes, space: SpaceId, word: 
         Some(Assurance::Cft) => {
             to == Whereabouts::new(space, None)
                 && is_timely(word, client.now())
-                && client.sign_ins(space).admit(&issuer)
+                && admits(client, space, &issuer).await
                 && gives(client, &issuer, word).await
                 && !is_out(client, space, word).await
         }
@@ -79,6 +79,16 @@ pub(in crate::client) async fn takes(client: &impl Takes, space: SpaceId, word: 
         }
         Some(_) | None => false,
     }
+}
+
+/// Whether the crash fault tolerant `space` takes the sign-ins of `issuer`: it
+/// may do so only since this client looked last.
+async fn admits(client: &impl Takes, space: SpaceId, issuer: &SignInApp) -> bool {
+    if client.sign_ins(space).admit(issuer) {
+        return true;
+    }
+    let _shards = client.refresh().await;
+    client.sign_ins(space).admit(issuer)
 }
 
 /// Whether whoever is signed in by `word` may have signed out of the crash fault
