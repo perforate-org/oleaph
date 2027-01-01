@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use lara_graph::NodeLabel;
 use oleaph_cft::{
-    Fast, FastId, Image as _, Imaged, Imaging as _, Index, Machine as _, Members, Position,
-    Stage as _, Term,
+    Fast, FastId, Footprint, Image as _, Imaged, Imaging as _, Index, Machine as _, Members,
+    Position, Stage as _, Term,
 };
 use oleaph_graph::{AnyProperty, Bounds, Change, GlobalVertexId, PropertyValue, Roster, Spot, Vgp};
 use oleaph_shard::{
@@ -29,6 +29,7 @@ use crate::snapshot::{SnapshotBytes, SnapshotDir};
 use crate::types::NodeId;
 use crate::types::testing::peer;
 
+mod alike;
 mod changes;
 
 const SHARD: ShardId = ShardId::new(4);
@@ -494,6 +495,7 @@ fn held_reads_back_as_written() {
         founding: None,
         gates,
         pledge,
+        footprint: Footprint::new(3 << 70),
     };
     let founded = Held::founding(Index::new(4), members(), peers.into());
     for held in [unfounded, founded] {
@@ -512,8 +514,8 @@ fn held_with_a_founding_mark_no_writer_writes_is_refused() {
     let mut out = Vec::new();
     crate::snapshot::codec::Meta::put(&Held::default(), &mut out);
     // The mark comes before the gates, which are a count of none, and the
-    // pledge, three numbers, when no base follows.
-    let mark = out.len() - 5 - 24;
+    // pledge, three numbers, when no base follows, and then the footprint.
+    let mark = out.len() - 5 - 24 - 16;
     out[mark] = 7;
     let mut reader = oleaph_codec::Reader::new(&out);
     assert_eq!(

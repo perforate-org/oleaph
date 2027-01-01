@@ -31,6 +31,7 @@ import type * as resultsHost from "oleaph:db/results@0.1.0";
 import { createRequire, registerHooks } from "node:module";
 import { t } from "@oleaph/data";
 import { Reader, Writer } from "@oleaph/data/wire";
+import { forgetAsked } from "./formats.ts";
 import { forget } from "./pages.ts";
 import type * as procedures from "./procedures.ts";
 
@@ -161,6 +162,8 @@ function integer(value: Uint8Array): bigint {
 /** The database that an app under test reads and writes. */
 class TestDb {
   #now = 0n;
+  /** The format that the app is to write, if not the newest. */
+  #writing: number | undefined;
   /** The caches whose results are worked out, one within another. */
   readonly #working: string[] = [];
   readonly #own = new Keys(() => this.#now, () => this.#writes());
@@ -171,7 +174,14 @@ class TestDb {
     this.#own.clear();
     this.#shared.clear();
     forget();
+    this.writing = undefined;
     this.#now = 0n;
+  }
+
+  /** @internal Has the app write the format `format`, as while an older version of it runs: the newest for none. */
+  set writing(format: number | undefined) {
+    this.#writing = format;
+    forgetAsked();
   }
 
   /** Has `length` milliseconds pass: `db.now()` says so, and values expire. */
@@ -191,8 +201,7 @@ class TestDb {
       },
     };
     const results: typeof resultsHost = { get: (name, argument) => this.#result(name, argument) };
-    // No other version of the app runs, so it writes the newest format.
-    const formats: typeof formatsHost = { writing: () => undefined };
+    const formats: typeof formatsHost = { writing: () => this.#writing };
     return { keys: this.#own.host, shared: this.#shared.host, clock, formats, results };
   }
 

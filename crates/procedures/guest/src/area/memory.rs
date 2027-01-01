@@ -33,6 +33,8 @@ pub(crate) struct Held {
     /// How much later than `now` the clock says it is.
     ahead: u64,
     access: Access,
+    /// The format that the app is to write, if an older one than its newest.
+    writing: Option<u32>,
 }
 
 impl Held {
@@ -64,6 +66,13 @@ impl Held {
     pub(crate) fn advance(&mut self, length: Duration) {
         let length = u64::try_from(length.as_millis()).unwrap_or(u64::MAX);
         self.now = after(self.now, length);
+    }
+
+    /// Has the app write the format `writing`, as while a version of it runs
+    /// that knows none after that.
+    #[cfg(test)]
+    pub(crate) const fn write_in(&mut self, writing: Option<u32>) {
+        self.writing = writing;
     }
 
     /// Itself, to write to.
@@ -296,9 +305,11 @@ pub(crate) mod clock {
 }
 
 /// The formats of the app's data: no other version of it runs, so it writes
-/// the newest.
+/// the newest, unless a test says otherwise.
 pub(crate) mod formats {
-    pub(crate) const fn writing() -> Option<u32> {
-        None
+    use super::OPEN;
+
+    pub(crate) fn writing() -> Option<u32> {
+        OPEN.with_borrow(|open| open.as_ref().and_then(|held| held.writing))
     }
 }

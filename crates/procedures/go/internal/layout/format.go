@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -120,6 +121,34 @@ func Locate(key []byte) (Located, error) {
 		rest = after
 	}
 	return at, errScope(key)
+}
+
+// PathIn is where what has the name in no plot and split by nothing lies that key is of: nil if it is of
+// nothing such.
+func PathIn(key, name []byte) []byte {
+	rest := key
+	if len(rest) > 0 && rest[0] == InPlot {
+		_, rest, _ = takeDelimited(rest[1:])
+	}
+	if len(rest) == 0 {
+		return nil
+	}
+	unsplit, rest := []byte{rest[0]}, rest[1:]
+	for !bytes.Equal(unsplit, name) {
+		if len(rest) == 0 {
+			return nil
+		}
+		tag := rest[0]
+		part, after, ok := takeDelimited(rest[1:])
+		if !ok {
+			return nil
+		}
+		if Step(tag) == StepName || Step(tag) == StepKind {
+			unsplit = PutDelimited(append(unsplit, tag), part)
+		}
+		rest = after
+	}
+	return key[:len(key)-len(rest)]
 }
 
 func integer(written string) any {

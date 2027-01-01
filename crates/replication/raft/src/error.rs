@@ -41,6 +41,9 @@ pub enum Error {
     /// written.
     #[error("a page of the shard's keys does not read as it was written")]
     Spoilt,
+    /// The state the replica came to is not that of most of the others.
+    #[error("the state it came to is not the one that most of the others came to")]
+    Astray,
     /// The replica's operator had it go on without what its disk lost.
     #[error("it goes on without what its disk lost, as its operator says")]
     Forfeited,
@@ -173,11 +176,12 @@ pub enum SnapshotDamage {
 }
 
 impl Error {
-    /// Whether the disk did not give back what was written to it, as far as
-    /// the error tells: one that another build wrote, or that cannot be read
+    /// Whether the replica has no state to go on with, as the disk did not
+    /// give back what was written to it, as far as the error tells, or as it
+    /// came to one that is wrong: one that another build wrote, or that cannot be read
     /// now, may read well another time.
     pub(crate) fn is_loss(&self) -> bool {
-        matches!(self, Self::Spoilt)
+        matches!(self, Self::Spoilt | Self::Astray)
             || matches!(self, Self::Io(error) if loss::unread(error))
             || matches!(self, Self::Medium(error) if error.is_loss())
             || matches!(self, Self::Snapshot { damage: SnapshotDamage::Format(error), .. }
@@ -209,6 +213,7 @@ impl From<Error> for oleaph_consensus::Error {
             | Error::Release(_)
             | Error::Medium(_)
             | Error::Spoilt
+            | Error::Astray
             | Error::Forfeited
             | Error::Unlost { .. }
             | Error::Mending { .. }
@@ -264,6 +269,22 @@ impl From<Unheld> for Error {
             Unheld::Damaged(error) => Self::Medium(PagedError::Damaged(error)),
             Unheld::Graph(error) => Self::Medium(PagedError::Graph(error)),
             other => Self::from(io::Error::other(other)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Error;
+
+    #[test]
+    fn a_state_that_is_spoilt_or_astray_is_lost_and_one_that_may_read_later_is_not() {
+        for lost in [Error::Spoilt, Error::Astray] {
+            assert!(lost.is_loss(), "{lost}");
+        }
+        let busy = std::io::Error::from(std::io::ErrorKind::ResourceBusy);
+        for kept in [Error::Locked, Error::Forfeited, Error::Io(busy)] {
+            assert!(!kept.is_loss(), "{kept}");
         }
     }
 }

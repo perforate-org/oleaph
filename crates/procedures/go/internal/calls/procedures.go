@@ -53,7 +53,19 @@ const (
 var (
 	procedures = map[string]Procedure{}
 	cards      []func() Card
+	first      []func()
 )
+
+// BeforeAll has check be done once the app started, before the database learns of its procedures and
+// before the first call.
+func BeforeAll(check func()) { first = append(first, check) }
+
+func start() {
+	for _, check := range first {
+		check()
+	}
+	first = nil
+}
 
 // Declare has calls of name run procedure.
 func Declare(name string, procedure Procedure) {
@@ -71,6 +83,7 @@ func DescribeLast(card func() Card) { cards = append(cards, card) }
 
 // Cards is those of all procedures that have one.
 func Cards() []Card {
+	start()
 	told := make([]Card, len(cards))
 	for i, card := range cards {
 		told[i] = card()
@@ -98,6 +111,7 @@ func Run(name string, args [][]byte) (said []byte, err error) {
 			said, err = nil, errors.New("the procedure failed")
 		}
 	}()
+	start()
 	procedure := procedures[name]
 	if procedure == nil {
 		return nil, errors.New("no such procedure")

@@ -65,7 +65,7 @@ pub use crate::log::{Base, Entry, Fast, FastId, GivenUp, Payload, Testimony};
 pub use crate::members::{Edit, Members, Part, superquorum};
 pub use crate::message::{Answer, Append, Ask, Disk, Message, Plea, Reach, Verdict};
 pub use crate::node::{
-    Clock, Compaction, Handle, Link, Machine, Mail, Node, Outcome, Pace, Start, Status, Stopped,
-    Syncs, Ticket, Trail, Trailed, Waiting, Wall,
+    Clock, Compaction, Footprint, Handle, Likeness, Link, Machine, Mail, Node, Outcome, Pace,
+    Start, Status, Stopped, Syncs, Ticket, Trail, Trailed, Waiting, Wall,
 };
 pub use crate::position::{Incarnation, Index, Position, Term};

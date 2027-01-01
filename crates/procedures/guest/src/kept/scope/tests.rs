@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use oleaph_data::Map;
 
-use super::{Scope, Structure};
-use crate::{Cell, ScopeKey as _, ScopePart, Set};
+use super::Scope;
+use crate::{Cell, ScopeKey as _, ScopePart, Set, Structure};
 
 /// A structure of one map, of the kind it is given.
 macro_rules! structure {

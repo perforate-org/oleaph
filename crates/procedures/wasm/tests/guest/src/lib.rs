@@ -60,6 +60,28 @@ fn orders() -> Map<u64, String> {
     Map::named("orders").revisit(3)
 }
 
+/// What was said in the last minute: louder since the change 2.
+fn said_lately() -> Journal<String> {
+    let said = Journal::<String>::named("said").max_age(Duration::from_secs(60));
+    said.change(2, |quiet| quiet + "!", |loud| loud.trim_end_matches('!').to_owned())
+}
+
+/// Bytes, each of which is one more since the change 4: of an app of its own,
+/// as one whose volume changed cannot write what it read before.
+#[cfg(feature = "dump")]
+fn dump() -> Volume {
+    Volume::named("dump").rewrite(4, |update, dump| {
+        let mut page = [0; 4096];
+        for at in 0..dump.size(update)? {
+            let at = u64::from(at) * 4096;
+            dump.read(update, at, &mut page)?;
+            page.iter_mut().for_each(|byte| *byte = byte.wrapping_add(1));
+            dump.write(update, at, &page)?;
+        }
+        Ok(())
+    })
+}
+
 /// The orders, by what they are of.
 fn ordered() -> Map<(String, u64), u8> {
     Map::named("ordered")
@@ -176,8 +198,12 @@ impl Procedures for Guest {
     }
 
     fn migrations() -> Migrations {
-        Migrations::new()
+        let changes = Migrations::new();
+        #[cfg(feature = "dump")]
+        let changes = changes.of(&dump());
+        changes
             .of(&waits())
+            .of(&said_lately())
             .each(3, &orders(), |update, order| {
                 if order.value().is_empty() {
                     return Err(Failed::with("an order of nothing"));
@@ -297,6 +323,26 @@ impl Procedures for Guest {
                     .map(|(_, is)| is)
                     .unwrap_or_default();
                 Ok(format!("{put} {is}").into_bytes())
+            }
+            // Says what the arguments are.
+            "utter" => {
+                let said = call.args().iter();
+                let said: Vec<_> = said.map(|said| String::from_utf8_lossy(said).into_owned()).collect();
+                let _numbers = said_lately().extend(&mut call.update(), &said)?;
+                Ok(Vec::new())
+            }
+            // What was said lately.
+            "heard" => Ok(format!("{:?}", said_lately().range(&call.query(), &.., 99)?).into_bytes()),
+            // The first and the last byte of the dump.
+            #[cfg(feature = "dump")]
+            "dumped" => {
+                let query = call.query();
+                let mut bytes = [0; 2];
+                if let Some(last) = (u64::from(dump().size(&query)?) * 4096).checked_sub(1) {
+                    dump().read(&query, 0, &mut bytes[..1])?;
+                    dump().read(&query, last, &mut bytes[1..])?;
+                }
+                Ok(format!("{bytes:?}").into_bytes())
             }
             // Adds to a map whose values changed, which is not done.
             "wait-more" => {

@@ -3,6 +3,7 @@
 import type { KeyType } from "@oleaph/data";
 import { makes } from "./results.ts";
 import { type Of, Scope, type ScopeKey } from "./scope.ts";
+import { note, stepsOf, type Versions } from "./versions.ts";
 
 /** A type of structure: called with a name, it gives the one of that name. */
 export interface Defined<T> {
@@ -38,9 +39,35 @@ export interface Defined<T> {
  *
  * Structures of different kinds share no key, whatever their names: change
  * `kind` when the parts come to mean something else.
+ *
+ * When the parts change, `versions` says how, in numbers of the type's own. An
+ * app that keeps data of the type says with `upgrade` which of its migrations
+ * brings it there:
+ *
+ * ```ts
+ * const ranking = defineType("ranking", make, {
+ *   2: (scope) => change(scope.map("scores", t.text, t.u64), { up: (old) => old * 10n, down: (now) => now / 10n }),
+ * });
+ * const game = ranking("game");
+ *
+ * defineData({ migrations: { 2: upgrade(game, 2) } });
+ * ```
  */
-export function defineType<T extends object>(kind: string, make: (scope: Scope) => T): Defined<T> {
-  const over = (scope: Scope): T => make(scope.ofKind(kind));
+export function defineType<T extends object>(
+  kind: string,
+  make: (scope: Scope) => T,
+  versions: Versions = {},
+): Defined<T> {
+  const steps = stepsOf(kind, versions);
+  const made = (scope: Scope, label: string): T => {
+    const own = scope.ofKind(kind);
+    const structure = make(own);
+    if (steps.length > 0) {
+      note(structure, { label, scope: own, steps });
+    }
+    return structure;
+  };
+  const over = (scope: Scope): T => made(scope, `the ${kind} within another type`);
   makes(kind, (...place) => {
     const scope = Scope.ofMade(kind, ...place);
     make(scope);
@@ -48,9 +75,10 @@ export function defineType<T extends object>(kind: string, make: (scope: Scope) 
   });
   const named = (name: string): T & Of<T> => {
     const scope = Scope.named(name);
-    return Object.assign(over(scope), {
-      of: (...key: [ScopeKey, ...ScopeKey[]]) => over(scope.of(...key)),
-      inPlot: <P>(type: KeyType<P>, plot: P) => over(scope.inPlot(type, plot)),
+    const one = (scope: Scope) => made(scope, `${kind}("${name}")`);
+    return Object.assign(one(scope), {
+      of: (...key: [ScopeKey, ...ScopeKey[]]) => one(scope.of(...key)),
+      inPlot: <P>(type: KeyType<P>, plot: P) => one(scope.inPlot(type, plot)),
     });
   };
   return Object.assign(named, { over });

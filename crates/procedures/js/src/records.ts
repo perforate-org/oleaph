@@ -1,162 +1,22 @@
 /**
  * Records in the order they came, one after another over pages: laid out byte
- * for byte as `kept/records.rs` and `kept/records/page.rs` of the Rust SDK say.
+ * for byte as `kept/records.rs` of the Rust SDK says.
  */
 
-import type { Standard } from "@oleaph/data/wire";
+import type { TypedMap } from "@oleaph/data";
+import { TOGETHER } from "@oleaph/data/wire";
+import { writing } from "./data.ts";
 import type { PutOptions } from "./db.ts";
-import { type Held, Pages } from "./paged.ts";
-import { PAGE } from "./pages.ts";
-import type { Scope } from "./scope.ts";
-
-/** The bytes of a page before its body. */
-const HEAD = 30;
+import { FIRST, type Formats, formatsOf } from "./formats.ts";
+import { HEAD, LITTLE, long, NONE, Page, putLong } from "./page.ts";
+import { Pages, type Written } from "./paged.ts";
+import type { Held } from "./pages.ts";
 
 /** The most bytes of a varint. */
 const VARINT = 10;
 
-const HALF = 2 ** 32;
-
-const LITTLE = true;
-
-const NONE = new Uint8Array();
-
-/** An unsigned integer of 64 bits, as a number: those of records and times are exact. */
-function long(view: DataView, at: number): number {
-  return view.getUint32(at + 4, LITTLE) * HALF + view.getUint32(at, LITTLE);
-}
-
-function putLong(view: DataView, at: number, value: number): void {
-  view.setUint32(at, value % HALF, LITTLE);
-  view.setUint32(at + 4, Math.floor(value / HALF), LITTLE);
-}
-
-/** How many bytes the varint of `value` takes. */
-function varintLength(value: number): number {
-  let length = 1;
-  for (let rest = value; rest > 0x7f; rest = Math.floor(rest / 0x80)) {
-    length += 1;
-  }
-  return length;
-}
-
-/** Puts `value` as a varint at `at`: where it ends. */
-function putVarint(bytes: Uint8Array, at: number, value: number): number {
-  let end = at;
-  let rest = value;
-  for (; rest > 0x7f; rest = Math.floor(rest / 0x80)) {
-    bytes[end] = (rest % 0x80) + 0x80;
-    end += 1;
-  }
-  bytes[end] = rest;
-  return end + 1;
-}
-
 /** The pages that were decoded to be read, by what is held of them: decoding takes as long as all else of a small read. */
-const decoded = new WeakMap<Uint8Array, Page>();
-
-/** A page of records. Its places are bytes of the page, its head among them. */
-class Page {
-  /** The number of the first record that begins in it, and how many do. */
-  readonly first: number;
-  count = 0;
-  /** The number after that of the last one. */
-  next: number;
-  /** Where the first does, and where the last ends. */
-  begins = HEAD;
-  end = HEAD;
-  /** When the first came, and the last. */
-  came = 0;
-  last = 0;
-  readonly bytes: Uint8Array;
-
-  constructor(first: number, bytes: Uint8Array) {
-    this.first = first;
-    this.next = first;
-    this.bytes = bytes;
-  }
-
-  /** The page that `held` encodes, without the zeros it ends in, if it is one: to be read, or also to be written. */
-  static decode(held: Uint8Array, use: "read" | "write"): Page | undefined {
-    if (held.length === 0) {
-      return undefined;
-    }
-    let bytes = held;
-    const end = held.length < HEAD ? HEAD : HEAD + new DataView(held.buffer, held.byteOffset).getUint16(12, LITTLE);
-    if (use === "write" || held.length < end) {
-      bytes = new Uint8Array(PAGE);
-      bytes.set(held);
-    }
-    const view = new DataView(bytes.buffer, bytes.byteOffset);
-    const page = new Page(long(view, 0), bytes);
-    page.count = view.getUint16(8, LITTLE);
-    page.next = page.first + page.count;
-    page.begins = HEAD + view.getUint16(10, LITTLE);
-    page.end = HEAD + view.getUint16(12, LITTLE);
-    page.came = long(view, 14);
-    page.last = long(view, 22);
-    return page;
-  }
-
-  encode(): Uint8Array {
-    const view = new DataView(this.bytes.buffer, this.bytes.byteOffset);
-    putLong(view, 0, this.first);
-    view.setUint16(8, this.count, LITTLE);
-    view.setUint16(10, this.begins - HEAD, LITTLE);
-    view.setUint16(12, this.end - HEAD, LITTLE);
-    putLong(view, 14, this.came);
-    putLong(view, 22, this.last);
-    return this.bytes.subarray(0, this.end);
-  }
-
-  /** Adds a record of `bytes` that comes at `now`: what of them is left for the pages after, if there is room for its beginning. */
-  add(bytes: Uint8Array, now: number): Uint8Array | undefined {
-    const { length } = bytes;
-    const last = now > this.last ? now : this.last;
-    const after = this.count === 0 ? 0 : last - this.last;
-    const at = this.end;
-    // Most take a byte each, and an app's engine is slow at what this does for each record.
-    const short = length < 0x80 && after < 0x80;
-    if (at + (short ? 2 : varintLength(length) + varintLength(after)) > PAGE) {
-      return undefined;
-    }
-    if (this.count === 0) {
-      this.begins = at;
-      this.came = last;
-    }
-    this.count += 1;
-    this.next += 1;
-    this.last = last;
-    if (short) {
-      this.bytes[at] = length;
-      this.bytes[at + 1] = after;
-      this.end = at + 2;
-    } else {
-      this.end = putVarint(this.bytes, putVarint(this.bytes, at, length), after);
-    }
-    return this.#fill(bytes);
-  }
-
-  /** Has the page, which is new, begin with `rest` of a record: what is left for the pages after. */
-  runOn(rest: Uint8Array): Uint8Array {
-    const left = this.#fill(rest);
-    this.begins = this.end;
-    return left;
-  }
-
-  /** Appends as much of `bytes` as there is room for: the rest. */
-  #fill(bytes: Uint8Array): Uint8Array {
-    const room = PAGE - this.end;
-    if (bytes.length <= room) {
-      this.bytes.set(bytes, this.end);
-      this.end += bytes.length;
-      return NONE;
-    }
-    this.bytes.set(bytes.subarray(0, room), this.end);
-    this.end = PAGE;
-    return bytes.subarray(room);
-  }
-}
+const decoded = new WeakMap<Held, Page>();
 
 /** What is known of records beside their pages. */
 export interface State {
@@ -168,11 +28,13 @@ export interface State {
   /** The first record of a queue: its number, and its place in the first page. */
   head: number;
   at: number;
+  /** How often that page had been written again then: later, the record is looked for. */
+  times: number;
 }
 
 /** The records from a place on, read one after another. */
 export class Walk {
-  readonly #records: Records;
+  readonly #records: Records<unknown>;
   readonly #end: number;
   /** The page after the one at hand. */
   #after: number;
@@ -183,10 +45,13 @@ export class Walk {
   number = 0;
   /** When the record before it in the page came, or for the first when that did. */
   #before = 0;
-  /** When the record that was read last came. */
+  /** When the record that was read last came, and the format that it is in. */
   came = 0;
+  format = FIRST;
+  /** How many bytes of it lie in each page, if not all in one. */
+  lies: number[] | undefined;
 
-  constructor(records: Records, start: number, end: number) {
+  constructor(records: Records<unknown>, start: number, end: number) {
     this.#records = records;
     this.#after = start;
     this.#end = end;
@@ -194,14 +59,17 @@ export class Walk {
     this.#settle();
   }
 
-  /** The page of the next record, and its place there, if there is one. */
-  get place(): [page: number, at: number] | undefined {
-    return this.#page && [this.#after - 1, this.#at - HEAD];
+  /** The page of the next record, its place there, and how often the page was written again, if there is one. */
+  get place(): { page: number; at: number; times: number } | undefined {
+    return this.#page && { page: this.#after - 1, at: this.#at - HEAD, times: this.#page.times };
   }
 
-  /** Has the next record be `number`, at `at` of the page at hand. */
-  from(number: number, at: number): this {
-    this.number = number;
+  /** Goes on to the first record of a queue. */
+  toFront({ head, at, times }: State): this {
+    if (this.#page?.times !== times) {
+      return this.skipTo(head);
+    }
+    this.number = head;
     this.#at = at + HEAD;
     return this;
   }
@@ -244,11 +112,13 @@ export class Walk {
     }
     const length = this.#begun(page);
     this.came = this.#before;
+    this.format = page.format;
     const start = this.#at;
     const after = start + length;
     this.number = number + 1;
     this.#at = after;
     if (after <= page.end) {
+      this.lies = undefined;
       const whole = page.bytes.subarray(start, after);
       if (number + 1 >= page.next) {
         this.#settle();
@@ -257,6 +127,8 @@ export class Walk {
     }
     const bytes = new Uint8Array(length);
     let read = page.end - start;
+    const lies = [read];
+    this.lies = lies;
     bytes.set(page.bytes.subarray(start, page.end));
     while (read < length) {
       this.#turn();
@@ -267,6 +139,7 @@ export class Walk {
       const part = page.bytes.subarray(HEAD, Math.min(HEAD + length - read, page.begins));
       bytes.set(part, read);
       read += part.length;
+      lies.push(part.length);
     }
     this.#settle();
     return bytes;
@@ -324,20 +197,30 @@ export class Walk {
   }
 }
 
-/** The records under a prefix. */
-export class Records {
+/** The records whose pages are under the prefix of a map, as which each is kept. */
+export class Records<V> {
   readonly #pages: Pages;
+  readonly #values: TypedMap<number, V>;
+  #known: Formats<V> | undefined;
 
-  constructor(scope: Scope, standard: (typeof Standard)[keyof typeof Standard]) {
-    this.#pages = new Pages(scope, standard);
+  constructor(values: TypedMap<number, V>) {
+    this.#pages = new Pages(values.prefix);
+    this.#values = values;
   }
 
-  get prefix(): Uint8Array {
-    return this.#pages.prefix;
+  /** The formats they may be in, which an app says once it has made what keeps them. */
+  get #formats(): Formats<V> {
+    this.#known ??= formatsOf(this.#values);
+    return this.#known;
+  }
+
+  /** The value of a record of `bytes` in `format`. */
+  value(format: number, bytes: Uint8Array): V {
+    return this.#formats.read(format, bytes);
   }
 
   get state(): State {
-    const whole = new Uint8Array(26);
+    const whole = new Uint8Array(30);
     whole.set(this.#pages.extent);
     const view = new DataView(whole.buffer);
     const state = {
@@ -345,7 +228,8 @@ export class Records {
       end: view.getUint32(0, LITTLE),
       next: long(view, 8),
       head: long(view, 16),
-      at: view.getUint16(24, LITTLE),
+      at: view.getUint32(24, LITTLE),
+      times: view.getUint16(28, LITTLE),
     };
     // A record that took no new page is told of by the last alone.
     const last = state.end > state.start ? this.page(state.end - 1) : undefined;
@@ -353,14 +237,15 @@ export class Records {
     return state;
   }
 
-  set state({ start, end, next, head, at }: State) {
-    const view = new DataView(new ArrayBuffer(26));
+  set state({ start, end, next, head, at, times }: State) {
+    const view = new DataView(new ArrayBuffer(30));
     view.setUint32(0, end, LITTLE);
     view.setUint32(4, start, LITTLE);
     putLong(view, 8, next);
     putLong(view, 16, head);
-    view.setUint16(24, at, LITTLE);
-    this.#pages.extent = new Uint8Array(view.buffer);
+    view.setUint32(24, at, LITTLE);
+    view.setUint16(28, times, LITTLE);
+    this.#pages.putBeside(new Uint8Array(view.buffer), this.#formats.at(writing));
   }
 
   /** The page `at`, unless it expired. */
@@ -385,36 +270,78 @@ export class Records {
    * Adds `values`, which come at `now`, after the last record of `state`: how
    * many pages that took.
    */
-  append(state: State, values: readonly Uint8Array[], now: number, options?: PutOptions): number {
+  append(state: State, values: readonly V[], now: number, options?: PutOptions): number {
     const had = state.end;
-    let at = had - 1;
-    const last = had > state.start ? Page.decode(this.#pages.get(at), "write") : undefined;
-    if (last === undefined) {
-      at = had;
+    const format = this.#formats.at(writing);
+    const last = had > state.start ? Page.decode(this.#pages.get(had - 1), "write") : undefined;
+    let at = last === undefined ? had : had - 1;
+    let page = last ?? new Page(format, state.next);
+    if (page.format !== format) {
+      // No record runs on past the last page, so that one is all.
+      page = this.#anew(at, page, format)[0];
     }
-    let page = last ?? new Page(state.next, new Uint8Array(PAGE));
-    const written: Held[] = [];
-    const turned = (full: Page): Page => {
-      written.push([at, full.encode()]);
-      at += 1;
-      return new Page(state.next, new Uint8Array(PAGE));
+    const written: Written[] = [];
+    const turnTo = (next: number): void => {
+      if (!page.isBlank) {
+        written.push([at, page.encode()]);
+      }
+      [at, page] = [next, new Page(format, page.next)];
     };
-    values.forEach((bytes) => {
-      let rest = page.add(bytes, now);
-      if (rest === undefined) {
-        page = turned(page);
-        rest = page.add(bytes, now) ?? NONE;
+    const formats = this.#formats;
+    values.forEach((value) => {
+      const bytes = formats.lay(value, format);
+      const begins = begun(page, at, bytes.length, now);
+      if (begins !== at) {
+        turnTo(begins);
+      }
+      for (let rest = page.add(bytes, now); rest.length > 0; rest = page.runOn(rest)) {
+        turnTo(at + 1);
       }
       state.next += 1;
-      while (rest.length > 0) {
-        page = turned(page);
-        rest = page.runOn(rest);
-      }
     });
     written.push([at, page.encode()]);
     this.#pages.put(written, options);
     state.end = at + 1;
     return state.end - had;
+  }
+
+  /**
+   * Has what `at` holds, or what lies beside the pages for none, be in the
+   * format of what is written as the app writes `writing`. A record keeps its
+   * number, and lies in the pages that it did: `kept/records/rewritten.rs` of
+   * the Rust SDK says how.
+   */
+  rewrite(at: number | undefined, writing: number): void {
+    const format = this.#formats.at(() => writing);
+    if (at === undefined) {
+      this.#pages.rewriteBeside({ ...this.#pages.beside, format });
+      return;
+    }
+    const was = this.page(at);
+    if (was !== undefined && was.format !== format) {
+      const [page, after] = this.#anew(at, was, format);
+      this.#pages.put([[at, page.encode()], ...after.map(([at, page]): Written => [at, page.encode()])]);
+    }
+  }
+
+  /** `page`, which lies at `at`, with its records in `format`, and the pages after it that hold the rest of its last one. */
+  #anew(at: number, page: Page, format: number): [Page, [number, Page][]] {
+    const now = page.anew(format);
+    const after: [number, Page][] = [];
+    const walk = new Walk(this, at, (Math.floor(at / TOGETHER) + 1) * TOGETHER);
+    while (walk.number < page.next) {
+      const bytes = walk.step(page.next) as Uint8Array;
+      const lies = walk.lies ?? [bytes.length];
+      const anew = this.#formats.lay(this.#formats.read(page.format, bytes), format);
+      const [first, ...rest] = divided(anew, lies) as [Uint8Array, ...Uint8Array[]];
+      now.addPart(first, anew.length, walk.came);
+      // Only the last record goes on in others.
+      rest.forEach((part, more) => {
+        const beyond = at + 1 + more;
+        after.push([beyond, (this.page(beyond) as Page).afterPart(part)]);
+      });
+    }
+    return [now, after];
   }
 
   /** Lets go of the pages before `start`, and keeps `state`. */
@@ -430,7 +357,7 @@ export class Records {
   /** Lets go of every record and of their numbers, so that nothing is left. */
   erase(): void {
     const { start, end } = this.state;
-    this.state = { start: 0, end: 0, next: 0, head: 0, at: 0 };
+    this.state = { start: 0, end: 0, next: 0, head: 0, at: 0, times: 0 };
     if (start < end) {
       this.#pages.drop(start, end);
     }
@@ -439,7 +366,7 @@ export class Records {
   /** Lets go of every record. */
   clear(): void {
     const { end, next } = this.state;
-    this.release({ start: this.state.start, end, next, head: next, at: 0 }, end);
+    this.release({ start: this.state.start, end, next, head: next, at: 0, times: 0 }, end);
   }
 
   /** The records from `number` on, or from the first there is after it. */
@@ -455,17 +382,54 @@ export class Records {
       const least = Math.max(low, start);
       const evenly = low + Math.floor(((number - before) * (high - low)) / Math.max(end - before, 1));
       const at = looks < 3 || looks % 2 === 0 ? Math.min(Math.max(evenly, least), high - 1) : Math.floor((least + high - 1) / 2);
-      const page = this.page(at);
+      let found = at;
+      let page = this.page(at);
       if (page === undefined) {
-        low = at + 1;
-      } else if (number < page.first) {
-        [high, end] = [at, page.first];
-      } else if (number < page.next) {
-        return at;
+        // It expired, or holds nothing as the records before it end too near to where those pages end that lie together.
+        found = this.living(at + 1, high);
+        page = found < high ? this.page(found) : undefined;
+      }
+      const [first, after] = page === undefined ? [end, end] : [page.first, page.next];
+      if (number < first) {
+        [high, end] = [at, first];
+      } else if (number < after) {
+        return found;
       } else {
-        [low, before] = [at + 1, page.next];
+        [low, before] = [found + 1, after];
       }
     }
     return high;
   }
+}
+
+/**
+ * The page in which a record of `length` bytes is to begin that comes at `now`
+ * after those of `page`, which lies at `at`: one from which it does not run on
+ * past the pages that lie together.
+ */
+function begun(page: Page, at: number, length: number, now: number): number {
+  const fits = (at: number, runsOn: number) => (at % TOGETHER) + runsOn < TOGETHER;
+  const runsOn = page.runsOn(length, now);
+  if (runsOn !== undefined && fits(at, runsOn)) {
+    return at;
+  }
+  const anew = new Page(page.format, page.next, NONE).runsOn(length, now) as number;
+  if (!fits(0, anew)) {
+    throw new RangeError(`a record of ${length} bytes is too long: one is of less than 16 MiB`);
+  }
+  return fits(at + 1, anew) ? at + 1 : Math.ceil((at + 1) / TOGETHER) * TOGETHER;
+}
+
+/** `bytes` in as many parts as `lies` has, each as large a part of it as that says. */
+function divided(bytes: Uint8Array, lies: readonly number[]): Uint8Array[] {
+  const all = Math.max(lies.reduce((sum, length) => sum + length, 0), 1);
+  let before = 0;
+  let from = 0;
+  return lies.map((length, at) => {
+    before += length;
+    const end = at === lies.length - 1 ? bytes.length : Math.floor((bytes.length * before) / all);
+    const part = bytes.subarray(from, end);
+    from = end;
+    return part;
+  });
 }

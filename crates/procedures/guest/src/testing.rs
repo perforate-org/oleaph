@@ -71,6 +71,13 @@ impl TestDb {
     pub fn advance(&mut self, length: Duration) {
         self.held.advance(length);
     }
+
+    /// Has the app write the format `writing`, or its newest: see
+    /// [`Held::write_in`].
+    #[cfg(test)]
+    pub(crate) const fn write_in(&mut self, writing: Option<u32>) {
+        self.held.write_in(writing);
+    }
 }
 
 /// What `run` answers as the one call of an instance of a component over

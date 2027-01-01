@@ -280,6 +280,14 @@ fn who_heard_of_another_reign_is_told_at_once() {
     assert!(!stirred(reign), "nothing changed");
 }
 
+/// What a transaction across shards, which `draft` is here, prepares.
+fn prepare(number: u128, draft: Draft) -> Command {
+    let part = draft.into_part(SpaceId::DEFAULT);
+    let primary = Primary::new(SpaceId::DEFAULT, "b");
+    let prepare = Prepare::alone(TxnId::new(number), primary, Deadline::MAX, part).unwrap();
+    Command::Prepare(prepare)
+}
+
 /// What is told of all that applied on `replica`, by when those that began by
 /// `past` ended.
 fn all_applied(replica: &Fake, past: Option<Deadline>) -> Applied {
@@ -303,12 +311,13 @@ fn what_applied_is_told_of_but_for_transactions_that_may_have_committed() {
     // Once the clock went on, the moment it began at is past.
     replica.tick(NOW + 5);
     let began = Deadline::from_millis(NOW + 5);
-    let mut draft = Draft::new(Version::new(1));
+    let mut reads = Draft::new(Version::new(1));
+    reads.note_read(b"a");
+    let _reading = replica.apply(prepare(2, reads));
+    assert_eq!(all_applied(&replica, Some(began)), through(2), "it reads");
+    let mut draft = Draft::new(Version::new(2));
     draft.put("b", "1");
-    let part = draft.into_part(SpaceId::DEFAULT);
-    let primary = Primary::new(SpaceId::DEFAULT, "b");
-    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::MAX, part).unwrap();
-    let _prepared = replica.apply(Command::Prepare(prepare));
+    let _prepared = replica.apply(prepare(1, draft));
     replica.tick(NOW + 9);
     let _later = replica.apply(Command::Kv(put("c")));
     assert_eq!(all_applied(&replica, Some(began)), Applied::Open(began));
