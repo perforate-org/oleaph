@@ -81,7 +81,7 @@ impl<'c, 'a, S: Shards> Doing<'c, 'a, S> {
                 };
                 let room = self.connection.block.room();
                 for statement in Statements::of(&text, &room)? {
-                    self.run(&statement).await?;
+                    self.run(statement.text()).await?;
                 }
                 Ok(())
             }

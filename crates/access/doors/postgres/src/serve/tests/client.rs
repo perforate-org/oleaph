@@ -364,7 +364,12 @@ impl Client {
     /// The fields of what `sql` fails with or has said, each after its letter,
     /// but for those that every error has.
     pub(super) async fn fields(&mut self, sql: &str) -> Vec<String> {
-        self.send(Asks::default().query(sql)).await;
+        self.fields_of(Asks::default().query(sql)).await
+    }
+
+    /// The same of `asks`, until the server waits.
+    pub(super) async fn fields_of(&mut self, asks: Asks) -> Vec<String> {
+        self.send(asks).await;
         let mut fields = Vec::new();
         loop {
             let (tag, body) = soon(self.message()).await.unwrap();

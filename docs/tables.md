@@ -106,7 +106,8 @@ Of a `tsvector`, such an index has the words, and a query reads it for
 `total numeric GENERATED ALWAYS AS (price * amount) STORED` is computed whenever its row is written,
 by GQL as well. It can have an index, a `CHECK` and `UNIQUE`, and is not written directly. It reads
 the other columns of its row, but no column that is computed itself. Added to a table that has rows,
-it is filled in for each. A column that it reads is dropped only with `CASCADE`.
+it is filled in for each. A column that it reads is dropped only with `CASCADE`, which drops the
+computed one too.
 
 ## Numbers and UUIDs
 

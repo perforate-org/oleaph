@@ -422,7 +422,7 @@ impl Portal {
             Done::Data(
                 Verb::CreateTableAs(Filling::Queried)
                 | Verb::CreateMaterializedView(Filling::Queried),
-            ) => format!("SELECT {count}"),
+            ) if outcome.answer.remarks().is_empty() => format!("SELECT {count}"),
             Done::Data(verb) => verb.to_string(),
         });
         if self.life == Life::Bound {
