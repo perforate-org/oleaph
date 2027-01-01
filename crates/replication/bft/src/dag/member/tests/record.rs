@@ -251,8 +251,8 @@ fn a_record_gives_the_shard_back_as_it_was_as_a_second_began() {
         for stretches in [vec![&all, &all], vec![&last], vec![&none, &last]] {
             let there = climb(to, &stretches).unwrap();
             assert_eq!(there.value(&key(held)).unwrap().as_deref(), Some(&b"1"[..]));
-            let later = there.value(&key(held + 1)).unwrap();
-            assert_eq!(later, None, "written later: {to}");
+            let unwritten = there.value(&key(held + 1)).unwrap();
+            assert_eq!(unwritten, None, "written later: {to}");
             let signed = table.words.iter().map(Certificate::applied);
             let mut signed = signed.filter(|one| one.height().get() == u64::from(held));
             assert!(signed.all(|one| one.root() == there.root()), "{to}");
@@ -266,8 +266,8 @@ fn a_record_gives_the_shard_back_as_it_was_as_a_second_began() {
             };
             let opened = since.open(&vouchers(), Weight::Quorum).unwrap();
             let summary = opened.state().unwrap();
-            let leads = |at| {
-                let bygone = Bygone::new(shard, at, [vouchers().name()].into());
+            let leads = |second| {
+                let bygone = Bygone::new(shard, second, [vouchers().name()].into());
                 testimony.leads(summary, &bygone)
             };
             assert_eq!(leads(at), Some(there.root()));
