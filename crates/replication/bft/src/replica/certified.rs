@@ -297,6 +297,11 @@ impl Summary {
         &self.shard
     }
 
+    /// Whether it is a state of `shard`.
+    pub(crate) fn is_of(&self, shard: ShardId) -> bool {
+        self.shard.id() == shard
+    }
+
     /// Its newest version.
     #[must_use]
     pub const fn version(&self) -> Version {

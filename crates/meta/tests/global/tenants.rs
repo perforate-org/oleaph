@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use oleaph_bft::dag::{Applied as Said, Recollection};
 use oleaph_bft::{
-    Addressee, Awaited, Burden, Certified, Credits, Deposit, Epoch, Errand, Grounds, Ingress,
-    Ledger, Nonce, Order, Overdue, Prices, Quota, Residence, Roll, Rules, Setting, Settled, Shared,
-    SignedIngress, Tenant, Terms, Till, Time, Vouchers,
+    Addressee, Awaited, Burden, Bygone, Certified, Credits, Deposit, Epoch, Errand, Grounds,
+    Ingress, Ledger, Move, Nonce, Order, Overdue, Prices, Quota, Residence, Roll, Rules, Setting,
+    Settled, Shared, SignedIngress, Tenant, Terms, Till, Time, Vouchers,
 };
 use oleaph_crypto::{Principal, SigningKey};
 use oleaph_meta::global::{Listings, Standing};
@@ -472,6 +472,35 @@ fn land(giver: &Side, taker: &mut Side) -> Settled {
 /// Has `giver` let `SHOP` go, as `taker` proves how much of it it has.
 fn let_go(giver: &mut Side, taker: &Side) -> Settled {
     giver.settle(&owner(), SHOP.landing(), Some(taker.proof(&SHOP.record())))
+}
+
+/// What begins to bring `tenant` back from `then`, or brings of it what `window`
+/// holds, and what proves that.
+fn brings(
+    then: &Recollection,
+    tenant: Tenant,
+    window: Option<Window>,
+) -> (Vec<u8>, Option<Grounds>) {
+    let Some(window) = window else {
+        let (testimony, proofs) = then.begin(tenant).unwrap();
+        return (testimony.to_bytes().unwrap(), proofs);
+    };
+    (tenant.landing(), then.show(&window).unwrap())
+}
+
+/// The shard that is asked to bring `tenant` back, and what it is: that space, by
+/// which move, and from where; `None` when none is.
+fn recalled(directory: &Side, tenant: Tenant) -> Option<(ShardId, (Tenant, Move, Bygone))> {
+    let kv = directory.ledger.kv();
+    let entry = Tenants::listed(kv, tenant).unwrap()?;
+    let Phase::Recalling(recalling) = entry.phase() else {
+        return None;
+    };
+    let (to, place) = recalling.asked();
+    let Errand::Recall(of, by, from) = Tenants::errand(kv, to, place).unwrap()? else {
+        return None;
+    };
+    Some((to, (of, by, from)))
 }
 
 /// Brings `taker` all of `SHOP`, which `giver` lets go once it nearly did.

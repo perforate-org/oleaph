@@ -129,6 +129,11 @@ impl Tenancy {
         &self.trace
     }
 
+    /// From when on, by the clock of its shard, it was there for sure.
+    fn since(&self) -> Option<Deadline> {
+        self.trace.since()
+    }
+
     /// The same, once it went from one shard to another, `from` the first to
     /// the second, in `second`.
     fn moved(self, from: (ShardId, ShardId), second: u64) -> Self {
@@ -140,7 +145,7 @@ impl Tenancy {
     /// of what it holds, and was billed for that at `prices`.
     fn holding(self, stored: Stored, prices: Option<Prices>, second: u64) -> Self {
         let (usage, account) = (self.usage, self.account);
-        let billed = |prices| account.held(prices, usage.stored(), second);
+        let billed = |at| account.held(at, usage.stored(), second);
         Self {
             usage: usage.holding(stored, second),
             account: prices.map_or(account, billed),

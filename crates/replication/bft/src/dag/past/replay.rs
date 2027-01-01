@@ -3,7 +3,7 @@
 use std::io;
 use std::iter::Peekable;
 
-use oleaph_storage::Version;
+use oleaph_storage::{Span, Version, Window};
 
 use super::{Lineage, Passed};
 use crate::checkpoint::{ChunkHash, Height, Milestone};
@@ -12,7 +12,7 @@ use crate::dag::Certificate;
 use crate::dag::Inventory;
 use crate::order::Docket;
 use crate::rejection::{Fault, Rejection};
-use crate::replica::{Eve, Ledger, moment};
+use crate::replica::{Certified, Eve, Ledger, moment};
 use crate::view::{Epoch, Time};
 
 /// Why a record does not give the state it should.
@@ -191,8 +191,19 @@ impl Replay {
         Ok(self.ledger.eve(time)?)
     }
 
+    /// What shows others the state it is at, which `word` certifies, and who signed
+    /// that.
+    pub(super) fn certified(&self, word: &Certificate) -> Result<(Certified, Vouchers), Unfounded> {
+        // Any proof says what leads back: that of one key is as small as any.
+        let first = Window::from(Span::only(&[]));
+        let version = self.ledger.kv().version();
+        let proof = self.ledger.prove_keys_at(&first, version)?;
+        let vouchers = self.signers(word)?.clone();
+        Ok((Certified::new(proof, word.clone()), vouchers))
+    }
+
     /// Who signed `certificate`, of the height it is at.
-    pub(super) fn signers(&self, certificate: &Certificate) -> Result<&Vouchers, Unfounded> {
+    fn signers(&self, certificate: &Certificate) -> Result<&Vouchers, Unfounded> {
         let height = self.ledger.height().get();
         let epoch = self.epoch.ok_or(Unfounded::Loose(height))?;
         self.lineage.vouched(epoch, certificate)

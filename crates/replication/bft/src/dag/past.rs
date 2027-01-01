@@ -22,7 +22,7 @@ mod replay;
 mod rewind;
 pub(super) mod trail;
 
-pub use self::recollection::{Climb, Recollection};
+pub use self::recollection::Recollection;
 pub use self::replay::{Replay, Unfounded};
 pub use self::rewind::Rewind;
 pub use self::trail::Trailed;

@@ -72,8 +72,9 @@ fn believe_together(members: &mut [Console], dir: &Path, (shard, serial): (u64, 
         amendment.push('\n');
     }
     std::fs::write(file, amendment).unwrap();
+    let first = members.first_mut().unwrap();
     assert_eq!(
-        members[0].ask(&format!("amend {file}"), 1),
+        first.ask(&format!("amend {file}"), 1),
         format!("ok: s{shard} is on terms {}", serial.saturating_add(1)),
         "believe their peer"
     );
@@ -1508,19 +1509,19 @@ fn the_owner_takes_a_space_back_to_a_moment_and_forward_again() {
     let (is_back, said) = restore(&then);
     assert!(is_back, "{said}");
     let (_, undo) = said.rsplit_once("--at ").unwrap();
-    let held = on("shop", &["get", "a", "get", "b"]);
-    assert!(held.starts_with("a = apple\nb = (none)"), "{held}");
+    let old = on("shop", &["get", "a", "get", "b"]);
+    assert!(old.starts_with("a = apple\nb = (none)"), "{old}");
     let other = on("game", &["get", "a", "get", "b"]);
     assert!(other.starts_with("a = pear\nb = plum\n"), "{other}");
     puts("shop", "c", "fig");
 
-    let (is_undone, said) = restore(undo);
-    assert!(is_undone, "{said}");
+    let (is_undone, why) = restore(undo);
+    assert!(is_undone, "{why}");
     let held = on("shop", &["get", "a", "get", "b", "get", "c"]);
     assert!(held.starts_with("a = pear\nb = plum\nc = (none)"), "{held}");
     puts("shop", "c", "fig");
-    let (is_kept, why) = lodge(ann.path(), directory, &["restore", "shop", "--cancel"]);
-    assert!(!is_kept, "nothing to cancel: {why}");
+    let (is_kept, _) = lodge(ann.path(), directory, &["restore", "shop", "--cancel"]);
+    assert!(!is_kept, "nothing to cancel");
     assert!(console.quit().is_empty(), "nothing more");
 }
 
@@ -1528,7 +1529,7 @@ fn the_owner_takes_a_space_back_to_a_moment_and_forward_again() {
 /// stopped since. The shard that takes it back is on a node that has no record.
 //= docs/shared-shards.md#take-a-space-back
 //# If its nodes are not the ones that keep the archive, they need
-//# the keys of those with `--client`, as [above](#set-it-up).
+//# the keys of those with `--client`, as [above](shared-shards.md#set-it-up).
 #[test]
 fn a_space_comes_back_on_other_nodes_from_the_one_archive_there_is() {
     let [host, ann, states] = [(); 3].map(|()| tempfile::tempdir().unwrap());
@@ -1544,7 +1545,7 @@ fn a_space_comes_back_on_other_nodes_from_the_one_archive_there_is() {
     let archive = archive.to_str().unwrap();
     let knows = ["--charter", &directory, "--client", &ann_key];
     let more = [None, None, Some(["--archive", archive]), None];
-    let more = more.map(|archive| [&knows[..], archive.as_ref().map_or(&[], |all| all)].concat());
+    let more = more.map(|one| [&knows[..], one.as_ref().map_or(&[], |all| all)].concat());
     let mut members = four.start("shard 91\nshared 90 100 0\n", &own, more);
     let [east, ..] = four.each("charter");
     let keys: Vec<_> = four.homes().map(key_of).collect();
@@ -1561,8 +1562,7 @@ fn a_space_comes_back_on_other_nodes_from_the_one_archive_there_is() {
 
     let directory = std::slice::from_ref(&directory);
     let on = |ops: &[&str]| ask(ann.path(), directory, ("shop", ops)).1;
-    let (is_open, said) = lodge(ann.path(), directory, &["open", "shop"]);
-    assert!(is_open, "{said}");
+    assert!(lodge(ann.path(), directory, &["open", "shop"]).0, "opens");
     assert!(on(&["put", "a", "apple"]).starts_with("committed at"));
     let before = shard_past(&mut members[2], &[archive], ("s91", ""));
     let then = next_second(&mut members[2], archive, &before);
@@ -1576,8 +1576,8 @@ fn a_space_comes_back_on_other_nodes_from_the_one_archive_there_is() {
     let held = on(&["get", "a"]);
     assert!(held.starts_with("a = apple"), "{held}");
     assert!(console.ask("tenants 90", 1).contains("shop s92 "), "there");
-    for console in members.into_iter().chain([console]) {
-        assert!(console.quit().is_empty(), "nothing more");
+    for node in members.into_iter().chain([console]) {
+        assert!(node.quit().is_empty(), "nothing more");
     }
 }
 

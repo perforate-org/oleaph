@@ -552,8 +552,8 @@ mod tests {
             let writers = names.iter().map(|name| Principal::from_bytes(name.as_bytes()).unwrap());
             let tenant = Tenant::new(number);
             let by = Move::new(by.0, ShardId::new(by.1));
-            let names = [Digest::new([1; 32])].into();
-            let bygone = Bygone::new(by.other(), Deadline::from_nanos(number), names);
+            let vouchers = [Digest::new([1; 32])].into();
+            let bygone = Bygone::new(by.other(), Deadline::from_nanos(number), vouchers);
             let errands = [
                 Errand::Open(tenant, Tenancy::new(writers), "shop".into()),
                 Errand::Erase(tenant),

@@ -41,7 +41,7 @@ use std::io;
 use std::time::{Duration, SystemTime};
 
 use oleaph_bft::dag::{
-    Climb, Inventory, Lineage, Picture, Recollection, Replay, Rewind, Stretch, Unfounded,
+    Inventory, Lineage, Picture, Recollection, Replay, Rewind, Stretch, Unfounded,
 };
 use oleaph_bft::{ChunkHash, Domain, Epoch, Height, Ledger, Parted, Succession, Time, Vouchers};
 use oleaph_codec::{DecodeError, Format, Reader};
@@ -567,14 +567,9 @@ impl Chronicle {
         let before = |kept: &Kept| kept.time.second() < at.second();
         self.played((founding, lineage), before, |replay, pages| {
             let from = replay.height();
-            let mut climb = Climb::new(replay, at);
-            for page in pages.iter().filter(|page| page.last > from) {
-                if climb.is_there() {
-                    break;
-                }
-                climb.play(&self.page(*page)?)?;
-            }
-            Ok(Some(climb.finish()?))
+            let pages = pages.iter().filter(|page| page.last > from);
+            let stretches = pages.map(|page| self.page(*page).map_err(Untold::from));
+            Recollection::play(replay, at, stretches).map(Some)
         })
     }
 

@@ -1,7 +1,6 @@
 //! A space is brought back as it was at a moment gone by.
 
-use oleaph_bft::Bygone;
-use oleaph_meta::tenants::recalling;
+use oleaph_meta::tenants::bygone;
 
 use super::*;
 
@@ -35,7 +34,7 @@ impl Sides {
             past: Vec::new(),
         };
         sides.tick();
-        assert_eq!(opens(&mut sides.directory, "shop"), EAST);
+        assert_eq!(opens(&mut sides.directory, "shop"), EAST, "the first");
         sides.runs();
         sides
     }
@@ -51,21 +50,17 @@ impl Sides {
     }
 
     fn side(&mut self, shard: ShardId) -> &mut Side {
-        &mut self.shards[place(shard)]
+        self.shards.get_mut(place(shard)).unwrap()
     }
 
     /// Has every shard run what it is asked.
     fn runs(&mut self) {
         for (side, here) in self.shards.iter_mut().zip(ALL) {
-            loop {
-                let ran = Errand::ran(side.ledger.kv()).unwrap();
-                if Tenants::errand(self.directory.ledger.kv(), here, ran)
-                    .unwrap()
-                    .is_none()
-                {
-                    break;
-                }
+            let asked = |ran| Tenants::errand(self.directory.ledger.kv(), here, ran).unwrap();
+            let mut ran = Errand::ran(side.ledger.kv()).unwrap();
+            while asked(ran).is_some() {
                 run(&self.directory, side, ran);
+                ran = Errand::ran(side.ledger.kv()).unwrap();
             }
         }
     }
@@ -89,7 +84,8 @@ impl Sides {
     /// Has the directory learn what it waits for, as the shard proves it.
     fn learns(&mut self) -> Settled {
         let (shard, _) = listed(&self.directory).awaits(SHOP).unwrap();
-        learn(&mut self.directory, &self.shards[place(shard)])
+        let side = self.shards.get(place(shard)).unwrap();
+        learn(&mut self.directory, side)
     }
 
     /// Moves `SHOP` from one shard to the other, which then hold nothing but it there.
@@ -111,28 +107,23 @@ impl Sides {
 
     /// What the shard that takes `SHOP` as it was is asked to take.
     fn bygone(&self) -> (ShardId, Bygone) {
-        let Phase::Recalling(recalling) = listed(&self.directory).phase() else {
-            panic!("it is not brought back");
-        };
-        let (to, place) = recalling.asked();
-        let errand = Tenants::errand(self.directory.ledger.kv(), to, place).unwrap();
-        match errand {
-            Some(Errand::Recall(SHOP, _, bygone)) => (to, bygone),
-            other => panic!("{other:?}"),
-        }
+        let (to, (_, _, from)) = recalled(&self.directory, SHOP).unwrap();
+        (to, from)
+    }
+
+    /// The shard that takes `SHOP` as it was, and the one that it was on then.
+    fn goes(&self) -> (ShardId, ShardId) {
+        let (to, from) = self.bygone();
+        (to, from.shard())
     }
 
     /// Brings all that `SHOP` held in `second` to `to`.
     fn recalls(&mut self, to: ShardId, second: usize) {
         while let Some((from, state, window)) = awaited(self.side(to)).unwrap().recalled(SHOP) {
-            let then = &self.past[second][place(from.shard())];
+            let mut then = self.past.iter().skip(second).flatten();
+            let then = then.nth(place(from.shard())).unwrap();
             let then = then.recollected(from.at());
-            let (command, proofs) = if state.is_some() {
-                (SHOP.landing(), then.show(&window).unwrap())
-            } else {
-                let (testimony, proofs) = then.begin(SHOP).unwrap();
-                (testimony.to_bytes().unwrap(), proofs)
-            };
+            let (command, proofs) = brings(&then, SHOP, state.map(|_| window));
             done(&self.side(to).takes(command, proofs));
         }
     }
@@ -140,13 +131,13 @@ impl Sides {
     /// The spaces that are to come from the record of `shard`.
     fn from(&self, shard: ShardId) -> Vec<(Tenant, ShardId)> {
         let kv = self.directory.ledger.kv();
-        let window = recalling::from(shard, 9).unwrap();
+        let window = bygone::from(shard, 9).unwrap();
         let keys = kv.iter().map(|entry| entry.unwrap().0);
         let listed = keys.filter(|key| window.span().contains(key));
         let coming = listed.map(|key| {
-            let tenant = recalling::listed(&key).unwrap();
-            let listed = Tenants::listed(kv, tenant).unwrap().unwrap();
-            (tenant, listed.goes_to().unwrap())
+            let tenant = bygone::listed(&key).unwrap();
+            let entry = Tenants::listed(kv, tenant).unwrap().unwrap();
+            (tenant, entry.goes_to().unwrap())
         });
         coming.collect()
     }
@@ -160,11 +151,11 @@ impl Sides {
 }
 
 /// Asks for `SHOP` as it was at the end of `second`, which is as the next begins.
-fn back_to(second: u64) -> Ask {
-    at(second.strict_add(1))
+const fn back_to(second: u64) -> Ask {
+    at(second.checked_add(1).unwrap())
 }
 
-fn at(second: u64) -> Ask {
+const fn at(second: u64) -> Ask {
     Ask::Recall(SHOP, Deadline::from_nanos(seconds(second).get()))
 }
 
@@ -209,14 +200,12 @@ fn a_space_takes_the_place_of_what_it_is_once_it_came_back() {
     sides.writes(WEST, "five");
     sides.tick();
     done(&sides.asks(&back_to(4)));
-    let (to, bygone) = sides.bygone();
-    assert_eq!((to, bygone.shard()), (EAST, WEST), "where it landed");
+    assert_eq!(sides.goes(), (EAST, WEST), "where it landed");
     done(&sides.asks(&Ask::Keep(SHOP)));
     sides.runs();
     done(&sides.learns());
     done(&sides.asks(&back_to(2)));
-    let (to, bygone) = sides.bygone();
-    assert_eq!((to, bygone.shard()), (EAST, EAST), "where it was then");
+    assert_eq!(sides.goes(), (EAST, EAST), "where it was then");
     sides.runs();
     sides.recalls(EAST, 2);
     done(&sides.learns());

@@ -17,8 +17,8 @@ use crate::checkpoint::{ChunkHash, Height};
 use crate::committee::{Domain, Vouchers};
 use crate::dag::past::trail::Trail;
 use crate::dag::{
-    Certificate, Climb, Inventory, Lineage, Passed, Picture, Replay, Rewind, Settling, Stretch,
-    Trailed, Unfounded, Weight,
+    Certificate, Inventory, Lineage, Passed, Picture, Recollection, Replay, Rewind, Settling,
+    Stretch, Trailed, Unfounded, Weight,
 };
 use crate::fixture::{change_to, ingress, order, vouchers};
 use crate::order::Order;
@@ -228,19 +228,16 @@ fn a_record_gives_the_shard_back_as_it_was_as_a_second_began() {
     let words = table.words.iter();
     let heights: Vec<_> = words.map(|word| word.applied().height().get()).collect();
     assert!(heights.len() > 3, "{heights:?}");
-    let of = |heights: &[u64]| {
-        let words = table.words.iter();
-        let words = words.filter(|word| heights.contains(&word.applied().height().get()));
-        Stretch::new(passed.clone(), words.cloned().collect())
+    let of = |certified: &[u64]| {
+        let of = table.words.iter().cloned();
+        let of = of.filter(|word| certified.contains(&word.applied().height().get()));
+        Stretch::new(passed.clone(), of.collect())
     };
     let last = of(&[9]);
     let all = of(&heights);
     let climb = |to, stretches: &[&Stretch]| {
-        let mut climb = Climb::new(replay(keeping()), Time::new(to));
-        for stretch in stretches {
-            climb.play(stretch).unwrap();
-        }
-        climb
+        let stretches = stretches.iter().map(|stretch| Ok((*stretch).clone()));
+        Recollection::play(replay(keeping()), Time::new(to), stretches)
     };
     let key = |nonce: u8| nonce.to_string().into_bytes();
     let window = |nonce| Window::from(Span::only(&key(nonce)));
@@ -252,7 +249,7 @@ fn a_record_gives_the_shard_back_as_it_was_as_a_second_began() {
         (4 * SECOND, 7),
     ] {
         for stretches in [vec![&all, &all], vec![&last]] {
-            let there = climb(to, &stretches).finish().unwrap();
+            let there = climb(to, &stretches).unwrap();
             assert_eq!(there.value(&key(held)).unwrap().as_deref(), Some(&b"1"[..]));
             let after = there.value(&key(held + 1)).unwrap();
             assert_eq!(after, None, "written later: {to}");
@@ -262,18 +259,18 @@ fn a_record_gives_the_shard_back_as_it_was_as_a_second_began() {
 
             let shard = keeping().shard().id();
             let at = Deadline::from_nanos(to);
-            let bygone = Bygone::new(shard, at, [vouchers().name()].into());
             let (testimony, grounds) = there.begin(Tenant::new(4)).unwrap();
             let grounds = grounds.unwrap();
-            let [later, _] = grounds.proofs() else {
+            let [since, _] = grounds.proofs() else {
                 panic!("a state certified since, and what it held");
             };
-            let later = later.open(&vouchers(), Weight::Quorum).unwrap();
-            let summary = later.state().unwrap();
-            assert_eq!(testimony.shown(summary, &bygone), Some(there.root()));
+            let opened = since.open(&vouchers(), Weight::Quorum).unwrap();
+            let summary = opened.state().unwrap();
+            let bygone = Bygone::new(shard, at, [vouchers().name()].into());
+            assert_eq!(testimony.leads(summary, &bygone), Some(there.root()));
 
-            let grounds = there.show(&window(held)).unwrap().unwrap();
-            let [proof] = grounds.proofs() else {
+            let parts = there.show(&window(held)).unwrap().unwrap();
+            let [proof] = parts.proofs() else {
                 panic!("one proof");
             };
             let shown = proof.within(there.root());
@@ -286,14 +283,13 @@ fn a_record_gives_the_shard_back_as_it_was_as_a_second_began() {
     // None says yet what the shard was as a later second began.
     let now = passed[8].time().get();
     let early = climb(5 * SECOND, &[&all]);
-    assert!(!early.is_there());
-    assert_eq!(early.finish().unwrap_err(), Unfounded::Short(now));
+    assert_eq!(early.unwrap_err(), Unfounded::Short(now));
     let unsigned = climb(SECOND, &[&of(&[])]);
-    assert_eq!(unsigned.finish().unwrap_err(), Unfounded::Short(now));
+    assert_eq!(unsigned.unwrap_err(), Unfounded::Short(now));
     // The heights before those it is at are passed over, and none left out.
-    let mut gap = climb(SECOND, &[]);
     let rest = Stretch::new(later, Vec::new());
-    assert!(matches!(gap.play(&rest), Err(Unfounded::Astray { .. })));
+    let gap = climb(SECOND, &[&rest]);
+    assert!(matches!(gap, Err(Unfounded::Astray { .. })));
 }
 
 /// A ledger whose state keeps what one version before the newest wrote.

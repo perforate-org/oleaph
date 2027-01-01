@@ -11,6 +11,7 @@ use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::merkle::Digest;
+use oleaph_shard::ShardId;
 use oleaph_storage::Deadline;
 
 use super::Summary;
@@ -31,12 +32,13 @@ pub struct Eve {
 
 impl Eve {
     /// The state of the attested root `root`, with the clock at `clock`.
+    #[must_use]
     pub const fn new(clock: Time, root: Digest) -> Self {
         Self { clock, root }
     }
 
     /// Whether a second begins between `clock` and `next`.
-    pub(crate) fn is_due(clock: Time, next: Time) -> bool {
+    pub(crate) const fn is_due(clock: Time, next: Time) -> bool {
         clock.second() < next.second()
     }
 
@@ -146,15 +148,21 @@ impl Lookback {
     }
 
     /// The same, if it leads there from the state of `summary`, and that is the
-    /// last the shard was in before the second of `at` began.
-    pub(crate) fn shown(&self, summary: &Summary, at: Deadline) -> Option<Digest> {
+    /// last that `shard` was in before the second of `at` began.
+    pub(crate) fn shown(
+        &self,
+        summary: &Summary,
+        (shard, at): (ShardId, Deadline),
+    ) -> Option<Digest> {
         let first = self.eve.after(self.last);
         let chain = self.since.iter().fold(first, |last, eve| eve.after(last));
         // No second began between the state after it and the next eve.
-        let next = self.since.first().map_or(summary.clock(), |eve| eve.clock);
+        let next = self.since.first();
+        let next = next.map_or_else(|| summary.clock(), |eve| eve.clock);
         let wanted = Time::at(at).second();
         let is_last = self.eve.clock.second() < wanted && wanted <= next.second();
-        (chain == summary.seconds() && is_last).then_some(self.eve.root)
+        let is_shown = summary.is_of(shard) && chain == summary.seconds() && is_last;
+        is_shown.then_some(self.eve.root)
     }
 
     /// Writes the link before, the eve, then the count of those since, `u32`, and

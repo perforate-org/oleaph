@@ -32,8 +32,14 @@ pub(super) trait Furnished: Sync {
 
 /// The shard that gives a space, as a client asks it.
 pub(super) struct Giver<'client, C> {
-    pub(super) client: &'client C,
-    pub(super) shard: ShardId,
+    client: &'client C,
+    shard: ShardId,
+}
+
+impl<'client, C> Giver<'client, C> {
+    pub(super) const fn new(client: &'client C, shard: ShardId) -> Self {
+        Self { client, shard }
+    }
 }
 
 impl<C: Lodges> Furnished for Giver<'_, C> {

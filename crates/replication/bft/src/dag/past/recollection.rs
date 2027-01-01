@@ -17,8 +17,8 @@ use crate::view::Time;
 
 /// A replay up to the last state the shard was in before a second began, and on to
 /// the next that its committee certified.
-#[derive(Debug, Clone)]
-pub struct Climb {
+#[derive(Debug)]
+struct Climb {
     to: Time,
     replay: Replay,
     /// The shard then, once the second began, and as it was as each since did.
@@ -28,45 +28,35 @@ pub struct Climb {
 }
 
 impl Climb {
-    /// Plays `replay` up to where the second of `to` begins.
-    #[must_use]
-    pub const fn new(replay: Replay, to: Time) -> Self {
-        Self {
-            to,
-            replay,
-            there: None,
-            word: None,
-        }
-    }
-
     /// Plays `stretch`, or as much of it as it takes: heights it played
     /// already, it passes over.
-    ///
-    /// # Errors
-    ///
-    /// As [`Replay::pass`] and [`Replay::show`].
-    pub fn play(&mut self, stretch: &Stretch) -> Result<(), Unfounded> {
+    fn play(&mut self, stretch: &Stretch) -> Result<(), Unfounded> {
         let mut words = stretch.words().iter().peekable();
         for passed in stretch.passed() {
             self.hear(&mut words)?;
-            if self.is_there() {
+            if self.word.is_some() {
                 return Ok(());
             }
-            if passed.height() <= self.replay.height() {
-                continue;
+            if passed.height() > self.replay.height() {
+                self.begin(passed.time())?;
+                self.replay.pass(passed)?;
             }
-            if let Some(eve) = self.replay.eve(passed.time())? {
-                match &mut self.there {
-                    Some((_, since)) => since.push(eve),
-                    there if !Eve::is_due(passed.time(), self.to) => {
-                        *there = Some((self.replay.ledger().clone(), Vec::new()));
-                    }
-                    None => {}
-                }
-            }
-            self.replay.pass(passed)?;
         }
         self.hear(&mut words)
+    }
+
+    /// Notes the state the replay is at, if a second begins before `time`, that of
+    /// the next height.
+    fn begin(&mut self, time: Time) -> Result<(), Unfounded> {
+        let Some(eve) = self.replay.eve(time)? else {
+            return Ok(());
+        };
+        if let Some((_, since)) = &mut self.there {
+            since.push(eve);
+        } else if !Eve::is_due(time, self.to) {
+            self.there = Some((self.replay.ledger().clone(), Vec::new()));
+        }
+        Ok(())
     }
 
     /// Has the replay [hear](Replay::hear) `words`, and keeps the first that
@@ -77,31 +67,16 @@ impl Climb {
     ) -> Result<(), Unfounded> {
         let word = self.replay.hear(words)?;
         if let (Some(word), Some(_), None) = (word, &self.there, &self.word) {
-            let ledger = self.replay.ledger();
-            // Any proof says what leads back: that of one key is as small as any.
-            let first = Window::from(Span::only(&[]));
-            let proof = ledger.prove_keys_at(&first, ledger.kv().version())?;
-            let vouchers = self.replay.signers(word)?.clone();
-            self.word = Some((Certified::new(proof, word.clone()), vouchers));
+            self.word = Some(self.replay.certified(word)?);
         }
         Ok(())
     }
 
-    /// Whether it played enough.
-    #[must_use]
-    pub const fn is_there(&self) -> bool {
-        self.word.is_some()
-    }
-
-    /// The shard as it was.
-    ///
-    /// # Errors
-    ///
-    /// [`Unfounded::Short`] when it did not play enough.
-    pub fn finish(self) -> Result<Recollection, Unfounded> {
-        let short = Unfounded::Short(self.replay.now().get());
-        let (ledger, since) = self.there.ok_or(short.clone())?;
-        let word = self.word.ok_or(short)?;
+    /// The shard as it was; [`Unfounded::Short`] when it did not play enough.
+    fn finish(self) -> Result<Recollection, Unfounded> {
+        let now = self.replay.now().get();
+        let played = self.there.zip(self.word);
+        let ((ledger, since), word) = played.ok_or(Unfounded::Short(now))?;
         Ok(Recollection::new(ledger, since, word))
     }
 }
@@ -119,6 +94,33 @@ pub struct Recollection {
 }
 
 impl Recollection {
+    /// The shard as it was as the second of `to` began, as `replay` comes to it
+    /// by `stretches`, which follow one another: it takes no more than it needs.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfounded::Short`] when there are too few; or as [`Replay::pass`] and
+    /// [`Replay::show`], or that of a stretch.
+    pub fn play<E: From<Unfounded>>(
+        replay: Replay,
+        to: Time,
+        stretches: impl IntoIterator<Item = Result<Stretch, E>>,
+    ) -> Result<Self, E> {
+        let mut climb = Climb {
+            to,
+            replay,
+            there: None,
+            word: None,
+        };
+        for stretch in stretches {
+            climb.play(&stretch?)?;
+            if climb.word.is_some() {
+                break;
+            }
+        }
+        Ok(climb.finish()?)
+    }
+
     /// Of the shard as it was in `ledger` when a second began, and as it was as
     /// each `since` did: `later` shows a state it was in after, which `vouchers`
     /// certified.

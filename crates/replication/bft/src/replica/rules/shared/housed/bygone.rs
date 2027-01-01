@@ -64,8 +64,8 @@ fn begun(taker: &mut Ledger, (past, id, later): (&Ledger, u64, u64), vouchers: V
     let mut since = past.clone();
     let _none = ran(&mut since, later, Vec::new());
     let any = Span::only(&SHOP.record()).into();
-    let later = proof(&since, id, &any).proofs()[0].clone();
-    let past = Recollection::new(past.clone(), Vec::new(), (later, vouchers));
+    let signed = proof(&since, id, &any).proofs()[0].clone();
+    let past = Recollection::new(past.clone(), Vec::new(), (signed, vouchers));
     let (testimony, grounds) = past.begin(SHOP).unwrap();
     shown(taker, (testimony.to_bytes().unwrap(), grounds.unwrap()))
 }
@@ -120,8 +120,8 @@ fn a_space_is_brought_back_only_from_the_moment_and_shard_asked_for() {
     }
     says(&part(&mut taker, &before), "no proof shows it is of t7");
     assert_eq!(begun(&mut taker, (&before, PAST, 140), peer(PAST)), "");
-    let state = awaited(&taker).unwrap().recalled(SHOP).unwrap().1;
-    assert_eq!(state.unwrap(), before.attested());
+    let known = awaited(&taker).unwrap().recalled(SHOP).unwrap().1;
+    assert_eq!(known.unwrap(), before.attested());
     says(
         &begun(&mut taker, (&before, PAST, 140), peer(PAST)),
         "found already",

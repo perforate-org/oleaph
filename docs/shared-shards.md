@@ -268,8 +268,8 @@ oleaph space --dir me --charter directory restore shop --at 2026-12-31T15:00:00+
 - The space then holds what it held at that moment, and its apps are the versions of then. What was
   written later is no longer in it. Clients need no change, and the other spaces on its shard stay as
   they are.
-- Moments are whole seconds: with `--at 15:00:07.5`, the space is as it was when 15:00:07 began, on the
-  clock of its shard.
+- Moments are whole seconds: with `--at 15:00:07.5`, the space is as it was when 15:00:07 began, on
+  the clock of its shard.
 - Another shared shard gets the old contents, and the space moves there once they are complete. Until
   then it can be used as before, and `restore shop --cancel` calls it off.
 - To undo it, run the command that it prints. What was written in the last second or two before
@@ -277,10 +277,10 @@ oleaph space --dir me --charter directory restore shop --at 2026-12-31T15:00:00+
 
 It works when:
 
-- A node that held the shard at that moment [keeps an archive](backup.md), and still has that moment: the
-  last seven days unless told otherwise. If none does, the space stays as it is, and waits.
-- There is another shared shard with room. If its nodes are not the ones that keep the archive, they need
-  the keys of those with `--client`, as [above](#set-it-up).
+- A node that held the shard at that moment [keeps an archive](backup.md), and still has that moment:
+  the last seven days unless told otherwise. If none does, the space stays as it is, and waits.
+- There is another shared shard with room. If its nodes are not the ones that keep the archive, they
+  need the keys of those with `--client`, as [above](shared-shards.md#set-it-up).
 - The space was open at that moment, and does not have a [shard of its
   own](#give-a-space-a-shard-of-its-own): that one is [restored whole](backup.md#restore-a-bft-space).
 

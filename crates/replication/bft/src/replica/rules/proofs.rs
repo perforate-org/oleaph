@@ -5,9 +5,8 @@ use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, End, Span, Version, Window};
 
 use super::grounds::Grounds;
-use super::shared::{Bygone, Testimony};
-use crate::committee::Weight;
-use crate::replica::certified::{Kept, Keys, Vouched};
+use crate::committee::{Vouchers, Weight};
+use crate::replica::certified::{Kept, Keys, Summary, Vouched};
 use crate::replica::terms::{Heir, Terms};
 use crate::view::Time;
 
@@ -100,23 +99,18 @@ impl<'order> Proofs<'order> {
         })
     }
 
-    /// What a shard held under `key` as the second of a moment gone by began: the
-    /// attested root of the state it was in, which a later one leads back to
-    /// that a quorum of `testimony`'s vouchers certified, and the value.
-    pub(super) fn bygone(
+    /// What `read` finds in the first state in which it finds something, of those
+    /// that a quorum of `vouchers` certified, whether the shard believes them or
+    /// not.
+    pub(super) fn vouched<T>(
         &self,
-        bygone: &Bygone,
-        testimony: &Testimony,
-        key: &[u8],
-    ) -> Option<(Digest, Vec<u8>)> {
-        let root = self.grounds.proofs().iter().find_map(|certified| {
-            let vouched = certified.open(testimony.vouchers(), Weight::Quorum).ok()?;
-            let state = vouched.state().ok()?;
-            let is_its = state.shard().id() == bygone.shard();
-            is_its.then(|| testimony.shown(state, bygone))?
-        })?;
-        let (_, value, _) = self.within(root, &alone(key)?)?.pop()?;
-        Some((root, value))
+        vouchers: &Vouchers,
+        read: impl Fn(&Summary) -> Option<T>,
+    ) -> Option<T> {
+        self.grounds.proofs().iter().find_map(|certified| {
+            let vouched = certified.open(vouchers, Weight::Quorum).ok()?;
+            read(vouched.state().ok()?)
+        })
     }
 
     /// What a shard held of `window` in the state whose attested root is

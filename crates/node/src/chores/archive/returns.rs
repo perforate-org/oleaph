@@ -2,7 +2,7 @@
 //!
 //! The owner of a space that shares its shard with others has the directory
 //! bring it back as it was at a moment
-//! ([`recalling`](oleaph_meta::tenants::recalling)). Another shard then takes
+//! ([`Ask::Recall`](oleaph_meta::tenants::Ask::Recall)). Another shard then takes
 //! what the one that had it held of it, which that may not hold any more: a node
 //! that keeps a [record](Chronicle) of that one plays its heights again, and
 //! shows the other what comes of them. Nobody has to believe the node, since
@@ -103,17 +103,12 @@ impl Returns {
         };
         let mut task = JoinSet::new();
         if !past.shared.is_empty() {
-            let mut round = Round {
+            let round = Round {
                 client,
                 past,
                 failed: Vec::new(),
             };
-            let _abort = task.spawn(async move {
-                loop {
-                    round.next().await;
-                    tokio::time::sleep(EVERY).await;
-                }
-            });
+            let _abort = task.spawn(round.go_on());
         }
         Ok(Self { _task: task })
     }
@@ -129,6 +124,14 @@ struct Round {
 }
 
 impl Round {
+    /// Looks for spaces to bring back again and again.
+    async fn go_on(mut self) {
+        loop {
+            Box::pin(self.next()).await;
+            tokio::time::sleep(EVERY).await;
+        }
+    }
+
     /// Brings back what there is to.
     async fn next(&mut self) {
         let Ok(recorded) = self.past.recorded() else {
@@ -145,7 +148,7 @@ impl Round {
             returning.sort_by_key(|one| (one.from().shard(), one.from().at()));
             let mut last = None;
             for one in returning {
-                last = self.bring(directory, &one, last).await;
+                last = Box::pin(self.bring(directory, &one, last)).await;
             }
         }
     }

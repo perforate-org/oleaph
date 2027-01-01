@@ -122,8 +122,7 @@ impl Awaited {
         let Source::Record(recalled) = &self.from else {
             return None;
         };
-        let window = recalled.chunk(tenant)?;
-        Some((recalled.from(), recalled.state(), window))
+        recalled.next(tenant)
     }
 
     /// The same, if it is brought back by this move as `bygone` tells, whose
@@ -132,7 +131,7 @@ impl Awaited {
         let Source::Record(recalled) = &self.from else {
             return None;
         };
-        let is_same = self.by.number() == by.number() && recalled.from() == bygone;
+        let is_same = self.by.number() == by.number() && recalled.is_from(bygone);
         is_same.then(|| Self { by, ..self.clone() })
     }
 
@@ -263,7 +262,7 @@ impl Residence {
 
     /// What it held of the shard, if that had all of it: also once it gave it
     /// away.
-    fn held(&self) -> Option<Stored> {
+    const fn held(&self) -> Option<Stored> {
         let tenancy = match self {
             Self::Here { tenancy, .. } | Self::Leaving(_, tenancy) | Self::Given(_, tenancy) => {
                 tenancy
@@ -350,8 +349,8 @@ impl Residence {
     ) -> Option<Deadline> {
         let record = proofs.value(shard, &tenant.record())?;
         match Self::from_bytes(&record).ok()? {
-            Self::Here { since, tenancy } if since == number => tenancy.trace().since(),
-            _ => None,
+            Self::Here { since, tenancy } if since == number => tenancy.since(),
+            Self::Here { .. } | Self::Leaving(..) | Self::Given(..) | Self::Awaited(_) => None,
         }
     }
 
@@ -571,9 +570,12 @@ pub(super) fn go_on(
             Source::Giver(came) => land(kv, proofs, (tenant, by, came))?,
             Source::Record(recalled) => {
                 let Some(stored) = recalled.stored(tenant) else {
-                    let (recalled, batch) = recalled.further(proofs, tenant)?;
-                    let from = Source::Record(recalled);
-                    let awaited = Residence::Awaited(Awaited { by, from });
+                    let (further, batch) = recalled.further(proofs, tenant)?;
+                    let awaited = Awaited {
+                        by,
+                        from: Source::Record(further),
+                    };
+                    let awaited = Residence::Awaited(awaited);
                     return awaited.put(tenant, batch).map(Command::Kv);
                 };
                 take_over(kv, proofs, (tenant, by), (stored, prices))?
@@ -609,7 +611,8 @@ pub(super) fn recall(
         let why = format_args!("{tenant} is not brought back to the shard");
         return Err(Disallowed::new(why).into());
     };
-    let from = Source::Record(recalled.found(proofs, testimony)?);
+    let held = |record: &[u8]| Residence::from_bytes(record).ok()?.held();
+    let from = Source::Record(recalled.found(proofs, testimony, held)?);
     let awaited = Residence::Awaited(Awaited { by, from });
     awaited.put(tenant, WriteBatch::new()).map(Command::Kv)
 }
@@ -633,17 +636,9 @@ pub(super) fn part(
         return Err(away().into());
     };
     let key = Installed::made_of(&area);
-    let (other, made) = match &awaited.from {
-        Source::Giver(_) => {
-            let other = awaited.by.other();
-            (other, proofs.value(other, &key))
-        }
-        Source::Record(recalled) => {
-            let held = |state| proofs.within(state, &Span::only(&key).into());
-            let held = recalled.state().and_then(held);
-            let made = held.and_then(|mut held| held.pop());
-            (recalled.from().shard(), made.map(|(_, made, _)| made))
-        }
+    let made = match &awaited.from {
+        Source::Giver(_) => proofs.value(awaited.by.other(), &key),
+        Source::Record(recalled) => recalled.value(proofs, &key),
     };
     let made = made.and_then(|made| Makeup::from_bytes(&made).ok());
     // What it is packed over, the shard may not have.
@@ -651,7 +646,7 @@ pub(super) fn part(
     let whole = whole.ok_or_else(|| Disallowed::new("it is packed over another"))?;
     let digest = Digest::component(&whole.unpack().map_err(Disallowed::new)?);
     if !made.is_some_and(|made| made.names(digest)) {
-        let why = format_args!("no proof shows it is of {tenant} on {other}");
+        let why = format_args!("no proof shows it is of {tenant}");
         return Err(Disallowed::new(why).into());
     }
     Ok(Command::Install(Install::Within {
@@ -731,8 +726,11 @@ fn land(
 ) -> Result<WriteBatch, Undone<Disallowed>> {
     let (number, other) = (by.number(), by.other());
     let unshown = || Disallowed::new(format_args!("no proof shows what {other} gave of {tenant}"));
-    let from = Source::Giver(came.clone());
-    let window = Awaited { by, from }.chunk(tenant);
+    let so_far = Awaited {
+        by,
+        from: Source::Giver(came.clone()),
+    };
+    let window = so_far.chunk(tenant);
     let (at, entries) = window
         .and_then(|window| proofs.stored(other, &window))
         .ok_or_else(unshown)?;
@@ -763,12 +761,11 @@ fn land(
             None => batch.delete(key),
         });
     let Some(tenancy) = left else {
-        let came = Some(Came {
+        let from = Source::Giver(Some(Came {
             since,
             last,
             tenancy: kept,
-        });
-        let from = Source::Giver(came);
+        }));
         return Residence::Awaited(Awaited { by, from }).put(tenant, batch);
     };
     arrive(kv, proofs, (tenant, by, tenancy), batch)
@@ -789,8 +786,11 @@ fn take_over(
     let to = Move::new(by.number(), proofs.here());
     let record = proofs.value(other, &tenant.record());
     let given = record.and_then(|record| match Residence::from_bytes(&record).ok()? {
-        Residence::Given(by, tenancy) if by == to => Some(tenancy),
-        _ => None,
+        Residence::Given(gone, tenancy) if gone == to => Some(tenancy),
+        Residence::Here { .. }
+        | Residence::Leaving(..)
+        | Residence::Given(..)
+        | Residence::Awaited(_) => None,
     });
     let tenancy = given.ok_or_else(|| {
         Disallowed::new(format_args!("no proof shows that {other} let {tenant} go"))
@@ -847,13 +847,14 @@ mod tests {
     }
 
     fn residences() -> impl Strategy<Value = Residence> {
-        let tenancy = prop::collection::vec("[a-z]{0,29}", 0..4).prop_map(|names| {
+        let tenancies = prop::collection::vec("[a-z]{0,29}", 0..4).prop_map(|names| {
             let names = names.iter();
             Tenancy::new(names.map(|name| Principal::from_bytes(name.as_bytes()).unwrap()))
         });
-        let by = any::<(u64, u64)>().prop_map(|(number, to)| Move::new(number, ShardId::new(to)));
-        let last = prop::collection::vec(any::<u8>(), 0..20);
-        let parts = (0..6, by, any::<u64>(), last, tenancy, recalled());
+        let moves =
+            any::<(u64, u64)>().prop_map(|(number, to)| Move::new(number, ShardId::new(to)));
+        let keys = prop::collection::vec(any::<u8>(), 0..20);
+        let parts = (0..6, moves, any::<u64>(), keys, tenancies, recalled());
         parts.prop_map(|(kind, by, since, last, tenancy, recalled)| {
             let awaited = |from| Residence::Awaited(Awaited { by, from });
             match kind {

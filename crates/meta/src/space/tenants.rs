@@ -59,6 +59,7 @@
 //! none.
 
 mod adopting;
+pub mod bygone;
 mod door;
 pub mod emptying;
 mod entry;
@@ -67,7 +68,7 @@ pub mod heirs;
 pub(crate) mod listing;
 mod load;
 mod naming;
-pub mod recalling;
+mod recalling;
 pub mod removing;
 pub mod standings;
 
@@ -252,111 +253,53 @@ impl Ask {
     /// When the name is longer than a `u32` counts, as none is.
     pub fn to_bytes(&self) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
+        let mut put = |tag: u8, numbers: &[u64]| {
+            out.push(tag);
+            out.extend(numbers.iter().flat_map(|number| number.to_le_bytes()));
+        };
         match self {
-            Self::Share(shard) => {
-                out.push(SHARE);
-                out.extend_from_slice(&shard.get().to_le_bytes());
-            }
+            Self::Share(shard) => put(SHARE, &[shard.get()]),
             Self::Open(name) => {
-                out.push(OPEN);
+                put(OPEN, &[]);
                 put_bytes(&mut out, name.as_str().as_bytes())?;
             }
             Self::OpenFor(name, owner) => {
-                out.push(OPEN_FOR);
+                put(OPEN_FOR, &[]);
                 put_bytes(&mut out, name.as_str().as_bytes())?;
                 put_bytes(&mut out, owner.as_bytes())?;
             }
-            Self::Erase(tenant) => {
-                out.push(ERASE);
-                out.extend_from_slice(&tenant.get().to_le_bytes());
-            }
-            Self::Learn(tenant) => {
-                out.push(LEARN);
-                out.extend_from_slice(&tenant.get().to_le_bytes());
-            }
-            Self::Move(tenant, shard) => {
-                out.push(MOVE);
-                out.extend_from_slice(&tenant.get().to_le_bytes());
-                out.extend_from_slice(&shard.get().to_le_bytes());
-            }
-            Self::Relieve(from, to) => {
-                out.push(RELIEVE);
-                out.extend_from_slice(&from.get().to_le_bytes());
-                out.extend_from_slice(&to.get().to_le_bytes());
-            }
-            Self::Lapse(tenant) => {
-                out.push(LAPSE);
-                out.extend_from_slice(&tenant.get().to_le_bytes());
-            }
-            Self::Weigh(shard) => {
-                out.push(WEIGH);
-                out.extend_from_slice(&shard.get().to_le_bytes());
-            }
-            Self::Unload(tenant, shard) => {
-                out.push(UNLOAD);
-                out.extend_from_slice(&tenant.get().to_le_bytes());
-                out.extend_from_slice(&shard.get().to_le_bytes());
-            }
-            Self::Reserve(tenant, shard) => {
-                out.push(RESERVE);
-                out.extend_from_slice(&tenant.get().to_le_bytes());
-                out.extend_from_slice(&shard.get().to_le_bytes());
-            }
+            Self::Erase(tenant) => put(ERASE, &[tenant.get()]),
+            Self::Learn(tenant) => put(LEARN, &[tenant.get()]),
+            Self::Move(tenant, shard) => put(MOVE, &[tenant.get(), shard.get()]),
+            Self::Relieve(from, to) => put(RELIEVE, &[from.get(), to.get()]),
+            Self::Lapse(tenant) => put(LAPSE, &[tenant.get()]),
+            Self::Weigh(shard) => put(WEIGH, &[shard.get()]),
+            Self::Unload(tenant, shard) => put(UNLOAD, &[tenant.get(), shard.get()]),
+            Self::Reserve(tenant, shard) => put(RESERVE, &[tenant.get(), shard.get()]),
             Self::Stand(shard, standing) => {
-                out.push(STAND);
-                out.extend_from_slice(&shard.get().to_le_bytes());
+                put(STAND, &[shard.get()]);
                 out.extend_from_slice(&standing.to_bytes());
             }
             Self::Succeed(shard, succession) => {
-                out.push(SUCCEED);
-                out.extend_from_slice(&shard.get().to_le_bytes());
+                put(SUCCEED, &[shard.get()]);
                 succession.encode(&mut out)?;
             }
             Self::Found(beside, shard, purpose) => {
-                out.push(FOUND);
-                out.extend_from_slice(&beside.get().to_le_bytes());
-                out.extend_from_slice(&shard.get().to_le_bytes());
+                put(FOUND, &[beside.get(), shard.get()]);
                 purpose.put(&mut out);
             }
             Self::Bear(beside, consented) => {
-                out.push(BEAR);
-                out.extend_from_slice(&beside.get().to_le_bytes());
+                put(BEAR, &[beside.get()]);
                 consented.encode(&mut out)?;
             }
-            Self::Start(beside) => {
-                out.push(START);
-                out.extend_from_slice(&beside.get().to_le_bytes());
-            }
-            Self::Empty(shard) => {
-                out.push(EMPTY);
-                out.extend_from_slice(&shard.get().to_le_bytes());
-            }
-            Self::Remove(shard) => {
-                out.push(REMOVE);
-                out.extend_from_slice(&shard.get().to_le_bytes());
-            }
-            Self::Replace(shard) => {
-                out.push(REPLACE);
-                out.extend_from_slice(&shard.get().to_le_bytes());
-            }
-            Self::Adopt(tenant) => {
-                out.push(ADOPT);
-                out.extend_from_slice(&tenant.get().to_le_bytes());
-            }
-            Self::Clear(shard, tenant) => {
-                out.push(CLEAR);
-                out.extend_from_slice(&shard.get().to_le_bytes());
-                out.extend_from_slice(&tenant.get().to_le_bytes());
-            }
-            Self::Recall(tenant, at) => {
-                out.push(RECALL);
-                out.extend_from_slice(&tenant.get().to_le_bytes());
-                out.extend_from_slice(&at.nanos().to_le_bytes());
-            }
-            Self::Keep(tenant) => {
-                out.push(KEEP);
-                out.extend_from_slice(&tenant.get().to_le_bytes());
-            }
+            Self::Start(beside) => put(START, &[beside.get()]),
+            Self::Empty(shard) => put(EMPTY, &[shard.get()]),
+            Self::Remove(shard) => put(REMOVE, &[shard.get()]),
+            Self::Replace(shard) => put(REPLACE, &[shard.get()]),
+            Self::Adopt(tenant) => put(ADOPT, &[tenant.get()]),
+            Self::Clear(shard, tenant) => put(CLEAR, &[shard.get(), tenant.get()]),
+            Self::Recall(tenant, at) => put(RECALL, &[tenant.get(), at.nanos()]),
+            Self::Keep(tenant) => put(KEEP, &[tenant.get()]),
         }
         Ok(out)
     }
@@ -730,7 +673,7 @@ impl Tenants {
     ///
     /// When what `kv` holds of them does not read.
     pub fn sharers(kv: &FieldedState) -> Result<Vec<(ShardId, Taking)>, Unlistable> {
-        let loads = Self::loads(kv)?.into_iter();
+        let loads = Load::all(kv)?.into_iter();
         Ok(loads.map(|(shard, load)| (shard, load.taking())).collect())
     }
 
@@ -815,27 +758,6 @@ impl Tenants {
         Ok(load.and_then(|load| load.carrying(burden)).is_some())
     }
 
-    /// Where the next space opens: the shard that has the fewest, the first
-    /// of them, of those that are neither busy nor full, or else of the busy
-    /// ones. How many a shard has is known here to the last; what the shards
-    /// carry is told late, and all that open in between would go to the one
-    /// that had carried the least. It is another than `but`.
-    fn emptiest(kv: &FieldedState, but: Option<ShardId>) -> Result<(ShardId, Load), Unlistable> {
-        let mut loads = Self::loads(kv)?;
-        loads.retain(|(shard, load)| load.taking() == Taking::Any && Some(*shard) != but);
-        let none = if loads.is_empty() {
-            Unlistable::Homeless
-        } else {
-            Unlistable::Crowded
-        };
-        let roomy = loads
-            .into_iter()
-            .filter(|(_, load)| load.door() != Door::Full);
-        roomy
-            .min_by_key(|(_, load)| (load.door(), load.held()))
-            .ok_or(none)
-    }
-
     /// Notes that `shard` became busy or full, or is so no more, if `proofs`
     /// show it.
     fn weigh(
@@ -848,18 +770,6 @@ impl Tenants {
             .and_then(|burden| load.carrying(burden))
             .ok_or(Unlistable::Unweighed(shard))?;
         Ok(WriteBatch::new().put(numbered(SHARED, shard.get()), load.to_bytes()))
-    }
-
-    /// How loaded each shard is that takes spaces, by their ids.
-    fn loads(kv: &FieldedState) -> Result<Vec<(ShardId, Load)>, Unlistable> {
-        let (first, last) = (numbered(SHARED, 0), numbered(SHARED, u64::MAX));
-        let records = kv.range(Bound::Included(&first), Bound::Included(&last));
-        let loads = records.map(|record| {
-            let (key, bytes) = record?;
-            let load = whole(&bytes, Load::decode).map_err(Unlistable::Unreadable)?;
-            Ok((shard_of(&key, SHARED)?, load))
-        });
-        loads.collect()
     }
 
     /// What `ask`, which `sender` signed, changes in `kv` at `now`.
@@ -1067,7 +977,7 @@ impl Tenants {
         if held(kv, &key, tenant)?.is_some() {
             return Err(Unlistable::Taken(name));
         }
-        let (shard, load) = Self::emptiest(kv, None)?;
+        let (shard, load) = Load::emptiest(kv, None)?;
         let opened = held(kv, OPENED, tenant)?.map_or(0, Tenant::get);
         let tenant = Tenant::new(next(opened)?);
         let given = self.naming.given(&name, tenant)?;
@@ -1311,7 +1221,7 @@ impl Tenants {
             .delete(self.naming.key_of(entry.name(), entry.owner()))
             .delete(Errand::key(shard, entry.opened()))
             .delete(Errand::key(shard, place));
-        let batch = recalling::erased(kv, batch, tenant)?;
+        let batch = bygone::erased(kv, batch, tenant)?;
         Ok(unasking(batch, &entry.unspent(shard).1))
     }
 }

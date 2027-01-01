@@ -31,7 +31,7 @@ use super::entry::{Asking, Giver, Listed, Moving, Phase};
 use super::founding::{self, Stage};
 use super::heirs::{self, Heir, gone, settled};
 use super::load::{Asked, Load, asking, errand, unasking};
-use super::{SHARED, Unlistable, numbered, recalling, removing, standings};
+use super::{SHARED, Unlistable, bygone, numbered, recalling, removing, standings};
 
 /// Has the shard go on in place of `shard` that the committee of the directory
 /// said does, if `proofs` show that it runs.
@@ -146,14 +146,14 @@ pub(super) fn adopt(
     {
         let (_, place) = recalling.asked();
         let kept = adoption.copy(entry.in_phase(Phase::Open), place)?;
-        return recalling::unlisted(kv, kept, (from, place));
+        return bygone::unlisted(kv, kept, (from, place));
     }
     let (entry, spent) = entry.unspent(from);
     let batch = unasking(WriteBatch::new(), &spent);
     match moving {
         Some(moving) if moving.to() == from => adoption.coming(batch, entry, moving),
         _ => {
-            let batch = recalling::left(kv, batch, (tenant, from), proofs.now())?;
+            let batch = bygone::left(kv, batch, (tenant, from), proofs.now())?;
             let (batch, entry) = recalling::dropped(kv, batch, (tenant, entry))?;
             adoption.staying(batch, entry)
         }
@@ -253,7 +253,7 @@ impl Adoption<'_> {
         };
         let moving = moving.on_to(self.heir.shard(), place);
         if let Some(landed) = self.landed {
-            let batch = recalling::unlisted(self.kv, batch, (self.from, expected))?;
+            let batch = bygone::unlisted(self.kv, batch, (self.from, expected))?;
             let moved = (self.tenant, moving);
             return entry.land(self.kv, batch, moved, (Phase::Open, landed));
         }
@@ -378,9 +378,10 @@ impl Adoption<'_> {
 /// What has a shard expect a space by the move `by`, in place of `errand`, which had
 /// it do so of another giver or taker: as it was, if that did.
 fn expecting(errand: Errand, by: Move) -> Errand {
-    match errand {
-        Errand::Recall(tenant, _, bygone) => Errand::Recall(tenant, by, bygone),
-        other => Errand::Expect(other.tenant(), by),
+    if let Errand::Recall(tenant, _, bygone) = errand {
+        Errand::Recall(tenant, by, bygone)
+    } else {
+        Errand::Expect(errand.tenant(), by)
     }
 }
 

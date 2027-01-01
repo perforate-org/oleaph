@@ -11,7 +11,7 @@ use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, FieldedState, WriteBatch};
 
 use super::load::{Asked, Load, errand};
-use super::{SHARED, Unlistable, held, numbered, recalling};
+use super::{SHARED, Unlistable, bygone, held, numbered};
 use crate::{SpaceName, whole};
 
 pub(super) const ENTRIES: &[u8] = b"tenants/entry/";
@@ -360,8 +360,8 @@ impl Listed {
     ) -> Result<WriteBatch, Unlistable> {
         let (from, opened) = (self.shard, self.opened);
         let taker = (moving.to(), moving.expected());
-        let batch = recalling::unlisted(kv, batch, taker)?;
-        let batch = recalling::left(kv, batch, (tenant, from), at)?;
+        let batch = bygone::unlisted(kv, batch, taker)?;
+        let batch = bygone::left(kv, batch, (tenant, from), at)?;
         let is_told = matches!(errand(kv, (from, opened))?, Some(Errand::Erase(_)));
         let (batch, copy) = match Load::of(kv, from)?.map(Load::less) {
             None => (batch, opened),

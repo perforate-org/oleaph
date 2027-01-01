@@ -15,7 +15,7 @@ use oleaph_bft::Succession;
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, FieldedState, Span, WriteBatch};
 
-use super::{Unlistable, count, held, next, numbered, recalling, shard_of};
+use super::{Unlistable, bygone, count, held, next, numbered, shard_of};
 use crate::nodes::standing::Standing;
 use crate::{alone, under, whole};
 
@@ -109,7 +109,7 @@ fn before(
     now: Deadline,
 ) -> Result<WriteBatch, Unlistable> {
     match of(kv, shard)? {
-        Some(before) => recalling::stood(kv, batch, (shard, &before), now),
+        Some(before) => bygone::stood(kv, batch, (shard, &before), now),
         None => Ok(batch),
     }
 }

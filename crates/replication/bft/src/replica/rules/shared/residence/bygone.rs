@@ -30,7 +30,7 @@ use oleaph_storage::{Deadline, End, Order, Span, Window, WriteBatch};
 use super::super::tenant::Tenant;
 use super::super::usage::Stored;
 use super::super::{Disallowed, Proofs};
-use super::{CHUNK, Residence};
+use super::CHUNK;
 use crate::committee::Vouchers;
 use crate::replica::certified::{Lookback, Summary};
 use crate::view::Time;
@@ -53,7 +53,7 @@ impl Bygone {
     /// as it was right before, as a shard proves of old only what it held as a
     /// second of its clock began.
     #[must_use]
-    pub fn begun(at: Deadline) -> Deadline {
+    pub const fn begun(at: Deadline) -> Deadline {
         Deadline::from_nanos(Time::at(at).second().saturating_mul(1_000_000_000))
     }
 
@@ -113,9 +113,11 @@ impl Bygone {
     }
 }
 
-/// Who decided a shard at the moment as which a space is brought back: the
-/// command that begins to bring it, with a proof of a state by their word, and of
-/// the space's record in the state it was in then. Anyone's to send.
+/// Who decided a shard at the moment as which a space is brought back.
+///
+/// It is the command that begins to bring the space, with a proof of a state by
+/// their word, and of the space's record in the state the shard was in then.
+/// Anyone's to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Testimony {
     tenant: Tenant,
@@ -134,15 +136,18 @@ impl Testimony {
         }
     }
 
-    /// Who decided the shard.
-    pub(crate) const fn vouchers(&self) -> &Vouchers {
-        &self.vouchers
+    /// The attested root of the state the shard was in as `bygone` asks, if the
+    /// state of `summary` leads back there.
+    pub(crate) fn leads(&self, summary: &Summary, bygone: &Bygone) -> Option<Digest> {
+        self.lookback.shown(summary, (bygone.shard, bygone.at))
     }
 
-    /// The attested root of the state the shard was in as `bygone` asks, if the
-    /// state of `summary` leads there.
-    pub(crate) fn shown(&self, summary: &Summary, bygone: &Bygone) -> Option<Digest> {
-        self.lookback.shown(summary, bygone.at)
+    /// The attested root of the state the shard was in as `bygone` asks, if
+    /// `proofs` show one that leads back there, by a word that is good for it.
+    fn shown(&self, proofs: &Proofs<'_>, bygone: &Bygone) -> Option<Digest> {
+        let is_good = bygone.believes(&self.vouchers);
+        let shown = |state: &Summary| self.leads(state, bygone);
+        is_good.then(|| proofs.vouched(&self.vouchers, shown))?
     }
 
     /// The space.
@@ -199,14 +204,18 @@ impl Recalled {
         Self { from, found: None }
     }
 
-    /// Where it comes from.
-    pub(super) const fn from(&self) -> &Bygone {
-        &self.from
+    /// Whether it comes from where `bygone` tells.
+    pub(super) fn is_from(&self, bygone: &Bygone) -> bool {
+        self.from == *bygone
     }
 
-    /// The attested root of the state it comes from, once that is known.
-    pub(super) fn state(&self) -> Option<Digest> {
-        self.found.as_ref().map(|found| found.state)
+    /// Where what comes next of `tenant` does come from, unless all came; the
+    /// attested root of the state to read it in, once that is known; and what it
+    /// holds.
+    pub(super) fn next(&self, tenant: Tenant) -> Option<(&Bygone, Option<Digest>, Window)> {
+        let window = self.chunk(tenant)?;
+        let state = self.found.as_ref().map(|found| found.state);
+        Some((&self.from, state, window))
     }
 
     /// Whether all the keys of `tenant` came.
@@ -217,7 +226,7 @@ impl Recalled {
 
     /// What comes next of `tenant`: its record alone, then a chunk of its keys
     /// at a time; `None` once all came.
-    pub(super) fn chunk(&self, tenant: Tenant) -> Option<Window> {
+    fn chunk(&self, tenant: Tenant) -> Option<Window> {
         let Some(found) = &self.found else {
             return Some(Span::only(&tenant.record()).into());
         };
@@ -227,12 +236,13 @@ impl Recalled {
         Some(Window::new(span, Order::Ascending, CHUNK))
     }
 
-    /// The same, of `tenant`, once `proofs` show its record by the word of
-    /// `testimony`.
+    /// The same, once `proofs` show the record of its space by the word of
+    /// `testimony`, which `held` reads what it held from.
     pub(super) fn found(
         self,
         proofs: &Proofs<'_>,
         testimony: &Testimony,
+        held: impl Fn(&[u8]) -> Option<Stored>,
     ) -> Result<Self, Disallowed> {
         let tenant = testimony.tenant;
         let unshown = || {
@@ -242,15 +252,9 @@ impl Recalled {
         if self.found.is_some() {
             return Err(Disallowed::new(format_args!("{tenant} is found already")));
         }
-        if !self.from.believes(&testimony.vouchers) {
-            return Err(unshown());
-        }
-        let shown = proofs.bygone(&self.from, testimony, &tenant.record());
-        let (state, record) = shown.ok_or_else(unshown)?;
-        let stored = Residence::from_bytes(&record)
-            .ok()
-            .and_then(|residence| residence.held())
-            .ok_or_else(unshown)?;
+        let state = testimony.shown(proofs, &self.from).ok_or_else(unshown)?;
+        let record = only(proofs, state, &tenant.record()).ok_or_else(unshown)?;
+        let stored = held(&record).ok_or_else(unshown)?;
         let found = Some(Found {
             state,
             stored,
@@ -282,6 +286,12 @@ impl Recalled {
             ..self
         };
         Ok((further, batch))
+    }
+
+    /// What the shard held then under `key`, as `proofs` show it, once it is known
+    /// in which state.
+    pub(super) fn value(&self, proofs: &Proofs<'_>, key: &[u8]) -> Option<Vec<u8>> {
+        only(proofs, self.found.as_ref()?.state, key)
     }
 
     /// What `tenant` held then, once all of it came.
@@ -317,6 +327,12 @@ impl Recalled {
         };
         Ok(Self { from, found })
     }
+}
+
+/// What `proofs` show to be under `key` alone in the state of the root `state`.
+fn only(proofs: &Proofs<'_>, state: Digest, key: &[u8]) -> Option<Vec<u8>> {
+    let held = proofs.within(state, &Span::only(key).into());
+    held?.pop().map(|(_, value, _)| value)
 }
 
 #[cfg(test)]
@@ -360,7 +376,7 @@ pub(super) mod tests {
         let mut bytes = Vec::new();
         let bygone = Bygone::new(ShardId::new(3), Deadline::ZERO, names);
         bygone.encode(&mut bytes).unwrap();
-        let read = |bytes: &[u8]| Bygone::decode(&mut Reader::new(bytes));
+        let read = |from: &[u8]| Bygone::decode(&mut Reader::new(from));
         assert_eq!(read(&bytes), Ok(bygone));
         for second in [0, 1] {
             let (_, last) = bytes.split_last_chunk_mut::<32>().unwrap();

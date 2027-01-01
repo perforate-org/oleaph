@@ -47,7 +47,7 @@ use oleaph_crypto::Principal;
 use oleaph_meta::SpaceName;
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::founding::Purpose;
-use oleaph_meta::tenants::{Ask, Listed, Naming, Phase, Sought, Tenants, recalling, standings};
+use oleaph_meta::tenants::{Ask, Listed, Naming, Phase, Sought, Tenants, bygone, standings};
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{
     Abort, Barred, Deadline, KeyValue, Outcome, Prefix, Quota, Span, Version, Window,
@@ -1088,7 +1088,12 @@ impl<'client, C: Lodges> Lodging<'client, C> {
                 Phase::Recalling(_) => from = Some(listed.shard()),
                 // It went nowhere.
                 Phase::Open if from == Some(listed.shard()) => return Err(Unopened::Stayed),
-                _ => return Ok(()),
+                Phase::Open
+                | Phase::Moving(_)
+                | Phase::Erasing(_)
+                | Phase::Asking(_)
+                | Phase::Lost
+                | _ => return Ok(()),
             }
             self.client.pause(RETURN_PAUSE).await;
         }
@@ -1119,15 +1124,15 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         directory: ShardId,
         (pasts, most): (&BTreeSet<ShardId>, u64),
     ) -> Result<Vec<Returning>, Unopened> {
-        let windows = pasts.iter().filter_map(|past| recalling::from(*past, most));
+        let windows = pasts.iter().filter_map(|past| bygone::from(*past, most));
         let windows: Vec<_> = windows.collect();
         let mut listed = Entries::new();
-        for windows in windows.chunks(MAX_WINDOWS) {
-            let some = self.client.proven(directory, windows.to_vec(), |_| true);
+        for some in windows.chunks(MAX_WINDOWS) {
+            let some = self.client.proven(directory, some.to_vec(), |_| true);
             listed.extend(some.await.ok_or(Unopened::Unanswered)?.1);
         }
         let mut returning = Vec::new();
-        for tenant in listed.iter().filter_map(|(key, _)| recalling::listed(key)) {
+        for tenant in listed.iter().filter_map(|(key, _)| bygone::listed(key)) {
             let now = self.now((directory, None), tenant).await?;
             let Phase::Recalling(recalling) = now.phase() else {
                 continue;
@@ -1164,12 +1169,18 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let (tenant, to) = (returning.tenant, returning.to);
         let mut patience = Patience::new();
         let mut at = None;
-        let mut furnished = false;
+        let mut apps = Some(past);
         while let Some(Residence::Awaited(awaited)) = self.resides(to, tenant, at).await? {
             patience.sees(&awaited);
             let Some((_, state, window)) = awaited.recalled(tenant) else {
                 break;
             };
+            // It takes them once it knows of which state they are.
+            if state.is_some()
+                && let Some(giver) = apps.take()
+            {
+                furnish(self.client, (tenant, to), giver).await;
+            }
             let (command, shown) = match state {
                 None => {
                     let (testimony, shown) = past.begin(tenant).map_err(|_| Unopened::Refused)?;
@@ -1177,10 +1188,6 @@ impl<'client, C: Lodges> Lodging<'client, C> {
                     (testimony, shown)
                 }
                 Some(state) if state == past.root() => {
-                    if !furnished {
-                        furnish(self.client, (tenant, to), past).await;
-                        furnished = true;
-                    }
                     let shown = past.show(&window).map_err(|_| Unopened::Refused)?;
                     (tenant.landing(), shown)
                 }
@@ -1518,10 +1525,7 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         if before.is_none() {
             // Its owner may install another app while it moves.
             let client = self.client;
-            let giver = Giver {
-                client,
-                shard: giver,
-            };
+            let giver = Giver::new(client, giver);
             furnish(client, (tenant, taker), &giver).await;
         }
         let chunk = awaited.chunk(tenant).ok_or(Unopened::Refused)?;

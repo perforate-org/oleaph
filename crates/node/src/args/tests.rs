@@ -646,12 +646,6 @@ fn a_line_opens_moves_or_erases_a_space_that_shares_a_shard() {
         ("pay", " 70", Lodges::Pay(Credits::new(70))),
         ("balance", "", Lodges::Balance),
         ("erase", "", Lodges::Erase),
-        (
-            "restore",
-            " --at 1970-01-01T00:00Z",
-            Lodges::Restore("1970-01-01T00:00Z".parse().unwrap()),
-        ),
-        ("restore", " --cancel", Lodges::Keep),
     ] {
         let line = format!("space --dir c --charter d {verb} shop{to} --charter s");
         let Ok(Invocation::Space(lodger)) = parse(args(&line)) else {
@@ -682,19 +676,6 @@ fn a_line_opens_moves_or_erases_a_space_that_shares_a_shard() {
             },
         ),
         ("pay shop", UsageError::Missing("pay <name>")),
-        ("restore", UsageError::Missing("restore")),
-        (
-            "restore shop",
-            UsageError::Missing("restore <name> (--at | --cancel)"),
-        ),
-        ("restore shop --at", UsageError::Missing("--at")),
-        (
-            "restore shop --at noon",
-            UsageError::Value {
-                option: "--at",
-                value: "noon".to_owned(),
-            },
-        ),
         ("move shop", UsageError::Missing("move <name>")),
         ("reserve", UsageError::Missing("reserve")),
         ("reserve shop", UsageError::Missing("reserve <name>")),
@@ -736,6 +717,38 @@ fn a_line_opens_moves_or_erases_a_space_that_shares_a_shard() {
         ),
     ] {
         let line = format!("space --dir c --charter d {bad}");
+        assert_eq!(parse(args(&line)), Err(error), "{bad}");
+    }
+}
+
+#[test]
+fn a_line_takes_a_space_back_or_keeps_it() {
+    let then = "1970-01-01T00:00Z".parse().unwrap();
+    for (ending, lodges) in [
+        ("--at 1970-01-01T00:00Z", Lodges::Restore(then)),
+        ("--cancel", Lodges::Keep),
+    ] {
+        let line = format!("space --dir c --charter d restore shop {ending}");
+        let Ok(Invocation::Space(lodger)) = parse(args(&line)) else {
+            panic!("parses");
+        };
+        assert_eq!(lodger.lodges(), lodges, "{ending}");
+        assert_eq!(lodger.joining().space().as_str(), "shop", "{ending}");
+    }
+    let noon = UsageError::Value {
+        option: "--at",
+        value: "noon".to_owned(),
+    };
+    for (bad, error) in [
+        ("", UsageError::Missing("restore")),
+        (
+            " shop",
+            UsageError::Missing("restore <name> (--at | --cancel)"),
+        ),
+        (" shop --at", UsageError::Missing("--at")),
+        (" shop --at noon", noon),
+    ] {
+        let line = format!("space --dir c --charter d restore{bad}");
         assert_eq!(parse(args(&line)), Err(error), "{bad}");
     }
 }

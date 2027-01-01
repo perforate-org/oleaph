@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oleaph_bft::{Heir, Move, reunite};
+use oleaph_bft::{Heir, reunite};
 use oleaph_meta::tenants::founding::{self, Purpose, Stage};
 use oleaph_meta::tenants::heirs;
 use proptest::prelude::*;
@@ -139,7 +139,7 @@ impl World {
         let now = self.shards.iter();
         self.record
             .extend(now.map(|(shard, side)| (*shard, clock, side.clone())));
-        self.clock = clock.strict_add(1);
+        self.clock = clock.checked_add(1).unwrap();
         let time = seconds(self.clock);
         for side in self.shards.values_mut().chain([&mut self.directory]) {
             side.clock = time;
@@ -153,20 +153,15 @@ impl World {
         let Some((from, state, window)) = awaited.recalled(tenant) else {
             return false;
         };
-        let at = from.at().nanos() / SECOND.get();
+        let at = from.at().millis().checked_div(1000).unwrap();
         let mut then = self.record.iter().rev();
         let Some((_, _, then)) = then.find(|(one, clock, _)| *one == from.shard() && *clock < at)
         else {
             return false;
         };
         let then = then.recollected(from.at());
-        let (command, proofs) = if let Some(state) = state {
-            assert_eq!(state, then.root());
-            (tenant.landing(), then.show(&window).unwrap())
-        } else {
-            let (testimony, proofs) = then.begin(tenant).unwrap();
-            (testimony.to_bytes().unwrap(), proofs)
-        };
+        assert!(state.is_none_or(|state| state == then.root()), "all of one");
+        let (command, proofs) = brings(&then, tenant, state.map(|_| window));
         let taker = self.shards.get_mut(&shard).unwrap();
         let came = taker.takes(command, proofs);
         matches!(came, Settled::Applied(_))
@@ -476,23 +471,17 @@ impl Seen {
 
     /// Has the owner of `tenant` ask for it as it was `ago` seconds ago.
     fn recall(&mut self, tenant: Tenant, ago: u64) {
-        let then = self.world.clock.strict_sub(ago);
+        let then = self.world.clock.checked_sub(ago).unwrap();
         // At the end of the second, which is as the next begins.
-        let at = Deadline::from_nanos(seconds(then.strict_add(1)).get());
+        let at = Deadline::from_nanos(seconds(then.checked_add(1).unwrap()).get());
         if !matches!(
             self.world.asks(&Ask::Recall(tenant, at)),
             Settled::Applied(_)
         ) {
             return;
         }
-        let Phase::Recalling(recalling) = self.world.entry(tenant).unwrap().phase() else {
-            panic!("it is brought back");
-        };
-        let (to, place) = recalling.asked();
-        let errand = Tenants::errand(self.world.directory.ledger.kv(), to, place);
-        let Some(Errand::Recall(_, by, _)) = errand.unwrap() else {
-            panic!("by an errand");
-        };
+        let (to, errand) = recalled(&self.world.directory, tenant).unwrap();
+        let (_, by, _) = errand;
         self.recalls.push((tenant, to, by, then));
     }
 

@@ -433,7 +433,7 @@ mod tests {
         assert_eq!(stored.held(14), u128::from(GIB) * 4);
         assert_eq!(after.left(PRICES, 14), before.left(PRICES, 14));
         assert_eq!(after.left(PRICES, 15), credits(3 * 2 * 86_400 + 17));
-        let free = before.clone().holding(past, None, 14);
+        let free = before.holding(past, None, 14);
         assert_eq!(free.left(PRICES, 14), credits(3 * 2 * 86_400 + 30));
     }
 

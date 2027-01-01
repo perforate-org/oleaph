@@ -51,9 +51,9 @@ and `Tenants` in `crates/meta`. The model is [`tenants.qnt`](tenants.qnt).
 - Who gets the common reserve first. A lying member can also delay somebody's writes.
 - That a proof about one space shows nothing of its neighbours. The tests of the state tree
   check that.
-- That what a shard recorded is what it was. [`restoring`](../restoring/README.md) checks how a record is
-  kept, and the tests of the state tree that its parts are proven.
+- That what a shard recorded is what it was. [`restoring`](../restoring/README.md) checks how a record
+  is kept, and the tests of the state tree that its parts are proven.
 - Forgetting the records of old writes. The code does so once the writes have expired.
 
-Instance `s2n3` has two shared shards, three spaces, three moves, five writes and two moments to go back
-to. Runs are not replayed against the code.
+Instance `s2n3` has two shared shards, three spaces, three moves, five writes and two moments to go
+back to. Runs are not replayed against the code.
