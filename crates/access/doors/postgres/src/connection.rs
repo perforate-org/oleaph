@@ -18,6 +18,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{Discarded, Held, Outcome as Asking, Session, SetOf, Tending, Term, Verb};
 use oleaph_client::Shards;
@@ -35,9 +36,9 @@ pub(crate) use self::listen::Gathered;
 use self::listen::{Listens, Word};
 use self::portal::{Outcome, Portal, Turned};
 use self::prepared::{Asked, Data, Giver, Prepared, unkept};
-use self::settings::{Presence, Settings};
+use self::settings::{Presence, Settings, Span};
 use self::weight::{Statements, keep, of_answer};
-use crate::cancel::Entry;
+use crate::cancel::{Entry, Timer};
 use crate::frame::{Formats, Kept, Message};
 use crate::guests::Rights;
 use crate::refusal::{Refusal, State};
@@ -184,28 +185,37 @@ impl<'a, S: Shards> Connection<'a, S> {
             | (Heeds::All, Message::Flush) => {}
             (Heeds::All, Message::Query(text)) => {
                 let done = apart(|| self.simple(&text, replies)).await;
-                self.close(done, replies).await;
+                return self.close(done, replies).await;
             }
             (Heeds::All, message) => {
                 let done = apart(|| self.extended(message, company, replies)).await;
-                if let Err(refusal) = done {
-                    self.refuse(&refusal, replies);
-                    self.heeds = Heeds::Sync;
-                }
+                return self.pass(done, replies);
             }
         }
         After::Open
     }
 
+    /// A message came to `done`: if that is nothing, neither do those that follow.
+    fn pass(&mut self, done: Result<(), Refusal>, replies: &mut Replies) -> After {
+        let Err(refusal) = done else {
+            return After::Open;
+        };
+        self.heeds = Heeds::Sync;
+        self.refuse(&refusal, replies)
+    }
+
     /// The statements of a text came to `done`: the client waits, unless it
     /// is to send rows.
-    async fn close(&mut self, done: Result<(), Refusal>, replies: &mut Replies) {
-        if let Err(refusal) = done {
-            self.refuse(&refusal, replies);
+    async fn close(&mut self, done: Result<(), Refusal>, replies: &mut Replies) -> After {
+        if let Err(refusal) = done
+            && self.refuse(&refusal, replies) == After::Close
+        {
+            return After::Close;
         }
         if self.arriving.is_none() {
             self.settle(replies).await;
         }
+        After::Open
     }
 
     /// The client waits: what came together is done.
@@ -241,10 +251,16 @@ impl<'a, S: Shards> Connection<'a, S> {
         self.portals.retain(|_, portal| portal.outlasts(turned));
     }
 
-    fn refuse(&mut self, refusal: &Refusal, replies: &mut Replies) {
+    /// Tells `replies` of `refusal`, with which the connection ends if it is that bad.
+    fn refuse(&mut self, refusal: &Refusal, replies: &mut Replies) -> After {
         self.block.fail();
         self.end(Turned::Lost);
         replies.refused(refusal);
+        if refusal.is_fatal() {
+            After::Close
+        } else {
+            After::Open
+        }
     }
 
     /// Runs every statement of `text`, one after another.
@@ -394,6 +410,40 @@ impl<'a, S: Shards> Connection<'a, S> {
         self.block.listens().next().await
     }
 
+    /// Comes once the client is waited for longer than it may be, from now on: what is to
+    /// be [said](Self::tire) then.
+    pub(crate) fn tires(&mut self) -> impl Future<Output = Refusal> + Send + use<'a, S> {
+        let now = self.block.now();
+        let end = if let Some(arriving) = &self.arriving {
+            let since = arriving.since();
+            self.until(since)
+        } else if self.heeds == Heeds::Sync {
+            None
+        } else {
+            let transaction = if self.block.is_settled() {
+                None
+            } else {
+                self.transaction(now)
+            };
+            let idle = self.block.idles().and_then(|span| {
+                let most = self.settings.most(span)?;
+                Some((now.saturating_add(most), span))
+            });
+            first(transaction, idle)
+        };
+        self.block.reaches(end)
+    }
+
+    /// The client is waited for no longer, and this is `why`.
+    pub(crate) async fn tire(&mut self, why: Refusal, replies: &mut Replies) -> After {
+        let arriving = self.arriving.take();
+        if arriving.is_none_or(|arriving| arriving.is_of_a_text()) {
+            self.close(Err(why), replies).await
+        } else {
+            self.pass(Err(why), replies)
+        }
+    }
+
     /// Whether it lost the locks that it held, or what it was to hear, and so
     /// is to end.
     ///
@@ -504,14 +554,35 @@ impl<'a, S: Shards> Connection<'a, S> {
         company: Company,
         replies: &mut Replies,
     ) -> Result<(), Refusal> {
-        let Some(limit) = self.settings.limit() else {
-            return apart(|| self.run(portal, company, replies)).await;
-        };
-        let limit = self.block.pause(limit);
-        let timer = self.entry.timer();
+        let (timer, limit) = self.limit(self.block.now());
         timer
             .during(limit, apart(|| self.run(portal, company, replies)))
             .await
+    }
+
+    /// What stops a statement that runs `since` then, and comes when it is to.
+    fn limit(
+        &mut self,
+        since: Duration,
+    ) -> (Timer, impl Future<Output = Refusal> + Send + use<'a, S>) {
+        let end = self.until(since);
+        (self.entry.timer(), self.block.reaches(end))
+    }
+
+    /// When a statement is to be over that runs `since` then, and what it is that takes
+    /// too long.
+    fn until(&mut self, since: Duration) -> Option<(Duration, Span)> {
+        let most = self.settings.most(Span::Statement);
+        let statement = most.map(|most| (since.saturating_add(most), Span::Statement));
+        first(self.transaction(since), statement)
+    }
+
+    /// The same of its transaction, which began `since` then if none is open.
+    fn transaction(&mut self, since: Duration) -> Option<(Duration, Span)> {
+        let end = self
+            .block
+            .ends(self.settings.most(Span::Transaction), since)?;
+        Some((end, Span::Transaction))
     }
 
     /// Keeps the rows that `query` comes to with `parameters` as `name`.
@@ -668,7 +739,9 @@ impl<'a, S: Shards> Connection<'a, S> {
         match copying.way() {
             Way::Out(data) => {
                 let none = BTreeMap::new();
-                let answer = self.ask((data, &none), company, replies).await?;
+                let (timer, limit) = self.limit(self.block.now());
+                let asked: BoxFuture<'_, _> = apart(|| self.ask((data, &none), company, replies));
+                let answer = timer.during(limit, asked).await?;
                 let mut load = self.load.another();
                 let counted = keep(&mut load, of_answer(&answer), "the rows");
                 if data.verb() == Verb::Select || !self.block.is_settled() {
@@ -680,8 +753,8 @@ impl<'a, S: Shards> Connection<'a, S> {
             }
             Way::In(insert) => {
                 self.block.may(Verb::Insert, Some(insert)).await?;
-                let arriving =
-                    Arriving::new((copying, insert), (company, then), self.load.another())?;
+                let with = (company, then, self.block.now());
+                let arriving = Arriving::new((copying, insert), with, self.load.another())?;
                 arriving.begin(replies);
                 self.arriving = Some(Box::new(arriving));
                 Ok(None)
@@ -731,17 +804,21 @@ impl<'a, S: Shards> Connection<'a, S> {
             }
         };
         if is_of_a_text {
-            self.close(done, replies).await;
-        } else if let Err(refusal) = done {
-            self.refuse(&refusal, replies);
-            self.heeds = Heeds::Sync;
+            self.close(done, replies).await
+        } else {
+            self.pass(done, replies)
         }
-        After::Open
     }
 
     /// Adds as many of the rows `arriving` as there are enough of, or all of
-    /// them once they are over.
+    /// them once they are over, for no longer than a statement may run.
     async fn add(&mut self, arriving: &mut Arriving, stage: Stage) -> Result<(), Refusal> {
+        let (timer, limit) = self.limit(arriving.since());
+        let added: BoxFuture<'_, _> = apart(|| self.add_each(arriving, stage));
+        timer.during(limit, added).await
+    }
+
+    async fn add_each(&mut self, arriving: &mut Arriving, stage: Stage) -> Result<(), Refusal> {
         loop {
             let batch = arriving.read(stage, self.settings.zone())?;
             if (batch, stage) == (Batch::Part, Stage::More) {
@@ -1099,6 +1176,15 @@ fn shown(answer: Answer, zone: Option<&SessionZone>) -> Result<Answer, Refusal> 
     };
     let shown = answer.map(|value| zone.told(value));
     shown.map_err(|why| Refusal::new(State::OutOfRange, why.to_string()))
+}
+
+/// The first of two ends, and `one` of those that come together.
+fn first(
+    one: Option<(Duration, Span)>,
+    other: Option<(Duration, Span)>,
+) -> Option<(Duration, Span)> {
+    let ends = one.into_iter().chain(other);
+    ends.min_by_key(|(end, _)| *end)
 }
 
 /// `messages` in groups that belong together, up to where the client waits.

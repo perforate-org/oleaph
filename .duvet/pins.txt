@@ -59,6 +59,8 @@ f296d0a6d94a5de4 crates/access/doors/postgres/src/serve/tests/guarded.rs a_reade
 5b7c11e701cbe6d0 crates/access/doors/postgres/src/serve/tests/guarded.rs a_transaction_tells_of_no_time_when_one_saw_something_else
 5fa27b1e5953945a crates/access/doors/postgres/src/serve/tests/guarded.rs who_looks_after_a_database_learns_of_those_who_were_not_let_in
 7e77e50cde93823c crates/access/doors/postgres/src/serve/tests/guarded.rs who_shows_nobody_is_told_nothing
+1730f9bbefeba979 crates/access/doors/postgres/src/serve/tests/locks.rs a_client_that_is_silent_for_too_long_is_told_to_leave
+b1f271e927cb7fe2 crates/access/doors/postgres/src/serve/tests/locks.rs a_copy_runs_no_longer_than_is_set
 135f2257dae29410 crates/access/doors/postgres/src/serve/tests/locks.rs a_lock_keeps_others_out_until_it_is_given_back
 49a9a2c253df4cbe crates/access/doors/postgres/src/serve/tests/locks.rs a_statement_runs_no_longer_than_is_set
 004410ae289e2b8d crates/access/doors/postgres/src/serve/tests/locks.rs of_those_who_wait_for_each_other_one_gives_up

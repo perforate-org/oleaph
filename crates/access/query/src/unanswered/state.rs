@@ -157,6 +157,12 @@ pub enum State {
     BadSetting,
     /// Whoever asked, or its time, had it stop.
     Canceled,
+    /// A transaction took longer than it may.
+    LongTransaction,
+    /// Nobody went on with a transaction for longer than they may.
+    IdleTransaction,
+    /// Nobody asked for anything for longer than they may.
+    IdleSession,
     /// Something is in the way that is to go.
     Busy,
     /// A sequence gave all of its numbers.
@@ -251,6 +257,8 @@ impl State {
             Self::Contended => "40001 serialization_failure",
             Self::Unknown => "40003 statement_completion_unknown",
             Self::Failed => "25P02 in_failed_sql_transaction",
+            Self::IdleTransaction => "25P03 idle_in_transaction_session_timeout",
+            Self::LongTransaction => "25P04 transaction_timeout",
             Self::ReadOnly => "25006 read_only_sql_transaction",
             Self::NoTransaction => "25P01 no_active_sql_transaction",
             Self::Within => "25001 active_sql_transaction",
@@ -276,6 +284,7 @@ impl State {
             Self::Raised => "P0001 raise_exception",
             Self::Warned => "01000 warning",
             Self::Lost => "57P01 admin_shutdown",
+            Self::IdleSession => "57P05 idle_session_timeout",
             Self::Unavailable => "57P03 cannot_connect_now",
             Self::Internal => "XX000 internal_error",
         }

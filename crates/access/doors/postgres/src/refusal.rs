@@ -136,6 +136,11 @@ impl Refusal {
         Self { spot: None, ..self }
     }
 
+    /// Whether the connection ends with it.
+    pub(crate) fn is_fatal(&self) -> bool {
+        self.severity == Severity::Fatal
+    }
+
     /// It, where the connection ends with it.
     pub(crate) fn fatal(self) -> Self {
         Self {

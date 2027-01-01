@@ -9,6 +9,7 @@ mod aside;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::future::pending;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -25,7 +26,7 @@ use self::aside::Aside;
 use super::listen::{Listens, Word};
 use super::locks::{self, Locks, Taking, Wish};
 use super::prepared::{Data, Over, Prepared, Tables};
-use super::settings::{Presence, Settings};
+use super::settings::{Presence, Settings, Span};
 use super::temporary::{Side, Temporary};
 use crate::cancel::Entry;
 use crate::guests::Rights;
@@ -83,6 +84,8 @@ pub(super) struct Block<'a, S> {
 struct Open<'a, S> {
     begun: Begun,
     since: Duration,
+    /// How long it may take, and since when, as it was asked last.
+    limit: Option<(Option<Duration>, Duration)>,
     work: Work<'a, S>,
     /// Where it can go back to, by name, the newest last, each with how many
     /// words there were.
@@ -411,9 +414,48 @@ impl<'a, S: Shards> Block<'a, S> {
         Ok(None)
     }
 
-    /// Waits `length`.
-    pub(super) fn pause(&self, length: Duration) -> impl Future<Output = ()> + Send + use<'a, S> {
-        self.shards.pause(length)
+    /// By when a transaction is over that may take `most`: the one that is open, or one
+    /// that began `since`. One that failed is given all the time there is.
+    pub(super) fn ends(&mut self, most: Option<Duration>, since: Duration) -> Option<Duration> {
+        let now = self.now();
+        let since = match &mut self.open {
+            None => since,
+            Some(open) if open.begun == Begun::Failed => return None,
+            Some(open) => {
+                let (was, from) = open.limit.unwrap_or((most, open.since));
+                // What is set while it goes on counts from there.
+                let from = if was == most { from } else { now };
+                open.limit = Some((most, from));
+                from
+            }
+        };
+        most.map(|most| since.saturating_add(most))
+    }
+
+    /// What goes on while the client is waited for, if it is to ask for something.
+    pub(super) fn idles(&self) -> Option<Span> {
+        match self.standing() {
+            Standing::Within | Standing::Failed => Some(Span::Within),
+            Standing::Idle => self.is_settled().then_some(Span::Idle),
+        }
+    }
+
+    /// Comes at the time of `end`, if there is one: what is to be said then.
+    pub(super) fn reaches(
+        &self,
+        end: Option<(Duration, Span)>,
+    ) -> impl Future<Output = Refusal> + Send + use<'a, S> {
+        let now = self.now();
+        let left = end.map(|(end, span)| (self.shards.pause(end.saturating_sub(now)), span));
+        async move {
+            match left {
+                Some((left, span)) => {
+                    left.await;
+                    span.over()
+                }
+                None => pending().await,
+            }
+        }
     }
 
     /// What time it is.
@@ -678,7 +720,7 @@ impl<'a, S: Shards> Block<'a, S> {
         let mut told = parameters.clone();
         for lock in locks {
             let keys = self.keys(lock, parameters, settings).await?;
-            let stopping = (entry, settings.patience());
+            let stopping = (entry, settings.most(Span::Lock));
             let came = self.act(lock.act, &keys, stopping).await?;
             if came == Value::Bool(false) && matches!(lock.act, LockAct::Release(_)) {
                 let said = "you don't own a lock of this kind";
@@ -923,6 +965,7 @@ impl<'a, S: Shards> Open<'a, S> {
         Self {
             begun,
             since,
+            limit: None,
             work: Work::Nothing(access),
             saves: Vec::new(),
             relies: Vec::new(),

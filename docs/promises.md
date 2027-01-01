@@ -503,6 +503,11 @@ below are covered so far.
 | `SET` is undone with the transaction or the savepoint that is rolled back | Test: [`what_a_transaction_sets_is_set_as_it_is_done`](../crates/access/doors/postgres/src/serve/tests.rs) |
 | `statement_timeout` stops a statement that runs longer with `57014` | Test: [`a_statement_runs_no_longer_than_is_set`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
 | nothing of it is changed | Test: [`a_change_that_is_stopped_is_made_whole_or_not_at_all`](../crates/access/query/tests/queries/declared/together/stopped.rs) |
+| The time of a `COPY` includes that in which the client sends its rows. | Test: [`a_copy_runs_no_longer_than_is_set`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
+| `idle_session_timeout` ends a connection whose client asks for nothing | Test: [`a_client_that_is_silent_for_too_long_is_told_to_leave`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
+| `idle_in_transaction_session_timeout` one that leaves a transaction open | Test: [`a_client_that_is_silent_for_too_long_is_told_to_leave`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
+| `transaction_timeout` one whose transaction takes longer | Test: [`a_client_that_is_silent_for_too_long_is_told_to_leave`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
+| What the transaction did is undone, and the locks of the connection are free. | Test: [`a_client_that_is_silent_for_too_long_is_told_to_leave`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
 | hold across all nodes | Model: [`oneAtATime`](../specs/locks/locks.qnt); Test: [`a_lock_keeps_others_out_until_it_is_given_back`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
 | A connection whose node dies or is cut off loses its locks 20 seconds later at most. | Test: [`one_who_falls_silent_loses_its_locks_for_good`](../crates/access/doors/postgres/src/connection/locks/tests.rs) |
 | a transaction that it began while it held a lock is not committed | Model: [`nonePast`](../specs/locks/locks.qnt); Test: [`what_began_with_a_lock_that_is_gone_is_not_done`](../crates/access/doors/postgres/src/serve/tests/locks.rs) |
