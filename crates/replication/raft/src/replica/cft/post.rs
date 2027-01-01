@@ -5,7 +5,8 @@
 //! post only queues it, from whatever thread holds the core. Each peer has
 //! an outbox and a courier, a task that
 //! takes everything queued for the peer and sends it as one
-//! [`Request::Mail`], then waits for the answer before it sends again.
+//! [`Request::Mail`], or as several if it is more than a [`LOAD`], one
+//! after the other: each has the whole deadline to go out.
 //! Mail to one peer thus goes out in order, and a burst goes out as one
 //! message. Raft takes mail that is lost or late in its stride, so an
 //! outbox that grows past [`QUEUED`] drops its oldest mail, and a courier
@@ -35,6 +36,11 @@ use super::machine::ShardMachine;
 
 /// The most mail an outbox holds: past it, the oldest goes.
 const QUEUED: usize = 4096;
+
+/// The most a courier sends at once, in bytes, unless one piece of mail
+/// alone takes more. What does not go out within the deadline breaks the
+/// connection, and all of it is lost.
+const LOAD: usize = 1 << 20;
 
 /// Where the members of a node's shards are reached, as far as it knows
 /// from the mail they send and the peers their shards' logs name. Clones
@@ -351,6 +357,22 @@ impl<I> Pile<I> {
     }
 }
 
+/// `mails` in their order, as many together as take no more than a
+/// [`LOAD`].
+fn loads(mails: Vec<Mail>) -> impl Iterator<Item = Vec<Mail>> {
+    let mut left = mails.into_iter().peekable();
+    std::iter::from_fn(move || {
+        let first = left.next()?;
+        let mut bytes = first.weight();
+        let mut load = vec![first];
+        while let Some(mail) = left.next_if(|mail| bytes.saturating_add(mail.weight()) <= LOAD) {
+            bytes = bytes.saturating_add(mail.weight());
+            load.push(mail);
+        }
+        Some(load)
+    })
+}
+
 /// Carries one outbox's mail to its peer.
 struct Courier<T: Transport> {
     sender: Sender,
@@ -366,7 +388,7 @@ struct Courier<T: Transport> {
 
 impl<T: Transport> Courier<T> {
     async fn run(mut self) {
-        while let Some(mails) = self.outbox.take().await {
+        while let Some(taken) = self.outbox.take().await {
             // A peer nobody named yet gets nothing; its leader sends again.
             let Some(peer) = self.directory.reach(self.to, &self.machine) else {
                 continue;
@@ -378,14 +400,16 @@ impl<T: Transport> Courier<T> {
                     &mut connected.insert((peer, connection)).1
                 }
             };
-            let request = Request::Mail {
-                from: self.sender.id,
-                peer: self.sender.card.clone(),
-                mails,
-            };
-            let message = Message::new(self.sender.shard, request);
-            // Mail lost on the way is as if the network lost it.
-            connection.post(message, self.deadline).await;
+            for mails in loads(taken) {
+                let request = Request::Mail {
+                    from: self.sender.id,
+                    peer: self.sender.card.clone(),
+                    mails,
+                };
+                let message = Message::new(self.sender.shard, request);
+                // Mail lost on the way is as if the network lost it.
+                connection.post(message, self.deadline).await;
+            }
         }
     }
 }

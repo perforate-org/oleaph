@@ -30,6 +30,7 @@ use super::others::{Other, Others};
 use super::steering::{Steer, Way, steered};
 use crate::args::looking::Wanted;
 use crate::chores::balance::fare::{Fare, Witness, now};
+use crate::chores::install::makers::Makers;
 use crate::client::watch::Paged;
 use crate::client::watch::logs::gathered;
 
@@ -74,19 +75,21 @@ pub struct View {
     others: Arc<Others>,
     linker: Linker,
     quic: Quic,
+    makers: Makers,
 }
 
 impl View {
     /// That of node `id` with the directory `dir`, which is reached as `peer`
     /// and by `doors`, whose replicas `witness` sees, and which hears from the
     /// `others`. It asks them for logs through `quic`. The CI services that
-    /// `authorities` vouch for tell it of repositories.
+    /// `authorities` vouch for tell it of repositories. The `makers` read its apps.
     #[must_use]
     pub fn new(
         (id, peer, dir): (NodeId, &Peer, &Path),
         doors: Doors,
         (witness, others): (Arc<Witness>, Arc<Others>),
         (quic, authorities): (Quic, Authorities),
+        makers: Makers,
     ) -> Self {
         Self {
             node: Me {
@@ -99,6 +102,7 @@ impl View {
             others,
             quic,
             witness,
+            makers,
         }
     }
 }
@@ -124,8 +128,8 @@ impl Watched for View {
 
     fn apps(&self, space: u64) -> Option<Apps> {
         let space = SpaceId::new(space.try_into().ok()?);
-        let held = apps::held(&self.witness.of_space(space));
-        held.or_else(|| apps::seen(&*self.witness.meta()?, space))
+        let held = apps::held(&self.witness.of_space(space), &self.makers);
+        held.or_else(|| apps::seen(&*self.witness.meta()?, space, &self.makers))
     }
 
     type Link = Link;

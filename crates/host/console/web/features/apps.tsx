@@ -7,7 +7,7 @@ import { Item, ItemActions, ItemContent, ItemGroup, ItemTitle } from "@/componen
 import { Spinner } from "@/components/ui/spinner";
 import { ChevronRight, Icon } from "@/lib/ui/icons";
 import { colors } from "@/lib/ui/theme";
-import type { App, Apps, Author, Change, Overview } from "./api";
+import type { App, Apps, Author, Built, Change, Overview } from "./api";
 import { Rollout } from "./rollout";
 import { counted, healthOfAll, keepsApps } from "./spaces";
 import { apps, has, space, turnTo } from "./state";
@@ -19,8 +19,11 @@ import {
   commitUrl,
   dated,
   done,
+  flawUrl,
+  goOf,
   listed,
   type Named,
+  outdated,
   serviceOf,
   standing,
   type Supplier,
@@ -121,6 +124,9 @@ function AppRow(props: { of: Named; now: number }) {
         <View class="flex-row flex-wrap items-center gap-2">
           <ItemTitle>{props.of.name}</ItemTitle>
           <Status tone={standing(props.of.app).tone}>{standing(props.of.app).word}</Status>
+          <If when={outdated(props.of.app)}>
+            <Status tone="warn">Outdated Go</Status>
+          </If>
           <If when={props.of.app.rollout !== null}>
             <Chip>Rollout</Chip>
           </If>
@@ -182,6 +188,33 @@ function VersionRow(props: { of: Version; now: number }) {
         <If when={props.of.put}>{(put) => <Small>{ago(put().at, props.now)}</Small>}</If>
       </ItemActions>
     </Item>
+  );
+}
+
+/** What the live version was built with, and which vulnerabilities that has. */
+function Making(props: { of: Built }) {
+  return (
+    <Panel title="Build">
+      <View class="gap-4">
+        <Facts>
+          <If when={props.of.go}>{(go) => <Fact label="Go" value={goOf(go())} />}</If>
+          <If when={props.of.sdk}>{(sdk) => <Fact label="SDK" value={sdk()} />}</If>
+          <If when={props.of.commit}>{(commit) => <Fact label="Commit" value={commit().slice(0, 7)} />}</If>
+          <If when={props.of.go}>
+            <Fact label="Vulnerabilities" value={props.of.flaws === null ? "Unknown" : `${props.of.flaws.length}`} />
+          </If>
+          <If when={props.of.fix}>{(fix) => <Fact label="Fixed in" value={goOf(fix())} />}</If>
+        </Facts>
+        <Each of={props.of.flaws ?? []} key={({ id }) => id}>
+          {(flaw) => (
+            <View class="flex-row flex-wrap items-center gap-x-3">
+              <Out to={flawUrl(flaw().id)}>{flaw().id}</Out>
+              <Small>{flaw().summary}</Small>
+            </View>
+          )}
+        </Each>
+      </View>
+    </Panel>
   );
 }
 
@@ -255,6 +288,9 @@ function Shown(props: { seen: Overview; name: string; app: App }) {
         title={props.name}
         state={<Status tone={standing(props.app).tone}>{standing(props.app).word}</Status>}
       >
+        <If when={outdated(props.app)}>
+          <Status tone="warn">Outdated Go</Status>
+        </If>
         <If when={props.app.live}>{(live) => <Chip>{live()}</Chip>}</If>
         <Teller seen={props.seen} />
       </PageHeader>
@@ -268,6 +304,7 @@ function Shown(props: { seen: Overview; name: string; app: App }) {
           </ItemGroup>
         </If>
       </Panel>
+      <If when={props.app.built}>{(built) => <Making of={built()} />}</If>
       <Panel
         title="Publishers"
         action={<LinkButton app={props.name} variant="outline" />}

@@ -63,6 +63,7 @@ pub(super) fn begun(voters: u64, seed: u64) -> (Cluster, Draws) {
     let mut cluster = Cluster::new(voters, seed);
     cluster.settle();
     cluster.memory = Memory::of(seed);
+    cluster.flow(seed);
     cluster.handovers = Handovers::On;
     (cluster, Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1))
 }
@@ -109,7 +110,7 @@ fn run_losing(voters: u64, seed: u64) -> usize {
 #[test]
 fn random_runs_in_which_disks_lose_what_they_held_lose_nothing_written() {
     let mut times = 0_usize;
-    for seed in 0..100 {
+    for seed in 0..150 {
         times = times.saturating_add(run_losing(3, seed));
         times = times.saturating_add(run_losing(5, seed));
     }

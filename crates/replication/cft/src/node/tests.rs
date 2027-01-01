@@ -1527,6 +1527,24 @@ fn mail_goes_over_the_wire_and_back() {
     assert!(Mail::decode(&[]).is_err(), "nothing");
 }
 
+#[test]
+fn mail_weighs_what_it_carries_of_the_log_or_an_image() {
+    let at = crate::log::Base::default().last();
+    let term = Term::new(2);
+    let command = Entry::new(term, Payload::Command(vec![7; 100].into()));
+    let weight = command.weight();
+    let append = crate::message::Append::new(term, at, vec![command.clone(), command], Index::ZERO);
+    let append = Mail::from(Message::Append(append));
+    assert_eq!(append.weight(), 2 * weight);
+    let chunk = crate::image::Transfer::Chunk {
+        term,
+        at,
+        index: 0,
+        bytes: vec![7; 100],
+    };
+    assert_eq!(Mail::Image(chunk).weight(), 100);
+}
+
 /// A disk whose every job is durable at once.
 fn instant_disk() -> Disk {
     let (jobs, queue) = disk::way();

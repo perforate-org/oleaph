@@ -1144,7 +1144,8 @@ impl Procedures {
         // A head read back from a snapshot names apps whose bodies this
         // process may lack: fetch them ahead of their first calls.
         let held = holding(&apps);
-        modules::expect(apps.values().flat_map(Editions::running));
+        let library = Library::default();
+        library.expect(apps.values().flat_map(Editions::running));
         let revision = Revision::new(reader.read()?);
         let settings = Settings::decode(reader)?;
         let outbox = Outbox::decode(reader)?;
@@ -1195,7 +1196,7 @@ impl Procedures {
             rewritings,
             journal: Journal::default(),
             shadows: Shadows::default(),
-            library: Library::default(),
+            library,
         })
     }
 

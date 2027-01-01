@@ -40,12 +40,13 @@ fn file<'a>(reference: &'a str, project: &str) -> Option<&'a str> {
 /// The job of a token with these claims.
 ///
 /// One whose code comes from another project than it runs in is refused. So is
-/// one started otherwise than by a push, by hand or by a merge request: by a
-/// trigger's token, another pipeline or a schedule.
+/// one started otherwise than by a push, by hand, by a schedule or by a merge
+/// request: by a trigger's token or another pipeline. GitLab lets those alone
+/// start or schedule the pipeline of a protected branch who may merge to it.
 pub(super) fn job(claims: &[u8]) -> Result<Job, Untold> {
     let claims: Claims = told(claims).ok_or(Untold::Unclear)?;
     let trigger = match claims.pipeline_source.as_str() {
-        "push" | "web" => pushed(&claims.ref_path),
+        "push" | "web" | "schedule" => pushed(&claims.ref_path),
         "merge_request_event" => Some(Trigger::PullRequest(None)),
         _ => return Err(Untold::Event),
     };
