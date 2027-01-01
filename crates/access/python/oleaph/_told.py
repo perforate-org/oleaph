@@ -4,11 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from . import _ask
-
 if TYPE_CHECKING:
     from asyncio import Future
-    from collections.abc import Awaitable, Callable
     from types import TracebackType
 
     from .maps import Map
@@ -62,13 +59,3 @@ class Told:
         """
         del operation, map, asked, writes
         return _NOTHING
-
-    async def ask(
-        self,
-        query: Callable[[bytes], Awaitable[bytes | None]],
-        asked: bytes,
-        within: bytes = b"",
-    ) -> bytes | None:
-        """What ``query`` answers ``asked`` of the part of a graph ``within`` says."""
-        with self.call(_ask.operation(asked), asked=asked):
-            return await query(within + asked)

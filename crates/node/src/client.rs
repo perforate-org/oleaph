@@ -493,6 +493,8 @@ pub struct Serving {
     views: Arc<Views>,
     /// Where it counts what statements it is asked.
     statements: Arc<Statements>,
+    /// What answers those who ask the database as its client does, if any may.
+    remote: Option<Arc<oleaph_remote::Remote>>,
 }
 
 impl Serving {
@@ -521,7 +523,30 @@ impl Serving {
             intake: Intake::new(records, services),
             views,
             statements,
+            remote: None,
         })
+    }
+
+    /// The same, which answers the programs that hold any of the keys
+    /// `clients` too, through `client`, and the pages of users who ask of the
+    /// spaces that are open to queries.
+    #[must_use]
+    pub fn programs(
+        mut self,
+        client: Client<oleaph_net::Way, Wall>,
+        clients: &[oleaph_crypto::VerifyingKey],
+    ) -> Self {
+        let open = self.open.iter();
+        let open = open.filter(|(door, _)| *door == Door::Queries);
+        let open: BTreeSet<_> = open.map(|(_, name)| name.clone()).collect();
+        if !(clients.is_empty() && open.is_empty()) {
+            let known = Known::counting(Arc::clone(&self.statements));
+            let cluster = oleaph_driver::Cluster::beside(client, known);
+            let remote =
+                oleaph_remote::Remote::new(cluster, clients.iter().cloned(), self.trust.clone());
+            self.remote = Some(Arc::new(remote.opening(open)));
+        }
+        self
     }
 }
 
@@ -837,6 +862,16 @@ impl oleaph_http::Apps for Apps {
         Direct::new(&self.client)
             .ask(space, &question, quality)
             .await
+    }
+
+    async fn program(
+        &self,
+        request: Request<oleaph_edge::Arriving>,
+    ) -> Handed<oleaph_http::Flowing> {
+        match &self.serving.remote {
+            Some(remote) => remote.answer(request).await,
+            None => Handed::Continue(request),
+        }
     }
 
     async fn publish(&self, request: Request<oleaph_edge::Arriving>) -> Handed {

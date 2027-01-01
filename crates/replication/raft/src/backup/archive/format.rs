@@ -75,9 +75,13 @@ impl Section {
             .iter()
             .filter_map(|entry| match entry.payload() {
                 Payload::Command(command) => Order::moment(command),
-                Payload::Blank | Payload::Change(_) | Payload::Fast(_) | Payload::Drop(_) | _ => {
-                    None
-                }
+                // A split's moment does not count, either.
+                Payload::Blank
+                | Payload::Firm(_)
+                | Payload::Change(_)
+                | Payload::Fast(_)
+                | Payload::Drop(_)
+                | _ => None,
             })
             .max()
     }

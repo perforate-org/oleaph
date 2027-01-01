@@ -8,14 +8,14 @@
 //! unless nothing that they know of is concerned: so every partition that has
 //! something is marked, or none (`specs/tables`, `specs/indexes`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use oleaph_client::{Basis, Shards, Tries, Unmade};
 use oleaph_gql::{
     Carriers, Catalog, Changes, Dependents, Draft, Fault, Graph, IndexId, Mark, Phase, Recounting,
     Renaming, Room, Rows, Sequence, Sharing, Undeclared, Unindexed, Whereabouts, Written, apart,
-    recalls,
+    recalls, remade,
 };
 use oleaph_storage::group;
 
@@ -265,6 +265,51 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
         Ok(())
     }
 
+    /// Has none of `tables` have a row. The rows of those that others know are
+    /// not looked at but for what is in the way of them, as `beside` says.
+    async fn empty(
+        &mut self,
+        tables: BTreeSet<Rows>,
+        beside: Dependents,
+    ) -> Result<(), Unanswered> {
+        let extents = tables.into_iter().map(|rows| (rows, self.own.extent(rows)));
+        let (known, own): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            extents.partition(|(_, extent)| *extent == Whereabouts::Graph);
+        if !own.is_empty() {
+            let mut draft = self.draft(&self.graph);
+            let emptied = apart(|| draft.empty(&own, beside)).await;
+            emptied.map_err(|broken| self.own.told(broken))?;
+            self.written = draft.into_written();
+        }
+        let known: BTreeSet<_> = known.into_keys().collect();
+        self.part_with(&known, beside).await?;
+        let (next, numbered) = remade::<Error>(&self.own.latest, &known)?;
+        let latest = self.own.change(|_| Ok::<_, Undeclared>(next))?;
+        let gone = known.iter().flat_map(|rows| latest.leaving(*rows));
+        self.own.ending.extend(gone);
+        for [before, after] in numbered {
+            self.graph.hand_on([before, after], Ok).await?;
+            self.own.dropped.push(before);
+        }
+        Ok(())
+    }
+
+    /// Nothing, unless an edge is in the way of the rows of `going`, which `beside`
+    /// says.
+    async fn part_with(
+        &self,
+        going: &BTreeSet<Rows>,
+        beside: Dependents,
+    ) -> Result<(), Unanswered> {
+        if beside == Dependents::Go {
+            return Ok(());
+        }
+        // Nobody has to look again: an edge that comes until the end goes too.
+        let live = Live::new(self.graph.home().0, self.graph.home().1);
+        let latest = Arc::clone(&self.own.latest);
+        live.part_with((&latest, going), Some(&self.written)).await
+    }
+
     /// Whether anything has the label of `rows`.
     async fn is_occupied(&mut self, rows: Rows) -> Result<bool, Unanswered> {
         let extent = self.own.extent(rows);
@@ -351,13 +396,7 @@ impl<S: Shards> Site for Within<'_, '_, S> {
             self.whole(work).await?;
             return Ok(Left::Nothing);
         }
-        if let (Rows::Nodes(label), Dependents::Hold) = (rows, beside) {
-            // Nobody has to look again: an edge that comes until the end goes too.
-            let live = Live::new(self.graph.home().0, self.graph.home().1);
-            let latest = Arc::clone(&self.own.latest);
-            live.part_with((&latest, label), Some(&self.written))
-                .await?;
-        }
+        self.part_with(&BTreeSet::from([rows]), beside).await?;
         Ok(Left::Rows)
     }
 
@@ -372,11 +411,7 @@ impl<S: Shards> Site for Within<'_, '_, S> {
                 let worked = apart(|| draft.work((rows, &altered), extent)).await;
                 worked.map_err(told)?;
             }
-            Whole::Emptied(tables, beside) => {
-                let tables = tables.into_iter().map(|rows| (rows, self.own.extent(rows)));
-                let tables = tables.collect();
-                apart(|| draft.empty(&tables, beside)).await.map_err(told)?;
-            }
+            Whole::Emptied(tables, beside) => return apart(|| self.empty(tables, beside)).await,
         }
         self.written = draft.into_written();
         Ok(())

@@ -8,6 +8,8 @@ cd "$(dirname "$0")"
 spec=raft.qnt
 # Each takes minutes: CI gives it a job of its own (specs/parts.sh).
 own_jobs="mutants simulate"
+# The mutants take half an hour on a slow CI runner, which is all a job has.
+mutants_shards=3
 
 if runs mutants; then
   step "typecheck"
@@ -37,6 +39,7 @@ if runs mutants; then
   mutants=(
     "the leader counts its log in memory|s/if \(p == r\) counted\(s\) >= n/if (p == r) s.log.length() >= n/"
     "a follower acknowledges what its disk lacks|s/pure def acknowledged\(s: Replica\): int = min\(s\.verified, held\(s\)\)/pure def acknowledged(s: Replica): int = s.verified/"
+    "a change counts from memory|s/if \(s\.loose\) firm\(s\) else/if (s.loose) s.log.length() else/"
     "a crash while loose forgets nothing|s/recall: if \(s\.loose and s\.recall == Whole\) Forgetful else s\.recall,/recall: s.recall,/"
     "a replica that forgot votes|s/      if \(m\.revive\) named else s\.recall == Whole or invited,\n//"
     "a replica that forgot would vote|s/      s\.recall == Whole or \(m\.founding and s\.recall == Empty\),\n//"
@@ -98,6 +101,7 @@ if runs mutants; then
     "a waiting follower ignores the replica handed the lead|s/ or m\.handed,/,/"
     "a replica that dropped its log votes as if it never had one|s/    covers\(endTerm, endIndex, s\.ended\.term, s\.ended\.index\),\n//"
     "a replica that dropped its log stands on less|s/and \{\n    regained\(s\),/and {/"
+    "a state takes the place of its log, which forgets where it ended|s/base: n, ended: ended \}/base: n }/"
     "a replica drops its log and forgets where it ended|s/    ended: ending\(s\),/    ended: s.ended,/"
     "a snapshot in place of a log forgets where that ended|s/healing: 0, ended: ending\(s\) \}/healing: 0 }/"
     "a replica that comes back goes on with its old log|s/if \(back > s\.left\)/if (false)/"
@@ -138,8 +142,8 @@ if runs mutants; then
     "an empty replica takes the incarnation named|s/    else if \(s\.recall == Empty or s\.recall == Founding\) named \+ 1\n//"
     "a wiped replica starts from its seed again|s/      not\(planted\.contains\(r\)\),\n//"
     "a late append cuts what is committed|s/      common\(s\.log, log\) >= s\.commit,\n//"
-    "a machine applied what did not commit|s/      n <= s\.commit,\n      n <= s\.disk\.length\(\),/      n <= s.disk.length(),/"
-    "a machine that applied what its disk lost|s/      n <= s\.commit,\n      n <= s\.disk\.length\(\),/      n <= s.commit,/"
+    "a machine applied what did not commit|s/      n <= s\.commit,\n      behind implies/      n <= s.log.length(),\n      behind implies/"
+    "a log goes on from before what the state holds|s/val behind = durable\(s\) < n/val behind = false/"
     "a crash forgets the vote|s/    log: s\.disk,\n    role: Follower,/    log: s.disk,\n    voted: Nobody,\n    role: Follower,/"
   )
   check_mutants "$spec" n3 m4 n2 n4 n5
@@ -243,7 +247,10 @@ if runs replay; then
   # n3-refilled.itf.json (`refilledADisk`) one whose disk lost everything
   # takes the log again. A change to the model that they no longer follow
   # needs new ones, made the same way: `quint run --mbt --out-itf` with the
-  # witness as the invariant, and the options above.
+  # witness as the invariant, and the options above. In m4-ahead.itf.json a
+  # state on disk takes the place of a log that lacks what it holds
+  # (`crashApplied`), which no witness tells from a snapshot: it came of
+  # `progress` with that step in place of others that are as seldom.
   record_step=progress record_traces "$spec" n3
   record_step=progress record_init=ledInit record_traces "$spec" m4
   record_step=progress record_init=leftInit record_name=m4-left record_traces "$spec" m4

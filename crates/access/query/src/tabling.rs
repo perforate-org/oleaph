@@ -247,11 +247,7 @@ impl<L: Site> Tabling<L> {
                 let _latest = self.with(filled).await?;
                 Ok(())
             }
-            TableChange::Blank(rows) => {
-                self.blank(*rows).await?;
-                let _latest = self.with(|held| held.open(*rows, Openness::Blank)).await?;
-                Ok(())
-            }
+            TableChange::Blank(rows) => apart(|| self.blank(*rows)).await,
             TableChange::Unshow(name, _, otherwise) => {
                 held(self.viewed(|held| held.unshow(name)).await, *otherwise)
             }
@@ -318,18 +314,19 @@ impl<L: Site> Tabling<L> {
         tables: &BTreeSet<Rows>,
         sequences: &[Sequence],
     ) -> Result<(), Unanswered> {
-        self.whole(Whole::Emptied(tables.clone(), Dependents::Hold))
-            .await?;
         for sequence in sequences {
             let first = Onward::With(sequence.steps().start());
             self.site().go_on(*sequence, first).await?;
         }
-        Ok(())
+        // Those that come in the place of others go on from there.
+        let work = Whole::Emptied(tables.clone(), Dependents::Hold);
+        self.whole(work).await
     }
 
-    /// Has the table of `rows`, which a query fills, have no row, and take some.
+    /// Has the table of `rows`, which a query fills, have no row until that is asked
+    /// again.
     async fn blank(&mut self, rows: Rows) -> Result<(), Unanswered> {
-        let _latest = self.with(|held| held.open(rows, Openness::Strict)).await?;
+        let _latest = self.with(|held| held.open(rows, Openness::Blank)).await?;
         let work = Whole::Emptied(BTreeSet::from([rows]), Dependents::Hold);
         self.whole(work).await
     }
@@ -603,8 +600,7 @@ impl<L: Site> Tabling<L> {
         if table.is_some_and(|table| table.openness().is_of_query()) {
             // What has to stay for another is told before any row goes.
             let _left = catalog.leave(rows).map_err(Error::from)?;
-            self.blank(rows).await?;
-            catalog = self.read().await?;
+            catalog = self.with(|held| held.open(rows, Openness::Strict)).await?;
         }
         if catalog.table(rows).is_some_and(Table::is_begun) {
             // It never held, so whoever has the label does not have it for it.

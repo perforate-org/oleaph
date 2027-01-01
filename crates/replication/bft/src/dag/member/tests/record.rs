@@ -170,7 +170,7 @@ fn a_record_that_was_tampered_with_shows() {
 
     // The second height without its command, and at another time.
     let place = (second.height(), second.time(), second.epoch());
-    let commands = vec![put(2, "2", b"1")];
+    let commands = vec![put(2, "2", b"1").into()];
     let later = third.time().after(Duration::from_secs(1));
     let late = (second.height(), later, second.epoch());
     for changed in [

@@ -48,8 +48,8 @@ pub use self::core::{
 pub use self::decide::{Decider, Decision};
 pub use self::ledger::{Base, Ledger, Scores, Shelf, Subdag, Turns, stamp};
 pub use self::member::{
-    Applying, Attesting, CHECKED_FOR, Consent, Course, Done, Foreseen, Holding, Host, Keyring,
-    Member, OWN_TURNS, Parting, Ran, Replica, Settling, Told, Track, Txn, Voter,
+    Applying, Attesting, Consent, Course, Done, Foreseen, Holding, Host, Keyring, Member,
+    OWN_TURNS, Parting, Ran, Replica, Restart, Settling, Told, Track, Txn, Voter,
 };
 pub use self::past::{
     Climb, Lineage, Passed, Recollection, Replay, Rewind, Stretch, Trailed, Unfounded,
@@ -58,7 +58,9 @@ pub use self::picture::{Inventory, Picture};
 pub use self::quota::Quota;
 use self::quota::{Load, Tally};
 pub use self::rota::Rota;
-pub use self::sync::{AUTHORS, BURST, Message, Reach, Reply, Stated, Supply, Waits, answer, asks};
+pub use self::sync::{
+    AUTHORS, BURST, CHECKED_FOR, Message, Reach, Reply, Stated, Supply, Waits, answer, asks,
+};
 pub use crate::committee::Weight;
 pub use crate::header::{BlockId, Cited, Claim, Depth, Header, Round, Slot};
 pub use crate::vertex::attest::Certificate;

@@ -10,6 +10,7 @@ use crate::checkpoint::{ChunkHash, Height, Milestone};
 use crate::committee::Vouchers;
 use crate::dag::Certificate;
 use crate::dag::Inventory;
+use crate::order::Docket;
 use crate::rejection::{Fault, Rejection};
 use crate::replica::{Eve, Ledger, moment};
 use crate::view::{Epoch, Time};
@@ -142,7 +143,7 @@ impl Replay {
             });
         }
         let vouchers = self.lineage.of(passed.epoch)?;
-        let commands = passed.commands.iter().map(Vec::as_slice);
+        let commands = passed.commands.iter().map(Docket::as_bytes);
         self.ledger
             .repass(passed.time, commands, passed.kept, vouchers)?;
         self.epoch = Some(passed.epoch);

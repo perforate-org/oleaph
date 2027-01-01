@@ -171,6 +171,19 @@ impl Space {
             })
         }
     }
+
+    /// The look at a key that `token` is of.
+    ///
+    /// # Errors
+    ///
+    /// When it is of none.
+    pub fn looked(&self, token: &[u8]) -> Result<Look, Failure> {
+        Ok(Look {
+            space: self.clone(),
+            held: None,
+            watched: Watched::decode(token)?,
+        })
+    }
 }
 
 /// The first page of `window`.
@@ -203,6 +216,18 @@ impl Look {
     #[must_use]
     pub fn held(&self) -> Option<&[u8]> {
         self.held.as_deref()
+    }
+
+    /// What [`Space::looked`] makes a look of again that can be written by, in
+    /// another process too.
+    ///
+    /// # Errors
+    ///
+    /// When the key is longer than a frame can say.
+    pub fn token(&self) -> Result<Vec<u8>, Failure> {
+        let mut token = Vec::new();
+        self.watched.encode(&mut token)?;
+        Ok(token)
     }
 
     /// Applies the writes of the frame `writes` on the shard that holds the

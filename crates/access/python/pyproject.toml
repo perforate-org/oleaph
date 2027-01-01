@@ -40,7 +40,7 @@ module-name = "oleaph._native"
 package = false
 
 [tool.pyright]
-include = ["oleaph", "tests"]
+include = ["oleaph", "scripts", "tests"]
 typeCheckingMode = "strict"
 
 [tool.ruff.lint]
@@ -75,4 +75,5 @@ max-complexity = 12
     "D102",   # each has the same `of` and `to_python`
     "DTZ001", # what a clock shows has no zone
 ]
+"scripts/*" = ["INP001"]
 "tests/*" = ["D", "DTZ001", "INP001", "PLR2004", "S"]

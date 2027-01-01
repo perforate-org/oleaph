@@ -18,5 +18,5 @@ import (
 func Serve(handler http.Handler) {
 	at := "localhost:" + cmp.Or(os.Getenv("PORT"), "3000")
 	log.Printf("http://%s, from a database in memory", at)
-	log.Fatal(http.ListenAndServe(at, calls.Local(handler)))
+	log.Fatal(http.ListenAndServe(at, calls.Developing(handler)))
 }

@@ -18,6 +18,8 @@ on:
       - crates/access/*.sh
       - crates/access/data/js/package.json
       - crates/access/data/js/tsconfig*.json
+      - crates/access/http/js/package.json
+      - crates/access/http/js/tsconfig*.json
       - crates/access/napi/package.json
       - crates/access/napi/scripts/**
       - crates/access/napi/tsconfig*.json
@@ -183,6 +185,7 @@ jobs:
       - working-directory: crates/access/napi
         run: |
           npm ci --no-audit --no-fund --prefix ../data/js
+          npm ci --no-audit --no-fund --prefix ../http/js
           npm ci --no-audit --no-fund
           npm run pack -- "$GITHUB_WORKSPACE/tarballs"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

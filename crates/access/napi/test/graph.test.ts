@@ -19,7 +19,9 @@ const FOLLOWS = { label: "FOLLOWS" } as const;
 
 let node: Node;
 let cluster: Cluster;
-const spaces: Partial<Record<"plain" | "ledger", Space>> = {};
+/** The same over HTTP, whose space is one of its own. */
+let remote: Cluster;
+const spaces: Partial<Record<"plain" | "ledger" | "http", Space>> = {};
 
 before(async () => {
   node = await Node.start();
@@ -28,10 +30,13 @@ before(async () => {
     cluster.space(),
     cluster.space("ledger"),
   ]);
+  remote = await node.web();
+  spaces.http = await remote.space();
 });
 
 after(async () => {
   cluster?.close();
+  remote?.close();
   await node?.[Symbol.asyncDispose]();
 });
 
@@ -49,7 +54,7 @@ async function people(graph: Graph, count: number): Promise<NodeId[]> {
 
 const ascending = (nodes: readonly NodeId[]) => nodes.toSorted((a, b) => a - b);
 
-for (const kind of ["plain", "ledger"] as const) {
+for (const kind of ["plain", "ledger", "http"] as const) {
   const here = () => spaces[kind] as Space;
 
   test(`${kind}: a node is what it was made`, async () => {

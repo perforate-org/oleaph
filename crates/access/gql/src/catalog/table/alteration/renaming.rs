@@ -61,7 +61,8 @@ pub(crate) fn renamed(
         Subject::Sequence(name) => {
             is_free(held, now, subject)?;
             let subjects = [subject, &Subject::Sequence(now.clone())];
-            held.turned(subjects, |tables| tables.recounted(name, now), as_they_are)
+            let next = held.retold(subjects);
+            next.turned(|tables| tables.recounted(name, now), as_they_are)
         }
         Subject::View(name) => {
             let there = held.view(name);
@@ -484,8 +485,7 @@ fn rule(held: &Catalog, (rows, name): (Rows, &Name), now: &Name) -> Result<Catal
         &Subject::Rule(rows, now.clone()),
     ];
     let called = held.called(rows);
-    held.turned(
-        subjects,
+    held.retold(subjects).turned(
         |tables| alteration::recalled(tables, (rows, &called), [name, now]),
         |indexes| {
             if key {
@@ -510,9 +510,8 @@ fn index(held: &Catalog, id: IndexId, now: &Name) -> Result<Catalog, Undeclared>
     {
         return rule(held, (rows, name), now);
     }
-    let it = &Subject::Index(id);
     let tables = |tables: &Tables| Ok(tables.clone());
-    held.turned([it, it], tables, |indexes| recalled(indexes, name, now))
+    held.turned(tables, |indexes| recalled(indexes, name, now))
 }
 
 /// The next catalog after `held`, with `key` in the table of `rows` as well, which
@@ -530,14 +529,11 @@ pub fn adopted(
 ) -> Result<Catalog, Undeclared> {
     let bound = held.bind(rows, key)?;
     let found = bound.index_named(index).filter(|_| index != key.name());
-    let Some((id, _)) = found else {
+    if found.is_none() {
         return Ok(bound);
-    };
-    let it = &Subject::Index(id);
+    }
     let tables = |tables: &Tables| Ok(tables.clone());
-    bound.turned([it, it], tables, |indexes| {
-        recalled(indexes, index, key.name())
-    })
+    bound.turned(tables, |indexes| recalled(indexes, index, key.name()))
 }
 
 /// `indexes`, of which the one called `name` is called `now`.

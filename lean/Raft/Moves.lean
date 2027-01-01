@@ -213,6 +213,30 @@ theorem sync : Inv initial (s.put v { s.rep v with disk := (s.rep v).log }) := b
     obtain ⟨t', m⟩ := l.mends hh
     exact ⟨t', m.move rfl rfl rfl (Nat.le_refl _) (List.take_prefix _ _)⟩
 
+theorem land (n : Nat) : Inv initial (s.put v ((s.rep v).lands n)) := by
+  have l := h.each v
+  have hp := List.take_prefix n (s.rep v).log
+  have hf := l.log.of_prefix hp
+  have first : (s.rep v).log.take n ≠ [] → s.led 0 <+: (s.rep v).log.take n := fun h1 => by
+    refine prefix_of_le (l.logFirst fun h2 => h1 (by simp [h2])) hp ?_
+    have := List.length_pos_iff.2 h1
+    rw [h.zero]; simp; simp at this; omega
+  have term : lastTerm ((s.rep v).log.take n) ≤ (s.rep v).term :=
+    Nat.le_trans (l.log.lastTerm_mono h.capped hp) l.logTerm
+  refine h.calm v (l.move h.toWorld { l.toShape with
+      disk := hf, diskTerm := term, diskFirst := first
+      endedTerm := Mark.max_term l.endedTerm l.diskTerm }
+    rfl rfl rfl (Nat.le_refl _) (.inl rfl) (Nat.le_refl _) (fun _ => .inl rfl) id .inl id
+    (fun h1 h2 => ⟨h2, .inl h1⟩) (fun _ => id) (fun _ h1 => by simp [Replica.lands] at h1 ⊢; simp [h1]) ?_ ?_)
+    (fun h => ⟨h, rfl, rfl⟩)
+    (fun h1 h2 => ⟨h1, h2⟩) (fun h1 _ _ _ => ⟨h1, by simp [Replica.lands, h1]⟩)
+  · intro m _ hp
+    exact .inr (hp.elim (fun h1 => Mark.trans h1.2 (Mark.le_max_right _ _))
+      fun h1 => Mark.trans h1 (Mark.le_max_left _ _))
+  · intro hh
+    obtain ⟨t', m⟩ := l.mends hh
+    exact ⟨t', m.move rfl rfl rfl (Nat.le_refl _) (List.take_prefix _ _)⟩
+
 end Inv
 
 /-- What it knows committed stays so. -/

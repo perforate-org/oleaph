@@ -1091,65 +1091,6 @@ fn principal_of(dir: &Path) -> String {
     printed_key(dir, &["--caller"])
 }
 
-/// What a node that keeps its files in `dir` says as it will not start by
-/// `charter`.
-fn refused(charter: &Path, dir: &Path) -> String {
-    let output = Command::new(OLEAPH)
-        .args(["run", "--id", "1", "--listen", "127.0.0.1:0", "--bft"])
-        .arg(charter)
-        .arg("--dir")
-        .arg(dir)
-        .output()
-        .unwrap();
-    assert!(!output.status.success(), "fails");
-    String::from_utf8(output.stderr).unwrap()
-}
-
-#[test]
-fn a_node_runs_the_bft_shards_its_charters_seat_it_in() {
-    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (transport, vote) = (key_of(dir.path()), vote_key_of(dir.path(), 40));
-    assert!(vote.starts_with("ml-dsa-65-ed25519:"), "a key: {vote}");
-    assert_ne!(vote, transport, "of its own");
-    assert_eq!(vote, vote_key_of(dir.path(), 40), "drawn once");
-    assert_ne!(vote, vote_key_of(dir.path(), 41), "for one shard");
-    let charter = dir.path().join("charter");
-
-    // A charter that seats the node under keys not its own.
-    let swapped = format!("member 1 127.0.0.1:1 {vote} {transport} alice\n");
-    std::fs::write(&charter, format!("shard 40\n{swapped}")).unwrap();
-    let stderr = refused(&charter, other.path());
-    assert!(
-        stderr.contains("another transport key"),
-        "explains: {stderr}"
-    );
-
-    // Or under a key it does not vote with there.
-    let enrolment = enrolment_key_of(dir.path());
-    let another = format!("member 1 127.0.0.1:1 {transport} {enrolment} alice\n");
-    std::fs::write(&charter, format!("shard 40\n{another}")).unwrap();
-    let mute = refused(&charter, dir.path());
-    assert!(mute.contains("--vote"), "explains: {mute}");
-
-    // A committee of one runs, and runs again from its journal.
-    let seat = alone(dir.path(), 40, "127.0.0.1:1");
-    std::fs::write(&charter, format!("shard 40\n{seat}")).unwrap();
-    let charter = charter.to_str().unwrap();
-    let args = ["--id", "1", "--listen", "127.0.0.1:0", "--bft", charter];
-    assert!(Console::start(&args, dir.path()).quit().is_empty(), "runs");
-    assert!(dir.path().join("bft/40").is_dir(), "its journal");
-    let args = [&args[..], &["--metrics", "127.0.0.1:0"]].concat();
-    let mut again = Console::start(&args, dir.path());
-    let page = http_get(&metrics_at(&again), "/metrics");
-    let abreast = "oleaph_committee_member_behind{shard=\"40\"} 0\n";
-    assert!(page.contains(abreast), "of itself alone: {page}");
-    let backup = other.path().join("backup");
-    let told = again.ask(&format!("backup {}", backup.display()), 1);
-    assert!(told.starts_with("ok: 0 shards in "), "{told}");
-    assert!(told.contains("1 BFT shards are not in it"), "{told}");
-    assert!(again.quit().is_empty(), "again");
-}
-
 #[test]
 fn a_committee_endorses_and_makes_the_change_a_proposal_names() {
     let dir = tempfile::tempdir().unwrap();

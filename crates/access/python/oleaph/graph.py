@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, override
 
 from . import _ask
 from ._ask import Direction, Properties, Selection, Step
+from ._asking import ask
 from ._frame import Reader
 from ._shape import integer
 from ._told import Told
@@ -244,7 +245,7 @@ class Graph(GraphChanges):
 
     @override
     def _query(self, asked: bytes) -> Awaitable[bytes | None]:
-        return self._told.ask(self._inner.query, asked, self._within)
+        return ask(self._told, self._inner.query, asked, self._within)
 
     def sub_graph(
         self, *, nodes: Selection | None = None, edges: Selection | None = None
@@ -368,7 +369,7 @@ class SpaceView:
         return StreamView(self._shown, self._told)
 
     async def _query(self, asked: bytes) -> QueryResult:
-        return decode_result(Reader(await self._told.ask(self._shown.query, asked)))
+        return decode_result(Reader(await ask(self._told, self._shown.query, asked)))
 
 
 class Snapshot(GraphReads):
@@ -389,7 +390,7 @@ class Snapshot(GraphReads):
 
     @override
     def _query(self, asked: bytes) -> Awaitable[bytes | None]:
-        return self._told.ask(self._inner.query, asked, self._within)
+        return ask(self._told, self._inner.query, asked, self._within)
 
     async def gql(self, query: str, /, **parameters: QueryParameter) -> QueryResult:
         """What the graph as it was answers ``query``, as ``Space.gql`` does.

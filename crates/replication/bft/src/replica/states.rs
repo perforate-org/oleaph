@@ -24,6 +24,7 @@
 //! `<height as 20 digits>.patches`.
 //! The root of a certified checkpoint names the chunks and the keys.
 //!
+//! The files of a state and of what shows it end in a checksum of the rest.
 //! Every file is written to a temporary file, synced and renamed into
 //! place; a state's chunks and keys are durable before its manifest is, and
 //! leftover temporary files are removed on open.
@@ -59,6 +60,7 @@ pub use births::Fate;
 pub(crate) use births::{Birth, Birthmark, Births};
 pub(crate) use graph::{Chunks, Drawn, Grown};
 use graph::{Lasts, Patches};
+pub(crate) use lost::is_loss;
 use scribe::Scribe;
 pub use slack::{KeysIn, Slack};
 
@@ -79,6 +81,7 @@ const PATCHES: &str = ".patches";
 
 mod births;
 mod graph;
+mod lost;
 mod scribe;
 mod slack;
 
@@ -474,7 +477,7 @@ impl States {
         let entry = Entry::read(&path)?;
         let exhibit = Exhibit {
             framed: self.framed(&path, &entry.manifest)?,
-            shown: fs::read(self.shows(height))?,
+            shown: self.shown(height)?,
         };
         let stock = Stock::open(&self.keys(), &entry.shelf).map_err(io::Error::other)?;
         Ok(Some((self.whole(height, entry, stock), exhibit)))
@@ -483,7 +486,14 @@ impl States {
     /// Writes `shown`, what shows the state at `height` to others, durably.
     fn show(&self, height: Height, shown: &[u8]) -> io::Result<()> {
         let path = self.shows(height);
-        disk::replace(&self.dir, &path, TEMP_PREFIX, |file| file.write_all(shown))
+        let shown = lost::summed(shown.to_vec());
+        disk::replace(&self.dir, &path, TEMP_PREFIX, |file| file.write_all(&shown))
+    }
+
+    /// What shows the state at `height` to others.
+    fn shown(&self, height: Height) -> io::Result<Vec<u8>> {
+        let path = self.shows(height);
+        lost::checked(&path, fs::read(&path)?)
     }
 
     /// Where what shows the state at `height` is.
@@ -498,8 +508,8 @@ impl States {
         let mut fit = BTreeSet::new();
         for (height, path) in self.kept()? {
             let entry = Entry::read(&path)?;
-            let beside = self.shows(height);
-            let shown = beside.exists().then(|| fs::read(&beside)).transpose()?;
+            let is_shown = self.shows(height).exists();
+            let shown = is_shown.then(|| self.shown(height)).transpose()?;
             if fits(&self.framed(&path, &entry.manifest)?, shown.as_deref()) {
                 let _new = fit.insert(height);
             }
@@ -676,7 +686,7 @@ struct Entry {
 impl Entry {
     /// That of the file at `path`.
     fn read(path: &Path) -> io::Result<Self> {
-        let bytes = fs::read(path)?;
+        let bytes = lost::checked(path, fs::read(path)?)?;
         Self::decode(&bytes).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -820,7 +830,7 @@ fn write(dir: &Path, snapshot: Snapshot, lasts: &mut Lasts) -> io::Result<Writte
         twigs,
         shelf: shelved.shelf().clone(),
     };
-    let bytes = entry.encode()?;
+    let bytes = lost::summed(entry.encode()?);
     let path = path(dir, height);
     // From here on the replica starts again after the splits before the state.
     snapshot.births.wait()?;

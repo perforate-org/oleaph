@@ -334,6 +334,17 @@ impl Journal {
         self.turn(core, base)
     }
 
+    /// Notes that the disk holds what it wrote down last, as [`Wal::settle`]
+    /// does, for a member that rests: damage to that is told from a write
+    /// that a stop cut short then.
+    ///
+    /// # Errors
+    ///
+    /// As [`Wal::settle`].
+    pub fn settle(&mut self) -> oleaph_wal::Result<()> {
+        self.wal.settle()
+    }
+
     /// Writes down that the member closed its epoch, and syncs: call it
     /// before anyone is shown `closing`, for the member makes no block of
     /// that epoch after it, also once it starts again.

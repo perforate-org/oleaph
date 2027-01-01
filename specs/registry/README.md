@@ -12,6 +12,9 @@ believes, and moves on to the next one, one epoch at a time, when the old one si
 over. It never takes this from the registry: a new committee also proves the version it found, and
 that version still names the committee before.
 
+A shard that follows no registry moves on to the next committee of each other shard that it believes
+by the same rule. The model has that rule for `s0` alone.
+
 The code is `oleaph_meta::global` in `crates/meta`, and for the shards that follow, `Listed` in
 `crates/replication/bft`. The model is [`registry.qnt`](registry.qnt).
 
