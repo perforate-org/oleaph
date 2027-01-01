@@ -9,24 +9,31 @@ use super::threads::{Ask, ask, block, ledger};
 use crate::Annals;
 use crate::Docket;
 use crate::fixture::{Tick, vouchers};
-use crate::replica::ledger::{Rehearsed, Rehearsing};
+use crate::replica::ledger::{Rehearsed, Rehearsing, Tries};
 use crate::replica::{Ledger, Settled};
 use crate::view::Time;
 
-/// What `copy` comes to with `tick`.
-fn rehearse(copy: Rehearsing, tick: &Tick) -> Rehearsed {
-    let dockets: Vec<Docket> = tick.commands().map(Docket::from).collect();
-    let ran = copy.run(tick.time(), &dockets, &vouchers());
-    ran.unwrap()
-}
-
 /// What becomes of the commands of each of `ticks`, run on copies one after
-/// another from `ledger` on.
-pub(super) fn rehearsed(ledger: &Ledger, ticks: &[Tick]) -> Vec<Rehearsed> {
+/// another from `ledger` on, each beside the calls of the one after it.
+pub(in crate::replica::ledger) fn rehearsed(ledger: &Ledger, ticks: &[Tick]) -> Vec<Rehearsed> {
+    let heights = ticks.iter().map(|tick| {
+        let dockets = tick.commands().map(Docket::from);
+        (tick.time(), dockets.collect::<Vec<_>>())
+    });
+    let heights: Vec<_> = heights.collect();
+    let coming = |place: usize| {
+        let (time, dockets) = heights.get(place)?;
+        Some((*time, dockets.iter().collect()))
+    };
     let mut copy = Rehearsing::of(ledger).unwrap();
+    let mut foreseen = Tries::default();
     let mut all = Vec::new();
-    for tick in ticks {
-        let ran = rehearse(copy, tick);
+    for (next, height) in (1..).zip(0..heights.len()) {
+        let beside = (foreseen, coming(next));
+        let (ran, tries) = copy
+            .run(coming(height).unwrap(), &vouchers(), beside)
+            .unwrap();
+        foreseen = tries;
         copy = ran.next().unwrap();
         all.push(ran);
     }

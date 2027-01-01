@@ -29,6 +29,9 @@ func Of(handler http.Handler, r *http.Request) (a *Answer) {
 			http.Error(a, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		}
 	}()
+	if r.Body != nil {
+		r.Body = &body{from: r.Body}
+	}
 	handler.ServeHTTP(a, r)
 	a.WriteHeader(http.StatusOK)
 	return a

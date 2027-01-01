@@ -10,6 +10,7 @@ use oleaph_codec::Order;
 
 use super::Left;
 use super::holding::{Entries, Held, Holding, some};
+use super::worked::Recalled;
 use crate::command::txn::{KeyRange, WriteBatch};
 use crate::span::Window;
 
@@ -84,6 +85,16 @@ impl<'held, H: Holding + ?Sized> Overlay<'held, H> {
     /// it read or wrote, and each key it came to in a range.
     pub(super) const fn toll(&self) -> u64 {
         self.toll.0
+    }
+
+    /// Has moved as much as `toll` says, and no more.
+    pub(super) const fn reset_toll(&mut self, toll: u64) {
+        self.toll.0 = toll;
+    }
+
+    /// The result for `question`, as [`Holding::result`] finds it.
+    pub(super) fn result(&mut self, question: &[u8]) -> Result<Recalled, H::Error> {
+        self.holding.result(question)
     }
 
     /// What `key` holds now.

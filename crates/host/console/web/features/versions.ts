@@ -37,6 +37,21 @@ export function standing(app: App): Health {
   return app.live === null ? { tone: "none", word: "No version" } : { tone: "ok", word: "Live" };
 }
 
+/** Whether the live version of `app` has vulnerabilities by the Go that it was built with. */
+export function outdated({ built }: App): boolean {
+  return (built?.flaws?.length ?? 0) > 0;
+}
+
+/** `version` of Go as people write it: Go 1.27.5. */
+export function goOf(version: string): string {
+  return version.replace(/^go/, "Go ");
+}
+
+/** The page that tells of the vulnerability `id`. */
+export function flawUrl(id: string): string {
+  return `https://pkg.go.dev/vuln/${id}`;
+}
+
 /** A repository whose jobs put versions of an app, or a machine that does. */
 export interface Supplier extends Home {
   /** A repository's name when a job of it last put a version, or its number until one did. */

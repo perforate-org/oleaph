@@ -101,8 +101,12 @@ test("an operator sees the apps of a space, and one of them", async () => {
   // The sidebar no longer covers them.
   await app.waitFor("label:Shards", { state: "gone" });
   expect(app.texts()).toContain("No version");
+  expect(app.texts().filter((text) => text === "Outdated Go").length).toBe(1);
   await app.press("label:storefront");
   await app.waitFor("text:Versions");
+  for (const text of ["Outdated Go", "Go 1.27.5", "v0.3.1", "GO-2026-1234", "Go 1.27.6"]) {
+    expect(app.texts()).toContain(text);
+  }
   for (const text of ["Candidate", "Controller xkbqi-2qaaa…", "6dcb09b", "Pull requests", "App of its own", "Switched to"]) {
     expect(app.texts()).toContain(text);
   }

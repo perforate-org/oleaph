@@ -140,6 +140,25 @@ fn passes(meta: &Alone) -> usize {
 
 const PLACED: Published = Published::Installing(Installing::Installed(Space::founding()));
 
+#[test]
+fn a_publisher_stands_with_the_version_that_is_to_be_live() {
+    let meta = meta();
+    let live = || {
+        let read = stands(&meta, &space(), PUBLISHER).now_or_never();
+        read.unwrap().unwrap().unwrap().live()
+    };
+    assert_eq!(live(), None, "there is no app yet");
+    assert_eq!(
+        published(&meta, &asked(1, 0, b"one", Debut::Live), NOW),
+        PLACED
+    );
+    assert_eq!(live(), Some(Digest::component(b"one")));
+    let read = stands(&meta, &space(), PUBLISHER).now_or_never();
+    let other = Digest::component(b"two");
+    let moved = read.unwrap().unwrap().unwrap().towards(other);
+    assert_eq!(moved.live(), Some(other));
+}
+
 //= docs/apps.md#show-a-pull-request
 //# good for one version and its files
 #[test]

@@ -196,14 +196,14 @@ fn list<'shards>(shards: impl IntoIterator<Item = &'shards ShardId>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_crypto::{Algorithm, SigningKey};
+    use oleaph_crypto::NodeSecret;
     use oleaph_storage::Deadline;
 
     use super::*;
 
     #[test]
     fn a_node_is_away_for_its_own_reasons() {
-        let key = SigningKey::from_seed(Algorithm::Ed25519, [4; 32]).verifying_key();
+        let key = NodeSecret::from_seed([4; 32]).transport_key();
         let peer = Peer::new(([10, 0, 0, 4], 7000).into(), key);
         let away = |id, away| Absence::new(NodeId::new(id), peer.clone(), away);
         let silent = Away::Silent(Deadline::from_millis(1));

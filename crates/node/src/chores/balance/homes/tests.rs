@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::Peer;
-use oleaph_crypto::{Algorithm, SigningKey};
+use oleaph_crypto::NodeSecret;
 use oleaph_meta::{Placement, Registry};
 use oleaph_net::{Founding, Steered};
 use oleaph_raft::{Backup, NodeId};
@@ -48,7 +48,7 @@ fn a_shard_that_was_recorded_but_never_led_is_started() {
         placed((own, 5), &[1, 9], 0),
         placed((SpaceId::new(9), 6), &[1, 2], 0),
     ]);
-    let key = SigningKey::from_seed(Algorithm::Ed25519, [4; 32]).verifying_key();
+    let key = NodeSecret::from_seed([4; 32]).transport_key();
     let peer = Peer::new(([10, 0, 0, 4], 7000).into(), key);
     let peers: BTreeMap<NodeId, Peer> = [1, 2, 3].map(|id| (NodeId::new(id), peer.clone())).into();
     let started = unfounded(&registry, &peers, &[ShardId::new(1)].into());
@@ -105,7 +105,7 @@ fn a_leader_that_answers_anything_but_done_made_no_change() {
 
 #[test]
 fn a_node_asks_others_only_over_the_network() {
-    let key = SigningKey::from_seed(Algorithm::Ed25519, [1; 32]).verifying_key();
+    let key = NodeSecret::from_seed([1; 32]).transport_key();
     let peer = Peer::new(([10, 0, 0, 1], 7000).into(), key);
     let (me, other) = (NodeId::new(1), NodeId::new(2));
     assert_eq!(Whom::of(me, (me, &peer)), Whom::Me);

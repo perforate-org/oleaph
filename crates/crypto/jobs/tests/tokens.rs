@@ -377,7 +377,6 @@ fn github_tells_whose_code_runs() {
         "pull_request_target",
         "issue_comment",
         "workflow_run",
-        "schedule",
         "dynamic",
         "",
     ] {
@@ -414,12 +413,14 @@ fn github_tells_all_of_a_job() {
 #[test]
 fn gitlab_tells_whose_code_runs() {
     let from = |source: &str| gitlab_job(&json!({"pipeline_source": source}));
-    assert_eq!(from("web").unwrap().trigger(), &branch("main"));
+    for source in ["web", "schedule"] {
+        assert_eq!(from(source).unwrap().trigger(), &branch("main"), "{source}");
+    }
     assert_eq!(
         from("merge_request_event").unwrap().trigger(),
         &Trigger::PullRequest(None)
     );
-    for source in ["trigger", "pipeline", "schedule", "api", "chat", ""] {
+    for source in ["trigger", "pipeline", "api", "chat", ""] {
         assert_eq!(from(source), Err(Untrusted::Job(Untold::Event)), "{source}");
     }
     assert_eq!(

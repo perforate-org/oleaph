@@ -288,6 +288,9 @@ impl Rehearsed {
                 roster.encode(out);
                 Ok(())
             }
+            Self::Lacks(Missing::Result(_)) => {
+                Err(io::Error::other("a member looks for no results"))
+            }
             Self::Ran(rehearsal) => {
                 out.push(RAN);
                 rehearsal.release.encode(out);
@@ -443,7 +446,9 @@ impl<'state, M: Medium> Home<'state, M> {
                 }
                 held.iter().try_for_each(|own| self.scan(own))
             }
-            missing @ (Missing::Graph(_) | Missing::Listed(_)) => Err(Stopped::Lacks(missing)),
+            missing @ (Missing::Graph(_) | Missing::Listed(_) | Missing::Result(_)) => {
+                Err(Stopped::Lacks(missing))
+            }
         }
     }
 

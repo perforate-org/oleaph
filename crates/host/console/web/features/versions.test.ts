@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 
 import type { App, Change, Code, Job, Publisher, Rollout } from "./api";
-import { ago, authorOf, codeOf, commitUrl, dated, done, listed, suppliersOf, standing, versionsOf } from "./versions";
+import { ago, authorOf, codeOf, commitUrl, dated, done, flawUrl, goOf, listed, outdated, suppliersOf, standing, versionsOf } from "./versions";
 
 const OPERATOR = { kind: "operator" } as const;
 
@@ -32,6 +32,7 @@ const change = (at: number, what: Change["change"], version: string, by: Change[
 
 const app = (more: Partial<App> = {}): App => ({
   live: null,
+  built: null,
   before: [],
   tried: [],
   rollout: null,
@@ -119,6 +120,14 @@ test("apps are in the order of their names, each with what made its version live
   const all = listed({ "shop-pr-10": app(), "shop-pr-9": app(), mailer: app({ live: "aa", history }) });
   expect(all.map(({ name }) => name)).toEqual(["mailer", "shop-pr-9", "shop-pr-10"]);
   expect(all.map(({ since }) => since)).toEqual([switched, null, null]);
+});
+
+test("an app is outdated once its Go is known to have a vulnerability", () => {
+  const flaw = { id: "GO-2026-1", summary: "Requests in net/http", fixed: "go1.27.6" };
+  const built = (flaws: readonly (typeof flaw)[] | null) => app({ built: { go: "go1.27.5", flaws, fix: null } });
+  expect([app(), built(null), built([]), built([flaw])].map(outdated)).toEqual([false, false, false, true]);
+  expect(goOf("go1.27.5")).toBe("Go 1.27.5");
+  expect(flawUrl(flaw.id)).toBe("https://pkg.go.dev/vuln/GO-2026-1");
 });
 
 test("how long ago is told from a minute on", () => {

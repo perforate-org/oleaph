@@ -24,13 +24,31 @@ pub struct Rest {
     watches: Vec<Watch>,
     /// The first moment at which some of it is gone, though nothing changes.
     until: Option<Deadline>,
+    /// About how many bytes those who watch need for that.
+    size: usize,
 }
 
 impl Rest {
     /// What was `noted`; `None` when some of it may change unheard.
     pub(crate) fn of(noted: Noted) -> Option<Self> {
+        let size = noted.size();
         let (watches, hearing, until) = noted.into_parts();
-        (hearing == Watched::All).then_some(Self { watches, until })
+        (hearing == Watched::All).then_some(Self {
+            watches,
+            until,
+            size,
+        })
+    }
+
+    /// About how many bytes those who watch need for it.
+    pub(crate) const fn size(&self) -> usize {
+        self.size
+    }
+
+    /// Whether some of it is known to have changed by `now`, without asking.
+    pub(crate) fn is_over(&self, now: Deadline) -> bool {
+        self.until.is_some_and(|until| now >= until)
+            || self.watches.iter().any(|watch| watch.end().is_some())
     }
 
     /// Whether none of it changed, as those that `ears` hear on `shards` say

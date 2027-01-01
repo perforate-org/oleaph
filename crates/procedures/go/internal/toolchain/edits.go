@@ -30,13 +30,18 @@ func before(add, from string) edit { return edit{from, add + from} }
 // An added file is one of patches that Go has not, at path in GOROOT/src.
 type added struct{ path, patch string }
 
+func sumOf(text []byte) string {
+	sum := sha256.Sum256(text)
+	return hex.EncodeToString(sum[:])
+}
+
 // changed reads the file from root and changes it.
 func (s source) changed(root string) (string, error) {
 	was, err := os.ReadFile(filepath.Join(root, "src", s.path))
 	if err != nil {
 		return "", err
 	}
-	if sum := sha256.Sum256(was); hex.EncodeToString(sum[:]) != s.sum {
+	if sumOf(was) != s.sum {
 		return "", fmt.Errorf("%s in %s is not the one of %s", s.path, root, Go)
 	}
 	text := string(was)
@@ -69,8 +74,23 @@ var (
 		{"crypto/internal/sysrand/rand_wasip1.go", "9e956227290cd25d9b9b0f155aafdd3ef28cd061f2ea361c0a09517116ae51b6", []edit{
 			before("	oleaphDraws()\n", "	return syscall.RandomGet(b)\n"),
 		}},
+		{"encoding/json/v2/arshal.go", "3f5255a2bcca3089b92decab8cf530ab83bb07645223505dee5b5f50539393e9", []edit{
+			after("func Marshal(in any, opts ...Options) (out []byte, err error) {\n", "	if planned, ok := marshalPlanned(in, opts, endless); ok {\n		return planned, nil\n	}\n"),
+			after("func Unmarshal(in []byte, out any, opts ...Options) (err error) {\n", "	if unmarshalPlanned(in, out, opts) {\n		return nil\n	}\n"),
+			{"	enc := export.GetStreamingEncoder(out, opts...)\n	defer export.PutStreamingEncoder(enc)\n	xe := export.Encoder(enc)\n	xe.Flags.Set(jsonflags.OmitTopLevelNewline | 1)\n	err = marshalEncode(enc, in, &xe.Struct)\n", "	enc := export.GetStreamingEncoder(out, opts...)\n	defer export.PutStreamingEncoder(enc)\n	xe := export.Encoder(enc)\n	xe.Flags.Set(jsonflags.OmitTopLevelNewline | 1)\n	if planned, ok := marshalPlanned(in, opts, streamed); ok {\n		err = xe.WriteWhole(planned)\n	} else {\n		err = marshalEncode(enc, in, &xe.Struct)\n	}\n"},
+			{"	dec := export.GetStreamingDecoder(in, opts...)\n	defer export.PutStreamingDecoder(dec)\n	xd := export.Decoder(dec)\n	err = unmarshalDecode(dec, out, &xd.Struct, true)\n", "	dec := export.GetStreamingDecoder(in, opts...)\n	defer export.PutStreamingDecoder(dec)\n	xd := export.Decoder(dec)\n	if !readPlanned(dec, out, opts) {\n		err = unmarshalDecode(dec, out, &xd.Struct, true)\n	}\n"},
+		}},
+		{"encoding/json/v2_stream.go", "ae20daf462b86bf14884637fc2e8256aaadd9bba91c580fbb6840020e6a12898", []edit{
+			after("	\"reflect\"\n\n", "	\"encoding/json/internal\"\n"),
+			before("	if internal.TakePlanned(dec.dec, v, dec.opts) {\n		dec.hadPeeked, dec.hadEOF = false, false\n		return nil\n	}\n", "	b, err := dec.dec.ReadValue()\n"),
+			{"	e := export.GetBufferedEncoder(enc.opts)\n	defer export.PutBufferedEncoder(e)\n	if err := jsonv2.MarshalEncode(e, v); err != nil {\n		return err\n	}\n	b := export.Encoder(e).Buf // b must not leak current scope\n", "	b, err := jsonv2.Marshal(v, enc.opts)\n	if err != nil {\n		return err\n	}\n"},
+		}},
 	}
 	runtimeAdded = []added{
+		{"encoding/json/internal/oleaph.go", "patches/jsoninternal_oleaph.go.txt"},
+		{"encoding/json/jsontext/oleaph.go", "patches/jsontext_oleaph.go.txt"},
+		{"encoding/json/v2/oleaph.go", "patches/json_oleaph.go.txt"},
+		{"encoding/json/v2/oleaph_wasip1.go", "patches/json_wasip1_oleaph.go.txt"},
 		{"runtime/oleaph_wasip1.go", "patches/runtime_oleaph.go.txt"},
 		{"crypto/internal/sysrand/oleaph_wasip1.go", "patches/sysrand_oleaph.go.txt"},
 	}

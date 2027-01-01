@@ -12,7 +12,7 @@ use oleaph_meta::keepers::Layouts;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Allowance, AppName, Command, Deadline, Editions, Pauses, Quota, Reads, Searchable,
-    Settling, TxnId, Version,
+    Settling, TxnId, Version, Window,
 };
 use parking_lot::Mutex;
 
@@ -42,13 +42,24 @@ pub(crate) struct Noted {
     until: Option<Deadline>,
     /// Whether all of it is watched.
     watched: Watched,
+    /// About how many bytes those who watch need for that.
+    size: usize,
 }
+
+/// About how many bytes one thing that is looked at takes where it is watched,
+/// but for its keys.
+const LOOK: usize = 512;
 
 impl Noted {
     /// What is watched, whether that is all, and the first moment at which
     /// some of what was found is gone though nothing changes.
     pub(crate) fn into_parts(self) -> (Vec<Watch>, Watched, Option<Deadline>) {
         (self.watches, self.watched, self.until)
+    }
+
+    /// About how many bytes those who watch need for that.
+    pub(crate) const fn size(&self) -> usize {
+        self.size
     }
 }
 
@@ -89,6 +100,7 @@ impl<'ears, S: Shards> Listening<'ears, S> {
     /// What `read` comes to on `shard`, by the word of those that `reads` says,
     /// who watch it from then on.
     async fn read(&self, shard: ShardId, read: Read, reads: Reads) -> Option<Reply> {
+        let size = sized(&read);
         let asked = (shard, read, reads);
         let (findings, until, watch) = match self.ears.read(self.shards, asked, &self.bell).await? {
             Came::Found {
@@ -100,7 +112,11 @@ impl<'ears, S: Shards> Listening<'ears, S> {
         };
         self.until(until);
         match watch {
-            Some(watch) => self.noted.lock().watches.push(watch),
+            Some(watch) => {
+                let mut noted = self.noted.lock();
+                noted.watches.push(watch);
+                noted.size = noted.size.saturating_add(size);
+            }
             None => self.unwatched(),
         }
         Some(match findings {
@@ -170,6 +186,34 @@ impl<'ears, S: Shards> Listening<'ears, S> {
         Some(Reply::Value(values.into_iter().next().flatten()))
     }
 
+    /// The entries that `window` asks for on `shard`, as [`Call::Scan`] asks
+    /// for them.
+    async fn entries(&self, shard: ShardId, window: Window) -> Option<Reply> {
+        let nothing = || Some(Reply::Failed("the entries of a window".to_owned()));
+        let (mut entries, mut rest) = (Vec::new(), Some(window.span().clone()));
+        while let Some(span) = rest.take()
+            && window.full(&entries).is_none()
+        {
+            let part = Window::new(span.clone(), window.order(), window.limit());
+            let sights = match self.look(shard, vec![Look::Sweep(part)]).await? {
+                Ok(sights) => sights,
+                Err(reply) => return Some(reply),
+            };
+            let Some(Sight::Swept(swept)) = sights.into_iter().next() else {
+                return nothing();
+            };
+            let Some((_, held, more)) = swept.of(span, window.order()) else {
+                return nothing();
+            };
+            entries.extend(held);
+            rest = more;
+        }
+        if let Some(full) = window.full(&entries) {
+            entries.truncate(full);
+        }
+        Some(Reply::Entries(entries))
+    }
+
     /// What `read` finds on `shard`, as [`Call::LatestGraph`] asks for it.
     async fn latest_graph(&self, shard: ShardId, read: GraphRead) -> Option<Reply> {
         let sights = match self.look(shard, vec![Look::Vertex(read)]).await? {
@@ -181,6 +225,23 @@ impl<'ears, S: Shards> Listening<'ears, S> {
             _ => Reply::Failed("what a read of a vertex finds".to_owned()),
         })
     }
+}
+
+/// About how many bytes whoever watches what `read` looks at needs for that.
+fn sized(read: &Read) -> usize {
+    let Read::Looks(asked) = read else {
+        return LOOK;
+    };
+    let keys = asked.looks().iter().map(|look| {
+        if let Look::Value(key) = look {
+            key.len()
+        } else if let Look::Sweep(window) = look {
+            window.span().start().len()
+        } else {
+            0
+        }
+    });
+    keys.fold(0, |size, key| size.saturating_add(key).saturating_add(LOOK))
 }
 
 /// Whether what `call` asks does not change unheard. What an app is changes
@@ -210,6 +271,8 @@ impl<S: Shards> Shards for Listening<'_, S> {
         } else if let Call::Get { key, .. } = call {
             // As of the moment too, whatever version it names.
             self.value(shard, key).await
+        } else if let Call::Scan { window, .. } = call {
+            self.entries(shard, window).await
         } else if let Call::LatestGraph(read) = call {
             self.latest_graph(shard, read).await
         } else if let Call::Propose(Command::Call(call)) = call {

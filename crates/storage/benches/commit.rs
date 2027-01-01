@@ -62,10 +62,6 @@ fn wal_append(c: &mut Criterion) {
     let integrities = [
         ("checksum", Integrity::Checksum),
         (
-            "signed-ed25519",
-            Integrity::Signed(SigningKey::from_seed(Algorithm::Ed25519, [1; 32])),
-        ),
-        (
             "signed",
             Integrity::Signed(SigningKey::from_seed(Algorithm::MlDsa65Ed25519, [1; 32])),
         ),

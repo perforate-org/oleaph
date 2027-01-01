@@ -70,6 +70,19 @@ pub(crate) struct Place {
     setup: Config,
     /// By which steps a version goes to everybody, if not at once.
     rollout: Option<Plan>,
+    updates: Updates,
+}
+
+/// Who sees to it that an app is built again once what it was built with has a
+/// vulnerability.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Updates {
+    /// A job of its repository that looks each day.
+    #[default]
+    Automatic,
+    /// Its people: such a job leaves it to them.
+    Manual,
 }
 
 /// Where the jobs of a publisher put an app.
@@ -99,6 +112,8 @@ struct Written {
     setup: Option<toml::Table>,
     #[serde(default, deserialize_with = "spelled_if_any")]
     rollout: Option<Plan>,
+    #[serde(default)]
+    security_updates: Updates,
 }
 
 /// What the file says of an app does not go together.
@@ -126,6 +141,7 @@ impl TryFrom<Written> for Place {
             from,
             setup,
             rollout,
+            security_updates,
         } = written;
         let jobs = match (to, publisher) {
             (Some(to), Some(publisher)) => Some(Jobs {
@@ -147,6 +163,7 @@ impl TryFrom<Written> for Place {
             from,
             setup,
             rollout,
+            updates: security_updates,
         })
     }
 }
@@ -254,6 +271,11 @@ impl Place {
         self.rollout.as_ref()
     }
 
+    /// Who has it built again for a vulnerability.
+    pub(super) const fn updates(&self) -> Updates {
+        self.updates
+    }
+
     /// What the setup of the app is told.
     pub(super) fn setup(&self) -> Config {
         self.setup.clone()
@@ -283,7 +305,7 @@ mod tests {
     use oleaph_jobs::Right;
     use oleaph_storage::{AppName, Config};
 
-    use super::{Settings, Unsettled};
+    use super::{Settings, Unsettled, Updates};
     use crate::args::project::job::{Doing, Job};
 
     const ID: &str = "0123456789abcdef0123456789abcdef";
@@ -309,7 +331,7 @@ mod tests {
         let text = format!(
             "[deploy.shop]\nto = 'https://db.example/'\npublisher = '{ID}'\nspace = 'games'\n\
              from = 'out'\npr-publisher = '{PULLS}'\n[deploy.site]\nto = 'http://localhost:1'\npublisher = '{ID}'\n\
-             [deploy.slow]\nrollout = '5% 1h, 50% 1h'\n"
+             [deploy.slow]\nrollout = '5% 1h, 50% 1h'\nsecurity-updates = 'manual'\n"
         );
         std::fs::write(&file, text).unwrap();
         let mut settings = Settings::read(&file).unwrap();
@@ -343,6 +365,10 @@ mod tests {
         assert_eq!(site.plan(), None, "to everybody at once");
         let slow = settings.take(&app("slow")).unwrap();
         assert_eq!(slow.plan().unwrap().to_string(), "5% 1h, 50% 1h");
+        assert_eq!(
+            (site.updates(), slow.updates()),
+            (Updates::Automatic, Updates::Manual)
+        );
         let nowhere = slow.job(&app("slow"), live).unwrap_err();
         assert!(matches!(nowhere, Unsettled::Nowhere(_)), "{nowhere}");
         let other = settings.take(&app("other"));
@@ -422,6 +448,10 @@ mod tests {
                 "missing field `to`",
             ),
             ("[deploy.shop]\nspace = 'games'", "missing field `to`"),
+            (
+                "[deploy.shop]\nsecurity-updates = 'never'",
+                "unknown variant `never`",
+            ),
             (
                 &format!("[deploy.shop]\n{to}\npublisher = '{ID}'\ntoken = 'a'"),
                 "unknown field `token`",

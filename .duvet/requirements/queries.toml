@@ -259,3 +259,11 @@ FILTER back IS NULL
 INSERT (f)-[:CONTAINS]->(g)
 ```
 """
+
+[[spec]]
+target = "docs/queries.md#answers-that-are-kept"
+quote = "The first change to anything that the query read drops it"
+
+[[spec]]
+target = "docs/queries.md#answers-that-are-kept"
+quote = "A query that asks for the time runs each time"

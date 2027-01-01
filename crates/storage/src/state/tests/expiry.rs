@@ -356,6 +356,7 @@ fn commit(state: &mut KvState, moment: u64, moments: Moments) -> Outcome {
 
 #[test]
 fn a_part_says_when_what_it_read_expires() {
+    assert!(living().is_clear(), "nothing is prepared");
     let past = Moments::past(Deadline::from_millis(10));
     let expires = past.until(Deadline::from_millis(20));
     let all = || vec![KeyRange::new(Unbounded, Unbounded)];
@@ -368,7 +369,9 @@ fn a_part_says_when_what_it_read_expires() {
             "a lasts, z is not there",
         ),
     ] {
-        assert_eq!(prepared(reads).1, moments, "{what}");
+        let (state, told) = prepared(reads);
+        assert_eq!(told, moments, "{what}");
+        assert!(!state.is_clear(), "{what}: not decided");
     }
 }
 

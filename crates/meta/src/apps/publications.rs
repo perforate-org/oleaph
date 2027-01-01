@@ -28,13 +28,13 @@ use oleaph_consensus::Transaction;
 use oleaph_jobs::{Ask, Origin, PublisherId, Refused, Right, Vouched};
 use oleaph_rollout::Plan;
 use oleaph_shard::SpaceId;
-use oleaph_storage::{AppName, Debut};
+use oleaph_storage::{AppName, Debut, Digest};
 
 use super::bodies::Consignment;
 use super::data::stand_ins::{self, Room, Tenure};
 use super::history::Act;
 use super::publishers::{self, Enrolment};
-use super::{Installing, named_key};
+use super::{Installing, editions, named_key};
 use crate::{Result, Space};
 
 /// What the key of how often an app's live version changed begins with.
@@ -452,6 +452,7 @@ impl Published {
 pub struct Standing {
     enrolment: Enrolment,
     turn: u64,
+    live: Option<Digest>,
 }
 
 impl Standing {
@@ -459,10 +460,24 @@ impl Standing {
     /// changed `turn` times.
     #[must_use]
     pub const fn new(enrolment: Enrolment, turn: u64) -> Self {
-        Self { enrolment, turn }
+        Self {
+            enrolment,
+            turn,
+            live: None,
+        }
     }
 
-    /// Appends `bytes(enrolment) | turn u64`, the enrolment as its text.
+    /// The same, whose app is to have the version of `digest` live: its shards
+    /// may not have it yet.
+    #[must_use]
+    pub fn towards(self, digest: Digest) -> Self {
+        Self {
+            live: Some(digest),
+            ..self
+        }
+    }
+
+    /// Appends `bytes(enrolment) | turn u64 | live digest?`, the enrolment as its text.
     ///
     /// # Errors
     ///
@@ -470,6 +485,10 @@ impl Standing {
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_bytes(out, self.enrolment.to_string().as_bytes())?;
         out.extend_from_slice(&self.turn.to_le_bytes());
+        out.push(u8::from(self.live.is_some()));
+        if let Some(live) = self.live {
+            live.encode(out);
+        }
         Ok(())
     }
 
@@ -484,6 +503,11 @@ impl Standing {
         Ok(Self {
             enrolment: enrolment.ok_or(DecodeError::Invalid)?,
             turn: reader.read()?,
+            live: match reader.read()? {
+                0_u8 => None,
+                1 => Some(Digest::decode(reader)?),
+                _ => return Err(DecodeError::Invalid),
+            },
         })
     }
 
@@ -499,6 +523,13 @@ impl Standing {
     pub const fn turn(&self) -> u64 {
         self.turn
     }
+
+    /// The version that the app's shards are to have live, where others than
+    /// these say which.
+    #[must_use]
+    pub const fn live(&self) -> Option<Digest> {
+        self.live
+    }
 }
 
 /// The publisher `id` of `space`, by the records `txn` reads.
@@ -511,7 +542,12 @@ pub(crate) fn standing(
         return Ok(None);
     };
     let turn = turn(txn, space, enrolment.app())?;
-    Ok(Some(Standing { enrolment, turn }))
+    let live = editions(txn, space, enrolment.app())?.map(|kept| kept.live());
+    Ok(Some(Standing {
+        enrolment,
+        turn,
+        live,
+    }))
 }
 
 /// What is left to do for a publication, by the records.

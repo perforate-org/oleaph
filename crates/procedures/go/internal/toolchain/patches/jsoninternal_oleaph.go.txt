@@ -1,0 +1,7 @@
+// Copyright 2026 The Oleaph authors. Licensed under MIT or Apache-2.0.
+
+package internal
+
+// TakePlanned has encoding/json/v2 read the next value of a *jsontext.Decoder into out by a plan, with
+// options. It is false if there is no plan for it, or if the plan gave up: nothing is read then.
+var TakePlanned func(in, out, options any) bool

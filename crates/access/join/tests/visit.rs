@@ -64,7 +64,7 @@ impl Node {
     }
 
     fn id(&self) -> Principal {
-        Principal::of(self.peer.key())
+        Principal::of(self.peer.key().key())
     }
 
     fn url(&self) -> ClusterUrl {
@@ -134,7 +134,7 @@ async fn one_node_that_is_there_is_enough() {
     let client = someone();
     let node = Node::founded(&client).await;
     let (id, addr) = (node.id(), node.peer.addr());
-    let other = Principal::of(&client.key().unwrap());
+    let other = Principal::of(client.key().unwrap().key());
     let url = format!("oleaph://{id}@nowhere.invalid:1,{other}@{addr},{id}@{addr}/games");
     let visit = Visit::new(client, Some(url.parse().unwrap()), Vec::new());
     let (_endpoint, joined) = visit.join().await.unwrap();
@@ -148,7 +148,7 @@ async fn what_keeps_a_client_out_is_told() {
     let (id, addr) = (node.id(), node.peer.addr());
     let stranger = refused(&someone(), &node.url().to_string()).await;
     assert_eq!(mismatch(&stranger), Some(Mismatch::Stranger), "{stranger}");
-    let other = Principal::of(&client.key().unwrap());
+    let other = Principal::of(client.key().unwrap().key());
     let impostor = refused(&client, &format!("oleaph://{other}@{addr}")).await;
     assert_eq!(mismatch(&impostor), Some(Mismatch::Impostor), "{impostor}");
     let unknown = refused(&client, &format!("oleaph://{id}@nowhere.invalid:1")).await;

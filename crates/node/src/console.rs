@@ -449,7 +449,7 @@ pub enum Reply {
 const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each [in <space>] | split slot <n> \
                     | shards | space <name> cft | spaces | gateways | rooms | dismiss <id> | mix <name> <name> \
                     | durability <name> sync|interval <ms>|leader <ms>|fast \
-                    | protection <name> checksummed|signed|signed-ed25519 \
+                    | protection <name> checksummed|signed \
                     | install <name> <app> <file> | try <name> <app> <file> | config <name> <app> <file>|none | switch <name> <app> <version> | rollback <name> <app> | versions <name> <app> | uninstall <name> <app> | rollout <name> <app> [begin <version> [<plan>]|next|hold|resume|abort] | history <name> <app> | migrations <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none | pause <name> <app> [<METHOD>] [<path>] for <time> | unpause <name> <app> [<METHOD>] [<path>] | pauses <name> <app> \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
                     | searchable <name> text|reranked|judged|none | changes <name> kept|none | search <name> <query…> | gql <name> <statement…> | statements <name> [<option>…] | apps | logs <name> <app> [<option>…] | logs @node [<option>…] | errors <name> <app> | pages <name> <app> \
@@ -1395,7 +1395,7 @@ mod tests {
 
     use crate::args::installation::Installation;
     use oleaph_consensus::{Members, NodeId, Peer};
-    use oleaph_crypto::{KeyPurpose, NodeSecret};
+    use oleaph_crypto::NodeSecret;
     use oleaph_meta::{Assurance, Mix, Space, SpaceName};
     use oleaph_shard::SpaceId;
 
@@ -1412,7 +1412,7 @@ mod tests {
     }
 
     fn peer(id: u8) -> Peer {
-        let key = NodeSecret::from_seed([id; 32]).public_key(KeyPurpose::Transport);
+        let key = NodeSecret::from_seed([id; 32]).transport_key();
         Peer::new(format!("127.0.0.1:700{id}").parse().unwrap(), key)
     }
 
