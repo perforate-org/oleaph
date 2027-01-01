@@ -675,9 +675,10 @@ async fn heard(mut posting: Posting, mut recv: quinn::RecvStream, serving: Servi
             return;
         };
         let from = match (caller, plane) {
-            (Caller::Node(from), _) | (Caller::Member(from), Plane::Committee) => from,
-            // Only nodes publish to each other, and members what their
-            // shards' apps do.
+            (Caller::Node(from), _)
+            | (Caller::Member(from), Plane::Committee | Plane::Transactions) => from,
+            // Only nodes publish to each other, and members what is said on
+            // their shards.
             (Caller::Client | Caller::Guest | Caller::Member(_), _) => return,
         };
         if let Some(hearing) = serving.hearing.get() {

@@ -123,9 +123,9 @@ fn only_an_app_has_a_handler() {
     Call::new(Digest::new([1; 20]), Vec::new(), Vec::new())
         .encode(&mut out)
         .unwrap();
-    // A script's call ends in no body, the script, and writing: make it
+    // A script's call ends in no body, the script, writing, and no answers: make it
     // the handler's.
-    let [.., callee, _access] = out.as_mut_slice() else {
+    let [.., callee, _access, _answers] = out.as_mut_slice() else {
         panic!("a call");
     };
     *callee = 3;

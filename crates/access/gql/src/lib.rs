@@ -137,6 +137,7 @@ pub use run::graph::{
 pub use run::{Broken, apart};
 pub use spread::Parted;
 pub use spread::apart::Apart;
+pub use spread::bulletin::Bulletin;
 pub use spread::carried::Carried;
 pub use spread::fragment::{Fragment, Going, Stage};
 pub use spread::question::{Posed, Question, Told};

@@ -18,7 +18,7 @@ use tokio::task::JoinSet;
 
 use super::Certified;
 use crate::args::Certificate;
-use crate::client::{Hearers, Spread};
+use crate::client::{Attending, Hearers, Spread};
 
 /// Answers SQL over the spaces a node's client reaches, as
 /// [`oleaph_postgres`] says: what the node's own replicas answer goes no
@@ -55,11 +55,13 @@ impl Sql {
         let known = Arc::new(Known::counting(statements));
         let spread = Arc::new(Spread::new(Plane::Postgres, quic));
         let channels = Arc::new(Channels::relaying(Arc::<Spread>::clone(&spread)));
-        let _first = hearers.postgres.set(Arc::clone(&channels));
+        let hearer = Arc::clone(&hearers.postgres);
+        let _first = hearer.channels.set(Arc::clone(&channels));
         let spaces = Arc::new(Spaces {
             client,
             known,
             channels,
+            hearer: Arc::clone(&hearer),
         });
         let looks = Arc::clone(&spaces);
         let mut task = JoinSet::new();
@@ -68,6 +70,7 @@ impl Sql {
                 () = oleaph_postgres::serve(listener, spaces, guard) => {}
                 Some(()) = OptionFuture::from(certified.map(Certified::renew)) => {}
                 () = crate::client::look(&looks.client, |learned| spread.aim_beside(me, learned.peers())) => {}
+                () = hearer.believing(&looks.client) => {}
             }
         });
         Ok(Self { _task: task, addr })
@@ -87,6 +90,8 @@ struct Spaces {
     known: Arc<Known>,
     /// What its clients listen on.
     channels: Arc<Channels>,
+    /// Who hears what committees tell.
+    hearer: Arc<Attending<Channels>>,
 }
 
 impl Databases for Spaces {
@@ -105,6 +110,10 @@ impl Databases for Spaces {
     }
 
     async fn space(&self, name: &str) -> Option<SpaceId> {
-        crate::client::named(&self.client, name).await
+        let found = crate::client::named(&self.client, name).await;
+        // Whoever comes may listen at once, and hears its committee, which the
+        // client may have learned of only now.
+        self.hearer.believe(&self.client);
+        found
     }
 }

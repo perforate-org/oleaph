@@ -1,6 +1,7 @@
 //! What the coordinator of a transaction needs of the shards: where a key
 //! is, and a way to the leader of each.
 
+pub(crate) mod fetching;
 pub(crate) mod limits;
 pub(crate) mod meets;
 pub(crate) mod pauses;
@@ -569,6 +570,7 @@ impl Error {
             | Reply::Editions(..)
             | Reply::Rollout(_)
             | Reply::Told(_)
+            | Reply::Stopped(_)
             | Reply::Readiness(_)
             | Reply::Parted(_)
             | Reply::Noted(_)

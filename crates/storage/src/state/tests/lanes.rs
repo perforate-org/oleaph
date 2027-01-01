@@ -13,7 +13,7 @@ use crate::command::Command;
 use crate::command::script::{Act, Members, Op, Script, Watch, When};
 use crate::command::two_phase::{Decide, Decision, Outline, Prepare};
 use crate::command::txn::{KeyRange, ReadSet, Transaction, WriteBatch};
-use crate::draft::Draft;
+use crate::db::draft::Draft;
 use crate::lifetime::Lifetime;
 use crate::outcome::Outcome;
 use crate::span::SpaceId;

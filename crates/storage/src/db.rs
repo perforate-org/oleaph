@@ -3,6 +3,7 @@
 
 mod commit;
 mod core;
+pub(crate) mod draft;
 mod lock;
 mod logged;
 mod snapshot;
@@ -16,10 +17,10 @@ use oleaph_wal::{Lsn, RecoveryReport};
 
 use self::commit::GroupCommit;
 use self::core::Core;
+use self::draft::{Draft, Finished, KeyValue};
 use self::lock::DirLock;
 use crate::command::Command;
 use crate::command::txn::WriteBatch;
-use crate::draft::{Draft, Finished, KeyValue};
 use crate::error::Result;
 use crate::state::{KvState, Sure as _};
 use crate::version::Version;

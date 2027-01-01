@@ -17,6 +17,7 @@ use oleaph_storage::{
     Unreadable, Unsettled, Version, Window, WriteBatch,
 };
 use oleaph_watches::Watches;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::Chunk;
@@ -33,6 +34,7 @@ use super::{Moved, Moving, Parting};
 /// How calls and replies are encoded.
 mod history;
 mod live;
+mod paying;
 mod wire;
 
 /// Of what a [`Fake`] has reads that take longer read.
@@ -53,6 +55,8 @@ pub(crate) struct Fake {
     /// The moment its next command applies at.
     clock: Mutex<Deadline>,
     apart: ReadApart,
+    /// How many reads were made apart from its state.
+    reads: AtomicUsize,
     /// What nodes have it watch, if it does that.
     watches: Option<Arc<Watches>>,
     /// What it keeps of what it changed, if it does that.
@@ -107,6 +111,7 @@ impl Fake {
             shard,
             clock: Mutex::new(Deadline::ZERO),
             apart: ReadApart::Copy,
+            reads: AtomicUsize::new(0),
             watches: None,
             past: None,
         }
@@ -216,6 +221,7 @@ impl Replicated for Fake {
         read: impl FnOnce(oleaph_shard::Reading<'_, oleaph_storage::Memory>) -> R + Send + 'static,
     ) -> oleaph_consensus::Result<R> {
         self.leads()?;
+        let _before = self.reads.fetch_add(1, Ordering::Relaxed);
         let state = self.state.lock().unwrap().clone();
         let reading = oleaph_shard::Reading::from(&state);
         Ok(read(match self.apart {
@@ -1185,15 +1191,20 @@ fn a_call_that_only_reads_burns_more_where_only_its_caller_waits() {
     assert_eq!(applied(&replica), logged, "neither writes");
     let on_the_state = replica.read(|state| {
         let call = runs(Access::Read);
-        super::answering::unwritten_call(
+        super::answering::calling::unwritten_call(
             state,
-            &super::answering::Beside::default(),
+            (
+                &super::answering::Beside::default(),
+                &super::answering::calling::Tracing::Untold,
+            ),
             &call,
             Deadline::ZERO,
         )
     });
     let outcome = on_the_state.now_or_never().unwrap().unwrap();
-    let outcome = outcome.sure().unwrap();
+    let super::answering::tried::Tried::Came(outcome) = outcome.sure() else {
+        panic!("it only reads");
+    };
     assert_eq!(
         replied(Reply::Applied(outcome)),
         "1000000000 ByShard",
@@ -1239,15 +1250,18 @@ fn a_call_that_only_reads_is_answered_beside_a_prepared_transaction() {
     let is_answered = |access| {
         let call = script_call("get", &["{k}free"]).with_access(access);
         let on_the_state = replica.read(move |state| {
-            super::answering::unwritten_call(
+            super::answering::calling::unwritten_call(
                 state,
-                &super::answering::Beside::default(),
+                (
+                    &super::answering::Beside::default(),
+                    &super::answering::calling::Tracing::Untold,
+                ),
                 &call,
                 Deadline::ZERO,
             )
         });
         let outcome = on_the_state.now_or_never().unwrap().unwrap();
-        outcome.sure().is_some()
+        matches!(outcome.sure(), super::answering::tried::Tried::Came(_))
     };
     assert!(is_answered(Access::Read), "without the log");
     assert!(!is_answered(Access::Write), "it may write what is locked");
