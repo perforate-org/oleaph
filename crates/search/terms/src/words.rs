@@ -5,23 +5,27 @@ use std::ops::Range;
 
 use concorde_highlight::{Length, Mark, highlights, snippet};
 
-use crate::analyze::{characters, katakana, placed_units};
+use crate::analyze::{Unit, characters, katakana, placed_units, units};
+use crate::phrase::{Phrase, Quoted, Text};
 
 /// What a word that every document has weighs in the choice of an excerpt. A
 /// word again in the same excerpt weighs a fourth.
 const LEAST: u32 = 4;
 
-/// The words a search looked for ([`Query::telling_words`]), with those that
+/// How common each word is where nobody knows.
+const EQUAL: Common = Common::new(1, 1);
+
+/// The words a search looked for, with those that
 /// stand for them: what the last one starts, and what a mistyped one was
 /// likely meant to be.
-///
-/// [`Query::telling_words`]: crate::Query::telling_words
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Words {
     /// By stem, as [`units`](crate::analyze::units) reads texts.
     stems: BTreeMap<String, Word>,
     /// Chinese, Japanese and Korean characters asked for by themselves.
     lone: BTreeMap<char, Word>,
+    /// What is to be just so.
+    phrases: Vec<(Phrase, Word)>,
 }
 
 /// One of the words.
@@ -34,14 +38,15 @@ struct Word {
 
 /// How common a word is: how many documents have it, and of how many.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Common {
+pub struct Common {
     having: u64,
     of: u64,
 }
 
 impl Common {
     /// So common that `having` documents have it, of all `of`.
-    pub(crate) const fn new(having: u64, of: u64) -> Self {
+    #[must_use]
+    pub const fn new(having: u64, of: u64) -> Self {
         Self { having, of }
     }
 
@@ -54,17 +59,46 @@ impl Common {
 }
 
 impl Words {
+    /// The words of `query` themselves, for whoever has no index that knows
+    /// which are rare. A phrase says as much as its words together.
+    #[must_use]
+    pub fn of(query: &str) -> Self {
+        let quoted = Quoted::of(query);
+        let mut words = Self::default();
+        let mut parts = 0_usize..;
+        for (unit, part) in units(quoted.rest()).into_iter().zip(&mut parts) {
+            match unit {
+                Unit::Word(_) | Unit::Pair(_) => words.add_stem(unit.stem(), part, EQUAL),
+                Unit::Lone(lone) => {
+                    let lone = lone.chars().map(|one| (one, Word::new(part, EQUAL)));
+                    words.lone.extend(lone);
+                }
+            }
+        }
+        for (phrase, part) in quoted.phrases().iter().zip(parts) {
+            let several = u32::try_from(phrase.stems().len()).unwrap_or(u32::MAX);
+            let word = Word::new(part, EQUAL).times(several);
+            words.phrases.push((phrase.clone(), word));
+        }
+        words
+    }
+
     /// Adds the word whose stem is `stem`, which stands for the one numbered
     /// `part`.
-    pub(crate) fn add_stem(&mut self, stem: String, part: usize, common: Common) {
+    pub fn add_stem(&mut self, stem: String, part: usize, common: Common) {
         let word = Word::new(part, common);
         let _word = self.stems.entry(stem).or_insert(word);
     }
 
     /// Adds `lone`, a character asked for by itself, numbered `part`.
-    pub(crate) fn add_lone(&mut self, lone: char, part: usize, common: Common) {
+    pub fn add_lone(&mut self, lone: char, part: usize, common: Common) {
         let word = Word::new(part, common);
         let _word = self.lone.entry(lone).or_insert(word);
+    }
+
+    /// Adds `phrase`, numbered `part`.
+    pub fn add_phrase(&mut self, phrase: Phrase, part: usize, common: Common) {
+        self.phrases.push((phrase, Word::new(part, common)));
     }
 
     /// `text`, with where it has the words.
@@ -100,6 +134,12 @@ impl Words {
                 marks.extend(word.map(|word| word.at(place.range())));
             }
         }
+        if !self.phrases.is_empty() {
+            let text = Text::of(text);
+            for (phrase, word) in &self.phrases {
+                marks.extend(phrase.places(&text).map(|place| word.at(place)));
+            }
+        }
         marks
     }
 }
@@ -109,6 +149,14 @@ impl Word {
         Self {
             part: u32::try_from(part).unwrap_or(u32::MAX),
             weight: common.weight(),
+        }
+    }
+
+    /// One that weighs as much as `several` of it.
+    const fn times(self, several: u32) -> Self {
+        Self {
+            part: self.part,
+            weight: self.weight.saturating_mul(several),
         }
     }
 
@@ -140,6 +188,12 @@ impl Marked {
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Where it has the words, in characters: apart, and in order.
+    #[must_use]
+    pub fn matches(&self) -> &[Range<u32>] {
+        &self.matches
     }
 
     /// The text in pieces, in order, none of them empty.
@@ -174,6 +228,7 @@ impl Marked {
 #[cfg(test)]
 mod tests {
     use super::{Common, Marked, Piece, Words};
+    use crate::phrase::Quoted;
 
     const FEW: Common = Common { having: 1, of: 64 };
     const MANY: Common = Common { having: 64, of: 64 };
@@ -208,6 +263,37 @@ mod tests {
             assert_eq!(tea.mark(text).text(), text);
         }
         assert_eq!(bracketed(&Words::default().mark("tea")), "tea");
+    }
+
+    #[test]
+    fn a_phrase_is_marked_where_it_is_just_so() {
+        let quoted = Quoted::of("\"red boat\"");
+        let mut words = words(&[("boat", MANY)]);
+        for phrase in quoted.phrases() {
+            words.add_phrase(phrase.clone(), 2, FEW);
+        }
+        let text = "red and a Red Boat";
+        assert_eq!(bracketed(&words.mark(text)), "red and a [Red Boat]");
+        let long = format!("boat {} a red boat", "and on ".repeat(20));
+        assert!(words.excerpt(&long, 20).text().ends_with("red boat"));
+    }
+
+    #[test]
+    fn a_query_says_by_itself_what_to_mark() {
+        let marked = |query: &str, text| bracketed(&Words::of(query).mark(text));
+        let text = "boats, a red boat and 子猫";
+        assert_eq!(marked("boat", text), "[boats], a red [boat] and 子猫");
+        assert_eq!(
+            marked("\"red boat\" 猫", text),
+            "boats, a [red boat] and 子[猫]"
+        );
+        assert_eq!(marked("", text), text);
+        let places = Words::of("猫 a").mark(text).matches().to_vec();
+        assert_eq!(places, [7..8, 23..24]);
+        // The phrase says more than either word.
+        let long = format!("tea {} red boat", "and on ".repeat(20));
+        let found = Words::of("tea \"red boat\"").excerpt(&long, 20);
+        assert!(found.text().ends_with("red boat"), "{found:?}");
     }
 
     #[test]

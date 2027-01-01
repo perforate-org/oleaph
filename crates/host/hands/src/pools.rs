@@ -19,6 +19,10 @@ static HANDS: Pool = LazyLock::new(|| pool("hand", || ()));
 /// The same for a thread that [gives way](give_way): they do so too.
 static SPARE: Pool = LazyLock::new(|| pool("spare", give_way));
 
+/// The threads of [`start`](crate::start), which split their work among
+/// themselves: a height that is split meanwhile waits for none of them.
+pub(super) static AHEAD: Pool = LazyLock::new(|| pool("next", || HELPERS.set(&AHEAD)));
+
 /// The threads of [`check`](crate::check), but the one that has the signatures.
 pub(super) static EYES: Pool = LazyLock::new(|| pool("eye", || ()));
 

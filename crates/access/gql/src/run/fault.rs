@@ -87,6 +87,9 @@ pub enum Fault {
     /// edges carry what the program says.
     #[error("an edge whose label a program numbered keeps no properties")]
     EdgeProperties,
+    /// A map that has a name that no property goes by, nor any that the query says or is given.
+    #[error("no property goes by the name {0} that a map has: say it in the query")]
+    Unheard(String),
     /// Labels of something that has none.
     #[error("only a node or an edge has labels")]
     NoLabels,
@@ -99,6 +102,12 @@ pub enum Fault {
     /// Words that are no text.
     #[error("TEXT_SCORE wants a text of the words to look for")]
     NoWords,
+    /// A text to show, or the words of a query, that are no text.
+    #[error("TEXT_SNIPPET and TEXT_HIGHLIGHTS want a text and a text of the words to look for")]
+    Unshown,
+    /// A piece of a text that is to have no such number of characters.
+    #[error("TEXT_SNIPPET gives from 1 to {0} characters")]
+    Overlong(u32),
     /// Scores by an index that is still to be built where a vertex is.
     #[error("the index is still being built: ask again in a moment")]
     Unscored,
@@ -199,8 +208,8 @@ pub enum Fault {
     #[error("another has this value, and only one may")]
     Taken(Option<Doubled>),
     /// An edge that carries its properties in a way that is newer than the
-    /// catalog the query goes by.
-    #[error("an edge has its properties with it in a way that the catalog does not say")]
+    /// catalog the query goes by, or something whose name is.
+    #[error("something in the graph is newer than the names that the query goes by: ask again")]
     Unlaid,
     /// A sequence that gave all of its numbers.
     #[error("nextval: reached the last number of the sequence, {}", last(.0))]

@@ -9,12 +9,15 @@ use leaph_gql::ast::{
 };
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql_eval::cast::eval_cast_expr;
+use leaph_gql_eval::construct::duration_between;
+use leaph_gql_eval::cypher::{CypherOperator, eval_cypher_function, eval_cypher_operator};
 use leaph_gql_eval::json::eval_json_function;
 use leaph_gql_eval::postgres::{SessionZone, eval_postgres_function};
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_graph::GlobalVertexId;
 use unicode_normalization::UnicodeNormalization as _;
 
+use super::shown::shown;
 use crate::plan::expr::Function;
 use crate::row::element::{Element, Walk};
 use crate::run::facts::changed::is_new;
@@ -37,6 +40,7 @@ pub(in crate::run) fn apply(function: Function, arguments: Vec<Value>) -> Result
         | Function::Meets(_)
         | Function::Matches
         | Function::In
+        | Function::Operator(CypherOperator::Compare(_) | CypherOperator::In)
         | Function::AllDifferent
         | Function::Same => arguments.into_iter().map(comparable).collect(),
         _ => {
@@ -56,6 +60,9 @@ pub(in crate::run) fn apply(function: Function, arguments: Vec<Value>) -> Result
         Function::IsLike(kind) => return is_like(kind, arguments),
         Function::Trim(spec) => return trim(spec, &arguments),
         Function::Slice => return slice(arguments),
+        Function::Operator(operator) => return Ok(eval_cypher_operator(operator, arguments)?),
+        Function::Cypher(function) => return Ok(eval_cypher_function(function, &arguments)?),
+        Function::Shown(what) => return shown(what, &arguments),
         Function::Walk => return walk(&arguments),
         _ => {}
     }
@@ -168,6 +175,7 @@ fn unary(function: Function, value: Value) -> Result<Value, Fault> {
         _ => {}
     }
     Ok(match function {
+        Function::Made(constructor) => constructor.make(value)?,
         Function::Not => scalar::eval_not_expr(value)?,
         Function::Unary(op) => scalar::eval_unary_expr(op, value)?,
         Function::Abs => scalar::eval_abs_expr(value)?,
@@ -210,6 +218,20 @@ fn of_one(function: Function, value: &Value) -> Result<Value, Fault> {
         }
         (Function::PathLength, _, Some(Element::Walk(walk))) => count(walk.len()),
         (Function::Elements, _, Some(Element::Walk(walk))) => Ok(Value::List(walk.elements())),
+        (Function::Nodes, _, Some(Element::Walk(walk))) => {
+            let nodes = walk.vertices().map(Element::Node);
+            Ok(Value::List(nodes.map(Element::into_value).collect()))
+        }
+        (Function::Edges, _, Some(Element::Walk(walk))) => {
+            let edges = walk.edges().map(Element::Edge);
+            Ok(Value::List(edges.map(Element::into_value).collect()))
+        }
+        (Function::Source, _, Some(Element::Edge(edge))) => {
+            Ok(Element::Node(edge.from()).into_value())
+        }
+        (Function::Destination, _, Some(Element::Edge(edge))) => {
+            Ok(Element::Node(edge.to()).into_value())
+        }
         (Function::ElementId, _, Some(Element::Node(vertex))) if is_new(*vertex) => {
             Ok(Element::Id(*vertex).into_value())
         }
@@ -232,6 +254,7 @@ fn of_one(function: Function, value: &Value) -> Result<Value, Fault> {
 fn binary(function: Function, one: Value, other: Value) -> Result<Value, Fault> {
     Ok(match function {
         Function::Binary(op) => scalar::eval_binary_expr(one, op, other)?,
+        Function::Between(qualifier) => duration_between(&one, &other, qualifier)?,
         Function::Compare(op) => scalar::eval_compare_expr(one, op, other)?,
         // What does not compare is not so either.
         Function::Meets(op) => {
@@ -257,8 +280,13 @@ fn binary(function: Function, one: Value, other: Value) -> Result<Value, Fault> 
         _ if one == Value::Null || other == Value::Null => Value::Null,
         Function::Shorten => shorten(one, &other)?,
         Function::Entry => {
-            let Value::List(entries) = one else {
-                return Err(INVALID);
+            let entries = match (one, &other) {
+                (Value::List(entries), _) => entries,
+                (Value::Record(fields), Value::Text(name)) => {
+                    let mut named = fields.into_iter().filter(|(own, _)| own == name);
+                    return Ok(named.next().map_or(Value::Null, |(_, value)| value));
+                }
+                _ => return Err(INVALID),
             };
             let at = other.as_i128().ok_or(INVALID)?;
             let at = usize::try_from(from_start(entries.len(), at)).ok();

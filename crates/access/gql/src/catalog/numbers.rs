@@ -194,6 +194,11 @@ impl Numbers {
         self.by_number.iter().map(|(number, name)| (*number, name))
     }
 
+    /// What has each number, as `of` makes it, with its name, ascending.
+    pub(super) fn called<T>(&self, of: impl Fn(u16) -> T) -> impl Iterator<Item = (T, &Name)> {
+        self.iter().map(move |(number, name)| (of(number), name))
+    }
+
     /// Those of `names` alone.
     pub(super) fn only(&self, names: &BTreeSet<Name>) -> Self {
         let mut only = Self {

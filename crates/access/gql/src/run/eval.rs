@@ -2,6 +2,8 @@
 
 pub(crate) mod function;
 pub(crate) mod known;
+pub(crate) mod named;
+mod shown;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -10,6 +12,7 @@ use std::collections::BTreeSet;
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::ast::{ListQuantifier, ValueType};
+use leaph_gql_eval::part::part_of;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_data::{PropertyId, Record};
@@ -174,6 +177,7 @@ impl<'f> Sight<'f> {
             Expr::Bound(slot) => Ok(row.held(*slot).value().into_owned()),
             Expr::Property(of, property) => self.property(of, property, row),
             Expr::Labeled(of, labels) => self.labeled(of, labels, row),
+            Expr::Told(what, by, of) => self.told((*what, by), of, row),
             Expr::And(both) => self.either(both, scalar::eval_and_expr, row),
             Expr::Or(either) => self.either(either, scalar::eval_or_expr, row),
             Expr::Apply(function, arguments) => self.applied(*function, arguments, row),
@@ -184,6 +188,8 @@ impl<'f> Sight<'f> {
             Expr::Record(fields) => self.fields(fields, row),
             Expr::Let(slot, parts) => self.within(*slot, parts, row),
             Expr::Each(quantifier, slot, parts) => self.so_many(*quantifier, *slot, parts, row),
+            Expr::Every(slot, parts) => self.every(*slot, parts, row),
+            Expr::Reduced(slots, parts) => self.reduced(*slots, parts, row),
         }
     }
 
@@ -288,16 +294,56 @@ impl<'f> Sight<'f> {
         row: &Row,
     ) -> Result<Value, Fault> {
         let [list, holds] = parts;
-        let list = self.eval(list, row)?;
-        if list == Value::Null {
-            return Ok(list);
-        }
-        let Value::List(entries) = list else {
-            return Err(Fault::NotAList);
+        let Some(entries) = self.entries(list, row)? else {
+            return Ok(Value::Null);
         };
         let each = entries.into_iter();
         let each = each.map(|entry| self.holds(holds, &row.with([(slot, entry)])));
         function::so_many(quantifier, each)
+    }
+
+    /// The entries of the list that `expr` is; `None` if it is NULL.
+    fn entries(&self, expr: &Expr, row: &Row) -> Result<Option<Vec<Value>>, Fault> {
+        let value = self.eval(expr, row)?;
+        if value == Value::Null {
+            return Ok(None);
+        }
+        let Value::List(entries) = value else {
+            return Err(Fault::NotAList);
+        };
+        Ok(Some(entries))
+    }
+
+    /// The list of what the third of `parts` is for each entry of the first of which the second is
+    /// true, where `slot` is the entry.
+    fn every(&self, slot: Slot, parts: &[Expr; 3], row: &Row) -> Result<Value, Fault> {
+        let [list, holds, made] = parts;
+        let Some(entries) = self.entries(list, row)? else {
+            return Ok(Value::Null);
+        };
+        let mut every = Vec::new();
+        for entry in entries {
+            let within = row.with([(slot, entry)]);
+            if self.holds(holds, &within)? == Some(true) {
+                every.push(self.eval(made, &within)?);
+            }
+        }
+        Ok(Value::List(every))
+    }
+
+    /// What the third of `parts` comes to, entry after entry of the second, where the first of
+    /// `slots` is what it came to before, at first the first, and the other is the entry.
+    fn reduced(&self, slots: [Slot; 2], parts: &[Expr; 3], row: &Row) -> Result<Value, Fault> {
+        let [first, list, next] = parts;
+        let [before, slot] = slots;
+        let mut value = self.eval(first, row)?;
+        let Some(entries) = self.entries(list, row)? else {
+            return Ok(Value::Null);
+        };
+        for entry in entries {
+            value = self.eval(next, &row.with([(before, value), (slot, entry)]))?;
+        }
+        Ok(value)
     }
 
     /// What `join`, an `AND` or an `OR`, makes of `parts`. The second is
@@ -328,7 +374,9 @@ impl<'f> Sight<'f> {
                 let field = whole.root().field(&property.name);
                 Ok(field.map_or(Value::Null, |field| Value::Json(field.to_json())))
             }
-            Held::Value(_) => Err(Fault::NoProperties),
+            Held::Value(value) => {
+                part_of(value, &property.name).map_or(Err(Fault::NoProperties), |part| Ok(part?))
+            }
         }
     }
 

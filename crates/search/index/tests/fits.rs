@@ -266,3 +266,109 @@ proptest! {
         prop_assert_eq!(these, among);
     }
 }
+
+#[test]
+fn a_phrase_is_in_every_text_that_fits() {
+    let index = Index::new(Encoder::Lexical);
+    let texts = [
+        ("a", Some("a red boat")),
+        ("b", Some("a boat, red, and a red house, for sale")),
+        ("c", Some("red boat for sale, a red boat")),
+        ("d", Some("red boats")),
+        ("e", Some("東京。京都へ")),
+        ("f", Some("東京都へ")),
+    ];
+    put(&index, 1, &texts).unwrap();
+    let told = |words| best(&index, words, 9).unwrap();
+    assert_eq!(told(r#""red boat""#), ["c", "a"]);
+    assert_eq!(
+        told(r#""red boat" sale"#),
+        ["c", "a"],
+        "the rest may be there"
+    );
+    assert_eq!(told(r#""red boat" "for sale""#), ["c"]);
+    assert_eq!(told(r#""red boats""#), ["d"], "no other form");
+    assert_eq!(told(r#""red house boat""#), [""; 0]);
+    assert_eq!(told(r#""東京都""#), ["f"]);
+    assert_eq!(told(r#""red boat"#).len(), 4, "not closed yet");
+    // How well each goes with it is as well as with its words.
+    let (phrase, words) = (r#""red boat""#, "red boat");
+    let keys = [&b"a"[..], b"b"].into();
+    let among = |asked| fits(&index, asked, Among::These(&keys)).unwrap();
+    assert_eq!(among(phrase), among(words)[..1]);
+}
+
+#[test]
+fn a_phrase_goes_on_from_one_passage_to_the_next() {
+    let index = Index::new(Encoder::Lexical);
+    let filling = "b ".repeat(140);
+    let text = format!("{filling}red. Boat {filling}");
+    let apart = format!("{filling}boat. Red {filling}");
+    put(&index, 1, &[("a", Some(&text)), ("b", Some(&apart))]).unwrap();
+    assert_eq!(best(&index, r#""red boat""#, 9).unwrap(), ["a"]);
+}
+
+#[test]
+fn a_phrase_is_found_however_many_others_have_its_words() {
+    let index = Index::new(Encoder::Lexical);
+    let key = |n: u32| format!("{n:04}");
+    let with = [300_u32, 700, 701];
+    // The farther one is, the longer it is, and so the less it fits.
+    let said = |n| {
+        let at = with.iter().position(|one| *one == n);
+        at.map_or_else(
+            || "boat red".to_owned(),
+            |at| format!("red boat{}", " c".repeat(at + 5)),
+        )
+    };
+    let all: Vec<(String, String)> = (0..1000).map(|n| (key(n), said(n))).collect();
+    let texts = all.iter().map(|(at, text)| (&**at, Some(&**text)));
+    let texts: Vec<(&str, Option<&str>)> = texts.collect();
+    put(&index, 1, &texts).unwrap();
+    for most in 0..5 {
+        let found = best(&index, r#""red boat""#, most).unwrap();
+        assert_eq!(found, ["0300", "0700", "0701"][..most.min(3)]);
+    }
+}
+
+proptest! {
+    //= docs/queries.md#words-in-texts
+    //# Words in double quotes are a phrase, which a text must have as it is written: its words next to
+    //# one another, in that order, each in the same form.
+    #[test]
+    fn a_phrase_is_told_of_as_its_texts_are(
+        texts in prop::collection::vec("[ab]( [ab]){0,5}", 1..12),
+        phrase in "[ab]( [ab]){0,3}",
+        counted in prop::collection::btree_set(0_usize..12, 0..12),
+        most in 1_usize..6,
+    ) {
+        let index = Index::new(Encoder::Lexical);
+        let keys: Vec<String> = (10..).map(|n: usize| n.to_string()).take(texts.len()).collect();
+        for (at, (key, text)) in (1..).zip(keys.iter().zip(&texts)) {
+            put(&index, at, &[(key, Some(text))]).unwrap();
+        }
+        let only: BTreeSet<&[u8]> = counted
+            .iter()
+            .filter_map(|at| Some(keys.get(*at)?.as_bytes()))
+            .collect();
+        let quoted = format!("\"{phrase}\"");
+        for counting in [Counting::All, Counting::These(&only)] {
+            // Of as many as there are, those that have it, in the same order.
+            let of_words = told(&index, &spaced(&phrase), Among::Best(99), counting).unwrap();
+            let has = |key: &str| {
+                let at = keys.iter().position(|other| other == key).unwrap();
+                format!(" {} ", texts[at]).contains(&format!(" {phrase} "))
+            };
+            let having = of_words.into_iter().filter(|(key, _)| has(key)).take(most);
+            let having: Vec<_> = having.collect();
+            let found = told(&index, &quoted, Among::Best(most), counting).unwrap();
+            prop_assert_eq!(found, having);
+        }
+    }
+}
+
+/// The different words of `phrase`, as it asks for them.
+fn spaced(phrase: &str) -> String {
+    let words: BTreeSet<&str> = phrase.split(' ').collect();
+    words.into_iter().collect::<Vec<_>>().join(" ")
+}

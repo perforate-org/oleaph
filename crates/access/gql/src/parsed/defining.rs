@@ -794,6 +794,9 @@ impl Piece<'_> {
             SchemaChange::FillTable(_) | SchemaChange::LikeTable(_) => {
                 Err(refused("a table like something else at once").into())
             }
+            SchemaChange::CreateFunction(_) | SchemaChange::DropFunction(_) => {
+                Err(refused("a function of your own").into())
+            }
             _ => Err(refused("this change of a table").into()),
         }
     }

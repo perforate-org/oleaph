@@ -69,7 +69,7 @@ fn who_knows_of_older_labels_hears_of_the_newer() {
             refused
                 .unwrap_err()
                 .to_string()
-                .contains("none of the labels")
+                .contains("invalid input value for enum mood")
         );
         assert_eq!(
             told(&asked, "SELECT id FROM person WHERE m = 'low' ORDER BY id").await,
@@ -174,7 +174,10 @@ fn a_type_is_made_anew_within_a_transaction() {
             asked.does(added).await;
         }
         asked
-            .sql_fails("UPDATE person SET m = 'ok'", "none of the labels")
+            .sql_fails(
+                "UPDATE person SET m = 'ok'",
+                "invalid input value for enum mood",
+            )
             .await;
         assert_eq!(
             told(&asked, MOODS).await,

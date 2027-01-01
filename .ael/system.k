@@ -324,6 +324,11 @@ ael.Component("fuse") {
     statement = "How a ranking by words and one by meaning become one, by their scores or by their places, and how a second look at the best moves them: the same for a search of a space and of a graph."
 }
 
+ael.Component("terms") {
+    title = "How searches read texts"
+    statement = "What the words and phrases of a text and of a query are, and where a text has them: the same for an index of texts and for whoever shows what one found."
+}
+
 ael.Component("index") {
     title = "Search index of a replica"
     statement = "Derived data outside consensus: each replica indexes the values it applied, in version order up to a watermark, as passages searched by BM25 and by embedding together."
@@ -600,6 +605,7 @@ impl.Bind(ref.component("makings")) { owns = [impl.glob("crates/procedures/makin
 impl.Bind(ref.component("web")) { owns = [impl.glob("crates/procedures/web/**")] }
 impl.Bind(ref.component("infer")) { owns = [impl.glob("crates/search/infer/**")] }
 impl.Bind(ref.component("fuse")) { owns = [impl.glob("crates/search/fuse/**")] }
+impl.Bind(ref.component("terms")) { owns = [impl.glob("crates/search/terms/**")] }
 impl.Bind(ref.component("index")) { owns = [impl.glob("crates/search/index/**")] }
 impl.Bind(ref.component("route")) { owns = [impl.glob("crates/search/route/**")] }
 impl.Bind(ref.component("follow")) { owns = [impl.glob("crates/search/follow/**")] }
