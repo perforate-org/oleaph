@@ -14,14 +14,12 @@ categories.workspace = true
 lara-graph.workspace = true
 leaph-gql.workspace = true
 oleaph-client.workspace = true
-oleaph-consensus.workspace = true
 oleaph-data.workspace = true
 oleaph-feed.workspace = true
 oleaph-gql.workspace = true
 oleaph-graph.workspace = true
 oleaph-index.workspace = true
 oleaph-net.workspace = true
-oleaph-raft.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 parking_lot.workspace = true
@@ -31,6 +29,7 @@ thiserror.workspace = true
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
 oleaph-infer.workspace = true
+oleaph-raft.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 

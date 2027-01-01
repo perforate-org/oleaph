@@ -4737,7 +4737,6 @@ dependencies = [
  "leaph-gql",
  "oleaph-client",
  "oleaph-codec",
- "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-data",
  "oleaph-feed",
