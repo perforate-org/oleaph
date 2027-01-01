@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::ops::Bound;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Path, Twig, cut, parting};
@@ -186,6 +186,37 @@ pub(crate) struct Larder {
     /// Subtrees of the tree, side by side, all of it together.
     twigs: Vec<Twig>,
     stock: Stock,
+    finer: Finer,
+}
+
+/// The smaller subtrees that make those of a [`Larder`] with many leaves, by
+/// the hash of that, from when someone first asks for a part of one: to find
+/// them takes reading all that it holds, which each part of it would take
+/// again.
+#[derive(Debug, Clone, Default)]
+struct Finer(Arc<Mutex<BTreeMap<Digest, Arc<[Twig]>>>>);
+
+impl Finer {
+    /// How many leaves one of them has at most, about, and half of them at
+    /// least: few are soon read again, and most fill an answer.
+    const LEAVES: usize = 8192;
+
+    /// Those of `twig`, if someone asked for a part of it.
+    fn get(&self, twig: &Twig) -> Option<Arc<[Twig]>> {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.get(&twig.hash()).cloned()
+    }
+
+    /// Those of `twig`, whose leaves are `each`, if they are many.
+    fn find(&self, twig: &Twig, each: &[Twig]) -> Option<Arc<[Twig]>> {
+        let most = each.len().div_euclid(Self::LEAVES.div_euclid(2));
+        let found: Arc<[Twig]> = (each.len() > Self::LEAVES)
+            .then(|| Twig::bundle(each, most))?
+            .into();
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let _first = held.insert(twig.hash(), Arc::clone(&found));
+        Some(found)
+    }
 }
 
 /// Writes `leaves` as a part of a state holds them: each its label, then its
@@ -273,8 +304,13 @@ impl Portion {
 
 impl Larder {
     /// That of the keys in `stock`, the tree over which `twigs` make.
-    pub(crate) const fn new(twigs: Vec<Twig>, stock: Stock) -> Self {
-        Self { twigs, stock }
+    pub(crate) fn new(twigs: Vec<Twig>, stock: Stock) -> Self {
+        let finer = Finer::default();
+        Self {
+            twigs,
+            stock,
+            finer,
+        }
     }
 
     /// The hash of each of its twigs, in the order of their keys.
@@ -306,14 +342,50 @@ impl Larder {
             [twig] => twig,
             twigs => return Ok(Some(by_hash(twigs))),
         };
+        let finer = match self.finer.get(twig) {
+            Some(finer) => Some(finer),
+            None => self.finer.find(twig, &self.each(twig)?),
+        };
+        let Some(finer) = finer else {
+            return self.within(twig, &rest, tips);
+        };
+        let (below, rest) = rest.follow(&finer, Twig::first);
+        match below {
+            [] => Ok(None),
+            [twig] => self.within(twig, &rest, tips),
+            twigs => Ok(Some(by_hash(twigs))),
+        }
+    }
+
+    /// Each leaf of `twig`, as a subtree.
+    ///
+    /// # Errors
+    ///
+    /// When the keys cannot be read.
+    fn each(&self, twig: &Twig) -> Result<Vec<Twig>, PagedError> {
         let leaves = self.stock.digests(twig.first(), twig.last())?;
-        let (leaves, rest) = rest.follow(&leaves, |(label, _)| label);
-        if !rest.is_done() || leaves.is_empty() {
+        Ok(singles(&leaves))
+    }
+
+    /// What makes the subtree that `way` leads to in `twig`, as
+    /// [`Larder::help`].
+    ///
+    /// # Errors
+    ///
+    /// When the keys cannot be read.
+    fn within(
+        &self,
+        twig: &Twig,
+        way: &Path,
+        tips: &Tips,
+    ) -> Result<Option<Vec<Portion>>, PagedError> {
+        let each = self.each(twig)?;
+        let (each, rest) = way.follow(&each, Twig::first);
+        if !rest.is_done() || each.is_empty() {
             return Ok(None);
         }
-        let each = singles(leaves);
         let (mut portions, mut room) = (Vec::new(), Room::All);
-        for (run, held) in runs(&each, tips) {
+        for (run, held) in runs(each, tips) {
             match held {
                 Some(held) => portions.push(Portion::Twig(held)),
                 None => portions.extend(self.load(run, &mut room)?),
@@ -478,7 +550,9 @@ mod tests {
         Command, Fielded, FieldedState, Housing as _, Retention, Stock, Version, WriteBatch,
     };
 
-    use super::{FAN, Grain, LOAD, Larder, Piece, Portion, Roll, Room, halves, over};
+    use super::{
+        FAN, Finer, Grain, LOAD, Larder, Piece, Portion, Roll, Room, by_hash, halves, over,
+    };
     use crate::checkpoint::Tips;
 
     /// Keys, each with a value of so many bytes, kept in `dir`.
@@ -658,6 +732,27 @@ mod tests {
         let (all, parts) = take(&larder, &Path::TOP);
         assert_eq!(all, larder.twigs[0]);
         assert!(parts <= 16, "{parts}");
+    }
+
+    #[test]
+    fn what_makes_a_twig_of_many_leaves_is_found_once() {
+        const MANY: usize = Finer::LEAVES + 1;
+        let [few, many] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let few = larder(few.path(), &[8; Finer::LEAVES], MANY);
+        let (whole, _) = take(&few, &Path::TOP);
+        assert_eq!(whole, few.twigs[0]);
+        assert!(few.finer.get(&whole).is_none(), "few are read each time");
+        let many = larder(many.path(), &[8; MANY], MANY);
+        let first = many.help(&Path::TOP, &Tips::default()).unwrap().unwrap();
+        let (whole, parts) = take(&many, &Path::TOP);
+        assert_eq!(whole, many.twigs[0]);
+        let finer = many.finer.get(&whole).unwrap();
+        assert_eq!(first, by_hash(&finer), "no leaves of those yet");
+        assert_eq!(finer.len(), 2, "of half as many as that, or more");
+        assert!(parts <= 5, "{parts}");
+        // A copy has them too.
+        let copy = many.clone().finer.get(&whole).unwrap();
+        assert!(Arc::ptr_eq(&copy, &finer));
     }
 
     #[test]
