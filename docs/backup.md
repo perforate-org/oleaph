@@ -104,6 +104,31 @@ Alerts for Prometheus:
 
 `oleaph archive` shows which moments are `unsound`.
 
+## Restore what another release wrote
+
+A release refuses an archive of one that it does not
+[go together with](install.md#which-versions-go-together). So nodes put the program that they run into
+the archive as well, one for each kind of machine. Take it out, and restore with it:
+
+```sh
+# Show the programs. The one that ran last is at the end.
+oleaph program /backup/oleaph
+# Take out the last that ran on a machine like this one, and check it before you run it.
+oleaph program /backup/oleaph --to old-oleaph
+gh attestation verify old-oleaph --repo perforate-org/oleaph
+./old-oleaph run --id 1 --dir new1 --listen 127.0.0.1:7001 --restore /backup/oleaph --at 2026-12-23T15:00:00+09:00
+```
+
+- Every release takes programs out, whichever put them there. `--sha256 <hash>` takes another than the
+  last, by the start of its hash.
+- **Check where the program is from.** Whoever can write to the archive could have put another one
+  there. The [GitHub CLI](https://cli.github.com) knows those that were released. For one that you
+  built, compare the hash that is shown with the one you noted.
+- If the archive is sealed, give `--archive-seal archive.seal`. Without a seal you need no Oleaph to
+  take a program out: it is a Zstandard file in the folder `program`.
+- A program that no node runs any more stays as long as the moments do. The last one always stays.
+- A node that was built without `--release` does not put its program there, as it is too long.
+
 ## Restore a bft space
 
 To take back one space that [shares its shard](shared-shards.md#take-a-space-back), its owner needs

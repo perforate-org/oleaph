@@ -467,6 +467,7 @@ use oleaph_shard::{Ceiling, Reading, ShardId};
 use oleaph_storage::{End, Keeping, Medium, Span};
 
 use crate::args::archival::moment::Moment;
+use crate::args::archival::program::Fetching;
 use crate::args::archival::recovery::{Making, Recovering};
 use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Inquiry;
@@ -536,6 +537,8 @@ pub enum Invocation {
     OperatorSign(PathBuf, Vec<u8>),
     /// Show the moments the archive at a place gives back.
     Archive(Place),
+    /// Show the programs that wrote an archive, or take one out of it.
+    Program(Fetching),
     /// Add a new key to the file of those that seal an archive.
     Seal(PathBuf),
     /// Make a recovery key for the keys that seal an archive.
@@ -1358,6 +1361,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
                 .map_or(Ok(invocation), |extra| Err(UsageError::Option(extra)))
         }
         Some("archive") => alone("archive", args).map(Invocation::Archive),
+        Some("program") => Fetching::parse(args).map(Invocation::Program),
         Some("seal") => {
             let path = args.next().ok_or(UsageError::Missing("seal"))?;
             let invocation = Invocation::Seal(path.into());

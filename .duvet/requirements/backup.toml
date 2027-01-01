@@ -66,6 +66,18 @@ target = "docs/backup.md#watch-the-archive"
 quote = "it stands still when rounds fail or hang"
 
 [[spec]]
+target = "docs/backup.md#restore-what-another-release-wrote"
+quote = "nodes put the program that they run into the archive as well"
+
+[[spec]]
+target = "docs/backup.md#restore-what-another-release-wrote"
+quote = "Every release takes programs out, whichever put them there."
+
+[[spec]]
+target = "docs/backup.md#restore-what-another-release-wrote"
+quote = "A program that no node runs any more stays as long as the moments do. The last one always stays."
+
+[[spec]]
 target = "docs/backup.md#restore-a-bft-space"
 quote = "A restore starts a new space."
 

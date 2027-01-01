@@ -43,6 +43,7 @@ use oleaph_net::{
 use crate::client::Publishing;
 use crate::client::{Engine, Indexed};
 use oleaph_objects::Depot;
+use oleaph_program::Program;
 use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
 use oleaph_statements::Statements;
@@ -648,7 +649,14 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
             let births = lineage.cradles().clone();
             let client = within(&settings, me.clone(), (&store, &server), starts)?;
             let bodies = archive::bodies::Bodies::new(chunks.depot(), Arc::new(client));
-            Ok::<_, NodeError>(archive::Archiving::new(archive, kept.kept(), births).with(bodies))
+            let archiving = archive::Archiving::new(archive, kept.kept(), births).with(bodies);
+            // One that was built to look for its flaws is many times as long.
+            let program = if cfg!(debug_assertions) {
+                None
+            } else {
+                Some(Program::own()?)
+            };
+            Ok::<_, NodeError>(archiving.running(program))
         })
         .transpose()?;
     let _returns = settings

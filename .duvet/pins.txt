@@ -295,6 +295,7 @@ bd180e60eeb76b07 crates/disk/logs/src/query.rs lines_of_json_are_found_by_their_
 0c4707bb461601b2 crates/disk/logs/src/writer.rs files_too_old_are_removed_as_it_opens
 b69306e647e2df83 crates/disk/logs/src/writer.rs what_was_not_kept_is_counted
 9d5fae6cdcf1c4d8 crates/disk/pieces/src/tests.rs a_chunk_outlasts_the_loss_of_its_spare_pieces
+883823ab38ababf6 crates/disk/program/src/tests.rs a_program_goes_once_it_was_not_used_for_long_unless_none_was_later
 3037d50f342601be crates/disk/release/src/lib.rs releases_go_together_by_two_numbers_and_trials_only_with_themselves
 17c29bc6838ef8d7 crates/disk/seal/src/recovery.rs a_key_reads_back_whole_or_from_enough_shares
 11181d1f8650cb4d crates/disk/seal/src/recovery.rs a_miscopied_text_is_found_out
@@ -441,6 +442,7 @@ cc25b577dc3b9bba crates/net/src/tls.rs a_classical_key_exchange_is_refused
 128ed7950f3dd031 crates/net/tests/quic.rs a_trusted_client_writes_and_reads_through_the_leader
 b0cbd0f6d6c6c5a1 crates/net/tests/quic.rs only_trusted_keys_get_through_and_only_as_themselves
 05e377cd553ba1d3 crates/node/src/args/archival/key.rs a_new_key_goes_to_the_end_of_the_file
+7a001d0a81db49e6 crates/node/src/args/archival/program.rs a_program_comes_out_of_the_archive_that_another_release_wrote
 3b48231d5babfd91 crates/node/src/args/archival/recovery.rs the_keys_come_back_from_the_archive_with_enough_shares
 95e072cfcd7036de crates/node/src/args/archival/sealed.rs a_file_that_was_changed_moved_or_never_sealed_is_damaged
 812e673a6699d895 crates/node/src/args/archival/sealed.rs a_new_key_takes_over_from_an_old_one
@@ -455,6 +457,7 @@ c8b15749f572c1f1 crates/node/src/args/upkeep.rs a_reserve_is_a_part_of_the_disk
 f23df9f1e81ec39d crates/node/src/charter/chronicle.rs a_trim_leaves_what_the_moments_kept_need
 d61995d0f4e3a1e6 crates/node/src/chores/archive.rs a_round_comes_every_ten_seconds_or_once_much_waits
 3955de5d393c7188 crates/node/src/chores/archive.rs old_files_are_removed_every_hour
+8ad6f5b36154050a crates/node/src/chores/archive/program.rs a_node_notes_every_hour_which_program_it_runs
 cdc0abfcabd260d6 crates/node/src/chores/balance/fare.rs a_disk_lacks_what_is_missing_until_a_twentieth_is_free
 4a1d66eaeec78840 crates/node/src/chores/balance/homes/plan/tests.rs a_cluster_settles_with_every_shard_on_nodes_that_stay
 290655550213033a crates/node/src/chores/balance/homes/plan/tests.rs a_lost_node_is_replaced_by_the_one_that_holds_the_least
@@ -547,7 +550,7 @@ a6b7aac6a2a9e57e crates/node/tests/console/doors/redis.rs a_redis_client_hears_o
 c84aa051728a0dfe crates/node/tests/console/doors/redis.rs a_redis_client_selects_a_space_by_its_number
 2b563ed79e30be4c crates/node/tests/console/gql.rs a_node_finds_the_nearest_of_what_a_graph_has
 26132b7b1f2b648b crates/node/tests/console/gql.rs the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors
-9beab1b4595fc01a crates/node/tests/console/lasting.rs a_bft_space_comes_back_from_copies_of_its_archive
+8d122662e2464afe crates/node/tests/console/lasting.rs a_bft_space_comes_back_from_copies_of_its_archive
 885366ba6818d1cc crates/node/tests/console/lasting.rs a_cluster_comes_back_from_copies_of_its_archive
 68d56877b6c11a11 crates/node/tests/console/ledger.rs a_ledger_whose_files_are_damaged_keeps_no_other_from_anything
 a7516de178e35cc7 crates/node/tests/console/nodes.rs a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained
@@ -758,7 +761,7 @@ ad3ddd3439c828a0 crates/replication/keeper/src/tests.rs nothing_is_put_where_fil
 4d8fbc62c61d6781 crates/replication/keeper/src/tests.rs what_a_place_damaged_is_put_again
 7d2916642b69365a crates/replication/keeper/src/tests.rs what_all_places_damaged_is_copied_anew
 5fd531737426c55c crates/replication/raft/src/backup.rs a_backup_of_another_release_is_refused
-3219297b02dac215 crates/replication/raft/src/replica/cft/store/tests/archive.rs an_archive_of_another_release_is_refused
+d60bb035f353b3bb crates/replication/raft/src/replica/cft/store/tests/archive.rs an_archive_of_another_release_is_refused
 0bea50c1d4ada036 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_follower_that_went_astray_takes_its_state_from_the_others
 39b9ad930e3b79a3 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_leader_that_went_astray_takes_its_state_from_the_others
 9ff9d5502d4e2320 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_node_whose_disk_is_new_has_nobody_lose_what_was_written

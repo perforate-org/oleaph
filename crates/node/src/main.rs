@@ -71,6 +71,7 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
         }
         Invocation::OperatorSign(path, statement) => oleaph_node::operator_sign(&path, &statement)?,
         Invocation::Archive(place) => oleaph_node::charter::restore::covered(place.read()?)?,
+        Invocation::Program(fetching) => fetching.fetch()?,
         Invocation::Seal(path) => args::archival::key::add(&path)?,
         Invocation::Recovery(making) => making.make()?,
         Invocation::Recover(recovering) => recovering.recover()?,
