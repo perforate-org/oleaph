@@ -280,7 +280,12 @@ mod tests {
     use leaph_gql::Value;
     use leaph_gql::ast::CmpOp;
 
-    use super::Reading;
+    use oleaph_data::{PropertyId, Reading as Read};
+
+    use super::{
+        Again, Candidates, Counts, IndexId, Labeled, Nearest, Nearness, NodeLabel, Reading, Slot,
+        Wanted,
+    };
     use crate::Catalog;
     use crate::catalog::table::alteration::tests::{PERSON, done, indexed};
     use crate::plan::Expr;
@@ -296,5 +301,39 @@ mod tests {
             by: vec![(CmpOp::Gt, one(3))],
         };
         assert_eq!(reading.exprs(), [&one(1), &one(2), &one(3)]);
+    }
+
+    #[test]
+    fn all_that_a_search_says_is_of_it() {
+        let index = IndexId::new(1);
+        let one = |number| Expr::Constant(Value::Int64(number));
+        let mut nearest = Nearest {
+            vertex: Slot(0),
+            put: (Slot(1), Nearness::Score),
+            index,
+            reading: Read::Meaning,
+            to: one(1),
+            words: Some(Wanted {
+                index,
+                words: one(3),
+                by: Counts::Scores,
+                weights: (Some(one(4)), Some(one(5))),
+            }),
+            again: Some(Again {
+                index,
+                to: one(6),
+                share: Some(one(7)),
+            }),
+            most: one(2),
+            by: Vec::new(),
+            among: Candidates::Labeled(Labeled {
+                label: NodeLabel::new(1),
+                whose: vec![one(8)],
+                beside: [PropertyId::new(1)].into(),
+            }),
+        };
+        let mut all: Vec<_> = nearest.exprs().into_iter().map(|one| one.clone()).collect();
+        all.sort_by_key(|one| format!("{one:?}"));
+        assert_eq!(all, [1, 2, 3, 4, 5, 6, 7, 8].map(one));
     }
 }

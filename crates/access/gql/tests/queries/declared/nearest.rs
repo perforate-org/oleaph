@@ -260,6 +260,13 @@ const FOUND: &[(&str, &str, [usize; 2])] = &[
         "1 | 0.7 ; 2 | 0.6 ; 3 | 0",
         [1, 0],
     ),
+    // More than are wanted are put together, as the best of both may be the best of neither.
+    (
+        "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a', TEXT INDEX texts FOR 'b' \
+         LIMIT 1) SCORE AS s RETURN n.no, s",
+        "1 | 0.7",
+        [1, 0],
+    ),
     (
         "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' WEIGHT 1, \
          TEXT INDEX texts FOR 'b' WEIGHT 0 LIMIT 1) SCORE AS s RETURN n.no, s",

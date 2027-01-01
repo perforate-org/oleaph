@@ -226,9 +226,9 @@ impl Kept {
             told.collect::<Result<Vec<_>, Unscored>>()
         };
         let told = tell(&scoring.among)?;
-        if told.len() < 2 || !matches!(scoring.among, Among::Best(_)) {
+        let ([_, _, ..], Among::Best(_)) = (told.as_slice(), &scoring.among) else {
             return Ok(told);
-        }
+        };
         // Each tells of the best of the others as well.
         let best = told.iter().flatten().map(|fit| fit.vertex());
         let best: BTreeSet<_> = best.collect();

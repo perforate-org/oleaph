@@ -164,7 +164,7 @@ async fn held<G: Graph>(
     let those: BTreeSet<_> = those.into_iter().collect();
     let wanted = (&those, open.question.window());
     let mut each = told.iter();
-    if open.most < u32::MAX && !each.all(|best| is_enough(best, open.most, wanted)) {
+    if !each.all(|best| is_enough(best, open.most, wanted)) {
         return Ok(None);
     }
     for best in &mut told {
@@ -228,14 +228,14 @@ async fn found<G: Graph>(
 }
 
 /// Whether `best`, of which no more than `most` were asked for, tells of as many of
-/// `those` as are wanted, or of all.
+/// `those` as are wanted, or of all, as it does where as many were asked for as can be.
 fn is_enough(
     best: &[(GlobalVertexId, f64)],
     most: u32,
     (those, wanted): (&BTreeSet<GlobalVertexId>, u32),
 ) -> bool {
     let many = |some: u32| usize::try_from(some).unwrap_or(usize::MAX);
-    if best.len() < many(most) {
+    if most == u32::MAX || best.len() < many(most) {
         return true;
     }
     // What comes after was told for another look: there may be better than that.
@@ -337,4 +337,29 @@ pub(in crate::run) async fn nearest<G: Graph>(
         }
     }
     Ok(out.done())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BTreeSet, GlobalVertexId, is_enough};
+
+    #[test]
+    fn more_are_asked_for_while_too_few_of_the_best_are_wanted() {
+        let vertex = |bits| GlobalVertexId::from_bits(bits).unwrap();
+        let best = [1, 2, 3].map(|bits| (vertex(bits), 0.0));
+        let those: BTreeSet<_> = [1, 3].map(vertex).into();
+        for (most, wanted, enough) in [
+            (4, 3, true), // These are all.
+            (3, 2, true),
+            (3, 3, false),
+            (2, 1, true),
+            (2, 2, false), // The third was told for another look.
+        ] {
+            assert_eq!(
+                is_enough(&best, most, (&those, wanted)),
+                enough,
+                "{most} {wanted}"
+            );
+        }
+    }
 }
