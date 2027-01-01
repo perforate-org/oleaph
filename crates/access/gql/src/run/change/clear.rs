@@ -88,7 +88,8 @@ pub(crate) async fn is_tied<G: Graph>(
         let of = edge.label();
         !discarded.contains(&Rows::Edges(of)) && facts.orphans(of) == Orphan::Holds
     };
-    Ok(edges.values().flatten().any(stays))
+    let (mut edges, _lease) = edges.all();
+    Ok(edges.any(|edge| stays(&edge)))
 }
 
 /// The two ends of each edge of those of `vertices` which [`clear`] takes away by
@@ -110,7 +111,8 @@ pub async fn ends_at<G: Graph>(
         .facts()
         .edges(graph, &lost, Along::Either, &every)
         .await?;
-    Ok(edges.into_values().flatten().map(Edge::ends).collect())
+    let (edges, _lease) = edges.all();
+    Ok(edges.map(Edge::ends).collect())
 }
 
 /// What takes away each in `part` that is there for nothing but a label which is
@@ -151,8 +153,8 @@ pub async fn clear<G: Graph>(
         Part::Edges(ends) => {
             let ends = ends.iter().copied().collect();
             let edges = known.facts().between(graph, &ends).await?;
-            let edges = edges.into_values().flatten().collect();
-            Doomed::these(BTreeSet::new(), edges)
+            let (edges, _lease) = edges.all();
+            Doomed::these(BTreeSet::new(), edges.collect())
                 .delete(&mut known)
                 .await?;
         }

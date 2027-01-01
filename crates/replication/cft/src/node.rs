@@ -37,21 +37,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::Bound;
 use std::panic::{self, AssertUnwindSafe};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use oleaph_consensus::NodeId;
 
 use oleaph_wal::Protection;
 
 use crate::core::{
-    ChangeError, Config, Core, Event, FoundError, HandError, NotLeader, Proposed, Request,
-    Snapshot, Sprout, Standing, Step, Time, Until, Witnessed, Witnesses, Write, WriteId,
+    ChangeError, CompactError, Config, Core, Event, HandError, Proposed, Request, Snapshot, Sprout,
+    Standing, Step, Time, Until, Witnessed, Write, WriteId,
 };
-use crate::image::{Assembled, Assembly, Held, Imaged, Named, Transfer};
+use crate::image::{Heard, Here, Imaged, Images, Transfer};
 use crate::journal::{Journal, JournalError, Record, Recovered};
 use crate::log::{Base, Fast, Payload, Testimony};
 use crate::members::{Edit, Members};
@@ -59,125 +60,36 @@ use crate::message::Message;
 use crate::position::{Index, Position, Term};
 
 use self::answer::{Answer, Lookout};
-pub use self::answer::{Ticket, Waiting};
-use self::compaction::Backlog;
+pub use self::answer::{Outcome, Stopped, Ticket, Waiting};
+use self::clock::Paced;
+pub use self::clock::{Clock, Pace, Wall};
 pub use self::compaction::Compaction;
+use self::compaction::{Backlog, Plan};
+pub use self::disk::Syncs;
 use self::disk::{Disk, Paces, Restart, Told};
-use self::fence::Fence;
 use self::imager::{Busy, Handed, Imager};
 use self::likeness::Comparing;
-pub use self::likeness::{Footprint, Likeness};
+pub use self::likeness::Likeness;
 pub use self::machine::Machine;
 pub use self::mail::{Link, Mail};
-pub use self::pace::Pace;
-use self::pace::Paced;
-use self::reads::Reads;
+use self::reads::{Fence, Reads};
+use self::shelf::{Shelf, Shelved, Shelver};
 use self::status::Published;
 pub use self::status::Status;
 pub use self::trail::{Trail, Trailed};
 
 mod answer;
+mod clock;
 mod compaction;
 mod disk;
-mod fence;
 mod imager;
 mod likeness;
 mod machine;
 mod mail;
-mod pace;
 mod reads;
+mod shelf;
 mod status;
 mod trail;
-
-/// What became of a proposed command or change of members, where a
-/// command's machine gives `O` for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Outcome<O = ()> {
-    /// The command committed at this index, and the machine applied it,
-    /// which gave this.
-    Applied(Index, O),
-    /// The founding entry or the change committed at this index.
-    Committed(Index),
-    /// Another leader's entry committed where it was: it will never
-    /// commit.
-    Lost,
-    /// This replica does not lead its term.
-    Refused(NotLeader),
-    /// The leader made no change of members.
-    Declined(ChangeError),
-    /// This replica founded no shard.
-    NotFounded(FoundError),
-    /// This replica stopped leading before it learned what became of it,
-    /// and may never learn it: it was left out of the members, or knew of
-    /// no leader for long. It may commit or not.
-    Unknown,
-    /// The leader appended the command at this place in its log, in its
-    /// term, in memory: see [`Handle::append`].
-    Appended(Position),
-    /// The leader's disk holds the write on the fast path at this place in
-    /// its log, in its term, and the write is done once enough of these
-    /// recorded it: see [`Handle::accept`].
-    Held(Position, Witnesses),
-    /// A read may go to the machine: when it was asked, this replica led
-    /// and no other leader could have committed anything, and its machine
-    /// has applied the log up to this index, which holds every write
-    /// committed before.
-    Readable(Index),
-}
-
-/// Why a replica stopped.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum Stopped {
-    /// Its journal failed: it cannot promise anything it has not synced.
-    #[error("the journal failed: {0}")]
-    Journal(#[from] JournalError),
-    /// The disk's thread ended before the replica did.
-    #[error("the disk's thread ended")]
-    DiskLost,
-    /// A thread panicked, maybe while it held the core.
-    #[error("a thread of the replica panicked")]
-    Panicked,
-    /// The machine failed to apply an entry, or to take, stage or restore
-    /// an image.
-    #[error("the machine failed: {0}")]
-    Machine(#[source] io::Error),
-    /// Its state is not what a majority of the voters made of the same log:
-    /// its release does something otherwise than theirs, or its machine or
-    /// disk fails.
-    #[error("its state at {0} is not that of a majority of the voters, though their log is one")]
-    Astray(Index),
-    /// The machine holds less than the journal's snapshot, which dropped
-    /// the entries between.
-    #[error("the machine holds the log up to {machine}, short of the snapshot at {snapshot}")]
-    Behind {
-        /// Where the machine's state ends.
-        machine: Index,
-        /// Where the journal's snapshot ends.
-        snapshot: Index,
-    },
-    /// The members left it out, as their leader said, and it dropped its
-    /// log: its journal holds only what it must not forget. The driver of
-    /// its machine removes the machine's state, and opens the replica
-    /// again once mail comes for it.
-    #[error("the members left the replica out")]
-    Dropped,
-}
-
-/// How often a replica syncs its journal, and so what it counts as held.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum Syncs {
-    /// After each write, before it counts it: an entry a quorum holds is
-    /// on a quorum's disks ([`Keeping::Synced`](crate::Keeping::Synced)).
-    #[default]
-    EachWrite,
-    /// At most this long after a write: it counts its log in memory, and
-    /// an entry a quorum holds may be on no disk yet ([`Keeping::Loose`](crate::Keeping::Loose)).
-    /// A change of members or a [firm](Handle::firm) command it syncs at once.
-    Every(Duration),
-}
 
 /// Hands proposals and messages to a running replica whose machine
 /// gives `O` for a command. Cheap to clone.
@@ -517,37 +429,6 @@ trait Inbox<O>: Send + Sync {
     fn failure(&self) -> Option<Stopped>;
 }
 
-/// The clock a replica reads: the moment now, from any origin.
-pub trait Clock: Send + 'static {
-    /// The moment now.
-    fn now(&self) -> Time;
-}
-
-/// The machine's monotonic clock, from the moment the replica started.
-#[derive(Debug, Clone, Copy)]
-pub struct Wall(Instant);
-
-impl Wall {
-    /// A clock whose origin is now.
-    #[must_use]
-    pub fn new() -> Self {
-        Self(Instant::now())
-    }
-}
-
-impl Default for Wall {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Clock for Wall {
-    fn now(&self) -> Time {
-        let elapsed = self.0.elapsed().as_millis();
-        Time::from_millis(u64::try_from(elapsed).unwrap_or(u64::MAX))
-    }
-}
-
 /// What a replica starts from: its configuration, its journal and what
 /// it recovered, the link to the others, its machine, and when it takes
 /// snapshots.
@@ -561,6 +442,7 @@ pub struct Start<L, M> {
     trail: Option<Trail>,
     waiting: Waiting,
     sprout: Option<Sprout>,
+    shelf: Option<PathBuf>,
 }
 
 impl<L, M> Start<L, M> {
@@ -578,7 +460,18 @@ impl<L, M> Start<L, M> {
             trail: None,
             waiting: Waiting::Asleep,
             sprout: None,
+            shelf: None,
         }
+    }
+
+    /// As the leader, it keeps the log that a follower needs yet in files in
+    /// the directory `dir` where memory has no room for it: a follower that
+    /// takes long to take a large image needs all that was written meanwhile.
+    /// The files are gone once it stops.
+    #[must_use]
+    pub fn shelving(mut self, dir: PathBuf) -> Self {
+        self.shelf = Some(dir);
+        self
     }
 
     /// It starts from the seed of a new shard, for the first time, and
@@ -634,6 +527,7 @@ enum Run {
 struct Threads {
     disk: JoinHandle<Result<(), JournalError>>,
     imager: JoinHandle<()>,
+    shelver: JoinHandle<()>,
     ticker: JoinHandle<()>,
     /// Dropping it wakes the ticker to end.
     ring: Sender<()>,
@@ -642,17 +536,23 @@ struct Threads {
 impl<O: Send + 'static> Node<O> {
     /// Starts the replica of `parts` from what its journal held and what
     /// its machine holds, on threads of its own: a ticker, one that syncs
-    /// the journal, and one that takes the machine's images.
+    /// the journal, one that takes the machine's images, and one that keeps
+    /// the shelf.
     ///
     /// # Errors
     ///
     /// [`Stopped::Behind`] when the machine holds less than the journal's
     /// snapshot.
-    pub fn start<L: Link, M: Machine<Output = O>>(start: Start<L, M>) -> Result<Self, Stopped> {
+    pub fn start<L: Link, M: Machine<Output = O>>(mut start: Start<L, M>) -> Result<Self, Stopped> {
         let pulse = start.config.pulse();
         let (jobs, queue) = disk::way();
         let (hand, handed) = mpsc::channel();
-        let way = Imager::Thread(Some(hand), Busy::Idle);
+        let (stow, stows) = mpsc::channel();
+        let shelf = Shelf::new(start.shelf.take());
+        let way = (
+            Imager::Thread(Some(hand), Busy::Idle),
+            Shelver::Thread(Some(stow)),
+        );
         let (journal, shared) = Shared::new(start, Box::new(Wall::new()), way, |journal| {
             (Disk::Thread(Some(jobs)), Some(journal))
         })?;
@@ -665,6 +565,10 @@ impl<O: Send + 'static> Node<O> {
             let shared = Arc::clone(&shared);
             thread::spawn(move || imager::serve(&handed, |imaged| shared.imaged(imaged)))
         };
+        let shelver = {
+            let shared = Arc::clone(&shared);
+            thread::spawn(move || shelf::serve(shelf, &stows, |shelved| shared.shelved(shelved)))
+        };
         let (ring, bell) = mpsc::channel::<()>();
         let ticker = {
             let shared = Arc::clone(&shared);
@@ -675,6 +579,7 @@ impl<O: Send + 'static> Node<O> {
             run: Run::Threads(Threads {
                 disk,
                 imager,
+                shelver,
                 ticker,
                 ring,
             }),
@@ -689,10 +594,12 @@ impl<O: Send + 'static> Node<O> {
     ///
     /// As [`Node::start`].
     pub fn paced<L: Link, M: Machine<Output = O>>(
-        start: Start<L, M>,
+        mut start: Start<L, M>,
         clock: impl Clock,
     ) -> Result<(Self, Pace), Stopped> {
-        let (_, shared) = Shared::new(start, Box::new(clock), Imager::AtOnce, |journal| {
+        let shelf = Shelf::new(start.shelf.take());
+        let ways = (Imager::AtOnce, Shelver::AtOnce(shelf));
+        let (_, shared) = Shared::new(start, Box::new(clock), ways, |journal| {
             (Disk::paced(journal), None)
         })?;
         let paced: Arc<dyn Paced> = Arc::<Shared<L, M>>::clone(&shared);
@@ -731,6 +638,7 @@ impl<O: Send + 'static> Node<O> {
             Run::Threads(Threads {
                 disk,
                 imager,
+                shelver,
                 ticker,
                 ring,
             }) => {
@@ -738,12 +646,14 @@ impl<O: Send + 'static> Node<O> {
                 drop(ring);
                 let ticked = ticker.join().map_err(|_| Stopped::Panicked);
                 let imaged = imager.join().map_err(|_| Stopped::Panicked);
+                let shelved = shelver.join().map_err(|_| Stopped::Panicked);
                 let synced = disk.join().map_err(|_| Stopped::Panicked);
                 if let Some(failure) = self.handle.0.failure() {
                     return Err(failure);
                 }
                 ticked?;
                 imaged?;
+                shelved?;
                 Ok(synced??)
             }
         }
@@ -757,6 +667,7 @@ impl<O> Drop for Node<O> {
         if let Run::Threads(Threads {
             disk,
             imager,
+            shelver,
             ticker,
             ring,
         }) = std::mem::replace(&mut self.run, Run::Over)
@@ -765,6 +676,7 @@ impl<O> Drop for Node<O> {
             drop(ring);
             let _ticked = ticker.join();
             let _imaged = imager.join();
+            let _shelved = shelver.join();
             let _synced = disk.join();
         }
     }
@@ -814,7 +726,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
     fn new(
         start: Start<L, M>,
         clock: Box<dyn Clock>,
-        imager: Imager<M::Imaging>,
+        (imager, shelver): (Imager<M::Imaging>, Shelver),
         disk: impl FnOnce(Journal) -> (Disk, Option<Journal>),
     ) -> Result<Opened<Self>, Stopped> {
         let Start {
@@ -826,6 +738,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
             trail,
             waiting,
             sprout,
+            ..
         } = start;
         let snapshot = recovered.base.last().index();
         let applied = machine.applied();
@@ -836,6 +749,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
             });
         }
         let kept = recovered.hard;
+        let config = config.within(compaction.room());
         let mut core = Core::recover(config, kept, recovered.base, recovered.entries);
         if let Some(sprout) = sprout {
             core.sprout(sprout);
@@ -872,10 +786,12 @@ impl<L: Link, M: Machine> Shared<L, M> {
             watching: Vec::new(),
             fence: Fence::default(),
             clock,
-            held: None,
+            images: Images::default(),
             imager,
-            assembly: Assembly::default(),
+            shelver,
             backlog: Backlog::new(compaction),
+            plan: Plan::default(),
+            imaging: None,
             trail,
             retained: (Index::ZERO, Index::ZERO),
             comparing,
@@ -908,11 +824,16 @@ impl<L: Link, M: Machine> Shared<L, M> {
 
     /// Tells the core what came of taking an image on the imager's
     /// thread.
-    fn imaged(&self, imaged: io::Result<Imaged<Named<M::Image>>>) {
+    fn imaged(&self, imaged: io::Result<Imaged<M::Image>>) {
         match imaged {
             Ok(imaged) => self.work(|driver| driver.imaged(imaged)),
             Err(error) => self.fail(Stopped::Machine(error)),
         }
+    }
+
+    /// Tells the core what came of a job of the shelf's thread.
+    fn shelved(&self, shelved: Shelved) {
+        self.work(|driver| driver.shelved(shelved));
     }
 
     /// Does `task` with the core, waiting for it, then hands it what
@@ -1152,6 +1073,7 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
         self.stop();
         let mut driver = self.driver.lock().unwrap_or_else(PoisonError::into_inner);
         driver.imager.close();
+        driver.shelver.close();
         let closed = driver.disk.close();
         drop(driver);
         if let Err(failure) = closed {
@@ -1241,15 +1163,19 @@ struct Driver<L, M: Machine> {
     /// The last fence proposed here.
     fence: Fence,
     clock: Box<dyn Clock>,
-    /// The image of the core's snapshot, once the replica took or was
-    /// sent one since it started.
-    held: Option<Held<M::Image>>,
+    /// The images it holds, and the one a leader is sending it.
+    images: Images<M::Image, M::Stage>,
     /// Who takes its images.
     imager: Imager<M::Imaging>,
-    /// The image a leader is sending it.
-    assembly: Assembly<M::Stage>,
+    /// Who keeps its shelf.
+    shelver: Shelver,
     /// What came since its last image.
     backlog: Backlog,
+    /// Where it takes the next.
+    plan: Plan,
+    /// What its machine holds to take an image of, up to there, until its disk
+    /// holds the log that far.
+    imaging: Option<(Index, M::Imaging)>,
     /// Where it keeps what it applied, for whoever copies its log.
     trail: Option<Trail>,
     /// How much of the log the disk held, and how far it had applied, when
@@ -1568,21 +1494,53 @@ impl<L: Link, M: Machine> Driver<L, M> {
         }
         if let Some(commit) = commit {
             let since = self.clock.now();
+            self.reach(commit)?;
             self.apply(commit)?;
             self.backlog.spent(since, self.clock.now());
             let settled = self.core.settle();
             self.carry(settled)?;
             self.compact_if_due()?;
         }
-        if self.imager.idle() {
+        self.hand_image()?;
+        if self.takes_none() {
             // An image under way takes the place of the entries up to where
             // it was taken, and needs those after.
             self.core.shed(self.applied);
         }
+        self.stow()?;
         self.orphan();
         self.release();
         self.retain();
         Ok(())
+    }
+
+    /// Does with the shelf what the core asks. It takes about as many bytes as
+    /// two images: a follower that needs more of the log than that had better
+    /// take a new image. Then lets go of the images before its own that no
+    /// follower is taking.
+    fn stow(&mut self) -> Result<(), Stopped> {
+        let most = self.size().saturating_mul(2);
+        let mut told = Vec::new();
+        for stow in self.core.stows() {
+            told.extend(self.shelver.hand((stow, most))?);
+        }
+        // A follower does not know who awaits its own, but who asked last.
+        if self.leads() || !self.backlog.fetching(self.clock.now()) {
+            self.images.shed(|| self.core.awaited());
+        }
+        told.into_iter().try_for_each(|told| self.shelved(told))
+    }
+
+    /// Tells the core what came of a job of the shelf.
+    fn shelved(&mut self, shelved: Shelved) -> Result<(), Stopped> {
+        let step = match shelved {
+            Shelved::Put(name, put) => {
+                self.core.stowed(name, put);
+                return self.stow();
+            }
+            Shelved::Got(name, got) => self.core.fetched(name, got),
+        };
+        self.carry(step)
     }
 
     /// Tells the machine how much of the log the disk holds, when that or
@@ -1616,12 +1574,19 @@ impl<L: Link, M: Machine> Driver<L, M> {
     }
 
     /// Puts a snapshot in place of the entries applied, once there are
-    /// enough of them.
+    /// enough of them: as the leader, once the others took their last one, or
+    /// had a while to; otherwise once its leader did not say in a while where.
     fn compact_if_due(&mut self) -> Result<(), Stopped> {
-        if self.due() {
-            self.compact()?;
+        if !self.due() {
+            return Ok(());
         }
-        Ok(())
+        let now = self.clock.now();
+        let waited = if self.leads() {
+            self.backlog.full() || self.plan.all_follow(&self.core.abreast(), now)
+        } else {
+            self.plan.ripe(now)
+        };
+        if waited { self.compact() } else { Ok(()) }
     }
 
     /// Whether enough entries are applied for a snapshot, and no replica
@@ -1633,7 +1598,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
 
     /// The bytes of its image, none if it holds none.
     fn size(&self) -> u64 {
-        self.held.as_ref().map_or(0, Held::size)
+        self.images.size()
     }
 
     /// Whether the next image waits for a replica that is fetching the
@@ -1647,11 +1612,74 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// is taken ([`Driver::imaged`]): the image is durable before the
     /// journal drops the entries. A replica on threads of its own goes on
     /// meanwhile.
+    ///
+    /// A leader takes it where its log ends now, once it applied that, and
+    /// tells the others to do so too: each then holds the same image, for a
+    /// replica that lacks it to have from all of them. None of them is past
+    /// there when it hears of it: what comes after was not proposed yet.
     fn compact(&mut self) -> Result<(), Stopped> {
-        if !self.imager.idle() || self.core.compactable(self.applied).is_err() {
+        if !self.may_take() {
             return Ok(());
         }
-        self.take_image()
+        if !self.leads() {
+            return self.take_image();
+        }
+        let at = self.core.last().index();
+        if self.plan.lies_in(self.applied, at) {
+            return Ok(());
+        }
+        self.take_together(at)
+    }
+
+    /// As the leader, takes its next image once it applied its log up to `at`,
+    /// and tells the others to do so too.
+    fn take_together(&mut self, at: Index) -> Result<(), Stopped> {
+        let term = self.core.term();
+        for peer in self.core.others() {
+            let take = Transfer::Take { term, at };
+            self.link.send(peer, Mail::Image(take));
+        }
+        self.plan.told(at, self.core.abreast());
+        self.reach(self.applied)
+    }
+
+    /// Tells its leader, if it has another, that it takes no image any more.
+    fn free(&mut self) {
+        if let Some(leader) = self.core.leader().filter(|_| !self.leads()) {
+            let (term, at) = (self.core.term(), self.applied);
+            self.link
+                .send(leader, Mail::Image(Transfer::Free { term, at }));
+        }
+    }
+
+    /// Whether it leads its term.
+    const fn leads(&self) -> bool {
+        self.core.led_from().is_some()
+    }
+
+    /// Whether it may take an image now to put a snapshot in place of the
+    /// entries applied. Its disk may not hold them all yet.
+    fn may_take(&self) -> bool {
+        let lets = self.core.compactable(self.applied);
+        self.takes_none() && matches!(lets, Ok(()) | Err(CompactError::Undurable))
+    }
+
+    /// Whether it is taking no image.
+    const fn takes_none(&self) -> bool {
+        self.imaging.is_none() && self.imager.idle()
+    }
+
+    /// Applies the log up to where it is to take its next image, if that is
+    /// not past `commit`, and takes it.
+    fn reach(&mut self, commit: Index) -> Result<(), Stopped> {
+        let Some(at) = self.plan.reached(commit) else {
+            return Ok(());
+        };
+        self.apply(at)?;
+        if self.applied == at && self.may_take() {
+            self.take_image()?;
+        }
+        Ok(())
     }
 
     /// As [`Driver::compact`], but takes an image in place of the last
@@ -1662,7 +1690,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
             return Ok(());
         }
         if self.applied > Index::ZERO
-            && self.imager.idle()
+            && self.takes_none()
             && self.applied == self.core.snapshotted()
         {
             self.take_image()
@@ -1673,8 +1701,22 @@ impl<L: Link, M: Machine> Driver<L, M> {
 
     /// Has the machine take an image of the entries applied.
     fn take_image(&mut self) -> Result<(), Stopped> {
+        let overtaken = self.images.overtaken(self.applied);
+        overtaken.map_err(Stopped::Machine)?;
         let imaging = self.machine.hold(self.applied).map_err(Stopped::Machine)?;
         self.backlog.imaging();
+        self.plan.done();
+        self.imaging = Some((self.applied, imaging));
+        self.hand_image()
+    }
+
+    /// Hands the imager the image that the machine holds for it, once the disk
+    /// holds the log that the image takes the place of.
+    fn hand_image(&mut self) -> Result<(), Stopped> {
+        let durable = self.core.durable();
+        let Some((_, imaging)) = self.imaging.take_if(|(at, _)| *at <= durable) else {
+            return Ok(());
+        };
         match self.imager.hand(imaging)? {
             Handed::Taken(imaged) => self.imaged(imaged),
             Handed::Later => Ok(()),
@@ -1683,126 +1725,92 @@ impl<L: Link, M: Machine> Driver<L, M> {
 
     /// Puts a snapshot in place of the entries `imaged` holds, if the
     /// core still lets it; or the image in place of the last snapshot's.
-    fn imaged(&mut self, imaged: Imaged<Named<M::Image>>) -> Result<(), Stopped> {
+    fn imaged(&mut self, imaged: Imaged<M::Image>) -> Result<(), Stopped> {
         self.imager.done();
-        let Imaged::At(at, named) = imaged else {
+        self.free();
+        let Imaged::At(at, image) = imaged else {
             return Ok(());
         };
         if at == self.core.snapshotted() {
-            self.held = Some(named.at(self.core.base()));
+            self.images.renew(self.core.base(), image);
             return Ok(());
         }
         let Ok(step) = self.core.compact(at) else {
             return Ok(());
         };
-        self.held = Some(named.at(self.core.base()));
+        self.images.follow(self.core.base(), image);
         self.backlog.imaged();
         self.carry(step)
     }
 
     /// Offers `to` the image of the snapshot `base` the core of `term`
     /// sends it. Without one, it has the image taken, which the core sends
-    /// with a later heartbeat.
+    /// with a later heartbeat: of what it applied so far, for what comes after
+    /// in its log may commit only once `to` has the image.
     fn offer(&mut self, to: NodeId, term: Term, base: &Base) -> Result<(), Stopped> {
-        if self.offered(to, term, base) {
+        if self.offered(to, term, base)? {
             return Ok(());
         }
         if self.applied == self.core.snapshotted() {
             // Its machine holds just the snapshot, as when it started.
-            if self.imager.idle() {
+            if self.takes_none() {
                 self.take_image()?;
-                let _taken_at_once = self.offered(to, term, base);
+                let _taken_at_once = self.offered(to, term, base)?;
             }
             return Ok(());
         }
-        self.compact()
+        if self.may_take() {
+            self.take_together(self.applied)
+        } else {
+            Ok(())
+        }
     }
 
     /// Sends `to` what the image it holds is made of, if that is of the
     /// snapshot `base`.
-    fn offered(&mut self, to: NodeId, term: Term, base: &Base) -> bool {
-        let held = self.held.as_ref();
-        let Some(held) = held.filter(|held| held.ends_at(base.last())) else {
-            return false;
+    fn offered(&mut self, to: NodeId, term: Term, base: &Base) -> Result<bool, Stopped> {
+        let Some(held) = self.images.at(base.last()) else {
+            return Ok(false);
         };
-        self.link.send(to, Mail::Image(held.offer(term)));
-        true
+        let offer = held.offer(term).map_err(Stopped::Machine)?;
+        self.core.offered(to, base);
+        self.link.send(to, Mail::Image(offer));
+        Ok(true)
     }
 
-    /// Takes part of an image `from` another replica.
+    /// Takes part of an image `from` another replica, or what it says of one.
     fn transfer(&mut self, from: NodeId, transfer: Transfer) -> Result<(), Stopped> {
-        let assembled = match transfer {
-            Transfer::Offer {
-                term,
-                base,
-                manifest,
-            } => {
-                if term < self.core.term() {
-                    return Ok(());
+        let (machine, now) = (&mut self.machine, self.clock.now());
+        let member = (self.core.me(), self.core.others());
+        let here = Here::new(member, self.core.term(), (self.applied, now));
+        let heard = self
+            .images
+            .hear((from, transfer), &here, |size, at| machine.stage(size, at));
+        let sends = match heard.map_err(Stopped::Machine)? {
+            Heard::Takes(at) => {
+                self.plan.agreed(at);
+                if at < self.applied && self.takes_none() {
+                    self.free();
                 }
-                if base.last().index() <= self.applied {
-                    // The machine holds it: the core needs no image.
-                    let message = Message::Snapshot { term, base };
-                    return self.step(Event::Received { from, message });
-                }
-                let machine = &mut self.machine;
-                self.assembly
-                    .offered(
-                        (term, base, manifest),
-                        self.held.as_ref(),
-                        || machine.stage(),
-                        self.clock.now(),
-                    )
-                    .map_err(Stopped::Machine)?
+                return self.reach(self.applied);
             }
-            Transfer::Want { term, at, lacks } => return self.send_chunks(from, term, at, &lacks),
-            Transfer::Chunk {
-                term,
-                at,
-                index,
-                bytes,
-            } => {
-                if term < self.core.term() {
-                    return Ok(());
-                }
-                self.assembly
-                    .chunk(at, index, bytes, self.clock.now())
-                    .map_err(Stopped::Machine)?
+            Heard::Frees(at) => {
+                self.plan.free(from, at);
+                return Ok(());
             }
+            Heard::Serves(sends) => {
+                self.backlog.fetched(now);
+                sends
+            }
+            Heard::Asks(sends) => sends,
+            Heard::Has((leader, term), base) => {
+                // The machine holds it: the core needs no image.
+                return self.snapshot(leader, term, base);
+            }
+            Heard::Whole(leads, base, stage) => return self.restore(leads, base, stage),
         };
-        match assembled {
-            Assembled::Nothing => Ok(()),
-            Assembled::Ask(want) => {
-                self.link.send(from, Mail::Image(want));
-                Ok(())
-            }
-            // The machine went past it while the chunks came: it holds it.
-            Assembled::Whole { term, base, .. } if base.last().index() <= self.applied => {
-                let message = Message::Snapshot { term, base };
-                self.step(Event::Received { from, message })
-            }
-            Assembled::Whole { term, base, stage } => self.restore(from, term, base, stage),
-        }
-    }
-
-    /// Sends `to` the chunks it `lacks` of the image at `at`, if this is
-    /// the image it holds and it still leads `term`.
-    fn send_chunks(
-        &mut self,
-        to: NodeId,
-        term: Term,
-        at: Position,
-        lacks: &[u32],
-    ) -> Result<(), Stopped> {
-        let Some(held) = &self.held else {
-            return Ok(());
-        };
-        if term != self.core.term() || !held.ends_at(at) {
-            return Ok(());
-        }
-        self.backlog.fetched(self.clock.now());
-        for chunk in held.chunks(term, lacks).map_err(Stopped::Machine)? {
-            self.link.send(to, Mail::Image(chunk));
+        for (to, sent) in sends {
+            self.link.send(to, Mail::Image(sent));
         }
         Ok(())
     }
@@ -1811,23 +1819,27 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// the snapshot in the core's log.
     fn restore(
         &mut self,
-        from: NodeId,
-        term: Term,
+        (from, term): (NodeId, Term),
         base: Base,
         stage: M::Stage,
     ) -> Result<(), Stopped> {
         let at = base.last().index();
+        self.imaging = None;
         self.machine.relinquish().map_err(Stopped::Machine)?;
         self.machine.restore(stage, at).map_err(Stopped::Machine)?;
         self.applied = at;
         self.comparing = Comparing::from(at, self.machine.footprint());
         let image = self.machine.image(self.applied).map_err(Stopped::Machine)?;
-        self.held = Some(Held::name(base.clone(), image).map_err(Stopped::Machine)?);
-        self.backlog.imaging();
-        self.backlog.imaged();
+        self.images.renew(base.clone(), image);
+        self.backlog.restored();
         let machine = &self.machine;
         self.core.sweep(|id| machine.holds(id));
         self.replaced();
+        self.snapshot(from, term, base)
+    }
+
+    /// Hands the core the snapshot `base` of the leader `from` of `term`.
+    fn snapshot(&mut self, from: NodeId, term: Term, base: Base) -> Result<(), Stopped> {
         let message = Message::Snapshot { term, base };
         self.step(Event::Received { from, message })
     }

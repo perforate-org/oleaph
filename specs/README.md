@@ -74,6 +74,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | --- | --- |
 | [`seeds`](seeds/README.md) | Can a new shard answer before its first state is on disk, and lose nothing in a crash? |
 | [`stores`](stores/README.md) | Do a replica's keys and graph come back as of the same moment after a power loss? |
+| [`images`](images/README.md) | Does a replica that takes its leader's state in pieces, over an older one, end up with just that? |
 
 ### Apps
 

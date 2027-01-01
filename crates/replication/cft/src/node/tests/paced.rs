@@ -3,21 +3,24 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future as _;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::task::{Context, Poll, Wake, Waker};
+use std::time::Duration;
 
 use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
 use super::{Fragile, Post, Record, Wire, node};
-use crate::core::{Config, Patience, Time};
+use crate::core::{Config, Flow, Patience, Time};
 use crate::journal::Journal;
 use crate::log::{Fast, FastId, Payload};
 use crate::members::Part;
 use crate::node::{
-    Clock, Handle, Link, Mail, Node, Outcome, Pace, Start, Stopped, Syncs, Trail, Trailed,
+    Clock, Compaction, Handle, Link, Mail, Node, Outcome, Pace, Start, Stopped, Syncs, Trail,
+    Trailed,
 };
 use crate::position::Index;
 
@@ -46,11 +49,22 @@ struct Paced {
     posts: mpsc::Receiver<Post>,
     /// Every message delivered, in order.
     delivered: Vec<String>,
+    /// Who no message comes from or gets to.
+    away: Option<NodeId>,
     dir: tempfile::TempDir,
 }
 
 impl Paced {
     fn new(voters: u64) -> Self {
+        Self::starting(voters, |_, start, _| start)
+    }
+
+    /// Replicas that each start as `started` makes of how it would, which gets
+    /// the directory they are in too.
+    fn starting(
+        voters: u64,
+        started: impl Fn(NodeId, Start<Wire, Record>, &Path) -> Start<Wire, Record>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let clock = Manual::default();
         let (post, posts) = mpsc::channel();
@@ -65,6 +79,7 @@ impl Paced {
             };
             let machine = machines.entry(id).or_insert_with(Record::default).clone();
             let start = Start::new(config, opened, wire, machine);
+            let start = started(id, start, dir.path());
             let _none = nodes.insert(id, Node::paced(start, clock.clone()).unwrap());
         }
         Self {
@@ -73,6 +88,7 @@ impl Paced {
             machines,
             posts,
             delivered: Vec::new(),
+            away: None,
             dir,
         }
     }
@@ -98,6 +114,9 @@ impl Paced {
         }
         let posts: Vec<Post> = self.posts.try_iter().collect();
         for (to, from, mail) in posts {
+            if self.away.is_some_and(|away| [to, from].contains(&away)) {
+                continue;
+            }
             self.delivered.push(format!("{from}->{to} {mail:?}"));
             if let Some((started, _)) = self.nodes.get(&to) {
                 started.handle().deliver(from, mail);
@@ -338,7 +357,7 @@ fn a_loose_paced_replica_that_crashes_keeps_what_it_wrote_and_comes_back_forgetf
     assert!(paced.until(&founding, 100).is_some(), "founded");
     paced
         .handle(1)
-        .keep(Syncs::Every(std::time::Duration::from_secs(3600)));
+        .keep(Syncs::Every(Duration::from_secs(3600)));
     // Its pace syncs once at once, then not for an hour.
     paced.turn();
     let status = paced.handle(1).status().unwrap();
@@ -407,7 +426,7 @@ fn a_loose_paced_replica_syncs_once_its_period_is_up() {
     assert!(paced.until(&founding, 100).is_some(), "founded");
     paced
         .handle(1)
-        .keep(Syncs::Every(std::time::Duration::from_millis(20)));
+        .keep(Syncs::Every(Duration::from_millis(20)));
     paced.turn();
     let loose = paced.handle(1).propose(b"loose".to_vec());
     assert!(paced.until(&loose, 100).is_some(), "committed");
@@ -555,7 +574,7 @@ fn a_leader_answers_a_write_on_the_fast_path_once_its_disk_holds_it_and_its_reco
     let applied = led(&mut paced);
     paced
         .handle(1)
-        .keep(Syncs::Every(std::time::Duration::from_secs(3600)));
+        .keep(Syncs::Every(Duration::from_secs(3600)));
     // Its pace syncs once at once, then not for an hour.
     take(&paced);
     let fast = Fast::new(FastId::new(1, 1), [b"k".to_vec()], vec![1]);
@@ -621,7 +640,7 @@ fn a_write_on_the_fast_path_checked_before_the_leaders_term_began_waits_until_it
 }
 
 /// A replica alone in its shard, in `dir`, that keeps what it applies.
-fn trailing(dir: &std::path::Path, machine: Record, clock: Manual) -> (Node, Pace, Trail) {
+fn trailing(dir: &Path, machine: Record, clock: Manual) -> (Node, Pace, Trail) {
     let config = Config::new(node(1), Patience::new(30, 60), 10, 1);
     let opened = Journal::open(dir.to_path_buf(), Options::default()).unwrap();
     let (post, _posts) = mpsc::channel();
@@ -677,7 +696,7 @@ fn whoever_lets_the_core_go_leaves_nothing_to_send_or_tell() {
 /// serves a client, or other shards, outlives a machine that panics.
 #[test]
 fn a_machine_that_panics_breaks_no_thread_that_works_for_its_replica() {
-    let hour = std::time::Duration::from_secs(3600);
+    let hour = Duration::from_secs(3600);
     // The proposer applies what no disk is waited for, and who syncs the
     // disk the rest.
     for syncs in [Syncs::Every(hour), Syncs::EachWrite] {
@@ -745,6 +764,47 @@ fn a_trail_holds_what_a_replica_applied_and_applied_before_it_started() {
     let (again, _pace, retold) = trailing(dir.path(), machine, clock);
     assert_eq!(payloads(&retold, Index::ZERO), held, "from its journal");
     again.stop().unwrap();
+}
+
+/// A leader's shelf, which something else paces with the rest of the replica:
+/// how many images a follower that was away for some writes took, if the
+/// leader may have a shelf in the directory `shelving` makes of its own.
+fn images_after(shelving: impl Fn(&Path) -> PathBuf) -> u64 {
+    let away = Record::default();
+    let flow = Flow::USUAL.shelving(1_000, 2_000).keeping(5_000);
+    let mut paced = Paced::starting(3, |id, mut start, dir| {
+        if id == node(3) {
+            start.machine = away.clone();
+        }
+        start.config = start.config.flowing(flow);
+        let often = Compaction::every(2);
+        start.compaction(often).shelving(shelving(dir))
+    });
+    let founding = paced.handle(1).found((1..=3).map(node).collect());
+    assert!(paced.until(&founding, 200).is_some(), "founded");
+    paced.away = Some(node(3));
+    let mut last = Index::ZERO;
+    for n in 0..40 {
+        let proposed = paced.handle(1).propose(vec![n; 500]);
+        match paced.until(&proposed, 200) {
+            Some(Outcome::Applied(at, ())) => last = at,
+            other => panic!("write {n} came to {other:?}"),
+        }
+    }
+    paced.away = None;
+    for _ in 0..400 {
+        paced.turn();
+    }
+    let at = away.applied_within(Duration::ZERO, |_| true);
+    assert_eq!(at.last().map(|(index, _)| *index), Some(last), "it has all");
+    away.restores.load(Ordering::SeqCst)
+}
+
+#[test]
+fn a_replica_that_was_away_gets_the_log_from_the_leaders_shelf() {
+    assert_eq!(images_after(Path::to_owned), 0, "the shelf has it all");
+    let nowhere = |dir: &Path| dir.join("nowhere");
+    assert!(images_after(nowhere) > 0, "nothing takes the log");
 }
 
 /// A shard of three led by n1, which has just appended a write on the fast

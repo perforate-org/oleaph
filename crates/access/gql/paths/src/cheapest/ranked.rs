@@ -15,6 +15,7 @@ use std::hash::Hash;
 use super::ground::Ground;
 use super::tree::Tree;
 use super::{Cost, Wanted};
+use crate::held::{Held, bytes_in_order, bytes_of};
 use crate::parted::{Chosen, Once};
 
 /// How many edges may be looked at for the ways between two vertices. They are as good as
@@ -37,6 +38,9 @@ enum Step<V, E> {
 /// The edges that some ways end with, the last first, each with the vertex that it comes from.
 type Tail<V, E> = Vec<(E, V)>;
 
+/// The cheapest of some ways, and what it costs.
+type Best<V, E> = (Cost, Tail<V, E>);
+
 /// Ways that end with the same tail, but for those that come there by some steps.
 #[derive(Debug)]
 struct Share<V, E> {
@@ -51,6 +55,20 @@ enum Next<V, E> {
     Unsought(Share<V, E>),
     /// The cheapest of them, with the share that it is of.
     Best(Tail<V, E>, Share<V, E>),
+}
+
+impl<V, E> Next<V, E> {
+    /// What it takes, itself among that.
+    fn bytes(&self) -> usize {
+        let (best, share) = match self {
+            Self::Unsought(share) => (0, share),
+            Self::Best(best, share) => (best.capacity(), share),
+        };
+        let tails = bytes_of::<(E, V)>(best.saturating_add(share.tail.capacity()));
+        let without = bytes_in_order::<Step<V, E>>(share.without.len());
+        let itself = size_of::<((Cost, usize), Self)>();
+        itself.saturating_add(tails).saturating_add(without)
+    }
 }
 
 /// What was found of ways in order.
@@ -71,11 +89,16 @@ impl<E> Found<E> {
         }
     }
 
-    /// How much they are to hold: what was too much is more than there is room for.
-    pub(super) const fn held(&self) -> usize {
+    /// How much they hold: what was too much is more than there may be.
+    pub(super) fn held(&self) -> Held {
         match self {
-            Self::Ways(ways) => ways.len(),
-            Self::TooMany => usize::MAX,
+            Self::Ways(ways) => {
+                let edges = ways.iter().map(|(_, way)| way.capacity());
+                let edges = bytes_of::<E>(edges.fold(0, usize::saturating_add));
+                let all = bytes_of::<(Cost, Vec<E>)>(ways.capacity());
+                Held::new(ways.len(), all.saturating_add(edges))
+            }
+            Self::TooMany => Held::new(usize::MAX, 0),
         }
     }
 
@@ -112,6 +135,8 @@ pub(super) struct Ranked<'g, V, E> {
     /// What is to come, by what it costs at least, and of what costs as much the last that was found
     /// first, as that has most of a way.
     ahead: BTreeMap<(Cost, usize), Next<V, E>>,
+    /// What that takes, and the ways that were found.
+    held: Held,
 }
 
 impl<'g, V: Copy + Ord + Hash, E: Copy + Ord + Hash> Ranked<'g, V, E> {
@@ -131,17 +156,23 @@ impl<'g, V: Copy + Ord + Hash, E: Copy + Ord + Hash> Ranked<'g, V, E> {
             end,
             left: Some(MOST),
             ahead: BTreeMap::new(),
+            held: Held::new(0, 0),
         }
     }
 
-    /// The ways that are `chosen`.
-    pub(super) fn ways(mut self, chosen: Chosen) -> Found<E> {
+    /// The ways that are `chosen`, as long as what it holds to find them `fits`.
+    pub(super) fn ways<F>(
+        mut self,
+        chosen: Chosen,
+        mut fits: impl FnMut(Held) -> Result<(), F>,
+    ) -> Result<Found<E>, F> {
         let mut ways: Vec<(Cost, Vec<E>)> = Vec::new();
         self.share(Share {
             tail: Vec::new(),
             without: BTreeSet::new(),
         });
         while let Some(((cost, _), next)) = self.ahead.pop_first() {
+            self.held = self.held.without(Held::new(0, next.bytes()));
             let last = ways.last().map(|(last, _)| *last);
             let is_over = match chosen {
                 Chosen::Ways(_) => true,
@@ -151,26 +182,37 @@ impl<'g, V: Copy + Ord + Hash, E: Copy + Ord + Hash> Ranked<'g, V, E> {
                 break;
             }
             if self.left.is_none() {
-                return Found::TooMany;
+                return Ok(Found::TooMany);
             }
-            ways.extend(self.go_by(next).map(|way| (cost, way)));
+            if let Some(way) = self.go_by(next, &mut fits)? {
+                let bytes = bytes_of::<E>(way.capacity());
+                let bytes = bytes.saturating_add(size_of::<(Cost, Vec<E>)>());
+                self.held = self.held.and(Held::new(1, bytes));
+                ways.push((cost, way));
+            }
+            fits(self.held)?;
         }
-        Found::Ways(ways)
+        Ok(Found::Ways(ways))
     }
 
     /// Does what has its turn. The edges of the way that it found, if that is wanted.
-    fn go_by(&mut self, next: Next<V, E>) -> Option<Vec<E>> {
+    fn go_by<F>(
+        &mut self,
+        next: Next<V, E>,
+        fits: impl FnMut(Held) -> Result<(), F>,
+    ) -> Result<Option<Vec<E>>, F> {
         match next {
             Next::Unsought(share) => {
-                let (whole, best) = self.best(&share)?;
-                self.comes(whole, Next::Best(best, share));
-                None
+                if let Some((whole, best)) = self.best(&share, fits)? {
+                    self.comes(whole, Next::Best(best, share));
+                }
+                Ok(None)
             }
             Next::Best(best, share) => {
                 let is_wanted = self.is_wanted(&best);
                 let way = is_wanted.then(|| best.iter().rev().map(|(edge, _)| *edge).collect());
                 self.part(&best, share);
-                way
+                Ok(way)
             }
         }
     }
@@ -181,6 +223,7 @@ impl<'g, V: Copy + Ord + Hash, E: Copy + Ord + Hash> Ranked<'g, V, E> {
         // One of no edges is held too, and no two come at once.
         let held = tail.len().saturating_add(1);
         self.looked(held.saturating_mul(HELD));
+        self.held = self.held.and(Held::new(0, next.bytes()));
         let turn = (cost, self.left.unwrap_or_default());
         let _none = self.ahead.insert(turn, next);
     }
@@ -232,10 +275,14 @@ impl<'g, V: Copy + Ord + Hash, E: Copy + Ord + Hash> Ranked<'g, V, E> {
 
     /// The cheapest of the ways of `share`, which come `once` to what is in its tail, and what it
     /// costs, if there is one.
-    fn best(&mut self, share: &Share<V, E>) -> Option<(Cost, Tail<V, E>)> {
+    fn best<F>(
+        &mut self,
+        share: &Share<V, E>,
+        mut fits: impl FnMut(Held) -> Result<(), F>,
+    ) -> Result<Option<Best<V, E>>, F> {
         let (at, long, so_far) = self.reckoned(&share.tail);
         if self.may_stop(share, (at, long)) {
-            return Some((so_far, share.tail.clone()));
+            return Ok(Some((so_far, share.tail.clone())));
         }
         let mut hunt = Hunt::new();
         self.go_on(&mut hunt, share, ((at, long), so_far, None));
@@ -243,11 +290,12 @@ impl<'g, V: Copy + Ord + Hash, E: Copy + Ord + Hash> Ranked<'g, V, E> {
             if place.0 == self.begin && self.wanted.allows(0, place.1) {
                 let ahead = hunt.way(place).into_iter();
                 let whole = share.tail.iter().copied().chain(ahead);
-                return Some((cost, whole.collect()));
+                return Ok(Some((cost, whole.collect())));
             }
             self.go_on(&mut hunt, share, (place, cost, Some(place)));
+            fits(self.held.and(hunt.held()))?;
         }
-        None
+        Ok(None)
     }
 
     /// Takes the edges that lead to a place which ways of `share` come from for a cost, and by
@@ -377,6 +425,13 @@ impl<V: Copy + Ord + Hash, E: Copy> Hunt<V, E> {
             let _dearer = self.came.insert(place, (cost, edge, to));
             self.open.extend([(cost.and(rest), cost, place)]);
         }
+    }
+
+    /// How much it holds.
+    fn held(&self) -> Held {
+        let came = bytes_of::<(Place<V>, Came<V, E>)>(self.came.capacity());
+        let open = bytes_of::<(Cost, Cost, Place<V>)>(self.open.len());
+        Held::new(0, came.saturating_add(open))
     }
 
     /// The place to go on from next, and what it cost to come there.

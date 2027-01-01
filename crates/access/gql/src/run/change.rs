@@ -483,7 +483,7 @@ impl Doomed {
         )
         .await?;
         known.facts_mut().learn(read)?;
-        let of = |vertex| beside.get(vertex).into_iter().flatten().copied();
+        let of = |vertex| beside.get(vertex).iter().copied();
         edges.extend(detached.iter().flat_map(of));
         let goes = |edge: &Edge| known.facts().orphans(edge.label()) == Orphan::Goes;
         edges.extend(bare.iter().flat_map(of).filter(goes));

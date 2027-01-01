@@ -29,6 +29,7 @@ use crate::id::{Ends, GlobalVertexId, Tract, Vgp};
 use crate::intent::{Act, Carried, EdgeIntent, Pick, Unfit};
 use crate::partitions::chunks::{Arriving, Assembly};
 use crate::partitions::memory::SharedMemory;
+use crate::partitions::reads::Allowance;
 use crate::partitions::removal::Vanished;
 use crate::partitions::room::{Endings, Seat};
 use crate::partitions::sheet::Sheet;
@@ -214,6 +215,9 @@ pub enum Error {
     /// ([`MOST_EDGES`](crate::MOST_EDGES)): some must go first.
     #[error("{0} has too many edges to be removed at once")]
     Crowded(GlobalVertexId),
+    /// The edges that are asked for take more memory than is read at once.
+    #[error("the edges are too many to be read at once")]
+    TooMuch,
     /// The partition's graph refused.
     #[error("{vgp}: {source}")]
     Graph {
@@ -236,6 +240,7 @@ impl From<Error> for Refusal {
             Error::Present => Self::Present,
             Error::Scattered(vertex) => Self::Scattered(vertex),
             Error::Crowded(vertex) => Self::Crowded(vertex),
+            Error::TooMuch => Self::TooMuch,
             Error::Graph { vgp, source } => Self::Failed {
                 vgp,
                 failure: source.into(),
@@ -815,7 +820,8 @@ impl<M: Memory + Clone> Partitions<M> {
         label: EdgeLabel,
         direction: Direction,
     ) -> Result<Vec<GlobalVertexId>, Error> {
-        neighbors_in(self.view_of(vertex)?, vertex, label, direction)
+        let view = (self.view_of(vertex)?, &mut Allowance::default());
+        neighbors_in(view, vertex, (label, direction))
     }
 
     /// What `vertex` has under `property`, if anything.
@@ -871,7 +877,7 @@ impl<M: Memory + Clone> Partitions<M> {
         direction: Direction,
     ) -> Result<Vec<(GlobalVertexId, Option<EdgeValue>)>, Error> {
         let edges = Neighbors::new(vertex, label, direction);
-        reads::edges_in(self.view_of(vertex)?, &edges)
+        reads::edges_in((self.view_of(vertex)?, &mut Allowance::default()), &edges)
     }
 
     /// How many vertices [`Self::neighbors`] reads.
@@ -898,11 +904,17 @@ impl<M: Memory + Clone> Partitions<M> {
     /// [`Self::degree`], [`Self::edges_between`], [`Self::property`] and
     /// [`Self::node_labels`].
     pub fn read(&self, read: &GraphRead) -> Finding {
-        reads::read_in(self.view(read.vgp())?, read).map_err(Refusal::from)
+        self.read_within(read, &mut Allowance::default())
+    }
+
+    /// As [`Self::read`], of no more edges than `left` allows.
+    fn read_within(&self, read: &GraphRead, left: &mut Allowance) -> Finding {
+        reads::read_in(self.view(read.vgp())?, read, left).map_err(Refusal::from)
     }
 
     /// Runs each of `reads`: what [`Self::read`] finds of each, in their
-    /// order.
+    /// order. Once the edges of some are too many to be read at once, the
+    /// reads of edges after them are refused as well.
     ///
     /// Neighbors of many vertices of one tract along one step, or their
     /// edges with what each carries, one after another in `reads`, are read
@@ -911,6 +923,11 @@ impl<M: Memory + Clone> Partitions<M> {
     /// as its graph is asked but once which there are.
     #[must_use]
     pub fn read_each(&self, reads: &[GraphRead]) -> Vec<Finding> {
+        self.each_within(reads, &mut Allowance::default())
+    }
+
+    /// As [`Self::read_each`], of no more edges than `left` allows.
+    fn each_within(&self, reads: &[GraphRead], left: &mut Allowance) -> Vec<Finding> {
         let mut found = Vec::with_capacity(reads.len());
         let mut held = None;
         let together = |one: &GraphRead, next: &GraphRead| {
@@ -921,17 +938,17 @@ impl<M: Memory + Clone> Partitions<M> {
                 [GraphRead::Neighbors(first), _, ..]
                     if let Ok(view) = self.view(first.vertex().vgp()) =>
                 {
-                    reads::neighbors_each(view, *first, run, &mut found);
+                    reads::neighbors_each((view, left), *first, run, &mut found);
                 }
                 [GraphRead::Edges(first), _, ..]
                     if let Ok(view) = self.view(first.vertex().vgp()) =>
                 {
-                    reads::edges_each(view, *first, run, &mut found);
+                    reads::edges_each((view, left), *first, run, &mut found);
                 }
                 [GraphRead::Properties(first), _, ..] if let Ok(view) = self.view(first.vgp()) => {
                     reads::properties_each(view, run, &mut found);
                 }
-                _ => found.extend(run.iter().map(|read| self.read(read))),
+                _ => found.extend(run.iter().map(|read| self.read_within(read, left))),
             }
         }
         found
@@ -960,9 +977,19 @@ impl<M: Memory + Clone> Partitions<M> {
         label: EdgeLabel,
         direction: Direction,
     ) -> Result<Fans, Refusal> {
+        self.fans_within(vertices, (label, direction), &mut Allowance::default())
+    }
+
+    /// As [`Self::fans`], of no more edges than `left` allows.
+    fn fans_within(
+        &self,
+        vertices: &[GlobalVertexId],
+        step: (EdgeLabel, Direction),
+        left: &mut Allowance,
+    ) -> Result<Fans, Refusal> {
         let mut fans = Fans::of(vertices.len());
         for (view, run) in self.runs(vertices) {
-            reads::fans_in(view?, run, (label, direction), &mut fans)?;
+            reads::fans_in((view?, left), run, step, &mut fans)?;
         }
         Ok(fans)
     }
@@ -1403,16 +1430,16 @@ impl<M: Memory + Clone> Partitions<M> {
 }
 
 /// The vertices at the other end of `vertex`'s edges of `label` in
-/// `direction`, in `view`, its tract's: what
+/// `direction`, in `view`, its tract's, as far as `left` allows: what
 /// [`Partitions::neighbors`] reads.
 fn neighbors_in<M: Memory>(
-    view: View<'_, M>,
+    (view, left): (View<'_, M>, &mut Allowance),
     vertex: GlobalVertexId,
-    label: EdgeLabel,
-    direction: Direction,
+    (label, direction): (EdgeLabel, Direction),
 ) -> Result<Vec<GlobalVertexId>, Error> {
     let node = view.here(vertex)?.node();
     let nodes = view.graph().neighbors_directed(node, label, direction);
+    left.take::<GlobalVertexId>(nodes.len())?;
     view.vertices(nodes.len(), nodes.iter())
 }
 

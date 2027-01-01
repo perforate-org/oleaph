@@ -8,6 +8,7 @@ use super::Turn;
 use super::known::Known;
 use super::part::{Along, At, May, Part, Parts, Read, Seen};
 use crate::Side;
+use crate::held::bytes_of;
 
 /// A vertex, and how far along the parts a way to it is. Nothing is seen in it of
 /// where parts ended.
@@ -45,6 +46,8 @@ pub(super) struct Ball<V, S> {
     outermost: Vec<Place<V, S>>,
     /// The next places, but for those where a part ends at once.
     arrivals: Vec<Arrival<V, S>>,
+    /// How many places lead to others.
+    steps: usize,
 }
 
 impl<V: Copy + Ord + Hash, S: Seen> Ball<V, S> {
@@ -61,6 +64,7 @@ impl<V: Copy + Ord + Hash, S: Seen> Ball<V, S> {
                 near: None,
                 place: (root, Along::begun()),
             }],
+            steps: 0,
         }
     }
 
@@ -158,11 +162,16 @@ impl<V: Copy + Ord + Hash, S: Seen> Ball<V, S> {
             for along in self.all(&place, |at, part| known.may(&at, part)) {
                 let one = (place.0, along.clone());
                 let before = self.before.entry(one.clone()).or_insert_with(|| Before {
-                    edge: Vec::new(),
+                    // Most are come to by one.
+                    edge: Vec::with_capacity(1),
                     end: BTreeSet::new(),
                 });
+                let many = before.edge.len().saturating_add(before.end.len());
                 before.edge.extend(near.take());
                 before.end.extend(last.replace(along));
+                let more = before.edge.len().saturating_add(before.end.len());
+                let new = more.saturating_sub(many);
+                self.steps = self.steps.saturating_add(new);
                 self.reach(one);
             }
         }
@@ -175,6 +184,17 @@ impl<V: Copy + Ord + Hash, S: Seen> Ball<V, S> {
             self.outermost.push(place.clone());
             let _new = self.reached.insert(place, self.radius);
         }
+    }
+
+    /// How many bytes it takes, but for what is read of where parts ended.
+    pub(super) fn bytes(&self) -> usize {
+        let reached = bytes_of::<(Place<V, S>, usize)>(self.reached.capacity());
+        let before = bytes_of::<(Place<V, S>, Before<V, S>)>(self.before.capacity());
+        let places = self.steps.saturating_add(self.outermost.len());
+        let places = bytes_of::<Place<V, S>>(places);
+        let arrivals = bytes_of::<Arrival<V, S>>(self.arrivals.len());
+        let all = [reached, before, places, arrivals];
+        all.into_iter().fold(0, usize::saturating_add)
     }
 
     pub(super) const fn radius(&self) -> usize {

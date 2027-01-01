@@ -11,6 +11,7 @@ use oleaph_graph::GlobalVertexId;
 use oleaph_paths::parted::Seen;
 
 use crate::plan::searched::later::Better;
+use crate::run::facts::gathered::weight::Weigh;
 
 /// A vertex, and all that later parts read of it: another of which they read the
 /// same is as good, and is equal here.
@@ -170,6 +171,22 @@ impl Seen for Shown {
         let mut each = self.read.iter().zip(other.read.iter());
         each.all(|(one, its)| one.serves_for(its))
     }
+
+    fn bytes(&self) -> usize {
+        Known::weigh_all(self.read.iter())
+    }
+}
+
+impl Weigh for Known {
+    fn weight(&self) -> usize {
+        let very = match &self.very {
+            Very::Value(very) => very.len(),
+            Very::Vertex(_) => 0,
+        };
+        let beside = size_of::<Self>().saturating_sub(size_of::<Value>());
+        let value = self.value.weight();
+        value.saturating_add(very).saturating_add(beside)
+    }
 }
 
 #[cfg(test)]
@@ -181,7 +198,7 @@ mod tests {
     use oleaph_graph::GlobalVertexId;
     use oleaph_paths::parted::Seen as _;
 
-    use super::{Better, Shown};
+    use super::{Better, Known, Shown};
 
     fn vertex(id: u64) -> GlobalVertexId {
         GlobalVertexId::from_bits(id).unwrap()
@@ -208,6 +225,19 @@ mod tests {
         let texts = ["a", "b"].map(|text| Value::Text(text.into()));
         let [a, b] = texts;
         assert!(stands(Better::Less, a.clone(), b.clone()) && !stands(Better::Less, b, a));
+    }
+
+    #[test]
+    fn what_is_read_counts_with_what_tells_it_apart() {
+        let text = |long| Value::Text("x".repeat(long));
+        let bytes = |values: &[usize]| {
+            let values = values.iter().map(|long| (text(*long), Better::Neither));
+            Shown::of(vertex(1), values).bytes()
+        };
+        // The value, and its bytes as they are compared.
+        assert_eq!(bytes(&[3000]) - bytes(&[1000]), 2 * 2000);
+        assert_eq!(bytes(&[1000, 3000]), bytes(&[1000]) + bytes(&[3000]));
+        assert_eq!(Shown::itself(vertex(1)).bytes(), size_of::<Known>());
     }
 
     #[test]

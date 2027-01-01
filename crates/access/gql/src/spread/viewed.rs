@@ -38,8 +38,9 @@ use crate::catalog::table::preset::Uuids;
 use crate::catalog::table::sequence::{Resume, Sequence};
 use crate::row::element::{Edge, Owner};
 use crate::run::Broken;
+use crate::run::facts::Facts;
 use crate::run::facts::changed::is_new;
-use crate::run::facts::{Facts, number};
+use crate::run::facts::edges::number;
 use crate::run::fault::Fault;
 use crate::run::graph::{
     Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf, counted,

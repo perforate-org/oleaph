@@ -17,6 +17,7 @@ use oleaph_meta::Registry;
 use oleaph_net::{BftReplica, Inbox, Replica, Replicas, Telling};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::Deadline;
+use oleaph_wal::disk;
 use serde::{Deserialize, Serialize};
 
 use crate::args::upkeep::Reserve;
@@ -212,12 +213,6 @@ impl Room {
         let free = self.free.saturating_mul(100);
         free.checked_div(self.total).unwrap_or(0)
     }
-
-    /// How many bytes are missing until so many hundredths are free.
-    const fn lacks(self, hundredths: u64) -> u64 {
-        let least = self.total.div_ceil(100).saturating_mul(hundredths);
-        least.saturating_sub(self.free)
-    }
 }
 
 /// How many hundredths of a disk are free at least, unless it is about to be
@@ -227,7 +222,7 @@ pub(crate) const SCARCE: u64 = 5;
 /// How many bytes the disk that `dir` is on lacks until so many `hundredths` of
 /// it are free.
 pub(crate) fn lacks(dir: &Path, hundredths: u64) -> u64 {
-    room(dir).map_or(0, |room| room.lacks(hundredths))
+    disk::Room::of(dir).map_or(0, |room| room.lacks(hundredths))
 }
 
 /// How many hundredths of the disk that `dir` is on are free, if the system
@@ -242,26 +237,12 @@ pub(crate) fn size_of_disk(dir: &Path) -> Option<u64> {
 }
 
 /// The room of the disk that `dir` is on, if this is Unix.
-#[cfg_attr(
-    not(unix),
-    expect(unused_variables, reason = "only Unix is asked for it")
-)]
 fn room(dir: &Path) -> Option<Room> {
-    #[cfg(unix)]
-    {
-        let disk = rustix::fs::statvfs(dir).ok()?;
-        // Not all that is free may be filled: root keeps some, and there
-        // may be a quota. As `df` counts, that is no part of the whole.
-        let filled = disk.f_blocks.saturating_sub(disk.f_bfree);
-        Some(Room {
-            free: disk.f_bavail.saturating_mul(disk.f_frsize),
-            total: filled
-                .saturating_add(disk.f_bavail)
-                .saturating_mul(disk.f_frsize),
-        })
-    }
-    #[cfg(not(unix))]
-    None
+    let room = disk::Room::of(dir)?;
+    Some(Room {
+        free: room.free(),
+        total: room.total(),
+    })
 }
 
 /// A shard the node holds a replica of.
@@ -509,7 +490,7 @@ mod tests {
     //# When less than 5% of the disk is free, the oldest go first.
     #[test]
     fn a_disk_lacks_what_is_missing_until_a_twentieth_is_free() {
-        let of = |free| Room { free, total: 1_000 };
+        let of = |free| oleaph_wal::disk::Room::new(free, 1_000);
         assert_eq!(of(50).lacks(SCARCE), 0);
         assert_eq!(of(49).lacks(SCARCE), 1);
         assert_eq!(of(0).lacks(SCARCE), 50);
