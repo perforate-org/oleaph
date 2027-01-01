@@ -1,5 +1,6 @@
 //! One way between two vertices, as the vertices it passes.
 
+use std::convert::Infallible;
 use std::hash::Hash;
 use std::iter;
 
@@ -81,10 +82,12 @@ impl<V: Copy + Ord + Hash> Route<V> {
             (near, steps.collect())
         });
         let lead: Lead<V, V> = lead.collect();
-        match side {
-            Side::Begin => self.search.found(&lead, &Lead::new()),
-            Side::End => self.search.found(&Lead::new(), &lead),
-        }
+        let none = Lead::new();
+        let (begin, end) = match side {
+            Side::Begin => (&lead, &none),
+            Side::End => (&none, &lead),
+        };
+        let Ok(()) = self.search.found(begin, end, |_| Ok::<_, Infallible>(()));
     }
 
     /// The vertices of the way, both ends among them, once the search is

@@ -189,6 +189,7 @@ mod tests {
             Just(Refusal::ReservedProperty),
             Just(Refusal::Absent),
             Just(Refusal::Present),
+            Just(Refusal::TooMuch),
             vertices().prop_map(Refusal::Ghost),
             vertices().prop_map(Refusal::Scattered),
             vertices().prop_map(Refusal::Crowded),
