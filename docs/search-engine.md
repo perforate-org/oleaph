@@ -58,6 +58,9 @@ curl http://127.0.0.1:7700/indexes/goods/search \
   --data '{"q": "shirt", "filter": "price < 10000", "sort": ["price:asc"], "facets": ["brand"], "highlight": ["name"]}'
 ```
 
+Words in double quotes are a phrase: `"red shoes" sale` finds only documents with `red shoes` as it
+is written, those that have `sale` too first.
+
 Fields need no declaration: every text is searched, and numbers, booleans and short texts can be
 filtered, sorted and counted. A field in an object is named with a period, `size.width`.
 

@@ -296,6 +296,11 @@ impl Commands {
         command.place().cloned().or_else(told)
     }
 
+    /// Whether `asked` only removes values that expired.
+    pub(crate) fn reaps(&self, asked: &Asked) -> bool {
+        *self == Self::KeyValue && asked.reaps().is_some_and(Reaps::is_one)
+    }
+
     /// Whether a guest may read `spans` of `kv` at `now`, as [`Rules::shows`]
     /// tells: one who holds the last key of this chain, if it showed whom it
     /// speaks for, where the shard trusts these signers.

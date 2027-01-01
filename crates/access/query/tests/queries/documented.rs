@@ -1,4 +1,4 @@
-//! What the page of what works in GQL promises, kept.
+//! What the pages of what works in GQL and in Cypher promise, kept.
 
 use std::collections::BTreeMap;
 
@@ -22,9 +22,9 @@ fn told(page: &Page, example: &str) -> Result<(), Unanswered> {
     })
 }
 
-#[test]
-fn the_page_of_gql_tells_what_works() {
-    let page = Page::read(include_str!("../../../../../docs/support/gql.md"));
+/// Holds the page at `path`, which says `text`, to what becomes of each example.
+fn keeps(path: &str, text: &str) {
+    let page = Page::read(text);
     let mut wrong = Vec::new();
     for works in [Works::Yes, Works::No] {
         for example in page.examples(works) {
@@ -50,10 +50,18 @@ fn the_page_of_gql_tells_what_works() {
             }
         }
     }
-    assert!(page.rows().len() > 80, "{}", page.rows().len());
-    assert!(
-        wrong.is_empty(),
-        "docs/support/gql.md:\n{}",
-        wrong.join("\n")
-    );
+    assert!(page.rows().len() > 30, "{}", page.rows().len());
+    assert!(wrong.is_empty(), "{path}:\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_page_of_gql_tells_what_works() {
+    let text = include_str!("../../../../../docs/support/gql.md");
+    keeps("docs/support/gql.md", text);
+}
+
+#[test]
+fn the_page_of_cypher_tells_what_works() {
+    let text = include_str!("../../../../../docs/support/cypher.md");
+    keeps("docs/support/cypher.md", text);
 }

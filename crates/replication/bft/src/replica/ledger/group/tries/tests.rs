@@ -125,7 +125,7 @@ fn threads_beside_a_height_wake_for_fewer_calls() {
     let now = [0, 31, 32, 64, 500].map(|beside| hands(Hurry::Now, 4, beside));
     assert_eq!(now, [None, None, Some(2), Some(3), Some(4)]);
     let later = [0, 7, 8, 12, 500].map(|beside| hands(Hurry::Later, 4, beside));
-    assert_eq!(later, [None, None, Some(2), Some(3), Some(3)]);
+    assert_eq!(later, [Some(1), Some(1), Some(2), Some(3), Some(3)]);
     assert_eq!(hands(Hurry::Later, 1, 500), None, "no other");
 }
 

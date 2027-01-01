@@ -84,6 +84,12 @@ impl Running {
         Self(board)
     }
 
+    /// Whether whoever takes what the call that ingress `id` carries came to
+    /// would wait for it.
+    pub(super) fn awaits(&self, id: IngressId) -> bool {
+        self.0.came.lock().awaits(id)
+    }
+
     /// Takes out what the call that ingress `id` carries came to, once it
     /// ran: `None` if it is not one of them, or is to run in its turn.
     pub(super) fn take(&self, id: IngressId) -> Option<Tried> {

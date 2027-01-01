@@ -19,6 +19,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use lara_graph::NodeLabel;
 use oleaph_codec::Order;
 use oleaph_graph::{Answer, Change, Finding, GlobalVertexId, GraphRead, Place, Touched};
+use oleaph_logs::Entry;
 
 use crate::across::Deadline;
 use crate::command::body::Chance;
@@ -26,9 +27,9 @@ use crate::command::call::Call;
 use crate::command::kept::running::{Kept, Ran};
 use crate::command::script::graphing::{Graphing, Graphless};
 use crate::command::script::{Held, Holding};
-use crate::command::txn::KvOp;
-use crate::outcome::Abort;
-use crate::span::Spans;
+use crate::command::txn::{KvOp, WriteBatch};
+use crate::outcome::{Abort, Interpreted};
+use crate::span::{Span, Spans};
 use crate::state::{KvStateOn, Medium};
 
 /// A call that ran before its turn, with all that went into what it came to.
@@ -75,6 +76,19 @@ fn lent((start, end): &Stretch) -> Lent<'_> {
 }
 
 impl Found {
+    /// The keys it is of: `None` for a stretch that holds none.
+    fn of(&self) -> Option<Of<'_>> {
+        let stretch = match self {
+            Self::Held(key, _) => return Some(Of::Key(key)),
+            Self::Some(stretch, ..)
+            | Self::First(stretch, ..)
+            | Self::Nth(stretch, ..)
+            | Self::Count(stretch, _) => stretch,
+        };
+        let (start, end) = lent(stretch);
+        Span::between(start, end).map(Of::Span)
+    }
+
     /// Whether `holding` still answers so.
     fn stands<H: Holding>(&self, holding: &mut H) -> Result<bool, H::Error> {
         Ok(match self {
@@ -119,10 +133,10 @@ impl Tried {
         kept: &Kept,
         (holding, held): (&mut H, Option<&Spans>),
     ) -> Result<Option<Ran>, H::Error> {
-        if self.now != now || !self.kept.is(kept) || self.call != *call {
+        if self.call != *call || (self.held.is_some() && self.held.as_ref() != held) {
             return Ok(None);
         }
-        if self.held.is_some() && self.held.as_ref() != held {
+        if self.now != now || !self.kept.is(kept) {
             return Ok(None);
         }
         for found in &self.found {
@@ -132,6 +146,76 @@ impl Tried {
         }
         Ok(Some(self.ran))
     }
+
+    /// Whether `call` is the one that was tried, all that it does shows in its
+    /// reply and in the keys it writes, and nothing but keys makes that come to
+    /// something else where calls draw of `chance`. What a shard gave a call to
+    /// draw of is kept beside the keys.
+    pub(super) fn is_of_keys(&self, call: &Call, chance: Chance) -> bool {
+        let is_plain = call.place().is_none() && call.cause().is_none() && call.duty().is_none();
+        let is_plain = is_plain && call.draw().is_none();
+        let draws_so = self.chance() == call.chance().unwrap_or(chance);
+        is_plain && draws_so && self.held.is_none() && self.ran.is_of_keys() && self.call == *call
+    }
+
+    /// Whether `holding` still answers as it did, of the keys that are
+    /// `asked` for.
+    pub(super) fn stands_on<H: Holding>(
+        &self,
+        holding: &mut H,
+        asked: impl Fn(&Of<'_>) -> bool,
+    ) -> Result<bool, H::Error> {
+        for found in &self.found {
+            if found.of().is_none_or(|of| asked(&of)) && !found.stands(holding)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The call, and what it came to if it was with `kept` and at `now`.
+    pub(super) fn ran_with(&self, kept: &Kept, now: Deadline) -> Option<(&Call, Ran)> {
+        let same = self.now == now && self.kept.is(kept);
+        same.then(|| (&self.call, self.ran.clone()))
+    }
+
+    /// The call.
+    pub(super) const fn call(&self) -> &Call {
+        &self.call
+    }
+
+    /// What the random values it drew were made of.
+    pub(super) const fn chance(&self) -> Chance {
+        self.kept.chance()
+    }
+
+    /// What it replied.
+    #[must_use]
+    pub const fn reply(&self) -> &Interpreted {
+        self.ran.reply()
+    }
+
+    /// What is to be logged of the call once it applied, if anything.
+    #[must_use]
+    pub fn logged(&self) -> Option<&Entry> {
+        self.ran.logged()
+    }
+
+    /// What it writes.
+    pub(super) fn writes(&self) -> &[KvOp] {
+        self.ran.written().map_or(&[], WriteBatch::ops)
+    }
+
+    /// The keys that it found something of, and the stretches of them.
+    pub(super) fn reads(&self) -> impl Iterator<Item = Of<'_>> {
+        self.found.iter().filter_map(Found::of)
+    }
+}
+
+/// Of which keys a call found something.
+pub(super) enum Of<'found> {
+    Key(&'found [u8]),
+    Span(Span),
 }
 
 /// Calls that run before their turn, side by side: each finds the keys as a

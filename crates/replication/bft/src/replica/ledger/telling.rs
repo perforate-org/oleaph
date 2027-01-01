@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 use oleaph_feed::{Acts, Done, Followers};
 use oleaph_shard::{Applied, FieldedShard, Shard};
 use oleaph_storage::{
-    Chance, Command, Deadline, Noted, Notes, Outcome, PagedError, Prefix, Tried, Version,
+    Chance, Coming, Command, Deadline, Noted, Notes, Outcome, PagedError, Prefix, Tried, Version,
 };
 use oleaph_watches::Watches;
 
@@ -134,23 +134,24 @@ pub(crate) fn take_done(ledger: &mut Ledger) -> Vec<Done> {
     take(&mut ledger.done)
 }
 
-/// Has `state` apply `commands` side by side, as
-/// [`ShardStateOn::apply_apart`](oleaph_shard::ShardStateOn::apply_apart) does,
-/// and adds what they did to `done`: `hands` at once.
+/// Has `state` apply what is `coming` side by side, as
+/// [`ShardStateOn::apply_apart`](oleaph_shard::ShardStateOn::apply_apart) does, and adds what they did to `done`: `hands` at once.
 pub(super) fn apply_apart<N: Notes>(
     (state, hands, done): (&mut FieldedShard, NonZeroUsize, &mut Vec<Done>),
-    (now, commands): (Deadline, Vec<(Version, Command)>),
+    (now, coming): (Deadline, Vec<(Version, Coming)>),
     notes: &mut N,
-) -> Result<Vec<Applied>, PagedError> {
+) -> Result<Option<Vec<Applied>>, PagedError> {
     let before = state.kv().version();
     let Some(acts) = Acts::of(state) else {
-        return state.apply_apart(now, commands, hands, notes);
+        return state.apply_apart(now, coming, hands, notes);
     };
     let mut both = (take(notes), acts);
-    let applied = state.apply_apart(now, commands, hands, &mut both);
+    let applied = state.apply_apart(now, coming, hands, &mut both);
     *notes = both.0;
     let applied = applied?;
-    done.extend(Done::of(Some(both.1), state, before)?);
+    if applied.is_some() {
+        done.extend(Done::of(Some(both.1), state, before)?);
+    }
     Ok(applied)
 }
 

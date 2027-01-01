@@ -7,15 +7,19 @@ use std::sync::Arc;
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    AggregateFunc, BinaryOp, CmpOp, ListQuantifier, NormalForm, StringPredicateKind, TrimSpec,
-    TruthValue, UnaryOp, ValueType,
+    AggregateFunc, BinaryOp, CmpOp, CypherFunction, DurationQualifier, ListQuantifier, NormalForm,
+    StringPredicateKind, TrimSpec, TruthValue, UnaryOp, ValueType,
 };
+use leaph_gql::dialect::TextShown;
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
+use leaph_gql_eval::construct::Constructor;
+use leaph_gql_eval::cypher::CypherOperator;
 use leaph_gql_eval::postgres::SessionZone;
 use oleaph_data::PropertyId;
 
 use super::Slot;
+use crate::catalog::Catalog;
 
 /// The name of a property, and its number if the space has one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +119,16 @@ pub(crate) enum Function {
     Postgres(PostgresFunction),
     /// One that says what the system's tables have of something.
     System(CatalogFunction),
+    /// Where a text has the words of a query.
+    Shown(TextShown),
+    /// One of texts and lists that Cypher has.
+    Cypher(CypherFunction),
+    /// An operator that Cypher has of its own.
+    Operator(CypherOperator),
+    /// A date, a time or a duration, of a text or a record that says it.
+    Made(Constructor),
+    /// `DURATION_BETWEEN`.
+    Between(Option<DurationQualifier>),
     /// `UPPER`.
     Upper,
     /// `LOWER`.
@@ -147,6 +161,14 @@ pub(crate) enum Function {
     PathLength,
     /// `ELEMENTS`.
     Elements,
+    /// `NODES` of a walk.
+    Nodes,
+    /// `EDGES` of a walk.
+    Edges,
+    /// `SOURCE`: the vertex that an edge leaves.
+    Source,
+    /// `DESTINATION`: the one that it enters.
+    Destination,
     /// `ELEMENT_ID`.
     ElementId,
     /// The vertex that has an id, whether it is there or not; NULL for what
@@ -198,6 +220,57 @@ pub(crate) enum Function {
     Radians,
 }
 
+impl Function {
+    /// The operator of Cypher that is written as this one of GQL, or this itself if Cypher has no
+    /// other.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "Cypher has the functions not named here as GQL has them"
+    )]
+    pub(crate) const fn in_cypher(self) -> Self {
+        Self::Operator(match self {
+            Self::Binary(op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Div)) => {
+                CypherOperator::Binary(op)
+            }
+            Self::Compare(op) => CypherOperator::Compare(op),
+            Self::In => CypherOperator::In,
+            Self::IsLike(kind) => CypherOperator::Like(kind),
+            Self::Cardinality => CypherOperator::Size,
+            other => return other,
+        })
+    }
+
+    /// The operator of GQL that is written as this one of Cypher, or this itself if it is none of
+    /// Cypher's. Of values of one kind the two say the same, and of others no index has an answer.
+    pub(crate) const fn in_gql(self) -> Self {
+        let Self::Operator(operator) = self else {
+            return self;
+        };
+        match operator {
+            CypherOperator::Binary(op) => Self::Binary(op),
+            CypherOperator::Compare(op) => Self::Compare(op),
+            CypherOperator::In => Self::In,
+            CypherOperator::Like(kind) => Self::IsLike(kind),
+            CypherOperator::Size => Self::Cardinality,
+        }
+    }
+}
+
+/// What is told of an element by the names that a catalog has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Told {
+    /// `LABELS`: the names of its labels.
+    Labels,
+    /// `LABEL`: the name of the one that it has.
+    Label,
+    /// `KEYS`: the names of its properties.
+    Keys,
+    /// `PROPERTIES`: the record of them.
+    Properties,
+    /// The same, or a value that has none as it is: what Cypher takes an entry of.
+    Whole,
+}
+
 /// What is computed of a row.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Expr {
@@ -212,6 +285,8 @@ pub(crate) enum Expr {
     Property(Box<Self>, Property),
     /// Whether an element has these labels.
     Labeled(Box<Self>, Labels),
+    /// What is told of an element by the names in a catalog, which has those alone.
+    Told(Told, Arc<Catalog>, Box<Self>),
     /// Whether both are true, the second only looked at when it matters.
     And(Box<[Self; 2]>),
     /// Whether one is true, likewise.
@@ -233,6 +308,12 @@ pub(crate) enum Expr {
     /// Whether so many entries of the first, a list, are such that the second
     /// is true where the variable is the entry.
     Each(ListQuantifier, Slot, Box<[Self; 2]>),
+    /// The list of what the third is for each entry of the first, a list, of which the second is
+    /// true where the variable is the entry.
+    Every(Slot, Box<[Self; 3]>),
+    /// What the third comes to, entry after entry of the second, a list: the first variable is what
+    /// it came to before, at first the first, and the other one is the entry.
+    Reduced([Slot; 2], Box<[Self; 3]>),
 }
 
 impl Expr {
@@ -242,6 +323,7 @@ impl Expr {
             Self::Constant(_) | Self::Given(_) | Self::Bound(_) => Vec::new(),
             Self::Property(of, _)
             | Self::Labeled(of, _)
+            | Self::Told(_, _, of)
             | Self::Cast(of, _)
             | Self::Local(_, of) => {
                 vec![of]
@@ -249,12 +331,28 @@ impl Expr {
             Self::And(both) | Self::Or(both) | Self::Let(_, both) | Self::Each(_, _, both) => {
                 both.iter_mut().collect()
             }
+            Self::Every(_, all) | Self::Reduced(_, all) => all.iter_mut().collect(),
             Self::Apply(_, all) | Self::Coalesce(all) => all.iter_mut().collect(),
             Self::Case(cases, last) => {
                 let cases = cases.iter_mut().flat_map(|(when, then)| [when, then]);
                 cases.chain([&mut **last]).collect()
             }
             Self::Record(fields) => fields.iter_mut().map(|(_, value)| value).collect(),
+        }
+    }
+
+    /// The places that it fills for a part of itself.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the others have no variable of their own"
+    )]
+    pub(crate) const fn fills(&self) -> &[Slot] {
+        match self {
+            Self::Let(slot, _) | Self::Each(_, slot, _) | Self::Every(slot, _) => {
+                std::slice::from_ref(slot)
+            }
+            Self::Reduced(slots, _) => slots,
+            _ => &[],
         }
     }
 }
@@ -296,7 +394,8 @@ pub(crate) struct Fold {
 
 /// Adds each place that `expr` reads or fills to `places`.
 pub(crate) fn reads(expr: &mut Expr, places: &mut BTreeSet<Slot>) {
-    if let Expr::Bound(slot) | Expr::Let(slot, _) | Expr::Each(_, slot, _) = expr {
+    places.extend(expr.fills());
+    if let Expr::Bound(slot) = expr {
         let _is_new = places.insert(*slot);
     }
     for child in expr.children() {
@@ -310,9 +409,10 @@ pub(crate) fn reads_outside(expr: &Expr) -> BTreeSet<Slot> {
     for child in expr.clone().children() {
         places.extend(reads_outside(child));
     }
-    if let Expr::Let(slot, _) | Expr::Each(_, slot, _) = expr {
+    for slot in expr.fills() {
         let _was_read = places.remove(slot);
-    } else if let Expr::Bound(slot) = expr {
+    }
+    if let Expr::Bound(slot) = expr {
         let _is_new = places.insert(*slot);
     }
     places
@@ -322,7 +422,21 @@ pub(crate) fn reads_outside(expr: &Expr) -> BTreeSet<Slot> {
 mod tests {
     use lara_graph::{EdgeLabel, NodeLabel};
 
-    use super::Labels;
+    use std::collections::BTreeSet;
+
+    use super::{Expr, Labels, reads_outside};
+    use crate::plan::Slot;
+
+    #[test]
+    fn what_a_list_is_reduced_by_is_not_read_of_a_row() {
+        let list = Slot::FIRST;
+        let sum = list.next();
+        let entry = sum.next();
+        let step = Expr::Coalesce(vec![Expr::Bound(sum), Expr::Bound(entry)]);
+        let parts = [Expr::Coalesce(Vec::new()), Expr::Bound(list), step];
+        let reduced = Expr::Reduced([sum, entry], Box::new(parts));
+        assert_eq!(reads_outside(&reduced), BTreeSet::from([list]));
+    }
 
     #[test]
     fn labels_are_wanted_together_apart_or_not_at_all() {

@@ -26,7 +26,8 @@
 //! is called, the strings in its `title`, `name`, `headline` or `subject`,
 //! counts beside its whole text. A search also looks for the words that the
 //! query's last word starts, as it may still be typed, and for those that
-//! an unknown or rare word was likely mistyped for.
+//! an unknown or rare word was likely mistyped for. Words in double quotes are a
+//! phrase, which every document found has just so.
 //!
 //! The numbers, booleans and short strings in the fields of a JSON object
 //! are its facts, kept by value beside the words, and a search may keep to
@@ -42,7 +43,6 @@
 //! [`Version`]: oleaph_storage::Version
 //! [`Embedder`]: oleaph_infer::Embedder
 
-mod analyze;
 mod facts;
 mod filter;
 mod found;
@@ -51,7 +51,6 @@ mod passage;
 mod query;
 mod reader;
 mod text;
-mod words;
 
 pub use facts::MAX_FACT_BYTES;
 pub use filter::{BadFilter, Filter, MAX_FILTER_BYTES, Misread, Unordered, read_filter};
@@ -59,8 +58,8 @@ pub use found::{Facet, Found, Hit};
 pub use index::{
     Among, Applied, Counting, Embedded, Encoder, Glimpse, Index, IndexError, Measure, Probe,
 };
+pub use oleaph_terms::{Marked, Piece, Words};
 pub use passage::MAX_PASSAGE_CHARS;
 pub use query::{Order, Query};
 pub use reader::{Reader, Unread};
 pub use text::Document;
-pub use words::{Marked, Piece, Words};

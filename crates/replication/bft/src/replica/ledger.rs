@@ -31,7 +31,7 @@ use oleaph_storage::{
 use self::brought::Shares as _;
 pub(crate) use self::course::Course;
 pub(crate) use self::group::Tries;
-use self::group::{Becomes, Flushes as _, Group, Trying as _};
+use self::group::{Becomes, Group, Trying as _, Writing as _};
 pub(crate) use self::haul::{Haul, Load, Owns, Paged, Placed, Spool, Spooled, in_memory};
 pub use self::parted::Parted;
 use self::parted::issued;
@@ -55,7 +55,7 @@ use super::rules::shared::timetable;
 use super::rules::shared::{Quota, Tenant};
 use super::rules::spaces::Spaces;
 use super::rules::writers::{Admit, Writers};
-use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
+use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Rules, Unread, Wanted};
 use super::states::{Drawn, Keeps, KeysIn, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{Taking, Terms};
 use crate::checkpoint::{Framed, Height, Interval, Milestone};
@@ -1496,7 +1496,8 @@ impl Ledger {
         let (id, expiry, sender) = (ingress.id(), ingress.expiry(), ingress.sender());
         if self.writers.admit(sender) == Admit::Forbidden {
             self.write_gathered()?;
-            if !self.resolves(asked) && !self.installs(sender, asked) && !self.reaps(asked) {
+            if !self.resolves(asked) && !self.installs(sender, asked) && !self.commands.reaps(asked)
+            {
                 self.keep(id, expiry, &Receipt::Forbidden);
                 return Ok(Settled::Forbidden(sender).into());
             }
@@ -1507,6 +1508,16 @@ impl Ledger {
         let wanted = wanted.apart(self.state.kv(), signed, grounds);
         // One that watches for a moment looks at each command.
         let watches = matches!(self.brink, Brink::Ahead(_));
+        let may_wait = !watches && grounds.proofs().is_empty();
+        let by = (id, expiry, sender);
+        let wanted = if may_wait {
+            match self.gather(by, wanted, asked)? {
+                Some(wanted) => wanted,
+                None => return Ok(Becomes::Gathered),
+            }
+        } else {
+            wanted
+        };
         match wanted {
             Wanted::Own(command) if command.is_of_keys() && !watches => {
                 if let Err(refused) = self.charge((id, expiry), metered, &command)? {
@@ -1520,7 +1531,6 @@ impl Ledger {
             }
             alone @ (Wanted::Own(_) | Wanted::Ruled(..) | Wanted::Garbled) => {
                 self.write_gathered()?;
-                let by = (id, expiry, sender);
                 let settled = self.command(by, (alone, metered), asked, grounds)?;
                 Ok(settled.into())
             }
@@ -1562,11 +1572,6 @@ impl Ledger {
     /// installed as one of its controllers, who need not write its data.
     fn installs(&self, sender: Principal, asked: &Asked) -> bool {
         self.terms.controls(sender) && asked.installs()
-    }
-
-    /// Whether `asked` only removes values that expired.
-    fn reaps(&self, asked: &Asked) -> bool {
-        self.commands == Commands::KeyValue && asked.reaps().is_some_and(Reaps::is_one)
     }
 
     /// Whether `asked` only [ends](grounds::frees) a transaction across shards
@@ -1625,7 +1630,7 @@ impl Ledger {
         if let Err(ungrounded) = self.grounded(&command, grounds) {
             return Ok(Settled::Ungrounded(ungrounded));
         }
-        let command = match self.told_ahead(command, grounds) {
+        let command = match grounds::heard((self.state.shard(), &self.terms), command, grounds) {
             Ok(command) => command,
             Err(ungrounded) => return Ok(Settled::Ungrounded(ungrounded)),
         };
@@ -1784,17 +1789,6 @@ impl Ledger {
         let here = self.state.shard();
         let decides = command.decided_elsewhere(here.space(), here.keys())?;
         (!grounds::hears(&self.terms, decides)).then_some(Abort::Unheard(decides))
-    }
-
-    /// `command`, if it is no handler's part of a transaction whose answer
-    /// another shard awaits, or `grounds` show that one prepared its own: as
-    /// [`grounds::heard`].
-    fn told_ahead(&self, command: Command, grounds: &Grounds) -> Result<Command, Ungrounded> {
-        let Command::Ahead(ahead) = command else {
-            return Ok(command);
-        };
-        let on = (self.state.shard(), &self.terms);
-        grounds::heard(on, *ahead, grounds).map(|ahead| Command::Ahead(Box::new(ahead)))
     }
 
     /// What becomes of the step of an import `ingress` carries, on

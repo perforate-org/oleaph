@@ -4,14 +4,20 @@
 const TIME: [&str; 2] = ["current_", "local"];
 
 /// The functions that ask for it: words that much else goes by too.
-const TIMES: [&str; 5] = [
+const TIMES: [&str; 6] = [
     "now",
     "statement_timestamp",
     "clock_timestamp",
     "transaction_timestamp",
     // How long ago something was.
     "age",
+    // When the day began, or the like.
+    "truncate",
 ];
+
+/// The functions that ask for it where they are called of nothing: of something they
+/// make what that says.
+const NOW: [&str; 5] = ["date", "time", "zoned_time", "datetime", "zoned_datetime"];
 
 /// What begins the words that ask about the session.
 ///
@@ -38,6 +44,9 @@ pub(super) fn asks_the_time(query: &str) -> bool {
         || TIMES
             .iter()
             .any(|word| starts(query, word).any(may_be_called))
+        || NOW
+            .iter()
+            .any(|word| starts(query, word).any(may_be_called_of_nothing))
 }
 
 /// What is left of `query` after each word that begins with `word`, in whichever
@@ -60,6 +69,21 @@ fn may_be_called(left: &[u8]) -> bool {
     [&b"("[..], b"/*", b"--"]
         .iter()
         .any(|call| left.starts_with(call))
+}
+
+/// Whether what is before `left` may be a function that is called of nothing there.
+fn may_be_called_of_nothing(left: &[u8]) -> bool {
+    let called = left.trim_ascii_start().strip_prefix(b"(");
+    let within = called.map(<[u8]>::trim_ascii_start);
+    // A comment may be all that there is.
+    within.map_or_else(
+        || may_be_called(left),
+        |within| {
+            [&b")"[..], b"/*", b"--", b"//"]
+                .iter()
+                .any(|end| within.starts_with(end))
+        },
+    )
 }
 
 /// Whether a word may have `byte` in it.
@@ -97,6 +121,10 @@ mod tests {
             "SELECT clock_timestamp(), statement_timestamp()",
             "SELECT current_date",
             "RETURN LOCAL_TIME AS here",
+            "RETURN DATE()",
+            "RETURN zoned_datetime ( ) AS at",
+            "RETURN DATE(/* now */)",
+            "RETURN time/* now */()",
         ] {
             assert!(asks_the_time(query), "{query}");
         }
@@ -107,6 +135,9 @@ mod tests {
             "SELECT * FROM knowledge(1)",
             "SELECT now FROM concurrent_local",
             "SELECT 1 WHERE age IN (1, 2)",
+            "RETURN DATE('2026-01-02')",
+            "RETURN DATE '2026-01-02'",
+            "RETURN n.date",
         ] {
             assert!(!asks_the_time(query), "{query}");
         }
