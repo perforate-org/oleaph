@@ -153,6 +153,7 @@ pub(in crate::dag) struct Taken {
     state: Milestone,
     haul: Haul,
     named: Named,
+    beats: u32,
 }
 
 impl Taken {
@@ -164,6 +165,11 @@ impl Taken {
     /// What it is made of.
     pub(in crate::dag) const fn haul(&self) -> &Haul {
         &self.haul
+    }
+
+    /// How many beats the member took it for.
+    pub(in crate::dag) const fn beats(&self) -> u32 {
+        self.beats
     }
 
     /// The epoch whose committee holds it.
@@ -195,6 +201,9 @@ pub(in crate::dag) struct Transfer {
     waits: Option<PathBuf>,
     /// How many states the member settled on since it began to take one.
     settled: u32,
+    /// For how many beats it takes states, this one and those it let go for
+    /// it.
+    beats: u32,
 }
 
 impl Transfer {
@@ -417,6 +426,7 @@ impl Transfer {
     pub(in crate::dag) fn reached(&mut self, own: Height) {
         if self.taking().is_some_and(|taking| taking <= own) {
             self.taking = None;
+            self.beats = 0;
         }
     }
 
@@ -440,6 +450,9 @@ impl Transfer {
     /// What to ask for again of the state it takes, a beat after it
     /// asked: its ledger has the keys that `own_keys` says.
     pub(in crate::dag) fn beat(&mut self, own_keys: &impl Owns) -> Vec<(NodeId, Message)> {
+        if self.taking.is_some() {
+            self.beats = self.beats.saturating_add(1);
+        }
         self.again();
         self.asks(own_keys)
     }
@@ -451,7 +464,12 @@ impl Transfer {
         let taking = self.taking.take()?;
         let state = taking.state();
         match taking.finish(own_keys) {
-            Ok((named, haul)) => Some(Taken { state, haul, named }),
+            Ok((named, haul)) => Some(Taken {
+                state,
+                haul,
+                named,
+                beats: std::mem::take(&mut self.beats),
+            }),
             Err(taking) => {
                 self.taking = Some(*taking);
                 None
@@ -586,8 +604,17 @@ mod tests {
                 let held = held.iter().find(|bytes| ChunkHash::of(bytes) == *hash);
                 held.cloned()
             };
+            for _ in 0..2 {
+                let _asks = transfer.beat(&|_: &Twig| false);
+            }
             let asks = transfer.hear(heard, (Height::ZERO, &[]), (chunk, &|_: &Twig| false));
-            (asks.len(), transfer.taken(&|_: &Twig| false).is_some())
+            let taken = transfer.taken(&|_: &Twig| false);
+            if let Some(taken) = &taken {
+                assert_eq!((taken.beats(), transfer.beats), (2, 0));
+            }
+            transfer.reached(height);
+            assert_eq!(transfer.beats, 0, "it takes none any more");
+            (asks.len(), taken.is_some())
         };
         assert_eq!(take(&[]), (5, false), "it asks for each");
         assert_eq!(take(&chunks[1..]), (1, false), "for the one it lacks");

@@ -1264,16 +1264,16 @@ fn a_member_that_its_blocks_bring_on_takes_no_state() {
         let done = by.handle(Time::new(1), told).unwrap();
         parts(done.sends())
     };
-    member.waits = Waits::leapt();
+    member.waits = Waits::leapt(0);
     assert_eq!(hear(member), 0, "one that comes late");
     member.waits = Waits::default();
     assert_eq!(hear(member), 1, "it asks for the manifest");
     // It lets that rest while the blocks come, and then goes on.
-    member.waits = Waits::leapt();
+    member.waits = Waits::leapt(0);
     assert_eq!(parts(&member.take_on()), 0);
     member.waits = Waits::default();
     assert_eq!(parts(&member.take_on()), 1);
-    member.waits = Waits::leapt();
+    member.waits = Waits::leapt(0);
     member.handed.0 = kept;
     assert_eq!(parts(&member.take_on()), 0);
     member.waits = Waits::default();
@@ -1285,7 +1285,7 @@ fn a_member_that_its_blocks_bring_on_takes_no_state() {
         .handle(Time::new(1), Told::Heard(NodeId::new(1), ended))
         .unwrap();
     assert!(!member.ahead.is_empty());
-    member.waits = Waits::leapt();
+    member.waits = Waits::leapt(0);
     assert_eq!(hear(member), 1);
 }
 

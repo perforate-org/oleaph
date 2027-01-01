@@ -435,8 +435,21 @@ fn the_blocks_after_a_state_someone_takes_stay_for_a_while() {
     for height in [third, last] {
         assert!(holds(&table, height), "whoever took it goes on");
     }
+    // Whoever has the state asks for more of the blocks after it.
+    let member = &mut table.members[0];
+    let more = Told::Heard(NodeId::new(4), Message::more(&member.core));
+    let _done = member
+        .handle(at.after(Duration::from_secs(25)), more)
+        .unwrap();
+    let _done = member.beat(at.after(Duration::from_secs(50))).unwrap();
+    for height in [third, last] {
+        assert!(holds(&table, height), "it still goes on");
+    }
     let late = at.after(Duration::from_secs(60));
-    let _done = table.members[0].beat(late).unwrap();
+    for _ in 0..2 {
+        // After the first, it finds that its node stood still.
+        let _done = table.members[0].beat(late).unwrap();
+    }
     for height in [third, last] {
         assert!(!holds(&table, height), "nobody takes it");
     }
@@ -468,4 +481,23 @@ fn the_blocks_after_a_state_someone_takes_go_after_so_many_others() {
         kept += 1;
     };
     assert_eq!((kept, passed.get()), (7, height.get() + 8));
+}
+
+#[test]
+fn whoever_goes_on_with_the_blocks_after_the_last_state_takes_that() {
+    let mut table = Table::shaped(keeping, shedding);
+    let (height, _) = another(&mut table);
+    let offered = table.members[0].lending.offered().cloned();
+    let at = |secs| Time::ZERO.after(Duration::from_secs(secs));
+    let keeps_blocks = |is_taken: bool| {
+        let mut lending = Lending::new(offered.clone());
+        if is_taken {
+            let _part = lending.part(NodeId::new(4), (height, Part::Manifest), at(0));
+        }
+        lending.goes_on(at(20));
+        lending.settle(None, at(40));
+        lending.passes(Some(height)).is_none()
+    };
+    assert!(keeps_blocks(true));
+    assert!(!keeps_blocks(false), "nobody took the state");
 }

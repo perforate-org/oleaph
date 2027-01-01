@@ -779,6 +779,9 @@ impl Member {
                 | Message::More(..)
                 | Message::Need(_)),
             ) => {
+                if matches!(asked, Message::More(..)) {
+                    self.lending.goes_on(now);
+                }
                 let shown = self.shows(&asked);
                 done.sends.extend(shown.map(|shown| (from, shown)));
                 let answer = self.reach.answers(&self.core, from, &asked);
@@ -1205,7 +1208,7 @@ impl Member {
         self.journal.rebase(&self.core, &base)?;
         self.settle(taken.shown().clone())?;
         self.pinned = Applied::NONE;
-        self.waits = Waits::leapt();
+        self.waits = Waits::leapt(taken.beats());
         self.due.clear();
         self.due
             .push_back(Event::Applied(Attested::new(self.applied(), Applied::NONE)));

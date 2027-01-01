@@ -22,8 +22,8 @@ use crate::dag::Message;
 use crate::replica::Whole;
 use crate::view::Time;
 
-/// How long after someone asked for a part of a state it still takes that,
-/// for all the member knows.
+/// How long after someone asked for a part of a state, or for more of the
+/// blocks after it, it still takes that, for all the member knows.
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// For how many states that the member settled on since it lends one at most:
@@ -157,6 +157,16 @@ impl Lending {
     /// Lets go of a state that nobody takes any more, at `now`.
     pub(in crate::dag::member) fn look(&mut self, now: Time) {
         let _done = self.lent.take_if(|lent| !lent.is_taken(now));
+    }
+
+    /// Someone asks for more blocks at `now`, as one does that has such a state
+    /// and goes on with those after it.
+    pub(in crate::dag::member) fn goes_on(&mut self, now: Time) {
+        if let Some(lent) = &mut self.lent {
+            lent.asked = now;
+        } else if let Some(asked) = &mut self.asked {
+            *asked = now;
+        }
     }
 
     /// The member saved the state at `height`, if it did: returns up to which
