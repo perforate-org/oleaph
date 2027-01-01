@@ -19,9 +19,10 @@ use crate::catalog::Catalog;
 use crate::catalog::index::Index;
 use crate::catalog::index::part::Part;
 use crate::parsed::{Parsed, Unfit};
+use crate::plan::access::compared_alone;
 use crate::plan::change::{Apart, Change, Merge, Met};
 use crate::plan::expr::{Expr, Fold};
-use crate::plan::looking::{Alike, Lookup};
+use crate::plan::looking::{Alike, Candidates, Labeled, Lookup, Nearest, Nearness};
 use crate::plan::lower::Purpose;
 use crate::plan::searched::Search;
 use crate::plan::window::Window;
@@ -259,6 +260,7 @@ impl Telltale<'_> {
                 Self::beside(from, self.looked(scan, lookup))
             }
             Step::Worded(worded) => Self::beside(from, self.worded(worded)),
+            Step::Nearest(nearest) => self.nearest(from, nearest),
             Step::Score(score) => {
                 self.0.hold(score.slot, self.scored(score));
                 return from;
@@ -528,6 +530,60 @@ impl Telltale<'_> {
         match worded.best {
             Some(_) => scan.tell("Order By", format!("{fit} DESC")),
             None => scan,
+        }
+    }
+
+    /// What finds the vertices nearest to something, of those that it takes `from`
+    /// other steps or of all that the index has.
+    fn nearest(&mut self, from: Option<Explained>, nearest: &Nearest) -> Explained {
+        let index = self.0.catalog().index_of(nearest.index);
+        let property = index.and_then(Index::text);
+        let property = property.and_then(|property| self.0.catalog().property_name(property));
+        let property = property.map_or_else(|| "?".to_owned(), ToString::to_string);
+        let called = index.map(|index| index.name().to_string());
+        let to = self.0.expr(&nearest.to);
+        let most = self.0.expr(&nearest.most);
+        let (scan, others) = match &nearest.among {
+            Candidates::Rows => (Explained::over("Vector Scan", from), None),
+            Candidates::Labeled(labeled) => (self.candidates(nearest.vertex, labeled), from),
+        };
+        let (put, nearness) = nearest.put;
+        let score = format!(
+            "similarity({}.{property}, {to})",
+            self.0.slot(nearest.vertex)
+        );
+        let (told, order) = match nearness {
+            Nearness::Score => (score, "DESC"),
+            Nearness::Distance => (format!("(1 - {score})"), "ASC"),
+        };
+        let scan = Explained {
+            index: called,
+            ..scan
+        };
+        let scan = scan
+            .tell("Order By", format!("{told} {order}"))
+            .tell("Nearest", most);
+        self.0.hold(put, told);
+        Self::beside(others, scan)
+    }
+
+    /// What finds the vertices of `labeled`, which go into `slot`: the index, if that
+    /// says which they are, or else a look at all.
+    fn candidates(&mut self, slot: Slot, labeled: &Labeled) -> Explained {
+        let listed = Listed::With(labeled.label);
+        let is_told = compared_alone(labeled, slot).is_some();
+        let kind = if is_told { "Vector Scan" } else { "Seq Scan" };
+        let scan = self.found(slot, kind, listed);
+        let whose = labeled.whose.iter().map(|one| self.0.expr(one));
+        if !is_told {
+            let scan = whose.fold(scan, Explained::filtered);
+            return Explained::over("Vector Scan", [scan]);
+        }
+        let whose: Vec<_> = whose.collect();
+        if whose.is_empty() {
+            scan
+        } else {
+            scan.tell("Index Cond", between(&whose, " AND "))
         }
     }
 

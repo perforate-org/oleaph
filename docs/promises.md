@@ -270,6 +270,7 @@ below are covered so far.
 | hands it to `f + 1` members, so that no single one can change it or make up the answer | Model: [`clientsBelieveOnlyTheTruth`](../specs/attest/attest.qnt); Test: [`a_member_cannot_lie_about_a_write`](../crates/access/client/src/client/tests/signed.rs) |
 | When a member stops, the writes it held go to another | Test: [`a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then`](../crates/access/client/src/client/tests/signed.rs) |
 | It then hands the writes it is given to the others, and the page says `1` until it caught up. | Test: [`a_replica_is_behind_once_all_it_takes_in_waited_long_for_a_while`](../crates/net/src/bft/backlog.rs); Test: [`a_replica_that_hears_late_is_behind_until_it_hears_in_time`](../crates/replication/bft/src/dag/member/replica/tests.rs) |
+| The node in between can change neither what is asked nor what is answered. | Test: [`a_letter_that_was_changed_is_not_opened`](../crates/access/client/letters/src/letter.rs); Test: [`a_node_in_between_changes_nothing_that_is_believed`](../crates/access/client/letters/src/mail/tests.rs) |
 | lets go of the key it voted with, and takes the shard from the others again | Test: [`a_member_whose_disk_lost_something_votes_again_only_with_another_key`](../crates/replication/bft/src/dag/member/replica/tests/lost.rs) |
 | It keeps no other shard and no other member from anything. | Test: [`a_ledger_whose_files_are_damaged_keeps_no_other_from_anything`](../crates/node/tests/console/ledger.rs) |
 | The damaged files stay in the shard's directory under `damaged` until it votes again. | Test: [`what_a_disk_lost_stays_until_the_member_votes_again`](../crates/replication/bft/src/dag/member/replica/tests/lost.rs) |
@@ -587,6 +588,9 @@ below are covered so far.
 | reads only as many edges as the answer needs | Test: [`a_few_edges_of_a_node_are_read_and_no_others`](../crates/access/gql/tests/queries/lookups/beside.rs) |
 | With a uniqueness constraint, a statement that makes a second node with the same value fails. | Model: [`oneEach`](../specs/indexes/indexes.qnt); Test: [`a_value_that_only_one_may_have_is_given_once`](../crates/access/query/tests/queries/indexes.rs) |
 | An infinite number, and a value without an order, such as NaN, cannot be written to an indexed property. | Test: [`a_value_that_has_no_place_in_an_index_is_not_kept`](../crates/access/gql/tests/queries/edits.rs) |
+| The 10 above are the nearest 10 of those with that owner. | Test: [`a_query_finds_what_is_nearest_to_something`](../crates/access/gql/tests/queries/declared/nearest.rs) |
+| The index follows the graph a moment later, and a text once the model has read it. | Test: [`a_node_finds_the_nearest_of_what_a_graph_has`](../crates/node/tests/console/gql.rs) |
+| Someone finds the nearest of the nodes they see, and as many as if there were no others. | Test: [`the_nearest_are_of_those_seen`](../crates/access/gql/tests/queries/made_up/viewed/nearest.rs) |
 | The first change to anything that the query read drops it | Test: [`a_result_is_made_of_what_was_read_for_it`](../crates/shard/watches/src/shelf/tests.rs) |
 | A query that asks for the time runs each time | Test: [`what_is_of_the_call_alone_is_not_kept`](../crates/procedures/wasm/src/tests/cached.rs) |
 | how often each statement was asked on all nodes together | Test: [`what_all_nodes_counted_is_one_line_for_each_statement`](../crates/node/src/client/watch/statements.rs) |

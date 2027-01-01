@@ -11,6 +11,7 @@ use oleaph_graph::GlobalVertexId;
 
 use super::{listed, scored};
 use crate::catalog::index::IndexId;
+use crate::catalog::index::scoring::{Among, Population, Scoring, Topic};
 use crate::plan::Worded;
 use crate::plan::expr::{Expr, Order};
 use crate::row::Row;
@@ -19,7 +20,7 @@ use crate::run::Broken;
 use crate::run::eval::Sight;
 use crate::run::eval::known::Known;
 use crate::run::fault::Fault;
-use crate::run::graph::{Among, Graph, Population, Scoring};
+use crate::run::graph::Graph;
 
 /// How many times as many are asked for when more are wanted.
 const MORE: u32 = 4;
@@ -222,9 +223,9 @@ async fn found<G: Graph>(
     let asks: BTreeSet<_> = turns.iter().flat_map(|turn| turn.asks(worded)).collect();
     let scorings = asks.iter().map(|ask| Scoring {
         index: ask.index,
-        words: Arc::clone(&ask.words),
+        topic: Topic::Words(Arc::clone(&ask.words)),
         among: Among::Best(ask.most),
-        counted: Population::All,
+        counted: Population::all(),
     });
     let told = scored::told(known, &scorings.collect::<Vec<_>>()).await?;
     let others = worded.best.as_ref().and_then(|best| best.others);

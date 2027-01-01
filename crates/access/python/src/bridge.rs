@@ -158,6 +158,11 @@ impl Space {
         self.answers.bytes(py, self.here.get(key))
     }
 
+    /// The value `key` holds, after how much longer it is there, or nothing.
+    pub fn get_expiring<'py>(&self, py: Python<'py>, key: &[u8]) -> Answered<'py> {
+        self.answers.bytes(py, self.here.get_expiring(key))
+    }
+
     /// The values the keys of the frame `keys` hold, as a frame.
     pub fn get_many<'py>(&self, py: Python<'py>, keys: &[u8]) -> Answered<'py> {
         self.answers.bytes(py, self.here.get_many(keys))

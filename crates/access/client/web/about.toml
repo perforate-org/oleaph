@@ -1,0 +1,14 @@
+# The licenses that what the client as WebAssembly links may come under:
+# .github/workflows/packages.yml lists them, and fails on any other.
+# ../../../../about.toml has those of the clients for Node and Python.
+accepted = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+]
+targets = ["wasm32-unknown-unknown"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true

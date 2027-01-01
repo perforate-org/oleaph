@@ -11,6 +11,7 @@ mod enums;
 mod explained;
 mod gone;
 mod keys;
+mod nearest;
 mod references;
 mod sequences;
 mod together;

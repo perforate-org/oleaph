@@ -5,9 +5,8 @@ import { isPrincipal } from "@oleaph/signer/wire";
 
 import type * as binding from "../binding.ts";
 import { OleaphError } from "../error.ts";
-import { type Act, type Door, opened } from "./door.ts";
+import { type Act, type Door, opened, timed } from "./door.ts";
 import { Live, Rows } from "./flow.ts";
-import { Transaction } from "./talk.ts";
 
 /** The names of spaces, as `SpaceName` has them. */
 const NAME = /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -68,6 +67,10 @@ export class Space implements binding.Space {
     this.#call(id, "get", key);
   }
 
+  getExpiring(id: number, key: Uint8Array): void {
+    this.#call(id, "expiring", key);
+  }
+
   getMany(id: number, keys: Uint8Array): void {
     this.#call(id, "values", keys);
   }
@@ -101,8 +104,8 @@ export class Space implements binding.Space {
     return new Live(this.#door, this.name);
   }
 
-  transact(): Transaction {
-    return new Transaction(this.#door, this.name);
+  transact(): binding.Transaction {
+    return this.#door.transact(this.name);
   }
 
   async look(key: Uint8Array): Promise<binding.Look> {
@@ -189,7 +192,7 @@ class Snapshot implements binding.Snapshot {
   /** What `asked` finds as of `moment`, or of now if that is 0: a frame, and as of when. */
   async #then(moment: bigint, asked: Uint8Array, signal: AbortSignal | undefined) {
     const body = new Writer().signed(moment).raw(asked).frame;
-    const came = await this.#door.once({ ...this.#whose, act: "then", body }, signal);
+    const came = await timed(this.#door.once({ ...this.#whose, act: "then", body }, signal));
     const read = new Reader(opened(came) ?? new Uint8Array(8));
     const of = read.long();
     return { moment: of, frame: new Writer().unsigned(0).byte(1).bytes(read.rest()).frame };

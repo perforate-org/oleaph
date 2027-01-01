@@ -100,6 +100,20 @@ Until then it counts as one that failed: of four members, stop the next only onc
 A member on a slower machine may fall behind under load as well. It then hands the writes it is given
 to the others, and the page says `1` until it caught up. If that lasts, move it to a faster machine.
 
+### Over HTTPS
+
+A program that speaks no more than HTTP, such as one on Cloudflare Workers, gives the charter to
+[`@oleaph/client/http`](../crates/access/napi/README.md#byzantine-fault-tolerant-spaces). It signs
+what it asks for each member, and each member signs its answer. Any node that
+[answers programs](https.md#programs) passes both on.
+
+- The node in between can change neither what is asked nor what is answered. It can hold them back,
+  as it can any connection.
+- It does read both, as the members do.
+- It has to know the members: it is one of them, or was given the charter by `--charter`.
+- Every member is given the program's key by `--client`, as is the node in between.
+- [Web pages](queries.md#in-a-web-page) need no charter: they believe the node that they come from.
+
 ## When a disk fails
 
 A member checks what it reads from its disk. If files of a shard are damaged or gone, it says so on

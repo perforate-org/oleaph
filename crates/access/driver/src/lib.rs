@@ -20,28 +20,22 @@
 //! - [`Failure`] names what went wrong by the code the languages tell errors
 //!   apart by.
 
-mod asker;
+pub mod acts;
 mod cluster;
 mod failure;
 mod frame;
 mod graph;
-mod kept;
+mod ground;
 mod link;
 mod live;
-mod near;
-mod rows;
-mod shape;
 mod space;
-mod stop;
 mod transaction;
 
 pub use cluster::{Cluster, GivenKey, new_key};
 pub use failure::Failure;
-pub use frame::{Answer, put_answer};
-pub use graph::{Graph, Snapshot, principal_of};
+pub use frame::{Answer, Coming, put_answer};
+pub use graph::{Graph, Rows, Snapshot, principal_of, shape};
+pub use ground::stop::{Stop, Stopper};
 pub use live::Live;
-pub use rows::Rows;
-pub use shape::shape;
 pub use space::{Look, Space};
-pub use stop::{Stop, Stopper};
 pub use transaction::Transaction;

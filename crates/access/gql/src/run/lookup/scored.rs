@@ -1,6 +1,7 @@
 //! How well the texts of vertices go with some words, by what the indexes of
 //! these texts say.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -8,6 +9,7 @@ use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
 use crate::catalog::index::IndexId;
+use crate::catalog::index::scoring::{Among, Population, Scored, Scoring, Topic};
 use crate::plan::Score;
 use crate::row::Row;
 use crate::row::element::Element;
@@ -16,7 +18,7 @@ use crate::run::eval::Sight;
 use crate::run::eval::known::Known;
 use crate::run::facts::changed::is_new;
 use crate::run::fault::Fault;
-use crate::run::graph::{Among, Graph, Population, Scored, Scoring};
+use crate::run::graph::Graph;
 
 /// What the score of a row is asked for by.
 enum Asked {
@@ -85,8 +87,9 @@ pub(super) async fn told<G: Graph>(
 pub(crate) async fn score<G: Graph>(
     known: &mut Known<'_, G>,
     score: &Score,
-    mut rows: Vec<Row>,
+    rows: Cow<'_, [Row]>,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
+    let mut rows = rows.into_owned();
     let asked = known.settle(|sight| {
         let asked = rows.iter().map(|row| asked(sight, score, row));
         asked.collect::<Result<Vec<_>, _>>()
@@ -103,15 +106,18 @@ pub(crate) async fn score<G: Graph>(
     for ((index, words), vertices) in together {
         scorings.push(Scoring {
             index,
-            words,
+            topic: Topic::Words(words),
             among: Among::These(vertices.into_iter().collect()),
-            counted: Population::All,
+            counted: Population::all(),
         });
     }
     let answers = told(known, &scorings).await?;
     let mut fits = BTreeMap::new();
     for (scoring, found) in scorings.iter().zip(answers) {
-        let by = (scoring.index, &*scoring.words);
+        let Topic::Words(words) = &scoring.topic else {
+            continue;
+        };
+        let by = (scoring.index, &**words);
         fits.extend(found.into_iter().map(|(vertex, fit)| ((by, vertex), fit)));
     }
     for (row, of) in rows.iter_mut().zip(&asked) {

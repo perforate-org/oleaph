@@ -1,7 +1,7 @@
 /** Writes to maps, gathered to apply as one. */
 
 import { IntegerLayout, type TypedMap, whole } from "@oleaph/data";
-import { Writer } from "@oleaph/data/wire";
+import { Reader, Writer } from "@oleaph/data/wire";
 
 /** The writes a frame can hold, by the tag `Act` in `driver/src/frame.rs` reads. */
 const Act = { put: 0, delete: 1, insert: 2, add: 3 } as const;
@@ -22,6 +22,20 @@ export type PutOptions = {
    */
   readonly expiresIn?: number | undefined;
 };
+
+/** What `Space.getWithExpiry` answers: a value, and how much longer it is there. */
+export type Expiring<V> = {
+  readonly value: V;
+  /** In milliseconds, as `expiresIn` of {@link PutOptions}; `undefined` if the value lasts. */
+  readonly expiresIn: number | undefined;
+};
+
+/** The value that `held` is of `map`, after how much longer it is there. */
+export function expiring<K, V>(map: TypedMap<K, V>, held: Uint8Array): Expiring<V> {
+  const read = new Reader(held);
+  const expiresIn = read.byte() === Stays.lasting ? undefined : Number(read.long());
+  return { value: map.value.fromBytes(read.rest()), expiresIn };
+}
 
 /** Where a sum may lie, both ends included. */
 export type SumLimits<N> = {

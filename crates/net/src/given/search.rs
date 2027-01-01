@@ -4,7 +4,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
-use oleaph_client::{Fit, Hit, Judging, Placed, Search, Wording};
+use oleaph_client::{Fits, Hit, Judging, Placed, Search, Wording};
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::Searched;
 
@@ -26,8 +26,8 @@ pub trait Searching: Send + Sync + fmt::Debug {
     fn index(&self, shard: ShardId) -> Searched;
 }
 
-/// What tells on this node how well texts go with words, by what it read of
-/// them beside its replicas.
+/// What tells on this node how well texts and vectors go with a topic, by what it
+/// read of them beside its replicas.
 pub trait Scoring: Send + Sync + fmt::Debug {
     /// The answer to `wording` as of what `replica` applied.
     ///
@@ -37,12 +37,12 @@ pub trait Scoring: Send + Sync + fmt::Debug {
     fn score(&self, replica: &Replica, wording: &Wording) -> Result<Told, String>;
 }
 
-/// What a node tells of how well texts go with words.
+/// What a node tells of how well texts or vectors go with a topic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(clippy::exhaustive_enums, reason = "a client hears of each")]
 pub enum Told {
     /// This.
-    Fits(Vec<Fit>),
+    Fits(Fits),
     /// Nothing yet: it still reads the texts of the shard.
     Unread,
     /// Nothing: its shard, which is this one now, does not have them all.

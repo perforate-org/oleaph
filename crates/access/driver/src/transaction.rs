@@ -12,6 +12,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use oleaph_client::{Across, Coordinator, Error, Transacted};
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_query::Statement;
 use oleaph_sdk::Raw;
 use oleaph_shard::SpaceId;
@@ -19,10 +20,18 @@ use oleaph_storage::{Abort, Window, WriteBatch};
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::asker::Reached;
 use crate::failure::{Code, Failure};
-use crate::frame::{self, Answer};
+use crate::frame::{self, Answer, Coming};
+use crate::ground;
 use crate::link::Joined;
+use crate::link::asker::Reached;
+
+/// The tags of what is asked of a transaction.
+const VALUES: u8 = 0;
+const RANGE: u8 = 1;
+const QUERY: u8 = 2;
+const COMMIT: u8 = 3;
+const VERIFY: u8 = 4;
 
 /// The transaction as the client's.
 type Under<'shards> = Across<'shards, Reached>;
@@ -109,7 +118,7 @@ impl Transaction {
             sent?;
             let start = start.lock().take();
             if let Some(start) = start {
-                drop(tokio::spawn(run(start)));
+                ground::apart(run(start));
             }
             answered.await.map_err(|_| ended())?
         }
@@ -162,6 +171,28 @@ impl Transaction {
     pub fn verify(&self) -> impl Future<Output = Answer> + Send + use<> {
         self.ask(&[], Ok(Act::Verify))
     }
+
+    /// What `message` asks: the call's number, what it does, the writes before
+    /// it, length prefixed, and what it asks for.
+    ///
+    /// # Errors
+    ///
+    /// When it does not read.
+    pub fn asked(&self, message: &[u8]) -> Result<(u32, Coming), DecodeError> {
+        let mut reader = Reader::new(message);
+        let (id, act) = (reader.read()?, reader.read::<u8>()?);
+        let writes = reader.bytes()?;
+        let rest = reader.take(reader.remaining())?;
+        let coming: Coming = match act {
+            VALUES => Box::pin(self.get_many(writes, rest)),
+            RANGE => Box::pin(self.range(writes, rest)),
+            QUERY => Box::pin(self.query(writes, rest)),
+            COMMIT => Box::pin(self.commit(writes)),
+            VERIFY => Box::pin(self.verify()),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok((id, coming))
+    }
 }
 
 /// Does what is asked of a transaction, until it ends.
@@ -197,8 +228,7 @@ async fn run(start: Start) {
                         .await
                         .map_err(Failure::of_query)
                         .map(|()| None),
-                    None if across.writes() => ended(across.try_commit().await),
-                    None => ended(across.try_verify().await),
+                    None => ended(across.try_end().await),
                 };
                 joined.wrote(space, &wrote);
                 let _told = answer.send(joined.explained(came).await);

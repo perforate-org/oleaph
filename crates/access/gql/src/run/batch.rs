@@ -182,6 +182,7 @@ impl<G: Graph> Taking<'_, '_, G> {
             | Step::DistinctNodes(..)
             | Step::Score(_)
             | Step::Worded(_)
+            | Step::Nearest(_)
             | Step::Hop(_)
             | Step::Search(_)
             | Step::Census(..)

@@ -21,6 +21,7 @@ export interface Cluster {
 export interface Space {
   readonly name: string;
   get(id: number, key: Uint8Array): void;
+  getExpiring(id: number, key: Uint8Array): void;
   getMany(id: number, keys: Uint8Array): void;
   /** What {@link Space.cached} answers, if a copy that is good is kept of each. */
   copies(keys: Uint8Array): Uint8Array | null;
