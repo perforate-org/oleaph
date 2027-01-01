@@ -1,0 +1,32 @@
+[package]
+name = "oleaph-letters"
+description = "Requests and answers that are signed on their own, so that any node can pass them on between a client and the members of a committee"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+futures-channel.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+oleaph-client = { workspace = true, features = ["bft"] }
+oleaph-codec.workspace = true
+oleaph-consensus.workspace = true
+oleaph-crypto.workspace = true
+oleaph-release.workspace = true
+oleaph-storage.workspace = true
+parking_lot.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+oleaph-shard.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+
+[lints]
+workspace = true

@@ -147,6 +147,8 @@ test("what is read often is read each time", async () => {
   assert.equal(await db.cached.get(notes, "often"), "1");
   await db.put(notes, "often", "2");
   assert.deepEqual(await db.cached.getMany(notes, ["often", "never"]), ["2", undefined]);
+  const lasting = { value: "2", expiresIn: undefined };
+  assert.deepEqual(await db.getWithExpiry(notes, "often"), lasting);
 });
 
 test("a loop goes on over another connection, and tells no answer twice", async () => {

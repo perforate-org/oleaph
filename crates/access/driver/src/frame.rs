@@ -1,10 +1,12 @@
 //! The bytes that cross between a language and Rust. `napi/ts/frame.ts` and
 //! `python/oleaph/_frame.py` are the other side of each function here.
 
+use std::future::Future;
 use std::io;
+use std::pin::Pin;
 use std::time::Duration;
 
-use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_sdk::{Batch, Guarded, Map, Raw};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Bounds, Ends, KeyValue, Window, WriteBatch};
@@ -22,6 +24,9 @@ const LASTING: u8 = 0;
 const EXPIRING: u8 = 1;
 const AS_BEFORE: u8 = 2;
 
+/// How many nanoseconds a millisecond has.
+const NANOS_A_MILLI: u128 = 1_000_000;
+
 /// What says whether a value follows, or a failure.
 const NONE: u8 = 0;
 const HELD: u8 = 1;
@@ -29,6 +34,9 @@ const FAILED: u8 = 2;
 
 /// What a call is answered: the bytes it asked for, if there are any.
 pub type Answer = Result<Option<Vec<u8>>, Failure>;
+
+/// An answer that is on its way.
+pub type Coming = Pin<Box<dyn Future<Output = Answer> + Send>>;
 
 /// How long a value put stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,8 +246,12 @@ pub(crate) fn sums(sums: &[i64]) -> Vec<u8> {
     sums.iter().flat_map(|sum| sum.to_le_bytes()).collect()
 }
 
-/// `held`, or nothing: a byte that says which, then its bytes.
-fn put_held(out: &mut Vec<u8>, held: Option<&[u8]>) -> io::Result<()> {
+/// Appends `held`, or nothing: a byte that says which, then its bytes.
+///
+/// # Errors
+///
+/// When it is longer than a frame can say.
+pub(crate) fn put_held(out: &mut Vec<u8>, held: Option<&[u8]>) -> io::Result<()> {
     let Some(bytes) = held else {
         out.push(NONE);
         return Ok(());
@@ -287,6 +299,22 @@ pub(crate) fn values<V: AsRef<[u8]>>(held: &[Option<V>]) -> io::Result<Vec<u8>> 
     Ok(out)
 }
 
+/// A value, after how much longer it is there, in whole milliseconds and no
+/// shorter than it is: so one that is there has some left.
+pub(crate) fn expiring(value: &[u8], left: Option<Duration>) -> Vec<u8> {
+    let mut out = Vec::new();
+    match left {
+        None => out.push(LASTING),
+        Some(left) => {
+            out.push(EXPIRING);
+            let millis = left.as_nanos().div_ceil(NANOS_A_MILLI);
+            out.extend(u64::try_from(millis).unwrap_or(u64::MAX).to_le_bytes());
+        }
+    }
+    out.extend(value);
+    out
+}
+
 /// Entries, in their order.
 ///
 /// # Errors
@@ -299,27 +327,27 @@ pub(crate) fn entries(entries: &[KeyValue]) -> io::Result<Vec<u8>> {
 }
 
 fn put_entries(out: &mut Vec<u8>, entries: &[KeyValue]) -> io::Result<()> {
-    entries.iter().try_for_each(|(key, value)| {
-        put_bytes(out, key)?;
-        put_bytes(out, value)
-    })
+    entries.iter().try_for_each(|entry| put_entry(out, entry))
 }
 
-/// Some `answers`, each after its place among the questions.
+/// Appends an entry: its key, then its value.
 ///
 /// # Errors
 ///
 /// As [`values`].
-pub(crate) fn placed<'a>(
-    answers: impl IntoIterator<Item = (usize, &'a [u8])>,
-) -> io::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    for (place, answer) in answers {
-        let place = u32::try_from(place).map_err(io::Error::other)?;
-        out.extend(place.to_le_bytes());
-        put_bytes(&mut out, answer)?;
-    }
-    Ok(out)
+pub(crate) fn put_entry(out: &mut Vec<u8>, (key, value): &KeyValue) -> io::Result<()> {
+    put_bytes(out, key)?;
+    put_bytes(out, value)
+}
+
+/// Appends what is told of the answer at `place` among the questions, after that.
+///
+/// # Errors
+///
+/// As [`values`].
+pub(crate) fn put_placed(out: &mut Vec<u8>, place: usize, told: &[u8]) -> io::Result<()> {
+    put_count(out, place)?;
+    put_bytes(out, told)
 }
 
 /// A page: the window to ask for the next with, if there may be one, then
@@ -362,8 +390,8 @@ mod tests {
     use proptest::prop_assert_eq;
 
     use super::{
-        Act, Stays, Writes, acts, entries, guarded, keys, page, placed, plain, put_answer, sums,
-        values, whole, window, writes,
+        Act, Stays, Writes, acts, entries, expiring, guarded, keys, page, plain, put_answer,
+        put_placed, sums, values, whole, window, writes,
     };
     use crate::failure::{Code, Failure};
 
@@ -399,7 +427,7 @@ mod tests {
     }
 
     /// The bytes that say that a value lives for `millis`.
-    fn expiring(millis: u64) -> Vec<u8> {
+    fn lasts_for(millis: u64) -> Vec<u8> {
         [&[1][..], &millis.to_le_bytes()].concat()
     }
 
@@ -411,7 +439,7 @@ mod tests {
 
     fn insert(key: &[u8], value: &[u8], millis: Option<u64>) -> Laid {
         let (key, laid) = (Raw::new(key), after_length(value));
-        let says = millis.map_or_else(|| vec![0], expiring);
+        let says = millis.map_or_else(|| vec![0], lasts_for);
         let bytes = lay(2, &key, &[laid, says].concat());
         let act = Act::Insert {
             key,
@@ -439,7 +467,7 @@ mod tests {
             (some_bytes(), some_bytes()).prop_map(|(key, value)| put(&key, &value)),
             (some_bytes(), any::<u64>()).prop_map(|(key, millis)| {
                 let stays = Stays::Expiring(Duration::from_millis(millis));
-                put_for(&key, b"v", (stays, &expiring(millis)))
+                put_for(&key, b"v", (stays, &lasts_for(millis)))
             }),
             some_bytes().prop_map(|key| put_for(&key, b"v", (Stays::AsBefore, &[2]))),
             some_bytes().prop_map(|key| delete(&key)),
@@ -482,7 +510,7 @@ mod tests {
     #[test]
     fn puts_and_deletes_alone_may_lie_on_any_shards() {
         let length = Duration::from_millis(9);
-        let brief = put_for(b"c", b"2", (Stays::Expiring(length), &expiring(9)));
+        let brief = put_for(b"c", b"2", (Stays::Expiring(length), &lasts_for(9)));
         let frame = [put(b"a", b"1").1, delete(b"b").1, brief.1].concat();
         let map = whole(HERE);
         let expected = Batch::new()
@@ -507,7 +535,7 @@ mod tests {
         };
         let within = Bounds::new(0, 9).unwrap();
         let brief = Duration::from_millis(9);
-        let says = expiring(9);
+        let says = lasts_for(9);
         let lives = (Stays::Expiring(brief), says.as_slice());
         for (laid, whole) in [
             (
@@ -561,7 +589,7 @@ mod tests {
         let replaces = guarded(HERE, &endless).unwrap_err();
         assert_eq!(replaces, DecodeError::Invalid, "it replaces no value");
         let brief = Duration::from_millis(9);
-        let expires = put_for(b"c", b"2", (Stays::Expiring(brief), &expiring(9)));
+        let expires = put_for(b"c", b"2", (Stays::Expiring(brief), &lasts_for(9)));
         let frame = [put(b"a", b"1").1, delete(b"b").1, expires.1].concat();
         let written = WriteBatch::new().put("a", "1").delete("b");
         let written = written.put_for("c", "2", Ends::After(brief));
@@ -573,6 +601,15 @@ mod tests {
             let frame = [frame.clone(), reads.1].concat();
             assert_eq!(plain(&frame), Err(DecodeError::Invalid), "it reads first");
         }
+    }
+
+    #[test]
+    fn a_value_comes_after_how_much_longer_it_is_there() {
+        assert_eq!(expiring(b"v", None), b"\x00v", "it lasts");
+        let left = |nanos| expiring(b"v", Some(Duration::from_nanos(nanos)));
+        assert_eq!(left(1), b"\x01\x01\0\0\0\0\0\0\0v", "no shorter than it is");
+        assert_eq!(left(2_000_000), b"\x01\x02\0\0\0\0\0\0\0v");
+        assert_eq!(left(2_000_001), b"\x01\x03\0\0\0\0\0\0\0v");
     }
 
     #[test]
@@ -618,7 +655,9 @@ mod tests {
 
     #[test]
     fn each_answer_comes_after_its_place() {
-        let frame = placed([(0, b"ab".as_slice()), (258, b"")]).unwrap();
+        let mut frame = Vec::new();
+        put_placed(&mut frame, 0, b"ab").unwrap();
+        put_placed(&mut frame, 258, b"").unwrap();
         let first = [&0_u32.to_le_bytes(), after_length(b"ab").as_slice()].concat();
         let second = [&258_u32.to_le_bytes(), after_length(b"").as_slice()].concat();
         assert_eq!(frame, [first, second].concat());

@@ -58,7 +58,7 @@ type User = { name: string; visits: number };
 const users = defineMap("users", t.text, t.json<User>());
 const scores = defineMap("scores", t.tuple(t.text, t.u32), t.i64);
 const sessions = defineMap("sessions", t.text, t.text);
-const orders = defineMap("orders", t.text, t.nodeId);
+const orders = defineMap("orders", t.nodeId, t.text);
 
 const cluster = await connect("oleaph://<id>@db.example:7000", { key: secrets.oleaph });
 const db = await cluster.space();
@@ -101,7 +101,7 @@ await db.transact(async (tx) => {
   const id = await tx.graph.addNode({ labels: ["Order"], properties: { of: "alice" } });
   const { rows } = await tx.gql("MATCH (o:Order {of: $of}) RETURN count(*) AS n", { of: "alice" });
   if (rows[0]?.["n"] === 11n) throw new Error("ten at most"); // nothing is written
-  tx.put(orders, "alice", id);
+  tx.put(orders, id, "alice");
 });
 
 cluster.close();
@@ -113,6 +113,15 @@ written, which for a transaction is when it commits. A later `put` without it ha
 the value last. An `update` without it, and an `add`, leave the value its end.
 In a Byzantine fault tolerant space that nobody writes to, it may be read for some
 seconds longer.
+
+`getWithExpiry` reads a value with how much longer it is there, in one round trip:
+
+```ts
+const session = await db.getWithExpiry(sessions, id); // { value: "alice", expiresIn: 1_799_250 }
+```
+
+`expiresIn` is `undefined` for a value that lasts. In a Byzantine fault tolerant space
+it counts by the clock of your machine.
 
 `t.json<User>()` takes what it reads to be a `User`. Given a schema, it checks:
 
@@ -215,8 +224,19 @@ await db.gql("INSERT (:Person {name: $name, born: $born})", { name: "Dave", born
   reads its text.
 - A `Date` may be given for a `DATETIME`, and `t.date` reads one as a `Date`.
 
-JavaScript does not tell `5.0` from `5`, so a number without a fraction is an
-integer to a query. `new Float(5)` is a float.
+JavaScript does not tell `5.0` from `5`. A column that SQL declares takes either as
+what it is declared to be, whether SQL, GQL or `db.graph` writes it:
+
+```ts
+await db.sql("CREATE TABLE cup (ml DOUBLE PRECISION)");
+await db.graph.addNode({ labels: ["cup"], properties: { ml: 250 } }); // 250.0
+```
+
+Where nothing is declared, a number without a fraction is an integer, and
+`new Float(250)` is a float. Both are equal to a query, and `t.number` reads both as
+a number. Only a division tells them apart: that of two integers is exact, and a
+`Decimal`. A float holds integers up to 2^53 exactly and rounds those beyond, a
+bigint too.
 
 Queries change the graph too, each making all of its changes or none:
 
@@ -330,6 +350,31 @@ for await (const { rows } of db.live.gql("MATCH (o:Order {open: true}) RETURN o.
 - `break` ends it, and so does a `signal`, also while the loop waits. While no
   node can be reached it waits; a question that has no answer throws.
 
+Ask for the `changes` of a query to hear what became of each row, and not go
+through all of them. Name the columns that say which row is which:
+
+```ts
+const open = db.live.gql("MATCH (o:Order {open: true}) RETURN o.id AS id, o.item AS item");
+for await (const { rows, changes } of open.changes("id")) {
+  for (const change of changes) {
+    if (change.type === "removed") hide(change.row.id);
+    else show(change.row); // "added", or "modified": what it was is `change.before`
+  }
+}
+```
+
+- At first every row is `added`. A loop that is slow hears what became of the rows
+  since its last turn, not each step between.
+- `rows` is the whole answer still, in its order. A row that did not change is the
+  same object as before. Where rows only changed places, `changes` is empty.
+- Without a column, a row with another value is one `removed` and one `added`.
+- Columns have types after `as`, as in `db.live.gql(query).as({ id: t.text, item:
+  t.text }).changes("id")`.
+- `db.live.range(map).changes()` tells the same of a map's entries, by their keys:
+  each `row` is `[key, value]`.
+
+Only what changed is sent, whether you ask for `changes` or not.
+
 `live.all` follows several questions as one. Their answers are always of the same
 moment, so they fit together:
 
@@ -374,14 +419,51 @@ says how.
 - `connect` asks nothing, so it may stand outside of what answers a request. A key
   or a space that is wrong shows with the first call.
 - `transact` opens a `WebSocket`, and the rest are requests of `fetch`.
-- Only crash fault tolerant (`cft`) spaces are reached so. The clients of a `bft`
-  space check what its members sign, and here one node would have to be taken at
-  its word.
+- A Byzantine fault tolerant (`bft`) space needs [its charter](#byzantine-fault-tolerant-spaces).
 - `db.cached` reads from the node each time: nothing would tell the program that a
   copy is old. `graph.snapshot()` is of the moment of its first query.
 - A write whose connection breaks fails with `"unknown-result"`, and is not tried
   again. Reads are.
 - Spans have no text of queries.
+
+### Byzantine fault tolerant spaces
+
+Give the text of the charter of a `bft` space, or of the registry that finds it:
+
+```ts
+const cluster = await connect("https://db.example.com/ledger", {
+  key: env.OLEAPH_KEY,
+  charters: [env.OLEAPH_CHARTER],
+});
+```
+
+Each request is then signed for the members of the committee, and each answer by
+the member that gave it. The client checks those itself, so the node behind the
+URL need not be trusted: it can hold requests and answers back, and read them, but not
+change them. [Byzantine fault tolerant
+spaces](https://github.com/perforate-org/oleaph/blob/main/docs/bft.md#over-https)
+says what that node has to know.
+
+- Only the spaces that the charters lead to are used. For the others of the
+  cluster, `connect` once more without `charters`.
+- The client that checks is WebAssembly of 15 MB, or 5 MB compressed, which loads
+  with the first `connect` that has `charters`. In a Worker it is part of the
+  bundle.
+- `transact` needs no `WebSocket` here.
+
+### What a program loads
+
+A page loads 33 KB compressed at once. The rest comes only where it is needed:
+
+| What | Compressed | When it loads |
+| --- | --- | --- |
+| A polyfill of `Temporal` | 20 KB | with the first query, where the engine has no `Temporal` |
+| Signatures in JavaScript | 8 KB | with the first request, where the engine signs no ML-DSA |
+| The client that checks committees | 5 MB | with the first `connect` that has `charters` |
+
+A bundler that writes one file, as those for Workers do, puts the first two into it. A
+program that imports `Temporal` or `ZonedTime` has the polyfill at once, and one that
+calls `generateKey` or `publicKey` the signatures.
 
 ### In a web page
 
@@ -400,7 +482,8 @@ for await (const { rows } of db.live.gql("MATCH (p:Post) RETURN p.text AS text")
 }
 ```
 
-`db` is what [`forUser`](#as-one-of-your-users) returns. The page is one of the node's own
+`db` is what [`forUser`](#as-one-of-your-users) returns, which changes a `bft` space
+through an app alone. The page is one of the node's own
 origins, and the space one that `--http-gql` names. [GQL and
 SQL](https://github.com/perforate-org/oleaph/blob/main/docs/queries.md#in-a-web-page) says what
 to see to before you open one.

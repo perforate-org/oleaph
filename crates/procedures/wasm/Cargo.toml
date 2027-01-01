@@ -32,7 +32,7 @@ oleaph-turns.workspace = true
 rand.workspace = true
 rayon.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 wasmtime.workspace = true
 wasm-encoder = { workspace = true, features = ["component-model", "wasmparser"] }
 wasmparser.workspace = true

@@ -52,6 +52,7 @@ use crate::wall::Wall;
 mod backlog;
 pub(crate) mod guests;
 mod inlet;
+pub(crate) mod letterbox;
 mod share;
 mod vouching;
 

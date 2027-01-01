@@ -69,6 +69,7 @@ fn ahead(steps: &[Step], row: &mut Row, given: &Given) -> Option<GlobalVertexId>
             | Step::Census(..)
             | Step::Lookup(..)
             | Step::Worded(_)
+            | Step::Nearest(_)
             | Step::Hop(_)
             | Step::Search(_)
             | Step::Tally(..)

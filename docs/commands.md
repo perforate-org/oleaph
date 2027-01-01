@@ -117,7 +117,7 @@ In a `bft` space the charter says which callers are taken, not the last two opti
 
 | Option | What it does |
 | --- | --- |
-| `--embedder <sha256>=<path>` | the model that finds passages [by meaning](search.md) |
+| `--embedder <sha256>=<path>` | the model that finds passages [by meaning](search.md), and nodes of a graph [by their texts](queries.md#what-is-nearest-to-something) |
 | `--reranker <sha256>=<path>` | the model that orders the best results again |
 | `--judge <sha256>=<path>` | the decision model, a GGUF file, for searches that are `judged` |
 | `--judge-server <program>` | the program that runs it (`llama-server`, of llama.cpp) |

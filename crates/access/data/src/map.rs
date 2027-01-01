@@ -1,13 +1,16 @@
 //! Maps: the keys under one prefix, with the types of their keys and
 //! values.
 
+mod history;
+pub(crate) mod path;
+
 use std::fmt;
 use std::marker::PhantomData;
 use std::ops::{Bound, RangeBounds};
 
+use self::history::History;
 use crate::error::Malformed;
 use crate::format::Format;
-use crate::history::History;
 use crate::key::{Key, put_escaped};
 use crate::steps::Steps;
 use crate::value::Value;

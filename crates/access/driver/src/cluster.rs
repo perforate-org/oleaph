@@ -1,108 +1,34 @@
 //! A cluster joined.
 
+mod key;
+#[cfg(target_arch = "wasm32")]
+mod letters;
+#[cfg(not(target_arch = "wasm32"))]
+mod url;
+
+use std::future::Future;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use oleaph_client::{Client, Shards as _};
-use oleaph_join::secret::SecretText;
-use oleaph_join::{ClusterUrl, Identity, Visit, resolve};
+#[cfg(not(target_arch = "wasm32"))]
+use oleaph_join::ClusterUrl;
+use oleaph_join::resolve;
+#[cfg(target_arch = "wasm32")]
+use oleaph_letters::Carrier;
 use oleaph_meta::{Assurance, SpaceName};
-use oleaph_net::{Wall, Way};
-use oleaph_query::Known;
+use oleaph_query::{Known, Room};
 
-use crate::asker::Names;
-use crate::failure::{Code, Failure};
+use crate::cluster::key::unfit;
+use crate::failure::Failure;
+use crate::ground::{Wall, Way};
 use crate::link::Link;
-use crate::near::USUAL;
+use crate::link::asker::Names;
+use crate::link::near::USUAL;
 use crate::space::Space;
 
-/// What a client goes by when a program gives no key.
-const KEY: &str = "OLEAPH_KEY";
-/// What a client connects to when a program gives no URL.
-const URL: &str = "OLEAPH_URL";
-
-/// The key a program gives a client: the text of a secret, or the directory
-/// that keeps one, made when there is none. Without either it is the
-/// environment's `OLEAPH_KEY`.
-#[derive(Debug, Clone, Default)]
-pub struct GivenKey {
-    text: Option<String>,
-    dir: Option<PathBuf>,
-}
-
-impl GivenKey {
-    /// The one in `text` or in `dir`.
-    #[must_use]
-    pub const fn new(text: Option<String>, dir: Option<PathBuf>) -> Self {
-        Self { text, dir }
-    }
-
-    /// The public key that a node lets the client in by.
-    ///
-    /// # Errors
-    ///
-    /// When there is no key, or it can be neither read nor made.
-    pub fn public(self) -> Result<String, Failure> {
-        let key = self.identity(environment)?.key();
-        key.map(|key| key.to_string())
-            .map_err(|error| Failure::new(Code::Io, &error))
-    }
-
-    fn identity(self, environment: impl Fn(&str) -> Option<String>) -> Result<Identity, Failure> {
-        let text = match (self.text, self.dir) {
-            (Some(_), Some(_)) => {
-                return Err(unfit(
-                    &"a client has one key: give it, or the directory that keeps it",
-                ));
-            }
-            (None, Some(dir)) => return Ok(Identity::Dir(dir)),
-            (text, None) => text.or_else(|| environment(KEY)),
-        };
-        let text = text.ok_or_else(|| {
-            unfit(&format!(
-                "the client has no key: give one, or a directory to keep one in, or set {KEY}"
-            ))
-        })?;
-        let text = text.parse().map_err(|error| unfit(&error))?;
-        Ok(Identity::Text(text))
-    }
-}
-
-/// A new key of a client, and the public half that nodes let it in by.
-///
-/// # Errors
-///
-/// When the system has no randomness.
-pub fn new_key() -> Result<(String, String), Failure> {
-    let text = SecretText::draw().map_err(|error| Failure::new(Code::Io, &error))?;
-    let text = text.reveal();
-    let public = GivenKey::new(Some(text.clone()), None).public()?;
-    Ok((text, public))
-}
-
-fn environment(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|value| !value.is_empty())
-}
-
-fn unfit(why: &impl std::fmt::Display) -> Failure {
-    Failure::new(Code::InvalidArgument, why)
-}
-
-/// The cluster at `url`, or else at the one of the environment, or nowhere if
-/// a client has `charters` to go by.
-fn located(
-    url: Option<String>,
-    charters: &[PathBuf],
-    environment: impl Fn(&str) -> Option<String>,
-) -> Result<Option<ClusterUrl>, Failure> {
-    let url = url.or_else(|| environment(URL));
-    if url.is_none() && charters.is_empty() {
-        return Err(unfit(&format!(
-            "no URL was given: give the `oleaph://<id>@<host>:<port>` that a node says as it starts, or set {URL}"
-        )));
-    }
-    url.map(|url| url.parse().map_err(|error| unfit(&error)))
-        .transpose()
-}
+pub use key::{GivenKey, new_key};
 
 /// A cluster joined, until it is left: what is under way finishes first.
 #[derive(Debug, Clone)]
@@ -122,32 +48,49 @@ impl Cluster {
     ///
     /// When the URL, the key or a charter does not read, no socket opens, or
     /// no node answers.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn join(
         url: Option<String>,
         key: GivenKey,
         charters: Vec<PathBuf>,
         cache: Option<usize>,
     ) -> Result<Self, Failure> {
-        let url = located(url, &charters, environment)?;
+        let (url, endpoint, client) = url::joined(url, key, charters).await?;
         let usual = url.as_ref().and_then(ClusterUrl::space).cloned();
-        let visit = Visit::new(key.identity(environment)?, url, charters);
-        let (endpoint, client) = visit.join_through(Way::Far).await?;
+        let reached = (Arc::new(client), Names::own());
         Ok(Self {
-            link: Link::new(
-                Some(endpoint),
-                (client, Names::own()),
-                cache.unwrap_or(USUAL),
-            ),
+            link: Link::new(Some(endpoint), reached, cache.unwrap_or(USUAL)),
             usual: usual.unwrap_or_else(SpaceName::default_name),
         })
     }
 
+    /// Joins the cluster that the charters `texts` lead into, as the client
+    /// that holds `key`, by letters that `carrier` takes to a node: see
+    /// [`oleaph_letters`].
+    ///
+    /// # Errors
+    ///
+    /// When the key or a charter does not read, or there is no charter.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn by_letters(
+        carrier: Arc<dyn Carrier>,
+        key: &str,
+        texts: &[String],
+    ) -> Result<Self, Failure> {
+        let client = letters::joined(carrier, key, texts).await?;
+        Ok(Self {
+            link: Link::new(None, (Arc::new(client), Names::own()), USUAL),
+            usual: SpaceName::default_name(),
+        })
+    }
+
     /// The cluster that `client` reaches from inside one of its nodes, by the
-    /// names that are `known`.
+    /// names that are `known`. Each of its queries has the memory of one of
+    /// the `rooms`.
     #[must_use]
-    pub fn beside(client: Client<Way, Wall>, known: Known) -> Self {
+    pub fn beside(client: Arc<Client<Way, Wall>>, known: Known, rooms: fn() -> Room) -> Self {
         Self {
-            link: Link::new(None, (client, Names::shared(known)), 0),
+            link: Link::new(None, (client, Names::shared(known, rooms)), 0),
             usual: SpaceName::default_name(),
         }
     }
@@ -168,7 +111,7 @@ impl Cluster {
         };
         if joined.client().assurance(id) != Some(Assurance::Cft) {
             let why = "a `bft` space is not used over HTTP, where a node could change what is \
-                       asked and answered: connect by an `oleaph://` URL and its charter";
+                       asked and answered: give its charter in `charters`, or connect by an `oleaph://` URL";
             return Err(unfit(&why));
         }
         Ok(Space::new(self.link.clone(), id, name))
@@ -199,70 +142,5 @@ impl Cluster {
     #[expect(clippy::must_use_candidate, reason = "leaving is what it is for")]
     pub fn leave(&self) -> bool {
         self.link.cut()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use oleaph_join::Identity;
-
-    use super::{GivenKey, located, new_key};
-
-    fn nothing(_: &str) -> Option<String> {
-        None
-    }
-
-    #[test]
-    fn a_client_goes_by_the_key_it_is_given_or_the_environment_s() {
-        let (given, public) = new_key().unwrap();
-        let (other, _) = new_key().unwrap();
-        let set = |name: &str| (name == "OLEAPH_KEY").then(|| other.clone());
-        let text = |key: GivenKey| {
-            let Identity::Text(text) = key.identity(set).unwrap() else {
-                return None;
-            };
-            Some(text.reveal())
-        };
-        assert_eq!(
-            text(GivenKey::new(Some(given.clone()), None)),
-            Some(given.clone())
-        );
-        assert_eq!(text(GivenKey::default()), Some(other.clone()));
-        assert_eq!(
-            text(GivenKey::new(None, Some("dir".into()))),
-            None,
-            "a file"
-        );
-        assert_eq!(
-            GivenKey::new(Some(given.clone()), None).public(),
-            Ok(public)
-        );
-
-        let said = |key: GivenKey| key.identity(nothing).unwrap_err().message().to_owned();
-        assert!(said(GivenKey::default()).contains("or set OLEAPH_KEY"));
-        assert!(said(GivenKey::new(Some(given), Some("dir".into()))).contains("one key"));
-        let wrong = said(GivenKey::new(Some("secret".to_owned()), None));
-        assert!(wrong.contains("`oleaph_sk_` and 64 hex digits"), "{wrong}");
-    }
-
-    #[test]
-    fn a_client_goes_to_the_url_it_is_given_or_the_environment_s() {
-        let given = "oleaph://2vxsx-fae@db:7000/games";
-        let other = "oleaph://2vxsx-fae@other:7000";
-        let set = |name: &str| (name == "OLEAPH_URL").then(|| other.to_owned());
-        let at = |url: Option<&str>| {
-            let url = located(url.map(str::to_owned), &[], set).unwrap();
-            url.unwrap().to_string()
-        };
-        assert_eq!(at(Some(given)), given);
-        assert_eq!(at(None), other);
-        assert_eq!(located(None, &["charter".into()], nothing), Ok(None));
-        let unsaid = located(None, &[], nothing).unwrap_err();
-        assert!(unsaid.message().contains("or set OLEAPH_URL"), "{unsaid:?}");
-        let said = located(Some("db:7000".to_owned()), &[], nothing).unwrap_err();
-        assert!(
-            said.message().contains("`oleaph://<id>@<host>:<port>`"),
-            "{said:?}"
-        );
     }
 }

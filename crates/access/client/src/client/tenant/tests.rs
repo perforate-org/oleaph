@@ -218,6 +218,7 @@ impl Town {
                 Reply::Value(held.as_deref().map(<[u8]>::to_vec))
             }
             other @ (Call::Latest(..)
+            | Call::Stored(_)
             | Call::LatestRange(_)
             | Call::LatestRanking(_)
             | Call::LatestIndexing(_)

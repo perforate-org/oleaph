@@ -18,7 +18,7 @@ use self::implied::is_implied;
 use self::told::{Told, either};
 use super::expr::reads;
 use super::expr::{Expr, Function, Labels, Property};
-use super::looking::{Alike, Holding, Lookup, Way};
+use super::looking::{Alike, Asked, Holding, Labeled, Lookup, Way};
 use super::{Along, Hop, Landing, Listed, Reach, Score, Slot, Step, Taken};
 use crate::catalog::Catalog;
 use crate::catalog::index::contents::Test;
@@ -368,6 +368,28 @@ pub(crate) fn compared_with_fixed<'e>(
         reads(&mut with.clone(), &mut read);
         read.is_empty().then_some((property, op, with))
     })
+}
+
+/// What the conditions of `labeled` ask of the vertex in `slot`: how each compares a
+/// property with what is the same whatever the vertex is. `None` where one of them
+/// does not, or the index does not have the property.
+pub(crate) fn compared_alone(labeled: &Labeled, slot: Slot) -> Option<Vec<Asked>> {
+    let compared = apart(&labeled.whose).into_iter().map(|fact| {
+        let sides = told::sides(fact).into_iter();
+        let sides = sides.map(|(of, op, with)| (of, op, Alike::This(with.clone())));
+        let among = told::among(fact).map(|(of, with)| (of, CmpOp::Eq, with));
+        let mut told = sides.chain(among);
+        told.find_map(|(of, op, mut with)| {
+            let property = property_of(of, slot)?;
+            let mut read = BTreeSet::new();
+            for one in with.exprs() {
+                reads(one, &mut read);
+            }
+            let is_told = labeled.beside.contains(&property) && !read.contains(&slot);
+            is_told.then_some((property, op, with))
+        })
+    });
+    compared.collect()
 }
 
 /// Whether what compares so `with` something is more than zero.

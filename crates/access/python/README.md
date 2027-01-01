@@ -66,7 +66,7 @@ from oleaph import Batch, Map, Transaction, t
 users = Map("users", t.text, t.json)
 scores = Map("scores", t.tuple(t.text, t.u32), t.i64)
 sessions = Map("sessions", t.text, t.text)
-orders = Map("orders", t.text, t.node_id)
+orders = Map("orders", t.node_id, t.text)
 
 
 async def main() -> None:
@@ -120,7 +120,7 @@ async def main() -> None:
             )
             if found.rows == [{"n": 11}]:
                 raise ValueError("ten at most")  # nothing is written
-            tx.put(orders, "alice", id)
+            tx.put(orders, id, "alice")
 
         await db.transact(order)
 
@@ -134,6 +134,17 @@ written, which for a transaction is when it commits. A later `put` without it ha
 the value last. An `update` without it, and an `add`, leave the value its end.
 In a Byzantine fault tolerant space that nobody writes to, it may be read for some
 seconds longer.
+
+`get_with_expiry` reads a value with how much longer it is there, in one round trip:
+
+```python
+session = await db.get_with_expiry(sessions, id)
+if session and session.expires_in:
+    print(f"{session.value} is signed in for {session.expires_in} more")
+```
+
+`expires_in` is `None` for a value that lasts. In a Byzantine fault tolerant space it
+counts by the clock of your machine.
 
 `t.json` gives what `json.loads` does. `t.json(User)` gives a `User`, and checks
 that it is one:
@@ -343,6 +354,34 @@ async for result in db.live.gql(query):
   with the newest answer.
 - `break` ends it, and so does cancelling its task or `asyncio.timeout`. While no
   node can be reached it waits; a question that has no answer raises.
+
+Ask for the `changes` of a query to hear what became of each row, and not go
+through all of them. Name the columns that say which row is which:
+
+```python
+from oleaph import Added, Modified, Removed
+
+query = "MATCH (o:Order {open: true}) RETURN o.id AS id, o.item AS item"
+async for orders in db.live.gql(query).changes("id"):
+    for change in orders.changes:
+        match change:
+            case Added(row) | Modified(row):
+                show(row)  # what a modified one was is change.before
+            case Removed(row):
+                hide(row["id"])
+```
+
+- At first every row is `Added`. A loop that is slow hears what became of the rows
+  since its last turn, not each step between.
+- `orders.rows` is the whole answer still, in its order. A row that did not change
+  is the same object as before. Where rows only changed places, `changes` is empty.
+- Without a column, a row with another value is one `Removed` and one `Added`.
+- Rows are of a dataclass after `into`, as in
+  `db.live.gql(query).into(Order).changes("id")`.
+- `db.live.range(map).changes()` tells the same of a map's entries, by their keys:
+  each `row` is `(key, value)`.
+
+Only what changed is sent, whether you ask for `changes` or not.
 
 `live.all` follows several questions as one. Their answers are always of the same
 moment, so they fit together:

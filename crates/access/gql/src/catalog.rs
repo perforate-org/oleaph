@@ -324,7 +324,7 @@ impl Catalog {
     #[must_use]
     pub fn index_called(&self, name: &Name, finds: Option<Finds>) -> Option<IndexId> {
         let (id, index) = self.indexes.named(name)?;
-        let is_so = finds.is_none_or(|finds| index.finds() == finds);
+        let is_so = finds.is_none_or(|finds| index.finds().is_called_as(finds));
         is_so.then_some(id)
     }
 

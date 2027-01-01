@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit --project host",
-    "host": "rolldown host/host.ts --file host.js --minify",
+    "host": "rolldown host/host.ts --file host.js --minify --no-codeSplitting",
     "test:browser": "node --test tests/*.browser.ts"
   },
   "dependencies": {

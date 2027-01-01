@@ -3,7 +3,7 @@
 from datetime import timedelta
 from enum import IntEnum
 from operator import index
-from typing import Self
+from typing import Any, NamedTuple, Self
 
 from ._frame import WIDE, sized
 from ._integer import Width
@@ -135,6 +135,22 @@ def replacement[K, V](map: Map[K, V], key: K, value: V) -> bytes:
     """The write of a value that lives as long as the one it replaces would have."""
     parts = sized(map.key(key)), sized(map.value.encode(value))
     return bytes([_Act.PUT, *b"".join(parts), _Stays.AS_BEFORE])
+
+
+class Expiring[V](NamedTuple):
+    """A value, and how much longer it is there: ``None`` if it lasts."""
+
+    value: V
+    expires_in: timedelta | None
+
+
+def expiring[V](map: Map[Any, V], held: bytes) -> Expiring[V]:
+    """The value that ``held`` is of ``map``, after how much longer it is there."""
+    if held[0] == _Stays.LASTING:
+        return Expiring(map.value.decode(held[1:]), None)
+    (millis,) = WIDE.unpack_from(held, 1)
+    left = timedelta(milliseconds=min(millis, timedelta.max // _MILLISECOND))
+    return Expiring(map.value.decode(held[1 + WIDE.size :]), left)
 
 
 def _stays(expires_in: timedelta | None) -> bytes:

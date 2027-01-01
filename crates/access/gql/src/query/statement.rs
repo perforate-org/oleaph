@@ -17,8 +17,8 @@ use oleaph_graph::GlobalVertexId;
 pub use self::frame::Misread;
 use crate::catalog::name::Name;
 use crate::catalog::permit::sub_graph::SubGraph;
-use crate::parsed::Parsed;
 use crate::parsed::text::Text;
+use crate::parsed::{Parsed, Unfit};
 use crate::query::answer::Outcome;
 
 /// A query and its parameters.
@@ -254,10 +254,20 @@ impl Statement {
         frame::decode(frame)
     }
 
-    /// Whether it changes nothing: no node, no edge and no name.
+    /// Whether it changes nothing: no node, no edge and no name. One that does
+    /// not read is not said to.
     #[must_use]
     pub fn only_reads(&self) -> bool {
-        Parsed::of(&self.text).is_ok_and(|parsed| !parsed.is_edit())
+        self.changes().is_ok_and(|changes| !changes)
+    }
+
+    /// Whether it changes a node, an edge or a name.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`] when it does not read.
+    pub fn changes(&self) -> Result<bool, Unfit> {
+        Parsed::of(&self.text).map(|parsed| parsed.is_edit())
     }
 
     /// Its text and its parameters, as one query of a transaction of several,
@@ -539,6 +549,7 @@ mod tests {
 
     use super::{Missing, Statement};
     use crate::catalog::name::Name;
+    use crate::parsed::text::Text;
     use crate::plan::column::ResultColumn;
     use crate::query::answer::Answer;
 
@@ -546,7 +557,11 @@ mod tests {
     fn a_statement_says_whether_it_only_reads() {
         let node = GlobalVertexId::from_bits(1).unwrap();
         assert!(Statement::nodes(&[node]).only_reads(), "a read");
-        assert!(!Statement::remove_node(node).only_reads(), "a change");
+        let change = Statement::remove_node(node);
+        assert!(!change.only_reads(), "a change");
+        assert!(matches!(change.changes(), Ok(true)), "a change");
+        let broken = Statement::new(Text::gql("MATCH"), BTreeMap::new());
+        assert!(!broken.only_reads() && broken.changes().is_err(), "neither");
     }
 
     #[test]
