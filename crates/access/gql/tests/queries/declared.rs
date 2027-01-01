@@ -9,7 +9,10 @@ mod comments;
 mod conditions;
 mod enums;
 mod explained;
-mod functions;
+mod functions {
+    mod rows;
+    mod values;
+}
 mod gone;
 mod indexes {
     //! Indexes of other kinds than those of keys.

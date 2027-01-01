@@ -126,10 +126,10 @@ aff57a7b57b69ea0 crates/access/gql/tests/queries/declared/enums.rs a_type_is_mad
 cf30478658168a09 crates/access/gql/tests/queries/declared/enums.rs a_type_stays_as_long_as_what_is_of_it
 1a356c7b161c5ea1 crates/access/gql/tests/queries/declared/enums.rs a_type_that_only_an_expression_names_stays_too
 08200a048b228f55 crates/access/gql/tests/queries/declared/enums.rs labels_are_in_the_order_that_their_type_says
-37ac60825bb294c7 crates/access/gql/tests/queries/declared/functions.rs a_call_is_what_the_query_of_the_function_says
-667887cd287fa0b3 crates/access/gql/tests/queries/declared/functions.rs a_function_that_something_calls_stays_or_takes_that_along
-003833748a0ce59b crates/access/gql/tests/queries/declared/functions.rs whoever_may_not_see_what_a_function_reads_has_no_such_function
 1cede0084e423a35 crates/access/gql/tests/queries/declared/functions/rows.rs the_rows_of_a_table_need_that
+37ac60825bb294c7 crates/access/gql/tests/queries/declared/functions/values.rs a_call_is_what_the_query_of_the_function_says
+667887cd287fa0b3 crates/access/gql/tests/queries/declared/functions/values.rs a_function_that_something_calls_stays_or_takes_that_along
+003833748a0ce59b crates/access/gql/tests/queries/declared/functions/values.rs whoever_may_not_see_what_a_function_reads_has_no_such_function
 0493f48bde2b8528 crates/access/gql/tests/queries/declared/gone.rs all_of_it_goes_whatever_it_needs_of_each_other
 d654f97ee82091c8 crates/access/gql/tests/queries/declared/gone.rs none_of_it_goes_where_one_of_it_is_needed_or_is_not_there
 b37b97b9391c291c crates/access/gql/tests/queries/declared/indexes/nearest.rs a_query_finds_what_is_nearest_to_something

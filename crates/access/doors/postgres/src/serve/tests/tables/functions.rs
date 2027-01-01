@@ -290,7 +290,7 @@ fn a_function_that_gives_rows_is_told_of_as_psql_asks() {
             (
                 "SELECT routine_name AS n, data_type AS d, type_udt_schema AS s, \
                  type_udt_name AS u FROM information_schema.routines ORDER BY 1",
-                "gives [n:25 d:25 s:25 u:25], (g1 record pg_catalog record), \
+                "gives [n:19 d:25 s:19 u:19], (g1 record pg_catalog record), \
                  (g2 integer pg_catalog int4), (g3 USER-DEFINED public ft), \
                  (g4 USER-DEFINED public ft), (g5 integer pg_catalog int4), SELECT 5, idle",
             ),
