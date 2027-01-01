@@ -154,11 +154,10 @@ fn draws(call: Call, drawn: &str) {
     let chances = [Chance::Drawn([7; 32]), Chance::Missing];
     for (place, (state, chance)) in states.iter_mut().zip(chances).enumerate() {
         let ahead = Ahead::new(txn(), claim.clone(), place).unwrap();
-        let ahead = Command::Ahead(Box::new(ahead));
+        let encoded = Command::Ahead(Box::new(ahead)).encode().unwrap();
+        let read = Command::decode(encoded.payload()).unwrap();
         let at = (Version::new(3), Deadline::ZERO);
-        let encoded = ahead.encode().unwrap();
-        let ahead = Command::decode(encoded.payload()).unwrap();
-        let sent = state.apply_tried(at, (ahead, None, chance), &mut Graphless, |_| {});
+        let sent = state.apply_tried(at, (read, None, chance), &mut Graphless, |_| {});
         assert_eq!(sent, Ok(prepared()), "shard {place}");
     }
     let of = |state, key| {

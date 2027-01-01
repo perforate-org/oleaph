@@ -14,7 +14,7 @@ use crate::shards::{Error, Shards};
 fn undrawn(calls: Vec<Call>) -> Vec<Call> {
     let undrawn = |call| match call {
         Call::Query(query) => Call::Query(Box::new(query.drawing_from(Chance::Missing))),
-        other => other,
+        other @ (Call::Begin | _) => other,
     };
     calls.into_iter().map(undrawn).collect()
 }

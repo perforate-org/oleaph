@@ -1312,7 +1312,7 @@ fn a_query_draws_of_what_whoever_asks_it_chose() {
         match answer.now_or_never().unwrap() {
             Reply::Applied(Outcome::Called { reply, .. }) => Ok(reply.into_bytes()),
             Reply::Applied(Outcome::Aborted(abort)) => Err(abort),
-            other => panic!("{other:?}"),
+            other @ (Reply::Map { .. } | _) => panic!("{other:?}"),
         }
     };
     let chosen = oleaph_storage::Chance::Drawn([7; 32]);
