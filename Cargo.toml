@@ -20,6 +20,7 @@ members = [
     "crates/host/telemetry/metrics",
     "crates/host/telemetry/otlp",
     "crates/procedures/*",
+    "crates/id",
     "crates/meta",
     "crates/net",
     "crates/node",

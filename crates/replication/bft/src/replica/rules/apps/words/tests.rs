@@ -290,7 +290,7 @@ fn the_key_or_the_app_ends_a_word_for_good() {
     assert_eq!(carry(&mut by_key, &farewell(&session())), Settled::Carried);
     assert!(!lets_in(&by_key, &word));
     // The proof that it stood says nothing now.
-    assert_eq!(carry(&mut by_key, &stood), Settled::Carried);
+    assert!(refused(&mut by_key, &stood).contains("heard so before"));
     assert!(!lets_in(&by_key, &word));
 
     gives(
@@ -306,7 +306,7 @@ fn the_key_or_the_app_ends_a_word_for_good() {
         heard
     }] {
         assert_eq!(carry(&mut by_app, &withdrawn), Settled::Carried);
-        assert_eq!(carry(&mut by_app, &stood), Settled::Carried);
+        assert!(refused(&mut by_app, &stood).contains("heard so before"));
         assert!(!lets_in(&by_app, &word));
     }
 }

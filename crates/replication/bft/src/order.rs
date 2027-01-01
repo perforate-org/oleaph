@@ -1145,11 +1145,11 @@ mod orders {
         let mut garbled = Order::Command(signed).encode();
         // The chain's tag follows the order's.
         assert_eq!(garbled[1], 1, "a canister's root");
-        garbled[1] = 3;
+        garbled[1] = 4;
         assert_eq!(
             Order::decode(&garbled),
-            Err(DecodeError::Tag(3)),
-            "no root has the tag 3"
+            Err(DecodeError::Tag(4)),
+            "no root has the tag 4"
         );
     }
 

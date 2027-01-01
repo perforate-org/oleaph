@@ -549,7 +549,7 @@ fn limits_decode_only_in_order_and_never_empty() {
             .flat_map(|id| [&id.to_le_bytes()[..], &count, &listed].concat())
             .collect();
         let ids = u32::try_from(ids.len()).unwrap().to_le_bytes();
-        [&[0; 44][..], &ids, &spaces, &[0; 24]].concat()
+        [&[0; 48][..], &ids, &spaces, &[0; 24]].concat()
     };
     let read = |ids: &[u32], names: &[&str]| {
         Apps::decode(&mut Reader::new(&limited(ids, names)), installs)
@@ -590,7 +590,7 @@ fn spending_decodes_only_in_order_and_never_empty() {
             .flat_map(|id| [&id.to_le_bytes()[..], &count, &listed].concat())
             .collect();
         let ids = u32::try_from(ids.len()).unwrap().to_le_bytes();
-        [&[0; 40][..], &ids, &spaces, &[0; 28]].concat()
+        [&[0; 44][..], &ids, &spaces, &[0; 28]].concat()
     };
     let read =
         |ids: &[u32], names: &[&str]| Apps::decode(&mut Reader::new(&spent(ids, names)), installs);
@@ -760,7 +760,7 @@ fn apps_round_trip_and_reject_what_they_may_not_hold() {
     let fuels = |ids: &[u32]| {
         let listed: Vec<u8> = ids.iter().flat_map(|id| fuel(*id)).collect();
         let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-        [&[0; 8][..], &count, &listed, &[0; 60]].concat()
+        [&[0; 8][..], &count, &listed, &[0; 64]].concat()
     };
     assert!(
         Apps::decode(&mut Reader::new(&fuels(&[2, 3])), installs).is_ok(),
@@ -780,7 +780,7 @@ fn apps_round_trip_and_reject_what_they_may_not_hold() {
     let places = |ids: &[u32]| {
         let listed: Vec<u8> = ids.iter().flat_map(|id| place(*id)).collect();
         let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-        [&[0; 24][..], &count, &listed, &[0; 44]].concat()
+        [&[0; 24][..], &count, &listed, &[0; 48]].concat()
     };
     assert!(
         Apps::decode(&mut Reader::new(&places(&[2, 3])), installs).is_ok(),
@@ -802,7 +802,7 @@ fn apps_round_trip_and_reject_what_they_may_not_hold() {
             .flat_map(|id| [&id.to_le_bytes()[..], &[TEXT]].concat())
             .collect();
         let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-        [&[0; 28][..], &count, &listed, &[0; 40]].concat()
+        [&[0; 32][..], &count, &listed, &[0; 40]].concat()
     };
     let read = |ids: &[u32]| Apps::decode(&mut Reader::new(&indexed(ids)), installs);
     assert!(read(&[2, 3]).is_ok(), "searchable in order");
@@ -875,7 +875,7 @@ fn grants_decode_only_with_their_apps_in_order() {
             .collect();
         let count = u32::try_from(names.len()).unwrap().to_le_bytes();
         let space = [&1_u32.to_le_bytes()[..], &2_u32.to_le_bytes()].concat();
-        [&[0; 36][..], &space, &count, &listed, &[0; 32]].concat()
+        [&[0; 40][..], &space, &count, &listed, &[0; 32]].concat()
     };
     let read = |names: &[&str]| Apps::decode(&mut Reader::new(&granted(names)), installs);
     let apps = read(&["cart", "shop"]).unwrap();
@@ -893,7 +893,7 @@ fn grants_decode_only_with_their_apps_in_order() {
             .flat_map(|id| [&id.to_le_bytes()[..], &one].concat())
             .collect();
         let count = u32::try_from(ids.len()).unwrap().to_le_bytes();
-        [&[0; 36][..], &count, &listed, &[0; 32]].concat()
+        [&[0; 40][..], &count, &listed, &[0; 32]].concat()
     };
     let spread = |ids: &[u32]| Apps::decode(&mut Reader::new(&spaces(ids)), installs);
     assert!(spread(&[2, 3]).is_ok(), "spaces in order");
@@ -917,7 +917,7 @@ fn stand_ins_decode_only_with_their_apps_in_order() {
         let count = counted(names.len());
         let of = |id: &u32| [&id.to_le_bytes()[..], &count, &listed].concat();
         let spaces: Vec<u8> = ids.iter().flat_map(of).collect();
-        let all = [&[0; 48][..], &counted(ids.len()), &spaces, &[0; 20]].concat();
+        let all = [&[0; 52][..], &counted(ids.len()), &spaces, &[0; 20]].concat();
         Apps::decode(&mut Reader::new(&all), installs)
     };
     let apps = read(&[2, 3], &["shop-pr-1", "shop-pr-2"]).unwrap();
