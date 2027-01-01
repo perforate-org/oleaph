@@ -842,4 +842,25 @@ mod tests {
         let fewer = Haul::new((Vec::new(), Vec::new()), root, loads);
         assert!(made(housed(), &fewer).is_err());
     }
+
+    #[test]
+    fn only_what_is_more_than_it_has_takes_the_place_of_that_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut own = Fielded::default();
+        own.house(dir.path()).unwrap();
+        let mut mending = Mending::new(own, Version::new(1));
+        mending.take(Mend::Are(held(0..4, 1 << 10))).unwrap();
+        let keys = mending.finish();
+        let has = keys.footprint(Version::new(1)).unwrap().bytes();
+        let load = |len| Load::taken(held(0..1, len), &mut Spool::default()).unwrap();
+        let as_much = usize::try_from(has).unwrap() - load(0).weight();
+        for (len, is_whole) in [(as_much, false), (as_much + 1, true)] {
+            let load = load(len);
+            let root = load.twig().hash();
+            let haul = Haul::new((Vec::new(), Vec::new()), root, vec![load]);
+            let sowing = haul.sowing(&keys, |_, _| true).unwrap();
+            assert_eq!(sowing.is_some(), is_whole, "{len}");
+            assert!(haul.sowing(&keys, |_, _| false).unwrap().is_none());
+        }
+    }
 }

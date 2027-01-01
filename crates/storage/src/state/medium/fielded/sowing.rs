@@ -188,6 +188,8 @@ mod tests {
         assert_eq!(all(&keys), leaves(0..9));
         assert!(plots.len() >= 3, "each has its own");
         assert_eq!((keys.count(), keys.waiting()), (9, 0));
+        let tallies = &keys.kept.as_ref().unwrap().tallies;
+        assert_eq!(tallies.stretches().len(), 1, "they weigh little together");
         let none = sowing.write((None, None), StateLeaves::new());
         assert!(none.is_err(), "no key says where that lies");
         let mut turned = leaves(0..2);

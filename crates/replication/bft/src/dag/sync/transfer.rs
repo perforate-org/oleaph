@@ -488,7 +488,7 @@ mod tests {
     use oleaph_consensus::NodeId;
 
     use super::Spare;
-    use super::{Catchup, Named, Namer, Path, SAID, TAKING, Transfer};
+    use super::{Catchup, FEW, Named, Namer, Path, SAID, TAKING, Transfer};
     use crate::checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone};
     use crate::dag::{Applied, Certificate, Message, Stated};
     use crate::fixture::Tick;
@@ -578,6 +578,39 @@ mod tests {
         }
         transfer.certified(&word(third));
         assert_eq!(transfer.shows(Height::new(2)), None, "the oldest went");
+    }
+
+    #[test]
+    fn what_it_took_goes_once_its_own_blocks_brought_it_to_a_few_states() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(TAKING);
+        let has_some = || std::fs::write(&path, b"some").unwrap();
+        has_some();
+        let mut transfer = Transfer::new(dir.path());
+        for _ in 1..FEW {
+            transfer.settled();
+            assert!(path.exists(), "it may lag again");
+        }
+        transfer.settled();
+        assert!(!path.exists());
+        // Another state that it takes may have put some there.
+        has_some();
+        let by = Namer {
+            vouchers: vouchers(),
+            others: Vec::new(),
+        };
+        let shown = Message::Awaits;
+        let keys = Twig::root(&[]).unwrap();
+        let manifest = Manifest::over([b"chunk".as_slice()], Vec::new(), keys);
+        let state = Milestone::new(Height::new(9), manifest.root());
+        transfer.begin(Named { by, shown }, state);
+        for _ in 0..=FEW {
+            transfer.settled();
+        }
+        assert!(path.exists(), "it takes that");
+        transfer.reached(Height::new(9));
+        transfer.clear();
+        assert!(!path.exists());
     }
 
     #[test]

@@ -216,10 +216,7 @@ impl Spool {
         };
         let (piled, end) = (pile.piled(), pile.end());
         let (mut waited, mut at) = (Vec::new(), Pile::START);
-        while at < end {
-            let Ok((head, run)) = Head::read(&piled, at, end) else {
-                break;
-            };
+        while let Ok((head, run)) = Head::read(&piled, at, end) {
             at = run.0.saturating_add(u64::from(run.1));
             let there = |runs| Extents {
                 piled: piled.clone(),
@@ -498,6 +495,11 @@ mod tests {
             }
             let runs = one.runs(4).unwrap();
             assert_eq!(runs.len(), 8);
+            for (_, leaves) in &runs {
+                if let Spooled::There(extents) = leaves {
+                    assert_eq!(extents.runs.len(), 1, "none of no bytes beside it");
+                }
+            }
             for ((twig, leaves), at) in runs.iter().zip(0_u8..) {
                 let (own, part) = held(at * 4..at * 4 + 4, 1);
                 assert_eq!((twig, leaves.read().unwrap()), (&own, part));

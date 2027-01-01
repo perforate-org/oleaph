@@ -189,3 +189,39 @@ impl Spare {
         self.held.len()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_crypto::merkle::Twig;
+    use oleaph_storage::{Fielded, StateLeaves};
+
+    use super::{LOOKS, RUN, Spare};
+
+    /// As many keys as `count`, each with `len` bytes, and the subtree of them.
+    fn held(count: u8, len: usize) -> (Twig, StateLeaves) {
+        let leaves = (0..count).map(|key| {
+            let value = u32::try_from(len).unwrap().to_le_bytes();
+            let head = [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1];
+            (vec![key], [&head[..], &value, &vec![7; len]].concat())
+        });
+        let leaves: StateLeaves = leaves.collect();
+        (Twig::over(&leaves, Fielded::named).unwrap(), leaves)
+    }
+
+    #[test]
+    fn it_tells_the_small_subtrees_apart_unless_that_is_much_to_read() {
+        // One of 17 bytes beside the value, and a label.
+        let each = LOOKS / 64 - 18;
+        for (len, apart) in [(10, 64 / RUN), (each, 64 / RUN), (each + 1, 1)] {
+            let (twig, leaves) = held(64, len);
+            let mut spare = Spare::default();
+            let waits = spare.wait(&twig, leaves);
+            spare.put(twig.clone(), waits);
+            for _ in 0..2 {
+                assert_eq!(spare.tips(&twig).len(), apart, "{len}");
+            }
+            let taken = spare.take(&twig).unwrap();
+            assert_eq!(taken.len(), apart, "it has all of it still");
+        }
+    }
+}
