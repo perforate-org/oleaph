@@ -50,6 +50,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`references`](references/README.md) | Does a foreign key always name a row that exists? |
 | [`grants`](grants/README.md) | Does anyone see or change data they were not allowed to? |
 | [`locks`](locks/README.md) | Do connections to different nodes ever hold the same `pg_advisory_lock` at once? |
+| [`signin`](signin/README.md) | Can an app vouch for who someone is, and no one speak as someone else? |
 
 ### Moving data and spaces
 
