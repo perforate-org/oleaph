@@ -94,6 +94,15 @@ fn a_node_finds_the_nearest_of_what_a_graph_has() {
     let says = "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'how to paint a boat' LIMIT 1) \
                 SCORE AS s RETURN n.no AS no, s > 0.99 AS same";
     finds(&mut console, says, "[[2,true]]");
+    let of_words = "gql notes CREATE TEXT INDEX words FOR (n:note) ON (n.says)";
+    drop(ask_for(&mut console, of_words, 1, "ok"));
+    for again in ["", "RERANK FOR 'how to paint a boat' ON n.says"] {
+        let both = format!(
+            "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'how to paint a boat', \
+             TEXT INDEX words FOR 'boat' LIMIT 1) {again} SCORE AS s RETURN n.no AS no, s"
+        );
+        finds(&mut console, &both, "[[2,1.0]]");
+    }
 
     let changed = "MATCH (p:photo {no: 3}) SET p.face = [1.0, -0.1]";
     drop(ask_for(
@@ -150,6 +159,13 @@ fn the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors() {
     let near = "MATCH (n:note) SEARCH n IN (VECTOR INDEX face FOR [0.5, 0.9] LIMIT 2) SCORE AS s \
                 RETURN n.no AS no ORDER BY s DESC";
     finds(&mut consoles[1], near, "[[2],[3]]");
+    for (weight, best) in [("", "[[2]]"), (" WEIGHT 0", "[[1]]")] {
+        let both = format!(
+            "MATCH (n:note) SEARCH n IN (VECTOR INDEX face FOR [0.5, 0.9]{weight}, \
+             TEXT INDEX said FOR 'red boat' LIMIT 1) SCORE AS s RETURN n.no AS no"
+        );
+        finds(&mut consoles[2], &both, best);
+    }
 
     // What a write changed is seen by whoever asks after it, and the same by all.
     let scores = "gql notes MATCH (n:note) WHERE text_score(n.says, 'red boat') > 0 \
@@ -181,8 +197,12 @@ fn the_members_of_a_committee_tell_alike_what_goes_with_words_and_vectors() {
     drop(ask_for(&mut consoles[0], says, 1, "ok"));
     let meant = "gql notes MATCH (n:note) SEARCH n IN (VECTOR INDEX meant FOR 'tea' LIMIT 1) \
                  SCORE AS s RETURN n.no AS no";
-    let told = consoles[0].ask(meant, 1);
-    assert!(told.contains("SEARCH by what texts mean"), "{told}");
+    let again = "gql notes MATCH (n:note) SEARCH n IN (VECTOR INDEX face FOR [1, 0] LIMIT 1) \
+                 RERANK FOR 'tea' ON n.says SCORE AS s RETURN n.no AS no";
+    for asked in [meant, again] {
+        let told = consoles[0].ask(asked, 1);
+        assert!(told.contains("SEARCH by what texts mean"), "{told}");
+    }
 
     // One may be down.
     let down = consoles.pop().unwrap();

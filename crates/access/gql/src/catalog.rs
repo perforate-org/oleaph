@@ -313,6 +313,12 @@ impl Catalog {
         self.indexes.worded(property)
     }
 
+    /// The index of what the texts mean that the vertices with `label` have under
+    /// `property`, if there is one that queries read.
+    pub(crate) fn meant(&self, label: NodeLabel, property: PropertyId) -> Option<IndexId> {
+        self.indexes.meant(label, property)
+    }
+
     /// The mark of a partition whose vertices are changed by this catalog.
     #[must_use]
     pub fn mark(&self) -> Mark {

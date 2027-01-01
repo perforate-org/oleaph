@@ -135,6 +135,7 @@ oleaph-tree = { path = "crates/disk/tree" }
 oleaph-field = { path = "crates/disk/field" }
 oleaph-infer = { path = "crates/search/infer" }
 oleaph-judge = { path = "crates/search/judge" }
+oleaph-fuse = { path = "crates/search/fuse" }
 oleaph-index = { path = "crates/search/index" }
 oleaph-route = { path = "crates/search/route" }
 oleaph-words = { path = "crates/search/words" }

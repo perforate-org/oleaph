@@ -21,6 +21,9 @@ fn kept() -> Asked {
     );
     asked.indexes("CREATE VECTOR INDEX said FOR (n:note) ON (n.says) WITH [n.owner]");
     asked.indexes("CREATE INDEX words FOR (n:note) ON (n.says)");
+    asked.indexes("CREATE TEXT INDEX texts FOR (n:note) ON (n.says) WITH [n.owner]");
+    asked.indexes("CREATE TEXT INDEX captions FOR (p:photo) ON (p.about)");
+    asked.indexes("CREATE VECTOR INDEX shown FOR (p:photo) ON (p.about)");
     for (label, no, owner, at, face, place) in [
         ("photo", 1, "'ada'", 10, "[2.0, 0.0]", "[1.0, 1.0]"),
         ("photo", 2, "'ada'", 20, "[3, 4]", "[5.0, 0.0]"),
@@ -33,6 +36,8 @@ fn kept() -> Asked {
             "INSERT (:{label} {{no: {no}, owner: {owner}, at: {at}, face: {face}, place: {place}}})"
         ));
     }
+    asked.writes("MATCH (p:photo {no: 2}) SET p.about = 'x y'");
+    asked.writes("MATCH (p:photo {no: 3}) SET p.about = 'y'");
     for (no, owner, says) in [
         (1, "'ada'", "'a b'"),
         (2, "'bob'", "'a a'"),
@@ -248,10 +253,77 @@ const FOUND: &[(&str, &str, [usize; 2])] = &[
         "3 | 2",
         [2, 0],
     ),
+    // What is near and what has the words, each as far as it is the best.
+    (
+        "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a', TEXT INDEX texts FOR 'b' \
+         LIMIT 9) SCORE AS s RETURN n.no, s ORDER BY s DESC",
+        "1 | 0.7 ; 2 | 0.6 ; 3 | 0",
+        [1, 0],
+    ),
+    (
+        "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' WEIGHT 1, \
+         TEXT INDEX texts FOR 'b' WEIGHT 0 LIMIT 1) SCORE AS s RETURN n.no, s",
+        "2 | 1",
+        [1, 0],
+    ),
+    (
+        "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' WEIGHT 61, \
+         TEXT INDEX texts FOR 'b' WEIGHT 122 FUSE BY RANK LIMIT 2) SCORE AS s \
+         RETURN n.no, s > 2.9 ORDER BY s DESC",
+        "1 | t ; 2 | f",
+        [1, 0],
+    ),
+    (
+        "MATCH (n:note) WHERE n.owner = 'ada' SEARCH n IN (VECTOR INDEX said FOR 'a', \
+         TEXT INDEX texts FOR 'c' FUSE BY SCORE LIMIT 9) SCORE AS s \
+         RETURN n.no, s ORDER BY s DESC",
+        "1 | 0.6 ; 3 | 0.4",
+        [1, 0],
+    ),
+    (
+        "MATCH (q:note) MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a', \
+         TEXT INDEX texts FOR q.says LIMIT 1) SCORE AS s RETURN q.no, n.no ORDER BY q.no",
+        "1 | 2 ; 2 | 2 ; 3 | 2",
+        [3, 1],
+    ),
+    // The best are ranked again by what they answer.
+    (
+        "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 2) \
+         RERANK FOR 'c' ON n.says WEIGHT 1 SCORE AS s RETURN n.no, s ORDER BY s DESC",
+        "3 | 1 ; 2 | 0",
+        [1, 0],
+    ),
+    (
+        "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a', TEXT INDEX texts FOR 'b' \
+         LIMIT 9) RERANK FOR 'a' ON n.says SCORE AS s RETURN n.no, s > 0.9 ORDER BY s DESC",
+        "2 | t ; 1 | f ; 3 | f",
+        [1, 0],
+    ),
+    // Those that have no text there are as near as before.
+    (
+        "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [1, 0] LIMIT 9) \
+         RERANK FOR 'x' ON p.about WEIGHT 1 SCORE AS s RETURN p.no, s ORDER BY s DESC, p.no",
+        "1 | 1 ; 2 | 1 ; 3 | 0 ; 4 | 0",
+        [1, 0],
+    ),
+    (
+        "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 2) \
+         RERANK FOR $nothing ON n.says SCORE AS s RETURN n.no",
+        "",
+        [0, 0],
+    ),
+    (
+        "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a', TEXT INDEX texts FOR $nothing \
+         LIMIT 2) SCORE AS s RETURN n.no",
+        "",
+        [0, 0],
+    ),
 ];
 
 //= docs/queries.md#what-is-nearest-to-something
 //# The 10 above are the nearest 10 of those with that owner.
+//= docs/queries.md#by-words-as-well
+//# A node is found by either.
 #[test]
 fn a_query_finds_what_is_nearest_to_something() {
     let asked = kept();
@@ -280,7 +352,14 @@ fn what_cannot_be_searched_for_is_refused() {
     let search = |index: &str, with: &str| {
         format!("MATCH (p:photo) SEARCH p IN ({index} LIMIT 1) {with} AS near RETURN p.no")
     };
-    let text_index = "VECTOR INDEX said FOR 'a', TEXT INDEX words FOR 'a'";
+    let of_notes = |more: &str, with: &str| {
+        format!(
+            "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a'{more} LIMIT 1) {with} \
+             AS near RETURN n.no"
+        )
+    };
+    let texts = |more: &str| of_notes(&format!(", TEXT INDEX texts FOR {more}"), "SCORE");
+    let again = |more: &str| of_notes("", &format!("RERANK FOR {more} SCORE"));
     for (text, why) in [
         (
             search("VECTOR INDEX none FOR [1, 0]", "SCORE"),
@@ -311,7 +390,44 @@ fn what_cannot_be_searched_for_is_refused() {
             search("VECTOR INDEX face FOR p.face", "SCORE"),
             "themselves",
         ),
-        (search(text_index, "SCORE"), "TEXT INDEX in a SEARCH"),
+        (
+            search("VECTOR INDEX texts FOR 'a'", "SCORE"),
+            "no vector index texts",
+        ),
+        (
+            of_notes(", TEXT INDEX words FOR 'a'", "SCORE"),
+            "no text index words",
+        ),
+        (
+            of_notes(", TEXT INDEX said FOR 'a'", "SCORE"),
+            "no text index said",
+        ),
+        (
+            of_notes(", TEXT INDEX captions FOR 'a'", "SCORE"),
+            "another label",
+        ),
+        (
+            of_notes(", TEXT INDEX texts FOR 'a'", "DISTANCE"),
+            "DISTANCE beside a TEXT INDEX",
+        ),
+        (texts("1"), "a text of the words"),
+        (texts("n.says"), "themselves"),
+        (texts("'a' WEIGHT -1"), "WEIGHT wants"),
+        (texts("'a' WEIGHT 'much'"), "WEIGHT wants"),
+        (again("1 ON n.says"), "a text"),
+        (again("'a' ON n.says WEIGHT 1.5"), "from 0 to 1"),
+        (again("'a' ON n.owner"), "RERANK ON owner"),
+        (again("n.says ON n.says"), "themselves"),
+        (
+            of_notes("", "RERANK FOR 'a' ON n.says DISTANCE"),
+            "DISTANCE beside RERANK",
+        ),
+        (
+            "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 1) \
+             EXPAND TO (p:photo) LIMIT 3 SCORE AS s RETURN p.no"
+                .to_owned(),
+            "EXPAND TO",
+        ),
     ] {
         asked.gql_fails(&text, why);
     }
@@ -321,6 +437,8 @@ fn what_cannot_be_searched_for_is_refused() {
     asked.held_mut().unbuild("face");
     let text = search("VECTOR INDEX face FOR [1, 0]", "SCORE");
     asked.gql_fails(&text, "still being built");
+    asked.held_mut().unbuild("texts");
+    asked.gql_fails(&texts("'a'"), "still being built");
 }
 
 #[test]
@@ -355,6 +473,16 @@ fn a_plan_says_which_index_finds_the_nearest() {
             "Nested Loop\n  ->  Seq Scan on photo\n  \
              ->  Vector Scan using face on photo photo_1\n        \
              Order By: similarity(photo_1.face, photo.face) DESC\n        Nearest: 1",
+        ),
+        (
+            "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' WEIGHT 2, \
+             TEXT INDEX texts FOR 'b' WEIGHT 1 FUSE BY RANK LIMIT 2) \
+             RERANK FOR 'c' ON n.says WEIGHT 0.3 SCORE AS s RETURN n.no",
+            "Vector Scan using said on note\n  \
+             Order By: reranked(fused(similarity(note.says, 'a'), \
+             text_score(note.says, 'b')), note.says, 'c') DESC\n  Nearest: 2\n  \
+             Text Index: texts\n  Fused By: RANK\n  Vector Weight: 2\n  Text Weight: 1\n  \
+             Rerank Index: said\n  Rerank Weight: 0.3",
         ),
     ] {
         let told = asked.explained_as(&Text::gql(text), &BTreeMap::new());

@@ -10,18 +10,27 @@ use oleaph_graph::GlobalVertexId;
 use super::IndexId;
 use crate::catalog::permit::criterion::Criterion;
 
-/// What is asked of an index of texts or vectors.
+/// What is asked at once of some indexes of texts or vectors, all of vertices of
+/// one label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(clippy::exhaustive_structs, reason = "it says all that tells it")]
 pub struct Scoring {
+    /// What is looked for, and where.
+    pub looks: Vec<Look>,
+    /// The vertices that it is looked for in.
+    pub among: Among,
+    /// The vertices that there are.
+    pub counted: Population,
+}
+
+/// What one index is asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_structs, reason = "it says all that tells it")]
+pub struct Look {
     /// The index.
     pub index: IndexId,
     /// What is looked for.
     pub topic: Topic,
-    /// The texts that it is looked for in.
-    pub among: Among,
-    /// The texts that there are.
-    pub counted: Population,
 }
 
 /// What an index is to tell how well each vertex goes with, as it
@@ -33,8 +42,19 @@ pub enum Topic {
     Words(Arc<str>),
     /// What a text means.
     Meaning(Arc<str>),
+    /// What a text asks, word by word of it. That takes longer to tell than what it
+    /// means, so that it is for [these](Among::These) alone.
+    Answer(Arc<str>),
     /// A vector.
     Vector(Vector),
+}
+
+impl Topic {
+    /// Whether a model makes something of it first, and of each text in its own time.
+    #[must_use]
+    pub const fn is_by_model(&self) -> bool {
+        matches!(self, Self::Meaning(_) | Self::Answer(_))
+    }
 }
 
 /// A vector, as `f32`s.
@@ -164,7 +184,8 @@ impl Population {
 pub enum Among {
     /// Those of these vertices.
     These(Vec<GlobalVertexId>),
-    /// All of them, of which no more than so many are told of: the best.
+    /// All of them, of which no more than so many are told of: the best. Those of
+    /// several looks are the best by any.
     Best(u32),
 }
 
@@ -176,10 +197,33 @@ pub enum Scored {
     Unbuilt,
     /// Nothing ever: nobody keeps such indexes for whoever reads this graph.
     Never,
-    /// How well each vertex goes with the topic, the best first where these are
-    /// asked for. With words it is a number greater than zero, and none for one in
-    /// whose text there is none of them.
-    Told(Vec<(GlobalVertexId, f64)>),
+    /// By each look, how well each vertex goes with its topic, the best first where
+    /// these are asked for. With words it is a number greater than zero, and none
+    /// for one in whose text there is none of them.
+    Told(Vec<Told>),
+}
+
+/// How well each of some vertices goes with a topic.
+pub(crate) type Told = Vec<(GlobalVertexId, f64)>;
+
+/// Leaves of what each look `told` no vertices but the `most` best by any, the best
+/// first, and of those that are as good the first.
+pub fn shortlist(told: &mut [Told], most: u32) {
+    let most = usize::try_from(most).unwrap_or(usize::MAX);
+    for each in &mut *told {
+        each.sort_unstable_by(|(one, better), (other, worse)| {
+            worse.total_cmp(better).then(one.cmp(other))
+        });
+    }
+    if let [alone] = told {
+        alone.truncate(most);
+        return;
+    }
+    let best = told.iter().flat_map(|each| each.iter().take(most));
+    let best: BTreeSet<_> = best.map(|(vertex, _)| *vertex).collect();
+    for each in told {
+        each.retain(|(vertex, _)| best.contains(vertex));
+    }
 }
 
 #[cfg(test)]
@@ -188,7 +232,7 @@ mod tests {
     use leaph_gql::Value;
     use oleaph_graph::{GlobalVertexId, Vgp};
 
-    use super::{Population, Vector};
+    use super::{Population, Vector, shortlist};
     use crate::catalog::permit::criterion::Criterion;
 
     #[test]
@@ -212,6 +256,29 @@ mod tests {
         ] {
             assert_eq!(Vector::of(&none), None, "{none:?}");
         }
+    }
+
+    #[test]
+    fn the_best_by_any_look_are_told_of_by_all() {
+        let of = |each: &[(u32, f64)]| -> Vec<_> {
+            let vertex = |node| GlobalVertexId::new(Vgp::new(1), NodeId::new(node));
+            let each = each.iter();
+            each.map(|(node, score)| (vertex(*node), *score)).collect()
+        };
+        let all = [(3, 0.5), (4, 0.5), (1, 0.1), (2, 0.9)];
+        let mut alone = [of(&all)];
+        shortlist(&mut alone, 2);
+        assert_eq!(alone, [of(&[(2, 0.9), (3, 0.5)])]);
+        let mut both = [of(&all), of(&[(5, 1.0), (1, 7.0), (2, 2.0), (4, 2.0)])];
+        shortlist(&mut both, 2);
+        assert_eq!(
+            both,
+            [
+                of(&[(2, 0.9), (3, 0.5), (1, 0.1)]),
+                of(&[(1, 7.0), (2, 2.0)])
+            ]
+        );
+        shortlist(&mut [], 1);
     }
 
     #[test]

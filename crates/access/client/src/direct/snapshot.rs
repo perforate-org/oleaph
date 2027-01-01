@@ -19,7 +19,7 @@ use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
 use oleaph_gql::{
     Among, Beginning, Carried, Fragment, Mark, Page, Population, Question, Scored, Scoring,
-    Sequence, Stretch, Topic, Uuids,
+    Sequence, Stretch, Uuids, shortlist,
 };
 use oleaph_graph::{
     Ask, Common, Finding, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
@@ -676,7 +676,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// What they make of `scoring`, once each has read the texts of its shard;
     /// [`Scored::Unbuilt`] when that takes long.
     async fn score(&self, scoring: &Scoring) -> Result<Scored, Error> {
-        if matches!(scoring.topic, Topic::Meaning(_))
+        if scoring.looks.iter().any(|look| look.topic.is_by_model())
             && self.shards.assurance(self.space) == Some(Assurance::Bft)
         {
             // Each member of a committee may have another model, or none, and
@@ -708,13 +708,15 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
             let waits = self.waits(shard, Error::of(reply)).await?;
             Ok(Err(Untold::Met(waits)))
         });
-        let (mut told, mut models) = (Vec::new(), BTreeSet::new());
+        let mut told = vec![Vec::new(); scoring.looks.len()];
+        let mut models = BTreeSet::new();
         for fits in join_all(asked).await {
             match fits? {
                 Ok(fits) => {
                     models.extend(fits.model());
-                    let each = fits.each().iter();
-                    told.extend(each.map(|fit| (fit.vertex(), fit.score())));
+                    for (told, found) in told.iter_mut().zip(fits.each()) {
+                        told.extend(found.iter().map(|fit| (fit.vertex(), fit.score())));
+                    }
                 }
                 Err(untold) => return Ok(Err(untold)),
             }
@@ -723,10 +725,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
             return Ok(Err(Untold::Met(Error::Failed(MODELS.to_owned()))));
         }
         if let Among::Best(most) = scoring.among {
-            told.sort_unstable_by(|(one, better), (other, worse)| {
-                worse.total_cmp(better).then(one.cmp(other))
-            });
-            told.truncate(usize::try_from(most).unwrap_or(usize::MAX));
+            shortlist(&mut told, most);
         }
         Ok(Ok(Scored::Told(told)))
     }
@@ -762,8 +761,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
                 }
             };
             let of_shard = Scoring {
-                index: scoring.index,
-                topic: scoring.topic.clone(),
+                looks: scoring.looks.clone(),
                 among,
                 counted: there,
             };

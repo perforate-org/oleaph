@@ -79,9 +79,11 @@ impl From<&Unfit> for State {
             Unfit::Refused(Refused::Unbound(_)) => Self::UndefinedColumn,
             Unfit::Refused(Refused::Given(_)) => Self::Generated,
             Unfit::Refused(Refused::NoSequence(_)) => Self::UndefinedTable,
-            Unfit::Refused(Refused::Untimed(Untimed::Unknown(_)) | Refused::Unsearchable(_)) => {
-                Self::NoSetting
-            }
+            Unfit::Refused(
+                Refused::Untimed(Untimed::Unknown(_))
+                | Refused::Unsearchable(_)
+                | Refused::Wordless(_),
+            ) => Self::NoSetting,
             Unfit::Refused(Refused::Untimed(Untimed::Fixed(_)) | Refused::Kept(_)) => {
                 Self::WrongObject
             }
@@ -242,7 +244,9 @@ impl From<&Fault> for State {
             | Fault::Beyond(..) => Self::OutOfRange,
             Fault::Window(why) => Self::from(why),
             Fault::Spent(_) => Self::Spent,
-            Fault::NotACount | Fault::Untellable(_) => Self::BadSetting,
+            Fault::NotACount | Fault::Weightless | Fault::Shareless | Fault::Untellable(_) => {
+                Self::BadSetting
+            }
             Fault::HasEdges | Fault::NoEnd | Fault::NoRow => Self::ForeignKey,
             Fault::Crowded => Self::OutOfMemory,
             Fault::Taken(_) => Self::Unique,
@@ -486,6 +490,7 @@ mod tests {
             (Refused::Unbound(some()).into(), State::UndefinedColumn),
             (Refused::Given(some()).into(), State::Generated),
             (Refused::Unsearchable(some()).into(), State::NoSetting),
+            (Refused::Wordless(some()).into(), State::NoSetting),
             (Refused::Unsupported(some()).into(), State::Unsupported),
             (Refused::Unlearned(Vec::new()).into(), State::Unsupported),
             (Unfit::Indexing(Vec::new()), State::Within),
@@ -646,6 +651,8 @@ mod tests {
             (Fault::Window(WindowError::Shift), State::Mistyped),
             (Fault::Window(WindowError::TooMany), State::TooLarge),
             (Fault::NotACount, State::BadSetting),
+            (Fault::Weightless, State::BadSetting),
+            (Fault::Shareless, State::BadSetting),
             (Fault::Untellable(Untellable::Channel), State::BadSetting),
             (Fault::HasEdges, State::ForeignKey),
             (Fault::NoEnd, State::ForeignKey),

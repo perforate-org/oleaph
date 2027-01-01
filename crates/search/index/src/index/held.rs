@@ -214,6 +214,19 @@ impl Held {
         self.at_among(keys, Some(&self.matching(filter)?))
     }
 
+    /// Each live document at `keys`, or those `among` them, and its passages.
+    pub(super) fn passages_at<'k>(
+        &self,
+        keys: &BTreeSet<&'k [u8]>,
+        among: Option<&Among>,
+    ) -> Result<Vec<(&'k [u8], Range<u32>)>, IndexError> {
+        let documents = self.part.documents_at(keys)?.into_iter();
+        let is_one = |docid| among.is_none_or(|among| among.has(docid));
+        let live = documents.filter(|(_, docid)| self.is_live(*docid) && is_one(*docid));
+        let live = live.map(|(key, docid)| (key, self.passages_of(docid)));
+        Ok(live.collect())
+    }
+
     /// The live documents at `keys`, or those `among` them.
     fn at_among(&self, keys: &BTreeSet<&[u8]>, among: Option<&Among>) -> Result<Among, IndexError> {
         let mut documents = Docids::none(self.part.document_count());

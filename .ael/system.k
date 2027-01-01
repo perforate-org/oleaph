@@ -309,6 +309,11 @@ ael.Component("infer") {
     statement = "A model is a file named by the SHA-256 of its bytes, read only when the digest matches: the text embedder and its late-interaction reranking."
 }
 
+ael.Component("fuse") {
+    title = "Fusing rankings"
+    statement = "How a ranking by words and one by meaning become one, by their scores or by their places, and how a second look at the best moves them: the same for a search of a space and of a graph."
+}
+
 ael.Component("index") {
     title = "Search index of a replica"
     statement = "Derived data outside consensus: each replica indexes the values it applied, in version order up to a watermark, as passages searched by BM25 and by embedding together."
@@ -582,6 +587,7 @@ impl.Bind(ref.component("cohort")) { owns = [impl.glob("crates/procedures/cohort
 impl.Bind(ref.component("rollout")) { owns = [impl.glob("crates/procedures/rollout/**")] }
 impl.Bind(ref.component("web")) { owns = [impl.glob("crates/procedures/web/**")] }
 impl.Bind(ref.component("infer")) { owns = [impl.glob("crates/search/infer/**")] }
+impl.Bind(ref.component("fuse")) { owns = [impl.glob("crates/search/fuse/**")] }
 impl.Bind(ref.component("index")) { owns = [impl.glob("crates/search/index/**")] }
 impl.Bind(ref.component("route")) { owns = [impl.glob("crates/search/route/**")] }
 impl.Bind(ref.component("follow")) { owns = [impl.glob("crates/search/follow/**")] }

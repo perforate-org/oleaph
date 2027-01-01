@@ -3554,6 +3554,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-fuse"
+version = "0.0.1"
+
+[[package]]
 name = "oleaph-gql"
 version = "0.0.1"
 dependencies = [
@@ -3566,6 +3570,7 @@ dependencies = [
  "leaph-sql",
  "oleaph-codec",
  "oleaph-data",
+ "oleaph-fuse",
  "oleaph-graph",
  "oleaph-paths",
  "oleaph-shares",
@@ -3685,6 +3690,7 @@ dependencies = [
  "leaph-gql",
  "oleaph-codec",
  "oleaph-data",
+ "oleaph-fuse",
  "oleaph-infer",
  "oleaph-storage",
  "oleaph-wal",

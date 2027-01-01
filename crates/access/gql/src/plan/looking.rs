@@ -79,12 +79,50 @@ pub(crate) struct Nearest {
     pub reading: Read,
     /// What they are to be near to.
     pub to: Expr,
+    /// The words that their texts are to go with too, if any.
+    pub words: Option<Wanted>,
+    /// What the best of them are looked at again for, if anything.
+    pub again: Option<Again>,
     /// How many of them there are to be at most.
     pub most: Expr,
     /// What is asked for once for all rows that have the same in these places.
     pub by: Vec<Slot>,
     /// Which vertices there are to choose from.
     pub among: Candidates,
+}
+
+/// Words that what is near to something is to go with too.
+#[derive(Debug, Clone)]
+pub(crate) struct Wanted {
+    /// The index of the texts.
+    pub index: IndexId,
+    /// The words.
+    pub words: Expr,
+    /// What of the two rankings counts.
+    pub by: Counts,
+    /// How much the words count for, and how near it is: each as it does by itself
+    /// where nothing says it.
+    pub weights: (Option<Expr>, Option<Expr>),
+}
+
+/// What of two rankings counts where they are put together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Counts {
+    /// The scores.
+    Scores,
+    /// The places.
+    Places,
+}
+
+/// What the best are looked at again for, more closely.
+#[derive(Debug, Clone)]
+pub(crate) struct Again {
+    /// The index of what the texts mean.
+    pub index: IndexId,
+    /// What they are to answer.
+    pub to: Expr,
+    /// How much that counts for, where something says it.
+    pub share: Option<Expr>,
 }
 
 /// How it is told how near something is.
@@ -198,6 +236,22 @@ impl From<&Reading> for Lookup {
     }
 }
 
+impl Wanted {
+    /// The expressions that it is made of.
+    pub(super) fn exprs(&mut self) -> impl Iterator<Item = &mut Expr> {
+        let (words, near) = &mut self.weights;
+        let weights = words.iter_mut().chain(near);
+        [&mut self.words].into_iter().chain(weights)
+    }
+}
+
+impl Again {
+    /// The expressions that it is made of.
+    pub(super) fn exprs(&mut self) -> impl Iterator<Item = &mut Expr> {
+        [&mut self.to].into_iter().chain(&mut self.share)
+    }
+}
+
 impl Nearest {
     /// The expressions that it is made of.
     pub(super) fn exprs(&mut self) -> Vec<&mut Expr> {
@@ -207,6 +261,8 @@ impl Nearest {
         };
         [&mut self.to, &mut self.most]
             .into_iter()
+            .chain(self.words.iter_mut().flat_map(Wanted::exprs))
+            .chain(self.again.iter_mut().flat_map(Again::exprs))
             .chain(whose)
             .collect()
     }

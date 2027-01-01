@@ -70,6 +70,10 @@ target = "docs/queries.md#what-is-nearest-to-something"
 quote = "In a BFT space `SEARCH` finds vectors of your own, but no texts by what they mean: the members may have different models."
 
 [[spec]]
+target = "docs/queries.md#by-words-as-well"
+quote = "A node is found by either."
+
+[[spec]]
 target = "docs/queries.md#see-what-costs-time"
 quote = "how often each statement was asked on all nodes together"
 

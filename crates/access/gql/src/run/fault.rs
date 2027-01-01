@@ -73,6 +73,15 @@ pub enum Fault {
     /// A search for the meaning of what is no text.
     #[error("SEARCH wants a text to look for in an index of texts")]
     Meaningless,
+    /// A search for words that are no text.
+    #[error("SEARCH wants a text of the words to look for in a TEXT INDEX")]
+    Wordless,
+    /// Rankings that count for nothing that can be told.
+    #[error("WEIGHT wants a number that is not less than zero, and not both of them zero")]
+    Weightless,
+    /// A second ranking that counts for no such share of both.
+    #[error("the WEIGHT of RERANK wants a number from 0 to 1")]
+    Shareless,
     /// A search for what no vector of an index can be compared with.
     #[error("SEARCH wants a vector of {0} numbers to look for in this index, not all of them zero")]
     Unlike(u16),

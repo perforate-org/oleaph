@@ -5,6 +5,7 @@ mod counted;
 pub(super) mod fits;
 pub(super) mod glimpse;
 mod kept;
+mod late;
 pub(super) mod near;
 
 use std::borrow::Cow;
@@ -16,6 +17,7 @@ use blake3::Hash;
 use concorde_rank::Bm25Params;
 use concorde_segment::{CorruptSegment, FieldPart, Run, View, best_in_runs, search_fields};
 use oleaph_codec::DecodeError;
+use oleaph_fuse::{Fusion, Share};
 use oleaph_storage::{Span, Version};
 use sextant_index::{F32Row, U4Query};
 
@@ -559,13 +561,13 @@ impl Snapshot {
                 let nearest = self.nearest(&picked, at, wanted)?;
                 let lexical = self.passages(&lexical, (asked, sought.within), &nearest)?;
                 let near = self.beside(nearest, &lexical, at)?;
-                Ok::<_, IndexError>(fuse::hybrid(&lexical, &near, most))
+                Ok::<_, IndexError>(oleaph_fuse::fused(&lexical, &near, Fusion::default(), most))
             };
             let like = self.rows(&fused(probe.embedding(), LIKE)?)?;
             let moved = toward(probe.embedding(), &like);
             self.reranked(fused(&moved, wanted)?, encoder, &probe)
         } else {
-            let best = fuse::alone(&lexical);
+            let best = oleaph_fuse::alone(&lexical);
             Ok(self.passages(&best, (asked, sought.within), &[])?)
         }
     }
@@ -624,9 +626,13 @@ impl Snapshot {
     ) -> Result<Vec<Scored<Spot>>, IndexError> {
         let late = fused
             .iter()
-            .map(|(spot, _)| Ok(encoder.rerank(probe, self.record(spot)?.late())?))
+            .map(|(spot, _)| {
+                Ok(encoder
+                    .rerank(probe, self.record(spot)?.late())?
+                    .map(f64::from))
+            })
             .collect::<Result<Vec<_>, IndexError>>()?;
-        Ok(fuse::rerank(fused, &late))
+        Ok(oleaph_fuse::reranked(fused, &late, Share::OF_LATE))
     }
 
     /// The passages that `documents`, ranked by words, are to be found by,

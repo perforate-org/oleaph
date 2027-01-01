@@ -26,7 +26,7 @@ use crate::query::Query;
 use crate::reader::Reader;
 use crate::text::Document;
 
-pub use dense::Encoder;
+pub use dense::{Encoder, Probe};
 pub use error::IndexError;
 use folder::Folder;
 use part::{Cut, Part};

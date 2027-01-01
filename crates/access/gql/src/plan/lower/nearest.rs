@@ -1,11 +1,15 @@
 //! `SEARCH` in a vector index.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use leaph_gql::ast;
 use leaph_gql_planner::PlanOp;
-use leaph_gql_planner::plan::{SearchOutputKind, SearchOutputPlan, SearchProviderPlan};
-use oleaph_data::{Likeness, Reading};
+use leaph_gql_planner::plan::{
+    SearchFusion, SearchOutputKind, SearchOutputPlan, SearchProviderPlan, SearchRerankPlan, Str,
+    TextRetrieverPlan,
+};
+use oleaph_data::{Likeness, PropertyId, Reading};
 
 use super::Refused;
 use super::expr::Terms;
@@ -13,33 +17,100 @@ use super::names::Scope;
 use crate::catalog::index::Nearing;
 use crate::catalog::name::Name;
 use crate::plan::expr::{Expr, reads_outside};
-use crate::plan::looking::{Candidates, Labeled, Nearest, Nearness};
+use crate::plan::looking::{Again, Candidates, Counts, Labeled, Nearest, Nearness, Wanted};
 use crate::plan::{Listed, Slot, Step};
 
-/// What a `SEARCH` asks for that no index of vectors does.
-fn unsupported(provider: &SearchProviderPlan) -> Result<(), Refused> {
-    let more = [
-        (provider.text().is_some(), "a TEXT INDEX in a SEARCH"),
-        (provider.rerank().is_some(), "RERANK in a SEARCH"),
-        (provider.expand().is_some(), "EXPAND TO in a SEARCH"),
-    ];
-    let first = more.into_iter().find(|(is_there, _)| *is_there);
-    first.map_or(Ok(()), |(_, what)| Err(Refused::unsupported(what)))
-}
-
-/// How `output` says how near something is that an index `reading` so finds.
-fn nearness(output: &SearchOutputPlan, reading: Reading) -> Result<Nearness, Refused> {
+/// How `output` says how near something is that an index `reading` so finds, and that
+/// counts beside what is `mixed` with it, if anything is.
+fn nearness(
+    output: &SearchOutputPlan,
+    reading: Reading,
+    mixed: Option<&str>,
+) -> Result<Nearness, Refused> {
     let is_by_angle = match reading {
         Reading::Vector(shape) => shape.likeness() == Likeness::Cosine,
         Reading::Meaning | Reading::Words => true,
     };
-    match output.kind {
-        SearchOutputKind::Score => Ok(Nearness::Score),
-        SearchOutputKind::Distance if is_by_angle => Ok(Nearness::Distance),
-        SearchOutputKind::Distance => Err(Refused::unsupported(
+    match (output.kind, mixed) {
+        (SearchOutputKind::Score, _) => Ok(Nearness::Score),
+        (SearchOutputKind::Distance, Some(with)) => {
+            Err(Refused::unsupported(format!("DISTANCE beside {with}")))
+        }
+        (SearchOutputKind::Distance, None) if is_by_angle => Ok(Nearness::Distance),
+        (SearchOutputKind::Distance, None) => Err(Refused::unsupported(
             "DISTANCE in an index whose similarity is the dot product",
         )),
     }
+}
+
+/// The index that is `called` so, if it `is` one that tells how well vertices go with
+/// something; what it is called, if not.
+fn index_called(
+    terms: &Terms<'_>,
+    called: &[Str],
+    is: fn(Reading) -> bool,
+) -> Result<Nearing, String> {
+    let name = called.join(".");
+    let called = Name::new(&name).ok();
+    let index = called.and_then(|called| {
+        let (id, index) = terms.catalog().index_named(&called)?;
+        index.nearing(id).filter(|index| is(index.reading))
+    });
+    index.ok_or(name)
+}
+
+/// What `text` asks for beside `index`, and which properties both of the indexes
+/// have.
+fn wanted(
+    text: &TextRetrieverPlan,
+    index: &Nearing,
+    (terms, scope): (&mut Terms<'_>, &mut Scope),
+) -> Result<(Wanted, Arc<[PropertyId]>), Refused> {
+    let beside = index_called(terms, &text.index_name, |reading| reading == Reading::Words);
+    let beside = beside.map_err(Refused::Wordless)?;
+    if beside.label != index.label {
+        let what = "a TEXT INDEX of nodes of another label than the VECTOR INDEX";
+        return Err(Refused::unsupported(what));
+    }
+    let both = index.beside.iter().copied();
+    let both = both.filter(|property| beside.beside.contains(property));
+    let words = terms.expr(&text.query, scope)?;
+    let mut weight = |weight: &Option<ast::Expr>| {
+        let weight = weight.as_ref().map(|weight| terms.expr(weight, scope));
+        weight.transpose()
+    };
+    let wanted = Wanted {
+        index: beside.index,
+        words,
+        by: match text.fusion {
+            None | Some(SearchFusion::Score) => Counts::Scores,
+            Some(SearchFusion::Rank) => Counts::Places,
+        },
+        weights: (weight(&text.text_weight)?, weight(&text.vector_weight)?),
+    };
+    Ok((wanted, both.collect()))
+}
+
+/// What `rerank` looks for in the best of the vertices of `index`.
+fn again(
+    rerank: &SearchRerankPlan,
+    index: &Nearing,
+    (terms, scope): (&mut Terms<'_>, &mut Scope),
+) -> Result<Again, Refused> {
+    let property = terms.known_property(&rerank.property);
+    let found = property.and_then(|property| terms.catalog().meant(index.label, property));
+    let found = found.ok_or_else(|| {
+        let property = &rerank.property;
+        Refused::unsupported(format!(
+            "RERANK ON {property}, which has no vector index of texts that is ready,"
+        ))
+    })?;
+    let share = rerank.weight.as_ref();
+    Ok(Again {
+        index: found,
+        to: terms.expr(&rerank.query, scope)?,
+        share: share.map(|share| terms.expr(share, scope)).transpose()?,
+    })
 }
 
 /// Steps without the scan for the vertices that are searched, which an index tells of.
@@ -137,7 +208,9 @@ pub(super) fn lower(
     else {
         return Ok(());
     };
-    unsupported(provider)?;
+    if provider.expand().is_some() {
+        return Err(Refused::unsupported("EXPAND TO in a SEARCH"));
+    }
     let SearchProviderPlan::VectorIndex {
         index_name,
         query,
@@ -145,14 +218,12 @@ pub(super) fn lower(
         filter,
         ..
     } = provider;
-    let name = index_name.join(".");
-    let called = Name::new(&name).ok();
-    let index = called.and_then(|called| {
-        let (id, index) = terms.catalog().index_named(&called)?;
-        index.nearing(id)
-    });
-    let index = index.ok_or(Refused::Unsearchable(name))?;
-    let nearness = nearness(output, index.reading)?;
+    let index = index_called(terms, index_name, |reading| reading != Reading::Words);
+    let mut index = index.map_err(Refused::Unsearchable)?;
+    let (text, rerank) = (provider.text(), provider.rerank());
+    let mixed = text.map(|_| "a TEXT INDEX");
+    let mixed = mixed.or_else(|| rerank.map(|_| "RERANK"));
+    let nearness = nearness(output, index.reading, mixed)?;
     let vertex = scope.slot(binding);
     let vertex = vertex.ok_or_else(|| Refused::Unbound(binding.to_string()))?;
     let to = terms.expr(query, scope)?;
@@ -161,7 +232,19 @@ pub(super) fn lower(
         .as_ref()
         .map(|filter: &ast::Expr| terms.expr(filter, scope));
     let whose: Vec<_> = whose.transpose()?.into_iter().collect();
-    let once: BTreeSet<_> = [&to, &most].into_iter().flat_map(reads_outside).collect();
+    let mut words = None;
+    if let Some(text) = text {
+        let (wanted, beside) = wanted(text, &index, (terms, scope))?;
+        words = Some(wanted);
+        index.beside = beside;
+    }
+    let again = rerank.map(|rerank| again(rerank, &index, (terms, scope)));
+    let mut again = again.transpose()?;
+    let more = words.iter_mut().flat_map(Wanted::exprs);
+    let more = more.chain(again.iter_mut().flat_map(Again::exprs));
+    let once = more.flat_map(|one| reads_outside(one));
+    let once = once.chain([&to, &most].into_iter().flat_map(reads_outside));
+    let once: BTreeSet<_> = once.collect();
     if once.contains(&vertex) {
         let what = "SEARCH for what the searched nodes have themselves";
         return Err(Refused::unsupported(what));
@@ -190,14 +273,17 @@ pub(super) fn lower(
         (Candidates::Rows, read)
     };
     let by = read.into_iter();
-    let by = by.filter(|slot| *slot != vertex && scope.is_named(*slot));
-    let by = by.collect();
+    let by = by
+        .filter(|slot| *slot != vertex && scope.is_named(*slot))
+        .collect();
     steps.push(Step::Nearest(Box::new(Nearest {
         vertex,
         put: (scope.bind(&output.alias), nearness),
         index: index.index,
         reading: index.reading,
         to,
+        words,
+        again,
         most,
         by,
         among,

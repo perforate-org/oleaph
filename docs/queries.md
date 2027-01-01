@@ -318,7 +318,32 @@ MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'how we got to the lake' LIMIT
   [Permissions](#permissions) with a condition are fast where the index keeps what that compares.
 - Only GQL has `SEARCH`, and only for nodes. An app has no such index to ask.
 - In a BFT space `SEARCH` finds vectors of your own, but no texts by what they mean: the members may
-  have different models.
+  have different models. `RERANK` is not there either.
+
+#### By words as well
+
+Words find a name or a number that says little about what a text means, and the meaning finds what
+says the same in other words. `TEXT INDEX` beside the vector index looks for both at once, and
+`RERANK` then reads the best of them more closely:
+
+```text
+MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR $asks, TEXT INDEX words FOR $asks LIMIT 10)
+  RERANK FOR $asks ON n.says SCORE AS s RETURN n.says, s ORDER BY s DESC
+```
+
+- The [text index](#words-in-texts) is of nodes with the same label, and may be of another property.
+  A node is found by either.
+- Each of the two scores is first brought onto a scale from 0 to 1, among the best 50 by each, or as
+  many as `LIMIT` says if that is more. Their sum counts 0.6 of what is near and 0.4 of the words.
+  `WEIGHT` after either says another number: `TEXT INDEX words FOR $asks WEIGHT 0.2`.
+- `FUSE BY RANK`, after the text index, goes by the places in the two rankings in place of the
+  scores. Try it where the scores of a vector of your own say little.
+- `RERANK` compares the question word by word with the text of each of the best 50, and mixes half of
+  that with the score before. `WEIGHT`, from 0 to 1, says another share. The property needs a vector
+  index without `dimensions`, and the [model](search.md) a late-interaction head.
+- `SCORE` then tells how good each is among those found, from 0 to 1 unless the weights or `FUSE BY
+  RANK` say otherwise. It does not compare with that of another search. There is no `DISTANCE`.
+- For a condition to be judged by the indexes themselves, both keep what it compares.
 
 ### Words as PostgreSQL finds them
 

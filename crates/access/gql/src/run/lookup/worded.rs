@@ -11,7 +11,7 @@ use oleaph_graph::GlobalVertexId;
 
 use super::{listed, scored};
 use crate::catalog::index::IndexId;
-use crate::catalog::index::scoring::{Among, Population, Scoring, Topic};
+use crate::catalog::index::scoring::{Among, Look, Topic};
 use crate::plan::Worded;
 use crate::plan::expr::{Expr, Order};
 use crate::row::Row;
@@ -221,13 +221,12 @@ async fn found<G: Graph>(
     turns: &[Turn],
 ) -> Result<Found, Broken<G::Error>> {
     let asks: BTreeSet<_> = turns.iter().flat_map(|turn| turn.asks(worded)).collect();
-    let scorings = asks.iter().map(|ask| Scoring {
-        index: ask.index,
-        topic: Topic::Words(Arc::clone(&ask.words)),
-        among: Among::Best(ask.most),
-        counted: Population::all(),
+    let looks = asks.iter().map(|ask| {
+        let topic = Topic::Words(Arc::clone(&ask.words));
+        let index = ask.index;
+        (Look { index, topic }, Among::Best(ask.most))
     });
-    let told = scored::told(known, &scorings.collect::<Vec<_>>()).await?;
+    let told = scored::each_told(known, looks).await?;
     let others = worded.best.as_ref().and_then(|best| best.others);
     let others = others.filter(|_| turns.iter().any(Turn::is_after_the_best));
     Ok(Found {

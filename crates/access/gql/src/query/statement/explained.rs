@@ -16,13 +16,13 @@ use leaph_gql_planner::plan::PathEnds;
 
 use self::wording::Wording;
 use crate::catalog::Catalog;
-use crate::catalog::index::Index;
 use crate::catalog::index::part::Part;
+use crate::catalog::index::{Index, IndexId};
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::access::compared_alone;
 use crate::plan::change::{Apart, Change, Merge, Met};
 use crate::plan::expr::{Expr, Fold};
-use crate::plan::looking::{Alike, Candidates, Labeled, Lookup, Nearest, Nearness};
+use crate::plan::looking::{Alike, Candidates, Counts, Labeled, Lookup, Nearest, Nearness};
 use crate::plan::lower::Purpose;
 use crate::plan::searched::Search;
 use crate::plan::window::Window;
@@ -536,11 +536,7 @@ impl Telltale<'_> {
     /// What finds the vertices nearest to something, of those that it takes `from`
     /// other steps or of all that the index has.
     fn nearest(&mut self, from: Option<Explained>, nearest: &Nearest) -> Explained {
-        let index = self.0.catalog().index_of(nearest.index);
-        let property = index.and_then(Index::text);
-        let property = property.and_then(|property| self.0.catalog().property_name(property));
-        let property = property.map_or_else(|| "?".to_owned(), ToString::to_string);
-        let called = index.map(|index| index.name().to_string());
+        let (called, property) = self.read(nearest.index);
         let to = self.0.expr(&nearest.to);
         let most = self.0.expr(&nearest.most);
         let (scan, others) = match &nearest.among {
@@ -548,10 +544,37 @@ impl Telltale<'_> {
             Candidates::Labeled(labeled) => (self.candidates(nearest.vertex, labeled), from),
         };
         let (put, nearness) = nearest.put;
-        let score = format!(
-            "similarity({}.{property}, {to})",
-            self.0.slot(nearest.vertex)
-        );
+        let vertex = self.0.slot(nearest.vertex);
+        let near = format!("similarity({vertex}.{property}, {to})");
+        let mut beside = Vec::new();
+        let mut score = near;
+        if let Some(wanted) = &nearest.words {
+            let (called, property) = self.read(wanted.index);
+            let words = self.0.expr(&wanted.words);
+            let words = format!("text_score({vertex}.{property}, {words})");
+            let by = match wanted.by {
+                Counts::Scores => "SCORE",
+                Counts::Places => "RANK",
+            };
+            score = format!("fused({score}, {words})");
+            beside.extend(called.map(|called| ("Text Index", called)));
+            beside.push(("Fused By", by.to_owned()));
+            let (of_words, of_near) = &wanted.weights;
+            let weights = [("Vector Weight", of_near), ("Text Weight", of_words)];
+            let weights = weights.into_iter().filter_map(|(key, weight)| {
+                let weight = weight.as_ref()?;
+                Some((key, self.0.expr(weight)))
+            });
+            beside.extend(weights);
+        }
+        if let Some(again) = &nearest.again {
+            let (called, property) = self.read(again.index);
+            let to = self.0.expr(&again.to);
+            score = format!("reranked({score}, {vertex}.{property}, {to})");
+            beside.extend(called.map(|called| ("Rerank Index", called)));
+            let share = again.share.as_ref();
+            beside.extend(share.map(|share| ("Rerank Weight", self.0.expr(share))));
+        }
         let (told, order) = match nearness {
             Nearness::Score => (score, "DESC"),
             Nearness::Distance => (format!("(1 - {score})"), "ASC"),
@@ -563,8 +586,20 @@ impl Telltale<'_> {
         let scan = scan
             .tell("Order By", format!("{told} {order}"))
             .tell("Nearest", most);
+        let scan = beside
+            .into_iter()
+            .fold(scan, |scan, (key, value)| scan.tell(key, value));
         self.0.hold(put, told);
         Self::beside(others, scan)
+    }
+
+    /// What the index whose number is `id` is called, and the property that it is of.
+    fn read(&self, id: IndexId) -> (Option<String>, String) {
+        let index = self.0.catalog().index_of(id);
+        let property = index.and_then(Index::text);
+        let property = property.and_then(|property| self.0.catalog().property_name(property));
+        let property = property.map_or_else(|| "?".to_owned(), ToString::to_string);
+        (index.map(|index| index.name().to_string()), property)
     }
 
     /// What finds the vertices of `labeled`, which go into `slot`: the index, if that

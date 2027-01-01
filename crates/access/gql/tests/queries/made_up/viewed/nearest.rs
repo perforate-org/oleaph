@@ -19,6 +19,11 @@ fn photos(beside: &str) -> Asked {
         "CREATE VECTOR INDEX face FOR (p:photo) ON (p.face) {beside} \
          OPTIONS {{dimensions: 2, similarity: 'dot'}}"
     ));
+    // It keeps less than the other may.
+    asked.indexes("CREATE TEXT INDEX words FOR (p:photo) ON (p.says)");
+    asked.indexes(&format!(
+        "CREATE VECTOR INDEX said FOR (p:photo) ON (p.says) {beside}"
+    ));
     for (id, labels, more) in [
         (1, "photo", "owner: 'ada', rank: 1, open: TRUE"),
         (2, "photo&pinned", "owner: 'ada', rank: 2, open: FALSE"),
@@ -27,9 +32,10 @@ fn photos(beside: &str) -> Asked {
         (5, "photo", "owner: 'bob', open: FALSE"),
         (6, "photo", "owner: 'cyd', rank: 9, open: TRUE"),
     ] {
+        let says = ["sea", "sea sun", "sun sun sea", "sky"][id % 4];
         let face = format!("[{}.0, {}.0]", id % 4 + id, 7 - id);
         asked.writes(&format!(
-            "INSERT (:{labels} {{id: {id}, {more}, face: {face}}})"
+            "INSERT (:{labels} {{id: {id}, {more}, face: {face}, says: '{says}'}})"
         ));
     }
     asked.writes("MATCH (p:photo {id: 5}) SET p:pinned");
@@ -39,11 +45,11 @@ fn photos(beside: &str) -> Asked {
 
 const ALL: &str = "MATCH ON NODES photo";
 const OWN: &str = "MATCH ON NODES photo FOR (p:photo) WHERE p.owner = MSG_CALLER()";
-const READ: &str = "READ ON NODES photo {id, face, owner, rank, open}";
+const READ: &str = "READ ON NODES photo {id, face, owner, rank, open, says}";
 const FACE_OWN: &str = "READ ON NODES photo {face} FOR (p:photo) WHERE p.owner = MSG_CALLER()";
 
 /// Permits of which each lets one see some photos, or read some of them.
-const SOME: [&str; 9] = [
+const SOME: [&str; 11] = [
     ALL,
     OWN,
     READ,
@@ -53,6 +59,8 @@ const SOME: [&str; 9] = [
     "READ ON NODES photo {rank, open} FOR (p:photo) WHERE p.owner = MSG_CALLER()",
     "MATCH ON NODES pinned",
     "READ ON NODES pinned {owner, face}",
+    "READ ON NODES photo {says}",
+    "READ ON NODES photo {says} FOR (p:photo) WHERE p.rank < 3",
 ];
 
 /// What a search asks of the photos that it is among.
@@ -65,11 +73,27 @@ const WHERE: [&str; 6] = [
     "WHERE p.owner = 'bob' OR p.rank = 1",
 ];
 
-fn search(whose: &str, most: usize) -> String {
+/// What a search looks for beside what is near.
+const BESIDE: [(&str, &str); 4] = [
+    ("", ""),
+    (", TEXT INDEX words FOR '* sun'", ""),
+    ("", "RERANK FOR 'sun' ON p.says"),
+    (
+        ", TEXT INDEX words FOR 'sea *' FUSE BY RANK",
+        "RERANK FOR 'sun' ON p.says",
+    ),
+];
+
+/// [`search`] for what is `beside` too.
+fn search_beside((text, again): (&str, &str), whose: &str, most: usize) -> String {
     format!(
-        "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [1, 0.5] {whose} LIMIT {most}) \
-         SCORE AS near RETURN p.id, near ORDER BY near DESC, p.id"
+        "MATCH (p:photo) SEARCH p IN (VECTOR INDEX face FOR [1, 0.5]{text} {whose} LIMIT {most}) \
+         {again} SCORE AS near RETURN p.id, near ORDER BY near DESC, p.id"
     )
+}
+
+fn search(whose: &str, most: usize) -> String {
+    search_beside(("", ""), whose, most)
 }
 
 //= docs/queries.md#what-is-nearest-to-something
@@ -105,10 +129,15 @@ fn an_index_finds_the_same_as_a_look_at_the_graph() {
     let [plain, keeping] = ["", "WITH [p.owner, p.rank, p.open]"].map(photos);
     let config = ProptestConfig::with_cases(128);
     let some = subsequence(SOME.to_vec(), 1..5);
-    proptest!(config, |(some in some, whose in select(&WHERE[..]), most in 1_usize..5)| {
+    proptest!(config, |(
+        some in some,
+        beside in select(&BESIDE[..]),
+        whose in select(&WHERE[..]),
+        most in 1_usize..5,
+    )| {
         let permits = granted(&some, Some("ada"));
         let allowed = permits.into_iter().collect();
-        let text = search(whose, most);
+        let text = search_beside(beside, whose, most);
         let [one, other] = [&plain, &keeping].map(|asked| {
             let answer = asked.held().seen(&allowed, &Text::gql(&text), &BTreeMap::new());
             let answer = answer.map(|answer| listed(answer.rows()));

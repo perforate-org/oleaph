@@ -96,6 +96,9 @@ pub enum Refused {
     /// It looks in an index for what is nearest to something, which there is not.
     #[error("there is no vector index {0} to search, or it is still being built")]
     Unsearchable(String),
+    /// It looks in an index for what has some words, which there is not.
+    #[error("there is no text index {0} to search, or it is still being built")]
+    Wordless(String),
     /// It says when something is checked that is not there or never waits.
     #[error(transparent)]
     Untimed(Untimed),

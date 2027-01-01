@@ -1,10 +1,13 @@
 //! An index as it is, or would be, at one time.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::Snapshot;
 use super::fits::{Among, Counting, fits};
+use super::late::late;
 use super::near::near;
+use crate::index::dense::{Encoder, Probe};
 use crate::index::error::IndexError;
 
 /// An index as it was when it was looked at: nothing that is done to it later
@@ -61,5 +64,23 @@ impl Glimpse {
         counted: Counting<'_>,
     ) -> Result<Vec<(Vec<u8>, f64)>, IndexError> {
         near(&self.0, vector, most, counted)
+    }
+
+    /// How well each of `documents` answers the query that `encoder` made `probe`
+    /// of, the best first, by late interaction: the sum over the words of the query
+    /// of the best match of each in a passage, of the passage that does best. One
+    /// that has no vectors for that is left out, as all are where the model makes
+    /// none, and as those are that are not `counted`.
+    ///
+    /// # Errors
+    ///
+    /// A part of the index reads back damaged, or it is of another model.
+    pub fn late(
+        &self,
+        (encoder, probe): (&Encoder, &Probe),
+        documents: &BTreeSet<&[u8]>,
+        counted: Counting<'_>,
+    ) -> Result<Vec<(Vec<u8>, f64)>, IndexError> {
+        late(&self.0, (encoder, probe), documents, counted)
     }
 }
