@@ -39,7 +39,7 @@ fn a_client_of_pgvector_finds_what_is_near() {
                 "INSERT INTO face VALUES (5, 1, '[1,2,3]')",
                 "error 22000, idle",
             ),
-            ("SET hnsw.ef_search = 100", "note 00000, SET, idle"),
+            ("SET hnsw.ef_search = 100", "SET, idle"),
             (
                 "COPY face TO STDOUT",
                 r#"out 0 [0, 0, 0], "1\t1\t[1,0]\n", "2\t1\t[3,4]\n", "3\t2\t[0,0.5]\n", "4\t2\t\\N\n", all, COPY 4, idle"#,
