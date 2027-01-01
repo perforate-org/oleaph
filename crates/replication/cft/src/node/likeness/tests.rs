@@ -155,6 +155,7 @@ fn a_replica_answers_for_the_index_it_is_asked_of() {
         of.hears(asks, node(2)).unwrap()
     };
     assert!(asked(&mut replica, 6).is_empty(), "it is not there yet");
+    assert_eq!(asked(&mut replica, 4).len(), 1, "it is here, and owes that");
     assert_eq!(replica.applied(at(5), WRONG), None, "nor now");
     let tells = (node(1), Likeness::Tells(at(6), RIGHT));
     assert_eq!(replica.applied(at(6), RIGHT), Some(tells));

@@ -756,6 +756,8 @@ fn a_replica_whose_state_is_not_that_of_the_majority_stops() {
             "its state at {index} is not that of a majority of the voters, though their log is one"
         );
         assert_eq!(paced.handle(astray).broke(), Some(why), "n{astray}");
+        let found = [astray, others[0], others[1]].map(|id| paced.handle(id).astray());
+        assert_eq!(found, [true, false, false]);
         let leader = paced.handle(2).status().unwrap().leader().unwrap();
         assert!(others.map(node).contains(&leader), "the others go on");
         for id in others {

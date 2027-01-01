@@ -272,3 +272,19 @@ impl From<Unheld> for Error {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Error;
+
+    #[test]
+    fn a_state_that_is_spoilt_or_astray_is_lost_and_one_that_may_read_later_is_not() {
+        for lost in [Error::Spoilt, Error::Astray] {
+            assert!(lost.is_loss(), "{lost}");
+        }
+        let busy = std::io::Error::from(std::io::ErrorKind::ResourceBusy);
+        for kept in [Error::Locked, Error::Forfeited, Error::Io(busy)] {
+            assert!(!kept.is_loss(), "{kept}");
+        }
+    }
+}

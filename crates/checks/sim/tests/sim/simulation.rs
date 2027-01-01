@@ -654,3 +654,26 @@ fn a_quorum_that_forgot_waits_for_the_voter_that_kept_the_write() {
         cluster.shutdown().unwrap();
     });
 }
+
+#[test]
+fn a_replica_that_goes_wrong_does_not_go_unseen() {
+    SimRuntime::with_seed(3).block_on(async {
+        let mut cluster = Cluster::start(3, 3, Faults::default()).unwrap();
+        cluster.settle().await.unwrap();
+        let write = |key: &str| cluster.write(WriteBatch::new().put(key, "1"));
+        assert_eq!(write("a").await, Outcome::Acked);
+        // Those who took an image while they were asked are asked again only
+        // once the leader lost its patience.
+        SimRuntime::sleep(Duration::from_secs(12)).await;
+        let node = NodeId::new(2);
+        let wrong = WriteBatch::new().put("a", "2");
+        cluster.errs(node, ShardId::FIRST, wrong).unwrap();
+        assert_eq!(write("b").await, Outcome::Acked);
+        SimRuntime::sleep(Duration::from_secs(2)).await;
+        let settled = cluster.settle().await;
+        assert!(
+            matches!(settled, Err(SimError::Unlike { node: found, .. }) if found == node),
+            "{settled:?}"
+        );
+    });
+}

@@ -375,11 +375,12 @@ fn a_replica_that_went_astray_is_right_again(picks: impl FnOnce(u64, u64) -> u64
         let mut cluster = Cluster::founded().await;
         cluster.write(&["k0", "k1"]).await;
         let leads = leader(&cluster.stores, ShardId::FIRST).await.id().get();
-        let other = (1..=3).find(|other| *other != leads).unwrap();
-        let node = picks(leads, other);
+        let follows = (1..=3).find(|it| *it != leads).unwrap();
+        let node = picks(leads, follows);
         hold_just(&cluster, [1, 2, 3], &["k0", "k1"]).await;
         let wrong = cluster.store(node).inbox().replica(ShardId::FIRST).unwrap();
-        wrong.errs(WriteBatch::new().put("k0", "k0").put("k1", "wrong"));
+        let other = WriteBatch::new().put("k0", "k0").put("k1", "wrong");
+        wrong.errs(other).unwrap();
         drop(wrong);
         cluster.write(&["k2"]).await;
         let told = cluster.mended(node).await;
@@ -424,6 +425,38 @@ fn a_follower_that_went_astray_takes_its_state_from_the_others() {
 #[test]
 fn a_leader_that_went_astray_takes_its_state_from_the_others() {
     a_replica_that_went_astray_is_right_again(|leads, _| leads);
+}
+
+#[test]
+fn a_leader_tells_who_differs_while_nobody_can_tell_who_is_right() {
+    SimRuntime::with_seed(5).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let stores = open(&root, &posts, &[1, 2]);
+        let voters = [1, 2].map(|node| (id(node), peer(node)));
+        stores[0].found(voters).unwrap();
+        for store in &stores {
+            holds(store, ShardId::FIRST).await;
+        }
+        let leads = leader(&stores, ShardId::FIRST).await;
+        let _index = leads
+            .write(WriteBatch::new().put("k0", "k0"))
+            .await
+            .unwrap();
+        SimRuntime::sleep(Duration::from_secs(2)).await;
+        assert_eq!(leads.unlike(), [].into(), "they are alike");
+        let other = stores.iter().find(|store| store.id() != leads.id());
+        let other = other.unwrap().inbox().replica(ShardId::FIRST).unwrap();
+        other.errs(WriteBatch::new().put("k0", "wrong")).unwrap();
+        let _later = leads
+            .write(WriteBatch::new().put("k1", "k1"))
+            .await
+            .unwrap();
+        SimRuntime::sleep(Duration::from_secs(2)).await;
+        assert_eq!(leads.unlike(), [other.id()].into());
+        assert!(leads.runs() && other.runs(), "either may be right");
+        assert_eq!(other.unlike(), [].into(), "only the leader compares");
+    });
 }
 
 #[test]

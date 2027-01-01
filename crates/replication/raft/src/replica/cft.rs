@@ -948,10 +948,14 @@ impl<C: Config> Replica<C> {
         self.handle.dropped()
     }
 
-    /// Has it alone hold what `wrote` does and nothing else.
-    #[cfg(test)]
-    pub(crate) fn errs(&self, wrote: WriteBatch) {
-        self.machine.errs(wrote);
+    /// Has it alone hold what `wrote` does and nothing else, which nobody
+    /// wrote, as memory that fails may: only a simulation does so.
+    ///
+    /// # Errors
+    ///
+    /// When `wrote` cannot be written.
+    pub fn errs(&self, wrote: WriteBatch) -> Result<()> {
+        self.machine.errs(wrote)
     }
 
     /// Whether it stopped as it came to another state than most of the

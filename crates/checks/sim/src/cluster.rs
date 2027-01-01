@@ -1053,6 +1053,18 @@ impl Cluster {
         Ok(())
     }
 
+    /// Has the replica of `shard` on `id` hold what `wrote` does and nothing
+    /// else, as memory that fails may.
+    ///
+    /// # Errors
+    ///
+    /// When `wrote` cannot be written.
+    pub fn errs(&self, id: NodeId, shard: ShardId, wrote: WriteBatch) -> Result<(), SimError> {
+        let found = self.replicas(shard).find(|(node, _)| *node == id);
+        let erred = found.map_or(Ok(()), |(_, replica)| replica.errs(wrote));
+        erred.map_err(|source| SimError::Replica { node: id, source })
+    }
+
     /// Fails once replicas found that they are not alike. They compare what
     /// they did by themselves, and no fault that is injected makes them differ.
     fn alike(&self) -> Result<(), SimError> {

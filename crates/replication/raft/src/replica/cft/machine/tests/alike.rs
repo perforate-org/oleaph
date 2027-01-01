@@ -108,16 +108,22 @@ fn replicas_that_keep_their_keys_apart_are_alike_after_each_entry() {
     orders.extend(self::orders(vec![Command::Kv(
         WriteBatch::new().put([1], "left"),
     )]));
-    let replicas = [Keys::InMemory, Keys::InPages].map(Replica::new);
-    let all = replicas.each_ref().map(|replica| {
+    let all = [Keys::InMemory, Keys::InPages].map(|keys| {
+        let replica = Replica::new(keys);
         let mut machine = replica.open();
         let left = footprints(&mut machine, &orders);
         replica.nursery.sown(ShardId::new(9)).unwrap();
+        let planted = match keys {
+            Keys::InMemory => replica.layout.plant_snapshot(ShardId::new(9)),
+            Keys::InPages => replica.nursery.plant_pages(ShardId::new(9)),
+        };
+        let _planted = planted.unwrap();
         let right = replica.open_shard(ShardId::new(9)).footprint();
         (left, right)
     });
     assert_eq!(all[0], all[1]);
     let (left, right) = &all[0];
+    assert_ne!(*right, Footprint::NONE, "a half tells what it came of");
     let mut told: Vec<_> = left.iter().chain([right]).map(|one| one.get()).collect();
     told.sort_unstable();
     told.dedup();

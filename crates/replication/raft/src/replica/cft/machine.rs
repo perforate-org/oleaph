@@ -495,21 +495,21 @@ impl ShardMachine {
 
     /// Has this replica alone hold what `wrote` does and nothing else, which
     /// no entry says: what a fault of its computer may do.
-    #[cfg(test)]
-    pub(crate) fn errs(&self, wrote: oleaph_storage::WriteBatch) {
+    pub(crate) fn errs(&self, wrote: oleaph_storage::WriteBatch) -> Result<()> {
         let mut inner = self.0.write();
         let before = inner.state.kv().version();
         let now = (before, inner.state.kv().now());
         let start = (Held::default(), empty(inner.state.shard().id()));
-        let opened = ShardStateOn::open(AnyMedium::default(), start, Held::read, checkpointed);
-        if let Ok((_, state, _)) = opened {
-            inner.state = state;
-        }
+        let keys = AnyMedium::default();
+        let (_, state, _) =
+            ShardStateOn::open(keys, start, Held::read, checkpointed).map_err(Error::from)?;
+        inner.state = state;
         inner.begin();
-        let done = inner.noted(now, Command::Kv(wrote), (None, Version::ZERO));
-        assert!(done.is_ok(), "{done:?}");
+        let _done = inner.noted(now, Command::Kv(wrote), (None, Version::ZERO))?;
         let applied = inner.held.applied;
         inner.end(applied);
+        drop(inner);
+        Ok(())
     }
 
     /// Runs `follow` against the state as this replica has applied it,
