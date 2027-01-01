@@ -417,6 +417,7 @@ fn inquire(cluster: &mut Cluster, draws: &mut Draws) {
 fn run_with_changes(seed: u64) {
     let mut cluster = Cluster::new(3, seed);
     cluster.memory = Memory::of(seed);
+    cluster.flow(seed);
     for id in [4, 5] {
         cluster.join(node(id), seed.wrapping_add(id));
     }

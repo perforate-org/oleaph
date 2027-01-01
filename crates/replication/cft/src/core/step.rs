@@ -1,11 +1,63 @@
 //! What a replica asks its driver to do after each event.
 
+use std::sync::Arc;
+
 use oleaph_consensus::NodeId;
 
 use super::disk::WriteId;
-use crate::log::{Base, Entry, Testimony};
+use crate::log::{Base, Entry, Fast, Testimony};
 use crate::message::{Ask, Disk, Message, Plea, Voice};
 use crate::position::{Incarnation, Index, Position, Term};
+
+/// Where [`Core::propose`](super::Core::propose) put a batch of commands.
+///
+/// They went right after `after`, up to `last`, in `term`. A command
+/// commits at its index if the entry committed there is of `term`;
+/// otherwise it was lost with its leader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Proposed {
+    term: Term,
+    after: Index,
+    last: Index,
+}
+
+impl Proposed {
+    /// Put right after `after`, up to `last`, in `term`.
+    pub(crate) const fn new(term: Term, after: Index, last: Index) -> Self {
+        Self { term, after, last }
+    }
+
+    /// The term the commands were proposed in.
+    #[must_use]
+    pub const fn term(&self) -> Term {
+        self.term
+    }
+
+    /// The index before the first command.
+    #[must_use]
+    pub const fn after(&self) -> Index {
+        self.after
+    }
+
+    /// The index of the last command, or `after` for an empty batch.
+    #[must_use]
+    pub const fn last(&self) -> Index {
+        self.last
+    }
+}
+
+/// What a client asks the leader to append.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Request {
+    /// A command, which is done once it commits.
+    Command(Arc<[u8]>),
+    /// A command that others than the shard act on once it commits: a quorum's
+    /// disks hold it then, however the replicas keep their logs.
+    Firm(Arc<[u8]>),
+    /// A write on the fast path, done once a superquorum witnessed it.
+    Fast(Fast),
+}
 
 /// How a replica keeps its log: in step with its disk, or loose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

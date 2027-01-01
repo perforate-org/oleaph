@@ -53,6 +53,7 @@ pub struct Job {
     doing: Doing,
     right: Right,
     spread: Spread,
+    after: Option<u64>,
 }
 
 /// What a job does.
@@ -64,6 +65,9 @@ pub enum Doing {
     /// It tells the audience of the token that the next job is to have, which
     /// does that.
     Telling,
+    /// It tells what the live version was built with and from, for one that builds it
+    /// again.
+    Recalling,
 }
 
 impl Job {
@@ -82,6 +86,17 @@ impl Job {
             doing,
             right,
             spread: Spread::AtOnce,
+            after: None,
+        }
+    }
+
+    /// The same, whose version goes live only if the live one has changed as often as
+    /// `turn` says until then, if it says.
+    #[must_use]
+    pub(super) fn after(self, turn: Option<u64>) -> Self {
+        Self {
+            after: turn,
+            ..self
         }
     }
 
@@ -103,7 +118,12 @@ impl Job {
     /// When there is nothing to ask the node with.
     pub fn courier(&self) -> io::Result<(Courier<impl Line + use<>>, &SpaceName)> {
         let courier = Courier::new(&self.node.0, &self.space, self.publisher)?;
-        Ok((courier, &self.space))
+        Ok((courier.after(self.after), &self.space))
+    }
+
+    /// Whether it builds again what is live, rather than something new.
+    pub(crate) const fn again(&self) -> bool {
+        self.after.is_some()
     }
 
     /// What it does.

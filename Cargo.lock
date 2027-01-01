@@ -3890,6 +3890,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-makings"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-mcp"
 version = "0.0.1"
 dependencies = [
@@ -4039,6 +4048,7 @@ dependencies = [
  "oleaph-live",
  "oleaph-logs",
  "oleaph-lua",
+ "oleaph-makings",
  "oleaph-mcp",
  "oleaph-meta",
  "oleaph-metrics",
@@ -4239,6 +4249,7 @@ dependencies = [
  "oleaph-edge",
  "oleaph-fetch",
  "oleaph-jobs",
+ "oleaph-makings",
  "oleaph-meta",
  "oleaph-objects",
  "oleaph-rollout",

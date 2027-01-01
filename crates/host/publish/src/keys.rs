@@ -43,7 +43,16 @@ impl Web {
     ///
     /// As [`Fetcher::new`].
     pub fn new() -> io::Result<Self> {
-        Self::vouched_by(Authorities::default())
+        Self::vouched_by(Authorities::default(), MOST)
+    }
+
+    /// The same, that reads pages of up to `most` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Fetcher::new`].
+    pub fn reading(most: usize) -> io::Result<Self> {
+        Self::vouched_by(Authorities::default(), most)
     }
 
     /// It trusts the servers of [`new`](Self::new), and those that the
@@ -56,11 +65,11 @@ impl Web {
     pub fn trusting(pem: &[u8]) -> io::Result<Self> {
         let authorities = Authorities::default().and(pem);
         let invalid = |error| io::Error::new(io::ErrorKind::InvalidData, error);
-        Self::vouched_by(authorities.map_err(invalid)?)
+        Self::vouched_by(authorities.map_err(invalid)?, MOST)
     }
 
-    fn vouched_by(authorities: Authorities) -> io::Result<Self> {
-        let fetcher = Fetcher::trusting("oleaph-issuers", authorities)?.reading(MOST);
+    fn vouched_by(authorities: Authorities, most: usize) -> io::Result<Self> {
+        let fetcher = Fetcher::trusting("oleaph-issuers", authorities)?.reading(most);
         Ok(Self(Arc::new(fetcher)))
     }
 }

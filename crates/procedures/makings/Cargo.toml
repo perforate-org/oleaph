@@ -1,0 +1,20 @@
+[package]
+name = "oleaph-makings"
+description = "What an app of Oleaph DB says it was built with and from, and which vulnerabilities a version of Go has"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+
+
+[lints]
+workspace = true

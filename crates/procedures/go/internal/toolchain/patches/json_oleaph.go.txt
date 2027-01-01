@@ -1,0 +1,1151 @@
+// Copyright 2026 The Oleaph authors. Licensed under MIT or Apache-2.0.
+
+package json
+
+import (
+	"bytes"
+	"encoding/json/internal"
+	"encoding/json/internal/jsonflags"
+	"encoding/json/internal/jsonopts"
+	"encoding/json/internal/jsonwire"
+	"encoding/json/jsontext"
+	"math"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"unsafe"
+)
+
+// What apps read and write of JSON goes by plans: the layout of a type, worked out once, by which a
+// value is read right off the text and written right into it, where this package otherwise goes token by
+// token through an encoder or a decoder, and through reflection for each value.
+//
+// A plan is for what most programs do alone: the whole of a text, with no options or with those of
+// encoding/json, but for the few that a dialect has, and into a value that is zero. Whatever else comes, in the types, in the
+// text or in the values, has the plan give up, and what this package did before does it all again from the
+// start: every error is its own. A plan has written nothing that anyone sees by then.
+
+// dialect is which options a plan goes by.
+type dialect struct {
+	opts *jsonopts.Struct
+	// legacy is whether they are those of encoding/json.
+	legacy bool
+	// html is whether what means something in HTML is escaped, strict whether a member that is no field's
+	// is an error, and sorted whether the members of a map are in order.
+	html, strict, sorted bool
+}
+
+// chosen are the options that plans know, with those of encoding/json or without.
+const chosen = jsonflags.EscapeForHTML | jsonflags.RejectUnknownMembers | jsonflags.Deterministic
+
+// dialectOf is the one that opts say, if they say one.
+func dialectOf(opts []Options) (d dialect, ok bool) {
+	d.opts = &jsonopts.DefaultOptionsV2
+	if len(opts) == 1 {
+		d.opts, ok = opts[0].(*jsonopts.Struct)
+	}
+	if len(opts) > 1 || len(opts) == 1 && !ok {
+		d.opts = new(jsonopts.Struct)
+		*d.opts = jsonopts.DefaultOptionsV2
+		d.opts.Join(opts...)
+	}
+	said := d.opts.Flags.Values &^ uint64(chosen|1)
+	d.legacy = said != 0
+	if d.legacy && said != jsonopts.DefaultOptionsV1.Flags.Values&^uint64(chosen|1) ||
+		d.opts.CoderValues != (jsonopts.CoderValues{}) || d.opts.Marshalers != nil || d.opts.Unmarshalers != nil || d.opts.Format != "" {
+		return d, false
+	}
+	d.html = d.opts.Flags.Get(jsonflags.EscapeForHTML)
+	d.strict = d.opts.Flags.Get(jsonflags.RejectUnknownMembers)
+	d.sorted = d.opts.Flags.Get(jsonflags.Deterministic)
+	return d, true
+}
+
+// planDepth is how deep a plan goes into a value or a text, which may have no end: this package looks for
+// cycles from there on.
+const planDepth = startDetectingCyclesAfter
+
+// form is how the values of a type lie in memory.
+type form uint8
+
+const (
+	// formForeign is a type that says itself how it is written, or one with options: this package does it.
+	formForeign form = iota
+	formBool
+	formInt
+	formUint
+	formFloat
+	formString
+	formStruct
+	formSlice
+	formArray
+	formPointer
+	formMap
+	formAny
+)
+
+// plan is how values of a type are read and written.
+type plan struct {
+	form form
+	// size is how many bytes a number has, or an element of a slice or an array.
+	size uintptr
+	typ  reflect.Type
+	// elem is the plan of what a slice, an array, a pointer or a map holds.
+	elem *plan
+	// length is how many elements an array has.
+	length int
+	fields []planned
+	// byPointer is whether a foreign type says how it is written by a method of its pointer alone: whether
+	// encoding/json calls that depends on where the value lies.
+	byPointer bool
+	// streams is whether values of the type, or what they hold, are given the encoder or the decoder, and
+	// may ask it where they are: there are neither.
+	streams bool
+}
+
+// planned is a field of a struct.
+type planned struct {
+	*structField
+	plan   *plan
+	offset uintptr
+	// comma and plain are the quoted name and a colon, with a comma ahead or not.
+	comma, plain string
+}
+
+// plans has the *plan of each type that was asked for.
+var plans sync.Map
+
+func planOf(t reflect.Type) *plan {
+	if p, ok := plans.Load(t); ok {
+		return p.(*plan)
+	}
+	making := map[reflect.Type]*plan{}
+	p := makePlan(t, making)
+	for _, held := range making {
+		p.streams = p.streams || held.streams
+	}
+	known, _ := plans.LoadOrStore(t, p)
+	return known.(*plan)
+}
+
+// whole is whether the plan is for the whole of a text: the others gain nothing by it.
+func (p *plan) whole() bool { return p.form >= formStruct && !p.streams }
+
+func makePlan(t reflect.Type, making map[reflect.Type]*plan) *plan {
+	if p, ok := making[t]; ok {
+		return p
+	}
+	p := &plan{typ: t}
+	making[t] = p
+	if lookupArshaler(t).nonDefault || t == bytesType {
+		p.byPointer = !slices.ContainsFunc(allMarshalerTypes, t.Implements)
+		p.streams = implementsAny(t, jsonMarshalerToType, jsonUnmarshalerFromType) && !strings.HasPrefix(t.PkgPath(), "encoding/json")
+		return p
+	}
+	switch t.Kind() {
+	case reflect.Bool:
+		p.form = formBool
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		p.form, p.size = formInt, t.Size()
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		p.form, p.size = formUint, t.Size()
+	case reflect.Float32, reflect.Float64:
+		p.form, p.size = formFloat, t.Size()
+	case reflect.String:
+		p.form = formString
+	case reflect.Interface:
+		if t == anyType {
+			p.form = formAny
+		}
+	case reflect.Pointer:
+		p.form, p.elem = formPointer, makePlan(t.Elem(), making)
+	case reflect.Slice, reflect.Array:
+		// Bytes are in base 64.
+		if t.Elem().Kind() == reflect.Uint8 {
+			break
+		}
+		p.form, p.elem, p.size = formSlice, makePlan(t.Elem(), making), t.Elem().Size()
+		if t.Kind() == reflect.Array {
+			p.form, p.length = formArray, t.Len()
+		}
+	case reflect.Map:
+		if k := t.Key(); k.Kind() == reflect.String && !lookupArshaler(k).nonDefault {
+			p.form, p.elem = formMap, makePlan(t.Elem(), making)
+		}
+	case reflect.Struct:
+		p.fields = planFields(t, making)
+		if p.fields != nil {
+			p.form = formStruct
+		}
+	}
+	return p
+}
+
+// planFields is how the fields of the struct t are read and written, or nil where the struct says more
+// than that of them. One without fields is left alone too.
+func planFields(t reflect.Type, making map[reflect.Type]*plan) []planned {
+	fields, err := makeStructFields(t)
+	// Those that were seen are kept in the bits of a word.
+	if err != nil || fields.errUnsupportedFormat != nil || fields.embeddedFallback != nil ||
+		len(fields.flattened) == 0 || len(fields.flattened) > 64 {
+		return nil
+	}
+	all := make([]planned, 0, len(fields.flattened))
+	for i := range fields.flattened {
+		f := &fields.flattened[i]
+		if f.string || f.format != "" || f.casing != 0 || f.nameNeedEscape {
+			return nil
+		}
+		at := t.Field(f.index0)
+		offset := at.Offset
+		for _, index := range f.index {
+			if at.Type.Kind() != reflect.Struct {
+				return nil // a pointer, which may have to be allocated first
+			}
+			at = at.Type.Field(index)
+			offset += at.Offset
+		}
+		plain := f.quotedName + ":"
+		all = append(all, planned{f, makePlan(f.typ, making), offset, "," + plain, plain})
+	}
+	// A name that differs from another in case alone may be either's.
+	folded := map[string]bool{}
+	for i := range all {
+		name := string(foldName([]byte(all[i].name)))
+		if folded[name] {
+			return nil
+		}
+		folded[name] = true
+	}
+	return all
+}
+
+// The header of a slice, as the runtime has it.
+type sliceHeader struct {
+	data     unsafe.Pointer
+	len, cap int
+}
+
+// unmarshalPlanned reads the whole of in into what out points to. It is false if there is no plan for
+// that, or if the plan gave up: nothing has changed then.
+func unmarshalPlanned(in []byte, out any, opts []Options) bool {
+	take := planFor(out, opts)
+	return take != nil && take(in)
+}
+
+// planFor is what reads a text into what out points to by a plan, or nil if there is none for that.
+func planFor(out any, opts []Options) func(in []byte) bool {
+	v := reflect.ValueOf(out)
+	if v.Kind() != reflect.Pointer || v.IsNil() {
+		return nil
+	}
+	d, ok := dialectOf(opts)
+	if !ok {
+		return nil
+	}
+	t := v.Type().Elem()
+	p := planOf(t)
+	if !p.whole() || !v.Elem().IsZero() {
+		return nil
+	}
+	return func(in []byte) bool {
+		// What is read before the plan gives up is not for out, which others may see.
+		made := reflect.New(t)
+		r := planReader{text: in, dialect: d}
+		if !r.take(p, made.UnsafePointer()) || r.next() != 0 || r.at != len(in) {
+			return false
+		}
+		v.Elem().Set(made.Elem())
+		return true
+	}
+}
+
+func init() {
+	internal.TakePlanned = func(in, out, options any) bool {
+		take := planFor(out, []Options{options.(Options)})
+		return take != nil && export.Decoder(in.(*jsontext.Decoder)).TakeWhole(take)
+	}
+}
+
+// streamed is about how many bytes of a text are read or written at once where it comes from a reader or
+// goes to a writer: one that is longer may be more than there is memory for.
+const (
+	streamed = 1 << 19
+	endless  = math.MaxInt
+)
+
+// readPlanned is unmarshalPlanned for all that in has.
+func readPlanned(in *jsontext.Decoder, out any, opts []Options) bool {
+	take := planFor(out, opts)
+	return take != nil && export.Decoder(in).TakeLast(take, streamed)
+}
+
+// planReader reads a text by plans. Each of its methods is false once it gives up.
+type planReader struct {
+	text []byte
+	at   int
+	// deep is how many values it is in.
+	deep int
+	dialect
+}
+
+// What a byte of a string is: one that stands for itself has neither.
+const (
+	// oddHere is one that ends the string, or is part of what stands for something else or of a rune.
+	oddHere = 1 << iota
+	// oddInHTML is one that encoding/json alone writes otherwise.
+	oddInHTML
+)
+
+var odd = func() (odd [256]uint8) {
+	for c := range odd {
+		switch {
+		case c < ' ' || c == '"' || c == '\\' || c >= 0x80:
+			odd[c] = oddHere
+		case c == '<' || c == '>' || c == '&':
+			odd[c] = oddInHTML
+		}
+	}
+	return odd
+}()
+
+// next skips white space: it is the byte after that, or 0 at the end.
+func (r *planReader) next() byte {
+	text, at := r.text, r.at
+	if at < len(text) && text[at] > ' ' {
+		return text[at]
+	}
+	for at < len(text) {
+		c := text[at]
+		if c != ' ' && c != '\n' && c != '\t' && c != '\r' {
+			r.at = at
+			return c
+		}
+		at++
+	}
+	r.at = at
+	return 0
+}
+
+// literal skips one.
+func (r *planReader) literal(said string) bool {
+	if rest := r.text[r.at:]; len(rest) >= len(said) && string(rest[:len(said)]) == said {
+		r.at += len(said)
+		return true
+	}
+	return false
+}
+
+// string reads one: the text itself, or else a buffer of its own.
+func (r *planReader) string() ([]byte, bool) {
+	text := r.text
+	from := r.at + 1
+	for at := from; at < len(text); at++ {
+		if odd[text[at]]&oddHere == 0 {
+			continue
+		}
+		if text[at] == '"' {
+			r.at = at + 1
+			return text[from:at], true
+		}
+		break
+	}
+	var flags jsonwire.ValueFlags
+	n, err := jsonwire.ConsumeString(&flags, text[r.at:], true)
+	if err != nil {
+		return nil, false
+	}
+	said := text[r.at : r.at+n]
+	r.at += n
+	return jsonwire.UnquoteMayCopy(said, flags.IsVerbatim()), true
+}
+
+// whole reads the digits of a whole number. What is no digit is for whoever reads on.
+func (r *planReader) whole() (uint64, bool) {
+	text, at := r.text, r.at
+	from := at
+	n := uint64(0)
+	for at < len(text) {
+		c := text[at] - '0'
+		if c > 9 {
+			break
+		}
+		n = n*10 + uint64(c)
+		at++
+	}
+	// More digits than these may be too many, and a 0 comes ahead of none.
+	if at == from || at-from > 18 || text[from] == '0' && at-from > 1 {
+		return 0, false
+	}
+	r.at = at
+	return n, true
+}
+
+// The powers of ten that a float64 has exactly.
+var exactTens = [...]float64{
+	1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18,
+}
+
+// float reads a number.
+func (r *planReader) float(bits int) (float64, bool) {
+	from := r.at
+	if bits == 64 {
+		if f, ok := r.short(); ok {
+			return f, true
+		}
+		r.at = from
+	}
+	n, err := jsonwire.ConsumeNumber(r.text[from:])
+	if err != nil {
+		return 0, false
+	}
+	r.at = from + n
+	f, err := strconv.ParseFloat(string(r.text[from:r.at]), bits)
+	return f, err == nil
+}
+
+// short reads a number of few digits and no exponent: both its digits and the power of ten to divide them
+// by are exact, so that the quotient is the nearest there is.
+func (r *planReader) short() (float64, bool) {
+	text, at := r.text, r.at
+	negative := text[at] == '-'
+	if negative {
+		at++
+	}
+	from, point := at, -1
+	n := uint64(0)
+	for at < len(text) {
+		c := text[at]
+		if digit := c - '0'; digit <= 9 {
+			n = n*10 + uint64(digit)
+		} else if c == '.' && point < 0 {
+			point = at
+		} else if c == 'e' || c == 'E' {
+			return 0, false
+		} else {
+			break
+		}
+		at++
+	}
+	wholes := at - from
+	if point >= 0 {
+		wholes = point - from
+	}
+	if wholes == 0 || at == point+1 || at-from > 17 || n > 1<<53 || text[from] == '0' && wholes > 1 {
+		return 0, false
+	}
+	r.at = at
+	f := float64(n)
+	if point >= 0 {
+		f /= exactTens[at-point-1]
+	}
+	if negative {
+		f = -f
+	}
+	return f, true
+}
+
+// more goes on to the next of what a list or an object holds, which ends with end, after the first ones if
+// it is not at the first. It is 0 if that is no such thing.
+func (r *planReader) more(first bool, end byte) byte {
+	c := r.next()
+	if c == end {
+		r.at++
+		return end
+	}
+	if !first {
+		if c != ',' {
+			return 0
+		}
+		r.at++
+		if c = r.next(); c == end {
+			return 0
+		}
+	}
+	return c
+}
+
+// name reads the name of a member and the colon.
+func (r *planReader) name() ([]byte, bool) {
+	name, ok := r.string()
+	if !ok || r.next() != ':' {
+		return nil, false
+	}
+	r.at++
+	return name, true
+}
+
+// take reads a value into to, where there is a zero.
+func (r *planReader) take(p *plan, to unsafe.Pointer) bool {
+	c := r.next()
+	if c == 'n' && p.form != formForeign {
+		return r.literal("null")
+	}
+	switch p.form {
+	case formString:
+		if c != '"' {
+			return false
+		}
+		said, ok := r.string()
+		if ok {
+			*(*string)(to) = string(said)
+		}
+		return ok
+	case formInt:
+		if c == '-' {
+			r.at++
+		}
+		n, ok := r.whole()
+		if !ok {
+			return false
+		}
+		i := int64(n)
+		if c == '-' {
+			i = -i
+		}
+		switch p.size {
+		case 8:
+			*(*int64)(to) = i
+			return true
+		case 4:
+			*(*int32)(to) = int32(i)
+			return i == int64(int32(i))
+		case 2:
+			*(*int16)(to) = int16(i)
+			return i == int64(int16(i))
+		default:
+			*(*int8)(to) = int8(i)
+			return i == int64(int8(i))
+		}
+	case formUint:
+		n, ok := r.whole()
+		if !ok {
+			return false
+		}
+		switch p.size {
+		case 8:
+			*(*uint64)(to) = n
+			return true
+		case 4:
+			*(*uint32)(to) = uint32(n)
+			return n == uint64(uint32(n))
+		case 2:
+			*(*uint16)(to) = uint16(n)
+			return n == uint64(uint16(n))
+		default:
+			*(*uint8)(to) = uint8(n)
+			return n == uint64(uint8(n))
+		}
+	case formFloat:
+		if c != '-' && c-'0' > 9 {
+			return false
+		}
+		f, ok := r.float(int(p.size) * 8)
+		if p.size == 8 {
+			*(*float64)(to) = f
+		} else {
+			*(*float32)(to) = float32(f)
+		}
+		return ok
+	case formBool:
+		if c == 't' {
+			*(*bool)(to) = true
+			return r.literal("true")
+		}
+		return r.literal("false")
+	case formForeign:
+		from := r.at
+		if !r.skip() {
+			return false
+		}
+		return Unmarshal(r.text[from:r.at], reflect.NewAt(p.typ, to).Interface(), r.opts) == nil
+	}
+	if r.deep++; r.deep > planDepth {
+		return false
+	}
+	ok := r.takeMany(p, c, to)
+	r.deep--
+	return ok
+}
+
+// takeMany is take for what holds other values, and starts with c.
+func (r *planReader) takeMany(p *plan, c byte, to unsafe.Pointer) bool {
+	switch p.form {
+	case formStruct:
+		return c == '{' && r.takeStruct(p, to)
+	case formSlice:
+		return c == '[' && r.takeSlice(p, to)
+	case formArray:
+		return c == '[' && r.takeArray(p, to)
+	case formPointer:
+		made := reflect.New(p.typ.Elem()).UnsafePointer()
+		*(*unsafe.Pointer)(to) = made
+		return r.take(p.elem, made)
+	case formMap:
+		return c == '{' && r.takeMap(p, to)
+	case formAny:
+		said, ok := r.any(c)
+		*(*any)(to) = said
+		return ok
+	}
+	return false
+}
+
+func (r *planReader) takeStruct(p *plan, to unsafe.Pointer) bool {
+	r.at++
+	fields := p.fields
+	seen, due := uint64(0), 0
+	var others names
+	for first := true; ; first = false {
+		// Most texts have the fields in their order, and no white space ahead of them.
+		if due < len(fields) {
+			f := &fields[due]
+			said := f.comma
+			if first {
+				said = f.plain
+			}
+			if rest := r.text[r.at:]; len(rest) > len(said) && string(rest[:len(said)]) == said {
+				r.at += len(said)
+				if seen&(1<<due) != 0 || !r.take(f.plan, unsafe.Add(to, f.offset)) {
+					return false
+				}
+				seen |= 1 << due
+				due++
+				continue
+			}
+		}
+		switch r.more(first, '}') {
+		case '}':
+			return true
+		case '"':
+		default:
+			return false
+		}
+		name, ok := r.name()
+		if !ok {
+			return false
+		}
+		at := -1
+		for i := range fields {
+			if fields[i].name == string(name) {
+				at, due = i, i+1
+				break
+			}
+		}
+		if at < 0 {
+			if r.strict || r.folds(p, name) || !others.add(name) {
+				return false
+			}
+			r.next()
+			if !r.skip() {
+				return false
+			}
+			continue
+		}
+		if seen&(1<<at) != 0 {
+			return false
+		}
+		seen |= 1 << at
+		if f := &fields[at]; !r.take(f.plan, unsafe.Add(to, f.offset)) {
+			return false
+		}
+	}
+}
+
+// folds is whether name, which is no field's, is one's but for its case, where that is enough.
+func (r *planReader) folds(p *plan, name []byte) bool {
+	if !r.legacy {
+		return false
+	}
+	folded := string(foldName(name))
+	for i := range p.fields {
+		if string(foldName([]byte(p.fields[i].name))) == folded {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *planReader) takeSlice(p *plan, to unsafe.Pointer) bool {
+	r.at++
+	elem, size := p.elem, p.size
+	list := (*sliceHeader)(to)
+	n := 0
+	for first := true; ; first = false {
+		switch r.more(first, ']') {
+		case ']':
+			if n == 0 {
+				reflect.NewAt(p.typ, to).Elem().Set(reflect.MakeSlice(p.typ, 0, 0))
+			}
+			list.len = n
+			return true
+		case 0:
+			return false
+		}
+		if n == list.cap {
+			list.len = n
+			reflect.NewAt(p.typ, to).Elem().Grow(1)
+		}
+		n++
+		// The collector sees all that is in the slice.
+		list.len = n
+		if !r.take(elem, unsafe.Add(list.data, uintptr(n-1)*size)) {
+			return false
+		}
+	}
+}
+
+func (r *planReader) takeArray(p *plan, to unsafe.Pointer) bool {
+	r.at++
+	for n := 0; ; n++ {
+		switch r.more(n == 0, ']') {
+		case ']':
+			return n == p.length
+		case 0:
+			return false
+		}
+		if n == p.length || !r.take(p.elem, unsafe.Add(to, uintptr(n)*p.size)) {
+			return false
+		}
+	}
+}
+
+func (r *planReader) takeMap(p *plan, to unsafe.Pointer) bool {
+	r.at++
+	m := reflect.NewAt(p.typ, to).Elem()
+	m.Set(reflect.MakeMap(p.typ))
+	key, value := reflect.New(p.typ.Key()).Elem(), reflect.New(p.typ.Elem())
+	for first := true; ; first = false {
+		switch r.more(first, '}') {
+		case '}':
+			return true
+		case '"':
+		default:
+			return false
+		}
+		name, ok := r.name()
+		if !ok {
+			return false
+		}
+		key.SetString(string(name))
+		value.Elem().SetZero()
+		// One that is there twice makes the map no longer.
+		n := m.Len()
+		if !r.take(p.elem, value.UnsafePointer()) {
+			return false
+		}
+		if m.SetMapIndex(key, value.Elem()); m.Len() == n {
+			return false
+		}
+	}
+}
+
+// any reads any value, which starts with c.
+func (r *planReader) any(c byte) (any, bool) {
+	switch c {
+	case '"':
+		said, ok := r.string()
+		return string(said), ok
+	case '{':
+		r.at++
+		m := map[string]any{}
+		for first := true; ; first = false {
+			switch r.more(first, '}') {
+			case '}':
+				return m, true
+			case '"':
+			default:
+				return nil, false
+			}
+			said, ok := r.name()
+			if !ok {
+				return nil, false
+			}
+			name, n := string(said), len(m)
+			value, ok := r.held()
+			if !ok {
+				return nil, false
+			}
+			if m[name] = value; len(m) == n {
+				return nil, false
+			}
+		}
+	case '[':
+		r.at++
+		list := []any{}
+		for first := true; ; first = false {
+			switch r.more(first, ']') {
+			case ']':
+				return list, true
+			case 0:
+				return nil, false
+			}
+			value, ok := r.held()
+			if !ok {
+				return nil, false
+			}
+			list = append(list, value)
+		}
+	case 't':
+		return true, r.literal("true")
+	case 'f':
+		return false, r.literal("false")
+	case 'n':
+		return nil, r.literal("null")
+	}
+	if c != '-' && c-'0' > 9 {
+		return nil, false
+	}
+	return r.float(64)
+}
+
+// held reads any value that another holds.
+func (r *planReader) held() (any, bool) {
+	if r.deep++; r.deep > planDepth {
+		return nil, false
+	}
+	value, ok := r.any(r.next())
+	r.deep--
+	return value, ok
+}
+
+// skip reads a value that nobody asked for, which has to be one.
+func (r *planReader) skip() bool {
+	switch c := r.text[r.at:]; {
+	case len(c) == 0:
+		return false
+	case c[0] == '"':
+		_, ok := r.string()
+		return ok
+	case c[0] == '{':
+		return r.skipMany('}')
+	case c[0] == '[':
+		return r.skipMany(']')
+	case c[0] == 't':
+		return r.literal("true")
+	case c[0] == 'f':
+		return r.literal("false")
+	case c[0] == 'n':
+		return r.literal("null")
+	}
+	n, err := jsonwire.ConsumeNumber(r.text[r.at:])
+	r.at += n
+	return err == nil
+}
+
+// skipMany is skip for an object or a list, which ends with end.
+func (r *planReader) skipMany(end byte) bool {
+	r.at++
+	if r.deep++; r.deep > planDepth {
+		return false
+	}
+	var seen names
+	for first := true; ; first = false {
+		switch c := r.more(first, end); {
+		case c == end:
+			r.deep--
+			return true
+		case c == 0 || end == '}' && c != '"':
+			return false
+		}
+		if end == '}' {
+			if name, ok := r.name(); !ok || !seen.add(name) {
+				return false
+			}
+			r.next()
+		}
+		if !r.skip() {
+			return false
+		}
+	}
+}
+
+// names are those of an object that are no field's: few, or the plan gives up.
+type names struct {
+	some [8][]byte
+	n    int
+}
+
+// add is false if there is name already.
+func (s *names) add(name []byte) bool {
+	for _, had := range s.some[:s.n] {
+		if string(had) == string(name) {
+			return false
+		}
+	}
+	if s.n == len(s.some) {
+		return false
+	}
+	s.some[s.n] = name
+	s.n++
+	return true
+}
+
+// written has the buffers that plans write in.
+var written = sync.Pool{New: func() any { return new([]byte) }}
+
+// marshalPlanned writes in, in up to about most bytes. It is false if there is no plan for that, or if the
+// plan gave up.
+func marshalPlanned(in any, opts []Options, most int) ([]byte, bool) {
+	v := reflect.ValueOf(in)
+	if !v.IsValid() || v.Kind() == reflect.Pointer && v.IsNil() {
+		return nil, false
+	}
+	t := v.Type()
+	if t.Kind() == reflect.Pointer {
+		t, v = t.Elem(), v.Elem()
+	}
+	p := planOf(t)
+	if !p.whole() {
+		return nil, false
+	}
+	d, ok := dialectOf(opts)
+	if !ok {
+		return nil, false
+	}
+	if !v.CanAddr() {
+		copied := reflect.New(t).Elem()
+		copied.Set(v)
+		v = copied
+	}
+	w := planWriter{dialect: d, most: most}
+	buffer := written.Get().(*[]byte)
+	defer written.Put(buffer)
+	b, ok := w.put((*buffer)[:0], p, v.Addr().UnsafePointer())
+	if !ok {
+		return nil, false
+	}
+	// One that is large is not kept for what may be small.
+	if *buffer = b; cap(b) > 1<<20 {
+		*buffer = nil
+	}
+	return bytes.Clone(b), true
+}
+
+// planWriter writes values by plans. Each of its methods is false once it gives up.
+type planWriter struct {
+	deep int
+	// most is how many bytes it may have written as it comes to another value.
+	most int
+	dialect
+}
+
+func (w *planWriter) string(b []byte, said string) ([]byte, bool) {
+	which := uint8(oddHere)
+	if w.html {
+		which |= oddInHTML
+	}
+	for i := range len(said) {
+		if odd[said[i]]&which != 0 {
+			b, err := jsonwire.AppendQuote(b, unsafe.Slice(unsafe.StringData(said), len(said)), &w.opts.Flags)
+			return b, err == nil
+		}
+	}
+	b = append(b, '"')
+	b = append(b, said...)
+	return append(b, '"'), true
+}
+
+func (w *planWriter) put(b []byte, p *plan, from unsafe.Pointer) ([]byte, bool) {
+	switch p.form {
+	case formString:
+		return w.string(b, *(*string)(from))
+	case formInt:
+		var n int64
+		switch p.size {
+		case 8:
+			n = *(*int64)(from)
+		case 4:
+			n = int64(*(*int32)(from))
+		case 2:
+			n = int64(*(*int16)(from))
+		default:
+			n = int64(*(*int8)(from))
+		}
+		return strconv.AppendInt(b, n, 10), true
+	case formUint:
+		var n uint64
+		switch p.size {
+		case 8:
+			n = *(*uint64)(from)
+		case 4:
+			n = uint64(*(*uint32)(from))
+		case 2:
+			n = uint64(*(*uint16)(from))
+		default:
+			n = uint64(*(*uint8)(from))
+		}
+		return strconv.AppendUint(b, n, 10), true
+	case formFloat:
+		if p.size == 8 {
+			return putFloat(b, *(*float64)(from), 64)
+		}
+		return putFloat(b, float64(*(*float32)(from)), 32)
+	case formBool:
+		return strconv.AppendBool(b, *(*bool)(from)), true
+	}
+	if w.deep++; w.deep > planDepth || len(b) > w.most {
+		return nil, false
+	}
+	b, ok := w.putMany(b, p, from)
+	w.deep--
+	return b, ok
+}
+
+func putFloat(b []byte, f float64, bits int) ([]byte, bool) {
+	// Neither what is no number nor what is without end: those less themselves are not 0.
+	return jsonwire.AppendFloat(b, f, bits), f-f == 0
+}
+
+// putMany is put for what may hold other values.
+func (w *planWriter) putMany(b []byte, p *plan, from unsafe.Pointer) ([]byte, bool) {
+	switch p.form {
+	case formStruct:
+		return w.putStruct(b, p, from)
+	case formSlice:
+		list := (*sliceHeader)(from)
+		if list.data == nil && w.legacy {
+			return append(b, "null"...), true
+		}
+		return w.putList(b, p, list.data, list.len)
+	case formArray:
+		return w.putList(b, p, from, p.length)
+	case formPointer:
+		to := *(*unsafe.Pointer)(from)
+		if to == nil {
+			return append(b, "null"...), true
+		}
+		return w.put(b, p.elem, to)
+	case formMap:
+		return w.putMap(b, p, reflect.NewAt(p.typ, from).Elem())
+	case formAny:
+		return w.putAny(b, *(*any)(from))
+	}
+	if w.legacy && p.byPointer {
+		return nil, false
+	}
+	said, err := Marshal(reflect.NewAt(p.typ, from).Interface(), w.opts)
+	return append(b, said...), err == nil
+}
+
+func (w *planWriter) putStruct(b []byte, p *plan, from unsafe.Pointer) ([]byte, bool) {
+	b = append(b, '{')
+	start := len(b)
+	for i := range p.fields {
+		f := &p.fields[i]
+		at := unsafe.Add(from, f.offset)
+		if f.omitzero || f.omitempty && w.legacy {
+			v := addressableValue{reflect.NewAt(f.typ, at).Elem(), false}
+			if f.omitzero && (f.isZero == nil && v.IsZero() || f.isZero != nil && f.isZero(v)) ||
+				f.omitempty && w.legacy && isLegacyEmpty(v) {
+				continue
+			}
+		}
+		before := len(b)
+		if before > start {
+			b = append(b, f.comma...)
+		} else {
+			b = append(b, f.plain...)
+		}
+		value := len(b)
+		var ok bool
+		if b, ok = w.put(b, f.plan, at); !ok {
+			return nil, false
+		}
+		if f.omitempty && !w.legacy {
+			switch string(b[value:]) {
+			case "null", `""`, "{}", "[]":
+				b = b[:before]
+			}
+		}
+	}
+	return append(b, '}'), true
+}
+
+// putList writes the n elements that lie at from.
+func (w *planWriter) putList(b []byte, p *plan, from unsafe.Pointer, n int) ([]byte, bool) {
+	b = append(b, '[')
+	for i := range n {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		var ok bool
+		if b, ok = w.put(b, p.elem, unsafe.Add(from, uintptr(i)*p.size)); !ok {
+			return nil, false
+		}
+	}
+	return append(b, ']'), true
+}
+
+// entry is one of a map.
+type entry struct {
+	name  string
+	value reflect.Value
+}
+
+func (w *planWriter) putMap(b []byte, p *plan, m reflect.Value) ([]byte, bool) {
+	if m.IsNil() && w.legacy {
+		return append(b, "null"...), true
+	}
+	b = append(b, '{')
+	value := reflect.New(p.typ.Elem())
+	put := func(i int, name string, held reflect.Value) (ok bool) {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		if b, ok = w.string(b, name); !ok {
+			return false
+		}
+		b = append(b, ':')
+		value.Elem().Set(held)
+		b, ok = w.put(b, p.elem, value.UnsafePointer())
+		return ok
+	}
+	if !w.sorted {
+		i := 0
+		for entries := m.MapRange(); entries.Next(); i++ {
+			if !put(i, entries.Key().String(), entries.Value()) {
+				return nil, false
+			}
+		}
+		return append(b, '}'), true
+	}
+	sorted := make([]entry, 0, m.Len())
+	for entries := m.MapRange(); entries.Next(); {
+		sorted = append(sorted, entry{entries.Key().String(), entries.Value()})
+	}
+	slices.SortFunc(sorted, func(x, y entry) int { return strings.Compare(x.name, y.name) })
+	for i, e := range sorted {
+		if !put(i, e.name, e.value) {
+			return nil, false
+		}
+	}
+	return append(b, '}'), true
+}
+
+func (w *planWriter) putAny(b []byte, held any) ([]byte, bool) {
+	switch held := held.(type) {
+	case nil:
+		return append(b, "null"...), true
+	case string:
+		return w.string(b, held)
+	case bool:
+		return strconv.AppendBool(b, held), true
+	case float64:
+		return putFloat(b, held, 64)
+	}
+	v := reflect.ValueOf(held)
+	p := planOf(v.Type())
+	if p.streams {
+		return nil, false
+	}
+	if p.form == formForeign {
+		said, err := Marshal(held, w.opts)
+		return append(b, said...), err == nil
+	}
+	at := reflect.New(v.Type())
+	at.Elem().Set(v)
+	return w.put(b, p, at.UnsafePointer())
+}

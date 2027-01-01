@@ -22,6 +22,7 @@ use crate::host::{Host, Procedures, ProceduresPre, charge_log};
 use crate::web::{self, Visitor};
 use cache::Named;
 use carried::Carried;
+pub use carried::built;
 pub(crate) use carried::carried;
 use compiler::Compiler;
 use parted::Parted;

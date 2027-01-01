@@ -7,8 +7,9 @@ use hyper::body::Bytes;
 use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
 use hyper::{Response, StatusCode};
 use oleaph_jobs::Right;
+use oleaph_makings::Makings;
 use oleaph_meta::{Installing, Published, Standing};
-use oleaph_storage::Lacked;
+use oleaph_storage::{Edition, Editions, Lacked};
 use serde_json::{Value, json};
 
 use crate::ledger::{Came, Unpublished};
@@ -108,6 +109,17 @@ impl Answer {
         let app = enrolment.app().as_str();
         let told = json!({"app": app, "turn": standing.turn(), "bucket": bucket});
         Self::told(StatusCode::OK, told)
+    }
+
+    /// What a job is to know before it builds the live version again.
+    pub(crate) fn live(
+        standing: &Standing,
+        built: Option<&Makings>,
+        kept: Option<&Editions>,
+    ) -> Self {
+        let kept = kept.into_iter().flat_map(Editions::all);
+        let kept: Vec<String> = kept.map(|kept| Edition::of(kept).to_string()).collect();
+        Self::good(json!({"turn": standing.turn(), "built": built, "kept": kept}))
     }
 
     /// What came of what a job had the `right` to.

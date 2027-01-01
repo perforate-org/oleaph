@@ -757,6 +757,7 @@ fn differing<'a, V: Clone + Default + PartialEq>(
 
 pub(crate) mod asked;
 pub mod finding;
+pub mod makers;
 pub(crate) mod rewriting;
 pub mod shadow;
 #[cfg(test)]

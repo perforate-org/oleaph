@@ -65,6 +65,7 @@ use crate::charter::{Committees, Hosting, Seat};
 use crate::chores::balance::fare::Witness;
 use crate::chores::balance::space::{self, Uncreated};
 use crate::chores::committees::{self, errand, follow};
+use crate::chores::install::makers::Makers;
 use crate::chores::install::{Unrecorded, finding, shadow, widening};
 use crate::chores::{
     Chore, Rounds, Turns, archive, balance, index, install, outcall, reap, report, split, sweep,
@@ -142,6 +143,9 @@ pub enum NodeError {
     /// What a Radicle node's CI broker told of was not put in place.
     #[error(transparent)]
     Unfollowed(#[from] client::installing::radicle::Unfollowed),
+    /// An app was built with a Go that is not to replace that of the live version.
+    #[error(transparent)]
+    Dated(#[from] client::installing::dated::Dated),
     /// A CI job has nothing to show whose it is.
     #[error(
         "the job has no token: GitHub Actions needs `permissions: id-token: write`, and other \
@@ -1409,6 +1413,7 @@ async fn desk(
             quic.clone(),
             client::installing::linking::authorities(vouching)?,
         ),
+        Makers::new()?,
     );
     Ok(Some(Desk::start(listener, settings.dir(), view)?))
 }
