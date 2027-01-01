@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use leaph_gql::type_check::Type;
 use leaph_gql_eval::postgres::SessionZone;
-use leaph_sql::{CopyStatement, Held, Lock, Passed, Recall, Session, Set, SetOf, SetTo, Verb};
+use leaph_sql::{
+    CopyStatement, Held, Lock, Passed, Recall, Session, Set, SetFor, SetOf, SetTo, Term, Verb,
+};
 use oleaph_client::Shards;
 use oleaph_doors::Load;
 use oleaph_gql::{Asks, Defining, Parsed, Shape, Unfit, apart, labels};
@@ -17,7 +19,7 @@ use oleaph_system::Labelled;
 use super::copying::Copying;
 use super::explain::{self, Explaining};
 use super::temporary::{Looked, Named, Shown, Side, Temporary};
-use super::weight::{Statements, keep};
+use super::weight::{Place, Statements, keep};
 use crate::frame::{Format, Formats};
 use crate::kind::{Kind, meant, precision};
 use crate::refusal::{Refusal, State};
@@ -46,6 +48,52 @@ struct Known {
     precision: i32,
 }
 
+/// A statement that is kept by a name, as `EXECUTE` runs it.
+#[derive(Debug)]
+pub(super) struct Kept {
+    name: String,
+    prepared: Arc<Prepared>,
+    /// The query that says what its parameters are, if it takes any.
+    values: Option<String>,
+}
+
+impl Kept {
+    /// The query that says what its parameters are, if it takes any.
+    pub(super) fn values(&self) -> Option<&str> {
+        self.values.as_deref()
+    }
+
+    /// The data that it is about, and its parameters, which are `given` as a statement has
+    /// them, by clocks that are set to `zone`.
+    ///
+    /// # Errors
+    ///
+    /// When there are too few or too many, or one is none of its type.
+    pub(super) fn take(
+        &self,
+        given: &[Value],
+        zone: Option<&SessionZone>,
+    ) -> Result<(&Data, Vec<Value>), Refusal> {
+        let written = given.iter().map(|value| {
+            let kind = Kind::of_values(iter::once(value));
+            let mut out = Vec::new();
+            let filled = value::write(kind, Format::Text, (value, 0), None, &mut out)?;
+            Ok((filled == Filled::Value).then_some(out))
+        });
+        let written: Vec<_> = written.collect::<Result<_, Refusal>>()?;
+        let by = Giver::Execute(&self.name);
+        let values = self.prepared.read(by, (&written, &Formats::TEXT), zone)?;
+        let data = self.prepared.about().ok_or_else(unkept)?;
+        Ok((data, values))
+    }
+}
+
+/// That a statement is none that is prepared by name.
+pub(super) fn unkept() -> Refusal {
+    let said = "PREPARE takes a statement that reads or changes data";
+    Refusal::new(State::Syntax, said)
+}
+
 /// What a statement is.
 #[derive(Debug)]
 enum Statement {
@@ -58,7 +106,7 @@ enum Statement {
     /// It sends rows, or has the client send them.
     Copy(Arc<Copying>),
     /// It runs one that is kept, with what a query says its parameters are.
-    Execute(Arc<Prepared>, Option<String>),
+    Execute(Kept),
     /// It keeps the rows of a query under a name, so long.
     Declare((String, Held), Arc<Prepared>),
     /// It tells how this is answered.
@@ -70,6 +118,8 @@ enum Statement {
 pub(super) struct Data {
     verb: Verb,
     text: Text,
+    /// The query of the view that it makes, if it makes one.
+    view: Option<String>,
     asks: Asks,
     sets: Vec<Set>,
     locks: Vec<Lock>,
@@ -85,7 +135,7 @@ pub(super) enum Asked<'a> {
     /// To do this with the data.
     Data(&'a Data, &'a BTreeMap<String, Value>),
     /// To run this, with the values that a query says, if it takes any.
-    Execute(&'a Prepared, Option<&'a str>),
+    Execute(&'a Kept),
     /// To keep the rows of this under a name, so long.
     Declare(
         &'a (String, Held),
@@ -129,11 +179,11 @@ impl Data {
     }
 
     /// The settings that it changes once it is done, with their new values,
-    /// or none for what they are at first.
+    /// or none for what they are at first, and for how long.
     pub(super) fn sets(
         &self,
         parameters: &BTreeMap<String, Value>,
-    ) -> impl Iterator<Item = (&str, Option<String>, SetOf)> {
+    ) -> impl Iterator<Item = (&str, Option<String>, (SetOf, Term))> {
         self.sets.iter().map(|set| {
             let value = match &set.to {
                 SetTo::Text(text) => Some(text.clone()),
@@ -143,7 +193,14 @@ impl Data {
                 },
                 SetTo::First | _ => None,
             };
-            (set.name.as_str(), value, set.of)
+            let term = match &set.term {
+                SetFor::Said(term) => *term,
+                SetFor::Parameter(name) => match parameters.get(name) {
+                    Some(Value::Bool(true)) => Term::Transaction,
+                    _ => Term::Connection,
+                },
+            };
+            (set.name.as_str(), value, (set.of, term))
         })
     }
 }
@@ -261,6 +318,38 @@ impl<'b, 'a, S: Shards> Tables<'b, 'a, S> {
     }
 }
 
+/// Who gives a statement the values of its parameters.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Giver<'n> {
+    /// Nobody: it came without any.
+    Nobody,
+    /// `Bind`, for the prepared statement of this name.
+    Bind(&'n str),
+    /// `EXECUTE`, for the prepared statement of this name.
+    Execute(&'n str),
+}
+
+impl Giver<'_> {
+    /// That it gave `count` values where the statement takes `wanted`.
+    fn miscounted(self, count: usize, wanted: usize) -> Refusal {
+        match self {
+            Self::Nobody => Refusal::new(State::NoParameter, "there is no parameter $1"),
+            Self::Bind(name) => {
+                let said = format!(
+                    "bind message supplies {count} parameters, but prepared statement \"{name}\" \
+                     requires {wanted}"
+                );
+                Refusal::new(State::Protocol, said)
+            }
+            Self::Execute(name) => {
+                let said = format!("wrong number of parameters for prepared statement \"{name}\"");
+                let detail = format!("Expected {wanted} parameters but got {count}.");
+                Refusal::new(State::Syntax, said).because(detail)
+            }
+        }
+    }
+}
+
 impl Prepared {
     /// The one statement in `sent`, whose parameters are of the types
     /// numbered `told`, as far as the client says, over `tables`.
@@ -315,7 +404,9 @@ impl Prepared {
             });
         }
         if let Some(copy) = CopyStatement::of(&text).map_err(|why| place.refused(why))? {
-            return Self::copy(&tables, copy).await.map_err(Refusal::elsewhere);
+            let of = place.of_rest(&text, &copy.query());
+            let copied = Self::copy(&tables, copy).await;
+            return copied.map_err(|why| of.refused(why));
         }
         let data = Self::data(&tables, tables.read(text), told).await;
         data.map_err(|why| place.refused(why))
@@ -462,6 +553,7 @@ impl Prepared {
             statement: Statement::Data(Data {
                 verb: parsed.verb().unwrap_or(Verb::Select),
                 text,
+                view: None,
                 asks: shape.asks,
                 sets: parsed.sets().to_vec(),
                 locks: parsed.locks().to_vec(),
@@ -479,16 +571,22 @@ impl Prepared {
         (defining, text): (&Defining, Text),
         told: &[u32],
     ) -> Result<Self, Refusal> {
-        let mut silent = Self::silent(defining.verb(), text);
+        let mut silent = Self::silent(defining.verb(), text.clone());
         if let (Some(_), Statement::Data(data)) = (defining.likened(), &mut silent.statement) {
             // The system tells what others are like, by where names are looked for.
             data.asks = Asks::Session;
+        }
+        if let (Some(query), Statement::Data(data)) = (defining.viewed(), &mut silent.statement) {
+            data.view = Some(query.to_owned());
         }
         let Some(derived) = defining.derived() else {
             return Ok(silent);
         };
         // It takes what its query does, which may ask about the session by a view.
-        let query = apart(|| Self::data(tables, derived.query(), told)).await?;
+        let asked = derived.query();
+        let place = Place::of(text.as_str()).of_rest(text.as_str(), asked.as_str());
+        let query = apart(|| Self::data(tables, asked, told)).await;
+        let query = query.map_err(|why| place.refused(why))?;
         if let (Statement::Data(data), Some(of)) = (&mut silent.statement, query.about()) {
             data.asks = of.asks;
         }
@@ -502,6 +600,7 @@ impl Prepared {
             verb,
             asks: Asks::of(&text),
             text,
+            view: None,
             sets: Vec::new(),
             locks: Vec::new(),
             recalls: Vec::new(),
@@ -550,7 +649,7 @@ impl Prepared {
             Statement::Nothing | Statement::Copy(_) => None,
             Statement::Session(session) => Some(Asked::Session(session)),
             Statement::Data(data) => Some(Asked::Data(data, parameters)),
-            Statement::Execute(kept, values) => Some(Asked::Execute(kept, values.as_deref())),
+            Statement::Execute(kept) => Some(Asked::Execute(kept)),
             Statement::Declare(cursor, query) => Some(Asked::Declare(cursor, (query, parameters))),
             Statement::Explain(explaining, data) => {
                 Some(Asked::Explain(*explaining, (data, parameters)))
@@ -565,7 +664,7 @@ impl Prepared {
             Statement::Nothing
             | Statement::Session(_)
             | Statement::Data(_)
-            | Statement::Execute(..)
+            | Statement::Execute(_)
             | Statement::Declare(..)
             | Statement::Explain(..) => None,
         }
@@ -575,12 +674,26 @@ impl Prepared {
     pub(super) fn about(&self) -> Option<&Data> {
         match &self.statement {
             Statement::Data(data) => Some(data),
-            Statement::Execute(kept, _) => kept.about(),
+            Statement::Execute(kept) => kept.prepared.about(),
             Statement::Nothing
             | Statement::Session(_)
             | Statement::Copy(_)
             | Statement::Declare(..)
             | Statement::Explain(..) => None,
+        }
+    }
+
+    /// The words that what goes wrong as it runs is found in, if they came with it.
+    pub(super) fn words(&self) -> Option<&str> {
+        match &self.statement {
+            Statement::Data(data) => data.view.as_deref().or_else(|| Some(data.text.as_str())),
+            Statement::Explain(_, data) => Some(data.text.as_str()),
+            Statement::Session(Session::Prepare { statement, .. }) => Some(statement),
+            Statement::Declare(_, of) => of.words(),
+            Statement::Nothing
+            | Statement::Session(_)
+            | Statement::Copy(_)
+            | Statement::Execute(_) => None,
         }
     }
 
@@ -628,7 +741,11 @@ impl Prepared {
         Ok(Self {
             columns: kept.columns.clone(),
             parameters: Vec::new(),
-            statement: Statement::Execute(kept, values),
+            statement: Statement::Execute(Kept {
+                name,
+                prepared: kept,
+                values,
+            }),
             load: None,
         })
     }
@@ -670,32 +787,6 @@ impl Prepared {
         }
     }
 
-    /// The values of its parameters, which are `given` as a statement has
-    /// them, by clocks that are set to `zone`.
-    ///
-    /// # Errors
-    ///
-    /// When there are too few or too many, or one is none of its type.
-    pub(super) fn take(
-        &self,
-        given: &[Value],
-        zone: Option<&SessionZone>,
-    ) -> Result<Vec<Value>, Refusal> {
-        let (count, wanted) = (given.len(), self.parameters.len());
-        if count != wanted {
-            let said = format!("the statement takes {wanted} parameters, and there are {count}");
-            return Err(Refusal::new(State::Syntax, said));
-        }
-        let written = given.iter().map(|value| {
-            let kind = Kind::of_values(iter::once(value));
-            let mut out = Vec::new();
-            let filled = value::write(kind, Format::Text, (value, 0), None, &mut out)?;
-            Ok((filled == Filled::Value).then_some(out))
-        });
-        let written: Vec<_> = written.collect::<Result<_, Refusal>>()?;
-        self.read(&written, &Formats::TEXT, zone)
-    }
-
     /// The values of its parameters, which a client whose clocks are set to
     /// `zone` wrote in `formats`.
     ///
@@ -704,14 +795,13 @@ impl Prepared {
     /// When there are too few or too many, or one is none of its type.
     pub(super) fn read(
         &self,
-        written: &[Option<Vec<u8>>],
-        formats: &Formats,
+        giver: Giver<'_>,
+        (written, formats): (&[Option<Vec<u8>>], &Formats),
         zone: Option<&SessionZone>,
     ) -> Result<Vec<Value>, Refusal> {
         let (count, wanted) = (written.len(), self.parameters.len());
         if count != wanted {
-            let said = format!("the statement takes {wanted} parameters, and there are {count}");
-            return Err(Refusal::new(State::Protocol, said));
+            return Err(giver.miscounted(count, wanted));
         }
         let each = written.iter().zip(&self.parameters).enumerate();
         let values = each.map(|(place, (bytes, parameter))| {

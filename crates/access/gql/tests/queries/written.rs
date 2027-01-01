@@ -881,12 +881,20 @@ const FAILING: &[(&str, &str)] = &[
     ),
     (
         "MATCH (a:Person) RETURN a.name LIMIT $least",
+        "LIMIT must not be negative",
+    ),
+    (
+        "MATCH (a:Person) RETURN a.name OFFSET $least",
+        "OFFSET must not be negative",
+    ),
+    (
+        "MATCH (a:Person) RETURN a.name LIMIT $word",
         "LIMIT and OFFSET want a number of rows",
     ),
     // One digit more than a decimal has.
     (
         "RETURN 99999999999999999999999999999999999999M + 1M",
-        "numeric overflow",
+        "value out of range",
     ),
 ];
 
@@ -1396,7 +1404,10 @@ fn columns_are_named_as_the_query_says() {
 #[test]
 fn a_query_that_cannot_go_on_says_why() {
     let (held, _known) = people();
-    let parameters = BTreeMap::from([("least".to_owned(), Value::Int64(-1))]);
+    let parameters = BTreeMap::from([
+        ("least".to_owned(), Value::Int64(-1)),
+        ("word".to_owned(), Value::Text("a".to_owned())),
+    ]);
     for (text, why) in FAILING {
         let ways: [Ask; 2] = [Held::gql, Held::spread];
         for ask in ways {
