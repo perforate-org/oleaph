@@ -10,7 +10,7 @@ mod advice;
 mod blame;
 mod declared;
 
-use self::advice::{advice, more};
+use self::advice::{advice, given, is_of_all, more};
 use self::blame::Blame;
 use self::declared::{Told, remarked};
 
@@ -136,6 +136,11 @@ impl Refusal {
         Self { spot: None, ..self }
     }
 
+    /// Whether the connection ends with it.
+    pub(crate) fn is_fatal(&self) -> bool {
+        self.severity == Severity::Fatal
+    }
+
     /// It, where the connection ends with it.
     pub(crate) fn fatal(self) -> Self {
         Self {
@@ -200,7 +205,7 @@ impl Refusal {
     }
 
     /// The five letters of why.
-    pub(crate) fn code(&self) -> &'static str {
+    pub(crate) fn code(&self) -> &str {
         self.state.code()
     }
 
@@ -247,7 +252,7 @@ impl From<Unanswered> for Refusal {
             return Self::new(state, told.said).with(told.fields);
         }
         if let Unanswered::Broken(Broken::Fault(Fault::Value(value))) = &why {
-            return Self::new(state, why.to_string()).with(more(value).into_iter().collect());
+            return Self::new(state, why.to_string()).with(more(value));
         }
         let blame = if let Unanswered::Taken(about) = &why {
             Blame::taken(about)
@@ -277,12 +282,13 @@ impl From<&SqlError> for Refusal {
         let unread = if let SqlError::Unread { why, .. } = why {
             more(why)
         } else {
-            None
+            let given = given(why).map(|of| (b'D', of));
+            given.into_iter().collect()
         };
         Self {
-            spot: why.at().map(Spot::Read),
+            spot: why.at().filter(|_| !is_of_all(why)).map(Spot::Read),
             ..Self::new(State::from(why), why.to_string())
-                .with(hint.or(unread).into_iter().collect())
+                .with(hint.map_or(unread, |hint| vec![hint]))
         }
     }
 }

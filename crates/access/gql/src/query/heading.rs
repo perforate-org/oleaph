@@ -90,7 +90,7 @@ fn ahead(steps: &[Step], row: &mut Row, given: &Given) -> Option<GlobalVertexId>
             | Step::Combine { .. }
             | Step::Current
             | Step::Draw(..)
-            | Step::Change(_) => None,
+            | Step::Change(..) => None,
         };
         if found.is_some() {
             return found;

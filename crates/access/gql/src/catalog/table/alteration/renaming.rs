@@ -17,8 +17,9 @@ use crate::catalog::permit::Selected;
 use crate::catalog::permit::recalled::Recall;
 use crate::catalog::source::Clause;
 use crate::catalog::table::comment::Subject;
-use crate::catalog::table::reference::key::Key;
+use crate::catalog::table::constraint::key::Key;
 use crate::catalog::table::rows::Owner;
+use crate::catalog::table::view::recalling;
 use crate::catalog::table::{Column, Rows, Table, Tables, Teller, Undeclared, alteration};
 use crate::catalog::table::{column::Under, domain::Domain};
 
@@ -73,6 +74,7 @@ pub(crate) fn renamed(
         }
         Subject::Type(name) => retitled(held, name, now, confine),
         Subject::Schema(name) => held.rehoused(name, now),
+        Subject::Function(callee) => Ok(recalling(held, callee, now)),
     }
 }
 
@@ -117,7 +119,11 @@ pub(crate) fn resettled(
             return Err(Undeclared::Numbering(name.clone()));
         }
         Subject::Sequence(name) | Subject::View(name) | Subject::Type(name) => name.clone(),
-        Subject::Column(..) | Subject::Rule(..) | Subject::Index(_) | Subject::Schema(_) => {
+        Subject::Column(..)
+        | Subject::Rule(..)
+        | Subject::Index(_)
+        | Subject::Schema(_)
+        | Subject::Function(_) => {
             return Err(Undeclared::Unsaid);
         }
     };
@@ -258,10 +264,13 @@ fn column(
 ) -> Result<Catalog, Undeclared> {
     let (moving, rows) = (moving(held, of, now)?, of.0);
     let [from, to] = moving.properties();
-    let called = held.called(rows);
+    let (called, before) = (held.called(rows), held.property_called(from));
     let next = held.recolumned(
         (rows, [from, to]),
-        |tables| alteration::moved(tables, (moving, &called), held.mark().next()),
+        |tables| {
+            let names = ([&before, now], &called);
+            alteration::moved(tables, (moving, names), held.mark().next())
+        },
         |indexes| {
             indexes.moved(
                 |carriers| rows.are(carriers),
@@ -271,7 +280,7 @@ fn column(
     )?;
     let table = next.table(rows);
     next.is_uncalled(rows, table.and_then(|table| table.column(to)))?;
-    let names = [held.property_called(from), now.clone()];
+    let names = [before, now.clone()];
     let names = names.each_ref().map(Name::as_str);
     let again = |catalog: &Catalog, its, clause: &Clause| {
         let written = recalled_in(clause.written(), names).ok()?;
@@ -467,7 +476,8 @@ fn is_free(held: &Catalog, now: &Name, own: &Subject) -> Result<(), Undeclared> 
         | Subject::Rule(..)
         | Subject::Index(_)
         | Subject::Type(_)
-        | Subject::Schema(_) => None,
+        | Subject::Schema(_)
+        | Subject::Function(_) => None,
     };
     // It is to be called otherwise than it is.
     let own = called.is_some_and(|called| called != *now).then_some(own);

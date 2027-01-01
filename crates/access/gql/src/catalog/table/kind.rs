@@ -111,6 +111,25 @@ impl Enumerations {
         Self(all.map(|(name, of)| (name.clone(), of.clone())).collect())
     }
 
+    /// These, and those of `others` that are called as none of these is, each of a version of
+    /// its own after `last`, which is then that of the last one.
+    pub(in crate::catalog::table) fn borrowing(&self, others: &Self, last: &mut u64) -> Self {
+        let new = others.iter().filter(|(name, _)| self.get(name).is_none());
+        let mut all = self.clone();
+        for (name, of) in new {
+            *last = last.saturating_add(1);
+            let since = *last;
+            let _none = all.0.insert(
+                name.clone(),
+                Enumerated {
+                    since,
+                    ..of.clone()
+                },
+            );
+        }
+        all
+    }
+
     fn having(&self, name: &Name, labels: Vec<String>, since: u64) -> Self {
         let says = Enumeration::new(name.to_string(), labels);
         let mut next = self.clone();

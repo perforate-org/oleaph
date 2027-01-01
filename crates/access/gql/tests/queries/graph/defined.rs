@@ -9,7 +9,8 @@ use oleaph_gql::{
     Draft, Finds, IndexChange, IndexExtent, IndexId, IndexKey, IndexPart, Key, Labeled, Mark, More,
     Name, Named, Occasion, Otherwise, Parsed, Part, Phase, Recounting, Reference, Relabelling,
     Renaming, Rows, Table, TableChange, Text, Undeclared, Unfit, Unindexed, Value, Wanted,
-    Whereabouts, adapt, adopted, ends_from, fill, fill_edges, numbered_edges, unenumerated,
+    Whereabouts, adapt, adopted, ends_from, fill, fill_edges, numbered_edges, taught, triggered,
+    unenumerated, untaught, untriggered,
 };
 
 use super::edited::{changed, edit, learn, now};
@@ -174,24 +175,7 @@ fn tried(held: &mut Held, change: &TableChange) -> (Result<(), Failed>, Otherwis
         TableChange::Drop(rows, dependents, otherwise) => {
             (drop_table(held, *rows, *dependents), *otherwise)
         }
-        TableChange::Index(IndexChange::Make {
-            name,
-            of,
-            by,
-            beside,
-            only,
-            finds,
-            otherwise,
-        }) => {
-            let (of, by) = numbered(&held.catalog, of, (by, beside));
-            let extent = IndexExtent::from(by).only(only.clone());
-            (index(held, name, (of, extent), *finds), *otherwise)
-        }
-        TableChange::Index(IndexChange::Drop {
-            name,
-            finds,
-            otherwise,
-        }) => (drop_index(held, name, *finds), *otherwise),
+        TableChange::Index(change) => reindexed(held, change),
         TableChange::Count(name, separate, otherwise) => (
             turn(held, |catalog| catalog.count(name, separate)),
             *otherwise,
@@ -225,6 +209,21 @@ fn tried(held: &mut Held, change: &TableChange) -> (Result<(), Failed>, Otherwis
         TableChange::Unshow(name, _, otherwise) => {
             (turn(held, |catalog| catalog.unshow(name)), *otherwise)
         }
+        TableChange::Teach(callee, function, instead) => {
+            let next = |catalog: &Catalog| taught(catalog, (callee, function), *instead);
+            (turn(held, next), Otherwise::Fails)
+        }
+        TableChange::Unteach(callee, _, otherwise) => {
+            (turn(held, |catalog| untaught(catalog, callee)), *otherwise)
+        }
+        TableChange::Trigger(rows, trigger, instead) => {
+            let next = |catalog: &Catalog| triggered(catalog, (*rows, trigger), *instead);
+            (turn(held, next), Otherwise::Fails)
+        }
+        TableChange::Untrigger(rows, name, _, otherwise) => (
+            turn(held, |catalog| untriggered(catalog, *rows, name)),
+            *otherwise,
+        ),
         TableChange::Enumerate(name, labels) => {
             let next = turn(held, |catalog| catalog.enumerate(name, labels));
             (next, Otherwise::Fails)
@@ -246,6 +245,30 @@ fn tried(held: &mut Held, change: &TableChange) -> (Result<(), Failed>, Otherwis
             (turn(held, |catalog| catalog.unhouse(name)), *otherwise)
         }
         TableChange::Astray(error, otherwise) => (Err(error.clone().into()), *otherwise),
+    }
+}
+
+/// What comes of making or dropping an index, and what is to be done where that is done already.
+fn reindexed(held: &mut Held, change: &IndexChange) -> (Result<(), Failed>, Otherwise) {
+    match change {
+        IndexChange::Make {
+            name,
+            of,
+            by,
+            beside,
+            only,
+            finds,
+            otherwise,
+        } => {
+            let (of, by) = numbered(&held.catalog, of, (by, beside));
+            let extent = IndexExtent::from(by).only(only.clone());
+            (index(held, name, (of, extent), *finds), *otherwise)
+        }
+        IndexChange::Drop {
+            name,
+            finds,
+            otherwise,
+        } => (drop_index(held, name, *finds), *otherwise),
     }
 }
 

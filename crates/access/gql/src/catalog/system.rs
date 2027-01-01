@@ -87,6 +87,12 @@ pub enum Missed {
     Schema,
     /// A function.
     Function,
+    /// One function, as several have the name.
+    Among,
+    /// What begins the types of what a function takes.
+    Opening,
+    /// What ends them.
+    Closing,
     /// Something that is set for a connection.
     Setting,
 }
@@ -99,6 +105,9 @@ impl Missed {
             Self::Type => "type",
             Self::Schema => "schema",
             Self::Function => "function",
+            Self::Among => return format!("more than one function named \"{name}\""),
+            Self::Opening => return "expected a left parenthesis".to_owned(),
+            Self::Closing => return "expected a right parenthesis".to_owned(),
             Self::Setting => return format!("unrecognized configuration parameter \"{name}\""),
         };
         format!("{what} \"{name}\" does not exist")

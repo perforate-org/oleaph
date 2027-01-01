@@ -10,7 +10,7 @@ use oleaph_gql::{
 use oleaph_graph::Refusal;
 use oleaph_storage::Abort;
 
-pub use self::state::State;
+pub use self::state::{Letters, State};
 use crate::catalogs;
 use crate::grants::Ungranted;
 

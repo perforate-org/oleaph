@@ -1,16 +1,16 @@
 //! What `pg_catalog` has whatever is declared.
 
+use leaph_sql::Language;
 use oleaph_gql::{Sheet, Value};
 
 use super::DATABASE;
-use super::system::{ARRAY_INPUT, DOMAIN_INPUT, LABEL_INPUT, ROW_INPUT, public};
 use crate::cell::Cell as _;
 use crate::home::Home;
 use crate::object::Oid;
 use crate::scalar::Scalar;
 use crate::schema::comment::Shelf;
 use crate::schema::roles::{KEEPER, KEEPER_NAME, OWNER, Roles};
-use crate::schema::{Method, class};
+use crate::schema::{Method, class, listed_language};
 use crate::session::Session;
 
 /// Where tables are that do not say.
@@ -22,6 +22,18 @@ pub(crate) const UTF8: i32 = 6;
 /// How texts are compared.
 const COMPARED: &str = "C.UTF-8";
 
+/// What reads an array.
+pub(super) const ARRAY_INPUT: (&str, Oid) = ("array_in", Oid::new(750));
+
+/// What reads a label.
+pub(super) const LABEL_INPUT: (&str, Oid) = ("enum_in", Oid::new(3504));
+
+/// What reads a value of a domain.
+pub(super) const DOMAIN_INPUT: (&str, Oid) = ("domain_in", Oid::new(2597));
+
+/// What reads a row of a table.
+pub(super) const ROW_INPUT: (&str, Oid) = ("record_in", Oid::new(2290));
+
 /// The functions that a table names, by what they are known by.
 pub(crate) fn functions() -> impl Iterator<Item = (&'static str, Oid)> {
     let own = Scalar::all().map(Scalar::input);
@@ -32,11 +44,11 @@ pub(crate) fn functions() -> impl Iterator<Item = (&'static str, Oid)> {
 pub(super) fn rows(table: &str, roles: &Roles, session: &Session) -> Option<Sheet> {
     Some(match table {
         "pg_am" => methods(),
+        "pg_language" => languages(),
         "pg_opclass" => class::rows(OWNER),
         "pg_collation" => collations(),
         "pg_database" => Sheet::from_iter([database(session.database())]),
         "pg_tablespace" => tablespaces(),
-        "pg_proc" => functions().map(|(name, id)| function(name, id)).collect(),
         "pg_authid" | "pg_roles" => roles.all().map(role).chain([keeper()]).collect(),
         // It is as it was at first.
         "pg_init_privs" => Sheet::from_iter([[
@@ -57,6 +69,13 @@ pub(super) fn rows(table: &str, roles: &Roles, session: &Session) -> Option<Shee
     })
 }
 
+/// What may be done in the schema `public`: all may see it.
+pub(super) fn public() -> Value {
+    let whom = [format!("{KEEPER_NAME}=UC"), "=U".to_owned()];
+    let granted = whom.map(|whom| Value::Text(format!("{whom}/{KEEPER_NAME}")));
+    Value::List(granted.into())
+}
+
 fn methods() -> Sheet {
     let methods = [
         (Method::Heap, 't'),
@@ -71,6 +90,29 @@ fn methods() -> Sheet {
             ("oid", method.oid().cell()),
             ("amname", method.name().cell()),
             ("amtype", sort.cell()),
+        ]
+    });
+    rows.into_iter().collect()
+}
+
+fn languages() -> Sheet {
+    let [sql, steps] = [Language::Sql, Language::Plpgsql].map(listed_language);
+    let all = [
+        ((Oid::new(12), "internal"), [false, false]),
+        ((Oid::new(13), "c"), [false, false]),
+        (sql, [false, true]),
+        (steps, [true, true]),
+    ];
+    let rows = all.map(|((id, name), [is_of_steps, is_trusted])| {
+        [
+            ("oid", id.cell()),
+            ("lanname", name.cell()),
+            ("lanowner", OWNER.cell()),
+            ("lanispl", is_of_steps.cell()),
+            ("lanpltrusted", is_trusted.cell()),
+            ("lanplcallfoid", Oid::NONE.cell()),
+            ("laninline", Oid::NONE.cell()),
+            ("lanvalidator", Oid::NONE.cell()),
         ]
     });
     rows.into_iter().collect()
@@ -129,7 +171,7 @@ fn database(name: &str) -> [(&'static str, Value); 13] {
 }
 
 /// The function `name`, which reads a value from its text.
-fn function(name: &str, id: Oid) -> [(&'static str, Value); 12] {
+pub(super) fn function(name: &str, id: Oid) -> [(&'static str, Value); 12] {
     [
         ("oid", id.cell()),
         ("proname", name.cell()),

@@ -9,8 +9,8 @@ use crate::home::Home;
 use crate::kind::Kind;
 use crate::object::Oid;
 use crate::rows::functions;
-use crate::schema::Schema;
 use crate::schema::typed::Typed;
+use crate::schema::{Routine, Schema};
 
 /// What kind of object is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,7 +18,10 @@ pub(super) enum Asked {
     Relation,
     Type,
     Schema,
+    /// A function by its name alone.
     Function,
+    /// One by its name and the types of what it takes.
+    Signature,
 }
 
 /// The type of the system called `name`, which `text` names in whole, in the
@@ -68,6 +71,79 @@ fn found(
     place.map_or_else(|| schema.searched().homes().find_map(find), find)
 }
 
+/// The function that `text` names, with the types of what it takes in parentheses where a
+/// [signature](Asked::Signature) is `asked` for, for a connection to `database`.
+fn function(
+    asked: Asked,
+    text: &str,
+    (schema, database): (&Schema, &str),
+) -> Result<Option<Oid>, Untold> {
+    if text == "-" {
+        return Ok(Some(Oid::NONE));
+    }
+    if let Ok(number) = text.trim().parse() {
+        return Ok(Some(Oid::new(number)));
+    }
+    let (named, takes) = if asked == Asked::Signature {
+        let (named, takes) = taking(text, (schema, database))?;
+        (named, Some(takes))
+    } else {
+        (text, None)
+    };
+    let parts = name_parts(named);
+    let (place, name) = match parts.as_deref() {
+        Some([name]) => (None, name),
+        Some([place, name]) => (schema.home(place), name),
+        Some([whole, place, name]) if whole == database => (schema.home(place), name),
+        _ => return Ok(None),
+    };
+    if place.is_none() && parts.as_ref().is_some_and(|parts| parts.len() > 1) {
+        return Ok(None);
+    }
+    let in_home = |home: &Home| {
+        let routines = schema.routines().iter();
+        let found = routines.filter(|one| {
+            let placed = one.placed();
+            let is_it = placed.home() == home && placed.name() == name;
+            is_it && takes.as_ref().is_none_or(|takes| one.has_types(takes))
+        });
+        let declared = found.map(Routine::id);
+        let own = functions().filter(|(known, _)| *home == Home::System && known == name);
+        let own = own.filter(|_| takes.is_none()).map(|(_, id)| id);
+        declared.chain(own).collect::<Vec<_>>()
+    };
+    let anywhere = || schema.searched().homes().flat_map(in_home).collect();
+    let found: Vec<_> = place.map_or_else(anywhere, in_home);
+    match found.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some(*one)),
+        // The first that takes those hides the others.
+        [first, ..] if takes.is_some() => Ok(Some(*first)),
+        _ => Err(Untold::Missing(Missed::Among, name.clone())),
+    }
+}
+
+/// The name of the function that `text` names, and the types of what that takes.
+fn taking<'t>(
+    text: &'t str,
+    (schema, database): (&Schema, &str),
+) -> Result<(&'t str, Vec<Oid>), Untold> {
+    let missed = |what, of: &str| Untold::Missing(what, of.to_owned());
+    let (named, takes) = text
+        .split_once('(')
+        .ok_or_else(|| missed(Missed::Opening, text))?;
+    let takes = takes.trim_end().strip_suffix(')');
+    let takes = takes.ok_or_else(|| missed(Missed::Closing, text))?;
+    if takes.trim().is_empty() {
+        return Ok((named, Vec::new()));
+    }
+    let types = takes.split(',').map(str::trim).map(|of| {
+        let found = Asked::Type.named(of, schema, database);
+        found.ok_or_else(|| missed(Missed::Type, of))
+    });
+    Ok((named, types.collect::<Result<_, _>>()?))
+}
+
 /// What `value` names, without the quotes about it.
 pub(super) fn bare(value: &Value) -> String {
     let parts = if let Value::Text(text) = value {
@@ -85,7 +161,7 @@ impl Asked {
             Self::Relation => Missed::Relation,
             Self::Type => Missed::Type,
             Self::Schema => Missed::Schema,
-            Self::Function => Missed::Function,
+            Self::Function | Self::Signature => Missed::Function,
         }
     }
 
@@ -98,6 +174,9 @@ impl Asked {
         database: &str,
     ) -> Result<Option<Oid>, Untold> {
         if let Value::Text(text) = value {
+            if matches!(self, Self::Function | Self::Signature) {
+                return function(self, text, (schema, database));
+            }
             Ok(self.named(text, schema, database))
         } else {
             object(value).map(Some)
@@ -132,13 +211,13 @@ impl Asked {
                 if let Some(id) = declared(place, (name, text), schema) {
                     return Some(id);
                 }
-                let (row, _) = schema.named(place, name)?.types()?;
-                Some(row)
+                let Some(relation) = schema.named(place, name) else {
+                    return matches!(text, "record" | "pg_catalog.record").then_some(Oid::RECORD);
+                };
+                relation.types().map(|(row, _)| row)
             }),
-            Self::Function => {
-                let found = functions().find(|(known, _)| *known == name);
-                found.map(|(_, id)| id)
-            }
+            // It may say what it takes as well.
+            Self::Function | Self::Signature => None,
         }
     }
 
@@ -157,13 +236,24 @@ impl Asked {
                 let home = schema.homes().iter().find(|home| home.oid() == id);
                 home.map(|home| home.name().to_owned())
             }
-            Self::Function => {
-                let found = functions().find(|(_, known)| *known == id);
-                found.map(|(name, _)| name.to_owned())
-            }
+            Self::Function => called(id, schema).map(|(name, _)| name),
+            Self::Signature => called(id, schema).map(|(name, takes)| name + &takes),
         };
         name.unwrap_or_else(|| id.get().to_string())
     }
+}
+
+/// What the function known by `id` is called, and in parentheses what it takes where that
+/// is known.
+fn called(id: Oid, schema: &Schema) -> Option<(String, String)> {
+    let own = functions().find(|(_, known)| *known == id);
+    let own = own.map(|(name, _)| (name.to_owned(), String::new()));
+    own.or_else(|| {
+        let mut routines = schema.routines().iter();
+        let routine = routines.find(|one| one.id() == id)?;
+        let name = schema.searched().spoken(routine.placed());
+        Some((name, format!("({})", routine.types())))
+    })
 }
 
 /// The type known by `id`, whose values are as `modifier` says.
@@ -175,7 +265,8 @@ pub(super) fn typed(id: Oid, modifier: Option<i32>, schema: &Schema) -> Option<S
         let found = each.find(|one| one.oid() == id);
         found.map(|one| one.spoken().to_owned())
     };
-    own.or_else(declared).or_else(|| {
+    let record = || (id == Oid::RECORD).then(|| "record".to_owned());
+    own.or_else(declared).or_else(record).or_else(|| {
         schema
             .declared()
             .iter()

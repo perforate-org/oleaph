@@ -53,6 +53,14 @@ pub fn time(since: Duration) -> Value {
     Value::ZonedDateTime(seconds, since.subsec_nanos(), 0)
 }
 
+/// The parameters that say when something is asked and by whom, where it does not matter.
+pub(crate) fn some() -> BTreeMap<String, Value> {
+    BTreeMap::from([
+        (NOW.to_owned(), Value::ZonedDateTime(0, 0, 0)),
+        (USER.to_owned(), Value::Text("anyone".to_owned())),
+    ])
+}
+
 /// The parameters that say `occasion`.
 pub(crate) fn told(occasion: &Occasion) -> BTreeMap<String, Value> {
     let by = occasion.by().map(|name| (USER.to_owned(), name.into()));

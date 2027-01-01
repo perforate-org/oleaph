@@ -279,6 +279,7 @@ fn arriving(load: Load) -> Arriving {
         added: Added::No,
         company: Company::Alone,
         then: Then::Heed,
+        since: Duration::ZERO,
     }
 }
 

@@ -9,6 +9,7 @@ use oleaph_storage::Deadline;
 
 use super::kept::{Holder, Kept, Tried, Wish};
 use super::{Locks, Taking, failed};
+use crate::connection::settings::Span;
 use crate::refusal::{Refusal, State};
 
 /// How long one waits before it looks whether it waits in a circle, and
@@ -68,8 +69,7 @@ impl<'a, S: Shards> Waiting<'a, S> {
                 .patience
                 .map_or(MOST, |most| most.saturating_sub(waited));
             if left.is_zero() {
-                let said = "canceling statement due to lock timeout";
-                return Err(Refusal::new(State::NoLock, said));
+                return Err(Span::Lock.over());
             }
             tokio::select! {
                 biased;

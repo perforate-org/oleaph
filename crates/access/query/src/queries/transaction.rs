@@ -8,13 +8,15 @@ use oleaph_client::Error::Contended;
 use oleaph_client::{Across, Basis, Shards, Tries};
 use oleaph_gql::{
     Answer, Answered, Catalog, Changes, Defining, Definition, Derived, Draft, Edit, Explained,
-    Graph, IndexChange, Likened, Mark, Name, Notice, Occasion, Parsed, Permission, Permitting,
-    Refused, Sequence, Shape, Text, Timed, Timing, USER, Unfit, Unplaced, Value, Verb, Written,
+    Graph, IndexChange, Lending, Lent, Likened, Mark, Name, Notice, Occasion, Parsed, Permission,
+    Permitting, Refused, Sequence, Shape, Text, Timed, Timing, USER, Undeclared, Unfit, Unplaced,
+    Value, Verb, Written, lending,
 };
 use oleaph_grants::Grants;
 use oleaph_shard::SpaceId;
 
 use super::{Access, Audience, Counted, Editor, Fitted, Hand, unlearned};
+use crate::catalogs;
 use crate::indexing::Indexing;
 use crate::numbers::Counts;
 use crate::site::{Own, Within};
@@ -606,6 +608,33 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         let _latest = own.change(|held| held.house(name))?;
         self.so_far = Some(SoFar::of(written, Names::Own(own, counts)));
         Ok(())
+    }
+
+    /// Takes up what is `lent`: later queries find it where none of their own is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::house`].
+    pub async fn borrow(&mut self, lent: &Lent) -> Result<(), Unanswered> {
+        let so_far = self.so_far.take().ok_or(Unanswered::Undone)?;
+        let (written, mut own, counts) = self.owned(so_far).await?;
+        let _latest = own.change(|held| Ok::<_, Undeclared>(lent.taken_by(held)))?;
+        self.so_far = Some(SoFar::of(written, Names::Own(own, counts)));
+        Ok(())
+    }
+
+    /// As [`Queries::lent`](super::Queries::lent), by what it declared itself among it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Queries::lent`](super::Queries::lent).
+    pub async fn lent(&self, text: &Text) -> Result<Lent, Unanswered> {
+        if let Some(own) = self.own() {
+            let (Lending::Whole(lent) | Lending::Part(lent)) =
+                lending(text, own).map_err(catalogs::Error::from)?;
+            return Ok(lent);
+        }
+        self.access.lent(self.basis.space(), text).await
     }
 
     /// What there is by what it declared itself, if it did.

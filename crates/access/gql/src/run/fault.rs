@@ -15,6 +15,7 @@ use crate::catalog::permit::writable::Act;
 use crate::catalog::system::Untold;
 use crate::catalog::table::rules::Breach;
 use crate::catalog::table::sequence::Sequence;
+use crate::catalog::table::view::reactions::Misfired;
 use crate::run::graph::Untellable;
 use oleaph_shares::Full;
 
@@ -87,6 +88,9 @@ pub enum Fault {
     /// edges carry what the program says.
     #[error("an edge whose label a program numbered keeps no properties")]
     EdgeProperties,
+    /// A trigger whose function is none any more for the table that it is of.
+    #[error("{}", .0.why())]
+    Misfired(Misfired),
     /// A map that has a name that no property goes by, nor any that the query says or is given.
     #[error("no property goes by the name {0} that a map has: say it in the query")]
     Unheard(String),

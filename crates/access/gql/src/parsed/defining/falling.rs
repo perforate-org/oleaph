@@ -5,7 +5,7 @@ use leaph_sql::schema::OnExisting;
 use super::{IndexChange, TableChange, Target, emptied, plain};
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
-use crate::catalog::table::undeclared::{Reliance, Sort, Thing};
+use crate::catalog::table::undeclared::{Caller, Reliance, Sort, Thing};
 use crate::catalog::table::{Rows, Undeclared};
 
 /// How many things are looked for at most that need one.
@@ -139,6 +139,27 @@ impl Falling {
             return None;
         }
         let gone = change.needing(why, &self.catalog)?;
+        if let (Undeclared::Speaking(_), TableChange::Drop(rows, ..)) = (why, change) {
+            // It is the type of the rows that it goes by.
+            self.goes(&gone, &Thing::Whole(Sort::Type, self.catalog.called(*rows)));
+            self.take(&gone);
+            return Some(());
+        }
+        if let (Undeclared::Calling(Caller::Default((rows, property))), TableChange::Alter(_, to)) =
+            (why, &gone)
+        {
+            let column = self.catalog.property_called(*property);
+            self.needing(Thing::Default(column, self.catalog.called(*rows)), on);
+            self.catalog = self.catalog.alter(*rows, to).ok()?;
+            return Some(());
+        }
+        if let (Undeclared::Calling(Caller::Rules(_, rule)), TableChange::Relabel(to)) =
+            (why, &gone)
+        {
+            self.needing(Thing::Rule(rule.clone()), on);
+            self.catalog = to.begun(&self.catalog).ok()?;
+            return Some(());
+        }
         self.goes(&gone, on);
         self.take(&gone);
         Some(())
@@ -205,6 +226,10 @@ fn subject(change: &TableChange, catalog: &Catalog) -> Option<Thing> {
         }
         TableChange::Uncount(name, ..) => Thing::Whole(Sort::Sequence, name.clone()),
         TableChange::Unshow(name, ..) => Thing::Whole(Sort::View, name.clone()),
+        TableChange::Unteach(callee, ..) => Thing::Function(callee.clone()),
+        TableChange::Untrigger(rows, name, ..) => {
+            Thing::Trigger(name.clone(), catalog.called(*rows))
+        }
         TableChange::Unenumerate(name, ..) => Thing::Whole(Sort::Type, name.clone()),
         TableChange::Unhouse(name, ..) => Thing::Whole(Sort::Schema, name.clone()),
         TableChange::Index(IndexChange::Drop { name, .. }) => {
@@ -224,6 +249,8 @@ fn subject(change: &TableChange, catalog: &Catalog) -> Option<Thing> {
         | TableChange::Restart(..)
         | TableChange::Recount(_)
         | TableChange::Show(..)
+        | TableChange::Teach(..)
+        | TableChange::Trigger(..)
         | TableChange::Fill(..)
         | TableChange::Blank(_)
         | TableChange::Enumerate(..)

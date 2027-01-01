@@ -9,14 +9,24 @@ mod comments;
 mod conditions;
 mod enums;
 mod explained;
+mod functions {
+    mod rows;
+    mod steps;
+    mod triggers;
+    mod values;
+}
 mod gone;
+mod indexes {
+    //! Indexes of other kinds than those of keys.
+
+    mod nearest;
+    mod words;
+}
 mod keys;
-mod nearest;
 mod references;
 mod sequences;
 mod together;
 mod views;
-mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -347,17 +357,6 @@ fn a_label_with_defaults_is_not_set_along_with_a_map_that_is_computed() {
     // No column of this one has a default.
     asked.writes("CYPHER MATCH (n:one), (m:other) SET m:plain, m += properties(n)");
     assert_eq!(asked.gql("MATCH (n:plain) RETURN n.name"), [[text("Ann")]]);
-}
-
-#[test]
-fn a_function_cannot_be_created_or_dropped_yet() {
-    let mut asked = Asked::default();
-    for text in [
-        "CREATE FUNCTION one() RETURNS integer LANGUAGE sql AS 'SELECT 1'",
-        "DROP FUNCTION one()",
-    ] {
-        asked.sql_fails(text, "a function of your own");
-    }
 }
 
 /// The one whole number in each row that `text` in GQL comes to.

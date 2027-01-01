@@ -3,7 +3,7 @@
 
 use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::wrong::{Beside, Undefined, Unknown};
-use leaph_sql::SqlError;
+use leaph_sql::{Misroutine, Misrow, SqlError};
 
 /// What may be meant instead by a statement that is refused for `why`.
 pub(super) fn advice(why: &SqlError) -> Option<String> {
@@ -23,6 +23,10 @@ pub(super) fn advice(why: &SqlError) -> Option<String> {
             "No function matches the given name and argument types. \
              You might need to add explicit type casts."
         }
+        SqlError::Overloaded { .. } => {
+            "Could not choose a best candidate function. \
+             You might need to add explicit type casts."
+        }
         SqlError::NoOperator { left: Some(_), .. } => {
             "No operator matches the given name and argument types. \
              You might need to add explicit type casts."
@@ -39,9 +43,69 @@ pub(super) fn advice(why: &SqlError) -> Option<String> {
     Some(hint.to_owned())
 }
 
-/// What there is to say of a value that there is none of for `why`, by the
+/// Whether `why` is of a whole statement, and of no part that there would be to point at.
+pub(super) const fn is_of_all(why: &SqlError) -> bool {
+    matches!(
+        why,
+        SqlError::Routine {
+            why: Misroutine::Inline
+                | Misroutine::NoBody
+                | Misroutine::NoLanguage
+                | Misroutine::Language(_)
+                | Misroutine::Returned { .. }
+                | Misroutine::Row { .. },
+            ..
+        }
+    )
+}
+
+/// What a function gives where it says something else for `why`, if that is so.
+pub(super) fn given(why: &SqlError) -> Option<String> {
+    let SqlError::Routine { why, .. } = why else {
+        return None;
+    };
+    if let Misroutine::Row { why, .. } = why {
+        return instead(why);
+    }
+    let Misroutine::Returned { of, .. } = why else {
+        return None;
+    };
+    Some(of.as_ref().map_or_else(
+        || format!("{FINAL} must return exactly one column."),
+        |of| format!("Actual return type is {of}."),
+    ))
+}
+
+/// The query of a function, whose rows are what it gives.
+const FINAL: &str = "Final statement";
+
+/// What the rows of a function are where they are not as it says, for `why`.
+fn instead(why: &Misrow) -> Option<String> {
+    Some(match why {
+        Misrow::Many => format!("{FINAL} returns too many columns."),
+        Misrow::Few => format!("{FINAL} returns too few columns."),
+        Misrow::Column {
+            place,
+            declared,
+            of,
+        } => format!("{FINAL} returns {of} instead of {declared} at column {place}."),
+        _ => return None,
+    })
+}
+
+/// What there is to say of a value that there is none of for `why`, each by the
 /// letter that a client knows it by.
-pub(super) fn more(why: &ExprEvaluationError) -> Option<(u8, String)> {
+pub(super) fn more(why: &ExprEvaluationError) -> Vec<(u8, String)> {
+    if let ExprEvaluationError::Raised(raised) = why {
+        let said = [(b'D', raised.detail()), (b'H', raised.hint())].into_iter();
+        let said = said.filter_map(|(letter, said)| Some((letter, said?.to_owned())));
+        return said.collect();
+    }
+    beside(why).into_iter().collect()
+}
+
+/// The one thing that there is to say, where nobody raised `why`.
+fn beside(why: &ExprEvaluationError) -> Option<(u8, String)> {
     if *why == ExprEvaluationError::Undefined(Undefined::EscapeString) {
         let hint = "Escape string must be empty or one character.";
         return Some((b'H', hint.to_owned()));

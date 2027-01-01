@@ -15,9 +15,9 @@ use crate::catalog::source::Clause;
 use crate::catalog::source::Source;
 use crate::catalog::table::alteration::Alteration;
 use crate::catalog::table::column::Under;
-use crate::catalog::table::condition::{Binds, Condition};
-use crate::catalog::table::reference::Reference;
-use crate::catalog::table::reference::key::Key;
+use crate::catalog::table::constraint::condition::{Binds, Condition};
+use crate::catalog::table::constraint::key::Key;
+use crate::catalog::table::constraint::reference::Reference;
 use crate::catalog::table::{Column, More, Need, Rows, Table};
 use crate::parsed::Unfit;
 use crate::parsed::text::Text;
@@ -207,6 +207,13 @@ fn change(sql: &str, catalog: &Catalog) -> Result<SchemaChange, Option<SqlError>
     } else {
         Err(None)
     }
+}
+
+/// All that `query` means by what `catalog` has; `None` when that is nothing.
+pub(super) fn meaning(query: &str, catalog: &Catalog) -> Option<String> {
+    let parsed = by(&Text::sql(query), catalog).ok()?;
+    let lowered = parsed.lower(&Schema::new(catalog)).ok()?;
+    Some(format!("{lowered:?}"))
 }
 
 /// What is `written` so, a condition or anything else, of a row of the table called

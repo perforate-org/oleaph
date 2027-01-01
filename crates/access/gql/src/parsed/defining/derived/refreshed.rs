@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use leaph_gql::Value;
 use leaph_sql::schema::{CreateView, Dropped, FillTable, Filling, RefreshView};
 
-use super::views::read_by;
-use super::{TableChange, Unmade, dependents, free, missing, name, refused};
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::catalog::table::view::{Instead, Virtual};
 use crate::catalog::table::{Column, Openness, Rows, Undeclared};
+use crate::parsed::defining::views::read_by;
+use crate::parsed::defining::{TableChange, Unmade, dependents, free, missing, name, refused};
 use crate::parsed::text::{Text, numbered};
 use crate::parsed::views::spelt;
 
@@ -31,7 +31,10 @@ pub struct Refill {
 
 impl Refill {
     /// What `refresh` does, if that asks a query of `catalog`.
-    pub(super) fn of(refresh: &RefreshView, catalog: &Catalog) -> Option<Self> {
+    pub(in crate::parsed::defining) fn of(
+        refresh: &RefreshView,
+        catalog: &Catalog,
+    ) -> Option<Self> {
         if refresh.rows() != Filling::Queried {
             return None;
         }
@@ -71,9 +74,9 @@ impl Refill {
     #[must_use]
     pub fn queries(&self, begun: &Catalog) -> [Text; 2] {
         let [table, asked] = self.called.each_ref().map(|name| spelt(name, begun));
-        let columns = self.view.columns().iter();
-        let columns = columns.map(|column| format!("\"{}\"", column.as_str().replace('"', "\"\"")));
-        let columns = columns.collect::<Vec<_>>().join(", ");
+        let columns = self
+            .view
+            .listed(|_, column| format!("\"{}\"", column.replace('"', "\"\"")));
         let there = format!("SELECT {columns} FROM {table} ORDER BY _id");
         [there, format!("SELECT * FROM {asked}")].map(Text::sql)
     }
@@ -125,12 +128,15 @@ impl Refill {
 
     /// The statement that adds each of the lists `$rows` as a row.
     fn adding(&self) -> String {
-        let quoted = |name: &Name| format!("`{}`", name.as_str().replace('`', "``"));
+        let quoted = |name: &str| format!("`{}`", name.replace('`', "``"));
         let [table, _] = &self.called;
-        let columns = (0_usize..).zip(self.view.columns());
-        let columns = columns.map(|(at, column)| format!("{}: row[{at}]", quoted(column)));
-        let columns = columns.collect::<Vec<_>>().join(", ");
-        format!("FOR row IN $rows INSERT (:{} {{{columns}}})", quoted(table))
+        let columns = self
+            .view
+            .listed(|at, column| format!("{}: row[{at}]", quoted(column)));
+        format!(
+            "FOR row IN $rows INSERT (:{} {{{columns}}})",
+            quoted(table.as_str())
+        )
     }
 }
 
@@ -152,7 +158,7 @@ fn key(row: &[Value]) -> Vec<Option<Vec<u8>>> {
 }
 
 /// What makes the table that `fill` made the materialized view that `view` says.
-pub(super) fn made(
+pub(in crate::parsed::defining) fn made(
     (fill, view): (&FillTable, &CreateView),
     catalog: &Catalog,
 ) -> Result<TableChange, Unmade> {
@@ -168,7 +174,7 @@ pub(super) fn made(
 }
 
 /// The table called `view`, if a query fills it.
-pub(super) fn called(view: &str, catalog: &Catalog) -> Result<Rows, Unmade> {
+pub(in crate::parsed::defining) fn called(view: &str, catalog: &Catalog) -> Result<Rows, Unmade> {
     let view = name(view)?;
     let Some(rows) = catalog.rows_called(&view) else {
         let is_view = catalog.view(&view).is_some();
@@ -186,7 +192,10 @@ pub(super) fn called(view: &str, catalog: &Catalog) -> Result<Rows, Unmade> {
 }
 
 /// What `refresh` makes that asks nothing.
-pub(super) fn blank(refresh: &RefreshView, catalog: &Catalog) -> Result<TableChange, Unmade> {
+pub(in crate::parsed::defining) fn blank(
+    refresh: &RefreshView,
+    catalog: &Catalog,
+) -> Result<TableChange, Unmade> {
     let rows = called(refresh.name(), catalog)?;
     if refresh.rows() == Filling::Nothing {
         Ok(TableChange::Blank(rows))
@@ -196,7 +205,7 @@ pub(super) fn blank(refresh: &RefreshView, catalog: &Catalog) -> Result<TableCha
 }
 
 /// What `drop` drops with the table `name`.
-pub(super) fn dropped(
+pub(in crate::parsed::defining) fn dropped(
     name: &Name,
     drop: &Dropped,
     catalog: &Catalog,
