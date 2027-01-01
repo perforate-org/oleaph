@@ -103,7 +103,7 @@ fn recalled(grants: Grants, recalls: &[Recall]) -> Grants {
 /// What `asker` is told of who may do what by `grants`.
 pub(crate) fn standing(asker: &Asker, grants: &Grants) -> Standing {
     let each = || grants.each().into_iter().flatten();
-    let asker = match asker {
+    let (asker, unless_granted): (_, fn() -> Allowed) = match asker {
         Asker::Trusted(_) => {
             let named = each().map(|(who, allowed)| {
                 let name = who.map(ToString::to_string);
@@ -111,14 +111,15 @@ pub(crate) fn standing(asker: &Asker, grants: &Grants) -> Standing {
             });
             return Standing::of_owner(named);
         }
-        Asker::Caller(caller) => caller.as_ref(),
-        Asker::Signed(caller, _) => Some(caller),
+        Asker::Caller(caller) => (caller.as_ref(), Allowed::to_read),
+        Asker::Granted(caller) => (Some(caller), Allowed::default),
+        Asker::Signed(caller, _) => (Some(caller), Allowed::to_read),
     };
     let of = |who| {
         let mut each = each();
         each.find_map(|(other, allowed)| (other == who).then(|| allowed.clone()))
     };
-    let everyone = of(None).unwrap_or_else(Allowed::to_read);
+    let everyone = of(None).unwrap_or_else(unless_granted);
     let own = asker.and_then(|asker| of(Some(asker)));
     let name = asker.map(ToString::to_string);
     Standing::of_other(name, everyone, own.unwrap_or_default())

@@ -27,6 +27,11 @@ const OVERVIEW: &str = "/api/overview";
 const HISTORY: &str = "/api/history/";
 /// Where an operator reads the apps of a space, whose id follows.
 const APPS: &str = "/api/apps/";
+/// Where an operator reads the labels of the graph of a space, whose id
+/// follows.
+const LABELS: &str = "/api/labels/";
+/// Where an operator asks a graph something.
+const QUERIES: &str = "/api/queries";
 /// Where an operator has the jobs of a repository put versions of an app.
 const LINKS: &str = "/api/links";
 /// Where an operator steers a version of an app on its way to everybody.
@@ -96,6 +101,10 @@ enum Work {
     Apps(u64),
     /// What the apps of a space logged.
     Logs(u64),
+    /// The labels of the graph of a space.
+    Labels(u64),
+    /// To ask a graph something.
+    Query,
     /// To link a repository to an app.
     Link,
     /// To steer a version on its way.
@@ -114,14 +123,17 @@ impl Wanted {
         let work = match path {
             OPERATORS => return Some(Self::Enrolment),
             OVERVIEW => Some(Work::Overview),
+            QUERIES => Some(Work::Query),
             LINKS => Some(Work::Link),
             ROLLOUTS => Some(Work::Steer),
             GITHUB => Some(Work::GitHub),
             _ => {
                 let history = space(HISTORY).map(Work::History);
                 let apps = || space(APPS).map(Work::Apps);
+                let labels = || space(LABELS).map(Work::Labels);
                 history
                     .or_else(apps)
+                    .or_else(labels)
                     .or_else(|| space(LOGS).map(Work::Logs))
             }
         };
@@ -131,11 +143,13 @@ impl Wanted {
     /// The method of such a request.
     const fn method(self) -> Method {
         match self {
-            Self::Enrolment | Self::Work(Work::Link | Work::Steer | Work::GitHub) => Method::POST,
-            Self::Page
-            | Self::Work(Work::Overview | Work::History(_) | Work::Apps(_) | Work::Logs(_)) => {
-                Method::GET
+            Self::Enrolment | Self::Work(Work::Query | Work::Link | Work::Steer | Work::GitHub) => {
+                Method::POST
             }
+            Self::Page
+            | Self::Work(
+                Work::Overview | Work::History(_) | Work::Apps(_) | Work::Logs(_) | Work::Labels(_),
+            ) => Method::GET,
         }
     }
 }
@@ -143,7 +157,7 @@ impl Wanted {
 /// The most bytes that the body of a request to `path` may hold.
 pub(crate) fn most(path: &str) -> usize {
     match Wanted::at(path) {
-        Some(Wanted::Work(Work::Link | Work::Steer | Work::GitHub)) => MOST_WORK,
+        Some(Wanted::Work(Work::Query | Work::Link | Work::Steer | Work::GitHub)) => MOST_WORK,
         Some(Wanted::Page | Wanted::Enrolment | Wanted::Work(_)) | None => MOST_BODY,
     }
 }
@@ -193,6 +207,8 @@ impl<W: Watched> Console<W> {
                 |apps| told(&apps),
             ),
             Work::Logs(space) => self.logs(space, parts.uri.query().unwrap_or_default()),
+            Work::Labels(space) => waited(self.watched.labels(by, space)),
+            Work::Query => did(body, |question| self.watched.query(by, question)),
             Work::Link => did(body, |link| self.watched.link(link)),
             Work::Steer => did(body, |steer| self.watched.steer(steer)),
             Work::GitHub => did(body, |errand| self.watched.github(by, errand)),
@@ -225,15 +241,23 @@ where
     T: Serialize,
     F: Future<Output = Result<T, String>>,
 {
-    let undone = |why: &str| refused(StatusCode::UNPROCESSABLE_ENTITY, why);
-    let asked = match serde_json::from_slice(body) {
-        Ok(asked) => asked,
-        Err(error) => return undone(&error.to_string()),
-    };
-    match Handle::current().block_on(doing(asked)) {
+    match serde_json::from_slice(body) {
+        Ok(asked) => waited(doing(asked)),
+        Err(error) => undone(&error.to_string()),
+    }
+}
+
+/// The answer to an operator for whom `doing` does something, once it did.
+fn waited<T: Serialize>(doing: impl Future<Output = Result<T, String>>) -> Response<Full<Bytes>> {
+    match Handle::current().block_on(doing) {
         Ok(done) => told(&done),
         Err(why) => undone(&why),
     }
+}
+
+/// The refusal to do what makes no sense, or was not done, for the reason `why`.
+fn undone(why: &str) -> Response<Full<Bytes>> {
+    refused(StatusCode::UNPROCESSABLE_ENTITY, why)
 }
 
 /// Who signed the request of `parts` and `body`, or the refusal of one that

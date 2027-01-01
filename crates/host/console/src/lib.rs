@@ -29,6 +29,11 @@
 //! GET  /api/apps/<space>
 //!                       signed by an operator: the apps of it, with what puts
 //!                       their versions and what became of them, in JSON
+//! GET  /api/labels/<space>
+//!                       signed by an operator: the labels of its graph that they
+//!                       were granted to see, in JSON
+//! POST /api/queries     signed by an operator, whose body asks a graph something
+//!                       in JSON: what it answers them, as they were granted
 //! POST /api/links       signed by an operator, whose body names a repository
 //!                       in JSON: has its CI jobs put the versions of an app
 //! POST /api/rollouts    signed by an operator, whose body says in JSON what is
@@ -37,6 +42,10 @@
 //!
 //! The last two do more than look, and wait for others: for the leader of the
 //! meta shard, and the first of them for the service that keeps the repository.
+//! What is asked of a graph waits for the shards that hold it.
+//!
+//! Being an operator lets nobody see what a space keeps: whoever signs is
+//! shown of its graph what the space itself granted them.
 //!
 //! | Status | Why |
 //! |--------|-----|
@@ -113,6 +122,31 @@ pub trait Watched: Send + Sync + 'static {
     /// The apps of the space with the id `space`, if the node knows one. It
     /// answers from what the node holds, as [`overview`](Self::overview) does.
     fn apps(&self, space: u64) -> Option<Self::Apps>;
+
+    /// The shape of what it tells of the labels of a graph.
+    type Labels: Serialize;
+
+    /// The labels of the graph of the space with the id `space` that the
+    /// operator `by` was granted to see, or why they are not to be had.
+    fn labels(
+        &self,
+        by: &Principal,
+        space: u64,
+    ) -> impl Future<Output = Result<Self::Labels, String>>;
+
+    /// The shape of what an operator asks a graph.
+    type Question: DeserializeOwned;
+
+    /// The shape of what it answers.
+    type Found: Serialize;
+
+    /// What a graph answers the operator `by` to `question`, as they were
+    /// granted to see it, or why it does not.
+    fn query(
+        &self,
+        by: &Principal,
+        question: Self::Question,
+    ) -> impl Future<Output = Result<Self::Found, String>>;
 
     /// The shape of what names a repository, and the app that its jobs are to
     /// put versions of.
