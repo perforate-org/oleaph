@@ -148,6 +148,25 @@ impl<K: Key, V: Value> Map<K, V> {
         self.history.write(value, format)
     }
 
+    /// The format that values are in as the app writes `writing`: the newest of
+    /// the map's up to that one.
+    #[must_use]
+    pub fn at(&self, writing: Format) -> Format {
+        self.history
+            .steps()
+            .map_or(Format::FIRST, |steps| steps.at(writing))
+    }
+
+    /// Nothing, once the app said the number of each change that made its
+    /// values.
+    ///
+    /// # Errors
+    ///
+    /// [`Malformed::Unsaid`] while it did not.
+    pub fn said(&self) -> Result<(), Malformed> {
+        self.history.said()
+    }
+
     /// The format its values are written in, unless the app is to write an
     /// older one.
     #[must_use]
@@ -399,6 +418,37 @@ mod tests {
             let map: Map<(String, u64), i64> = Map::named("scores");
             prop_assert_eq!(map.read_key(&map.key(&key)), Ok(key));
         }
+    }
+
+    #[test]
+    fn a_map_whose_change_has_no_number_is_neither_read_nor_written() {
+        let changed =
+            |number| users().change(number, |name| name + "!", |name: &String| name.clone());
+        assert_eq!(users().said(), Ok(()));
+        assert_eq!(changed(2).said(), Ok(()));
+        let unsaid = changed(Format::UNSAID.get());
+        assert_eq!(unsaid.said(), Err(Malformed::Unsaid));
+        assert_eq!(unsaid.read(b"ann"), Err(Malformed::Unsaid));
+        let wrote = unsaid.write(&"ann".to_owned(), Format::FIRST);
+        assert_eq!(wrote, Err(Malformed::Unsaid));
+    }
+
+    #[test]
+    fn changes_of_one_number_are_made_at_once() {
+        let longer = || users().change(2, |name| name + "!", |name: &String| name.replace('!', ""));
+        let told = |map: &Map<u32, String>| {
+            let formats = crate::Formats::default().of(map).to_string();
+            formats.lines().next().unwrap().to_owned()
+        };
+        let back = longer().change(2, |name| name + "?", |name: &String| name.replace('?', ""));
+        assert!(told(&back).ends_with(" 1 2"), "{}", told(&back));
+        assert_eq!(back.read(b"ann"), Ok("ann!?".to_owned()));
+        let written = back.write(&"ann!?".to_owned(), Format::FIRST);
+        assert_eq!(written, Ok(b"ann".to_vec()));
+        let forth = longer().change_for_good(2, |name| name + "?");
+        assert!(told(&forth).ends_with(" 1 2!"), "{}", told(&forth));
+        let later = longer().change_for_good(3, |name| name + "?");
+        assert!(told(&later).ends_with(" 1 2 3!"), "{}", told(&later));
     }
 
     #[test]

@@ -1,12 +1,12 @@
 //! What a change of the format of an app's data does to what it keeps.
 
-use oleaph_data::{Format, Map};
+use oleaph_data::{Format, Map, Path, Standard, unmarked};
 use oleaph_storage::{
-    AppName, Command, Deadline, Digest, Editions, Install, KvState, Lifetime, Lineup, Listed,
+    AppName, Call, Command, Deadline, Digest, Editions, Install, KvState, Lifetime, Lineup, Listed,
     Outcome, Revision, Snag, Sure as _, Version, WriteBatch, Writing, keep_module,
 };
 
-use super::{GUEST, interpreting};
+use super::{GUEST, interpreting, told};
 
 fn shop() -> AppName {
     "shop".parse().unwrap()
@@ -46,27 +46,44 @@ fn switched(entries: &[(Vec<u8>, &[u8])]) -> KvState {
 
 /// The same where the shop kept what `batch` writes.
 fn switched_with(batch: WriteBatch) -> KvState {
+    let mut state = opened_with(batch);
+    switch(&mut state, 3);
+    state
+}
+
+/// A shard where the shop kept what `batch` writes, and writes the first format.
+fn opened_with(batch: WriteBatch) -> KvState {
     let mut state = KvState::default();
     apply(&mut state, 1, Command::Kv(batch));
     keep_module(Digest::component(GUEST), GUEST.to_vec().into());
-    let runs = |writing| {
-        let editions = Editions::new(Digest::component(GUEST)).writes(writing);
-        let apps = [(shop(), Listed::Recorded(editions))].into();
-        Command::Install(Install::Versions(Lineup::new(Revision::new(1), apps)))
-    };
     apply(&mut state, 2, runs(Writing::FIRST));
-    apply(
-        &mut state,
-        3,
-        runs(Writing::FIRST.stamped().switched(Format::new(4))),
-    );
     state
+}
+
+/// Has the shop write the format of the change 4 from `version` on.
+fn switch(state: &mut KvState, version: u64) {
+    let newest = Writing::FIRST.stamped().switched(Format::new(4));
+    apply(state, version, runs(newest));
+}
+
+/// The shop's app, which writes as `writing` says.
+fn runs(writing: Writing) -> Command {
+    let editions = Editions::new(Digest::component(GUEST)).writes(writing);
+    let apps = [(shop(), Listed::Recorded(editions))].into();
+    Command::Install(Install::Versions(Lineup::new(Revision::new(1), apps)))
+}
+
+/// What the shop's `procedure` replies.
+fn asked(state: &mut KvState, at: (u64, u64), procedure: &str, args: &[&str]) -> String {
+    let args = args.iter().map(|arg| arg.as_bytes().to_vec()).collect();
+    let call = Call::app(shop(), procedure.as_bytes().to_vec(), Vec::new(), args);
+    told(state, at, call)
 }
 
 /// Has the shard go on until none of the shop's values is left, or it stops:
 /// what it stopped at, and why.
 fn rewritten(state: &mut KvState) -> Option<(Snag, Vec<u8>)> {
-    for version in 4..16 {
+    for version in 20..40 {
         let (_, left) = state.rewritings().next()?;
         if let Some(stopped) = left.stopped() {
             return Some((stopped.at().clone(), stopped.reason().to_vec()));
@@ -124,4 +141,56 @@ fn a_value_in_another_format_lives_as_long_as_it_did() {
     assert_eq!(rewritten(&mut state), None);
     let stored = state.latest().stored(&ann).sure();
     assert_eq!(stored, Some((b"\xC1\x023000".to_vec(), ends)));
+}
+
+#[test]
+fn records_are_written_again_and_live_as_long_as_they_did() {
+    let mut state = opened_with(WriteBatch::new());
+    for (at, said) in [
+        ((3, 1_000), ["0", "tea", "cake"].as_slice()),
+        ((4, 5_000), &["0", "milk"]),
+    ] {
+        let _none = asked(&mut state, at, "utter", said);
+    }
+    let page = Path::named("said").holding::<u32, Vec<u8>>(Standard::Journal);
+    let page = of_shop(&page.key(&0));
+    let held = |of: &KvState| {
+        let (value, ends) = of.latest().stored(&page).sure().unwrap();
+        (unmarked(&value).unwrap().0, ends)
+    };
+    let (format, ends) = held(&state);
+    assert_eq!(format, Format::FIRST);
+    assert!(matches!(ends, Lifetime::Until(_)), "{ends:?}");
+    switch(&mut state, 5);
+    let said = "[(0, \"tea!\"), (1, \"cake!\"), (2, \"milk!\")] [0, 0]";
+    assert_eq!(asked(&mut state, (6, 6_000), "heard", &[]), said);
+    assert_eq!(rewritten(&mut state), None);
+    assert_eq!(held(&state), (Format::new(2), ends));
+    assert_eq!(asked(&mut state, (41, 7_000), "heard", &[]), said);
+    assert_eq!(asked(&mut state, (42, 90_000), "heard", &[]), "[] [0, 0]");
+}
+
+/// The pages of a volume that the shop kept before any change, each of sevens.
+fn dumped(pages: u32) -> WriteBatch {
+    let dump = Path::named("dump").holding::<u32, Vec<u8>>(Standard::Volume);
+    let extent = [&[1], pages.to_le_bytes().as_slice(), &[0; 4]].concat();
+    let batch = WriteBatch::new().put(of_shop(dump.prefix()), extent);
+    (0..pages).fold(batch, |batch, page| {
+        batch.put(of_shop(&dump.key(&page)), vec![7; 4096])
+    })
+}
+
+//= docs/apps.md#change-what-a-volume-holds
+//# The volume is to end within its first 16 MiB.
+#[test]
+fn a_volume_of_16_mib_is_written_again_by_one_call() {
+    let mut state = switched_with(dumped(4096));
+    assert_eq!(asked(&mut state, (4, 0), "heard", &[]), "[] [8, 8]");
+    assert_eq!(rewritten(&mut state), None);
+    assert_eq!(asked(&mut state, (41, 0), "heard", &[]), "[] [8, 8]");
+
+    let mut larger = switched_with(dumped(4097));
+    let (_, why) = rewritten(&mut larger).unwrap();
+    let why = String::from_utf8(why).unwrap();
+    assert_eq!(why, "a volume of more than 16 MiB is not rewritten at once");
 }

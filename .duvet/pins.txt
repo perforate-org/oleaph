@@ -561,10 +561,12 @@ f850bbb19174d507 crates/procedures/cohort/src/failing.rs each_is_counted_once_an
 bbfc41a51d568074 crates/procedures/deploy/src/tests.rs no_link_is_followed
 efcc0270cc9e9df4 crates/procedures/deploy/src/tests.rs the_files_of_a_version_stay_while_it_is_kept_and_a_day_more
 06b82d16f308aa01 crates/procedures/deploy/src/tests.rs the_next_version_is_told_by_what_changed
-a9e323b036f7ea65 crates/procedures/go/kept_test.go TestRecordsLieAsInEveryLanguage
 2ff09c3786f29446 crates/procedures/go/kept_test.go TestTakesLieAsInEveryLanguage
+0fb5f4adce49ec4a crates/procedures/go/oleaphtest/records_test.go TestRecordsLieAsInEveryLanguage
 c9e561b7aebbfd2a crates/procedures/go/scope_test.go TestAScopeLiesAsInEveryLanguage
 a9e03b71147b529f crates/procedures/go/scope_test.go TestMapsAreLaidOutAsInEveryLanguage
+1d7517158d7f3597 crates/procedures/guest/src/kept/data/structure/tests.rs a_structure_that_is_not_brought_to_its_version_is_refused
+416c97d468cf0fdc crates/procedures/guest/src/kept/data/structure/tests.rs each_part_of_a_structure_is_written_again_as_its_versions_say
 9a029bd485ba5e46 crates/procedures/guest/src/kept/limit/tests.rs a_take_is_let_through_again_once_it_is_old_enough
 fdb0c22f6b68d7b1 crates/procedures/guest/src/kept/limit/tests.rs no_stretch_of_time_has_more
 45e2316b8d43e7b4 crates/procedures/guest/src/kept/limit/tests.rs takes_lie_as_the_js_sdk_lays_them_out
@@ -572,9 +574,11 @@ fdb0c22f6b68d7b1 crates/procedures/guest/src/kept/limit/tests.rs no_stretch_of_t
 f2a93265b034ea0c crates/procedures/guest/src/kept/records/tests.rs a_journal_keeps_each_as_long_as_it_is_told
 3266a75a8445733e crates/procedures/guest/src/kept/records/tests.rs a_journal_numbers_what_it_is_given
 d07309eac1165e1a crates/procedures/guest/src/kept/records/tests.rs a_queue_gives_back_in_order
+878e27ddfab78a98 crates/procedures/guest/src/kept/records/tests.rs records_stay_what_they_are_as_their_format_changes
 a0897a397024d39b crates/procedures/guest/src/kept/scope/tests.rs a_scope_lies_as_the_js_sdk_lays_it_out
 cfd2942eb9fd46a8 crates/procedures/guest/src/kept/scope/tests.rs nothing_shares_a_key_with_another
 9002e379f656dcca crates/procedures/guest/src/kept/volume/tests.rs a_page_keeps_no_zeros_it_ends_in
+9d18e879df446e8d crates/procedures/guest/src/kept/volume/tests.rs a_volume_that_is_too_large_is_left_as_it_is
 d20da5a9a23c10ae crates/procedures/guest/src/kept/volume/tests.rs nothing_is_read_or_written_out_of_bounds
 443893c0bbc9c2e4 crates/procedures/guest/src/kept/volume/tests.rs what_is_written_is_read_across_pages
 e81976d26235b6a4 crates/procedures/guest/src/testing/tests.rs a_map_does_what_a_sorted_map_does
@@ -608,6 +612,7 @@ e712b966250db131 crates/procedures/wasm/src/tests/logs.rs what_a_call_says_costs
 b0da27f8b80a37bd crates/procedures/wasm/src/tests/logs.rs what_an_app_says_through_the_crate_tracing_is_logged_with_its_spans
 18b83ca05517da7c crates/procedures/wasm/src/tests/objects.rs an_app_puts_reads_lists_and_deletes_the_objects_of_its_bucket
 7e03d5ffdecab43a crates/procedures/wasm/src/tests/results.rs what_is_of_the_call_alone_is_no_result
+cd020413f38e0e81 crates/procedures/wasm/src/tests/rewriting.rs a_volume_of_16_mib_is_written_again_by_one_call
 691ae3babd3d8241 crates/procedures/wasm/src/tests/setup.rs an_app_whose_setup_fails_is_not_installed
 d016358e727c4b5a crates/procedures/wasm/src/tests/web.rs a_handlers_randomness_is_the_same_on_every_replica_and_new_for_each_moment
 040216b5d6ae5cc8 crates/procedures/wasm/tests/js.rs a_hono_app_reads_who_called_and_the_calls_moment

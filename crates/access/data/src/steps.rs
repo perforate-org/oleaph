@@ -34,9 +34,17 @@ impl Steps {
         self.oldest
     }
 
-    /// The same, and one that made `format`.
+    /// The same, and one that made `format`, as the one before it may have:
+    /// then there is a way back from that if both have one.
     pub(crate) fn and(mut self, format: Format, way: Way) -> Self {
-        self.changes.push((format, way));
+        match self.changes.last_mut() {
+            Some((last, known)) if *last == format => {
+                if way == Way::Forth {
+                    *known = way;
+                }
+            }
+            _ => self.changes.push((format, way)),
+        }
         self
     }
 

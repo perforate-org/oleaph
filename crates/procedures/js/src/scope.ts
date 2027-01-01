@@ -138,6 +138,16 @@ export class Scope implements Of<Scope> {
     return this.#making.cache(this.scope(name).#path, name, type, work);
   }
 
+  /** @internal The names on its path alone. */
+  get name(): Uint8Array {
+    return this.#name.slice();
+  }
+
+  /** @internal The scope that lies at `path` and is named `name`. */
+  static at(path: Uint8Array, name: Uint8Array): Scope {
+    return new Scope(path, name);
+  }
+
   /** @internal The scope of a structure of the kind `kind`, which lies at `path` and is named `name`. */
   static ofMade(kind: string, path: Uint8Array, name: Uint8Array): Scope {
     return new Scope(path, name, new Making(kind, path, name));
