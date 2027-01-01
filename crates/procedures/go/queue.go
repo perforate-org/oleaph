@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/perforate-org/oleaph-go/internal/host"
+	"github.com/perforate-org/oleaph-go/internal/layout"
 	"github.com/perforate-org/oleaph-go/internal/records"
 )
 
@@ -30,7 +31,7 @@ func (q Queue[V]) Of[P Part](key P) Queue[V] { return Queue[V]{scopeOf(q.scope, 
 // InPlot is the queue in the plot: all that lies in one plot lies on one shard.
 func (q Queue[V]) InPlot[P any](plot P) Queue[V] { return Queue[V]{q.scope.in(plot), q.held} }
 
-func (q Queue[V]) records() records.Records { return records.Under(q.scope.keys(aQueue)) }
+func (q Queue[V]) records() records.Records { return records.Under(q.scope.keys(layout.AQueue)) }
 
 // Len is how many values are in it.
 func (q Queue[V]) Len() int {

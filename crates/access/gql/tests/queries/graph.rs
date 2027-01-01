@@ -5,6 +5,7 @@ mod crowded;
 mod defined;
 mod edited;
 mod gathered;
+mod less;
 mod scored;
 mod within;
 
@@ -22,15 +23,16 @@ use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
     Allowed, Answer, Answered, Apart, BadName, Beginning, Bond, Broken, By, Carried, Carriers,
     Catalog, Changes, Counted, Distance, End, Fault, Fragment, Going, Graph, IndexId, Listing,
-    Mark, Name, Named, Numbered, Outline, Page, Paged, Parsed, Parted, Phase, Query, RecordOf,
-    Scored, Scoring, Seen, Sequence, Sharing, Sorted, Stretch, Tallied, Text, Undeclared, Unfit,
-    Unindexed, Unkept, Uuids, Value, View, Viewed, places,
+    Mark, Name, Named, Numbered, Outline, Page, Paged, Pages, Parsed, Parted, Phase, Query,
+    RecordOf, Scored, Scoring, Seen, Sequence, Sharing, Sorted, Stretch, Tallied, Text, Undeclared,
+    Unfit, Unindexed, Unkept, Uuids, Value, View, Viewed, places,
 };
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Bounds, Change, EdgesDirected, Ends, Found, GlobalVertexId,
     GraphRead, Neighbors, NodeLabels, Partitions, Past, PropertiesOf, PropertyValue, Refusal,
     SharedMemory, Vgp,
 };
+use oleaph_shares::Room;
 
 pub(crate) use self::gathered::Gathered;
 
@@ -784,8 +786,60 @@ impl Held {
         let together = self.uncounted(|| together.now_or_never().unwrap());
         if self.turns > 0 {
             alike(query, &apart, &together);
+            let paged = self.uncounted(|| self.by_pages(query).now_or_never().unwrap());
+            alike(query, &paged, &together);
         }
         named(apart?)
+    }
+
+    /// What `text` answers at once, and by pages, where `room` is all there is
+    /// for it.
+    pub(crate) fn in_room(
+        &self,
+        text: &str,
+        parameters: &BTreeMap<String, Value>,
+        room: &Room,
+    ) -> [Result<Vec<Vec<Value>>, Failed>; 2] {
+        let query = Query::new(&Parsed::gql(text).unwrap(), &self.catalog, parameters);
+        let query = query.unwrap().in_room(room.clone());
+        let whole = async { query.spread(self).await?.answer(&self.catalog).await };
+        let whole = whole.now_or_never().unwrap();
+        let whole = whole.map_err(Failed::Broken).and_then(named);
+        let paged = async {
+            let mut all = Vec::new();
+            let mut pages = Pages::of(&query, self, NonZeroUsize::new(16).unwrap()).await?;
+            while !pages.is_done() {
+                let page = pages
+                    .next(&query, self)
+                    .await?
+                    .answer(&self.catalog)
+                    .await?;
+                let page = named(page).unwrap();
+                pages.told(&page);
+                all.extend_from_slice(page.rows());
+            }
+            Ok(all)
+        };
+        let paged = paged.now_or_never().unwrap().map_err(Failed::Broken);
+        [whole.map(|answer| answer.rows().to_vec()), paged]
+    }
+
+    /// What `query` answers, two rows on their way to it at a time.
+    async fn by_pages(&self, query: &Query) -> Result<Answered, Broken<Infallible>> {
+        let mut pages = Pages::of(query, self, NonZeroUsize::new(2).unwrap()).await?;
+        let mut answer = pages.next(query, self).await?.answer(&self.catalog).await?;
+        while !pages.is_done() {
+            let next = pages.next(query, self).await?.answer(&self.catalog).await?;
+            let (Answered::Named(one) | Answered::Numbered(one)) = &answer;
+            let (Answered::Named(more) | Answered::Numbered(more)) = &next;
+            let rows = [one.rows(), more.rows()].concat();
+            let both = Answer::new(one.columns().to_vec(), rows);
+            answer = match (answer, next) {
+                (Answered::Named(_), Answered::Named(_)) => Answered::Named(both),
+                _ => Answered::Numbered(both),
+            };
+        }
+        Ok(answer)
     }
 }
 

@@ -8,6 +8,7 @@ use oleaph_meta::SpaceName;
 
 use crate::failure::{Code, Failure};
 use crate::link::Link;
+use crate::near::USUAL;
 use crate::space::Space;
 
 /// What a client goes by when a program gives no key.
@@ -110,7 +111,8 @@ pub struct Cluster {
 impl Cluster {
     /// Joins the cluster at `url` as the client that holds `key`, believing
     /// the charters in the files `charters`. Without a URL it is the
-    /// environment's `OLEAPH_URL`.
+    /// environment's `OLEAPH_URL`. It has room for `cache` bytes of copies of
+    /// what the program reads by [`Space::cached`], or for 16 MiB.
     ///
     /// # Errors
     ///
@@ -120,13 +122,14 @@ impl Cluster {
         url: Option<String>,
         key: GivenKey,
         charters: Vec<PathBuf>,
+        cache: Option<usize>,
     ) -> Result<Self, Failure> {
         let url = located(url, &charters, environment)?;
         let usual = url.as_ref().and_then(ClusterUrl::space).cloned();
         let visit = Visit::new(key.identity(environment)?, url, charters);
         let (endpoint, client) = visit.join().await?;
         Ok(Self {
-            link: Link::new(endpoint, client),
+            link: Link::new(endpoint, client, cache.unwrap_or(USUAL)),
             usual: usual.unwrap_or_else(SpaceName::default_name),
         })
     }

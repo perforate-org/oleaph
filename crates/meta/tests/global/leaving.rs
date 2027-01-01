@@ -57,7 +57,7 @@ fn counted(side: &Side) -> (oleaph_bft::Usage, oleaph_bft::Account) {
 #[test]
 fn what_is_written_while_a_space_is_copied_comes_after_it() {
     let (_, mut east, mut west) = leaving();
-    done(&write(&mut east, many(1500)));
+    done(&write(&mut east, many(5000)));
     done(&land(&east, &mut west));
     assert!(!awaited(&west).unwrap().is_copied(SHOP));
     // Before and after where the copy is, and what was not there.
@@ -65,8 +65,8 @@ fn what_is_written_while_a_space_is_copied_comes_after_it() {
     let gone = Lifetime::Until(Deadline::from_millis(1));
     for change in [
         put(3, "new"),
-        put(1400, "new"),
-        put(2000, "new"),
+        put(4900, "new"),
+        put(6000, "new"),
         put(3, "newer"),
         WriteBatch::new().delete(SHOP.key(&4_u16.to_be_bytes())),
         WriteBatch::new().put_for(SHOP.key(b"long"), "w", until),
@@ -123,7 +123,7 @@ fn a_shard_lets_no_space_go_on_the_word_of_another_move() {
 }
 
 #[test]
-fn a_shard_keeps_a_space_more_than_a_chunk_behind() {
+fn a_shard_keeps_a_space_that_is_not_nearly_copied() {
     let (_, mut east, mut west) = leaving();
     done(&land(&east, &mut west));
     assert!(awaited(&west).unwrap().is_copied(SHOP), "it was empty");
@@ -135,12 +135,11 @@ fn a_shard_keeps_a_space_more_than_a_chunk_behind() {
 }
 
 #[test]
-fn a_shard_lets_a_space_go_a_chunk_behind() {
+fn a_shard_lets_a_space_go_that_is_nearly_copied() {
     let (_, mut east, mut west) = leaving();
     done(&land(&east, &mut west));
     done(&write(&mut east, many(1024)));
     done(&let_go(&mut east, &west));
-    done(&land(&east, &mut west));
     done(&land(&east, &mut west));
     assert_eq!(held(&west), held(&east));
 }

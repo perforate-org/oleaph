@@ -23,43 +23,15 @@ type Part interface {
 // are of the same type.
 type Scope struct{ path []byte }
 
-// What the first byte of a key in a scope is, and of one in a plot: no name begins with either.
-const (
-	inScope = 0xfe
-	inPlot  = 0xff
-)
-
-// step says what a step of a scope's path is.
-type step byte
-
-const (
-	stepName step = iota + 1
-	stepText
-	stepInteger
-	stepBytes
-	stepKind
-)
-
-// structure is what keys are of: the byte that follows their scope.
-type structure byte
-
-const (
-	aMap structure = iota + 0x10
-	aSet
-	aCell
-	aVolume
-	aJournal
-	aQueue
-	aLimit
-)
-
-func scopeNamed(name string) Scope { return Scope{[]byte{inScope}}.Scope(name) }
+func scopeNamed(name string) Scope { return Scope{[]byte{layout.InScope}}.Scope(name) }
 
 // Scope is the scope name within this one, for a type of yours that is a part of another.
-func (s Scope) Scope(name string) Scope { return s.further(stepName, []byte(name)) }
+func (s Scope) Scope(name string) Scope { return s.further(layout.StepName, []byte(name)) }
 
 // Map is the map name of the scope.
-func (s Scope) Map[K, V any](name string) Map[K, V] { return mapUnder[K, V](s.Scope(name).keys(aMap)) }
+func (s Scope) Map[K, V any](name string) Map[K, V] {
+	return mapUnder[K, V](s.Scope(name).keys(layout.AMap))
+}
 
 // Set is the set name of the scope.
 func (s Scope) Set[T any](name string) Set[T] { return setIn[T](s.Scope(name)) }
@@ -93,25 +65,25 @@ func (s Scope) of(key reflect.Value) Scope {
 		if err := layout.Text(key.String()); err != nil {
 			host.Refuse(fmt.Sprintf("cannot split by %q: %v", key, err))
 		}
-		return s.further(stepText, []byte(key.String()))
+		return s.further(layout.StepText, []byte(key.String()))
 	case key.CanInt():
-		return s.further(stepInteger, strconv.AppendInt(nil, key.Int(), 10))
+		return s.further(layout.StepInteger, strconv.AppendInt(nil, key.Int(), 10))
 	case key.CanUint():
-		return s.further(stepInteger, strconv.AppendUint(nil, key.Uint(), 10))
+		return s.further(layout.StepInteger, strconv.AppendUint(nil, key.Uint(), 10))
 	default:
-		return s.further(stepBytes, key.Bytes())
+		return s.further(layout.StepBytes, key.Bytes())
 	}
 }
 
 // in is the scope in the plot.
 func (s Scope) in[P any](plot P) Scope { return Scope{plotted(s.path, plot)} }
 
-func (s Scope) further(as step, name []byte) Scope {
+func (s Scope) further(as layout.Step, name []byte) Scope {
 	return Scope{layout.PutDelimited(append(slices.Clip(s.path), byte(as)), name)}
 }
 
 // keys is what the keys of the structure over the scope begin with.
-func (s Scope) keys(of structure) []byte { return append(slices.Clip(s.path), byte(of)) }
+func (s Scope) keys(of layout.Structure) []byte { return append(slices.Clip(s.path), byte(of)) }
 
 // scopeOf is s for key.
 func scopeOf[P Part](s Scope, key P) Scope { return s.of(reflect.ValueOf(key)) }
@@ -119,7 +91,7 @@ func scopeOf[P Part](s Scope, key P) Scope { return s.of(reflect.ValueOf(key)) }
 // plotted is prefix in the plot.
 func plotted[P any](prefix []byte, plot P) []byte {
 	key := layout.KeyOf(reflect.TypeFor[P]()).Put(nil, reflect.ValueOf(&plot).Elem())
-	return append(layout.PutDelimited([]byte{inPlot}, key), prefix...)
+	return append(layout.PutDelimited([]byte{layout.InPlot}, key), prefix...)
 }
 
 // Type is a type of data of your own, made of maps, sets and the others: what [NewType] defines.
@@ -154,7 +126,7 @@ func NewType[T any](kind string, make func(Scope) T) Type[T] {
 func (t Type[T]) Named(name string) Named[T] { return Named[T]{t, scopeNamed(name)} }
 
 // In is the data of the type that is a part of another, in a [Scope.Scope] of that.
-func (t Type[T]) In(s Scope) T { return t.make(s.further(stepKind, []byte(t.kind))) }
+func (t Type[T]) In(s Scope) T { return t.make(s.further(layout.StepKind, []byte(t.kind))) }
 
 // Named is data of a type of your own, by name: one, or one for each key.
 type Named[T any] struct {

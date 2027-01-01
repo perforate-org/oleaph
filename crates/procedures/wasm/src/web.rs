@@ -23,7 +23,7 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::{Body as _, Bytes, Frame};
-use oleaph_storage::{Bodies, Call, Calling, Deadline, Digest, Header, Incoming, Response};
+use oleaph_storage::{Bodies, Call, Calling, Deadline, Header, Incoming, Response};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use wasmtime::component::{HasData, HasSelf, Linker, Resource, ResourceTable};
@@ -276,9 +276,7 @@ const SEEDED: &str = "oleaph 2026-12 randomness of a handler";
 /// replica, and another for each call, as each has a number of its own, and
 /// for each moment.
 pub(crate) fn seed(call: &Call, now: Deadline) -> [u8; 32] {
-    let drawn = call.draws(now).ok();
-    let drawn = drawn.as_ref().map_or(&[][..], Digest::bytes);
-    blake3::derive_key(SEEDED, drawn)
+    blake3::derive_key(SEEDED, &call.draws(now).unwrap_or_default())
 }
 
 /// The request `incoming` asks a handler, as hyper has it: `None` when a

@@ -34,6 +34,8 @@ if runs mutants; then
     "a table made at once that marks nothing|s/if \(phase == Nameless\) marks\n.*/marks,/"
     "a table made at once of what is broken|s/          Vertices.forall\(v => is.get\(v\) != Broken\),\n//"
     "a table gone at once and its rows left|s/if \(said == Absent\) Other\n        else if/if/"
+    "a table emptied that marks nothing|s/      marks' = Partitions.mapBy\(p => if \(open.contains\(p\)\) coming else marks.get\(p\)\),/      marks' = marks,/"
+    "a table emptied and its rows left|s/      is' = Vertices.mapBy\(_ => Other\),/      is' = is,/"
     "a label given that has no name|s/    phase == Nameless implies turned == Other,\n    or \{\n      phase == Absent,/    or {\n      Set(Absent, Nameless).contains(phase),/"
     "what was seen of an earlier table counted|s/begun > 0 and isSince\(begun\)/begun > 0/"
     "a column that goes with its table|s/n <= version\n      and Set\(Declared/n == version\n      and Set(Declared/"

@@ -1,9 +1,9 @@
 //! Nodes as a page holds them.
 //!
 //! A node page is `kind u8 | count u16 | link u64 | cells`, then zeros.
-//! A leaf's cells are entries, `life u8 | key | value`, and its link is 0.
+//! A leaf's cells are entries, `standing u8 | key | value`, and its link is 0.
 //! A branch's link is its last child, and before its cells comes the tally
-//! of that child, `entries u64 | live u64 | bytes u64`; its cells are
+//! of that child, `entries u64 | live u64 | due u64 | bytes u64`; its cells are
 //! `child u64 | tally | key`, each child with the tally of the entries
 //! below it. A branch's `child` holds the keys below the
 //! cell's key and at or above the key before it; its last child holds the
@@ -15,19 +15,23 @@ use oleaph_pages::{PAGE, PageId};
 use crate::TreeError;
 use crate::payload::{Cut, MOST_ENTRY, Payload, next_overflow};
 use crate::space::{Bytes, Kind, Source, Space};
-use crate::tally::{Count, Life, Tally};
+use crate::tally::{Count, Standing, Tally};
 
 /// A key and its value, in a leaf.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
-    life: Life,
+    standing: Standing,
     key: Payload,
     value: Payload,
 }
 
 impl Entry {
-    pub(crate) const fn new(key: Payload, value: Payload, life: Life) -> Self {
-        Self { life, key, value }
+    pub(crate) const fn new(key: Payload, value: Payload, standing: Standing) -> Self {
+        Self {
+            standing,
+            key,
+            value,
+        }
     }
 
     pub(crate) const fn key(&self) -> &Payload {
@@ -40,8 +44,8 @@ impl Entry {
 
     /// Puts `value` in place of its own, whose pages the caller has let go
     /// of or kept.
-    pub(crate) fn replace(&mut self, value: Payload, life: Life) {
-        (self.value, self.life) = (value, life);
+    pub(crate) fn replace(&mut self, value: Payload, standing: Standing) {
+        (self.value, self.standing) = (value, standing);
     }
 
     /// Its key and value.
@@ -51,17 +55,20 @@ impl Entry {
 
     /// The tally of the entry alone.
     pub(crate) fn tally(&self) -> Tally {
-        Tally::one(self.key.len().saturating_add(self.value.len()), self.life)
+        Tally::one(
+            self.key.len().saturating_add(self.value.len()),
+            self.standing,
+        )
     }
 
     fn encode(&self, out: &mut Vec<u8>) {
-        out.push(self.life.tag());
+        out.push(self.standing.tag());
         self.key.encode(out);
         self.value.encode(out);
     }
 
     const fn encoded_len(&self) -> usize {
-        Life::SIZE
+        Standing::SIZE
             .saturating_add(self.key.encoded_len())
             .saturating_add(self.value.encoded_len())
     }
@@ -436,10 +443,10 @@ impl Node {
                 }
                 let mut entries = Vec::new();
                 for _ in 0..count {
-                    let life = Life::read(&mut reader)?;
+                    let standing = Standing::read(&mut reader)?;
                     let key = Payload::decode(&mut reader, Cut::Key)?;
                     let value = Payload::decode(&mut reader, Cut::Value)?;
-                    entries.push(Entry::new(key, value, life));
+                    entries.push(Entry::new(key, value, standing));
                 }
                 Self::Leaf(entries)
             }
@@ -519,7 +526,7 @@ const HEADER: usize = size_of::<u8>() + size_of::<u16>() + size_of::<u64>();
 // bytes, either half holds at most half of that and one more entry. Three
 // of the largest entries fit a page, so either half does.
 const _: () = assert!(
-    3 * (Life::SIZE + MOST_ENTRY) <= PAGE - HEADER,
+    3 * (Standing::SIZE + MOST_ENTRY) <= PAGE - HEADER,
     "a split leaf's halves fit"
 );
 
@@ -628,7 +635,7 @@ mod tests {
 
     use super::{Branch, Cell, Child, Entry, Node};
     use crate::payload::{Cut, Payload};
-    use crate::tally::{Life, Tally};
+    use crate::tally::{Life, Standing, Tally, Upkeep};
 
     fn payload(cut: Cut) -> impl Strategy<Value = Payload> {
         (proptest::collection::vec(any::<u8>(), 0..1200), 1..9_u64)
@@ -637,10 +644,12 @@ mod tests {
 
     fn node() -> impl Strategy<Value = Node> {
         let life = prop_oneof![Just(Life::Live), Just(Life::Dead)];
-        let entry = (payload(Cut::Key), payload(Cut::Value), life)
-            .prop_map(|(key, value, life)| Entry::new(key, value, life));
+        let upkeep = prop_oneof![Just(Upkeep::None), Just(Upkeep::Due)];
+        let standing = (life, upkeep).prop_map(|(life, upkeep)| Standing::new(life, upkeep));
+        let entry = (payload(Cut::Key), payload(Cut::Value), standing)
+            .prop_map(|(key, value, standing)| Entry::new(key, value, standing));
         let leaf = proptest::collection::vec(entry, 0..4).prop_map(Node::Leaf);
-        let tallies = (any::<(u64, u64)>(), any::<u64>())
+        let tallies = (any::<(u64, u64, u64)>(), any::<u64>())
             .prop_map(|(counts, bytes)| Tally::new(counts, bytes));
         let branch = (
             proptest::collection::vec((1..9_u64, tallies.clone(), payload(Cut::Key)), 0..8),

@@ -19,7 +19,8 @@
 //! is still so.
 //!
 //! Whoever keeps copies of what they read by other ways has [`Tidings`] tell
-//! them once that one may be wrong, and reads it only after.
+//! them once that one may be wrong, and reads it only after. [`Copies`] does so
+//! for the values of keys.
 
 mod answered;
 mod contests;
@@ -37,7 +38,7 @@ pub use ear::Hears;
 pub use listening::Listening;
 pub use rest::{Once, Rest};
 pub use session::{News, Session};
-pub use tidings::{Minded, Tidings};
+pub use tidings::{Copies, Minded, Tidings, Value};
 
 #[cfg(test)]
 mod tests;

@@ -18,13 +18,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::future::{Future, ready};
 use std::marker::PhantomData;
+use std::sync::OnceLock;
 
 use futures_util::future::BoxFuture;
 use lara_graph::NodeLabel;
 use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
+use oleaph_shares::Lease;
 
 use crate::catalog::index::entry::Stretch;
-use crate::plan::Step;
+use crate::plan::{Around, Step};
 use crate::row::Row;
 use crate::run::facts::afar::Afar;
 use crate::run::facts::gathered::weight::Weigh;
@@ -184,13 +186,108 @@ impl<'s, G: Parted> Spread<'s, G> {
         began: Vec<Row>,
     ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>> {
         Box::pin(async move {
-            let trip = Trip {
-                spread: self,
-                list,
-                steps,
-            };
-            trip.all(run, began).await
+            let trip = self.trip(list, steps);
+            let reached = Reached::new(began.clone());
+            let reached = trip.on(run, reached, (steps.len(), &began)).await?;
+            Ok(reached.rows)
         })
+    }
+
+    /// What rows that `reached` some step of `steps`, those of the query
+    /// itself, come to before step `until`: up to there each goes by itself,
+    /// or `reached` is where the query begins.
+    pub(crate) async fn on(
+        &self,
+        run: &mut Run<'_, G>,
+        steps: &[Step],
+        reached: Reached,
+        until: usize,
+    ) -> Result<Reached, Broken<G::Error>> {
+        let trip = self.trip(Place::default(), steps);
+        Box::pin(trip.on(run, reached, (until, &[Row::default()]))).await
+    }
+
+    /// What `rows` come to at step `at` of `steps`, those of the query itself:
+    /// one that finds something beside them, which it does `once` if it is
+    /// the same for all.
+    pub(crate) async fn beside(
+        &self,
+        run: &mut Run<'_, G>,
+        (steps, at): (&[Step], usize),
+        rows: Vec<Row>,
+        once: &Once,
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let list = Place::default();
+        let inside = Inside {
+            spread: self,
+            list: &list,
+            at: number(at),
+        };
+        let ahead = steps.get(at..).unwrap_or_default();
+        let is_same = matches!(
+            ahead.first(),
+            Some(Step::Beside(beside)) if matches!(beside.around, Around::Nothing)
+        );
+        within_bounds(if is_same {
+            let inside = AtOnce { inside, once };
+            run.step(ahead, rows.into(), &[], &inside).await?
+        } else {
+            run.step(ahead, rows.into(), &[], &inside).await?
+        })
+    }
+
+    const fn trip<'t>(&'t self, list: Place, steps: &'t [Step]) -> Trip<'t, G> {
+        Trip {
+            spread: self,
+            list,
+            steps,
+        }
+    }
+}
+
+/// Whether the order of rows is one that they were put in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Order {
+    Any,
+    Kept,
+}
+
+/// Rows on their way through a list of steps.
+#[derive(Debug, Clone)]
+pub(crate) struct Reached {
+    /// The step that they go through next.
+    at: usize,
+    rows: Vec<Row>,
+    order: Order,
+}
+
+impl Reached {
+    /// `rows` before the first step.
+    pub(crate) const fn new(rows: Vec<Row>) -> Self {
+        Self {
+            at: 0,
+            rows,
+            order: Order::Any,
+        }
+    }
+
+    /// The step that they go through next.
+    pub(crate) const fn at(&self) -> usize {
+        self.at
+    }
+
+    /// The rows, which it has no longer.
+    pub(crate) fn take(&mut self) -> Vec<Row> {
+        std::mem::take(&mut self.rows)
+    }
+
+    /// `rows`, some of these or made of these, before step `at`.
+    pub(crate) const fn with(&self, at: usize, rows: Vec<Row>) -> Self {
+        Self {
+            at,
+            rows,
+            order: self.order,
+        }
     }
 }
 
@@ -212,6 +309,40 @@ impl<G: Parted> Within<G> for Inside<'_, G> {
     ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>> {
         let list = self.list.within(self.at, nth);
         self.spread.steps(run, list, steps, began)
+    }
+}
+
+/// What was found for all rows, once it was.
+#[derive(Debug, Default)]
+pub(crate) struct Once(OnceLock<(Vec<Row>, Lease)>);
+
+/// The same step, whose first list of steps is taken once.
+struct AtOnce<'s, G> {
+    inside: Inside<'s, G>,
+    once: &'s Once,
+}
+
+impl<G: Parted> Within<G> for AtOnce<'_, G> {
+    fn steps<'a>(
+        &'a self,
+        run: &'a mut Run<'_, G>,
+        nth: u32,
+        steps: &'a [Step],
+        began: Vec<Row>,
+    ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>> {
+        if nth != 0 {
+            return self.inside.steps(run, nth, steps, began);
+        }
+        Box::pin(async move {
+            if let Some((found, _)) = self.once.0.get() {
+                return Ok(found.clone());
+            }
+            let found = self.inside.steps(run, nth, steps, began).await?;
+            let lease = run.take(Weigh::weigh_all(&found))?;
+            // Nobody else asks at the same time.
+            let _set = self.once.0.set((found.clone(), lease));
+            Ok(found)
+        })
     }
 }
 
@@ -247,29 +378,38 @@ struct Trip<'t, G> {
 }
 
 impl<G: Parted> Trip<'_, G> {
-    /// What the rows `began` come to after all of the steps.
-    async fn all(
+    /// What the rows that `reached` some step come to before step `until`, or
+    /// the first after it that wants them all. The list began with the rows
+    /// `began`.
+    async fn on(
         &self,
         run: &mut Run<'_, G>,
-        began: Vec<Row>,
-    ) -> Result<Vec<Row>, Broken<G::Error>> {
-        let mut rows = began.clone();
-        let mut at = 0_usize;
-        let mut is_sorted = false;
-        while let Some(step) = self.steps.get(at) {
+        reached: Reached,
+        (until, began): (usize, &[Row]),
+    ) -> Result<Reached, Broken<G::Error>> {
+        let Reached {
+            mut at,
+            mut rows,
+            mut order,
+        } = reached;
+        while let Some(step) = self.steps.get(at).filter(|_| at < until) {
             // Rows lose their order on their way through the parts, and
             // that of new ones may be the answer's.
-            let is_kept = is_sorted && step.keeps_order();
+            let is_kept = order == Order::Kept && step.keeps_order();
             let alone = if is_kept { 0 } else { self.alone(at) };
             rows = if alone == 0 {
-                self.here(run, at, rows, &began).await?
+                self.here(run, at, rows, began).await?
             } else {
                 self.go(run, at, rows).await?
             };
-            is_sorted = is_kept || step.sorts();
+            order = if is_kept || step.sorts() {
+                Order::Kept
+            } else {
+                Order::Any
+            };
             at = at.saturating_add(alone.max(1));
         }
-        Ok(rows)
+        Ok(Reached { at, rows, order })
     }
 
     /// How many steps from `at` on rows take each by itself.

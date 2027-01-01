@@ -397,6 +397,21 @@ fn shift(directory: &mut Side, to: ShardId) -> Settled {
     directory.settle(&steward(), ask, None)
 }
 
+/// More than one chunk of a move brings, and less than two.
+fn two_chunks() -> WriteBatch {
+    (0..4100_u16).fold(WriteBatch::new(), |batch, number| {
+        batch.put(SHOP.key(&number.to_be_bytes()), "v")
+    })
+}
+
+/// Has `side` erase [`two_chunks`], as the directory's errand at `place` says:
+/// steps between the first and the last touch nothing but keys of the space.
+fn erase(directory: &Side, side: &mut Side, place: u64) {
+    for _step in 0..5 {
+        run(directory, side, place);
+    }
+}
+
 /// Why `settled` was not allowed.
 fn refusal(settled: &Settled) -> String {
     let why = if let Settled::Disallowed(why) = settled {
@@ -471,10 +486,7 @@ fn held(side: &Side) -> Vec<(Vec<u8>, Vec<u8>)> {
 #[test]
 fn a_space_moves_with_all_it_holds_and_back() {
     let (mut directory, mut east, mut west) = three();
-    // More than one chunk brings.
-    let many = (0..1500_u16).fold(WriteBatch::new(), |batch, number| {
-        batch.put(SHOP.key(&number.to_be_bytes()), "v")
-    });
+    let many = two_chunks();
     let later = Lifetime::Until(Deadline::from_millis(1 << 50));
     done(&write(&mut east, many.put_for(SHOP.key(b"z"), "w", later)));
     let before = held(&east);
@@ -532,8 +544,7 @@ fn a_space_moves_with_all_it_holds_and_back() {
     assert!(refusal(&shift(&mut directory, EAST)).contains("t1 is still moving"));
     let kept = refusal(&learn(&mut directory, &east));
     assert!(kept.contains("no proof shows t1 moved"), "{kept}");
-    run(&directory, &mut east, 2);
-    run(&directory, &mut east, 2);
+    erase(&directory, &mut east, 2);
     assert_eq!((held(&east), burden(&east).held()), (vec![], 0));
     let shop = SHOP.get().to_be_bytes();
     let is_left = {
@@ -558,8 +569,7 @@ fn a_space_moves_with_all_it_holds_and_back() {
     assert_eq!(held(&east), holding);
     done(&learn(&mut directory, &east));
     assert_eq!(listed(&directory).opened(), 3, "where it was expected");
-    run(&directory, &mut west, 2);
-    run(&directory, &mut west, 2);
+    erase(&directory, &mut west, 2);
     done(&learn(&mut directory, &west));
     let kv = directory.ledger.kv();
     let left = [EAST, WEST].into_iter().flat_map(|shard| {
@@ -583,9 +593,7 @@ fn a_space_moves_with_all_it_holds_and_back() {
 #[test]
 fn a_chunk_from_before_the_space_left_brings_nothing() {
     let (mut directory, mut east, mut west) = three();
-    let many = (0..1500_u16).fold(WriteBatch::new(), |batch, number| {
-        batch.put(SHOP.key(&number.to_be_bytes()), "v")
-    });
+    let many = two_chunks();
     done(&write(&mut east, many));
     done(&shift(&mut directory, WEST));
     run(&directory, &mut west, 0);
