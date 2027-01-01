@@ -61,6 +61,7 @@ impl Shape {
     /// `None` where it is none of these: it has another length, something in it
     /// is no number, or it points nowhere and the angle counts.
     #[must_use]
+    #[expect(clippy::float_arithmetic, reason = "a vector is made one long")]
     pub fn fit(self, mut vector: Vec<f32>) -> Option<Vec<f32>> {
         let is_long = vector.len() == usize::from(self.length);
         if !is_long || !vector.iter().all(|one| one.is_finite()) {
@@ -80,12 +81,14 @@ impl Shape {
     }
 }
 
-/// The `f32` nearest `wide`.
+/// The `f32` nearest `wide`, as vectors are kept.
+#[must_use]
 #[expect(
+    clippy::as_conversions,
     clippy::cast_possible_truncation,
     reason = "a vector is kept as numbers of this size"
 )]
-const fn narrowed(wide: f64) -> f32 {
+pub const fn narrowed(wide: f64) -> f32 {
     wide as f32
 }
 

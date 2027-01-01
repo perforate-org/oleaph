@@ -86,7 +86,6 @@ impl Words {
     /// Embeds some of the texts that are still to be, of each index that goes by
     /// what they mean. It takes as long as the model does: run it beside the
     /// rounds.
-    #[must_use]
     pub fn embed(&self) -> Embedded {
         let mut embedded = Embedded::All;
         for kept in self.all() {

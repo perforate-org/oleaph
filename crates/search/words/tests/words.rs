@@ -1,7 +1,6 @@
 //! What is found of texts and vectors beside a replica, as it changes them.
 #![expect(
     clippy::unwrap_used,
-    clippy::panic,
     reason = "test code: a failure should panic with context"
 )]
 

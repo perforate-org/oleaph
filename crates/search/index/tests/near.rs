@@ -1,4 +1,9 @@
 //! Which documents lie nearest a vector.
+#![expect(
+    clippy::unwrap_used,
+    clippy::float_arithmetic,
+    reason = "test code: a failure should panic with context, and scores are compared"
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -66,7 +71,7 @@ fn the_nearest_of_those_that_count_come_first() {
         (b"west".to_vec(), Some(placed(&east, 1))),
         (b"north".to_vec(), Some(placed(&[1.0, 0.0, 0.0], 2))),
     ];
-    let _applied = index.apply(Version::new(2), moved).unwrap();
+    let _moved = index.apply(Version::new(2), moved).unwrap();
     assert_eq!(
         nearest(&index, &east, 9, Counting::All),
         ["west", "northeast"],
@@ -160,7 +165,7 @@ proptest! {
         for (at, batch) in (1..).zip(batches) {
             held.extend(batch.clone());
             let changes = batch.into_iter().map(|(key, value)| {
-                (vec![key], value.map(|(vector, owner)| placed(&vector, owner)))
+                (vec![key], value.map(|(vector, whose)| placed(&vector, whose)))
             });
             let _applied = index.apply(Version::new(at), changes).unwrap();
         }
@@ -175,9 +180,9 @@ proptest! {
         wanted.truncate(most);
         let found = index.near(&sought, most, Counting::Where(&owned_by(owner))).unwrap();
         prop_assert_eq!(found.len(), wanted.len());
-        for ((_, score), wanted) in found.iter().zip(&wanted) {
+        for ((_, score), best) in found.iter().zip(&wanted) {
             // The codes pick four times as many as are wanted.
-            prop_assert!((score - wanted).abs() < 0.05, "{:?} {:?}", found, wanted);
+            prop_assert!((score - best).abs() < 0.05, "{:?} {:?}", found, wanted);
         }
     }
 }

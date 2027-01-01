@@ -185,7 +185,7 @@ fn change(statement: IndexStatement) -> Result<IndexChange, Refused> {
                 }
             };
             let alone = |path: &[String]| match path {
-                [property] => named(property),
+                [one] => named(one),
                 _ => Err(refuse("an index of what lies in a record")),
             };
             let key = Key::Property(alone(&property)?);
@@ -278,16 +278,14 @@ fn vectors(options: &[(String, Value)]) -> Result<Reading, Refused> {
             refuse("a similarity of texts, which the model has its own of".to_owned())
         };
     };
-    let length = dimensions
-        .as_i128()
-        .and_then(|length| length.try_into().ok());
-    match length.and_then(|length| Shape::new(length, likeness)) {
-        Some(shape) => Ok(Reading::Vector(shape)),
-        None => refuse(format!(
+    let length = dimensions.as_i128().and_then(|all| all.try_into().ok());
+    let shape = length.and_then(|length| Shape::new(length, likeness));
+    shape.map(Reading::Vector).ok_or_else(|| {
+        Refused::Unsupported(format!(
             "a number of dimensions that is not from 1 to {}",
             Shape::LONGEST
-        )),
-    }
+        ))
+    })
 }
 
 #[cfg(test)]

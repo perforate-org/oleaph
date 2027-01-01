@@ -494,20 +494,20 @@ impl Index {
     /// something in, cut into passages: those the documents had before with their embeddings.
     fn cut(&self, changes: &Changes, keys: &BTreeSet<&[u8]>) -> Result<Cut, IndexError> {
         let mut cut = Cut::default();
-        for (key, value) in changes {
-            let Some(value) = value else {
+        let kept = changes.iter().filter_map(|(key, value)| {
+            let value = value.as_ref()?;
+            Some((key, value.hash(), value.contents()?))
+        });
+        for (key, hash, contents) in kept {
+            let row = contents.row().map(<[u8]>::to_vec);
+            if row.as_ref().is_some_and(|row| !self.encoder.takes(row)) {
                 continue;
-            };
-            let Some(contents) = value.contents() else {
-                continue;
-            };
-            if let Some(row) = contents.row().map(<[u8]>::to_vec) {
-                if self.encoder.takes(&row) {
-                    cut.place(key, &(value.hash(), contents.into_facts()), &row);
-                }
+            }
+            if let Some(row) = row {
+                cut.place(key, &(hash, contents.into_facts()), &row);
             } else {
                 let texts = (contents.title().to_owned(), passages(contents.text()));
-                cut.add(key, &(value.hash(), contents.into_facts()), texts);
+                cut.add(key, &(hash, contents.into_facts()), texts);
             }
         }
         cut.embed(&self.snapshot().cut_at(keys)?.embeddings());

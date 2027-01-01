@@ -94,21 +94,25 @@ fn question(sight: &Sight<'_>, nearest: &Nearest, row: &Row) -> Result<Option<Qu
 /// The values that `alike` stands for, for `row`, but for NULL, which nothing is
 /// equal to.
 fn values(sight: &Sight<'_>, alike: &Alike, row: &Row) -> Result<Vec<Value>, Fault> {
-    let values = match alike {
+    let mut all = match alike {
         Alike::This(one) => vec![sight.eval(one, row)?],
-        Alike::Any(all) => {
-            let values = all.iter().map(|one| sight.eval(one, row));
-            values.collect::<Result<_, _>>()?
+        Alike::Any(each) => {
+            let each = each.iter().map(|one| sight.eval(one, row));
+            each.collect::<Result<_, _>>()?
         }
-        Alike::In(list) => match sight.eval(list, row)? {
-            Value::List(values) => values,
-            Value::Null => Vec::new(),
-            _ => return Err(Fault::NotAList),
-        },
+        Alike::In(list) => {
+            let list = sight.eval(list, row)?;
+            if let Value::List(each) = list {
+                each
+            } else if matches!(list, Value::Null) {
+                Vec::new()
+            } else {
+                return Err(Fault::NotAList);
+            }
+        }
     };
-    let mut values = values;
-    values.retain(|value| !matches!(value, Value::Null));
-    Ok(values)
+    all.retain(|value| !matches!(value, Value::Null));
+    Ok(all)
 }
 
 /// What is so of the vertices that go with `asked` for `row`, if an index says it
@@ -180,10 +184,10 @@ async fn labeled<G: Graph>(
     let asked = labeled.asked(nearest.vertex);
     let criteria = known.settle(|sight| {
         let criteria = questions.iter().map(|question| {
-            let asked = question.as_ref().zip(asked.as_ref());
-            let criterion = asked
-                .map(|(question, asked)| criterion(sight, (asked, &labeled.beside), &question.row));
-            criterion.transpose().map(Option::flatten)
+            let Some((of, asked)) = question.as_ref().zip(asked.as_ref()) else {
+                return Ok(None);
+            };
+            criterion(sight, (asked, &labeled.beside), &of.row)
         });
         criteria.collect::<Result<Vec<_>, _>>()
     });
@@ -237,10 +241,10 @@ fn of_rows(
 async fn found<G: Graph>(
     known: &mut Known<'_, G>,
     nearest: &Nearest,
-    (questions, told): (&[Option<Question>], Vec<Told>),
+    (questions, whom): (&[Option<Question>], Vec<Told>),
 ) -> Result<Vec<Found>, Broken<G::Error>> {
     let mut found = vec![Found::new(); questions.len()];
-    let open = questions.iter().zip(told).enumerate();
+    let open = questions.iter().zip(whom).enumerate();
     let open = open.filter_map(|(at, (question, told))| {
         let question = question.as_ref()?;
         let is_none = matches!(&told, Told::These(these) if these.vertices() == Some(&[]));
@@ -264,24 +268,24 @@ async fn found<G: Graph>(
         let scorings: Vec<_> = scorings.collect();
         let answers = scored::told(known, &scorings).await?;
         let mut again = Vec::new();
-        for (open, mut best) in open.into_iter().zip(answers) {
-            best.sort_by(|(one, near), (other, far)| far.total_cmp(near).then(one.cmp(other)));
-            let is_full = u32::try_from(best.len()).is_ok_and(|told| told >= open.most);
-            if let (Told::Whose(_), Candidates::Labeled(labeled)) = (&open.told, &nearest.among) {
+        for (one, mut best) in open.into_iter().zip(answers) {
+            best.sort_by(|(this, near), (that, far)| far.total_cmp(near).then(this.cmp(that)));
+            let is_full = u32::try_from(best.len()).is_ok_and(|all| all >= one.most);
+            if let (Told::Whose(_), Candidates::Labeled(labeled)) = (&one.told, &nearest.among) {
                 let of = (nearest, labeled);
                 let vertices = best.iter().map(|(vertex, _)| *vertex);
-                let those = holding(known, of, &open.question.row, vertices).await?;
+                let those = holding(known, of, &one.question.row, vertices).await?;
                 best.retain(|(vertex, _)| those.contains(vertex));
             }
-            best.truncate(open.question.most);
-            let is_met = best.len() >= open.question.most || open.most == u32::MAX;
-            if let Some(found) = found.get_mut(open.at) {
+            best.truncate(one.question.most);
+            let is_met = best.len() >= one.question.most || one.most == u32::MAX;
+            if let Some(found) = found.get_mut(one.at) {
                 *found = best.into_iter().collect();
             }
             if is_full && !is_met {
                 again.push(Open {
-                    most: open.most.saturating_mul(MORE),
-                    ..open
+                    most: one.most.saturating_mul(MORE),
+                    ..one
                 });
             }
         }
@@ -291,6 +295,10 @@ async fn found<G: Graph>(
 }
 
 /// What a row has that says how near something is that an index gave `score`.
+#[expect(
+    clippy::float_arithmetic,
+    reason = "how near something is, is a fraction"
+)]
 fn told(nearness: Nearness, score: f64) -> Value {
     Value::Float64(match nearness {
         Nearness::Score => score,
@@ -303,7 +311,7 @@ fn told(nearness: Nearness, score: f64) -> Value {
 pub(in crate::run) async fn nearest<G: Graph>(
     known: &mut Known<'_, G>,
     nearest: &Nearest,
-    rows: Vec<Row>,
+    rows: &[Row],
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let keys = rows.iter().map(|row| {
         let held = nearest
@@ -325,27 +333,28 @@ pub(in crate::run) async fn nearest<G: Graph>(
     });
     let questions = questions.await?;
     let told_of = match &nearest.among {
-        Candidates::Rows => of_rows(nearest, (&rows, &places), &questions),
+        Candidates::Rows => of_rows(nearest, (rows, &places), &questions),
         Candidates::Labeled(all) => labeled(known, (nearest, all), &questions).await?,
     };
     let found = found(known, nearest, (&questions, told_of)).await?;
     let (put, nearness) = nearest.put;
     let mut out = known.facts().gather();
-    for (mut row, place) in rows.into_iter().zip(places) {
+    for (row, place) in rows.iter().zip(places) {
         let Some(found) = found.get(place) else {
             continue;
         };
         if let Candidates::Labeled(_) = nearest.among {
             out.add(found.iter().map(|(vertex, score)| {
-                let mut row = with(nearest, &row, *vertex);
-                row.put(put, told(nearness, *score));
-                row
+                let mut beside = with(nearest, row, *vertex);
+                beside.put(put, told(nearness, *score));
+                beside
             }))?;
         } else if let Some(vertex) = row.held(nearest.vertex).vertex()
             && let Some(score) = found.get(&vertex)
         {
-            row.put(put, told(nearness, *score));
-            out.add([row])?;
+            let mut beside = row.clone();
+            beside.put(put, told(nearness, *score));
+            out.add([beside])?;
         }
     }
     Ok(out.done())

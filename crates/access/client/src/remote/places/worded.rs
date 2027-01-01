@@ -107,12 +107,12 @@ impl Body for Wording {
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let index = IndexId::new(reader.read()?);
-        let (tag, topic) = (reader.read::<u8>()?, reader.bytes()?);
-        let text = || str::from_utf8(topic).map_err(|_| DecodeError::Invalid);
-        let topic = match tag {
+        let (kind, bytes) = (reader.read::<u8>()?, reader.bytes()?);
+        let text = || str::from_utf8(bytes).map_err(|_| DecodeError::Invalid);
+        let topic = match kind {
             WORDS => Topic::Words(text()?.into()),
             MEANING => Topic::Meaning(text()?.into()),
-            VECTOR => Topic::Vector(Vector::from_bytes(topic).ok_or(DecodeError::Invalid)?),
+            VECTOR => Topic::Vector(Vector::from_bytes(bytes).ok_or(DecodeError::Invalid)?),
             tag => return Err(DecodeError::Tag(tag)),
         };
         let mut partitions = Vec::new();

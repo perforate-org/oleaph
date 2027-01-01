@@ -44,7 +44,7 @@ pub(crate) struct Kept {
     model: Arc<Model>,
     /// Held while they take what the replica changed, which is told once.
     turn: Mutex<()>,
-    shelf: Mutex<Shelf>,
+    made: Mutex<Shelf>,
 }
 
 #[derive(Debug, Default)]
@@ -85,7 +85,7 @@ impl Kept {
             dir,
             model,
             turn: Mutex::default(),
-            shelf: Mutex::default(),
+            made: Mutex::default(),
         }
     }
 
@@ -121,12 +121,9 @@ impl Kept {
     /// How well those that `scoring` asks about go with its topic.
     fn fits(&self, scoring: &Scoring) -> Result<Vec<Fit>, Unscored> {
         let id = scoring.index.get();
-        let shelf = self.shelf.lock();
-        let (held, is_embedded) = (
-            shelf.indexes.get(&id).cloned(),
-            shelf.embedded.contains(&id),
-        );
-        drop(shelf);
+        let kept = self.made.lock();
+        let (held, is_embedded) = (kept.indexes.get(&id).cloned(), kept.embedded.contains(&id));
+        drop(kept);
         let Some(held) = held else {
             return Ok(Vec::new());
         };
@@ -181,10 +178,10 @@ impl Kept {
 
     /// Says that `index`, whose number is `id`, was embedded to the end.
     fn end_embedding(&self, id: u32, index: &Arc<Index>) {
-        let mut shelf = self.shelf.lock();
-        let held = shelf.indexes.get(&id);
+        let mut kept = self.made.lock();
+        let held = kept.indexes.get(&id);
         if held.is_some_and(|held| Arc::ptr_eq(held, index)) {
-            let _first = shelf.embedded.insert(id);
+            let _first = kept.embedded.insert(id);
         }
     }
 
@@ -240,7 +237,7 @@ impl Kept {
 
     /// Drops `index`, whose number is `id`, damaged as it is.
     fn lose(&self, id: u32, index: &Arc<Index>) {
-        let mut made = self.shelf.lock();
+        let mut made = self.made.lock();
         if made
             .indexes
             .get(&id)
@@ -257,12 +254,12 @@ impl Kept {
 
     /// Those that are held, by their number.
     fn indexes(&self) -> BTreeMap<u32, Arc<Index>> {
-        self.shelf.lock().indexes.clone()
+        self.made.lock().indexes.clone()
     }
 
     /// Whether every text was read.
     fn standing(&self) -> Result<(), Unscored> {
-        let standing = self.shelf.lock().standing;
+        let standing = self.made.lock().standing;
         match standing {
             Standing::Settled => Ok(()),
             Standing::Behind => Err(Unscored::Unbuilt),
@@ -271,12 +268,12 @@ impl Kept {
 
     /// Something was left out: the next round reads every text again.
     fn fall_behind(&self) {
-        self.shelf.lock().standing = Standing::Behind;
+        self.made.lock().standing = Standing::Behind;
     }
 
     /// What `replica` changed since the last round that took all.
     fn follow(&self, replica: &Replica, _turn: &MutexGuard<'_, ()>) -> Result<Round, Unscored> {
-        if self.shelf.lock().standing == Standing::Behind {
+        if self.made.lock().standing == Standing::Behind {
             replica.unfollow_changes(Following::Words);
         }
         let taken = replica.follow_changes(Following::Words, round);
@@ -335,7 +332,7 @@ impl Kept {
             self.read(id, &index, index.settle(at, there))?;
             self.clear(id, &index);
         }
-        self.shelf.lock().standing = Standing::Settled;
+        self.made.lock().standing = Standing::Settled;
         Ok(())
     }
 
@@ -343,14 +340,14 @@ impl Kept {
     /// `reading` that is saved, or an empty one. `None` where it is not held and
     /// nothing tells how it reads, or that takes a model that is not here.
     fn index(&self, id: u32, reading: Option<Reading>) -> Result<Option<Arc<Index>>, Unscored> {
-        if let Some(held) = self.shelf.lock().indexes.get(&id) {
+        if let Some(held) = self.made.lock().indexes.get(&id) {
             return Ok(Some(Arc::clone(held)));
         }
         let Some(encoder) = reading.and_then(|reading| self.model.encoder(reading)) else {
             return Ok(None);
         };
         let index = Arc::new(Index::open(encoder, &self.dir_of(id))?);
-        drop(self.shelf.lock().indexes.insert(id, Arc::clone(&index)));
+        drop(self.made.lock().indexes.insert(id, Arc::clone(&index)));
         Ok(Some(index))
     }
 
@@ -362,10 +359,10 @@ impl Kept {
     /// Drops `index`, whose number is `id`, if there is no word in it.
     fn clear(&self, id: u32, index: &Index) {
         if index.is_empty() {
-            let mut shelf = self.shelf.lock();
-            drop(shelf.indexes.remove(&id));
-            let _was = shelf.embedded.remove(&id);
-            drop(shelf);
+            let mut kept = self.made.lock();
+            drop(kept.indexes.remove(&id));
+            let _was = kept.embedded.remove(&id);
+            drop(kept);
             // What stays is empty when it is opened again, or settled then.
             drop(index.remove());
         }

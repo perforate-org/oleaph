@@ -755,7 +755,8 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
                 Some(counted) => {
                     let here = Population::only(counted.remove(&shard)?);
                     let criterion = scoring.counted.criterion().cloned();
-                    criterion.map_or(here.clone(), |is_so| here.and(&Population::whose(is_so)))
+                    criterion
+                        .map_or_else(|| here.clone(), |is_so| here.and(&Population::whose(is_so)))
                 }
             };
             let of_shard = Scoring {

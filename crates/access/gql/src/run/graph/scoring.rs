@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use leaph_gql::Value;
+use oleaph_data::narrowed;
 use oleaph_graph::GlobalVertexId;
 
 use crate::catalog::index::IndexId;
@@ -86,15 +87,6 @@ impl From<Vec<f32>> for Vector {
     }
 }
 
-/// The `f32` nearest `wide`.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "a vector is kept as numbers of this size"
-)]
-const fn narrowed(wide: f64) -> f32 {
-    wide as f32
-}
-
 /// Of which vertices there are texts, to whoever asks how well some go with
 /// something. How rare a word is, and how long a text, is told by these alone: no
 /// other has to do with an answer.
@@ -139,12 +131,10 @@ impl Population {
     #[must_use]
     pub fn and(&self, other: &Self) -> Self {
         let only = match (&self.only, &other.only) {
-            (Some(these), Some(those)) => {
-                let both = these.iter().copied();
-                Some(
-                    both.filter(|one| those.binary_search(one).is_ok())
-                        .collect(),
-                )
+            (Some(mine), Some(theirs)) => {
+                let both = mine.iter().copied();
+                let both = both.filter(|one| theirs.binary_search(one).is_ok());
+                Some(both.collect())
             }
             (one, None) | (None, one) => one.clone(),
         };

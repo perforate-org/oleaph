@@ -51,6 +51,7 @@ fn shared(words: &str, text: &str) -> usize {
 }
 
 /// What the graph says of each of `scorings`.
+#[expect(clippy::float_arithmetic, reason = "scores are fractions")]
 pub(super) fn scored(held: &Held, scorings: &[Scoring]) -> Vec<Scored> {
     let scored = scorings.iter().map(|scoring| {
         if held.unbuilt.contains(&scoring.index) {
@@ -87,9 +88,11 @@ pub(super) fn scored(held: &Held, scorings: &[Scoring]) -> Vec<Scored> {
             let record = Record::from_bytes(record.clone()).unwrap();
             Some(Value::from_binary_bytes(record.get(property)?).unwrap())
         };
-        let text_of = |vertex: &GlobalVertexId| match value_of(vertex)? {
-            Value::Text(text) => Some(text),
-            _ => None,
+        let text_of = |vertex: &GlobalVertexId| {
+            let Value::Text(text) = value_of(vertex)? else {
+                return None;
+            };
+            Some(text)
         };
         let labelled = held.with_label(label);
         let texts = labelled.iter().filter(counts).filter_map(text_of);

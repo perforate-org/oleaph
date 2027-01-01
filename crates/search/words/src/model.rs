@@ -88,7 +88,7 @@ mod tests {
         }
         assert!(Arc::ptr_eq(&first, &model.made(&text(0))), "asked again");
         let second = model.made(&text(1));
-        let _made = model.made(&text(KEPT));
+        let _newest = model.made(&text(KEPT));
         assert!(Arc::ptr_eq(&first, &model.made(&text(0))), "it is newer");
         assert!(Arc::ptr_eq(&second, &model.made(&text(1))));
         assert_eq!(model.asked.lock().len(), KEPT);

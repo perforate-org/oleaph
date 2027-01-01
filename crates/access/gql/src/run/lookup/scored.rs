@@ -1,6 +1,7 @@
 //! How well the texts of vertices go with some words, by what the indexes of
 //! these texts say.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -86,8 +87,9 @@ pub(super) async fn told<G: Graph>(
 pub(crate) async fn score<G: Graph>(
     known: &mut Known<'_, G>,
     score: &Score,
-    mut rows: Vec<Row>,
+    rows: Cow<'_, [Row]>,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
+    let mut rows = rows.into_owned();
     let asked = known.settle(|sight| {
         let asked = rows.iter().map(|row| asked(sight, score, row));
         asked.collect::<Result<Vec<_>, _>>()

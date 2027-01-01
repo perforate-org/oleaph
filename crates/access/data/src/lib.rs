@@ -55,6 +55,6 @@ pub use map::{Map, Range};
 pub use mark::{marked, unmarked};
 pub use node::NodeId;
 pub use path::{Located, Path, ScopeKey, ScopePart, Standard};
-pub use reading::{Likeness, Reading, Shape};
+pub use reading::{Likeness, Reading, Shape, narrowed};
 pub use record::{PropertyId, Record};
 pub use value::{Counter, Value};

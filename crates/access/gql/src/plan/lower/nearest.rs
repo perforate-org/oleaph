@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use leaph_gql::ast;
+use leaph_gql_planner::PlanOp;
 use leaph_gql_planner::plan::{SearchOutputKind, SearchOutputPlan, SearchProviderPlan};
 use oleaph_data::{Likeness, Reading};
 
@@ -14,16 +15,6 @@ use crate::catalog::name::Name;
 use crate::plan::expr::{Expr, reads_outside};
 use crate::plan::nearest::{Candidates, Labeled, Nearest, Nearness};
 use crate::plan::{Listed, Slot, Step};
-
-/// A `SEARCH` as the planner has it.
-pub(super) struct Asked<'q> {
-    /// The variable of the vertices.
-    pub binding: &'q str,
-    /// Where they are looked for, and by what.
-    pub provider: &'q SearchProviderPlan,
-    /// What tells how near each is.
-    pub output: &'q SearchOutputPlan,
-}
 
 /// What a `SEARCH` asks for that no index of vectors does.
 fn unsupported(provider: &SearchProviderPlan) -> Result<(), Refused> {
@@ -64,6 +55,10 @@ impl Unscanned {
     /// of what the last of them pairs: `None` where there is no such scan, where `index`
     /// does not have all that it finds, or where a condition of the vertices reads a
     /// place for which `is_there` does not hold.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "only these leave a scan where it can be taken from"
+    )]
     fn of(
         steps: &[Step],
         slot: Slot,
@@ -71,7 +66,7 @@ impl Unscanned {
         is_there: &impl Fn(Slot) -> bool,
     ) -> Option<Self> {
         let (last, before) = steps.split_last()?;
-        let inner = |steps: &[Step]| Self::of(steps, slot, index, is_there);
+        let inner = |some: &[Step]| Self::of(some, slot, index, is_there);
         match last {
             Step::Scan(of, listed) => {
                 let has_all = match listed {
@@ -109,94 +104,100 @@ impl Unscanned {
                     left.steps = found.steps;
                     found.whose
                 };
-                let mut steps = before.to_vec();
+                let mut kept = before.to_vec();
                 // Nothing is left to pair where the scan was all there was of a side.
                 if right.steps.is_empty() {
-                    steps.extend(left.steps);
+                    kept.extend(left.steps);
                 } else if left.steps.is_empty() {
-                    steps.extend(right.steps);
+                    kept.extend(right.steps);
                 } else {
                     let fills = fills.iter().copied().filter(|fill| *fill != slot);
                     let fills = fills.collect();
-                    steps.push(Step::Pair { left, right, fills });
+                    kept.push(Step::Pair { left, right, fills });
                 }
-                Some(Self { steps, whose })
+                Some(Self { steps: kept, whose })
             }
             _ => None,
         }
     }
 }
 
-impl Asked<'_> {
-    /// Adds its steps to `steps`.
-    pub(super) fn lower(
-        &self,
-        terms: &mut Terms<'_>,
-        scope: &mut Scope,
-        steps: &mut Vec<Step>,
-    ) -> Result<(), Refused> {
-        unsupported(self.provider)?;
-        let SearchProviderPlan::VectorIndex {
-            index_name,
-            query,
-            limit,
-            filter,
-            ..
-        } = self.provider;
-        let name = index_name.join(".");
-        let index = Name::new(&name).ok();
-        let index = index.and_then(|name| terms.catalog().nearing(&name));
-        let index = index.ok_or(Refused::Unsearchable(name))?;
-        let nearness = nearness(self.output, index.reading)?;
-        let vertex = scope.slot(self.binding);
-        let vertex = vertex.ok_or_else(|| Refused::Unbound(self.binding.to_owned()))?;
-        let to = terms.expr(query, scope)?;
-        let most = terms.expr(limit, scope)?;
-        let whose = filter
-            .as_ref()
-            .map(|filter: &ast::Expr| terms.expr(filter, scope));
-        let whose: Vec<_> = whose.transpose()?.into_iter().collect();
-        let once: BTreeSet<_> = [&to, &most].into_iter().flat_map(reads_outside).collect();
-        if once.contains(&vertex) {
-            let what = "SEARCH for what the searched nodes have themselves";
-            return Err(Refused::unsupported(what));
-        }
-        // What else is read is worked out of each row, and so after the vertices.
-        let is_there = |slot| scope.is_named(slot);
-        let asked = whose.iter().flat_map(reads_outside).chain(once.clone());
-        let is_all_there = asked.into_iter().all(is_there);
-        let unscanned = is_all_there.then(|| Unscanned::of(steps, vertex, &index, &is_there));
-        let (among, read) = if let Some(mut unscanned) = unscanned.flatten() {
-            unscanned.whose.extend(whose);
-            *steps = unscanned.steps;
-            let whose = unscanned.whose;
-            let read: BTreeSet<_> = whose.iter().flat_map(reads_outside).chain(once).collect();
-            let labeled = Labeled {
-                label: index.label,
-                whose,
-                beside: index.beside,
-            };
-            (Candidates::Labeled(labeled), read)
-        } else {
-            let read = whose.iter().flat_map(reads_outside).chain(once).collect();
-            if !whose.is_empty() {
-                steps.push(Step::Filter(whose));
-            }
-            (Candidates::Rows, read)
-        };
-        let by = read.into_iter();
-        let by = by.filter(|slot| *slot != vertex && scope.is_named(*slot));
-        let by = by.collect();
-        steps.push(Step::Nearest(Box::new(Nearest {
-            vertex,
-            put: (scope.bind(&self.output.alias), nearness),
-            index: index.index,
-            reading: index.reading,
-            to,
-            most,
-            by,
-            among,
-        })));
-        Ok(())
+/// Adds the steps of `op`, a `SEARCH`, to `steps`.
+pub(super) fn lower(
+    op: &PlanOp,
+    terms: &mut Terms<'_>,
+    scope: &mut Scope,
+    steps: &mut Vec<Step>,
+) -> Result<(), Refused> {
+    let PlanOp::Search {
+        binding,
+        provider,
+        output,
+    } = op
+    else {
+        return Ok(());
+    };
+    unsupported(provider)?;
+    let SearchProviderPlan::VectorIndex {
+        index_name,
+        query,
+        limit,
+        filter,
+        ..
+    } = provider;
+    let name = index_name.join(".");
+    let index = Name::new(&name).ok();
+    let index = index.and_then(|known| terms.catalog().nearing(&known));
+    let index = index.ok_or(Refused::Unsearchable(name))?;
+    let nearness = nearness(output, index.reading)?;
+    let vertex = scope.slot(binding);
+    let vertex = vertex.ok_or_else(|| Refused::Unbound(binding.to_string()))?;
+    let to = terms.expr(query, scope)?;
+    let most = terms.expr(limit, scope)?;
+    let whose = filter
+        .as_ref()
+        .map(|filter: &ast::Expr| terms.expr(filter, scope));
+    let whose: Vec<_> = whose.transpose()?.into_iter().collect();
+    let once: BTreeSet<_> = [&to, &most].into_iter().flat_map(reads_outside).collect();
+    if once.contains(&vertex) {
+        let what = "SEARCH for what the searched nodes have themselves";
+        return Err(Refused::unsupported(what));
     }
+    // What else is read is worked out of each row, and so after the vertices.
+    let is_there = |slot| scope.is_named(slot);
+    let asked = whose.iter().flat_map(reads_outside).chain(once.clone());
+    let is_all_there = asked.into_iter().all(is_there);
+    let unscanned = is_all_there.then(|| Unscanned::of(steps, vertex, &index, &is_there));
+    let (among, read) = if let Some(mut unscanned) = unscanned.flatten() {
+        unscanned.whose.extend(whose);
+        *steps = unscanned.steps;
+        let all = unscanned.whose;
+        let read: BTreeSet<_> = all.iter().flat_map(reads_outside).chain(once).collect();
+        let labeled = Labeled {
+            label: index.label,
+            whose: all,
+            beside: index.beside,
+        };
+        (Candidates::Labeled(labeled), read)
+    } else {
+        let read = whose.iter().flat_map(reads_outside).chain(once).collect();
+        if !whose.is_empty() {
+            steps.push(Step::Filter(whose));
+        }
+        (Candidates::Rows, read)
+    };
+    let by = read.into_iter();
+    let by = by.filter(|slot| *slot != vertex && scope.is_named(*slot));
+    let by = by.collect();
+    steps.push(Step::Nearest(Box::new(Nearest {
+        vertex,
+        put: (scope.bind(&output.alias), nearness),
+        index: index.index,
+        reading: index.reading,
+        to,
+        most,
+        by,
+        among,
+    })));
+    Ok(())
 }

@@ -76,8 +76,10 @@ impl Finds {
     /// it calls one that finds them as `other`.
     pub(super) const fn is_called_as(self, other: Self) -> bool {
         match (self, other) {
-            (Self::Values(one), Self::Values(other)) => one as u8 == other as u8,
-            (Self::Contents(_), Self::Contents(_)) => true,
+            (Self::Values(Sharing::Many), Self::Values(Sharing::Many))
+            | (Self::Values(Sharing::One), Self::Values(Sharing::One))
+            | (Self::Values(Sharing::Alone), Self::Values(Sharing::Alone))
+            | (Self::Contents(_), Self::Contents(_)) => true,
             (Self::Read(one), Self::Read(other)) => {
                 matches!(one, Reading::Words) == matches!(other, Reading::Words)
             }
@@ -646,7 +648,7 @@ impl Index {
     }
 
     /// How its entries lie.
-    fn layout(&self) -> Layout {
+    const fn layout(&self) -> Layout {
         match self.of {
             _ if matches!(self.finds, Finds::Read(_)) => Layout::Words,
             Carriers::Nodes(_) | Carriers::Edges(_) => Layout::Whole(self.sharing()),
@@ -1667,7 +1669,7 @@ mod tests {
                 let id = IndexId::new(id);
                 let next = match what {
                     0..=4 => {
-                        let shape = Shape::new(of + 1, Likeness::Dot).unwrap();
+                        let shape = Shape::new(of.saturating_add(1), Likeness::Dot).unwrap();
                         let finds = [
                             Sharing::Many.into(),
                             Sharing::One.into(),

@@ -437,18 +437,7 @@ impl<'q> Lower<'q> {
             PlanOp::HopFilter { .. } => self.was_asked()?,
             PlanOp::ShortestPath { .. } => self.search(rest, scope, steps)?,
             PlanOp::SearchPaths { .. } => self.searched(op, scope, steps)?,
-            PlanOp::Search {
-                binding,
-                provider,
-                output,
-            } => {
-                let asked = nearest::Asked {
-                    binding,
-                    provider,
-                    output,
-                };
-                asked.lower(&mut self.terms, scope, steps)?;
-            }
+            PlanOp::Search { .. } => nearest::lower(op, &mut self.terms, scope, steps)?,
             PlanOp::KeepBindings { bindings } => scope.keep(bindings),
             PlanOp::OptionalMatch { sub_plan } => {
                 steps.push(Step::Optional(self.branch(sub_plan, scope)?));
