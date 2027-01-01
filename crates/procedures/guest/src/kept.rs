@@ -13,4 +13,3 @@ pub(crate) mod scope;
 pub(crate) mod set;
 pub(crate) mod setup;
 pub(crate) mod volume;
-pub(crate) mod word;

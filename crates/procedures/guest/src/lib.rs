@@ -248,6 +248,7 @@ pub mod __bindings {
 pub use area::place::{Placed, Shared};
 pub use area::search::Hit;
 pub use call::caller::{Caller, Principal};
+pub use call::word::{NotGiven, Word, WordId};
 #[cfg(feature = "gql")]
 pub use call::{Cached, ForCaller};
 pub use call::{Call, Query, Update, handling};
@@ -268,7 +269,6 @@ pub use kept::scope::{Scope, Structure};
 pub use kept::set::Set;
 pub use kept::setup::Setup;
 pub use kept::volume::Volume;
-pub use kept::word::{NotGiven, Word, WordId};
 pub use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value as GraphValue, ValueKind};
 pub use log;
 pub use oleaph_data::{

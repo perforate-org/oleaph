@@ -2,12 +2,12 @@
 
 use std::time::Duration;
 
+use super::Update;
 #[cfg(not(any(test, feature = "testing")))]
 use crate::__bindings::oleaph::db::words as host;
 use crate::__bindings::oleaph::db::words::Fault;
 #[cfg(any(test, feature = "testing"))]
 use crate::area::memory::words as host;
-use crate::call::Update;
 
 /// An app's word that a session key speaks for a person, to the apps of one
 /// space that takes the app's sign-ins (`sign-ins`), until a time.
