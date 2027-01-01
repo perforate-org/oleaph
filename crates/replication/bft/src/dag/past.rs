@@ -33,6 +33,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use crate::checkpoint::{Height, Milestone, Succession};
 use crate::committee::Vouchers;
 use crate::dag::{Certificate, Weight};
+use crate::order::Docket;
 use crate::rejection::Rejection;
 use crate::view::{Epoch, Time};
 use crate::wire::{put_count, read_count};
@@ -43,7 +44,7 @@ pub struct Passed {
     height: Height,
     time: Time,
     epoch: Epoch,
-    commands: Vec<Vec<u8>>,
+    commands: Vec<Docket>,
     kept: Option<Milestone>,
 }
 
@@ -54,7 +55,7 @@ impl Passed {
     #[must_use]
     pub(in crate::dag) const fn new(
         (height, time, epoch): (Height, Time, Epoch),
-        commands: Vec<Vec<u8>>,
+        commands: Vec<Docket>,
         kept: Option<Milestone>,
     ) -> Self {
         Self {
@@ -92,7 +93,7 @@ impl Passed {
 
     /// About how many bytes it takes.
     pub(in crate::dag) fn len(&self) -> u64 {
-        let commands = self.commands.iter().map(Vec::len);
+        let commands = self.commands.iter().map(|command| command.as_bytes().len());
         let bytes = commands.fold(size_of::<Self>(), usize::saturating_add);
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
@@ -118,7 +119,7 @@ impl Passed {
         put_count(out, self.commands.len())?;
         self.commands
             .iter()
-            .try_for_each(|command| put_bytes(out, command))
+            .try_for_each(|command| put_bytes(out, command.as_bytes()))
     }
 
     /// Reads what [`Passed::encode`] wrote.
@@ -138,7 +139,7 @@ impl Passed {
             _ => return Err(DecodeError::Invalid),
         };
         let count = read_count(reader)?;
-        let commands = (0..count).map(|_| Ok(reader.bytes()?.to_vec()));
+        let commands = (0..count).map(|_| Ok(Docket::from(reader.bytes()?)));
         let commands = commands.collect::<Result<_, DecodeError>>()?;
         Ok(Self::new(place, commands, kept))
     }

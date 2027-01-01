@@ -128,7 +128,7 @@ pub(super) fn draw(session: &Calling<'_, '_>, call: &Call, draw: u64) -> Result<
     let drawn = call.draws(session.now());
     let drawn = drawn.map_err(|_too_large| Refusal::Declined)?;
     let mut hasher = blake3::Hasher::new_derive_key(DRAWN);
-    let _so_far = hasher.update(drawn.bytes()).update(&draw.to_le_bytes());
+    let _so_far = hasher.update(&drawn).update(&draw.to_le_bytes());
     Ok(hasher.finalize().into())
 }
 

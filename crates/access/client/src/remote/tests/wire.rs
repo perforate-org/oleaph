@@ -59,7 +59,8 @@ fn look() -> impl Strategy<Value = Look> {
             direction
         ))),
         rosters.clone().prop_map(Look::Vertices),
-        rosters.prop_map(Look::Count),
+        rosters.clone().prop_map(Look::Count),
+        rosters.prop_map(Look::Tied),
         bytes().prop_map(Look::Value),
         bytes().prop_map(Look::Lifetime),
         bytes().prop_map(Look::Start),

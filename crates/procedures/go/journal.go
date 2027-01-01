@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/perforate-org/oleaph-go/internal/host"
+	"github.com/perforate-org/oleaph-go/internal/layout"
 	"github.com/perforate-org/oleaph-go/internal/records"
 )
 
@@ -75,7 +76,7 @@ func (j Journal[V]) InPlot[P any](plot P) Journal[V] {
 	return j
 }
 
-func (j Journal[V]) records() records.Records { return records.Under(j.scope.keys(aJournal)) }
+func (j Journal[V]) records() records.Records { return records.Under(j.scope.keys(layout.AJournal)) }
 
 // released is how many pages one write lets go of at most, beside as many as it took: as in the Rust
 // SDK.

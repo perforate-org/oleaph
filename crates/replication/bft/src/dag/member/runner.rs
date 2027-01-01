@@ -493,7 +493,7 @@ impl Runner {
         let offered = saved.and_then(|_| self.archive.offered().cloned());
         let ran = due.load.commands.into_iter().zip(settled);
         let ran = ran.map(|(command, became)| Ran {
-            command: command.as_bytes().to_vec(),
+            command,
             settled: became,
         });
         let settling = Settling {
