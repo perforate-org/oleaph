@@ -8,11 +8,11 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
+use super::apps::Four;
 use super::apps::{
     GUEST, Running, WEB_GUEST, edition_of, files, heard, http, http_signed, sent_to, unchanged,
     waits_of, websocket,
 };
-use super::apps::four::Four;
 use super::archive::{chartered, rewind, shard_past, tells};
 use super::{
     ANSWER_TIMEOUT, Console, OLEAPH, alone, apart, awaited, client, key_of, once, own_addr,
@@ -62,12 +62,7 @@ fn believe(console: &mut Console, dir: &Path, (shard, serial): (u64, u64), peer:
 }
 
 /// The same, of a shard whose members `members` run, as three of them consent.
-fn believe_together(
-    members: &mut [Console],
-    dir: &Path,
-    (shard, serial): (u64, u64),
-    peer: &str,
-) {
+fn believe_together(members: &mut [Console], dir: &Path, (shard, serial): (u64, u64), peer: &str) {
     let file = dir.join("amendment");
     let file = file.to_str().unwrap();
     let mut amendment = format!("shard {shard}\nserial {serial}\n{peer}\n");
@@ -1576,11 +1571,7 @@ fn a_space_comes_back_on_other_nodes_from_the_one_archive_there_is() {
     assert!(stopped.quit().is_empty(), "nothing more");
     assert_eq!(console.ask("tenant 90 share 92", 1), "ok", "shared too");
 
-    let (is_back, said) = lodge(
-        ann.path(),
-        directory,
-        &["restore", "shop", "--at", &then],
-    );
+    let (is_back, said) = lodge(ann.path(), directory, &["restore", "shop", "--at", &then]);
     assert!(is_back, "{said}");
     let held = on(&["get", "a"]);
     assert!(held.starts_with("a = apple"), "{held}");

@@ -161,13 +161,15 @@ pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
         Lodges::Restore(at) => {
             lodging.recall(name, at.deadline()).await?;
             lodging.returned(name).await?;
-            // What it held until now is in the record too.
-            let now = Deadline::of(SystemTime::now());
-            let [at, before] = [at.deadline(), now].map(|at| Moment::at(Bygone::begun(at)));
             lodging.came(name).await?;
-            Ok(format!(
-                "ok: {name} is as it was at {at}; to undo that, restore it --at {before}"
-            ))
+            let at = Moment::at(Bygone::begun(at.deadline()));
+            // What it held until it moved is in the record too.
+            let (_, tenancy) = lodging.tenancy(name).await?;
+            let before = tenancy.trace().before().map_or_else(String::new, |before| {
+                let before = Moment::at(before);
+                format!("; to undo that, restore it --at {before}")
+            });
+            Ok(format!("ok: {name} is as it was at {at}{before}"))
         }
         Lodges::Keep => {
             lodging.keep(name).await?;
