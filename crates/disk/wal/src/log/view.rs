@@ -83,40 +83,43 @@ impl Reading {
         })
     }
 
-    /// The next record that is neither before `from` nor at `ends` or after.
-    fn next(&mut self, from: Lsn, ends: Lsn) -> Result<Option<(Lsn, Vec<u8>)>> {
-        while self.next.0 < ends {
-            let lsn = self.next.0;
-            if let Some(payload) = self.read(from)? {
-                return Ok(Some((lsn, payload)));
-            }
-        }
-        Ok(None)
-    }
-
-    /// The next record's payload, or `None` when it is before `from` or a
-    /// mark stands in front of it.
-    fn read(&mut self, from: Lsn) -> Result<Option<Vec<u8>>> {
+    /// Goes on by what stands next: a mark, or a record that comes before
+    /// `ends`. One before `from` is passed over.
+    fn step(&mut self, from: Lsn, ends: Lsn) -> Result<Step> {
         let (lsn, at) = self.next;
+        if lsn >= ends {
+            return Ok(Step::End);
+        }
         let head = self.window.look(at, HEADER_LEN)?;
         let len = match self.segment.stands(head.first_chunk(), self.next)? {
             Stands::Mark => {
                 self.window.pass(SyncMark::LEN);
                 self.next = (lsn, at.saturating_add(len_u64(SyncMark::LEN)));
-                return Ok(None);
+                return Ok(Step::Passed);
             }
             Stands::Frame(len) => len,
         };
-        let payload = if lsn < from {
-            None
+        let step = if lsn < from {
+            Step::Passed
         } else {
             let whole = self.window.look(at, len)?;
-            Some(self.segment.payload(whole, lsn, at, self.protection)?)
+            let payload = self.segment.payload(whole, lsn, at, self.protection)?;
+            Step::Record(lsn, payload)
         };
         self.window.pass(len);
         self.next = (lsn.next(), at.saturating_add(len_u64(len)));
-        Ok(payload)
+        Ok(step)
     }
+}
+
+/// One step of reading records in a row.
+#[derive(Debug)]
+enum Step {
+    Record(Lsn, Vec<u8>),
+    /// Something else stood there. What comes after it is next.
+    Passed,
+    /// Nothing is left.
+    End,
 }
 
 /// What a file holds from some place on.
@@ -169,20 +172,20 @@ impl Window {
 }
 
 impl Records {
-    fn read(&mut self) -> Result<Option<(Lsn, Vec<u8>)>> {
-        loop {
-            let ends = self.segments.as_slice().first();
-            let ends = ends.map_or(self.end, Segment::first);
-            if let Some(reading) = &mut self.reading
-                && let Some(record) = reading.next(self.from, ends)?
-            {
-                return Ok(Some(record));
+    fn step(&mut self) -> Result<Step> {
+        let ends = self.segments.as_slice().first();
+        let ends = ends.map_or(self.end, Segment::first);
+        if let Some(reading) = &mut self.reading {
+            let step = reading.step(self.from, ends)?;
+            if !matches!(step, Step::End) {
+                return Ok(step);
             }
-            let Some(segment) = self.segments.next() else {
-                return Ok(None);
-            };
-            self.reading = Some(Reading::of(segment, self.from)?);
         }
+        let Some(segment) = self.segments.next() else {
+            return Ok(Step::End);
+        };
+        self.reading = Some(Reading::of(segment, self.from)?);
+        Ok(Step::Passed)
     }
 }
 
@@ -190,6 +193,13 @@ impl Iterator for Records {
     type Item = Result<(Lsn, Vec<u8>)>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.read().transpose()
+        loop {
+            match self.step() {
+                Ok(Step::Record(lsn, payload)) => return Some(Ok((lsn, payload))),
+                Ok(Step::Passed) => {}
+                Ok(Step::End) => return None,
+                Err(error) => return Some(Err(error)),
+            }
+        }
     }
 }
