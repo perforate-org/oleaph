@@ -148,6 +148,22 @@ fn deploys(
         !done && wrong.contains("does not hold what its name says"),
         "{wrong}"
     );
+    goes_back_to_no_older_go(folder.path(), || deploy(&from));
+}
+
+/// Checks that `deploy` does not put what `folder` has over a version that was
+/// built with a newer Go.
+fn goes_back_to_no_older_go(folder: &Path, deploy: impl Fn() -> (bool, String)) {
+    let app = folder.join("made");
+    let puts = |go: &str| {
+        made_with(go, WEB_GUEST, &app);
+        let _script = built(folder, app.to_str().unwrap(), &format!("// {go}"));
+        deploy()
+    };
+    let (done, said) = puts("go1.27.6");
+    assert!(done, "{said}");
+    let (done, why) = puts("go1.20.0");
+    assert!(!done && why.contains("--older-go"), "{why}");
 }
 
 #[test]

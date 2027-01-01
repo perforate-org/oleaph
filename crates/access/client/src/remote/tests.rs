@@ -1442,6 +1442,15 @@ fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
 }
 
 #[test]
+fn a_replica_tells_what_an_app_was_built_of() {
+    let bodies = oleaph_storage::Bodies::DEFAULT;
+    let silent = crate::Faced::new(oleaph_storage::Face::Handler, bodies);
+    assert_eq!(silent.built(), None);
+    let made = silent.made(Some(b"{}".to_vec()));
+    assert_eq!(made.built(), Some(b"{}".as_slice()));
+}
+
+#[test]
 fn a_replica_tells_which_versions_of_an_app_it_keeps() {
     let kept = |replica: &Fake| ask(replica, Call::Editions(crate::fixture::shop()));
     let bare = Fake::whole(Route::Here);

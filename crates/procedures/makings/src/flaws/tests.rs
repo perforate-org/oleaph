@@ -1,4 +1,4 @@
-use super::{Flaw, Index, Page, fix};
+use super::{Flaw, FlawId, Index, Page, fix};
 use crate::GoVersion;
 
 const INDEX: &str = r#"[
@@ -117,4 +117,10 @@ fn what_is_no_page_of_the_database_is_told() {
         assert!(Index::read(bad.as_bytes()).is_err(), "{bad}");
     }
     assert!(Page::read(b"[]").is_err());
+}
+
+#[test]
+fn a_flaw_is_written_by_its_name() {
+    let id = FlawId::try_from("GO-2026-1234".to_owned()).unwrap();
+    assert_eq!(serde_json::to_value(id).unwrap(), "GO-2026-1234");
 }
