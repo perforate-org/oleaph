@@ -1331,17 +1331,14 @@ impl Core {
         self.hard = self.hard.voted(term, Some(Ballot::new(me, own)));
         let mut gathered = Gathered::default();
         gathered.take((me, self.hard.recall().disk()), self.pool.testimony());
-        let asked = std::mem::replace(
-            &mut self.role,
-            Role::Candidate {
-                poll: Poll::stood(me, self.hard.recall()),
-                plea,
-                gathered,
-            },
-        );
-        let asked = match asked {
-            Role::PreCandidate { poll } => poll,
+        let asked = match &self.role {
+            Role::PreCandidate { poll } => poll.clone(),
             Role::Follower { .. } | Role::Candidate { .. } | Role::Leader { .. } => Poll::default(),
+        };
+        self.role = Role::Candidate {
+            poll: Poll::stood(me, self.hard.recall(), &asked),
+            plea,
+            gathered,
         };
         self.wait();
         for voter in self.members.voters().filter(|voter| *voter != me) {
@@ -1467,11 +1464,12 @@ impl Core {
         }
     }
 
-    /// Counts a voter that refused its vote. Once no quorum is left that
-    /// may elect it, it asks for the next term soon, and not only as long
-    /// after as a follower waits: if nobody won this one, the shard has no
-    /// leader. The draw keeps those that split the votes from doing so
-    /// again, and leaves a winner the time to be heard from.
+    /// Counts a voter that refused its vote. Once no quorum is left that may
+    /// elect it, among those that answered, it asks for the next term soon, and
+    /// not only as long after as a follower waits: if nobody won this one, the
+    /// shard has no leader. A vote that comes until then still counts. The draw
+    /// keeps those that split the votes from doing so again, and leaves a
+    /// winner the time to be heard from.
     fn refused(&mut self, from: NodeId, verdict: Verdict) {
         let Role::Candidate { poll, .. } = &mut self.role else {
             return;
