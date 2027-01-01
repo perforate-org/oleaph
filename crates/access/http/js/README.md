@@ -95,9 +95,10 @@ and keep which account each principal belongs to:
 | `notes` | the account's number, the note's | the note |
 
 A user then has several ways to sign in, a passkey beside a browser's own
-key, say, and keeps the data when one is lost or replaced. To add a way, the app gives the account, as it is signed in, a secret that is used
-once and soon ends; the user signs in the new way and hands it in. Take no
-principal's word that it belongs to an account without one.
+key, say, and keeps the data when one is lost or replaced. To add a way, the
+app gives the account, as it is signed in, a secret that is used once and soon
+ends; the user signs in the new way and hands it in. Take no principal's word
+that it belongs to an account without one.
 
 ## Keys
 
