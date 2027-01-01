@@ -17,6 +17,7 @@ import { CommitteePage } from "@/features/committee";
 import { Away, Opening, SignIn } from "@/features/entry";
 import { EventsPage } from "@/features/events";
 import { GitHubPage } from "@/features/github";
+import { GraphPage } from "@/features/graph";
 import { LinkPage } from "@/features/linking";
 import { LogsPage } from "@/features/logs";
 import { OverviewPage } from "@/features/overview";
@@ -68,6 +69,9 @@ function Shown(props: { seen: Overview }) {
             <>
               <If when={page() === "overview"}>
                 <OverviewPage space={shown()} />
+              </If>
+              <If when={page() === "graph"}>
+                <GraphPage />
               </If>
               <If when={page() === "logs"}>
                 <LogsPage />

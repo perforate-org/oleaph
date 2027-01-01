@@ -320,6 +320,7 @@ below are covered so far.
 | Each node writes down its own, in `console/history` in its directory, and removes it after a day. | Test: [`a_day_is_kept_and_no_more`](../crates/host/console/src/history.rs) |
 | Remove the file to shut the browser out at once. | Test: [`an_operator_whose_file_is_removed_is_none`](../crates/host/console/src/tests.rs) |
 | An operator reads the state of the whole cluster and the logs of its apps | Test: [`an_operator_s_browser_reads_what_apps_logged`](../crates/node/tests/console/browser.rs) |
+| An operator sees of a graph only what its space grants them, or everybody. | Test: [`an_operator_sees_of_a_graph_what_the_space_grants_them`](../crates/node/tests/console/browser.rs) |
 | An operator can link a repository to any app | Test: [`an_operator_links_a_repository_and_nobody_else`](../crates/host/console/src/tests.rs) |
 | An operator can move a new version of an app on to more people, or take it back. | Test: [`an_operator_steers_a_version_on_its_way`](../crates/host/console/src/tests.rs); Test: [`an_operator_steers_a_version_on_its_way`](../crates/node/tests/console/browser.rs) |
 | The page therefore opens on any node that runs, even when the others are gone. | Test: [`a_console_opens_while_no_shard_has_a_leader`](../crates/node/tests/console/browser.rs) |

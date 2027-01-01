@@ -219,3 +219,40 @@ test("an operator links a repository that GitHub was told to show, and disconnec
   await app.press("text:Connect GitHub");
   await app.waitFor("text:nobody: no such organization");
 });
+
+test("an operator asks the graph of a space, and follows its edges", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("text:ledger");
+  await app.press("label:Open the menu");
+  await app.press("label:Graph");
+  // Nobody granted them anything there.
+  await app.waitFor("text:No access");
+  await app.waitFor("label:Shards", { state: "gone" });
+  const grants = app.texts().flatMap((text) => text.split("\n"));
+  for (const what of ["MATCH ON GRAPH CURRENT_GRAPH NODES", "READ ON GRAPH CURRENT_GRAPH EDGES"]) {
+    expect(grants).toContain(`gql ledger GRANT ${what} * TO PRINCIPAL 'abcde-fghij-klmno'`);
+  }
+  await app.press("label:Open the menu");
+  await app.press("label:Space ledger, BFT · 4 members");
+  await app.press("text:shop");
+  await app.waitFor("label:Shards", { state: "gone" });
+  await app.press("label:Show Person");
+  await app.waitFor("text:2 rows · 2 nodes");
+  expect(app.texts()).not.toContain("Cleo");
+  await app.press("label:Person Bob");
+  await app.waitFor("text:32");
+  await app.press("label:Expand");
+  await app.press("text:KNOWS");
+  await app.waitFor("label:Person Cleo");
+  await app.waitFor("text:2 rows · 3 nodes");
+  await app.press("text:SQL");
+  await app.press("text:Run");
+  await app.waitFor("text:First 2 rows");
+  for (const text of ["name", "Ada", "31", "NULL", '{"a":1}']) {
+    expect(app.texts()).toContain(text);
+  }
+  await app.press("text:GQL");
+  await app.type("label:Query", "INSERT (:Person)");
+  await app.press("text:Run");
+  await app.waitFor("text:a query that changes something is not supported");
+});

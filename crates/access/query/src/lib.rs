@@ -29,6 +29,6 @@ pub use oleaph_gql::{
     frame, numbered, time,
 };
 pub use oleaph_grants::Mistaken;
-pub use queries::{Known, Locking, Paging, Queries, Saved, Transaction, Voice};
+pub use queries::{Glimpse, Known, Labels, Locking, Paging, Queries, Saved, Transaction, Voice};
 pub use stop::Stop;
 pub use unanswered::{Broken, Denial, State, Unanswered, Unchanged};

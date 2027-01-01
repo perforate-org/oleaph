@@ -86,6 +86,7 @@ const NOBODY: u8 = 1;
 const SOMEBODY: u8 = 2;
 const SIGNED: u8 = 3;
 const HEEDED: u8 = 4;
+const GRANTED: u8 = 5;
 
 const DONE: u8 = 1;
 const OUTRUN: u8 = 2;
@@ -108,6 +109,10 @@ pub(crate) fn encode(
         Asker::Caller(None) => out.push(NOBODY),
         Asker::Caller(Some(principal)) => {
             out.push(SOMEBODY);
+            put_bytes(&mut out, principal.as_bytes())?;
+        }
+        Asker::Granted(principal) => {
+            out.push(GRANTED);
             put_bytes(&mut out, principal.as_bytes())?;
         }
         Asker::Signed(principal, delivery) => {
@@ -150,6 +155,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Sent, DecodeError> {
         HEEDED => Asker::Trusted(Heeded::Whoever),
         NOBODY => Asker::Caller(None),
         SOMEBODY => Asker::Caller(Some(read_principal(&mut reader)?)),
+        GRANTED => Asker::Granted(read_principal(&mut reader)?),
         SIGNED => {
             let principal = read_principal(&mut reader)?;
             Asker::Signed(principal, reader.read::<[u8; Delivery::LEN]>()?.into())

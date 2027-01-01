@@ -32,7 +32,7 @@ use std::time::{Duration, SystemTime};
 use oleaph_allowance::Allowance;
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, ResistantKey, VerifyingKey};
-use oleaph_http::Views;
+use oleaph_http::{Door, Views};
 use oleaph_logs::{Journal, Level};
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, Known, MetaError, Model};
@@ -55,7 +55,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::args::seating::Seating;
-use crate::args::{Numbered, Redis, Settings, Start};
+use crate::args::{Http, Numbered, Redis, Settings, Start};
 use crate::charter::bodies;
 use crate::charter::founding::{self, Unfounded};
 use crate::charter::lineage::{self, Born, Cradles, Lineage, Nursery, Told};
@@ -73,6 +73,7 @@ use crate::chores::{
 };
 use crate::complaints::complain;
 use crate::console::{Reply, execute};
+use crate::shown::Graphs;
 use crate::shown::noticing;
 use crate::shown::others::Others;
 use crate::shown::overview::{Desk, Doors, Protocol, View};
@@ -1026,8 +1027,8 @@ struct Serving {
     /// Keeps what its shards' apps publish spreading to the other nodes.
     #[expect(dead_code, reason = "held for its drop, which stops the aiming")]
     aiming: client::Aiming,
-    /// Runs the queries that clients send this node.
-    #[expect(dead_code, reason = "held, as the server does not hold it")]
+    /// Runs the queries that clients send this node, and those of its
+    /// operators.
     runs: Arc<client::Runs>,
     /// Notes what happens to the node, until it drops.
     noticing: JoinSet<()>,
@@ -1427,6 +1428,10 @@ async fn desk(
     };
     let vouching = settings.http().and_then(|http| http.services());
     let listener = TcpListener::bind(addr).await?;
+    let open = settings.http().into_iter().flat_map(Http::open);
+    let open = open.filter(|(door, _)| *door == Door::Queries);
+    let open = open.map(|(_, name)| name.clone()).collect();
+    let graphs = Graphs::new(Arc::clone(&serving.runs), open);
     let view = View::new(
         (settings.id(), me, settings.dir()),
         serving.doors(),
@@ -1435,7 +1440,7 @@ async fn desk(
             quic.clone(),
             client::installing::linking::authorities(vouching)?,
         ),
-        Makers::new()?,
+        (Makers::new()?, graphs),
     );
     Ok(Some(Desk::start(listener, settings.dir(), view)?))
 }
