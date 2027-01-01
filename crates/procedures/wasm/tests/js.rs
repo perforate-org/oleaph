@@ -24,8 +24,8 @@ use oleaph_storage::{
     Abort, Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Command, Config,
     Deadline, Digest, Face, Fetched, Header, Hit, Incoming, Install, Interpreted, KEPT_WHILE,
     KEPT_WHILE_READ, Kept, KvState, Language, Level, LogEntry, Method, Noted, OutcallId, Outcalled,
-    Outcome, Place, Request, Response, Said, Scribe, Searched, Seek, Seeking, Sure as _, UNSENT, Unanswered, Version,
-    WriteBatch, group,
+    Outcome, Place, Request, Response, Said, Scribe, Searched, Seek, Seeking, Sure as _, UNSENT,
+    Unanswered, Version, WriteBatch, group,
 };
 use oleaph_wasm::{Limits, Wasm};
 

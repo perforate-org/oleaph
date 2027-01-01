@@ -572,7 +572,11 @@ fn an_app_calls_other_servers_with_net_http() {
 #[test]
 fn requests_of_many_goroutines_are_sent_at_once_and_a_chain_one_by_one() {
     let mut shard = Shard::of("fetch");
-    let came = fetched(&mut shard, (Method::Get, "/all?at=http://s&count=5"), echoed);
+    let came = fetched(
+        &mut shard,
+        (Method::Get, "/all?at=http://s&count=5"),
+        echoed,
+    );
     let said = "200 /n/0,200 /n/1,200 /n/2,200 /n/3,200 /n/4";
     assert_eq!((came.counts(), came.said), (vec![5], answers(200, said)));
     let came = fetched(&mut shard, (Method::Get, "/chain?at=http://s"), echoed);
@@ -580,7 +584,11 @@ fn requests_of_many_goroutines_are_sent_at_once_and_a_chain_one_by_one() {
         (came.counts(), came.said),
         (vec![1, 1, 1], answers(200, "200 3"))
     );
-    let came = fetched(&mut shard, (Method::Get, "/all?at=http://s&count=17"), echoed);
+    let came = fetched(
+        &mut shard,
+        (Method::Get, "/all?at=http://s&count=17"),
+        echoed,
+    );
     let refused = came.said.1.matches("may not send more requests").count();
     assert_eq!(refused, 1, "{}", came.said.1);
     assert_eq!(came.counts(), [16]);

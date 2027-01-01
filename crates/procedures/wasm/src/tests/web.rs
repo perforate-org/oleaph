@@ -4,9 +4,9 @@
 use std::sync::{Arc, Mutex};
 
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Body, Call, Caller, Command, Deadline, Digest, Face,
-    Fetched, Hit, Incoming, Install, Interpreted, Kept, KvState, Language, Method, Outcome,
-    Request, Response, Searched, Seek, Seeking, UNSENT, Unanswered, Version,
+    Allowance, AppName, Bodies, Body, Call, Caller, Command, Deadline, Digest, Face, Fetched, Hit,
+    Incoming, Install, Interpreted, Kept, KvState, Language, Method, Outcome, Request, Response,
+    Searched, Seek, Seeking, UNSENT, Unanswered, Version,
 };
 
 use super::interpreting;
