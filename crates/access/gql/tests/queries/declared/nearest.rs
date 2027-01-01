@@ -627,9 +627,12 @@ fn a_search_goes_on_to_what_is_linked_to_what_it_finds() {
 #[test]
 fn what_is_linked_is_by_the_edges_that_a_transaction_has() {
     let mut asked = kept();
+    asked.writes("MATCH (n:note {no: 2}), (p:photo {no: 5}) INSERT (p)-[:of]->(n)");
     let linked = "MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'a' LIMIT 1) \
                   EXPAND TO (p:photo) HOPS 1 LIMIT 9 SCORE AS s RETURN p.no ORDER BY p.no";
     let told = asked.held_mut().edits(&[
+        linked,
+        "MATCH (:note {no: 2})<-[e:of]-(:photo {no: 5}) DELETE e",
         linked,
         "MATCH (n:note {no: 2}), (p:photo {no: 1}) INSERT (n)-[:shows]->(p), (p)-[:of]->(n)",
         linked,
@@ -645,7 +648,7 @@ fn what_is_linked_is_by_the_edges_that_a_transaction_has() {
     let told = told.unwrap();
     let told = told.iter().map(|answer| listed(answer.rows()).join(" "));
     let told: Vec<_> = told.filter(|told| !told.is_empty()).collect();
-    assert_eq!(told, ["3 4", "1 3 4", "1 4", "1 4 7", "1 7", "7"]);
+    assert_eq!(told, ["3 4 5", "3 4", "1 3 4", "1 4", "1 4 7", "1 7", "7"]);
 }
 
 #[test]

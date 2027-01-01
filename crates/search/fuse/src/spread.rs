@@ -351,6 +351,11 @@ mod tests {
             [pulls.rank(), pulls.beside()].map(f64::to_bits),
             [1.0, 0.3].map(f64::to_bits)
         );
+        let others = Pulls::new(2.0, 0.5).unwrap();
+        assert_eq!(
+            [others.rank(), others.beside()].map(f64::to_bits),
+            [2.0, 0.5].map(f64::to_bits)
+        );
         // What was found counts as well as it was, whatever is linked to it.
         let found_alone = Pulls::new(0.0, 0.0).unwrap();
         let early = spread.ranked(|one| *one < 11, found_alone, 9);
@@ -368,11 +373,11 @@ mod tests {
 
     #[test]
     fn one_of_the_best_passes_on_over_many_links_and_others_over_few() {
-        let hub = |of: u32| (0..5_000).map(move |to| (of, 10_000 + to));
+        let hub = |of: u32| (0..6_000).map(move |to| (of, 10_000 + to));
         // What is found passes it on, though that is little for each.
         let found: Vec<_> = (1..=20).map(|one| (one, 1.0)).collect();
         let (by_one, _) = spread(&graph(&hub(1).collect::<Vec<_>>()), (&found, None), 1);
-        assert_eq!(by_one.reached().count(), 5_020);
+        assert_eq!(by_one.reached().count(), 6_020);
         // What comes second in line does not, and not all its links are told of.
         let links: Vec<_> = hub(30).chain([(1, 30)]).collect();
         let (by_other, told) = spread(&graph(&links), (&found, None), 2);
