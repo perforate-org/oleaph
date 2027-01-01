@@ -116,9 +116,13 @@ pub(super) fn hosting(
     }
     args.extend(more);
     let mut console = Console::start(&args, dir);
-    if more.contains(&"--http") {
-        let calling = console.read(1);
-        assert!(calling.starts_with("calling apps over HTTP"), "{calling}");
+    let doors = [
+        ("--postgres", "answering SQL"),
+        ("--http", "calling apps over HTTP"),
+    ];
+    for (_, says) in doors.iter().filter(|(door, _)| more.contains(door)) {
+        let said = console.read(1);
+        assert!(said.starts_with(says), "{said}");
     }
     // The directory's lines come first: its peer line, and its one voter's.
     let vouchers = console.ask("vouchers", 6);

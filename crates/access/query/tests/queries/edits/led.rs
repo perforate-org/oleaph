@@ -17,7 +17,7 @@ use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_sim::Cluster;
 use oleaph_statements::Statements;
-use oleaph_storage::{Deadline, Delivery, Outcome, TxnId};
+use oleaph_storage::{Command, Deadline, Delivery, Outcome, TxnId};
 use openraft_rt_sim::SimRuntime;
 
 use crate::counted::{Noting, counted};
@@ -90,6 +90,8 @@ struct Led<'cluster> {
     late: Mutex<Vec<Vec<u8>>>,
     /// What was told by the transactions that came to pass.
     told: Mutex<Vec<Vec<u8>>>,
+    /// What those are to tell that are prepared, and not decided yet.
+    to_tell: Mutex<BTreeMap<TxnId, Vec<u8>>>,
 }
 
 impl<'cluster> Led<'cluster> {
@@ -102,6 +104,7 @@ impl<'cluster> Led<'cluster> {
             known: Arc::new(Known::nothing()),
             late: Mutex::new(Vec::new()),
             told: Mutex::new(Vec::new()),
+            to_tell: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -183,6 +186,15 @@ impl Shards for Led<'_> {
         let _before = self.calls.fetch_add(1, Ordering::Relaxed);
         let Call::Run(queries) = call else {
             let told = match &call {
+                Call::Propose(Command::Prepare(prepare)) => {
+                    let told = prepare.transaction().tells();
+                    let told = told.map(|told| (prepare.id(), told.message().to_vec()));
+                    self.to_tell.lock().unwrap().extend(told);
+                    None
+                }
+                Call::Propose(Command::Decide(decide)) => {
+                    self.to_tell.lock().unwrap().remove(&decide.id())
+                }
                 Call::Propose(command) => command.tells().map(|told| told.message().to_vec()),
                 _ => None,
             };

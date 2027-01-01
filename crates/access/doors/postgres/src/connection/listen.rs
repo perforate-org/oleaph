@@ -274,9 +274,12 @@ impl Listens {
             .collect();
         let mut patience = pin!(patience);
         while !missing.is_empty() && self.keeping == Keeping::Up {
-            let next = select(pin!(self.ears.next()), patience.as_mut()).await;
-            let Either::Left((heard, _)) = next else {
-                return;
+            let heard = {
+                let next = pin!(self.ears.next());
+                match select(next, patience.as_mut()).await {
+                    Either::Left((heard, _)) => heard,
+                    Either::Right(_) => return,
+                }
             };
             if let Some(said) = self.kept(heard) {
                 if said.process == self.process {

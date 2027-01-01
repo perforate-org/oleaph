@@ -13,7 +13,8 @@ use rustls::client::Resumption;
 use rustls::crypto::aws_lc_rs;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
-use super::super::apps::Four;
+use super::apps::Four;
+use super::tenants::{free_door, hosting, lodge};
 use super::{ANSWER_TIMEOUT, Console, ask_for, key_of, own_addr};
 
 /// How a client begins, and what it asks.
@@ -119,16 +120,7 @@ fn a_node_answers_the_clients_of_postgresql_itself() {
     let listen = own_addr();
     let start = || answering_at(&listen, dir.path(), &["--postgres-anyone"]);
     let (mut console, addr) = start();
-    let asked = |database, sql| {
-        let (user, pass) = ("me", None);
-        Asks {
-            user,
-            pass,
-            database,
-            sql,
-        }
-        .of(&addr)
-    };
+    let asked = |database, sql| anyone(database, sql).of(&addr);
     until(&mut console, "CREATE TABLE\0", || {
         asked("default", "CREATE TABLE pet (name TEXT)")
     });
@@ -195,43 +187,23 @@ fn what_is_notified_at_one_node_is_heard_at_the_others() {
     let options = ["--postgres", "127.0.0.1:0", "--postgres-anyone"];
     let [mut first, second] = super::redis::cluster(&dirs, &options);
     let [here, there] = [&first, &second].map(served);
-    let asks = |sql| Asks {
-        user: "me",
-        pass: None,
-        database: "default",
-        sql,
-    };
-    let mut listener = None;
-    let mut heard = Vec::new();
+    let mut listener = Listener::at(&there, "default");
     // A node spreads to the others once it learned of them.
     let is_heard = first.rounds_until("keep", |_| {
-        let stream = listener.get_or_insert_with(|| {
-            let mut stream = connected(&there);
-            stream.write_all(&asks("LISTEN news").said()).unwrap();
-            let soon = Some(Duration::from_millis(200));
-            stream.set_read_timeout(soon).unwrap();
-            stream
-        });
-        let _told = asks("NOTIFY news, 'hi'").of(&here);
-        let mut buffer = [0_u8; 1024];
-        match stream.read(&mut buffer) {
-            // There was no such database yet.
-            Ok(0) => listener = None,
-            Ok(length) => heard.extend_from_slice(&buffer[..length]),
-            Err(_) => {}
-        }
-        String::from_utf8_lossy(&heard).contains("news\0hi\0")
+        let _told = anyone("default", "NOTIFY news, 'hi'").of(&here);
+        listener.was_told("hi")
     });
-    assert!(is_heard, "{}", String::from_utf8_lossy(&heard));
+    assert!(is_heard, "{:?}", listener.texts());
     for console in [first, second] {
         drop(console.quit());
     }
 }
 
-/// A connection to `addr` that listens on the channel `news` of the space
-/// `ledger`, and all that it was told.
+/// A connection to a node that listens on the channel `news` of a space, and
+/// all that it was told.
 struct Listener {
     addr: String,
+    space: &'static str,
     stream: TcpStream,
     told: Vec<u8>,
 }
@@ -239,17 +211,20 @@ struct Listener {
 impl Listener {
     const SOON: Duration = Duration::from_millis(200);
 
-    fn at(addr: &str) -> Self {
+    /// One to the node at `addr`, that listens on `space`.
+    fn at(addr: &str, space: &'static str) -> Self {
         Self {
             addr: addr.to_owned(),
-            stream: Self::connect(addr),
+            space,
+            stream: Self::connect(addr, space),
             told: Vec::new(),
         }
     }
 
-    fn connect(addr: &str) -> TcpStream {
+    fn connect(addr: &str, space: &str) -> TcpStream {
         let mut stream = connected(addr);
-        stream.write_all(&of_ledger("LISTEN news").said()).unwrap();
+        let listens = anyone(space, "LISTEN news").said();
+        stream.write_all(&listens).unwrap();
         stream.set_read_timeout(Some(Self::SOON)).unwrap();
         stream
     }
@@ -260,7 +235,7 @@ impl Listener {
         let mut buffer = [0_u8; 4096];
         loop {
             match self.stream.read(&mut buffer) {
-                Ok(0) => self.stream = Self::connect(&self.addr),
+                Ok(0) => self.stream = Self::connect(&self.addr, self.space),
                 Ok(length) => {
                     self.told.extend_from_slice(&buffer[..length]);
                     continue;
@@ -282,12 +257,12 @@ impl Listener {
     }
 }
 
-/// Anyone who asks `sql` of the space `ledger`.
-const fn of_ledger(sql: &str) -> Asks<'_> {
+/// Anyone who asks `sql` of the space `database`.
+const fn anyone<'a>(database: &'a str, sql: &'a str) -> Asks<'a> {
     Asks {
         user: "me",
         pass: None,
-        database: "ledger",
+        database,
         sql,
     }
 }
@@ -316,12 +291,15 @@ fn what_a_transaction_on_a_bft_space_tells_is_heard_at_every_node() {
     drop(ask_for(first, &add, 1, "ok"));
 
     until(first, "CREATE TABLE\0", || {
-        of_ledger("CREATE TABLE pet (name TEXT)").of(&addrs[0])
+        anyone("ledger", "CREATE TABLE pet (name TEXT)").of(&addrs[0])
     });
-    let mut listeners = [Listener::at(&addrs[1]), Listener::at(&served(&gate))];
+    let mut listeners = [
+        Listener::at(&addrs[1], "ledger"),
+        Listener::at(&served(&gate), "ledger"),
+    ];
     // A node spreads to the others once it learned of them.
     let reached = first.rounds_until("keep", |_| {
-        let told = of_ledger("NOTIFY news, 'hi'").of(&addrs[0]);
+        let told = anyone("ledger", "NOTIFY news, 'hi'").of(&addrs[0]);
         assert!(told.contains("NOTIFY\0"), "{told}");
         listeners.iter_mut().all(|there| there.was_told("hi"))
     });
@@ -329,11 +307,11 @@ fn what_a_transaction_on_a_bft_space_tells_is_heard_at_every_node() {
 
     // With the changes of its transaction, or not at all.
     let back = "BEGIN; INSERT INTO pet VALUES ('Tom'); NOTIFY news, 'never'; ROLLBACK";
-    let back = of_ledger(back).of(&addrs[0]);
+    let back = anyone("ledger", back).of(&addrs[0]);
     assert!(back.contains("ROLLBACK\0"), "{back}");
     let done = "LISTEN news; BEGIN; INSERT INTO pet VALUES ('Rex'); \
                 SELECT pg_notify('news', 'one'); NOTIFY news, 'two'; COMMIT";
-    let done = of_ledger(done).of(&addrs[2]);
+    let done = anyone("ledger", done).of(&addrs[2]);
     // It hears of what it said itself before it is told that all is done.
     let (said, _) = done.rsplit_once('Z').unwrap();
     assert!(said.contains("news\0one\0"), "{done}");
@@ -354,18 +332,40 @@ fn what_a_transaction_on_a_bft_space_tells_is_heard_at_every_node() {
 }
 
 #[test]
+fn what_a_transaction_tells_stays_in_its_space_on_a_shared_shard() {
+    let node = tempfile::tempdir().unwrap();
+    let door = free_door();
+    let more = ["--postgres", &door, "--postgres-anyone", "--found"];
+    let lines = ("steward OWN", "100 1000");
+    let (mut console, charters, _args) = hosting(node.path(), &[], lines, &more);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok");
+    for name in ["shop", "game"] {
+        assert!(lodge(node.path(), &charters, &["open", name]).0, "{name}");
+    }
+    let mut game = Listener::at(&door, "game");
+    let mut shop = Listener::at(&door, "shop");
+    let reached = console.rounds_until("errand", |_| {
+        let said = ["game", "shop"].map(|space| {
+            let sql = format!("NOTIFY news, '{space}'");
+            anyone(space, &sql).of(&door)
+        });
+        assert!(
+            said.iter().all(|said| said.contains("NOTIFY\0")),
+            "{said:?}"
+        );
+        game.was_told("game") && shop.was_told("shop")
+    });
+    assert!(reached, "{:?} {:?}", game.texts(), shop.texts());
+    assert!(game.texts().iter().all(|text| text == "game"));
+    assert!(shop.texts().iter().all(|text| text == "shop"));
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
 fn a_node_says_how_well_the_texts_of_a_table_go_with_words() {
     let dir = tempfile::tempdir().unwrap();
     let (mut console, addr) = answering(dir.path(), &["--postgres-anyone"]);
-    let asked = |sql| {
-        let asks = Asks {
-            user: "me",
-            pass: None,
-            database: "default",
-            sql,
-        };
-        asks.of(&addr)
-    };
+    let asked = |sql| anyone("default", sql).of(&addr);
     until(&mut console, "CREATE TABLE\0", || {
         asked("CREATE TABLE pet (name TEXT, says TEXT)")
     });
