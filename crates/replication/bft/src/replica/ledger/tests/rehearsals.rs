@@ -69,7 +69,7 @@ proptest! {
         for some in ticks.chunks(far) {
             for (tick, ran) in some.iter().zip(rehearsed(&other, some)) {
                 let settled: Vec<Settled> = own.apply(tick, &vouchers());
-                prop_assert_eq!(ran.adopted_by(&mut other), Some(settled));
+                prop_assert_eq!(ran.adopted_by(&mut other).unwrap(), Some(settled));
                 // A height left without a name is named with a later one.
                 if named.next() == Some(true) {
                     other.name().unwrap();
@@ -103,10 +103,18 @@ fn a_ledger_takes_only_what_its_next_height_came_to() {
     let mut ran = rehearsed(&ledger, &ticks).into_iter();
     let (first, second) = (ran.next().unwrap(), ran.next().unwrap());
     let before = ledger.clone();
-    assert_eq!(second.adopted_by(&mut ledger), None, "the one after it");
+    assert_eq!(
+        second.adopted_by(&mut ledger).unwrap(),
+        None,
+        "the one after it"
+    );
     assert_eq!(ledger, before);
-    assert!(first.clone().adopted_by(&mut ledger).is_some());
-    assert_eq!(first.adopted_by(&mut ledger), None, "it took it already");
+    assert!(first.clone().adopted_by(&mut ledger).unwrap().is_some());
+    assert_eq!(
+        first.adopted_by(&mut ledger).unwrap(),
+        None,
+        "it took it already"
+    );
 }
 
 #[test]
@@ -116,11 +124,11 @@ fn a_ledger_kept_since_takes_nothing_of_copies_from_before() {
     let ran = rehearsed(&ledger, &[writes("2")]).remove(0);
     let _kept = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
     let before = ledger.clone();
-    assert_eq!(ran.adopted_by(&mut ledger), None);
+    assert_eq!(ran.adopted_by(&mut ledger).unwrap(), None);
     assert_eq!(ledger, before);
     // One copied since, it does.
     let since = rehearsed(&ledger, &[writes("2")]).remove(0);
-    assert!(since.adopted_by(&mut ledger).is_some());
+    assert!(since.adopted_by(&mut ledger).unwrap().is_some());
 }
 
 #[test]
@@ -129,5 +137,5 @@ fn a_ledger_that_watches_for_a_moment_has_no_copy() {
     let ran = rehearsed(&ledger, &[writes("1")]).remove(0);
     let mut watching = ledger.watching(Time::new(u64::MAX));
     assert!(Rehearsing::of(&watching).is_none());
-    assert_eq!(ran.adopted_by(&mut watching), None);
+    assert_eq!(ran.adopted_by(&mut watching).unwrap(), None);
 }

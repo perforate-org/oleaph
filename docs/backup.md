@@ -106,6 +106,9 @@ Alerts for Prometheus:
 
 ## Restore a bft space
 
+To take back one space that [shares its shard](shared-shards.md#take-a-space-back), its owner needs
+one command. This section is about a whole shard.
+
 The members of a committee each keep an archive of their own. A restore starts a new space.
 
 1. Each operator takes the state out of their own archive. It is checked against the old charter,

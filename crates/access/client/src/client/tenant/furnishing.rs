@@ -7,8 +7,10 @@
 //! committee ([`Makeup`]).
 
 use std::collections::BTreeSet;
+use std::future::Future;
 
-use oleaph_bft::{Makeup, Tenant};
+use oleaph_bft::dag::Recollection;
+use oleaph_bft::{Grounds, Makeup, Tenant};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
     Backed, Command, Digest, Install, Installed, Lacked, Manifest, Packed, Prefix, Span, Window,
@@ -18,22 +20,77 @@ use super::Lodges;
 use crate::direct::installs::part_held;
 use crate::remote::{Call, Parted, Parting, Reply, Request};
 
-/// Brings the shard that takes `tenant` what it lacks of the parts of the
-/// apps that the space has where it is, from the first of `shards` to the
-/// second, as far as it gets.
-pub(super) async fn furnish<C: Lodges>(client: &C, tenant: Tenant, [giver, taker]: [ShardId; 2]) {
+/// Where the apps of a space come from that moves.
+pub(super) trait Furnished: Sync {
+    /// What `key` holds there, and what proves that; `None` when nothing does.
+    fn held(&self, key: &[u8]) -> impl Future<Output = Option<(Grounds, Vec<u8>)>> + Send;
+
+    /// The part of `digest`, packed over no other: the shard that takes it may
+    /// not hold that.
+    fn whole(&self, digest: Digest) -> impl Future<Output = Option<Packed>> + Send;
+}
+
+/// The shard that gives a space, as a client asks it.
+pub(super) struct Giver<'client, C> {
+    client: &'client C,
+    shard: ShardId,
+}
+
+impl<'client, C> Giver<'client, C> {
+    pub(super) const fn new(client: &'client C, shard: ShardId) -> Self {
+        Self { client, shard }
+    }
+}
+
+impl<C: Lodges> Furnished for Giver<'_, C> {
+    async fn held(&self, key: &[u8]) -> Option<(Grounds, Vec<u8>)> {
+        let window = Window::from(Span::only(key));
+        let shown = self.client.proven(self.shard, vec![window], |_| true).await;
+        let (grounds, entries) = shown?;
+        let (_, value) = entries.into_iter().next()?;
+        Some((grounds, value))
+    }
+
+    async fn whole(&self, digest: Digest) -> Option<Packed> {
+        let packed = part_held(self.client, self.shard, digest).await?;
+        let base = match packed.base() {
+            Some(named) => Some(part_held(self.client, self.shard, named).await?),
+            None => None,
+        };
+        flat(digest, packed, base)
+    }
+}
+
+impl Furnished for Recollection {
+    async fn held(&self, key: &[u8]) -> Option<(Grounds, Vec<u8>)> {
+        let value = self.value(key).ok()??;
+        let grounds = self.show(&Span::only(key).into()).ok()??;
+        Some((grounds, value))
+    }
+
+    async fn whole(&self, digest: Digest) -> Option<Packed> {
+        let packed = self.part(digest)?;
+        let base = match packed.base() {
+            Some(named) => Some(self.part(named)?),
+            None => None,
+        };
+        flat(digest, packed, base)
+    }
+}
+
+/// Brings the shard `taker` what it lacks of the parts of the apps that
+/// `tenant`, which it takes, has in `giver`, as far as it gets.
+pub(super) async fn furnish<C: Lodges>(
+    client: &C,
+    (tenant, taker): (Tenant, ShardId),
+    giver: &impl Furnished,
+) {
     let area = tenant.prefix();
-    let key = Installed::made_of(&area);
-    let window = Window::from(Span::only(&key));
-    let shown = client.proven(giver, vec![window], |_| true).await;
-    let Some((grounds, entries)) = shown else {
+    // One without the key has no apps.
+    let Some((grounds, made)) = giver.held(&Installed::made_of(&area)).await else {
         return;
     };
-    // One without the key has no apps.
-    let made = entries
-        .first()
-        .and_then(|(_, made)| Makeup::from_bytes(made).ok());
-    let Some(made) = made else {
+    let Ok(made) = Makeup::from_bytes(&made) else {
         return;
     };
     let named: BTreeSet<Digest> = made
@@ -43,7 +100,7 @@ pub(super) async fn furnish<C: Lodges>(client: &C, tenant: Tenant, [giver, taker
         .collect();
     let named: Vec<_> = named.into_iter().collect();
     for part in lacked(client, (taker, &area), named).await {
-        let Some(packed) = whole(client, giver, part).await else {
+        let Some(packed) = giver.whole(part).await else {
             return;
         };
         let install = Install::Within {
@@ -79,14 +136,12 @@ async fn lacked<C: Lodges>(
     parts
 }
 
-/// The part of `digest` that `giver` holds, packed over no other: the shard
-/// that takes it may not hold that.
-async fn whole<C: Lodges>(client: &C, giver: ShardId, digest: Digest) -> Option<Packed> {
-    let packed = part_held(client, giver, digest).await?;
-    let Some(named) = packed.base() else {
+/// The part of `digest`, which is `packed` over `base` if over any, packed over
+/// none.
+fn flat(digest: Digest, packed: Packed, base: Option<Packed>) -> Option<Packed> {
+    let Some(base) = base else {
         return Some(packed);
     };
-    let base = part_held(client, giver, named).await?;
     let backed = Backed::found(packed, |_| Ok::<_, std::convert::Infallible>(Some(base)));
     let Ok(backed) = backed;
     let part = backed?.unpack().ok()?;

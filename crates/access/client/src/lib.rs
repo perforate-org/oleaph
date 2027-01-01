@@ -38,7 +38,9 @@ pub use across::resolve::{resolve, resolve_expired};
 pub use across::{Across, BFT_LOCK_TTL, Coordinator, LOCK_TTL, Mixed, Transacted};
 pub use client::Client;
 #[cfg(feature = "bft")]
-pub use client::{Carriage, Carried, Lodging, Occupants, Uncarried, Unopened, Unresolved};
+pub use client::{
+    Carriage, Carried, Lodging, Occupants, Returning, Uncarried, Unopened, Unresolved,
+};
 pub use direct::installs::Controller;
 #[cfg(feature = "bft")]
 pub use direct::installs::bearer::{Bearer, Brought, Cargo};

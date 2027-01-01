@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardId;
+use oleaph_storage::Deadline;
 
 use crate::wire::{put_count, read_count};
 
@@ -78,6 +79,27 @@ impl Trace {
         self.0.iter().filter(lately).map(|(shard, _)| *shard)
     }
 
+    /// From when on, by the clock of the shard that the space went to last, it
+    /// was there for sure.
+    pub(super) fn since(&self) -> Option<Deadline> {
+        self.last(1)
+    }
+
+    /// The last moment as which the space was where it was before, by the same
+    /// clock: [as](super::Bygone::begun) the second in which it came began.
+    #[must_use]
+    pub fn before(&self) -> Option<Deadline> {
+        self.last(0)
+    }
+
+    /// When the second began that is `later` ones after that in which the space went
+    /// where it is.
+    fn last(&self, later: u64) -> Option<Deadline> {
+        let (_, second) = self.0.last()?;
+        let began = second.saturating_add(later).saturating_mul(1000);
+        Some(Deadline::from_millis(began))
+    }
+
     /// The same, once the space went from `left` to `here` in `second`.
     pub(super) fn on(&self, (left, here): (ShardId, ShardId), second: u64) -> Self {
         let others = self.lately(second).collect::<Vec<_>>();
@@ -118,6 +140,7 @@ impl Trace {
 mod tests {
     use oleaph_codec::Reader;
     use oleaph_shard::ShardId;
+    use oleaph_storage::Deadline;
 
     use super::{MOST, Trace};
 
@@ -141,6 +164,16 @@ mod tests {
         let third = on(&second, (3, 4), 100 + week);
         assert_eq!(third.0.len(), 2, "it forgets the first");
         assert_eq!(lately(&third, 100 + week), [2, 3]);
+    }
+
+    #[test]
+    fn a_space_came_within_the_second_of_its_last_move() {
+        let trace = on(&Trace::default(), (1, 2), 5);
+        let trace = on(&trace, (2, 3), 7);
+        let millis = |at: Option<Deadline>| at.map(Deadline::millis);
+        assert_eq!(millis(trace.before()), Some(7000), "it was on 2 by then");
+        assert_eq!(millis(trace.since()), Some(8000), "and on 3");
+        assert_eq!(Trace::default().before(), None, "it never moved");
     }
 
     #[test]

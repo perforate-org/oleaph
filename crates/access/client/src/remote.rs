@@ -237,6 +237,10 @@ const MOST_VOTERS: usize = 1 << 8;
 /// the window below the write, as a client names no more.
 const MOST_GIVEN_UP: u64 = FastId::WINDOW;
 
+/// The most windows one [`Call::Listed`] names: as many proofs as a
+/// listing holds.
+pub(crate) const MAX_WINDOWS: usize = 16;
+
 /// The most ingresses one [`Call::Watch`] watches: as many as one signed
 /// batch carries.
 pub(crate) const MOST_WATCHED: usize = 256;

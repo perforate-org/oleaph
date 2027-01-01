@@ -30,7 +30,7 @@ use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
 use hyper::Request;
-use oleaph_bft::{Credits, Posted, Standing, Tenancy, Till, second_of};
+use oleaph_bft::{Bygone, Credits, Posted, Standing, Tenancy, Till, second_of};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
     Across, Client, Controller, Coordinator, Direct, Faced, Reach, Shards as _, Time as _,
@@ -70,6 +70,7 @@ use tokio::sync::mpsc;
 use self::faces::{Lately, Named};
 use self::publishing::Records;
 use crate::NodeError;
+use crate::args::archival::moment::Moment;
 use crate::args::{Gateway, Joining, Lodger, Lodges, Numbered, Op, Session};
 use crate::complaints::complain;
 
@@ -156,6 +157,23 @@ pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
         Lodges::Erase => {
             lodging.erase(name).await?;
             Ok(format!("ok: {name} is erased"))
+        }
+        Lodges::Restore(at) => {
+            lodging.recall(name, at.deadline()).await?;
+            lodging.returned(name).await?;
+            lodging.came(name).await?;
+            let at = Moment::at(Bygone::begun(at.deadline()));
+            // What it held until it moved is in the record too.
+            let (_, tenancy) = lodging.tenancy(name).await?;
+            let before = tenancy.trace().before().map_or_else(String::new, |before| {
+                let before = Moment::at(before);
+                format!("; to undo that, restore it --at {before}")
+            });
+            Ok(format!("ok: {name} is as it was at {at}{before}"))
+        }
+        Lodges::Keep => {
+            lodging.keep(name).await?;
+            Ok(format!("ok: {name} stays as it is"))
         }
     }
 }

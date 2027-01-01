@@ -8,8 +8,11 @@ pub use self::receipts::{DRIFT, KEPT, LIFETIME, Lookup, Receipt, SLOT, WINDOW};
 pub(crate) use self::receipts::{Page, Receipts};
 
 pub use self::annals::Annals;
+pub(crate) use self::certified::Lookback;
 pub(crate) use self::certified::{Between, Near};
-pub use self::certified::{Certified, Claim, Keys, Outline, Proof, Summary, Unproved, Vouched};
+pub use self::certified::{
+    Certified, Claim, Eve, Keys, Outline, Proof, Summary, Unproved, Vouched,
+};
 pub(crate) use self::imports::moment;
 pub use self::imports::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
@@ -34,9 +37,9 @@ pub use self::rules::makeup::Makeup;
 pub use self::rules::roster::{Enrolled, Publishers, Roster};
 pub(crate) use self::rules::shared::timetable;
 pub use self::rules::shared::{
-    Account, Awaited, Burden, Credits, Deposit, Errand, Leaving, Meter, Move, Overdue, Prices,
-    Quota, Residence, Roll, Shared, Standing, Stored, Strain, Tenancy, Tenant, Till, Trace, Usage,
-    second_of,
+    Account, Awaited, Burden, Bygone, Credits, Deposit, Errand, Leaving, Meter, Move, Overdue,
+    Prices, Quota, Residence, Roll, Shared, Standing, Stored, Strain, Tenancy, Tenant, Testimony,
+    Till, Trace, Usage, second_of,
 };
 pub use self::rules::writers::{Admit, Writers};
 pub use self::rules::{Disallowed, Proofs, Reaps, Rules, Sight};
