@@ -70,6 +70,7 @@ use tokio::sync::mpsc;
 use self::faces::{Lately, Named};
 use self::publishing::Records;
 use crate::NodeError;
+use crate::args::archival::moment::Moment;
 use crate::args::{Gateway, Joining, Lodger, Lodges, Numbered, Op, Session};
 use crate::complaints::complain;
 
@@ -156,6 +157,20 @@ pub async fn lodge(lodger: &Lodger) -> Result<String, NodeError> {
         Lodges::Erase => {
             lodging.erase(name).await?;
             Ok(format!("ok: {name} is erased"))
+        }
+        Lodges::Restore(at) => {
+            lodging.recall(name, at.deadline()).await?;
+            lodging.returned(name).await?;
+            // What it held until now is in the record too.
+            let before = Moment::at(Deadline::of(SystemTime::now()));
+            lodging.came(name).await?;
+            Ok(format!(
+                "ok: {name} is as it was at {at}; to undo that, restore it --at {before}"
+            ))
+        }
+        Lodges::Keep => {
+            lodging.keep(name).await?;
+            Ok(format!("ok: {name} stays as it is"))
         }
     }
 }

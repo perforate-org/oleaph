@@ -6,10 +6,11 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 
 use oleaph_codec::Reader;
+use oleaph_crypto::merkle::Digest;
 use oleaph_shard::ShardState;
 use oleaph_storage::{
     Command, Deadline, Decide, Decision, Draft, KvState, Moments, Prepare, Primary, Retention,
-    SpaceId, TxnId, Version,
+    SpaceId, Span, TxnId, Version, Window,
 };
 
 use super::{Table, keeping, put, unwritten};
@@ -17,13 +18,13 @@ use crate::checkpoint::{ChunkHash, Height};
 use crate::committee::{Domain, Vouchers};
 use crate::dag::past::trail::Trail;
 use crate::dag::{
-    Certificate, Inventory, Lineage, Passed, Picture, Replay, Rewind, Settling, Stretch, Trailed,
-    Unfounded,
+    Applied, Certificate, Climb, Inventory, Lineage, Passed, Picture, Replay, Rewind, Settling,
+    Stretch, Trailed, Unfounded,
 };
 use crate::fixture::{change_to, ingress, order, vouchers};
 use crate::order::Order;
 use crate::rejection::Rejection;
-use crate::replica::{Ledger, Settled, moment};
+use crate::replica::{Keys, Ledger, Settled, Tenant, Testimony, moment};
 use crate::view::{Epoch, Time};
 
 /// What the member at `seat` told of its heights, as a record keeps it.
@@ -201,6 +202,65 @@ fn a_record_that_was_tampered_with_shows() {
     let forged = Certificate::of(word.applied(), []);
     let short = Rejection::Short { have: 0, need: 3 };
     assert_eq!(replay.show(&forged), Err(Unfounded::Forged(short)));
+}
+
+#[test]
+fn a_record_gives_the_shard_back_as_it_was_at_a_height() {
+    let mut table = Table::of(keeping);
+    write(&mut table, 9);
+    let (_, later) = halfway(&table);
+    let passed = record(&table, 0);
+    let all = Stretch::new(passed.clone(), table.words.clone());
+    let climb = |to, stretches: &[&Stretch]| {
+        let mut climb = Climb::new(replay(keeping()), Height::new(to));
+        for stretch in stretches {
+            climb.play(stretch).unwrap();
+        }
+        climb
+    };
+    let key = |nonce: u8| nonce.to_string().into_bytes();
+    let window = |nonce| Window::from(Span::only(&key(nonce)));
+    for to in [3, 7] {
+        let word = word(&table, Height::new(to));
+        let there = climb(to, &[&all, &all]).finish(word).unwrap();
+        assert_eq!(there.state(), word.applied());
+        let time = passed[usize::try_from(to).unwrap() - 1].time();
+        assert_eq!(there.moment(), moment(time));
+        let last = u8::try_from(to).unwrap();
+        assert_eq!(there.value(&key(last)).unwrap().as_deref(), Some(&b"1"[..]));
+        assert_eq!(there.value(&key(last + 1)).unwrap(), None, "written later");
+        let tenant = Tenant::new(4);
+        let testimony = there.testimony(tenant);
+        assert_eq!(testimony, Some(Testimony::new(tenant, vouchers())));
+
+        // Whoever knows the state already needs nobody's word.
+        let same = climb(to, &[&all]).finish_at(word.applied()).unwrap();
+        assert_eq!(same.testimony(tenant), None);
+        for shown in [&there, &same] {
+            let grounds = shown.show(&window(last)).unwrap().unwrap();
+            let [proof] = grounds.proofs() else {
+                panic!("one proof");
+            };
+            let held = proof.within(word.applied().root());
+            let held = held.keys(held.state().unwrap().version(), &window(last));
+            assert_eq!(held, Ok(Keys::Read(vec![(key(last), b"1".to_vec())])));
+        }
+        let other = Applied::new(Height::new(to), Digest::new([1; 32]));
+        let other = climb(to, &[&all]).finish_at(other).unwrap_err();
+        assert_eq!(other, Unfounded::Other(to));
+    }
+
+    let seventh = word(&table, Height::new(7));
+    let begun = Stretch::new(passed[..6].to_vec(), Vec::new());
+    let sixth = climb(7, &[&begun]);
+    assert!(!sixth.is_there());
+    let short = Unfounded::Short(passed[5].time().get());
+    assert_eq!(sixth.clone().finish(seventh).unwrap_err(), short);
+    assert_eq!(sixth.finish_at(seventh.applied()).unwrap_err(), short);
+    // The heights before those it is at are passed over, and none left out.
+    let mut gap = climb(9, &[]);
+    let rest = Stretch::new(later, Vec::new());
+    assert!(matches!(gap.play(&rest), Err(Unfounded::Astray { .. })));
 }
 
 /// A ledger whose state keeps what one version before the newest wrote.

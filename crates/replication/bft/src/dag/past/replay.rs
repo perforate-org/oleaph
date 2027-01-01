@@ -1,11 +1,14 @@
 //! Playing a shard's heights again, against its committee's word.
 
 use std::io;
+use std::iter::Peekable;
 
+use oleaph_crypto::merkle::Digest;
 use oleaph_storage::Version;
 
 use super::{Lineage, Passed};
 use crate::checkpoint::{ChunkHash, Height, Milestone};
+use crate::committee::Vouchers;
 use crate::dag::Certificate;
 use crate::dag::Inventory;
 use crate::rejection::{Fault, Rejection};
@@ -164,12 +167,8 @@ impl Replay {
                 height: height.get(),
             });
         }
-        let epoch = self.epoch.ok_or_else(|| Unfounded::Loose(height.get()))?;
-        self.lineage.vouched(epoch, certificate)?;
-        self.ledger.name()?;
-        if self.ledger.attested() != certified.root() {
-            return Err(Unfounded::Other(height.get()));
-        }
+        let _signers = self.signers(certificate)?;
+        self.comes_to(certified.root())?;
         // The state's name holds every version the state keeps, and those
         // before it no longer; and the one state the shard kept last.
         let kv = self.ledger.kv();
@@ -183,9 +182,44 @@ impl Replay {
         Ok(())
     }
 
-    /// Whether it applied a height since it started, or moved on to a state.
-    pub(super) const fn has_passed(&self) -> bool {
-        self.epoch.is_some()
+    /// Checks that the state it reached is the one whose attested root is `root`.
+    pub(super) fn comes_to(&mut self, root: Digest) -> Result<(), Unfounded> {
+        self.ledger.name()?;
+        if self.ledger.attested() == root {
+            Ok(())
+        } else {
+            Err(Unfounded::Other(self.ledger.height().get()))
+        }
+    }
+
+    /// The ledger, as far as it played, to go on without it.
+    pub(super) fn into_ledger(self) -> Ledger {
+        self.ledger
+    }
+
+    /// Who signed `certificate`, of the height it is at.
+    pub(super) fn signers(&self, certificate: &Certificate) -> Result<&Vouchers, Unfounded> {
+        let height = self.ledger.height().get();
+        let epoch = self.epoch.ok_or(Unfounded::Loose(height))?;
+        self.lineage.vouched(epoch, certificate)
+    }
+
+    /// Checks those of `words` that come next and are of the height it is at,
+    /// unless it applied none since it started or moved on to a state, and passes
+    /// over those of heights before: the time of its height, if one showed it.
+    pub(super) fn hear<'a>(
+        &mut self,
+        words: &mut Peekable<impl Iterator<Item = &'a Certificate>>,
+    ) -> Result<Option<Time>, Unfounded> {
+        let at = self.ledger.height();
+        let mut shown = None;
+        while let Some(word) = words.next_if(|word| word.applied().height() <= at) {
+            if word.applied().height() == at && self.epoch.is_some() {
+                self.show(word)?;
+                shown = Some(self.now());
+            }
+        }
+        Ok(shown)
     }
 
     /// The height it reached.

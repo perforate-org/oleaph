@@ -33,7 +33,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
 use oleaph_crypto::merkle::Digest;
 use oleaph_shard::ShardId;
-use oleaph_storage::{Deadline, FieldedState, WriteBatch};
+use oleaph_storage::{Deadline, End, FieldedState, Limit, Order, Span, Window, WriteBatch};
 
 use super::entry::{Listed, Moving, Phase, Recalling};
 use super::heirs::settled;
@@ -171,21 +171,20 @@ fn listing(shard: ShardId, tenant: Tenant) -> Vec<u8> {
     twice(RECALLING, (shard.get(), tenant.get()))
 }
 
-/// The spaces that are to come from the record of `shard`, each with the shard
-/// that takes it: whoever keeps that record looks there how far it came.
-///
-/// # Errors
-///
-/// When what `kv` holds of them does not read.
-pub fn from(kv: &FieldedState, shard: ShardId) -> Result<Vec<(Tenant, ShardId)>, Unlistable> {
-    let listed = of(kv, RECALLING, (shard.get(), 0), |_| Ok(()))?.into_iter();
-    let coming = listed.map(|(number, ())| {
-        let tenant = Tenant::new(number);
-        let entry = Listed::of(kv, tenant)?.ok_or(Unlistable::Unlisted(tenant))?;
-        let to = entry.goes_to().ok_or(DecodeError::Invalid);
-        Ok((tenant, to.map_err(Unlistable::Unreadable)?))
-    });
-    coming.collect()
+/// Where the directory lists the spaces that are to come from the record of
+/// `shard`, `most` of them: whoever keeps that record looks there, and which
+/// shard [takes](Listed::goes_to) each.
+#[must_use]
+pub fn from(shard: ShardId, most: u64) -> Option<Window> {
+    let of = |number| twice(RECALLING, (shard.get(), number));
+    let span = Span::new(of(0), End::Before([of(u64::MAX), vec![0]].concat()))?;
+    Some(Window::new(span, Order::Ascending, Limit::entries(most)))
+}
+
+/// The space that is listed under `key`, one of those [`from`] tells of.
+#[must_use]
+pub fn listed(key: &[u8]) -> Option<Tenant> {
+    second_in(key).ok().map(Tenant::new)
 }
 
 /// `batch`, which also says no longer that what the errand `asked` recalls is to come

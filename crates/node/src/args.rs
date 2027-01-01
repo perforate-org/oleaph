@@ -23,7 +23,7 @@
 //! oleaph logs <app> [--follow] [--level <level>] [--since <15m|2h|7d|moment>] [--request <number>] [--where <field>=<value>]... [--text <text>] [--last <n>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph forward <places> [<app>]... [--once] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph statements [--values <time>|off] [--since <15m|2h|7d|moment>] [--by total|count|mean|longest|failed] [--most <n>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
-//! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)
+//! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name> | restore <name> (--at <moment> | --cancel))
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>]
 //! oleaph mcp --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph operator (key <file> | sign <file> <statement>)
@@ -828,6 +828,10 @@ pub enum Lodges {
     Balance,
     /// It is erased, with all it holds.
     Erase,
+    /// It is brought back as it was at the moment.
+    Restore(Moment),
+    /// It stays as it is, though it was to be brought back.
+    Keep,
 }
 
 /// A gateway that serves one space of a cluster to Redis clients:
@@ -1264,7 +1268,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `--version`, `key <dir> [--secret | --url <host>:<port> | --enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token <file> | --slack-tokens <file> | --telegram-token <file> | --twitch-credentials <file> | --serve) -- <program>`"
+        "expected `--version`, `key <dir> [--secret | --url <host>:<port> | --enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name> | restore <name> (--at <moment> | --cancel))`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token <file> | --slack-tokens <file> | --telegram-token <file> | --twitch-credentials <file> | --serve) -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -1681,12 +1685,23 @@ fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> 
                 joins.name("erase", args.next())?;
                 Lodges::Erase
             }
+            "restore" => {
+                joins.name("restore", args.next())?;
+                match args.next().as_deref() {
+                    Some("--at") => {
+                        let at = args.next().ok_or(UsageError::Missing("--at"))?;
+                        Lodges::Restore(read("--at", &at, |at| at.parse().ok())?)
+                    }
+                    Some("--cancel") => Lodges::Keep,
+                    _ => return Err(UsageError::Missing("restore <name> (--at | --cancel)")),
+                }
+            }
             _ => return Err(UsageError::Option(arg)),
         });
     }
     Ok(Lodger {
         lodges: told.ok_or(UsageError::Missing(
-            "space (open | open-for | move | reserve | pay | balance | erase)",
+            "space (open | open-for | move | reserve | pay | balance | erase | restore)",
         ))?,
         joining: joins.joining()?,
     })

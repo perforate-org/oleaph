@@ -367,7 +367,7 @@ impl Ledger {
     /// # Errors
     ///
     /// When a key cannot be read, or the directory cannot be used.
-    pub(crate) fn housed(mut self, dir: &Path) -> io::Result<Self> {
+    pub fn housed(mut self, dir: &Path) -> io::Result<Self> {
         let housed = self.state.house(dir);
         housed.map_err(Fault::from)?;
         Ok(self)

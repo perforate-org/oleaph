@@ -311,7 +311,8 @@ impl Listed {
 
     /// The shard that it goes to, if it does, also while that is to take what it
     /// once held.
-    pub(super) const fn goes_to(&self) -> Option<ShardId> {
+    #[must_use]
+    pub const fn goes_to(&self) -> Option<ShardId> {
         match (self.on_its_way(), self.phase) {
             (Some(moving), _) => Some(moving.to()),
             (None, Phase::Recalling(recalling)) => Some(recalling.to()),

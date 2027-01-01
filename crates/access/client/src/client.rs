@@ -90,7 +90,7 @@ mod shards;
 #[cfg(feature = "bft")]
 mod tenant;
 #[cfg(feature = "bft")]
-pub use self::tenant::{Lodging, Occupants, Unopened, Unresolved};
+pub use self::tenant::{Lodging, Occupants, Returning, Unopened, Unresolved};
 
 /// How many nodes a client tries before it gives up on a call.
 const ROUTE_TRIES: usize = 30;

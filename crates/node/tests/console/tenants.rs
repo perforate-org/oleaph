@@ -1444,6 +1444,57 @@ fn shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one() {
     }
 }
 
+//= docs/shared-shards.md#take-a-space-back
+//# The space then holds what it held at that moment
+//= docs/shared-shards.md#take-a-space-back
+//# the other spaces on its shard stay as they are
+#[test]
+fn the_owner_takes_a_space_back_to_a_moment_and_forward_again() {
+    let [node, ann, states] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let archive = states.path().join("archive");
+    let archive = archive.to_str().unwrap();
+    let rules = ("steward OWN", "100 0");
+    let (mut console, charters, _args) = hosting(node.path(), &[], rules, &["--archive", archive]);
+    let directory = &charters[..1];
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    let on = |name: &str, ops: &[&str]| ask(ann.path(), directory, (name, ops)).1;
+    let puts = |name: &str, key: &str, value: &str| {
+        let put = on(name, &["put", key, value]);
+        assert!(put.starts_with("committed at"), "{name}: {put}");
+    };
+    for name in ["shop", "game"] {
+        assert!(lodge(ann.path(), directory, &["open", name]).0, "{name}");
+        puts(name, "a", "apple");
+    }
+    let before = shard_past(&mut console, &[archive], ("s91", ""));
+    let then = shard_past(&mut console, &[archive], ("s91", &before));
+    for name in ["shop", "game"] {
+        puts(name, "a", "pear");
+        puts(name, "b", "plum");
+    }
+    let _until = shard_past(&mut console, &[archive], ("s91", &then));
+    assert_eq!(console.ask("tenant 90 share 92", 1), "ok", "shared too");
+
+    let restore = |at: &str| lodge(ann.path(), directory, &["restore", "shop", "--at", at]);
+    let (is_back, said) = restore(&then);
+    assert!(is_back, "{said}");
+    let (_, undo) = said.rsplit_once("--at ").unwrap();
+    let held = on("shop", &["get", "a", "get", "b"]);
+    assert!(held.starts_with("a = apple\nb = (none)"), "{held}");
+    let other = on("game", &["get", "a", "get", "b"]);
+    assert!(other.starts_with("a = pear\nb = plum\n"), "{other}");
+    puts("shop", "c", "fig");
+
+    let (is_undone, said) = restore(undo);
+    assert!(is_undone, "{said}");
+    let held = on("shop", &["get", "a", "get", "b", "get", "c"]);
+    assert!(held.starts_with("a = pear\nb = plum\nc = (none)"), "{held}");
+    puts("shop", "c", "fig");
+    let (is_kept, why) = lodge(ann.path(), directory, &["restore", "shop", "--cancel"]);
+    assert!(!is_kept, "nothing to cancel: {why}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 /// Has the directory begin `step` once no step before it is still going on: a
 /// space is open where it came to a little before the shard that it left has
 /// erased it.

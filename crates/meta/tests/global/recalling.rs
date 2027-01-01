@@ -139,7 +139,16 @@ impl Sides {
 
     /// The spaces that are to come from the record of `shard`.
     fn from(&self, shard: ShardId) -> Vec<(Tenant, ShardId)> {
-        recalling::from(self.directory.ledger.kv(), shard).unwrap()
+        let kv = self.directory.ledger.kv();
+        let window = recalling::from(shard, 9).unwrap();
+        let keys = kv.iter().map(|entry| entry.unwrap().0);
+        let listed = keys.filter(|key| window.span().contains(key));
+        let coming = listed.map(|key| {
+            let tenant = recalling::listed(&key).unwrap();
+            let listed = Tenants::listed(kv, tenant).unwrap().unwrap();
+            (tenant, listed.goes_to().unwrap())
+        });
+        coming.collect()
     }
 
     /// How many records the directory has under `prefix`.
