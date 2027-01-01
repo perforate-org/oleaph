@@ -4,13 +4,17 @@
 //! of the call. So one says what it does in SQL, and goes by what the tables are when
 //! that is read.
 
+mod gives;
+
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 
 use leaph_gql::ast::ValueType;
 use leaph_sql::schema::Volatility;
-use leaph_sql::{OnNull, Param, Routine, type_name};
+use leaph_sql::{OnNull, Param, Returns, Routine};
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
+use self::gives::Gives;
 use super::{Regard, Virtual};
 use crate::catalog::name::Name;
 use crate::catalog::source::{Callee, text};
@@ -31,7 +35,7 @@ struct Taken {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Function {
     takes: Vec<Taken>,
-    returns: Kind,
+    gives: Gives,
     on_null: OnNull,
     volatility: Volatility,
     /// What it does, as the statement said it that declared it.
@@ -57,7 +61,7 @@ impl Function {
         });
         Some(Self {
             takes: takes.collect::<Option<_>>()?,
-            returns: Kind::new(routine.returns())?,
+            gives: Gives::new(routine.returns())?,
             on_null: routine.on_null(),
             volatility,
             written: written.into(),
@@ -80,7 +84,9 @@ impl Function {
         Some(Routine::new(
             name.to_string(),
             params.collect::<Option<_>>()?,
-            of(&self.returns)?,
+            self.gives
+                .returns(|kind| kind.by(types).map(|kind| kind.says().clone()))
+                .ok()?,
             self.on_null,
             self.query.query().to_owned(),
         ))
@@ -98,10 +104,18 @@ impl Function {
         })
     }
 
-    /// The type of what it gives.
+    /// What it gives.
     #[must_use]
-    pub fn returns(&self) -> &ValueType {
-        self.returns.says()
+    pub fn returns(&self) -> Returns {
+        let Ok(returns) = self
+            .gives
+            .returns::<Infallible>(|kind| Ok(kind.says().clone()));
+        returns
+    }
+
+    /// The table whose rows it gives, if it is declared to.
+    pub(crate) const fn table(&self) -> Option<&Name> {
+        self.gives.table()
     }
 
     /// What it gives where one of the values that it takes is null.
@@ -131,7 +145,7 @@ impl Function {
     /// The enumerated types that it goes by.
     pub(crate) fn types(&self) -> impl Iterator<Item = &Name> {
         let taken = self.takes.iter().map(|taken| &taken.kind);
-        let own = taken.chain([&self.returns]).filter_map(Kind::enumerated);
+        let own = taken.chain(self.gives.kinds()).filter_map(Kind::enumerated);
         own.chain(self.query.types())
     }
 
@@ -161,8 +175,13 @@ impl Function {
 
     /// Nothing, if it may take the place of `before`, which is called `callee`.
     fn fits(&self, before: &Self, callee: &Callee) -> Result<(), Undeclared> {
-        if type_name(self.returns()) != type_name(before.returns()) {
-            return Err(Undeclared::Returning(callee.clone()));
+        if !self.gives.fits(&before.gives) {
+            let both = [self, before].map(|one| one.gives.is_of_columns());
+            return Err(if both == [true, true] {
+                Undeclared::Reforming(callee.clone())
+            } else {
+                Undeclared::Returning(callee.clone())
+            });
         }
         for (now, was) in self.takes.iter().zip(&before.takes) {
             if let Some(name) = was.name.as_ref().filter(|_| now.name != was.name) {
@@ -175,7 +194,7 @@ impl Function {
         Ok(())
     }
 
-    /// Appends `count u32 | (is_named u8 name? | kind | is_default u8 text?)* | kind |
+    /// Appends `count u32 | (is_named u8 name? | kind | is_default u8 text?)* | gives |
     /// on_null u8 | volatility u8 | written | query`.
     fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         put_count(out, self.takes.len())?;
@@ -184,7 +203,7 @@ impl Function {
             taken.kind.encode(out)?;
             put_some(out, taken.default.as_deref())?;
         }
-        self.returns.encode(out)?;
+        self.gives.encode(out)?;
         out.push(match self.on_null {
             OnNull::Called => 0,
             OnNull::Null => 1,
@@ -210,7 +229,7 @@ impl Function {
         });
         Ok(Self {
             takes: takes.collect::<Result<_, DecodeError>>()?,
-            returns: Kind::decode(reader, types)?,
+            gives: Gives::decode(reader, types)?,
             on_null: choice(reader, [OnNull::Called, OnNull::Null])?,
             volatility: choice(
                 reader,
@@ -266,8 +285,8 @@ impl Functions {
     /// # Errors
     ///
     /// [`Undeclared::FunctionExists`] unless that one goes, and when it is called otherwise
-    /// than that: [`Undeclared::Returning`], [`Undeclared::Taking`] and
-    /// [`Undeclared::Omitting`].
+    /// than that: [`Undeclared::Returning`], [`Undeclared::Reforming`],
+    /// [`Undeclared::Taking`] and [`Undeclared::Omitting`].
     pub(super) fn with(
         &self,
         (callee, function): (&Callee, &Function),
@@ -297,6 +316,16 @@ impl Functions {
             let _none = next.0.insert(callee.recalled(now.clone()), function);
         }
         next
+    }
+
+    /// These, where the table called `name` is called `now`.
+    pub(super) fn regiving(&self, name: &Name, now: &Name) -> Self {
+        let all = self.0.iter().map(|(callee, function)| {
+            let mut function = function.clone();
+            function.gives = function.gives.recalled(name, now);
+            (callee.clone(), function)
+        });
+        Self(all.collect())
     }
 
     /// These, where `others` are all that there are by their names.

@@ -211,8 +211,10 @@ impl Asked {
                 if let Some(id) = declared(place, (name, text), schema) {
                     return Some(id);
                 }
-                let (row, _) = schema.named(place, name)?.types()?;
-                Some(row)
+                let Some(relation) = schema.named(place, name) else {
+                    return matches!(text, "record" | "pg_catalog.record").then_some(Oid::RECORD);
+                };
+                relation.types().map(|(row, _)| row)
             }),
             // It may say what it takes as well.
             Self::Function | Self::Signature => None,
@@ -263,7 +265,8 @@ pub(super) fn typed(id: Oid, modifier: Option<i32>, schema: &Schema) -> Option<S
         let found = each.find(|one| one.oid() == id);
         found.map(|one| one.spoken().to_owned())
     };
-    own.or_else(declared).or_else(|| {
+    let record = || (id == Oid::RECORD).then(|| "record".to_owned());
+    own.or_else(declared).or_else(record).or_else(|| {
         schema
             .declared()
             .iter()

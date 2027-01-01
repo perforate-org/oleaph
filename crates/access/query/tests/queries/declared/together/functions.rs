@@ -95,3 +95,33 @@ fn a_function_is_declared_within_a_transaction() {
         assert_eq!(asked.sql("SELECT plus(1)").await, [[int(2)]]);
     });
 }
+
+#[test]
+fn a_function_gives_rows_of_every_shard() {
+    over(809, async |cluster| {
+        let asked = Asked(cluster);
+        for text in [
+            ITEM,
+            ROWS,
+            "CREATE FUNCTION above(low INT) RETURNS SETOF item LANGUAGE sql \
+             AS 'SELECT * FROM item WHERE id > low'",
+            "CREATE FUNCTION near(of_id INT) RETURNS TABLE (a INT, b INT) LANGUAGE sql \
+             AS 'SELECT id, n FROM item WHERE id IN (of_id, of_id + 1)'",
+        ] {
+            asked.does(text).await;
+        }
+        let found = asked.sql("SELECT id FROM above(38) ORDER BY id").await;
+        assert_eq!(found, [[int(39)], [int(40)]]);
+        let text = "SELECT i.id, r.b FROM item AS i, near(i.id) AS r WHERE i.id > 38 ORDER BY 1, 2";
+        let found = asked.sql(text).await;
+        let wanted = [[39, 39], [39, 40], [40, 40]].map(|row| row.map(int));
+        assert_eq!(found, wanted);
+        asked
+            .does("UPDATE item SET n = 0 FROM above(39) AS a WHERE a.id = item.id")
+            .await;
+        assert_eq!(asked.sql("SELECT b FROM near(40)").await, [[int(0)]]);
+        asked.sql_fails("DROP TABLE item", "above").await;
+        asked.does("DROP TABLE item CASCADE").await;
+        asked.sql_fails("SELECT * FROM above(1)", "above").await;
+    });
+}

@@ -248,6 +248,24 @@ impl Told {
         }
     }
 
+    /// The type of rows that are of no table, which no column can be of.
+    fn record() -> Self {
+        Self {
+            id: Oid::RECORD,
+            name: "record".to_owned(),
+            home: Home::System,
+            made: 'p',
+            size: -1,
+            letters: ['d', 'x', 'P'],
+            rank: Rank::Other,
+            relation: Oid::NONE,
+            others: (Oid::NONE, Oid::NONE),
+            input: ROW_INPUT.1,
+            collation: Oid::NONE,
+            ruled: Ruled::NONE,
+        }
+    }
+
     /// The type of the rows of a table, and that of arrays of them.
     fn of_rows(relation: &Relation) -> Option<[Self; 2]> {
         let (row, rows) = relation.types()?;
@@ -361,6 +379,7 @@ fn types(schema: &Schema) -> Sheet {
     let declared = declared.filter_map(Told::of_rows).flatten();
     let labelled = schema.enumerated().iter().flat_map(Told::of_labels);
     let domains = schema.domains().iter().map(Told::of_domain);
-    let own = Kind::all().map(Told::own).chain(labelled).chain(domains);
+    let own = Kind::all().map(Told::own).chain([Told::record()]);
+    let own = own.chain(labelled).chain(domains);
     own.chain(declared).map(Told::row).collect()
 }

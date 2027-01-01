@@ -22,7 +22,7 @@ use leaph_gql::ast::{
     MergeBy, ResultStatement, SimpleQueryStatement, Statement, StatementBlock,
     TransactionAccessMode, TransactionActivity, TransactionEnd,
 };
-use leaph_gql::{GqlError, Value, parser, validate};
+use leaph_gql::{GqlError, Value, lexer, parser, validate};
 use leaph_gql_planner::{PhysicalPlan, PlannerError, build_block_plan, restated};
 use leaph_sql::{Effect, Lock, Recall, Set, Source, SqlError, Verb};
 use oleaph_shares::{Full, Lease, Room};
@@ -617,7 +617,7 @@ impl Body {
             None => None,
         };
         let block = body.ok_or_else(|| refuse("an empty query"))?;
-        let block = restated(&block);
+        let block = restated(&block, lexer::Language::Gql);
         if is_set_after_next(&block) {
             return Err(refuse("a set operation after NEXT").into());
         }

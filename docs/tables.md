@@ -226,11 +226,10 @@ SELECT full_name('Ann', 'Lee'), full_name(last => 'Lee', first => 'Ann');
 DROP FUNCTION full_name(TEXT, TEXT);
 ```
 
-A function that is written in SQL is one query that gives one value. A function is called wherever an
-expression may be, and does what its query says. That query is read in the place of the call,
-together with what the statement asks: nothing is run row by row, and a statement goes by the same
-indexes as if it said the query itself. Functions may have the same name when they take values of
-other types.
+A function that is written in SQL is one query. A function is called wherever an expression may be,
+and does what its query says. That query is read in the place of the call, together with what the
+statement asks: nothing is run row by row, and a statement goes by the same indexes as if it said
+the query itself. Functions may have the same name when they take values of other types.
 
 - **It goes by the tables as they are.** What a function reads and calls is looked for when it is
   called. So a table may be dropped that a function reads.
@@ -239,6 +238,9 @@ other types.
 - **What calls it keeps it.** A function that something calls stays. What calls it may be a view, a
   default, a `CHECK`, a computed column, an index or a domain. `DROP FUNCTION … CASCADE` drops that
   too. A domain whose `CHECK` calls it goes on without that `CHECK`.
+- **The rows of a table go with it.** A function that gives the rows of a table goes with the table.
+  `DROP TABLE` is refused while there is one, and `CASCADE` drops it too. Once the table has another
+  column, the query has to give that as well.
 - **A new one changes nothing that is there.** A function is refused if a view or a table that is
   there would call it from then on instead of another of the same name.
 
@@ -249,7 +251,18 @@ that are `IMMUTABLE`. Oleaph does not check that they are.
 A statement that changes a temporary table may call functions as well. What a default of a temporary
 table calls is the function as it was when the table was made, and may not read a table.
 
-Functions in other languages, those that return rows, and triggers are not supported.
+A function may give rows, and is then read like a table:
+
+```sql
+CREATE FUNCTION older(than INT) RETURNS TABLE (name TEXT, age INT)
+  LANGUAGE sql AS $$ SELECT name, age FROM person WHERE age > than $$;
+SELECT o.name FROM older(30) AS o ORDER BY o.age;
+```
+
+`RETURNS SETOF person` gives rows like those of a table, and `RETURNS SETOF INT` one value a row. A
+condition on what is read from a function is a condition on the tables that the function reads.
+
+Functions in other languages, `OUT` parameters, procedures and triggers are not supported.
 
 ## Schemas
 

@@ -216,6 +216,12 @@ fn found(why: &Undeclared, target: &Target) -> Option<Told> {
             let hint = format!("Use DROP FUNCTION {callee} first.");
             return Some(Told::new(why.to_string()).with(HINT, hint));
         }
+        Undeclared::Reforming(callee) => {
+            let detail = "Row type defined by OUT parameters is different.";
+            let hint = format!("Use DROP FUNCTION {callee} first.");
+            let told = Told::new(why.to_string()).with(DETAIL, detail);
+            return Some(told.with(HINT, hint));
+        }
         _ => return None,
     };
     Some(Told::new(said))

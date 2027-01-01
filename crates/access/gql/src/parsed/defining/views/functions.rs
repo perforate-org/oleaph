@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 
 use leaph_sql::schema::{CreateFunction, DropFunction, Signature};
-use leaph_sql::{Param, Routine};
+use leaph_sql::{Param, Routine, Row};
 
-use super::{Unmade, known};
+use super::{Unmade, known, properties};
 use crate::catalog::Catalog;
 use crate::catalog::index::Phase;
 use crate::catalog::name::{Name, Path};
@@ -14,7 +14,7 @@ use crate::catalog::table::domain::{Check, Domain};
 use crate::catalog::table::preset::Filling;
 use crate::catalog::table::undeclared::Caller;
 use crate::catalog::table::view::routine::Function;
-use crate::catalog::table::view::{Instead, Virtual, taught, untaught as without};
+use crate::catalog::table::view::{Instead, Regard, Virtual, taught, untaught as without};
 use crate::catalog::table::{Rows, Table, Undeclared};
 use crate::parsed::defining::conditions::{again, meaning};
 use crate::parsed::defining::{TableChange, dependents, missing, name, refused};
@@ -43,10 +43,20 @@ pub(in crate::parsed::defining) fn made(
         of.append(&mut types(&default, &path));
         needs.append(&mut calls(&default, &path, catalog));
     }
-    let query = Virtual::new(routine.query(), Vec::new(), known(&query, catalog)?);
-    let query = query.typed(of).calling(needs);
+    let mut known = known(&query, catalog)?;
+    if let Row::Table(table) = routine.returns().row() {
+        // Whoever is not to see all that it gives is not told of it.
+        let table = name(table)?;
+        let rows = catalog.rows_called(&table);
+        let rows = rows.and_then(|rows| catalog.table(rows));
+        let rows = rows.ok_or_else(|| Undeclared::Missing(table.clone()))?;
+        let columns = properties(rows, catalog).map(|column| (column, Regard::Read));
+        let _before = known.insert(table, columns.collect());
+    }
+    let virtually = Virtual::new(routine.query(), Vec::new(), known);
+    let virtually = virtually.typed(of).calling(needs);
     let said = (create.volatility(), create.written());
-    let function = Function::new(routine, said, query);
+    let function = Function::new(routine, said, virtually);
     let function = function.ok_or_else(|| refused("a function of values of these types"))?;
     let instead = super::instead(create.there());
     let is_new = catalog.functions().all(|(other, _)| *other != callee);
@@ -75,7 +85,13 @@ fn calling(routine: &Routine, probe: &Catalog) -> Result<Shape, Unfit> {
     let kinds = routine.params().iter().map(Param::value_type);
     let given = (1..=routine.params().len()).map(|nth| format!("${nth}"));
     let given = given.collect::<Vec<_>>().join(", ");
-    let text = Text::sql(format!("SELECT \"{PROBE}\"({given})"));
+    let call = format!("\"{PROBE}\"({given})");
+    let gives_rows = routine.returns().value_type().is_none();
+    let text = Text::sql(if gives_rows {
+        format!("SELECT * FROM {call}")
+    } else {
+        format!("SELECT {call}")
+    });
     Parsed::of(&text.typed(kinds.cloned().map(Some)))?.shape(probe)
 }
 

@@ -139,6 +139,12 @@ impl Falling {
             return None;
         }
         let gone = change.needing(why, &self.catalog)?;
+        if let (Undeclared::Speaking(_), TableChange::Drop(rows, ..)) = (why, change) {
+            // It is the type of the rows that it goes by.
+            self.goes(&gone, &Thing::Whole(Sort::Type, self.catalog.called(*rows)));
+            self.take(&gone);
+            return Some(());
+        }
         if let (Undeclared::Calling(Caller::Default((rows, property))), TableChange::Alter(_, to)) =
             (why, &gone)
         {

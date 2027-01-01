@@ -1,10 +1,13 @@
 //! The functions that a catalog declares.
 
+mod gives;
+
 use leaph_gql::ast::ValueType;
 use leaph_sql::OnNull;
 use leaph_sql::schema::Volatility;
 use oleaph_gql::{Callee, Function, Value};
 
+use self::gives::Gives;
 use super::Ground;
 use crate::cell::{Cell as _, NO, YES};
 use crate::home::{Home, Placed};
@@ -25,7 +28,7 @@ pub(crate) struct Routine {
     placed: Placed,
     /// What it takes, without a name where that is not said.
     takes: Vec<Column>,
-    returns: Column,
+    gives: Gives,
     on_null: OnNull,
     volatility: Volatility,
     written: String,
@@ -50,6 +53,17 @@ fn spoken(value: &Column) -> String {
     declared.map_or_else(|| value.kind().full(), |of| of.spoken().to_owned())
 }
 
+/// Each of `values`, and after that what `more` says of it.
+fn listed(values: &[Column], more: impl Fn(&Column) -> String) -> String {
+    let values = values.iter().map(|value| {
+        let name = Some(value.name()).filter(|name| !name.is_empty());
+        let name = name.map(|name| format!("{} ", quoted(name)));
+        let name = name.unwrap_or_default();
+        format!("{name}{}{}", spoken(value), more(value))
+    });
+    values.collect::<Vec<_>>().join(", ")
+}
+
 impl Routine {
     /// `function` of the catalog of `ground`, which `callee` tells from the others; `None`
     /// when there have been too many changes to do so.
@@ -66,12 +80,13 @@ impl Routine {
             });
             one.filled(says)
         });
+        let takes: Vec<_> = takes.collect();
         Some(Self {
             id: Oid::since(function.since())?,
             callee: callee.clone(),
             placed: ground.placed(callee.name()),
-            takes: takes.collect(),
-            returns: value(0, "", function.returns(), ground),
+            gives: Gives::new(&function.returns(), takes.len(), ground)?,
+            takes,
             on_null: function.on_null(),
             volatility: function.volatility(),
             written: function.written().to_owned(),
@@ -107,9 +122,9 @@ impl Routine {
         own.eq(takes.iter().copied())
     }
 
-    /// The type of what it gives.
+    /// What it gives, as a statement says it.
     pub(crate) fn result(&self) -> String {
-        spoken(&self.returns)
+        self.gives.spoken()
     }
 
     /// The types of what it takes, one after another.
@@ -120,26 +135,15 @@ impl Routine {
 
     /// What it takes, as a statement says it that tells it from others.
     pub(crate) fn identity(&self) -> String {
-        self.told(|_| String::new())
+        listed(&self.takes, |_| String::new())
     }
 
     /// What it takes, as a statement says it.
     pub(crate) fn arguments(&self) -> String {
-        self.told(|taken| {
+        listed(&self.takes, |taken| {
             let default = taken.preset().map(|default| format!(" DEFAULT {default}"));
             default.unwrap_or_default()
         })
-    }
-
-    /// Each of what it takes, and after that what `more` says of it.
-    fn told(&self, more: impl Fn(&Column) -> String) -> String {
-        let takes = self.takes.iter().map(|taken| {
-            let name = Some(taken.name()).filter(|name| !name.is_empty());
-            let name = name.map(|name| format!("{} ", quoted(name)));
-            let name = name.unwrap_or_default();
-            format!("{name}{}{}", spoken(taken), more(taken))
-        });
-        takes.collect::<Vec<_>>().join(", ")
     }
 
     /// The statement that declares it.
@@ -189,7 +193,8 @@ impl Routine {
     /// What `pg_proc` has of it, where `owner` has declared it.
     pub(crate) fn row(&self, owner: Oid) -> Vec<(&'static str, Value)> {
         let takes = self.takes.iter().map(|taken| taken.type_id().0);
-        let names = self.takes.iter().map(Column::name);
+        let gives = self.gives.columns();
+        let names = self.takes.iter().chain(gives).map(Column::name);
         let is_named = names.clone().any(|name| !name.is_empty());
         let count = |many: usize| i16::try_from(many).ok().cell();
         let presets = self.takes.iter().filter_map(Column::preset);
@@ -200,6 +205,14 @@ impl Routine {
             Volatility::Volatile => 'v',
         };
         let query = self.query();
+        let is_set = self.gives.is_set();
+        let all = (!gives.is_empty()).then(|| {
+            let own = self.takes.iter().map(|one| (one, 'i'));
+            let all = own.chain(gives.iter().map(|one| (one, 't')));
+            let all = all.map(|(one, mode)| (one.type_id().0, mode));
+            all.unzip::<_, _, Vec<_>, Vec<_>>()
+        });
+        let (all, modes) = all.unzip();
         let row = [
             ("oid", self.id.cell()),
             ("proname", self.placed.name().cell()),
@@ -207,20 +220,22 @@ impl Routine {
             ("proowner", owner.cell()),
             ("prolang", SQL.cell()),
             ("procost", 100_f32.cell()),
-            ("prorows", 0_f32.cell()),
+            ("prorows", if is_set { 1000_f32 } else { 0_f32 }.cell()),
             ("provariadic", Oid::NONE.cell()),
             ("prosupport", Oid::NONE.cell()),
             ("prokind", 'f'.cell()),
             ("prosecdef", false.cell()),
             ("proleakproof", false.cell()),
             ("proisstrict", (self.on_null == OnNull::Null).cell()),
-            ("proretset", false.cell()),
+            ("proretset", is_set.cell()),
             ("provolatile", volatility.cell()),
             ("proparallel", 'u'.cell()),
             ("pronargs", count(self.takes.len())),
             ("pronargdefaults", count(presets.len())),
-            ("prorettype", self.returns.type_id().0.cell()),
+            ("prorettype", self.gives.type_id().cell()),
             ("proargtypes", takes.collect::<Vec<_>>().cell()),
+            ("proallargtypes", all.cell()),
+            ("proargmodes", modes.cell()),
             (
                 "proargnames",
                 is_named.then(|| names.collect::<Vec<_>>()).cell(),
@@ -274,29 +289,21 @@ impl Routine {
             ("as_locator", NO.cell()),
             ("is_udt_dependent", NO.cell()),
         ];
-        let gives = self.returns.says(database).into_iter();
-        let gives = gives.filter_map(|(what, value)| {
-            let what = match what {
-                "data_type" => what,
-                "udt_catalog" => "type_udt_catalog",
-                "udt_schema" => "type_udt_schema",
-                "udt_name" => "type_udt_name",
-                // Nobody is told how the type is made more precise.
-                _ => return None,
-            };
-            Some((what, value))
-        });
+        let gives = self.gives.information(database);
         let specific = self.specific(database).into_iter();
         specific.chain(own).chain(gives).collect()
     }
 
-    /// The rows of `information_schema.parameters` for what it takes.
+    /// The rows of `information_schema.parameters` for what it takes,
+    /// and for the columns that it says.
     pub(crate) fn parameters(&self, database: &str) -> Vec<Vec<(&'static str, Value)>> {
-        let takes = self.takes.iter().map(|taken| {
+        let takes = self.takes.iter().map(|taken| (taken, "IN"));
+        let all = takes.chain(self.gives.columns().iter().map(|given| (given, "OUT")));
+        let all = all.map(|(taken, mode)| {
             let name = Some(taken.name()).filter(|name| !name.is_empty());
             let own = [
                 ("ordinal_position", i32::from(taken.number()).cell()),
-                ("parameter_mode", "IN".cell()),
+                ("parameter_mode", mode.cell()),
                 ("is_result", NO.cell()),
                 ("as_locator", NO.cell()),
                 ("parameter_name", name.cell()),
@@ -308,16 +315,15 @@ impl Routine {
             let specific = self.specific(database).into_iter();
             specific.chain(own).chain(of).collect()
         });
-        takes.collect()
+        all.collect()
     }
 
     /// The rows of `pg_depend` for the types that are declared and that it goes by, where
     /// functions are known by `functions` and types by `types`.
     pub(crate) fn needs(&self, (functions, types): (Oid, Oid)) -> Vec<[(&'static str, Value); 7]> {
-        let mut needed: Vec<_> = std::iter::once(&self.returns)
-            .chain(&self.takes)
-            .filter_map(|value| Some(value.of_declared()?.oid()))
-            .collect();
+        let taken = self.takes.iter();
+        let taken = taken.filter_map(|value| Some(value.of_declared()?.oid()));
+        let mut needed: Vec<_> = self.gives.declared().chain(taken).collect();
         needed.sort_unstable();
         needed.dedup();
         let rows = needed.into_iter().map(|of| {

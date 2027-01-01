@@ -1,5 +1,7 @@
 //! Functions that are written in SQL.
 
+mod rows;
+
 use std::collections::BTreeMap;
 
 use oleaph_codec::Reader;

@@ -427,9 +427,10 @@ impl Virtuals {
         Ok(next)
     }
 
-    /// These, where the one called `name` is called `now`.
+    /// These, where the one called `name` is called `now`, or the table of that name.
     pub(crate) fn recalled(&self, name: &Name, now: &Name) -> Self {
         let mut next = self.clone();
+        next.functions = self.functions.regiving(name, now);
         if let Some(view) = next.queries.remove(name) {
             let _none = next.queries.insert(now.clone(), view);
         }

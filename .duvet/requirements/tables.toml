@@ -172,3 +172,7 @@ quote = "A function opens nothing up: whoever calls it needs the permissions tha
 [[spec]]
 target = "docs/tables.md#functions"
 quote = "A function that something calls stays."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "A function that gives the rows of a table goes with the table."

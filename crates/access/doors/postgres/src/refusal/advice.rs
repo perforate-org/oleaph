@@ -3,7 +3,7 @@
 
 use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::wrong::{Beside, Undefined, Unknown};
-use leaph_sql::{Misroutine, SqlError};
+use leaph_sql::{Misroutine, Misrow, SqlError};
 
 /// What may be meant instead by a statement that is refused for `why`.
 pub(super) fn advice(why: &SqlError) -> Option<String> {
@@ -51,7 +51,8 @@ pub(super) const fn is_of_all(why: &SqlError) -> bool {
             why: Misroutine::NoBody
                 | Misroutine::NoLanguage
                 | Misroutine::Language(_)
-                | Misroutine::Returned { .. },
+                | Misroutine::Returned { .. }
+                | Misroutine::Row { .. },
             ..
         }
     )
@@ -59,17 +60,27 @@ pub(super) const fn is_of_all(why: &SqlError) -> bool {
 
 /// What a function gives where it says something else for `why`, if that is so.
 pub(super) fn given(why: &SqlError) -> Option<String> {
-    let SqlError::Routine {
-        why: Misroutine::Returned { of, .. },
-        ..
-    } = why
-    else {
+    let SqlError::Routine { why, .. } = why else {
         return None;
     };
-    Some(of.as_ref().map_or_else(
-        || "Final statement must return exactly one column.".to_owned(),
-        |of| format!("Actual return type is {of}."),
-    ))
+    let final_one = "Final statement";
+    Some(match why {
+        Misroutine::Returned { of: None, .. } => {
+            format!("{final_one} must return exactly one column.")
+        }
+        Misroutine::Returned { of: Some(of), .. } => format!("Actual return type is {of}."),
+        Misroutine::Row { why, .. } => match why {
+            Misrow::Many => format!("{final_one} returns too many columns."),
+            Misrow::Few => format!("{final_one} returns too few columns."),
+            Misrow::Column {
+                place,
+                declared,
+                of,
+            } => format!("{final_one} returns {of} instead of {declared} at column {place}."),
+            _ => return None,
+        },
+        _ => return None,
+    })
 }
 
 /// What there is to say of a value that there is none of for `why`, by the

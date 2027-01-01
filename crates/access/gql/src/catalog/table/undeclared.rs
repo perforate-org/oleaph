@@ -299,6 +299,9 @@ pub enum Undeclared {
     /// The function that is to take its place gives something of another type.
     #[error("cannot change return type of existing function")]
     Returning(Callee),
+    /// That gives rows of other columns.
+    #[error("cannot change return type of existing function")]
+    Reforming(Callee),
     /// What that calls a value that it takes is something else.
     #[error("cannot change name of input parameter \"{0}\"")]
     Taking(Box<str>, Callee),

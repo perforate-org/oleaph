@@ -1449,7 +1449,8 @@ impl Catalog {
     ///
     /// [`Undeclared::Missing`], [`Undeclared::Needed`] when it says what some
     /// edges go between, [`Undeclared::Referred`] when rows of others name its
-    /// own, [`Undeclared::Viewed`] when a view reads it, and
+    /// own, [`Undeclared::Viewed`] when a view reads it,
+    /// [`Undeclared::Speaking`] when a function gives its rows, and
     /// [`Undeclared::Busy`] when it does not hold yet.
     pub fn leave(&self, rows: Rows) -> Result<Self, Undeclared> {
         if let Rows::Nodes(label) = rows
@@ -1462,7 +1463,11 @@ impl Catalog {
         {
             return Err(Undeclared::Referred(other, reference.name().clone()));
         }
-        self.is_unread(&self.called(rows), None)?;
+        let name = self.called(rows);
+        if let Some((callee, _)) = self.functions().find(|(_, one)| one.table() == Some(&name)) {
+            return Err(Undeclared::Speaking(callee.clone()));
+        }
+        self.is_unread(&name, None)?;
         let tables = self.after(rows, Step::Leave)?;
         Ok(self.tabled(tables, &self.indexes))
     }

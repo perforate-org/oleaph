@@ -230,3 +230,92 @@ fn a_function_is_told_of_as_psql_asks() {
         follow(&mut client, &script).await;
     });
 }
+
+#[test]
+fn a_function_that_gives_rows_is_told_of_as_psql_asks() {
+    over(192, async |server| {
+        let mut client = Client::of(server).await;
+        let script = [
+            ("CREATE TABLE ft (a INT, b TEXT)", "CREATE TABLE, idle"),
+            (
+                "CREATE FUNCTION g1(x INT, y TEXT DEFAULT 'k') RETURNS TABLE (a INT, m TEXT) \
+                 LANGUAGE sql AS 'SELECT x, y'",
+                "CREATE FUNCTION, idle",
+            ),
+            (
+                "CREATE FUNCTION g2() RETURNS SETOF INT LANGUAGE sql AS 'SELECT 1'",
+                "CREATE FUNCTION, idle",
+            ),
+            (
+                "CREATE FUNCTION g3() RETURNS SETOF ft LANGUAGE sql AS 'SELECT * FROM ft'",
+                "CREATE FUNCTION, idle",
+            ),
+            (
+                "CREATE FUNCTION g4() RETURNS ft LANGUAGE sql AS 'SELECT * FROM ft'",
+                "CREATE FUNCTION, idle",
+            ),
+            (
+                "CREATE FUNCTION g5(INT) RETURNS TABLE (a INT) LANGUAGE sql AS 'SELECT $1'",
+                "CREATE FUNCTION, idle",
+            ),
+            (
+                "SELECT * FROM g1(4)",
+                "gives [a:23 m:25], (4 k), SELECT 1, idle",
+            ),
+            (
+                "SELECT g, ordinality FROM g5(3) WITH ORDINALITY AS g",
+                "gives [g:25 ordinality:20], ((3,1) 1), SELECT 1, idle",
+            ),
+            (
+                "SELECT pg_get_function_result(oid) AS r, prorettype::regtype AS t, \
+                 proretset AS s, prorows AS n FROM pg_proc WHERE prolang = 14 ORDER BY proname",
+                "gives [r:25 t:25 s:16 n:700], (TABLE(a integer, m text) record t 1000), \
+                 (SETOF integer integer t 1000), (SETOF ft ft t 1000), (ft ft f 0), \
+                 (TABLE(a integer) integer t 1000), SELECT 5, idle",
+            ),
+            (
+                "SELECT pg_get_function_arguments(oid) AS a, proallargtypes AS t, \
+                 proargmodes AS m, proargnames AS n FROM pg_proc \
+                 WHERE prolang = 14 AND proallargtypes IS NOT NULL ORDER BY proname",
+                "gives [a:25 t:1028 m:1009 n:1009], \
+                 (x integer, y text DEFAULT 'k'::text {23,25,23,25} {i,i,t,t} {x,y,a,m}), \
+                 (integer {23,23} {i,t} {\"\",a}), SELECT 2, idle",
+            ),
+            (
+                "SELECT pg_get_functiondef('g1'::regproc) AS d",
+                "gives [d:25], (CREATE OR REPLACE FUNCTION public.g1(x integer, \
+                 y text DEFAULT 'k'::text)\n RETURNS TABLE(a integer, m text)\n LANGUAGE sql\n\
+                 AS $function$SELECT x, y$function$\n), SELECT 1, idle",
+            ),
+            (
+                "SELECT routine_name AS n, data_type AS d, type_udt_schema AS s, \
+                 type_udt_name AS u FROM information_schema.routines ORDER BY 1",
+                "gives [n:25 d:25 s:25 u:25], (g1 record pg_catalog record), \
+                 (g2 integer pg_catalog int4), (g3 USER-DEFINED public ft), \
+                 (g4 USER-DEFINED public ft), (g5 integer pg_catalog int4), SELECT 5, idle",
+            ),
+            (
+                "SELECT parameter_name AS n, parameter_mode AS m, ordinal_position AS o \
+                 FROM information_schema.parameters ORDER BY specific_name, ordinal_position",
+                "gives [n:25 m:25 o:23], (x IN 1), (y IN 2), (a OUT 3), (m OUT 4), (- IN 1), \
+                 (a OUT 2), SELECT 6, idle",
+            ),
+            ("DROP TABLE ft", "error 2BP01, idle"),
+            (
+                "CREATE FUNCTION g6() RETURNS TABLE (a INT, b INT) LANGUAGE sql AS 'SELECT 1'",
+                "error 42P13, idle",
+            ),
+            (
+                "CREATE FUNCTION g6() RETURNS TABLE (a INT, a INT) LANGUAGE sql \
+                 AS 'SELECT 1, 2'",
+                "error 42P13, idle",
+            ),
+            (
+                "CREATE OR REPLACE FUNCTION g1(x INT, y TEXT DEFAULT 'k') \
+                 RETURNS TABLE (a INT, n TEXT) LANGUAGE sql AS 'SELECT x, y'",
+                "error 42P13, idle",
+            ),
+        ];
+        follow(&mut client, &script).await;
+    });
+}

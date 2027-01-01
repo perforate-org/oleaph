@@ -242,9 +242,10 @@ impl From<&Undeclared> for State {
             Undeclared::FunctionExists(_) => Self::DuplicateFunction,
             Undeclared::NoFunction(_) | Undeclared::Uncallable(_) => Self::UndefinedFunction,
             Undeclared::Several(_) => Self::AmbiguousFunction,
-            Undeclared::Returning(_) | Undeclared::Taking(..) | Undeclared::Omitting(_) => {
-                Self::InvalidFunction
-            }
+            Undeclared::Returning(_)
+            | Undeclared::Reforming(_)
+            | Undeclared::Taking(..)
+            | Undeclared::Omitting(_) => Self::InvalidFunction,
             Undeclared::NoLabel(_) => Self::BadSetting,
             Undeclared::NoType(_) | Undeclared::NoKey(_) => Self::NoSetting,
             Undeclared::SchemaExists(_) | Undeclared::Unhoused(..) => Self::DuplicateSchema,
@@ -506,7 +507,8 @@ mod tests {
     use leaph_gql_eval::wrong::{Undefined, Unknown};
     use leaph_gql_planner::PlannerError;
     use leaph_sql::{
-        Among, Clause, Flank, Location, Misroutine, Miswindow, Position, SqlError, Unreadable,
+        Among, Clause, Flank, Location, Misroutine, Misrow, Miswindow, Position, SqlError,
+        Unreadable,
     };
     use oleaph_client::Error as Failure;
     use oleaph_data::PropertyId;
@@ -967,6 +969,13 @@ mod tests {
                 routine(Misroutine::Returned {
                     declared: some(),
                     of: None,
+                }),
+                State::InvalidFunction,
+            ),
+            (
+                routine(Misroutine::Row {
+                    declared: some(),
+                    why: Misrow::Few,
                 }),
                 State::InvalidFunction,
             ),
