@@ -12,8 +12,8 @@ use std::pin::{Pin, pin};
 use std::task::Poll;
 
 use oleaph_cft::{
-    Ballot, Base, Hard, Incarnation, Index, Journal, Keeping, Members, Position, Recall, Record,
-    Recovered, Standing, Term,
+    Ballot, Base, Entry, Hard, Incarnation, Index, Journal, Keeping, Machine as _, Members,
+    Payload, Position, Recall, Record, Recovered, Standing, Term,
 };
 use oleaph_consensus::{
     Accepted, Duty, FastId, FastPath, GivenUp, Replicated, Role, Route, Wait, Witnessed,
@@ -31,7 +31,7 @@ use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
 use super::machine::{Ground, Held, Heralds, Nursery, ShardMachine};
-use super::opening::{Planted, founded};
+use super::opening::{Planted, catch_up, founded, goes_with, opened};
 use super::{Directory, Loaded, Reach, Replica};
 use crate::config::{Drive, Settings};
 use crate::error::Error;
@@ -898,6 +898,21 @@ fn followed(replica: &Replica<Test>) -> crate::Followed {
 }
 
 #[test]
+fn a_replica_that_lost_nothing_applies_each_entry_for_the_first_time() {
+    SimRuntime::with_seed(23).block_on(async {
+        let cluster = Cluster::founded(&[1]);
+        let _started = cluster.start(1);
+        let leader = cluster.leader().await;
+        let _written = leader.replicate(put("a")).await.unwrap();
+        assert!(leader.first_applies(Index::new(1)));
+        assert!(
+            !leader.first_applies(Index::ZERO),
+            "there is no entry there"
+        );
+    });
+}
+
+#[test]
 fn a_follower_hears_of_each_key_written_until_it_stops() {
     SimRuntime::with_seed(22).block_on(async {
         let cluster = Cluster::founded(&[1]);
@@ -1185,16 +1200,20 @@ impl Sprout {
         layout.sow_state(SHARD, &held, &empty(SHARD)).unwrap();
         let _planted = layout.plant_snapshot(SHARD).unwrap();
         let home = layout.home(SHARD);
-        let ground = Ground::new(
-            home.clone(),
-            Nursery::driven(Drive::Runtime),
-            Heralds::default(),
-        );
+        let machine = ShardMachine::open(Self::ground(&home), SHARD).unwrap();
         Self {
             _root: root,
             home,
-            machine: ShardMachine::open(ground, SHARD).unwrap(),
+            machine,
         }
+    }
+
+    fn ground(home: &Home) -> Ground {
+        Ground::new(
+            home.clone(),
+            Nursery::driven(Drive::Runtime),
+            Heralds::default(),
+        )
     }
 
     fn journal(&self) -> (Journal, Recovered) {
@@ -1259,4 +1278,149 @@ fn a_replica_whose_log_is_gone_beside_its_first_state_founds_nothing_again() {
     let (again, planted) = sprout.opened(&[]);
     assert_eq!(again.hard.recall(), Recall::Lost, "it may have held more");
     assert_eq!(planted, Planted::Before);
+}
+
+/// A state that applied the change at 2 and the entry at 4, in term 2,
+/// beside a log that holds up to 1 and `more` entries of `term`: the log
+/// before and after.
+fn caught_up((more, term): (usize, u64)) -> (Recovered, Recovered) {
+    let sprout = Sprout::new();
+    let (_, _planted) = sprout.opened(&[]);
+    let mut machine = sprout.machine.clone();
+    machine.enter(Term::new(2));
+    machine.change(Index::new(2), &voters([1, 2]));
+    machine.withhold(Index::new(4), FastId::new(1, 1));
+    let (mut journal, mut before) = sprout.journal();
+    before.entries = vec![Entry::new(Term::new(term), Payload::Blank); more];
+    journal.rewrite(&before).unwrap();
+    let mut after = before.clone();
+    catch_up((&mut journal, &mut after), &sprout.machine).unwrap();
+    drop(journal);
+    assert_eq!(sprout.journal().1, after, "it is in the journal");
+    (before, after)
+}
+
+fn voters<const N: usize>(ids: [u64; N]) -> Members {
+    Members::new(ids.map(id).into(), BTreeSet::new())
+}
+
+#[test]
+fn a_log_that_lacks_what_its_state_holds_goes_on_after_that() {
+    let last = Position::new(Index::new(4), Term::new(2));
+    let base = Base::new(last, Some((Index::new(2), voters([1, 2]))));
+    // In term 1, others than those it applied, which its disk still held.
+    for lacks in [(0, 2), (2, 2), (3, 1), (5, 1)] {
+        let (before, after) = caught_up(lacks);
+        assert_eq!(after.base, base, "the state stands for it");
+        assert_eq!(after.entries, [], "all of it");
+        let given_up = before.hard.gave_up(before.ending());
+        assert_eq!(after.hard, given_up, "it votes as if it held that log");
+        assert_eq!(after.hard.ended(), before.ending());
+    }
+    for holds in [(3, 2), (5, 2)] {
+        let (before, after) = caught_up(holds);
+        assert_eq!(after, before, "its log holds all of the state");
+    }
+}
+
+/// A journal whose disk lost a record that it had synced.
+fn damaged() -> Recovered {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        let options = oleaph_wal::Options::default();
+        oleaph_cft::recover_journal(dir.path().to_path_buf(), options, BIRTH).unwrap()
+    };
+    let (mut journal, _) = open();
+    let log = [Entry::new(
+        Term::new(1),
+        Payload::Command([7; 32].as_slice().into()),
+    )];
+    for _ in 0..3 {
+        let restart = Record::Restart {
+            hard: Hard::default(),
+            base: &Base::default(),
+            entries: &log,
+            testimony: &[],
+        };
+        journal.write([restart]).unwrap();
+        journal.sync().unwrap();
+    }
+    drop(journal);
+    for file in std::fs::read_dir(dir.path()).unwrap() {
+        let path = file.unwrap().path();
+        let Ok(mut held) = std::fs::read(&path) else {
+            continue;
+        };
+        if let Some(at) = held.windows(32).position(|part| part == [7; 32]) {
+            held[at] ^= 1;
+            std::fs::write(&path, held).unwrap();
+        }
+    }
+    let (_, recovered) = open();
+    assert!(recovered.damage.is_some(), "it was synced");
+    recovered
+}
+
+#[test]
+fn a_state_goes_with_a_log_that_holds_it_or_that_it_may_take_the_place_of() {
+    let sprout = Sprout::new();
+    let whole = sprout.journal().1;
+    let mut torn = whole.clone();
+    torn.damage = damaged().damage;
+    let with = |of: &Recovered, (count, term): (usize, u64)| {
+        let mut log = of.clone();
+        log.entries = vec![Entry::new(Term::new(term), Payload::Blank); count];
+        log
+    };
+    let goes = |me, log: &Recovered| goes_with(&sprout.machine, id(me), log);
+    assert!(goes(1, &torn), "a first state, and no log yet");
+    assert!(!goes(1, &with(&torn, (1, 5))), "a log without that state");
+
+    let mut machine = sprout.machine.clone();
+    machine.enter(Term::new(2));
+    machine.change(Index::new(2), &voters([1, 2]));
+    machine.withhold(Index::new(4), FastId::new(1, 1));
+    assert!(goes(1, &with(&whole, (4, 2))), "the log holds it");
+    assert!(goes(3, &with(&torn, (4, 2))), "whatever else it lost");
+    assert!(goes(1, &with(&whole, (3, 2))), "it goes on after the state");
+    assert!(
+        !goes(3, &with(&whole, (3, 2))),
+        "but not where the members left it out"
+    );
+    assert!(
+        !goes(1, &with(&torn, (3, 2))),
+        "nor where the shard may have lost it too"
+    );
+    assert!(!goes(1, &torn), "nor where nothing of the log is left");
+    let mut later = whole;
+    later.base = Base::new(Position::new(Index::new(9), Term::new(3)), None);
+    assert!(!goes(1, &later), "the log's snapshot holds more");
+}
+
+#[test]
+fn a_state_that_does_not_go_with_its_log_is_set_aside_with_it() {
+    let sprout = Sprout::new();
+    let mut journal = sprout.journal();
+    let change = Some((Index::new(2), voters([1, 2])));
+    journal.1.base = Base::new(Position::new(Index::new(9), Term::new(3)), change);
+    let ground = Sprout::ground(&sprout.home);
+    let (machine, unread) = opened(id(1), SHARD, &ground, &mut journal).unwrap();
+    assert_eq!(unread, None, "it was read");
+    assert_eq!(machine.base(), Base::default(), "nothing is applied");
+    assert_eq!(journal.1.base, Base::default(), "nor in the log");
+    assert_eq!(journal.1.hard.recall(), Recall::Lost);
+}
+
+#[test]
+fn a_hold_at_what_a_state_applied_keeps_the_term_of_that() {
+    let sprout = Sprout::new();
+    let mut machine = sprout.machine;
+    machine.enter(Term::new(2));
+    machine.withhold(Index::new(4), FastId::new(1, 1));
+    machine.enter(Term::new(3));
+    let _held = machine.hold(Index::new(4)).unwrap();
+    let last = |index, term| Position::new(Index::new(index), Term::new(term));
+    assert_eq!(machine.base().last(), last(4, 2), "no entry came since");
+    let _later = machine.hold(Index::new(5)).unwrap();
+    assert_eq!(machine.base().last(), last(5, 3), "a blank did");
 }

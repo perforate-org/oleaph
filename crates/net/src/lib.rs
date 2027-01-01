@@ -78,6 +78,7 @@ pub use bft::{
 };
 pub use connection::{Quic, QuicLink};
 pub use endpoint::socket::Cramped;
+pub use endpoint::way::Way;
 pub use endpoint::{Endpoint, Near, NetError, Server, found};
 pub use given::{
     Asker, Holding, Judges, Logging, Offer, Routing, Running, Scoring, Searching, Telling, Told,

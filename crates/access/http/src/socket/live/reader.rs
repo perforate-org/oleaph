@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::thread::available_parallelism;
 use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
@@ -70,7 +72,8 @@ impl Live {
             known: Box::new(known),
             reads: Arc::clone(&reads),
         };
-        let keeper = Arc::new(Keeper::new(shards, reader)?);
+        let cores = available_parallelism().unwrap_or(NonZeroUsize::MIN);
+        let keeper = Arc::new(Keeper::new(shards, reader, cores)?);
         Ok(Self(Arc::new(Keeping { keeper, reads })))
     }
 

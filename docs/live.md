@@ -17,6 +17,9 @@ const stop = live("/default/chat/rooms/7").subscribe((messages) => draw(messages
 gql("default", "MATCH (n:Note) RETURN count(*) AS notes").subscribe(({ rows }) => count(rows));
 ```
 
+A page that also changes the graph, or asks for typed nodes, follows queries with the
+[client](queries.md#in-a-web-page) instead, by the `db.live` of the next section.
+
 It connects again when the connection breaks, and says while it cannot tell whether what the page
 shows still stands.
 
@@ -105,6 +108,11 @@ then not look at who asks. Without the header each person's answer is made on it
 To follow counts as one request for the [limits on requests](apps.md#limit-how-often-each-may-ask).
 Making an answer anew burns the [fuel](apps.md#limit-how-much-fuel-each-may-burn) of whoever follows
 it. When none is left, the answer waits until there is some.
+
+An answer that is costly to make is made anew less often: after it kept a core busy for 10 ms it rests
+for 90, and never for longer than a minute. However many answers a node keeps up to date, making them
+anew takes about half of it at most, in the long run. While writes that concern many of them go on,
+clients hear less often of them instead.
 
 ## Without the package
 

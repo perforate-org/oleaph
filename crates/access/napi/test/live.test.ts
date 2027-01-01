@@ -20,17 +20,22 @@ const rooms = defineMap("rooms", t.text, t.text);
 
 let node: Node;
 let cluster: Cluster;
-const spaces: Partial<Record<"plain" | "ledger", Space>> = {};
+/** The same over HTTP, whose space is one of its own. */
+let remote: Cluster;
+const spaces: Partial<Record<"plain" | "ledger" | "http", Space>> = {};
 
 before(async () => {
   node = await Node.start();
   await node.ask("split m", "ok: s1");
   cluster = await join();
   [spaces.plain, spaces.ledger] = await Promise.all([cluster.space(), cluster.space("ledger")]);
+  remote = await node.web();
+  spaces.http = await remote.space();
 });
 
 after(async () => {
   cluster?.close();
+  remote?.close();
   await node?.[Symbol.asyncDispose]();
 });
 
@@ -48,7 +53,7 @@ function following<T>(live: Live<T>): () => Promise<T> {
   };
 }
 
-for (const kind of ["plain", "ledger"] as const) {
+for (const kind of ["plain", "ledger", "http"] as const) {
   const db = () => spaces[kind] as Space;
 
   test(`${kind}: a loop is told each answer that is another`, async () => {

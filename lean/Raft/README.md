@@ -67,6 +67,9 @@ It says nothing about how soon a write is answered.
   before, and it would vote for a log that lacks what it held. No piece and no snapshot ends among
   the writes that a new leader took back, before its blank entry. And an answer to a piece does not
   show that a replica which lost its disk is whole again: only the end of the leader's log does.
+- **A state may reach the disk before its log.** A replica that comes back with more in its state than
+  in its log goes on after the state. It must keep in mind where that log ended, as when it takes a
+  leader's snapshot, for it may have acknowledged it.
 - **Some rules are for speed or comfort alone.** Whatever the proofs do not need is left out of the
   rules here, so that a reader sees what safety rests on.
 

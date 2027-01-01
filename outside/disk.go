@@ -104,6 +104,8 @@ func (d *Disk) Wipe() error {
 // Rot changes one bit of the last file of each shard's log.
 func (d *Disk) Rot(r *rand.Rand) error {
 	logs, err := filepath.Glob(filepath.Join(d.Dir, "shards", "*", "log"))
+	blocks, none := filepath.Glob(filepath.Join(d.Dir, "bft", "*", "blocks"))
+	logs, err = append(logs, blocks...), errors.Join(err, none)
 	for _, log := range logs {
 		files, unread := filepath.Glob(filepath.Join(log, "*.wal"))
 		err = errors.Join(err, unread)

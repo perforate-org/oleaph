@@ -1,12 +1,9 @@
-/** Calls under way on the native side: the other side of `src/answers.rs`. */
+/** Calls under way: the other side of the native half's `src/answers.rs`, and of `http/`. */
 
-import type * as native from "../native/binding.cjs";
+import type * as binding from "./binding.ts";
 import { type ErrorCode, OleaphError } from "./error.ts";
 import { Answer } from "./frame.ts";
 import type { CallOptions } from "./options.ts";
-
-/** How often the timer that holds the program open fires: never, in effect. */
-const NEVER = 2 ** 31 - 1;
 
 /** Who waits for a call. */
 type Waiter = {
@@ -16,6 +13,17 @@ type Waiter = {
   reject(error: OleaphError): void;
 };
 
+/** What the calls of a cluster rely on where they are made. */
+export type Around = {
+  /**
+   * Keeps the program up until what it returns is called, where what answers
+   * calls does not.
+   */
+  readonly open?: () => () => void;
+  /** The query `text` of `language` with a `?` for each value in it. */
+  readonly shape?: (language: string, text: string) => string;
+};
+
 /**
  * The calls of one cluster that wait for their answers. The program stays
  * up while there are any.
@@ -23,10 +31,20 @@ type Waiter = {
 export class Calls {
   readonly #waiters = new Map<number, Waiter>();
   #next = 0;
-  #open: NodeJS.Timeout | undefined;
+  readonly #around: Around;
+  #rested: (() => void) | undefined;
 
   /** What stops a call that is given up. */
-  cluster: Pick<native.Cluster, "stoppable" | "stop"> | undefined;
+  cluster: Pick<binding.Cluster, "stoppable" | "stop"> | undefined;
+
+  constructor(around: Around = {}) {
+    this.#around = around;
+  }
+
+  /** What `text`, a query of `language`, asks without its values, if that can be told. */
+  shape(language: string, text: string): string | undefined {
+    return this.#around.shape?.(language, text);
+  }
 
   /**
    * The bytes that answer the call `begin` makes with the number it is
@@ -49,7 +67,7 @@ export class Calls {
     return new Promise((resolve, reject) => {
       const waiter: Waiter = { resolve, reject };
       this.#waiters.set(id, waiter);
-      this.#open ??= setInterval(() => {}, NEVER);
+      this.#rested ??= this.#around.open?.();
       if (signal !== undefined) {
         const abort = () => {
           this.cluster?.stop(id);
@@ -77,11 +95,20 @@ export class Calls {
     this.#rest();
   };
 
+  /** Fails the call `id`, if somebody waits for it. */
+  fail(id: number, error: OleaphError): void {
+    const waiter = this.#waiters.get(id);
+    this.#waiters.delete(id);
+    waiter?.settled?.();
+    waiter?.reject(error);
+    this.#rest();
+  }
+
   /** Lets the program end if no call is under way. */
   #rest(): void {
     if (this.#waiters.size === 0) {
-      clearInterval(this.#open);
-      this.#open = undefined;
+      this.#rested?.();
+      this.#rested = undefined;
     }
   }
 

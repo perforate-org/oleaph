@@ -6,6 +6,7 @@ mod once;
 mod tidings;
 mod worked;
 
+use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -287,7 +288,8 @@ fn follower(hearing: Hearing, does: impl AsyncFnOnce(&mut Follower)) {
             asked: Mutex::default(),
         });
         let source = Arc::default();
-        let keeper = Keeper::new(Arc::clone(&world), Arc::clone(&source)).unwrap();
+        let keeper =
+            Keeper::new(Arc::clone(&world), Arc::clone(&source), NonZeroUsize::MIN).unwrap();
         let keeper = Arc::new(keeper);
         let mut follower = Follower {
             world,

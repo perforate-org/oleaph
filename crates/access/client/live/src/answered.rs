@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::io;
+use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -16,18 +17,12 @@ use tokio::sync::Notify;
 
 use crate::ear::{Bell, Standing};
 use crate::ears::{Ears, Watch};
+use crate::effort::Efforts;
 use crate::listening::{Listening, Noted, Watched};
 use crate::rest::{Once, Rest};
 
 /// How long an answer is good for that rests on something nobody watches.
 const UNWATCHED: Duration = Duration::from_secs(5);
-
-/// How many times as long as it took to answer a question nobody asks it
-/// again: a tenth of the time at most goes into one.
-const REST: u32 = 9;
-
-/// The longest that is.
-const MOST_REST: Duration = Duration::from_secs(60);
 
 /// How long to wait before a question is asked again that could not be
 /// answered, at first; each time doubles it, up to [`MOST_PAUSE`].
@@ -115,6 +110,7 @@ pub struct Keeper<S, Q: Source<S>> {
     shards: S,
     ears: Ears,
     source: Q,
+    efforts: Efforts,
     kept: Mutex<AllKept<Q::Ask, Q::Answer>>,
 }
 
@@ -122,16 +118,18 @@ pub struct Keeper<S, Q: Source<S>> {
 type AllKept<K, A> = HashMap<K, Weak<Kept<K, A>>>;
 
 impl<S: Shards, Q: Source<S>> Keeper<S, Q> {
-    /// Keeps those that `source` answers by what `shards` hold.
+    /// Keeps those that `source` answers by what `shards` hold, on a machine
+    /// of `cores`.
     ///
     /// # Errors
     ///
     /// When the system gives no random number to be known to the leaders by.
-    pub fn new(shards: S, source: Q) -> io::Result<Self> {
+    pub fn new(shards: S, source: Q, cores: NonZeroUsize) -> io::Result<Self> {
         Ok(Self {
             shards,
             ears: Ears::new()?,
             source,
+            efforts: Efforts::new(cores),
             kept: Mutex::default(),
         })
     }
@@ -255,14 +253,14 @@ impl<S: Shards, Q: Source<S>> Keeper<S, Q> {
         }
         let mut pause = FIRST_PAUSE;
         loop {
-            let begun = shards.now();
+            let effort = self.efforts.begin(shards.now());
             let listening = Listening::new((shards, &self.ears), moment, &kept.bell);
             let found = self.source.answer(&kept.ask, &listening).await;
             if let Ok(found) = found {
-                let took = (begun, shards.now());
-                return Arc::new(Run::new(found, moment, listening.into_noted(), took));
+                let rested = effort.rested(shards.now());
+                return Arc::new(Run::new(found, moment, listening.into_noted(), rested));
             }
-            drop(listening);
+            drop((effort, listening));
             shards.pause(pause).await;
             pause = pause.saturating_mul(2).min(MOST_PAUSE);
             moment = moment.max(shards.now());
@@ -331,14 +329,9 @@ pub(crate) struct Run<A> {
 }
 
 impl<A> Run<A> {
-    /// What was `found` as of `made`, which rests on what was `noted`. It took
-    /// from `begun` to `ended`.
-    fn new(
-        found: Found<A>,
-        made: Deadline,
-        noted: Noted,
-        (begun, ended): (Deadline, Deadline),
-    ) -> Self {
+    /// What was `found` as of `made`, which rests on what was `noted`, and may
+    /// be asked again once it has `rested`.
+    fn new(found: Found<A>, made: Deadline, noted: Noted, rested: Deadline) -> Self {
         let (watches, extent, gone) = noted.into_parts();
         let unwatched = match extent {
             Watched::All => None,
@@ -346,13 +339,12 @@ impl<A> Run<A> {
         };
         let within = [found.within, unwatched].into_iter().flatten().min();
         let within = within.map(|within| made.after(within));
-        let rest = ended.since(begun).saturating_mul(REST).min(MOST_REST);
         Self {
             made,
             answer: found.answer,
             watches,
             until: [gone, within].into_iter().flatten().min(),
-            rested: ended.after(rest),
+            rested,
         }
     }
 

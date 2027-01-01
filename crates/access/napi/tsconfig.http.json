@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": [
+      "es2023",
+      "esnext.array",
+      "esnext.disposable",
+      "dom"
+    ],
+    "types": []
+  },
+  "include": [
+    "ts/http"
+  ]
+}

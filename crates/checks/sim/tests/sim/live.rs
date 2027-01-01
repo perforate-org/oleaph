@@ -19,6 +19,7 @@
 mod lied;
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -198,7 +199,8 @@ fn run(seed: u64) -> (usize, u64) {
             space: SpaceId::DEFAULT,
             ran: Arc::clone(&ran),
         };
-        let keeper = Arc::new(Keeper::new(Arc::clone(&cluster), source).unwrap());
+        let keeper =
+            Arc::new(Keeper::new(Arc::clone(&cluster), source, NonZeroUsize::MIN).unwrap());
         let last = AtomicU64::new(0);
         let told = {
             let listening = pin!(keeper.listen());

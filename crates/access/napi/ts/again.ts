@@ -1,7 +1,5 @@
 /** Work on what others may write to meanwhile, tried again when they did. */
 
-import { setTimeout as pause } from "node:timers/promises";
-
 import { OleaphError } from "./error.ts";
 
 /**
@@ -12,6 +10,11 @@ import { OleaphError } from "./error.ts";
 const TRIES = 96;
 const FIRST_PAUSE = 1;
 const MOST_PAUSE = 100;
+
+/** Waits for `duration` milliseconds. */
+export function pause(duration: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, duration));
+}
 
 /** What an attempt answers when another write came first. */
 export class Outrun {

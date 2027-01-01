@@ -216,11 +216,15 @@ impl Queue {
     }
 }
 
-/// A journal with the writes queued since its last sync.
+/// A journal with the writes made since its last sync.
 pub(super) struct Paced {
     /// `None` once closed.
     journal: Option<Journal>,
+    /// Those not in the journal yet.
     queue: Vec<Job>,
+    /// Those in the journal, and not synced: a crash of the process leaves
+    /// them, and a power loss does not.
+    written: Vec<Job>,
     /// The last write synced that the core was not told of yet.
     synced: Option<WriteId>,
     syncs: Syncs,
@@ -289,6 +293,7 @@ impl Disk {
         Self::Paced(Box::new(Paced {
             journal: Some(journal),
             queue: Vec::new(),
+            written: Vec::new(),
             synced: None,
             syncs: Syncs::EachWrite,
             last: None,
@@ -351,10 +356,13 @@ impl Disk {
                     protection: None,
                     witnessed: Vec::new(),
                 });
-                if waits {
-                    paced.sync()?;
+                let waits = waits || paced.queue.iter().any(Job::waits);
+                match (waits, paced.syncs) {
+                    (true, _) => paced.sync(),
+                    // The disk's thread writes at once what it syncs later.
+                    (false, Syncs::Every(_)) => paced.record(),
+                    (false, Syncs::EachWrite) => Ok(()),
                 }
-                Ok(())
             }
         }
     }
@@ -475,24 +483,33 @@ impl Disk {
         }
     }
 
-    /// Drops what a paced disk queued and lets its journal go, as a crash
-    /// would.
+    /// Drops what a paced disk queued and did not write yet, and lets its
+    /// journal go, as a crash of the process would.
     pub(super) fn lose(&mut self) {
         if let Self::Paced(paced) = self {
             paced.queue.clear();
+            paced.written.clear();
             paced.journal = None;
         }
     }
 }
 
 impl Paced {
+    /// Writes what is queued to the journal, and syncs nothing.
+    fn record(&mut self) -> Result<(), Stopped> {
+        let journal = self.journal.as_mut().ok_or(Stopped::DiskLost)?;
+        journal.write(self.queue.iter().flat_map(Job::records))?;
+        self.written.append(&mut self.queue);
+        Ok(())
+    }
+
     fn sync(&mut self) -> Result<(), Stopped> {
-        if self.queue.is_empty() {
+        if self.queue.is_empty() && self.written.is_empty() {
             return Ok(());
         }
+        self.record()?;
         let journal = self.journal.as_mut().ok_or(Stopped::DiskLost)?;
-        let batch = std::mem::take(&mut self.queue);
-        journal.write(batch.iter().flat_map(Job::records))?;
+        let batch = std::mem::take(&mut self.written);
         journal.sync()?;
         if let Some(last) = batch.iter().flat_map(|job| &job.writes).next_back() {
             self.synced = Some(last.id());
@@ -644,9 +661,7 @@ fn serve(journal: &mut Journal, queue: &Queue, told: &dyn Told) -> Result<(), Jo
             .next_back()
             .map(Write::id)
             .or_else(|| owed.map(|(id, _)| id));
-        let waits = batch
-            .iter()
-            .any(|job| job.durable.is_some() || !job.witnessed.is_empty());
+        let waits = batch.iter().any(Job::waits);
         let due = match (syncs, owed) {
             (Syncs::EachWrite, _) => true,
             (Syncs::Every(period), since) => {
@@ -696,13 +711,18 @@ impl Job {
         self.durable.as_ref()
     }
 
-    /// Whether somebody waits for it, or it changes how the disk's thread
-    /// syncs from now on.
-    const fn waited_for(&self) -> bool {
+    /// Whether it is synced at once, however often the disk syncs: somebody
+    /// waits for it, or the replica counts it only then.
+    fn waits(&self) -> bool {
         self.durable.is_some()
             || !self.witnessed.is_empty()
-            || self.syncs.is_some()
-            || self.protection.is_some()
+            || self.writes.iter().any(Write::is_firm)
+    }
+
+    /// Whether it is synced at once, or changes how the disk's thread syncs
+    /// from now on.
+    fn waited_for(&self) -> bool {
+        self.waits() || self.syncs.is_some() || self.protection.is_some()
     }
 
     fn records(&self) -> impl Iterator<Item = Record<'_>> {
@@ -723,5 +743,62 @@ impl Job {
                     .iter()
                     .map(|(record, ..)| Record::Witness(record)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use oleaph_wal::Options;
+    use oleaph_wal::disk::power_loss;
+
+    use super::{Disk, Load, TryRecvError, look_for_job, way};
+    use crate::core::{Hard, Until};
+    use crate::journal::Journal;
+    use crate::node::Syncs;
+    use crate::position::Term;
+
+    /// The term on a disk that syncs every hour after it took one that the
+    /// replica waits for as `until` says, and a power loss.
+    fn term_after_a_power_loss(until: Until) -> u64 {
+        let dir = tempfile::tempdir().unwrap();
+        power_loss::watch(dir.path()).unwrap();
+        let (journal, _) = Journal::open(dir.path(), Options::default()).unwrap();
+        let mut disk = Disk::paced(journal);
+        assert!(
+            disk.pace(Syncs::Every(Duration::from_secs(3600))).is_ok(),
+            "loose"
+        );
+        let hard = Hard::new(Term::new(3), None);
+        assert!(
+            disk.write(Some((hard, until)), None, (Vec::new(), Vec::new()))
+                .is_ok()
+        );
+        disk.lose();
+        power_loss::lose(dir.path()).unwrap();
+        let (_, recovered) = Journal::open(dir.path(), Options::default()).unwrap();
+        recovered.hard.term().get()
+    }
+
+    #[test]
+    fn a_term_that_the_replica_waits_for_is_synced_however_seldom_the_disk_syncs() {
+        assert_eq!(term_after_a_power_loss(Until::Durable), 3);
+        assert_eq!(term_after_a_power_loss(Until::Queued), 0, "nobody waits");
+    }
+
+    #[test]
+    fn a_disk_that_no_job_comes_to_stops_looking_for_one() {
+        for load in [Load::Alone, Load::Crowded] {
+            let (jobs, queue) = way();
+            let (looked, found) = mpsc::channel();
+            let _looker = std::thread::spawn(move || {
+                let none = matches!(look_for_job(&queue, load), Err(TryRecvError::Empty));
+                let _told = looked.send(none);
+            });
+            assert_eq!(found.recv_timeout(Duration::from_secs(10)), Ok(true));
+            drop(jobs);
+        }
     }
 }

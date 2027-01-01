@@ -239,3 +239,35 @@ fn a_late_append_puts_nothing_in_the_place_of_what_is_committed() {
 fn append(prev: Position, entries: Vec<Entry>) -> Append {
     Append::new(Term::new(2), prev, entries, Index::ZERO)
 }
+
+/// `from`, which leads `term`, sends n1 `count` entries of its own after the
+/// second, as to `incarnation`.
+fn leads(cluster: &mut Cluster, (from, term): (u64, u64), count: usize, to: Incarnation) {
+    let term = Term::new(term);
+    let entries = vec![Entry::new(term, Payload::Blank); count];
+    let prev = Position::new(Index::new(2), Term::new(1));
+    let append = Append::new(term, prev, entries, Index::ZERO).addressed(Some(to));
+    answer(cluster, from, Message::Append(append));
+}
+
+#[test]
+fn a_damaged_follower_is_whole_once_its_disk_holds_the_log_of_a_leader_that_heard_from_it() {
+    let mut cluster = lost(Recall::Damaged);
+    leads(&mut cluster, (2, 2), 2, OWN);
+    assert_eq!(first(&cluster).recall(), Recall::Damaged, "not on disk yet");
+    cluster.sync(node(1));
+    assert_eq!(first(&cluster).recall(), Recall::Whole);
+    assert_eq!(first(&cluster).hard().renewed(), Index::new(4));
+}
+
+/// The log that took its place may lack what the replica acknowledged.
+#[test]
+fn a_damaged_follower_whose_log_was_cut_since_is_not_whole_by_its_length() {
+    let mut cluster = lost(Recall::Damaged);
+    leads(&mut cluster, (2, 2), 2, OWN);
+    leads(&mut cluster, (3, 3), 2, Incarnation::new(0));
+    cluster.sync(node(1));
+    let core = first(&cluster);
+    assert_eq!(core.durable(), Index::new(4));
+    assert_eq!(core.recall(), Recall::Damaged, "n3 did not hear from it");
+}
