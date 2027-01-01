@@ -174,12 +174,12 @@ impl Installed {
 
 /// The keys that `command` may change in `area` which an app may be the only one
 /// to write, whatever apps there are: none if it is not of
-/// [keys alone](Command::is_of_keys).
+/// keys alone, whatever it tells.
 pub(crate) fn guarded<'c>(
     area: &'c Prefix,
     command: &'c Command,
 ) -> impl Iterator<Item = &'c [u8]> {
-    let (batch, script) = match command.of_keys() {
+    let (batch, script) = match command.keyed() {
         Some(OfKeys::Writes(batch)) => (Some(batch), None),
         Some(OfKeys::Txn(transaction)) => (Some(transaction.writes()), None),
         Some(OfKeys::Script(script)) => (None, Some(script)),

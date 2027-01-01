@@ -27,7 +27,7 @@ pub(crate) use self::rules::apps::{Arrival, Owed};
 pub(crate) use self::rules::apps::{Carried, Unbrought, leaf};
 pub use self::rules::apps::{Commission, Consignment, Delivered, Delivery, Pass, Sighting, Step};
 pub use self::rules::apps::{
-    Due, Finding, Handler, Hearsay, Letter, Posted, Question, Report, Turn,
+    Due, Finding, Handler, Hearsay, Letter, Posted, Posting, Question, Report, Turn,
 };
 pub(crate) use self::rules::apps::{Logged, Sitting, given, statement};
 #[cfg(test)]

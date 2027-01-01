@@ -17,6 +17,7 @@ pub(crate) mod by;
 mod called;
 pub(crate) mod contents;
 pub(crate) mod entry;
+pub(crate) mod farness;
 pub(crate) mod fence;
 mod id;
 pub(crate) mod part;
@@ -101,7 +102,7 @@ impl From<Reading> for Finds {
     }
 }
 
-/// An index that tells which vertices are nearest to something.
+/// An index that tells how well vertices go with something.
 #[derive(Debug, Clone)]
 pub(crate) struct Nearing {
     /// Its number.
@@ -648,13 +649,13 @@ impl Index {
         is_read.then(|| Self { sought, ..seen() })
     }
 
-    /// It as one that tells which vertices are nearest to something, where its
-    /// number is `id`, if queries read it for that.
+    /// It as one that tells how well vertices go with something, where its number is
+    /// `id`, if queries read it for that.
     pub(crate) fn nearing(&self, id: IndexId) -> Option<Nearing> {
         let (Finds::Read(reading), Carriers::Nodes(label)) = (self.finds, self.of) else {
             return None;
         };
-        let is_so = reading != Reading::Words && self.phase == Phase::Ready;
+        let is_so = self.phase == Phase::Ready;
         let beside = match self.sought {
             Sought::Any => self.by().beside(),
             Sought::One | Sought::Seen => &[],
@@ -1072,6 +1073,18 @@ impl Indexes {
             } else {
                 None
             }
+        })
+    }
+
+    /// The index of what the texts mean that the vertices with `label` have under
+    /// `property`, if there is one that queries read.
+    pub(crate) fn meant(&self, label: NodeLabel, property: PropertyId) -> Option<IndexId> {
+        self.iter().find_map(|(id, index)| {
+            let is_so = index.finds == Finds::Read(Reading::Meaning)
+                && index.phase == Phase::Ready
+                && index.of == Carriers::Nodes(label)
+                && index.text() == Some(property);
+            is_so.then_some(id)
         })
     }
 

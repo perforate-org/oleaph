@@ -504,8 +504,7 @@ impl<'a, M: Keys> Moving<'a, M> {
             return Ok(());
         };
         let part = prepare.part();
-        let (reads, writes) = (part.transaction().reads(), part.transaction().writes());
-        if !(part.edges().is_empty() && reads.is_empty() && writes.is_empty()) {
+        if !(part.edges().is_empty() && part.transaction().is_empty()) {
             return Err(Unhanded::Unfit.into());
         }
         let span = handing.span();
@@ -693,11 +692,12 @@ mod tests {
     use crate::command::script::asked::Asked;
     use crate::command::two_phase::{Contents, Decided, Record};
     use crate::command::txn::WriteBatch;
-    use crate::draft::Draft;
+    use crate::db::draft::Draft;
     use crate::lifetime::{Lifetime, Parcel, Stored};
     use crate::outcome::Interpreted;
     use crate::span::{End, SpaceId, Span, Spans};
     use crate::state::{KvState, Locks, Sure as _};
+    use crate::telling::Telling;
     use crate::version::Version;
 
     fn span(start: &str, end: &str) -> Span {
@@ -989,5 +989,32 @@ mod tests {
         assert_eq!(busy, Err(Unhanded::Busy.into()), "never forgotten");
         let elsewhere = Span::new("y", End::Before(b"yy".to_vec())).unwrap();
         assert_eq!(gives(&of_daemon, elsewhere, 1), Ok(()));
+    }
+    #[test]
+    fn what_hands_a_span_on_does_nothing_else() {
+        let state = state(&[]);
+        let procedures = Procedures::default();
+        let given = |draft: Draft| {
+            let span = Span::new("y", End::Before(b"yy".to_vec())).unwrap();
+            let handing = Handing::new(Way::Give, span, Contents::new([0; 32]));
+            let prepare = Prepare::alone(
+                TxnId::new(1),
+                Primary::new(SpaceId::DEFAULT, "z"),
+                Deadline::from_millis(9),
+                draft.into_part(SpaceId::DEFAULT).handing(handing),
+            );
+            let kept = Kept::new(&state.keys, Version::ZERO);
+            let beside = (&state.transit, &state.locks);
+            let moving = Moving::new(kept, beside, &procedures, Deadline::from_millis(1));
+            moving.passes(&prepare.unwrap())
+        };
+        let nothing = || Draft::new(Version::ZERO);
+        assert_eq!(given(nothing()), Ok(()));
+        let mut writes = nothing();
+        writes.put("k", "1");
+        assert_eq!(given(writes), Err(Unhanded::Unfit.into()));
+        let mut tells = nothing();
+        tells.tell(Telling::new("k", "hello").unwrap());
+        assert_eq!(given(tells), Err(Unhanded::Unfit.into()));
     }
 }

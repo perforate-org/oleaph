@@ -323,12 +323,14 @@ fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use oleaph_gql::{Catalog, Granting, Named, Permit, Right, Selected, Text, Whom};
     use oleaph_grants::Grants;
     use oleaph_shard::SpaceId;
+    use oleaph_storage::Deadline;
 
-    use super::{Known, MOST_SHAPED};
+    use super::{Known, LENGTHY, MOST_SHAPED, held};
 
     #[test]
     fn a_catalog_is_known_once_it_was_read() {
@@ -352,6 +354,38 @@ mod tests {
         known.grant(SpaceId::DEFAULT, &read);
         assert_eq!(known.granted(SpaceId::DEFAULT), read);
         assert_eq!(*known.granted(SpaceId::new(7)), Grants::default());
+    }
+
+    #[test]
+    fn a_query_that_took_long_is_known_for_a_while() {
+        let known = Known::nothing();
+        let here = SpaceId::DEFAULT;
+        let [one, other, more] = [1, 2, 3].map(|number| Text::sql(format!("SELECT {number}")));
+        let at = Deadline::from_millis(1);
+        known.lasted(here, &one, at);
+        assert!(known.is_lengthy(here, &one, at));
+        assert!(!known.is_lengthy(here, &other, at));
+        assert!(!known.is_lengthy(SpaceId::new(7), &one, at));
+        let (soon, over) = (at.after(Duration::from_secs(1)), at.after(LENGTHY));
+        known.lasted(here, &other, soon);
+        assert!(
+            known.is_lengthy(here, &one, soon),
+            "another changes nothing"
+        );
+        assert!(!known.is_lengthy(here, &one, over));
+        known.lasted(here, &more, over);
+        assert_eq!(held(&known.lengthy).len(), 2, "the first is over");
+    }
+
+    #[test]
+    fn so_many_queries_are_known_to_take_long() {
+        let known = Known::nothing();
+        let (here, at) = (SpaceId::DEFAULT, Deadline::from_millis(1));
+        let many = (0..MOST_SHAPED).map(|number| ((here, number.to_string()), at.after(LENGTHY)));
+        held(&known.lengthy).extend(many);
+        let one = Text::sql("SELECT 1");
+        known.lasted(here, &one, at);
+        assert!(!known.is_lengthy(here, &one, at), "no room is left");
     }
 
     #[test]

@@ -13,22 +13,26 @@ use std::{fmt, iter};
 use leaph_gql::Value;
 use leaph_gql::ast::SetOp;
 use leaph_gql_planner::plan::PathEnds;
+use oleaph_data::Likeness;
 
 use self::wording::Wording;
 use crate::catalog::Catalog;
-use crate::catalog::index::Index;
 use crate::catalog::index::part::Part;
+use crate::catalog::index::{Index, IndexId};
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::access::compared_alone;
 use crate::plan::change::{Apart, Change, Merge, Met};
 use crate::plan::expr::{Expr, Fold};
-use crate::plan::looking::{Alike, Candidates, Labeled, Lookup, Nearest, Nearness};
+use crate::plan::looking::{
+    Alike, Candidates, Closest, Counts, Labeled, Lookup, Nearest, Nearness, Onward,
+};
 use crate::plan::lower::Purpose;
 use crate::plan::searched::Search;
 use crate::plan::window::Window;
 use crate::plan::{
-    Along, Around, Aside, Beside, Branch, Chosen, Fixpoint, Hop, Landing, Leading, Listed, Once,
-    Plan, Reach, Repeats, Score, Sets, Slot, Step, SystemQuery, Taken, Unmatched, Walks, Worded,
+    Along, Around, Aside, Beside, Branch, Chosen, Fixpoint, Hop, Landing, Leading, Listed, Measure,
+    Once, Plan, Reach, Repeats, Score, Sets, Slot, Step, SystemQuery, Taken, Unmatched, Walks,
+    Worded,
 };
 
 /// What stands for the rows that a change beside a query came to.
@@ -261,6 +265,7 @@ impl Telltale<'_> {
             }
             Step::Worded(worded) => Self::beside(from, self.worded(worded)),
             Step::Nearest(nearest) => self.nearest(from, nearest),
+            Step::Closest(closest) => Self::beside(from, self.closest(closest)),
             Step::Score(score) => {
                 self.0.hold(score.slot, self.scored(score));
                 return from;
@@ -533,14 +538,35 @@ impl Telltale<'_> {
         }
     }
 
+    /// What finds the vertices of a label, those first that are nearest to something.
+    fn closest(&mut self, closest: &Closest) -> Explained {
+        let (index, property) = self.read(closest.index);
+        let labeled = &closest.among;
+        let scan = Explained {
+            index,
+            ..self.found(closest.vertex, "Index Scan", Listed::With(labeled.label))
+        };
+        let operator = match closest.shape.likeness() {
+            Likeness::Cosine => "<=>",
+            Likeness::Dot => "<#>",
+            Likeness::Euclidean => "<->",
+        };
+        let vertex = self.0.slot(closest.vertex);
+        let to = self.0.expr(&closest.to);
+        let whose = labeled.whose.iter().map(|one| self.0.expr(one));
+        let whose: Vec<_> = whose.collect();
+        let scan = if whose.is_empty() {
+            scan
+        } else {
+            scan.tell("Index Cond", between(&whose, " AND "))
+        };
+        scan.tell("Order By", format!("({vertex}.{property} {operator} {to})"))
+    }
+
     /// What finds the vertices nearest to something, of those that it takes `from`
     /// other steps or of all that the index has.
     fn nearest(&mut self, from: Option<Explained>, nearest: &Nearest) -> Explained {
-        let index = self.0.catalog().index_of(nearest.index);
-        let property = index.and_then(Index::text);
-        let property = property.and_then(|property| self.0.catalog().property_name(property));
-        let property = property.map_or_else(|| "?".to_owned(), ToString::to_string);
-        let called = index.map(|index| index.name().to_string());
+        let (called, property) = self.read(nearest.index);
         let to = self.0.expr(&nearest.to);
         let most = self.0.expr(&nearest.most);
         let (scan, others) = match &nearest.among {
@@ -548,13 +574,42 @@ impl Telltale<'_> {
             Candidates::Labeled(labeled) => (self.candidates(nearest.vertex, labeled), from),
         };
         let (put, nearness) = nearest.put;
-        let score = format!(
-            "similarity({}.{property}, {to})",
-            self.0.slot(nearest.vertex)
-        );
+        let vertex = self.0.slot(nearest.vertex);
+        let near = format!("similarity({vertex}.{property}, {to})");
+        let mut beside = Vec::new();
+        let mut score = near;
+        if let Some(wanted) = &nearest.words {
+            let (text_index, text) = self.read(wanted.index);
+            let words = self.0.expr(&wanted.words);
+            let words = format!("text_score({vertex}.{text}, {words})");
+            let by = match wanted.by {
+                Counts::Scores => "SCORE",
+                Counts::Places => "RANK",
+            };
+            score = format!("fused({score}, {words})");
+            beside.extend(text_index.map(|index| ("Text Index", index)));
+            beside.push(("Fused By", by.to_owned()));
+            let (of_words, of_near) = &wanted.weights;
+            let weights = [("Vector Weight", of_near), ("Text Weight", of_words)];
+            let weights = weights.into_iter().filter_map(|(key, weight)| {
+                let weight = weight.as_ref()?;
+                Some((key, self.0.expr(weight)))
+            });
+            beside.extend(weights);
+        }
+        if let Some(again) = &nearest.again {
+            let (late_index, text) = self.read(again.index);
+            let asked = self.0.expr(&again.to);
+            score = format!("reranked({score}, {vertex}.{text}, {asked})");
+            beside.extend(late_index.map(|index| ("Rerank Index", index)));
+            let share = again.share.as_ref();
+            beside.extend(share.map(|share| ("Rerank Weight", self.0.expr(share))));
+        }
         let (told, order) = match nearness {
             Nearness::Score => (score, "DESC"),
-            Nearness::Distance => (format!("(1 - {score})"), "ASC"),
+            Nearness::Distance(Likeness::Cosine) => (format!("(1 - {score})"), "ASC"),
+            Nearness::Distance(Likeness::Dot) => (format!("-{score}"), "ASC"),
+            Nearness::Distance(Likeness::Euclidean) => (format!("sqrt(1 / {score} - 1)"), "ASC"),
         };
         let scan = Explained {
             index: called,
@@ -563,8 +618,42 @@ impl Telltale<'_> {
         let scan = scan
             .tell("Order By", format!("{told} {order}"))
             .tell("Nearest", most);
+        let scan = beside
+            .into_iter()
+            .fold(scan, |scan, (key, value)| scan.tell(key, value));
+        let (found, told) = match &nearest.onward {
+            None => (scan, told),
+            Some(onward) => (self.onward(onward, scan), format!("linked({told})")),
+        };
         self.0.hold(put, told);
-        Self::beside(others, scan)
+        Self::beside(others, found)
+    }
+
+    /// What finds vertices that are linked to those that `scan` finds.
+    fn onward(&mut self, onward: &Onward, scan: Explained) -> Explained {
+        let most = self.0.expr(&onward.most);
+        let pulls = onward.pulls.as_ref().map(|pulls| self.0.expr(pulls));
+        let listed = onward.label.map_or(Listed::None, Listed::With);
+        let found = self.found(onward.vertex, "Link Expansion", listed);
+        let found = found.tell("Limit", most);
+        let reach = onward.reach.map(|reach| ("Hops", reach.to_string()));
+        let more = reach
+            .into_iter()
+            .chain(pulls.map(|pulls| ("Weights", pulls)));
+        let found = more.fold(found, |found, (key, value)| found.tell(key, value));
+        Explained {
+            from: vec![scan],
+            ..found
+        }
+    }
+
+    /// What the index whose number is `id` is called, and the property that it is of.
+    fn read(&self, id: IndexId) -> (Option<String>, String) {
+        let index = self.0.catalog().index_of(id);
+        let property = index.and_then(Index::text);
+        let property = property.and_then(|property| self.0.catalog().property_name(property));
+        let property = property.map_or_else(|| "?".to_owned(), ToString::to_string);
+        (index.map(|index| index.name().to_string()), property)
     }
 
     /// What finds the vertices of `labeled`, which go into `slot`: the index, if that
@@ -686,18 +775,37 @@ impl Telltale<'_> {
     }
 
     /// `scan`, of the `chosen` of the paths that come `once` to some things.
-    fn chosen(mut scan: Explained, once: Once, chosen: Chosen) -> Explained {
+    fn chosen(
+        mut scan: Explained,
+        once: Once,
+        (best, chosen): (&'static str, Chosen),
+    ) -> Explained {
         if once != Once::Nothing {
             scan = scan.tell("Path Mode", path_mode(once).to_owned());
         }
-        let shortest = match chosen {
+        let many = match chosen {
             Chosen::All => return scan,
             Chosen::Paths(1) => "one".to_owned(),
             Chosen::Lengths(1) => "all".to_owned(),
             Chosen::Paths(paths) => format!("{paths} paths"),
             Chosen::Lengths(lengths) => format!("{lengths} lengths"),
         };
-        scan.tell("Shortest", shortest)
+        scan.tell(best, many)
+    }
+
+    /// `scan`, of those of `walks`, whose edges are called `row`, that are best.
+    fn measured(&mut self, scan: Explained, walks: &Walks, row: &str) -> Explained {
+        match &walks.measure {
+            Measure::Length => Self::chosen(scan, walks.once, ("Shortest", walks.chosen)),
+            Measure::Cost(price) => {
+                let scan = Self::chosen(scan, walks.once, ("Cheapest", walks.chosen));
+                let held = self.0.held();
+                self.0.hold(price.edge, row.to_owned());
+                let cost = self.0.expr(&price.cost);
+                self.0.hold_again(held);
+                scan.tell("Cost", cost)
+            }
+        }
     }
 
     /// What `search` does: a scan of the edges of each part, if it has several.
@@ -718,7 +826,7 @@ impl Telltale<'_> {
         }
         let only = parts.pop_if(|_| search.parts().len() == 1);
         let scan = only.unwrap_or_else(|| Explained::over("Path Scan", parts));
-        Self::chosen(scan, search.once(), search.chosen())
+        Self::chosen(scan, search.once(), ("Shortest", search.chosen()))
     }
 
     /// `scan`, of `walks` along edges that go by `row`.
@@ -728,7 +836,7 @@ impl Telltale<'_> {
         }
         let most = walks.most.map(|most| most.to_string()).unwrap_or_default();
         let scan = scan.tell("Edges", format!("{}..{most}", walks.least));
-        let scan = Self::chosen(scan, walks.once, walks.chosen);
+        let scan = self.measured(scan, walks, row);
         let held = self.0.held();
         let mut conditions = Vec::new();
         for asked in &walks.asked {

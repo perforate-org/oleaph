@@ -30,8 +30,11 @@ mod spread;
 pub use catalog::columns::Laying;
 pub use catalog::index::by::{By, Direction, Nulls, Sorted, Unsorted};
 pub use catalog::index::entry::{Doubled, Place, Seen, Sought, Stretch, Upkeep};
+pub use catalog::index::farness::score_of;
 pub use catalog::index::part::{Extent as IndexExtent, Part as IndexPart, Unordered};
-pub use catalog::index::scoring::{Among, Population, Scored, Scoring, Topic, Vector};
+pub use catalog::index::scoring::{
+    Among, Look, Population, Scored, Scoring, Topic, Vector, shortlist,
+};
 pub use catalog::index::{
     Building, Carriers, Contents, End, Finds, Index, IndexId, Indexes, Phase, Purpose, Sharing,
     Unindexed,
@@ -134,6 +137,7 @@ pub use run::graph::{
 pub use run::{Broken, apart};
 pub use spread::Parted;
 pub use spread::apart::Apart;
+pub use spread::bulletin::Bulletin;
 pub use spread::carried::Carried;
 pub use spread::fragment::{Fragment, Going, Stage};
 pub use spread::question::{Posed, Question, Told};

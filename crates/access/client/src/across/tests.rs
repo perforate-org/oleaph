@@ -874,6 +874,30 @@ fn primary_of(shards: &Spaces) -> Primary {
     shards.decided.lock().first().unwrap().2.clone()
 }
 
+#[test]
+fn a_transaction_is_decided_where_it_tells_something() {
+    let shards = Spaces {
+        decided: Mutex::new(Vec::new()),
+    };
+    let home = Primary::new(CFT, oleaph_storage::group::catalog());
+    let ended = async {
+        let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
+        txn.put(b"a", "1").await.unwrap();
+        txn.tell_in(CFT, b"hello".to_vec()).await.unwrap();
+        let long = vec![0; 1 << 21];
+        let refused = txn.tell_in(CFT, long).await;
+        assert_eq!(refused, Err(Error::TooLarge), "what it told before stays");
+        txn.commit().await
+    };
+    let committed = Transacted::Committed(Version::new(3));
+    assert_eq!(ended.now_or_never(), Some(committed));
+    assert_eq!(
+        primary_of(&shards),
+        home,
+        "though it writes elsewhere first"
+    );
+}
+
 //= docs/cluster.md#transactions-across-spaces
 //# One transaction may span spaces of the same kind freely.
 #[test]

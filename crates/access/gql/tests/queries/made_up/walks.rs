@@ -23,6 +23,18 @@ pub(super) enum Mode {
     Acyclic,
 }
 
+impl Mode {
+    /// The word for it, and a space.
+    pub(super) const fn word(self) -> &'static str {
+        match self {
+            Self::Walk => "",
+            Self::Trail => "TRAIL ",
+            Self::Simple => "SIMPLE ",
+            Self::Acyclic => "ACYCLIC ",
+        }
+    }
+}
+
 /// Which of the walks between two nodes are chosen.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Search {
@@ -37,12 +49,7 @@ pub(super) enum Search {
 impl Search {
     /// The words for it, among paths of such a `mode`.
     pub(super) fn with(self, mode: Mode) -> String {
-        let mode = match mode {
-            Mode::Walk => "",
-            Mode::Trail => "TRAIL ",
-            Mode::Simple => "SIMPLE ",
-            Mode::Acyclic => "ACYCLIC ",
-        };
+        let mode = mode.word();
         match self {
             Self::All => mode.to_owned(),
             Self::Any => format!("ANY {mode}"),

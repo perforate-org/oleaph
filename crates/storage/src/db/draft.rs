@@ -9,6 +9,7 @@ use crate::command::txn::{KeyRange, ReadOnly, ReadSet, Transaction, WriteBatch};
 use crate::lifetime::Ends;
 use crate::span::{SpaceId, Span, Spans};
 use crate::state::{KvStateOn, Medium};
+use crate::telling::Telling;
 use crate::version::Unreadable;
 use crate::version::Version;
 
@@ -43,6 +44,9 @@ pub struct Draft {
     read_at: Version,
     reads: ReadSet,
     writes: BTreeMap<Vec<u8>, Option<(Vec<u8>, Ends)>>,
+    /// What it tells if it commits. Boxed, as drafts live in futures that
+    /// grow with them.
+    telling: Option<Box<Telling>>,
 }
 
 impl Draft {
@@ -53,6 +57,7 @@ impl Draft {
             read_at,
             reads: ReadSet::new(BTreeSet::new(), Vec::new()),
             writes: BTreeMap::new(),
+            telling: None,
         }
     }
 
@@ -217,15 +222,28 @@ impl Draft {
         drop(self.writes.insert(key.into(), None));
     }
 
+    /// Tells `telling` when the transaction commits, in place of what it was
+    /// to tell before.
+    pub fn tell(&mut self, telling: Telling) {
+        self.telling = Some(Box::new(telling));
+    }
+
+    /// The key that it tells something at when it commits, if it does.
+    #[must_use]
+    pub fn told_at(&self) -> Option<&[u8]> {
+        self.telling.as_deref().map(Telling::home)
+    }
+
     /// Has all that it read be as it was since `at` too, if that is earlier
     /// than its read version: some of it was read elsewhere, as of then.
     pub fn stand_since(&mut self, at: Version) {
         self.read_at = self.read_at.min(at);
     }
 
-    /// Writes nothing after all, as if it had only read.
+    /// Writes and tells nothing after all, as if it had only read.
     pub fn forget_writes(&mut self) {
         self.writes.clear();
+        self.telling = None;
     }
 
     /// The first key it writes, in key order, if it writes any.
@@ -244,16 +262,19 @@ impl Draft {
             read_at,
             reads,
             writes,
+            telling,
         } = self;
-        Part::new(space, Transaction::new(read_at, reads, batch(writes)))
+        let transaction = Transaction::new(read_at, reads, batch(writes));
+        Part::new(space, transaction.telling(telling.map(|telling| *telling)))
     }
 
-    /// The transaction to commit: one to log when it writes, otherwise one
-    /// to confirm where it read.
+    /// The transaction to commit: one to log when it writes or tells,
+    /// otherwise one to confirm where it read.
     #[must_use]
     pub fn finish(self) -> Finished {
-        let read_only = self.writes.is_empty();
+        let read_only = self.writes.is_empty() && self.telling.is_none();
         let transaction = Transaction::new(self.read_at, self.reads, batch(self.writes));
+        let transaction = transaction.telling(self.telling.map(|telling| *telling));
         if read_only {
             Finished::Reads(ReadOnly::new(transaction))
         } else {
@@ -269,7 +290,7 @@ impl Draft {
     reason = "a transaction writes or it does not; callers handle both"
 )]
 pub enum Finished {
-    /// It writes: the transaction to put in the log.
+    /// It writes or tells: the transaction to put in the log.
     Writes(Transaction),
     /// It only read: nothing to log, but it commits only once confirmed.
     Reads(ReadOnly),

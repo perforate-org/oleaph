@@ -9,11 +9,13 @@
 //! columns: the passages' facts by value, as [`columns`](super::columns) has them
 //! vectors: the embedding of each passage that is embedded, by docid
 //! dense:   the docids of those, u32 each
+//! squares: the square of the length of each of those, f32 each; nothing where
+//!          each is 1
 //! codes:   the four-bit code of each of their embeddings
 //! footer:  "OLIP" | version | flags | words len u64 | whole len u64
 //!          | documents u32 | records len u64
 //!          | columns len u64 | count u32 | dense count u32 | vector len u32
-//!          | crc32c of all before it u32 | crc32c of the footer u32
+//!          | squares count u32 | crc32c of all before it u32 | crc32c of the footer u32
 //! record:  value hash [32] | title len u32 | title | text len u32 | text
 //!          | facts len u32 | facts | late-interaction vectors u32 each
 //! ```
@@ -36,7 +38,7 @@ use crate::index::stored::Stored;
 
 const FORMAT: Format = Format::new(*b"OLIP", 1);
 /// The framed footer: its header, body and checksum.
-const FOOTER: u64 = 64;
+const FOOTER: u64 = 68;
 /// How much of a file is checked at a time.
 const CHECKED: usize = 1 << 20;
 
@@ -180,7 +182,7 @@ pub(super) fn write<'a>(
     let before = out.len;
     columns::write(&mut out, terms)?;
     let columns = out.len.saturating_sub(before);
-    let (mut dense, mut codes) = (Vec::new(), Vec::new());
+    let (mut dense, mut codes, mut squares) = (Vec::new(), Vec::new(), Vec::new());
     let mut len = 0;
     for embedded in vectors {
         let (docid, vector) = embedded?;
@@ -188,12 +190,20 @@ pub(super) fn write<'a>(
         out.write_all(vector.row())?;
         dense.push(docid);
         codes.extend_from_slice(vector.code());
+        squares.push(vector.square());
     }
     for docid in &dense {
         out.write_all(&docid.to_le_bytes())?;
     }
+    if squares.iter().all(|square| square.total_cmp(&1.0).is_eq()) {
+        squares.clear();
+    }
+    for square in &squares {
+        out.write_all(&square.to_le_bytes())?;
+    }
     out.write_all(&codes)?;
     let (count, dense, vector) = (small(ends.len())?, small(dense.len())?, small(len)?);
+    let squares = small(squares.len())?;
     let Summed { out, sum, .. } = out;
     let _out = FORMAT.write(out, |out| {
         out.write_all(&length(segments.words)?.to_le_bytes())?;
@@ -204,6 +214,7 @@ pub(super) fn write<'a>(
         out.write_all(&count.to_le_bytes())?;
         out.write_all(&dense.to_le_bytes())?;
         out.write_all(&vector.to_le_bytes())?;
+        out.write_all(&squares.to_le_bytes())?;
         out.write_all(&sum.to_le_bytes())
     })?;
     Ok(())
@@ -253,6 +264,7 @@ pub(super) struct Layout {
     columns: Range<u64>,
     vectors: Range<u64>,
     dense: Range<u64>,
+    squares: Range<u64>,
     codes: Range<u64>,
     count: u32,
     /// The bytes of one vector, 0 when there are none.
@@ -270,11 +282,14 @@ impl Layout {
         let (starts, records): (u32, u64) = (footer.read()?, footer.read()?);
         let columns: u64 = footer.read()?;
         let (count, dense): (u32, u32) = (footer.read()?, footer.read()?);
-        let vector: u32 = footer.read()?;
+        let (vector, squares): (u32, u32) = (footer.read()?, footer.read()?);
         let sum: u32 = footer.read()?;
         footer.finish()?;
         if summed(stored, body)? != sum {
             return Err(DecodeError::Checksum.into());
+        }
+        if squares != 0 && squares != dense {
+            return Err(DecodeError::Invalid.into());
         }
         let ends = u64::from(count).saturating_mul(8);
         let vectors = u64::from(dense).saturating_mul(u64::from(vector));
@@ -296,6 +311,7 @@ impl Layout {
             columns: next(columns)?,
             vectors: next(vectors)?,
             dense: next(dense)?,
+            squares: next(u64::from(squares).saturating_mul(4))?,
             codes: next(codes)?,
             count,
             vector,
@@ -338,6 +354,11 @@ impl Layout {
     /// The docids of the passages that have a vector.
     pub(super) fn dense(&self) -> Range<u64> {
         self.dense.clone()
+    }
+
+    /// The squares of the lengths of those, if any is not 1.
+    pub(super) fn squares(&self) -> Range<u64> {
+        self.squares.clone()
     }
 
     /// The codes of the vectors, which nothing comes after.
@@ -409,7 +430,7 @@ mod tests {
     #[test]
     fn an_image_lays_its_pieces_end_to_end() {
         let bytes = image(b"words", &[b"one", b"four"], &[(1, [1.0, -1.0])]);
-        assert_eq!(bytes.len(), 5 + 6 + 4 + 7 + 16 + 56 + 8 + 4 + 5 + 64);
+        assert_eq!(bytes.len(), 5 + 6 + 4 + 7 + 16 + 56 + 8 + 4 + 4 + 5 + 68);
         assert_eq!(&bytes[102..106], b"\x01\0\0\0", "the second alone");
         let layout = Layout::read(&Stored::Memory(bytes)).unwrap();
         let expected = Layout {
@@ -421,11 +442,23 @@ mod tests {
             columns: 38..94,
             vectors: 94..102,
             dense: 102..106,
-            codes: 106..111,
+            squares: 106..110,
+            codes: 110..115,
             count: 2,
             vector: 8,
         };
         assert_eq!(layout, expected);
+    }
+
+    #[test]
+    fn how_long_vectors_are_is_left_out_where_all_are_one_long() {
+        let lengths = |vectors: &[(u32, [f32; 2])]| {
+            let bytes = image(b"words", &[b"one", b"four"], vectors);
+            let squares = Layout::read(&Stored::Memory(bytes)).unwrap().squares();
+            squares.end - squares.start
+        };
+        assert_eq!(lengths(&[(0, [1.0, 0.0]), (1, [0.6, -0.8])]), 0);
+        assert_eq!(lengths(&[(0, [1.0, 0.0]), (1, [0.6, 0.0])]), 8);
     }
 
     #[test]

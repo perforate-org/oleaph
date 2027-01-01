@@ -254,7 +254,9 @@ mod tests {
     use super::later::{Better, Later};
     use super::{Asked, Part, Search};
     use crate::plan::expr::{Expr, Function, Property};
-    use crate::plan::{self, Along, Chosen, Hop, Landing, Once, Reach, Slot, Taken, Walks};
+    use crate::plan::{
+        self, Along, Chosen, Hop, Landing, Measure, Once, Reach, Slot, Taken, Walks,
+    };
 
     fn age(slot: Slot) -> Expr {
         let property = Property {
@@ -297,6 +299,7 @@ mod tests {
             most: None,
             once: Once::Nothing,
             chosen: Chosen::All,
+            measure: Measure::Length,
             asked: vec![Asked {
                 near: None,
                 edge,

@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{
-    Beginning, Carrying, Catalog, Changes, Graph, Listing, Mark, Newcomers, Numbers, Page, Paged,
-    RecordOf, Scored, Scoring, Sequence, Settled, Stretch, Unkept, Uuids,
+    Beginning, Bulletin, Carrying, Catalog, Changes, Graph, Listing, Mark, Newcomers, Numbers,
+    Page, Paged, RecordOf, Scored, Scoring, Sequence, Settled, Stretch, Unkept, Uuids,
 };
 use oleaph_graph::{Ask, EdgeIntents, GlobalVertexId, GraphRead, Refusal, Roster, Vgp};
 use oleaph_shard::{Shard, SpaceId};
@@ -51,6 +51,8 @@ pub struct Basis<'shards, S> {
     placed: Mutex<Placed>,
     /// What the changes leave under keys that are no part of the graph.
     left: Mutex<Vec<Left>>,
+    /// What whoever hears the space is told once the changes are made.
+    told: Mutex<Option<Vec<u8>>>,
     /// The version of the catalog that nothing went by some name in, once that
     /// is what a query found.
     unnamed: Mutex<Option<u64>>,
@@ -73,6 +75,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
             noted: Mutex::default(),
             placed: Mutex::default(),
             left: Mutex::default(),
+            told: Mutex::default(),
             unnamed: Mutex::default(),
             beside: None,
         }
@@ -145,6 +148,19 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         self.left.lock().push((key, value, lifetime));
     }
 
+    /// Has whoever hears what the space is told hear `bulletin`, and nothing
+    /// that it was to hear before, from when changes are made on, and with
+    /// them: also when there are none, as with [`Self::leave`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::TooLarge`], when no message holds it.
+    pub fn tell(&self, bulletin: &Bulletin) -> Result<(), Error> {
+        let message = bulletin.encode().map_err(|_| Error::TooLarge)?;
+        *self.told.lock() = Some(message);
+        Ok(())
+    }
+
     /// Has changes be made in the transaction `beside`, and only with all that
     /// it writes, while all that it read stands: also when there are none, unless
     /// it did nothing either.
@@ -155,7 +171,8 @@ impl<'shards, S: Shards> Basis<'shards, S> {
     /// Whether making `changes` comes to nothing: what was read without any
     /// was so at its moment.
     fn is_done(&self, changes: &Changes) -> bool {
-        changes.is_empty() && self.beside.is_none() && self.left.lock().is_empty()
+        let only_reads = self.left.lock().is_empty() && self.told.lock().is_none();
+        changes.is_empty() && self.beside.is_none() && only_reads
     }
 
     /// The number that each vertex `changes` adds is to get, by what it goes
@@ -220,6 +237,9 @@ impl<'shards, S: Shards> Basis<'shards, S> {
     ///
     /// As [`Self::commit`]. What it read may be so no more then.
     pub async fn insist(&self, changes: &Changes, mut tries: Tries) -> Result<(), Unmade> {
+        if self.is_done(changes) {
+            return Ok(());
+        }
         let numbers = self.number(changes, &tries).await?;
         let read = self.read_so_far()?;
         loop {
@@ -306,6 +326,8 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         touched.extend(spans.iter().map(|span| span.start().to_vec()));
         let left = self.left.lock().clone();
         touched.extend(left.iter().map(|(key, ..)| key.clone()));
+        let told = self.told.lock().clone();
+        touched.extend(told.iter().map(|_| group::catalog()));
         let found = self.graph.starts(touched.clone(), doubted.iter().cloned());
         let (mut starts, held) = found.await.map_err(unsent)?;
         let held: BTreeMap<_, _> = doubted.into_iter().zip(held).collect();
@@ -329,6 +351,9 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         for (key, value, lifetime) in left {
             let put = across.put_in_for(self.space, &key, value, lifetime);
             put.await.map_err(unsent)?;
+        }
+        if let Some(message) = told {
+            across.tell_in(self.space, message).await.map_err(unsent)?;
         }
         Ok(across)
     }

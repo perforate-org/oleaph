@@ -1,8 +1,9 @@
-//! What the apps of the BFT shards of other nodes publish, believed only
-//! as their committees say it.
+//! What is said on the BFT shards of other nodes, which their apps publish and
+//! their transactions tell, believed only as their committees say it.
 //!
-//! Every member of a shard's committee tells the other nodes what the
-//! shard's apps publish, in the same order. A node hands a message out
+//! Every member of a shard's committee tells the other nodes what is said
+//! there, in the same order. Below, a message that an app publishes stands for
+//! either. A node hands a message out
 //! once one member more than may lie told it alike: one of them at least
 //! is honest, so the app published it. A message reaches those who listen
 //! at most once and in order: one that enough members tell only after a

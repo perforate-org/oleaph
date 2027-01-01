@@ -13,7 +13,7 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::{Chain, Word};
 use oleaph_feed::{Age, Followed, Followers, Following, Recorder};
 use oleaph_graph::Swap;
-use oleaph_hands::Patience;
+use oleaph_idle::Patience;
 use oleaph_jobs::{Issuer, ServiceKey};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Ceiling, FieldedShard, Reading, Shard, ShardId};

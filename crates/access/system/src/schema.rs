@@ -43,7 +43,9 @@ pub(crate) enum Method {
     Btree,
     /// The words of texts.
     Words,
-    /// What texts mean, and vectors.
+    /// Vectors.
+    Nearest,
+    /// What texts mean.
     Vector,
     /// What is in arrays and documents.
     Gin,
@@ -59,6 +61,7 @@ impl Method {
             // PostgreSQL has none: the last numbers that it keeps for itself.
             Self::Words => 16_383,
             Self::Vector => 16_382,
+            Self::Nearest => 16_381,
         })
     }
 
@@ -68,6 +71,8 @@ impl Method {
             Self::Heap => "heap",
             Self::Btree => "btree",
             Self::Words => "bm25",
+            // The one of `pgvector` that reads as fast however many there are.
+            Self::Nearest => "hnsw",
             Self::Vector => "vector",
             Self::Gin => "gin",
         }

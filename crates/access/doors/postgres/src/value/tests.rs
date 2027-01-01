@@ -274,6 +274,18 @@ fn a_vector_is_counted_from_nothing() {
 }
 
 #[test]
+fn a_vector_lies_as_in_pgvector() {
+    let (kind, value) = (
+        Kind::One(Scalar::Vector),
+        Value::Vector("[1,-2]".parse().unwrap()),
+    );
+    let mut bytes = Vec::new();
+    assert!(write(kind, Format::Binary, (&value, 0), None, &mut bytes).is_ok());
+    assert_eq!(bytes, [0, 2, 0, 0, 0x3f, 0x80, 0, 0, 0xc0, 0, 0, 0]);
+    assert_eq!(read((kind, None), Format::Binary, &bytes, None), Ok(value));
+}
+
+#[test]
 fn an_address_lies_as_in_postgresql() {
     let long = [&[3, 128, 0, 16][..], &[0; 15], &[1]].concat();
     for (scalar, spelt, wanted) in [
@@ -296,6 +308,10 @@ fn an_address_lies_as_in_postgresql() {
         (Scalar::Inet, &[2, 8, 0, 4, 10, 1, 0]),
         (Scalar::Inet, &[2, 8, 0]),
         (Scalar::Inet, &of_neither),
+        (Scalar::Vector, &[0, 2, 0, 0, 0x3f, 0x80, 0, 0]),
+        (Scalar::Vector, &[0, 1, 0, 1, 0x3f, 0x80, 0, 0]),
+        (Scalar::Vector, &[0, 1, 0, 0, 0x7f, 0xc0, 0, 0]),
+        (Scalar::Vector, &[0, 0, 0, 0]),
     ] {
         let told = read((Kind::One(scalar), None), Format::Binary, bytes, None);
         assert!(told.is_err(), "{bytes:?}");
@@ -311,6 +327,11 @@ fn what_is_searched_lies_as_in_postgresql() {
             &b"\0\0\0\x02a\0\0\0b\0\0\x01\0\x03"[..],
         ),
         (Scalar::TsQuery, "'a'", b"\0\0\0\x01\x01\0\0a\0"),
+        (
+            Scalar::Vector,
+            "[1,-2.5]",
+            b"\0\x02\0\0\x3f\x80\0\0\xc0\x20\0\0",
+        ),
     ] {
         let kind = Kind::One(scalar);
         let value = read((kind, None), Format::Text, spelt.as_bytes(), None).unwrap();

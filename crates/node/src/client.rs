@@ -20,6 +20,7 @@ pub(crate) use self::doors::Scheme;
 use self::doors::{Names, Sealed, Words};
 pub use doors::{Doors, Engine, Indexed, Sql};
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
@@ -30,7 +31,7 @@ use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
 use hyper::Request;
-use oleaph_bft::{Bygone, Credits, Posted, Standing, Tenancy, Till, second_of};
+use oleaph_bft::{Bygone, Credits, Posted, Posting, Standing, Tenancy, Till, second_of};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_client::{
     Across, Client, Controller, Coordinator, Direct, Faced, Reach, Shards as _, Time as _,
@@ -1162,10 +1163,8 @@ type Spreading = (Plane, Arc<[u8]>, Arc<[u8]>);
 #[derive(Debug, Default)]
 pub struct Hearers {
     redis: OnceLock<Arc<Server>>,
-    apps: OnceLock<Arc<Channels>>,
-    postgres: OnceLock<Arc<oleaph_postgres::Channels>>,
-    /// Whom to believe of what the apps of BFT shards publish.
-    vouching: Arc<Vouching>,
+    apps: Arc<Attending<Channels>>,
+    postgres: Arc<Attending<oleaph_postgres::Channels>>,
 }
 
 impl Hearers {
@@ -1173,12 +1172,32 @@ impl Hearers {
     /// `channel`: unless a committee keeps its app's shards, for which one
     /// says nothing, or the node names a space by an id of its own.
     fn believes(&self, channel: &[u8]) -> bool {
-        Channels::space(channel)
-            .is_some_and(|space| !space.is_private() && !self.vouching.knows(space))
+        let vouching = &self.apps.vouching;
+        Channels::space(channel).is_some_and(|space| !space.is_private() && !vouching.knows(space))
     }
+}
 
-    /// The space, and the channel of an app of it, to hand `message` out on
-    /// now, if enough members told by now, with `from`, that it was published
+/// Clients of one kind of a node, who listen on `channels` to what committees
+/// tell too.
+#[derive(Debug)]
+struct Attending<C> {
+    channels: OnceLock<Arc<C>>,
+    /// Whom to believe of what is said on BFT shards.
+    vouching: Vouching,
+}
+
+impl<C> Default for Attending<C> {
+    fn default() -> Self {
+        Self {
+            channels: OnceLock::new(),
+            vouching: Vouching::default(),
+        }
+    }
+}
+
+impl<C: Attends> Attending<C> {
+    /// The space, and the channel of it, to hand `message` out on
+    /// now, if enough members told by now, with `from`, that it was said
     /// there, as `noticed` says.
     fn vouched<'channel>(
         &self,
@@ -1187,10 +1206,85 @@ impl Hearers {
         message: &[u8],
     ) -> Option<(SpaceId, &'channel [u8])> {
         let (notice, channel) = Notice::split(noticed)?;
-        let told = (Channels::space(channel)?, channel, message);
+        let told = (C::whose(channel)?, channel, message);
         match self.vouching.heard(from, &notice, told) {
             Verdict::Hand(space) => Some((space, channel)),
             Verdict::Keep => None,
+        }
+    }
+
+    /// Hears from `from` that `message` was said as `noticed` says, and hands it
+    /// out once enough members told it.
+    fn hear(&self, from: NodeId, noticed: &[u8], message: &[u8]) {
+        // Where nobody is served, it is nothing to anybody what others say.
+        let Some(channels) = self.channels.get() else {
+            return;
+        };
+        if let Some((space, channel)) = self.vouched(from, noticed, message) {
+            channels.attend(space, channel, message);
+        }
+    }
+
+    /// Hands out `message`, which this node's own replica says was said on
+    /// `channel` of `space` as `notice` says.
+    fn own(&self, notice: &Notice, (space, channel): (SpaceId, &[u8]), message: &[u8]) {
+        if let Verdict::Hand(space) = self.vouching.own(notice, space)
+            && let Some(channels) = self.channels.get()
+        {
+            channels.attend(space, channel, message);
+        }
+    }
+
+    /// Believes the committees `client` believes from now on.
+    fn believe(&self, client: &Client<Near, Wall>) {
+        self.vouching.believe(client.committees());
+    }
+
+    /// The same every [`LOOK_EVERY`], for good, once `client` followed them on
+    /// if someone else spoke for their shards.
+    async fn believing(&self, client: &Client<Near, Wall>) {
+        let mut every = tokio::time::interval(LOOK_EVERY);
+        loop {
+            let _at = every.tick().await;
+            if self.vouching.doubted() {
+                client.learn_committees().await;
+            }
+            self.believe(client);
+        }
+    }
+}
+
+/// Channels on which clients hear what committees tell.
+trait Attends: Send + Sync {
+    /// The space of `channel`, as nodes name it to each other.
+    fn whose(channel: &[u8]) -> Option<SpaceId>;
+
+    /// Hands `message`, which the committee of `space` told on `channel`, to
+    /// those who listen for it.
+    fn attend(&self, space: SpaceId, channel: &[u8], message: &[u8]);
+}
+
+impl Attends for Channels {
+    fn whose(channel: &[u8]) -> Option<SpaceId> {
+        Self::space(channel)
+    }
+
+    fn attend(&self, space: SpaceId, channel: &[u8], message: &[u8]) {
+        self.hear_of(space, channel, message);
+    }
+}
+
+/// The channels of a space go as one: its transactions say on which each
+/// notice is.
+impl Attends for oleaph_postgres::Channels {
+    fn whose(channel: &[u8]) -> Option<SpaceId> {
+        let space = channel.try_into().ok()?;
+        Some(SpaceId::new(u32::from_le_bytes(space)))
+    }
+
+    fn attend(&self, space: SpaceId, _channel: &[u8], message: &[u8]) {
+        for bulletin in Posting::messages(message) {
+            self.attend(space, bulletin);
         }
     }
 }
@@ -1204,21 +1298,18 @@ impl Hearing for Hearers {
                 }
             }
             Plane::Apps => {
-                if let (true, Some(channels)) = (self.believes(channel), self.apps.get()) {
+                let channels = self.apps.channels.get();
+                if let (true, Some(channels)) = (self.believes(channel), channels) {
                     channels.hear(channel, message);
                 }
             }
             Plane::Postgres => {
-                if let Some(channels) = self.postgres.get() {
+                if let Some(channels) = self.postgres.channels.get() {
                     channels.hear(channel, message);
                 }
             }
-            Plane::Committee => {
-                let vouched = self.vouched(from, channel, message);
-                if let (Some((space, on)), Some(channels)) = (vouched, self.apps.get()) {
-                    channels.hear_of(space, on, message);
-                }
-            }
+            Plane::Committee => self.apps.hear(from, channel, message),
+            Plane::Transactions => self.postgres.hear(from, channel, message),
         }
     }
 }
@@ -1271,8 +1362,10 @@ pub struct Broadcasting {
     me: NodeId,
     channels: Arc<Channels>,
     spread: Arc<Spread>,
-    /// Whom to believe of what the apps of BFT shards publish.
-    vouching: Arc<Vouching>,
+    apps: Arc<Attending<Channels>>,
+    /// The `PostgreSQL` clients of the node, who hear what the transactions of
+    /// its BFT shards tell.
+    postgres: Arc<Attending<oleaph_postgres::Channels>>,
 }
 
 impl Broadcasting {
@@ -1283,12 +1376,13 @@ impl Broadcasting {
         let spread = Arc::new(Spread::new(Plane::Apps, quic));
         let relay: Arc<dyn Relay> = Arc::<Spread>::clone(&spread);
         let channels = Arc::new(Channels::relaying(relay));
-        let _first = hearers.apps.set(Arc::clone(&channels));
+        let _first = hearers.apps.channels.set(Arc::clone(&channels));
         Self {
             me,
             channels,
             spread,
-            vouching: Arc::clone(&hearers.vouching),
+            apps: Arc::clone(&hearers.apps),
+            postgres: Arc::clone(&hearers.postgres),
         }
     }
 
@@ -1305,6 +1399,12 @@ impl Broadcasting {
         oleaph_http::serve_with(entrance, apps, (channels, pages, Some(live))).await;
     }
 
+    /// Goes by what `client` learns of who keeps the spaces, to believe what
+    /// their apps publish, and never returns.
+    async fn believing(&self, client: &Client<Near, Wall>) {
+        self.apps.believing(client).await;
+    }
+
     /// Spreads to the other nodes `client` learns of from now on, until
     /// what this returns is dropped. A node that answers no HTTP requests
     /// spreads too: its replicas propose the calls that publish.
@@ -1313,20 +1413,6 @@ impl Broadcasting {
             look(&client, |learned| self.aim(learned.peers())).await;
         });
         Aiming { task }
-    }
-
-    /// Believes the committees `client` believes, every [`LOOK_EVERY`],
-    /// for good, once it followed them on if someone else spoke for their
-    /// shards.
-    async fn believing(&self, client: &Client<Near, Wall>) {
-        let mut every = tokio::time::interval(LOOK_EVERY);
-        loop {
-            let _at = every.tick().await;
-            if self.vouching.doubted() {
-                client.learn_committees().await;
-            }
-            self.vouching.believe(client.committees());
-        }
     }
 
     /// Spreads to every node of `peers` but this one: a node that serves
@@ -1343,21 +1429,29 @@ impl Herald for Broadcasting {
     }
 }
 
-/// What apps publish on the BFT shards this node keeps a replica of: it
-/// hands it to its own connections, as it applied what published it, and
-/// tells every other node, which believes it once enough members do.
+/// What apps publish on the BFT shards this node keeps a replica of, and what
+/// transactions tell there: it hands it to its own connections, as it applied
+/// what said it, and tells every other node, which believes it once enough
+/// members do.
 impl Posts for Broadcasting {
     fn post(&self, notice: Notice, space: SpaceId, posted: &Posted) {
-        let Some((channel, message)) = Channels::told(space, posted.app(), posted.published())
-        else {
-            return;
+        let (plane, channel, message) = match posted.posting() {
+            Posting::App(app, published) => {
+                let Some((channel, message)) = Channels::told(space, app, published) else {
+                    return;
+                };
+                self.apps.own(&notice, (space, &channel), &message);
+                (Plane::Committee, channel, Cow::Owned(message))
+            }
+            Posting::Told(message) => {
+                let channel = space.get().to_le_bytes().to_vec();
+                self.postgres.own(&notice, (space, &channel), message);
+                (Plane::Transactions, channel, Cow::Borrowed(message))
+            }
         };
-        if let Verdict::Hand(space) = self.vouching.own(&notice, space) {
-            self.channels.hear_of(space, &channel, &message);
-        }
         // A part of a shard is named by a few bytes.
         if let Ok(channel) = notice.on(&channel) {
-            self.spread.spread(Plane::Committee, &channel, &message);
+            self.spread.spread(plane, &channel, &message);
         }
     }
 }
@@ -1517,6 +1611,46 @@ mod tests {
     }
 
     #[test]
+    fn what_a_transaction_told_goes_to_those_who_listen_on_its_space() {
+        use super::{Attending, Attends};
+
+        #[derive(Debug, Default)]
+        struct Heard(std::sync::Mutex<Vec<(SpaceId, Vec<u8>)>>);
+
+        impl Attends for Heard {
+            fn whose(channel: &[u8]) -> Option<SpaceId> {
+                oleaph_postgres::Channels::whose(channel)
+            }
+
+            fn attend(&self, space: SpaceId, _channel: &[u8], message: &[u8]) {
+                self.0.lock().unwrap().push((space, message.to_vec()));
+            }
+        }
+
+        let (space, shard) = (SpaceId::new(300), ShardId::new(40));
+        let channel = space.get().to_le_bytes();
+        let noticed = Notice::new(shard, (1, 0)).on(&channel).unwrap();
+        let attending = Attending::<Heard>::default();
+        let whole = oleaph_client::Occupants::whole(space);
+        let committee = (1..=4).map(NodeId::new).collect();
+        attending
+            .vouching
+            .believe([(shard, (whole, committee))].into());
+        attending.hear(NodeId::new(1), &noticed, b"before anybody is served");
+        let channels = Arc::new(Heard::default());
+        attending.channels.set(Arc::clone(&channels)).unwrap();
+        attending.hear(NodeId::new(1), &noticed, b"x");
+        assert!(channels.0.lock().unwrap().is_empty());
+        attending.hear(NodeId::new(2), &noticed, b"x");
+        assert_eq!(*channels.0.lock().unwrap(), [(space, b"x".to_vec())]);
+        let own = Notice::new(shard, (2, 0));
+        attending.own(&own, (space, &channel), b"y");
+        attending.own(&own, (space, &channel), b"y");
+        assert_eq!(channels.0.lock().unwrap().len(), 2, "once");
+        assert_eq!(Heard::whose(b"abc"), None);
+    }
+
+    #[test]
     fn a_queue_stays_while_its_node_is_reached_the_same_way() {
         let peer = |seed: u8, port: u16| {
             let key = NodeSecret::from_seed([seed; 32]).transport_key();
@@ -1569,7 +1703,7 @@ mod tests {
         let shard = ShardId::new(40);
         let ours = oleaph_client::Occupants::whole(SpaceId::new(7));
         let believed = [(shard, (ours, committee))].into();
-        hearers.vouching.believe(believed);
+        hearers.apps.vouching.believe(believed);
         let (plain, _) = published(1);
         let (channel, message) = published(7);
         assert!(hearers.believes(&plain));
@@ -1578,9 +1712,9 @@ mod tests {
         let (own, _) = published(u32::MAX);
         assert!(!hearers.believes(&own), "an id of the other node's own");
         let noticed = Notice::new(shard, (1, 0)).on(&channel).unwrap();
-        let one = hearers.vouched(NodeId::new(1), &noticed, &message);
+        let one = hearers.apps.vouched(NodeId::new(1), &noticed, &message);
         assert_eq!(one, None);
-        let two = hearers.vouched(NodeId::new(2), &noticed, &message);
+        let two = hearers.apps.vouched(NodeId::new(2), &noticed, &message);
         assert_eq!(two, Some((SpaceId::new(7), &*channel)));
     }
 

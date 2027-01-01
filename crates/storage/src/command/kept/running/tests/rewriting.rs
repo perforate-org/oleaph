@@ -16,7 +16,7 @@ use crate::command::kept::modules;
 use crate::command::script::graphing::Bare;
 use crate::command::two_phase::{Contents, Decide, Decision, Handing, Prepare, Way};
 use crate::command::txn::WriteBatch;
-use crate::draft::Draft;
+use crate::db::draft::Draft;
 use crate::group;
 use crate::outcome::{Abort, Outcome};
 use crate::span::{End, SpaceId, Span, Spans};

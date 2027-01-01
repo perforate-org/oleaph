@@ -4,6 +4,7 @@
 mod computed;
 mod domains;
 mod inline;
+mod vectors;
 
 use std::collections::BTreeMap;
 

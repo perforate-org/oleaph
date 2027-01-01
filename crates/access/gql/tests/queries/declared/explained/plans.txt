@@ -648,6 +648,31 @@ Nested Loop
         Edges: 1..
         Shortest: one
 
+SELECT a, b FROM GRAPH_TABLE (MATCH ANY CHEAPEST (p:person)-[k:knows WHERE k.since > 3 COST k.since * 2]->+(q:person) COLUMNS (p.id AS a, q.id AS b))
+Nested Loop
+  Filter: (knows.to IS LABELED person)
+  ->  Seq Scan on person
+  ->  Edge Scan on knows
+        Direction: Forward
+        Beside: person
+        Edges: 1..
+        Cheapest: one
+        Cost: (knows.since * 2)
+        Edge Filter: (knows.since > 3)
+
+SELECT a, b FROM GRAPH_TABLE (MATCH ALL CHEAPEST TRAIL (p:person)-[k:knows WHERE k.since > 3 COST k.since * 2]->+(q:person) COLUMNS (p.id AS a, q.id AS b))
+Nested Loop
+  Filter: (knows.to IS LABELED person)
+  ->  Seq Scan on person
+  ->  Edge Scan on knows
+        Direction: Forward
+        Beside: person
+        Edges: 1..
+        Path Mode: TRAIL
+        Cheapest: all
+        Cost: (knows.since * 2)
+        Edge Filter: (knows.since > 3)
+
 SELECT name FROM person WHERE id > ANY ('{1,2}'::int[])
 Seq Scan on person
   Filter: (person.id > ANY (('{1, 2}')::integer[]))
