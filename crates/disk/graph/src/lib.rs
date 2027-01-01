@@ -58,6 +58,7 @@ pub use ask::{
 };
 pub use change::deed::Deed;
 pub use change::intents::EdgeIntents;
+
 pub use change::place::{Opening, Place};
 pub use change::row::Row;
 pub use change::seen::Sightings;
@@ -69,6 +70,7 @@ pub use intent::EdgeIntent;
 pub use partitions::apart::Apart;
 pub use partitions::apart::answer::Answer;
 pub use partitions::apart::gathered::Gathered;
+pub use partitions::apart::made::Made;
 pub use partitions::apart::past::Past;
 pub use partitions::chunks::{Assembly, CHUNK_PAGES, Keeping, Mark, Taken};
 pub use partitions::draft::{Draft, Drafted, Touched};

@@ -60,6 +60,14 @@ pub enum SimError {
     /// The meta shard did not charter a committee's space.
     #[error("the meta shard did not charter the committee's space")]
     Uncharted,
+    /// Replicas came to different states by the same log.
+    #[error("the replicas of {shard} are not alike, as {node} finds")]
+    Unlike {
+        /// One that stopped as it was unlike the others, or that leads them.
+        node: NodeId,
+        /// Their shard.
+        shard: ShardId,
+    },
     /// The cluster did not settle in time.
     #[error("the cluster did not settle: {0:?}")]
     Unsettled(BTreeMap<ShardId, Vec<(NodeId, Status)>>),
@@ -764,6 +772,7 @@ impl Cluster {
     /// simulated time, and [`SimError::Garbled`] at once when a message
     /// did not decode.
     pub async fn settle(&mut self) -> Result<(), SimError> {
+        self.alike()?;
         self.heal();
         for id in self.down() {
             self.restart(id)?;
@@ -793,6 +802,7 @@ impl Cluster {
             self.forget_outsiders()?;
             self.resolve().await;
             self.inquire();
+            self.alike()?;
             if self.converged() && self.unlocked() {
                 return Ok(());
             }
@@ -1039,6 +1049,19 @@ impl Cluster {
                     .map_err(|source| SimError::Replica { node: *id, source })?;
             }
             SimRuntime::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
+    }
+
+    /// Fails once replicas found that they are not alike. They compare what
+    /// they did by themselves, and no fault that is injected makes them differ.
+    fn alike(&self) -> Result<(), SimError> {
+        for shard in self.groups() {
+            let mut replicas = self.replicas(shard);
+            let found = replicas.find(|(_, it)| it.astray() || !it.unlike().is_empty());
+            if let Some((node, _)) = found {
+                return Err(SimError::Unlike { node, shard });
+            }
         }
         Ok(())
     }

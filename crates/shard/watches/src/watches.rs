@@ -485,6 +485,7 @@ impl Noting<'_> {
             | Noted::Txn(_)
             | Noted::Moment(_)
             | Noted::Partition(_)
+            | Noted::Graphed(_)
             | Noted::Published(..)
             | Noted::Burned(_)
             | Noted::Logged(..)

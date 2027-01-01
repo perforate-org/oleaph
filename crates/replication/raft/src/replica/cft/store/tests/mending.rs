@@ -1,5 +1,6 @@
 //! Stores whose disks lose what they held, or fail.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs;
 use std::ops::Bound;
@@ -15,6 +16,7 @@ use openraft_rt_sim::SimRuntime;
 use super::{Posts, Test, holds, id, leader, member, open, open_as, settings};
 use crate::error::Error;
 use crate::replica::Stop;
+use crate::replica::cft::Replica;
 use crate::replica::cft::store::{Notice, Store};
 use crate::types::Recall;
 use crate::types::testing::peer;
@@ -226,8 +228,8 @@ fn a_node_whose_disk_is_new_has_nobody_lose_what_was_written() {
 //= docs/cluster.md#when-a-disk-loses-data
 //# the replica takes what it lacks from the other nodes.
 //= docs/cluster.md#when-a-disk-loses-data
-//# A state that did not read is kept in `shards/<n>/damaged` until the
-//# replica is whole.
+//# A state that did not read, or that was not the others', is kept in
+//# `shards/<n>/damaged` until the replica is whole.
 #[test]
 fn a_replica_whose_state_does_not_read_takes_it_from_the_others() {
     SimRuntime::with_seed(5).block_on(async {
@@ -338,6 +340,90 @@ fn a_replica_that_finds_a_page_damaged_as_it_runs_takes_its_state_from_the_other
         cluster.stop(other);
         assert_eq!(cluster.keys_with("k2").await, ["k0", "k1", "k2"]);
     });
+}
+
+/// The keys that `replica` holds.
+fn held_by(replica: &Replica<Test>) -> Vec<Vec<u8>> {
+    replica.read_local(|state| {
+        let entries = state.kv().range(Bound::Unbounded, Bound::Unbounded);
+        entries.map(|entry| entry.unwrap().0.into_owned()).collect()
+    })
+}
+
+/// Waits until the replica of [`ShardId::FIRST`] on each of `nodes` holds just
+/// `keys`, one after another.
+async fn hold_just(cluster: &Cluster, nodes: [u64; 3], keys: &[&str]) {
+    for node in nodes {
+        let mut held = Vec::new();
+        for _ in 0..1_000 {
+            let replica = cluster.store(node).inbox().replica(ShardId::FIRST);
+            held = replica.map_or_else(Vec::new, |replica| held_by(&replica));
+            if held.iter().eq(keys.iter().map(|key| key.as_bytes())) {
+                break;
+            }
+            SimRuntime::sleep(Duration::from_millis(10)).await;
+        }
+        let expected: Vec<_> = keys.iter().map(|key| key.as_bytes().to_vec()).collect();
+        assert_eq!(held, expected, "n{node}");
+    }
+}
+
+/// The replica on the node that `picks` says, of the leader and another, comes
+/// to hold what nobody wrote: it takes the others' state for its own.
+fn a_replica_that_went_astray_is_right_again(picks: impl FnOnce(u64, u64) -> u64) {
+    SimRuntime::with_seed(5).block_on(async {
+        let mut cluster = Cluster::founded().await;
+        cluster.write(&["k0", "k1"]).await;
+        let leads = leader(&cluster.stores, ShardId::FIRST).await.id().get();
+        let other = (1..=3).find(|other| *other != leads).unwrap();
+        let node = picks(leads, other);
+        hold_just(&cluster, [1, 2, 3], &["k0", "k1"]).await;
+        let wrong = cluster.store(node).inbox().replica(ShardId::FIRST).unwrap();
+        wrong.errs(WriteBatch::new().put("k0", "k0").put("k1", "wrong"));
+        drop(wrong);
+        cluster.write(&["k2"]).await;
+        let told = cluster.mended(node).await;
+        assert!(
+            matches!(told.as_slice(), [Notice::Lost { what, .. }, _] if what.contains("most of the others")),
+            "{told:?}"
+        );
+        hold_just(&cluster, [1, 2, 3], &["k0", "k1", "k2"]).await;
+        let right = cluster.store(node).inbox().replica(ShardId::FIRST).unwrap();
+        let held = right.read_local(|state| {
+            let held = state.kv().get(b"k1").unwrap();
+            held.map(Cow::into_owned)
+        });
+        assert_eq!(held.as_deref(), Some(&b"k1"[..]), "as it was written");
+        drop(right);
+        for shared in ["damaged", "astray"] {
+            let left = cluster.home(node, ShardId::FIRST).join(shared);
+            assert!(!left.exists(), "nobody needs {shared}");
+        }
+        // It counts again, and stays.
+        cluster.stop((1..=3).find(|it| *it != node).unwrap());
+        cluster.write(&["k3"]).await;
+        SimRuntime::sleep(Duration::from_secs(5)).await;
+        for store in &cluster.stores {
+            assert_eq!(store.inbox().mend().unwrap(), [], "all are alike");
+            assert_eq!(store.inbox().down(), BTreeMap::new());
+        }
+    });
+}
+
+//= docs/cluster.md#when-a-node-or-a-disk-fails
+//# One that came to something else than most of the others stops, and takes
+//# what it lacks from them
+#[test]
+fn a_follower_that_went_astray_takes_its_state_from_the_others() {
+    a_replica_that_went_astray_is_right_again(|_, other| other);
+}
+
+//= docs/cluster.md#when-a-node-or-a-disk-fails
+//# One that came to something else than most of the others stops, and takes
+//# what it lacks from them
+#[test]
+fn a_leader_that_went_astray_takes_its_state_from_the_others() {
+    a_replica_that_went_astray_is_right_again(|leads, _| leads);
 }
 
 #[test]

@@ -40,6 +40,7 @@ impl Clock for Manual {
 struct Paced {
     clock: Manual,
     nodes: BTreeMap<NodeId, (Node, Pace)>,
+    machines: BTreeMap<NodeId, Record>,
     posts: mpsc::Receiver<Post>,
     /// Every message delivered, in order.
     delivered: Vec<String>,
@@ -51,7 +52,7 @@ impl Paced {
         let dir = tempfile::tempdir().unwrap();
         let clock = Manual::default();
         let (post, posts) = mpsc::channel();
-        let mut nodes = BTreeMap::new();
+        let (mut nodes, mut machines) = (BTreeMap::new(), BTreeMap::new());
         for id in (1..=voters).map(node) {
             let config = Config::new(id, Patience::new(30, 60), 10, id.get());
             let journal = dir.path().join(id.get().to_string());
@@ -60,12 +61,14 @@ impl Paced {
                 me: id,
                 post: post.clone(),
             };
-            let start = Start::new(config, opened, wire, Record::default());
+            let machine = machines.entry(id).or_insert_with(Record::default).clone();
+            let start = Start::new(config, opened, wire, machine);
             let _none = nodes.insert(id, Node::paced(start, clock.clone()).unwrap());
         }
         Self {
             clock,
             nodes,
+            machines,
             posts,
             delivered: Vec::new(),
             dir,
@@ -707,4 +710,86 @@ fn a_write_on_the_fast_path_is_done_once_the_others_hold_it() {
         matches!(outcome, Some(Outcome::Applied(..))),
         "whatever its leader's disk holds: {outcome:?}"
     );
+}
+
+/// Founds a shard of `voters` led by n1, and commits a command: the shard,
+/// and where the command is.
+fn commits_one(voters: u64) -> (Paced, Index) {
+    let mut paced = Paced::new(voters);
+    let founding = paced.handle(1).found((1..=voters).map(node).collect());
+    assert!(paced.until(&founding, 200).is_some(), "founded");
+    let index = commits(&mut paced, b"a");
+    for _ in 0..200 {
+        paced.turn();
+    }
+    (paced, index)
+}
+
+/// Commits `command` through n1: where it is.
+fn commits(paced: &mut Paced, command: &[u8]) -> Index {
+    let proposed = paced.handle(1).propose(command.to_vec());
+    match paced.until(&proposed, 200) {
+        Some(Outcome::Applied(index, ())) => index,
+        other => panic!("it came to {other:?}"),
+    }
+}
+
+/// Has the memory of `id` lose a bit of the first command it applied.
+fn loses_a_bit(paced: &Paced, id: u64) {
+    let applied = Arc::clone(&paced.machines[&node(id)].applied);
+    applied.lock().unwrap()[0].1[0] ^= 1;
+}
+
+#[test]
+fn a_replica_whose_state_is_not_that_of_the_majority_stops() {
+    for (astray, others) in [(3, [1, 2]), (1, [2, 3])] {
+        let (mut paced, _) = commits_one(3);
+        for id in 1..=3 {
+            assert_eq!(paced.handle(id).broke(), None, "n{id} is as the others");
+        }
+        loses_a_bit(&paced, astray);
+        let index = commits(&mut paced, b"b");
+        for _ in 0..200 {
+            paced.turn();
+        }
+        let why = format!(
+            "its state at {index} is not that of a majority of the voters, though their log is one"
+        );
+        assert_eq!(paced.handle(astray).broke(), Some(why), "n{astray}");
+        let leader = paced.handle(2).status().unwrap().leader().unwrap();
+        assert!(others.map(node).contains(&leader), "the others go on");
+        for id in others {
+            let status = paced.handle(id).status().unwrap();
+            assert!(status.unlike().is_empty(), "n{id} knows who was wrong");
+        }
+    }
+}
+
+#[test]
+fn replicas_that_differ_go_on_where_none_is_a_majority() {
+    let (mut paced, _) = commits_one(2);
+    loses_a_bit(&paced, 2);
+    let _index = commits(&mut paced, b"b");
+    for _ in 0..200 {
+        paced.turn();
+    }
+    let [leader, other] = [1, 2].map(|id| paced.handle(id).status().unwrap());
+    assert_eq!(*leader.unlike(), BTreeSet::from([node(2)]));
+    assert!(other.unlike().is_empty(), "the leader alone tells");
+}
+
+#[test]
+fn replicas_that_all_went_the_same_way_go_on() {
+    let (mut paced, _) = commits_one(3);
+    loses_a_bit(&paced, 1);
+    for id in 2..=3 {
+        loses_a_bit(&paced, id);
+    }
+    let _index = commits(&mut paced, b"b");
+    for _ in 0..200 {
+        paced.turn();
+    }
+    for id in 1..=3 {
+        assert_eq!(paced.handle(id).broke(), None, "n{id} did as the others");
+    }
 }

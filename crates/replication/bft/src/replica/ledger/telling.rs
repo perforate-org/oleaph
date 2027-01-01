@@ -99,6 +99,7 @@ impl<'ledger> Hearers<'ledger> {
             | Noted::Txn(_)
             | Noted::Moment(_)
             | Noted::Partition(_)
+            | Noted::Graphed(_)
             | Noted::Handed(_)
             | _ => self.touched.note(change),
         }

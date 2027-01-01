@@ -68,11 +68,12 @@ logs @node --since 1h
   `--follow`. `--level warn` shows only what is wrong.
 - These are told of: a shard without a leader for 3 seconds, a replica of a `bft` shard that is
   behind for 10 seconds or holds another state than its committee signed, a replica of a `cft` shard
-  that stopped by itself, a disk with less than 10% free (an error with less than 5%), a write to the
-  disk that takes a second, a node that does not answer for 20 seconds, and a clock more than half a
-  second apart from another node's. Each is told once, and once more when it is over.
+  that stopped by itself, a `cft` shard no majority of whose replicas holds the same, a disk with
+  less than 10% free (an error with less than 5%), a write to the disk that takes a second, a node
+  that does not answer for 20 seconds, and a clock more than half a second apart from another
+  node's. Each is told once, and once more when it is over.
 - A replica of a `cft` shard stops by itself when it cannot do what the others do: its disk failed,
-  or the log holds what its release does not know. The others go on without it, and the node
+  the log holds what its release does not know, or it came to another state than most of them. The others go on without it, and the node
   [tries it again](#when-a-node-or-a-disk-fails) by itself. Put right what the log names.
 - What a node tells on its standard error while it runs is there too.
 - None of it holds data of a space. A node keeps it for 7 days, as the logs of apps.
@@ -109,6 +110,11 @@ A `cft` shard goes on while a majority of its replicas run, whichever node fails
 - **A disk fails or fills up.** The replicas on it stop, and the others go on. The node tries them
   again after a second, then less and less often, up to every 30 seconds. Other shards of the node
   run on meanwhile.
+- **A replica goes wrong.** Memory or a processor can fail without a word, and leave a replica with
+  something that nobody wrote. So while a shard is written to, its replicas compare about twice a
+  second what all their writes came to. One that came to something else than most of the others
+  stops, and takes what it lacks from them, [as after a loss](#when-a-disk-loses-data). Until they
+  compared, it may have answered reads with what it held.
 
 ### What a failure costs
 
@@ -121,6 +127,7 @@ This is for a `cft` space whose [durability](#durability) is `sync` or `fast`:
 | the network, between the nodes | none | the same, on the side with a majority; on the other side, until it is back |
 | the power of all nodes | none | until a majority runs again |
 | a disk loses data, while the disks of a majority hold theirs | none | as if its node had stopped |
+| the memory or the processor of a node, so that its replica goes wrong | none, while a majority is right | as if its node had stopped |
 | disks lose data one after another, each replica whole again before the next | none, however many | as above, each time |
 | the disks of a majority lose data at once | none until you type [`forfeit`](#when-a-disk-loses-data), then what only they held | until one is back, or you do |
 
@@ -148,7 +155,8 @@ answered is lost as long as the disks of a majority hold what they held.
 
 `logs @node` tells when a disk lost something and when the replica is whole again, and
 `oleaph_replicas_down` on the `--metrics` page counts the replicas of the node that do not run. A
-state that did not read is kept in `shards/<n>/damaged` until the replica is whole.
+state that did not read, or that was not the others', is kept in `shards/<n>/damaged` until the
+replica is whole.
 
 If the disks of a majority are lost at once, the shard waits, as nobody can tell which writes only
 they held. If one of the disks can come back, start its node with it. If none can, restore a

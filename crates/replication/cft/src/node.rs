@@ -48,7 +48,7 @@ use oleaph_wal::Protection;
 
 use crate::core::{
     ChangeError, Config, Core, Event, FoundError, HandError, NotLeader, Proposed, Request,
-    Snapshot, Sprout, Step, Time, Until, Witnessed, Witnesses, Write, WriteId,
+    Snapshot, Sprout, Standing, Step, Time, Until, Witnessed, Witnesses, Write, WriteId,
 };
 use crate::image::{Assembled, Assembly, Held, Imaged, Named, Transfer};
 use crate::journal::{Journal, JournalError, Record, Recovered};
@@ -63,6 +63,8 @@ use self::compaction::Backlog;
 pub use self::compaction::Compaction;
 use self::disk::{Disk, Paces, Restart, Told};
 use self::imager::{Busy, Handed, Imager};
+use self::likeness::Comparing;
+pub use self::likeness::{Footprint, Likeness};
 pub use self::machine::Machine;
 pub use self::mail::{Link, Mail};
 use self::reads::Reads;
@@ -74,6 +76,7 @@ mod answer;
 mod compaction;
 mod disk;
 mod imager;
+mod likeness;
 mod machine;
 mod mail;
 mod reads;
@@ -134,6 +137,11 @@ pub enum Stopped {
     /// an image.
     #[error("the machine failed: {0}")]
     Machine(#[source] io::Error),
+    /// Its state is not what a majority of the voters made of the same log:
+    /// its release does something otherwise than theirs, or its machine or
+    /// disk fails.
+    #[error("its state at {0} is not that of a majority of the voters, though their log is one")]
+    Astray(Index),
     /// The machine holds less than the journal's snapshot, which dropped
     /// the entries between.
     #[error("the machine holds the log up to {machine}, short of the snapshot at {snapshot}")]
@@ -409,6 +417,13 @@ impl<O> Handle<O> {
         self.0.dropped()
     }
 
+    /// Whether it stopped as most of the others came to another state
+    /// ([`Stopped::Astray`]).
+    #[must_use]
+    pub fn astray(&self) -> bool {
+        self.0.astray()
+    }
+
     /// What broke it, if it stopped by itself: neither a replica that was
     /// told to stop nor one that the members left out broke.
     #[must_use]
@@ -476,6 +491,7 @@ trait Inbox<O>: Send + Sync {
     fn lookout(&self) -> &Lookout;
     fn runs(&self) -> bool;
     fn dropped(&self) -> bool;
+    fn astray(&self) -> bool;
     fn broke(&self) -> Option<String>;
     /// Stops taking work and lets the disk's thread go.
     fn close(&self);
@@ -855,6 +871,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
         }
         let noted = machine.noted().map_err(Stopped::Machine)?;
         let (disk, journal) = disk(journal);
+        let comparing = Comparing::from(applied, machine.footprint());
         let mut driver = Driver {
             core,
             link,
@@ -876,6 +893,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
             backlog: Backlog::new(compaction),
             trail,
             retained: (Index::ZERO, Index::ZERO),
+            comparing,
         };
         driver.apply(noted.min(driver.core.last().index()))?;
         driver.core.resume(driver.applied);
@@ -1084,6 +1102,7 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
                 self.work(|driver| driver.step(Event::Received { from, message }));
             }
             Mail::Image(transfer) => self.work(|driver| driver.transfer(from, transfer)),
+            Mail::Likeness(likeness) => self.work(|driver| driver.hears((from, likeness))),
         }
     }
 
@@ -1101,7 +1120,7 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
             return None;
         }
         let driver = lock(&self.driver)?;
-        Some(Status::of(&driver.core, driver.applied))
+        Some(driver.status())
     }
 
     fn runs(&self) -> bool {
@@ -1110,6 +1129,10 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
 
     fn dropped(&self) -> bool {
         lock(&self.failure).is_some_and(|failure| matches!(*failure, Some(Stopped::Dropped)))
+    }
+
+    fn astray(&self) -> bool {
+        lock(&self.failure).is_some_and(|failure| matches!(*failure, Some(Stopped::Astray(_))))
     }
 
     fn broke(&self) -> Option<String> {
@@ -1237,6 +1260,8 @@ struct Driver<L, M: Machine> {
     /// How much of the log the disk held, and how far it had applied, when
     /// its machine was last told.
     retained: (Index, Index),
+    /// Its part in the comparison of the replicas' states.
+    comparing: Comparing,
 }
 
 impl<L: Link, M: Machine> Driver<L, M> {
@@ -1254,7 +1279,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         if self.watching.is_empty() {
             return;
         }
-        let now = Status::of(&self.core, self.applied);
+        let now = self.status();
         let (told, waiting) = std::mem::take(&mut self.watching)
             .into_iter()
             .partition(|(seen, _)| *seen != now);
@@ -1295,7 +1320,38 @@ impl<L: Link, M: Machine> Driver<L, M> {
 
     fn tick(&mut self) -> Result<(), Stopped> {
         let now = self.now();
-        self.step(Event::Tick(now))
+        self.step(Event::Tick(now))?;
+        self.compare(now);
+        Ok(())
+    }
+
+    fn status(&self) -> Status {
+        Status::of(&self.core, self.applied, &self.comparing)
+    }
+
+    /// As the leader, asks the others `now` and then whether their states are
+    /// its own.
+    fn compare(&mut self, now: Time) {
+        if self.core.standing() != Standing::Leader {
+            return self.comparing.follows();
+        }
+        if self.comparing.is_due(now) {
+            let members = self.core.members().clone();
+            let asks = self.comparing.asks(self.core.me(), members, now);
+            self.say(asks);
+        }
+    }
+
+    fn hears(&mut self, heard: (NodeId, Likeness)) -> Result<(), Stopped> {
+        let says = self.comparing.hears(heard, self.core.me())?;
+        self.say(says);
+        Ok(())
+    }
+
+    fn say(&mut self, says: impl IntoIterator<Item = (NodeId, Likeness)>) {
+        for (to, likeness) in says {
+            self.link.send(to, Mail::Likeness(likeness));
+        }
     }
 
     fn now(&self) -> Time {
@@ -1768,6 +1824,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         self.machine.relinquish().map_err(Stopped::Machine)?;
         self.machine.restore(stage, at).map_err(Stopped::Machine)?;
         self.applied = at;
+        self.comparing = Comparing::from(at, self.machine.footprint());
         let image = self.machine.image(self.applied).map_err(Stopped::Machine)?;
         self.held = Some(Held::name(base.clone(), image).map_err(Stopped::Machine)?);
         self.backlog.imaged();
@@ -1843,6 +1900,8 @@ impl<L: Link, M: Machine> Driver<L, M> {
             };
             self.applied = index;
             self.decide(index, term, output);
+            let asked = self.comparing.applied(index, self.machine.footprint());
+            self.say(asked);
         }
         Ok(())
     }

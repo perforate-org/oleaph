@@ -8,6 +8,8 @@ use oleaph_consensus::NodeId;
 use crate::image::Transfer;
 use crate::message::Message;
 
+use super::likeness::Likeness;
+
 /// Carries messages to the other replicas of the shard.
 ///
 /// A replica calls its link while it holds its core, so a link hands
@@ -23,7 +25,7 @@ pub trait Link: Send + 'static {
 }
 
 /// What replicas send each other: a core's message, or part of an
-/// image.
+/// image, or how alike their states are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Mail {
@@ -31,6 +33,8 @@ pub enum Mail {
     Core(Message),
     /// For the replica's image of its machine.
     Image(Transfer),
+    /// For the comparison of the machines' states.
+    Likeness(Likeness),
 }
 
 impl Mail {
@@ -44,6 +48,10 @@ impl Mail {
         match self {
             Self::Core(message) => message.encode(out),
             Self::Image(transfer) => transfer.encode(out),
+            Self::Likeness(likeness) => {
+                likeness.encode(out);
+                Ok(())
+            }
         }
     }
 
@@ -51,10 +59,11 @@ impl Mail {
     ///
     /// # Errors
     ///
-    /// As [`Message::decode`] and [`Transfer::decode`].
+    /// As [`Message::decode`], [`Transfer::decode`] and [`Likeness::decode`].
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         match bytes.first() {
             Some(&tag) if Transfer::tags(tag) => Transfer::decode(bytes).map(Self::Image),
+            Some(&tag) if Likeness::tags(tag) => Likeness::decode(bytes).map(Self::Likeness),
             _ => Message::decode(bytes).map(Self::Core),
         }
     }
