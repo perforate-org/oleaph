@@ -264,7 +264,13 @@ fn expected(
 ) -> Result<Step, Undone<Disallowed>> {
     let is_known = match Residence::of(kv, tenant)? {
         Some(Residence::Here { since, .. }) => since == by.number(),
-        Some(Residence::Awaited(awaited)) => awaited.by() == by,
+        Some(Residence::Awaited(awaited)) => {
+            if let Some(same) = bygone.and_then(|bygone| awaited.given_by(by, bygone)) {
+                let put = Residence::Awaited(same).put(tenant, WriteBatch::new())?;
+                return Ok(ControlFlow::Break(put));
+            }
+            awaited.by() == by
+        }
         Some(Residence::Leaving(..) | Residence::Given(..)) | None => false,
     };
     if is_known {

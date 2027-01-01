@@ -26,6 +26,7 @@ mod emptying;
 mod founding;
 mod heirs;
 mod leaving;
+mod recalling;
 
 const DIRECTORY: ShardId = ShardId::new(2);
 const EAST: ShardId = ShardId::new(3);

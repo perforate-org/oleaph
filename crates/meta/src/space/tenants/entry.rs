@@ -8,10 +8,10 @@ use oleaph_bft::{Errand, Move, Tenant};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;
 use oleaph_shard::ShardId;
-use oleaph_storage::{FieldedState, WriteBatch};
+use oleaph_storage::{Deadline, FieldedState, WriteBatch};
 
 use super::load::{Asked, Load, errand};
-use super::{SHARED, Unlistable, held, numbered};
+use super::{SHARED, Unlistable, held, numbered, recalling};
 use crate::{SpaceName, whole};
 
 pub(super) const ENTRIES: &[u8] = b"tenants/entry/";
@@ -36,6 +36,9 @@ pub enum Phase {
     /// Its shard is to give it to another, or did, and it is not known here
     /// yet that it arrived.
     Moving(Moving),
+    /// Its shard holds it, and another is taking what it held at a moment gone
+    /// by, which takes its place then.
+    Recalling(Recalling),
     /// Its shard is to erase it, by its errand at this place.
     Erasing(u64),
     /// The shard that was to give it to another is gone. That other one is to
@@ -53,6 +56,7 @@ impl fmt::Display for Phase {
         match self {
             Self::Open => f.write_str("open"),
             Self::Moving(moving) => write!(f, "moving to {}", moving.to()),
+            Self::Recalling(recalling) => write!(f, "coming back at {}", recalling.to()),
             Self::Erasing(_) => f.write_str("erasing"),
             Self::Asking(asking) => write!(f, "asked for at {}", asking.moving().to()),
             Self::Lost => f.write_str("lost"),
@@ -173,6 +177,51 @@ impl Moving {
     }
 }
 
+/// A space that is brought back as it was, before it moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Recalling {
+    /// The number of the move that is to come, and the shard it is to.
+    to: Move,
+    /// The place, on that shard, of the errand to take what the space held.
+    expected: u64,
+}
+
+impl Recalling {
+    /// That which `to` is to end, by the errand at `expected` of the shard it is
+    /// to.
+    pub(super) const fn new(to: Move, expected: u64) -> Self {
+        Self { to, expected }
+    }
+
+    /// The number of the move.
+    pub(super) const fn number(self) -> u64 {
+        self.to.number()
+    }
+
+    /// The shard that takes what the space held.
+    #[must_use]
+    pub const fn to(self) -> ShardId {
+        self.to.other()
+    }
+
+    /// The errand of that shard to take it.
+    #[must_use]
+    pub const fn asked(self) -> (ShardId, u64) {
+        (self.to.other(), self.expected)
+    }
+
+    /// Writes the move, then the place, `u64`.
+    fn encode(self, out: &mut dyn Write) -> io::Result<()> {
+        self.to.encode(out)?;
+        out.write_all(&self.expected.to_le_bytes())
+    }
+
+    /// Reads what [`Recalling::encode`] wrote.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self::new(Move::decode(reader)?, reader.read()?))
+    }
+}
+
 /// A space that shares a shard, as the directory records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
@@ -256,15 +305,26 @@ impl Listed {
         match self.phase {
             Phase::Moving(moving) => Some(moving),
             Phase::Asking(asking) => Some(asking.moving()),
-            Phase::Open | Phase::Erasing(_) | Phase::Lost => None,
+            Phase::Open | Phase::Recalling(_) | Phase::Erasing(_) | Phase::Lost => None,
+        }
+    }
+
+    /// The shard that it goes to, if it does, also while that is to take what it
+    /// once held.
+    pub(super) const fn goes_to(&self) -> Option<ShardId> {
+        match (self.on_its_way(), self.phase) {
+            (Some(moving), _) => Some(moving.to()),
+            (None, Phase::Recalling(recalling)) => Some(recalling.to()),
+            (None, _) => None,
         }
     }
 
     /// The shards that it left a copy on, goes to, and is on, in that order.
     pub(super) fn shards(&self) -> impl Iterator<Item = ShardId> + use<> {
         let copy = self.copy.map(|(shard, _)| shard);
-        let to = self.on_its_way().map(Moving::to);
-        [copy, to, Some(self.shard)].into_iter().flatten()
+        [copy, self.goes_to(), Some(self.shard)]
+            .into_iter()
+            .flatten()
     }
 
     /// What `kv` records of `tenant`, if the directory lists it.
@@ -286,7 +346,7 @@ impl Listed {
     }
 
     /// `batch`, which also lists `tenant`, which this is of, where it came by
-    /// `moving`, or was lost, as `phase` tells, and has the shard it came from
+    /// `moving` by the moment `at`, or was lost, as `phase` tells, and has the shard it came from
     /// erase what it kept, and do so before it could be to expect it again. One
     /// that is gone is asked nothing: the one that goes on in place of it erases
     /// what it has once the space is [led on](super::adopting::adopt) from there.
@@ -295,9 +355,12 @@ impl Listed {
         kv: &FieldedState,
         batch: WriteBatch,
         (tenant, moving): (Tenant, Moving),
-        phase: Phase,
+        (phase, at): (Phase, Deadline),
     ) -> Result<WriteBatch, Unlistable> {
         let (from, opened) = (self.shard, self.opened);
+        let taker = (moving.to(), moving.expected());
+        let batch = recalling::unlisted(kv, batch, taker)?;
+        let batch = recalling::left(kv, batch, (tenant, from), at)?;
         let is_told = matches!(errand(kv, (from, opened))?, Some(Errand::Erase(_)));
         let (batch, copy) = match Load::of(kv, from)?.map(Load::less) {
             None => (batch, opened),
@@ -314,7 +377,7 @@ impl Listed {
         let entry = self
             .spending((from, opened))
             .spending((from, moving.given()))
-            .on((moving.to(), moving.expected()))
+            .on(taker)
             .in_phase(phase)
             .copied(Some((from, copy)));
         entry.list(batch, tenant)
@@ -359,6 +422,7 @@ impl Listed {
         match self.phase {
             Phase::Open => Ok(()),
             Phase::Moving(_) | Phase::Asking(_) => Err(Unlistable::Moving(tenant)),
+            Phase::Recalling(_) => Err(Unlistable::Recalling(tenant)),
             Phase::Lost => Err(Unlistable::Lost(tenant)),
             Phase::Erasing(_) => Err(Unlistable::Erasing(tenant)),
         }
@@ -381,6 +445,7 @@ impl Listed {
         }
         match self.phase {
             Phase::Moving(moving) => Some((moving.to(), tenant.record())),
+            Phase::Recalling(recalling) => Some((recalling.to(), tenant.record())),
             Phase::Asking(asking) => Some((asking.moving().to(), tenant.record())),
             Phase::Erasing(_) => Some((self.shard, count)),
             Phase::Open | Phase::Lost => None,
@@ -391,7 +456,8 @@ impl Listed {
     /// the errand that opened it, `u64` each, the phase: 0 open, 1 erasing
     /// and the place of that errand, `u64`, 2 moving and the move, 3 asking a
     /// shard whether it came by the move, or 4 the same though the giver has it
-    /// not, or 5 lost; then 0, or 1, the shard it moved from and the place of the
+    /// not, 5 lost, or 6 brought back, the move that is to come and the place of
+    /// the errand to take what it held, `u64`; then 0, or 1, the shard it moved from and the place of the
     /// errand to erase it there, `u64` each; then how many errands nothing waits
     /// for, `u32`, and those, likewise.
     fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
@@ -417,6 +483,10 @@ impl Listed {
                 asking.moving().encode(out)
             }
             Phase::Lost => out.write_all(&[5]),
+            Phase::Recalling(recalling) => {
+                out.write_all(&[6])?;
+                recalling.encode(out)
+            }
         }?;
         match self.copy {
             None => out.write_all(&[0]),
@@ -446,6 +516,7 @@ impl Listed {
                 3 => Phase::Asking(Asking::new(Moving::decode(reader)?, Giver::Has)),
                 4 => Phase::Asking(Asking::new(Moving::decode(reader)?, Giver::Lacks)),
                 5 => Phase::Lost,
+                6 => Phase::Recalling(Recalling::decode(reader)?),
                 tag => return Err(DecodeError::Tag(tag)),
             },
             copy: match reader.read::<u8>()? {

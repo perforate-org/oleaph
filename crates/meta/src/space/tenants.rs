@@ -38,6 +38,8 @@
 //! tenants/errand/<shard><place>    an errand of a shard, in its order
 //! ```
 //!
+//! What it keeps to bring a space back as it was is in [`recalling`].
+//!
 //! Numbers, shards and places in keys are big-endian, so that they sort in
 //! order. A space erased leaves nothing here once its shard is proved to
 //! have erased it.
@@ -65,6 +67,7 @@ pub mod heirs;
 pub(crate) mod listing;
 mod load;
 mod naming;
+pub mod recalling;
 pub mod removing;
 pub mod standings;
 
@@ -83,7 +86,7 @@ use oleaph_storage::{Command, Deadline, FieldedState, PagedError, Span, WriteBat
 
 use self::door::Door;
 pub use self::door::Taking;
-pub use self::entry::{Asking, Listed, Moving, Phase};
+pub use self::entry::{Asking, Listed, Moving, Phase, Recalling};
 use self::founding::Purpose;
 use self::load::{Asked, Load, unasking};
 pub use self::naming::{Naming, Sought};
@@ -117,6 +120,8 @@ const EMPTY: u8 = 18;
 const REPLACE: u8 = 19;
 const ADOPT: u8 = 20;
 const CLEAR: u8 = 21;
+const RECALL: u8 = 22;
+const KEEP: u8 = 23;
 
 /// From which percent of what its spaces may hold on a shard none is
 /// opened there or moved there to relieve another: those on it are to have
@@ -225,16 +230,22 @@ pub enum Ask {
     /// there, on a proof that it has it: anyone's to ask, of a shard that
     /// goes on in place of another.
     Clear(ShardId, Tenant),
+    /// To [bring](recalling) this space back as it was at this moment: its owner's
+    /// to ask, of one that shares a shard.
+    Recall(Tenant, Deadline),
+    /// To have this space stay as it is, and bring it back no more: its owner's
+    /// to ask, until all that it once held came.
+    Keep(Tenant),
 }
 
 impl Ask {
     /// The command that asks it: a tag, 1 share, 2 open, 3 erase, 4 learn,
     /// 5 move, 6 relieve, 7 lapse, 8 weigh, 9 unload, 10 open for another,
     /// 11 reserve, 12 stand, 13 succeed, 14 found, 15 bear, 16 start, 17 remove, 18 empty,
-    /// 19 replace, 20 adopt or 21 clear, then the shard's id, `u64`, the name with its length, or
+    /// 19 replace, 20 adopt, 21 clear, 22 recall or 23 keep, then the shard's id, `u64`, the name with its length, or
     /// the number, `u64`, and of a move, a relief, an unloading or a reservation the id of the
     /// shard it is to, of an opening for another who that is, with their length, and of a clearing
-    /// the number, `u64`.
+    /// the number, `u64`, and to recall one the moment in nanoseconds, `u64`.
     ///
     /// # Errors
     ///
@@ -337,6 +348,15 @@ impl Ask {
                 out.extend_from_slice(&shard.get().to_le_bytes());
                 out.extend_from_slice(&tenant.get().to_le_bytes());
             }
+            Self::Recall(tenant, at) => {
+                out.push(RECALL);
+                out.extend_from_slice(&tenant.get().to_le_bytes());
+                out.extend_from_slice(&at.nanos().to_le_bytes());
+            }
+            Self::Keep(tenant) => {
+                out.push(KEEP);
+                out.extend_from_slice(&tenant.get().to_le_bytes());
+            }
         }
         Ok(out)
     }
@@ -393,6 +413,11 @@ impl Ask {
                 let shard = ShardId::new(reader.read()?);
                 Ok(Self::Clear(shard, tenant(reader)?))
             }
+            RECALL => {
+                let tenant = tenant(reader)?;
+                Ok(Self::Recall(tenant, Deadline::from_nanos(reader.read()?)))
+            }
+            KEEP => tenant(reader).map(Self::Keep),
             tag => Err(DecodeError::Tag(tag)),
         }
     }
@@ -541,6 +566,19 @@ pub enum Unlistable {
     /// erased yet.
     #[error("{0} is still moving")]
     Moving(Tenant),
+    /// A space that is being brought back as it was.
+    #[error("{0} is being brought back as it was")]
+    Recalling(Tenant),
+    /// A space that is not being brought back, or of which all it once held came
+    /// already.
+    #[error("{0} is not being brought back, or is about to take the place of what it is now")]
+    Kept(Tenant),
+    /// A space that has its shard to itself.
+    #[error("{0} has its shard to itself, which is to be restored whole")]
+    Alone(Tenant),
+    /// A moment that is yet to come, or too long gone.
+    #[error("nothing is kept of what was there at {0}")]
+    Unrecorded(Deadline),
     /// A shard that is not proved to be busy or full enough, or for which
     /// moving its busiest space, or the one asked for, to the other would
     /// not do enough, or that has not room for it.
@@ -781,10 +819,10 @@ impl Tenants {
     /// of them, of those that are neither busy nor full, or else of the busy
     /// ones. How many a shard has is known here to the last; what the shards
     /// carry is told late, and all that open in between would go to the one
-    /// that had carried the least.
-    fn emptiest(kv: &FieldedState) -> Result<(ShardId, Load), Unlistable> {
+    /// that had carried the least. It is another than `but`.
+    fn emptiest(kv: &FieldedState, but: Option<ShardId>) -> Result<(ShardId, Load), Unlistable> {
         let mut loads = Self::loads(kv)?;
-        loads.retain(|(_, load)| load.taking() == Taking::Any);
+        loads.retain(|(shard, load)| load.taking() == Taking::Any && Some(*shard) != but);
         let none = if loads.is_empty() {
             Unlistable::Homeless
         } else {
@@ -838,21 +876,23 @@ impl Tenants {
             Ask::Erase(tenant) => Self::erase(kv, sender, tenant),
             Ask::Move(tenant, to) => self.shift(kv, sender, (tenant, to)),
             Ask::Reserve(tenant, to) => self.reserve(kv, sender, (tenant, to)),
-            Ask::Stand(shard, standing) => self.place(kv, sender, (shard, &standing)),
-            Ask::Succeed(shard, succession) => standings::succeed(kv, shard, &succession),
+            Ask::Stand(shard, standing) => self.place(kv, (sender, now), (shard, &standing)),
+            Ask::Succeed(shard, succession) => standings::succeed(kv, (shard, &succession), now),
             Ask::Found(beside, shard, purpose) => {
                 self.found(kv, sender, ((beside, shard), purpose))
             }
-            Ask::Bear(beside, consented) => founding::bear(kv, beside, *consented),
+            Ask::Bear(beside, consented) => founding::bear(kv, (beside, *consented), now),
             Ask::Start(beside) => Err(founding::of(kv, beside)?
                 .map_or(Unlistable::Unasked(beside), |wanted| {
                     Unlistable::Unborn(wanted.shard())
                 })),
-            Ask::Remove(shard) => self.remove(kv, sender, shard),
+            Ask::Remove(shard) => self.remove(kv, (sender, now), shard),
             Ask::Empty(shard) => {
                 self.entrusted(sender)?;
                 emptying::empty(kv, shard)
             }
+            Ask::Recall(tenant, at) => recalling::recall(kv, (sender, now), (tenant, at)),
+            Ask::Keep(tenant) => recalling::keep(kv, sender, tenant),
             Ask::Learn(tenant) => Err(Unlistable::Unproved(tenant)),
             Ask::Relieve(from, to) => Err(Unlistable::Unstrained(from, to)),
             Ask::Lapse(tenant) => Err(Unlistable::Unended(tenant)),
@@ -894,11 +934,12 @@ impl Tenants {
         Ok(WriteBatch::new().put(numbered(SHARED, shard.get()), load.to_bytes()))
     }
 
-    /// Says at the word of `sender` that `shard` stands as `standing` tells.
+    /// Says at the word of `sender` that `shard` stands as `standing` tells from
+    /// `now` on.
     fn place(
         &self,
         kv: &FieldedState,
-        sender: Principal,
+        (sender, now): (Principal, Deadline),
         (shard, standing): (ShardId, &Standing),
     ) -> Result<WriteBatch, Unlistable> {
         self.entrusted(sender)?;
@@ -907,7 +948,7 @@ impl Tenants {
             return Err(Unlistable::Standing(shard));
         }
         removing::unused(kv, shard)?;
-        standings::say(kv, shard, standing)
+        standings::say(kv, (shard, standing), now)
     }
 
     /// That the directory was told where `shard` stands: no space goes to
@@ -970,17 +1011,17 @@ impl Tenants {
         founding::ask(kv, (beside, shard), purpose)
     }
 
-    /// Removes `shard`, at the word of `sender` unless it is for nobody.
+    /// Removes `shard` at `now`, at the word of `sender` unless it is for nobody.
     fn remove(
         &self,
         kv: &FieldedState,
-        sender: Principal,
+        (sender, now): (Principal, Deadline),
         shard: ShardId,
     ) -> Result<WriteBatch, Unlistable> {
         if !removing::is_idle(kv, shard)? {
             self.entrusted(sender)?;
         }
-        removing::remove(kv, shard)
+        removing::remove(kv, shard, now)
     }
 
     /// Places on the shard that was born beside `beside` whom it was asked for,
@@ -1026,7 +1067,7 @@ impl Tenants {
         if held(kv, &key, tenant)?.is_some() {
             return Err(Unlistable::Taken(name));
         }
-        let (shard, load) = Self::emptiest(kv)?;
+        let (shard, load) = Self::emptiest(kv, None)?;
         let opened = held(kv, OPENED, tenant)?.map_or(0, Tenant::get);
         let tenant = Tenant::new(next(opened)?);
         let given = self.naming.given(&name, tenant)?;
@@ -1046,11 +1087,7 @@ impl Tenants {
         sender: Principal,
         tenant: Tenant,
     ) -> Result<WriteBatch, Unlistable> {
-        let entry = heirs::settled(kv, tenant)?;
-        if entry.owner() != sender {
-            return Err(Unlistable::Foreign(sender));
-        }
-        Self::erasing(kv, tenant, entry)
+        Self::erasing(kv, tenant, recalling::owned(kv, sender, tenant)?)
     }
 
     /// Has the shard of `tenant` erase it, if `proofs` show that it ended
@@ -1070,11 +1107,12 @@ impl Tenants {
 
     /// Has the shard of `tenant`, of `entry`, erase it.
     fn erasing(kv: &FieldedState, tenant: Tenant, entry: Listed) -> Result<WriteBatch, Unlistable> {
+        let (batch, entry) = recalling::dropped(kv, WriteBatch::new(), (tenant, entry))?;
         if entry.phase() != Phase::Lost {
             entry.stays(tenant)?;
         }
         let load = Load::holding(kv, entry.shard())?;
-        let batch = load.ask(WriteBatch::new(), entry.shard(), &Errand::Erase(tenant))?;
+        let batch = load.ask(batch, entry.shard(), &Errand::Erase(tenant))?;
         let phase = Phase::Erasing(load.asked());
         entry.in_phase(phase).list(batch, tenant)
     }
@@ -1222,18 +1260,25 @@ impl Tenants {
             };
         }
         match entry.phase() {
-            Phase::Moving(moving)
-                if Residence::shown_landed(proofs, (moving.to(), moving.number()), tenant) =>
-            {
-                entry.land(kv, WriteBatch::new(), (tenant, moving), Phase::Open)
+            Phase::Moving(moving) => {
+                let landed = (moving.to(), moving.number());
+                let since = Residence::shown_landed(proofs, landed, tenant)
+                    .ok_or(Unlistable::Unproved(tenant))?;
+                entry.land(
+                    kv,
+                    WriteBatch::new(),
+                    (tenant, moving),
+                    (Phase::Open, since),
+                )
+            }
+            Phase::Recalling(recalling) => {
+                recalling::recalled(kv, proofs, tenant, (entry, recalling))
             }
             Phase::Asking(asking) => adopting::answered(kv, proofs, tenant, (entry, asking)),
             Phase::Erasing(place) if has_run((entry.shard(), place)) => {
                 self.buried(kv, tenant, (entry, place))
             }
-            Phase::Open | Phase::Lost | Phase::Moving(_) | Phase::Erasing(_) => {
-                Err(Unlistable::Unproved(tenant))
-            }
+            Phase::Open | Phase::Lost | Phase::Erasing(_) => Err(Unlistable::Unproved(tenant)),
         }
     }
 
@@ -1266,6 +1311,7 @@ impl Tenants {
             .delete(self.naming.key_of(entry.name(), entry.owner()))
             .delete(Errand::key(shard, entry.opened()))
             .delete(Errand::key(shard, place));
+        let batch = recalling::erased(kv, batch, tenant)?;
         Ok(unasking(batch, &entry.unspent(shard).1))
     }
 }
@@ -1373,6 +1419,8 @@ impl Rules for Tenants {
             | Ask::Open(_)
             | Ask::OpenFor(..)
             | Ask::Erase(_)
+            | Ask::Recall(..)
+            | Ask::Keep(_)
             | Ask::Move(..)
             | Ask::Reserve(..)
             | Ask::Stand(..)

@@ -23,8 +23,8 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    AppName, Backed, Command, Digest, FieldedState, Install, Installed, Lifetime, Limit, Order,
-    Packed, Prefix, Span, Version, Window, WriteBatch,
+    AppName, Backed, Command, Deadline, Digest, FieldedState, Install, Installed, Lifetime, Limit,
+    Order, Packed, Prefix, Span, Version, Window, WriteBatch,
 };
 
 use super::super::makeup::Makeup;
@@ -124,6 +124,16 @@ impl Awaited {
         };
         let window = recalled.chunk(tenant)?;
         Some((recalled.from(), recalled.state(), window))
+    }
+
+    /// The same, if it is brought back by this move as `bygone` tells, whose
+    /// giver is that of `by` now: what came so far is no less good for that.
+    pub(super) fn given_by(&self, by: Move, bygone: &Bygone) -> Option<Self> {
+        let Source::Record(recalled) = &self.from else {
+            return None;
+        };
+        let is_same = self.by.number() == by.number() && recalled.from() == bygone;
+        is_same.then(|| Self { by, ..self.clone() })
     }
 
     /// How many changes of the trail of `tenant` came; `None` while its keys
@@ -329,18 +339,35 @@ impl Residence {
         Ok(residence)
     }
 
-    /// Whether `proofs` show that `shard` holds `tenant` since the move
-    /// `number`. It is proved for good, as long as the directory asks for no
-    /// move after that one.
+    /// From when on `shard` held `tenant` by its clock, if `proofs` show that it
+    /// does since the move `number`. It is proved for good, as long as the
+    /// directory asks for no move after that one.
     #[must_use]
     pub fn shown_landed(
         proofs: &Proofs<'_>,
         (shard, number): (ShardId, u64),
         tenant: Tenant,
+    ) -> Option<Deadline> {
+        let record = proofs.value(shard, &tenant.record())?;
+        match Self::from_bytes(&record).ok()? {
+            Self::Here { since, tenancy } if since == number => tenancy.trace().since(),
+            _ => None,
+        }
+    }
+
+    /// Whether `proofs` show that all came to `shard` that `tenant` held at the
+    /// moment as which the move `by` brings it back. It is proved as
+    /// [`Residence::shown_landed`] is.
+    #[must_use]
+    pub fn shown_recalled(
+        proofs: &Proofs<'_>,
+        (shard, by): (ShardId, Move),
+        tenant: Tenant,
     ) -> bool {
         let record = proofs.value(shard, &tenant.record());
         let residence = record.and_then(|record| Self::from_bytes(&record).ok());
-        matches!(residence, Some(Self::Here { since, .. }) if since == number)
+        matches!(residence, Some(Self::Awaited(awaited))
+            if awaited.by == by && awaited.is_copied(tenant))
     }
 
     /// Where `tenant` is, as the record of `shard` says that `proofs` show;

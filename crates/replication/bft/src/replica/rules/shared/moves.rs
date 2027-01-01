@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardId;
+use oleaph_storage::Deadline;
 
 use crate::wire::{put_count, read_count};
 
@@ -76,6 +77,14 @@ impl Trace {
         let known = KNOWN.as_secs();
         let lately = move |(_, left): &&(ShardId, u64)| second.saturating_sub(*left) < known;
         self.0.iter().filter(lately).map(|(shard, _)| *shard)
+    }
+
+    /// From when on, by the clock of the shard that the space went to last, it
+    /// was there for sure.
+    pub(super) fn since(&self) -> Option<Deadline> {
+        let (_, second) = self.0.last()?;
+        let next = second.saturating_add(1).saturating_mul(1000);
+        Some(Deadline::from_millis(next))
     }
 
     /// The same, once the space went from `left` to `here` in `second`.

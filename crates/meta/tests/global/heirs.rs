@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oleaph_bft::{Heir, reunite};
+use oleaph_bft::{Heir, Move, Testimony, reunite};
 use oleaph_meta::tenants::founding::{self, Purpose, Stage};
 use oleaph_meta::tenants::heirs;
 use proptest::prelude::*;
@@ -74,6 +74,10 @@ struct World {
     shards: BTreeMap<ShardId, Side>,
     /// The new ones, as they were at first.
     first: BTreeMap<ShardId, Side>,
+    /// The second of every clock.
+    clock: u64,
+    /// What members recorded of every shard, also of those that are gone.
+    record: Vec<(ShardId, u64, Side)>,
 }
 
 impl World {
@@ -85,6 +89,8 @@ impl World {
             directory,
             shards: BTreeMap::new(),
             first: BTreeMap::new(),
+            clock: 0,
+            record: Vec::new(),
         };
         for shard in shards {
             done(&share(&mut world.directory, *shard));
@@ -127,6 +133,47 @@ impl World {
         true
     }
 
+    /// A second later, once what every shard is by now was recorded.
+    fn tick(&mut self) {
+        let clock = self.clock;
+        let now = self.shards.iter();
+        self.record
+            .extend(now.map(|(shard, side)| (*shard, clock, side.clone())));
+        self.clock = clock.strict_add(1);
+        let time = seconds(self.clock);
+        for side in self.shards.values_mut().chain([&mut self.directory]) {
+            side.clock = time;
+            let _none = side.height(time, &[]);
+        }
+    }
+
+    /// Brings `shard` more of what `tenant` once held, if it is to come from a
+    /// record: whether something came of it.
+    fn recall(&mut self, (tenant, awaited): (Tenant, &Awaited), shard: ShardId) -> bool {
+        let Some((from, state, window)) = awaited.recalled(tenant) else {
+            return false;
+        };
+        let at = from.at().nanos() / SECOND.get();
+        let mut then = self.record.iter().rev();
+        let Some((_, _, then)) = then.find(|(one, clock, _)| *one == from.shard() && *clock <= at)
+        else {
+            return false;
+        };
+        let command = match state {
+            Some(state) => {
+                assert_eq!(state.root(), then.ledger.attested());
+                tenant.landing()
+            }
+            None => Testimony::new(tenant, vouchers(from.shard()))
+                .to_bytes()
+                .unwrap(),
+        };
+        let proof = then.proof_of(&window);
+        let taker = self.shards.get_mut(&shard).unwrap();
+        let came = taker.settle(&owner(), command, Some(proof));
+        matches!(came, Settled::Applied(_))
+    }
+
     /// Brings `shard` more of `tenant`, or has the giver let that go: whether
     /// something came of it.
     fn bring(&mut self, tenant: Tenant, shard: ShardId) -> bool {
@@ -137,6 +184,9 @@ impl World {
         else {
             return false;
         };
+        if awaited.recalled(tenant).is_some() {
+            return self.recall((tenant, &awaited), shard);
+        }
         let Some(giver) = self.shards.get(&awaited.by().other()).cloned() else {
             return false;
         };
@@ -167,7 +217,8 @@ impl World {
 
     /// Has the shard `heir` go on in place of `shard`, which was as `past` then.
     fn replace(&mut self, shard: ShardId, heir: ShardId, past: &Side) -> Settled {
-        let side = restored(past, heir);
+        let mut side = restored(past, heir);
+        side.clock = seconds(self.clock);
         done(&stand(
             &mut self.directory,
             heir,
@@ -230,7 +281,10 @@ impl World {
                 done(&self.adopt(tenant, Told::Now));
             }
         }
-        let is_done = (0..200).any(|_| !self.goes_on());
+        let is_done = (0..200).any(|_| {
+            self.tick();
+            !self.goes_on()
+        });
         assert!(is_done, "something goes on for ever");
     }
 
@@ -277,12 +331,18 @@ enum Step {
     Bring(Tenant),
     Learn(Tenant),
     Write(Tenant, ShardId),
+    /// Its owner wants it as it was so many seconds ago.
+    Recall(Tenant, u64),
+    Keep(Tenant),
     /// Another goes on in place of the shard, from what the archive held of it
     /// so many times ago.
     Replace(ShardId, usize),
     Adopt(Tenant, Told),
     Clear(Tenant),
 }
+
+/// The writes that a space is to hold, by their place among all.
+type Held = BTreeSet<usize>;
 
 /// A world with what its owners saw of it.
 struct Seen {
@@ -298,6 +358,11 @@ struct Seen {
     late: BTreeMap<ShardId, usize>,
     /// Which shards the directory ever led the owner of a space to.
     led: BTreeSet<(Tenant, ShardId)>,
+    /// What each space held at the end of each second.
+    held: BTreeMap<Tenant, BTreeMap<u64, Held>>,
+    /// The spaces that are to be as they were in this second once this shard
+    /// holds them since this move.
+    recalls: Vec<(Tenant, ShardId, Move, u64)>,
 }
 
 impl Seen {
@@ -310,6 +375,8 @@ impl Seen {
             taken: Vec::new(),
             late: BTreeMap::new(),
             led: BTreeSet::new(),
+            held: BTreeMap::new(),
+            recalls: Vec::new(),
         }
     }
 
@@ -348,6 +415,11 @@ impl Seen {
                 steps.extend([Step::Learn(tenant); 3]);
             } else if entry.phase() == Phase::Open {
                 steps.extend(there().map(|to| Step::Move(tenant, to)));
+                let ago = [1, 4, 9].map(|ago| ago.min(world.clock));
+                steps.extend(ago.map(|ago| Step::Recall(tenant, ago)));
+            }
+            if matches!(entry.phase(), Phase::Recalling(_)) {
+                steps.push(Step::Keep(tenant));
             }
             steps.push(Step::Erase(tenant));
         }
@@ -374,9 +446,13 @@ impl Seen {
             Step::Write(tenant, shard) => {
                 let key = format!("w{}", self.taken.len());
                 if self.led.contains(&(tenant, shard)) && world.write((tenant, shard), &key) {
+                    let write = self.taken.len();
+                    let _new = self.now(tenant).insert(write);
                     self.taken.push((tenant, shard));
                 }
             }
+            Step::Recall(tenant, ago) => self.recall(tenant, ago),
+            Step::Keep(tenant) => drop(world.asks(&Ask::Keep(tenant))),
             Step::Replace(shard, ago) => {
                 let (_, past) = self.past.iter().find(|(one, _)| **one == shard).unwrap();
                 let (past, writes) = past.iter().rev().nth(ago).unwrap();
@@ -397,6 +473,52 @@ impl Seen {
         }
         self.look();
         self.archive();
+        self.world.tick();
+    }
+
+    /// Has the owner of `tenant` ask for it as it was `ago` seconds ago.
+    fn recall(&mut self, tenant: Tenant, ago: u64) {
+        let then = self.world.clock.strict_sub(ago);
+        let at = Deadline::from_nanos(seconds(then).get());
+        if !matches!(
+            self.world.asks(&Ask::Recall(tenant, at)),
+            Settled::Applied(_)
+        ) {
+            return;
+        }
+        let Phase::Recalling(recalling) = self.world.entry(tenant).unwrap().phase() else {
+            panic!("it is brought back");
+        };
+        let (to, place) = recalling.asked();
+        let errand = Tenants::errand(self.world.directory.ledger.kv(), to, place);
+        let Some(Errand::Recall(_, by, _)) = errand.unwrap() else {
+            panic!("by an errand");
+        };
+        self.recalls.push((tenant, to, by, then));
+    }
+
+    /// What `tenant` is to hold by now.
+    fn now(&mut self, tenant: Tenant) -> &mut Held {
+        let held = self.held.entry(tenant).or_default();
+        let last = held.values().next_back().cloned().unwrap_or_default();
+        held.entry(self.world.clock).or_insert(last)
+    }
+
+    /// Has each space hold what it did then that came back.
+    fn came_back(&mut self) {
+        for (tenant, _, by, then) in self.recalls.clone() {
+            let is_back = self.world.shards.values().any(|side| {
+                let there = residence(side, tenant);
+                matches!(there, Some(Residence::Here { since, .. }) if since == by.number())
+            });
+            if is_back {
+                let held = self.held.get(&tenant);
+                let past = held.and_then(|held| held.range(..=then).next_back());
+                let past = past.map(|(_, past)| past.clone()).unwrap_or_default();
+                *self.now(tenant) = past;
+                self.recalls.retain(|(_, _, one, _)| *one != by);
+            }
+        }
     }
 
     /// Has the archive keep what `EAST` and `WEST` are, while they are there.
@@ -409,6 +531,7 @@ impl Seen {
 
     /// Notes where the directory leads the owners of its spaces.
     fn look(&mut self) {
+        self.came_back();
         for (tenant, entry) in Tenants::first(self.world.directory.ledger.kv(), 9).unwrap() {
             if matches!(entry.phase(), Phase::Open | Phase::Moving(_)) {
                 let _new = self.led.insert((tenant, entry.shard()));
@@ -425,14 +548,24 @@ impl Seen {
     }
 
     /// That every write to `tenant`, but those that a shard that is gone took
-    /// after the moment, is on `side`.
-    fn is_whole(&self, tenant: Tenant, side: &Side) {
+    /// after the moment, is on `side`, and none that came after what it was
+    /// brought back to.
+    fn is_whole(&mut self, tenant: Tenant, side: &Side) {
+        let held = self.now(tenant).clone();
         for (at, (of, shard)) in self.taken.iter().enumerate() {
+            if *of != tenant {
+                continue;
+            }
             let is_late = self.late.get(shard).is_some_and(|late| at >= *late);
-            if *of == tenant && !is_late {
-                let key = tenant.key(format!("w{at}").as_bytes());
-                let value = side.ledger.kv().get(&key).unwrap();
-                assert!(value.is_some(), "{tenant} lost what {shard} took: {at}");
+            let key = tenant.key(format!("w{at}").as_bytes());
+            let is_there = side.ledger.kv().get(&key).unwrap().is_some();
+            if !held.contains(&at) {
+                assert!(
+                    !is_there || !self.late.is_empty(),
+                    "{tenant} has {at} still"
+                );
+            } else if !is_late {
+                assert!(is_there, "{tenant} lost what {shard} took: {at}");
             }
         }
     }
@@ -454,12 +587,21 @@ proptest! {
         }
         seen.world.settle();
         seen.look();
+        // What no record holds does not come.
+        for (tenant, entry) in Tenants::first(seen.world.directory.ledger.kv(), 9).unwrap() {
+            if matches!(entry.phase(), Phase::Recalling(_)) {
+                done(&seen.world.asks(&Ask::Keep(tenant)));
+            }
+        }
+        seen.world.settle();
+        seen.look();
         let listed = Tenants::first(seen.world.directory.ledger.kv(), 9).unwrap();
         for (tenant, entry) in &listed {
             let there = residence(seen.world.side(entry.shard()), *tenant);
             if entry.phase() == Phase::Open {
                 prop_assert!(matches!(there, Some(Residence::Here { .. })), "{:?}", there);
-                seen.is_whole(*tenant, seen.world.side(entry.shard()));
+                let side = seen.world.side(entry.shard()).clone();
+                seen.is_whole(*tenant, &side);
             } else {
                 prop_assert_eq!(entry.phase(), Phase::Lost);
             }

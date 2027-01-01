@@ -168,7 +168,10 @@ impl Load {
 
     /// The same, once the shard was asked `errand`.
     pub(super) fn after(self, errand: &Errand) -> Result<Self, Unlistable> {
-        let with = if matches!(errand, Errand::Open(..) | Errand::Expect(..)) {
+        let with = if matches!(
+            errand,
+            Errand::Open(..) | Errand::Expect(..) | Errand::Recall(..)
+        ) {
             self.more()?
         } else {
             self

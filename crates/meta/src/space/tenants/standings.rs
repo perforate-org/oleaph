@@ -13,9 +13,9 @@ use std::ops::Bound;
 
 use oleaph_bft::Succession;
 use oleaph_shard::ShardId;
-use oleaph_storage::{FieldedState, Span, WriteBatch};
+use oleaph_storage::{Deadline, FieldedState, Span, WriteBatch};
 
-use super::{Unlistable, count, held, next, numbered, shard_of};
+use super::{Unlistable, count, held, next, numbered, recalling, shard_of};
 use crate::nodes::standing::Standing;
 use crate::{alone, under, whole};
 
@@ -88,37 +88,55 @@ pub(super) fn said(kv: &FieldedState) -> Result<u64, Unlistable> {
     Ok(held(kv, SAID, count)?.unwrap_or(0))
 }
 
-/// What the directory in `kv` says once `shard` stands as `standing` tells.
+/// What the directory in `kv` says once `shard` stands as `standing` tells, from
+/// `now` on.
 pub(super) fn say(
     kv: &FieldedState,
-    shard: ShardId,
-    standing: &Standing,
+    (shard, standing): (ShardId, &Standing),
+    now: Deadline,
 ) -> Result<WriteBatch, Unlistable> {
     let said = next(said(kv)?)?;
-    Ok(WriteBatch::new()
+    Ok(before(kv, WriteBatch::new(), shard, now)?
         .put(SAID, said.to_le_bytes())
         .put(key(shard), standing.to_bytes()))
 }
 
-/// `batch`, after which the directory in `kv` says no longer where `shard` stands.
+/// `batch`, which also notes how `shard` stood until `now`.
+fn before(
+    kv: &FieldedState,
+    batch: WriteBatch,
+    shard: ShardId,
+    now: Deadline,
+) -> Result<WriteBatch, Unlistable> {
+    match of(kv, shard)? {
+        Some(before) => recalling::stood(kv, batch, (shard, &before), now),
+        None => Ok(batch),
+    }
+}
+
+/// `batch`, after which the directory in `kv` says no longer where `shard` stands,
+/// from `now` on.
 pub(super) fn forget(
     kv: &FieldedState,
     batch: WriteBatch,
     shard: ShardId,
+    now: Deadline,
 ) -> Result<WriteBatch, Unlistable> {
     let said = next(said(kv)?)?;
+    let batch = before(kv, batch, shard, now)?;
     Ok(batch.put(SAID, said.to_le_bytes()).delete(key(shard)))
 }
 
-/// What the directory in `kv` says once `shard` went on by `succession`.
+/// What the directory in `kv` says once `shard` went on by `succession`, as it is
+/// told at `now`.
 pub(super) fn succeed(
     kv: &FieldedState,
-    shard: ShardId,
-    succession: &Succession,
+    (shard, succession): (ShardId, &Succession),
+    now: Deadline,
 ) -> Result<WriteBatch, Unlistable> {
     let today = of(kv, shard)?.ok_or(Unlistable::Unplaced(shard))?;
     let next = today
         .after(succession)
         .map_err(|rejection| Unlistable::Unsucceeded(shard, rejection))?;
-    say(kv, shard, &next)
+    say(kv, (shard, &next), now)
 }
