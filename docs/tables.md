@@ -262,6 +262,32 @@ SELECT o.name FROM older(30) AS o ORDER BY o.age;
 `RETURNS SETOF person` gives rows like those of a table, and `RETURNS SETOF INT` one value a row. A
 condition on what is read from a function is a condition on the tables that the function reads.
 
+A function may also be written as steps, in PL/pgSQL:
+
+```sql
+CREATE FUNCTION share(part INT, whole INT) RETURNS TEXT LANGUAGE plpgsql AS $$
+DECLARE
+  percent INT;
+BEGIN
+  IF whole = 0 THEN
+    RAISE EXCEPTION 'nothing has no parts' USING HINT = 'Say a whole that is not 0.';
+  END IF;
+  percent := 100 * part / whole;
+  RETURN percent || '%';
+END $$;
+SELECT share(1, 4);
+```
+
+A function in PL/pgSQL gives what its steps come to, one after another. They are read as one query
+too, so a call of such a function costs no more than what it reads. What one raises fails the
+statement, with the message that it says. Names are looked for when the function is declared, so
+one that reads a table that is not there is refused at once. Where a variable and a column of a
+query have the same name, the column is meant.
+
+Steps may declare variables and give them values, choose by `IF` and `CASE`, read a row with
+`SELECT … INTO`, and end with `RETURN` or `RAISE EXCEPTION`. Loops, `EXCEPTION` and statements that
+write are not supported in functions yet.
+
 Functions in other languages, `OUT` parameters, procedures and triggers are not supported.
 
 ## Schemas

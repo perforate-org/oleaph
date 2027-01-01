@@ -297,7 +297,7 @@ fn a_function_that_gives_rows_is_told_of_as_psql_asks() {
             (
                 "SELECT parameter_name AS n, parameter_mode AS m, ordinal_position AS o \
                  FROM information_schema.parameters ORDER BY specific_name, ordinal_position",
-                "gives [n:25 m:25 o:23], (x IN 1), (y IN 2), (a OUT 3), (m OUT 4), (- IN 1), \
+                "gives [n:19 m:25 o:23], (x IN 1), (y IN 2), (a OUT 3), (m OUT 4), (- IN 1), \
                  (a OUT 2), SELECT 6, idle",
             ),
             ("DROP TABLE ft", "error 2BP01, idle"),
@@ -317,5 +317,67 @@ fn a_function_that_gives_rows_is_told_of_as_psql_asks() {
             ),
         ];
         follow(&mut client, &script).await;
+    });
+}
+
+#[test]
+fn a_function_in_steps_says_what_is_wrong_as_postgresql_does() {
+    over(193, async |server| {
+        let mut client = Client::of(server).await;
+        let script = [
+            (
+                "CREATE TABLE item (no INT PRIMARY KEY, size INT)",
+                "CREATE TABLE, idle",
+            ),
+            ("INSERT INTO item VALUES (1, 10)", "INSERT 0 1, idle"),
+            (
+                "CREATE FUNCTION part(a INT, b INT) RETURNS INT LANGUAGE plpgsql AS $$ \
+                 DECLARE s INT; BEGIN \
+                 IF b = 0 THEN RAISE EXCEPTION 'no %', a USING errcode = 'AB123', \
+                 detail = 'of it', hint = 'say more'; END IF; \
+                 SELECT size INTO s FROM item WHERE no = a; \
+                 IF NOT FOUND THEN RAISE no_data_found; END IF; \
+                 RETURN s / b; END $$",
+                "CREATE FUNCTION, idle",
+            ),
+            (
+                "SELECT part(1, 3) AS n",
+                "gives [n:23], (3), SELECT 1, idle",
+            ),
+            ("SELECT part(1, 0)", "error AB123, idle"),
+            ("SELECT part(2, 1)", "error P0002, idle"),
+            (
+                "CREATE FUNCTION bad() RETURNS INT LANGUAGE plpgsql AS 'BEGIN x := 1; RETURN 1; END'",
+                "error 42601, idle",
+            ),
+            (
+                "CREATE FUNCTION bad() RETURNS INT LANGUAGE plpgsql \
+                 AS 'DECLARE c CONSTANT INT := 1; BEGIN c := 2; RETURN c; END'",
+                "error 22005, idle",
+            ),
+            (
+                "CREATE FUNCTION bad() RETURNS INT LANGUAGE plpgsql AS 'BEGIN NULL; END'",
+                "CREATE FUNCTION, idle",
+            ),
+            ("SELECT bad()", "error 2F005, idle"),
+            (
+                "SELECT l.lanname AS l, p.prosrc AS s FROM pg_proc p \
+                 JOIN pg_language l ON l.oid = p.prolang WHERE p.proname = 'bad'",
+                "gives [l:19 s:25], (plpgsql BEGIN NULL; END), SELECT 1, idle",
+            ),
+            (
+                "SELECT pg_get_functiondef('bad'::regproc) AS d",
+                "gives [d:25], (CREATE OR REPLACE FUNCTION public.bad()\n RETURNS integer\n \
+                 LANGUAGE plpgsql\nAS $function$BEGIN NULL; END$function$\n), SELECT 1, idle",
+            ),
+            (
+                "SELECT routine_body AS b, external_language AS l, routine_definition AS d \
+                 FROM information_schema.routines WHERE routine_name = 'bad'",
+                "gives [b:25 l:25 d:25], (EXTERNAL PLPGSQL BEGIN NULL; END), SELECT 1, idle",
+            ),
+        ];
+        follow(&mut client, &script).await;
+        let told = client.fields("SELECT part(1, 0)").await;
+        assert_eq!(told, ["M no 1", "D of it", "H say more"]);
     });
 }

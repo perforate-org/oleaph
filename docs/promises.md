@@ -867,6 +867,8 @@ below are covered so far.
 | A function opens nothing up: whoever calls it needs the permissions that the tables ask for. | Test: [`whoever_may_not_see_what_a_function_reads_has_no_such_function`](../crates/access/gql/tests/queries/declared/functions/values.rs) |
 | A function that something calls stays. | Test: [`a_function_that_something_calls_stays_or_takes_that_along`](../crates/access/gql/tests/queries/declared/functions/values.rs); Test: [`rows_on_every_shard_go_by_functions`](../crates/access/query/tests/queries/declared/together/functions.rs) |
 | A function that gives the rows of a table goes with the table. | Test: [`the_rows_of_a_table_need_that`](../crates/access/gql/tests/queries/declared/functions/rows.rs) |
+| A function in PL/pgSQL gives what its steps come to, one after another. | Test: [`a_call_is_what_the_steps_come_to`](../crates/access/gql/tests/queries/declared/functions/steps.rs) |
+| What one raises fails the statement, with the message that it says. | Test: [`what_a_function_raises_fails_the_statement_where_it_is_reached`](../crates/access/gql/tests/queries/declared/functions/steps.rs) |
 | show it to those who may see what it is on | Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
 | Values outside are kept apart, as are those of a second edge that has the same ends and the same value. | Test: [`what_does_not_fit_is_kept_apart`](../crates/access/gql/tests/queries/declared/columns/inline.rs) |
 | Rows written at the same time neither repeat nor fail. | Test: [`what_queries_at_once_insert_conflicts_with_what_the_others_did`](../crates/access/query/tests/queries/edits.rs) |

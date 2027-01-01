@@ -1,8 +1,8 @@
-//! Functions that are queries.
+//! Functions that are queries, or steps that come to one.
 //!
 //! Nothing calls one: whoever reads a statement that does puts what it says in the place
-//! of the call. So one says what it does in SQL, and goes by what the tables are when
-//! that is read.
+//! of the call. So one says what it does in its own language, and goes by what the tables
+//! are when that is read.
 
 mod gives;
 
@@ -11,7 +11,7 @@ use std::convert::Infallible;
 
 use leaph_gql::ast::ValueType;
 use leaph_sql::schema::Volatility;
-use leaph_sql::{OnNull, Param, Returns, Routine};
+use leaph_sql::{Language, OnNull, Param, Returns, Routine};
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
 use self::gives::Gives;
@@ -31,16 +31,18 @@ struct Taken {
     default: Option<Box<str>>,
 }
 
-/// A function that is a query.
+/// A function that is a query, or steps that come to one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Function {
     takes: Vec<Taken>,
     gives: Gives,
     on_null: OnNull,
     volatility: Volatility,
+    /// What it says what it does in.
+    language: Language,
     /// What it does, as the statement said it that declared it.
     written: Box<str>,
-    /// The query that this is.
+    /// The query that this is, or the steps.
     query: Virtual,
 }
 
@@ -64,6 +66,7 @@ impl Function {
             gives: Gives::new(routine.returns())?,
             on_null: routine.on_null(),
             volatility,
+            language: routine.language(),
             written: written.into(),
             query,
         })
@@ -81,7 +84,7 @@ impl Function {
                 None => param,
             })
         });
-        Some(Routine::new(
+        let routine = Routine::new(
             name.to_string(),
             params.collect::<Option<_>>()?,
             self.gives
@@ -89,7 +92,8 @@ impl Function {
                 .ok()?,
             self.on_null,
             self.query.query().to_owned(),
-        ))
+        );
+        Some(routine.written_in(self.language))
     }
 
     /// What the values that it takes are called, their types, and what each is in SQL
@@ -130,6 +134,12 @@ impl Function {
         self.volatility
     }
 
+    /// What it says what it does in.
+    #[must_use]
+    pub const fn language(&self) -> Language {
+        self.language
+    }
+
     /// What it does, as the statement said it that declared it.
     #[must_use]
     pub fn written(&self) -> &str {
@@ -158,7 +168,7 @@ impl Function {
         defaults.chain([self.query.query()])
     }
 
-    /// The query that it is.
+    /// The query that it is, or the steps, with what these name.
     pub(crate) const fn query(&self) -> &Virtual {
         &self.query
     }
@@ -195,7 +205,7 @@ impl Function {
     }
 
     /// Appends `count u32 | (is_named u8 name? | kind | is_default u8 text?)* | gives |
-    /// on_null u8 | volatility u8 | written | query`.
+    /// on_null u8 | volatility u8 | language u8 | written | query`.
     fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         put_count(out, self.takes.len())?;
         for taken in &self.takes {
@@ -212,6 +222,10 @@ impl Function {
             Volatility::Immutable => 0,
             Volatility::Stable => 1,
             Volatility::Volatile => 2,
+        });
+        out.push(match self.language {
+            Language::Sql => 0,
+            Language::Plpgsql => 1,
         });
         put_bytes(out, self.written.as_bytes())?;
         self.query.encode(out)
@@ -239,6 +253,7 @@ impl Function {
                     Volatility::Volatile,
                 ],
             )?,
+            language: choice(reader, [Language::Sql, Language::Plpgsql])?,
             written: text(reader)?.into(),
             query: Virtual::decode(reader)?,
         })

@@ -3,8 +3,8 @@
 mod gives;
 
 use leaph_gql::ast::ValueType;
-use leaph_sql::OnNull;
 use leaph_sql::schema::Volatility;
+use leaph_sql::{Language, OnNull};
 use oleaph_gql::{Callee, Function, Value};
 
 use self::gives::Gives;
@@ -17,8 +17,13 @@ use crate::said::{quoted, told};
 use crate::schema::column::{Column, Filling};
 use crate::schema::enumerated::Labels;
 
-/// The language that all are written in.
-const SQL: Oid = Oid::new(14);
+/// What `pg_language` calls `language`, and the number that it has there.
+pub(crate) const fn listed_language(language: Language) -> (Oid, &'static str) {
+    match language {
+        Language::Sql => (Oid::new(14), "sql"),
+        Language::Plpgsql => (Oid::new(13_498), "plpgsql"),
+    }
+}
 
 /// A function.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +36,7 @@ pub(crate) struct Routine {
     gives: Gives,
     on_null: OnNull,
     volatility: Volatility,
+    language: Language,
     written: String,
 }
 
@@ -89,6 +95,7 @@ impl Routine {
             takes,
             on_null: function.on_null(),
             volatility: function.volatility(),
+            language: function.language(),
             written: function.written().to_owned(),
         })
     }
@@ -174,10 +181,11 @@ impl Routine {
             },
         );
         format!(
-            "CREATE OR REPLACE FUNCTION {}({})\n RETURNS {}\n LANGUAGE sql\n{facts}{body}\n",
+            "CREATE OR REPLACE FUNCTION {}({})\n RETURNS {}\n LANGUAGE {}\n{facts}{body}\n",
             self.placed.whole(),
             self.arguments(),
             self.result(),
+            listed_language(self.language).1,
         )
     }
 
@@ -185,9 +193,12 @@ impl Routine {
     fn query(&self) -> Option<&str> {
         let mut words = self.written.split_whitespace();
         let first = words.next().unwrap_or_default();
-        // No query begins with either.
-        let is_own = ["return", "begin"].map(|word| first.eq_ignore_ascii_case(word));
-        (!is_own.contains(&true)).then_some(&self.written)
+        // No query begins with either, and steps do with the second.
+        let is_own = self.language == Language::Sql
+            && ["return", "begin"]
+                .map(|word| first.eq_ignore_ascii_case(word))
+                .contains(&true);
+        (!is_own).then_some(&self.written)
     }
 
     /// What `pg_proc` has of it, where `owner` has declared it.
@@ -218,7 +229,7 @@ impl Routine {
             ("proname", self.placed.name().cell()),
             ("pronamespace", self.placed.home().oid().cell()),
             ("proowner", owner.cell()),
-            ("prolang", SQL.cell()),
+            ("prolang", listed_language(self.language).0.cell()),
             ("procost", 100_f32.cell()),
             ("prorows", if is_set { 1000_f32 } else { 0_f32 }.cell()),
             ("provariadic", Oid::NONE.cell()),
@@ -267,15 +278,20 @@ impl Routine {
     /// Its row of `information_schema.routines`.
     pub(crate) fn information(&self, database: &str) -> Vec<(&'static str, Value)> {
         let told = |is_so| if is_so { YES } else { NO }.cell();
+        let (_, language) = listed_language(self.language);
+        let body = match self.language {
+            Language::Sql => "SQL",
+            Language::Plpgsql => "EXTERNAL",
+        };
         let own = [
             ("routine_catalog", database.cell()),
             ("routine_schema", self.placed.home().name().cell()),
             ("routine_name", self.placed.name().cell()),
             ("routine_type", "FUNCTION".cell()),
             ("dtd_identifier", "0".cell()),
-            ("routine_body", "SQL".cell()),
+            ("routine_body", body.cell()),
             ("routine_definition", self.query().cell()),
-            ("external_language", "SQL".cell()),
+            ("external_language", language.to_uppercase().cell()),
             ("parameter_style", "GENERAL".cell()),
             (
                 "is_deterministic",

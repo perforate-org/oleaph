@@ -205,7 +205,7 @@ impl Refusal {
     }
 
     /// The five letters of why.
-    pub(crate) fn code(&self) -> &'static str {
+    pub(crate) fn code(&self) -> &str {
         self.state.code()
     }
 
@@ -252,7 +252,7 @@ impl From<Unanswered> for Refusal {
             return Self::new(state, told.said).with(told.fields);
         }
         if let Unanswered::Broken(Broken::Fault(Fault::Value(value))) = &why {
-            return Self::new(state, why.to_string()).with(more(value).into_iter().collect());
+            return Self::new(state, why.to_string()).with(more(value));
         }
         let blame = if let Unanswered::Taken(about) = &why {
             Blame::taken(about)
@@ -282,12 +282,13 @@ impl From<&SqlError> for Refusal {
         let unread = if let SqlError::Unread { why, .. } = why {
             more(why)
         } else {
-            given(why).map(|of| (b'D', of))
+            let given = given(why).map(|of| (b'D', of));
+            given.into_iter().collect()
         };
         Self {
             spot: why.at().filter(|_| !is_of_all(why)).map(Spot::Read),
             ..Self::new(State::from(why), why.to_string())
-                .with(hint.or(unread).into_iter().collect())
+                .with(hint.map_or(unread, |hint| vec![hint]))
         }
     }
 }

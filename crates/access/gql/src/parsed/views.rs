@@ -164,7 +164,11 @@ impl Views for Named<'_> {
 }
 
 /// Any enumerated type and any domain, and nothing of it, for a statement.
-struct Unknown<'a>(&'a Text);
+struct Unknown<'a> {
+    text: &'a Text,
+    /// The one function that it knows of, if it does of any.
+    known: Option<&'a Routine>,
+}
 
 impl Views for Unknown<'_> {
     fn view(&self, _: &str) -> Option<View> {
@@ -184,6 +188,11 @@ impl Views for Unknown<'_> {
         Some(Domain::new(name, kind, Nullability::Nullable))
     }
 
+    fn routines(&self, name: &str) -> Vec<Routine> {
+        let known = self.known.filter(|known| known.name() == name);
+        known.cloned().into_iter().collect()
+    }
+
     fn placed(&self, schema: Option<&str>, name: &str, naming: Naming) -> Place {
         Place::Host(match schema {
             _ if naming == Naming::Temporary => Placed::within(TEMPORARY, name),
@@ -193,14 +202,19 @@ impl Views for Unknown<'_> {
     }
 
     fn parameter(&self, name: &str) -> Option<ValueType> {
-        self.0.type_of(name)
+        self.text.type_of(name)
     }
 }
 
 /// What `text` says where nothing is known of the views, the enumerated types and
 /// the schemas that it names: what it means by them is for [`by`] to say.
 pub(crate) fn read(text: &Text) -> Result<Parsed, SqlError> {
-    Parsed::with_views(text.as_str(), &Unknown(text))
+    reading(text, None)
+}
+
+/// The same of `text` and of what the function `known` says, which it calls.
+pub(crate) fn reading(text: &Text, known: Option<&Routine>) -> Result<Parsed, SqlError> {
+    Parsed::with_views(text.as_str(), &Unknown { text, known })
 }
 
 /// `query`, which is SQL, where each table, view and enumerated type that it names
@@ -432,7 +446,9 @@ mod tests {
     #[test]
     fn a_temporary_table_is_of_the_schema_of_those_before_anything_is_known() {
         let text = Text::sql("SELECT 1");
-        let placed = |naming| Unknown(&text).placed(None, "t", naming);
+        let known = None;
+        let text = &text;
+        let placed = |naming| Unknown { text, known }.placed(None, "t", naming);
         let own = Place::Host(Placed::within(TEMPORARY, "t"));
         assert_eq!(placed(Naming::Temporary), own);
         assert_eq!(placed(Naming::There), Place::Host(Placed::own("t")));
@@ -607,7 +623,9 @@ mod tests {
     #[test]
     fn what_is_said_to_be_public_is_as_what_says_no_schema() {
         let text = Text::sql("");
-        let placed = |schema| Unknown(&text).placed(Some(schema), "t", Naming::There);
+        let known = None;
+        let text = &text;
+        let placed = |schema| Unknown { text, known }.placed(Some(schema), "t", Naming::There);
         assert_eq!(placed("public"), Place::Host(Placed::own("t")));
         assert_eq!(placed("shop"), Place::Host(Placed::within("shop", "t")));
     }
@@ -618,7 +636,7 @@ mod tests {
         let catalog = &Catalog::default();
         let types = [
             Named { catalog, text }.parameter("1"),
-            Unknown(text).parameter("1"),
+            Unknown { text, known: None }.parameter("1"),
         ];
         assert_eq!(types, [Some(ValueType::Date), Some(ValueType::Date)]);
     }

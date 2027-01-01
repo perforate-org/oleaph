@@ -977,6 +977,7 @@ ann
 1247 | 738197504 | knows | 2200 | - | {=U/ann,ann=U/ann} | 10 | 0 | 469762048 | r | c | true | false
 1247 | 738197505 | _knows | 2200 | - | {=U/ann,ann=U/ann} | 10 | 738197504 | 0 |   | b | true | true
 -- pg_dump, 172
+2612 | 13498 | plpgsql | true | 0 | 0 | 0 | - | {=U/ann,ann=U/ann} | 10
 -- pg_dump, 173
 -- pg_dump, 174
 -- pg_dump, 175

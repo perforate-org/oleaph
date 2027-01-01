@@ -48,7 +48,8 @@ pub(super) const fn is_of_all(why: &SqlError) -> bool {
     matches!(
         why,
         SqlError::Routine {
-            why: Misroutine::NoBody
+            why: Misroutine::Inline
+                | Misroutine::NoBody
                 | Misroutine::NoLanguage
                 | Misroutine::Language(_)
                 | Misroutine::Returned { .. }
@@ -92,9 +93,19 @@ fn instead(why: &Misrow) -> Option<String> {
     })
 }
 
-/// What there is to say of a value that there is none of for `why`, by the
+/// What there is to say of a value that there is none of for `why`, each by the
 /// letter that a client knows it by.
-pub(super) fn more(why: &ExprEvaluationError) -> Option<(u8, String)> {
+pub(super) fn more(why: &ExprEvaluationError) -> Vec<(u8, String)> {
+    if let ExprEvaluationError::Raised(raised) = why {
+        let said = [(b'D', raised.detail()), (b'H', raised.hint())].into_iter();
+        let said = said.filter_map(|(letter, said)| Some((letter, said?.to_owned())));
+        return said.collect();
+    }
+    beside(why).into_iter().collect()
+}
+
+/// The one thing that there is to say, where nobody raised `why`.
+fn beside(why: &ExprEvaluationError) -> Option<(u8, String)> {
     if *why == ExprEvaluationError::Undefined(Undefined::EscapeString) {
         let hint = "Escape string must be empty or one character.";
         return Some((b'H', hint.to_owned()));

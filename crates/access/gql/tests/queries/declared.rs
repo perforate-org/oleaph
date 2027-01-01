@@ -11,6 +11,7 @@ mod enums;
 mod explained;
 mod functions {
     mod rows;
+    mod steps;
     mod values;
 }
 mod gone;

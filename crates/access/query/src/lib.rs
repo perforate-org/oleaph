@@ -31,4 +31,4 @@ pub use oleaph_gql::{
 pub use oleaph_grants::Mistaken;
 pub use queries::{Known, Locking, Paging, Queries, Saved, Transaction, Voice};
 pub use stop::Stop;
-pub use unanswered::{Broken, Denial, State, Unanswered, Unchanged};
+pub use unanswered::{Broken, Denial, Letters, State, Unanswered, Unchanged};

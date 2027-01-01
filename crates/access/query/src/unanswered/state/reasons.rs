@@ -1,6 +1,6 @@
 //! Which state each reason is.
 
-use super::State;
+use super::{Letters, State};
 use crate::{Bounding, Broken, Error as Uncataloged, Fault, Unanswered, Ungranted};
 use leaph_gql::value::vector::VectorError;
 use leaph_gql_eval::aggregate::AggregateError;
@@ -196,7 +196,11 @@ impl From<&SqlError> for State {
 impl From<&Misroutine> for State {
     fn from(why: &Misroutine) -> Self {
         match why {
-            Misroutine::Twice => Self::Syntax,
+            Misroutine::Twice | Misroutine::NoVariable(_) | Misroutine::Redeclared(_) => {
+                Self::Syntax
+            }
+            Misroutine::Constant(_) => Self::Constant,
+            Misroutine::Unset(_) => Self::NoValue,
             Misroutine::Language(_) => Self::NoSetting,
             Misroutine::Defaulted { .. } => Self::Mistyped,
             _ => Self::InvalidFunction,
@@ -396,6 +400,9 @@ impl From<&ExprEvaluationError> for State {
             ExprEvaluationError::Uncastable(..) => Self::Uncastable,
             ExprEvaluationError::Undefined(why) => Self::from(*why),
             ExprEvaluationError::Unknown(why) => Self::from(&**why),
+            ExprEvaluationError::Raised(why) => {
+                Letters::new(why.state()).map_or(Self::Raised, Self::Said)
+            }
             ExprEvaluationError::InvalidValue
             | ExprEvaluationError::IncomparableValues
             | ExprEvaluationError::UnsupportedNumericConversion => Self::Mistyped,
@@ -953,6 +960,11 @@ mod tests {
                 State::NoParameter,
             ),
             (routine(Misroutine::Twice), State::Syntax),
+            (routine(Misroutine::NoVariable(some())), State::Syntax),
+            (routine(Misroutine::Redeclared(some())), State::Syntax),
+            (routine(Misroutine::Constant(some())), State::Constant),
+            (routine(Misroutine::Unset(some())), State::NoValue),
+            (routine(Misroutine::Inline), State::InvalidFunction),
             (routine(Misroutine::Language(some())), State::NoSetting),
             (routine(Misroutine::NoBody), State::InvalidFunction),
             (routine(Misroutine::NoLanguage), State::InvalidFunction),

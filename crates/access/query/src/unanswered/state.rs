@@ -2,6 +2,22 @@
 
 mod reasons;
 
+/// The five letters that a function gave what it raised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Letters([u8; 5]);
+
+impl Letters {
+    /// Those of `said`, if it is five letters.
+    pub(crate) fn new(said: &str) -> Option<Self> {
+        said.as_bytes().try_into().ok().map(Self)
+    }
+
+    /// It as a text.
+    fn as_str(&self) -> &str {
+        str::from_utf8(&self.0).unwrap_or_default()
+    }
+}
+
 /// What came of something, by its `SQLSTATE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -111,6 +127,8 @@ pub enum State {
     NullValue,
     /// Nothing, where a text is to say what to do.
     NoValue,
+    /// A value for what stays as it is.
+    Constant,
     /// An edge whose ends it may not go between, or that would lose one.
     ForeignKey,
     /// A row that does not meet a condition of its table.
@@ -183,6 +201,8 @@ pub enum State {
     Deadlock,
     /// `RAISE` said so.
     Raised,
+    /// It said so with letters of its own.
+    Said(Letters),
     /// Nothing failed, and yet there is something to warn of.
     Warned,
     /// The connection is not what it was.
@@ -198,7 +218,10 @@ pub enum State {
 impl State {
     /// Its five letters.
     #[must_use]
-    pub fn code(self) -> &'static str {
+    pub fn code(&self) -> &str {
+        if let Self::Said(letters) = self {
+            return letters.as_str();
+        }
         self.told().get(..5).unwrap_or_default()
     }
 
@@ -261,6 +284,7 @@ impl State {
             Self::Place => "22016 invalid_argument_for_nth_value_function",
             Self::NullValue => "23502 not_null_violation",
             Self::NoValue => "22004 null_value_not_allowed",
+            Self::Constant => "22005 error_in_assignment",
             Self::ForeignKey => "23503 foreign_key_violation",
             Self::Unique => "23505 unique_violation",
             Self::Unfitting => "23000 integrity_constraint_violation",
@@ -293,7 +317,7 @@ impl State {
             Self::Busy => "55006 object_in_use",
             Self::NoLock => "55P03 lock_not_available",
             Self::Deadlock => "40P01 deadlock_detected",
-            Self::Raised => "P0001 raise_exception",
+            Self::Raised | Self::Said(_) => "P0001 raise_exception",
             Self::Warned => "01000 warning",
             Self::Lost => "57P01 admin_shutdown",
             Self::IdleSession => "57P05 idle_session_timeout",
@@ -305,11 +329,18 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::State;
+    use super::{Letters, State};
 
     #[test]
     fn a_state_has_five_letters_and_a_name() {
         assert_eq!(State::Unique.told(), "23505 unique_violation");
         assert_eq!(State::Unique.code(), "23505");
+    }
+
+    #[test]
+    fn what_is_raised_may_have_letters_of_its_own() {
+        let own = Letters::new("AB123").map(State::Said).unwrap();
+        assert_eq!((own.code(), own.told()), ("AB123", "P0001 raise_exception"));
+        assert_eq!(["AB12", "AB1234"].map(Letters::new), [None, None]);
     }
 }

@@ -15,7 +15,7 @@ pub(crate) mod sequence;
 pub(crate) mod typed;
 pub(crate) mod view;
 
-pub(crate) use self::made::routine::Routine;
+pub(crate) use self::made::routine::{Routine, listed_language};
 
 use std::sync::LazyLock;
 

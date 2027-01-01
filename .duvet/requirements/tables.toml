@@ -176,3 +176,11 @@ quote = "A function that something calls stays."
 [[spec]]
 target = "docs/tables.md#functions"
 quote = "A function that gives the rows of a table goes with the table."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "A function in PL/pgSQL gives what its steps come to, one after another."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "What one raises fails the statement, with the message that it says."

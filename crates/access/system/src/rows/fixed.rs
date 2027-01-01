@@ -1,5 +1,6 @@
 //! What `pg_catalog` has whatever is declared.
 
+use leaph_sql::Language;
 use oleaph_gql::{Sheet, Value};
 
 use super::DATABASE;
@@ -9,7 +10,7 @@ use crate::object::Oid;
 use crate::scalar::Scalar;
 use crate::schema::comment::Shelf;
 use crate::schema::roles::{KEEPER, KEEPER_NAME, OWNER, Roles};
-use crate::schema::{Method, class};
+use crate::schema::{Method, class, listed_language};
 use crate::session::Session;
 
 /// Where tables are that do not say.
@@ -95,13 +96,19 @@ fn methods() -> Sheet {
 }
 
 fn languages() -> Sheet {
-    let all = [(12, "internal", false), (13, "c", false), (14, "sql", true)];
-    let rows = all.map(|(id, name, is_trusted)| {
+    let [sql, steps] = [Language::Sql, Language::Plpgsql].map(listed_language);
+    let all = [
+        ((Oid::new(12), "internal"), [false, false]),
+        ((Oid::new(13), "c"), [false, false]),
+        (sql, [false, true]),
+        (steps, [true, true]),
+    ];
+    let rows = all.map(|((id, name), [is_of_steps, is_trusted])| {
         [
-            ("oid", Oid::new(id).cell()),
+            ("oid", id.cell()),
             ("lanname", name.cell()),
             ("lanowner", OWNER.cell()),
-            ("lanispl", false.cell()),
+            ("lanispl", is_of_steps.cell()),
             ("lanpltrusted", is_trusted.cell()),
             ("lanplcallfoid", Oid::NONE.cell()),
             ("laninline", Oid::NONE.cell()),

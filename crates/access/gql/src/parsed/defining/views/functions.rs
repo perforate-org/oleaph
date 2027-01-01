@@ -1,9 +1,9 @@
 //! Functions as statements declare them and drop them, and what calls one that is there.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use leaph_sql::schema::{CreateFunction, DropFunction, Signature};
-use leaph_sql::{Param, Routine, Row};
+use leaph_sql::schema::{CreateFunction, DropFunction, Signature, Volatility};
+use leaph_sql::{Language, Param, Parsed as Read, Routine, Row};
 
 use super::{Unmade, known, properties};
 use crate::catalog::Catalog;
@@ -18,7 +18,7 @@ use crate::catalog::table::view::{Instead, Regard, Virtual, taught, untaught as 
 use crate::catalog::table::{Rows, Table, Undeclared};
 use crate::parsed::defining::conditions::{again, meaning};
 use crate::parsed::defining::{TableChange, dependents, missing, name, refused};
-use crate::parsed::views::{calls, read, types};
+use crate::parsed::views::{calls, read, reading, types};
 use crate::parsed::{Parsed, Shape, Text, Unfit};
 
 /// What `create` makes.
@@ -30,12 +30,8 @@ pub(in crate::parsed::defining) fn made(
     let kinds = || routine.params().iter().map(Param::value_type);
     let callee = Callee::new(name(routine.name())?, kinds());
     let callee = callee.ok_or_else(|| refused("a function of values of these types"))?;
-    let text = Text::sql(routine.query()).typed(kinds().cloned().map(Some));
-    let parsed = Parsed::of(&text)?;
-    if parsed.asks_beside(catalog) {
-        return Err(refused("a function that asks the system beside its tables").into());
-    }
-    let query = read(&text).map_err(Unfit::from)?;
+    let said = (create.volatility(), create.written());
+    let query = reads((&callee, routine), said, catalog)?;
     let path = Path::default();
     let (mut of, mut needs) = (types(&query, &path), calls(&query, &path, catalog));
     for default in routine.params().iter().filter_map(Param::default) {
@@ -55,7 +51,6 @@ pub(in crate::parsed::defining) fn made(
     }
     let virtually = Virtual::new(routine.query(), Vec::new(), known);
     let virtually = virtually.typed(of).calling(needs);
-    let said = (create.volatility(), create.written());
     let function = Function::new(routine, said, virtually);
     let function = function.ok_or_else(|| refused("a function of values of these types"))?;
     let instead = super::instead(create.there());
@@ -70,6 +65,39 @@ pub(in crate::parsed::defining) fn made(
     Ok(TableChange::Teach(callee, Box::new(function), instead))
 }
 
+/// What `routine`, which `callee` is to tell from the others of `catalog`, says it does.
+fn reads(
+    (callee, routine): (&Callee, &Routine),
+    said: (Volatility, &str),
+    catalog: &Catalog,
+) -> Result<Read, Unmade> {
+    let (read, asks_beside) = match routine.language() {
+        Language::Sql => {
+            let kinds = routine.params().iter().map(Param::value_type);
+            let text = Text::sql(routine.query()).typed(kinds.cloned().map(Some));
+            let asks_beside = Parsed::of(&text)?.asks_beside(catalog);
+            (read(&text), asks_beside)
+        }
+        // Steps are no query by themselves, and a call of them is one.
+        Language::Plpgsql => {
+            let text = call(routine);
+            let steps = Virtual::new(routine.query(), Vec::new(), BTreeMap::new());
+            let function = Function::new(routine, said, steps);
+            let function =
+                function.ok_or_else(|| refused("a function of values of these types"))?;
+            let probe = probe(catalog, (callee, &function))?;
+            let asks_beside = Parsed::of(&text)?.asks_beside(&probe);
+            let own = name(PROBE)?;
+            let mut own = probe.routines(&own).map(|(_, one)| one);
+            (reading(&text, own.next().as_ref()), asks_beside)
+        }
+    };
+    if asks_beside {
+        return Err(refused("a function that asks the system beside its tables").into());
+    }
+    Ok(read.map_err(Unfit::from)?)
+}
+
 /// What a function is called that is only there to be tried.
 const PROBE: &str = "\u{1}";
 
@@ -82,6 +110,11 @@ fn probe(next: &Catalog, (callee, function): (&Callee, &Function)) -> Result<Cat
 
 /// What a call of `routine` comes to by `probe`.
 fn calling(routine: &Routine, probe: &Catalog) -> Result<Shape, Unfit> {
+    Parsed::of(&call(routine))?.shape(probe)
+}
+
+/// What calls `routine` where it is only there to be tried.
+fn call(routine: &Routine) -> Text {
     let kinds = routine.params().iter().map(Param::value_type);
     let given = (1..=routine.params().len()).map(|nth| format!("${nth}"));
     let given = given.collect::<Vec<_>>().join(", ");
@@ -92,7 +125,7 @@ fn calling(routine: &Routine, probe: &Catalog) -> Result<Shape, Unfit> {
     } else {
         format!("SELECT {call}")
     });
-    Parsed::of(&text.typed(kinds.cloned().map(Some)))?.shape(probe)
+    text.typed(kinds.cloned().map(Some))
 }
 
 /// What the one of `functions` at `place` is called in `catalog`, and what is to become
