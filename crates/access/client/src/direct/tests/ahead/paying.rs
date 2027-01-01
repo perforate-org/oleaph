@@ -329,13 +329,13 @@ async fn what_a_daemon_paid_for_is_not_paid_for_again() {
         let numbered = DaemonCall::new(named.clone(), turn, [1; 32]);
         let buys = crate::fixture::call("steps", &["write b1", "write z1", "pay"]);
         let buys = buys.from_daemon(named, Some(numbered));
-        *pair.unheard.lock() = 1;
+        pair.unheard.store(1, Ordering::Relaxed);
         for number in 1..=2 {
             let (said, _) = Box::pin(tried_as(&pair, &bank, buys.clone(), number)).await;
             assert_eq!(said.as_deref(), Ok("done"), "{number} of {half:?}");
             assert_eq!(*bank.paid.lock(), 1, "{number} of {half:?}");
         }
-        assert_eq!(*pair.unheard.lock(), 0, "one was lost");
+        assert_eq!(pair.unheard.load(Ordering::Relaxed), 0, "one was lost");
         assert!(is_free(&pair));
     }
 }

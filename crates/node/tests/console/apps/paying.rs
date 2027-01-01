@@ -130,7 +130,7 @@ fn one_pays(addr: &str, (port, asked): (u16, &Receiver<Order>)) {
         let first = orders(asked, 3);
         let more = asked.recv_timeout(Duration::from_millis(300));
         assert!(more.is_err(), "nobody pays for what another is buying");
-        let head = first[0].asked.to_ascii_lowercase();
+        let head = first.first().unwrap().asked.to_ascii_lowercase();
         assert!(head.starts_with("post /pay http/1.1\r\n"), "{head}");
         assert!(head.contains("idempotency-key: "), "{head}");
         first.into_iter().for_each(Order::pay);
@@ -141,7 +141,8 @@ fn one_pays(addr: &str, (port, asked): (u16, &Receiver<Order>)) {
     for (seat, reply) in &came {
         if reply.starts_with("HTTP/1.1 200 ") {
             assert!(reply.ends_with("\r\n\r\npaid"), "{reply}");
-            *sold.entry(*seat).or_default() += 1;
+            let of_seat = sold.entry(*seat).or_default();
+            *of_seat = of_seat.saturating_add(1);
         } else {
             assert!(reply.starts_with("HTTP/1.1 409 "), "{reply}");
         }
@@ -200,7 +201,8 @@ fn a_timer_waits_for_who_pays() {
         let order = orders(&asked, 1);
         let set = http(&addr, "POST", "/default/web/later", "1");
         assert!(set.starts_with("HTTP/1.1 200 "), "{set}");
-        thread::sleep(Duration::from_secs(1));
+        let more = asked.recv_timeout(Duration::from_secs(1));
+        assert!(more.is_err(), "nobody else pays meanwhile");
         assert!(count().ends_with("\r\n\r\n0"), "nothing was added yet");
         order.into_iter().for_each(Order::pay);
         assert!(buyer.join().unwrap().ends_with("\r\n\r\npaid"));

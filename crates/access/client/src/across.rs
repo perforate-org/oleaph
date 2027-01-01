@@ -1495,7 +1495,7 @@ async fn begun(
 }
 
 /// A part as it goes to its shard.
-type Placed = (ShardId, Piece);
+pub(crate) type Placed = (ShardId, Piece);
 
 /// The command that prepares a part, as it goes to its shard.
 type Outgoing = (ShardId, Command);

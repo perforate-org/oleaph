@@ -6,13 +6,15 @@ use std::sync::Arc;
 use oleaph_logs::RequestId;
 use oleaph_meta::Assurance;
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Abort, Access, Allowance, Call, Command, Deadline, Kept, Metered, Release};
+use oleaph_storage::{
+    Abort, Access, Allowance, Call, Command, Deadline, Kept, Metered, Release, Wanted,
+};
 
 use super::fast::proposed;
 use super::outcome::{called, misrouted, outrun, settled};
 use crate::across::ahead::{self, Came, Place};
 use crate::across::paying::{Next, Paying};
-use crate::across::{Coordinator, Ending, Transacted};
+use crate::across::{Coordinator, Ending, Placed, Transacted};
 use crate::shards::fetching::Fetching;
 use crate::shards::pauses::{MOST_PAUSE, pauses};
 use crate::shards::results::Results;
@@ -69,6 +71,16 @@ impl<'shards, S: Shards> Spread<'shards, S> {
     /// No one shard gives it its place among the others, so here it is
     /// [told apart](Call::told_apart), once for every run.
     pub(super) async fn run(
+        self,
+        space: SpaceId,
+        call: &Call,
+        fetching: Option<Fetching<'_>>,
+    ) -> Result<Metered, Error> {
+        // Most calls lie on one shard, and need no room for this.
+        Box::pin(self.run_told(space, call, fetching)).await
+    }
+
+    async fn run_told(
         self,
         space: SpaceId,
         call: &Call,
@@ -134,23 +146,10 @@ impl<'shards, S: Shards> Spread<'shards, S> {
                 Ok(Ok(Came::Ended(came, ending))) => {
                     self.ended((space, call), paying, (came, ending)).await?
                 }
-                Ok(Ok(Came::Awaits(wanted, touched))) => match paying {
-                    Some(paying) => {
-                        // What it paid for before is not paid for again.
-                        if !wanted.only_reads()
-                            && let Some((recalled, _at)) = self.recall(space, call).await?
-                        {
-                            return Ok(recalled);
-                        }
-                        match paying.meet(shards, (&wanted, touched)).await {
-                            Ok(Next::Again) => Ran::Again,
-                            Ok(Next::Pause(abort)) => Ran::Pause(outrun(abort)?),
-                            Ok(Next::Done(came)) => Ran::Done(came),
-                            Err(error) => self.moved(space, error).await?,
-                        }
-                    }
-                    None => return Err(Error::Refused(Abort::Wanting)),
-                },
+                Ok(Ok(Came::Awaits(wanted, touched))) => {
+                    let wants = (&*wanted, touched);
+                    self.awaits((space, call), paying, wants).await?
+                }
                 Ok(Ok(Came::Leans)) => {
                     results = iter::repeat_n(None, 0);
                     Ran::Again
@@ -174,6 +173,31 @@ impl<'shards, S: Shards> Spread<'shards, S> {
             };
             shards.pause(pause).await;
         }
+    }
+
+    /// What is next once `call` of `space` awaits the answers to `wanted`, and
+    /// touched this on each shard.
+    async fn awaits(
+        self,
+        (space, call): (SpaceId, &Call),
+        paying: &mut Option<Paying<'_>>,
+        (wanted, touched): (&Wanted, Vec<Placed>),
+    ) -> Result<Ran, Error> {
+        let Some(paying) = paying else {
+            return Err(Error::Refused(Abort::Wanting));
+        };
+        // What it paid for before is not paid for again.
+        if !wanted.only_reads()
+            && let Some((recalled, _at)) = self.recall(space, call).await?
+        {
+            return Ok(Ran::Done(recalled));
+        }
+        Ok(match paying.meet(self.shards, (wanted, touched)).await {
+            Ok(Next::Again) => Ran::Again,
+            Ok(Next::Pause(abort)) => Ran::Pause(outrun(abort)?),
+            Ok(Next::Done(came)) => Ran::Done(came),
+            Err(error) => self.moved(space, error).await?,
+        })
     }
 
     /// What is next once `call` of `space` `came` to its end, and its transaction

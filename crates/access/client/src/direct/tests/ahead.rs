@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::future::pending;
 use std::mem;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
@@ -70,7 +71,7 @@ struct Pair {
     /// What the first shard answers to the next calls it is to run.
     scripted: Mutex<VecDeque<Reply>>,
     /// How many of the next writes apply, and nobody hears that they did.
-    unheard: Mutex<usize>,
+    unheard: AtomicUsize,
 }
 
 impl Pair {
@@ -116,7 +117,7 @@ impl Pair {
             paused: Pauses::NONE,
             began: None,
             scripted: Mutex::default(),
-            unheard: Mutex::new(0),
+            unheard: AtomicUsize::new(0),
         }
     }
 
@@ -155,6 +156,13 @@ impl Pair {
             let count = replica.read(|state| state.kv().outbox().count());
             count.now_or_never().unwrap().unwrap()
         })
+    }
+
+    /// Whether who proposed something hears what it came to, one less time.
+    fn hears(&self) -> bool {
+        let less = |unheard: usize| unheard.checked_sub(1);
+        let relaxed = Ordering::Relaxed;
+        self.unheard.fetch_update(relaxed, relaxed, less).is_err()
     }
 
     fn count_rehearsal(&self) {
@@ -241,14 +249,8 @@ impl Shards for Pair {
                 }
                 let reply = answer(replica, call).await;
                 // One that came to nothing is no write.
-                if matches!(reply, Reply::Applied(_)) {
-                    let mut unheard = self.unheard.lock();
-                    if let Some(left) = unheard.checked_sub(1) {
-                        *unheard = left;
-                        return None;
-                    }
-                }
-                reply
+                let is_heard = !matches!(reply, Reply::Applied(_)) || self.hears();
+                is_heard.then_some(reply)?
             }
             Call::Grounded(command, proofs) => {
                 if matches!(*command, Command::Ahead(_)) {
