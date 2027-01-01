@@ -126,10 +126,10 @@ impl SignIns {
     /// How many a space may name.
     pub const MOST: usize = 16;
 
-    /// The longest a word may last from when a space first sees it: an app renews
+    /// The longest a word may last from when a space first sees it, two days: an app renews
     /// its words while the person is there, so a key that someone stole from a
     /// browser that is used no more is soon of no use.
-    pub const LONGEST: Duration = Duration::from_secs(2 * 86_400);
+    pub const LONGEST: Duration = Duration::from_secs(172_800);
 
     /// Whether `app` is one of them.
     #[must_use]
