@@ -325,8 +325,8 @@ ael.Component("follow") {
 }
 
 ael.Component("words") {
-    title = "Words of the texts of nodes"
-    statement = "Derived data outside consensus, as the search index is: each replica keeps an index of the words of the texts that a graph's catalog declares one of, beside what it applied. The leader takes what it applied before it answers, so an acknowledged text is found; until it has read every text of the shard, it answers that it has not."
+    title = "Words and vectors of nodes"
+    statement = "Derived data outside consensus, as the search index is: each replica keeps an index of the words of the texts, or of the vectors of them or of the nodes, that a graph's catalog declares one of, beside what it applied. What is nearest is the nearest of those that may be counted, which the index leaves out before it ranks, not after. A text has a vector a moment later, once the node's model read it; all nodes that answer one question must go by the same model. The leader takes what it applied before it answers, so an acknowledged text is found; until it has read every text of the shard, it answers that it has not."
 }
 
 ael.Component("judge") {

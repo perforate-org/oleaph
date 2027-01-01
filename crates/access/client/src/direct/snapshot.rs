@@ -492,11 +492,32 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     ///
     /// As [`Snapshot::read`].
     pub async fn page(&self, rosters: &[Roster]) -> Result<(Vec<Listed>, Vec<Roster>), Error> {
+        self.leafed(rosters, Look::Vertices).await
+    }
+
+    /// As [`Self::page`], of the vertices that have an edge alone, and each shard
+    /// passes over the others itself. Those that were changed since this moment
+    /// may be among them or not.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::read`].
+    pub async fn tied(&self, rosters: &[Roster]) -> Result<(Vec<Listed>, Vec<Roster>), Error> {
+        self.leafed(rosters, Look::Tied).await
+    }
+
+    /// The first vertices that `look` finds by each of `rosters`, as [`Self::page`]
+    /// tells of them.
+    async fn leafed(
+        &self,
+        rosters: &[Roster],
+        look: fn(Roster) -> Look,
+    ) -> Result<(Vec<Listed>, Vec<Roster>), Error> {
         let (mut listed, mut rest) = (Vec::new(), Vec::new());
         let mut unread = rosters.to_vec();
         let mut pauses = pauses();
         while !unread.is_empty() {
-            let round = self.round(self.rosters(&unread, Look::Vertices)?).await?;
+            let round = self.round(self.rosters(&unread, look)?).await?;
             for (roster, sight) in round.found {
                 let page = page(sight)?;
                 rest.extend(roster.rest(&page));
@@ -948,7 +969,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     fn holder(&self, look: &Look) -> Result<ShardId, Error> {
         match look {
             Look::Vertex(read) => self.partition(read.vgp()),
-            Look::Vertices(roster) | Look::Count(roster) => {
+            Look::Vertices(roster) | Look::Count(roster) | Look::Tied(roster) => {
                 self.partition(*roster.partitions().start())
             }
             Look::Value(key) | Look::Lifetime(key) | Look::Start(key) => {

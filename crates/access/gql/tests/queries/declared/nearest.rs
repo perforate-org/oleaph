@@ -250,6 +250,8 @@ const FOUND: &[(&str, &str, [usize; 2])] = &[
     ),
 ];
 
+//= docs/queries.md#what-is-nearest-to-something
+//# The 10 above are the nearest 10 of those with that owner.
 #[test]
 fn a_query_finds_what_is_nearest_to_something() {
     let asked = kept();

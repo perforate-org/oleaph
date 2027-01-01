@@ -72,6 +72,9 @@ fn search(whose: &str, most: usize) -> String {
     )
 }
 
+//= docs/queries.md#what-is-nearest-to-something
+//# Someone finds the nearest of the nodes they see, and as many as if there
+//# were no others.
 #[test]
 fn the_nearest_are_of_those_seen() {
     let [plain, keeping] = ["", "WITH [p.owner, p.rank, p.open]"].map(photos);

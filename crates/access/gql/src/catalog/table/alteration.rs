@@ -1,6 +1,7 @@
 //! What a column of a table becomes, and what of tables is called otherwise.
 
 pub(crate) mod recounting;
+pub(crate) mod remaking;
 pub(crate) mod renaming;
 pub(crate) mod step;
 #[cfg(test)]

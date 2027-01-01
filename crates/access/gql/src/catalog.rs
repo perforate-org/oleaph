@@ -852,22 +852,19 @@ impl Catalog {
         }
     }
 
-    /// The next catalog, where what is said of the first of `subjects` is said of
-    /// the second, with what `tables` and `indexes` make of its own.
-    fn turned(
+    /// The next catalog, with what `tables` and `indexes` make of its own.
+    fn turned<E>(
         &self,
-        [before, now]: [&Subject; 2],
-        tables: impl FnOnce(&Tables) -> Result<Tables, Undeclared>,
-        indexes: impl FnOnce(&Indexes) -> Result<Indexes, Undeclared>,
-    ) -> Result<Self, Undeclared> {
+        tables: impl FnOnce(&Tables) -> Result<Tables, E>,
+        indexes: impl FnOnce(&Indexes) -> Result<Indexes, E>,
+    ) -> Result<Self, E> {
         let (tables, indexes) = (tables(&self.tables)?, indexes(&self.indexes)?);
-        let moved = self.retold([before, now]);
         Ok(if indexes == *self.indexes {
-            moved.numbered(tables)
+            self.numbered(tables)
         } else if tables == *self.tables {
-            moved.indexed(indexes)
+            self.indexed(indexes)
         } else {
-            moved.tabled(tables, &indexes)
+            self.tabled(tables, &indexes)
         })
     }
 
@@ -1614,16 +1611,28 @@ impl Catalog {
         })
     }
 
+    /// Has the table of `rows` be of another label by the next catalog, which is what
+    /// it comes to, and has theirs be discarded.
+    pub(in crate::catalog) fn relabel(&mut self, rows: Rows) -> Result<Rows, Unnamed> {
+        let (name, at) = (self.called(rows), self.version.saturating_add(1));
+        let number = self.labels_of(rows).renew((rows.number(), at), &name)?;
+        Ok(match rows {
+            Rows::Nodes(_) => Rows::Nodes(NodeLabel::new(number)),
+            Rows::Edges(before) => {
+                let now = [before, EdgeLabel::new(number)];
+                Rows::Edges(Arc::make_mut(&mut self.layouts).follow(now))
+            }
+        })
+    }
+
     /// The labels whose tables went, of which nobody sees anything any more and
     /// something may be there still.
     pub fn discarded(&self) -> impl Iterator<Item = Discarded> {
-        let nodes = self.node_labels.discarded();
+        let [nodes, edges] = [&self.node_labels, &self.edge_labels].map(|of| of.discarded());
         let nodes = nodes.map(|(number, at)| (Rows::Nodes(NodeLabel::new(number)), at));
-        let edges = self.edge_labels.discarded();
         let edges = edges.map(|(number, at)| (Rows::Edges(EdgeLabel::new(number)), at));
-        nodes
-            .chain(edges)
-            .map(|(rows, at)| Discarded::new(rows, at))
+        let all = nodes.chain(edges);
+        all.map(|(rows, at)| Discarded::new(rows, at))
     }
 
     /// Whether something may be left of tables or indexes that went.
@@ -1781,9 +1790,7 @@ impl Catalog {
         for named in heard.iter().filter(|named| allowed.names(named)) {
             match named {
                 Named::NodeLabel(name) => told.nodes.extend(self.node_label(name)),
-                Named::EdgeLabel(name) => {
-                    told.edges.extend(self.edge_label(name));
-                }
+                Named::EdgeLabel(name) => told.edges.extend(self.edge_label(name)),
                 Named::Property(name) => told.properties.extend(self.property(name)),
             }
         }
@@ -1869,11 +1876,7 @@ impl Catalog {
     /// This, which is what whoever sees what is `visible` has of `whole`, with the
     /// indexes that only they have, and of what these are made.
     pub(crate) fn fenced(self, whole: &Self, visible: &Visible) -> (Self, Fences) {
-        let (indexes, fences) = self
-            .indexes
-            .as_ref()
-            .clone()
-            .fenced(&whole.indexes, visible);
+        let (indexes, fences) = Indexes::clone(&self.indexes).fenced(&whole.indexes, visible);
         let indexes = Arc::new(indexes);
         (Self { indexes, ..self }, fences)
     }
@@ -1896,11 +1899,8 @@ impl Catalog {
         let is_end = |rows| matches!(rows, Rows::Nodes(label) if ends.contains(&label));
         let tables = self.tables.only(|rows| is_named(rows) || is_end(rows));
         let (labels, properties) = tables.spoken();
-        let labels = labels
-            .into_iter()
-            .map(|label| self.called(Rows::Nodes(label)));
-        let properties = properties.into_iter();
-        let properties = properties.map(|property| self.property_called(property));
+        let labels = labels.iter().map(|label| self.called(Rows::Nodes(*label)));
+        let properties = properties.iter().map(|one| self.property_called(*one));
         let names = names.into_iter().chain(labels).chain(properties);
         let views = self.views_read(sources);
         let by_views = views.iter().flat_map(|(_, view)| view.types());

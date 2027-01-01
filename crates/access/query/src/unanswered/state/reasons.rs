@@ -116,11 +116,11 @@ impl From<&SqlError> for State {
             SqlError::NoTable { .. } | SqlError::UnknownTable(_) | SqlError::NoColumns { .. } => {
                 Self::UndefinedTable
             }
-            SqlError::AmbiguousColumn(_) | SqlError::AmbiguousName(_) => Self::AmbiguousColumn,
+            SqlError::AmbiguousColumn { .. } | SqlError::AmbiguousName(_) => Self::AmbiguousColumn,
             SqlError::DuplicateTable(_) => Self::DuplicateAlias,
             SqlError::TableExists(_) => Self::DuplicateTable,
             SqlError::DuplicateColumn(_)
-            | SqlError::RedeclaredColumn(_)
+            | SqlError::RedeclaredColumn { .. }
             | SqlError::ImplicitColumn(_) => Self::DuplicateColumn,
             SqlError::ImplicitColumnWrite { .. } => Self::Generated,
             SqlError::MissingEndpoint(_) => Self::NullValue,
@@ -132,10 +132,10 @@ impl From<&SqlError> for State {
                 ..
             } => Self::WrongObject,
             SqlError::Number(_) => Self::OutOfRange,
-            SqlError::UngroupedColumn(_) | SqlError::Grouping => Self::Ungrouped,
+            SqlError::UngroupedColumn { .. } | SqlError::Grouping => Self::Ungrouped,
             SqlError::Recursion { .. } => Self::Recursion,
             SqlError::Window { .. } => Self::Window,
-            SqlError::Position(_) | SqlError::NotUnique { .. } | SqlError::ColumnNames { .. } => {
+            SqlError::Position { .. } | SqlError::NotUnique { .. } | SqlError::ColumnNames { .. } => {
                 Self::BadPosition
             }
             SqlError::Type { .. }

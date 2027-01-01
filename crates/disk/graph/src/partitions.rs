@@ -1000,6 +1000,23 @@ impl<M: Memory + Clone> Partitions<M> {
         reads::list_in(views, roster, keeps)
     }
 
+    /// As [`Self::list`], of those that have an edge.
+    pub(crate) fn tied(
+        &self,
+        roster: &Roster,
+        keeps: impl Fn(GlobalVertexId) -> bool,
+    ) -> Vec<GlobalVertexId> {
+        let held = self.held.among(&roster.partitions());
+        // Most often a table has none, nor has what is held beside it.
+        let views = held.map(TractGraph::view);
+        let views = views.filter(|view| view.graph().edge_count() != 0);
+        let is_tied = |vertex| {
+            self.view_of(vertex)
+                .is_ok_and(|view| reads::is_tied(view, vertex))
+        };
+        reads::list_in(views, roster, |vertex| is_tied(vertex) && keeps(vertex))
+    }
+
     /// The vertices with `label` that `keeps` holds of, in no order, but for
     /// those that have a value that one of `bounds` rules out.
     pub(crate) fn sifted(
