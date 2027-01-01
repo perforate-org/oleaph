@@ -157,11 +157,13 @@ fn fits(kind: Kind, value: &Value) -> Result<(), Refusal> {
     let Some(number) = value.as_i128() else {
         return Ok(());
     };
-    let (is_within, name) = match scalar {
-        Scalar::Int2 => (i16::try_from(number).is_ok(), "smallint"),
-        Scalar::Int4 => (i32::try_from(number).is_ok(), "integer"),
-        Scalar::Int8 => (i64::try_from(number).is_ok(), "bigint"),
-        _ => return Ok(()),
+    let (is_within, name) = if scalar == Scalar::Int2 {
+        (i16::try_from(number).is_ok(), "smallint")
+    } else if scalar == Scalar::Int4 {
+        (i32::try_from(number).is_ok(), "integer")
+    } else {
+        let is_within = scalar != Scalar::Int8 || i64::try_from(number).is_ok();
+        (is_within, "bigint")
     };
     if is_within {
         return Ok(());
