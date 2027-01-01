@@ -133,8 +133,8 @@ cf30478658168a09 crates/access/gql/tests/queries/declared/enums.rs a_type_stays_
 1cede0084e423a35 crates/access/gql/tests/queries/declared/functions/rows.rs the_rows_of_a_table_need_that
 232c037eb2b32102 crates/access/gql/tests/queries/declared/functions/steps.rs a_call_is_what_the_steps_come_to
 3b87f83402274583 crates/access/gql/tests/queries/declared/functions/steps.rs what_a_function_raises_fails_the_statement_where_it_is_reached
-82a7f3fbe6cefe83 crates/access/gql/tests/queries/declared/functions/triggers.rs a_row_is_left_out_where_a_trigger_returns_nothing
-1b288bea588e4a59 crates/access/gql/tests/queries/declared/functions/triggers.rs a_row_is_there_already_by_what_its_triggers_make_of_it
+f2128558cc72883c crates/access/gql/tests/queries/declared/functions/triggers.rs a_row_is_left_out_where_a_trigger_returns_nothing
+eed6fcb1a578cee6 crates/access/gql/tests/queries/declared/functions/triggers.rs a_row_is_there_already_by_what_its_triggers_make_of_it
 502a62e0f81399de crates/access/gql/tests/queries/declared/functions/triggers.rs a_row_is_what_its_triggers_make_of_it
 466cdf3dc2795cbb crates/access/gql/tests/queries/declared/functions/triggers.rs triggers_see_a_row_in_the_order_of_their_names
 37ac60825bb294c7 crates/access/gql/tests/queries/declared/functions/values.rs a_call_is_what_the_query_of_the_function_says
