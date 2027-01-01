@@ -97,8 +97,10 @@ test("copies that do not have room go", async () => {
   const db = await small.space();
   const keys = Array.from({ length: 20 }, (_, at) => `room-${at}`);
   await db.cached.getMany(users, keys);
-  const there = await Promise.all(keys.map((key) => copies(() => db.cached.get(users, key), 1)));
-  assert.ok(there.filter((is) => is === 1).length <= 8);
+  let there = 0;
+  // One at a time: of many at once, some are answered by the node within the turn.
+  for (const key of keys) there += await copies(() => db.cached.get(users, key), 1);
+  assert.ok(there <= 8, `${there} copies had room`);
   await db.cached.get(users, "often");
   assert.equal(await copies(() => db.cached.get(users, "often")), 50);
   small.close();
