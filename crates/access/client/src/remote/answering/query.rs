@@ -2,7 +2,7 @@
 //! asks for them, and how apps meet the web.
 //!
 //! ```text
-//! query = u64(at) u64(now) bytes(command)
+//! query = u64(at) u64(now) chance bytes(command)
 //! face  = (0 procedures | 1 handler) digest bodies bytes(rules) reads
 //! ready = 0 not told to prepare | 1 preparing | 2 ready | 3 unfit
 //! rolled = 0 none | 1 rollout
@@ -159,6 +159,7 @@ impl Faced {
 pub struct Query {
     at: Version,
     now: Deadline,
+    chance: Chance,
     call: oleaph_storage::Call,
 }
 
@@ -174,7 +175,20 @@ impl Query {
             && call.app_name().is_some()
             && call.body().is_none()
             && call.cause().is_none();
-        answers.then_some(Self { at, now, call })
+        answers.then_some(Self {
+            at,
+            now,
+            chance: Chance::Missing,
+            call,
+        })
+    }
+
+    /// The same, whose random values are made of `chance`, which whoever asks
+    /// it may choose ([`Chance::chosen_for`]), and which is the same for every
+    /// member.
+    #[must_use]
+    pub fn drawing_from(self, chance: Chance) -> Self {
+        Self { chance, ..self }
     }
 
     /// The call.
@@ -225,6 +239,7 @@ impl Query {
         out.push(QUERY);
         out.extend_from_slice(&self.at.get().to_le_bytes());
         out.extend_from_slice(&self.now.nanos().to_le_bytes());
+        self.chance.encode(out);
         let encoded = Command::Call(self.call.clone())
             .encode()
             .map_err(io::Error::other)?;
@@ -237,11 +252,13 @@ impl Query {
     pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let at = Version::new(reader.read()?);
         let now = Deadline::from_nanos(reader.read()?);
+        let chance = Chance::decode(reader)?;
         let Command::Call(call) = Command::decode(reader.bytes()?)? else {
             return Err(DecodeError::Invalid);
         };
         let call = call.sent_from(read_sender(reader)?);
-        Self::new(at, now, call).ok_or(DecodeError::Invalid)
+        let query = Self::new(at, now, call).ok_or(DecodeError::Invalid)?;
+        Ok(query.drawing_from(chance))
     }
 
     /// The answer of `replica`: what the call comes to on its state as of
@@ -286,7 +303,7 @@ impl Query {
             Err(unreadable) => return Ok(Err(unreadable)),
         };
         let seen = (view, Graphed::Version(self.at));
-        ran((state, beside), call, seen, (self.now, Chance::Call)).map(Ok)
+        ran((state, beside), call, seen, (self.now, self.chance)).map(Ok)
     }
 }
 
@@ -359,17 +376,17 @@ fn replied(outcome: Option<Outcome>) -> Reply {
 }
 
 /// The answer of `replica`, which leads its shard, to `call` of an app, which
-/// only reads, as of the moment and told that it is then: when only the
+/// only reads, as of the moment, told that it is then and drawing of the chance: when only the
 /// shard's clock is short of the moment, it pledges that nothing more commits
 /// by then. The call may use `beside`, which notes what it looks at.
 pub(super) async fn lead(
     replica: &impl Replicated,
     beside: Beside,
-    (moment, call): (Deadline, oleaph_storage::Call),
+    ((moment, chance), call): ((Deadline, Chance), oleaph_storage::Call),
 ) -> Reply {
     let call = Arc::new(call);
     let asked = |pledged| {
-        let asked = (moment, Arc::clone(&call));
+        let asked = ((moment, chance), Arc::clone(&call));
         as_of(replica, beside.clone(), asked, pledged)
     };
     let reply = asked(Deadline::ZERO).await;
@@ -386,7 +403,7 @@ pub(super) async fn lead(
 async fn as_of(
     replica: &impl Replicated,
     beside: Beside,
-    (moment, call): (Deadline, Arc<oleaph_storage::Call>),
+    ((moment, chance), call): ((Deadline, Chance), Arc<oleaph_storage::Call>),
     pledged: Deadline,
 ) -> Reply {
     let whose = call.whose(replica.shard().space().get());
@@ -402,7 +419,7 @@ async fn as_of(
         };
         let opened = state.kv().opened(&call, held);
         let seen = (view, Graphed::Moment(moment));
-        ran((state, &beside), &opened, seen, (moment, Chance::Call)).map(replied)
+        ran((state, &beside), &opened, seen, (moment, chance)).map(replied)
     });
     told(read.await)
 }

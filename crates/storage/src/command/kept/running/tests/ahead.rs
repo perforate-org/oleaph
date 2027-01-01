@@ -8,7 +8,7 @@ use super::interpreting;
 use crate::across::{Deadline, Moments, Primary, TxnId};
 use crate::command::Command;
 use crate::command::ahead::{Ahead, Claim};
-use crate::command::body::Digest;
+use crate::command::body::{Access, Digest};
 use crate::command::call::Call;
 use crate::command::install::{Allowance, DaemonName, Install};
 use crate::command::kept::running::Kept;
@@ -144,25 +144,35 @@ fn send(state: &mut KvState, claim: &Claim, place: usize) -> Outcome {
     command(state, 3, Command::Ahead(Box::new(ahead)))
 }
 
-#[test]
-fn what_a_call_across_shards_draws_from_is_the_same_on_each() {
+/// Checks that `call`, whose claim says that it drew of what its coordinator
+/// chose, draws of `drawn` on each shard, whatever that has for its own calls.
+fn draws(call: Call, drawn: &str) {
     let body = "chance app/shop/b\nchance app/shop/y";
     let mut states = shards(body);
-    let claim = claim(body, read(&states, body));
+    let claim = claim_of(call, body, read(&states, body));
+    let claim = claim.drawing_from(Chance::Drawn([9; 32]));
     let chances = [Chance::Drawn([7; 32]), Chance::Missing];
     for (place, (state, chance)) in states.iter_mut().zip(chances).enumerate() {
         let ahead = Ahead::new(txn(), claim.clone(), place).unwrap();
         let ahead = Command::Ahead(Box::new(ahead));
         let at = (Version::new(3), Deadline::ZERO);
+        let encoded = ahead.encode().unwrap();
+        let ahead = Command::decode(encoded.payload()).unwrap();
         let sent = state.apply_tried(at, (ahead, None, chance), &mut Graphless, |_| {});
         assert_eq!(sent, Ok(prepared()), "shard {place}");
     }
     let of = |state, key| {
-        let written = WriteBatch::new().put(key, "Call");
+        let written = WriteBatch::new().put(key, drawn);
         assert_eq!(*part(state).transaction().writes(), written);
     };
     of(&states[0], "app/shop/b");
     of(&states[1], "app/shop/y");
+}
+
+#[test]
+fn a_coordinator_chooses_what_only_a_call_that_reads_draws() {
+    draws(call().with_access(Access::Read), "Drawn");
+    draws(call(), "Call");
 }
 
 /// What a part told that it prepared comes to: it makes no version.

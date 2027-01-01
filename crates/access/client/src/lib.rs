@@ -82,9 +82,9 @@ mod fixture {
     };
     use oleaph_storage::group;
     use oleaph_storage::{
-        AppName, Body, Call, Calling, Deadline, Digest, End, Face, Hit, Interpret, Interpreted,
-        Language, Level, Library, Lines, Mail, Method, Outcall, Published, Readiness, Recalled,
-        Recipient, Request, Said, Seek, Span, Unread, WriteBatch,
+        Abort, AppName, Body, Call, Calling, Chance, Deadline, Digest, End, Face, Hit, Interpret,
+        Interpreted, Language, Level, Library, Lines, Mail, Method, Outcall, Published, Readiness,
+        Recalled, Recipient, Request, Said, Seek, Span, Unread, WriteBatch,
     };
 
     /// Runs a procedure by its name: `put` writes `1` to each key its
@@ -105,7 +105,7 @@ mod fixture {
     /// whose handler declares them all; `rang`, that handler, writes `rang` to each prefix it
     /// declares, and replies `ok`; `add` adds its argument to what a key of its area counts, and
     /// `tell` replies that; `draw` writes `1` to each key its arguments name, and replies what it may
-    /// draw random values from; and `say` publishes, and replies `ok`.
+    /// draw random values from, or stops where that is nothing; and `say` publishes, and replies `ok`.
     struct Shop;
 
     impl Interpret for Shop {
@@ -189,6 +189,9 @@ mod fixture {
                 Some(b"find") => return find(call, session),
                 Some(b"given") => return Interpreted::Replied(given(&body)),
                 Some(b"draw") => {
+                    if body.chance() == Chance::Missing {
+                        let _unread = session.stop(Abort::Undrawn);
+                    }
                     let drawn = format!("{:?}", body.chance()).into_bytes();
                     let put = |batch: WriteBatch, key: &Vec<u8>| batch.put(key.clone(), "1");
                     session.write(call.args().iter().fold(WriteBatch::new(), put));

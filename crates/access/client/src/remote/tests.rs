@@ -1301,6 +1301,27 @@ fn queried(replica: &Fake, at: Version, now: u64, (name, args): (&str, &[&str]))
 }
 
 #[test]
+fn a_query_draws_of_what_whoever_asks_it_chose() {
+    let replica = with_app(Fake::whole(Route::Here), b"shop");
+    let drawn = |chance| {
+        let call = crate::fixture::call("draw", &[]).with_access(oleaph_storage::Access::Read);
+        let now = Deadline::from_millis(NOW);
+        let query = Query::new(applied(&replica), now, call).unwrap();
+        let query = query.drawing_from(chance);
+        let answer = query.answer(&replica, oleaph_storage::Searched::NONE, now);
+        match answer.now_or_never().unwrap() {
+            Reply::Applied(Outcome::Called { reply, .. }) => Ok(reply.into_bytes()),
+            Reply::Applied(Outcome::Aborted(abort)) => Err(abort),
+            other => panic!("{other:?}"),
+        }
+    };
+    let chosen = oleaph_storage::Chance::Drawn([7; 32]);
+    assert_eq!(drawn(chosen), Ok(b"Drawn".to_vec()));
+    let none = oleaph_storage::Chance::Missing;
+    assert_eq!(drawn(none), Err(oleaph_storage::Abort::Undrawn));
+}
+
+#[test]
 fn a_query_runs_as_of_its_version_and_its_moment() {
     let replica = with_app(Fake::whole(Route::Here), b"shop");
     let before = applied(&replica);

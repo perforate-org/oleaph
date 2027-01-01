@@ -1156,10 +1156,11 @@ the members, however many values it draws. With 40 ms for a message, a call took
 one that does is applied with them. The first call that draws runs twice.
 
 What `Math.random()` and `math/rand` give costs no wait, but whoever knows the call can work it out.
-So they can for what a call draws from `crypto` in two cases, both in a `bft` space:
+So they can, in a `bft` space, for what a call draws from `crypto` that writes on more than one shard.
 
-- a call that only reads;
-- a call that spans shards.
+A call that only reads waits for nobody in a `bft` space either: the node that asks for it draws the
+value, and tells the members with the call. It is new each time, but that node could ask until it
+likes the reply. What others are to trust, such as who won, a call that writes has to draw.
 
 Two things to mind:
 

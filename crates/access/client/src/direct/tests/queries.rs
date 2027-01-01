@@ -3,12 +3,21 @@
 use futures_util::FutureExt as _;
 use oleaph_meta::Assurance;
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Abort, Deadline, Interpreted, Outcome, Reads, Stamp, Version};
+use oleaph_storage::{Abort, Chance, Deadline, Interpreted, Outcome, Reads, Stamp, Version};
 
 use super::super::Direct;
 use super::{Scripted, misrouted, shard};
 use crate::remote::{Call, Reply};
 use crate::shards::{Error, Shards};
+
+/// `calls`, with queries that draw of nothing, as what they do is new each time.
+fn undrawn(calls: Vec<Call>) -> Vec<Call> {
+    let undrawn = |call| match call {
+        Call::Query(query) => Call::Query(Box::new(query.drawing_from(Chance::Missing))),
+        other => other,
+    };
+    calls.into_iter().map(undrawn).collect()
+}
 
 //= docs/apps.md#byzantine-fault-tolerant-spaces
 //# it is answered once `f + 1` members give the same answer at the same
@@ -31,7 +40,7 @@ fn an_app_s_call_that_only_reads_is_answered_at_an_agreed_version() {
             .now_or_never()
             .expect("ready");
         let calls = shards.calls.lock().clone();
-        (ran, calls)
+        (ran, undrawn(calls))
     };
     let done = || {
         Reply::Applied(Outcome::Called {
@@ -93,7 +102,9 @@ fn a_query_reads_what_the_replica_beside_the_client_applied_last() {
         assert_eq!(ran, Ok(Interpreted::Replied(b"ok".to_vec())));
         shards.calls.lock().clone()
     };
-    assert_eq!(asked(vec![done()]), [query(9)], "with no begin");
+    let [one, another] = [(); 2].map(|()| asked(vec![done()]));
+    assert_ne!(one, another, "each draws of something else");
+    assert_eq!(undrawn(one), [query(9)], "with no begin");
     // The members do not answer at a version they have not applied.
     let behind = Scripted {
         assurance: Some(Assurance::Bft),
@@ -102,7 +113,7 @@ fn a_query_reads_what_the_replica_beside_the_client_applied_last() {
     };
     let ran = Direct::new(&behind).run_call(SpaceId::DEFAULT, &call);
     let _unanswered = ran.now_or_never().expect("ready").unwrap_err();
-    let calls = behind.calls.lock().clone();
+    let calls = undrawn(behind.calls.lock().clone());
     assert_eq!(calls, [query(9), Call::Begin], "then as with none beside");
 }
 

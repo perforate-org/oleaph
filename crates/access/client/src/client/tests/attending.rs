@@ -29,7 +29,7 @@ fn tells(id: u8, outcome: Outcome) -> (u8, Node) {
 
 fn attended(client: &Client<Nodes, Stopped>, trusting: Trusting<'_>) -> Option<Attended> {
     let call = crate::fixture::call("get", &["a"]).with_access(oleaph_storage::Access::Read);
-    let read = Read::app(Deadline::ZERO, call)?;
+    let read = Read::app((Deadline::ZERO, oleaph_storage::Chance::Missing), call)?;
     let live = Live::read(Holder::new(7), Number::new(1), read);
     ready(client.attend(ledger().id(), live, trusting)).flatten()
 }

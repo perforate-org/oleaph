@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! asked   = u128(holder) (1 u64(number) read | 2 heed)
-//! read    = 1 as-of | 2 u64(moment) bytes(command)
+//! read    = 1 as-of | 2 u64(moment) chance bytes(command)
 //! heed    = u64(reign) u64(heard) (1 u64(past) | 2 u64(past)) u64(within, ms)
 //!           count u32 u64(number)*
 //! told    = u64(reign) (1 kept findings | 2 heard)
@@ -24,7 +24,9 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
 #[cfg(feature = "bft")]
 use oleaph_storage::Prefix;
-use oleaph_storage::{Access, Command, Deadline, KvStateOn, Outcome, Searched, Unsettled, Version};
+use oleaph_storage::{
+    Access, Chance, Command, Deadline, KvStateOn, Outcome, Searched, Unsettled, Version,
+};
 use oleaph_watches::{
     Heard, Holder, Number, Placed, Recorded, Recorder, Reign, Seen, Watches, Word, Words,
 };
@@ -88,20 +90,21 @@ impl Ground {
 pub enum Read {
     /// Of keys and of the graph.
     Looks(AsOf),
-    /// By an app, which only reads.
-    App(Deadline, Box<oleaph_storage::Call>),
+    /// By an app, which only reads: as of when, and what its random values are
+    /// made of, which whoever asks it chose.
+    App((Deadline, Chance), Box<oleaph_storage::Call>),
 }
 
 impl Read {
-    /// By `call` of an app, as of `moment`; `None` when it is of none, or may
+    /// By `call` of an app, as of `moment` and drawing of `chance`; `None` when it is of none, or may
     /// write, or runs once.
     #[must_use]
-    pub fn app(moment: Deadline, call: oleaph_storage::Call) -> Option<Self> {
+    pub fn app((moment, chance): (Deadline, Chance), call: oleaph_storage::Call) -> Option<Self> {
         let reads = call.access() == Access::Read
             && call.app_name().is_some()
             && call.body().is_none()
             && call.cause().is_none();
-        reads.then(|| Self::App(moment, Box::new(call)))
+        reads.then(|| Self::App((moment, chance), Box::new(call)))
     }
 
     /// As of when it reads.
@@ -109,7 +112,7 @@ impl Read {
     pub const fn moment(&self) -> Deadline {
         match self {
             Self::Looks(asked) => asked.moment(),
-            Self::App(moment, _) => *moment,
+            Self::App((moment, _), _) => *moment,
         }
     }
 
@@ -119,9 +122,10 @@ impl Read {
                 out.push(LOOKS);
                 asked.encode(out)
             }
-            Self::App(moment, call) => {
+            Self::App((moment, chance), call) => {
                 out.push(APP);
                 put_moment(out, *moment);
+                chance.encode(out);
                 let command = Command::Call((**call).clone());
                 let encoded = command.encode().map_err(io::Error::other)?;
                 put_bytes(out, encoded.payload())
@@ -137,10 +141,11 @@ impl Read {
             },
             APP => {
                 let moment = Deadline::from_nanos(reader.read()?);
+                let chance = Chance::decode(reader)?;
                 let Command::Call(call) = Command::decode(reader.bytes()?)? else {
                     return Err(DecodeError::Invalid);
                 };
-                Self::app(moment, call).ok_or(DecodeError::Invalid)
+                Self::app((moment, chance), call).ok_or(DecodeError::Invalid)
             }
             other => Err(DecodeError::Tag(other)),
         }
@@ -377,11 +382,11 @@ impl Live {
     #[cfg(feature = "bft")]
     pub(crate) fn under(self, area: &Prefix) -> Option<Self> {
         let asked = match self.asked {
-            Asked::Read(number, Read::App(moment, call)) => {
+            Asked::Read(number, Read::App(told, call)) => {
                 let Command::Call(call) = Command::Call(*call).under(area)? else {
                     return None;
                 };
-                Asked::Read(number, Read::App(moment, Box::new(call)))
+                Asked::Read(number, Read::App(told, Box::new(call)))
             }
             Asked::Read(..) => return None,
             heed @ Asked::Heed(_) => heed,
@@ -729,9 +734,9 @@ async fn kept(
     let reply = match read {
         Read::Looks(asked) => as_of::lead(replica, &asked, Some(&recorder)).await,
         // The node that asks checked who calls, as for any call of an app.
-        Read::App(_, call) => {
+        Read::App(told, call) => {
             let beside = Beside::of(replica, index).noted_by(&recorder);
-            query::lead(replica, beside, (moment, *call)).await
+            query::lead(replica, beside, (told, *call)).await
         }
     };
     let findings = match found(reply) {

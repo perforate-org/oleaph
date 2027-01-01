@@ -303,13 +303,25 @@ fn a_call_known_to_reach_past_one_shard_runs_across_them_at_once() {
 }
 
 /// It runs nowhere but at its client where no member may lie, and at each
-/// member where some may: these have nothing but the call in common.
+/// member where some may: these take no client's word for what it writes.
 #[test]
-fn a_call_across_shards_draws_what_nobody_knows_where_it_runs_once() {
+fn a_call_that_writes_across_shards_draws_what_nobody_knows_where_it_runs_once() {
     for (assurance, drawn) in [(Assurance::Cft, "Drawn"), (Assurance::Bft, "Call")] {
         let pair = Pair::halved(HALF, assurance);
         let answer = pair.run("draw", &["app/shop/b", "app/shop/y"]);
         assert_eq!(answer, Ok(replied(drawn)), "{assurance:?}");
+    }
+}
+
+//= docs/apps.md#draw-random-values
+//# the node that asks for it draws the value, and tells the members with the
+//# call
+#[test]
+fn a_call_that_only_reads_across_shards_draws_what_its_client_chose() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let pair = Pair::halved(HALF, assurance);
+        let reads = crate::fixture::call("draw", &[]).with_access(Access::Read);
+        assert_eq!(pair.run_call(&reads), Ok(replied("Drawn")), "{assurance:?}");
     }
 }
 

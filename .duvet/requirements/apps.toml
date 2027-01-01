@@ -362,6 +362,10 @@ target = "docs/apps.md#draw-random-values"
 quote = "No `f` members can know it earlier, or choose it."
 
 [[spec]]
+target = "docs/apps.md#draw-random-values"
+quote = "the node that asks for it draws the value, and tells the members with the call"
+
+[[spec]]
 target = "docs/apps.md#call-out-over-http"
 quote = "A name that resolves to a private address is refused; to call one, list the address itself."
 

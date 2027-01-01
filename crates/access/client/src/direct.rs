@@ -1412,7 +1412,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         reads: Reads,
     ) -> Result<Reply, Error> {
         let query = Query::new(*at, self.shards.now(), call.clone())
-            .ok_or_else(|| Error::Failed("the call is no app's".to_owned()))?;
+            .ok_or_else(|| Error::Failed("the call is no app's".to_owned()))?
+            .drawing_from(ahead::chance_for(call)?);
         let query = Call::Query(Box::new(query));
         if reads == Reads::OneNode
             && let Some(reply) = self.shards.alone(held.id(), &query).await
