@@ -18,8 +18,7 @@ use oleaph_jobs::Issuer;
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, Footprint, KvState, Lacked,
-    MessageId, Noted, Outcalled, Outcome, Packed, Prefix, Request, SpaceId, Span, Tried, Version,
-    WriteBatch,
+    MessageId, Noted, Outcome, Packed, Prefix, Request, SpaceId, Span, Tried, Version, WriteBatch,
 };
 
 use oleaph_crypto::merkle::Digest;
@@ -38,7 +37,7 @@ use self::parted::issued;
 use self::rehearsal::Upkeep;
 pub(crate) use self::rehearsal::{Coming, Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
-use self::runs::Received;
+use self::runs::{Received, Tells as _};
 pub use self::settled::Settled;
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
@@ -661,51 +660,6 @@ impl Ledger {
         area: Option<&Prefix>,
     ) -> Result<Cow<'_, Rollouts>, Undone<Disallowed>> {
         self.apps.rollouts(self.kv(), area)
-    }
-
-    /// Hands `outcalled` to the handler that awaits it, here, or has the
-    /// members run it across the shards its keys lie on. One that cannot run
-    /// is dropped. `None` when the shard used every version there is.
-    ///
-    /// # Errors
-    ///
-    /// As [`Ledger::advance`].
-    fn tell(&mut self, outcalled: Outcalled) -> Result<Option<()>, Fault> {
-        let Some(handler) = Apps::handing(self.state.kv(), &outcalled) else {
-            return Ok(Some(()));
-        };
-        let ran = if handler.fits(self.state.shard().keys()) {
-            match self.write(Command::Call(handler))? {
-                Some(Applied::Data(Outcome::Aborted(abort))) => Some(abort),
-                Some(_) => None,
-                None => return Ok(None),
-            }
-        } else {
-            Some(Abort::Ungraphed)
-        };
-        match ran {
-            None | Some(Abort::Held { .. } | Abort::Locked { .. }) => Ok(Some(())),
-            Some(Abort::Ungraphed) if self.proves() => {
-                self.apps.owe(outcalled, moment(self.receipts.now()));
-                Ok(Some(()))
-            }
-            Some(_) => Ok(self.write(Command::Outcalled(outcalled))?.map(drop)),
-        }
-    }
-
-    /// What a daemon is told that brought `outcalled`, what came of a mail:
-    /// its app has it now, or it is to try again. `None` when the shard used
-    /// every version there is.
-    ///
-    /// # Errors
-    ///
-    /// As [`Ledger::advance`].
-    fn tell_mailed(&mut self, outcalled: Outcalled) -> Result<Option<Outcome>, Fault> {
-        let id = outcalled.id();
-        if self.tell(outcalled)?.is_none() {
-            return Ok(None);
-        }
-        Ok(Some(self.apps.mailed(self.state.kv(), id)))
     }
 
     /// Whether its members run calls of its apps across shards, which take
@@ -1579,6 +1533,9 @@ impl Ledger {
                 return Ok(Settled::Disallowed(disallowed));
             }
         };
+        // What proofs show is of no space, even if it touches the keys of one
+        // alone: what they hold after it is written down apart.
+        let metered = metered.filter(|_| !is_shown);
         if let Err(refused) = self.charge((id, expiry), metered, &command)? {
             return Ok(refused);
         }

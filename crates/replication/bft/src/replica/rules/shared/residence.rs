@@ -40,7 +40,7 @@ const LEAVING: u8 = 4;
 /// The most keys of a space on its way that one command brings, and how
 /// many bytes of them are enough: more would keep the shard from the writes
 /// of its other spaces for too long, or not fit in a command.
-const CHUNK: Limit = Limit::entries(1024).within(1 << 20);
+const CHUNK: Limit = Limit::entries(4096).within(1 << 20);
 
 /// How far a space on its way came.
 #[derive(Debug, Clone, PartialEq, Eq)]

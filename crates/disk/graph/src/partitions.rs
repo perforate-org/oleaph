@@ -30,13 +30,14 @@ use crate::intent::{Act, Carried, EdgeIntent, Pick, Unfit};
 use crate::partitions::chunks::{Arriving, Assembly};
 use crate::partitions::memory::SharedMemory;
 use crate::partitions::removal::Vanished;
-use crate::partitions::room::Endings;
+use crate::partitions::room::{Endings, Seat};
 use crate::partitions::sheet::Sheet;
 use crate::partitions::tract::TractGraph;
 use crate::partitions::tract::afresh::{self, Writing};
 use crate::partitions::tract::contents::{self, Own};
 use crate::partitions::tract::edges;
 use crate::partitions::tract::names::View;
+use crate::partitions::tract::trial::{Being, Trial};
 use crate::partitions::tracts::Tracts;
 use crate::read::Roster;
 use crate::read::{Common, GraphRead, Neighbors};
@@ -54,6 +55,9 @@ pub const GHOST: NodeLabel = NodeLabel::new(u16::MAX);
 /// first, as a graph looks at every property up to the last it has declared
 /// when a node goes, and ghosts come and go with edges.
 const STANDS_FOR: Property<u64> = Property::new(0);
+
+/// Where no vertex is added.
+const NONE_ADDED: BTreeSet<GlobalVertexId> = BTreeSet::new();
 
 /// The partitions a shard holds, on memory `M`: those that lie together in
 /// one graph, a [`Tract`] of them.
@@ -317,18 +321,15 @@ impl<M: Memory + Default + Clone> Partitions<M> {
                 let Ok(vgp) = place.choose(|vgp| Ok::<_, Infallible>(self.grown(vgp)));
                 self.add(vgp, labels)
             }
-            Change::SetProperty {
-                vertex,
-                property,
-                value,
-            } => self.own(*vertex, Own::Set(*property, *value)),
-            Change::RemoveProperty {
-                vertex,
-                property,
-                of,
-            } => self.own(*vertex, Own::Unset(*property, *of)),
-            Change::AddNodeLabel { vertex, label } => self.own(*vertex, Own::Label(*label)),
-            Change::RemoveNodeLabel { vertex, label } => self.own(*vertex, Own::Unlabel(*label)),
+            Change::SetProperty { .. }
+            | Change::RemoveProperty { .. }
+            | Change::AddNodeLabel { .. }
+            | Change::RemoveNodeLabel { .. } => {
+                let Some((vertex, own)) = Own::of(change) else {
+                    return Ok(Effect::absent());
+                };
+                self.own(vertex, own)
+            }
         };
         applied.map(Effect::from)
     }
@@ -372,11 +373,14 @@ impl<M: Memory + Default + Clone> Partitions<M> {
     where
         M: Clone,
     {
-        if part.additions().next().is_none() {
-            return self.check_beside(part, promised);
+        let added: BTreeSet<_> = part.additions().collect();
+        let goes_again = |removal: &Removal| added.contains(&removal.vertex());
+        if added.is_empty() || self.has_room_for(part) && !part.removals().any(goes_again) {
+            return self.check_beside(part, promised, &added);
         }
         // The rest may be of the vertices added.
-        self.with_added(part)?.check_beside(part, promised)
+        let with_them = self.with_added(part)?;
+        with_them.check_beside(part, promised, &NONE_ADDED)
     }
 
     /// A copy, which shares the pages it does not write, with the vertices
@@ -386,7 +390,7 @@ impl<M: Memory + Default + Clone> Partitions<M> {
         M: Clone,
     {
         let mut copy = self.clone();
-        copy.reserve(part)?;
+        copy.reserve(part.additions())?;
         for vertex in part.additions() {
             let _added = copy.fill(vertex)?;
         }
@@ -408,13 +412,31 @@ impl<M: Memory + Default + Clone> Partitions<M> {
         })
     }
 
-    /// Keeps the numbers of the vertices `part` adds, which are the next
-    /// ([`Self::numbers`]).
-    fn reserve(&mut self, part: &EdgeIntents) -> Result<(), Error> {
-        part.additions().try_for_each(|vertex| {
+    /// Whether the vertices `part` adds are the next ([`Self::numbers`]) of
+    /// partitions held, whose graphs have nodes left for them all.
+    fn has_room_for(&self, part: &EdgeIntents) -> bool {
+        // Each may take one that says which is next, too.
+        let nodes = part.additions().count().saturating_mul(2);
+        let room = |held: &TractGraph<M>| {
+            let all = held.graph().node_count().saturating_add(nodes);
+            u32::try_from(all).is_ok_and(|all| all < u32::MAX)
+        };
+        let mut vgps = part.additions().map(GlobalVertexId::vgp);
+        vgps.all(|vgp| self.held.get(vgp).is_some_and(room)) && self.numbers(part)
+    }
+
+    /// Keeps the numbers of `added`, which are the next ([`Self::numbers`]).
+    fn reserve(&mut self, added: impl IntoIterator<Item = GlobalVertexId>) -> Result<(), Error> {
+        added.into_iter().try_for_each(|vertex| {
             let vgp = vertex.vgp();
             self.holding([vgp], |held| held.at(vgp)?.reserve(vgp))
         })
+    }
+
+    /// As [`Self::reserve`], where there is room for them
+    /// ([`Self::has_room_for`]).
+    fn keep(&mut self, added: Vec<GlobalVertexId>) {
+        self.reserve(added).unwrap_or_default();
     }
 
     /// Makes `vertex`, whose number is kept since its part was prepared
@@ -439,41 +461,52 @@ impl<M: Memory + Default + Clone> Partitions<M> {
     }
 
     /// Whether what `part` does to the vertices there are can be done, as
-    /// [`Self::check_part`] says.
+    /// [`Self::check_part`] says, and to those `added`, which it adds.
     fn check_beside<'part>(
         &self,
         part: &'part EdgeIntents,
         promised: impl IntoIterator<Item = &'part EdgeIntent>,
-    ) -> Result<(), Error>
-    where
-        M: Clone,
-    {
+        added: &BTreeSet<GlobalVertexId>,
+    ) -> Result<(), Error> {
         part.removals()
             .try_for_each(|removal| self.check_removal(removal))?;
         part.alike().try_for_each(|alike| {
             // What is left to add beside whatever is there needs none of it.
             let last = alike.iter().rposition(EdgeIntent::goes_by_edges);
             let bound = last.and_then(|last| alike.get(..=last));
-            self.check_alike(bound.unwrap_or_default())
+            self.check_alike(bound.unwrap_or_default(), added)
         })?;
         let endings = Endings::of(part.iter(), promised, |of| self.homes(of));
-        self.check_ends(&endings)?;
-        self.check_endings(&endings)?;
-        self.check_owned(part)
+        self.check_ends(&endings, added)?;
+        self.check_endings(&endings, added)?;
+        self.check_owned(part, added)
     }
 
-    /// Whether each change of `part` to what a vertex has of its own can be
-    /// made, one after another: tried on a copy, which shares the pages it
-    /// does not write.
-    fn check_owned(&self, part: &EdgeIntents) -> Result<(), Error>
-    where
-        M: Clone,
-    {
-        let mut copy = None;
-        part.owned().try_for_each(|owned| {
-            let copy = copy.get_or_insert_with(|| self.clone());
-            copy.apply(owned).map(drop)
-        })
+    /// Whether each change of `part` to what a vertex has of its own, one there
+    /// or one of those `added`, can be made, one after another.
+    fn check_owned(
+        &self,
+        part: &EdgeIntents,
+        added: &BTreeSet<GlobalVertexId>,
+    ) -> Result<(), Error> {
+        let mut trials = BTreeMap::new();
+        for change in part.owned() {
+            contents::check_reserved(change.property())?;
+            let Some((vertex, own)) = Own::of(change) else {
+                continue;
+            };
+            let held = self.held_for(vertex)?;
+            let trial = trials
+                .entry(held.tract().first())
+                .or_insert_with(|| Trial::on(held.view()));
+            let is = if added.contains(&vertex) {
+                Being::Added
+            } else {
+                Being::There
+            };
+            trial.make(vertex, own, is)?;
+        }
+        Ok(())
     }
 
     /// Removes `vertex`, all of whose edges are here.
@@ -512,7 +545,7 @@ impl<M: Memory + Default + Clone> Partitions<M> {
         self.holding(intent.vgps(), |held| {
             // Every end is checked before any is changed, so that a
             // refused edge leaves no ghost behind.
-            held.check_vertices(intent)?;
+            held.check_vertices(intent, &NONE_ADDED)?;
             match intent.act() {
                 Act::Link(value, _) => held.link(intent, value.as_ref()),
                 Act::Unlink(pick) => {
@@ -539,7 +572,7 @@ impl<M: Memory + Default + Clone> Partitions<M> {
             .filter_map(|of| of.pick().map(|pick| (*of, pick)))
             .unzip();
         let effects = self.holding(first.vgps(), |held| {
-            held.check_vertices(first)?;
+            held.check_vertices(first, &NONE_ADDED)?;
             held.unlink(first, &picks)
         })?;
         for (removal, effect) in removals.into_iter().zip(&effects) {
@@ -1056,30 +1089,49 @@ impl<M: Memory + Clone> Partitions<M> {
     /// [`Error::Absent`] when there is no edge to remove and
     /// [`Error::Present`] when there is one like the one to add.
     pub fn check(&self, intent: &EdgeIntent) -> Result<(), Error> {
-        self.check_alike(std::slice::from_ref(intent))
+        self.check_alike(std::slice::from_ref(intent), &NONE_ADDED)
+    }
+
+    /// The tract that `vertex` lives in: a partition not held yet is one with
+    /// no vertex.
+    fn held_for(&self, vertex: GlobalVertexId) -> Result<&TractGraph<M>, Error> {
+        let vgp = vertex.vgp();
+        self.held.get(vgp).ok_or(Error::Graph {
+            vgp,
+            source: lara_graph::Error::UnknownNode,
+        })
     }
 
     /// Checks that the vertices of `intent` are there, and that an edge may
     /// carry what it adds one with.
-    fn check_vertices(&self, intent: &EdgeIntent) -> Result<(), Error> {
+    fn check_vertices(
+        &self,
+        intent: &EdgeIntent,
+        added: &BTreeSet<GlobalVertexId>,
+    ) -> Result<(), Error> {
         for vertex in intent.vertices() {
-            let vgp = vertex.vgp();
-            // A partition not held yet is one with no vertex.
-            let held = self.held.get(vgp).ok_or(Error::Graph {
-                vgp,
-                source: lara_graph::Error::UnknownNode,
-            })?;
-            held.takes(vertex, intent)?;
+            let held = self.held_for(vertex)?;
+            if added.contains(&vertex) {
+                let vgp = vertex.vgp();
+                let failed = |source| Error::Graph { vgp, source };
+                held.takes_value(intent).map_err(failed)?;
+            } else {
+                held.takes(vertex, intent)?;
+            }
         }
         Ok(())
     }
 
     /// Checks each of `alike`, of the same ends and label, the removals
     /// first, as [`Self::check`] does, once those before it are carried out.
-    fn check_alike(&self, alike: &[EdgeIntent]) -> Result<(), Error> {
+    fn check_alike(
+        &self,
+        alike: &[EdgeIntent],
+        added: &BTreeSet<GlobalVertexId>,
+    ) -> Result<(), Error> {
         alike
             .iter()
-            .try_for_each(|intent| self.check_vertices(intent))?;
+            .try_for_each(|intent| self.check_vertices(intent, added))?;
         let bound = alike.iter().find(|intent| intent.goes_by_edges());
         for (intent, vgp) in bound
             .into_iter()
@@ -1126,13 +1178,15 @@ impl<M: Memory + Clone> Partitions<M> {
                 || near.contains(&ends.to())
         };
         let near = others.iter().filter(is_near).copied();
-        self.check_endings(&Endings::of([intent], near, |of| self.homes(of)))
+        let endings = Endings::of([intent], near, |of| self.homes(of));
+        self.check_endings(&endings, &NONE_ADDED)
     }
 
     /// Checks that the vertices of `endings` are there, and that their edges
     /// may carry what they do, as [`Self::check`] does of one.
-    fn check_ends(&self, endings: &Endings) -> Result<(), Error> {
+    fn check_ends(&self, endings: &Endings, added: &BTreeSet<GlobalVertexId>) -> Result<(), Error> {
         let endings = endings.by_vertex();
+        let endings = endings.filter(|at| !added.contains(&at.vertex()));
         for at in endings.filter(|at| self.home(at.vertex().vgp()) == at.vgp()) {
             let vgp = at.vgp();
             // A partition not held yet is one with no vertex.
@@ -1146,7 +1200,11 @@ impl<M: Memory + Clone> Partitions<M> {
     }
 
     /// Checks that `endings` have room, as [`Self::check_room`] does.
-    fn check_endings(&self, endings: &Endings) -> Result<(), Error> {
+    fn check_endings(
+        &self,
+        endings: &Endings,
+        added: &BTreeSet<GlobalVertexId>,
+    ) -> Result<(), Error> {
         for (home, label, of) in endings.carried() {
             let held = self.held.get(home).ok_or(Error::Unheld(home))?;
             let of = of.ok_or(lara_graph::Error::WrongKind);
@@ -1161,11 +1219,19 @@ impl<M: Memory + Clone> Partitions<M> {
         for at in endings.by_vertex() {
             let home = at.vgp();
             let held = self.held.get(home).ok_or(Error::Unheld(home))?;
-            at.check(held.graph(), held.names().node(at.vertex()))
-                .map_err(|source| {
-                    let vgp = self.at_home(at.vertex(), home).unwrap_or(home);
-                    Error::Graph { vgp, source }
-                })?;
+            let is_added = || {
+                // Elsewhere it is a ghost, as any other.
+                added.contains(&at.vertex()) && self.home(at.vertex().vgp()) == home
+            };
+            let seat = match held.names().node(at.vertex()) {
+                Some(node) => Seat::Node(node),
+                None if is_added() => Seat::Added,
+                None => Seat::Ghost,
+            };
+            at.check(held.graph(), seat).map_err(|source| {
+                let vgp = self.at_home(at.vertex(), home).unwrap_or(home);
+                Error::Graph { vgp, source }
+            })?;
         }
         Ok(())
     }

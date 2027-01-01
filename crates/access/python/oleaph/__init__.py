@@ -7,6 +7,7 @@ It reads and writes in as few round trips as each operation allows. See
 from . import errors, nodes, t, temporal
 from ._json import Json
 from .batch import Batch
+from .cached import CachedSpace
 from .client import (
     DELETE,
     Cluster,
@@ -28,15 +29,18 @@ from .graph import (
     Step,
     SubGraph,
 )
+from .live import Live, LiveSpace, LiveView
 from .maps import Bounds, Map, RangeOptions
 from .nodes import NodeId
 from .query import Edge, Node, Path, QueryResult
+from .stream import RowStream, StreamView
 from .transaction import Transaction
 
 __all__ = [
     "DELETE",
     "Batch",
     "Bounds",
+    "CachedSpace",
     "Cluster",
     "DecodeError",
     "Direction",
@@ -46,6 +50,9 @@ __all__ = [
     "GraphChanges",
     "GraphReads",
     "Json",
+    "Live",
+    "LiveSpace",
+    "LiveView",
     "Map",
     "Node",
     "NodeId",
@@ -53,10 +60,12 @@ __all__ = [
     "Path",
     "QueryResult",
     "RangeOptions",
+    "RowStream",
     "Snapshot",
     "Space",
     "SpaceView",
     "Step",
+    "StreamView",
     "SubGraph",
     "Transaction",
     "connect",

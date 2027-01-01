@@ -271,7 +271,8 @@ mod tests {
         assert!(opened(&path).unwrap().is_none());
         fs::write(&path, "").unwrap();
         assert!(opened(&path).unwrap().is_some());
-        assert!(opened(&path.join("below")).is_err());
+        // No name has a NUL, which no system takes for a file that is gone.
+        assert!(opened(&dir.path().join("a\0b")).is_err());
     }
 
     #[test]

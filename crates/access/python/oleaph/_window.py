@@ -30,6 +30,11 @@ def encode_window[K](map: Map[K, Any], options: RangeOptions[K]) -> bytes | None
     return sized(span.start) + end + tail
 
 
+def read_value[V](map: Map[Any, V], held: bytes | None) -> V | None:
+    """The value of ``map`` that ``held`` is, if it is one."""
+    return None if held is None else map.value.decode(held)
+
+
 def entries[K, V](map: Map[K, V], read: Reader) -> Iterator[tuple[K, V]]:
     """The entries of ``map`` that ``read`` holds."""
     while read.more:

@@ -404,7 +404,7 @@ impl<'shards, S: Shards> Access<'shards, S> {
 
     /// What was `found` in `space` as an answer to whoever has `sight` of
     /// it, by the names there are.
-    async fn tell<G: Graph<Error = Error>>(
+    pub(super) async fn tell<G: Graph<Error = Error>>(
         &self,
         space: SpaceId,
         mut found: Found<'_, '_, G>,
