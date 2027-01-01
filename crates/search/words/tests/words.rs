@@ -705,12 +705,10 @@ async fn what_a_node_cannot_tell_of_it_says() {
     words.keep_up(&held(&replica));
     let tea = best(SAID, "tea", 9);
     let forgotten = told_then(&words, &replica, &tea, before).unwrap();
-    let why = Unsettled::Forgotten;
-    assert_eq!(forgotten, Told::Unsettled { why, held: None });
+    let unsettled = |why| Told::Unsettled { why, held: None };
+    assert_eq!(forgotten, unsettled(Unsettled::Forgotten));
     let ahead = Deadline::from_nanos(u64::MAX);
     let open = told_then(&words, &replica, &tea, ahead).unwrap();
-    let why = Unsettled::Open {
-        closed: clock(&replica),
-    };
-    assert_eq!(open, Told::Unsettled { why, held: None });
+    let closed = clock(&replica);
+    assert_eq!(open, unsettled(Unsettled::Open { closed }));
 }
