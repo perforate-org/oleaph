@@ -272,7 +272,8 @@ impl<'a, S: Shards> Connection<'a, S> {
         replies: &mut Replies,
     ) -> Result<(), Refusal> {
         while let Some(statement) = statements.next() {
-            let prepared = self.prepare(&statement, &[]).await?;
+            let prepared = self.prepare(statement.text(), &[]).await;
+            let prepared = prepared.map_err(|why| statement.refused(why))?;
             let values = prepared.read(&[], &Formats::TEXT, None)?;
             if let Some(copying) = prepared.copying() {
                 let rest = Then::Statements(statements);
@@ -285,7 +286,8 @@ impl<'a, S: Shards> Connection<'a, S> {
             }
             let with = (Formats::TEXT, self.load.another());
             let mut portal = Portal::new(Arc::new(prepared), values, with)?;
-            apart(|| self.run(&mut portal, company, replies)).await?;
+            let run = apart(|| self.run(&mut portal, company, replies)).await;
+            run.map_err(Refusal::elsewhere)?;
             let _rows = portal.announce(replies);
             portal.send(0, self.settings.zone(), replies).await?;
         }
@@ -332,7 +334,8 @@ impl<'a, S: Shards> Connection<'a, S> {
                 let mut portal = self.take(&name)?;
                 if portal.is_vague() {
                     // What it finds says of which types its columns are.
-                    apart(|| self.run(&mut portal, company, replies)).await?;
+                    let run = apart(|| self.run(&mut portal, company, replies)).await;
+                    run.map_err(Refusal::elsewhere)?;
                 }
                 portal.describe(replies);
                 let _none = self.portals.insert(name, portal);
@@ -347,7 +350,8 @@ impl<'a, S: Shards> Connection<'a, S> {
                     let _then = self.copy(&copying, with, replies).await?;
                     return Ok(());
                 }
-                apart(|| self.run(&mut portal, company, replies)).await?;
+                let run = apart(|| self.run(&mut portal, company, replies)).await;
+                run.map_err(Refusal::elsewhere)?;
                 let limit = usize::try_from(limit).unwrap_or(usize::MAX);
                 portal.send(limit, self.settings.zone(), replies).await?;
                 let _none = self.portals.insert(name, portal);

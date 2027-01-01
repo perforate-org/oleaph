@@ -143,23 +143,23 @@ const ANSWERS: &[(&str, &str)] = &[
 const REFUSED: &[(&str, &str)] = &[
     (
         "UPDATE person SET age = 1 RETURNING WITH (OLD AS person) age",
-        "is given more than once",
+        "specified more than once",
     ),
     (
         "UPDATE person SET age = 1 RETURNING WITH (OLD AS o, NEW AS o) age",
-        "is given more than once",
+        "specified more than once",
     ),
     (
         "UPDATE person SET age = 1 RETURNING WITH (OLD AS o) old.age",
-        "no table in scope provides old",
+        "missing FROM-clause entry for table \"old\"",
     ),
     (
         "UPDATE person SET age = old.age + 1 RETURNING age",
-        "no table in scope provides old",
+        "missing FROM-clause entry for table \"old\"",
     ),
     (
         "UPDATE person SET age = 1 WHERE old.age = 30 RETURNING age",
-        "no table in scope provides old",
+        "missing FROM-clause entry for table \"old\"",
     ),
 ];
 
