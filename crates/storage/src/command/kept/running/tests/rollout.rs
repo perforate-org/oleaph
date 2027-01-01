@@ -1,5 +1,6 @@
 //! Calls of an app that some people get another version of.
 
+use oleaph_codec::Level;
 use oleaph_cohort::{Cohort, Person};
 use oleaph_crypto::Principal;
 
@@ -117,7 +118,7 @@ fn a_call_says_whom_it_is_of_and_round_trips() {
     let call = of_shop().of_person(Some(person));
     let encoded = Command::Call(call.clone()).encode().unwrap();
     assert_eq!(
-        Command::decode(encoded.payload()).unwrap(),
+        Command::decode(Level::FIRST, encoded.payload()).unwrap(),
         Command::Call(call)
     );
     assert_eq!(of_shop().of_person(Some(person)).of_person(None), of_shop());

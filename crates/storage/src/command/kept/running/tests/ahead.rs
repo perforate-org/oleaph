@@ -1,5 +1,6 @@
 //! Calls across shards that trust no coordinator.
 
+use oleaph_codec::Level;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -464,11 +465,11 @@ fn it_round_trips_as_a_command_and_within_a_part() {
     assert!(asked.is_repeatable());
     assert_eq!(asked.reach(), None);
     let encoded = asked.clone().encode().unwrap();
-    assert_eq!(Command::decode(encoded.payload()), Ok(asked));
+    assert_eq!(Command::decode(Level::FIRST, encoded.payload()), Ok(asked));
     assert_eq!(send(&mut states[0], &claim, 0), prepared());
     let held = Command::Prepare(part(&states[0]).clone());
     let written = held.clone().encode().unwrap();
-    assert_eq!(Command::decode(written.payload()), Ok(held));
+    assert_eq!(Command::decode(Level::FIRST, written.payload()), Ok(held));
 }
 
 /// Writes on each shard, and touches nothing else.
@@ -595,7 +596,7 @@ fn a_daemon_s_call_across_shards_runs_once() {
     let [mut left, mut right] = states;
     let whole = Command::Prepare(part(&left).clone());
     let payload = whole.clone().encode().unwrap();
-    assert_eq!(Command::decode(payload.payload()), Ok(whole));
+    assert_eq!(Command::decode(Level::FIRST, payload.payload()), Ok(whole));
     let again = Command::Call(of_bot(1));
     assert_eq!(left.recalled(&again), None, "not yet");
     let held = command(&mut left, 4, again.clone());
@@ -700,7 +701,7 @@ fn a_part_that_takes_a_message_lies_where_its_call_begins() {
     for whole in [left, right] {
         let sent = Command::Prepare(whole.clone());
         let payload = sent.clone().encode().unwrap();
-        assert_eq!(Command::decode(payload.payload()), Ok(sent));
+        assert_eq!(Command::decode(Level::FIRST, payload.payload()), Ok(sent));
     }
 }
 
@@ -808,7 +809,7 @@ fn what_a_call_leaves_is_of_its_part() {
     for whole in [left, right] {
         let sent = Command::Prepare(whole.clone());
         let payload = sent.clone().encode().unwrap();
-        assert_eq!(Command::decode(payload.payload()), Ok(sent));
+        assert_eq!(Command::decode(Level::FIRST, payload.payload()), Ok(sent));
     }
     let bare = left.part().clone().leaving(Leaving::default());
     assert_ne!(bare.digest().ok(), left.part().digest().ok());
@@ -953,7 +954,10 @@ fn a_call_that_hands_an_answer_on_round_trips() {
     assert_eq!(whole.follows(), None, "from no other shard's clock");
     for command in [Command::Call(handler), whole] {
         let payload = command.clone().encode().unwrap();
-        assert_eq!(Command::decode(payload.payload()), Ok(command));
+        assert_eq!(
+            Command::decode(Level::FIRST, payload.payload()),
+            Ok(command)
+        );
     }
 }
 

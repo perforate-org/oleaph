@@ -32,7 +32,9 @@ use oleaph_watches::{
 use super::beside::Beside;
 use super::{as_of, query};
 use crate::remote::as_of::{put_sights, read_sights};
-use crate::remote::{AS_OF, AsOf, LIVE, NONE, Reply, SOME, Sight, TOLD, failed, millis, put_count};
+use crate::remote::{
+    AS_OF, ASKED, AsOf, LIVE, NONE, Reply, SOME, Sight, TOLD, failed, millis, put_count,
+};
 
 const READ: u8 = 1;
 const HEED: u8 = 2;
@@ -137,7 +139,7 @@ impl Read {
             },
             APP => {
                 let moment = Deadline::from_nanos(reader.read()?);
-                let Command::Call(call) = Command::decode(reader.bytes()?)? else {
+                let Command::Call(call) = Command::decode(ASKED, reader.bytes()?)? else {
                     return Err(DecodeError::Invalid);
                 };
                 Self::app(moment, call).ok_or(DecodeError::Invalid)

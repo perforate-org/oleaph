@@ -4396,7 +4396,9 @@ dependencies = [
 name = "oleaph-release"
 version = "0.0.1"
 dependencies = [
+ "oleaph-codec",
  "oleaph-vault",
+ "proptest",
  "tempfile",
  "thiserror",
 ]

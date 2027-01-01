@@ -1,7 +1,7 @@
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use oleaph_codec::{Order, Reader};
+use oleaph_codec::{Level, Order, Reader};
 use oleaph_data::{Format, Formats, marked, unmarked};
 use oleaph_graph::{Change, Found, GraphRead, Vgp};
 use oleaph_logs::RequestId;
@@ -553,7 +553,7 @@ proptest! {
             None => call,
         };
         let encoded = Command::Call(call.clone()).encode().unwrap();
-        prop_assert_eq!(Command::decode(encoded.payload()).unwrap(), Command::Call(call.clone()));
+        prop_assert_eq!(Command::decode(Level::FIRST, encoded.payload()).unwrap(), Command::Call(call.clone()));
         let mut out = Vec::new();
         call.encode(&mut out).unwrap();
         let mut reader = Reader::new(&out);

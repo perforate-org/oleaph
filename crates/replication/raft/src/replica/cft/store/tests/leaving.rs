@@ -2,6 +2,7 @@
 //! what the replica must not forget, and takes the shard again only from
 //! its leader.
 
+use oleaph_release::{Course, Release};
 use std::borrow::Cow;
 use std::path::PathBuf;
 
@@ -149,7 +150,11 @@ fn a_replica_that_holds_a_state_runs_on_as_its_seed_comes_again() {
         let voters = BTreeMap::from([(id(1), peer(1))]);
         stores[0]
             .shared
-            .sow_founding(&crate::keys::empty(ShardId::FIRST), &voters)
+            .sow_founding(
+                &crate::keys::empty(ShardId::FIRST),
+                &voters,
+                Course::first(Release::OURS),
+            )
             .unwrap();
         stores[0].plant().unwrap();
         let after = stores[0].replica(ShardId::FIRST).unwrap().unwrap();
@@ -174,7 +179,11 @@ fn a_seed_plants_nothing_where_the_replica_was_left_out() {
         let voters = BTreeMap::from([(id(1), peer(1))]);
         let sow = || {
             left.shared
-                .sow_founding(&crate::keys::empty(ShardId::FIRST), &voters)
+                .sow_founding(
+                    &crate::keys::empty(ShardId::FIRST),
+                    &voters,
+                    Course::first(Release::OURS),
+                )
                 .unwrap();
             left.plant().unwrap();
             left.replica(ShardId::FIRST).unwrap()

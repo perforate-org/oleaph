@@ -71,7 +71,8 @@ pub enum Applied {
     Split(Halves),
     /// The entry does not fit the shard as it is now: a command touches a
     /// key outside its span, or a split names another epoch or a key not
-    /// strictly inside it. Nothing changed; this is the shard as it is, for
+    /// strictly inside it, or a command has a form that the shard's level
+    /// does not. Nothing changed; this is the shard as it is, for
     /// the sender to route again.
     Misrouted(Shard),
     /// A split found a transaction across shards prepared and not decided

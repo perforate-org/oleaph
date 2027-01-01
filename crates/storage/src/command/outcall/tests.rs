@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Level, Reader};
 use oleaph_cohort::Person;
 use oleaph_cow::Id as _;
 use proptest::prelude::*;
@@ -157,7 +157,7 @@ proptest! {
     fn what_came_of_a_mail_round_trips(id in mail_ids(), home in bytes(), came in fetched()) {
         let told = Command::Mailed(Mailed::new(id, home, came));
         let encoded = told.clone().encode().unwrap();
-        prop_assert_eq!(Command::decode(encoded.payload()), Ok(told));
+        prop_assert_eq!(Command::decode(Level::FIRST, encoded.payload()), Ok(told));
     }
 
     #[test]

@@ -7,11 +7,11 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use oleaph_storage::Sure as _;
 use std::ops::Bound::{Excluded, Included};
 
 use criterion as _;
-use oleaph_codec::Reader;
+use oleaph_codec::{Level, Reader};
+use oleaph_storage::Sure as _;
 use oleaph_storage::{
     Abort, Collect, Command, Contents, Deadline, Decide, Decided, Decision, Draft, End, Fate,
     Finished, Handing, KvState, Lock, Moments, Noted, Outcome, Outline, Prepare, Primary, Sought,
@@ -410,7 +410,11 @@ fn commands_of_both_phases_roundtrip() {
         decide(2, Decision::Abort),
     ] {
         let encoded = command.clone().encode().unwrap();
-        assert_eq!(Command::decode(encoded.payload()), Ok(command), "roundtrip");
+        assert_eq!(
+            Command::decode(Level::FIRST, encoded.payload()),
+            Ok(command),
+            "roundtrip"
+        );
     }
     assert_eq!(TxnId::new(255).to_string(), "tff", "display");
 }

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use oleaph_codec::Reader;
+use oleaph_codec::{Level, Reader};
 use oleaph_crypto::Principal;
 
 use super::{apply, called, interpreting, unmetered};
@@ -182,12 +182,12 @@ fn a_call_of_an_app_names_it_and_round_trips() {
     assert_eq!(call.digest(), None);
     let encoded = Command::Call(call.clone()).encode().unwrap();
     assert_eq!(
-        Command::decode(encoded.payload()).unwrap(),
+        Command::decode(Level::FIRST, encoded.payload()).unwrap(),
         Command::Call(call)
     );
     let installed = Command::Install(version("echo")).encode().unwrap();
     assert_eq!(
-        Command::decode(installed.payload()).unwrap(),
+        Command::decode(Level::FIRST, installed.payload()).unwrap(),
         Command::Install(version("echo"))
     );
     let script = Call::new(Digest::component(b"x"), Vec::new(), Vec::new());
@@ -204,7 +204,7 @@ fn a_call_of_an_app_carries_who_made_it() {
         assert_eq!(call.caller(), caller);
         let encoded = Command::Call(call.clone()).encode().unwrap();
         assert_eq!(
-            Command::decode(encoded.payload()).unwrap(),
+            Command::decode(Level::FIRST, encoded.payload()).unwrap(),
             Command::Call(call),
             "{caller:?} round trips"
         );
@@ -481,7 +481,7 @@ fn an_app_reaches_keys_outside_its_area_only_as_granted() {
     );
     let encoded = Command::Call(reading()).encode().unwrap();
     assert_eq!(
-        Command::decode(encoded.payload()).unwrap(),
+        Command::decode(Level::FIRST, encoded.payload()).unwrap(),
         Command::Call(reading())
     );
 }
@@ -789,7 +789,10 @@ fn a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number() {
         assert_eq!(call.delivery(), None);
         let command = Command::Call(call);
         let payload = command.clone().encode().unwrap();
-        assert_eq!(Command::decode(payload.payload()), Ok(command));
+        assert_eq!(
+            Command::decode(Level::FIRST, payload.payload()),
+            Ok(command)
+        );
     }
 }
 

@@ -2,6 +2,7 @@
 //! [`Footprint`], which it compares with the others'.
 
 use oleaph_cft::{Footprint, Index};
+use oleaph_release::Course;
 use oleaph_shard::ShardId;
 use oleaph_storage::{Lifetime, Noted, Stored};
 use xxhash_rust::xxh3::xxh3_128;
@@ -11,6 +12,7 @@ const REMOVED: u8 = 1;
 const TXN: u8 = 2;
 const HANDED: u8 = 3;
 const GRAPHED: u8 = 4;
+const COURSE: u8 = 5;
 
 /// What one entry did so far, as the state tells of it.
 ///
@@ -81,6 +83,14 @@ impl Steps {
             | _ => return,
         }
         self.sum = self.sum.wrapping_add(xxh3_128(step));
+    }
+
+    /// Takes in that the shard is on `course`.
+    pub(super) fn took(&mut self, course: Course) {
+        self.step.clear();
+        self.step.push(COURSE);
+        course.encode(&mut self.step);
+        self.sum = self.sum.wrapping_add(xxh3_128(&self.step));
     }
 
     /// The footprint once the entry at `index`, before which it was `before`,

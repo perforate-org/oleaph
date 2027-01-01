@@ -20,6 +20,7 @@
 //! ```
 
 mod format;
+mod level;
 pub mod order;
 mod reader;
 mod walk;
@@ -28,6 +29,7 @@ use std::io::{self, Write};
 use std::net::SocketAddr;
 
 pub use format::Format;
+pub use level::Level;
 pub use reader::{Readable, Reader};
 pub use walk::{Cursor, Order};
 
@@ -50,6 +52,9 @@ pub enum DecodeError {
     /// The format version is not one this build reads.
     #[error("unknown format version {0}")]
     Version(u8),
+    /// It is of a level that this release does not know.
+    #[error("it is of compatibility {0}, which this release does not know")]
+    Level(Level),
     /// A tag byte names nothing this build knows.
     #[error("unknown tag {0}")]
     Tag(u8),

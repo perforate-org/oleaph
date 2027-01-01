@@ -27,7 +27,7 @@ use super::as_of::waiting;
 use super::beside::Beside;
 use super::{answering, failed, held_apart, logs, told};
 use crate::remote::procedure::{spelled, utf8};
-use crate::remote::{FACED, KEPT, QUERY, READIED, READINESS, ROLLED, Reply};
+use crate::remote::{ASKED, FACED, KEPT, QUERY, READIED, READINESS, ROLLED, Reply};
 use crate::remote::{put_sender, read_sender};
 
 const PROCEDURES: u8 = 0;
@@ -237,7 +237,7 @@ impl Query {
     pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let at = Version::new(reader.read()?);
         let now = Deadline::from_nanos(reader.read()?);
-        let Command::Call(call) = Command::decode(reader.bytes()?)? else {
+        let Command::Call(call) = Command::decode(ASKED, reader.bytes()?)? else {
             return Err(DecodeError::Invalid);
         };
         let call = call.sent_from(read_sender(reader)?);

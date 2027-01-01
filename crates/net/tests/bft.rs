@@ -21,7 +21,7 @@ use oleaph_bft::{
     Tenure, Terms, Undone, Vouchers,
 };
 use oleaph_client::{Call, Progress, Query, Reach as _, Reply, Request, Signer, Status, Time as _};
-use oleaph_codec::Reader;
+use oleaph_codec::{Level, Reader};
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, Principal};
 use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey, VoteSecret};
@@ -446,7 +446,7 @@ impl Rules for Welcome {
         _signed: (Principal, Deadline),
         command: &[u8],
     ) -> Result<Command, Undone<Disallowed>> {
-        Ok(Command::decode(command).map_err(Disallowed::new)?)
+        Ok(Command::decode(Level::FIRST, command).map_err(Disallowed::new)?)
     }
 
     fn shows(

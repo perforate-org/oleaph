@@ -6,6 +6,7 @@
     reason = "test code: small numbers, and any other outcome fails the test"
 )]
 
+use oleaph_release::{Course, Release};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -200,6 +201,7 @@ impl Live {
 
     fn image(&self) -> SnapshotBytes {
         let held = Held::founding(
+            Course::first(Release::OURS),
             self.machine.applied(),
             oleaph_cft::Members::new([].into(), [].into()),
             BTreeMap::new(),

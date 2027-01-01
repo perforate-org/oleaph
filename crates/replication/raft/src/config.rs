@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::time::{Duration, SystemTime};
 
 use oleaph_cft::{Compaction, Waiting};
+use oleaph_release::Release;
 use oleaph_storage::Deadline;
 use openraft_rt::AsyncRuntime;
 
@@ -65,6 +66,7 @@ pub struct Settings {
     compaction: Compaction,
     waiting: Waiting,
     trailing: Option<NonZeroU64>,
+    release: Release,
 }
 
 /// The most bytes of commands a replica applies past its last snapshot,
@@ -105,6 +107,7 @@ impl Default for Settings {
                 .applied_in(LONGEST_REPLAY),
             waiting: Waiting::Asleep,
             trailing: None,
+            release: Release::OURS,
         }
     }
 }
@@ -134,6 +137,20 @@ impl Settings {
     pub const fn compacting(mut self, compaction: Compaction) -> Self {
         self.compaction = compaction;
         self
+    }
+
+    /// The same, doing commands as `release` does: for trials of a cluster
+    /// whose nodes are of several.
+    #[must_use]
+    pub const fn releasing(mut self, release: Release) -> Self {
+        self.release = release;
+        self
+    }
+
+    /// Which release does the commands.
+    #[must_use]
+    pub const fn release(&self) -> Release {
+        self.release
     }
 
     /// How often a leader sends heartbeats.

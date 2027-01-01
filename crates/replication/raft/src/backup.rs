@@ -4,8 +4,9 @@
 //! ```text
 //! <backup>/<id>    oleaph_codec::Format "OLBK", version 1, around
 //!                  applied u64: the index of the last entry the replica
-//!                  applied, then the state in its chunks, as in
-//!                  crate::snapshot::codec
+//!                  applied, the course its shard was on
+//!                  (oleaph_release::Course), then the state in its
+//!                  chunks, as in crate::snapshot::codec
 //! <backup>/release/<release>    the release that wrote it, see
 //!                               oleaph_release
 //! ```
@@ -39,6 +40,7 @@ use std::path::{Path, PathBuf};
 use oleaph_cft::{Index, Members};
 use oleaph_codec::{DecodeError, Format};
 use oleaph_release as release;
+use oleaph_release::{Course, Release};
 use oleaph_shard::{Applied, Shard, ShardId, ShardState, settle};
 use oleaph_storage::{Command, Outcome, Sure as _, Version, WriteBatch};
 use oleaph_vault::Directory;
@@ -74,6 +76,7 @@ pub struct Backup {
 struct Held {
     state: ShardState,
     applied: u64,
+    course: Course,
 }
 
 /// A backup not yet where it goes: dropped, it is gone.
@@ -115,13 +118,20 @@ impl Held {
         let state = replica.copied()?;
         // Applied after the state was read, so at least as far.
         let applied = replica.status().applied().unwrap_or_default();
-        Ok(Self { state, applied })
+        let course = replica.course();
+        Ok(Self {
+            state,
+            applied,
+            course,
+        })
     }
 
     /// As the file of a shard in a backup.
     fn framed(&self) -> io::Result<Vec<u8>> {
         FORMAT.write(Vec::new(), |out| {
-            out.write_all(&self.applied.to_le_bytes())?;
+            let mut head = self.applied.to_le_bytes().to_vec();
+            self.course.encode(&mut head);
+            out.write_all(&head)?;
             put_state(out, cut(&self.state)).map(drop)
         })
     }
@@ -135,13 +145,21 @@ impl Held {
 
 impl Backup {
     /// A backup of `shards`, each a state with the index of the last
-    /// entry its replica applied.
+    /// entry its replica applied, on the course a new cluster begins on.
     #[must_use]
     pub fn new(shards: impl IntoIterator<Item = (ShardState, u64)>) -> Self {
         Self {
             shards: shards
                 .into_iter()
-                .map(|(state, applied)| (state.shard().id(), Held { state, applied }))
+                .map(|(state, applied)| {
+                    let course = Course::first(Release::OURS);
+                    let held = Held {
+                        state,
+                        applied,
+                        course,
+                    };
+                    (held.state.shard().id(), held)
+                })
                 .collect(),
         }
     }
@@ -341,7 +359,7 @@ impl Backup {
         let members = Members::new(BTreeSet::from([node]), BTreeSet::new());
         let peers = BTreeMap::from([(node, peer)]);
         for (id, held) in &self.shards {
-            let seed = Seed::founding(held.last(), members.clone(), peers.clone());
+            let seed = Seed::founding(held.course, held.last(), members.clone(), peers.clone());
             layout.sow_state(*id, &seed, &held.state)?;
         }
         Ok(())
@@ -369,9 +387,15 @@ const fn following(state: &ShardState) -> Version {
 fn decode(framed: &[u8]) -> Result<Held, DecodeError> {
     let mut reader = FORMAT.read(framed)?;
     let applied = reader.read()?;
+    let course = Course::decode(&mut reader)?;
+    Release::OURS.follow(course)?;
     let state = state(&mut reader)?;
     reader.finish()?;
-    Ok(Held { state, applied })
+    Ok(Held {
+        state,
+        applied,
+        course,
+    })
 }
 
 #[cfg(test)]
@@ -380,6 +404,7 @@ mod tests {
     use std::fs;
 
     use oleaph_cft::{Index, Members};
+    use oleaph_release::{Course, Release};
     use oleaph_shard::{Epoch, ShardId, ShardState, Split};
     use oleaph_storage::Sure as _;
     use oleaph_storage::{
@@ -601,6 +626,7 @@ mod tests {
         assert_eq!(seeds.len(), 2, "a seed a shard");
         let only = |last| {
             Founding::founding(
+                Course::first(Release::OURS),
                 Index::new(last),
                 Members::new([NodeId::new(5)].into(), BTreeSet::new()),
                 [(NodeId::new(5), peer(5))].into(),
@@ -609,14 +635,14 @@ mod tests {
         let (meta, state) = layout
             .seed_snapshot(seeds[1].0)
             .unwrap()
-            .decode::<Founding>()
+            .decode::<Founding>(Release::OURS)
             .unwrap();
         assert_eq!(state.shard(), &shard, "the shard");
         assert_eq!(meta, only(4), "after the old log, with the node alone");
         let (first, _) = layout
             .seed_snapshot(seeds[0].0)
             .unwrap()
-            .decode::<Founding>()
+            .decode::<Founding>(Release::OURS)
             .unwrap();
         assert_eq!(first, only(1), "after the version");
         assert!(

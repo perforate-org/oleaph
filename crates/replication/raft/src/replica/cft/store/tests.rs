@@ -12,6 +12,7 @@ use oleaph_cft::{Ballot, Hard, Incarnation, Journal, Record, Term};
 use oleaph_consensus::{Replicated as _, Role, Route};
 use oleaph_crypto::NodeSecret;
 use oleaph_graph::{Change, Partitions, Vgp};
+use oleaph_release::{Course, Release};
 use oleaph_shard::{Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{Command, Deadline, KvState, WriteBatch};
 use openraft_rt::AsyncRuntime as _;
@@ -386,12 +387,16 @@ fn a_store_founds_a_shard_once() {
         let shard = Shard::whole(SpaceId::new(4), ShardId::new(9));
         let store = stores.first().unwrap();
         store
-            .found_shard(shard.clone(), [(id(1), peer(1))])
+            .found_shard(
+                shard.clone(),
+                [(id(1), peer(1))],
+                Course::first(Release::OURS),
+            )
             .unwrap();
         let replica = store.replica(shard.id()).unwrap().expect("its replica");
         assert!(replica.is_initialized());
         assert!(matches!(
-            store.found_shard(shard, [(id(1), peer(1))]),
+            store.found_shard(shard, [(id(1), peer(1))], Course::first(Release::OURS)),
             Err(Error::Initialized)
         ));
         drop(replica);
@@ -457,7 +462,11 @@ fn a_replica_that_crashes_while_it_syncs_every_so_often_comes_back_forgetful() {
         let shard = Shard::whole(SpaceId::new(4), ShardId::new(9));
         let store = stores.remove(0);
         store
-            .found_shard(shard.clone(), [(id(1), peer(1))])
+            .found_shard(
+                shard.clone(),
+                [(id(1), peer(1))],
+                Course::first(Release::OURS),
+            )
             .unwrap();
         let replica = leader(std::slice::from_ref(&store), shard.id()).await;
         replica.set_flush(Flush::Every(Duration::from_secs(3600)));
@@ -505,7 +514,7 @@ fn a_seed_whose_home_holds_a_snapshot_opens_on_that_snapshot() {
         shared.plant().unwrap();
         shared.nursery.sown(right).unwrap();
         let seed = shared.layout.seed_snapshot(right).unwrap();
-        let (_, sown) = seed.decode::<Held>().unwrap();
+        let (_, sown) = seed.decode::<Held>(Release::OURS).unwrap();
         assert!(sown.kv().get(b"z").unwrap().is_some(), "the seed holds z");
         let planted = stores[0].replica(right).unwrap().unwrap();
         let state = planted.copied().unwrap();

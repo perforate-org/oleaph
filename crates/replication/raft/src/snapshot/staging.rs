@@ -7,7 +7,8 @@ use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use oleaph_codec::DecodeError;
+use oleaph_codec::{DecodeError, Reader};
+use oleaph_release::Release;
 use oleaph_shard::{Mark, ShardState, ShardStateOn, Taken, Unheld};
 use oleaph_storage::{AnyMedium, Paged, PagedError};
 
@@ -42,6 +43,8 @@ impl Staged {
 pub(crate) struct Staging<T> {
     dir: PathBuf,
     meta: T,
+    /// Which release goes on from the state.
+    release: Release,
     /// The state, once its head is in.
     state: Option<Taking>,
     /// Where the last chunk put in ends.
@@ -67,7 +70,7 @@ impl<T: Meta + Clone> Staging<T> {
     /// # Errors
     ///
     /// When `dir` cannot be removed or made.
-    pub(crate) fn open(dir: PathBuf, meta: T) -> Result<Self> {
+    pub(crate) fn open(dir: PathBuf, meta: T, release: Release) -> Result<Self> {
         match oleaph_wal::disk::remove_dir_all(&dir) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
             Ok(()) | Err(_) => {}
@@ -75,6 +78,7 @@ impl<T: Meta + Clone> Staging<T> {
         Ok(Self {
             dir,
             meta,
+            release,
             state: None,
             last: None,
             unsaved: 0,
@@ -126,8 +130,9 @@ impl<T: Meta + Clone> Staging<T> {
     fn headed(&self, head: &[u8]) -> Result<ShardStateOn<AnyMedium>> {
         let state = ShardState::assemble([head]).map_err(damaged)?;
         let keys = AnyMedium::from(Paged::open(&self.dir).map_err(Error::Medium)?);
+        let read = |reader: &mut Reader<'_>| T::read(self.release, reader);
         let (_, opened, _) =
-            ShardStateOn::open(keys, (self.meta.clone(), state), T::read, |_, _| false)
+            ShardStateOn::open(keys, (self.meta.clone(), state), read, |_, _| false)
                 .map_err(Error::from)?;
         Ok(opened)
     }
@@ -164,6 +169,7 @@ const fn damaged(error: DecodeError) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_release::Release;
     use oleaph_shard::ShardState;
     use oleaph_storage::{Command, Version, WriteBatch};
 
@@ -185,7 +191,7 @@ mod tests {
             .collect::<std::io::Result<Vec<_>>>()
             .unwrap();
         assert!(chunks.len() > 2, "several chunks");
-        let mut staging = Staging::open(dir.clone(), Held::default()).unwrap();
+        let mut staging = Staging::open(dir.clone(), Held::default(), Release::OURS).unwrap();
         for chunk in &chunks {
             staging.take(chunk).unwrap();
         }

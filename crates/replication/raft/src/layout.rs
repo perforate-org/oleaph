@@ -57,6 +57,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_cft::Index;
+use oleaph_release::Release;
 use oleaph_shard::{ShardId, ShardStateOn};
 use oleaph_storage::Medium;
 use oleaph_wal::sync_dir;
@@ -95,6 +96,8 @@ const SCRATCH: &str = "pages.new";
 #[derive(Debug, Clone)]
 pub(crate) struct Layout {
     root: PathBuf,
+    /// Which release goes on from what it holds.
+    release: Release,
     sown: Arc<Mutex<BTreeSet<ShardId>>>,
 }
 
@@ -172,6 +175,7 @@ impl Layout {
     pub(crate) fn open(root: &Path) -> Result<Self> {
         let layout = Self {
             root: root.to_path_buf(),
+            release: Release::OURS,
             sown: Arc::default(),
         };
         for dir in [SHARDS, SEEDS, RAN] {
@@ -180,6 +184,17 @@ impl Layout {
         let left = ids(&layout.root.join(SEEDS))?;
         layout.sown.lock().extend(left);
         Ok(layout)
+    }
+
+    /// The same, where `release` goes on from what it holds.
+    pub(crate) const fn of(mut self, release: Release) -> Self {
+        self.release = release;
+        self
+    }
+
+    /// Which release goes on from what it holds.
+    pub(crate) const fn release(&self) -> Release {
+        self.release
     }
 
     /// The home of shard `id`.

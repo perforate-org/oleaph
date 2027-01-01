@@ -5,10 +5,17 @@
 //! ```text
 //! <files>/release/<release>    a release that put files there
 //! ```
+//!
+//! A cluster goes from one release to the next without a stop by [`Course`]s:
+//! a [`Release`] tells which it goes along with.
+
+mod course;
 
 use std::io;
 
 use oleaph_vault::{Excerpt, Vault};
+
+pub use self::course::{Course, Release};
 
 /// This release.
 pub const RELEASE: &str = env!("CARGO_PKG_VERSION");

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use oleaph_cft::Index;
 use oleaph_codec::Reader;
+use oleaph_release::Release;
 use oleaph_shard::ShardId;
 use oleaph_storage::Deadline;
 
@@ -200,8 +201,9 @@ fn play(replay: &mut Replay, section: &Section) -> Result<Played, Unplayable> {
 /// are cut into equal chunks.
 fn gave(replay: &Replay, wanted: &Manifest) -> Result<bool> {
     let (at, state) = replay.at();
-    let held = Held::read(&mut Reader::new(wanted.meta())).map(Held::into_applied);
-    let same = held.is_ok_and(|(applied, gates, pledge)| (applied, &gates, pledge) == at);
+    let held = Held::read(Release::OURS, &mut Reader::new(wanted.meta()));
+    let held = held.map(Held::into_applied);
+    let same = held.is_ok_and(|(applied, carried)| (applied, &carried) == at);
     if !same {
         return Ok(false);
     }
