@@ -104,15 +104,31 @@ impl HasData for Rolling {
 #[cfg(test)]
 mod tests {
     use oleaph_storage::{Call, Chance, Deadline, Digest};
+    use wasmtime_wasi::p2::bindings::random::random::Host as _;
 
-    use super::Seeds;
+    use super::{Dice, Seeds};
+
+    /// Those of a call at `millis`.
+    fn seeds(millis: u64) -> Seeds {
+        let call = Call::procedure(Digest::of(b"app"), "p".into(), Vec::new(), Vec::new());
+        Seeds::of(&call, Deadline::from_millis(millis), Chance::Call)
+    }
 
     #[test]
     fn what_is_not_to_be_trusted_tells_nothing_of_the_rest() {
-        let call = Call::procedure(Digest::of(b"app"), "p".into(), Vec::new(), Vec::new());
-        let seeds = |millis| Seeds::of(&call, Deadline::from_millis(millis), Chance::Call);
         let one = seeds(1);
         assert_ne!(Some(one.insecure()), one.secure);
         assert_ne!(one.insecure(), seeds(2).insecure(), "another moment");
+    }
+
+    #[test]
+    fn numbers_come_one_after_another_alike_on_every_replica() {
+        let drawn = || {
+            let mut dice = Dice::new(&seeds(1));
+            [(); 2].map(|()| dice.get_random_u64().unwrap())
+        };
+        let [one, another] = drawn();
+        assert_ne!(one, another);
+        assert_eq!(drawn(), [one, another]);
     }
 }
