@@ -456,10 +456,10 @@ mod tests {
         let (fans, degrees) = (Looked::default(), Looked::default());
         let reading = Reading::from(&state);
         let now = Deadline::from_millis(1);
-        let _found = reading
+        let _fans = reading
             .witnessed(Some(&fans))
             .fans_as_of(now, &vertices, along);
-        let _found = reading
+        let _degrees = reading
             .witnessed(Some(&degrees))
             .degrees_as_of(now, &vertices, along);
         assert_eq!(fans.0.into_inner().unwrap(), each);
