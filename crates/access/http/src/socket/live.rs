@@ -58,7 +58,7 @@ use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue, ORIGIN};
 use hyper::http::request::Parts;
 use hyper::upgrade::OnUpgrade;
 use hyper::{Method, Response, Uri};
-use oleaph_edge::{Arriving, Asker};
+use oleaph_edge::{Arriving, Asker, Upgrading, socket};
 use oleaph_storage::Bodies;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
@@ -68,7 +68,6 @@ pub use self::reader::Live;
 
 use self::asks::Said;
 use self::following::Following;
-use super::{Upgrading, socket, switching};
 use crate::answer::Answer;
 use crate::asked::Domains;
 use crate::asked::rates::Rates;
@@ -113,7 +112,7 @@ pub(crate) async fn answer<A: Apps>(
                 talk(socket(upgraded, MOST_MESSAGE).await, following).await;
             }
         }));
-        return switching(upgrading.into_accept()).map(BodyExt::boxed_unsync);
+        return upgrading.switching().map(BodyExt::boxed_unsync);
     }
     let said = if method == Method::GET {
         Said::of_query(&query)

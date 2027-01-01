@@ -1267,12 +1267,12 @@ impl Catalog {
     /// [`Undeclared::Busy`].
     pub fn narrow(&self, rows: Rows, property: PropertyId) -> Result<Self, Undeclared> {
         let name = self.property_called(property);
+        let tables = self.after(rows, Step::Narrow(property, &name))?;
         self.is_unread(&self.called(rows), Some(&name))?;
         let table = self.table(rows);
         if let Some(column) = table.and_then(|table| table.computed_of(property)) {
             return Err(Undeclared::Computing(self.property_called(column)));
         }
-        let tables = self.after(rows, Step::Narrow(property, &name))?;
         Ok(self.tabled(
             tables,
             &left_by((&self.indexes, &self.tables), rows, Some(property)),

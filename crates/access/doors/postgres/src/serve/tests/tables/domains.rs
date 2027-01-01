@@ -30,7 +30,10 @@ fn a_domain_is_told_of_by_its_name_and_its_values_by_what_they_are() {
             ("SELECT 0::positive", "error 23514, idle"),
             ("SELECT NULL::email", "error 23502, idle"),
             ("DROP DOMAIN positive", "error 2BP01, idle"),
-            ("DROP DOMAIN IF EXISTS nope", "DROP DOMAIN, idle"),
+            (
+                "DROP DOMAIN IF EXISTS nope",
+                "note 00000, DROP DOMAIN, idle",
+            ),
             ("DROP DOMAIN nope", "error 42704, idle"),
             ("CREATE DOMAIN email AS TEXT", "error 42710, idle"),
             ("BEGIN", "BEGIN, within"),

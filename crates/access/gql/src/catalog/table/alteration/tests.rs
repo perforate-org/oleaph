@@ -1224,7 +1224,11 @@ fn a_table_like_others_is_there_already_only_where_it_may_be() {
         ("CREATE TABLE v (LIKE u)", false),
     ] {
         let made = defining(sql);
-        assert_eq!(made.likened().unwrap().is_done(&catalog), is_done, "{sql}");
+        assert_eq!(
+            made.likened().unwrap().skipped(&catalog).is_some(),
+            is_done,
+            "{sql}"
+        );
         let refused = changed(&catalog, sql).unwrap_err();
         assert!(refused.contains("something else at once"), "{refused}");
     }

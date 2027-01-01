@@ -1238,7 +1238,8 @@ fn inside(
     server: &Server,
     starts: Starts<'_>,
 ) -> Result<oleaph_client::Client<oleaph_net::Near, oleaph_net::Wall>, NodeError> {
-    nearby(settings.id(), entries(settings, me), server, starts)
+    let near = server.near(settings.id());
+    nearby(settings.id(), entries(settings, me), near, starts)
 }
 
 /// A client like [`inside`]'s, entering at the nodes `store` knows of too.
@@ -1251,7 +1252,8 @@ fn within(
 ) -> Result<oleaph_client::Client<oleaph_net::Near, oleaph_net::Wall>, NodeError> {
     let mut entry = entries(settings, me);
     entry.extend(store.inbox().memberships().nodes());
-    nearby(settings.id(), entry, &serving.server, starts)
+    let near = serving.server.near(settings.id());
+    nearby(settings.id(), entry, near, starts)
 }
 
 /// The nodes `settings` name, and this one, reached as `me`.
@@ -1261,16 +1263,16 @@ fn entries(settings: &Settings, me: Peer) -> BTreeMap<NodeId, Peer> {
 }
 
 /// A client that reaches the cluster from inside node `me`, through
-/// `server`, asks that node before others, enters at the nodes `entry`, and
+/// `reach`, asks that node before others, enters at the nodes `entry`, and
 /// begins as `starts` says.
-fn nearby(
+fn nearby<R: oleaph_client::Reach>(
     me: NodeId,
     entry: BTreeMap<NodeId, Peer>,
-    server: &Server,
+    reach: R,
     starts: Starts<'_>,
-) -> Result<oleaph_client::Client<oleaph_net::Near, oleaph_net::Wall>, NodeError> {
+) -> Result<oleaph_client::Client<R, oleaph_net::Wall>, NodeError> {
     let client = oleaph_client::Client::new(
-        server.near(me),
+        reach,
         oleaph_net::Wall::default(),
         entry,
         oleaph_join::origin()?,
@@ -1294,7 +1296,7 @@ async fn http(
         return Ok((None, views));
     };
     let doors = client::Doors::at(http.entrances(), &settings.dir().join(CERTIFICATES)).await?;
-    let client = Arc::new(inside(settings, me, server, starts)?);
+    let client = Arc::new(inside(settings, me.clone(), server, starts)?);
     let serving = client::Serving::new(
         http.trust().clone(),
         (http.apps().cloned(), http.domains()),
@@ -1305,6 +1307,9 @@ async fn http(
         ),
         (Arc::clone(&views), Arc::clone(statements)),
     )?;
+    let near = oleaph_net::Way::Beside(server.near(settings.id()));
+    let near = nearby(settings.id(), entries(settings, me), near, starts)?;
+    let serving = serving.programs(near, settings.clients());
     let kept = http.pages().keeping(settings.dir().join(PAGES));
     let web = client::Web::start(doors, client, (serving, kept), broadcasting)?;
     Ok((Some(web), views))

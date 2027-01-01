@@ -25,27 +25,33 @@ const utf8 = new TextEncoder();
 
 let node: Node;
 let cluster: Cluster;
+/** The same over HTTP, whose space is one of its own. */
+let remote: Cluster;
 /** A crash fault tolerant space split at `m`, and a Byzantine one. */
 let plain: Space;
 let ledger: Space;
+let http: Space;
 
 before(async () => {
   node = await Node.start();
   await node.ask("split m", "ok: s1");
   cluster = await connect(node.url, { keyDir: node.client, charters: [node.charter] });
   [plain, ledger] = await Promise.all([cluster.space(), cluster.space("ledger")]);
+  remote = await node.web();
+  http = await remote.space();
 });
 
 after(async () => {
   cluster?.close();
+  remote?.close();
   await node?.[Symbol.asyncDispose]();
 });
 
 const failing = (code: ErrorCode) => (error: unknown) =>
   error instanceof OleaphError && error.code === code;
 
-for (const kind of ["plain", "ledger"] as const) {
-  const db = () => (kind === "plain" ? plain : ledger);
+for (const kind of ["plain", "ledger", "http"] as const) {
+  const db = () => ({ plain, ledger, http })[kind];
 
   test(`${kind}: maps read back what a batch wrote`, async () => {
     const batch = new Batch()

@@ -202,7 +202,7 @@ const REFUSED: &[(&str, &str)] = &[
     ),
     (
         "UPDATE note SET tags[1] = 1, tags = NULL WHERE id = 1 RETURNING tags",
-        "two columns are named tags",
+        "multiple assignments to same column",
     ),
 ];
 

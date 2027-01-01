@@ -52,6 +52,10 @@ exclude_re = [
     "access/(napi|python)/src/",
     "access/driver/src/(asker|cluster|graph|kept|link|live|near|rows|space).rs",
     "access/driver/src/transaction.rs.*replace run with",
+    # So too for what they ask over HTTP.
+    "access/doors/remote/src/(act|lib|talk).rs",
+    "node/src/client.rs.*(replace <impl oleaph_http::Apps for Apps>::program|Serving::programs)",
+    "net/src/endpoint/way.rs",
     # Only what turns the rows of a table into others looks at a graph so, and
     # no such change reads how far a sequence has counted.
     "replace <impl Graph for Looked<'_, G>>::reached",

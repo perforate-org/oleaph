@@ -14,7 +14,7 @@ import type {
 } from "@oleaph/data";
 import { type Ask, asks, type Within } from "@oleaph/data/wire";
 
-import type * as native from "../native/binding.cjs";
+import type * as binding from "./binding.ts";
 import { returned } from "./error.ts";
 import { LiveView } from "./live.ts";
 import type { CallOptions } from "./options.ts";
@@ -200,13 +200,13 @@ export abstract class GraphChanges extends GraphReads {
  * there, and changes to it fail as `"node-not-found"`.
  */
 export class Graph extends GraphChanges {
-  readonly #native: native.Graph;
+  readonly #native: binding.Graph;
   readonly #calls: Traced;
 
   readonly #within: Within;
 
   /** @internal */
-  constructor(graph: native.Graph, calls: Traced, within: Within = asks.all) {
+  constructor(graph: binding.Graph, calls: Traced, within: Within = asks.all) {
     super();
     this.#native = graph;
     this.#calls = calls;
@@ -280,11 +280,11 @@ export class SubGraph extends Graph {
  * the program what they were granted ({@link Space.forUser}).
  */
 export class SpaceView {
-  readonly #native: native.Graph;
+  readonly #native: binding.Graph;
   readonly #calls: Traced;
 
   /** @internal */
-  constructor(graph: native.Graph, calls: Traced) {
+  constructor(graph: binding.Graph, calls: Traced) {
     this.#native = graph;
     this.#calls = calls;
   }
@@ -362,13 +362,13 @@ export class SpaceView {
  * snapshot may do.
  */
 export class Snapshot extends GraphReads {
-  readonly #native: native.Snapshot;
+  readonly #native: binding.Snapshot;
   readonly #calls: Traced;
 
   readonly #within: Within;
 
   /** @internal */
-  constructor(snapshot: native.Snapshot, calls: Traced, within: Within) {
+  constructor(snapshot: binding.Snapshot, calls: Traced, within: Within) {
     super();
     this.#native = snapshot;
     this.#calls = calls;
