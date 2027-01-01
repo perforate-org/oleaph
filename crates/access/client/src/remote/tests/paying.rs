@@ -6,9 +6,10 @@ use std::time::Duration;
 use futures_util::future::join;
 use oleaph_consensus::Route;
 use oleaph_logs::RequestId;
+use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Answers, Call as Called, Command, Deadline, Delivery, Interpreted, Level, MessageId, Outcome,
-    Response, UNSENT,
+    Answers, Call as Called, Command, Deadline, Delivery, End, Interpreted, Level, MessageId,
+    Outcome, Response, Span, UNSENT,
 };
 use tokio::time::Instant;
 
@@ -229,4 +230,15 @@ async fn one_is_tried_once_however_much_is_held() {
     assert_eq!(said(&writes), "done");
     let tries = fake.reads.load(Ordering::Relaxed).checked_sub(before);
     assert_eq!(tries, Some(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_a_call_awaits_that_the_shard_does_not_hold_all_of_is_not_sent() {
+    know();
+    let span = Span::new("", End::Before(b"app/shop/m".to_vec())).unwrap();
+    let shard = Shard::new(SpaceId::DEFAULT, ShardId::new(5), span, Epoch::new(1));
+    let fake = with_app(Fake::of(shard.clone(), Route::Here).watching(), b"shop");
+    // To the shard z1 is free, whatever another has there.
+    let told = make(&fake, call(1, &["free z1", "write z1", "pay"])).await;
+    assert_eq!(told, Reply::Misrouted(shard));
 }

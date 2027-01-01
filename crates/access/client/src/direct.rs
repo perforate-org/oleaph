@@ -20,7 +20,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lara_graph::NodeLabel;
-use oleaph_consensus::GivenUp;
 use oleaph_graph::{
     Answer as GraphAnswer, Applied as GraphApplied, Ask, Change, EdgeIntents, GlobalVertexId,
     Opening, Refusal,
@@ -34,7 +33,7 @@ use oleaph_storage::{
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
-use self::fast::{Finishing, Sent, Settled};
+use self::fast::{Finishing, Sent, Settled, proposed};
 pub use self::held::{Audited, Seats, Stake};
 pub use self::newest::Page;
 use self::newest::{Lasting, Newest, fitting, unfit, whole};
@@ -1387,7 +1386,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let shard = self.locate(space, &key)?;
             let reply = match &mut fetching {
                 Some(fetching) => self.fetched(shard, fetching).await?,
-                None => self.proposed(shard, Command::Call(call.clone())).await?,
+                None => proposed(self.shards, shard, Command::Call(call.clone())).await?,
             };
             let error = match settled(reply, called) {
                 Ok(Ok((ran, at))) => return Ok((ran, Some(at.moment()))),
@@ -1411,7 +1410,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// often as it stops for the answers to requests, which are sent.
     async fn fetched(self, shard: ShardId, fetching: &mut Fetching<'_>) -> Result<Reply, Error> {
         loop {
-            let reply = self.proposed(shard, Command::Call(fetching.call())).await?;
+            let reply = proposed(self.shards, shard, Command::Call(fetching.call())).await?;
             let sent = match reply {
                 Reply::Stopped(Stopped::Wants(wanted, places)) => {
                     fetching.send(self.shards, (&wanted, &places)).await
@@ -1845,43 +1844,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         command: Command,
         taken: fn(Outcome) -> Result<T, Outcome>,
     ) -> Result<Result<T, Abort>, Error> {
-        settled(self.proposed(shard, command).await?, taken)
-    }
-
-    /// What the leader of `shard` replies to a proposal of `command`.
-    async fn proposed(self, shard: ShardId, command: Command) -> Result<Reply, Error> {
-        self.settle_given_up(shard).await?;
-        match self.shards.call(shard, Call::Propose(command)).await {
-            // A new leader dropped it from the log: it may have applied
-            // elsewhere, as may one that never answered.
-            Some(Reply::Discarded(_)) | None => Err(Error::Uncertain),
-            Some(reply) => Ok(reply),
-        }
-    }
-
-    /// Before a write on `shard` that does not go on the fast path, has its
-    /// leader apply an empty write on the fast path that names the writes
-    /// the client gave up on, if any: none of them applies after.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Unanswered`] when the leader did not tell that it applied
-    /// it: the write that was to follow is not sent.
-    async fn settle_given_up(self, shard: ShardId) -> Result<(), Error> {
-        let Some(write) = self.shards.fast(shard) else {
-            return Ok(());
-        };
-        if write.given_up() == &GivenUp::default() {
-            return Ok(());
-        }
-        let finishing = Finishing::new(self.shards, shard, write);
-        match finishing.settle(&WriteBatch::new()).await {
-            Sent::Done | Sent::Applied(Outcome::Committed(_)) => {
-                finishing.applied();
-                Ok(())
-            }
-            Sent::Applied(_) | Sent::Misrouted(_) | Sent::Unsure => Err(Error::Unanswered),
-        }
+        settled(proposed(self.shards, shard, command).await?, taken)
     }
 
     /// `call` on `shard`'s leader: a read of the newest values sees every

@@ -44,11 +44,12 @@ impl Awaited {
 
 impl Tried {
     /// The same, of a call that the shard does not hold all of: what it came to
-    /// is not to be told.
+    /// is not to be told, and what it awaits not to be sent. It did not find what
+    /// lies elsewhere.
     pub(super) fn unfit(self) -> Self {
         match self {
-            Self::Came(_) => Self::Writes(Touches::default()),
-            tried @ (Self::Writes(_) | Self::Awaits(..)) => tried,
+            Self::Came(_) | Self::Awaits(..) => Self::Writes(Touches::default()),
+            writes @ Self::Writes(_) => writes,
         }
     }
 
