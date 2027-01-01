@@ -1171,10 +1171,10 @@ Three things to mind:
 - **A call can fail once it has drawn**, and then nothing that it wrote is kept. If a player can make
   that happen, they undo a draw that they lost. Take the stake in one call, and draw in another, such
   as that of a timer.
-- **A call on several shards of a `bft` space runs a moment after its value is known.** Who asked for it,
-  and who runs a member, may change what the call reads before it does. Settle who takes part, and
-  with what, in a call before, and have the one that draws read only that. If it cannot run within five
-  minutes, it never does.
+- **A call on several shards of a `bft` space runs a moment after its value is known.** Who asked for
+  it, and who runs a member, may change what the call reads before it does. Settle who takes part,
+  and with what, in a call before, and have the one that draws read only that. If it cannot run
+  within five minutes, it never does.
 - **What is drawn is no secret from who runs the nodes.** Every member of a `bft` space runs the call,
   so do not make keys or passwords there.
 
