@@ -598,12 +598,6 @@ impl Definition {
         (0..count).map(move |place| Piece { whole, place })
     }
 
-    /// Whether it leaves tables without rows.
-    #[must_use]
-    pub const fn empties(&self) -> bool {
-        matches!(self.0, SchemaChange::Truncate(_))
-    }
-
     /// What its names are of.
     #[must_use]
     pub fn target(&self) -> Target {

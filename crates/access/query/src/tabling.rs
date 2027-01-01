@@ -83,8 +83,7 @@ impl<L: Site> Tabling<L> {
                 let done = apart(|| self.one(change, &together)).await;
                 let _skipped = done.map_err(|why| unchanged(why, definition, fallout))?;
             }
-            let goes = |change: &TableChange| change.dependents() == Dependents::Go;
-            remarks.extend(together.iter().any(goes).then(fallout).and_then(fell));
+            remarks.extend(fell(fallout()));
             return Ok(remarks);
         }
         for piece in definition.pieces() {
@@ -94,8 +93,7 @@ impl<L: Site> Tabling<L> {
             let done = apart(|| self.one(&change, &[])).await;
             let skipped = done.map_err(|why| unchanged(why, definition, fallout))?;
             remarks.extend(skipped.map(|why| Remark::Skipped(why, definition.target())));
-            let falls = change.dependents() == Dependents::Go || definition.empties();
-            remarks.extend(falls.then(fallout).and_then(fell));
+            remarks.extend(fell(fallout()));
         }
         Ok(remarks)
     }
