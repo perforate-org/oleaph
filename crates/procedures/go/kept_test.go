@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -391,6 +392,21 @@ func TestAVolumeIsReadAsItIsWritten(t *testing.T) {
 	}
 	if volume.WriteAt(make([]byte, 3*PageSize), 2*PageSize); len(host.Here.Dump()) != 1 {
 		t.Error("pages of zeros are kept")
+	}
+}
+
+func TestALayoutOfALaterVersionIsNotReadAsIfItWereThisOne(t *testing.T) {
+	oleaphtest.Empty(t)
+	v := NewVolume("v")
+	v.Grow(1)
+	kept := host.Here.Dump()[0]
+	kept.Value[0]++
+	oleaphtest.Empty(t)
+	host.DB.Put(kept.Key, kept.Value, host.Lasts)
+	for name, does := range map[string]func(){"read": func() { v.Pages() }, "grown": func() { v.Grow(1) }} {
+		if why := fmt.Sprint(refusalOf(does)); !strings.Contains(why, "layout 2") {
+			t.Errorf("it is %s: %s", name, why)
+		}
 	}
 }
 
