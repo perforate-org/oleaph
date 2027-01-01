@@ -11,6 +11,7 @@ use oleaph_sim::Cluster;
 use oleaph_storage::{Deadline, TxnId};
 
 use super::super::{Asked, held, over};
+use super::Within;
 use crate::graph::HERE;
 
 /// A cluster, and how long whoever asks it waits each time.
@@ -79,5 +80,57 @@ fn a_shard_rests_after_what_it_clears_away() {
         // Of each row 0.1 ms.
         let rested: Duration = pauses.iter().sum();
         assert!(rested >= Duration::from_micros(90_400), "{pauses:?}");
+    });
+}
+
+/// The edges of a vertex go before it does, and each of them is a row as well.
+#[test]
+fn a_shard_rests_after_the_edges_of_what_it_clears_away_too() {
+    over(803, async |cluster| {
+        let asked = Asked::of(cluster);
+        for statement in [
+            "CREATE TABLE person (id INT PRIMARY KEY)",
+            "CREATE EDGE TABLE knows (FROM person TO person)",
+            "INSERT INTO person SELECT n FROM generate_series(1, 5000) AS g(n)",
+            "INSERT INTO knows (src, dst) SELECT n, n + 1 FROM generate_series(1, 4999) AS g(n)",
+            "TRUNCATE person, knows",
+        ] {
+            asked.does(statement).await;
+        }
+        let left = held(cluster).await;
+        assert!(left > 500, "{left}");
+        let waited = Waited {
+            cluster,
+            pauses: Mutex::new(Vec::new()),
+        };
+        Queries::new(&waited).clear_away(HERE).await.unwrap();
+        assert_eq!(held(cluster).await, 0);
+        let pauses = waited.pauses.into_inner().unwrap();
+        // No vertex has more than two, one of which may have gone with the other end.
+        let rested: Duration = pauses.iter().sum();
+        let rows = u32::try_from(left + left / 2).unwrap();
+        assert!(rested >= Duration::from_micros(100) * rows, "{pauses:?}");
+    });
+}
+
+#[test]
+fn a_table_that_is_made_and_dropped_at_once_leaves_what_is_left_of_others() {
+    over(804, async |cluster| {
+        let asked = Asked::of(cluster);
+        for statement in [
+            "CREATE TABLE person (id INT PRIMARY KEY)",
+            "INSERT INTO person SELECT n FROM generate_series(1, 5000) AS g(n)",
+            "TRUNCATE person",
+        ] {
+            asked.does(statement).await;
+        }
+        assert_eq!(held(cluster).await, 904);
+        let queries = Queries::new(cluster);
+        let mut within = Within::new(&queries);
+        let both = ["CREATE TABLE own (id INT PRIMARY KEY)", "DROP TABLE own"];
+        within.does(&both).await;
+        within.commit().await;
+        queries.clear_away(HERE).await.unwrap();
+        assert_eq!(held(cluster).await, 0);
     });
 }
