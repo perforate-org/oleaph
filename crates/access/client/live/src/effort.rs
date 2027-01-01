@@ -79,7 +79,6 @@ impl Efforts {
         shared.count = shared.count.saturating_add(1);
         Effort {
             efforts: self,
-            begun: now,
             before: shared.had,
         }
     }
@@ -89,7 +88,6 @@ impl Efforts {
 #[derive(Debug)]
 pub(crate) struct Effort<'efforts> {
     efforts: &'efforts Efforts,
-    begun: Deadline,
     /// What each had when it began.
     before: Duration,
 }
