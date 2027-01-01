@@ -159,7 +159,7 @@ impl<G: Graph> Graph for Tallied<'_, G> {
     async fn scored(&self, scorings: &[Scoring]) -> Result<Vec<Scored>, G::Error> {
         let scored = self.graph.scored(scorings).await?;
         self.found(scored.iter().map(|scored| match scored {
-            Scored::Told(told) => told.len(),
+            Scored::Told(told) => told.iter().map(Vec::len).sum(),
             Scored::Unbuilt | Scored::Never => 0,
         }));
         Ok(scored)
@@ -211,7 +211,7 @@ mod tests {
     use crate::IndexId;
     use crate::catalog::Catalog;
     use crate::catalog::index::entry::Stretch;
-    use crate::catalog::index::scoring::{Among, Population, Scored, Scoring, Topic};
+    use crate::catalog::index::scoring::{Among, Look, Population, Scored, Scoring, Topic};
     use crate::catalog::mark::Mark;
     use crate::catalog::table::alteration::tests::done;
     use crate::catalog::table::preset::Uuids;
@@ -280,7 +280,10 @@ mod tests {
 
         async fn scored(&self, _: &[Scoring]) -> Result<Vec<Scored>, Infallible> {
             let vertex = GlobalVertexId::from_bits(1).unwrap();
-            Ok(vec![Scored::Unbuilt, Scored::Told(vec![(vertex, 0.5); 7])])
+            Ok(vec![
+                Scored::Unbuilt,
+                Scored::Told(vec![vec![(vertex, 0.5); 4], vec![(vertex, 0.5); 3]]),
+            ])
         }
 
         fn numbers(
@@ -345,8 +348,10 @@ mod tests {
         let entries = both!(graph => graph.paged(&pages).now_or_never().unwrap());
         assert_eq!(entries, 5);
         let scoring = Scoring {
-            index: IndexId::new(1),
-            topic: Topic::Words("a".into()),
+            looks: vec![Look {
+                index: IndexId::new(1),
+                topic: Topic::Words("a".into()),
+            }],
             among: Among::Best(7),
             counted: Population::all(),
         };

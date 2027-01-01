@@ -1162,7 +1162,7 @@ const fn turned(session: &Session, was: Standing, saves: usize) -> Option<Turned
 /// Nothing, if what `PostgreSQL` has in the extension called `name` is there
 /// without one.
 fn there(name: &str) -> Result<(), Refusal> {
-    if matches!(name, "plpgsql" | "uuid-ossp" | "pgcrypto") {
+    if matches!(name, "plpgsql" | "uuid-ossp" | "pgcrypto" | "vector") {
         return Ok(());
     }
     let said = format!("extension \"{name}\" is not available");

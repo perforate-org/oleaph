@@ -1,11 +1,11 @@
 //! The model that embeds the texts, and what it lately made of questions.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 
 use oleaph_client::ModelDigest;
 use oleaph_data::Reading;
-use oleaph_index::Encoder;
+use oleaph_index::{Counting, Encoder, Glimpse, IndexError, Probe};
 use parking_lot::Mutex;
 
 /// How many questions are kept with what was made of them: each shard that this
@@ -13,7 +13,7 @@ use parking_lot::Mutex;
 const KEPT: usize = 64;
 
 /// What is made of a question, once it is: `None` where the model fails on it.
-type Made = Arc<OnceLock<Option<Arc<[f32]>>>>;
+type Made = Arc<OnceLock<Option<Arc<Probe>>>>;
 
 /// How a node makes vectors of texts, if it does.
 #[derive(Debug)]
@@ -47,11 +47,28 @@ impl Model {
         }
     }
 
-    /// The embedding of `text`; `None` where it has none.
-    pub(crate) fn embed(&self, text: &Arc<str>) -> Option<Arc<[f32]>> {
+    /// Whether it tells how well texts answer a question, word by word of it.
+    pub(crate) fn tells_answers(&self) -> bool {
+        self.encoder.reranks()
+    }
+
+    /// What answers the question that it made `probe` of, in what is `seen` of an
+    /// index that it embeds for, of those of the `documents` that are `counted`.
+    pub(crate) fn answers(
+        &self,
+        probe: &Probe,
+        seen: &Glimpse,
+        documents: &BTreeSet<&[u8]>,
+        counted: Counting<'_>,
+    ) -> Result<Vec<(Vec<u8>, f64)>, IndexError> {
+        seen.late((&self.encoder, probe), documents, counted)
+    }
+
+    /// What it makes of `text`; `None` where that is nothing.
+    pub(crate) fn embed(&self, text: &Arc<str>) -> Option<Arc<Probe>> {
         // Whoever asks the same meanwhile waits for it, and nobody else does.
         let made = self.made(text);
-        let embed = || Some(self.encoder.embed(text).ok()??.into());
+        let embed = || Some(self.encoder.query(text).ok()??.into());
         made.get_or_init(embed).clone()
     }
 
@@ -102,7 +119,8 @@ mod tests {
     fn without_a_model_no_text_has_a_meaning() {
         let model = Model::new(Encoder::Lexical);
         assert_eq!(model.digest(), None);
-        assert_eq!(model.embed(&"tea".into()), None);
+        assert!(model.embed(&"tea".into()).is_none());
+        assert!(!model.tells_answers());
         assert!(model.encoder(Reading::Meaning).is_none());
         let shape = Shape::new(3, Likeness::Dot).unwrap();
         let given = model.encoder(Reading::Vector(shape));

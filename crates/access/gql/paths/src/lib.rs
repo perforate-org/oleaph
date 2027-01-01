@@ -16,6 +16,7 @@
 //! that it serves grows first, so one that begins at a vertex with few edges
 //! around it spares the many edges at the other end.
 
+mod cheapest;
 pub mod parted;
 mod reached;
 mod ring;
@@ -26,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::Hash;
 use std::mem;
 
+pub use self::cheapest::{Cheapest, Cost, Priced, Wanted};
 pub use self::ring::{Ring, Taking};
 pub use self::route::Route;
 use self::tree::Tree;

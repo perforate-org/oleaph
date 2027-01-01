@@ -104,6 +104,8 @@ pub(crate) struct Held {
     entries: BTreeMap<Vec<u8>, Vec<u8>>,
     /// How many fragments were sent to a shard.
     trips: AtomicUsize,
+    /// How often it was read where edges of any label lead.
+    spreads: AtomicUsize,
     /// How many rows were in them.
     sent: AtomicUsize,
     /// How often a shard goes on with a fragment.
@@ -152,6 +154,7 @@ impl Held {
             catalog: Catalog::default().learn(names).unwrap(),
             entries: BTreeMap::new(),
             trips: AtomicUsize::new(0),
+            spreads: AtomicUsize::new(0),
             sent: AtomicUsize::new(0),
             turns: TURNS,
             fetched: AtomicUsize::new(0),
@@ -246,6 +249,11 @@ impl Held {
     /// The graph on shards that take every row as far as they can.
     pub(crate) fn patient(self) -> Self {
         Self { turns: 100, ..self }
+    }
+
+    /// How often it was read where edges of any label lead, of many vertices together.
+    pub(crate) fn spreads(&self) -> usize {
+        self.spreads.load(Ordering::Relaxed)
     }
 
     /// How many fragments were sent to a shard.
@@ -764,6 +772,7 @@ impl Held {
     fn uncounted<T>(&self, work: impl FnOnce() -> T) -> T {
         let counts = [
             &self.trips,
+            &self.spreads,
             &self.sent,
             &self.fetched,
             &self.looks,
@@ -988,6 +997,10 @@ impl Graph for Held {
         asks: &[A],
     ) -> Result<Vec<Result<A::Found, Refusal>>, Infallible> {
         let _before = self.fetched.fetch_add(asks.len(), Ordering::Relaxed);
+        let leads = |ask: &A| matches!(ask.read(), GraphRead::Incident(..));
+        if asks.iter().any(leads) {
+            let _spreads = self.spreads.fetch_add(1, Ordering::Relaxed);
+        }
         Ok(self.found(asks))
     }
 

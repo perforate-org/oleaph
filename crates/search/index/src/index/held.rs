@@ -214,6 +214,18 @@ impl Held {
         self.at_among(keys, Some(&self.matching(filter)?))
     }
 
+    /// Each live document at `keys`, or those `among` them, and its passages.
+    pub(super) fn passages_at<'k>(
+        &self,
+        keys: &BTreeSet<&'k [u8]>,
+        among: Option<&Among>,
+    ) -> Result<impl Iterator<Item = (&'k [u8], Range<u32>)>, IndexError> {
+        let documents = self.part.documents_at(keys)?.into_iter();
+        let is_one = move |docid| among.is_none_or(|among| among.has(docid));
+        let live = documents.filter(move |(_, docid)| self.is_live(*docid) && is_one(*docid));
+        Ok(live.map(|(key, docid)| (key, self.passages_of(docid))))
+    }
+
     /// The live documents at `keys`, or those `among` them.
     fn at_among(&self, keys: &BTreeSet<&[u8]>, among: Option<&Among>) -> Result<Among, IndexError> {
         let mut documents = Docids::none(self.part.document_count());
@@ -320,13 +332,15 @@ impl Held {
     pub(super) fn codes_among<'a>(
         &'a self,
         among: Option<&'a Among>,
-    ) -> impl Iterator<Item = (u32, U4Row<'a>)> {
+    ) -> impl Iterator<Item = ((u32, f32), U4Row<'a>)> {
         let live = |docid| !self.gone.passages.is_deleted(docid);
-        self.part.codes().filter(move |&(docid, _)| match among {
-            Some(Among::Matching { passages, .. }) => passages.contains(docid),
-            Some(Among::Alone { passages, .. }) => passages.contains(&docid) && live(docid),
-            None => live(docid),
-        })
+        self.part
+            .codes()
+            .filter(move |&((docid, _), _)| match among {
+                Some(Among::Matching { passages, .. }) => passages.contains(docid),
+                Some(Among::Alone { passages, .. }) => passages.contains(&docid) && live(docid),
+                None => live(docid),
+            })
     }
 
     /// The keys of the documents of its first `most` live passages that are

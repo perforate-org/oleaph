@@ -57,6 +57,8 @@ pub enum State {
     TooManyColumns,
     /// A value of another type than is wanted.
     Mistyped,
+    /// A value that is not as it has to be for what is made of it.
+    Unusable,
     /// A value of a type that none of the wanted one is made of.
     Uncastable,
     /// A text that says no value of its type.
@@ -226,6 +228,7 @@ impl State {
             Self::TooDeep => "54001 statement_too_complex",
             Self::TooManyColumns => "54011 too_many_columns",
             Self::Mistyped => "42804 datatype_mismatch",
+            Self::Unusable => "22000 data_exception",
             Self::Uncastable => "42846 cannot_coerce",
             Self::Unreadable => "22P02 invalid_text_representation",
             Self::UnreadableTime => "22007 invalid_datetime_format",
