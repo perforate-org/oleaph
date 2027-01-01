@@ -3174,6 +3174,7 @@ dependencies = [
  "oleaph-idle",
  "oleaph-itf",
  "oleaph-jobs",
+ "oleaph-levels",
  "oleaph-rollout",
  "oleaph-shard",
  "oleaph-shares",
@@ -3251,6 +3252,7 @@ dependencies = [
  "oleaph-gql",
  "oleaph-graph",
  "oleaph-jobs",
+ "oleaph-levels",
  "oleaph-logs",
  "oleaph-meta",
  "oleaph-pieces",
@@ -3883,6 +3885,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-levels"
+version = "0.0.1"
+dependencies = [
+ "oleaph-codec",
+ "proptest",
+]
+
+[[package]]
 name = "oleaph-link"
 version = "0.0.1"
 dependencies = [
@@ -3989,6 +3999,7 @@ dependencies = [
  "oleaph-data",
  "oleaph-itf",
  "oleaph-jobs",
+ "oleaph-levels",
  "oleaph-meta",
  "oleaph-pieces",
  "oleaph-rollout",
@@ -4036,6 +4047,7 @@ dependencies = [
  "oleaph-graph",
  "oleaph-idle",
  "oleaph-letters",
+ "oleaph-levels",
  "oleaph-meta",
  "oleaph-net",
  "oleaph-raft",
@@ -4108,6 +4120,7 @@ dependencies = [
  "oleaph-judge",
  "oleaph-keeper",
  "oleaph-lenticel",
+ "oleaph-levels",
  "oleaph-link",
  "oleaph-live",
  "oleaph-logs",
@@ -4389,6 +4402,7 @@ dependencies = [
  "oleaph-feed",
  "oleaph-graph",
  "oleaph-hands",
+ "oleaph-levels",
  "oleaph-metrics",
  "oleaph-release",
  "oleaph-shard",
@@ -4564,6 +4578,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-data",
  "oleaph-graph",
+ "oleaph-levels",
  "oleaph-storage",
  "proptest",
  "tempfile",
@@ -4592,6 +4607,7 @@ dependencies = [
  "oleaph-feed",
  "oleaph-graph",
  "oleaph-history",
+ "oleaph-levels",
  "oleaph-live",
  "oleaph-meta",
  "oleaph-raft",
@@ -4636,6 +4652,7 @@ dependencies = [
  "oleaph-graph",
  "oleaph-hands",
  "oleaph-itf",
+ "oleaph-levels",
  "oleaph-logs",
  "oleaph-metrics",
  "oleaph-pages",
@@ -4822,6 +4839,7 @@ name = "oleaph-web"
 version = "0.0.1"
 dependencies = [
  "oleaph-crypto",
+ "oleaph-levels",
  "oleaph-storage",
  "thiserror",
 ]

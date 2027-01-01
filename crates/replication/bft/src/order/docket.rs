@@ -29,6 +29,7 @@ use parking_lot::Mutex;
 
 use super::callers::{Callers, Lent, Unknown};
 use super::{Addressee, Forgery, Ingress, Order};
+use crate::LEVEL;
 use crate::view::Time;
 
 /// An order as it encodes, abridged or not, with what was read of it. A copy
@@ -336,7 +337,9 @@ impl Asked {
             other @ (Command::Kv(_) | _) => other,
         };
         Self {
-            command: Command::decode(ingress.command()).ok().map(told_apart),
+            command: Command::decode(LEVEL, ingress.command())
+                .ok()
+                .map(told_apart),
             by_user: OnceLock::new(),
         }
     }

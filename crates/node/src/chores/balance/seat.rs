@@ -22,7 +22,7 @@ use oleaph_raft::NodeId;
 use oleaph_shard::ShardId;
 
 #[cfg(doc)]
-use crate::chores::split;
+use super::split;
 
 /// How long a keeper may be silent before others take its seats: longer
 /// than a restart, or a repair of the network, as its pieces are made and

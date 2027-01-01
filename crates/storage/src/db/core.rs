@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 
+use oleaph_levels::Level;
 use oleaph_wal::{Lsn, LsnRange, RecoveryReport, Start, Tidy, Wal};
 use parking_lot::{Mutex, RwLock};
 
@@ -37,8 +38,8 @@ impl Core {
             wal,
             Start::After(state.applied()),
             |lsn, payload| {
-                let command =
-                    Command::decode(payload).map_err(|source| Error::Record { lsn, source })?;
+                let command = Command::decode(Level::FIRST, payload)
+                    .map_err(|source| Error::Record { lsn, source })?;
                 let _replayed = state.apply(lsn, command);
                 Ok::<(), Error>(())
             },

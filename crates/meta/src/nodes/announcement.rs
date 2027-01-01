@@ -17,7 +17,7 @@
 //!
 //! What it records of a node that keeps pieces of chunks, a [`Keeper`],
 //! is in the keepers module, and of the images, each an [`ImageReport`], in
-//! the image module.
+//! the image module, and of the release it runs, in the levels module.
 //!
 //! [`announce`]: crate::announce
 
@@ -30,6 +30,7 @@ use oleaph_consensus::NodeId;
 use crate::nodes::absence::Absence;
 use crate::nodes::image::ImageReport;
 use crate::nodes::keepers::{self, Keeper};
+use crate::nodes::levels::Known;
 
 /// A record of a node in the meta shard, or its removal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +52,8 @@ pub enum Announcement {
     Back(Absence),
     /// The node has this image of a shard on its disk.
     Image(ImageReport),
+    /// The node runs a release.
+    Release(Known),
 }
 
 /// The tags of each kind.
@@ -62,6 +65,7 @@ const NO_KEEPER: u8 = 4;
 const AWAY: u8 = 5;
 const BACK: u8 = 6;
 const IMAGE: u8 = 7;
+const RELEASE: u8 = 8;
 
 impl Announcement {
     /// The key of its record.
@@ -74,6 +78,7 @@ impl Announcement {
             Self::NoKeeper(node) => keepers::key(*node),
             Self::Away(absence) | Self::Back(absence) => absence.key(),
             Self::Image(image) => image.key(),
+            Self::Release(known) => known.key(),
         }
     }
 
@@ -85,8 +90,18 @@ impl Announcement {
             Self::Keeper(keeper) => Some(keeper.value()?),
             Self::Away(absence) => Some(absence.value()),
             Self::Image(image) => Some(image.value()?),
+            Self::Release(known) => Some(known.value()),
             Self::NoJudge(_) | Self::NoKeeper(_) | Self::Back(_) => None,
         })
+    }
+
+    /// Whether the meta shard records it so already, where its record holds
+    /// `value`.
+    pub(crate) fn is_told_by(&self, value: Option<&[u8]>) -> io::Result<bool> {
+        if let (Self::Release(known), Some(value)) = (self, value) {
+            return Ok(known.is_told_by(value));
+        }
+        Ok(self.value()?.as_deref() == value)
     }
 
     /// Writes it as `tag u8` and what it announces.
@@ -124,6 +139,10 @@ impl Announcement {
                 out.push(IMAGE);
                 image.encode(out)?;
             }
+            Self::Release(known) => {
+                out.push(RELEASE);
+                known.encode(out);
+            }
         }
         Ok(())
     }
@@ -139,6 +158,7 @@ impl Announcement {
             AWAY => Self::Away(Absence::decode(reader)?),
             BACK => Self::Back(Absence::decode(reader)?),
             IMAGE => Self::Image(ImageReport::decode(reader)?),
+            RELEASE => Self::Release(Known::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -319,6 +339,7 @@ pub(crate) mod tests {
     use crate::nodes::image::tests::images;
     use crate::nodes::keepers::Keeper;
     use crate::nodes::keepers::tests::keepers;
+    use crate::nodes::levels::tests::knowns;
 
     pub(crate) fn gateways() -> impl Strategy<Value = Gateway> {
         // An address as a node listens at: no IPv6 scope or flow.
@@ -447,6 +468,7 @@ pub(crate) mod tests {
             absences().prop_map(Announcement::Away),
             absences().prop_map(Announcement::Back),
             images().prop_map(Announcement::Image),
+            knowns().prop_map(Announcement::Release),
         ]
     }
 
@@ -462,8 +484,8 @@ pub(crate) mod tests {
         let kept = Announcement::Judge(judge).value().unwrap();
         assert_eq!(kept, Some(vec![1; 32]));
         assert_eq!(
-            Announcement::decode(&mut Reader::new(&[8])),
-            Err(DecodeError::Tag(8))
+            Announcement::decode(&mut Reader::new(&[9])),
+            Err(DecodeError::Tag(9))
         );
     }
 

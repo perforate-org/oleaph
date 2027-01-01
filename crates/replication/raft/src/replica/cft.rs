@@ -14,6 +14,7 @@
 //! themselves; a replica that holds nothing takes the shard as the
 //! leader's snapshot.
 
+use oleaph_levels::Course;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -633,6 +634,26 @@ impl<C: Config> Replica<C> {
     pub fn copied(&self) -> Result<ShardState> {
         self.machine
             .read(|state| state.to_memory().map_err(Error::Medium))
+    }
+
+    /// The course its shard is on, as far as it applied.
+    #[must_use]
+    pub fn course(&self) -> Course {
+        self.machine.course()
+    }
+
+    /// Has the shard take `course`, which the registry decided on, unless it
+    /// is none to take from the one it is on. Only the leader can.
+    ///
+    /// # Errors
+    ///
+    /// As `Replica::split`.
+    pub async fn take_course(&self, course: Course) -> Result<()> {
+        let started = Instant::now();
+        // By another level a write may apply otherwise.
+        let ticket = self.handle.fence(Order::Course(course).encode()?);
+        self.synced();
+        self.ordered(ticket, started).await.map(drop)
     }
 
     /// Moves this replica's keys a step towards keeping the keys of the

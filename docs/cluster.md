@@ -34,7 +34,7 @@ A running node reads commands from its standard input. These are the ones to sta
 put <key> <value> | del <key> | get <key> | split <key>    (each may end with: in <space>)
 shards | space <name> cft | spaces
 status | members | add <id> <addr> <key> | promote <id>
-drain <id> | undrain <id> | remove <id> | collect | quit
+drain <id> | undrain <id> | remove <id> | level | collect | quit
 ```
 
 - Reads and writes happen on the node that leads the shard of the key. `status` shows who leads
@@ -99,6 +99,52 @@ To take a node out, `drain 4`, wait until `shards` no longer lists it, and then 
 other nodes take its replicas over first, so every shard keeps three replicas throughout. To
 change your mind, `undrain 4`. A cluster of three nodes or fewer has nowhere to move replicas to,
 so there `remove` alone takes the node out of every shard.
+
+## Stop one node after the other
+
+To change something on each machine while the cluster goes on, stop one node, start it again, and go
+on to the next once `level` says that it may stop:
+
+```text
+level
+```
+
+```text
+level 1
+level 2 waits until these know it: n1, n2, n3
+n1 knows level 1, may stop now
+n2 knows level 1, may stop now
+n3 knows level 1, may not stop: s4 would wait
+```
+
+- **May stop now.** Of each shard that the node holds, enough other replicas keep up to go on
+  without it.
+- **May not stop.** The shards that it names would wait for it, as one of their other replicas is
+  down or behind.
+- A node that does not answer is not running, or cut off from this one.
+
+### Levels
+
+A later release may do a command of a `cft` shard otherwise than the one before. While nodes of two
+releases hold replicas of the same shard, all of them have to do it alike. So the cluster is on one
+_level_, which says what each command does, and a release knows two: its own, and the one before.
+
+So far there is one release and one level. This is how it goes up once there are two:
+
+1. Start each node again with the new release, one after the other. The level stays as it is, and
+   any node can go back to the release before.
+2. A day after the last node told that it knows the next level, the shards go to it. `level raise`
+   does not wait for that, and `level hold` keeps the level as it is until `level resume`.
+3. Try the new release. What it brought that the one before cannot read is not there yet, so
+   `level lower` can still go back to the level before. What was written since stays.
+4. `level settle` keeps the new level for good. Nothing does that by itself.
+
+After `level lower`, a node can go back to the release before once its disk holds the shards as they
+are since. `level` names the shards that it does not hold so yet.
+
+`level` is about `cft` shards, and the nodes that hold them. A node whose release does not know the
+level of a shard stops its replica there, and goes on with it once its release does. It never does a
+command otherwise than the others.
 
 ## When a node or a disk fails
 
