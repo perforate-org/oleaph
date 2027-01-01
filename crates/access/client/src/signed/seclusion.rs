@@ -126,7 +126,8 @@ impl Tells {
 mod tests {
     use oleaph_jobs::PublisherId;
     use oleaph_storage::{
-        Access, Deadline, End, Installed, Limit, Order, Prefix, Quota, Span, Version, Window,
+        Access, Chance, Deadline, End, Installed, Limit, Order, Prefix, Quota, Span, Version,
+        Window,
     };
     use oleaph_watches::{Heard, Holder, Number, Reign};
 
@@ -178,7 +179,7 @@ mod tests {
         let holder = Holder::new(7);
         let read = || {
             let call = crate::fixture::call("get", &["a"]).with_access(Access::Read);
-            let read = Read::app(Deadline::ZERO, call).unwrap();
+            let read = Read::app((Deadline::ZERO, Chance::Missing), call).unwrap();
             Live::read(holder, Number::new(1), read)
         };
         assert_eq!(live(read()), Tells::Any, "of the whole shard");
