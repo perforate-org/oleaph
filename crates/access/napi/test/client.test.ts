@@ -300,10 +300,12 @@ test("a program goes by its environment", async () => {
   try {
     assert.equal(publicKey(), publicKey({ key }));
     const joined = await connect(undefined, { charters: [node.charter] });
-    const [usual, other] = await Promise.all([joined.space(), joined.space("default")]);
+    const named = ["ledger", "default"].map((name) => joined.space(name));
+    const [usual, same, other] = await Promise.all([joined.space(), ...named]);
     await usual.put(notes, "environment", "the URL's space");
-    assert.equal(await ledger.get(notes, "environment"), "the URL's space");
-    assert.equal(await other.get(notes, "environment"), undefined);
+    // Another client may read the space as it was a moment before.
+    assert.equal(await same?.get(notes, "environment"), "the URL's space");
+    assert.equal(await other?.get(notes, "environment"), undefined);
     joined.close();
   } finally {
     delete process.env["OLEAPH_URL"];

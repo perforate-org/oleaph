@@ -27,6 +27,7 @@ use oleaph_turns::{Sender, Whose};
 
 use super::body::{Access, Digest, Release};
 use super::install::{Config, DaemonName, Edition, Editions, Pauses, Shown};
+use super::outcall::awaited::Answers;
 use super::outcall::cause::{Cause, Once};
 use super::outcall::daemon::DaemonCall;
 use super::outcall::inbound::Incoming;
@@ -101,6 +102,9 @@ struct Beyond {
     /// Where it comes from. It is no part of what the call does, and not
     /// written with it.
     from: Option<Sender>,
+    /// What came back of the requests it sends and awaits, if somebody sends
+    /// them for it.
+    answers: Option<Arc<Answers>>,
 }
 
 /// Whether `key` starts with one of `prefixes`.
@@ -463,6 +467,20 @@ impl Call {
             self.trim();
         }
         self
+    }
+
+    /// The call, made by somebody who sends the requests that it awaits the
+    /// answers to, with the `answers` that came so far.
+    #[must_use]
+    pub fn hearing(mut self, answers: Answers) -> Self {
+        self.beyond.get_or_insert_default().answers = Some(Arc::new(answers));
+        self
+    }
+
+    /// What came back of the requests that it awaits, if somebody sends them.
+    #[must_use]
+    pub fn answers(&self) -> Option<&Answers> {
+        self.beyond.as_ref()?.answers.as_deref()
     }
 
     /// Where it was asked for from, if that is known.
@@ -1062,14 +1080,14 @@ impl Call {
             return None;
         }
         if let Some(incoming) = self.incoming() {
-            return pauses.until((incoming.method().as_str(), incoming.target()), now);
+            return pauses.until((incoming.method().as_ref(), incoming.target()), now);
         }
         let method = match self.access {
             Access::Read => Method::Get,
             Access::Write => Method::Post,
         };
         let name = String::from_utf8_lossy(self.procedure_name()?);
-        pauses.until((method.as_str(), &name), now)
+        pauses.until((method.as_ref(), &name), now)
     }
 
     /// The call as it is written down, which tells it from every other: `None`
@@ -1089,8 +1107,9 @@ impl Call {
     /// When it is too large to write down, as none that came to a shard is.
     pub fn draws(&self, now: Deadline) -> Result<[u8; 32]> {
         let mut seed = Vec::new();
-        now.encode(&mut seed);
-        self.encode(&mut seed)?;
+        let began = self.answers().and_then(Answers::began).unwrap_or(now);
+        began.encode(&mut seed);
+        self.encode_unanswered(&mut seed)?;
         Ok(blake3::derive_key(DRAWN, &seed))
     }
 
@@ -1109,6 +1128,12 @@ impl Call {
     /// when it may write or `1` when it must not: each key, arg, body and
     /// name length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        self.encode_unanswered(out)?;
+        Answers::put(self.answers(), out)
+    }
+
+    /// The same, without what came back of its requests.
+    fn encode_unanswered(&self, out: &mut Vec<u8>) -> Result<()> {
         match &self.target {
             Target::Digest(digest) => {
                 out.push(BY_DIGEST);
@@ -1209,6 +1234,7 @@ impl Call {
                 proof: SignedRequest::read(reader)?.map(Arc::new),
                 person: Person::read(reader)?,
                 from: None,
+                answers: None,
             }
         } else {
             Beyond::default()
@@ -1256,6 +1282,9 @@ impl Call {
             ..Self::of(target, keys, args)
         };
         call.reach = call.reached();
+        if let Some(answers) = Answers::read(reader)? {
+            call = call.hearing(answers);
+        }
         Ok(call)
     }
 }

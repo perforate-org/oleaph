@@ -85,7 +85,7 @@ impl<'a, S: Shards> Connection<'a, S> {
         (space, startup, rights): (SpaceId, &Startup, Rights),
         entry: Entry,
     ) -> Self {
-        let queries = Queries::knowing(shards, known).heeded();
+        let queries = Queries::knowing(shards, known).heeded(entry.key().process);
         let since = Duration::from_nanos(shards.now().nanos());
         let listens = Listens::new(channels, space, entry.key().process);
         Self {
@@ -879,15 +879,19 @@ impl<'a, S: Shards> Connection<'a, S> {
             }
             Session::Notify { channel, payload } => {
                 let notice = noticed(channel, payload)?;
-                self.block.heed(Word::Tell(notice), company)?;
+                self.block.heed(Word::Tell(notice), company).await?;
                 "NOTIFY"
             }
             Session::Listen(channel) => {
-                self.block.heed(Word::Listen(channel.clone()), company)?;
+                self.block
+                    .heed(Word::Listen(channel.clone()), company)
+                    .await?;
                 "LISTEN"
             }
             Session::Unlisten(channel) => {
-                self.block.heed(Word::Leave(channel.clone()), company)?;
+                self.block
+                    .heed(Word::Leave(channel.clone()), company)
+                    .await?;
                 "UNLISTEN"
             }
             Session::Deallocate(name) => self.deallocate(name.as_deref())?,
@@ -1002,7 +1006,7 @@ impl<'a, S: Shards> Connection<'a, S> {
             }
             Discarded::All => {
                 self.block.release().await?;
-                self.block.heed(Word::Leave(None), company)?;
+                self.block.heed(Word::Leave(None), company).await?;
                 let with = (company, &self.entry);
                 self.block.discard(with, &self.settings).await?;
                 self.settings.reset(self.block.saves());

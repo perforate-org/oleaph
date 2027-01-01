@@ -60,9 +60,9 @@ impl Aftermath {
         &self.recalled
     }
 
-    /// The notices.
-    pub(super) fn notices(&self) -> &[Notice] {
-        &self.notices
+    /// The notices, each to be handed on.
+    pub(super) fn notices(&self) -> impl Iterator<Item = Notice> + '_ {
+        self.notices.iter().cloned()
     }
 
     /// Appends it to `out`.

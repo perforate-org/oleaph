@@ -44,8 +44,8 @@ pub use self::letters::Letter;
 use self::letters::Letters;
 pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, Unbrought, replied};
 pub(crate) use self::posts::Logged;
-pub use self::posts::Posted;
 use self::posts::{Logs, Posts};
+pub use self::posts::{Posted, Posting};
 pub(crate) use self::sitting::Sitting;
 use self::versions::{Act, Telling, history};
 pub(crate) use self::versions::{Arrival, Lineups, Publishing, Putting, Rollouts, housed};
@@ -258,24 +258,33 @@ impl Apps {
     }
 
     /// Adds the message `published` that `app`, one of `area` if that is a
-    /// space's, published at `height`, the one applied now, and counts it as
-    /// fuel that the space burned.
+    /// space's, published at the height applied now, and counts it as fuel
+    /// that the space burned.
     pub(crate) fn publish(
         &mut self,
-        height: Height,
         (area, app): (Option<&Prefix>, &AppName),
         published: &Published,
     ) {
         if let Some(area) = area {
             self.burned.publish(area, published.size());
         }
-        self.posts.add(height, (area, app), published);
+        self.posts.add((area, app), published);
     }
 
-    /// What they published at the height applied last, unless it was
-    /// taken.
-    pub(crate) fn take_posted(&mut self) -> Vec<Posted> {
-        self.posts.take()
+    /// Adds `message`, which a transaction told at the height applied now, on
+    /// `area` if that is a space's, and counts it as [`Apps::publish`] does:
+    /// every member tells it to every node too.
+    pub(crate) fn tell(&mut self, area: Option<&Prefix>, message: &[u8]) {
+        if let Some(area) = area {
+            self.burned.publish(area, message.len());
+        }
+        self.posts.tell(area, message);
+    }
+
+    /// What they published, and transactions told, at `height`, the one
+    /// applied last, unless it was taken.
+    pub(crate) fn take_posted(&mut self, height: Height) -> Vec<Posted> {
+        self.posts.take(height)
     }
 
     /// Adds `entry`, which `app`, one of `area` if that is a space's, logged

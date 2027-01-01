@@ -3,6 +3,7 @@
 
 mod ahead;
 mod fast;
+mod fetching;
 mod flushed;
 mod graph;
 mod held;
@@ -84,6 +85,8 @@ pub(in crate::direct) struct Scripted {
     /// What the shards tell of an app's data, when that has a script of its
     /// own.
     data: Option<installs::Data>,
+    /// How long each call takes.
+    takes: Duration,
 }
 
 impl Scripted {
@@ -142,7 +145,8 @@ impl Shards for Scripted {
     }
 
     fn now(&self) -> Deadline {
-        Deadline::from_millis(100)
+        let made = u32::try_from(self.calls.lock().len()).unwrap();
+        Deadline::from_millis(100).after(self.takes.saturating_mul(made))
     }
 
     async fn pause(&self, length: Duration) {

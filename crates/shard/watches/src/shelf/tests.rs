@@ -11,9 +11,9 @@ use proptest::prelude::*;
 use super::Shelf;
 use super::layers::{Layers, MOST_OTHERS};
 use crate::reads::Recorder;
+use crate::results::underway::Whose;
 use crate::room::Name;
 use crate::tests::labels;
-use crate::underway::Whose;
 use crate::watches::{Noting, Watches};
 
 fn shelf(watches: &Arc<Watches>, version: u64, whole: Option<&Arc<Recorder>>) -> Shelf {
