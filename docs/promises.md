@@ -35,7 +35,7 @@ below are covered so far.
 | A read or a write past the end fails | Test: [`nothing_is_read_or_written_out_of_bounds`](../crates/procedures/guest/src/kept/volume/tests.rs) |
 | A page of zeros takes no space. | Test: [`a_page_keeps_no_zeros_it_ends_in`](../crates/procedures/guest/src/kept/volume/tests.rs) |
 | Two types never share a key, whatever they are called. | Test: [`nothing_shares_a_key_with_another`](../crates/procedures/guest/src/kept/scope/tests.rs) |
-| it is never older than what the function would return now | Model: [`exact`](../specs/results/results.qnt); Test: [`what_an_app_keeps_goes_with_the_write_that_changes_it`](../crates/node/tests/console/apps/cached.rs) |
+| it is never older than what the function would return now | Model: [`exact`](../specs/results/across.qnt); Model: [`exact`](../specs/results/results.qnt); Test: [`a_result_is_never_older_than_the_last_write_nor_torn`](../crates/access/client/live/src/tests/told/worked.rs); Test: [`what_an_app_keeps_goes_with_the_write_that_changes_it`](../crates/node/tests/console/apps/cached.rs) |
 | it fails if it asks for the time, for who called or for something random. | Test: [`what_is_of_the_call_alone_is_no_result`](../crates/procedures/wasm/src/tests/results.rs) |
 | Its clock stands still until the test moves it | Test: [`values_live_until_their_time_is_over`](../crates/procedures/guest/src/testing/tests.rs) |
 

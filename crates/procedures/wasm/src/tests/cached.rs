@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use oleaph_shard::{Reading, ShardState};
 use oleaph_storage::{
-    Access, Allowance, Call, Command, Deadline, Digest, Graphing, Interpreted, Kept, Worked,
-    Working,
+    Access, Allowance, Call, Command, Deadline, Digest, Graphing, Interpreted, Kept, Recalled,
+    Worked, Working,
 };
 
 use super::engine::{app, asking, told};
@@ -19,6 +19,10 @@ pub(super) struct Shelf {
     results: Mutex<HashMap<Vec<u8>, Arc<[u8]>>>,
     /// What the work on each came to, and whether it cost something.
     ended: Mutex<Vec<(bool, bool)>>,
+    /// What each that did not come to one to keep was asked.
+    vain: Mutex<Vec<Vec<u8>>>,
+    /// Results that were made from others, by what is to be asked for first.
+    made: Mutex<HashMap<Vec<u8>, Arc<[u8]>>>,
 }
 
 impl Shelf {
@@ -27,11 +31,31 @@ impl Shelf {
         let ended = self.ended.lock().unwrap();
         ended.iter().map(|(kept, _cost)| *kept).collect()
     }
+
+    /// Loses the one result there is that was made from no other, which that is
+    /// made from it has asked for first from now on.
+    pub(super) fn loses_the_inner(&self) {
+        let mut results = self.results.lock().unwrap();
+        let mut asked: Vec<_> = results.keys().cloned().collect();
+        asked.sort_by_key(Vec::len);
+        let [inner, outer] = asked.as_slice() else {
+            panic!("two are kept: {asked:?}");
+        };
+        let _lost = results.remove(inner);
+        drop(results);
+        let mut made = self.made.lock().unwrap();
+        let _none = made.insert(outer.clone(), inner.as_slice().into());
+    }
 }
 
 impl Working for Shelf {
-    fn recall(&self, question: &[u8]) -> Option<Arc<[u8]>> {
-        self.results.lock().unwrap().get(question).cloned()
+    fn recall(&self, question: &[u8]) -> Recalled {
+        let first = self.made.lock().unwrap().remove(question);
+        if let Some(first) = first {
+            return Recalled::First(first);
+        }
+        let found = self.results.lock().unwrap().get(question).cloned();
+        found.map_or(Recalled::Begun, Recalled::Kept)
     }
 
     fn end(&self, question: &[u8], worked: Option<(Arc<[u8]>, u64)>) {
@@ -43,6 +67,8 @@ impl Working for Shelf {
             let former = results.insert(question.to_vec(), result);
             drop(results);
             assert_eq!(former, None, "it was there");
+        } else {
+            self.vain.lock().unwrap().push(question.to_vec());
         }
     }
 }
@@ -69,10 +95,7 @@ pub(super) fn run_app(
     shelf: &Arc<Shelf>,
     (access, (procedure, args)): (Access, (String, Vec<Vec<u8>>)),
 ) -> (Interpreted, u64) {
-    interpreting();
-    let digest = Digest::component(&body);
-    let kept = Kept::installed(Some(body.into()), Allowance::DEFAULT, digest);
-    let kept = kept.reaching(Some(access));
+    let kept = kept(body).reaching(Some(access));
     let kept = kept.keeping(Worked::from(Arc::clone(shelf)));
     let call = Call::app(
         "shop".parse().unwrap(),
@@ -80,11 +103,22 @@ pub(super) fn run_app(
         Vec::new(),
         args,
     );
-    let call = call.with_access(access);
+    run_call(&call.with_access(access), &kept, state)
+}
+
+/// The app `body`, as it is installed.
+fn kept(body: Vec<u8>) -> Kept {
+    interpreting();
+    let digest = Digest::component(&body);
+    Kept::installed(Some(body.into()), Allowance::DEFAULT, digest)
+}
+
+/// What `call` of the app `kept` replies on `state`, and the fuel that it burns.
+fn run_call(call: &Call, kept: &Kept, state: &ShardState) -> (Interpreted, u64) {
     let mut sketch = Reading::from(state).sketch();
     let graph: &mut (dyn Graphing + Send) = &mut sketch;
     let mut keys = state.kv();
-    let ran = kept.run_beside(&call, Deadline::from_millis(5), (&mut keys, graph));
+    let ran = kept.run_beside(call, Deadline::from_millis(5), (&mut keys, graph));
     let ran = ran.unwrap().unwrap();
     let burned = ran.burned();
     (ran.into_parts().0, burned)
@@ -151,4 +185,41 @@ fn a_call_that_writes_asks_its_own_engine() {
     let queries = ["one", "~two", "lPerson", "~three"].map(|query| query.as_bytes().to_vec());
     let outcome = command(&mut state, 1, Command::Call(asking(&queries)));
     assert_eq!(text(&outcome), "1 one\n2 two\nlearnt\n4 three");
+}
+
+/// Others may find it then, whoever asked first.
+#[test]
+fn a_result_that_is_worked_out_by_itself_is_the_same() {
+    let work = |question: Vec<u8>| {
+        let call = Call::app("shop".parse().unwrap(), vec![], vec![], vec![]);
+        let call = call.working_out(question).unwrap();
+        run_call(&call, &kept(app()), &ShardState::default())
+    };
+    for asked in ["~two", "=ka", "=qtwo", "=n--"] {
+        let shelf = Arc::<Shelf>::default();
+        let _said = read(&shelf, &[asked]);
+        let results = shelf.results.lock().unwrap().clone();
+        assert!(!results.is_empty(), "{asked}");
+        for (question, result) in results {
+            let (worked, burned) = work(question);
+            assert_eq!(worked, Interpreted::Replied(result.to_vec()), "{asked}");
+            assert!(burned > 0, "{asked}");
+        }
+    }
+    for (asked, why) in [
+        ("~w", "ERR the result is right for its call alone"),
+        ("~d", "ERR the result is right for its call alone"),
+        ("~", "nothing asked"),
+        ("=x", "no result x"),
+        ("=l", "ERR the procedure ran out of fuel"),
+    ] {
+        let shelf = Arc::<Shelf>::default();
+        let _said = read(&shelf, &[asked]);
+        let question = shelf.vain.lock().unwrap().pop().expect(asked);
+        let failed = Interpreted::Failed(why.into());
+        assert_eq!(work(question).0, failed, "{asked}");
+    }
+    for no_question in [vec![], vec![1, 0], vec![2], vec![1, 0, 0, 0, 0, 0, 0, 0, 9]] {
+        assert!(matches!(work(no_question).0, Interpreted::Failed(_)));
+    }
 }

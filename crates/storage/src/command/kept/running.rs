@@ -24,7 +24,7 @@ use crate::command::script::asked::Asked;
 use crate::command::script::graphing::{Graphing, Graphless};
 use crate::command::script::library::Library;
 use crate::command::script::seek::Searched;
-use crate::command::script::worked::Worked;
+use crate::command::script::worked::{Recalled, Worked};
 use crate::command::script::{Entries, Holding, Session, Unread};
 use crate::command::txn::{KeyRange, KvOp, ReadSet, WriteBatch};
 use crate::error::{Error, Result};
@@ -965,7 +965,7 @@ impl Came {
     ) -> Self {
         if let Some(duty) = call.duty() {
             let done = language.own(duty, running, call, session);
-            return Self::Ran(done.unwrap_or_else(|| Interpreted::Replied(Vec::new())));
+            return Self::Ran(done.unwrap_or_else(|| duty.undone()));
         }
         if !call.is_web() {
             return Self::Ran(language.interpret(running, call, session));
@@ -1169,6 +1169,13 @@ impl<H: Holding> Holding for Declared<'_, '_, H> {
         }
         let read = self.holding.some_between(start, end, skip, take);
         self.kept(read)
+    }
+
+    /// The question is asked of the call's app, and what is found is the
+    /// app's.
+    fn result(&mut self, question: &[u8]) -> Result<Recalled, Unread> {
+        let found = self.holding.result(question);
+        self.kept(found)
     }
 }
 

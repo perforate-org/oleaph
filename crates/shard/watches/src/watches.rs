@@ -6,15 +6,16 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_graph::{Spot, Spots};
+use oleaph_graph::Spots;
 use oleaph_storage::{Deadline, Noted, Span, Version};
 use parking_lot::{Mutex, MutexGuard};
 use tokio::sync::Notify;
 
-use crate::index::{Index, WatchId};
-use crate::reads::Reads;
+use crate::index::{Lookers, WatchId};
+use crate::reads::{Reads, Recorded};
 use crate::recent::{Recent, Touch, Versions};
-use crate::results::{Made, Name, Results};
+use crate::results::{Look, Made, Origin, Results};
+use crate::room::Name;
 use crate::underway::{Underway, Whose};
 
 /// About how many bytes the watches of a shard take at most.
@@ -199,8 +200,7 @@ pub struct Watches {
 struct Inner {
     holders: HashMap<Holder, Held>,
     watches: HashMap<WatchId, Watch>,
-    keys: Index<Box<[u8]>>,
-    spots: Index<Spot>,
+    lookers: Lookers,
     recent: Recent,
     applied: Applied,
     results: Results,
@@ -306,17 +306,17 @@ impl Watches {
         Arc::clone(&self.inner.lock().held(holder, now).bell)
     }
 
-    /// The result of `name` that is kept, for one that sees all up to the
-    /// version `at` at the moment `now`. One who is told `None` makes it
-    /// and has it kept ([`Watches::keep`]).
-    /// `seen` is told of one that is found, and what it was made from.
-    pub(crate) fn kept(
+    /// What is known of the result of `name` for one that sees the version and the
+    /// moment `seen`. One who is told that it is gone makes it and has it kept
+    /// ([`Watches::keep`]). What was read for one that stands is added to
+    /// `read`.
+    pub(crate) fn look(
         &self,
         name: &Name,
-        (at, now): (Version, Deadline),
-        seen: impl FnOnce(&Reads, &Made),
-    ) -> Option<Made> {
-        self.inner.lock().kept(name, (at, now), seen)
+        seen: (Version, Deadline),
+        read: Option<&mut Recorded>,
+    ) -> Look {
+        self.inner.lock().look(name, seen, read)
     }
 
     /// Who works out the result of `name`, of which there is none, when a call
@@ -325,10 +325,10 @@ impl Watches {
         self.underway.whose(name, seen)
     }
 
-    /// Keeps `made` as the result of `name`, made from `reads`, until some of
-    /// that changes.
-    pub(crate) fn keep(&self, (name, made): (Name, Made), reads: Arc<Reads>) -> Keeping {
-        self.inner.lock().keep((name, made), reads)
+    /// Keeps `made` as the result of `name`, made from `origin`, until some of
+    /// what was read for it changes.
+    pub(crate) fn keep(&self, (name, made): (Name, Made), origin: Arc<Origin>) -> Keeping {
+        self.inner.lock().keep((name, made), origin)
     }
 
     /// Begins to note what `version`, the newest, changes; `None` while there
@@ -403,18 +403,21 @@ impl Inner {
         };
     }
 
-    /// As [`Watches::kept`].
-    fn kept(
+    /// As [`Watches::look`].
+    fn look(
         &mut self,
         name: &Name,
-        (at, now): (Version, Deadline),
-        seen: impl FnOnce(&Reads, &Made),
-    ) -> Option<Made> {
-        let found = self.results.find(name, (at, now), seen);
-        if found.is_none() {
-            self.awaited = self.awaited.max(Some(now));
+        seen: (Version, Deadline),
+        read: Option<&mut Recorded>,
+    ) -> Look {
+        let (look, fell) = self.results.look(name, seen, read);
+        for id in fell {
+            self.let_go(id);
         }
-        found
+        if !matches!(look, Look::Stands(_)) {
+            self.awaited = self.awaited.max(Some(seen.1));
+        }
+        look
     }
 
     /// What it has of `holder`, heard from `now`.
@@ -474,8 +477,7 @@ impl Inner {
         self.counted = self.counted.wrapping_add(1);
         let id = WatchId::new(self.counted);
         let former = held.watches.insert(watch.number, id);
-        self.keys.add(id, watch.reads.looked_keys());
-        self.spots.add(id, watch.reads.looked_spots());
+        self.lookers.add(id, &watch.reads);
         self.size = self.size.saturating_add(size);
         let _new = self.watches.insert(id, watch);
         if let Some(former) = former {
@@ -500,8 +502,8 @@ impl Inner {
     }
 
     /// As [`Watches::keep`].
-    fn keep(&mut self, (name, made): (Name, Made), reads: Arc<Reads>) -> Keeping {
-        let Some(size) = Results::room(&name, &made, &reads) else {
+    fn keep(&mut self, (name, made): (Name, Made), origin: Arc<Origin>) -> Keeping {
+        let Some(size) = Results::room(&name, &made, &origin) else {
             return Keeping::TooLarge;
         };
         let is_known = match self.applied {
@@ -509,7 +511,7 @@ impl Inner {
             Applied::Up(newest) => self.recent.has_past(made.at(), newest),
             Applied::Unknown => false,
         };
-        if !is_known || self.recent.changed(&reads, made.at(), |_| false) {
+        if !is_known || origin.has_changed(&self.recent, made.at()) {
             return Keeping::Changed;
         }
         if self.results.has_later(&name, &made) {
@@ -523,36 +525,29 @@ impl Inner {
         }
         self.counted = self.counted.wrapping_add(1);
         let id = WatchId::new(self.counted);
-        self.keys.add(id, reads.looked_keys());
-        self.spots.add(id, reads.looked_spots());
-        self.results.keep(id, (name, made), reads, size);
+        origin.enter(id, &mut self.lookers);
+        self.results.keep(id, (name, made), origin, size);
         Keeping::Kept
     }
 
     /// Lets go of the result `id`, if that is one.
     fn let_go(&mut self, id: WatchId) {
-        if let Some(reads) = self.results.let_go(id) {
-            self.keys.remove(id, reads.looked_keys());
-            self.spots.remove(id, reads.looked_spots());
+        if let Some(origin) = self.results.let_go(id) {
+            origin.leave(id, &mut self.lookers);
         }
     }
 
     /// Keeps that `versions`, the newest, changed what `touch` tells, and adds
     /// the watches that look at some of that to `changed`.
     fn touch(&mut self, versions: Versions, touch: Touch, changed: &mut Vec<WatchId>) {
-        match &touch {
-            Touch::Key(key) => self.keys.at(key, changed),
-            Touch::Keys(keys) => self.keys.within(keys, changed),
-            Touch::Spots(spots) => self.spots.within(spots, changed),
-        }
+        self.lookers.at(&touch, changed);
         self.recent.push(versions, touch);
     }
 
     /// Takes the watch `id` out, but for what its holder knows of it.
     fn take(&mut self, id: WatchId) -> Option<Watch> {
         let watch = self.watches.remove(&id)?;
-        self.keys.remove(id, watch.reads.looked_keys());
-        self.spots.remove(id, watch.reads.looked_spots());
+        self.lookers.remove(id, &watch.reads);
         self.size = self.size.saturating_sub(watch.size());
         Some(watch)
     }

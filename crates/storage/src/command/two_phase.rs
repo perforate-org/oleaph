@@ -510,6 +510,15 @@ impl Part {
         self.transaction
     }
 
+    /// Whether all stays as it is when it commits, whoever wrote it.
+    #[must_use]
+    pub fn only_reads(&self) -> bool {
+        self.transaction.writes().is_empty()
+            && self.edges.is_read_only()
+            && self.leaves().is_none_or(Leaving::is_empty)
+            && self.handing.is_none()
+    }
+
     /// The digest an outline names it by: the hash of its encoding.
     ///
     /// # Errors

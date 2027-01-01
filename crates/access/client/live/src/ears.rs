@@ -22,9 +22,12 @@ use oleaph_watches::{Heard, Holder, Number, Placed, Reign};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
-use crate::contests::Contests;
 use crate::doubts::Doubts;
 use crate::ear::{Bell, Ear, PATIENCE, Post, Standing};
+
+use self::contests::Contests;
+
+mod contests;
 
 /// How long whoever watches waits for a change before it says that there was
 /// none.

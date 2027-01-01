@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::ops::Bound;
-use std::sync::Arc;
 
 use oleaph_graph::{Spot, Spots};
 use oleaph_storage::{Deadline, Witness};
@@ -82,7 +81,7 @@ pub struct Recorded {
 }
 
 impl Recorded {
-    /// Adds what was read for something else, which this is made of.
+    /// Adds `reads`, which stand until `until`.
     pub(crate) fn add(&mut self, reads: &Reads, until: Option<Deadline>) {
         self.reads.add(reads);
         if let Some(until) = until {
@@ -102,6 +101,11 @@ impl Recorder {
     pub fn recorded(&self) -> Recorded {
         mem::take(&mut self.0.lock())
     }
+
+    /// Notes all of `reads`, which stand until `until`.
+    pub(crate) fn add(&self, reads: &Reads, until: Option<Deadline>) {
+        self.0.lock().add(reads, until);
+    }
 }
 
 impl Witness for Recorder {
@@ -119,75 +123,6 @@ impl Witness for Recorder {
 
     fn expires(&self, deadline: Deadline) {
         self.0.lock().expires(deadline);
-    }
-}
-
-/// Notes what is read for each of the results that a call works out, one within
-/// another, and for whoever wants to know what all of the call reads.
-#[derive(Debug, Default)]
-pub(crate) struct Layers {
-    whole: Option<Arc<Recorder>>,
-    /// What was read for each result so far, the innermost last.
-    within: Mutex<Vec<Recorded>>,
-}
-
-impl Layers {
-    /// Those of a call of which `whole` notes all.
-    pub(crate) fn new(whole: Option<Arc<Recorder>>) -> Self {
-        Self {
-            whole,
-            within: Mutex::default(),
-        }
-    }
-
-    /// Whether what is read now is for no result.
-    pub(crate) fn is_outside(&self) -> bool {
-        self.within.lock().is_empty()
-    }
-
-    /// What is read from now on is for a result within the last.
-    pub(crate) fn begin(&self) {
-        self.within.lock().push(Recorded::default());
-    }
-
-    /// What was read for the last result, which that around it is made of too.
-    pub(crate) fn end(&self) -> Recorded {
-        let ended = self.within.lock().pop().unwrap_or_default();
-        self.found(&ended.reads, ended.until);
-        ended
-    }
-
-    /// Notes that a result was found that `reads` were made for, and that
-    /// stands until `until`.
-    pub(crate) fn found(&self, reads: &Reads, until: Option<Deadline>) {
-        self.note(|recorded| recorded.add(reads, until));
-    }
-
-    fn note(&self, note: impl FnOnce(&mut Recorded)) {
-        let mut within = self.within.lock();
-        if let Some(last) = within.last_mut() {
-            note(last);
-        } else if let Some(whole) = &self.whole {
-            note(&mut whole.0.lock());
-        }
-    }
-}
-
-impl Witness for Layers {
-    fn key(&self, key: &[u8]) {
-        self.note(|recorded| recorded.reads.key(key));
-    }
-
-    fn keys(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) {
-        self.note(|recorded| recorded.reads.keys(start, end));
-    }
-
-    fn spots(&self, spots: Spots) {
-        self.note(|recorded| recorded.reads.spots(&spots));
-    }
-
-    fn expires(&self, deadline: Deadline) {
-        self.note(|recorded| recorded.expires(deadline));
     }
 }
 

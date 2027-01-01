@@ -6,9 +6,11 @@ use oleaph_storage::{Deadline, Version};
 use proptest::collection::vec;
 use proptest::prelude::*;
 
-use super::{MOST_BYTES, MOST_RESULT, Made, Name, Results, SHARE};
-use crate::index::WatchId;
+use super::{Look, MOST_BYTES, MOST_RESULT, Made, Name, Origin, Other, Results};
+use crate::index::{Lookers, WatchId};
 use crate::reads::Reads;
+use crate::recent::Touch;
+use crate::room::SHARE;
 use crate::watches::{Keeping, PATIENCE, Watches};
 
 fn at(millis: u64) -> Deadline {
@@ -24,12 +26,13 @@ fn made(result: &[u8], version: u64) -> Made {
     Made::new(result.into(), (Version::new(version), at(version)), 1000)
 }
 
-fn of(keys: &[&str]) -> Reads {
+/// What is made from `keys` alone.
+fn of(keys: &[&str]) -> Origin {
     let mut reads = Reads::default();
     for key in keys {
         reads.key(key.as_bytes());
     }
-    reads
+    Origin::new(reads, Vec::new())
 }
 
 fn write(watches: &Watches, version: u64, keys: &[&str]) {
@@ -41,9 +44,16 @@ fn write(watches: &Watches, version: u64, keys: &[&str]) {
     }
 }
 
+/// What there is of `name` for one that sees `version` at the moment `now`.
+fn seen(watches: &Watches, name: &Name, (version, now): (u64, u64)) -> Option<Arc<[u8]>> {
+    match watches.look(name, (Version::new(version), at(now)), None) {
+        Look::Stands(made) => Some(made.into_result()),
+        Look::First(_) | Look::Gone => None,
+    }
+}
+
 fn found(watches: &Watches, name: &Name, version: u64) -> Option<Arc<[u8]>> {
-    let made = watches.kept(name, (Version::new(version), at(version)), |_, _| {});
-    made.map(Made::into_result)
+    seen(watches, name, (version, version))
 }
 
 #[test]
@@ -105,11 +115,7 @@ fn a_result_is_for_those_who_see_what_it_was_made_from() {
         watches.keep((one.clone(), result), of(&["a"]).into()),
         Keeping::Kept
     );
-    let is_found = |version, now| {
-        watches
-            .kept(&one, (Version::new(version), at(now)), |_, _| {})
-            .is_some()
-    };
+    let is_found = |version, now| seen(&watches, &one, (version, now)).is_some();
     assert!(is_found(5, 50));
     assert!(is_found(6, 59));
     assert!(!is_found(4, 50), "it does not see version 5");
@@ -146,6 +152,34 @@ fn one_that_is_too_large_is_not_kept() {
     };
     assert_eq!(keep(MOST_RESULT - room + 1), Keeping::TooLarge);
     assert_eq!(keep(MOST_RESULT - room), Keeping::Kept);
+}
+
+#[test]
+fn what_a_result_was_made_from_takes_room_too() {
+    let other = |question: &str| Other::new(question.as_bytes().into(), &made(b"r", 1));
+    let room = |others: Vec<Other>| Origin::new(Reads::default(), others).room();
+    let (none, short) = (room(Vec::new()), room(vec![other("q")]));
+    let long = room(vec![other("question")]);
+    assert!(short > none + 1, "{short} past {none}");
+    assert_eq!(long, short + 7);
+    assert_eq!(
+        room(vec![other("q"), other("question")]),
+        short + long - none
+    );
+    assert!(of(&["a"]).room() > none + 1);
+}
+
+#[test]
+fn a_change_finds_no_result_that_left() {
+    let (one, another) = (WatchId::new(1), WatchId::new(2));
+    let origin = of(&["a", "b"]);
+    let mut lookers = Lookers::default();
+    origin.enter(one, &mut lookers);
+    origin.enter(another, &mut lookers);
+    origin.leave(one, &mut lookers);
+    let mut found = Vec::new();
+    lookers.at(&Touch::Key(b"a"[..].into()), &mut found);
+    assert_eq!(found, [another]);
 }
 
 #[test]
@@ -195,13 +229,13 @@ fn an_owner_goes_by_its_share_and_with_its_last_result() {
     assert_eq!(results.crowded(&another, 10), Some(cheap));
     assert_eq!(results.crowded(&another, 11), Some(dear));
     assert!(results.let_go(dear).is_some());
-    assert_eq!(results.owners.len(), 1);
+    assert_eq!(results.0.owners(), 1);
 }
 
 /// Asks for `one`, or has it kept if there is none: whether there was one.
 fn ask(watches: &Watches, one: &Name, size: usize, cost: u64) -> bool {
     let version = Version::new(1);
-    if watches.kept(one, (version, at(1)), |_, _| {}).is_some() {
+    if found(watches, one, 1).is_some() {
         return true;
     }
     let made = Made::new(vec![0; size].into(), (version, at(1)), cost);
@@ -330,8 +364,9 @@ impl Seen {
         for key in self.keys {
             reads.key(&[key]);
         }
+        let origin = Origin::new(reads, Vec::new());
         let made = made(&self.answer, self.version);
-        let _kept = watches.keep((name("app", self.question), made), reads.into());
+        let _kept = watches.keep((name("app", self.question), made), origin.into());
     }
 }
 

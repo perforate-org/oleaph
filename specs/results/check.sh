@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The checks of results.qnt, the results that a node keeps of an app's
-# functions. Run through specs/check.sh, which runs every spec's checks.
+# functions, and of across.qnt, those that several shards make. Run through specs/check.sh, which runs every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=../common.sh
@@ -33,8 +33,37 @@ if runs mutants; then
   check_mutants "$spec" two
 fi
 
+across=across.qnt
+if runs mutants; then
+  step "typecheck across.qnt"
+  quint typecheck "$across"
+
+  step "scenarios of across.qnt"
+  quint test "${backend[@]}" --max-samples "$scenario_samples" --main across "$across"
+
+  mutants=(
+    "a call answered whatever changed|s/if \(done.ran.made.stands\) Answered/if (true) Answered/"
+    "a change that nobody hears of|s/ stands: false / stands: made.stands /"
+    "a change that goes unheard once the call committed|s/Settled\(\{ ...done, ran: hearing\(done.ran, key\) \}\)/Settled(done)/"
+    "a call that is asked about the result as it runs|s/made.result.app == state.app,/made.result.app == state.app, made.stands,/; s/if \(done.ran.made.stands\) Answered/if (true) Answered/"
+    "a call that commits though what it read is another|s/Own.forall\(k => ran.own.get\(k\) == state.data.get\(k\)\)/true/"
+    "a result given to another version of the app|s/        made.result.app == state.app,\n//"
+  )
+  check_mutants "$across" across
+fi
+
 if runs simulate; then
   simulate "$spec" two
+  simulate "$across" across
+
+  for witness in neverMeanwhile neverStale neverSecond; do
+    step "simulation of across.qnt reaches: not $witness"
+    if quint run "${backend[@]}" --main across --invariant "$witness" \
+      --max-samples 20000 --max-steps "$steps" "$across" > /dev/null 2>&1; then
+      echo "no run reached it"
+      exit 1
+    fi
+  done
 
   # Witnesses: each state worth checking is reached at random.
   for witness in neverOutlives neverTooNew neverLate neverEnds; do
@@ -50,4 +79,6 @@ fi
 if runs verify; then
   step "model checking: safety in every run of $depth steps"
   quint verify --main two --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
+  step "model checking: safety of across.qnt in every run of $depth steps"
+  quint verify --main across --invariant safety --max-steps "$depth" --verbosity 1 "$across"
 fi

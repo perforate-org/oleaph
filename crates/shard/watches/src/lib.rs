@@ -11,7 +11,8 @@
 //! ([`Shelf`]), and lets go of each in the step that changes something it was
 //! made from, so that a call that finds one finds what working it out again
 //! would come to. That
-//! is `specs/results/results.qnt`.
+//! is `specs/results/results.qnt`. What makes room for others there is for a
+//! [`Room`] to say, as it is wherever else such things are kept.
 //!
 //! None of it is state that replicas agree on, or that outlives a replica. A
 //! node learns by the [`Reign`] that a replica tells each time that it no longer
@@ -21,12 +22,14 @@ mod index;
 mod reads;
 mod recent;
 mod results;
+mod room;
 mod shelf;
 mod stretch;
 mod underway;
 mod watches;
 
 pub use reads::{Reads, Recorded, Recorder};
+pub use room::{Name, Room};
 pub use shelf::Shelf;
 pub use watches::{
     Heard, Holder, Noting, Number, Placed, Reign, Seen, Watched, Watches, Word, Words,

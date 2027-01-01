@@ -122,7 +122,7 @@ fn due<'line>(line: &'line [u8], call: &Call) -> Option<&'line [u8]> {
     match call.duty() {
         Some(Duty::Setup) => own(b"setup "),
         Some(Duty::Change) => own(&[b"once ", call.args().concat().as_slice(), b" "].concat()),
-        Some(Duty::Rewriting) => None,
+        Some(Duty::Rewriting | Duty::Result) => None,
         None => {
             let is_own = [b"setup ".as_slice(), b"once ", b"formats "];
             (!is_own.iter().any(|of| line.starts_with(of))).then_some(line)
@@ -173,6 +173,14 @@ impl Interpret for Lines {
                     .iter()
                     .chain(call.args())
                     .for_each(|word| reply.extend_from_slice(word));
+                continue;
+            }
+            if let Some(question) = line.strip_prefix(b"recall ") {
+                let found = session.recall(question).map(|recalled| match recalled {
+                    Recalled::Kept(result) => result.to_vec(),
+                    Recalled::Begun | Recalled::First(_) | Recalled::Nowhere => b"none".to_vec(),
+                });
+                reply.extend(found.unwrap_or_default());
                 continue;
             }
             // Where the body it runs lies.
@@ -1082,13 +1090,13 @@ struct Results(Mutex<Vec<Ended>>);
 type Ended = (Vec<u8>, Option<(Arc<[u8]>, u64)>);
 
 impl Working for Results {
-    fn recall(&self, question: &[u8]) -> Option<Arc<[u8]>> {
+    fn recall(&self, question: &[u8]) -> Recalled {
         let results = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let mut of = results.iter().filter(|(of, _)| of == question);
         let found =
             of.find_map(|(_, worked)| worked.as_ref().map(|(result, _)| Arc::clone(result)));
         drop(results);
-        found
+        found.map_or(Recalled::Begun, Recalled::Kept)
     }
 
     fn end(&self, question: &[u8], worked: Option<(Arc<[u8]>, u64)>) {
@@ -1114,10 +1122,10 @@ fn a_call_that_only_reads_keeps_results_where_it_runs() {
         let (mut graph, mut holding) = (Graphless, &state);
         let session = Session::new(Deadline::from_millis(1), &mut holding);
         let mut session = kept.open(session, &mut graph, access);
-        let recalled = session.recall(b"sum");
+        let Ok(recalled) = session.recall(b"sum");
         if recalled == Recalled::Begun {
             session.write(WriteBatch::new().put("before", "0123456789"));
-            assert_eq!(session.recall(b"part"), Recalled::Begun);
+            assert_eq!(session.recall(b"part"), Ok(Recalled::Begun));
             session.write(WriteBatch::new().put("within", "01234"));
             session.end_work(b"part", None);
             session.end_work(b"sum", Some((result(), 7)));

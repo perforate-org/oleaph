@@ -19,7 +19,7 @@ use wasmtime::{Engine, Module};
 
 use wasmtime_wasi_http::p2::bindings::ProxyPre;
 
-use crate::host::results::{self, App};
+use crate::host::results::{self, App, Question, Working};
 use crate::host::{Host, Procedures, ProceduresPre, charge_log};
 use crate::web::{self, Visitor};
 use cache::Named;
@@ -122,6 +122,8 @@ struct Apart {
 pub(crate) struct Linked {
     procedures: Option<Arc<Procedural>>,
     web: Option<ProxyPre<Visitor>>,
+    /// The engine it carries, if it does.
+    engine: Option<Carried>,
     /// How often each may ask it for something, once it said that.
     limits: Arc<OnceLock<Rules>>,
     /// The bytes of its own compiled code.
@@ -144,10 +146,9 @@ impl Linked {
         self.procedures.as_deref()
     }
 
-    /// The same, as what works out the results of the app.
-    pub(crate) fn app(&self) -> Option<Arc<dyn App<Host>>> {
-        let app: Arc<dyn App<Host>> = Arc::<Procedural>::clone(self.procedures.as_ref()?);
-        Some(app)
+    /// It as what works out the results of the app.
+    pub(crate) fn app(&self) -> Arc<dyn App<Host>> {
+        Arc::new(self.clone())
     }
 
     /// How often each may ask it for something: empty until it said that.
@@ -161,11 +162,34 @@ impl Linked {
     }
 }
 
+impl App<Host> for Linked {
+    fn work<'a>(
+        &'a self,
+        engine: &'a Engine,
+        host: Host,
+        question: Question,
+        fuel: u64,
+    ) -> Option<Working<'a>> {
+        match question {
+            Question::App(asked) => {
+                let procedures = self.procedures()?;
+                Some(procedures.work(engine, host, asked, fuel))
+            }
+            Question::Engine(asked) => {
+                let carried = self.engine.as_ref()?;
+                Some(carried.work(engine, host, asked, fuel))
+            }
+        }
+    }
+}
+
 /// What links a component to the host, as each world it may be.
 #[derive(Clone)]
 struct Linkers {
     procedures: Linker<Host>,
     visitors: Linker<Visitor>,
+    /// The engine that the component carries.
+    engine: Option<Carried>,
 }
 
 impl Linkers {
@@ -184,13 +208,21 @@ impl Linkers {
         Self {
             procedures,
             visitors: web::linker(engine),
+            engine: None,
         }
     }
 
     /// Links to `engine` too, which the component carries.
     fn carrying(mut self, engine: &Carried) -> Result<Self, wasmtime::Error> {
         engine.give(&mut self.procedures, &mut self.visitors)?;
+        self.engine = Some(engine.clone());
         Ok(self)
+    }
+
+    /// The engine `component`, which others carry, linked as each world that they
+    /// may be.
+    fn as_engine(&self, component: &Component) -> Result<Carried, wasmtime::Error> {
+        Carried::link(component, &self.procedures, &self.visitors)
     }
 
     /// Links a component that carries no engine: it is told so when it asks.
@@ -229,6 +261,7 @@ impl Linkers {
             (procedures, web) => Ok(Linked {
                 procedures: procedures.ok().map(Arc::new),
                 web: web.ok(),
+                engine: self.engine.clone(),
                 limits: Arc::default(),
                 image: bytes(component.image_range()),
             }),
@@ -397,8 +430,7 @@ impl Components {
         let counted = counted(body)?;
         let named = Named::Whole(Digest::component(&counted));
         let component = self.compiler.component(named, &counted)?;
-        let linkers = &self.linkers;
-        let engine = Carried::link(&component, &linkers.procedures, &linkers.visitors)?;
+        let engine = self.linkers.as_engine(&component)?;
         let bytes = bytes(component.image_range());
         engines.keep(&digest, engine.clone(), bytes, self.most);
         drop(engines);

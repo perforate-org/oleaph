@@ -100,16 +100,20 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
 
     /// The result that is kept for `question`, or that the call is to work it
     /// out now.
-    #[must_use]
-    pub fn recall(&mut self, question: &[u8]) -> Recalled {
+    ///
+    /// # Errors
+    ///
+    /// When the call runs away from its shards, and nobody looked yet whether
+    /// it is kept.
+    pub fn recall(&mut self, question: &[u8]) -> Result<Recalled, H::Error> {
         let Some(working) = self.worked.working() else {
-            return Recalled::Nowhere;
+            return self.keys.result(question);
         };
-        if let Some(result) = working.recall(question) {
-            return Recalled::Kept(result);
+        let recalled = working.recall(question);
+        if recalled == Recalled::Begun {
+            self.tolls.push(self.keys.toll());
         }
-        self.tolls.push(self.keys.toll());
-        Recalled::Begun
+        Ok(recalled)
     }
 
     /// Ends the work on the result for `question`, which [began](Recalled::Begun)

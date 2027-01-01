@@ -61,6 +61,7 @@ pub use remote::{
     UnknownQuality, Until, Walk, Walked, What, Wording, answer, answer_indexed,
 };
 pub use shards::reach::{Mismatch, Reach, Unheard};
+pub use shards::results::{Drawn, Later, Remains, Results, Work};
 pub use shards::time::Time;
 pub use shards::untold::{Task, Untold};
 pub use shards::voices::{Attended, Trusting, Voice};
@@ -241,7 +242,7 @@ mod fixture {
     fn kept(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
         let key = call.args().first().cloned();
         let key = key.unwrap_or_else(|| counted(call));
-        let recalled = session.recall(&key);
+        let recalled = session.recall(&key).unwrap_or(Recalled::Nowhere);
         if let Recalled::Kept(result) = recalled {
             return Interpreted::Replied([b"kept ", &*result].concat());
         }

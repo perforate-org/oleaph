@@ -135,8 +135,11 @@ impl Host {
     }
 
     /// The same, of a call of `app`.
-    pub(crate) fn of(self, app: Option<Arc<dyn App<Self>>>) -> Self {
-        Self { app, ..self }
+    pub(crate) fn of(self, app: Arc<dyn App<Self>>) -> Self {
+        Self {
+            app: Some(app),
+            ..self
+        }
     }
 
     /// What a store holds that works out a result apart from the call's own
@@ -187,12 +190,18 @@ impl Host {
     /// spare: what is worked out here stands no longer than that, and a failure
     /// can be for what the call had left.
     pub(crate) fn uses<T, E>(&mut self, work: &Work, answered: &Result<T, E>) {
-        self.spare = self.spare.saturating_sub(work.burned());
-        self.lent = self.lent.saturating_add(work.burned());
+        self.spends(work);
         self.standing.holds(work.stands());
         if answered.is_err() {
             self.standing.is_fleeting();
         }
+    }
+
+    /// Goes on after `work` in another store, on fuel that was to spare, of which
+    /// nothing here is made.
+    pub(crate) const fn spends(&mut self, work: &Work) {
+        self.spare = self.spare.saturating_sub(work.burned());
+        self.lent = self.lent.saturating_add(work.burned());
     }
 
     /// The call's app.

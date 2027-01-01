@@ -4,6 +4,7 @@
 mod copies;
 mod once;
 mod tidings;
+mod worked;
 
 use std::pin::pin;
 use std::sync::Arc;

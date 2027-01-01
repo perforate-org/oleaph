@@ -4,13 +4,15 @@
 use wasmtime::{Engine, Store};
 
 use super::Procedural;
-use crate::host::results::{Answered, App, Work, Working};
+use crate::host::results::{Answered, Work, Working};
 use crate::host::{Host, Hosting, ProceduresPre};
 use crate::web::Visitor;
 use crate::{own, trapped};
 
-impl App<Host> for Procedural {
-    fn work<'a>(
+impl Procedural {
+    /// What its procedures answer to `asked`, a name and an argument, in a store of
+    /// their own of `engine`, which holds `host` and has `fuel`: and how that went.
+    pub(super) fn work<'a>(
         &'a self,
         engine: &'a Engine,
         host: Host,

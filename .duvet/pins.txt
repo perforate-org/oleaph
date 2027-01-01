@@ -1,5 +1,6 @@
 65271211080ebcfe crates/access/client/live/src/ears/tests.rs who_alone_says_that_it_changed_three_times_is_asked_last
 e1030847e0882ebd crates/access/client/live/src/tests/told.rs a_change_is_told_soon_and_that_there_is_none_from_time_to_time
+4e10e4c1c697d8fd crates/access/client/live/src/tests/told/worked.rs a_result_is_never_older_than_the_last_write_nor_torn
 d1d2cc1d3dbf77be crates/access/client/src/across/collect.rs every_shard_is_fenced_before_any_forgets
 8b6d4ee915a3e3a0 crates/access/client/src/across/tests.rs a_mixed_transaction_is_decided_on_the_cft_side
 f163be3b820f90e5 crates/access/client/src/across/tests.rs assurances_mix_only_with_leave
@@ -483,7 +484,7 @@ fac1491fd588e2f6 crates/node/tests/console.rs a_trusted_client_runs_a_transactio
 5d6b8dd69288b647 crates/node/tests/console/apps.rs a_controller_installs_the_apps_of_a_cft_space_from_afar
 e5fa2fb47c8bde95 crates/node/tests/console/apps.rs a_node_answers_the_queries_of_a_space_it_is_told_to
 1de534641572fb96 crates/node/tests/console/apps.rs an_operator_reads_why_an_app_failed_and_how_long_its_pages_took
-66a8fdafc000feba crates/node/tests/console/apps/cached.rs what_an_app_keeps_goes_with_the_write_that_changes_it
+0bb9033c31caaccc crates/node/tests/console/apps/cached.rs what_an_app_keeps_goes_with_the_write_that_changes_it
 84cd2f4779b86fec crates/node/tests/console/apps/deploying.rs a_branch_is_followed_wherever_git_is_spoken
 452469d00d3be8f2 crates/node/tests/console/apps/deploying.rs a_machine_puts_an_app_in_a_space_that_shares_a_shard_wherever_that_is
 bbe926f68711058d crates/node/tests/console/apps/deploying.rs a_machine_puts_an_app_on_a_bft_space_whose_controller_approves
@@ -832,6 +833,7 @@ bd5437629581b646 specs/registry/registry.qnt advancing
 465b99feddf723d1 specs/registry/registry.qnt required
 b273b0083ae1138b specs/registry/registry.qnt seatedOnce
 bd5bac6f4c21f5d1 specs/restoring/restoring.qnt whole
+82624b51ff8949d6 specs/results/across.qnt exact
 8a3104215f18a27e specs/results/results.qnt exact
 1be08618c434ffbb specs/rollout/ledgers.qnt alike
 5c3725896dc14491 specs/rollout/ledgers.qnt careful

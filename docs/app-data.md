@@ -449,7 +449,10 @@ In Rust, a `Cache` is a constant that the app names in `Procedures::caches`. See
 - The function only reads. What it returns may depend on its arguments and on data alone: it fails
   if it asks for the time, for who called or for something random. Give it those as arguments.
 - It runs in an instance of the app of its own, so it sees no variable that the call has set.
-- In a call that reads several shards nothing is kept yet: the function runs each time.
+- A function may use other caches. When what one of them read changes and it still comes to the same,
+  the function that uses it does not run again.
+- In a call that reads several shards, the node asks each shard before it answers whether the
+  results are still right, so that takes one more round trip.
 - Use one where the function reads much more than it returns, a hundred values or more, and is
   asked more often than they change. A single value is read as fast without.
 - How fast an answer comes tells whether somebody asked the same before. Do not give a secret as an
@@ -460,8 +463,8 @@ function to call. In Rust, give the cache the `Scope` as its argument.
 
 For one query to the graph, [`db.cached`](queries.md#answers-that-are-kept) needs no function.
 
-A node keeps up to 64 MiB of results for each shard, and up to 1 MiB of one. A larger one is worked
-out each time.
+A node keeps up to 64 MiB of results for each shard, up to 32 MiB of those that were made from
+several shards, and up to 1 MiB of one. A larger one is worked out each time.
 
 ## What to use for…
 

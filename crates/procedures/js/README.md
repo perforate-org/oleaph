@@ -305,31 +305,31 @@ There is nothing to invalidate. In a type of your own, `scope.cache("top", type,
 ## Pages kept until they change
 
 A node keeps a page and serves it again to all who ask for it, without
-running the app, until what it shows changes (ISR). `cached` asks for that:
+running the app, until what it shows changes (ISR). `cachedPage` asks for that:
 
 ```ts
-import { cached } from "@oleaph/app/cache";
+import { cachedPage } from "@oleaph/app/cache";
 
 app.get("/items/:id", (c) => {
-  return c.html(page(db.get(items, c.req.param("id"))), 200, cached());
+  return c.html(page(db.get(items, c.req.param("id"))), 200, cachedPage());
 });
 ```
 
 The node has all that the call read watched, and draws the page again once any
 of it changed. There is nothing to invalidate. The time and chance are not
 data, so a page that shows them needs a `maxAge` too:
-`cached({ until: "changed", maxAge: 60 })`.
+`cachedPage({ until: "changed", maxAge: 60 })`.
 
 A page that reads much which it does not show, such as a list that changes all the
-time, is better kept by tags. Name what it shows with `cached`, and
+time, is better kept by tags. Name what it shows with `cachedPage`, and
 `invalidate` that in the call that changes it:
 
 ```ts
-import { cached, invalidate } from "@oleaph/app/cache";
+import { cachedPage, invalidate } from "@oleaph/app/cache";
 
 app.get("/items/:id", (c) => {
   const id = c.req.param("id");
-  return c.html(page(db.get(items, id)), 200, cached({ tags: [`item:${id}`] }));
+  return c.html(page(db.get(items, id)), 200, cachedPage({ tags: [`item:${id}`] }));
 });
 app.put("/items/:id", async (c) => {
   const id = c.req.param("id");

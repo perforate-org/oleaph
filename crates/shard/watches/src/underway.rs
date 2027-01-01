@@ -10,8 +10,8 @@ use std::sync::Arc;
 use oleaph_storage::{Deadline, Version};
 use parking_lot::{Condvar, Mutex};
 
-use crate::reads::Reads;
-use crate::results::{Made, Name};
+use crate::results::{Made, Origin};
+use crate::room::Name;
 
 /// The results of a shard that are being worked out.
 #[derive(Debug, Default)]
@@ -32,7 +32,7 @@ enum Went {
     /// It goes on.
     On,
     /// It came to this.
-    Well(Made, Arc<Reads>),
+    Well(Made, Arc<Origin>),
     /// It ended without a result.
     Badly,
 }
@@ -91,13 +91,13 @@ impl Work {
 
     /// Waits until it ends: the result, and what it was made from, if a call
     /// that sees just the version `at`, and the moment `now`, may have it.
-    pub(crate) fn wait(&self, (at, now): (Version, Deadline)) -> Option<(Made, Arc<Reads>)> {
+    pub(crate) fn wait(&self, (at, now): (Version, Deadline)) -> Option<(Made, Arc<Origin>)> {
         let mut went = self.went.lock();
         self.ended
             .wait_while(&mut went, |went| matches!(went, Went::On));
         match &*went {
-            Went::Well(made, reads) if made.is_of(at, now) => {
-                Some((made.clone(), Arc::clone(reads)))
+            Went::Well(made, origin) if made.is_of(at, now) => {
+                Some((made.clone(), Arc::clone(origin)))
             }
             Went::Well(..) | Went::Badly | Went::On => None,
         }
@@ -121,9 +121,9 @@ impl Work {
 }
 
 impl Working {
-    /// Hands `made`, made from `reads`, to whoever waits for it.
-    pub(crate) fn done(self, made: Made, reads: Arc<Reads>) {
-        self.work.end(Went::Well(made, reads));
+    /// Hands `made`, made from `origin`, to whoever waits for it.
+    pub(crate) fn done(self, made: Made, origin: Arc<Origin>) {
+        self.work.end(Went::Well(made, origin));
     }
 }
 

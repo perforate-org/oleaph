@@ -9,16 +9,14 @@
 //! the engine sees what the call sees, burns the call's fuel, and is the same
 //! on every replica, as the rest of the app is.
 
-use std::sync::Arc;
-
 use oleaph_storage::Recalled;
 use wasmtime::component::{
     Component, ComponentExportIndex, ComponentType, InstancePre, Lift, Linker, Lower,
 };
-use wasmtime::{AsContextMut as _, Store, StoreContextMut};
+use wasmtime::{AsContextMut as _, Engine, Store, StoreContextMut};
 
 use super::sections::{named, sections};
-use crate::host::results::Work;
+use crate::host::results::{self, Question, Work, Working};
 use crate::host::{Host, Hosting, pay};
 use crate::web::Visitor;
 
@@ -29,8 +27,6 @@ const INTERFACE: &str = "oleaph:db/gql@0.1.0";
 const QUERY: &str = "query";
 /// What an app imports that asks its engine for results that may be kept.
 const CACHED: &str = "oleaph:db/cached@0.1.0";
-/// What the question of a result begins with that an engine answers.
-const QUESTION: u8 = 0;
 
 /// The engine the app `body` carries, if it does.
 pub(crate) fn carried(body: &[u8]) -> Option<&[u8]> {
@@ -154,11 +150,8 @@ impl<T: Hosting> Cached<T> {
         mut store: StoreContextMut<'_, T>,
         (asked,): (Vec<u8>,),
     ) -> wasmtime::Result<Answered> {
-        let question = Arc::<[u8]>::from([[QUESTION].as_slice(), &asked].concat());
-        let mailbox = store.data_mut().host().mailbox().clone();
-        let recalling = Arc::clone(&question);
-        let recalled = mailbox.ask(move |session, _| Ok(session.recall(&recalling)));
-        match recalled.await {
+        let question = Question::Engine(asked.clone()).written();
+        match results::recall(&mut store, &question).await? {
             Recalled::Kept(result) => {
                 pay(&mut store, &result)?;
                 Ok((Ok(result.to_vec()),))
@@ -166,12 +159,8 @@ impl<T: Hosting> Cached<T> {
             Recalled::Begun => {
                 let ((answered,), work) = self.apart.work(&mut store, asked).await?;
                 store.data_mut().host().uses(&work, &answered);
-                let worked = work.kept(&answered);
-                let ended = mailbox.ask(move |session, _| {
-                    session.end_work(&question, worked);
-                    Ok(())
-                });
-                ended.await;
+                let mailbox = store.data_mut().host().mailbox().clone();
+                results::end(&mailbox, question, work.kept(&answered)).await;
                 if let Ok(result) = &answered {
                     pay(&mut store, result)?;
                 }
@@ -200,13 +189,25 @@ impl Asked<Host> {
         asked: Vec<u8>,
     ) -> wasmtime::Result<(Answered, Work)> {
         let host = store.data_mut().host().apart();
-        let mut apart = Store::new(store.engine(), host);
+        let spare = host.spare();
+        self.answer(store.engine(), host, asked, spare).await
+    }
+
+    /// What the query of the frame `asked` answers in a store of its own of
+    /// `engine`, which holds `host` and has `fuel`.
+    async fn answer(
+        self,
+        engine: &Engine,
+        host: Host,
+        asked: Vec<u8>,
+        fuel: u64,
+    ) -> wasmtime::Result<(Answered, Work)> {
+        let mut apart = Store::new(engine, host);
         apart.limiter(Host::limits);
-        let spare = store.data_mut().host().spare();
-        apart.set_fuel(spare)?;
+        apart.set_fuel(fuel)?;
         let answered = self.ask(apart.as_context_mut(), (asked, Eyes::App)).await;
         let left = apart.get_fuel()?;
-        let work = apart.data().did(spare.saturating_sub(left));
+        let work = apart.data().did(fuel.saturating_sub(left));
         Ok((answered?, work))
     }
 }
@@ -242,6 +243,23 @@ impl Carried {
                 engine: visitors.instantiate_pre(engine)?,
                 query,
             },
+        })
+    }
+
+    /// What it answers to `asked`, which changes nothing, in a store of its own
+    /// of `engine`, which holds `host` and has `fuel`.
+    pub(super) fn work<'a>(
+        &self,
+        engine: &'a Engine,
+        host: Host,
+        asked: Vec<u8>,
+        fuel: u64,
+    ) -> Working<'a> {
+        let apart = self.hosts.clone();
+        Box::pin(async move {
+            let ((answered,), work) = apart.answer(engine, host, asked, fuel).await?;
+            let answered = answered.map_err(|failure| failure.message.into_bytes());
+            Ok((answered, work))
         })
     }
 

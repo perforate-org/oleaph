@@ -4,7 +4,7 @@
 
 import { Hono } from "hono";
 import { Card, change, db, defineCache, defineCell, defineData, defineJournal, defineLimit, defineMap, defineQueue, defineSet, defineType, defineVolume, every, Failed, fired, GraphError, limitRequests, type NodeId, procedures, Refused, sockets, t } from "@oleaph/app";
-import { cached, invalidate } from "@oleaph/app/cache";
+import { cachedPage, invalidate } from "@oleaph/app/cache";
 import { serve } from "@oleaph/app/hono";
 
 /** The count, under the key `count` of the app's area. */
@@ -219,11 +219,11 @@ app.get("/users/:id", (c) => c.json({ id: c.req.param("id"), q: c.req.query("q")
 app.post("/echo", async (c) => c.text(await c.req.text()));
 /** A page that says while what it may be kept. */
 app.get("/kept", (c) => {
-  if (Object.keys(c.req.query()).length === 0) return c.text("page", 200, cached());
+  if (Object.keys(c.req.query()).length === 0) return c.text("page", 200, cachedPage());
   const until = c.req.query("until") === "changed" ? { until: "changed" as const } : {};
   const seconds = (name: string) => c.req.query(name) === undefined ? {} : { [name]: Number(c.req.query(name)) };
   const caching = { ...until, tags: c.req.queries("tag") ?? [], ...seconds("maxAge"), ...seconds("swr") };
-  return c.text("page", 200, cached(caching));
+  return c.text("page", 200, cachedPage(caching));
 });
 app.post("/kept", (c) => {
   invalidate(c.req.queries("tag") ?? []);

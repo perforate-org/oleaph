@@ -1,19 +1,16 @@
-//! Results that are kept until something they were made from changes, and
-//! which of them make room for others.
-//!
-//! What is dear to make, small and often asked for stays longest, by GDSF
-//! (Cherkasova, "Improving WWW proxies performance with Greedy-Dual-Size-
-//! Frequency caching policy", 1998): a result is worth its uses times what it
-//! cost for each byte, on top of what the last that made room was worth. So one
-//! that nobody asks for any more goes in the end, however dear it was.
+//! Results that are kept until something they were made from changes.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use blake3::Hash;
 use oleaph_storage::{Deadline, Version};
 
+pub(crate) use self::origin::{Origin, Other};
 use crate::index::WatchId;
-use crate::reads::Reads;
+use crate::reads::Recorded;
+use crate::room::{Name, Room};
+
+mod origin;
 
 /// The bytes that the results of a shard take at most.
 const MOST_BYTES: usize = 67_108_864;
@@ -21,55 +18,13 @@ const MOST_BYTES: usize = 67_108_864;
 /// The bytes that one result takes at most.
 const MOST_RESULT: usize = 1_048_576;
 
-/// The share of the room that one owner has while others want some too: one
-/// in this many.
-const SHARE: usize = 2;
-
-/// How much finer a [`Worth`] is than one unit of fuel for a byte.
-const FINE: u128 = 1024;
-
-/// What a result is a result of: whose it is, and which of its results.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct Name {
-    owner: Arc<[u8]>,
-    question: Arc<[u8]>,
-}
-
-impl Name {
-    /// That of `question`, as `owner` asks it. Two versions of an app are two
-    /// owners.
-    pub(crate) fn new(owner: impl Into<Arc<[u8]>>, question: impl Into<Arc<[u8]>>) -> Self {
-        Self {
-            owner: owner.into(),
-            question: question.into(),
-        }
-    }
-
-    /// What there is in `owners` of the owner.
-    fn owned<'a>(&self, owners: &'a mut Owners) -> Option<&'a mut Owned> {
-        owners.get_mut(&self.owner)
-    }
-
-    /// The same, which is nothing yet if there is none.
-    fn owning<'a>(&self, owners: &'a mut Owners) -> &'a mut Owned {
-        owners.entry(Arc::clone(&self.owner)).or_default()
-    }
-
-    /// Forgets the owner in `owners`.
-    fn disown(&self, owners: &mut Owners) {
-        let _gone = owners.remove(&self.owner);
-    }
-
-    fn size(&self) -> usize {
-        self.owner.len().saturating_add(self.question.len())
-    }
-}
-
 /// A result, and all that says for whom it is right.
 #[derive(Debug, Clone)]
 pub(crate) struct Made {
     /// What it came to.
     result: Arc<[u8]>,
+    /// The hash of that, by which one that was made from it knows it again.
+    came: Hash,
     /// The version it was made on.
     at: Version,
     /// The moment it was made for.
@@ -83,12 +38,9 @@ pub(crate) struct Made {
 impl Made {
     /// `result`, which burned `cost` to make on what is seen at the version
     /// `at` and the moment `since`.
-    pub(crate) const fn new(
-        result: Arc<[u8]>,
-        (at, since): (Version, Deadline),
-        cost: u64,
-    ) -> Self {
+    pub(crate) fn new(result: Arc<[u8]>, (at, since): (Version, Deadline), cost: u64) -> Self {
         Self {
+            came: blake3::hash(&result),
             result,
             at,
             since,
@@ -131,85 +83,66 @@ impl Made {
     }
 }
 
-/// How dear it is to let go of a result: the least goes first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-struct Worth(u128);
-
+/// What is known of a result for one who asks.
 #[derive(Debug)]
-struct Kept {
-    name: Name,
-    made: Made,
-    reads: Arc<Reads>,
-    uses: u64,
-    worth: Worth,
-    size: usize,
+pub(crate) enum Look {
+    /// It is there, and this is it.
+    Stands(Made),
+    /// It is there, and stands if the result for this question, which is not,
+    /// comes to what it came to before.
+    First(Arc<[u8]>),
+    /// It is not there.
+    Gone,
 }
 
-/// The results of one owner.
-#[derive(Debug, Default)]
-struct Owned {
-    /// By what they are worth.
-    order: BTreeSet<(Worth, WatchId)>,
-    size: usize,
-}
+/// How deep one result is made from another at most for a look at them.
+const DEEPEST: u8 = 8;
 
-/// The results of each owner.
-type Owners = BTreeMap<Arc<[u8]>, Owned>;
+/// The results that a shard keeps, each with what it was made from.
+#[derive(Debug)]
+pub(crate) struct Results(Room<WatchId, (Made, Arc<Origin>)>);
 
-/// The results that a shard keeps.
-#[derive(Debug, Default)]
-pub(crate) struct Results {
-    ids: HashMap<Name, WatchId>,
-    kept: HashMap<WatchId, Kept>,
-    owners: Owners,
-    size: usize,
-    /// What the last that made room was worth.
-    aged: Worth,
+impl Default for Results {
+    fn default() -> Self {
+        Self(Room::new(MOST_BYTES))
+    }
 }
 
 impl Results {
     pub(crate) fn is_empty(&self) -> bool {
-        self.kept.is_empty()
+        self.0.is_empty()
     }
 
     /// About how many bytes they take.
     #[cfg(test)]
     pub(crate) const fn taken(&self) -> usize {
-        self.size
+        self.0.taken()
     }
 
-    /// The result of `name` for one that sees the version `at` and the moment
-    /// `now`.
-    /// `seen` is told what it was made from.
-    pub(crate) fn find(
+    /// What is known of the result of `name` for one that sees the version and the
+    /// moment `seen`, and what fell, which whoever calls lets go of. What was read
+    /// for one that stands, and for those that it was made from, is added to
+    /// `read`.
+    pub(crate) fn look(
         &mut self,
         name: &Name,
-        (at, now): (Version, Deadline),
-        seen: impl FnOnce(&Reads, &Made),
-    ) -> Option<Made> {
-        let id = *self.ids.get(name)?;
-        let aged = self.aged;
-        let kept = self.kept.get_mut(&id)?;
-        if !kept.made.stands(at, now) {
-            return None;
-        }
-        let made = kept.made.clone();
-        seen(&kept.reads, &made);
-        let owned = name.owned(&mut self.owners)?;
-        let _was = owned.order.remove(&(kept.worth, id));
-        kept.uses = kept.uses.saturating_add(1);
-        kept.worth = worth(aged, kept);
-        let _new = owned.order.insert((kept.worth, id));
-        Some(made)
+        seen: (Version, Deadline),
+        read: Option<&mut Recorded>,
+    ) -> (Look, Vec<WatchId>) {
+        let mut looking = Looking {
+            seen,
+            read,
+            fell: Vec::new(),
+        };
+        let look = looking.at(self, name, DEEPEST);
+        (look, looking.fell)
     }
 
-    /// The room that `made` takes under `name`, made from `reads`: `None` when
+    /// The room that `made` takes under `name`, made from `origin`: `None` when
     /// that is more than one result may take.
-    pub(crate) fn room(name: &Name, made: &Made, reads: &Reads) -> Option<usize> {
-        let size = size_of::<Kept>()
-            .saturating_add(name.size())
-            .saturating_add(made.result.len())
-            .saturating_add(reads.room());
+    pub(crate) fn room(name: &Name, made: &Made, origin: &Origin) -> Option<usize> {
+        let size = made.result.len().saturating_add(origin.room());
+        let size = Room::<WatchId, (Made, Arc<Origin>)>::room(name, size);
         (size <= MOST_RESULT).then_some(size)
     }
 
@@ -219,78 +152,73 @@ impl Results {
         &mut self,
         id: WatchId,
         (name, made): (Name, Made),
-        reads: Arc<Reads>,
+        origin: Arc<Origin>,
         size: usize,
     ) {
-        let mut kept = Kept {
-            name,
-            made,
-            reads,
-            uses: 1,
-            worth: Worth::default(),
-            size,
-        };
-        kept.worth = worth(self.aged, &kept);
-        let owned = kept.name.owning(&mut self.owners);
-        let _new = owned.order.insert((kept.worth, id));
-        owned.size = owned.size.saturating_add(size);
-        self.size = self.size.saturating_add(size);
-        let _former = self.ids.insert(kept.name.clone(), id);
-        let _none = self.kept.insert(id, kept);
+        let cost = made.cost;
+        self.0.keep(id, (name, (made, origin)), (size, cost));
     }
 
     /// The one of `name`, right or not.
     pub(crate) fn id(&self, name: &Name) -> Option<WatchId> {
-        self.ids.get(name).copied()
+        self.0.get(name).map(|(id, _)| id)
     }
 
     /// Whether that of `name` is as late as `made`, and stands for as long.
     pub(crate) fn has_later(&self, name: &Name, made: &Made) -> bool {
-        let kept = self.ids.get(name).and_then(|id| self.kept.get(id));
-        kept.is_some_and(|kept| (kept.made.at, kept.made.since) >= (made.at, made.since))
+        let kept = self.0.get(name);
+        kept.is_some_and(|(_, (kept, _))| (kept.at, kept.since) >= (made.at, made.since))
     }
 
     /// Which one is to go for `size` more of `name`'s owner to fit; `None` when
     /// there is room.
     pub(crate) fn crowded(&mut self, name: &Name, size: usize) -> Option<WatchId> {
-        if self.size.saturating_add(size) <= MOST_BYTES {
-            return None;
-        }
-        let share = MOST_BYTES.div_euclid(SHARE);
-        let own = name.owned(&mut self.owners);
-        let own = own.map(|owned| &*owned);
-        let own = own.filter(|owned| owned.size.saturating_add(size) > share);
-        let least = |owned: &Owned| owned.order.first().copied();
-        let (worth, id) = own
-            .and_then(least)
-            .or_else(|| self.owners.values().filter_map(least).min())?;
-        self.aged = self.aged.max(worth);
-        Some(id)
+        self.0.crowded(name, size)
     }
 
     /// Lets go of `id`, and tells what it was made from.
-    pub(crate) fn let_go(&mut self, id: WatchId) -> Option<Arc<Reads>> {
-        let kept = self.kept.remove(&id)?;
-        let _id = self.ids.remove(&kept.name);
-        self.size = self.size.saturating_sub(kept.size);
-        if let Some(owned) = kept.name.owned(&mut self.owners) {
-            let _was = owned.order.remove(&(kept.worth, id));
-            owned.size = owned.size.saturating_sub(kept.size);
-            if owned.order.is_empty() {
-                kept.name.disown(&mut self.owners);
-            }
-        }
-        Some(kept.reads)
+    pub(crate) fn let_go(&mut self, id: WatchId) -> Option<Arc<Origin>> {
+        self.0.let_go(id).map(|(_, origin)| origin)
     }
 }
 
-/// What `kept` is worth now that the last to make room was worth `aged`.
-fn worth(aged: Worth, kept: &Kept) -> Worth {
-    let size = u128::try_from(kept.size).unwrap_or(u128::MAX).max(1);
-    let dear = u128::from(kept.made.cost.max(1))
-        .saturating_mul(u128::from(kept.uses))
-        .saturating_mul(FINE);
-    Worth(aged.0.saturating_add(dear.div_euclid(size)))
+/// A look at the results, for one that sees a version and a moment.
+struct Looking<'read> {
+    seen: (Version, Deadline),
+    /// What was read for those that stand, if someone wants to know.
+    read: Option<&'read mut Recorded>,
+    /// Those that were made from others which came to something else since.
+    fell: Vec<WatchId>,
+}
+
+impl Looking<'_> {
+    /// At that of `name` in `results`, and no more than `deep` beneath it.
+    fn at(&mut self, results: &mut Results, name: &Name, deep: u8) -> Look {
+        let (at, now) = self.seen;
+        let found = results.0.find(name, |id, (made, origin)| {
+            let found = || (id, made.clone(), Arc::clone(origin));
+            made.stands(at, now).then(found)
+        });
+        let Some((id, made, origin)) = found else {
+            return Look::Gone;
+        };
+        for (beneath, other) in origin.others(name) {
+            let deep = deep.checked_sub(1);
+            let look = deep.map_or(Look::Gone, |deep| self.at(results, &beneath, deep));
+            match look {
+                Look::Stands(another) if other.is(&another) => {}
+                Look::Stands(_) => {
+                    self.fell.push(id);
+                    return Look::Gone;
+                }
+                Look::First(_) | Look::Gone => return Look::First(Arc::clone(other.question())),
+            }
+        }
+        if let Some(read) = &mut self.read {
+            read.add(origin.reads(), made.ends());
+        }
+        Look::Stands(made)
+    }
 }
 
 #[cfg(test)]

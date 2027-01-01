@@ -86,6 +86,19 @@ fn results_within_each_other_go_so_deep_and_no_further() {
 }
 
 #[test]
+fn what_a_result_was_made_from_is_worked_out_first_to_tell_whether_it_stands() {
+    for (asked, said) in [("=n?ka", "1 "), ("=q~two", "1 two")] {
+        let shelf = Arc::<Shelf>::default();
+        let first = run(&shelf, &[asked]);
+        assert_eq!(first.0, said);
+        assert_eq!(shelf.kept(), [true; 2], "{asked}");
+        shelf.loses_the_inner();
+        assert_eq!(run(&shelf, &[asked]), first, "{asked}");
+        assert_eq!(shelf.kept(), [true; 3], "{asked}: the inner one alone");
+    }
+}
+
+#[test]
 fn a_result_that_never_ends_ends_its_work_alone() {
     let shelf = Arc::<Shelf>::default();
     let said = read(&shelf, &["=l"]);

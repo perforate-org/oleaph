@@ -32,7 +32,7 @@ mod web;
 pub use admit::weigh;
 pub use limits::Limits;
 
-use std::future::Future as _;
+use std::future::Future;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
@@ -47,6 +47,7 @@ use wasmtime::{Engine, Store, Trap};
 
 use crate::components::depth::is_too_deep;
 use crate::components::{Components, Procedural};
+use crate::host::results::{App as _, Question};
 use crate::host::{Host, ProceduresPre};
 use crate::mailbox::{Errand, Mailbox};
 use crate::slots::Slots;
@@ -169,6 +170,40 @@ impl Wasm {
         }
     }
 
+    /// Works out the result of `body` that `call` asks for, on `session`: it, if
+    /// others may have it too, and what went wrong if not.
+    fn work_out(&self, body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Ran {
+        let Ok(linked) = self.components.get(body.digest(), body.bytes()) else {
+            return Ran::Refused(Refused::NotAComponent);
+        };
+        let _slot = self.slots.take(&body);
+        let mailbox = Mailbox::default();
+        let host =
+            Host::new(mailbox.clone(), (session.now(), call.caller()), &body).of(linked.app());
+        let printed = host.printed().clone();
+        let fuel = body.fuel().get();
+        let question = call.args().first().and_then(|asked| Question::read(asked));
+        let working =
+            question.and_then(|asked| linked.work(&self.engine, host.apart(), asked, fuel));
+        let Some(working) = working else {
+            return Ran::Refused(Refused::NoProcedures);
+        };
+        let (answered, work) = match served(working, (&mailbox, session, call), fuel) {
+            Ok(Ok(worked)) => worked,
+            Ok(Err(error)) => return Ran::Trapped(error),
+            Err(stopped) => return stopped,
+        };
+        session.ran(work.burned(), printed.take());
+        if let Err(out) = within(session.burned(), fuel) {
+            return out;
+        }
+        match (work.kept(&answered), answered) {
+            (Some((result, _)), _) => Ran::Replied(result.to_vec()),
+            (None, Err(why)) => Ran::Failed(why),
+            (None, Ok(_)) => Ran::Refused(Refused::Fleeting),
+        }
+    }
+
     /// Runs the HTTP handler of `body` with `incoming`, the request `call`
     /// carries, on `session`: the response it gives, or what the call
     /// came to instead.
@@ -285,21 +320,33 @@ fn drive<T: Send + 'static>(
             .call_call(&mut *store, name, call.keys(), call.args())
             .await
     };
+    match served(running, (mailbox, session, call), fuel) {
+        Ok(Ok(Ok(reply))) => Ran::Replied(reply),
+        Ok(Ok(Err(reason))) => Ran::Failed(reason),
+        Ok(Err(error)) => Ran::Trapped(error),
+        Err(stopped) => stopped,
+    }
+}
+
+/// What `running` comes to for `call`, doing each errand the host leaves in the
+/// mailbox on the session while they are within `fuel`.
+///
+/// # Errors
+///
+/// What the call came to instead, when it went no further.
+fn served<R>(
+    running: impl Future<Output = R>,
+    (mailbox, session, call): (&Mailbox, &mut Calling<'_, '_>, &Call),
+    fuel: u64,
+) -> Result<R, Ran> {
     let mut running = pin!(running);
     let mut context = Context::from_waker(Waker::noop());
     loop {
-        match running.as_mut().poll(&mut context) {
-            Poll::Ready(Ok(Ok(reply))) => return Ran::Replied(reply),
-            Poll::Ready(Ok(Err(reason))) => return Ran::Failed(reason),
-            Poll::Ready(Err(error)) => return Ran::Trapped(error),
-            Poll::Pending => {}
+        if let Poll::Ready(came) = running.as_mut().poll(&mut context) {
+            return Ok(came);
         }
-        let Some(errand) = mailbox.asked() else {
-            return Ran::Refused(Refused::Stalled);
-        };
-        if let Err(stopped) = done(errand, (session, call), fuel) {
-            return stopped;
-        }
+        let errand = mailbox.asked().ok_or(Ran::Refused(Refused::Stalled))?;
+        done(errand, (session, call), fuel)?;
     }
 }
 
@@ -376,6 +423,7 @@ impl Interpret for Wasm {
             // Those that say formats have both.
             Duty::Rewriting => own::REWRITE,
             Duty::Change => own::ONCE,
+            Duty::Result => return Some(self.work_out(body, call, session).into()),
             _ => return None,
         };
         Some(self.run(body, name, call, session).into())
@@ -463,6 +511,8 @@ enum Refused {
     TooLarge,
     /// A result was asked for within too many others.
     Within,
+    /// A result to be kept for others is right for its call alone.
+    Fleeting,
 }
 
 impl Refused {
@@ -483,6 +533,7 @@ impl Refused {
             Self::Unanswered => "ERR the handler gave no whole response",
             Self::TooLarge => "ERR the handler's response is too large",
             Self::Within => "ERR too many results are worked out within each other",
+            Self::Fleeting => "ERR the result is right for its call alone",
         }
     }
 }
