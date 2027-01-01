@@ -20,7 +20,7 @@ fn its_members_are_told_while_the_member_is_busy() {
     for (node, peer) in members.peers() {
         assert!(members.votes(node), "{node} is of the committee");
         assert!(replica.knows(node));
-        assert_eq!(replica.holder(peer.key()), Some(node));
+        assert_eq!(replica.holder(peer.key().key()), Some(node));
         assert_eq!(members.peer(node), Some(peer));
     }
     assert!(!replica.knows(NodeId::new(9)));

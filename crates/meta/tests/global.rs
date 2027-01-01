@@ -17,8 +17,8 @@ use oleaph_bft::{
 };
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_crypto::SigningKey;
 use oleaph_crypto::merkle::Digest;
+use oleaph_crypto::{ResistantKey, SigningKey};
 use oleaph_meta::global::{
     AnchorCertificate, Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration,
     DivisionCertificate, Feeding, FeedingCertificate, Lapses, Leave, LeaveCertificate, Listening,
@@ -211,7 +211,7 @@ fn recording(node: u64, operator: &Operator) -> Mutation {
 fn recording_as(node: u64, operator: &Operator, declared: Declaration) -> Mutation {
     let recorded = Node::new(
         NodeId::new(node),
-        key(node).verifying_key(),
+        ResistantKey::new(key(node).verifying_key()).unwrap(),
         operator.principal(),
         declared,
     );
@@ -794,7 +794,7 @@ fn an_admitted_operator_vouches_for_its_nodes() {
     let forged = {
         let node = Node::new(
             NodeId::new(41),
-            key(41).verifying_key(),
+            ResistantKey::new(key(41).verifying_key()).unwrap(),
             alice_is,
             declared(8),
         );
@@ -814,7 +814,7 @@ fn an_admitted_operator_vouches_for_its_nodes() {
         recorded,
         Node::new(
             NodeId::new(41),
-            key(41).verifying_key(),
+            ResistantKey::new(key(41).verifying_key()).unwrap(),
             alice_is,
             declared(8)
         ),
@@ -1328,7 +1328,7 @@ fn a_member_of_a_charter_says_itself_which_key_it_votes_with() {
         NodeId::new(11),
         Peer::new(
             SocketAddr::from(([127, 0, 0, 1], 7011)),
-            key(41).verifying_key(),
+            ResistantKey::new(key(41).verifying_key()).unwrap(),
         ),
     ))
     .collect();
@@ -1398,7 +1398,7 @@ fn what_is_signed_names_whom_it_admits_and_where() {
     let node = |id: u64| {
         Node::new(
             NodeId::new(id),
-            key(id).verifying_key(),
+            ResistantKey::new(key(id).verifying_key()).unwrap(),
             alice.principal(),
             declared(8),
         )
@@ -1407,7 +1407,7 @@ fn what_is_signed_names_whom_it_admits_and_where() {
     assert_ne!(recording, node(42).statement(domain), "another node");
     let elsewhere_declared = Node::new(
         NodeId::new(41),
-        key(41).verifying_key(),
+        ResistantKey::new(key(41).verifying_key()).unwrap(),
         alice.principal(),
         declared(16),
     );

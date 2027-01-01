@@ -19,7 +19,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 
-use oleaph_crypto::VerifyingKey;
+use oleaph_crypto::{ResistantKey, VerifyingKey};
 use oleaph_raft::{Memberships, NodeId};
 
 use crate::Tokio;
@@ -28,14 +28,14 @@ use crate::Tokio;
 #[derive(Debug)]
 pub(crate) struct Roster {
     /// Trusted until the node knows a membership.
-    bootstrap: BTreeMap<NodeId, VerifyingKey>,
+    bootstrap: BTreeMap<NodeId, ResistantKey>,
     /// The memberships that decide.
     memberships: Memberships<Tokio>,
     /// The members of the committees of the node's BFT shards, if it may
     /// hold any.
     committees: Option<Box<dyn Members>>,
     /// The clients the node serves.
-    clients: Vec<VerifyingKey>,
+    clients: Vec<ResistantKey>,
     /// What it makes of everyone else.
     strangers: Strangers,
 }
@@ -75,10 +75,10 @@ impl Roster {
     /// `committees` of BFT shards, and `clients` as clients, and makes of
     /// everyone else what `strangers` says.
     pub(crate) fn new(
-        bootstrap: BTreeMap<NodeId, VerifyingKey>,
+        bootstrap: BTreeMap<NodeId, ResistantKey>,
         memberships: Memberships<Tokio>,
         committees: Option<Box<dyn Members>>,
-        (clients, strangers): (Vec<VerifyingKey>, Strangers),
+        (clients, strangers): (Vec<ResistantKey>, Strangers),
     ) -> Self {
         Self {
             bootstrap,
@@ -99,7 +99,12 @@ impl Roster {
                 let committees = self.committees.as_ref()?;
                 committees.holder(key).map(Caller::Member)
             })
-            .or_else(|| self.clients.contains(key).then_some(Caller::Client))
+            .or_else(|| {
+                self.clients
+                    .iter()
+                    .any(|client| client.key() == key)
+                    .then_some(Caller::Client)
+            })
             .or(match self.strangers {
                 Strangers::TurnedAway => None,
                 Strangers::Guests => Some(Caller::Guest),
@@ -127,7 +132,7 @@ impl Roster {
         } else {
             members
                 .iter()
-                .find(|(_, peer)| peer.key() == key)
+                .find(|(_, peer)| peer.key().key() == key)
                 .map(|(id, _)| *id)
         }
     }
@@ -140,9 +145,9 @@ pub(crate) trait Members: Debug + Send + Sync {
 }
 
 /// The node `keys` lists with `key`.
-fn holder(keys: &BTreeMap<NodeId, VerifyingKey>, key: &VerifyingKey) -> Option<NodeId> {
+fn holder(keys: &BTreeMap<NodeId, ResistantKey>, key: &VerifyingKey) -> Option<NodeId> {
     keys.iter()
-        .find(|(_, trusted)| *trusted == key)
+        .find(|(_, trusted)| trusted.key() == key)
         .map(|(id, _)| *id)
 }
 
@@ -150,7 +155,7 @@ fn holder(keys: &BTreeMap<NodeId, VerifyingKey>, key: &VerifyingKey) -> Option<N
 mod tests {
     use std::collections::BTreeMap;
 
-    use oleaph_crypto::{KeyPurpose, NodeSecret};
+    use oleaph_crypto::NodeSecret;
     use oleaph_raft::{Member, NodeId, Settings};
 
     use super::{Caller, Roster, Strangers};
@@ -159,7 +164,7 @@ mod tests {
     #[tokio::test]
     async fn a_caller_is_whom_the_membership_lists_now_whoever_it_was() {
         let secret = |seed| NodeSecret::from_seed([seed; 32]);
-        let key = |seed| secret(seed).public_key(KeyPurpose::Transport);
+        let key = |seed| secret(seed).transport_key();
         let node = NodeId::new(1);
         let member = Member::new(node, secret(1));
         let loopback = "127.0.0.1:0".parse().unwrap();
@@ -180,20 +185,28 @@ mod tests {
 
         let listed = Caller::Node(node);
         let gone = Caller::Node(NodeId::new(2));
-        assert_eq!(roster.identify_again(listed, &key(1)), Some(listed));
-        assert_eq!(roster.identify_again(gone, &key(2)), None, "left");
-        assert_eq!(roster.identify_again(gone, &key(1)), Some(listed), "moved");
+        assert_eq!(roster.identify_again(listed, key(1).key()), Some(listed));
+        assert_eq!(roster.identify_again(gone, key(2).key()), None, "left");
+        assert_eq!(
+            roster.identify_again(gone, key(1).key()),
+            Some(listed),
+            "moved"
+        );
         let client = Some(Caller::Client);
-        assert_eq!(roster.identify_again(gone, &key(3)), client, "now a client");
-        assert_eq!(roster.identify_again(Caller::Client, &key(3)), client);
+        assert_eq!(
+            roster.identify_again(gone, key(3).key()),
+            client,
+            "now a client"
+        );
+        assert_eq!(roster.identify_again(Caller::Client, key(3).key()), client);
 
         let known = (vec![key(3)], Strangers::Guests);
         let open = Roster::new(BTreeMap::new(), memberships, None, known);
-        assert_eq!(open.identify(&key(1)), Some(listed), "no guest");
-        assert_eq!(open.identify(&key(3)), client, "nor this one");
+        assert_eq!(open.identify(key(1).key()), Some(listed), "no guest");
+        assert_eq!(open.identify(key(3).key()), client, "nor this one");
         let guest = Some(Caller::Guest);
-        assert_eq!(open.identify(&key(2)), guest);
-        assert_eq!(open.identify_again(Caller::Guest, &key(2)), guest);
-        assert_eq!(open.identify_again(Caller::Guest, &key(3)), client);
+        assert_eq!(open.identify(key(2).key()), guest);
+        assert_eq!(open.identify_again(Caller::Guest, key(2).key()), guest);
+        assert_eq!(open.identify_again(Caller::Guest, key(3).key()), client);
     }
 }

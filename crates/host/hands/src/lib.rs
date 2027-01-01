@@ -30,7 +30,7 @@ mod turns;
 
 /// How many threads one piece of work is split among at most, however many
 /// cores there are.
-const MOST: usize = 4;
+const MOST: usize = 8;
 
 /// How many cores there are.
 static CORES: LazyLock<NonZeroUsize> =
@@ -255,6 +255,6 @@ mod tests {
     fn no_more_threads_than_cores_are_asked_for() {
         let cores = thread::available_parallelism().unwrap();
         assert_eq!(super::cores(), cores);
-        assert_eq!(most(), cores.min(hands(4)));
+        assert_eq!(most(), cores.min(hands(8)));
     }
 }

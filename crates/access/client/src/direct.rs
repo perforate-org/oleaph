@@ -15,6 +15,8 @@
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::iter;
+use std::sync::Arc;
 use std::time::Duration;
 
 use lara_graph::NodeLabel;
@@ -27,8 +29,8 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Failure, Finished, Hit,
-    Interpreted, KeyValue, KvOp, Metered, Order, Outcome, Parcel, Quota, Reads, Script, Shown,
-    Span, Version, Window, WriteBatch,
+    Interpreted, KeyValue, KvOp, Metered, Order, Outcome, Parcel, Quota, Reads, Script, Settling,
+    Shown, Span, Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
@@ -48,6 +50,7 @@ use crate::remote::{
     Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, is_told,
 };
 use crate::shards::pauses::pauses;
+use crate::shards::results::{Results, Work};
 use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
 
@@ -105,11 +108,18 @@ impl Page {
     }
 }
 
+/// How often a call across shards is run on results that are kept, before it
+/// works them all out itself: one that another write came before each time.
+const WITH_RESULTS: usize = 2;
+
 /// The client as the issuer of commands that each touch one shard.
 #[derive(Debug)]
 pub struct Direct<'shards, S> {
     shards: &'shards S,
     quota: Quota,
+    /// Where the results are kept of the calls that more than one shard's data
+    /// go into, if anywhere.
+    results: Option<&'shards Arc<dyn Results>>,
 }
 
 impl<S> Clone for Direct<'_, S> {
@@ -127,7 +137,15 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         Self {
             shards,
             quota: Quota::MOST,
+            results: None,
         }
+    }
+
+    /// The same, where a call of an app that only reads, and reads more than one
+    /// shard, finds in `results` the results that are kept for other calls.
+    #[must_use]
+    pub const fn keeping(self, results: Option<&'shards Arc<dyn Results>>) -> Self {
+        Self { results, ..self }
     }
 
     /// The same, where a read of keys, sets or lists, or the answers of a
@@ -1421,6 +1439,26 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
+    /// Works out the result of `work`: it, and the fuel that took; `None` when
+    /// there is none that others may have too, or something else was in the way.
+    ///
+    /// It commits as any call does that only reads, so the shards find out
+    /// whether the app may read what it did.
+    pub async fn draw(self, work: &Work) -> Option<(Arc<[u8]>, u64)> {
+        let coordinator = Coordinator::new(self.shards);
+        let asked = (work.call(), Settling::default());
+        let here = ahead::Place::Here(Box::new(work.kept().clone()), None);
+        let ran = ahead::run(coordinator, work.space(), asked, here).await;
+        let Ok(Ok((came, Ending::Out(Transacted::Committed(_))))) = ran else {
+            return None;
+        };
+        let burned = came.burned();
+        let Interpreted::Replied(result) = came.into_reply() else {
+            return None;
+        };
+        Some((result.into(), burned))
+    }
+
     /// Runs `call` of an app, whose keys lie on more than one shard, ahead in a
     /// transaction across them, and commits what it wrote: what it
     /// replied. A transaction that a write to a key it read came before
@@ -1463,9 +1501,12 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
         let mut settling = self.shards.settling(None);
         let mut pauses = pauses();
+        // One whose results change all the while does without in the end.
+        let mut results = iter::repeat_n(self.results, WITH_RESULTS);
         loop {
             let coordinator = Coordinator::new(self.shards);
-            let ran = ahead::run(coordinator, space, (call, settling), kept).await;
+            let place = self.place((space, call), kept, results.next().flatten())?;
+            let ran = ahead::run(coordinator, space, (call, settling), place).await;
             let error = match ran {
                 Ok(Ok((ran, Ending::Out(Transacted::Committed(_))))) => return Ok(ran),
                 Ok(Ok((_, Ending::Out(Transacted::Aborted)))) => Error::Contended,
@@ -1505,6 +1546,30 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             };
             self.shards.pause(pause).await;
         }
+    }
+
+    /// Where `call` of `space` runs ahead, with the version of its app that
+    /// `kept` tells, if `results` keeps those that it may find.
+    ///
+    /// Only crash fault tolerant shards take this client's word for what a call
+    /// writes. One that only reads runs here on others too, if that is where
+    /// results are kept and this client has what runs it: they look whether all
+    /// that it read stands still, as they do for any transaction.
+    fn place(
+        self,
+        (space, call): (SpaceId, &oleaph_storage::Call),
+        kept: impl Fn() -> Result<oleaph_storage::Kept, Error>,
+        results: Option<&'shards Arc<dyn Results>>,
+    ) -> Result<ahead::Place<'shards>, Error> {
+        if self.shards.assurance(space) == Some(Assurance::Cft) {
+            return Ok(ahead::Place::Here(Box::new(kept()?), results));
+        }
+        let results = results.filter(|_| call.access() == Access::Read);
+        let here = results.and_then(|results| {
+            let kept = kept().ok().filter(|kept| kept.body().is_some())?;
+            Some(ahead::Place::Here(Box::new(kept), Some(results)))
+        });
+        Ok(here.unwrap_or(ahead::Place::Home))
     }
 
     /// What `call`, across shards, replied when it was made before, as the

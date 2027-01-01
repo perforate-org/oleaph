@@ -19,6 +19,14 @@ use oleaph_data::Map;
 use crate::area::place::{Answered, Place};
 use crate::error::{Error, Refusal};
 
+/// Which layout the pages, and what is kept beside them, are in. It is raised
+/// when one of them changes, and what is then still in an older one is read as
+/// that says.
+///
+/// It is the first byte of what is kept beside the pages. The key already says
+/// what they are of, so there is no other mark.
+const LAYOUT: u8 = 1;
+
 /// The most pages remembered at once: 4 MiB of them.
 const MOST: usize = 1024;
 
@@ -102,6 +110,32 @@ impl Pages {
     /// What `slot` holds, up to the zeros it ends in.
     pub(crate) fn get(&self, slot: Slot) -> Answered<Vec<u8>> {
         self.seen(slot, <[u8]>::to_vec)
+    }
+
+    /// What is kept beside the pages, up to `N` bytes and with zeros after it:
+    /// zeros alone when nothing is.
+    pub(crate) fn beside<const N: usize>(&self) -> Result<[u8; N], Error> {
+        let seen = self.seen(Slot::Extent, |held| match held.split_first() {
+            None => Ok([0; N]),
+            Some((&LAYOUT, held)) => {
+                let mut held = held.iter().copied();
+                Ok(std::array::from_fn(|_| held.next().unwrap_or(0)))
+            }
+            Some((layout, _)) => Err(Error::UnknownLayout(*layout)),
+        });
+        seen.map_err(Refusal::from)?
+    }
+
+    /// Has `held` be kept beside the pages: nothing, when it is zeros alone.
+    pub(crate) fn put_beside(&self, held: &[u8]) -> Result<(), Error> {
+        let held = if held.iter().all(|byte| *byte == 0) {
+            Vec::new()
+        } else {
+            [&[LAYOUT], held].concat()
+        };
+        Ok(self
+            .put(vec![(Slot::Extent, held)], None)
+            .map_err(Refusal::from)?)
     }
 
     /// Reads the bytes from `start` on of what `slot` holds into `into`.
@@ -189,10 +223,14 @@ impl Pages {
     }
 }
 
-/// Forgets every page.
+/// What `run` answers as an instance of its own, which knows no page at first
+/// and whose pages no other knows.
 #[cfg(any(test, feature = "testing"))]
-pub(crate) fn forget() {
-    READ.with_borrow_mut(|read| *read = Read::new());
+pub(crate) fn apart<T>(run: impl FnOnce() -> T) -> T {
+    let before = READ.replace(Read::new());
+    let ran = run();
+    drop(READ.replace(before));
+    ran
 }
 
 #[cfg(test)]

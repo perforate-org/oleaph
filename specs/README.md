@@ -85,6 +85,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`mailbox`](mailbox/README.md) | Is what an app asks of a daemon done once, in order, and never lost? |
 | [`publish`](publish/README.md) | Can a CI job put a new version of an app without keeping a key? |
 | [`pages`](pages/README.md) | Is a cached page ever older than what the visitor should see? |
+| [`results`](results/README.md) | Is a kept result of an app's function ever not what the function would come to? |
 | [`rollout`](rollout/README.md) | Can a new version go to some people first, and be stopped, while nodes know different things? |
 | [`disuse`](disuse/README.md) | When can the body of an old version of an app be deleted? |
 | [`setup`](setup/README.md) | Does the setup of an app run exactly once, before anything else of the app? |

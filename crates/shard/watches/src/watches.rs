@@ -6,20 +6,23 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_graph::{Spot, Spots};
+use oleaph_graph::Spots;
 use oleaph_storage::{Deadline, Noted, Span, Version};
 use parking_lot::{Mutex, MutexGuard};
 use tokio::sync::Notify;
 
-use crate::index::{Index, WatchId};
-use crate::reads::Reads;
+use crate::index::{Lookers, WatchId};
+use crate::reads::{Reads, Recorded};
 use crate::recent::{Recent, Touch, Versions};
+use crate::results::{Look, Made, Origin, Results};
+use crate::room::Name;
+use crate::underway::{Underway, Whose};
 
 /// About how many bytes the watches of a shard take at most.
 const MOST_BYTES: usize = 67_108_864;
 
 /// How long a shard watches for a node that it does not hear from.
-const PATIENCE: Duration = Duration::from_secs(30);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Who has a shard watch: a node, for as long as it runs. It draws its name
 /// at random when it starts.
@@ -172,22 +175,56 @@ impl<S: Fn(Version) -> bool> Seen<S> {
     }
 }
 
-/// What a replica watches, and for whom.
+/// Whether a result is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keeping {
+    /// It is, or a later one of the same name.
+    Kept,
+    /// It is not: some of what it was made from changed since, or nobody can
+    /// tell.
+    Changed,
+    /// It is not: it takes more than one result may.
+    TooLarge,
+}
+
+/// What a replica watches, and for whom, and the results that it keeps for as
+/// long as what they were made from does not change.
 #[derive(Debug, Default)]
-pub struct Watches(Mutex<Inner>);
+pub struct Watches {
+    inner: Mutex<Inner>,
+    /// The results that calls work out now.
+    underway: Arc<Underway>,
+}
 
 #[derive(Debug, Default)]
 struct Inner {
     holders: HashMap<Holder, Held>,
     watches: HashMap<WatchId, Watch>,
-    keys: Index<Box<[u8]>>,
-    spots: Index<Spot>,
+    lookers: Lookers,
     recent: Recent,
+    applied: Applied,
+    results: Results,
+    /// When someone last asked for a result that there was none of, and is
+    /// making it: what changes from then on is noted, to tell whether it may
+    /// be kept.
+    awaited: Option<Deadline>,
     /// About how many bytes the watches take.
     size: usize,
     /// How many reigns and watches there have been.
     counted: u64,
     reigns: RandomState,
+}
+
+/// What a replica applied since it watches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Applied {
+    /// Nothing: its state is what it began with.
+    #[default]
+    Nothing,
+    /// All up to this, the newest.
+    Up(Version),
+    /// Its state became another, whose version it was not told.
+    Unknown,
 }
 
 /// What a replica has of a holder.
@@ -213,16 +250,7 @@ struct Watch {
 impl Watch {
     /// About how many bytes it takes, in the indexes too.
     fn size(&self) -> usize {
-        let reads = &self.reads;
-        let count = reads
-            .looked_keys()
-            .len()
-            .saturating_add(reads.looked_spots().len());
-        let entries = count.saturating_mul(64);
-        let twice = reads.size().saturating_mul(2);
-        size_of::<Self>()
-            .saturating_add(entries)
-            .saturating_add(twice)
+        size_of::<Self>().saturating_add(self.reads.room())
     }
 }
 
@@ -231,7 +259,7 @@ impl Watches {
     /// with what it asks to be watched. A read whose answer is to be watched
     /// begins after it.
     pub fn hold(&self, holder: Holder, now: Deadline) -> Reign {
-        self.0.lock().held(holder, now).reign
+        self.inner.lock().held(holder, now).reign
     }
 
     /// Watches for `holder`, as its `number`, what was read as `seen` tells,
@@ -243,7 +271,7 @@ impl Watches {
         (number, reads): (Number, Reads),
         seen: &Seen<impl Fn(Version) -> bool>,
     ) -> Placed {
-        self.0.lock().place(
+        self.inner.lock().place(
             (holder, reign),
             Watch {
                 holder,
@@ -256,13 +284,13 @@ impl Watches {
 
     /// Stops watching what `holder` numbered `numbers`.
     pub fn leave(&self, holder: Holder, numbers: &[Number]) {
-        self.0.lock().leave(holder, numbers);
+        self.inner.lock().leave(holder, numbers);
     }
 
     /// What `holder`, which heard `heard` of the words of `reign`, has not
     /// heard yet: none may be left.
     pub fn words(&self, holder: Holder, (reign, heard): (Reign, Heard), now: Deadline) -> Words {
-        let mut inner = self.0.lock();
+        let mut inner = self.inner.lock();
         let held = inner.held(holder, now);
         if held.reign == reign {
             held.hears(heard);
@@ -275,7 +303,32 @@ impl Watches {
 
     /// What rings once there is a word for `holder` that there was not.
     pub fn bell(&self, holder: Holder, now: Deadline) -> Arc<Notify> {
-        Arc::clone(&self.0.lock().held(holder, now).bell)
+        Arc::clone(&self.inner.lock().held(holder, now).bell)
+    }
+
+    /// What is known of the result of `name` for one that sees the version and the
+    /// moment `seen`. One who is told that it is gone makes it and has it kept
+    /// ([`Watches::keep`]). What was read for one that stands is added to
+    /// `read`.
+    pub(crate) fn look(
+        &self,
+        name: &Name,
+        seen: (Version, Deadline),
+        read: Option<&mut Recorded>,
+    ) -> Look {
+        self.inner.lock().look(name, seen, read)
+    }
+
+    /// Who works out the result of `name`, of which there is none, when a call
+    /// wants it that sees the version and the moment `seen`.
+    pub(crate) fn whose(&self, name: &Name, seen: (Version, Deadline)) -> Whose {
+        self.underway.whose(name, seen)
+    }
+
+    /// Keeps `made` as the result of `name`, made from `origin`, until some of
+    /// what was read for it changes.
+    pub(crate) fn keep(&self, (name, made): (Name, Made), origin: Arc<Origin>) -> Keeping {
+        self.inner.lock().keep((name, made), origin)
     }
 
     /// Begins to note what `version`, the newest, changes; `None` while there
@@ -288,7 +341,7 @@ impl Watches {
     /// [`Self::noting`] does of one. Whoever read as of some of them only is
     /// taken not to have seen what they changed.
     pub fn noting_all(&self, versions: RangeInclusive<Version>) -> Option<Noting<'_>> {
-        let mut inner = self.0.lock();
+        let mut inner = self.inner.lock();
         inner.begin(&versions)?;
         Some(Noting {
             inner,
@@ -297,9 +350,16 @@ impl Watches {
         })
     }
 
+    /// About how many bytes the results take.
+    #[cfg(test)]
+    pub(crate) fn taken(&self) -> usize {
+        self.inner.lock().results.taken()
+    }
+
     /// Watches nothing any more, for anyone: the state became another.
     pub fn lose(&self) {
-        self.0.lock().lose();
+        self.inner.lock().lose();
+        self.underway.lose();
     }
 }
 
@@ -324,8 +384,10 @@ fn widened(count: usize) -> u64 {
 }
 
 impl Inner {
-    /// Begins `versions`, the newest; `None` while there is no one to tell.
+    /// Begins `versions`, the newest from now on; `None` while there is no one
+    /// to tell.
     fn begin(&mut self, versions: &Versions) -> Option<()> {
+        self.applied = Applied::Up(*versions.end());
         (!self.is_unheard()).then(|| self.recent.begin(versions))
     }
 
@@ -335,7 +397,27 @@ impl Inner {
             held.bell.notify_one();
         }
         // Its reigns are hashed by other keys from here on.
-        *self = Self::default();
+        *self = Self {
+            applied: Applied::Unknown,
+            ..Self::default()
+        };
+    }
+
+    /// As [`Watches::look`].
+    fn look(
+        &mut self,
+        name: &Name,
+        seen: (Version, Deadline),
+        read: Option<&mut Recorded>,
+    ) -> Look {
+        let (look, fell) = self.results.look(name, seen, read);
+        for id in fell {
+            self.let_go(id);
+        }
+        if !matches!(look, Look::Stands(_)) {
+            self.awaited = self.awaited.max(Some(seen.1));
+        }
+        look
     }
 
     /// What it has of `holder`, heard from `now`.
@@ -365,7 +447,11 @@ impl Inner {
         for id in gone.iter().flat_map(|held| held.watches.values()) {
             let _watch = self.take(*id);
         }
-        if self.holders.is_empty() {
+        let is_over = |at: Deadline| at.after(PATIENCE).has_passed(now);
+        if self.awaited.is_some_and(is_over) {
+            self.awaited = None;
+        }
+        if self.is_unheard() {
             self.recent = Recent::default();
         }
     }
@@ -391,8 +477,7 @@ impl Inner {
         self.counted = self.counted.wrapping_add(1);
         let id = WatchId::new(self.counted);
         let former = held.watches.insert(watch.number, id);
-        self.keys.add(id, watch.reads.looked_keys());
-        self.spots.add(id, watch.reads.looked_spots());
+        self.lookers.add(id, &watch.reads);
         self.size = self.size.saturating_add(size);
         let _new = self.watches.insert(id, watch);
         if let Some(former) = former {
@@ -413,32 +498,64 @@ impl Inner {
 
     /// Whether there is no one to tell of a change.
     fn is_unheard(&self) -> bool {
-        self.holders.is_empty()
+        self.holders.is_empty() && self.results.is_empty() && self.awaited.is_none()
+    }
+
+    /// As [`Watches::keep`].
+    fn keep(&mut self, (name, made): (Name, Made), origin: Arc<Origin>) -> Keeping {
+        let Some(size) = Results::room(&name, &made, &origin) else {
+            return Keeping::TooLarge;
+        };
+        let is_known = match self.applied {
+            Applied::Nothing => true,
+            Applied::Up(newest) => self.recent.has_past(made.at(), newest),
+            Applied::Unknown => false,
+        };
+        if !is_known || origin.has_changed(&self.recent, made.at()) {
+            return Keeping::Changed;
+        }
+        if self.results.has_later(&name, &made) {
+            return Keeping::Kept;
+        }
+        if let Some(former) = self.results.id(&name) {
+            self.let_go(former);
+        }
+        while let Some(least) = self.results.crowded(&name, size) {
+            self.let_go(least);
+        }
+        self.counted = self.counted.wrapping_add(1);
+        let id = WatchId::new(self.counted);
+        origin.enter(id, &mut self.lookers);
+        self.results.keep(id, (name, made), origin, size);
+        Keeping::Kept
+    }
+
+    /// Lets go of the result `id`, if that is one.
+    fn let_go(&mut self, id: WatchId) {
+        if let Some(origin) = self.results.let_go(id) {
+            origin.leave(id, &mut self.lookers);
+        }
     }
 
     /// Keeps that `versions`, the newest, changed what `touch` tells, and adds
     /// the watches that look at some of that to `changed`.
     fn touch(&mut self, versions: Versions, touch: Touch, changed: &mut Vec<WatchId>) {
-        match &touch {
-            Touch::Key(key) => self.keys.at(key, changed),
-            Touch::Keys(keys) => self.keys.within(keys, changed),
-            Touch::Spots(spots) => self.spots.within(spots, changed),
-        }
+        self.lookers.at(&touch, changed);
         self.recent.push(versions, touch);
     }
 
     /// Takes the watch `id` out, but for what its holder knows of it.
     fn take(&mut self, id: WatchId) -> Option<Watch> {
         let watch = self.watches.remove(&id)?;
-        self.keys.remove(id, watch.reads.looked_keys());
-        self.spots.remove(id, watch.reads.looked_spots());
+        self.lookers.remove(id, &watch.reads);
         self.size = self.size.saturating_sub(watch.size());
         Some(watch)
     }
 
-    /// Tells whoever has the watch `id` that what it looks at may read
+    /// Lets go of the result `id`, or tells whoever has the watch `id` that what it looks at may read
     /// otherwise from `moment` on.
     fn tell(&mut self, id: WatchId, moment: Deadline) {
+        self.let_go(id);
         let Some(watch) = self.take(id) else {
             return;
         };

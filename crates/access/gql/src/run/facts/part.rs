@@ -1,16 +1,18 @@
 //! How much of the graph is read at once.
 
+use std::num::NonZeroUsize;
+
 /// The bytes that are read at once, about.
 const BYTES: usize = 33_554_432;
 /// How many vertices and edges are read first, when nothing says how much each has.
-const FIRST: usize = 1024;
+const FIRST: NonZeroUsize = NonZeroUsize::new(1024).unwrap();
 /// How many times as many are read next, at most: those to come may have more.
-const FASTER: usize = 16;
+const FASTER: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 
 /// How many vertices and edges are read at once. As it takes a trip to a shard to
 /// read one or many, it is all where they are few, or have little.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Part(usize);
+pub(super) struct Part(NonZeroUsize);
 
 impl Default for Part {
     fn default() -> Self {
@@ -19,32 +21,39 @@ impl Default for Part {
 }
 
 impl Part {
-    pub(super) const fn most(self) -> usize {
+    pub(super) const fn most(self) -> NonZeroUsize {
         self.0
     }
 
     /// The next one, after this took so many `bytes`.
     pub(super) fn after(self, bytes: usize) -> Self {
-        let fit = self.0.saturating_mul(BYTES).checked_div(bytes);
-        let fit = fit.unwrap_or(usize::MAX);
-        Self(fit.clamp(1, self.0.saturating_mul(FASTER)))
+        let fit = self.0.get().saturating_mul(BYTES).checked_div(bytes);
+        let most = self.0.saturating_mul(FASTER);
+        let fit = fit.map_or(most, |fit| {
+            NonZeroUsize::new(fit).unwrap_or(NonZeroUsize::MIN)
+        });
+        Self(fit.min(most))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
+
     use super::{BYTES, FIRST, Part};
 
     #[test]
     fn as_many_are_read_as_come_to_so_many_bytes() {
         let first = Part::default();
+        let after = |bytes| first.after(bytes).most().get();
         assert_eq!(first.most(), FIRST);
         assert_eq!(first.after(BYTES), first);
-        assert_eq!(first.after(2 * BYTES).most(), FIRST.div_euclid(2));
-        assert_eq!(first.after(BYTES.div_euclid(4)).most(), 4 * FIRST);
+        assert_eq!(after(2 * BYTES), 512);
+        assert_eq!(after(BYTES.div_euclid(4)), 4096);
         // Never many more at once, and never none.
-        assert_eq!(first.after(1).most(), 16 * FIRST);
-        assert_eq!(first.after(0).most(), 16 * FIRST);
-        assert_eq!(Part(1).after(4 * BYTES), Part(1));
+        assert_eq!(after(1), 16_384);
+        assert_eq!(after(0), 16_384);
+        let one = Part(NonZeroUsize::MIN);
+        assert_eq!(one.after(4 * BYTES), one);
     }
 }

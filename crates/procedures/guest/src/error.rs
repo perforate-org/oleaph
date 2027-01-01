@@ -103,6 +103,10 @@ pub enum Error {
     /// does not have.
     #[error("out of the bounds of the volume")]
     OutOfBounds,
+    /// A volume, a journal or a queue is in a layout that this version of the
+    /// SDK does not know: a later one wrote it.
+    #[error("it is kept in layout {0}, which this version of the SDK does not know")]
+    UnknownLayout(u8),
     /// An edge that is to close no cycle would close one.
     #[error("the edge would close a cycle")]
     Cycle,

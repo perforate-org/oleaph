@@ -12,7 +12,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
-use oleaph_storage::{Call, Calling, Unread};
+use oleaph_storage::{Access, Call, Calling, Unread};
 
 /// What a host call asks of the session: it answers through what it
 /// captured.
@@ -22,9 +22,28 @@ pub(crate) type Errand = Box<dyn FnOnce(&mut Calling<'_, '_>, &Call) -> Result<(
 #[derive(Clone, Default)]
 pub(crate) struct Mailbox {
     errand: Arc<Mutex<Option<Errand>>>,
+    asks: Asks,
+}
+
+/// What a procedure's errands may do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Asks {
+    /// All that the call may.
+    #[default]
+    AsTheCall,
+    /// They only read, whatever the call may do.
+    ToRead,
 }
 
 impl Mailbox {
+    /// The same, for what only reads.
+    pub(crate) fn reading(&self) -> Self {
+        Self {
+            errand: Arc::clone(&self.errand),
+            asks: Asks::ToRead,
+        }
+    }
+
     /// The errand the procedure waits on, if it left one.
     pub(crate) fn asked(&self) -> Option<Errand> {
         self.errand
@@ -42,8 +61,12 @@ impl Mailbox {
     {
         let answer = Answer::default();
         let given = answer.clone();
+        let asks = self.asks;
         let errand: Errand = Box::new(move |session, call| {
-            let answered = serve(session, call)?;
+            let answered = match (asks, call.access()) {
+                (Asks::AsTheCall, _) | (Asks::ToRead, Access::Read) => serve(session, call)?,
+                (Asks::ToRead, _) => serve(session, &call.reading())?,
+            };
             given.give(answered);
             Ok(())
         });

@@ -6,8 +6,9 @@ use oleaph_cft::{
     Config, Hard, Incarnation, Index, Journal, Keeping, Left, Payload, Recall, Recovered, Sprout,
     Start, recover_journal,
 };
+use oleaph_crypto::KeyPurpose;
 use oleaph_shard::ShardId;
-use oleaph_wal::{Integrity, Keyring};
+use oleaph_wal::Integrity;
 
 use super::machine::{Birth, Ground, ShardMachine};
 use super::order::Order;
@@ -51,7 +52,7 @@ impl Loaded {
         let mut options = oleaph_wal::Options::default();
         // Checksummed until its space asks for signatures (see
         // `Replica::protect`); a log signed before goes on signed till then.
-        options.integrity = Integrity::Keyed(Keyring::of(member.secret()));
+        options.integrity = Integrity::Keyed(member.secret().signing_key(KeyPurpose::WalSigning));
         // No incarnation it was in before began now, whatever its disk lost.
         let incarnation = Incarnation::new(C::now().nanos());
         let mut journal = recover_journal(home.log(), options, incarnation).map_err(failed)?;

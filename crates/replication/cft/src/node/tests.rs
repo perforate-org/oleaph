@@ -1869,14 +1869,13 @@ fn a_loose_disk_owes_writes_nobody_waits_for_until_it_is_let_go() {
 #[test]
 fn a_keyed_replica_signs_its_journal_once_asked() {
     let dir = tempfile::tempdir().unwrap();
-    let ring = oleaph_wal::Keyring::of(&oleaph_crypto::NodeSecret::from_seed([7; 32]));
+    let key = oleaph_crypto::NodeSecret::from_seed([7; 32])
+        .signing_key(oleaph_crypto::KeyPurpose::WalSigning);
     let mut options = Options::default();
-    options.integrity = oleaph_wal::Integrity::Keyed(ring);
+    options.integrity = oleaph_wal::Integrity::Keyed(key);
     let started = lone_opened(dir.path(), options.clone(), 10, Record::default());
     first_commit(&started.handle(), b"a");
-    started.handle().protect(oleaph_wal::Protection::Signature(
-        oleaph_wal::Signer::PostQuantum,
-    ));
+    started.handle().protect(oleaph_wal::Protection::Signature);
     assert!(
         matches!(
             started.handle().propose(b"b".to_vec()).settle(),

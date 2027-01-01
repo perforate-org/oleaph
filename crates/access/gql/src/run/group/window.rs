@@ -64,7 +64,7 @@ pub(in crate::run) async fn window<G: Graph>(
     rows: &[Row],
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     match known.settle(|sight| made(sight, window, rows)).await {
-        Ok(parts) => Ok(filled(known.facts().gather(), window, &parts, rows)?),
+        Ok(parts) => Ok(filled(known.facts().gather(), window, parts, rows)?),
         Err(Broken::Fault(Fault::Window(WindowError::TooMany))) => Err(Broken::TooMany),
         Err(why) => Err(why),
     }
@@ -109,14 +109,16 @@ fn made(sight: &Sight<'_>, window: &Window, rows: &[Row]) -> Result<Vec<Parted>,
 fn filled(
     mut filled: Gathered<Row>,
     window: &Window,
-    parts: &[Parted],
+    parts: Vec<Parted>,
     rows: &[Row],
 ) -> Result<Vec<Row>, Excess> {
     for (part, made) in parts {
-        for (place, row) in part.rows().iter().enumerate() {
+        // They go over to the rows, where they are counted.
+        let mut made: Vec<_> = made.into_iter().map(Vec::into_iter).collect();
+        for row in part.rows() {
             let mut row = rows.get(*row).cloned().unwrap_or_default();
-            for ((slot, _), values) in window.made.iter().zip(made) {
-                row.put(*slot, values.get(place).cloned().unwrap_or(Value::Null));
+            for ((slot, _), values) in window.made.iter().zip(&mut made) {
+                row.put(*slot, values.next().unwrap_or(Value::Null));
             }
             filled.push(row)?;
         }

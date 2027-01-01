@@ -28,6 +28,16 @@
 /// `crates/replication/bft/src/replica/rules.rs`), which leaves whoever
 /// holds a part that long to ask the primary, and is not modelled here.
 ///
+/// A shard of a space that syncs its disks only every so often loses its
+/// last steps when the power of a majority goes, but never a step that
+/// binds, nor what came before one: a majority of the disks hold it before
+/// it is answered (`Effect::Binds` in
+/// `crates/replication/raft/src/replica/cft.rs`). Every step here binds but
+/// one: that a shard other than the primary is told that the transaction
+/// committed (`tell`). One that loses it holds its part prepared again, and
+/// is told again, as the primary forgets nothing until a fence, which
+/// binds, came after it.
+///
 /// The properties are that no shard decides against another, and that a
 /// part prepared can always be decided: its primary never refuses to say.
 module collect {
@@ -46,6 +56,8 @@ module collect {
   }
 
   var shards: str -> Shard
+  /// Each shard as the disks of a majority hold it.
+  var kept: str -> Shard
   /// The shards whose prepares the coordinator heard succeeded.
   var heard: Set[str]
   /// What the primary answered, by answer, still on its way to the others.
@@ -76,12 +88,27 @@ module collect {
   // Actions
   // ------------------------------------------------------------------
 
+  pure val fresh: Shard =
+    { fenced: false, forgot: false, prepared: false, decided: "none" }
+
   action init = all {
-    shards' = Shards.mapBy(_ =>
-      { fenced: false, forgot: false, prepared: false, decided: "none" }),
+    shards' = Shards.mapBy(_ => fresh),
+    kept' = Shards.mapBy(_ => fresh),
     heard' = Set(),
     answers' = Set(),
     ended' = Shards.mapBy(_ => Set()),
+  }
+
+  /// `s` becomes `held`, and the disks hold it.
+  action bind(s: str, held: Shard): bool = all {
+    shards' = shards.set(s, held),
+    kept' = kept.set(s, held),
+  }
+
+  /// `s` becomes `held`, which a power loss may take back.
+  action loosen(s: str, held: Shard): bool = all {
+    shards' = shards.set(s, held),
+    kept' = kept,
   }
 
   /// `s` prepares its part: it is not fenced, and does not know how the
@@ -89,7 +116,7 @@ module collect {
   action prepare(s: str): bool = all {
     not(shards.get(s).fenced),
     shards.get(s).decided == "none",
-    shards' = shards.setBy(s, held => { ...held, prepared: true }),
+    bind(s, { ...shards.get(s), prepared: true }),
     heard' = heard.union(Set(s)),
     answers' = answers, ended' = ended,
   }
@@ -98,8 +125,9 @@ module collect {
   action decide(s: str, told: str): bool = all {
     answering(s),
     val decided = decision(s, told)
+    val after = { ...shards.get(s), prepared: false, decided: decided }
     all {
-      shards' = shards.setBy(s, held => { ...held, prepared: false, decided: decided }),
+      if (s != Primary and told == "committed") loosen(s, after) else bind(s, after),
       ended' = ended.setBy(s, ends => ends.union(Set(decided))),
       answers' = if (s == Primary) answers.union(Set(decided)) else answers,
     },
@@ -128,15 +156,30 @@ module collect {
   /// The collector fences `s`, which holds no part prepared.
   action fence(s: str): bool = all {
     not(shards.get(s).prepared),
-    shards' = shards.setBy(s, held => { ...held, fenced: true }),
+    bind(s, { ...shards.get(s), fenced: true }),
     heard' = heard, answers' = answers, ended' = ended,
   }
 
   /// Every shard fenced, `s` forgets how it decided.
   action forget(s: str): bool = all {
     Shards.forall(other => shards.get(other).fenced),
-    shards' = shards.setBy(s, held => { ...held, forgot: true, decided: "none" }),
+    bind(s, { ...shards.get(s), forgot: true, decided: "none" }),
     heard' = heard, answers' = answers, ended' = ended,
+  }
+
+  /// The disks of a majority take in what `s` holds.
+  action sync(s: str): bool = all {
+    kept.get(s) != shards.get(s),
+    bind(s, shards.get(s)),
+    heard' = heard, answers' = answers, ended' = ended,
+  }
+
+  /// The power of a majority of `s` goes: it is left with what the disks
+  /// hold.
+  action lose(s: str): bool = all {
+    kept.get(s) != shards.get(s),
+    shards' = shards.set(s, kept.get(s)),
+    kept' = kept, heard' = heard, answers' = answers, ended' = ended,
   }
 
   action step = {
@@ -149,6 +192,8 @@ module collect {
       tell(other),
       fence(s),
       forget(s),
+      sync(s),
+      lose(s),
     }
   }
 
@@ -182,6 +227,9 @@ module collect {
     shards.get(Primary).decided == "none",
     Others.exists(s => shards.get(s).prepared),
   })
+  /// No shard holds a part again that it committed, for a power loss.
+  val heldAgain: bool = not(Others.exists(s =>
+    shards.get(s).prepared and ended.get(s) == Set("committed")))
   /// No commit is forgotten by every shard.
   val forgottenCommit: bool = not(and {
     answers == Set("committed"),
@@ -241,4 +289,42 @@ module three {
       .then(forget("P"))
       .then(all { assert(safety), ask })
       .fail()
+
+  /// A shard that a power loss takes the commit from holds its part again,
+  /// is not fenced before it is told again, and is told the same.
+  run aCommitLostIsToldAgainTest =
+    init
+      .then(prepare("P"))
+      .then(prepare("A"))
+      .then(prepare("B"))
+      .then(commit)
+      .then(tell("A"))
+      .then(tell("B"))
+      .then(lose("A"))
+      .expect(shards.get("A").prepared)
+      .then(ask)
+      .then(tell("A"))
+      .then(fence("A"))
+      .expect(shards.get("A").decided == "committed" and safety)
+
+  /// Once it is fenced, no power loss takes the commit from it.
+  run aFenceKeepsWhatCameBeforeTest =
+    init
+      .then(prepare("P"))
+      .then(prepare("A"))
+      .then(prepare("B"))
+      .then(commit)
+      .then(tell("A"))
+      .then(fence("A"))
+      .then(lose("A"))
+      .fail()
+
+  /// Nor does one take a part prepared, or what the primary decided.
+  run whatBindsIsNotLostTest =
+    init
+      .then(prepare("P"))
+      .then(prepare("A"))
+      .then(all { assert(kept == shards), prepare("B") })
+      .then(commit)
+      .expect(kept == shards)
 }

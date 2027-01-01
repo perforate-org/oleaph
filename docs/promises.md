@@ -35,6 +35,8 @@ below are covered so far.
 | A read or a write past the end fails | Test: [`nothing_is_read_or_written_out_of_bounds`](../crates/procedures/guest/src/kept/volume/tests.rs) |
 | A page of zeros takes no space. | Test: [`a_page_keeps_no_zeros_it_ends_in`](../crates/procedures/guest/src/kept/volume/tests.rs) |
 | Two types never share a key, whatever they are called. | Test: [`nothing_shares_a_key_with_another`](../crates/procedures/guest/src/kept/scope/tests.rs) |
+| it is never older than what the function would return now | Model: [`exact`](../specs/results/across.qnt); Model: [`exact`](../specs/results/results.qnt); Test: [`a_result_is_never_older_than_the_last_write_nor_torn`](../crates/access/client/live/src/tests/told/worked.rs); Test: [`what_an_app_keeps_goes_with_the_write_that_changes_it`](../crates/node/tests/console/apps/cached.rs) |
+| it fails if it asks for the time, for who called or for something random. | Test: [`what_is_of_the_call_alone_is_no_result`](../crates/procedures/wasm/src/tests/results.rs) |
 | Its clock stands still until the test moves it | Test: [`values_live_until_their_time_is_over`](../crates/procedures/guest/src/testing/tests.rs) |
 
 ## [Oleaph Apps](apps.md)
@@ -202,6 +204,7 @@ below are covered so far.
 | a write signed for one cluster applies in no other | Test: [`a_signed_write_speaks_for_its_key_in_its_shard_alone`](../crates/access/client/src/signed.rs); Test: [`what_is_signed_for_one_cluster_applies_in_no_other`](../crates/replication/bft/src/replica/ledger/tests/replays.rs) |
 | know each other by their public keys | Test: [`only_trusted_keys_get_through_and_only_as_themselves`](../crates/net/tests/quic.rs) |
 | exchange keys with X25519MLKEM768 only | Test: [`a_classical_key_exchange_is_refused`](../crates/net/src/tls.rs); Test: [`replicas_agree_on_the_post_quantum_key_exchange`](../crates/net/src/tls.rs) |
+| A node takes no key of a classical algorithm for another node or a client. | Test: [`a_classical_key_shakes_no_hands`](../crates/net/src/tls.rs) |
 | every replica cuts the state at the same key, and the right half becomes a new shard with the same members | Test: [`both_halves_keep_their_keys_and_take_writes`](../crates/checks/sim/tests/sim/layout/splits.rs) |
 | A node that missed the split opens an empty replica when it hears from the new shard, and gets its state from the leader. | Test: [`a_node_that_missed_the_split_comes_to_hold_both_halves`](../crates/checks/sim/tests/sim/layout/splits.rs) |
 | A replica moves to another node by joining as a learner, catching up, voting, and only then replacing the old one. | Test: [`a_replica_moves_and_the_registry_follows`](../crates/checks/sim/tests/sim/layout/placement.rs) |
@@ -585,6 +588,8 @@ below are covered so far.
 | reads only as many edges as the answer needs | Test: [`a_few_edges_of_a_node_are_read_and_no_others`](../crates/access/gql/tests/queries/lookups/beside.rs) |
 | With a uniqueness constraint, a statement that makes a second node with the same value fails. | Model: [`oneEach`](../specs/indexes/indexes.qnt); Test: [`a_value_that_only_one_may_have_is_given_once`](../crates/access/query/tests/queries/indexes.rs) |
 | An infinite number, and a value without an order, such as NaN, cannot be written to an indexed property. | Test: [`a_value_that_has_no_place_in_an_index_is_not_kept`](../crates/access/gql/tests/queries/edits.rs) |
+| The first change to anything that the query read drops it | Test: [`a_result_is_made_of_what_was_read_for_it`](../crates/shard/watches/src/shelf/tests.rs) |
+| A query that asks for the time runs each time | Test: [`what_is_of_the_call_alone_is_not_kept`](../crates/procedures/wasm/src/tests/cached.rs) |
 | how often each statement was asked on all nodes together | Test: [`what_all_nodes_counted_is_one_line_for_each_statement`](../crates/node/src/client/watch/statements.rs) |
 | Statements that differ in values alone are one, with a `?` for each value. | Test: [`statements_that_differ_in_values_alone_are_the_same`](../crates/disk/statements/src/shape.rs) |
 | Those of a pipeline share its time evenly | Test: [`commands_are_counted_by_name_with_an_even_share_of_the_time`](../crates/access/doors/resp/src/serve/tests.rs) |
