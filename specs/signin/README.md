@@ -44,22 +44,22 @@ what people who signed out left in the space (`crates/access/client/src/client/h
 - **What a key signs names the caller.** Otherwise someone could have another person's key speak for
   themselves, send that person's request on under this word, and read what it wrote into their own
   account.
-- **A shard remembers that a word was taken back until the word ends.** The proof of the word checks out
-  for as long, as a committee vouches for every state its shard went through.
+- **A shard remembers that a word was taken back until the word ends.** The proof of the word checks
+  out for as long, as a committee vouches for every state its shard went through.
 - **That memory moves with the keys**, and is never what goes when a shard has no room.
-- **A key gets one word.** Whoever stays signed in for longer gets another word for a new key. Taking
-  back the word is then enough to be rid of the key.
-- **A shard takes a sign-out from a key only for a word that it knows.** Otherwise anyone could fill it
-  with words that nobody gave.
-- **A caller is made of the issuer and the person.** An operator's issuer can name only people of its
-  own.
+- **A key gets one word.** Whoever stays signed in for longer gets another word for a new key.
+  Taking back the word is then enough to be rid of the key.
+- **A shard takes a sign-out from a key only for a word that it knows.** Otherwise anyone could fill
+  it with words that nobody gave.
+- **A caller is made of the issuer and the person.** An operator's issuer can name only people of
+  its own.
 
 ## What it leaves out
 
 - How an issuer checks who someone is.
-- Whether the shard hears that a word was taken back. Until it does, a key speaks at most until its word
-  ends, by the shard's clock. A proof that is older than ten minutes is not taken, so a word that a shard
-  did not hear of by then cannot be brought any more.
+- Whether the shard hears that a word was taken back. Until it does, a key speaks at most until its
+  word ends, by the shard's clock. A proof that is older than ten minutes is not taken, so a word
+  that a shard did not hear of by then cannot be brought any more.
 - Clocks after a move of keys. The model assumes that the clock of the new owner is not behind the
   old one's.
 
