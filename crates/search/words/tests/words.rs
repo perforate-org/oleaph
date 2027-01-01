@@ -18,7 +18,7 @@ use oleaph_data::{
     Beside, Likeness, NodeId, PropertyId, Reading, Record, Shape, Value as _, Worded, WordedAs,
 };
 use oleaph_feed::Followable;
-use oleaph_gql::{Among, Criterion, IndexId, Population, Scoring, Topic};
+use oleaph_gql::{Among, Criterion, IndexId, Look, Population, Scoring, Topic};
 use oleaph_graph::{GlobalVertexId, Vgp};
 use oleaph_index::{Embedded, Encoder, Index};
 use oleaph_infer::{Digest, Embedder, ModelFile};
@@ -144,10 +144,12 @@ fn asking(index: u32, sought: &str, among: Among, counted: Population) -> Scorin
 }
 
 /// Asks an index how well some vertices go with `topic`.
-const fn about(index: u32, topic: Topic, among: Among, counted: Population) -> Scoring {
+fn about(index: u32, topic: Topic, among: Among, counted: Population) -> Scoring {
     Scoring {
-        index: IndexId::new(index),
-        topic,
+        looks: vec![Look {
+            index: IndexId::new(index),
+            topic,
+        }],
         among,
         counted,
     }
@@ -199,7 +201,7 @@ fn fits_then(words: &Words, replica: &Replica, scoring: &Scoring, moment: Deadli
         "it has read all, and one shard holds all: {told:?}"
     );
     if let Told::Fits(fits) = told {
-        fits.each().to_vec()
+        fits.each().concat()
     } else {
         Vec::new()
     }
@@ -484,6 +486,7 @@ async fn a_vector_is_found_by_how_near_it_is() {
     let faces = |likeness| Reading::Vector(Shape::new(2, likeness).unwrap());
     let cosine = (SAID, faces(Likeness::Cosine));
     let dot = (SAID + 1, faces(Likeness::Dot));
+    let apart = (SAID + 2, faces(Likeness::Euclidean));
     let short = NodeId::new(5, 1);
     let mut batch = WriteBatch::new();
     for (node, label, value) in [
@@ -493,11 +496,14 @@ async fn a_vector_is_found_by_how_near_it_is() {
     ] {
         batch = having(batch, cosine, (node, label), &value);
         batch = having(batch, dot, (node, label), &value);
+        batch = having(batch, apart, (node, label), &value);
     }
     write(&replica, batch).await;
     words.keep_up(&held(&replica));
     let near = |index, most, counted| {
-        let topic = Topic::Vector(vec![1.0, 0.0].into());
+        let by = [Likeness::Cosine, Likeness::Dot, Likeness::Euclidean];
+        let by = by[usize::try_from(index - SAID).unwrap()];
+        let topic = Topic::Vector(vec![1.0, 0.0].into(), by);
         let fits = fits(
             &words,
             &replica,
@@ -519,12 +525,16 @@ async fn a_vector_is_found_by_how_near_it_is() {
         near(SAID + 1, 9, Population::all()),
         [(coffee, 10.0), (tea, 3.0)]
     );
+    assert_eq!(
+        near(SAID + 2, 9, Population::all()),
+        [(tea, 1.0 / 5.0), (coffee, 1.0 / 182.0)]
+    );
     let second = Population::whose(Criterion::Label(NodeLabel::new(2)));
     assert_eq!(near(SAID + 1, 1, second.clone()), [(coffee, 10.0)]);
     let only = |vertices: &[GlobalVertexId]| Population::only(vertices.iter().copied());
     assert_eq!(near(SAID + 1, 1, only(&[tea])), [(tea, 3.0)]);
     assert_eq!(near(SAID + 1, 1, only(&[tea]).and(&second)), []);
-    let topic = Topic::Vector(vec![1.0, 0.0].into());
+    let topic = Topic::Vector(vec![1.0, 0.0].into(), Likeness::Dot);
     let these = about(
         SAID + 1,
         topic,
@@ -533,7 +543,7 @@ async fn a_vector_is_found_by_how_near_it_is() {
     );
     assert_eq!(fits(&words, &replica, &these).len(), 2);
 
-    let longer = Topic::Vector(vec![1.0, 0.0, 0.0].into());
+    let longer = Topic::Vector(vec![1.0, 0.0, 0.0].into(), Likeness::Dot);
     let longer = about(SAID + 1, longer, Among::Best(1), Population::all());
     let why = told_now(&words, &replica, &longer).unwrap_err();
     assert!(why.contains("another length"), "{why}");
@@ -589,7 +599,7 @@ async fn a_text_is_found_by_what_it_means_once_it_is_embedded() {
         };
         assert_eq!(fits.model(), Some(digest.to_bytes()));
         assert!(
-            matches!(fits.each(), [fit] if fit.vertex() == vertex(node) && fit.score() > 0.999),
+            matches!(fits.each().concat()[..], [fit] if fit.vertex() == vertex(node) && fit.score() > 0.999),
             "{fits:?}"
         );
     }
@@ -607,6 +617,138 @@ async fn a_text_is_found_by_what_it_means_once_it_is_embedded() {
     );
     embed();
     assert!(matches!(scored().as_slice(), [fit] if fit.score() > 0.999));
+}
+
+/// The model of `file`, among those that the tests of the models have.
+fn model(file: &str) -> Encoder {
+    let models = concat!(env!("CARGO_MANIFEST_DIR"), "/../infer/tests");
+    let file = Path::new(models).join(file);
+    let digest = Digest::of(&std::fs::read(&file).unwrap());
+    Encoder::Embedded(Arc::new(
+        Embedder::open(&ModelFile::new(file, digest)).unwrap(),
+    ))
+}
+
+/// Asks for the best by each of `looks`, or for what each has of those `among`.
+fn several(looks: &[(u32, Topic)], among: Among, counted: Population) -> Scoring {
+    let looks = looks.iter().map(|(index, topic)| Look {
+        index: IndexId::new(*index),
+        topic: topic.clone(),
+    });
+    Scoring {
+        looks: looks.collect(),
+        among,
+        counted,
+    }
+}
+
+/// The vertices that each look found: of no look if they could not tell.
+fn by_look(told: &Told) -> Vec<Vec<GlobalVertexId>> {
+    let each = match told {
+        Told::Fits(fits) => fits.each(),
+        Told::Elsewhere(_) | Told::Unread | Told::Unsettled { .. } => &[],
+    };
+    let each = each.iter();
+    each.map(|found| found.iter().map(|fit| fit.vertex()).collect())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_one_look_finds_is_told_of_by_all() {
+    let alone = Alone::start().await;
+    let replica = alone.replica().await;
+    let held = held(&replica);
+    let water = NodeId::new(3, 3);
+    let dot = Reading::Vector(Shape::new(2, Likeness::Dot).unwrap());
+    let text = PropertyId::new(SAYS.get() + 1);
+    let mut batch = WriteBatch::new();
+    for (node, near, says) in [(TEA, 3.0, "c"), (COFFEE, 2.0, "b a"), (water, 1.0, "b b")] {
+        let values = [(SAYS, list(&[near, 0.0])), (text, Value::from(says))];
+        let values = values.map(|(of, value)| (of, value.to_binary_bytes().unwrap()));
+        let record = Record::of(values).unwrap();
+        batch = batch.put(Beside::<Record>::records().key(node), record.to_bytes());
+        for (index, reading, property) in [(SAID, dot, SAYS), (SAID + 1, Reading::Words, text)] {
+            let told = WordedAs {
+                reading,
+                property,
+                labels: vec![1],
+                beside: Vec::new(),
+            };
+            batch = batch.put(Worded { index, node }.key(), told.to_bytes());
+        }
+    }
+    write(&replica, batch).await;
+    let words = alone.words();
+    words.keep_up(&held);
+    let looks = [
+        (SAID, Topic::Vector(vec![1.0, 0.0].into(), Likeness::Dot)),
+        (SAID + 1, Topic::Words("b".into())),
+    ];
+    let (tea, coffee, water) = (vertex(TEA), vertex(COFFEE), vertex(water));
+    let found = |among, counted| {
+        by_look(&told_now(&words, &replica, &several(&looks, among, counted)).unwrap())
+    };
+    assert_eq!(
+        found(Among::Best(1), Population::all()),
+        [vec![tea, water], vec![water]],
+        "the best of each, by both"
+    );
+    assert_eq!(
+        found(Among::Best(1), Population::only([tea, coffee])),
+        [vec![tea, coffee], vec![coffee]]
+    );
+    assert_eq!(
+        found(Among::These(vec![coffee]), Population::only([tea, coffee])),
+        [vec![coffee], vec![coffee]]
+    );
+    assert_eq!(
+        found(Among::These(vec![water]), Population::only([tea, coffee])),
+        [Vec::new(), Vec::new()]
+    );
+    let unknown = [(SAID, looks[0].1.clone()), (77, Topic::Words("b".into()))];
+    let asked = several(&unknown, Among::Best(1), Population::all());
+    let told = told_now(&words, &replica, &asked).unwrap();
+    assert_eq!(
+        by_look(&told),
+        [vec![tea], vec![]],
+        "nothing is in the other"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn texts_are_told_by_how_they_answer_where_the_model_says_it() {
+    let alone = Alone::start().await;
+    let replica = alone.replica().await;
+    let held = held(&replica);
+    let said = (SAID, Reading::Meaning);
+    let texts = [(TEA, "the ship opened"), (COFFEE, "which nerve signal")];
+    let batch = texts.iter().fold(WriteBatch::new(), |batch, (node, text)| {
+        having(batch, said, (*node, 1), &Value::from(*text))
+    });
+    write(&replica, batch).await;
+    let (tea, coffee) = (vertex(TEA), vertex(COFFEE));
+    let asked = |text: &str, counted| {
+        let topic = Topic::Answer(text.into());
+        several(&[(SAID, topic)], Among::These(vec![tea, coffee]), counted)
+    };
+    let embedded = |file| {
+        let words = Words::new(alone.saved().join(file), model(file));
+        words.keep_up(&held);
+        while words.embed() == Embedded::Some {}
+        words
+    };
+    let words = embedded("tiny.glevemb1");
+    for (node, text) in texts {
+        let found = by_look(&told_now(&words, &replica, &asked(text, Population::all())).unwrap());
+        assert_eq!((found[0].len(), found[0][0]), (2, vertex(node)), "{text}");
+    }
+    let only = asked("the ship", Population::only([coffee]));
+    let found = told_now(&words, &replica, &only).unwrap();
+    assert_eq!(by_look(&found), [[coffee]], "no other is counted");
+
+    let plain = embedded("plain.glevemb1");
+    let why = told_now(&plain, &replica, &asked("the ship", Population::all())).unwrap_err();
+    assert!(why.contains("RERANK"), "{why}");
 }
 
 /// When an index is asked of each of several moments.
@@ -642,7 +784,7 @@ async fn history(asked: Asked) -> Vec<[Vec<Fit>; 2]> {
             .delete(entry(SAID + 1, face).0),
     ];
     let tea = best(SAID, "tea", 9);
-    let near = Topic::Vector(vec![1.0, 0.0].into());
+    let near = Topic::Vector(vec![1.0, 0.0].into(), Likeness::Dot);
     let near = about(SAID + 1, near, Among::Best(9), Population::all());
     let both = |moment| [&tea, &near].map(|scoring| fits_then(&words, &replica, scoring, moment));
     let mut moments = vec![clock(&replica)];

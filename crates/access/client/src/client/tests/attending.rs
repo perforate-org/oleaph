@@ -100,6 +100,20 @@ fn what_members_refuse_alike_nobody_watches() {
     assert_eq!(attended(&client, Trusting::Shard(&nobody)), unwatched);
 }
 
+#[test]
+fn a_client_told_that_the_keys_lie_elsewhere_learns_where() {
+    let moved = Reply::Misrouted(ledger());
+    let client = committee(&[1, 2, 3, 4].map(|id| (id, Node::says(moved.clone()))));
+    let learned = client.reach.maps();
+    let nobody = BTreeSet::new();
+    let unwatched = attended(&client, Trusting::Shard(&nobody));
+    assert_eq!(unwatched, Some(Attended::Unwatched(moved)));
+    assert!(
+        client.reach.maps() > learned,
+        "it asks where the shards are"
+    );
+}
+
 //= docs/live.md#on-bft-spaces
 //# the node that you are connected to tells of the changes alone
 #[test]

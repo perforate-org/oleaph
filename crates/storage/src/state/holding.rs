@@ -1192,7 +1192,7 @@ impl<M: Medium> KvStateOn<M> {
         if let Err(abort) = self.check(version, prepare.transaction())? {
             return Ok(Outcome::Aborted(abort));
         }
-        if !self.bears_out(&read)? {
+        if !self.latest().bears_out(&read)? {
             return Ok(Outcome::Aborted(Abort::Unfounded(id)));
         }
         let outcome = self.prepare(version, prepare, graph)?;

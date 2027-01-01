@@ -167,7 +167,7 @@ impl<'q> Terms<'q> {
     /// alone.
     pub(super) fn settle_conditions(&mut self, steps: &mut [Step]) {
         let mut read = BTreeSet::new();
-        for index in self.catalog.every_index() {
+        for (_, index) in self.catalog.every_index() {
             let _told = index.among(|condition| read.extend(condition.properties()));
         }
         if read.is_empty() {

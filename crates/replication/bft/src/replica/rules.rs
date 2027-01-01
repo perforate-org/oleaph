@@ -15,13 +15,14 @@ use std::time::Duration;
 
 use oleaph_crypto::Principal;
 use oleaph_storage::{
-    Abort, Barred, Call, Collect, Command, Deadline, FieldedState, Hand, Outcome, Part, Span,
+    Abort, Barred, Call, Collect, Command, Deadline, FieldedState, Hand, Outcome, Part, Prefix,
+    Span,
 };
 
 pub(crate) use self::credence::Credence;
 pub use self::proofs::Proofs;
 pub use self::reaps::Reaps;
-use self::shared::Quota;
+use self::shared::{Quota, Tenant};
 use super::terms::Terms;
 use crate::order::Passing;
 use crate::order::{Asked, Ingress};
@@ -271,6 +272,18 @@ impl Commands {
             Self::KeyValue => None,
             Self::Ruled(rules) => rules.quota(),
         }
+    }
+
+    /// The part of the shard that what `command` has said is of, if the
+    /// shard's spaces share it: that whose apps it calls or changes, or where
+    /// it tells something.
+    pub(crate) fn area(&self, command: &Command) -> Option<Prefix> {
+        let told = || {
+            let telling = self.quota().and_then(|_| command.tells())?;
+            let (tenant, _own) = Tenant::split(telling.home())?;
+            Some(tenant.prefix())
+        };
+        command.place().cloned().or_else(told)
     }
 
     /// Whether a guest that speaks for `guest`, if it showed whom, may read

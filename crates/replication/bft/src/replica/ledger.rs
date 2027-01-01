@@ -747,10 +747,11 @@ impl Ledger {
         Ok(pledged)
     }
 
-    /// What the shard's apps published at the height it applied last, in
-    /// order, unless it was taken: the member's node hands it out.
+    /// What the shard's apps published and its transactions told at the height
+    /// it applied last, in order, unless it was taken: the member's node hands
+    /// it out.
     pub(crate) fn take_posted(&mut self) -> Vec<Posted> {
-        self.apps.take_posted()
+        self.apps.take_posted(self.height)
     }
 
     /// What the shard's apps logged at the height it applied last, in order,
@@ -1631,7 +1632,7 @@ impl Ledger {
             }
             Command::Tick | _ => None,
         };
-        let area = command.place().cloned();
+        let area = self.commands.area(&command);
         // The rules let no request pass that its user did not sign.
         if let Some(request) = command.call().and_then(Call::proof) {
             self.callers.hear_user(&request.keys(), self.receipts.now());
@@ -1873,7 +1874,7 @@ impl Ledger {
             return Ok(None);
         };
         let now = moment(self.receipts.now());
-        let area = command.place().cloned();
+        let area = self.commands.area(&command);
         let drew = Drew::of(&command);
         if matches!(command, Command::Install(_)) {
             self.touched.install(next);
@@ -1888,13 +1889,12 @@ impl Ledger {
             touched,
             spaces,
             apps,
-            height,
             done,
             state,
             chances,
             ..
         } = self;
-        let mut hearers = Hearers::new((*height, area.as_ref()), (apps, spaces, touched));
+        let mut hearers = Hearers::new(area.as_ref(), (apps, spaces, touched));
         let (stamp, command) = ((next, now), (command, tried, chances.chance()));
         let hear = |change: Noted<'_>| hearers.hear(change);
         let applied = telling::apply_tried((state, done), stamp, command, hear)?;

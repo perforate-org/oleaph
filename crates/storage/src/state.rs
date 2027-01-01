@@ -22,13 +22,13 @@ use crate::command::kept::Procedures;
 use crate::command::kept::usage::Usage;
 use crate::command::script::Graphing;
 use crate::command::script::graphing::Graphless;
-use crate::command::script::scout::{Scout, holds_just};
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare, Way, Whole};
 use crate::command::txn::{KvOp, ReadOnly, ReadSet, Transaction, WriteBatch};
 use crate::group;
-use crate::lifetime::{Lifetime, Stored};
+use crate::lifetime::{Expired, Lifetime, Stored};
 use crate::outcome::{Abort, Outcome, Stale};
 use crate::span::Spans;
+use crate::telling::Telling;
 use crate::version::{
     HistoryLimit, Lookback, Retention, Unreadable, Unsettled, Version, left_behind,
 };
@@ -50,7 +50,7 @@ pub use self::medium::{
     Unshown, Versions, Written,
 };
 use self::medium::{Due, Forgetting};
-pub use self::noted::{Expired, Noted, Witness};
+pub use self::noted::{Noted, Witness};
 pub use self::parcel::Export;
 pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
 pub use self::transit::{Belongings, Moving, Tile};
@@ -530,7 +530,7 @@ impl<M: Keys> KvStateOn<M> {
                 Some(abort) => return Ok(Outcome::Aborted(abort)),
             },
             Command::Txn(transaction) => match self.check(version, &transaction)? {
-                Ok(()) => transaction.into_writes(),
+                Ok(()) => return self.commit(version, transaction.into_parts(), noted),
                 Err(abort) => return Ok(Outcome::Aborted(abort)),
             },
             Command::Prepare(prepare) => {
@@ -685,9 +685,9 @@ impl<M: Keys> KvStateOn<M> {
         let left = author.map(|by| (by.app().clone(), by.leaves().clone()));
         // The same moment on every shard of the transaction, however late
         // this one hears that it committed.
-        let writes = committed.into_transaction().into_writes();
+        let (writes, telling) = committed.into_transaction().into_parts();
         let writes = writes.counted_from(at.moment());
-        let _written: Outcome = self.write(version, writes, noted)?;
+        let _written: Outcome = self.commit(version, (writes, telling), noted)?;
         if let Some((app, left)) = left {
             let published = self.procedures.leave(left, (version, self.clock.now()));
             let mut told = |message| noted(Noted::Published(&app, message));
@@ -853,6 +853,24 @@ impl<M: Keys> KvStateOn<M> {
             Collect::Forget(horizon) => self.locks.forget(horizon, |id| noted(Noted::Txn(id))),
         }
         Outcome::Committed(version)
+    }
+
+    /// Applies the writes of a transaction that commits at `version`, as
+    /// [`Self::write`] does, and then has `noted` hear what it tells.
+    fn commit<N: FnMut(Noted<'_>)>(
+        &mut self,
+        version: Version,
+        (writes, telling): (WriteBatch, Option<Telling>),
+        noted: &mut N,
+    ) -> Result<Outcome, M::Error>
+    where
+        M: Medium,
+    {
+        let committed = self.write(version, writes, noted)?;
+        if let Some(telling) = &telling {
+            noted(Noted::Told(telling));
+        }
+        Ok(committed)
     }
 
     /// Applies `writes` at `version`, at the clock's moment, telling
@@ -1240,23 +1258,6 @@ impl<M: Keys> KvStateOn<M> {
             until = until.min(expires(&stored).unwrap_or(Deadline::MAX));
         }
         Ok(until)
-    }
-
-    /// Whether the newest values are as `read` says.
-    fn bears_out(&self, read: &Scout) -> Result<bool, M::Error> {
-        let latest = self.latest();
-        for (key, value) in read.values() {
-            if latest.get(key)?.as_deref() != value {
-                return Ok(false);
-            }
-        }
-        for (span, said) in read.spans() {
-            let held = latest.range(Bound::Included(span.start()), span.end().bound());
-            if !holds_just(held, said)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
     }
 
     /// Whether `transaction`'s read version is readable, nothing it read

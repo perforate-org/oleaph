@@ -55,7 +55,11 @@ impl Dense {
 
 /// A query as an embedded index searches with it.
 #[derive(Debug)]
-pub(super) enum Probe {
+pub struct Probe(Made);
+
+/// What a model makes of a query.
+#[derive(Debug)]
+enum Made {
     /// Its embedding, from a model without a late-interaction head.
     Plain(Vec<f32>),
     /// Its embedding and late-interaction vectors.
@@ -63,11 +67,15 @@ pub(super) enum Probe {
 }
 
 impl Probe {
-    /// The query's embedding.
-    pub(super) fn embedding(&self) -> &[f32] {
-        match self {
-            Self::Plain(embedding) => embedding,
-            Self::Late(query) => query.embedding().as_slice(),
+    /// The query's embedding: what [`Glimpse::near`] finds the passages by that mean
+    /// the same.
+    ///
+    /// [`Glimpse::near`]: crate::Glimpse::near
+    #[must_use]
+    pub fn embedding(&self) -> &[f32] {
+        match &self.0 {
+            Made::Plain(embedding) => embedding,
+            Made::Late(query) => query.embedding().as_slice(),
         }
     }
 }
@@ -91,18 +99,13 @@ impl Encoder {
         }
     }
 
-    /// The embedding of `text`, if there is a model: what [`Glimpse::near`] finds the
-    /// passages by that mean the same.
-    ///
-    /// # Errors
-    ///
-    /// The model failed on it.
-    ///
-    /// [`Glimpse::near`]: crate::Glimpse::near
-    pub fn embed(&self, text: &str) -> Result<Option<Vec<f32>>, IndexError> {
+    /// Whether the model, if there is one, tells how well passages answer a query
+    /// by late interaction too.
+    #[must_use]
+    pub fn reranks(&self) -> bool {
         match self {
-            Self::Lexical | Self::Given(_) => Ok(None),
-            Self::Embedded(embedder) => Ok(Some(embedder.embed(text)?.as_slice().to_vec())),
+            Self::Lexical | Self::Given(_) => false,
+            Self::Embedded(embedder) => embedder.reranks(),
         }
     }
 
@@ -141,16 +144,19 @@ impl Encoder {
     }
 
     /// The query as the index searches with it, when the index embeds.
-    pub(super) fn query(&self, text: &str) -> Result<Option<Probe>, EmbedError> {
-        match self {
-            Self::Lexical | Self::Given(_) => Ok(None),
-            Self::Embedded(embedder) if embedder.reranks() => {
-                Ok(Some(Probe::Late(embedder.query(text)?)))
-            }
-            Self::Embedded(embedder) => Ok(Some(Probe::Plain(
-                embedder.embed(text)?.as_slice().to_vec(),
-            ))),
-        }
+    ///
+    /// # Errors
+    ///
+    /// The model failed on it.
+    pub fn query(&self, text: &str) -> Result<Option<Probe>, IndexError> {
+        let Self::Embedded(embedder) = self else {
+            return Ok(None);
+        };
+        Ok(Some(Probe(if embedder.reranks() {
+            Made::Late(embedder.query(text)?)
+        } else {
+            Made::Plain(embedder.embed(text)?.as_slice().to_vec())
+        })))
     }
 
     /// How well `passage` answers `probe` by late interaction, when both
@@ -160,7 +166,7 @@ impl Encoder {
         probe: &Probe,
         passage: Option<&LateVectors>,
     ) -> Result<Option<f32>, EmbedError> {
-        let (Self::Embedded(embedder), Probe::Late(query)) = (self, probe) else {
+        let (Self::Embedded(embedder), Made::Late(query)) = (self, &probe.0) else {
             return Ok(None);
         };
         passage.map(|late| embedder.rerank(query, late)).transpose()

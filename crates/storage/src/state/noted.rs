@@ -15,6 +15,7 @@ use crate::command::app::AppName;
 use crate::command::script::asked::Published;
 use crate::lifetime::Stored;
 use crate::span::Span;
+use crate::telling::Telling;
 use crate::version::Version;
 
 /// What applying a command changed, as
@@ -59,6 +60,10 @@ pub enum Noted<'key> {
     /// the state does not keep it. A replica that applies the call again,
     /// as from its log, tells it again.
     Published(&'key AppName, &'key Published),
+    /// What a transaction told as it committed, at its [home](Telling::home):
+    /// like a message of an app, the state does not keep it, and one that
+    /// applies the transaction again tells it again.
+    Told(&'key Telling),
     /// The fuel a call burned as it ran, whatever came of it.
     Burned(u64),
     /// What a call of this app leaves to be logged, once it came to something:
@@ -197,16 +202,4 @@ impl<K: AsRef<[u8]>, V, E, I: Iterator<Item = Result<(K, V), E>>> Iterator for W
         }
         entry
     }
-}
-
-/// What [`KvStateOn::expired`](super::KvStateOn::expired) found among the keys it looked at.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Expired {
-    /// Those whose values have expired.
-    pub keys: Vec<Vec<u8>>,
-    /// The key to look on from; `None` past the last.
-    pub next: Option<Vec<u8>>,
-    /// When the first value of the others expires, if any does.
-    pub soonest: Option<Deadline>,
 }

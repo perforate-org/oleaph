@@ -3,6 +3,7 @@
 mod columns;
 mod cut;
 mod image;
+pub(super) mod measure;
 mod runs;
 mod vectors;
 
@@ -100,6 +101,9 @@ impl Part {
             Ok(docids.map(|docid| u32::from_le_bytes(*docid)).collect())
         };
         let dense = docids(layout.dense())?;
+        let squares = stored.read(layout.squares())?;
+        let squares = squares.as_chunks::<4>().0.iter();
+        let squares = squares.map(|square| f32::from_le_bytes(*square)).collect();
         let runs = Runs::new(docids(layout.starts())?, layout.count());
         let runs = runs.ok_or(DecodeError::Invalid)?;
         let Range { start, end } = layout.codes();
@@ -127,7 +131,7 @@ impl Part {
             records: Section::new(&stored, layout.records())?,
             ends,
             columns: Columns::open(Section::new(&stored, layout.columns())?, layout.count())?,
-            vectors: Vectors::new(dense, codes, (rows, vector)),
+            vectors: Vectors::new(dense, (codes, squares), (rows, vector)),
         })
     }
 
@@ -281,9 +285,9 @@ impl Part {
         self.vectors.takes(vector)
     }
 
-    /// The docid and the code of the embedding of each embedded passage, in
-    /// order.
-    pub(super) fn codes(&self) -> impl Iterator<Item = (u32, U4Row<'_>)> {
+    /// The docid of each embedded passage and the square of how long its
+    /// embedding is, and the code of that, in order.
+    pub(super) fn codes(&self) -> impl Iterator<Item = ((u32, f32), U4Row<'_>)> {
         self.vectors.codes()
     }
 

@@ -11,6 +11,7 @@ use super::medium::leading;
 use super::noted::{Walked, Witness, read_to};
 use super::{Depth, History, Keys, Memory};
 use crate::across::Deadline;
+use crate::command::script::scout::{Scout, holds_just};
 use crate::command::txn::{KeyRange, is_ordered};
 use crate::lifetime::{Lifetime, Stored, alive};
 use crate::span::{Span, Window};
@@ -51,6 +52,22 @@ impl<'a, M> View<'a, M> {
 }
 
 impl<'a, M: Keys> View<'a, M> {
+    /// Whether its values are as `read` says.
+    pub(super) fn bears_out(self, read: &Scout) -> Result<bool, M::Error> {
+        for (key, value) in read.values() {
+            if self.get(key)?.as_deref() != value {
+                return Ok(false);
+            }
+        }
+        for (span, said) in read.spans() {
+            let held = self.range(Bound::Included(span.start()), span.end().bound());
+            if !holds_just(held, said)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The same, whose reads `witness` notes, if there is one.
     #[must_use]
     pub const fn witnessed(self, witness: Option<&'a dyn Witness>) -> Self {

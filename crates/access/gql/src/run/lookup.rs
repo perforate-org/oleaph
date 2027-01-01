@@ -1,6 +1,7 @@
 //! Vertices and edges found by what an index tells of them, or by a look at
 //! all that there are.
 
+pub(super) mod closest;
 mod closing;
 mod gathered;
 pub(super) mod near;
@@ -8,9 +9,7 @@ pub(super) mod nearest;
 pub(super) mod paged;
 pub(super) mod parted;
 pub(super) mod scored;
-mod shortest;
 pub(super) mod walk;
-mod walks;
 mod wanted;
 pub(super) mod worded;
 
@@ -40,6 +39,9 @@ use crate::plan::looking::Lookup;
 use crate::plan::{Hop, Listed, Slot, Taken, Untold};
 use crate::row::Row;
 use crate::row::element::Element;
+
+/// How many times as many an index is asked for when more of the best are wanted.
+const MORE: u32 = 4;
 
 /// An entry of an index.
 type Entry = (Vec<u8>, Vec<u8>);

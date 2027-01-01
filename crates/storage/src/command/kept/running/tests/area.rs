@@ -27,10 +27,12 @@ use crate::command::script::asked::{Published, Said};
 use crate::command::script::{Script, When};
 use crate::command::two_phase::{Decide, Decision};
 use crate::command::txn::WriteBatch;
+use crate::db::draft::{Draft, Finished};
 use crate::group;
 use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::span::{Prefix, SpaceId};
 use crate::state::{KvState, Noted, fits_in_area};
+use crate::telling::Telling;
 use crate::version::Version;
 
 /// Two areas side by side.
@@ -444,6 +446,13 @@ fn an_area_tells_what_only_its_apps_write() {
         let command = Command::Script(script);
         assert_eq!(state.lets(&area, &command), Ok(is_let), "{command:?}");
     }
+    let mut tells = Draft::new(Version::ZERO);
+    tells.put(area.key(b"app/shop/x"), "v");
+    tells.tell(Telling::new(area.key(b"x"), "!").unwrap());
+    let Finished::Writes(tells) = tells.finish() else {
+        panic!("it writes");
+    };
+    assert_eq!(state.lets(&area, &Command::Txn(tells)), Ok(false));
     assert!(!apps.keeps(&other.key(b"app.")), "another's");
     assert!(
         !Installed::read(&area, None).keeps(&area.key(b"app/shop/x")),
