@@ -365,7 +365,7 @@ mod tests {
         let mut own = Vec::new();
         let direct = Chain::direct(ann.verifying_key());
         direct.encode(&mut own).unwrap();
-        stolen.extend(grant.get(own.len() + 1..).unwrap());
+        stolen.extend(grant.into_iter().skip(own.len() + 1));
         let shown = Shown::new(b"t", Some(stolen));
         assert_eq!(keeper().admit(&shown, "db", NOW), Err(Unknown::Forged));
     }

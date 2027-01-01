@@ -309,10 +309,8 @@ async fn placed(apps: &impl Apps, site: Option<Site>) -> Answer {
     let Some((name, app)) = site else {
         return unserved();
     };
-    let place = match apps.space(&name).await {
-        Some(space) => apps.place(space),
-        None => None,
-    };
+    let space = apps.space(&name).await;
+    let place = space.and_then(|space| apps.place(space));
     place.map_or_else(unserved, |place| {
         Answer::why(StatusCode::OK, SignInApp::new(place, app).to_string())
     })
