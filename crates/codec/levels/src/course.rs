@@ -7,7 +7,9 @@
 
 use std::fmt;
 
-use oleaph_codec::{DecodeError, Level, Reader};
+use oleaph_codec::{DecodeError, Reader};
+
+use crate::Level;
 
 /// The levels that a release knows: its own and the one before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +49,7 @@ impl Release {
         let unknown = [course.level(), course.settled]
             .into_iter()
             .find(|level| !self.knows(*level));
-        unknown.map_or(Ok(()), |level| Err(DecodeError::Level(level)))
+        unknown.map_or(Ok(()), |level| Err(DecodeError::Level(level.get())))
     }
 }
 
@@ -62,6 +64,18 @@ enum Stage {
 
 const SETTLED: u8 = 0;
 const TRYING: u8 = 1;
+
+/// How one course follows another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Step {
+    /// The shards try the next level, if they try none.
+    Raise,
+    /// They go back to the level before the one that they try.
+    Lower,
+    /// They keep for good the one that they try.
+    Settle,
+}
 
 /// What the shards of a cluster do commands by, and may go back to. The registry
 /// decides on one after the other, and each shard takes them by its log.
@@ -106,32 +120,19 @@ impl Course {
         self.stage == Stage::Trying
     }
 
-    /// The one that tries the next level, unless this tries one already.
+    /// The one after this, by `step`, if this may go on by that.
     #[must_use]
-    pub fn raised(self) -> Option<Self> {
-        let settled = (!self.is_trying()).then_some(self.settled)?;
-        self.then(settled, Stage::Trying)
-    }
-
-    /// The one that goes back to the level before, if this may.
-    #[must_use]
-    pub fn lowered(self) -> Option<Self> {
-        let settled = self.is_trying().then_some(self.settled)?;
-        self.then(settled, Stage::Settled)
-    }
-
-    /// The one that keeps for good the level that this tries, if it does.
-    #[must_use]
-    pub fn kept(self) -> Option<Self> {
-        let tried = self.is_trying().then(|| self.level())?;
-        self.then(tried, Stage::Settled)
-    }
-
-    fn then(self, settled: Level, stage: Stage) -> Option<Self> {
-        Some(Self {
-            turn: self.turn.checked_add(1)?,
+    pub fn then(self, step: Step) -> Option<Self> {
+        let (from, settled, to) = match step {
+            Step::Raise => (Stage::Settled, self.settled, Stage::Trying),
+            Step::Lower => (Stage::Trying, self.settled, Stage::Settled),
+            Step::Settle => (Stage::Trying, self.level(), Stage::Settled),
+        };
+        let turn = self.turn.checked_add(1)?;
+        (self.stage == from).then_some(Self {
+            turn,
             settled,
-            stage,
+            stage: to,
         })
     }
 
@@ -188,8 +189,9 @@ impl fmt::Display for Course {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{Course, Release};
-    use oleaph_codec::{DecodeError, Level, Reader};
+    use super::{Course, Release, Step};
+    use crate::Level;
+    use oleaph_codec::{DecodeError, Reader};
 
     const FIRST: Release = Release::of(Level::FIRST);
     const SECOND: Release = Release::of(Level::FIRST.next());
@@ -199,12 +201,12 @@ mod tests {
     /// time it may, settling it or going back.
     fn decided(settles: &[bool]) -> Vec<Course> {
         let mut all = vec![Course::first(FIRST)];
-        for settles in settles {
-            let raised = all[all.len() - 1].raised().unwrap();
-            let next = if *settles {
-                raised.kept()
+        for settled in settles {
+            let raised = all.last().unwrap().then(Step::Raise).unwrap();
+            let next = if *settled {
+                raised.then(Step::Settle)
             } else {
-                raised.lowered()
+                raised.then(Step::Lower)
             };
             all.extend([raised, next.unwrap()]);
         }
@@ -215,11 +217,15 @@ mod tests {
     fn a_level_is_tried_and_then_settled_or_lowered() {
         let first = Course::first(FIRST);
         assert_eq!((first.turn(), first.level()), (0, Level::FIRST));
-        assert_eq!((first.lowered(), first.kept()), (None, None));
-        let raised = first.raised().unwrap();
+        assert_eq!(
+            (first.then(Step::Lower), first.then(Step::Settle)),
+            (None, None)
+        );
+        let raised = first.then(Step::Raise).unwrap();
         assert_eq!((raised.turn(), raised.level()), (1, SECOND.newest()));
-        assert!(raised.is_trying() && raised.raised().is_none());
-        let [back, kept] = [raised.lowered(), raised.kept()].map(Option::unwrap);
+        assert!(raised.is_trying() && raised.then(Step::Raise).is_none());
+        let [back, kept] =
+            [raised.then(Step::Lower), raised.then(Step::Settle)].map(Option::unwrap);
         assert_eq!((back.turn(), back.level()), (2, Level::FIRST));
         assert_eq!((kept.turn(), kept.level()), (2, SECOND.newest()));
         assert!(!back.is_trying() && !kept.is_trying());
@@ -230,13 +236,16 @@ mod tests {
     #[test]
     fn a_release_follows_what_it_knows_and_what_the_shards_may_go_back_to() {
         let first = Course::first(FIRST);
-        let raised = first.raised().unwrap();
+        let raised = first.then(Step::Raise).unwrap();
         let follows = |course| [FIRST, SECOND, THIRD].map(|release| release.follow(course).is_ok());
         assert_eq!(follows(first), [true, true, false]);
         assert_eq!(follows(raised), [false, true, false]);
-        assert_eq!(follows(raised.kept().unwrap()), [false, true, true]);
+        assert_eq!(
+            follows(raised.then(Step::Settle).unwrap()),
+            [false, true, true]
+        );
         let unknown = FIRST.follow(raised).unwrap_err();
-        assert_eq!(unknown, DecodeError::Level(SECOND.newest()));
+        assert_eq!(unknown, DecodeError::Level(SECOND.newest().get()));
     }
 
     #[test]
@@ -254,7 +263,7 @@ mod tests {
     fn what_is_no_course_is_refused() {
         let mut bytes = Vec::new();
         Course::first(FIRST).encode(&mut bytes);
-        let read = |bytes: &[u8]| Course::decode(&mut Reader::new(bytes));
+        let read = |input: &[u8]| Course::decode(&mut Reader::new(input));
         assert_eq!(read(&bytes[..12]), Err(DecodeError::Truncated));
         bytes[12] = 2;
         assert_eq!(read(&bytes), Err(DecodeError::Tag(2)));

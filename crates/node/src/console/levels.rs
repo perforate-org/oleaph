@@ -6,6 +6,7 @@ use oleaph_consensus::Replicated as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
+use oleaph_levels::Step;
 use oleaph_meta::{Heading, Known, Lacking, Meta, Pace, Ready, Registry, Reported};
 use oleaph_net::{Quic, Store};
 use oleaph_raft::NodeId;
@@ -48,14 +49,20 @@ impl Turn {
         })
     }
 
+    /// Does it, and shows what came of it.
+    pub(super) async fn run(self, with: (&Store, &Quic, &Witness)) -> String {
+        let shown = done(with, self).await;
+        shown.unwrap_or_else(|error| format!("error: {error}"))
+    }
+
     /// What the meta shard is to record after `last`, where `ready` says what the
     /// next level lacks, or why it is not to.
     fn next(self, last: Heading, ready: Result<Ready, Lacking>) -> Result<Heading, String> {
         let now = last.course();
         let tries_none = || format!("{now} is settled already");
-        let paced = |pace| match last.pace() == pace {
-            true => Err("it does already".to_owned()),
-            false => Ok(last.at(pace)),
+        let paced = |pace| {
+            let other = (last.pace() != pace).then(|| last.at(pace));
+            other.ok_or_else(|| "it does already".to_owned())
         };
         match self {
             Self::Show => Ok(last),
@@ -63,8 +70,8 @@ impl Turn {
                 Ok(ready) => Ok(ready.raised()),
                 Err(lacking) => Err(lacks(last, &lacking)),
             },
-            Self::Lower => last.lowered().ok_or_else(tries_none),
-            Self::Settle => last.kept().ok_or_else(tries_none),
+            Self::Lower => last.then(Step::Lower).ok_or_else(tries_none),
+            Self::Settle => last.then(Step::Settle).ok_or_else(tries_none),
             Self::Hold => paced(Pace::Held),
             Self::Resume => paced(Pace::ByItself),
         }
@@ -72,7 +79,7 @@ impl Turn {
 }
 
 /// Does `turn`, and shows what came of it.
-pub(super) async fn run(
+async fn done(
     (store, ask, witness): (&Store, &Quic, &Witness),
     turn: Turn,
 ) -> Result<String, String> {
@@ -154,12 +161,12 @@ struct Standing {
 
 /// What `node`, which told that it is `known`, may do now.
 fn line(node: NodeId, known: Option<&Known>, standing: Option<Standing>) -> String {
-    let knows = known.map_or_else(
+    let release = known.map_or_else(
         || "did not tell its release".to_owned(),
         |known| format!("knows {}", known.release().newest()),
     );
     let Some(standing) = standing else {
-        return format!("{node} {knows}, does not answer");
+        return format!("{node} {release}, does not answer");
     };
     let may = if standing.waiting.is_empty() {
         "may stop now".to_owned()
@@ -175,7 +182,7 @@ fn line(node: NodeId, known: Option<&Known>, standing: Option<Standing>) -> Stri
         let before = super::nodes::list(&standing.before);
         format!(", not written to its disk at this level yet: {before}")
     };
-    format!("{node} {knows}, {may}{before}")
+    format!("{node} {release}, {may}{before}")
 }
 
 /// The level of `heading`, and whether it stays.
@@ -220,7 +227,7 @@ fn lacks(last: Heading, lacking: &Lacking) -> String {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_release::{Course, Release};
+    use oleaph_levels::{Course, Release};
 
     use super::*;
 
@@ -236,11 +243,11 @@ mod tests {
 
     #[test]
     fn an_operator_steers_the_level() {
-        let tried = settled().raised().unwrap();
-        let back = tried.lowered().unwrap();
+        let tried = settled().then(Step::Raise).unwrap();
+        let back = tried.then(Step::Lower).unwrap();
         for (turn, last, next) in [
             (Turn::Lower, tried, Ok(back)),
-            (Turn::Settle, tried, Ok(tried.kept().unwrap())),
+            (Turn::Settle, tried, Ok(tried.then(Step::Settle).unwrap())),
             (Turn::Lower, settled(), Err("level 1 is settled already")),
             (Turn::Settle, settled(), Err("level 1 is settled already")),
             (Turn::Hold, settled(), Ok(settled().at(Pace::Held))),
@@ -260,10 +267,10 @@ mod tests {
 
     #[test]
     fn a_heading_says_what_is_next() {
-        let tried = settled().raised().unwrap();
+        let tried = settled().then(Step::Raise).unwrap();
         assert_eq!(headed(settled()), "level 1");
         assert_eq!(headed(tried), "level 2, not settled");
-        assert_eq!(headed(tried.lowered().unwrap()), "level 1, held");
+        assert_eq!(headed(tried.then(Step::Lower).unwrap()), "level 1, held");
         let said = |lacking| lacks(settled(), &lacking);
         assert!(said(Lacking::Settling).starts_with("`level settle` keeps"));
         assert!(said(Lacking::Shards([ShardId::new(4)].into())).ends_with("change: s4"));

@@ -1,9 +1,10 @@
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use oleaph_codec::{Level, Order, Reader};
+use oleaph_codec::{Order, Reader};
 use oleaph_data::{Format, Formats, marked, unmarked};
 use oleaph_graph::{Change, Found, GraphRead, Vgp};
+use oleaph_levels::Level;
 use oleaph_logs::RequestId;
 use oleaph_turns::Whose;
 use proptest::prelude::*;

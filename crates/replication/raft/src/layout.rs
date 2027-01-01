@@ -57,7 +57,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_cft::Index;
-use oleaph_release::Release;
+use oleaph_levels::Release;
 use oleaph_shard::{ShardId, ShardStateOn};
 use oleaph_storage::Medium;
 use oleaph_wal::sync_dir;
@@ -694,6 +694,11 @@ impl Home {
         state: &ShardStateOn<M>,
     ) -> Result<()> {
         self.layout.sow_state(id, meta, state)
+    }
+
+    /// Which release goes on from what it holds.
+    pub(crate) const fn release(&self) -> Release {
+        self.layout.release
     }
 
     /// The layout this home is in.

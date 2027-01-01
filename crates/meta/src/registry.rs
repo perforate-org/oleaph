@@ -1,6 +1,6 @@
 //! The records of the meta shard, and the registry they make.
 
-use oleaph_release::Course;
+use oleaph_levels::Course;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
@@ -887,7 +887,7 @@ pub(crate) fn recorded(
 
 #[cfg(test)]
 mod tests {
-    use oleaph_release::{Course, Release};
+    use oleaph_levels::{Course, Release, Step};
     use std::collections::{BTreeMap, BTreeSet};
 
     use oleaph_codec::DecodeError;
@@ -1538,7 +1538,7 @@ mod tests {
     #[test]
     fn a_registry_restored_goes_on_from_the_latest_course_of_its_shards() {
         let first = Course::first(Release::OURS);
-        let raised = first.raised().unwrap();
+        let raised = first.then(Step::Raise).unwrap();
         let mut state = KvState::default();
         record(&mut state, 1, COURSE.to_vec(), Heading::new(first).record());
         let registry = Registry::read(&state).unwrap();
@@ -1563,8 +1563,8 @@ mod tests {
         let on_one = encoded(&placed(&Shard::first()).on(first));
         record(&mut state, 2, shard_key(ShardId::FIRST), on_one);
         record(&mut state, 3, known(2).key(), known(2).value());
-        let ready = |state: &KvState, course| {
-            let registry = Registry::read(state).unwrap();
+        let ready = |kv: &KvState, course| {
+            let registry = Registry::read(kv).unwrap();
             registry.ready(&BTreeSet::from([NodeId::new(2)]), course)
         };
         let silent = Lacking::Nodes([NodeId::new(1)].into());
@@ -1572,6 +1572,6 @@ mod tests {
         record(&mut state, 4, known(1).key(), known(1).value());
         assert!(ready(&state, first).is_ok());
         let meta = Lacking::Shards([ShardId::META].into());
-        assert_eq!(ready(&state, first.raised().unwrap()), Err(meta));
+        assert_eq!(ready(&state, first.then(Step::Raise).unwrap()), Err(meta));
     }
 }

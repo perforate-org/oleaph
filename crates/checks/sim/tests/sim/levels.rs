@@ -11,9 +11,9 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use oleaph_levels::{Course, Release, Step};
 use oleaph_raft::NodeId;
 use oleaph_raft::rt::AsyncRuntime as _;
-use oleaph_release::{Course, Release};
 use oleaph_sim::{Cluster, Faults, Outcome, Rng, SimError, each_seed};
 use oleaph_storage::WriteBatch;
 use openraft_rt_sim::SimRuntime;
@@ -65,7 +65,7 @@ impl Run {
     }
 
     /// Has every shard take `course`.
-    async fn head(&mut self, course: Course) {
+    async fn head(&self, course: Course) {
         let shards = self.cluster.shards().len();
         for _ in 0..20 {
             // The meta shard is no shard of a space.
@@ -77,7 +77,7 @@ impl Run {
     }
 
     /// Waits until the disk of every node holds every shard on `course`.
-    async fn image(&mut self, course: Course) {
+    async fn image(&self, course: Course) {
         for id in self.cluster.ids() {
             let mut tries = 0..200;
             while self
@@ -127,10 +127,10 @@ fn a_cluster_goes_to_another_release_and_back_while_clients_write() {
         Box::pin(async move {
             run.change(next).await;
             assert_eq!(run.cluster.split(b"5").await, Outcome::Acked);
-            let raised = FIRST.raised().unwrap();
+            let raised = FIRST.then(Step::Raise).unwrap();
             run.head(raised).await;
             run.write().await;
-            let lowered = raised.lowered().unwrap();
+            let lowered = raised.then(Step::Lower).unwrap();
             run.head(lowered).await;
             run.write().await;
             run.image(lowered).await;
@@ -153,11 +153,12 @@ fn a_node_of_the_release_before_waits_and_goes_on_once_it_runs_the_next() {
             run.cluster.crash(id).unwrap();
             run.cluster.give(id, Release::OURS);
             run.cluster.restart(id).unwrap();
-            run.head(FIRST.raised().unwrap()).await;
+            run.head(FIRST.then(Step::Raise).unwrap()).await;
             run.write().await;
             let on = run.cluster.imaged(id);
             assert!(
-                on.values().all(|held| held.is_none_or(|on| on == FIRST)),
+                on.values()
+                    .all(|held| held.is_none_or(|held| held == FIRST)),
                 "{on:?}"
             );
             SimRuntime::sleep(Duration::from_secs(2)).await;

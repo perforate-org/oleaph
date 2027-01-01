@@ -15,6 +15,7 @@ members = [
     "crates/access/gql/grants",
     "crates/access/gql/paths",
     "crates/codec",
+    "crates/codec/levels",
     "crates/consensus",
     "crates/crypto",
     "crates/crypto/jobs",
@@ -62,6 +63,7 @@ oleaph-wal = { path = "crates/disk/wal" }
 oleaph-logs = { path = "crates/disk/logs" }
 oleaph-statements = { path = "crates/disk/statements" }
 oleaph-codec = { path = "crates/codec" }
+oleaph-levels = { path = "crates/codec/levels" }
 oleaph-metrics = { path = "crates/host/telemetry/metrics" }
 oleaph-seal = { path = "crates/disk/seal" }
 oleaph-changes = { path = "crates/procedures/changes" }

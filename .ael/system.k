@@ -16,6 +16,12 @@ ael.Component("codec") {
     statement = "Little-endian, length-prefixed binary encoding shared by the on-disk and wire formats."
 }
 
+ael.Component("levels") {
+    parent = ref.component("codec")
+    title = "Levels"
+    statement = "How commands are read and what they do, which of that a release knows, and the numbered courses by which a shard goes from one to another and back."
+}
+
 ael.Component("crypto") {
     title = "Signature keys"
     statement = "Signature keys and signatures, each tagged with the algorithm that made it."
@@ -152,7 +158,7 @@ ael.Component("vault") {
 ael.Component("release") {
     parent = ref.component("disk")
     title = "Releases"
-    statement = "Which releases go together: the one rule by which nodes talk to each other, and read what another wrote. Files name the release they are of. Which level, of how commands are read and what they do, a release knows, and the numbered courses by which a shard goes from one to another and back."
+    statement = "Which releases go together: the one rule by which nodes talk to each other, and read what another wrote. Files name the release they are of."
 }
 
 # --- State and replication --------------------------------------------------
@@ -529,6 +535,7 @@ impl.Bind(ref.component("checks")) { owns = [impl.glob("crates/checks/**")] }
 impl.Bind(ref.component("outside")) { owns = [impl.glob("outside/**")] }
 impl.Bind(ref.component("site")) { owns = [impl.glob("site/**")] }
 impl.Bind(ref.component("promises")) { owns = [impl.glob(".duvet/**")] }
+impl.Bind(ref.component("levels")) { owns = [impl.glob("crates/codec/levels/**")] }
 impl.Bind(ref.component("codec")) { owns = [impl.glob("crates/codec/**")] }
 impl.Bind(ref.component("jobs")) { owns = [impl.glob("crates/crypto/jobs/**")] }
 impl.Bind(ref.component("crypto")) {

@@ -1,6 +1,6 @@
 //! A node's replicas on `oleaph-cft`, one per shard, behind one transport.
 
-use oleaph_release::Course;
+use oleaph_levels::Course;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;

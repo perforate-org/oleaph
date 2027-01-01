@@ -1,6 +1,6 @@
 //! What a replica's disk says of its shard, apart from its log.
 
-use oleaph_release::Course;
+use oleaph_levels::Course;
 use std::collections::BTreeSet;
 
 use oleaph_shard::{Shard, ShardStateOn};

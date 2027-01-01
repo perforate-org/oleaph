@@ -1126,7 +1126,11 @@ fn announcements(settings: &Settings, server: &Serving) -> VecDeque<Announcement
         || Announcement::NoKeeper(settings.id()),
         |keeper| Announcement::Keeper(keeper.clone()),
     );
-    let known = Known::new(settings.id(), release::Release::OURS, SystemTime::now());
+    let known = Known::new(
+        settings.id(),
+        oleaph_levels::Release::OURS,
+        SystemTime::now(),
+    );
     let known = Announcement::Release(known);
     gateway.into_iter().chain([judge, keeper, known]).collect()
 }

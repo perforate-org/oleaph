@@ -6,7 +6,7 @@
     reason = "test code: small numbers, and any other outcome fails the test"
 )]
 
-use oleaph_release::{Course, Release};
+use oleaph_levels::{self as levels, Course, Release};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -390,10 +390,12 @@ fn an_entry_of_a_shard_not_made_yet_plays_nothing() {
 #[test]
 fn a_rewind_goes_over_each_course_that_it_knows_the_level_of() {
     let take = |course| Payload::Command(Order::Course(course).encode().unwrap().into());
-    let raised = START.raised().unwrap();
+    let raised = START.then(levels::Step::Raise).unwrap();
     let mut cluster = Cluster::new();
     cluster.live(FIRST).put("a", "1", 10);
-    let _none = cluster.live(FIRST).append(take(raised.lowered().unwrap()));
+    let _none = cluster
+        .live(FIRST)
+        .append(take(raised.then(levels::Step::Lower).unwrap()));
     cluster.live(FIRST).put("a", "2", 20);
     cluster.close();
     for to in [10, 20] {

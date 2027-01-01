@@ -14,8 +14,9 @@ pub(crate) mod script;
 pub(crate) mod two_phase;
 pub(crate) mod txn;
 
-use oleaph_codec::{DecodeError, Level, Reader};
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::Change;
+use oleaph_levels::Level;
 
 use crate::across::Deadline;
 use crate::command::ahead::Ahead;
@@ -531,7 +532,7 @@ impl Command {
         let version = reader.read()?;
         let brought = Level::new(u32::from(version)).ok_or(DecodeError::Version(version))?;
         if brought > level {
-            return Err(DecodeError::Level(brought));
+            return Err(DecodeError::Level(brought.get()));
         }
         let command = match reader.read::<u8>()? {
             KIND_KV => Self::Kv(WriteBatch::decode(&mut reader)?),
@@ -591,7 +592,8 @@ mod tests {
     use crate::lifetime::Ends;
     use crate::span::SpaceId;
     use crate::version::Version;
-    use oleaph_codec::{DecodeError, Level};
+    use oleaph_codec::DecodeError;
+    use oleaph_levels::Level;
 
     #[test]
     fn a_command_of_keys_changes_nothing_else() {
@@ -780,7 +782,7 @@ mod tests {
             .payload()
             .to_vec();
         for (at, error) in [
-            (0, DecodeError::Level(Level::new(0xFF).unwrap())),
+            (0, DecodeError::Level(0xFF)),
             (1, DecodeError::Tag(0xFF)),
             (6, DecodeError::Tag(0xFF)),
         ] {

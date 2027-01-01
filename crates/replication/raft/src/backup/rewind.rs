@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use oleaph_cft::{Entry, Fast, Index, Payload};
 use oleaph_codec::DecodeError;
-use oleaph_release::{Course, Release};
+use oleaph_levels::{Course, Release};
 use oleaph_shard::{Applied, Shard, ShardId, ShardState, Split};
 use oleaph_storage::{Command, Deadline, Digest, Memory, Modules, Sure as _, Version};
 
@@ -398,7 +398,9 @@ impl Track {
             let (moment, command) = match Logged::decode(self.carried.level(), fast.command())? {
                 Logged::Command(moment, command) => (moment, command),
                 Logged::Foreign => return Ok(()),
-                _ => return Err(DecodeError::Invalid),
+                Logged::Split(..) | Logged::Meet(..) | Logged::Pledge(_) | Logged::Course(_) => {
+                    return Err(DecodeError::Invalid);
+                }
             };
             if let Some(applied) = self.command(to, index, (moment, command)) {
                 self.carried.gates_mut().passed(fast.id(), &applied);

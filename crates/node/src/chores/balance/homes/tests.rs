@@ -1,4 +1,4 @@
-use oleaph_release::{Course, Release};
+use oleaph_levels::{Course, Release};
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::Peer;

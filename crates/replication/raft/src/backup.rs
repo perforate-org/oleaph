@@ -5,7 +5,7 @@
 //! <backup>/<id>    oleaph_codec::Format "OLBK", version 1, around
 //!                  applied u64: the index of the last entry the replica
 //!                  applied, the course its shard was on
-//!                  (oleaph_release::Course), then the state in its
+//!                  (oleaph_levels::Course), then the state in its
 //!                  chunks, as in crate::snapshot::codec
 //! <backup>/release/<release>    the release that wrote it, see
 //!                               oleaph_release
@@ -39,8 +39,8 @@ use std::path::{Path, PathBuf};
 
 use oleaph_cft::{Index, Members};
 use oleaph_codec::{DecodeError, Format};
+use oleaph_levels::{Course, Release};
 use oleaph_release as release;
-use oleaph_release::{Course, Release};
 use oleaph_shard::{Applied, Shard, ShardId, ShardState, settle};
 use oleaph_storage::{Command, Outcome, Sure as _, Version, WriteBatch};
 use oleaph_vault::Directory;
@@ -405,7 +405,7 @@ mod tests {
     use std::fs;
 
     use oleaph_cft::{Index, Members};
-    use oleaph_release::{Course, Release};
+    use oleaph_levels::{Course, Release};
     use oleaph_shard::{Epoch, ShardId, ShardState, Split};
     use oleaph_storage::Sure as _;
     use oleaph_storage::{

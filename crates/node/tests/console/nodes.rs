@@ -229,6 +229,18 @@ fn a_node_splits_a_shard_that_outgrows_its_ceiling() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// Waits until `console` tells of the level, and then of each node as `nodes`.
+fn until_told(console: &mut Console, nodes: [&str; 3]) {
+    let level = ["level 1", "level 2 waits until these know it: n1, n2, n3"];
+    let all = [level.as_slice(), &nodes].concat().join("\n");
+    let mut told = String::new();
+    let settles = console.rounds_within("beat", 2 * LONG, |asked| {
+        told = asked.ask("level", 5);
+        told == all
+    });
+    assert!(settles, "not {all}: {told}");
+}
+
 //= docs/cluster.md#stop-one-node-after-the-other
 //# Of each shard that the node holds, enough other replicas keep up to go on
 //# without it.
@@ -242,17 +254,7 @@ fn the_console_tells_which_node_may_stop_and_on_which_level_the_cluster_is() {
     let second = nodes.start(2, &[]);
     let third = nodes.start(3, &[]);
     drop(ask_for(&mut first, "put apple red", 1, "ok"));
-    let mut shown = String::new();
-    let mut shows = |first: &mut Console, last: [&str; 3]| {
-        let all = ["level 1", "level 2 waits until these know it: n1, n2, n3"];
-        let all = [all.as_slice(), &last].concat().join("\n");
-        let settles = first.rounds_within("beat", 2 * LONG, |asked| {
-            shown = asked.ask("level", 5);
-            shown == all
-        });
-        assert!(settles, "not {all}: {shown}");
-    };
-    shows(
+    until_told(
         &mut first,
         [
             "n1 knows level 1, may stop now",
@@ -261,7 +263,7 @@ fn the_console_tells_which_node_may_stop_and_on_which_level_the_cluster_is() {
         ],
     );
     drop(third);
-    shows(
+    until_told(
         &mut first,
         [
             "n1 knows level 1, may not stop: s0, s1 would wait",

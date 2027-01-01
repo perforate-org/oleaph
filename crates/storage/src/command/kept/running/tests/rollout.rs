@@ -1,8 +1,8 @@
 //! Calls of an app that some people get another version of.
 
-use oleaph_codec::Level;
 use oleaph_cohort::{Cohort, Person};
 use oleaph_crypto::Principal;
+use oleaph_levels::Level;
 
 use super::apps::{in_shop, install, listing, of_shop, prepare, shop, version};
 use super::{apply, called, interpreting};

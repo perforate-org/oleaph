@@ -22,7 +22,7 @@ use oleaph_cft::{
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_feed::{Acts, Age, Done, Followed, Followers, Following, History, Recorder};
 use oleaph_graph::Swap;
-use oleaph_release::{Course, Release};
+use oleaph_levels::{Course, Release};
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{
     Abort, AnyMedium, Command, Deadline, Notes as _, Outcome, Restrata, Room, Spans, Version,
@@ -695,12 +695,7 @@ impl ShardMachine {
                     let (held, meta) = meta_of(&inner.held);
                     let sown = nursery.is_sown_through(shard, held.applied);
                     stored = sown.then(|| inner.store_changes()).transpose();
-                    matches!(stored, Ok(Some(()))).then(|| {
-                        (
-                            (held, Imprint::of(&inner.state, inner.held.carried.course())),
-                            meta,
-                        )
-                    })
+                    matches!(stored, Ok(Some(()))).then(|| ((held, inner.imprint()), meta))
                 },
             )
             .map_err(|error| Error::from(error).into_io())?;
@@ -795,7 +790,7 @@ impl ShardMachine {
 fn reading(
     home: &Home,
 ) -> impl Fn(&mut Reader<'_>) -> std::result::Result<Held, DecodeError> + use<> {
-    let release = home.layout().release();
+    let release = home.release();
     move |reader| Held::read(release, reader)
 }
 
@@ -812,6 +807,11 @@ const fn checkpointed(_kept: &Held, _stored: &Held) -> bool {
 }
 
 impl Inner {
+    /// What it says of an image of its state.
+    fn imprint(&self) -> Imprint {
+        Imprint::of(&self.state, self.held.carried.course())
+    }
+
     /// The next entry begins.
     fn begin(&mut self) {
         self.announcing.begin();
@@ -863,7 +863,7 @@ impl Inner {
                 unchanged
             }
             Logged::Course(next) => {
-                let release = self.home.layout().release();
+                let release = self.home.release();
                 let course = self.held.carried.take(next, release).map_err(unread)?;
                 self.steps.took(course);
                 unchanged
@@ -1030,10 +1030,7 @@ impl Inner {
             });
         }
         self.held = opened;
-        stored.remove(
-            held.applied,
-            Imprint::of(&self.state, held.carried.course()),
-        )
+        stored.remove(held.applied, self.imprint())
     }
 
     /// Takes `state` in place of the applied one, on the medium the
@@ -1062,7 +1059,7 @@ fn stored(
     snapshots: &SnapshotDir,
     shard: ShardId,
 ) -> Result<(Held, ShardStateOn<AnyMedium>)> {
-    let start = snapshots.load(home.layout().release())?;
+    let start = snapshots.load(home.release())?;
     let start = start.unwrap_or_else(|| (Held::default(), empty(shard)));
     let (held, state, _) = ShardStateOn::open(keys_at(home)?, start, reading(home), checkpointed)
         .map_err(Error::from)?;
@@ -1201,7 +1198,8 @@ impl Machine for ShardMachine {
         } else {
             Taking::InMemory(Vec::new())
         };
-        let release = inner.home.layout().release();
+        let release = inner.home.release();
+        drop(inner);
         Ok(ShardStage {
             release,
             held: None,
@@ -1221,7 +1219,7 @@ impl Machine for ShardMachine {
                     .map_err(io::Error::other)?;
                 inner.held = held.clone();
                 inner.install(assembled).map_err(Error::into_io)?;
-                let imprint = Imprint::of(&inner.state, held.carried.course());
+                let imprint = inner.imprint();
                 let mut stored = inner.snapshots.lock();
                 let drafted = stored.dir.draft(&held, chunks.iter().map(Ok))?;
                 let imaged = stored.store(drafted, (at, imprint));

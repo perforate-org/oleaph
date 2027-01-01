@@ -9,7 +9,7 @@
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_release::Release;
+use oleaph_levels::Release;
 use oleaph_shard::{ShardState, ShardStateOn};
 use oleaph_storage::Keys;
 

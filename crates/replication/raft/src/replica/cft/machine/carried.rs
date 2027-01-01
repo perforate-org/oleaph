@@ -1,8 +1,8 @@
 //! What a replica carries from entry to entry of its log besides the shard's
 //! state: it says how the next ones apply.
 
-use oleaph_codec::{DecodeError, Level};
-use oleaph_release::{Course, Release};
+use oleaph_codec::DecodeError;
+use oleaph_levels::{Course, Level, Release};
 use oleaph_storage::Deadline;
 
 use super::gates::Gates;
@@ -20,7 +20,7 @@ pub(crate) struct Carried {
 
 impl Carried {
     /// Of a shard that begins on `course`, and had no entry.
-    pub(crate) fn new(course: Course) -> Self {
+    pub(crate) const fn new(course: Course) -> Self {
         Self::from_parts(course, Gates::new(), Pledge::new())
     }
 

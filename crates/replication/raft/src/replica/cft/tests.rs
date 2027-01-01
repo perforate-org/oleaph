@@ -2,7 +2,7 @@
 //! each other mail through an in-process transport that encodes it as the
 //! network would.
 
-use oleaph_release::{Course, Release};
+use oleaph_levels::{Course, Release};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;

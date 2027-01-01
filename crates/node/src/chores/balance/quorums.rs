@@ -89,7 +89,9 @@ mod tests {
     /// Which of the nodes 1 to 4 may stop, after `all` were told.
     fn may(all: &[Kept]) -> BTreeSet<NodeId> {
         let mut quorums = Quorums::default();
-        all.iter().for_each(|kept| quorums.hear(kept.clone()));
+        for kept in all {
+            quorums.hear(kept.clone());
+        }
         let free = |node: &NodeId| quorums.without(*node).is_empty();
         nodes(&[1, 2, 3, 4]).into_iter().filter(free).collect()
     }

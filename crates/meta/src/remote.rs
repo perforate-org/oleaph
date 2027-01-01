@@ -348,6 +348,16 @@ impl Chartered {
     }
 }
 
+/// A call of `kind` that says one thing, which `encode` writes.
+fn put_one(
+    out: &mut Vec<u8>,
+    kind: u8,
+    encode: impl FnOnce(&mut Vec<u8>) -> io::Result<()>,
+) -> io::Result<()> {
+    out.push(kind);
+    encode(out)
+}
+
 /// Writes `tag` and `bytes(name)`, which the calls about one space begin with.
 fn put_named(out: &mut Vec<u8>, tag: u8, name: &SpaceName) -> io::Result<()> {
     out.push(tag);
@@ -515,14 +525,8 @@ impl Call {
                 put_bytes(&mut out, &encoded)?;
             }
             Self::Registry => out.push(REGISTRY),
-            Self::Create(creation) => {
-                out.push(CREATE);
-                creation.encode(&mut out)?;
-            }
-            Self::Charter(chartered) => {
-                out.push(CHARTER);
-                chartered.encode(&mut out)?;
-            }
+            Self::Create(creation) => put_one(&mut out, CREATE, |out| creation.encode(out))?,
+            Self::Charter(chartered) => put_one(&mut out, CHARTER, |out| chartered.encode(out))?,
             Self::Mix(one, other) => {
                 out.push(MIX);
                 put_bytes(&mut out, one.as_str().as_bytes())?;
@@ -548,45 +552,23 @@ impl Call {
                 put_named(&mut out, PART, name)?;
                 digest.encode(&mut out);
             }
-            Self::Operate(handover) => {
-                out.push(OPERATE);
-                handover.encode(&mut out)?;
-            }
-            Self::Order(order) => {
-                out.push(ORDER);
-                order.encode(&mut out)?;
-            }
+            Self::Operate(handover) => put_one(&mut out, OPERATE, |out| handover.encode(out))?,
+            Self::Order(order) => put_one(&mut out, ORDER, |out| order.encode(out))?,
             Self::Moves => out.push(MOVES),
-            Self::Advance(advance) => {
-                out.push(ADVANCE);
-                advance.encode(&mut out)?;
-            }
-            Self::Note(note) => {
-                out.push(NOTE);
-                note.encode(&mut out)?;
-            }
+            Self::Advance(advance) => put_one(&mut out, ADVANCE, |out| advance.encode(out))?,
+            Self::Note(note) => put_one(&mut out, NOTE, |out| note.encode(out))?,
             Self::Announce(announcement) => {
-                out.push(ANNOUNCE);
-                announcement.encode(&mut out)?;
+                put_one(&mut out, ANNOUNCE, |out| announcement.encode(out))?;
             }
-            Self::Spend(spending) => {
-                out.push(SPEND);
-                spending.encode(&mut out)?;
-            }
+            Self::Spend(spending) => put_one(&mut out, SPEND, |out| spending.encode(out))?,
             Self::Progress(name, app) => put_app(&mut out, PROGRESS, (name, app))?,
             Self::Migration(name, app) => put_app(&mut out, MIGRATION, (name, app))?,
             Self::Head(heading) => {
                 out.push(HEAD);
                 heading.encode(&mut out);
             }
-            Self::Looked(looked) => {
-                out.push(LOOKED);
-                looked.encode(&mut out)?;
-            }
-            Self::Started(started) => {
-                out.push(STARTED);
-                started.encode(&mut out)?;
-            }
+            Self::Looked(looked) => put_one(&mut out, LOOKED, |out| looked.encode(out))?,
+            Self::Started(started) => put_one(&mut out, STARTED, |out| started.encode(out))?,
             Self::Control(name, controllers) => put_text(&mut out, CONTROL, (name, controllers))?,
             Self::Enrol(name, enrolling) => put_text(&mut out, ENROL, (name, enrolling))?,
             Self::Publish(name, publication) => {
@@ -603,10 +585,7 @@ impl Call {
                 put_bytes(&mut out, steering.to_string().as_bytes())?;
             }
             Self::Controllers(name) => put_named(&mut out, CONTROLLERS, name)?,
-            Self::Sight(sighting) => {
-                out.push(SIGHT);
-                sighting.encode(&mut out)?;
-            }
+            Self::Sight(sighting) => put_one(&mut out, SIGHT, |out| sighting.encode(out))?,
         }
         Ok(out)
     }

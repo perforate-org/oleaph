@@ -211,9 +211,9 @@ below are covered so far.
 | it checks whether anything read was written since, and commits or aborts | Test: [`a_transaction_aborts_when_a_key_appears_in_a_range_it_scanned`](../crates/storage/src/state/tests.rs); Test: [`a_transaction_aborts_when_a_key_it_read_changed`](../crates/storage/src/state/tests.rs) |
 | Every replica decides alike. | Model: [`stateMachineSafety`](../specs/raft/raft.qnt) |
 | This is the moment the transaction commits. | Model: [`primaryDecides`](../specs/txn/txn.qnt) |
-| If there is no decision yet, the primary aborts the transaction. | Test: [`whoever_runs_into_a_lock_past_its_deadline_resolves_it`](../crates/checks/sim/tests/sim/locks.rs) |
+| If there is no decision yet, the primary aborts the transaction. | Test: [`whoever_runs_into_a_lock_past_its_deadline_resolves_it`](../crates/checks/sim/tests/sim/isolation/locks.rs) |
 | It cannot make shards decide differently. | Model: [`atomic`](../specs/txn/txn.qnt) |
-| Once all shards refuse, they delete the decisions from before that point. | Test: [`every_shard_is_fenced_before_any_forgets`](../crates/access/client/src/across/collect.rs); Test: [`decisions_long_past_their_deadline_are_forgotten`](../crates/checks/sim/tests/sim/locks.rs) |
+| Once all shards refuse, they delete the decisions from before that point. | Test: [`every_shard_is_fenced_before_any_forgets`](../crates/access/client/src/across/collect.rs); Test: [`decisions_long_past_their_deadline_are_forgotten`](../crates/checks/sim/tests/sim/isolation/locks.rs) |
 | A `Prepare` that arrives late is refused, so it cannot bring a lock back. | Test: [`behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten`](../crates/storage/tests/two_phase.rs) |
 | Committed transactions are **serializable**. | Model: [`serializable`](../specs/txn/txn.qnt); Test: [`committed_transactions_are_serializable`](../crates/checks/sim/tests/sim/isolation.rs) |
 | a failure repeats from its seed | Test: [`the_same_seed_replays_the_same_run`](../crates/checks/sim/tests/sim/simulation.rs) |

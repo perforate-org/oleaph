@@ -13,7 +13,7 @@
 //!
 //! ```text
 //! heading = course | pace u8                  (1 by itself, 2 held)
-//! known   = node u64 | newest u32 | since u64 (seconds since 1970)
+//! known   = node u64 | newest u32 | since u64 (ns since 1970)
 //! levels  = 0 | 1 heading, count u32 known*   (by node)
 //! ```
 
@@ -21,14 +21,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::time::{Duration, SystemTime};
 
-use oleaph_codec::{DecodeError, Level, Reader};
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
-use oleaph_release::{Course, Release};
+use oleaph_levels::{Course, Level, Release, Step};
 use oleaph_shard::ShardId;
-use oleaph_storage::{KvStateOn, Medium};
+use oleaph_storage::{Deadline, KvStateOn, Medium};
 
 use crate::Unread;
-use crate::apps::publications::seconds;
 
 /// The key of the last course decided on.
 pub(crate) const COURSE: &[u8] = b"course";
@@ -39,7 +38,7 @@ const KNOWN_END: &[u8] = b"release0";
 
 /// How long the meta shard waits to raise the level from when the last node told
 /// that it knows the next one.
-pub const PATIENCE: Duration = Duration::from_hours(24);
+pub const PATIENCE: Duration = Duration::from_secs(24 * 60 * 60);
 
 const BY_ITSELF: u8 = 1;
 const HELD: u8 = 2;
@@ -89,32 +88,28 @@ impl Heading {
         Self { pace, ..self }
     }
 
-    /// Tries the next level, unless it tries one already.
+    /// What comes after it by `step`, if it may go on by that. After it went
+    /// back, it stays there until the operator says otherwise.
     #[must_use]
-    pub fn raised(self) -> Option<Self> {
-        self.course.raised().map(Self::new)
+    pub fn then(self, step: Step) -> Option<Self> {
+        let next = Self::new(self.course.then(step)?);
+        Some(match step {
+            Step::Lower => next.at(Pace::Held),
+            Step::Raise | Step::Settle | _ => next,
+        })
     }
 
-    /// Goes back to the level before, and stays there until the operator says
-    /// otherwise. `None` when it is settled.
-    #[must_use]
-    pub fn lowered(self) -> Option<Self> {
-        let course = self.course.lowered()?;
-        Some(Self::new(course).at(Pace::Held))
+    /// Whether it may be recorded in place of `record`, if there is one: as the
+    /// next course, or the same at another pace.
+    pub(crate) fn replaces(self, record: Option<&[u8]>) -> Result<bool, DecodeError> {
+        Ok(self.follows(Self::from_record(record)?))
     }
 
-    /// Settles the level that it tries, if it does.
-    #[must_use]
-    pub fn kept(self) -> Option<Self> {
-        self.course.kept().map(Self::new)
-    }
-
-    /// Whether it may be recorded after `recorded`: as the next course, or the
-    /// same at another pace.
-    pub(crate) fn follows(self, recorded: Option<Self>) -> bool {
+    fn follows(self, recorded: Option<Self>) -> bool {
         recorded.is_none_or(|last| {
-            let next = [last.raised(), last.lowered(), last.kept()];
-            let is_next = next.iter().flatten().any(|next| next.course == self.course);
+            let steps = [Step::Raise, Step::Lower, Step::Settle];
+            let mut next = steps.into_iter().filter_map(|step| last.then(step));
+            let is_next = next.any(|next| next.course == self.course);
             is_next || (last.course == self.course && last.pace != self.pace)
         })
     }
@@ -145,7 +140,7 @@ impl Heading {
     }
 
     /// The one that the record `value` holds, if there is one.
-    pub(crate) fn from_record(value: Option<&[u8]>) -> Result<Option<Self>, DecodeError> {
+    fn from_record(value: Option<&[u8]>) -> Result<Option<Self>, DecodeError> {
         let Some(value) = value else {
             return Ok(None);
         };
@@ -161,7 +156,7 @@ impl Heading {
 pub struct Known {
     node: NodeId,
     newest: Level,
-    since: u64,
+    since: Deadline,
 }
 
 impl Known {
@@ -171,7 +166,7 @@ impl Known {
         Self {
             node,
             newest: release.newest(),
-            since: seconds(since),
+            since: Deadline::of(since),
         }
     }
 
@@ -193,7 +188,7 @@ impl Known {
 
     pub(crate) fn value(&self) -> Vec<u8> {
         let mut out = self.newest.get().to_le_bytes().to_vec();
-        out.extend_from_slice(&self.since.to_le_bytes());
+        out.extend_from_slice(&self.since.nanos().to_le_bytes());
         out
     }
 
@@ -213,7 +208,7 @@ impl Known {
 
     fn of(node: NodeId, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let newest = Level::new(reader.read()?).ok_or(DecodeError::Invalid)?;
-        let since = reader.read()?;
+        let since = Deadline::from_nanos(reader.read()?);
         Ok(Self {
             node,
             newest,
@@ -268,7 +263,7 @@ impl Levels {
         shards: impl IntoIterator<Item = (ShardId, Option<Course>)>,
     ) -> Result<Ready, Lacking> {
         let heading = self.heading.ok_or(Lacking::Course)?;
-        let Some(raised) = heading.raised() else {
+        let Some(raised) = heading.then(Step::Raise) else {
             return Err(Lacking::Settling);
         };
         let level = raised.course.level();
@@ -281,16 +276,19 @@ impl Levels {
             return Err(Lacking::Nodes(behind));
         }
         let taken = Some(heading.course);
-        let behind = shards.into_iter().filter(|(_, course)| *course != taken);
-        let behind: BTreeSet<_> = behind.map(|(shard, _)| shard).collect();
-        if !behind.is_empty() {
-            return Err(Lacking::Shards(behind));
+        let others = shards.into_iter().filter(|(_, course)| *course != taken);
+        let others: BTreeSet<_> = others.map(|(shard, _)| shard).collect();
+        if !others.is_empty() {
+            return Err(Lacking::Shards(others));
         }
         let since = nodes.iter().filter_map(|node| self.known(*node));
         Ok(Ready {
             raised,
             pace: heading.pace,
-            since: since.map(|known| known.since).max().unwrap_or(0),
+            since: since
+                .map(|known| known.since)
+                .max()
+                .unwrap_or(Deadline::ZERO),
         })
     }
 
@@ -337,7 +335,7 @@ impl Levels {
 pub struct Ready {
     raised: Heading,
     pace: Pace,
-    since: u64,
+    since: Deadline,
 }
 
 impl Ready {
@@ -351,7 +349,7 @@ impl Ready {
     /// itself. `None` when the operator holds it.
     #[must_use]
     pub fn rest(&self, now: SystemTime) -> Option<Duration> {
-        let waited = Duration::from_secs(seconds(now).saturating_sub(self.since));
+        let waited = Deadline::of(now).since(self.since);
         (self.pace == Pace::ByItself).then(|| PATIENCE.saturating_sub(waited))
     }
 }
@@ -383,7 +381,9 @@ pub(crate) mod tests {
     }
 
     fn at(secs: u64) -> SystemTime {
-        SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
+        SystemTime::UNIX_EPOCH
+            .checked_add(Duration::from_secs(secs))
+            .unwrap()
     }
 
     fn levels(heading: Heading, known: &[(u64, Release, u64)]) -> Levels {
@@ -403,7 +403,10 @@ pub(crate) mod tests {
     pub(crate) fn headings() -> impl Strategy<Value = Heading> {
         (0_u8..4, any::<bool>()).prop_map(|(steps, held)| {
             let course = (0..steps).fold(FIRST, |course, _| {
-                course.raised().or_else(|| course.kept()).unwrap()
+                course
+                    .then(Step::Raise)
+                    .or_else(|| course.then(Step::Settle))
+                    .unwrap()
             });
             let pace = if held { Pace::Held } else { Pace::ByItself };
             Heading::new(course).at(pace)
@@ -414,7 +417,7 @@ pub(crate) mod tests {
         (any::<u64>(), 1_u32.., any::<u64>()).prop_map(|(node, newest, since)| Known {
             node: NodeId::new(node),
             newest: Level::new(newest).unwrap(),
-            since,
+            since: Deadline::from_nanos(since),
         })
     }
 
@@ -431,8 +434,8 @@ pub(crate) mod tests {
             let mut reader = Reader::new(&out);
             prop_assert_eq!(Levels::decode(&mut reader), Ok(levels.clone()));
             prop_assert_eq!(reader.finish(), Ok(()));
-            for known in levels.known.values() {
-                prop_assert_eq!(Known::from_record(&known.key(), &known.value()), Ok(*known));
+            for node in levels.known.values() {
+                prop_assert_eq!(Known::from_record(&node.key(), &node.value()), Ok(*node));
             }
             if let Some(heading) = heading {
                 let record = heading.record();
@@ -447,7 +450,9 @@ pub(crate) mod tests {
         let listed = |nodes: &[u64]| {
             let mut out = vec![0];
             out.extend_from_slice(&u32::try_from(nodes.len()).unwrap().to_le_bytes());
-            nodes.iter().for_each(|id| known(*id).encode(&mut out));
+            for id in nodes {
+                known(*id).encode(&mut out);
+            }
             Levels::decode(&mut Reader::new(&out))
         };
         assert!(listed(&[1, 2]).is_ok());
@@ -458,9 +463,9 @@ pub(crate) mod tests {
     #[test]
     fn a_heading_follows_only_the_one_before_it() {
         let first = Heading::new(FIRST);
-        let raised = first.raised().unwrap();
-        let lowered = raised.lowered().unwrap();
-        let kept = raised.kept().unwrap();
+        let raised = first.then(Step::Raise).unwrap();
+        let lowered = raised.then(Step::Lower).unwrap();
+        let kept = raised.then(Step::Settle).unwrap();
         assert!(first.follows(None));
         assert!(raised.follows(Some(first)));
         assert!(lowered.follows(Some(raised)));
@@ -490,7 +495,7 @@ pub(crate) mod tests {
         let missing = Lacking::Shards([shard].into());
         assert_eq!(waits(&new, None), missing);
         let ready = new.lacking(&both, on(Some(FIRST))).unwrap();
-        assert_eq!(ready.raised(), first.raised().unwrap());
+        assert_eq!(ready.raised(), first.then(Step::Raise).unwrap());
         let day = PATIENCE.as_secs();
         assert_eq!(ready.rest(at(9)), Some(PATIENCE));
         assert_eq!(ready.rest(at(8 + day)), Some(Duration::from_secs(1)));

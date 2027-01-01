@@ -10,7 +10,8 @@
 use std::ops::Bound::{Excluded, Included};
 
 use criterion as _;
-use oleaph_codec::{Level, Reader};
+use oleaph_codec::Reader;
+use oleaph_levels::Level;
 use oleaph_storage::Sure as _;
 use oleaph_storage::{
     Abort, Collect, Command, Contents, Deadline, Decide, Decided, Decision, Draft, End, Fate,

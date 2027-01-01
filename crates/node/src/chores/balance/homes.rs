@@ -17,7 +17,7 @@ pub mod plan;
 mod roll;
 
 use crate::chores::levels;
-use oleaph_release::Course;
+use oleaph_levels::Course;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;

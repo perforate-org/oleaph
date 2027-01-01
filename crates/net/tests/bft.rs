@@ -21,12 +21,13 @@ use oleaph_bft::{
     Tenure, Terms, Undone, Vouchers,
 };
 use oleaph_client::{Call, Progress, Query, Reach as _, Reply, Request, Signer, Status, Time as _};
-use oleaph_codec::{Level, Reader};
+use oleaph_codec::Reader;
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, Principal};
 use oleaph_crypto::{KeyPurpose, NodeSecret, SigningKey, VoteSecret};
 use oleaph_doors::senders::{Act, Senders};
 use oleaph_letters::{Bag, Carried, Carrier, Coming, Mail};
+use oleaph_levels::Level;
 use oleaph_net::{
     Asker, BftReplica, Birth, Endpoint, Logging, Quic, Replicas, Server, Steer, Steered, Store,
     Taken, Tidings, Wall, Wiring,

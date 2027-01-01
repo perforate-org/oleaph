@@ -12,9 +12,9 @@ use std::collections::BTreeSet;
 use std::time::SystemTime;
 
 use oleaph_consensus::{Duty, NodeId, Replicated as _};
+use oleaph_levels::Course;
 use oleaph_meta::{Heading, Meta, MetaError, Registry};
 use oleaph_net::{Quic, Replica, Store};
-use oleaph_release::Course;
 use oleaph_shard::ShardId;
 
 /// The course that a shard begins on which starts now, as `registry` records it.
@@ -64,8 +64,8 @@ async fn take(replica: &Replica, course: Course) {
         // One that did not is asked again on the next round.
         drop(replica.take_course(course).await);
     }
-    let held = replica.course().turn();
-    let is_behind = |footing: oleaph_raft::Footing| footing.course().turn() < held;
+    let turn = replica.course().turn();
+    let is_behind = |footing: oleaph_raft::Footing| footing.course().turn() < turn;
     if replica.footing().is_some_and(is_behind) {
         replica.compact();
     }
@@ -93,10 +93,11 @@ mod tests {
     use std::time::Duration;
 
     use oleaph_crypto::NodeSecret;
+    use oleaph_levels::{Release, Step};
     use oleaph_meta::{Announcement, Known, PATIENCE, Placement, Reported};
     use oleaph_net::{Endpoint, Server};
     use oleaph_raft::{Member, Settings};
-    use oleaph_release::Release;
+    use oleaph_storage::{Command, WriteBatch};
 
     use super::*;
     use crate::chores::install::discard::tests::{founded, leading};
@@ -129,7 +130,9 @@ mod tests {
                 assert!(replicas.iter().all(|it| it.course() == heading.course()));
                 return;
             }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            // What it follows by goes on meanwhile.
+            let put = Command::Kv(WriteBatch::new().put("a", "1"));
+            let _put = meta.propose(put).await.unwrap();
         }
         panic!("a shard never took {heading:?}");
     }
@@ -140,9 +143,10 @@ mod tests {
     #[tokio::test]
     async fn shards_go_to_the_next_level_once_every_node_knew_it_for_a_day_and_back() {
         let dir = tempfile::tempdir().unwrap();
-        let (store, server) = founded(dir.path());
-        let first = leading(&store, ShardId::FIRST).await.course();
-        drop((store, server));
+        let first = {
+            let (store, _server) = founded(dir.path());
+            leading(&store, ShardId::FIRST).await.course()
+        };
 
         let next = Release::of(first.level().next());
         let (store, ask, _server) = opened(dir.path(), next);
@@ -154,7 +158,7 @@ mod tests {
         assert_eq!(heading, Some(Heading::new(first)), "the one it is on");
         assert_eq!(course(&recorded(), &meta), first);
 
-        let now = SystemTime::now();
+        let now = SystemTime::UNIX_EPOCH;
         let after = |rest| decided(&recorded(), &meta, now.checked_add(rest).unwrap());
         let known = Known::new(meta.id(), next, now);
         let told = calls.announce(Announcement::Release(known)).await.unwrap();
@@ -165,9 +169,9 @@ mod tests {
         assert_eq!(calls.report(&placed).await.unwrap(), Reported::Recorded);
         assert_eq!(after(Duration::ZERO), None, "it may still go back alone");
         let raised = after(PATIENCE).unwrap();
-        assert_eq!(raised.course(), first.raised().unwrap());
+        assert_eq!(raised.course(), first.then(Step::Raise).unwrap());
 
         brought(&store, &ask, raised).await;
-        brought(&store, &ask, raised.lowered().unwrap()).await;
+        brought(&store, &ask, raised.then(Step::Lower).unwrap()).await;
     }
 }

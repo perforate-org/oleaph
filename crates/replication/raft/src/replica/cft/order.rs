@@ -13,8 +13,8 @@
 //! `members` are as [`Members::encode`] writes them.
 
 use oleaph_cft::Members;
-use oleaph_codec::{DecodeError, Level, Reader};
-use oleaph_release::Course;
+use oleaph_codec::{DecodeError, Reader};
+use oleaph_levels::{Course, Level};
 use oleaph_shard::Split;
 use oleaph_storage::{Command, Deadline};
 
@@ -181,8 +181,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     use oleaph_cft::Members;
-    use oleaph_codec::{DecodeError, Level};
-    use oleaph_release::{Course, Release};
+    use oleaph_codec::DecodeError;
+    use oleaph_levels::{Course, Level, Release, Step};
     use oleaph_shard::{Epoch, ShardId, Split};
     use oleaph_storage::{Command, Deadline, WriteBatch};
 
@@ -213,7 +213,7 @@ mod tests {
     }
 
     fn raised() -> Course {
-        Course::first(Release::OURS).raised().unwrap()
+        Course::first(Release::OURS).then(Step::Raise).unwrap()
     }
 
     /// Each kind of order, and what a replica reads of it.
@@ -296,8 +296,7 @@ mod tests {
     fn a_command_of_a_later_form_is_foreign_to_the_level() {
         let order = Order::Command(Proposal::new(Command::Tick, Deadline::ZERO).unwrap());
         let mut bytes = order.encode().unwrap();
-        let form = bytes.iter_mut().nth(9).unwrap();
-        *form = form.checked_add(1).unwrap();
+        bytes[9] = bytes[9].checked_add(1).unwrap();
         assert_eq!(Logged::decode(Level::FIRST, &bytes), Ok(Logged::Foreign));
         assert_ne!(
             Logged::decode(Level::FIRST.next(), &bytes),

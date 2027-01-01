@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use oleaph_cft::Index;
 use oleaph_codec::Reader;
-use oleaph_release::Release;
+use oleaph_levels::Release;
 use oleaph_shard::ShardId;
 use oleaph_storage::Deadline;
 

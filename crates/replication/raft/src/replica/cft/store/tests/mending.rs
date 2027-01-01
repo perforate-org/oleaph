@@ -1,6 +1,6 @@
 //! Stores whose disks lose what they held, or fail.
 
-use oleaph_release::{Course, Release};
+use oleaph_levels::{Course, Release};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs;

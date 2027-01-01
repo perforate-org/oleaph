@@ -6,7 +6,7 @@
 //! fares, which a node asks to show it to its operators, and the meta
 //! shard's leader to know where replicas fit.
 
-use oleaph_release::Course;
+use oleaph_levels::Course;
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
@@ -419,9 +419,9 @@ mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_consensus::Peer;
     use oleaph_crypto::NodeSecret;
+    use oleaph_levels::{Course, Release, Step};
     use oleaph_raft::NodeId;
     use oleaph_raft::Rate;
-    use oleaph_release::{Course, Release};
     use oleaph_shard::{Shard, ShardId, SpaceId};
 
     use super::{Change, Founding, Leading, Steer, Steered};
@@ -433,7 +433,7 @@ mod tests {
         let founding = Founding::new(
             Shard::whole(SpaceId::new(3), ShardId::new(8)),
             [2, 4].map(|id| (NodeId::new(id), peer.clone())).into(),
-            Course::first(Release::OURS).raised().unwrap(),
+            Course::first(Release::OURS).then(Step::Raise).unwrap(),
         );
         assert_eq!(founding.founder(), Some((NodeId::new(2), &peer)));
         let change = |change| Steer::Change(ShardId::new(7), change);

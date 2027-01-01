@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Format};
-use oleaph_release::Release;
+use oleaph_levels::Release;
 use oleaph_shard::{Mark, ShardCheckpoint, ShardState, ShardStateOn};
 use oleaph_storage::Medium;
 use oleaph_wal::At as _;
@@ -330,7 +330,7 @@ impl SnapshotDir {
 #[cfg(test)]
 mod tests {
     use oleaph_codec::{DecodeError, Format};
-    use oleaph_release::{Course, Release};
+    use oleaph_levels::{Course, Release};
     use oleaph_shard::ShardState;
     use oleaph_storage::{Command, WriteBatch};
 

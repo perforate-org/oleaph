@@ -50,10 +50,11 @@ use std::io;
 use std::ops::Bound;
 use std::time::Duration;
 
-use oleaph_codec::{DecodeError, Level, Reader, put_bytes};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_feed::History;
 use oleaph_graph::{Finding, GraphRead};
+use oleaph_levels::Level;
 use oleaph_meta::{Left, Registry};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Shard, ShardId, SpaceId};

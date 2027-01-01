@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_release::Release;
+use oleaph_levels::Release;
 use oleaph_shard::{Mark, ShardState, ShardStateOn, Taken, Unheld};
 use oleaph_storage::{AnyMedium, Paged, PagedError};
 
@@ -169,7 +169,7 @@ const fn damaged(error: DecodeError) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_release::Release;
+    use oleaph_levels::Release;
     use oleaph_shard::ShardState;
     use oleaph_storage::{Command, Version, WriteBatch};
 

@@ -4,7 +4,7 @@ The nodes of a `cft` shard change to a new release of Oleaph one after the other
 goes on. Do replicas of two releases do each command alike, and can every node go back until the
 operator settles the new release?
 
-The model is [`levels.qnt`](levels.qnt). In the code, `oleaph-release` has the levels and courses, a
+The model is [`levels.qnt`](levels.qnt). In the code, `oleaph-levels` has the levels and courses, a
 replica's machine in `oleaph-raft` takes them, and the registry in `oleaph-meta` decides on them.
 
 ## How it works

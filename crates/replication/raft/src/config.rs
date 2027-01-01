@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::time::{Duration, SystemTime};
 
 use oleaph_cft::{Compaction, Waiting};
-use oleaph_release::Release;
+use oleaph_levels::Release;
 use oleaph_storage::Deadline;
 use openraft_rt::AsyncRuntime;
 

@@ -1,6 +1,6 @@
 //! Calls across shards that trust no coordinator.
 
-use oleaph_codec::Level;
+use oleaph_levels::Level;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

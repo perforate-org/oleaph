@@ -2,7 +2,7 @@
 //! [`Footprint`], which it compares with the others'.
 
 use oleaph_cft::{Footprint, Index};
-use oleaph_release::Course;
+use oleaph_levels::Course;
 use oleaph_shard::ShardId;
 use oleaph_storage::{Lifetime, Noted, Stored};
 use xxhash_rust::xxh3::xxh3_128;

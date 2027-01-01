@@ -637,10 +637,7 @@ pub async fn execute(
         Command::Drain(id) => nodes::drain(store, ask, id).await,
         Command::Undrain(id) => nodes::undrain(store, ask, id).await,
         Command::Remove(id) => nodes::remove(store, ask, id).await,
-        Command::Level(turn) => {
-            let shown = Box::pin(levels::run((store, ask, witness), turn)).await;
-            shown.unwrap_or_else(|error| format!("error: {error}"))
-        }
+        Command::Level(turn) => Box::pin(turn.run((store, ask, witness))).await,
         Command::Committees => each_committee(committees, |shard, replica| {
             let mute = replica.mute().map(|why| format!(", without a vote: {why}"));
             let (epoch, mute) = (replica.epoch(), mute.unwrap_or_default());

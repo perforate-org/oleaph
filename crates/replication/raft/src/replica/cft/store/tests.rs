@@ -12,7 +12,7 @@ use oleaph_cft::{Ballot, Hard, Incarnation, Journal, Record, Term};
 use oleaph_consensus::{Replicated as _, Role, Route};
 use oleaph_crypto::NodeSecret;
 use oleaph_graph::{Change, Partitions, Vgp};
-use oleaph_release::{Course, Release};
+use oleaph_levels::{Course, Release};
 use oleaph_shard::{Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{Command, Deadline, KvState, WriteBatch};
 use openraft_rt::AsyncRuntime as _;

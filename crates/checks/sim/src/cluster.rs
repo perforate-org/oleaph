@@ -2,7 +2,7 @@
 //! network, and what a test drives: writes, splits, crashes, restarts,
 //! partitions, and nodes joining and leaving.
 
-use oleaph_release::{Course, Release};
+use oleaph_levels::{Course, Release};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};

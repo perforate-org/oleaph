@@ -14,7 +14,7 @@
 //! themselves; a replica that holds nothing takes the shard as the
 //! leader's snapshot.
 
-use oleaph_release::Course;
+use oleaph_levels::Course;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};

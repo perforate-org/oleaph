@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
-use oleaph_codec::{Level, Reader};
+use oleaph_codec::Reader;
 use oleaph_crypto::Principal;
+use oleaph_levels::Level;
 
 use super::{apply, called, interpreting, unmetered};
 use crate::across::{Deadline, Moments, Stamp};

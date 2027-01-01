@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 
-use oleaph_codec::Level;
+use oleaph_levels::Level;
 use oleaph_wal::{Lsn, LsnRange, RecoveryReport, Start, Tidy, Wal};
 use parking_lot::{Mutex, RwLock};
 

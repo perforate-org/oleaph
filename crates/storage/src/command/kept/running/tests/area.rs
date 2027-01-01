@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use oleaph_codec::Level;
 use oleaph_data::{Format, unmarked};
+use oleaph_levels::Level;
 
 use super::apps::{command, install, prepare, shop, version};
 use super::{called, digest, interpreting};

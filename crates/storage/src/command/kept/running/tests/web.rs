@@ -2,8 +2,9 @@
 
 use std::borrow::Cow;
 
-use oleaph_codec::{DecodeError, Level, Reader};
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_cohort::{Cohort, Failing, Person, Share};
+use oleaph_levels::Level;
 
 use super::apps::{install, listing, version};
 use super::{apply, interpreting};

@@ -10,7 +10,7 @@ use oleaph_cft::{
     Position, Stage as _, Term,
 };
 use oleaph_graph::{AnyProperty, Bounds, Change, GlobalVertexId, PropertyValue, Roster, Spot, Vgp};
-use oleaph_release::{Course, Release};
+use oleaph_levels::{Course, Release, Step};
 use oleaph_shard::{
     Applied, Epoch, Reading, Shard, ShardId, ShardState, ShardStateOn, SpaceId, Split,
 };
@@ -489,7 +489,7 @@ fn held_reads_back_as_written() {
     let _new = gates.admit(FastId::new(2, 7));
     let mut pledge = super::Pledge::new();
     pledge.raise(Deadline::from_millis(8));
-    let raised = Course::first(Release::OURS).raised().unwrap();
+    let raised = Course::first(Release::OURS).then(Step::Raise).unwrap();
     let unfounded = Held {
         carried: Carried::from_parts(raised, gates, pledge),
         applied: Index::new(9),

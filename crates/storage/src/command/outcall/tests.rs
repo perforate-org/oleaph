@@ -1,8 +1,9 @@
 use std::time::Duration;
 
-use oleaph_codec::{DecodeError, Level, Reader};
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_cohort::Person;
 use oleaph_cow::Id as _;
+use oleaph_levels::Level;
 use proptest::prelude::*;
 
 use super::mail::{Dispatch, Mail, MailId, Mailed, Posted};

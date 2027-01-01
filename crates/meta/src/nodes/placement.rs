@@ -1,6 +1,6 @@
 //! Where one shard is: its descriptor and its replicas.
 
-use oleaph_release::Course;
+use oleaph_levels::Course;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, Write};
@@ -247,7 +247,7 @@ pub(crate) mod tests {
 
     use oleaph_codec::DecodeError;
     use oleaph_consensus::NodeId;
-    use oleaph_release::{Course, Release};
+    use oleaph_levels::{Course, Release, Step};
     use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
     use oleaph_storage::{End, Span};
     use proptest::prelude::*;
@@ -306,7 +306,7 @@ pub(crate) mod tests {
         assert!(placement(2, 0).supersedes(&base), "a later epoch");
         assert!(placement(1, 6).supersedes(&base), "a later membership");
         assert!(!base.supersedes(&base), "not itself");
-        let (on, raised) = (base.clone().on(FIRST), FIRST.raised().unwrap());
+        let (on, raised) = (base.clone().on(FIRST), FIRST.then(Step::Raise).unwrap());
         assert!(on.supersedes(&base), "its leader told its course");
         assert!(!base.supersedes(&on));
         assert!(base.clone().on(raised).supersedes(&on), "a later course");

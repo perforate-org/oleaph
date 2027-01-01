@@ -12,11 +12,12 @@ use std::collections::BTreeMap;
 
 use blake3 as _;
 use lara_graph::{Direction, EdgeLabel, NodeId};
-use oleaph_codec::{Level, Reader};
+use oleaph_codec::Reader;
 use oleaph_graph::{
     Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId,
     GraphRead, Neighbors, Tract, Vgp,
 };
+use oleaph_levels::Level;
 use oleaph_shard::{
     Admission, Applied, Cutting, Manifest, Missing, Reading, Shard, ShardId, ShardState, SpaceId,
     Split,

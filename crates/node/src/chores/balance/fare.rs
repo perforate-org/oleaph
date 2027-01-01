@@ -206,8 +206,7 @@ impl Fare {
     /// again, if it started now.
     pub(crate) fn before(&self, turn: u64) -> BTreeSet<ShardId> {
         let before = self.shards.iter().filter(|shard| shard.is_before(turn));
-        let ids = before.filter_map(|shard| shard.id.parse().ok());
-        ids.map(ShardId::new).collect()
+        before.filter_map(HeldShard::shard).collect()
     }
 }
 
@@ -440,11 +439,16 @@ impl HeldShard {
             return None;
         };
         Some(Led {
-            shard: ShardId::new(self.id.parse().ok()?),
+            shard: self.shard()?,
             voters: self.those(|seat| seat.votes == Votes::Voter),
             learners: self.those(|seat| seat.votes == Votes::Learner),
             bytes: bytes.unwrap_or_default(),
         })
+    }
+
+    /// Which shard it is, if its id reads.
+    fn shard(&self) -> Option<ShardId> {
+        self.id.parse().ok().map(ShardId::new)
     }
 
     /// The members that `are` so.
@@ -485,7 +489,7 @@ impl HeldShard {
             }
         };
         Some(Kept {
-            shard: ShardId::new(self.id.parse().ok()?),
+            shard: self.shard()?,
             round,
             voters,
             needs,

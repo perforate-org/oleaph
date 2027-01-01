@@ -15,5 +15,8 @@ oleaph-crypto.workspace = true
 oleaph-storage.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+oleaph-levels.workspace = true
+
 [lints]
 workspace = true

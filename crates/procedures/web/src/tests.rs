@@ -1,8 +1,8 @@
 //! What call a request asks for, what a signed one proves, and what
 //! changed of one it does not.
 
-use oleaph_codec::Level;
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey, Trust};
+use oleaph_levels::Level;
 use oleaph_storage::{
     Access, AppName, Call, Caller, Clock, Command, Deadline, Delivery, Digest, Edition, Encoded,
     Face, Forged, Incoming, Person, Prefix, RequestHead, Shown, SignedRequest,

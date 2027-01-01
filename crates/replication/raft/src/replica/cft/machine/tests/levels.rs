@@ -1,7 +1,7 @@
 //! A shard goes from one release to the next by its log, and back.
 
 use oleaph_cft::{FastId, Index, Machine as _};
-use oleaph_release::{Course, Release};
+use oleaph_levels::{Course, Release, Step};
 use oleaph_shard::{Applied, ShardId};
 
 use super::super::{Held, ShardMachine};
@@ -32,8 +32,7 @@ fn take(machine: &mut ShardMachine, index: u64, course: Course) {
 /// its first byte is of this one.
 fn later(key: &[u8]) -> Vec<u8> {
     let mut order = put(key);
-    let form = order.iter_mut().nth(9).unwrap();
-    *form = form.checked_add(1).unwrap();
+    order[9] = order[9].checked_add(1).unwrap();
     order
 }
 
@@ -41,8 +40,8 @@ fn later(key: &[u8]) -> Vec<u8> {
 fn a_shard_takes_each_course_once_and_none_that_comes_late() {
     let replica = replica(Keys::InMemory);
     let mut machine = filled(&replica, 1);
-    let raised = FIRST.raised().unwrap();
-    let lowered = raised.lowered().unwrap();
+    let raised = FIRST.then(Step::Raise).unwrap();
+    let lowered = raised.then(Step::Lower).unwrap();
     take(&mut machine, 4, raised);
     assert_eq!(machine.course(), raised);
     take(&mut machine, 5, lowered);
@@ -55,7 +54,9 @@ fn a_shard_takes_each_course_once_and_none_that_comes_late() {
 fn a_replica_of_the_release_before_stops_ahead_of_a_raise() {
     let replica = Replica::new(Keys::InPages);
     let mut machine = filled(&replica, 2);
-    let raise = Order::Course(FIRST.raised().unwrap()).encode().unwrap();
+    let raise = Order::Course(FIRST.then(Step::Raise).unwrap())
+        .encode()
+        .unwrap();
     assert!(machine.apply(Index::new(5), &raise).is_err());
     assert_eq!(
         (machine.applied(), machine.course()),
@@ -75,7 +76,7 @@ fn a_command_of_a_later_form_changes_nothing_until_the_level_has_it() {
     assert!(matches!(fast, Ok(Applied::Misrouted(_))), "{fast:?}");
     assert!(!machine.holds(id));
     assert_eq!(keys(&machine).kv().len(), Ok(1));
-    take(&mut machine, 6, FIRST.raised().unwrap());
+    take(&mut machine, 6, FIRST.then(Step::Raise).unwrap());
     let applied = machine.apply(Index::new(7), &later(b"x"));
     assert!(matches!(applied, Ok(Applied::Data(_))), "{applied:?}");
     assert_eq!(keys(&machine).kv().len(), Ok(2));
@@ -85,7 +86,7 @@ fn a_command_of_a_later_form_changes_nothing_until_the_level_has_it() {
 fn a_shard_that_a_split_makes_is_on_the_course_of_its_parent() {
     let replica = replica(Keys::InMemory);
     let mut machine = filled(&replica, 4);
-    let raised = FIRST.raised().unwrap();
+    let raised = FIRST.then(Step::Raise).unwrap();
     take(&mut machine, 7, raised);
     let applied = machine.apply(Index::new(8), &split(9).encode().unwrap());
     assert!(matches!(applied, Ok(Applied::Split(_))), "{applied:?}");
@@ -113,7 +114,7 @@ fn a_state_opens_only_on_a_release_that_knows_its_level() {
     for kind in [Keys::InMemory, Keys::InPages] {
         let replica = replica(kind);
         let mut machine = filled(&replica, 2);
-        let raised = FIRST.raised().unwrap();
+        let raised = FIRST.then(Step::Raise).unwrap();
         take(&mut machine, 5, raised);
         super::taken(&mut machine);
         drop(machine);
@@ -121,10 +122,10 @@ fn a_state_opens_only_on_a_release_that_knows_its_level() {
         assert_eq!(reopened(&replica, next()), Some(raised), "nothing is lost");
         let after = Release::of(next().newest().next());
         assert_eq!(reopened(&replica, after), None, "it is not settled");
-        let mut machine = replica.open();
-        take(&mut machine, 6, raised.lowered().unwrap());
-        super::taken(&mut machine);
-        drop(machine);
+        let mut again = replica.open();
+        take(&mut again, 6, raised.then(Step::Lower).unwrap());
+        super::taken(&mut again);
+        drop(again);
         let back = reopened(&replica, Release::OURS);
         assert_eq!(back.map(Course::level), Some(FIRST.level()));
     }

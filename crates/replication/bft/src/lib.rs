@@ -47,7 +47,7 @@ mod view;
 mod wire;
 
 /// The level by which every committee does commands.
-const LEVEL: oleaph_codec::Level = oleaph_codec::Level::FIRST;
+const LEVEL: oleaph_levels::Level = oleaph_levels::Level::FIRST;
 
 pub use checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone, StateRoot, Succession};
 pub use committee::{

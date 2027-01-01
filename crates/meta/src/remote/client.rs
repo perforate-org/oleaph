@@ -1124,8 +1124,7 @@ pub async fn head(meta: &impl Replicated, heading: Heading) -> Result<Reported> 
 
 async fn try_head(meta: &impl Replicated, heading: Heading) -> Result<Reported> {
     let mut txn = meta.begin().await?;
-    let recorded = Heading::from_record(txn.get(COURSE)?.as_deref())?;
-    if !heading.follows(recorded) {
+    if !heading.replaces(txn.get(COURSE)?.as_deref())? {
         return Ok(Reported::Stale);
     }
     txn.put(COURSE, heading.record());
@@ -1146,7 +1145,7 @@ pub async fn registry(meta: &impl Replicated) -> Result<Registry> {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_release::{Course, Release};
+    use oleaph_levels::{Course, Release, Step};
     use std::cell::Cell;
     use std::collections::BTreeSet;
     use std::future::ready;
@@ -1324,8 +1323,12 @@ mod tests {
         assert_eq!(recorded(), None);
         let first = Heading::new(Course::first(Release::OURS));
         assert_eq!(say(first), Reported::Recorded);
-        let raised = first.raised().unwrap();
-        assert_eq!(say(raised.kept().unwrap()), Reported::Stale, "never tried");
+        let raised = first.then(Step::Raise).unwrap();
+        assert_eq!(
+            say(raised.then(Step::Settle).unwrap()),
+            Reported::Stale,
+            "never tried"
+        );
         assert_eq!(say(raised), Reported::Recorded);
         assert_eq!(say(raised), Reported::Stale, "again");
         assert_eq!(recorded(), Some(raised));

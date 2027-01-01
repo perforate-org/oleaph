@@ -2,7 +2,7 @@
 //! what the replica must not forget, and takes the shard again only from
 //! its leader.
 
-use oleaph_release::{Course, Release};
+use oleaph_levels::{Course, Release};
 use std::borrow::Cow;
 use std::path::PathBuf;
 
