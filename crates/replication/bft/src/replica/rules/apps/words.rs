@@ -37,7 +37,7 @@ use crate::wire::{put_count, read_count};
 
 /// How old a proof of what an app said may be: a word it took back since is taken
 /// for no longer.
-const FRESH: Duration = Duration::from_secs(10 * 60);
+const FRESH: Duration = Duration::from_secs(600);
 
 /// How many words a shard keeps: past that, the one that ends the soonest goes,
 /// and whoever uses it brings its proof again.
@@ -461,16 +461,17 @@ mod tests {
     };
     use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState};
     use oleaph_storage::{
-        Call, Caller, Command, Deadline, End, Face, Given, Install, KvState, RequestHead,
-        SignInApp, SpaceId, Span, Whereabouts,
+        Abort, Barred, Call, Caller, Command, Deadline, End, Face, Given, Install, KvState,
+        Outcome, RequestHead, SignInApp, SpaceId, Span, Whereabouts,
     };
 
     use super::{Heard, MOST, MOST_OF_ONE, PlaceId, SOONEST, WordId, Words};
     use crate::fixture::{Tick, vouchers};
     use crate::order::{Asked, Order};
+    use crate::replica::Parted;
     use crate::replica::certified::Claim;
     use crate::replica::ledger::{Ledger, Settled};
-    use crate::replica::rules::apps::letters::Carried;
+    use crate::replica::rules::apps::letters::{Carried, Letter};
     use crate::replica::rules::fixture::{
         apply, controlling, install, peer, shop, signed_for, vouched,
     };
@@ -627,6 +628,11 @@ mod tests {
         let word = word(&issuer(), &games(), END);
         let (mut games, signing) = given(&word);
         assert!(!lets_in(&games, &word), "unheard");
+        let why = (games.credence(&Asked::default()))
+            .vouches(games.kv(), &asked(&word), Deadline::ZERO)
+            .unwrap_err();
+        let unheard = Outcome::Aborted(Abort::Barred(Barred::Unheard));
+        assert_eq!(why.outcome(), unheard, "whoever asked brings the proof");
         assert_eq!(
             carry(&mut games, &proof(&signing, slice::from_ref(&word))),
             Settled::Carried
@@ -759,6 +765,39 @@ mod tests {
             assert!(refused(&mut by_app, &stood).contains("heard so before"));
             assert!(!lets_in(&by_app, &word));
         }
+    }
+
+    #[test]
+    fn one_order_brings_as_many_words_as_it_may() {
+        let own = |count| Carried::Own(vec![word(&issuer(), &games(), END); count]);
+        let read = |carried: &Carried| Carried::decode(&carried.encode().unwrap());
+        for count in [1, Letter::MOST] {
+            assert_eq!(read(&own(count)), Ok(own(count)));
+        }
+        let more = Letter::MOST.checked_add(1).unwrap();
+        assert!(read(&own(more)).is_err());
+    }
+
+    #[test]
+    fn a_shard_split_off_knows_what_its_other_half_heard() {
+        let (stood, ended) = (
+            word(&issuer(), &games(), END),
+            word(&issuer(), &games(), END / 2),
+        );
+        let (mut here, mut signing) = given(&stood);
+        let gone = (&ended, Given::Withdrawn);
+        gives(&mut signing, &whole(SIGNING, 3), 3, gone);
+        let words = [stood.clone(), ended.clone()];
+        assert_eq!(carry(&mut here, &proof(&signing, &words)), Settled::Carried);
+        let terms = Terms::first().with(Setting::Peer(ShardId::new(3), SIGNING, peer(3)));
+        let parted = Parted::new(here.state().clone(), controlling(terms));
+        let born = Ledger::born(parted.with(here.apps().split_off()));
+        let mut born = born.unwrap().named("games");
+        assert!(lets_in(&born, &stood) && !lets_in(&born, &ended));
+        let farewell =
+            Carried::Farewell(Box::new(stood.clone()), session().sign(&stood.farewell()));
+        assert_eq!(carry(&mut born, &farewell), Settled::Carried);
+        assert!(!lets_in(&born, &stood));
     }
 
     #[test]
