@@ -605,7 +605,7 @@ impl Virtuals {
 ///
 /// # Errors
 ///
-/// As [`Virtuals::taught`].
+/// As `Virtuals::taught`.
 pub fn taught(
     held: &Catalog,
     (callee, function): (&Callee, &Function),
