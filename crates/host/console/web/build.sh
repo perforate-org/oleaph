@@ -16,8 +16,9 @@ hash_of() {
 }
 
 # get NAME SHA256: downloads and unpacks a part of the release into `$own`.
+# A plain `--retry` does not try again after a reset connection.
 get() {
-  curl -fsSL --retry 4 -o "$own/$1" \
+  curl -fsSL --retry 4 --retry-all-errors -o "$own/$1" \
     "https://github.com/longbridge/nsh/releases/download/v$VERSION/$1"
   if [ "$(hash_of "$own/$1")" != "$2" ]; then
     echo "build.sh: $1 is not the file that this script expects" >&2
