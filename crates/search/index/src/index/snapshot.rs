@@ -3,6 +3,7 @@
 
 mod counted;
 pub(super) mod fits;
+pub(super) mod glimpse;
 mod kept;
 pub(super) mod near;
 
@@ -702,12 +703,44 @@ impl Snapshot {
             );
         }
         let mut picked = Vec::new();
-        for (_, (part, docid)) in first(all, most) {
+        for (_, (part, docid)) in self.first(all, most)? {
             let held = self.parts.get(part);
             let row = held.map(|held| held.passage(docid).vector()).transpose()?;
             picked.extend(row.flatten().map(|row| Picked { part, docid, row }));
         }
         Ok(picked)
+    }
+
+    /// The `wanted` of `near`, each in a part and there at a docid, that score
+    /// highest. Of those that score alike, the ones whose keys come first,
+    /// wherever each is.
+    fn first(
+        &self,
+        near: Vec<(f32, Place)>,
+        wanted: usize,
+    ) -> Result<Vec<(f32, Place)>, IndexError> {
+        let mut near = first(near, usize::MAX);
+        let last = wanted.checked_sub(1).and_then(|last| near.get(last));
+        let Some(&(last, _)) = last else {
+            near.truncate(wanted);
+            return Ok(near);
+        };
+        let above = near.partition_point(|(score, _)| score.total_cmp(&last).is_gt());
+        let mut alike = Vec::new();
+        for (score, (part, docid)) in near.split_off(above) {
+            if score.total_cmp(&last).is_ne() {
+                break;
+            }
+            if let Some(held) = self.parts.get(part) {
+                alike.push((held.key_of(docid)?, (score, (part, docid))));
+            }
+        }
+        alike.sort_by(|(one, (_, here)), (other, (_, there))| {
+            one.cmp(other).then_with(|| here.cmp(there))
+        });
+        near.extend(alike.into_iter().map(|(_, one)| one));
+        near.truncate(wanted);
+        Ok(near)
     }
 
     /// The `wanted` of `picked` whose embeddings lie nearest `query` by dot

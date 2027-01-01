@@ -89,7 +89,7 @@ impl Rehearsing {
             tries: Tries::default(),
             hands: ledger.hands,
             taken: ledger.taken,
-            kept: ledger.kept,
+            before: ledger.before,
             keeping: ledger.keeping,
             brink: Brink::Unasked,
             upkeep: ledger.upkeep,
@@ -107,7 +107,8 @@ impl Rehearsing {
 
     /// Runs the next height, as [`Ledger::run`] does, of which the calls
     /// `foreseen` ran before. Meanwhile it runs the calls of the one `after` it,
-    /// if that is known, and returns them.
+    /// if that is known, and returns them. It leaves out the chain of seconds,
+    /// which takes the tree: the ledger's goes on from its own.
     ///
     /// # Errors
     ///
@@ -151,18 +152,25 @@ impl Rehearsed {
     /// else changed the ledger since it was copied.
     ///
     /// The copy is of `ledger`, and ran what the height holds.
-    pub(crate) fn adopted_by(self, ledger: &mut Ledger) -> Option<Vec<Settled>> {
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(crate) fn adopted_by(self, ledger: &mut Ledger) -> Result<Option<Vec<Settled>>, Fault> {
         let Self { mut after, settled } = self;
         let is_next = ledger.height.next() == Some(after.height);
         if !is_next || !ledger.upkeep.is(after.upkeep) || ledger.brink != Brink::Unasked {
-            return None;
+            return Ok(None);
         }
+        let eve = ledger.eve(after.receipts.now())?;
+        let chained = ledger.before.past(eve);
         mem::swap(ledger, &mut after);
+        ledger.before = ledger.before.chained_as(chained);
         ledger.tree = mem::take(&mut after.tree);
         let touched = mem::replace(&mut ledger.touched, mem::take(&mut after.touched));
         ledger.touched.join(touched);
         after.done.append(&mut ledger.done);
         ledger.done = after.done;
-        Some(settled)
+        Ok(Some(settled))
     }
 }

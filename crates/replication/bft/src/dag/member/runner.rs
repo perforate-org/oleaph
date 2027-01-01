@@ -22,7 +22,7 @@ use crate::dag::sync::Taken;
 use crate::dag::{Base, Message};
 use crate::order::callers::Callers;
 use crate::order::{Docket, Drew, Order, chances};
-use crate::rejection::Rejection;
+use crate::rejection::{Fault, Rejection};
 #[cfg(test)]
 use crate::replica::Depot;
 use crate::replica::{self, Coming, Ledger, Outline, Parted, Rehearsed, Settled, Tries};
@@ -162,7 +162,7 @@ impl Rehearsal {
     /// Has `ledger` go on to what it came to, and returns what became of
     /// the commands: `None`, and nothing changes, if the ledger was changed
     /// otherwise since.
-    fn adopted_by(self, ledger: &mut Ledger) -> Option<Vec<Settled>> {
+    fn adopted_by(self, ledger: &mut Ledger) -> Result<Option<Vec<Settled>>, Fault> {
         self.ran.adopted_by(ledger)
     }
 
@@ -479,8 +479,12 @@ impl Runner {
     /// Goes on to what `rehearsal` came to, in place of running its height,
     /// and returns what became of the commands: `None`, and nothing
     /// changes, if the ledger was changed otherwise since.
-    pub(super) fn adopt(&mut self, rehearsal: Rehearsal) -> Option<Vec<Settled>> {
-        rehearsal.adopted_by(&mut self.ledger)
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(super) fn adopt(&mut self, rehearsal: Rehearsal) -> io::Result<Option<Vec<Settled>>> {
+        Ok(rehearsal.adopted_by(&mut self.ledger)?)
     }
 
     /// Runs `due`, the ledger's next height, and returns what became of

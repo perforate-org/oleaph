@@ -5,11 +5,11 @@ use std::iter;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_bft::dag::Applied as Said;
+use oleaph_bft::dag::{Applied as Said, Recollection};
 use oleaph_bft::{
-    Addressee, Awaited, Burden, Certified, Credits, Deposit, Epoch, Errand, Grounds, Ingress,
-    Ledger, Nonce, Order, Overdue, Prices, Quota, Residence, Roll, Rules, Setting, Settled, Shared,
-    SignedIngress, Tenant, Terms, Till, Time, Vouchers,
+    Addressee, Awaited, Burden, Bygone, Certified, Credits, Deposit, Epoch, Errand, Grounds,
+    Ingress, Ledger, Move, Nonce, Order, Overdue, Prices, Quota, Residence, Roll, Rules, Setting,
+    Settled, Shared, SignedIngress, Tenant, Terms, Till, Time, Vouchers,
 };
 use oleaph_crypto::{Principal, SigningKey};
 use oleaph_meta::global::{Listings, Standing};
@@ -26,6 +26,7 @@ mod emptying;
 mod founding;
 mod heirs;
 mod leaving;
+mod recalling;
 
 const DIRECTORY: ShardId = ShardId::new(2);
 const EAST: ShardId = ShardId::new(3);
@@ -96,6 +97,18 @@ impl Side {
         command: Vec<u8>,
         proofs: impl IntoIterator<Item = Certified>,
     ) -> Vec<u8> {
+        let grounds = proofs.into_iter().map(|proof| Grounds::new(vec![proof]));
+        let grounds = grounds.reduce(|all, more| all?.and(more?)).flatten();
+        self.grounded(client, command, grounds)
+    }
+
+    /// `command`, which `client` signs, on `grounds`, as a block holds it.
+    fn grounded(
+        &mut self,
+        client: &SigningKey,
+        command: Vec<u8>,
+        grounds: Option<Grounds>,
+    ) -> Vec<u8> {
         self.nonce = self.nonce.checked_add(1).unwrap();
         let sender = Principal::of(&client.verifying_key());
         let ingress = Ingress::new(
@@ -107,8 +120,6 @@ impl Side {
         let here = self.ledger.shard();
         let whom = Addressee::new(here, &vouchers(here.id()));
         let signed = SignedIngress::sign(client, &whom, ingress);
-        let grounds = proofs.into_iter().map(|proof| Grounds::new(vec![proof]));
-        let grounds = grounds.reduce(|all, more| all?.and(more?)).flatten();
         let order = match grounds {
             None => Order::Command(signed),
             Some(grounds) => grounds.order(signed).unwrap(),
@@ -134,9 +145,26 @@ impl Side {
         self.height(self.clock, &[order]).remove(0)
     }
 
+    /// What becomes of `command`, which the owner signs, on `grounds`.
+    fn takes(&mut self, command: Vec<u8>, grounds: Option<Grounds>) -> Settled {
+        let order = self.grounded(&owner(), command, grounds);
+        self.height(self.clock, &[order]).remove(0)
+    }
+
     /// What becomes of `order`, which a member offers.
     fn take(&mut self, order: &Order) -> Settled {
         self.height(self.clock, &[order.encode()]).remove(0)
+    }
+
+    /// What it was, as its record gives it back as the second of `at` begins, which it
+    /// is to be in by then.
+    fn recollected(&self, at: Deadline) -> Recollection {
+        let mut later = self.clone();
+        later.clock = Time::at(at);
+        let _none = later.height(later.clock, &[]);
+        let any = Window::from(Span::only(&[]));
+        let word = (later.proof_of(&any), vouchers(self.ledger.shard().id()));
+        Recollection::new(self.ledger.clone(), Vec::new(), word)
     }
 
     /// The proof of what it holds under `key`.
@@ -444,6 +472,35 @@ fn land(giver: &Side, taker: &mut Side) -> Settled {
 /// Has `giver` let `SHOP` go, as `taker` proves how much of it it has.
 fn let_go(giver: &mut Side, taker: &Side) -> Settled {
     giver.settle(&owner(), SHOP.landing(), Some(taker.proof(&SHOP.record())))
+}
+
+/// What begins to bring `tenant` back from `then`, or brings of it what `window`
+/// holds, and what proves that.
+fn brings(
+    then: &Recollection,
+    tenant: Tenant,
+    window: Option<Window>,
+) -> (Vec<u8>, Option<Grounds>) {
+    let Some(window) = window else {
+        let (testimony, proofs) = then.begin(tenant).unwrap();
+        return (testimony.to_bytes().unwrap(), proofs);
+    };
+    (tenant.landing(), then.show(&window).unwrap())
+}
+
+/// The shard that is asked to bring `tenant` back, and what it is: that space, by
+/// which move, and from where; `None` when none is.
+fn recalled(directory: &Side, tenant: Tenant) -> Option<(ShardId, (Tenant, Move, Bygone))> {
+    let kv = directory.ledger.kv();
+    let entry = Tenants::listed(kv, tenant).unwrap()?;
+    let Phase::Recalling(recalling) = entry.phase() else {
+        return None;
+    };
+    let (to, place) = recalling.asked();
+    let Errand::Recall(of, by, from) = Tenants::errand(kv, to, place).unwrap()? else {
+        return None;
+    };
+    Some((to, (of, by, from)))
 }
 
 /// Brings `taker` all of `SHOP`, which `giver` lets go once it nearly did.

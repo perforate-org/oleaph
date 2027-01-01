@@ -591,17 +591,17 @@ dependencies = [
 [[package]]
 name = "concorde-highlight"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=505116eb961cbc83e5f239a3a3440789ffb6c42d#505116eb961cbc83e5f239a3a3440789ffb6c42d"
+source = "git+https://github.com/perforate-org/concorde?rev=50145197faa3da03d0e161e8fabb285c3dd7a4ff#50145197faa3da03d0e161e8fabb285c3dd7a4ff"
 
 [[package]]
 name = "concorde-index"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=505116eb961cbc83e5f239a3a3440789ffb6c42d#505116eb961cbc83e5f239a3a3440789ffb6c42d"
+source = "git+https://github.com/perforate-org/concorde?rev=50145197faa3da03d0e161e8fabb285c3dd7a4ff#50145197faa3da03d0e161e8fabb285c3dd7a4ff"
 
 [[package]]
 name = "concorde-rank"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=505116eb961cbc83e5f239a3a3440789ffb6c42d#505116eb961cbc83e5f239a3a3440789ffb6c42d"
+source = "git+https://github.com/perforate-org/concorde?rev=50145197faa3da03d0e161e8fabb285c3dd7a4ff#50145197faa3da03d0e161e8fabb285c3dd7a4ff"
 dependencies = [
  "concorde-index",
 ]
@@ -609,7 +609,7 @@ dependencies = [
 [[package]]
 name = "concorde-segment"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/concorde?rev=505116eb961cbc83e5f239a3a3440789ffb6c42d#505116eb961cbc83e5f239a3a3440789ffb6c42d"
+source = "git+https://github.com/perforate-org/concorde?rev=50145197faa3da03d0e161e8fabb285c3dd7a4ff#50145197faa3da03d0e161e8fabb285c3dd7a4ff"
 dependencies = [
  "concorde-index",
  "concorde-rank",
@@ -4021,6 +4021,7 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-doors",
+ "oleaph-feed",
  "oleaph-gql",
  "oleaph-graph",
  "oleaph-idle",
@@ -4082,6 +4083,7 @@ dependencies = [
  "oleaph-deploy",
  "oleaph-doors",
  "oleaph-edge",
+ "oleaph-feed",
  "oleaph-fetch",
  "oleaph-filecoin",
  "oleaph-follow",
@@ -4820,9 +4822,9 @@ dependencies = [
  "leaph-gql",
  "oleaph-client",
  "oleaph-codec",
- "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-data",
+ "oleaph-feed",
  "oleaph-gql",
  "oleaph-graph",
  "oleaph-index",

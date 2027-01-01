@@ -19,6 +19,7 @@
 
 mod done;
 mod entry;
+mod followers;
 mod history;
 mod recorder;
 mod waiting;
@@ -32,6 +33,7 @@ use oleaph_wal::{Flusher, Lsn, Options, Start, Tidy, View, Wal};
 
 pub use done::{Acts, Done};
 pub use entry::{Act, Entry};
+pub use followers::{Followable, Followed, Followers, Following, Legible, Looked, Unread};
 pub use history::{Found, History, Recorded};
 pub use recorder::{Age, Recorder};
 use waiting::Waiting;

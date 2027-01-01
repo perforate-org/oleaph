@@ -440,7 +440,8 @@ fn a_leader_sends_nothing_to_a_follower_that_took_it_all() {
 }
 
 /// Entries before its log's start a follower cannot compare: a piece of
-/// those tells it nothing of what it holds.
+/// those tells it nothing of what it holds. It says that the piece came, or
+/// the leader would wait for that and never send the next.
 #[test]
 fn a_piece_before_the_logs_start_verifies_nothing() {
     let one = Term::new(1);
@@ -450,10 +451,66 @@ fn a_piece_before_the_logs_start_verifies_nothing() {
     let mut core = Core::recover(super::config(3, 1), hard, base, Vec::new());
     let piece = [Entry::new(one, Payload::Blank)];
     let after = Position::new(Index::new(1), Term::ZERO);
-    assert_eq!(hand(&mut core, after, &piece), [], "nothing it held grew");
+    let took = [Answer::Took(Index::new(2))];
+    assert_eq!(hand(&mut core, after, &piece), took);
     let last = Position::new(Index::new(3), one);
     let holds = Answer::Holds(Index::new(3));
     assert_eq!(hand(&mut core, last, &[]), [holds]);
+}
+
+/// A follower started again from its snapshot, and the leader of a later term
+/// went back to the entries before it, on an answer from before. It goes on
+/// to where the follower's log starts, and sends it what follows.
+#[test]
+fn a_leader_goes_on_past_what_is_before_a_followers_start() {
+    let mut cluster = behind(8);
+    let _at = heartbeat(&mut cluster, 1);
+    cluster.now = Time::from_millis(1050);
+    beat(&mut cluster, 30);
+    let last = Index::new(10);
+    for id in 1..=3 {
+        assert_eq!(cluster.replicas[&node(id)].core.commit(), last);
+        cluster.crash(node(id));
+    }
+    cluster.flight.clear();
+    while cluster.leader().is_none() {
+        beat(&mut cluster, 1);
+    }
+    beat(&mut cluster, 30);
+    let leader = cluster.leader().unwrap();
+    let behind = [1, 2, 3].map(node).into_iter().find(|id| *id != leader);
+    let behind = behind.unwrap();
+    cluster.compact(behind);
+    let core = &cluster.replicas[&behind].core;
+    let message = Message::Ack {
+        term: core.term(),
+        answer: Answer::Lacks(Index::new(2)),
+        stamp: Some(cluster.now),
+        incarnation: core.hard().incarnation(),
+        voice: Voice::Counts,
+    };
+    let from = behind;
+    cluster.handle(leader, Event::Received { from, message });
+    cluster.flight.clear();
+    cluster.crash(behind);
+    cluster.propose();
+    beat(&mut cluster, 300);
+    assert_eq!(cluster.leader(), Some(leader));
+    let sent = cluster.replicas[&leader].core.last();
+    assert_eq!(cluster.replicas[&behind].core.last(), sent);
+}
+
+/// Time passes `steps` times, and all that is sent arrives.
+fn beat(cluster: &mut Cluster, steps: usize) {
+    for _ in 0..steps {
+        cluster.now = Time::from_millis(cluster.now.as_millis().saturating_add(10));
+        let now = cluster.now;
+        for id in [1, 2, 3].map(node) {
+            cluster.handle(id, Event::Tick(now));
+            cluster.sync(id);
+        }
+        deliver(cluster);
+    }
 }
 
 /// The writes a leader took back and its blank entry go together, however

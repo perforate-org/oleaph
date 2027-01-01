@@ -38,7 +38,9 @@ pub use across::resolve::{resolve, resolve_expired};
 pub use across::{Across, BFT_LOCK_TTL, Coordinator, LOCK_TTL, Mixed, Transacted};
 pub use client::Client;
 #[cfg(feature = "bft")]
-pub use client::{Carriage, Carried, Lodging, Occupants, Uncarried, Unopened, Unresolved};
+pub use client::{
+    Carriage, Carried, Lodging, Occupants, Returning, Uncarried, Unopened, Unresolved,
+};
 pub use direct::installs::Controller;
 #[cfg(feature = "bft")]
 pub use direct::installs::bearer::{Bearer, Brought, Cargo};
@@ -58,7 +60,7 @@ pub use remote::{
     Parted, Parting, Piece, Place, Placed, Procedure, Progress, Proof, Publishing, Quality, Query,
     Ranked, Ranking, Read, Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search, Share,
     Sharing, Sight, Since, Slice, Sliced, Slicing, Sorted, Sought, Standing, Status, Swept, Told,
-    UnknownQuality, Until, Walk, Walked, What, Wording, answer, answer_indexed,
+    UnknownQuality, Until, Walk, Walked, What, Wording, answer, answer_indexed, unsettled,
 };
 pub use shards::reach::{Mismatch, Reach, Unheard};
 pub use shards::results::{Drawn, Later, Remains, Results, Work};

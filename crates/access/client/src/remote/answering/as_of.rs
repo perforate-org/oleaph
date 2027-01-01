@@ -16,7 +16,7 @@ use oleaph_gql::{Posed, Room, Stage};
 use oleaph_graph::Found;
 use oleaph_shard::{Reading, SpaceId};
 use oleaph_shares::{Portion, Store};
-use oleaph_storage::{Deadline, Keys, Unsettled, Witness};
+use oleaph_storage::{Abort, Deadline, Keys, Unsettled, Witness};
 use oleaph_turns::Whose;
 use oleaph_watches::Recorder;
 
@@ -339,11 +339,16 @@ pub(super) fn waiting<M: Keys>(
     moment: Deadline,
     unsettled: Unsettled,
 ) -> Reply {
-    let held = match unsettled {
-        Unsettled::Open { .. } => state.kv().held_before(moment),
-        Unsettled::Forgotten | _ => None,
-    };
-    held.map_or(Reply::Unsettled(unsettled), Reply::Refused)
+    self::unsettled(unsettled, state.kv().held_before(moment))
+}
+
+/// The answer to what was asked as of a moment that a shard cannot tell of
+/// yet, or no more, which is `why`. `held` is the transaction that it is to
+/// have decided before it can, if there is one.
+#[must_use]
+pub fn unsettled(why: Unsettled, held: Option<Abort>) -> Reply {
+    let held = held.filter(|_| matches!(why, Unsettled::Open { .. }));
+    held.map_or(Reply::Unsettled(why), Reply::Refused)
 }
 
 #[cfg(test)]

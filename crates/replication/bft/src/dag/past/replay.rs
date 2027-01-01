@@ -1,16 +1,18 @@
 //! Playing a shard's heights again, against its committee's word.
 
 use std::io;
+use std::iter::Peekable;
 
-use oleaph_storage::Version;
+use oleaph_storage::{Span, Version, Window};
 
 use super::{Lineage, Passed};
 use crate::checkpoint::{ChunkHash, Height, Milestone};
+use crate::committee::Vouchers;
 use crate::dag::Certificate;
 use crate::dag::Inventory;
 use crate::order::Docket;
 use crate::rejection::{Fault, Rejection};
-use crate::replica::{Ledger, moment};
+use crate::replica::{Certified, Eve, Ledger, moment};
 use crate::view::{Epoch, Time};
 
 /// Why a record does not give the state it should.
@@ -165,8 +167,7 @@ impl Replay {
                 height: height.get(),
             });
         }
-        let epoch = self.epoch.ok_or_else(|| Unfounded::Loose(height.get()))?;
-        self.lineage.vouched(epoch, certificate)?;
+        let _signers = self.signers(certificate)?;
         self.ledger.name()?;
         if self.ledger.attested() != certified.root() {
             return Err(Unfounded::Other(height.get()));
@@ -184,9 +185,46 @@ impl Replay {
         Ok(())
     }
 
-    /// Whether it applied a height since it started, or moved on to a state.
-    pub(super) const fn has_passed(&self) -> bool {
-        self.epoch.is_some()
+    /// The state it reached, if a second begins before `time`, that of the next
+    /// height.
+    pub(super) fn eve(&mut self, time: Time) -> Result<Option<Eve>, Unfounded> {
+        Ok(self.ledger.eve(time)?)
+    }
+
+    /// What shows others the state it is at, which `word` certifies, and who signed
+    /// that.
+    pub(super) fn certified(&self, word: &Certificate) -> Result<(Certified, Vouchers), Unfounded> {
+        // Any proof says what leads back: that of one key is as small as any.
+        let first = Window::from(Span::only(&[]));
+        let version = self.ledger.kv().version();
+        let proof = self.ledger.prove_keys_at(&first, version)?;
+        let vouchers = self.signers(word)?.clone();
+        Ok((Certified::new(proof, word.clone()), vouchers))
+    }
+
+    /// Who signed `certificate`, of the height it is at.
+    fn signers(&self, certificate: &Certificate) -> Result<&Vouchers, Unfounded> {
+        let height = self.ledger.height().get();
+        let epoch = self.epoch.ok_or(Unfounded::Loose(height))?;
+        self.lineage.vouched(epoch, certificate)
+    }
+
+    /// Checks those of `words` that come next and are of the height it is at,
+    /// unless it applied none since it started or moved on to a state, and passes
+    /// over those of heights before: the one that showed it, if one did.
+    pub(super) fn hear<'a>(
+        &mut self,
+        words: &mut Peekable<impl Iterator<Item = &'a Certificate>>,
+    ) -> Result<Option<&'a Certificate>, Unfounded> {
+        let at = self.ledger.height();
+        let mut shown = None;
+        while let Some(word) = words.next_if(|word| word.applied().height() <= at) {
+            if word.applied().height() == at && self.epoch.is_some() {
+                self.show(word)?;
+                shown = Some(word);
+            }
+        }
+        Ok(shown)
     }
 
     /// The height it reached.
