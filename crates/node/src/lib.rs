@@ -842,9 +842,9 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                         turns.end(Chore::Index);
                         let indexes = indexes.clone();
                         let held = store.replicas();
-                        let committees = replicas.all().into_values();
+                        let committees = replicas.clone();
                         indexing = Some(tokio::task::spawn_blocking(move || {
-                            indexes.keep_up(held, committees.map(|member| member as Arc<_>))
+                            indexes.keep_up(held, &committees)
                         }));
                         turns.begin(Chore::Index);
                     }

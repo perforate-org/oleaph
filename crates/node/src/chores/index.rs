@@ -38,7 +38,7 @@ use oleaph_client::{Depth, Hit};
 use oleaph_consensus::Replicated as _;
 use oleaph_feed::Followable;
 use oleaph_index::{Embedded, Encoder, Index, IndexError, Reader};
-use oleaph_net::{Replica, Unsearched};
+use oleaph_net::{Replica, Replicas, Unsearched};
 use oleaph_raft::{Followed, Following};
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{AnyMedium, Keys, Searchable, Searched, Version, group};
@@ -113,19 +113,17 @@ impl Indexes {
     ///
     /// How many shards it indexes.
     #[must_use]
-    pub fn keep_up(
-        &self,
-        replicas: Vec<Arc<Replica>>,
-        committees: impl IntoIterator<Item = Arc<dyn Followable>>,
-    ) -> usize {
+    pub fn keep_up(&self, replicas: Vec<Arc<Replica>>, committees: &Replicas) -> usize {
         let mut indexed = 0_usize;
         let here: BTreeSet<ShardId> = replicas.iter().map(|replica| replica.shard_id()).collect();
         self.drop_others(&here);
-        let followed = replicas.iter().map(|replica| {
-            let replica: Arc<dyn Followable> = Arc::<Replica>::clone(replica);
-            replica
-        });
-        let followed: Vec<_> = followed.chain(committees).collect();
+        let mut followed: Vec<Arc<dyn Followable>> = Vec::new();
+        for replica in &replicas {
+            followed.push(Arc::<Replica>::clone(replica));
+        }
+        for member in committees.all().into_values() {
+            followed.push(member);
+        }
         self.words.keep_up(&followed);
         let replicas = replicas
             .into_iter()
