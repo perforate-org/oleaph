@@ -21,6 +21,7 @@ import { hosted } from "./build.ts";
 import { writing } from "./data.ts";
 import { isChanged, keptOf } from "./formats.ts";
 import { items } from "./items.ts";
+import { milliseconds } from "./lives.ts";
 import { asking, Refused } from "./refused.ts";
 import type { Said } from "./socket.ts";
 import { type DaemonRequest, handled, type Message, type Request, type Timer } from "./outcalls.ts";
@@ -144,14 +145,6 @@ export function putMany<K, V>(
   items(entries).forEach(([key, value]) => typed.putEntry(key, kept.toBytes(value), packed));
   const lives = expiresIn === undefined ? undefined : milliseconds(expiresIn);
   asking(() => keys.putPacked(packed.frame, lives));
-}
-
-/** `length` in whole milliseconds, no shorter than it is. */
-function milliseconds(length: number): bigint {
-  if (!(length >= 0 && length <= Number.MAX_SAFE_INTEGER)) {
-    throw new RangeError(`expiresIn is ${length}, not a number of milliseconds`);
-  }
-  return BigInt(Math.ceil(length));
 }
 
 /** Deletes `key` of `map`: the value it held. */

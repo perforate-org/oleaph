@@ -209,6 +209,8 @@ module collect {
   /// forgot.
   val steady: bool = answers.size() <= 1
 
+  //= docs/cluster.md#durability
+  //# a power loss never leaves it applied in only some of them
   /// A shard that committed its part did so as the primary did, and none
   /// that prepared its part aborted what the primary committed.
   val alike: bool = Shards.forall(s =>

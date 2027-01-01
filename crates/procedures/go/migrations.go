@@ -2,7 +2,9 @@ package oleaph
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 
 	"github.com/perforate-org/oleaph-go/internal/formats"
 	"github.com/perforate-org/oleaph-go/internal/host"
@@ -13,15 +15,25 @@ import (
 // migration has forever, so one that is done with stays, as [Settled].
 type Migrations map[int]Migration
 
-// Migration is one of an app's: what [Change], [Each], [EachCell], [Once] and [Settled] make.
-type Migration struct{ is formats.Migration }
+// Migration is one of an app's: what [Change], [ChangeVolume], [Each], [EachCell], [Once], [Settled] and
+// [Upgrade] make.
+type Migration struct {
+	is formats.Migration
+	// upgrade is what it is instead, if it is one.
+	upgrade *upgrade
+}
 
-// Data is what keeps values that a migration may be of: a [Map], or a [Cell].
+// Data is what keeps values that a migration may be of: a [Map], a [Cell], a [Journal], a [Queue] or a
+// [Volume].
 type Data interface{ data() *formats.Data }
 
 func (m Map[K, V]) data() *formats.Data { return dataOf[V](m.prefix) }
 
 func (c Cell[V]) data() *formats.Data { return dataOf[V](c.scope.keys(layout.ACell)) }
+
+func (j Journal[V]) data() *formats.Data { return recordsOf(j.scope.keys(layout.AJournal), j.held) }
+
+func (q Queue[V]) data() *formats.Data { return recordsOf(q.scope.keys(layout.AQueue), q.held) }
 
 func dataOf[V any](prefix []byte) *formats.Data {
 	at, err := layout.Locate(prefix)
@@ -52,15 +64,16 @@ func dataOf[V any](prefix []byte) *formats.Data {
 //
 // Each is of the map wherever its [Type] keeps one: in every plot, and for every key that Of was given.
 func Migrate(all Migrations) {
-	each := make(map[int]formats.Migration, len(all))
-	for number, m := range all {
-		each[number] = m.is
+	each := make(map[int][]formats.Migration, len(all))
+	for _, number := range slices.Sorted(maps.Keys(all)) {
+		each[number] = all[number].all()
 	}
 	formats.Declare(each)
+	checkVersions()
 }
 
-// Change gives the values of a map or a cell another type: up makes a new value of an old one, which it
-// does as an old one is read, until each is rewritten.
+// Change gives the values of a map, a cell, a journal or a queue another type: up makes a new value of an
+// old one, which it does as an old one is read, until each is rewritten.
 //
 // While the version of the app from before may run, down makes an old value of each new one that is
 // written, so that it can read them. If down is nil, that version cannot run once this one does.
@@ -71,7 +84,27 @@ func Change[Before, After any](of Data, up func(Before) After, down func(After) 
 	if down != nil {
 		change.Down = over(down)
 	}
-	return Migration{formats.Migration{Of: of.data(), Change: change}}
+	return Migration{is: formats.Migration{Of: of.data(), Change: change}}
+}
+
+// ChangeVolume gives the bytes of a volume another layout: up makes the new ones of the old ones, in place.
+// There is no way back, as of a [Change] without down.
+//
+//	// A count, of 4 bytes and since this change of 8.
+//	2: oleaph.ChangeVolume(count, func(v oleaph.Volume) {
+//		var n [8]byte
+//		v.ReadAt(n[:4], 0)
+//		v.WriteAt(n[:], 0)
+//	}),
+//
+// What up does is in memory, and written once all of it is done. So the volume is to end within its first
+// 16 MiB: a larger one is for the app to change, some of it at a time.
+func ChangeVolume(of Volume, up func(Volume)) Migration {
+	change := &formats.Change{Up: func(v reflect.Value) reflect.Value {
+		up(asOf[Volume](v))
+		return v
+	}}
+	return Migration{is: formats.Migration{Of: of.data(), Change: change}}
 }
 
 // over is do with values whose type only it knows.
@@ -91,21 +124,21 @@ func over[A, B any](do func(A) B) func(reflect.Value) reflect.Value {
 func Each[K, V any](of Map[K, V], visit func(key K, value V, at Place)) Migration {
 	data := of.data()
 	of.prefix = data.Prefix
-	return Migration{formats.Migration{Of: data, Visit: func(at layout.Located, v reflect.Value) {
+	return Migration{is: formats.Migration{Of: data, Visit: func(_ []byte, at layout.Located, v reflect.Value) {
 		visit(of.keyOf(at.Key), asOf[V](v), Place{at})
 	}}}
 }
 
 // EachCell is [Each] for a cell: one that Of splits has a value for each key.
 func EachCell[V any](of Cell[V], visit func(value V, at Place)) Migration {
-	return Migration{formats.Migration{Of: of.data(), Visit: func(at layout.Located, v reflect.Value) {
+	return Migration{is: formats.Migration{Of: of.data(), Visit: func(_ []byte, at layout.Located, v reflect.Value) {
 		visit(asOf[V](v), Place{at})
 	}}}
 }
 
 // Once does run once for the space, on the shard that keeps the first of the app's keys, and before what
 // a later migration does there.
-func Once(run func()) Migration { return Migration{formats.Migration{Run: run}} }
+func Once(run func()) Migration { return Migration{is: formats.Migration{Run: run}} }
 
 // Settled is what is left of a migration once nothing from before it is: its code can go, and the number
 // stays. It names what the migration was of, unless the app has that no more or it was [Once].
@@ -113,7 +146,7 @@ func Settled(of ...Data) Migration {
 	if len(of) == 0 {
 		return Migration{}
 	}
-	return Migration{formats.Migration{Of: of[0].data()}}
+	return Migration{is: formats.Migration{Of: of[0].data()}}
 }
 
 // Place is where a value lies that a migration visits.

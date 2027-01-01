@@ -178,7 +178,8 @@ Each `set` writes the whole value, so keep it small, 64 KiB at most as a guide. 
 a map, one entry for each item.
 
 When a new version of the app keeps its values in another format, for example `Settings` with one
-more field, a [migration](apps.md#change-the-data-an-app-keeps) changes those that are there.
+more field, a [migration](apps.md#change-the-data-an-app-keeps) changes those that are there. The same
+goes for what a map, a journal, a queue or a volume holds.
 
 ## Journal
 
@@ -417,15 +418,56 @@ func (r Ranking) Set(name string, score uint64) {
 game.Of(room).Set("ann", 10)
 ```
 
-In Rust, implement [`Structure`](../crates/procedures/guest/src/kept/scope.rs), whose documentation
+In Rust, implement [`Structure`](../crates/procedures/guest/src/kept/data/structure.rs), whose documentation
 has the same example.
 
 `scope` is a place of its own for the type's data. Two types never share a key, whatever they are
 called. `scope.set`, `scope.cell`, `scope.journal`, `scope.queue`, `scope.limit` and
 `scope.volume` declare the other parts, and `t.empty` is the value of a map whose keys say it all.
 
-The first argument, `"ranking"`, is part of where the data lies. Change it when the parts come to
-mean something else, and the new type starts empty.
+The first argument, `"ranking"`, is part of where the data lies. With another one the type starts
+empty.
+
+### Change what a type keeps
+
+A type numbers its versions by itself, from 2 on, and says what brings its data to each. It need not
+know which apps use it, nor how many migrations they have. Say the first version of this ranking had
+`scores` alone, and the second keeps them in order too:
+
+```ts
+const ranking = defineType("ranking", make, {
+  2: (scope) =>
+    each(scope.map("scores", t.text, t.u64), (name, score) =>
+      db.put(scope.map("order", t.tuple(t.u64, t.text), t.empty), [score, name], true),
+    ),
+});
+```
+
+```go
+var rankings = oleaph.NewType("ranking", newRanking, oleaph.Versions{
+    2: func(s oleaph.Scope) []oleaph.Migration {
+        r := newRanking(s)
+        return []oleaph.Migration{
+            oleaph.Each(r.scores, func(name string, score uint64, _ oleaph.Place) { r.order.Add(place{score, name}) }),
+        }
+    },
+})
+```
+
+An app says which of its [migrations](apps.md#change-the-data-an-app-keeps) brings its data there:
+
+```ts
+defineData({ migrations: { 5: upgrade(game, 2) } });
+```
+
+In Go it is `oleaph.Upgrade(game, 2)`. In Rust, [`Structure`](../crates/procedures/guest/src/kept/data/structure.rs)
+has a `VERSION` and its `migrations`, and the app says `Scope::named("game").upgrade(5, 2)`.
+
+- One migration changes the data of every room, and of every plot.
+- An app that leaves versions out goes through them at once: `upgrade(game, 4)` does what 2, 3 and 4
+  say.
+- An app that uses the new type and does not say `upgrade` is refused as it is installed.
+- A type within another is upgraded by that, in one of its own versions.
 
 ## Cache
 

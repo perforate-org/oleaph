@@ -38,6 +38,16 @@
 ///   and those beyond that arrived too. All of a line arrive in the end, so
 ///   that little is kept.
 ///
+/// The space of either may sync its disks only every so often. When the power
+/// of a majority of its nodes goes, a shard stands again as their disks had
+/// it, and has forgotten what it did since. So each goes by what it heard of
+/// the other only if the disks hold it: the leader brings a mail once they
+/// hold that it was sent, hears that it arrived, and what came of it, once
+/// those of the mailbox hold that, and has the mailbox forget it once they
+/// hold that the app was told (`Outbox::firm` and `OleaphMailbox` in
+/// `crates/access/lenticel/src/mail`). A Byzantine fault tolerant shard always
+/// syncs what it orders.
+///
 /// The model:
 ///
 /// - One daemon, and two shards that may hold the keys of the app. At first
@@ -70,6 +80,28 @@ module mailbox {
 
   /// What the mailbox holds.
   type Box = { arrived: int -> Arrived, waiting: List[Mail], arrivals: List[Mail] }
+
+  /// The shards, as the variables of these names are.
+  type Sides = {
+    holder: int -> int,
+    lines: int -> int,
+    lineCount: int,
+    last: int -> int,
+    outbox: int -> Set[Mail],
+    heard: int -> Set[Mail],
+    mails: int,
+    lapsed: Set[int],
+    handed: int -> int,
+  }
+
+  /// The mailbox, and what was done with its mails.
+  type Desk = {
+    arrived: int -> Arrived,
+    waiting: List[Mail],
+    over: Set[Mail],
+    arrivals: List[Mail],
+    done: int -> int,
+  }
 
   /// What of a line arrived: all up to `floor`, and those `beyond`.
   type Arrived = { floor: int, beyond: Set[int] }
@@ -111,6 +143,9 @@ module mailbox {
   /// How many times each mail was done, and handed back to the app.
   var done: int -> int
   var handed: int -> int
+  /// The shards, and the mailbox, as the disks hold them.
+  var keptSides: Sides
+  var keptDesk: Desk
 
   // ------------------------------------------------------------------
   // Rules
@@ -148,6 +183,73 @@ module mailbox {
   // Actions
   // ------------------------------------------------------------------
 
+  action noneSynced: bool = all { keptSides' = keptSides, keptDesk' = keptDesk }
+
+  action sidesAre(it: Sides): bool = all {
+    holder' = it.holder,
+    lines' = it.lines,
+    lineCount' = it.lineCount,
+    last' = it.last,
+    outbox' = it.outbox,
+    heard' = it.heard,
+    mails' = it.mails,
+    lapsed' = it.lapsed,
+    handed' = it.handed,
+  }
+
+  action deskIs(it: Desk): bool = all {
+    arrived' = it.arrived,
+    waiting' = it.waiting,
+    over' = it.over,
+    arrivals' = it.arrivals,
+    done' = it.done,
+  }
+
+  /// The shards become `it`, and their disks hold that.
+  action sidesBecome(it: Sides): bool =
+    all { sidesAre(it), keptSides' = it, keptDesk' = keptDesk }
+
+  val sides: Sides = {
+    holder: holder,
+    lines: lines,
+    lineCount: lineCount,
+    last: last,
+    outbox: outbox,
+    heard: heard,
+    mails: mails,
+    lapsed: lapsed,
+    handed: handed,
+  }
+
+  val desk: Desk =
+    { arrived: arrived, waiting: waiting, over: over, arrivals: arrivals, done: done }
+
+  action noneOnItsWay: bool = all { brought' = brought, shown' = shown, returned' = returned }
+
+  /// The disks of the shards are synced.
+  action syncSides: bool = all {
+    keptSides' = sides,
+    keptDesk' = keptDesk,
+    sidesAre(sides),
+    deskIs(desk),
+    noneOnItsWay,
+  }
+
+  /// The disks of the mailbox's shard are synced.
+  action syncDesk: bool = all {
+    keptSides' = keptSides,
+    keptDesk' = desk,
+    sidesAre(sides),
+    deskIs(desk),
+    noneOnItsWay,
+  }
+
+  /// The power of the shards goes.
+  action loseSides: bool = all { noneSynced, sidesAre(keptSides), deskIs(desk), noneOnItsWay }
+
+  /// The power of the mailbox's shard goes.
+  action loseDesk: bool = all { noneSynced, sidesAre(sides), deskIs(keptDesk), noneOnItsWay }
+
   action keysStay: bool = all { holder' = holder, lines' = lines, lineCount' = lineCount }
 
   action noneShown: bool = all { shown' = shown, lapsed' = lapsed }
@@ -179,16 +281,18 @@ module mailbox {
       noneShown,
       keysStay,
       boxStays,
+      noneSynced,
     }
   }
 
   /// The leader of `shard` brings `mail`, the first that it did not hear
-  /// arrived.
+  /// arrived, once the disks hold that it was sent.
   action bring(shard: int, mail: Mail): bool = all {
     val unheard = outbox.get(shard).exclude(heard.get(shard))
     all {
       unheard.contains(mail),
       unheard.forall(other => mail.id <= other.id),
+      keptSides.outbox.get(shard).contains(mail),
     },
     brought' = brought.union(Set(mail)),
     outbox' = outbox,
@@ -200,6 +304,7 @@ module mailbox {
     noneShown,
     keysStay,
     boxStays,
+    noneSynced,
   }
 
   /// A copy of `mail` comes to the mailbox.
@@ -226,6 +331,7 @@ module mailbox {
     returned' = returned,
     handed' = handed,
     keysStay,
+    noneSynced,
   }
 
   /// A member shows what the outbox of `shard` holds, up to the mail `latest`.
@@ -233,6 +339,7 @@ module mailbox {
     val front = outbox.get(shard).filter(mail => mail.id <= latest)
     all {
       front != Set(),
+      front.subseteq(keptSides.outbox.get(shard)),
       shown' = shown.union(Set(front)),
       lapsed' = lapsed,
       changes({ arrived: arrived, waiting: waiting, arrivals: arrivals }),
@@ -254,25 +361,24 @@ module mailbox {
     val shard = holder.get(mail.key)
     all {
       outbox.get(shard).contains(mail),
-      outbox' = outbox.setBy(shard, held => held.exclude(Set(mail))),
-      heard' = heard.setBy(shard, held => held.exclude(Set(mail))),
-      handed' = handed.setBy(mail.id, n => n + 1),
-      lapsed' = lapsed.union(Set(mail.id)),
-      shown' = shown,
-      returned' = returned,
-      brought' = brought,
-      last' = last,
-      mails' = mails,
-      keysStay,
-      boxStays,
+      sidesBecome({
+        ...sides,
+        outbox: outbox.setBy(shard, held => held.exclude(Set(mail))),
+        heard: heard.setBy(shard, held => held.exclude(Set(mail))),
+        handed: handed.setBy(mail.id, n => n + 1),
+        lapsed: lapsed.union(Set(mail.id)),
+      }),
+      deskIs(desk),
+      noneOnItsWay,
     }
   }
 
-  /// The shard that holds the key of `mail` hears that it arrived.
+  /// The shard that holds the key of `mail` hears that it arrived, once the
+  /// disks hold that.
   action hear(mail: Mail): bool = {
     val shard = holder.get(mail.key)
     all {
-      isKnown(arrived.get(mail.line), mail.number),
+      isKnown(keptDesk.arrived.get(mail.line), mail.number),
       brought.contains(mail),
       outbox.get(shard).contains(mail),
       heard' = heard.setBy(shard, those => those.union(Set(mail))),
@@ -285,6 +391,7 @@ module mailbox {
       noneShown,
       keysStay,
       boxStays,
+      noneSynced,
     }
   }
 
@@ -309,11 +416,13 @@ module mailbox {
     handed' = handed,
     noneShown,
     keysStay,
+    noneSynced,
   }
 
-  /// What came of `mail` is sent back.
+  /// What came of `mail` is sent back, once the disks hold it.
   action give(mail: Mail): bool = all {
     over.contains(mail),
+    keptDesk.over.contains(mail),
     returned' = returned.union(Set(mail)),
     brought' = brought,
     outbox' = outbox,
@@ -324,6 +433,7 @@ module mailbox {
     noneShown,
     keysStay,
     boxStays,
+    noneSynced,
   }
 
   /// A copy of what came of `mail` applies on the shard that holds its key:
@@ -348,15 +458,16 @@ module mailbox {
       noneShown,
       keysStay,
       boxStays,
+      noneSynced,
     }
   }
 
   /// The mailbox forgets what came of `mail`, once the shard that holds its
-  /// key answered that it has the mail no more.
+  /// key answered that it has the mail no more, and its disks hold that.
   action forget(mail: Mail): bool = all {
     over.contains(mail),
     returned.contains(mail),
-    not(outbox.get(holder.get(mail.key)).contains(mail)),
+    not(keptSides.outbox.get(holder.get(mail.key)).contains(mail)),
     over' = over.exclude(Set(mail)),
     arrived' = arrived,
     waiting' = waiting,
@@ -371,44 +482,40 @@ module mailbox {
     handed' = handed,
     noneShown,
     keysStay,
+    noneSynced,
   }
 
   /// The upper keys go to the other shard, which gets a line of its own.
-  action split: bool = all {
-    Upper.forall(key => holder.get(key) == 0),
-    lineCount <= MaxSplits,
-    holder' = Keys.mapBy(key => if (Upper.contains(key)) 1 else 0),
-    lines' = lines.set(1, lineCount),
-    lineCount' = lineCount + 1,
+  action split: bool = {
     val goes = outbox.get(0).filter(mail => Upper.contains(mail.key))
     all {
-      outbox' = Map(0 -> outbox.get(0).exclude(goes), 1 -> goes),
-      heard' = Map(0 -> heard.get(0).exclude(goes), 1 -> heard.get(0).intersect(goes)),
-    },
-    last' = last.set(1, 0),
-    mails' = mails,
-    brought' = brought,
-    returned' = returned,
-    handed' = handed,
-    noneShown,
-    boxStays,
+      Upper.forall(key => holder.get(key) == 0),
+      lineCount <= MaxSplits,
+      sidesBecome({
+        ...sides,
+        holder: Keys.mapBy(key => if (Upper.contains(key)) 1 else 0),
+        lines: lines.set(1, lineCount),
+        lineCount: lineCount + 1,
+        last: last.set(1, 0),
+        outbox: Map(0 -> outbox.get(0).exclude(goes), 1 -> goes),
+        heard: Map(0 -> heard.get(0).exclude(goes), 1 -> heard.get(0).intersect(goes)),
+      }),
+      deskIs(desk),
+      noneOnItsWay,
+    }
   }
 
   /// And come back.
   action join: bool = all {
     Upper.forall(key => holder.get(key) == 1),
-    holder' = Keys.mapBy(_ => 0),
-    lines' = lines,
-    lineCount' = lineCount,
-    outbox' = Map(0 -> outbox.get(0).union(outbox.get(1)), 1 -> Set()),
-    heard' = Map(0 -> heard.get(0).union(heard.get(1)), 1 -> Set()),
-    last' = last,
-    mails' = mails,
-    brought' = brought,
-    returned' = returned,
-    handed' = handed,
-    noneShown,
-    boxStays,
+    sidesBecome({
+      ...sides,
+      holder: Keys.mapBy(_ => 0),
+      outbox: Map(0 -> outbox.get(0).union(outbox.get(1)), 1 -> Set()),
+      heard: Map(0 -> heard.get(0).union(heard.get(1)), 1 -> Set()),
+    }),
+    deskIs(desk),
+    noneOnItsWay,
   }
 
   action init: bool = all {
@@ -429,9 +536,31 @@ module mailbox {
     arrivals' = [],
     done' = 0.to(MaxMails - 1).mapBy(_ => 0),
     handed' = 0.to(MaxMails - 1).mapBy(_ => 0),
+    keptSides' = {
+      holder: Keys.mapBy(_ => 0),
+      lines: Map(0 -> 0, 1 -> 0),
+      lineCount: 1,
+      last: Map(0 -> 0, 1 -> 0),
+      outbox: Map(0 -> Set(), 1 -> Set()),
+      heard: Map(0 -> Set(), 1 -> Set()),
+      mails: 0,
+      lapsed: Set(),
+      handed: 0.to(MaxMails - 1).mapBy(_ => 0),
+    },
+    keptDesk' = {
+      arrived: 0.to(MaxSplits).mapBy(_ => Nothing),
+      waiting: [],
+      over: Set(),
+      arrivals: [],
+      done: 0.to(MaxMails - 1).mapBy(_ => 0),
+    },
   }
 
   action step: bool = any {
+    syncSides,
+    syncDesk,
+    loseSides,
+    loseDesk,
     nondet key = Keys.oneOf()
     post(key),
     nondet shard = Set(0, 1).oneOf()
@@ -520,14 +649,17 @@ module b4 {
     val it = mail(0, 1, 0, 1)
     init
       .then(post(1))
+      .then(syncSides)
       .then(bring(0, it))
       .then(arrive(it))
       .then(arrive(it))
       .then(finish)
       .then(arrive(it))
-      .then(all { assert(waiting == []), give(it) })
+      .then(all { assert(waiting == []), syncDesk })
+      .then(give(it))
       .then(take(it))
       .then(take(it))
+      .then(syncSides)
       .then(forget(it))
       .then(arrive(it))
       .then(all { assert(waiting == []), assert(over == Set()), assert(handed.get(0) == 1), assert(safety), post(1) })
@@ -540,9 +672,12 @@ module b4 {
     init
       .then(post(1))
       .then(post(1))
-      .then(all { assert(not(outbox.get(0).exclude(heard.get(0)).forall(m => two.id <= m.id))), bring(0, one) })
+      .then(all { assert(not(outbox.get(0).exclude(heard.get(0)).forall(m => two.id <= m.id))), syncSides })
+      .then(bring(0, one))
       .then(arrive(one))
+      .then(syncDesk)
       .then(hear(one))
+      .then(syncSides)
       .then(bring(0, two))
       .then(arrive(two))
       .then(all { assert(waiting == [one, two]), assert(arrived.get(0) == { floor: 2, beyond: Set() }), assert(safety), post(1) })
@@ -553,6 +688,7 @@ module b4 {
     init
       .then(post(1))
       .then(post(1))
+      .then(syncSides)
       .then(bring(0, mail(1, 1, 0, 2)))
       .fail()
 
@@ -565,6 +701,7 @@ module b4 {
       .then(post(1))
       .then(post(2))
       .then(split)
+      .then(syncSides)
       .then(bring(1, high))
       .then(arrive(high))
       .then(all { assert(arrived.get(0) == { floor: 0, beyond: Set(2) }), assert(safety), bring(0, low) })
@@ -574,28 +711,20 @@ module b4 {
   }
 
   /// The two halves number their further mails apart.
-  run theHalvesNumberApartTest =
+  run theHalvesNumberApartTest = {
+    val low = mail(0, 1, 0, 1)
+    val high = mail(1, 2, 1, 1)
     init
       .then(split)
       .then(post(1))
       .then(post(2))
-      .then(all {
-        nondet it = outbox.get(0).oneOf()
-        bring(0, it),
-      })
-      .then(all {
-        nondet it = outbox.get(1).oneOf()
-        bring(1, it),
-      })
-      .then(all {
-        nondet it = brought.filter(m => m.key == 1).oneOf()
-        arrive(it),
-      })
-      .then(all {
-        nondet it = brought.filter(m => m.key == 2).oneOf()
-        arrive(it),
-      })
-      .then(all { assert(waiting.length() == 2), assert(safety), finish })
+      .then(syncSides)
+      .then(bring(0, low))
+      .then(bring(1, high))
+      .then(arrive(low))
+      .then(arrive(high))
+      .then(all { assert(waiting == [low, high]), assert(safety), finish })
+  }
 
   /// A runner that is shown an old outbox brings nothing a second time, and
   /// all mails of a new one in order.
@@ -604,13 +733,17 @@ module b4 {
     val two = mail(1, 1, 0, 2)
     init
       .then(post(1))
+      .then(syncSides)
       .then(show(0, 3))
       .then(post(1))
+      .then(syncSides)
       .then(show(0, 3))
       .then(fetch(Set(one, two)))
       .then(all { assert(waiting == [one, two]), finish })
+      .then(syncDesk)
       .then(give(one))
       .then(take(one))
+      .then(syncSides)
       .then(forget(one))
       .then(fetch(Set(one)))
       .then(all { assert(waiting == [two]), assert(over == Set()), assert(safety), finish })
@@ -622,10 +755,12 @@ module b4 {
     val it = mail(0, 1, 0, 1)
     init
       .then(post(1))
+      .then(syncSides)
       .then(show(0, 3))
       .then(fetch(Set(it)))
       .then(lapse(it))
       .then(finish)
+      .then(syncDesk)
       .then(give(it))
       .then(take(it))
       .then(all { assert(handed.get(0) == 1), forget(it) })
@@ -638,9 +773,11 @@ module b4 {
     val it = mail(0, 2, 0, 1)
     init
       .then(post(2))
+      .then(syncSides)
       .then(bring(0, it))
       .then(arrive(it))
       .then(finish)
+      .then(syncDesk)
       .then(give(it))
       .then(split)
       .then(take(it))
@@ -654,10 +791,71 @@ module b4 {
     val it = mail(0, 1, 0, 1)
     init
       .then(post(1))
+      .then(syncSides)
+      .then(bring(0, it))
+      .then(arrive(it))
+      .then(finish)
+      .then(syncDesk)
+      .then(give(it))
+      .then(syncSides)
+      .then(forget(it))
+      .fail()
+  }
+
+  /// The power of the shard goes right after the app was told: it awaits an
+  /// answer again, and the mailbox has it still.
+  run aPowerLossLosesNoAnswerTest = {
+    val it = mail(0, 1, 0, 1)
+    init
+      .then(post(1))
+      .then(syncSides)
+      .then(bring(0, it))
+      .then(arrive(it))
+      .then(finish)
+      .then(syncDesk)
+      .then(give(it))
+      .then(take(it))
+      .then(all { assert(handed.get(0) == 1), loseSides })
+      .then(all { assert(outbox.get(0) == Set(it)), assert(safety), loseDesk })
+      .then(all { assert(over == Set(it)), assert(safety), take(it) })
+      .then(all { assert(handed.get(0) == 1), assert(safety), post(1) })
+  }
+
+  /// Nobody goes by what no disk holds: a mail that was sent,
+  run aMailIsBroughtOnceTheDisksHoldItTest =
+    init.then(post(1)).then(bring(0, mail(0, 1, 0, 1))).fail()
+
+  /// that arrived,
+  run anArrivalIsHeardOnceTheDisksHoldItTest = {
+    val it = mail(0, 1, 0, 1)
+    init.then(post(1)).then(syncSides).then(bring(0, it)).then(arrive(it)).then(hear(it)).fail()
+  }
+
+  /// that is over,
+  run anEndIsToldOnceTheDisksHoldItTest = {
+    val it = mail(0, 1, 0, 1)
+    init
+      .then(post(1))
+      .then(syncSides)
       .then(bring(0, it))
       .then(arrive(it))
       .then(finish)
       .then(give(it))
+      .fail()
+  }
+
+  /// or that the app was told of.
+  run anEndIsForgottenOnceTheDisksHoldThatItWasToldTest = {
+    val it = mail(0, 1, 0, 1)
+    init
+      .then(post(1))
+      .then(syncSides)
+      .then(bring(0, it))
+      .then(arrive(it))
+      .then(finish)
+      .then(syncDesk)
+      .then(give(it))
+      .then(take(it))
       .then(forget(it))
       .fail()
   }

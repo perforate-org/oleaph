@@ -4549,6 +4549,7 @@ dependencies = [
  "blake3",
  "lara-graph",
  "oleaph-codec",
+ "oleaph-data",
  "oleaph-graph",
  "oleaph-storage",
  "proptest",
