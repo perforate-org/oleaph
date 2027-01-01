@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::reads::{Look, Looked};
+use oleaph_graph::Spot;
+
+use crate::reads::{Look, Looked, Reads};
+use crate::recent::Touch;
 use crate::stretch::{Place, Stretch};
 
 use self::apart::{Apart, Kept};
@@ -69,9 +72,39 @@ impl Ids {
     }
 }
 
+/// Which watches look at which keys, and at which spots of the graph.
+#[derive(Debug, Default)]
+pub(crate) struct Lookers {
+    keys: Index<Box<[u8]>>,
+    spots: Index<Spot>,
+}
+
+impl Lookers {
+    /// Adds the watch `id`, which looks at what `reads` tells.
+    pub(crate) fn add(&mut self, id: WatchId, reads: &Reads) {
+        self.keys.add(id, reads.looked_keys());
+        self.spots.add(id, reads.looked_spots());
+    }
+
+    /// Removes it, which looked at what `reads` tells.
+    pub(crate) fn remove(&mut self, id: WatchId, reads: &Reads) {
+        self.keys.remove(id, reads.looked_keys());
+        self.spots.remove(id, reads.looked_spots());
+    }
+
+    /// Adds the watches that look at some of what `touch` changed to `into`.
+    pub(crate) fn at(&self, touch: &Touch, into: &mut Vec<WatchId>) {
+        match touch {
+            Touch::Key(key) => self.keys.at(key, into),
+            Touch::Keys(keys) => self.keys.within(keys, into),
+            Touch::Spots(spots) => self.spots.within(spots, into),
+        }
+    }
+}
+
 /// Which watches look at which places of one kind.
 #[derive(Debug)]
-pub(crate) struct Index<P> {
+struct Index<P> {
     /// By the places looked at one by one, which most are.
     places: BTreeMap<P, Ids>,
     /// Stretches that met none of these when they came.

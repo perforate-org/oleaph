@@ -172,18 +172,14 @@ impl Volume {
 
     /// Which pages it has.
     fn extent(&self, _query: Query<'_>) -> Result<Extent, Error> {
-        let mut held = [0; 8];
-        let read = self.pages.read(Slot::Extent, 0, &mut held);
-        read.map_err(Refusal::from)?;
-        let [a, b, c, d, start @ ..] = held;
+        let [a, b, c, d, start @ ..] = self.pages.beside::<8>()?;
         Ok(u32::from_le_bytes(start)..u32::from_le_bytes([a, b, c, d]))
     }
 
     /// Has it have the pages `extent`.
     fn extend(&self, extent: Extent) -> Result<(), Error> {
         let held = [extent.end.to_le_bytes(), extent.start.to_le_bytes()].concat();
-        let extended = self.pages.put(vec![(Slot::Extent, held)], None);
-        Ok(extended.map_err(Refusal::from)?)
+        self.pages.put_beside(&held)
     }
 }
 

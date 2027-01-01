@@ -10,11 +10,13 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Bound;
+use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 use oleaph_graph::{Finding, Gathered, GlobalVertexId, GraphRead, Opening, Place, Roster};
 
 use crate::command::script::Holding;
+use crate::command::script::worked::{Elsewhere, Recalled, Recalling};
 use crate::command::txn::{KeyRange, ReadSet};
 use crate::error::{Error, Result};
 use crate::group::{holds_partition, holds_partitions};
@@ -41,6 +43,8 @@ pub enum Missing {
     /// What a roster finds: of some of its partitions at least, the first
     /// among them.
     Listed(Roster),
+    /// The result for a question, which may be kept beside the shards.
+    Result(Vec<u8>),
 }
 
 /// A key and the value it holds.
@@ -138,6 +142,8 @@ pub struct Scout {
     /// Of the graph, before the call changed anything.
     gathered: Gathered,
     settling: Settling,
+    /// What finds the results the call asks for.
+    results: Elsewhere,
 }
 
 impl Scout {
@@ -147,6 +153,16 @@ impl Scout {
         Self {
             settling,
             ..Self::default()
+        }
+    }
+
+    /// The same, for a call whose results `results` finds: it
+    /// [stops](Missing::Result) at each that was not looked for yet.
+    #[must_use]
+    pub fn finding(self, results: Arc<dyn Recalling>) -> Self {
+        Self {
+            results: results.into(),
+            ..self
         }
     }
 
@@ -355,6 +371,7 @@ impl Scout {
             spans,
             gathered: self.gathered.within(|vgps| holds_partitions(held, &vgps)),
             settling: self.settling,
+            results: Elsewhere::default(),
         }
     }
 
@@ -616,6 +633,11 @@ impl Holding for Scout {
     fn count_between(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, Missing> {
         let count = self.entries(start, end)?.len();
         Ok(u64::try_from(count).unwrap_or(u64::MAX))
+    }
+
+    fn result(&mut self, question: &[u8]) -> Result<Recalled, Missing> {
+        let recalled = self.results.recall(question);
+        recalled.ok_or_else(|| Missing::Result(question.to_vec()))
     }
 }
 

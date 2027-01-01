@@ -12,7 +12,7 @@ use crate::args::project::linking::Linking;
 use crate::args::seating::Seating;
 use crate::args::{Callee, Joining};
 use oleaph_bft::Credits;
-use oleaph_crypto::{KeyPurpose, NodeSecret};
+use oleaph_crypto::{Algorithm, KeyPurpose, NodeSecret, SigningKey};
 use oleaph_data::Format;
 use oleaph_jobs::{PublisherId, Right};
 use oleaph_link::{Publishing, Repository, Wish};
@@ -78,7 +78,7 @@ fn spans_run_from_a_start_to_an_end_or_the_last_key() {
 
 #[test]
 fn keys_read_back_as_they_print() {
-    let public = NodeSecret::from_seed([3; 32]).public_key(KeyPurpose::Transport);
+    let public = NodeSecret::from_seed([3; 32]).transport_key();
     assert_eq!(key(&public.to_string()), Some(public.clone()), "roundtrip");
     let text = public.to_string();
     let short: String = text.chars().take(62).collect();
@@ -89,6 +89,12 @@ fn keys_read_back_as_they_print() {
         key(&format!("02{}", "0".repeat(62))),
         None,
         "not a curve point"
+    );
+    let classical = SigningKey::from_seed(Algorithm::Ed25519, [3; 32]).verifying_key();
+    assert_eq!(
+        key(&classical.to_string()),
+        None,
+        "a quantum computer breaks it"
     );
 }
 
@@ -379,8 +385,8 @@ fn a_run_line_says_how_much_clients_may_take() {
 
 #[test]
 fn a_run_line_parses() {
-    let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
-    let client_key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);
+    let peer_key = NodeSecret::from_seed([2; 32]).transport_key();
+    let client_key = NodeSecret::from_seed([5; 32]).transport_key();
     let line = format!(
         "run --id 1 --dir n1 --listen 127.0.0.1:7001 --peer 2=127.0.0.1:7002,{peer_key} --client {client_key} --guests 100 --founding 3 --bft s40 --charter s50 --bft s41 --split-above 4096 --split-above-in-pages 8192 --split-busier 10,20 --lost-after 90 --keep-free 7 --metrics 127.0.0.1:9100 --console 127.0.0.1:7500 --redis 127.0.0.1:6379 --awake 100 --found"
     );
@@ -518,7 +524,7 @@ fn a_client_with_a_charter_needs_no_peer() {
 
 #[test]
 fn a_client_line_parses() {
-    let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
+    let peer_key = NodeSecret::from_seed([2; 32]).transport_key();
     let line = format!("client --dir c --peer 2=127.0.0.1:7002,{peer_key} get a put b 1 del c");
     let Ok(Invocation::Client(session)) = parse(args(&line)) else {
         panic!("parses");
@@ -1218,7 +1224,7 @@ fn a_daemon_line_for_twitch_parses() {
 
 #[test]
 fn a_redis_line_parses() {
-    let peer_key = NodeSecret::from_seed([2; 32]).public_key(KeyPurpose::Transport);
+    let peer_key = NodeSecret::from_seed([2; 32]).transport_key();
     let line = format!(
         "redis --dir c --peer 2=127.0.0.1:7002,{peer_key} --space cache --listen 127.0.0.1:6380"
     );

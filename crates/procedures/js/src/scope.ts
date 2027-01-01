@@ -9,6 +9,7 @@ import { TypedCell } from "./cell.ts";
 import { TypedJournal, type JournalOptions } from "./journal.ts";
 import { Limit, type Rate } from "./limit.ts";
 import { TypedQueue } from "./queue.ts";
+import { Making } from "./results.ts";
 import { TypedSet } from "./set.ts";
 import { Volume } from "./volume.ts";
 
@@ -56,10 +57,13 @@ export class Scope implements Of<Scope> {
   readonly #path: Uint8Array;
   /** The names on its path alone: the same for every key and in every plot. */
   readonly #name: Uint8Array;
+  /** What makes the structure that the scope is of, or of a part of. */
+  readonly #making: Making | undefined;
 
-  private constructor(path: Uint8Array, name: Uint8Array) {
+  private constructor(path: Uint8Array, name: Uint8Array, making?: Making) {
     this.#path = path;
     this.#name = name;
+    this.#making = making;
   }
 
   /** The scope `name`. */
@@ -75,11 +79,11 @@ export class Scope implements Of<Scope> {
 
   of(...key: [ScopeKey, ...ScopeKey[]]): Scope {
     const path = key.reduce<Uint8Array>((path, part) => further(path, ...named(part)), this.#path);
-    return new Scope(path, this.#name);
+    return new Scope(path, this.#name, this.#making);
   }
 
   inPlot<P>(type: KeyType<P>, plot: P): Scope {
-    return new Scope(under(this.#path).inPlot(type, plot).prefix, this.#name);
+    return new Scope(under(this.#path).inPlot(type, plot).prefix, this.#name, this.#making);
   }
 
   /** The scope `name` within this one: for a structure that is a part of another. */
@@ -122,6 +126,28 @@ export class Scope implements Of<Scope> {
     return new Limit(this.scope(name), rate);
   }
 
+  /**
+   * The cache `name` of the scope, as {@link defineCache} has it: a function that
+   * returns what `work` returns, as it is kept or worked out now. For a structure
+   * that `defineType` defines, which makes it as it is made.
+   */
+  cache<A extends ScopeKey[], V>(name: string, type: ValueType<V>, work: (...args: A) => V): (...args: A) => V {
+    if (this.#making === undefined) {
+      throw new Error(`the cache ${name} is of no structure: make it in defineType, or with defineCache`);
+    }
+    return this.#making.cache(this.scope(name).#path, name, type, work);
+  }
+
+  /** @internal The scope of a structure of the kind `kind`, which lies at `path` and is named `name`. */
+  static ofMade(kind: string, path: Uint8Array, name: Uint8Array): Scope {
+    return new Scope(path, name, new Making(kind, path, name));
+  }
+
+  /** @internal What makes the structure that it is of, or of a part of. */
+  get making(): Making | undefined {
+    return this.#making;
+  }
+
   /** @internal The keys of the structure `standard` over the scope. */
   holding<K, V>(
     standard: (typeof Standard)[keyof typeof Standard],
@@ -134,10 +160,16 @@ export class Scope implements Of<Scope> {
 
   /** @internal The scope of a structure of the kind `kind` over this one. */
   ofKind(kind: string): Scope {
-    return this.#step(Step.kind, utf8.encode(kind));
+    const { path, name } = this.#stepped(Step.kind, utf8.encode(kind));
+    return Scope.ofMade(kind, path, name);
   }
 
-  #step(step: number, name: Uint8Array): Scope {
-    return new Scope(further(this.#path, step, name), further(this.#name, step, name));
+  #step(step: number, part: Uint8Array): Scope {
+    const { path, name } = this.#stepped(step, part);
+    return new Scope(path, name, this.#making);
+  }
+
+  #stepped(step: number, part: Uint8Array): { path: Uint8Array; name: Uint8Array } {
+    return { path: further(this.#path, step, part), name: further(this.#name, step, part) };
   }
 }

@@ -3,6 +3,7 @@
  * `oleaph-js build` puts it into an app that imports this.
  */
 
+import { query as cachedHost } from "oleaph:db/cached@0.1.0";
 import { type Code, type Eyes, type Failure, query as queryHost } from "oleaph:db/gql@0.1.0";
 
 import type { QueryParameter, QueryResult } from "@oleaph/data";
@@ -11,6 +12,7 @@ import { hosted } from "./build.ts";
 
 // Pure, for an app that never asks not to carry the engine.
 const host = /* @__PURE__ */ hosted({ query: queryHost });
+const kept = /* @__PURE__ */ hosted({ query: cachedHost });
 
 /**
  * What left the graph's answer undone: `code` says how, by the names that the
@@ -30,11 +32,11 @@ function isFailure(payload: unknown): payload is Failure {
   return typeof payload === "object" && payload !== null && "code" in payload && "message" in payload;
 }
 
-/** What the space's graph answers to an ask, as `eyes` see it, its failure thrown as a `GraphError`. */
-export function answered<T>({ frame, read }: Ask<T>, eyes: Eyes = "app"): T {
+/** What `query` answers to an ask, its failure thrown as a `GraphError`. */
+function told<T>({ frame, read }: Ask<T>, query: (frame: Uint8Array) => Uint8Array): T {
   let answer: Uint8Array;
   try {
-    answer = host.query(frame, eyes);
+    answer = query(frame);
   } catch (error) {
     const payload = typeof error === "object" && error !== null && "payload" in error ? error.payload : error;
     if (isFailure(payload)) {
@@ -43,6 +45,11 @@ export function answered<T>({ frame, read }: Ask<T>, eyes: Eyes = "app"): T {
     throw error;
   }
   return read(new Reader(answer));
+}
+
+/** What the space's graph answers to an ask, as `eyes` see it, its failure thrown as a `GraphError`. */
+export function answered<T>(ask: Ask<T>, eyes: Eyes = "app"): T {
+  return told(ask, (frame) => host.query(frame, eyes));
 }
 
 /**
@@ -100,5 +107,31 @@ export const forCaller = {
   },
   sql(query: string, parameters: readonly QueryParameter[] = []): QueryResult {
     return answered(asks.sql(query, parameters), "caller");
+  },
+} as const;
+
+/**
+ * Queries whose answers the node keeps in memory, until something that they were
+ * made from changes. The same query with the same parameters is then answered
+ * without a look at the graph:
+ *
+ * ```ts
+ * const { rows } = db.cached.gql("MATCH (p:Person) RETURN p.city AS city, COUNT(*) AS people");
+ * ```
+ *
+ * An answer is never older than that of `db.gql`: it is dropped with the
+ * change. It pays off where a query looks at much more than it answers, and
+ * is asked more often than that changes.
+ *
+ * Answers are kept for calls that only read, and those that depend on the time or
+ * on chance are not. A query that would change the graph throws a `GraphError`
+ * of the code `rejected`.
+ */
+export const cached = {
+  gql(query: string, parameters: Readonly<Record<string, QueryParameter>> = {}): QueryResult {
+    return told(asks.gql(query, parameters), (frame) => kept.query(frame));
+  },
+  sql(query: string, parameters: readonly QueryParameter[] = []): QueryResult {
+    return told(asks.sql(query, parameters), (frame) => kept.query(frame));
   },
 } as const;

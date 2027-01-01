@@ -1,5 +1,6 @@
 65271211080ebcfe crates/access/client/live/src/ears/tests.rs who_alone_says_that_it_changed_three_times_is_asked_last
 e1030847e0882ebd crates/access/client/live/src/tests/told.rs a_change_is_told_soon_and_that_there_is_none_from_time_to_time
+4e10e4c1c697d8fd crates/access/client/live/src/tests/told/worked.rs a_result_is_never_older_than_the_last_write_nor_torn
 d1d2cc1d3dbf77be crates/access/client/src/across/collect.rs every_shard_is_fenced_before_any_forgets
 8b6d4ee915a3e3a0 crates/access/client/src/across/tests.rs a_mixed_transaction_is_decided_on_the_cft_side
 f163be3b820f90e5 crates/access/client/src/across/tests.rs assurances_mix_only_with_leave
@@ -343,7 +344,7 @@ e26e774d38e954e3 crates/host/shares/src/lib.rs whoever_holds_much_leaves_as_much
 615249f4d83c94f4 crates/host/turns/src/line/tests.rs whoever_has_much_under_way_leaves_room
 35d960e17cd5f164 crates/meta/src/apps/bodies/tests.rs a_body_is_sent_in_the_parts_said_to_be_lacking
 56c9a6baf8cafe63 crates/meta/src/apps/bodies/tests.rs a_version_goes_over_the_one_before
-fa94fc04cf8145bb crates/meta/src/apps/controllers/tests.rs a_controller_installs_what_guards_no_machine
+d6688616635ccb37 crates/meta/src/apps/controllers/tests.rs a_controller_installs_what_guards_no_machine
 837a0e4790c67a92 crates/meta/src/apps/data/tests.rs a_change_waits_for_the_version_that_some_people_get
 8c840219e22258d6 crates/meta/src/apps/data/tests.rs a_version_without_a_way_back_writes_its_format_at_once
 7879998142e28bdf crates/meta/src/apps/data/tests.rs after_it_the_last_version_runs_once_all_is_written_back
@@ -419,6 +420,7 @@ ee54f33b079c42eb crates/net/src/endpoint/knocks.rs one_that_goes_on_with_nothing
 8adc3db30215aa39 crates/net/src/endpoint/knocks.rs that_a_key_is_not_trusted_goes_on_record
 ead9693541171f3c crates/net/src/endpoint/knocks.rs those_of_one_place_leave_room_to_shake_hands_to_others
 cc25b577dc3b9bba crates/net/src/tls.rs a_classical_key_exchange_is_refused
+9dfaaa2d07d61fce crates/net/src/tls.rs a_classical_key_shakes_no_hands
 3fcb05f4d78b5028 crates/net/src/tls.rs replicas_agree_on_the_post_quantum_key_exchange
 128ed7950f3dd031 crates/net/tests/quic.rs a_trusted_client_writes_and_reads_through_the_leader
 b0cbd0f6d6c6c5a1 crates/net/tests/quic.rs only_trusted_keys_get_through_and_only_as_themselves
@@ -485,6 +487,7 @@ fac1491fd588e2f6 crates/node/tests/console.rs a_trusted_client_runs_a_transactio
 5d6b8dd69288b647 crates/node/tests/console/apps.rs a_controller_installs_the_apps_of_a_cft_space_from_afar
 e5fa2fb47c8bde95 crates/node/tests/console/apps.rs a_node_answers_the_queries_of_a_space_it_is_told_to
 1de534641572fb96 crates/node/tests/console/apps.rs an_operator_reads_why_an_app_failed_and_how_long_its_pages_took
+0bb9033c31caaccc crates/node/tests/console/apps/cached.rs what_an_app_keeps_goes_with_the_write_that_changes_it
 84cd2f4779b86fec crates/node/tests/console/apps/deploying.rs a_branch_is_followed_wherever_git_is_spoken
 452469d00d3be8f2 crates/node/tests/console/apps/deploying.rs a_machine_puts_an_app_in_a_space_that_shares_a_shard_wherever_that_is
 bbe926f68711058d crates/node/tests/console/apps/deploying.rs a_machine_puts_an_app_on_a_bft_space_whose_controller_approves
@@ -599,6 +602,7 @@ b88d442e725ca59f crates/procedures/wasm/src/slots.rs calls_that_only_their_calle
 e1a8b11c9f75d923 crates/procedures/wasm/src/tests.rs a_set_holds_each_thing_once_and_apart_for_each_key
 967e649ba5af7ff7 crates/procedures/wasm/src/tests.rs a_value_put_to_expire_lives_until_then
 e632168e79532a0c crates/procedures/wasm/src/tests.rs a_volume_is_read_and_written_at_any_byte
+3a4c933291376999 crates/procedures/wasm/src/tests/cached.rs what_is_of_the_call_alone_is_not_kept
 b1375fc5c5e62c13 crates/procedures/wasm/src/tests/edits.rs a_call_draws_the_same_for_whoever_runs_it_and_nothing_twice
 82cd1d848552a18b crates/procedures/wasm/src/tests/fuel.rs a_call_burns_a_unit_for_each_byte_it_writes_or_reads
 36cb7a407f9a2b8c crates/procedures/wasm/src/tests/fuel.rs a_call_stops_at_the_read_that_takes_it_past_its_fuel
@@ -607,6 +611,7 @@ d79acaeecaf63fdd crates/procedures/wasm/src/tests/fuel.rs a_handler_burns_what_i
 e712b966250db131 crates/procedures/wasm/src/tests/logs.rs what_a_call_says_costs_it_fuel_for_each_byte
 b0da27f8b80a37bd crates/procedures/wasm/src/tests/logs.rs what_an_app_says_through_the_crate_tracing_is_logged_with_its_spans
 18b83ca05517da7c crates/procedures/wasm/src/tests/objects.rs an_app_puts_reads_lists_and_deletes_the_objects_of_its_bucket
+7e03d5ffdecab43a crates/procedures/wasm/src/tests/results.rs what_is_of_the_call_alone_is_no_result
 691ae3babd3d8241 crates/procedures/wasm/src/tests/setup.rs an_app_whose_setup_fails_is_not_installed
 d016358e727c4b5a crates/procedures/wasm/src/tests/web.rs a_handlers_randomness_is_the_same_on_every_replica_and_new_for_each_moment
 040216b5d6ae5cc8 crates/procedures/wasm/tests/js.rs a_hono_app_reads_who_called_and_the_calls_moment
@@ -747,6 +752,7 @@ dca11c3dabea94ca crates/search/follow/tests/postgres.rs whichever_side_stops_the
 308f2310ccd594fc crates/search/index/tests/index.rs a_document_is_found_by_its_words_until_it_changes
 649d60b9ecd41016 crates/search/index/tests/index.rs embeddings_find_passages_that_share_no_word_with_the_query
 eec150368922b203 crates/search/words/tests/words.rs a_text_is_found_as_soon_as_it_is_written_and_until_it_is_gone
+630f5a8f8444d1f9 crates/shard/watches/src/shelf/tests.rs a_result_is_made_of_what_was_read_for_it
 8eb963ab386737c8 crates/shard/watches/src/watches/tests.rs a_change_is_told_once_until_it_is_heard
 cb0427e663b8293f crates/storage/src/command/install/config.rs one_that_is_too_long_is_refused_and_does_not_decode
 d0f80488ce9e6122 crates/storage/src/command/install/daemons.rs a_space_lets_in_so_many
@@ -837,6 +843,8 @@ bd5437629581b646 specs/registry/registry.qnt advancing
 465b99feddf723d1 specs/registry/registry.qnt required
 b273b0083ae1138b specs/registry/registry.qnt seatedOnce
 bd5bac6f4c21f5d1 specs/restoring/restoring.qnt whole
+82624b51ff8949d6 specs/results/across.qnt exact
+8a3104215f18a27e specs/results/results.qnt exact
 1be08618c434ffbb specs/rollout/ledgers.qnt alike
 5c3725896dc14491 specs/rollout/ledgers.qnt careful
 221f694393f86ce7 specs/rollout/ledgers.qnt grounded

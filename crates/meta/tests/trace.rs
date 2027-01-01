@@ -58,7 +58,7 @@ use oleaph_bft::{
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Digest;
-use oleaph_crypto::{Principal, SigningKey};
+use oleaph_crypto::{Principal, ResistantKey, SigningKey};
 use oleaph_itf::{Step, Term, Trace, traces};
 use oleaph_meta::global::{
     AnchorCertificate, Capacity, Charter, CharterCertificate, Claim, ClaimCertificate, Declaration,
@@ -731,7 +731,7 @@ impl Replay {
             );
             let recorded = Node::new(
                 NodeId::new(machine.id),
-                key(machine.id).verifying_key(),
+                ResistantKey::new(key(machine.id).verifying_key()).unwrap(),
                 principal(machine.operator),
                 Declaration::new(place, Capacity::new(machine.cores, 32, 1000)),
             );

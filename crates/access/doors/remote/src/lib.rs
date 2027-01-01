@@ -60,7 +60,7 @@ use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
 use hyper::http::request::Parts;
 use hyper::upgrade::OnUpgrade;
 use hyper::{HeaderMap, Method, Request, Response, StatusCode};
-use oleaph_crypto::{Trust, VerifyingKey};
+use oleaph_crypto::{ResistantKey, Trust};
 use oleaph_driver::{Answer, Cluster, Failure, Graph, Live, Transaction, put_answer};
 use oleaph_edge::{Arriving, Asker, Upgrading};
 use oleaph_meta::SpaceName;
@@ -108,7 +108,7 @@ impl Remote {
     #[must_use]
     pub fn new(
         cluster: Cluster,
-        clients: impl IntoIterator<Item = VerifyingKey>,
+        clients: impl IntoIterator<Item = ResistantKey>,
         trust: Trust,
     ) -> Self {
         Self {

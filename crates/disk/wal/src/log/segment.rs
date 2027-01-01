@@ -27,7 +27,7 @@ use crate::disk::{self, Appender, sync_dir};
 use crate::error::{Corruption, Error, Result};
 use crate::frame::{self, Decoded, Salt, SyncMark};
 use crate::lsn::{Lsn, LsnFiles};
-use crate::seal::{self, Digest, Sealing};
+use crate::seal::{self, Digest, Protection};
 
 /// Size of the fixed part of the header in bytes.
 const BASE_LEN: usize = 16 + Salt::LEN;
@@ -72,10 +72,10 @@ impl Format {
         }
     }
 
-    pub(crate) const fn sealing(self) -> Sealing {
+    pub(crate) const fn protection(self) -> Protection {
         match self {
-            Self::Checksummed => Sealing::Checksum,
-            Self::Signed { .. } => Sealing::Signature,
+            Self::Checksummed => Protection::Checksum,
+            Self::Signed { .. } => Protection::Signature,
         }
     }
 }
@@ -164,7 +164,7 @@ impl Segment {
     /// The checksum is checked, and not the seal of a signed record: that
     /// needs the records before it.
     pub(crate) fn read(&self, lsn: Lsn) -> Result<Vec<u8>> {
-        let (file, sealing, mut next) = self.open_before(lsn)?;
+        let (file, protection, mut next) = self.open_before(lsn)?;
         loop {
             let (found, at) = next;
             let mut head = [0; frame::HEADER_LEN];
@@ -179,7 +179,7 @@ impl Segment {
             if found == lsn {
                 let mut whole = vec![0; len];
                 file.read_exact_at(&mut whole, at)?;
-                return self.payload(&whole, lsn, at, sealing);
+                return self.payload(&whole, lsn, at, protection);
             }
             next = (found.next(), at.saturating_add(bytes::len_u64(len)));
         }
@@ -187,7 +187,7 @@ impl Segment {
 
     /// Its file, how its records are protected, and the last of them no later
     /// than `lsn` whose place is known, with where its frame starts.
-    pub(crate) fn open_before(&self, lsn: Lsn) -> Result<(File, Sealing, (Lsn, u64))> {
+    pub(crate) fn open_before(&self, lsn: Lsn) -> Result<(File, Protection, (Lsn, u64))> {
         let file = File::open(&self.path)?;
         let mut start = [0; LONGEST];
         let read = file.read_at(&mut start, 0)?;
@@ -197,7 +197,7 @@ impl Segment {
             .format();
         let first = (self.first, bytes::len_u64(format.header_len()));
         let before = self.marks.before(lsn).unwrap_or(first);
-        Ok((file, format.sealing(), before))
+        Ok((file, format.protection(), before))
     }
 
     /// What stands at `at`, which starts with `head`: a mark, or else the
@@ -218,22 +218,22 @@ impl Segment {
     }
 
     /// The payload of record `lsn`, whose frame at `at` is `whole`,
-    /// protected as `sealing` says.
+    /// protected as `protection` says.
     pub(crate) fn payload(
         &self,
         whole: &[u8],
         lsn: Lsn,
         at: u64,
-        sealing: Sealing,
+        protection: Protection,
     ) -> Result<Vec<u8>> {
         let record = match frame::decode(whole) {
             Decoded::Record { payload, .. } => payload,
             Decoded::Invalid(invalid) => return Err(self.corrupt(at, Corruption::Frame(invalid))),
             Decoded::End => return Err(self.corrupt(at, Corruption::BadHeader)),
         };
-        let payload = match sealing {
-            Sealing::Checksum => record,
-            Sealing::Signature => seal::payload(record)
+        let payload = match protection {
+            Protection::Checksum => record,
+            Protection::Signature => seal::payload(record)
                 .map_err(|damage| self.corrupt(at, Corruption::Seal { lsn, damage }))?,
         };
         Ok(payload.to_vec())
@@ -528,7 +528,7 @@ mod tests {
     use crate::error::Corruption;
     use crate::frame::Salt;
     use crate::lsn::Lsn;
-    use crate::seal::{Digest, Sealing};
+    use crate::seal::{Digest, Protection};
 
     const SIGNED: Format = Format::Signed {
         anchor: Digest::from_bytes([9; 32]),
@@ -566,10 +566,10 @@ mod tests {
         }
         assert_eq!(Format::Checksummed.header_len(), 28, "checksummed length");
         assert_eq!(SIGNED.header_len(), 60, "signed length");
-        assert_eq!(SIGNED.sealing(), Sealing::Signature, "signed");
+        assert_eq!(SIGNED.protection(), Protection::Signature, "signed");
         assert_eq!(
-            Format::Checksummed.sealing(),
-            Sealing::Checksum,
+            Format::Checksummed.protection(),
+            Protection::Checksum,
             "checksummed"
         );
     }
