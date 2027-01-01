@@ -308,6 +308,13 @@ fn what_follows_a_snapshot_waits_for_it() {
         "{snapshot:?}"
     );
     let [taken] = <[Message; 1]>::try_from(snapshot).unwrap();
+    cluster.propose();
+    let mut sent = cluster.flight.iter().map(|(_, _, message)| message);
+    assert!(
+        !sent.any(|message| matches!(message, Message::Snapshot { .. })),
+        "it is on its way"
+    );
+    cluster.flight.clear();
     cluster.handle(node(3), received(node(1), taken));
     for beats in 2..5 {
         let _at = heartbeat(&mut cluster, beats);
@@ -316,8 +323,8 @@ fn what_follows_a_snapshot_waits_for_it() {
         deliver(&mut cluster);
     }
     let log = &cluster.replicas[&node(3)].core.log;
-    assert_eq!(log.last_index(), Index::new(4), "the snapshot and the rest");
-    assert_eq!(log.after(Index::new(3)).len(), 1);
+    assert_eq!(log.last_index(), Index::new(5), "the snapshot and the rest");
+    assert_eq!(log.after(Index::new(3)).len(), 2);
 }
 
 /// n2 leads term 3 over three entries of term 1, and n3's log ends in one of
