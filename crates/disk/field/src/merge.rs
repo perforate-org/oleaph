@@ -283,6 +283,11 @@ impl Merged {
         &self.plots
     }
 
+    /// The fields, and their plots.
+    pub(crate) fn into_fields(self) -> (Vec<Arc<Strip>>, Vec<Plot>) {
+        (self.fields, self.plots)
+    }
+
     /// Leaves after their bounds that are in no field any more once they are
     /// installed: those of a plot that keys on both sides belong in, as the
     /// merge read them.

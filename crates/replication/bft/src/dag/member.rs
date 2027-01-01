@@ -66,7 +66,7 @@ use crate::view::{Epoch, Time};
 pub use self::apart::Applying;
 use self::apart::pouring::Pours as _;
 use self::apart::{Applier, Audience, Until};
-pub use self::archive::Attesting;
+pub use self::archive::{Attesting, Handout};
 use self::archive::{Lending, Offered, Word};
 pub use self::consents::Consent;
 use self::consents::{Consents, Posts};
@@ -225,6 +225,7 @@ impl Settling {
 #[derive(Debug, Default)]
 pub struct Done {
     sends: Vec<(NodeId, Message)>,
+    handouts: Vec<Handout>,
     late: Vec<Given>,
     settled: Vec<Settling>,
     timer: Option<Wait>,
@@ -239,6 +240,12 @@ impl Done {
     #[must_use]
     pub fn sends(&self) -> &[(NodeId, Message)] {
         &self.sends
+    }
+
+    /// The parts of a state it kept to read and send, each to one that lags.
+    #[must_use]
+    pub fn handouts(&self) -> &[Handout] {
+        &self.handouts
     }
 
     /// The commands the member was given that no block of its carries, as
@@ -782,12 +789,15 @@ impl Member {
                 | Message::More(..)
                 | Message::Need(_)),
             ) => {
+                if matches!(asked, Message::More(..)) {
+                    self.lending.goes_on(now);
+                }
                 let replies = self.replies(from, &asked)?.into_iter().flatten();
                 done.sends.extend(replies.map(|reply| (from, reply)));
             }
             Told::Heard(from, Message::Part(height, part)) => {
-                let answer = self.lending.part(height, part, now);
-                done.sends.extend(answer.map(|answer| (from, answer)));
+                done.handouts
+                    .extend(self.lending.part(from, (height, part), now));
             }
             Told::Heard(
                 _,
@@ -888,8 +898,9 @@ impl Member {
             Told::Heard(from, Message::Succeeded(told)) => (from, self.whole(&told)),
             Told::Heard(from, Message::Awaits) => (from, self.shown().into_iter().collect()),
             Told::Heard(from, Message::Part(height, part)) => {
-                let part = self.lending.part(height, part, self.now);
-                (from, part.into_iter().collect())
+                done.handouts
+                    .extend(self.lending.part(from, (height, part), self.now));
+                return;
             }
             Told::Start
             | Told::Applied
@@ -1189,6 +1200,14 @@ impl Member {
         let Some(taken) = taken else {
             return Ok(());
         };
+        let moved = self.move_on(&taken, now, done);
+        // It has it, or that may be to blame: it takes it anew.
+        self.transfer.clear();
+        moved
+    }
+
+    /// Moves on to the state `taken`, as [`Self::take`].
+    fn move_on(&mut self, taken: &Taken, now: Time, done: &mut Done) -> oleaph_wal::Result<()> {
         let (state, haul) = (taken.state(), taken.haul());
         // A state that is not what the committee's word names, or no
         // further than its own: it goes on with its blocks.
@@ -1196,9 +1215,9 @@ impl Member {
             return Ok(());
         };
         if taken.epoch() != self.epoch() {
-            return self.cross(&taken, base, done);
+            return self.cross(taken, base, done);
         }
-        if !self.leap(&taken)? {
+        if !self.leap(taken)? {
             return Ok(());
         }
         let consents = Consents::kept(haul.framed());
@@ -1209,7 +1228,7 @@ impl Member {
         self.journal.rebase(&self.core, &base)?;
         self.settle(taken.shown().clone())?;
         self.pinned = Applied::NONE;
-        self.waits = Waits::leapt();
+        self.waits = Waits::leapt(taken.beats());
         self.due.clear();
         self.due
             .push_back(Event::Applied(Attested::new(self.applied(), Applied::NONE)));
@@ -1226,6 +1245,7 @@ impl Member {
     /// lags, and to the record of the shard.
     fn lend(&mut self, offered: Option<Offered>) {
         self.lending.settle(offered, self.now);
+        self.transfer.settled();
         if let Some((trail, whole)) = self.trail.as_mut().zip(self.lending.whole()) {
             trail.settle(whole.height());
         }
@@ -1239,7 +1259,7 @@ impl Member {
         let (leap, reached) = self.holding.leap(taken)?;
         self.lend(self.holding.offered());
         if let Leap::Stayed(saved) = leap {
-            let passed = self.lending.passes(saved);
+            let passed = self.lending.passes(saved, self.now);
             self.due.extend(passed.map(Event::Saved));
             return Ok(false);
         }
@@ -1316,8 +1336,8 @@ impl Member {
         }
         self.tick(now);
         self.journal.settle()?;
-        self.lending.look(now);
-        self.due.extend(self.lending.passes(None).map(Event::Saved));
+        self.due
+            .extend(self.lending.passes(None, now).map(Event::Saved));
         let stood = self.beaten.replace(now);
         if stood.is_some_and(|last| last.after(self.beat.saturating_mul(STILL)).lt(&now)) {
             // The next beat asks, however late it is.
@@ -1679,7 +1699,7 @@ impl Member {
                 };
                 events.push(Event::Applied(Attested::new(latest, self.pinned)));
             }
-            let passed = self.lending.passes(saved);
+            let passed = self.lending.passes(saved, self.now);
             passed.map_or(Ok(()), |passed| self.dealer.saved(passed.get()))?;
             events.extend(passed.map(Event::Saved));
             let mut given = Vec::from_iter(urges);

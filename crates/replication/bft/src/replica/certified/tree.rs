@@ -6,7 +6,7 @@ use std::mem;
 use std::ops::Bound;
 
 use oleaph_crypto::merkle::{Batch, Digest, Leaves, Plot, Sealed, Tree, Twig, Witness};
-use oleaph_field::{FieldError, Fields, Written, cut as cut_tree, plant, replant};
+use oleaph_field::{FieldError, Fields, Written, cut as cut_tree, plant, replant, sow};
 use oleaph_graph::{
     GraphRead, Listed, Partitions, Prints, Renewal, Roots as GraphRoots, Unrenewed, Vgp,
 };
@@ -504,6 +504,21 @@ impl StateTree {
             (fields, &since),
             oleaph_hands::most(),
         )?)
+    }
+
+    /// Names `plots`, those of `fields`, in place of all the keys it is the tree
+    /// of.
+    ///
+    /// # Errors
+    ///
+    /// When they are none of a tree.
+    pub(crate) fn sow(
+        &mut self,
+        fields: Option<&Fields>,
+        plots: Vec<Plot>,
+    ) -> Result<(), PagedError> {
+        let fields = fields.ok_or(FieldError::Stale)?;
+        Ok(sow(&mut self.tree, fields, plots)?)
     }
 
     /// Keeps the tree as it is now, the tree of `height`, which is that of

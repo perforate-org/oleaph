@@ -3,7 +3,7 @@
 
 use std::num::NonZeroUsize;
 
-use oleaph_crypto::merkle::{Leaves, Plot, Tree, Written, tend as tend_tree};
+use oleaph_crypto::merkle::{Batch, Leaves, Plot, Tree, Written, tend as tend_tree};
 
 use crate::since::Since;
 use crate::strip::is_across;
@@ -87,11 +87,28 @@ pub fn cut(tree: &mut Tree, at: &[u8], fields: &Fields) -> Result<Tree, FieldErr
 fn put(tree: &mut Tree, bounds: &Bounds, plots: Vec<Plot>) -> Result<(), FieldError> {
     let mut batch = tree.batch();
     batch.clear(bounds.start(), bounds.end());
+    fill(batch, plots)
+}
+
+/// Has the tree of `batch` name `plots` too, where it holds nothing.
+fn fill(mut batch: Batch<'_>, plots: Vec<Plot>) -> Result<(), FieldError> {
     if plots.into_iter().all(|plot| batch.plant(plot)) {
         Ok(())
     } else {
         Err(FieldError::Stale)
     }
+}
+
+/// Has `tree` name `plots`, those of `fields`, in place of all it held within
+/// their bounds.
+///
+/// # Errors
+///
+/// When the plots do not lie side by side in `tree`: it is then of no use.
+pub fn sow(tree: &mut Tree, fields: &Fields, plots: Vec<Plot>) -> Result<(), FieldError> {
+    let mut batch = tree.batch();
+    fields.uproot(&mut batch);
+    fill(batch, plots)
 }
 
 /// Has `tree` name the plots of `fields`, read from their files, in place of
@@ -109,7 +126,7 @@ pub fn plant(
     (fields, since): (&Fields, &[Written]),
     hands: NonZeroUsize,
 ) -> Result<(), FieldError> {
-    put(tree, fields.span(), fields.plots()?)?;
+    sow(tree, fields, fields.plots()?)?;
     tend(tree, since, fields, hands)
 }
 
