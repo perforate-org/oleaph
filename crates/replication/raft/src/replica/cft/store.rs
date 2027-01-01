@@ -87,7 +87,8 @@ struct Shared<C: Config, T> {
     /// Held while a replica opens or a seed is planted, so that a shard
     /// opens once.
     opening: Mutex<()>,
-    /// Counts the replicas opened, for whoever waits for one.
+    /// Counts the replicas opened and the times seeds were planted, for whoever
+    /// waits for either.
     opened: Mutex<<<C::Runtime as AsyncRuntime>::Watch as Watch>::Sender<u64>>,
 }
 
@@ -439,11 +440,40 @@ impl<C: Config, T: Transport> Shared<C, T> {
             self.layout.ran(shard)?;
         }
         drop(self.replicas.lock().insert(shard, Arc::clone(&replica)));
+        self.tell();
+        Ok(replica)
+    }
+
+    /// Has whoever waits in `opened` look again.
+    fn tell(&self) {
         let _told = self.opened.lock().send_if_modified(|count| {
             *count = count.wrapping_add(1);
             true
         });
-        Ok(replica)
+    }
+
+    /// Opens the replica of `shard`, which a split that applied here makes, or
+    /// waits until another task did: it cannot open before this node's disk
+    /// holds the split or its seed is written, which may come after the
+    /// split applied.
+    ///
+    /// # Errors
+    ///
+    /// When a seed cannot be planted, and [`Error::Down`] when the replica does
+    /// not run.
+    async fn grown(&self, shard: ShardId) -> Result<()> {
+        let mut told = self.opened.lock().subscribe();
+        self.plant()?;
+        while self.awaits(shard) && told.changed().await.is_ok() {}
+        self.stands(shard)
+    }
+
+    /// Whether the replica of `shard` is still to open on the state a split
+    /// made.
+    fn awaits(&self, shard: ShardId) -> bool {
+        // Whoever opens it holds this until it is there.
+        let _opening = self.opening.lock();
+        self.stands(shard).is_ok() && self.nursery.awaits(shard)
     }
 
     /// Sows `state` as the first state of its shard, whose log starts
@@ -495,6 +525,7 @@ impl<C: Config, T: Transport> Shared<C, T> {
         for (shard, seed) in self.layout.seeds()? {
             self.attempt(shard, || self.plant_one(shard, seed));
         }
+        self.tell();
         Ok(())
     }
 
@@ -834,8 +865,7 @@ impl<C: Config, T: Transport> Inbox<C, T> {
         let held = self.shared.replicas.lock().get(&shard).cloned();
         let replica = held.ok_or(Error::NoReplica { shard })?;
         let halves = replica.split(at, right).await?;
-        self.shared.plant()?;
-        self.shared.stands(right)?;
+        self.shared.grown(right).await?;
         Ok(halves)
     }
 

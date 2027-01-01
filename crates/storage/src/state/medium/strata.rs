@@ -19,8 +19,8 @@ use self::refresh::Ticket;
 pub use self::refresh::{Adopted, Outgrown, Refresh, Refreshed, Trailing};
 use self::touches::Seen;
 use super::{
-    Checkpoints, Depth, Footprint, History, Keeping, Keys, Laid, Measure, Medium, Memory, Paged,
-    PagedError, Sure as _, Swept, Version, Versions, first_tallied,
+    Checkpoints, Depth, DueKey, Footprint, History, Keeping, Keys, Laid, Measure, Medium, Memory,
+    Paged, PagedError, Sure as _, Swept, Version, Versions, first_tallied,
 };
 use crate::command::txn::is_ordered;
 use crate::span::{End, Span, Spans};
@@ -659,6 +659,24 @@ impl Medium for Strata {
             .sure();
         self.count = self.count.saturating_sub(went);
         Ok(())
+    }
+
+    /// The pages list theirs, and what memory holds in their place is looked
+    /// at.
+    fn listed(&self) -> Result<Option<Vec<DueKey>>, PagedError> {
+        let Some(mut listed) = self.pages.listed()? else {
+            return Ok(None);
+        };
+        listed.retain(|(key, _)| !self.tells(key));
+        for record in self
+            .memory
+            .range(Bound::Unbounded, Bound::Unbounded, IN_MEMORY)
+        {
+            let (key, versions) = record.sure();
+            let due = versions.into_versions().due();
+            listed.extend(due.map(|at| (key.into_owned(), at)));
+        }
+        Ok(Some(listed))
     }
 
     fn sweep_key<R>(

@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use oleaph_pages::{Checkpoint, Install, PAGE, PageId, Pages, PagesError};
-use oleaph_wal::disk::power_loss;
+use oleaph_wal::disk::{self, power_loss};
 use proptest::prelude::*;
 
 /// Pages the tests write: few, so that they are written again.
@@ -215,7 +215,7 @@ impl Run<'_> {
                 // What is frozen would go where it was: it goes there after.
                 self.frozen = None;
                 self.pages.thaw();
-                std::fs::rename(&self.dir, &dir)?;
+                disk::move_dir(&self.dir, &dir)?;
                 self.pages.moved(&self.dir, &dir);
                 power_loss::watch(&dir)?;
                 self.dir = dir;

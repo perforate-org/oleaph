@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,6 +24,25 @@ use crate::seal::{
 
 mod marks;
 mod segment;
+mod view;
+
+pub use self::view::{Records, View};
+
+/// Syncs what was written to a log by the time it does, while more is.
+#[derive(Debug)]
+pub struct Flusher(File);
+
+impl Flusher {
+    /// Has the disk take it, so that syncing the log after takes less. It
+    /// promises nothing itself: whoever has to know syncs the log.
+    ///
+    /// # Errors
+    ///
+    /// When the disk fails.
+    pub fn flush(self) -> io::Result<()> {
+        self.0.sync_data()
+    }
+}
 
 /// How a log is laid out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -849,6 +868,12 @@ impl Wal {
         holds.map(|segment| segment.read(lsn)).transpose()
     }
 
+    /// The records it holds now, to read apart from it.
+    #[must_use]
+    pub fn view(&self) -> View {
+        View::new(self.segments.clone(), self.next)
+    }
+
     /// Takes every segment whose records are all at or before `lsn` out of
     /// the log. The active segment is always kept. Returns how many it took.
     /// Checkpoints are rare, so the directory is synced even when it took
@@ -963,6 +988,11 @@ impl Wal {
         self.wrote(rolled)
     }
 
+    /// Where each of its segments starts, the oldest first.
+    pub fn starts(&self) -> impl Iterator<Item = Lsn> {
+        self.segments.iter().map(Segment::first)
+    }
+
     /// The directory of the log.
     #[must_use]
     pub fn dir(&self) -> &Path {
@@ -1034,6 +1064,17 @@ impl Wal {
         self.synced = self.next;
         self.told = self.next;
         Ok(())
+    }
+
+    /// What has the disk take the records written so far, apart from the log:
+    /// [`Wal::sync`] takes less after it.
+    ///
+    /// # Errors
+    ///
+    /// When the system has no more files to give.
+    pub fn flusher(&self) -> io::Result<Flusher> {
+        let active = self.segments.last().map_or(&*self.dir, Segment::path);
+        Ok(Flusher(OpenOptions::new().write(true).open(active)?))
     }
 
     /// Makes every record written so far durable with one `fdatasync`.

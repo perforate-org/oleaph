@@ -59,39 +59,45 @@ fn check_nothing_lost(cluster: &Cluster) {
     }
 }
 
-/// How often a run had a disk lose something.
-fn run_losing(voters: u64, seed: u64) -> usize {
+/// A cluster of `voters` for a run with [`mishap`]s, and its draws.
+pub(super) fn begun(voters: u64, seed: u64) -> (Cluster, Draws) {
     let mut cluster = Cluster::new(voters, seed);
     cluster.settle();
     cluster.memory = Memory::of(seed);
     cluster.handovers = Handovers::On;
-    let mut draws = Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    (cluster, Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1))
+}
+
+/// Now and then, a disk loses something. How often one that was whole did.
+pub(super) fn mishap(cluster: &mut Cluster, draws: &mut Draws) -> usize {
+    let ids: Vec<NodeId> = cluster.replicas.keys().copied().collect();
+    // What a loose replica acknowledged may be on no disk at all.
+    for id in &ids {
+        if cluster.replicas[id].core.keeping() == Keeping::Loose {
+            cluster.keep(*id, Keeping::Synced);
+        }
+    }
+    if !draws.chance(1) {
+        return 0;
+    }
+    let id = ids[draws.below(ids.len())];
+    let loss = if draws.chance(50) {
+        Loss::All
+    } else {
+        Loss::End
+    };
+    let before = cluster.replicas[&id].core.recall();
+    lose(cluster, (id, loss), draws);
+    usize::from(before == Recall::Whole && cluster.replicas[&id].core.recall() != before)
+}
+
+/// How often a run had a disk lose something.
+fn run_losing(voters: u64, seed: u64) -> usize {
+    let (mut cluster, mut draws) = begun(voters, seed);
     let mut times = 0_usize;
     for _ in 0..3000 {
         cluster.step(&mut draws, Crashes::Some);
-        // What a loose replica acknowledged may be on no disk at all.
-        for id in (1..=voters).map(node) {
-            if cluster.replicas[&id].core.keeping() == Keeping::Loose {
-                cluster.keep(id, Keeping::Synced);
-            }
-        }
-        if draws.chance(1) {
-            let id = node(
-                u64::try_from(draws.below(cluster.replicas.len()))
-                    .unwrap()
-                    .saturating_add(1),
-            );
-            let loss = if draws.chance(50) {
-                Loss::All
-            } else {
-                Loss::End
-            };
-            let before = cluster.replicas[&id].core.recall();
-            lose(&mut cluster, (id, loss), &mut draws);
-            if before == Recall::Whole && cluster.replicas[&id].core.recall() != before {
-                times = times.saturating_add(1);
-            }
-        }
+        times = times.saturating_add(mishap(&mut cluster, &mut draws));
     }
     cluster.settle();
     check_nothing_lost(&cluster);

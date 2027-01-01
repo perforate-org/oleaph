@@ -16,6 +16,8 @@ mod apps;
 mod archive;
 #[path = "console/browser.rs"]
 mod browser;
+#[path = "console/doors/changes.rs"]
+mod changes;
 #[path = "console/daemon.rs"]
 mod daemon;
 #[path = "console/doors/edge.rs"]

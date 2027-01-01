@@ -473,7 +473,7 @@ use crate::args::installation::Inquiry;
 use crate::args::keeping::forwarding::Forwarding;
 use crate::args::keeping::tending::{Carrying, Checking, Pruning};
 use crate::args::keeping::{Assigning, Bringing, Offer, Rounds, Showing};
-use crate::args::looking::{Counting, Looking};
+use crate::args::looking::{Counting, Looking, Tracing};
 use crate::args::platform::Work;
 pub use crate::args::platform::{BadCallee, Callee};
 use crate::args::project::deploying::Deploying;
@@ -568,6 +568,8 @@ pub enum Invocation {
     Link(Box<(Joining, Linking)>),
     /// Show what an app of a space logged, as one of the space's controllers.
     Logs(Looking),
+    /// Tell what a space holds, and what changes in it.
+    Changes(Tracing),
     /// Send what a space logs on to elsewhere, as one of its controllers.
     Forward(Forwarding),
     /// Show how often the statements that a space was asked were asked, as one
@@ -1379,6 +1381,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("radicle") => Radicle::parse(args).map(Invocation::Radicle),
         Some("link") => Linking::parse(args).map(|asked| Invocation::Link(Box::new(asked))),
         Some("logs") => Looking::parse(args).map(Invocation::Logs),
+        Some("changes") => Tracing::parse(args).map(Invocation::Changes),
         Some("forward") => Forwarding::parse(args).map(Invocation::Forward),
         Some("statements") => Counting::parse(args).map(Invocation::Statements),
         Some("space") => lodger(args).map(Invocation::Space),

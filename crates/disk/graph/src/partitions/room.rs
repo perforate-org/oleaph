@@ -164,17 +164,12 @@ impl AtVertex<'_> {
         self.vertex
     }
 
-    /// Checks that `node` of `graph`, or a ghost to be made, has room for
-    /// them all.
+    /// Checks that `seat` in `graph` has room for them all.
     ///
     /// # Errors
     ///
     /// What the graph might say once the node is full.
-    pub(super) fn check<M: Memory>(
-        self,
-        graph: &Graph<M>,
-        node: Option<NodeId>,
-    ) -> Result<(), Error> {
+    pub(super) fn check<M: Memory>(self, graph: &Graph<M>, seat: Seat) -> Result<(), Error> {
         let by_key = || self.all.chunk_by(|one, next| one.key == next.key);
         let distinct = by_key().count();
         for alike in by_key() {
@@ -182,7 +177,11 @@ impl AtVertex<'_> {
             let Some(Ending { key, .. }) = asked else {
                 continue;
             };
-            let room = node.map_or(BARE, |node| Room::of(graph, node, *key));
+            let room = match seat {
+                Seat::Node(node) => Room::of(graph, node, *key),
+                Seat::Ghost => BARE,
+                Seat::Added => Room::of_a_new_one(*key),
+            };
             if exceeds(distinct, room.keys) {
                 return Err(Error::TooManyKeys);
             }
@@ -194,7 +193,25 @@ impl AtVertex<'_> {
     }
 }
 
+/// What stands for a vertex in a graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Seat {
+    /// This node.
+    Node(NodeId),
+    /// A ghost to be made.
+    Ghost,
+    /// A vertex to be added.
+    Added,
+}
+
 impl Room {
+    /// The room for edges of `key` at a vertex with none.
+    fn of_a_new_one(key: Key) -> Self {
+        let mut graph: Graph = Graph::new();
+        let node = graph.add_node();
+        node.map_or(BARE, |node| Self::of(&graph, node, key))
+    }
+
     /// The room at `node` of `graph` for edges of `key`.
     fn of<M: Memory>(graph: &Graph<M>, node: NodeId, (label, leaves): Key) -> Self {
         let label: EdgeLabel = EdgeLabel::new(label);
@@ -219,7 +236,7 @@ fn exceeds(count: usize, room: u32) -> bool {
 mod tests {
     use lara_graph::{Direction, EdgeLabel, Error, Graph, NodeId};
 
-    use super::{BARE, Endings, exceeds};
+    use super::{BARE, Endings, Seat, exceeds};
     use crate::id::{Ends, GlobalVertexId, Vgp};
     use crate::intent::EdgeIntent;
 
@@ -244,7 +261,7 @@ mod tests {
             let endings = Endings::of([&intent], promised, |of| of.vgps().collect());
             endings
                 .by_vertex()
-                .try_for_each(|at| at.check(&graph, None))
+                .try_for_each(|at| at.check(&graph, Seat::Ghost))
         };
         let last = edges.checked_sub(1).unwrap();
         assert_eq!(beside(last), Ok(()));

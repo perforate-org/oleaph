@@ -1,9 +1,11 @@
 //! The changes a replica applies to the partitions it holds, and how they
 //! are written in a log.
 
+pub(crate) mod deed;
 pub(crate) mod intents;
 pub(crate) mod own;
 pub(crate) mod place;
+pub(crate) mod row;
 pub(crate) mod seen;
 pub(crate) mod spot;
 

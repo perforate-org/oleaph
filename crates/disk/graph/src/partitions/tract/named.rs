@@ -240,11 +240,16 @@ impl<M: Memory> Named<M> {
     /// `intent` adds one with.
     pub(super) fn takes(&self, vertex: GlobalVertexId, intent: &EdgeIntent) -> Result<(), Error> {
         let here = self.view().here(vertex)?;
+        self.takes_value(intent)
+            .map_err(|source| here.failed(source))
+    }
+
+    /// Checks that an edge may carry what `intent` adds one with.
+    pub(super) fn takes_value(&self, intent: &EdgeIntent) -> Result<(), lara_graph::Error> {
         let Act::Link(value, _) = intent.act() else {
             return Ok(());
         };
         edges::check_value(&self.graph, intent.ends().label(), value.as_ref())
-            .map_err(|source| here.failed(source))
     }
 
     /// The ghost of `vertex`, made if it has none.

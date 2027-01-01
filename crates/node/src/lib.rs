@@ -106,6 +106,15 @@ pub enum NodeError {
     /// A replica failed.
     #[error(transparent)]
     Raft(#[from] oleaph_raft::Error),
+    /// What a space changes could not be followed.
+    #[error(transparent)]
+    Trail(#[from] oleaph_trail::Error),
+    /// A space keeps not what it changes.
+    #[error("{0} does not keep what it changes: `changes {0} kept` in the console has it do so")]
+    Unfollowable(oleaph_meta::SpaceName),
+    /// What a space changed by a moment is kept no more.
+    #[error("what changed by {0} is kept no more: start without --from, with a new copy")]
+    Forgotten(args::archival::moment::Moment),
     /// It did not join its cluster as a client, or a charter is wrong.
     #[error(transparent)]
     Join(#[from] oleaph_join::Error),

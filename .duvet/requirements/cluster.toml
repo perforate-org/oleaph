@@ -66,6 +66,22 @@ target = "docs/cluster.md#when-a-node-or-a-disk-fails"
 quote = "The node tries them again after a second, then less and less often, up to every 30 seconds."
 
 [[spec]]
+target = "docs/cluster.md#what-a-failure-costs"
+quote = "a node that leads no shard"
+
+[[spec]]
+target = "docs/cluster.md#what-a-failure-costs"
+quote = "until another leads: in tests, mostly within 0.3 seconds"
+
+[[spec]]
+target = "docs/cluster.md#what-a-failure-costs"
+quote = "none, however many"
+
+[[spec]]
+target = "docs/cluster.md#what-a-failure-costs"
+quote = "It stays so while nodes are added and removed."
+
+[[spec]]
 target = "docs/cluster.md#when-a-disk-loses-data"
 quote = "the replica takes what it lacks from the other nodes."
 

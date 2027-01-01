@@ -10,7 +10,7 @@ use oleaph_data::PropertyId;
 use leaph_sql::schema::Steps;
 
 use crate::catalog::Catalog;
-use crate::catalog::by::By;
+use crate::catalog::index::by::By;
 use crate::catalog::index::{Index, IndexId, Phase, Sharing};
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;

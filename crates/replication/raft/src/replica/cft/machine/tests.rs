@@ -30,6 +30,8 @@ use crate::snapshot::{SnapshotBytes, SnapshotDir};
 use crate::types::NodeId;
 use crate::types::testing::peer;
 
+mod changes;
+
 const SHARD: ShardId = ShardId::new(4);
 
 /// A replica's place, in memory or in pages.
@@ -792,6 +794,23 @@ fn the_right_half_opens_before_its_seed_is_written() {
         let at = again.applied();
         assert_eq!(at, Index::new(seeded), "a copy as of the split, or itself");
     }
+}
+
+#[test]
+fn a_right_half_opens_early_only_where_its_home_has_room_for_it() {
+    let replica = Replica::new(Keys::InMemory);
+    let _left = split_unseeded(&replica);
+    let shard = ShardId::new(9);
+    let home = replica.layout.home(shard);
+    assert!(replica.nursery.opens(shard, &home));
+    let other = ShardId::new(10);
+    let empty = replica.layout.home(other);
+    assert!(!replica.nursery.opens(other, &empty), "none is kept for it");
+    replica.layout.keep_in_pages(shard).unwrap();
+    assert!(
+        !replica.nursery.opens(shard, &home),
+        "it waits for its seed"
+    );
 }
 
 #[test]

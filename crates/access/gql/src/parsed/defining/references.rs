@@ -13,7 +13,7 @@ use super::free;
 use super::keys::column;
 use super::{Unmade, name, plain, refused};
 use crate::catalog::Catalog;
-use crate::catalog::by::{By, Sorted};
+use crate::catalog::index::by::{By, Sorted};
 use crate::catalog::name::Name;
 use crate::catalog::table::condition::Condition;
 use crate::catalog::table::preset::Filling;

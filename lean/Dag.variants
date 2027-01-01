@@ -1,0 +1,60 @@
+Dag/Protocol|a third of the members lie|s{third : 3 \* f \+ 1 ≤ n}{third : 3 * f ≤ n}
+Dag/Protocol|the fast path does without more votes than may lie|s{spare : p ≤ f}{spare : p ≤ f + 1}
+Dag/Protocol|a quorum one short|s{Nat := K\.n - K\.f}{Nat := K.n - K.f - 1}
+Dag/Protocol|the fast path one vote short|s{Nat := K\.n - K\.p}{Nat := K.n - K.p - 1}
+Dag/Protocol|a block refers to two blocks of an author and round|s{    !\(C\.author q == C\.author q' && C\.round q == C\.round q'\) \|\| q == q'\) &&}{    true || q == q') &&}
+Dag/Protocol|a leader sweeps up fewer than a quorum|s{K\.quorum ≤ tally C \(C\.refs b\)}{K.f ≤ tally C (C.refs b)}
+Dag/Protocol|a claim that is not checked|s{      \| some c => shows C D ⟨C\.round b - 2, k⟩ c\)}{      | some _ => true)}
+Dag/Protocol|a claim of fewer votes than a quorum|s{inSlot C s t && decide \(K\.quorum ≤ tally C D \(votes C t\)\)\n}{inSlot C s t && decide (K.f ≤ tally C D (votes C t))\n}
+Dag/Protocol|takes a block in without what it refers to|s{\(\(C\.refs b\)\.all fun q => !needs C last b q \|\| D\.contains q\) &&}{}
+Dag/Protocol|takes a block in without its author's last, which no leader block it committed is past|s{\(above C b q \|\| decide \(last ≤ C\.round q\)\)}{above C b q}
+Dag/Protocol|commits on the claims of fewer than a quorum|s{K\.quorum ≤ tally C D \(claims C s \(\.commit t\)\)}{K.f ≤ tally C D (claims C s (.commit t))}
+Dag/Protocol|skips on the claims of fewer than a quorum|s{if K\.quorum ≤ tally C D \(claims C s \.skip\)}{if K.f ≤ tally C D (claims C s .skip)}
+Dag/Protocol|an anchor before the claims|s{s\.round \+ 3}{s.round + 2}
+Dag/Protocol|goes past an undecided anchor|s{\| \.undecided => \.undecided}{| .undecided => indirect D s (j + 1) later}
+Dag/Protocol|eliminates a block on one member fewer|s{decide \(K\.f \+ K\.p < count against\)}{decide (K.f + K.p ≤ count against)}
+Dag/Protocol|eliminates one of two blocks on one member fewer|s{decide \(K\.f \+ K\.p ≤ count fun v}{decide (K.f + K.p ≤ 1 + count fun v}
+Dag/Protocol|counts the leader that made two blocks|s{against v && v != K\.leader s\.round s\.rank}{against v}
+Dag/Protocol|picks the first of two blocks left|s{if more\.all \(· == t\) then some \(\.commit t\) else none}{some (.commit t)}
+Dag/Protocol|a member that voted seems to pass over the round|s{decide \(C\.round q < r\)}{decide (C.round q ≤ r)}
+Dag/Protocol|a sub-DAG takes the blocks under the floor|s{ && above C b x && !done x}{ && !done x}
+Dag/Protocol|keeps no blocks under what it committed|s{last < r \+ 2 \* K\.depth}{last ≤ r}
+Dag/Run|an honest member makes two blocks a round|s{C\.round c < C\.round b\) ∧}{C.round c ≤ C.round b) ∧}
+Dag/Run|an honest member's block does not come after its last|s{C\.author c = C\.author b → C\.round c ≤ C\.round q\n}{C.author c = C.author b → True\n}
+Dag/Run|more lie than the committee tolerates|s{count faulty ≤ K\.f}{count faulty ≤ K.f + 1}
+Dag/Epochs|takes blocks in without asking whether its committee went on|s{  w\.checked ∧ \(S\.made}{  (S.made}
+Dag/Epochs|goes on in an epoch that ended|s{lasts : H\.ended [^\n]*= false}{lasts : True}
+Dag/Epochs|goes on to the next epoch from where the last did not end|s{over : H\.ended [^\n]*= true}{over : True}
+Dag/Epochs|believes fewer than a quorum about a state|s{(def Vouched.*?)quorum ≤}{$1f ≤}s
+Dag/Epochs|believes fewer than a quorum that nobody went on|s{(def Stays.*?)quorum ≤}{$1f ≤}s
+Dag/Epochs|takes over a state it is past|s{behind : [^\n]*length\)}{behind : True)}
+Dag/Epochs|a thief has the keys once f members went on|s{f < count Q}{f ≤ count Q}
+Dag/Epochs|a thief has the keys before the checks lapsed|s{→ ¬ \(S\.nodes n\)\.checked}{→ True}
+Dag/Epochs|a committee hands over to one with more loose seats than it tolerates|s{\(committee \(e \+\+ \[L\]\)\)\.f}{(committee (e ++ [L])).f + 1}
+Dag/Live|the timer does not outlast two deliveries|s{2 \* delivery \+ work < wait}{delivery + work < wait}
+Dag/Live|the network need not deliver what an honest member holds|s{ ∨\n      ∃ w, faulty w = false ∧ b ∈ \(\(S i\)\.members w\)\.dag}{}
+Dag/Live|a member comes to a halt once it holds a quorum's blocks|s{ ∧ r < C\.round b\n}{\n}
+Dag/Live|a member need not decide what its blocks decide|s{\(\(S i\)\.members v\)\.decided\.length < (\(\(S j\)\.members v\)\.decided\.length)}{0 ≤ $1}
+Dag/Live|a stuck member does not wait|s{      Quorate C \(\(S j\)\.members v\)\.dag \(r \+ 1\) ∨\n}{      True ∨\n}
+Dag/Live|a stuck member does not catch up with a quorum|s{ ∧ r ≤ C\.round b}{}
+Dag/Live|an honest member does not vote for each leader|s{∃ t' ∈ C\.refs b, .*}{True}
+Dag/Live|an honest leader does not sweep up all it holds|s{∃ q' ∈ C\.refs b, .*}{True}
+Dag/Live|an honest member keeps a commit it sees to itself|s{C\.claim b s\.rank = some \(\.commit t\)}{True}
+Dag/Live|takes over what a liar says was decided|s{\(honest : faulty w = false\)}{(honest : True)}
+Dag/Live|honest members lead two rounds on end|s{i < 3 → faulty}{i < 2 → faulty}
+Dag/Live|a member is the first leader for two rounds on end|s{\(r - 1\) / 3}{(r - 1) / 2}
+Dag/Live|more votes to spare than FinWhale allows|s{≤ K\.n \+ 1}{≤ K.n + 2}
+Dag/Consent|a member keeps to itself what comes of nothing|s{∀ w, faulty w = false →\n      has}{∀ w, w = v →\n      has}
+Dag/Consent|an offer sinks under the floor before the next|s{ ∧ C\.round b \+ 1 < C\.round x \+ K\.depth}{}
+Dag/Consent|an offer sinks just before the next leader|s{ ∧ C\.round b \+ 1 < C\.round x \+ K\.depth}{ ∧ C.round b < C.round x + K.depth}
+Dag/Consent|a member offers nothing in a block after its last|s{\(∃ q ∈ C\.refs b, C\.author q = v ∧ C\.round q \+ 1 = C\.round b\)}{False}
+Dag/Consent|endorses only once the keys of all are there|s{enough : K\.quorum ≤ count fun w}{enough : K.n ≤ count fun w}
+Dag/Consent|offers the change only once all endorsed it|s{enough : K\.quorum ≤ count Q}{enough : K.n ≤ count Q}
+Dag/Consent|a member may post one key after another|s{named L v = some k → named L. v = some k}{named L v = some k → (named L' v).isSome = true}
+Dag/Consent|a change that commits need not end the epoch|s{ended \(L \+\+ \[sub\]\) = true}{ended (L ++ [sub]) = true ∨ True}
+Dag/Consent|a leader block reaches no further than what it refers to|s{deep : 1 < K\.depth}{deep : 0 < K.depth}
+Dag/Consent|a member for which the epoch ended helps nobody|s{∀ i b w, faulty w = false → b}{∀ i b w, faulty w = false → ¬ N.Over ((S i).members w).subdags → b}
+Dag/Onward|a node with two seats in a committee|s{H\.seat e v = H\.seat e w → v = w}{H.seat e v = H.seat e w → v = w ∨ True}
+Dag/Onward|a member does not say how the epoch ended|s{∃ j, \(R j\)\.said e [^\n]*}{True}
+Dag/Onward|some do not learn that all said so|s{\(R i\)\.said e \(H\.seat e v\) l\) → ∀ n, up n → ∃ j, Past R e j n}{(R i).said e (H.seat e v) l) → ∃ n, up n ∧ ∃ j, Past R e j n}
+Dag/Onward|one that goes on leaves the others behind|s{Past R e i \(H\.seat e v\) → ∀ n, up n → ∃ j, Past R e j n}{Past R e i (H.seat e v) → True}

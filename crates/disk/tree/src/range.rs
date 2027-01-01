@@ -38,6 +38,8 @@ pub struct Range<'t> {
 enum Passed {
     None,
     Dead,
+    /// Those that are not due.
+    Kept,
 }
 
 impl Passed {
@@ -46,6 +48,7 @@ impl Passed {
         match self {
             Self::None => true,
             Self::Dead => tally.live() > 0,
+            Self::Kept => tally.due() > 0,
         }
     }
 }
@@ -164,6 +167,15 @@ impl<'t> Range<'t> {
     pub fn live(self) -> Self {
         Self {
             passed: Passed::Dead,
+            ..self
+        }
+    }
+
+    /// Of the entries left, the due ones alone, at the same cost as [the live
+    /// ones](Self::live).
+    pub fn due(self) -> Self {
+        Self {
+            passed: Passed::Kept,
             ..self
         }
     }

@@ -48,8 +48,8 @@ use oleaph_raft::Deadline;
 use oleaph_shard::{ShardId, ShardStateOn, SpaceId};
 use oleaph_storage::{
     Abort, Allowance, AppName, Command, Config, Curb, Destinations, Digest, Editions, Grants,
-    Install, Lineup, Listed, Medium, Outcome, Pauses, Pausing, Readiness, Revision, Searchable,
-    Start, Unadmitted, Writers,
+    Install, Lineup, Listed, Medium, Outcome, Pauses, Pausing, Readiness, Recording, Revision,
+    Searchable, Start, Unadmitted, Writers,
 };
 
 use crate::args::archival::moment::Moment;
@@ -470,6 +470,7 @@ fn wanted(replica: &Replica, registry: &Registry, ready: impl Fn(Digest) -> bool
         allowance: registry.allowance(space),
         destinations: registry.destinations(space),
         searchable: registry.searchable(space),
+        recording: registry.recording(space),
         grants: registry
             .grants(space)
             .map(|(app, grants)| (app.clone(), grants.clone()))
@@ -508,6 +509,8 @@ struct Shape {
     destinations: Destinations,
     /// Whether its replicas index its values for search.
     searchable: Searchable,
+    /// Whether its replicas keep what each write changed.
+    recording: Recording,
     /// What each app granted any keys outside its area may reach.
     grants: BTreeMap<AppName, Grants>,
     /// What curbs each app that spent more than its limits let it.
@@ -558,6 +561,7 @@ impl Shape {
             allowance: kv.allowance(),
             destinations: kv.destinations().clone(),
             searchable: kv.searchable(),
+            recording: kv.recording(),
             grants: kv
                 .grants()
                 .map(|(app, grants)| (app.clone(), grants.clone()))
@@ -728,6 +732,9 @@ fn changes(recorded: Shape, installed: &Shape, ready: impl Fn(Digest) -> bool) -
     }
     if recorded.searchable != installed.searchable {
         changes.push(Install::Searchable(recorded.searchable));
+    }
+    if recorded.recording != installed.recording {
+        changes.push(Install::Recording(recorded.recording));
     }
     let curbed = differing(&recorded.curbs, &installed.curbs);
     changes.extend(curbed.map(|(app, curb)| Install::Curb { app, curb }));

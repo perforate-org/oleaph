@@ -13,7 +13,7 @@ use super::rows::Owner;
 use super::sequence::Sequence;
 use super::{Column, Rows, Tables, Undeclared};
 use crate::catalog::Catalog;
-use crate::catalog::by::By;
+use crate::catalog::index::by::By;
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
 use crate::catalog::source::Clause;

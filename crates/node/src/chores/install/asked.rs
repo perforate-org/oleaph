@@ -187,14 +187,15 @@ pub(crate) async fn apps(meta: &Meta<'_, Replica, Quic>) -> String {
                     .collect();
                 let may = registry.allowance(id);
                 std::iter::once(format!(
-                    "{name} {} writes {} fuel {} read-fuel {} memory {} http calls {} searches {}",
+                    "{name} {} writes {} fuel {} read-fuel {} memory {} http calls {} searches {} changes {}",
                     registry.writers(id),
                     may.fuel(),
                     may.read_fuel(),
                     may.heap(),
                     may.bodies(),
                     registry.destinations(id),
-                    registry.searchable(id)
+                    registry.searchable(id),
+                    registry.recording(id)
                 ))
                 .chain(installed)
                 .collect::<Vec<String>>()

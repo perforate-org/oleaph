@@ -328,10 +328,10 @@ impl Tree {
                     .get_mut(index)
                     .ok_or_else(|| TreeError::damaged(leaf)(DecodeError::Invalid))?;
                 let mut value = Value::new(&self.space, entry.value().open());
-                let (front, life) = change(Some(&mut value))?.into_parts();
+                let (front, standing) = change(Some(&mut value))?.into_parts();
                 let (stored, gone) = entry.value().splice(&mut self.space, front, Cut::Value)?;
                 let was = entry.tally();
-                entry.replace(stored, life);
+                entry.replace(stored, standing);
                 let now = entry.tally();
                 self.recount(&path, Count::Replaced { was, now })?;
                 for page in gone {
@@ -342,10 +342,10 @@ impl Tree {
                 Ok(Stored::Replaced)
             }
             Err(index) => {
-                let ((_, value), life) = change(None)?.into_parts();
+                let ((_, value), standing) = change(None)?.into_parts();
                 let stored = Payload::store(&mut self.space, &value, Cut::Value)?;
                 let key = Payload::store(&mut self.space, key, Cut::Key)?;
-                let entry = Entry::new(key, stored, life);
+                let entry = Entry::new(key, stored, standing);
                 self.recount(&path, Count::Added(entry.tally()))?;
                 let added = if index >= entries.len() {
                     Added::Last
@@ -670,7 +670,7 @@ mod tests {
     use crate::TreeError;
     use crate::node::{Branch, Child, Node};
     use crate::payload::{Cut, Payload};
-    use crate::tally::{Life, Tally};
+    use crate::tally::{Life, Tally, Upkeep};
     use crate::value::{Change, Value};
 
     /// Keys that share a long start, so that the separators above them are
@@ -706,10 +706,11 @@ mod tests {
         assert!(all.next().is_none(), "which ends after its error");
     }
 
-    /// However many entries that are not live lie together, a walk of the
-    /// live ones passes them without a read of the pages that hold them.
+    /// However many entries that are neither live nor due lie together, a walk
+    /// of those that are passes them without a read of the pages that hold
+    /// them.
     #[test]
-    fn pages_without_a_live_entry_are_not_read() {
+    fn pages_without_an_entry_to_stop_at_are_not_read() {
         let dir = tempfile::tempdir().unwrap();
         let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
         let keys = keys(400);
@@ -717,6 +718,12 @@ mod tests {
             let _stored = tree.insert(key, &[1; 800]).unwrap();
         }
         let (first, last) = (&keys[0], &keys[399]);
+        for key in [first, last] {
+            let due = |_: Option<&mut Value<'_>>| {
+                Ok::<_, TreeError>(Change::whole(vec![1; 800]).needing(Upkeep::Due))
+            };
+            let _stored = tree.update(key, due).unwrap();
+        }
         for key in &keys[1..399] {
             let dead = |_: Option<&mut Value<'_>>| {
                 Ok::<_, TreeError>(Change::whole(vec![1; 800]).being(Life::Dead))
@@ -731,9 +738,10 @@ mod tests {
             (Order::Descending, [last, first]),
         ] {
             let walk = || tree.walk(order, Bound::Unbounded, Bound::Unbounded);
-            let live: Result<Vec<_>, _> =
-                walk().live().map(|read| read.map(|(key, _)| key)).collect();
-            assert!(live.is_ok_and(|live| live.iter().eq(ends)), "{order:?}");
+            for sifted in [walk().live(), walk().due()] {
+                let read: Result<Vec<_>, _> = sifted.map(|read| read.map(|(key, _)| key)).collect();
+                assert!(read.is_ok_and(|read| read.iter().eq(ends)), "{order:?}");
+            }
             assert!(walk().any(|read| read.is_err()), "it is one of theirs");
         }
     }
