@@ -1,18 +1,22 @@
 //! The graph of a space, asked in bytes, as whoever it is asked for sees it.
 
+mod rows;
+mod shape;
+
 use std::future::Future;
 
 use oleaph_crypto::Principal;
-use oleaph_doors::Load;
 use oleaph_query::{Room, Statement};
 use oleaph_storage::{Deadline, Delivery};
 
-use crate::asker::{Asker, Asking};
 use crate::failure::{Code, Failure};
 use crate::frame::Answer;
-use crate::rows::Rows;
+use crate::ground::stop::Stop;
+use crate::link::asker::{Asker, Asking};
 use crate::space::Space;
-use crate::stop::Stop;
+
+pub use rows::Rows;
+pub use shape::shape;
 
 /// The principal of the user whom a program that signs its users in itself
 /// knows as `id`, as text.
@@ -70,11 +74,10 @@ impl Graph {
         }
     }
 
-    /// The same, for one request, whose answer takes its memory of what `load`
-    /// does.
+    /// The same, for one request, whose answer takes its memory of `room`.
     #[must_use]
-    pub fn sharing(self, load: Load) -> Self {
-        let asking = self.asking.within(Room::sharing(load));
+    pub fn sharing(self, room: Room) -> Self {
+        let asking = self.asking.within(room);
         Self { asking, ..self }
     }
 

@@ -30,9 +30,8 @@ pub use dense::Encoder;
 pub use error::IndexError;
 use folder::Folder;
 use part::{Cut, Part};
-use snapshot::fits::fits;
 pub use snapshot::fits::{Among, Counting};
-use snapshot::near::near;
+pub use snapshot::glimpse::Glimpse;
 use snapshot::{Scope, Snapshot};
 
 /// The most documents [`Index::settle`] takes in before searches see them.
@@ -249,7 +248,7 @@ impl Index {
     /// Puts `changes` in, with the watermark `at`. Batches call it in turn.
     fn take(&self, at: Version, changes: &Changes) -> Result<(), IndexError> {
         let keys: BTreeSet<&[u8]> = changes.keys().map(Vec::as_slice).collect();
-        let part = Part::of(self.cut(changes, &keys)?)?;
+        let part = Part::of(self.cut(&self.snapshot(), changes, &keys)?)?;
         self.change(|current| current.after(at, &keys, part))
     }
 
@@ -412,45 +411,32 @@ impl Index {
         together.find(&first.encoder, query, reader)
     }
 
-    /// How well each document `among` goes with `words`, the best first, by the
-    /// score that BM25 has for it among all: greater than zero for those that
-    /// have any of the words, and the others are left out.
-    ///
-    /// The words stand for themselves and their other forms: unlike
-    /// [`Index::search`], this takes none for mistyped or not all typed yet.
-    ///
-    /// It is as if there were no documents but those `counted`: no other is told
-    /// of, or has to do with a score.
-    ///
-    /// # Errors
-    ///
-    /// A lexical segment reads back damaged.
-    pub fn fits(
-        &self,
-        words: &str,
-        among: Among<'_>,
-        counted: Counting<'_>,
-    ) -> Result<Vec<(Vec<u8>, f64)>, IndexError> {
-        fits(&self.snapshot(), words, among, counted)
+    /// The index as it is now.
+    #[must_use]
+    pub fn glimpse(&self) -> Glimpse {
+        Glimpse::of(self.snapshot())
     }
 
-    /// The `most` documents nearest `vector`, the nearest first, each by the
-    /// nearest of its passages and with the dot product of the two: their cosine,
-    /// where both are as long as 1, as what a model makes is. A passage that is
-    /// not [embedded](Index::embed) yet is none.
-    ///
-    /// It is as if there were no documents but those `counted`.
+    /// The index as [`Index::apply`] of `changes` would leave it, which stays as
+    /// it is.
     ///
     /// # Errors
     ///
-    /// A part of the index reads back damaged, or [`IndexError::Unlike`].
-    pub fn near(
+    /// As [`Index::apply`].
+    pub fn as_if<D: Into<Document>>(
         &self,
-        vector: &[f32],
-        most: usize,
-        counted: Counting<'_>,
-    ) -> Result<Vec<(Vec<u8>, f64)>, IndexError> {
-        near(&self.snapshot(), vector, most, counted)
+        changes: impl IntoIterator<Item = (Vec<u8>, Option<D>)>,
+    ) -> Result<Glimpse, IndexError> {
+        let changes = changes.into_iter();
+        let changes = changes.map(|(key, document)| (key, document.map(Into::into)));
+        let (now, changes) = (self.snapshot(), changes.collect::<Changes>());
+        if changes.is_empty() {
+            return Ok(Glimpse::of(now));
+        }
+        let keys: BTreeSet<&[u8]> = changes.keys().map(Vec::as_slice).collect();
+        let part = Part::of(self.cut(&now, &changes, &keys)?)?;
+        let then = now.after(now.watermark(), &keys, part)?;
+        Ok(Glimpse::of(Arc::new(then)))
     }
 
     /// The `k` passages that best match `query`, as [`Index::search`] ranks
@@ -492,7 +478,12 @@ impl Index {
 
     /// The documents of `changes`, which are at `keys`, that a search reads
     /// something in, cut into passages: those the documents had before with their embeddings.
-    fn cut(&self, changes: &Changes, keys: &BTreeSet<&[u8]>) -> Result<Cut, IndexError> {
+    fn cut(
+        &self,
+        now: &Snapshot,
+        changes: &Changes,
+        keys: &BTreeSet<&[u8]>,
+    ) -> Result<Cut, IndexError> {
         let mut cut = Cut::default();
         let kept = changes.iter().filter_map(|(key, value)| {
             let value = value.as_ref()?;
@@ -510,7 +501,7 @@ impl Index {
                 cut.add(key, &(hash, contents.into_facts()), texts);
             }
         }
-        cut.embed(&self.snapshot().cut_at(keys)?.embeddings());
+        cut.embed(&now.cut_at(keys)?.embeddings());
         Ok(cut)
     }
 

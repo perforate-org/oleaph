@@ -67,8 +67,10 @@ for await (const { rows } of db.live.gql("MATCH (p:Post) RETURN p.text AS text")
 
 - The signer is that of [`@oleaph/signer`](../crates/access/http/js/README.md), as for apps.
   Without one, the page asks as someone who did not sign in.
-- It works at every origin of a node, those of apps included, for the `cft` spaces that
+- It works at every origin of a node, those of apps included, for the spaces that
   `--http-gql` names. Other pages of the web cannot read the answers.
+- In a `bft` space a page reads and follows, and changes the graph [through an app](apps.md). The
+  node believes what `f + 1` members say alike. The page believes the node, which it came from too.
 - **Grant before you open the space.** Until something is granted, everyone sees the whole graph,
   and changes none of it.
 - The page signs once every two minutes, and not each request. What it signs is good for that host
@@ -265,14 +267,16 @@ MATCH (n:note)-[:BY]->(p) WHERE text_score(n.says, 'red boat') > 0 RETURN n.id, 
   the score.
 - Ask for `> 0` to keep only the texts with some of the words. Such a query, and one that takes the
   first few in the order of the score, looks at the index and not at all nodes.
-- The index follows the graph a moment later. What a transaction writes has the score 0 to itself.
+- A text counts as soon as it is written. To the transaction that writes it, its score is 0.
 - A property without an index of its words, or one that is not complete yet, is an error.
 - To someone who does not see every text, the score is as if there were none but those they see: it
   tells nothing of the others. Where a [permission](#permissions) has a condition, have the index keep
   the columns of the condition: `CREATE INDEX said ON note USING bm25 (says) INCLUDE (owner)`. It
   then tells by itself which texts someone sees, where the condition compares these columns with
   `=`, or numbers in any way but `<>`. Without that each search first looks up all the nodes they see.
-- An app and a BFT space have no such index to ask.
+- In a BFT space each member scores the texts itself, and a score holds once `f + 1` of them give
+  the same.
+- An app has no such index to ask.
 - Only nodes have scores, not edges. The score cannot be used inside `SET`.
 
 ### What is nearest to something
@@ -310,11 +314,13 @@ MATCH (n:note) SEARCH n IN (VECTOR INDEX said FOR 'how we got to the lake' LIMIT
 - What is searched for can come from another node: `MATCH (q:photo {id: 7}) MATCH (p:photo) SEARCH p
   IN (VECTOR INDEX face FOR q.face WHERE p.id <> q.id LIMIT 10) SCORE AS s RETURN p.id`. Each
   row before it then has 10 of its own.
-- The index follows the graph a moment later, and a text once the model has read it. A transaction
-  does not find what it writes itself.
+- A vector of your own is found as soon as it is written, and a text once the model has read it. A
+  transaction does not find what it writes itself.
 - Someone finds the nearest of the nodes they see, and as many as if there were no others.
   [Permissions](#permissions) with a condition are fast where the index keeps what that compares.
-- Only GQL has `SEARCH`, and only for nodes. An app and a BFT space have no such index to ask.
+- Only GQL has `SEARCH`, and only for nodes. An app has no such index to ask.
+- In a BFT space `SEARCH` finds vectors of your own, but no texts by what they mean: the members may
+  have different models.
 
 ### Words as PostgreSQL finds them
 

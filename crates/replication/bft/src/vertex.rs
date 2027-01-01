@@ -118,12 +118,14 @@ impl Applied {
         self.root
     }
 
-    fn encode(self, out: &mut Vec<u8>) {
+    /// Writes the height, `u64`, then the root.
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.height.get().to_le_bytes());
         out.extend_from_slice(self.root.as_bytes());
     }
 
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    /// Reads what [`Applied::encode`] wrote.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             height: Height::new(reader.read()?),
             root: Digest::new(reader.read()?),

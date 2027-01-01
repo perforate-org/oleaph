@@ -27,10 +27,13 @@ let node: Node;
 let cluster: Cluster;
 /** The same over HTTP, whose space is one of its own. */
 let remote: Cluster;
+/** The same, which checks itself what the node says. */
+let checking: Cluster;
 /** A crash fault tolerant space split at `m`, and a Byzantine one. */
 let plain: Space;
 let ledger: Space;
 let http: Space;
+let letters: Space;
 
 before(async () => {
   node = await Node.start();
@@ -38,20 +41,23 @@ before(async () => {
   cluster = await connect(node.url, { keyDir: node.client, charters: [node.charter] });
   [plain, ledger] = await Promise.all([cluster.space(), cluster.space("ledger")]);
   remote = await node.web();
+  checking = await node.letters();
   http = await remote.space();
+  letters = await checking.space();
 });
 
 after(async () => {
   cluster?.close();
   remote?.close();
+  checking?.close();
   await node?.[Symbol.asyncDispose]();
 });
 
 const failing = (code: ErrorCode) => (error: unknown) =>
   error instanceof OleaphError && error.code === code;
 
-for (const kind of ["plain", "ledger", "http"] as const) {
-  const db = () => ({ plain, ledger, http })[kind];
+for (const kind of ["plain", "ledger", "http", "letters"] as const) {
+  const db = () => ({ plain, ledger, http, letters })[kind];
 
   test(`${kind}: maps read back what a batch wrote`, async () => {
     const batch = new Batch()
@@ -149,14 +155,20 @@ for (const kind of ["plain", "ledger", "http"] as const) {
     await db().put(codes, "lasts", 2n);
     await db().put(codes, "renewed", 1n, brief);
     await db().update(codes, "renewed", (held) => held, { expiresIn: 60_000 });
+    const renewed = await db().getWithExpiry(codes, "renewed");
+    const left = renewed?.expiresIn ?? 0;
+    assert.ok(renewed?.value === 1n && left > 30_000 && left <= 60_000, `${left} ms are left`);
+    assert.deepEqual(await db().getWithExpiry(codes, "lasts"), { value: 2n, expiresIn: undefined });
+    assert.equal(await db().getWithExpiry(codes, "none"), undefined);
     await db().put(codes, "updated", 1n, brief);
     assert.equal(await db().update(codes, "updated", (held = 0n) => held + 1n), 2n);
     await db().update(codes, "made", () => 1n);
     const keys = ["put", "insert", "batch", "updated", "lasts", "renewed", "made"];
     assert.deepEqual(await db().getMany(codes, keys), [1n, 1n, 2n, 2n, 2n, 1n, 1n]);
     await node.until(async () => (await db().get(codes, "updated")) === undefined);
-    const left = [undefined, undefined, undefined, undefined, 2n, 1n, 1n];
-    assert.deepEqual(await db().getMany(codes, keys), left);
+    const held = [undefined, undefined, undefined, undefined, 2n, 1n, 1n];
+    assert.deepEqual(await db().getMany(codes, keys), held);
+    assert.equal(await db().getWithExpiry(codes, "updated"), undefined);
     await db().insert(codes, "insert", 2n);
     for (const expiresIn of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
       await assert.rejects(db().put(codes, "put", 1n, { expiresIn }), RangeError);

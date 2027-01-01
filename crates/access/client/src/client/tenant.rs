@@ -36,20 +36,26 @@ mod patience;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::time::Duration;
 
-use oleaph_bft::{Awaited, Credits, Deposit, Entries, Errand, Grounds, Residence, Tenancy, Tenant};
+use oleaph_bft::dag::Recollection;
+use oleaph_bft::{
+    Awaited, Bygone, Credits, Deposit, Entries, Errand, Grounds, Residence, Tenancy, Tenant,
+};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
 use oleaph_meta::SpaceName;
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::founding::Purpose;
-use oleaph_meta::tenants::{Ask, Listed, Naming, Phase, Sought, Tenants, standings};
+use oleaph_meta::tenants::{Ask, Listed, Naming, Phase, Sought, Tenants, bygone, standings};
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
-use oleaph_storage::{Abort, Barred, KeyValue, Outcome, Prefix, Quota, Span, Version, Window};
+use oleaph_storage::{
+    Abort, Barred, Deadline, KeyValue, Outcome, Prefix, Quota, Span, Version, Window,
+};
 
-use self::furnishing::furnish;
+use self::furnishing::{Giver, furnish};
 use self::patience::Patience;
-use crate::remote::{Call, Parting, Reply, Told as LiveTold};
+use crate::remote::{Call, MAX_WINDOWS, Parting, Reply, Told as LiveTold};
 use crate::shards::Shards;
 use crate::shards::pauses::pauses;
 
@@ -401,6 +407,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         Call::LatestRange(_)
         | Call::Begin
         | Call::Latest(..)
+        | Call::Stored(_)
         | Call::Scan { .. }
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
@@ -538,6 +545,17 @@ pub enum Unopened {
     /// client.
     #[error("the space is listed, and its shard is to hold it still")]
     Pending,
+    /// The space was to come back as it was at a moment, until its owner had it
+    /// stay as it is.
+    #[error("its owner had it stay as it is meanwhile")]
+    Stayed,
+    /// No node brought yet what the space held at the moment as which it is to
+    /// come back. It stays as it is until one does.
+    #[error(
+        "no node has brought yet what the space held then: only one that keeps a record of the \
+         shard it was on does. It stays as it is until then"
+    )]
+    Unrecorded,
 }
 
 /// Why a client resolves a space's name to none.
@@ -588,6 +606,34 @@ const fn committed(reply: &Reply) -> Option<Version> {
         Some(*at)
     } else {
         None
+    }
+}
+
+/// How many times a client looks whether a space came back as it was before it
+/// gives up, [`RETURN_PAUSE`] apart: a node that plays the heights of a large shard
+/// again may take minutes.
+const RETURNS: u32 = 300;
+
+/// How many times it looks whether a space that moved was erased where it was,
+/// as far apart: the directory hears of it every ten seconds.
+const SETTLES: u32 = 30;
+
+/// How long a client waits before it looks again.
+const RETURN_PAUSE: Duration = Duration::from_secs(1);
+
+/// A space on its way to a shard as it was on another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Returning {
+    tenant: Tenant,
+    to: ShardId,
+    from: Bygone,
+}
+
+impl Returning {
+    /// Which shard it was on, and when.
+    #[must_use]
+    pub const fn from(&self) -> &Bygone {
+        &self.from
     }
 }
 
@@ -734,8 +780,8 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let listed = listed.map_err(|_| Unresolved::Unanswered)?;
         if let Some(listed) = &listed {
             self.led_to((directory, at), listed.shard()).await?;
-            if let Some(moving) = listed.on_its_way() {
-                self.led_to((directory, at), moving.to()).await?;
+            if let Some(to) = listed.goes_to() {
+                self.led_to((directory, at), to).await?;
             }
         }
         Ok(listed)
@@ -980,6 +1026,181 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let asked = Ask::Found(beside, new, Purpose::Only(tenant));
         let at = self.ask_directory(directory, &asked).await?;
         at.map(drop).ok_or(Unopened::Refused)
+    }
+
+    /// Has the space named `name`, which is this client's signer's, come back as
+    /// it was at the moment `at`. It is as it is now until
+    /// [it is there](Self::returned). One that just moved has to be erased
+    /// where it was first, which this waits for.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`].
+    pub async fn recall(&self, name: &SpaceName, at: Deadline) -> Result<(), Unopened> {
+        for _look in 0..SETTLES {
+            let listed = self.looked_up(name, None).await?;
+            let (tenant, listed) = listed.ok_or(Unopened::Unnamed)?;
+            let is_recalled = matches!(listed.phase(), Phase::Recalling(_));
+            if is_recalled || listed.awaits(tenant).is_none() {
+                break;
+            }
+            self.client.pause(RETURN_PAUSE).await;
+        }
+        self.asked_of(name, |tenant| Ask::Recall(tenant, at)).await
+    }
+
+    /// Has the space named `name`, which is this client's signer's, stay as it is,
+    /// though it was to come back as it once was.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`].
+    pub async fn keep(&self, name: &SpaceName) -> Result<(), Unopened> {
+        self.asked_of(name, Ask::Keep).await
+    }
+
+    /// Asks the directory what `ask` says of the space named `name`.
+    async fn asked_of(
+        &self,
+        name: &SpaceName,
+        ask: impl Fn(Tenant) -> Ask + Send,
+    ) -> Result<(), Unopened> {
+        let (directory, _) = self.owned()?;
+        let listed = self.looked_up(name, None).await?;
+        let (tenant, _) = listed.ok_or(Unopened::Unnamed)?;
+        let asked = self.ask_directory(directory, &ask(tenant)).await?;
+        asked.map(drop).ok_or(Unopened::Refused)
+    }
+
+    /// Waits until nodes brought all that the space named `name` held at the
+    /// moment as which it is to [come back](Self::recall), if it is to: it moves
+    /// then, and is there once it [came](Self::came).
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened::Unrecorded`] when they did not for a while, as they may later;
+    /// [`Unopened::Stayed`] when it is not to any more; or another [`Unopened`].
+    pub async fn returned(&self, name: &SpaceName) -> Result<(), Unopened> {
+        let mut from = None;
+        for _look in 0..RETURNS {
+            let listed = self.looked_up(name, None).await?;
+            let (_, listed) = listed.ok_or(Unopened::Unnamed)?;
+            match listed.phase() {
+                Phase::Recalling(_) => from = Some(listed.shard()),
+                // It went nowhere.
+                Phase::Open if from == Some(listed.shard()) => return Err(Unopened::Stayed),
+                Phase::Open
+                | Phase::Moving(_)
+                | Phase::Erasing(_)
+                | Phase::Asking(_)
+                | Phase::Lost
+                | _ => return Ok(()),
+            }
+            self.client.pause(RETURN_PAUSE).await;
+        }
+        Err(Unopened::Unrecorded)
+    }
+
+    /// Brings the space named `name` to where it goes, if it goes anywhere: it is
+    /// there once this returns.
+    ///
+    /// # Errors
+    ///
+    /// As [`convey`](Self::convey).
+    pub async fn came(&self, name: &SpaceName) -> Result<(), Unopened> {
+        let directory = self.client.directory().ok_or(Unopened::Unanchored)?;
+        let listed = self.looked_up(name, None).await?;
+        let (tenant, _) = listed.ok_or(Unopened::Unnamed)?;
+        self.convey(directory, tenant).await
+    }
+
+    /// The spaces of `directory` that come back as they were on one of the shards
+    /// `pasts`, `most` of each, and of which something is to come yet.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`].
+    pub async fn returning(
+        &self,
+        directory: ShardId,
+        (pasts, most): (&BTreeSet<ShardId>, u64),
+    ) -> Result<Vec<Returning>, Unopened> {
+        let windows = pasts.iter().filter_map(|past| bygone::from(*past, most));
+        let windows: Vec<_> = windows.collect();
+        let mut listed = Entries::new();
+        for some in windows.chunks(MAX_WINDOWS) {
+            let some = self.client.proven(directory, some.to_vec(), |_| true);
+            listed.extend(some.await.ok_or(Unopened::Unanswered)?.1);
+        }
+        let mut returning = Vec::new();
+        for tenant in listed.iter().filter_map(|(key, _)| bygone::listed(key)) {
+            let now = self.now((directory, None), tenant).await?;
+            let Phase::Recalling(recalling) = now.phase() else {
+                continue;
+            };
+            let (to, place) = recalling.asked();
+            self.errands(directory, (to, place)).await?;
+            let Some(Residence::Awaited(awaited)) = self.resides(to, tenant, None).await? else {
+                continue;
+            };
+            if let Some((from, ..)) = awaited.recalled(tenant) {
+                returning.push(Returning {
+                    tenant,
+                    to,
+                    from: from.clone(),
+                });
+            }
+        }
+        Ok(returning)
+    }
+
+    /// Brings `returning`, a space of `directory`, all that it held in `past`, the
+    /// shard it was on, as it was then, and has the space go on from there.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened::Refused`] when `past` is not the shard as it was then. Or another
+    /// [`Unopened`]; asked again, it goes on where it stopped.
+    pub async fn bring_back(
+        &self,
+        directory: ShardId,
+        returning: &Returning,
+        past: &Recollection,
+    ) -> Result<(), Unopened> {
+        let (tenant, to) = (returning.tenant, returning.to);
+        let mut patience = Patience::new();
+        let mut at = None;
+        let mut apps = Some(past);
+        while let Some(Residence::Awaited(awaited)) = self.resides(to, tenant, at).await? {
+            patience.sees(&awaited);
+            let Some((_, state, window)) = awaited.recalled(tenant) else {
+                break;
+            };
+            // It takes them once it knows of which state they are.
+            if state.is_some()
+                && let Some(giver) = apps.take()
+            {
+                furnish(self.client, (tenant, to), giver).await;
+            }
+            let (command, shown) = match state {
+                None => {
+                    let (testimony, shown) = past.begin(tenant).map_err(|_| Unopened::Refused)?;
+                    let testimony = testimony.to_bytes().map_err(|_| Unopened::Refused)?;
+                    (testimony, shown)
+                }
+                Some(state) if state == past.root() => {
+                    let shown = past.show(&window).map_err(|_| Unopened::Refused)?;
+                    (tenant.landing(), shown)
+                }
+                Some(_) => return Err(Unopened::Refused),
+            };
+            at = self.show(to, command, shown).await;
+            let pause = patience.next(at.as_ref()).ok_or(Unopened::Pending)?;
+            self.client.pause(pause.length()).await;
+        }
+        let now = self.now((directory, None), tenant).await?;
+        self.learnt(directory, (tenant, &now)).await?;
+        self.convey(directory, tenant).await
     }
 
     /// Brings `tenant`, which `directory` is moving, to where it goes, with
@@ -1304,7 +1525,9 @@ impl<'client, C: Lodges> Lodging<'client, C> {
     ) -> Result<Option<Version>, Unopened> {
         if before.is_none() {
             // Its owner may install another app while it moves.
-            furnish(self.client, tenant, [giver, taker]).await;
+            let client = self.client;
+            let giver = Giver::new(client, giver);
+            furnish(client, (tenant, taker), &giver).await;
         }
         let chunk = awaited.chunk(tenant).ok_or(Unopened::Refused)?;
         let held = self.proof(giver, chunk).await;

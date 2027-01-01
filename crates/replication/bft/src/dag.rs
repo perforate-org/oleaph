@@ -51,7 +51,7 @@ pub use self::member::{
     Applying, Attesting, Consent, Course, Done, Foreseen, Holding, Host, Keyring, Member,
     OWN_TURNS, Parting, Ran, Replica, Restart, Settling, Told, Track, Txn, Voter,
 };
-pub use self::past::{Lineage, Passed, Replay, Rewind, Stretch, Trailed, Unfounded};
+pub use self::past::{Lineage, Passed, Recollection, Replay, Rewind, Stretch, Trailed, Unfounded};
 pub use self::picture::{Inventory, Picture};
 pub use self::quota::Quota;
 use self::quota::{Load, Tally};

@@ -17,6 +17,8 @@ type Manifest = Record<string, unknown> & {
   name: string;
   description: string;
   exports: string | Record<string, string>;
+  /** What each name is under the conditions that it is imported on. */
+  imports?: Record<string, Record<string, string>>;
 };
 
 const CLIENT = resolve(import.meta.dirname, "..");
@@ -24,11 +26,14 @@ const DATA = resolve(CLIENT, "../data/js");
 const SIGNER = resolve(CLIENT, "../http/js");
 const REPOSITORY = resolve(CLIENT, "../../..");
 const NATIVE = join(CLIENT, "native");
+/** The client as WebAssembly, as `npm run build:web` makes it. */
+const WEB = join(CLIENT, "web");
+const WEB_FILES = ["oleaph_web_client.js", "oleaph_web_client.d.ts", "oleaph_web_client_bg.wasm"];
 
 /** The native half as `napi build --platform` names it. */
 const BUILT = /^oleaph\.(?<os>[a-z0-9]+)-(?<cpu>[a-z0-9]+)(?:-(?<abi>[a-z]+))?\.node$/;
 const LICENSES = ["LICENSE-APACHE", "LICENSE-MIT"];
-/** The licenses of all that is linked into the native half. */
+/** The licenses of all that is linked into the native half, or into the WebAssembly. */
 const LINKED = "THIRD-PARTY-LICENSES.txt";
 const LIBC: Readonly<Record<string, string>> = { gnu: "glibc", musl: "musl" };
 
@@ -55,6 +60,7 @@ try {
     optionalDependencies: Object.fromEntries(platforms.map((name) => [name, version])),
   });
   for (const file of ["binding.cjs", "binding.d.cts"]) cpSync(join(NATIVE, file), join(packed, "native", file));
+  for (const file of [...WEB_FILES, LINKED]) cpSync(join(WEB, file), join(packed, "web", file));
 
   for (const name of readdirSync(stage)) {
     execFileSync("npm", ["pack", "--silent", "--pack-destination", out], { cwd: join(stage, name), stdio: "inherit" });
@@ -86,13 +92,14 @@ function staged(manifest: Record<string, unknown> & { name: string }): string {
 
 /** Stages the package in `source`, its TypeScript under `from` compiled. */
 function library(source: string, from: string, version: string, needs: Record<string, unknown>): string {
-  const { scripts: _, devDependencies: __, dependencies: ___, napi: ____, exports, ...kept } = manifest(source);
+  const { scripts: _, devDependencies: __, dependencies: ___, napi: ____, exports, imports, ...kept } = manifest(source);
   const entries = Object.entries(typeof exports === "string" ? { ".": exports } : exports);
   const directory = staged({
     ...kept,
     version,
     exports: Object.fromEntries(entries.map(([entry, file]) => [entry, compiled(file, from)])),
-    files: ["dist", "native", ...LICENSES],
+    ...(imports === undefined ? {} : { imports: conditional(imports, from) }),
+    files: ["dist", "native", "web", ...LICENSES],
     ...needs,
   });
   cpSync(join(source, "README.md"), join(directory, "README.md"));
@@ -101,6 +108,13 @@ function library(source: string, from: string, version: string, needs: Record<st
   const options = ["--project", config, "--rootDir", join(source, from), "--outDir", join(directory, "dist")];
   execFileSync(process.execPath, [tsc, ...options], { stdio: "inherit" });
   return directory;
+}
+
+/** The `imports` of a manifest once what is under `from` is compiled. */
+function conditional(imports: NonNullable<Manifest["imports"]>, from: string): Record<string, unknown> {
+  const built = (files: Record<string, string>) =>
+    Object.fromEntries(Object.entries(files).map(([condition, file]) => [condition, compiled(file, from).default]));
+  return Object.fromEntries(Object.entries(imports).map(([name, files]) => [name, built(files)]));
 }
 
 /** What `file`, TypeScript under `from`, is once compiled. */

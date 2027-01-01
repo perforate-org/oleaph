@@ -153,34 +153,34 @@ pub(super) fn told(ledger: &Ledger, call: Call) -> Reply {
     told.expect("it waits for nothing")
 }
 
-fn counter() -> AppName {
+pub(super) fn counter() -> AppName {
     "counter".parse().unwrap()
 }
 
 pub(super) type Caller = Client<Roads, Noon>;
 
 /// Has `client` install `body` as the counter of `space`.
-fn installs(client: &Caller, space: SpaceId, body: &[u8]) -> Result<(), Error> {
+pub(super) fn installs(client: &Caller, space: SpaceId, body: &[u8]) -> Result<(), Error> {
     fixture::know();
     let (app, body) = (counter(), body.to_vec());
     ready(Controller::new(client).install(space, &Install::App { app, body }))
 }
 
 /// Has `client`, whoever that is, add `more` to what the counter counts.
-fn adds(client: &Caller, space: SpaceId, more: &str) -> Result<Interpreted, Error> {
+pub(super) fn adds(client: &Caller, space: SpaceId, more: &str) -> Result<Interpreted, Error> {
     let args = vec![more.as_bytes().to_vec()];
     let call = oleaph_storage::Call::app(counter(), b"add".to_vec(), Vec::new(), args);
     ready(Direct::new(client).run_call(space, &call))
 }
 
 /// What the counter of `space` tells `client`.
-fn tells(client: &Caller, space: SpaceId) -> Result<Interpreted, Error> {
+pub(super) fn tells(client: &Caller, space: SpaceId) -> Result<Interpreted, Error> {
     let call = oleaph_storage::Call::app(counter(), b"tell".to_vec(), Vec::new(), Vec::new());
     ready(Direct::new(client).run_call(space, &call.with_access(Access::Read)))
 }
 
 /// What [`tells`] comes to when that is `count`.
-fn counted(count: &str) -> Interpreted {
+pub(super) fn counted(count: &str) -> Interpreted {
     Interpreted::Replied(count.as_bytes().to_vec())
 }
 
@@ -241,7 +241,7 @@ fn an_app_of_a_space_says_which_versions_it_has_to_its_owner() {
 }
 
 /// Bytes that pack to no fewer.
-fn noise(seed: u64, length: usize) -> Vec<u8> {
+pub(super) fn noise(seed: u64, length: usize) -> Vec<u8> {
     let mut state = seed;
     let next = |_| {
         state = state

@@ -1,12 +1,10 @@
-/**
- * Dates, times and durations: JavaScript's own `Temporal`, or a polyfill
- * where the engine has none yet, as Node before 26.
- */
+/** How dates, times and durations lie, which are of `Temporal` in JavaScript. */
 
-import { Temporal } from "temporal-polyfill";
+import type { Temporal } from "temporal-polyfill";
 
 import { DecodeError } from "../decode-error.ts";
 import type { Reader, Writer } from "../frame.ts";
+import { temporal } from "./engine.ts";
 import { isNamed, nameOf, type TemporalValue } from "./named.ts";
 import { Tag } from "./tag.ts";
 import { secondsAhead, writtenOffset, ZonedTime } from "./zoned-time.ts";
@@ -18,7 +16,9 @@ const MINUTE = 60n * SECOND;
 const HOUR = 60n * MINUTE;
 const DAY = 24n * HOUR;
 
-const EPOCH = /* @__PURE__ */ Temporal.PlainDate.from("1970-01-01");
+/** The days of 400 years, after which the calendar repeats. */
+const DAYS_OF_400_YEARS = 146_097;
+const WRITTEN_DAY = /^([+-]?\d+)-(\d\d)-(\d\d)/;
 
 /** Lays out `value`, a date, a time or a duration, after its tag. */
 export function putTemporal(out: Writer, value: object): Writer {
@@ -77,8 +77,12 @@ function putMoment(out: Writer, nanos: bigint, near: number, far: number): Write
 
 /** The days from 1970 on to the day of `date`, whatever its calendar and its polyfill. */
 function daysTo(date: Temporal.PlainDate | Temporal.PlainDateTime): bigint {
-  const day = Temporal.PlainDate.from(date.toString({ calendarName: "never" }));
-  return BigInt(EPOCH.until(day).days);
+  const written = WRITTEN_DAY.exec(date.toString({ calendarName: "never" })) ?? [];
+  const [year = 0, month = 1, day = 1] = written.slice(1).map(Number);
+  // `Date` ends a day before `Temporal` does, and has its own idea of the year 1.
+  const turns = Math.floor((year - 1970) / 400);
+  const days = Date.UTC(year - turns * 400, month - 1, day) / 86_400_000;
+  return BigInt(days + turns * DAYS_OF_400_YEARS);
 }
 
 /** The nanoseconds from midnight to what a clock shows. */
@@ -135,10 +139,10 @@ export function readTemporal(read: Reader, tag: number): TemporalValue {
       return held("a zoned time", () => new ZonedTime(time, offset));
     }
     case Tag.datetime:
-      return Temporal.Instant.fromEpochNanoseconds(read.signed());
+      return temporal().Instant.fromEpochNanoseconds(read.signed());
     case Tag.farDatetime: {
       const nanos = farMoment(read);
-      return held("a datetime", () => Temporal.Instant.fromEpochNanoseconds(nanos));
+      return held("a datetime", () => temporal().Instant.fromEpochNanoseconds(nanos));
     }
     case Tag.localDatetime:
       return localDatetime(read.signed());
@@ -169,11 +173,12 @@ function held<T>(what: string, make: () => T): T {
 /** The nanoseconds since 1970 began of a moment in 12 bytes. */
 const farMoment = (read: Reader): bigint => read.signed() * SECOND + BigInt(read.unsigned());
 
-const dayAfter = (days: bigint) => (): Temporal.PlainDate => EPOCH.add({ days: Number(days) });
+const dayAfter = (days: bigint) => (): Temporal.PlainDate => 
+  new (temporal().PlainDate)(1970, 1, 1).add({ days: Number(days) });
 
 /** What a clock shows `nanos` after midnight. */
 function shownBy(nanos: bigint): Temporal.PlainTime {
-  return new Temporal.PlainTime(
+  return new (temporal().PlainTime)(
     Number(nanos / HOUR),
     Number((nanos / MINUTE) % 60n),
     Number((nanos / SECOND) % 60n),
@@ -192,14 +197,14 @@ function localDatetime(nanos: bigint): Temporal.PlainDateTime {
 
 function zonedDatetime(nanos: bigint, offset: number): Temporal.ZonedDateTime {
   return held("a zoned datetime", () =>
-    Temporal.Instant.fromEpochNanoseconds(nanos).toZonedDateTimeISO(writtenOffset(offset)),
+    temporal().Instant.fromEpochNanoseconds(nanos).toZonedDateTimeISO(writtenOffset(offset)),
   );
 }
 
 /** A duration in hours at most: a day of `Temporal` may have 23 of them or 25. */
 function readDuration(months: number, nanos: bigint): Temporal.Duration {
   return held("a duration with parts of both signs", () =>
-    Temporal.Duration.from({
+    temporal().Duration.from({
       months,
       hours: Number(nanos / HOUR),
       minutes: Number((nanos / MINUTE) % 60n),

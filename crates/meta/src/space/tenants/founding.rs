@@ -32,7 +32,7 @@ use std::ops::Bound;
 use oleaph_bft::{Change, Consented, Epoch, Errand, Proofs, Reshaping, Tenant, Vouchers};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::ShardId;
-use oleaph_storage::{FieldedState, Span, WriteBatch};
+use oleaph_storage::{Deadline, FieldedState, Span, WriteBatch};
 
 use super::{Unlistable, count, held, next, numbered, shard_of, standings, tenant};
 use crate::nodes::standing::Standing;
@@ -261,11 +261,11 @@ pub(super) fn ask(
 }
 
 /// What the directory in `kv` holds once the committee of `beside` founded the
-/// shard it was asked for, if `consented` is its consent to that.
+/// shard it was asked for, if `consented` is its consent to that, at `now`.
 pub(super) fn bear(
     kv: &FieldedState,
-    beside: ShardId,
-    consented: Consented,
+    (beside, consented): (ShardId, Consented),
+    now: Deadline,
 ) -> Result<WriteBatch, Unlistable> {
     let wanted = of(kv, beside)?.filter(|wanted| wanted.stage == Stage::Wanted);
     let wanted = wanted.ok_or(Unlistable::Unasked(beside))?;
@@ -284,7 +284,7 @@ pub(super) fn bear(
     let first = Change::new(Epoch::FIRST, heirs, parent.peers().clone());
     let vouchers = Vouchers::first(wanted.shard, &first.ok_or_else(unconsented)?);
     let standing = Standing::new(vouchers, parent.peers().clone());
-    let batch = standings::say(kv, wanted.shard, &standing)?;
+    let batch = standings::say(kv, (wanted.shard, &standing), now)?;
     let since = next(standings::said(kv)?)?;
     let born = born_key(beside, wanted.shard);
     let stage = Stage::Born;

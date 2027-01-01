@@ -14,14 +14,13 @@ use oleaph_shard::{
     Applied, Epoch, Reading, Shard, ShardId, ShardState, ShardStateOn, SpaceId, Split,
 };
 use oleaph_storage::{
-    Abort, Command, Deadline, End, Install, Lineup, Outcome, Revision, Span, Spans, Witness as _,
-    WriteBatch,
+    Abort, Command, Deadline, Install, Lineup, Outcome, Revision, Witness as _, WriteBatch,
 };
 use oleaph_watches::{Heard as WordsHeard, Holder, Number, Placed, Recorder, Reign, Seen};
 
 use super::herald::testing::{Heard, install, logged, say};
 use super::nursery::Start;
-use super::{Birth, Following, Ground, Held, Heralds, Looked, Nursery, ShardImage, ShardMachine};
+use super::{Birth, Ground, Held, Heralds, Nursery, ShardImage, ShardMachine};
 use crate::config::Drive;
 use crate::layout::{Layout, Origin, Planted, Seed};
 use crate::proposal::Proposal;
@@ -127,62 +126,6 @@ fn a_machine_applies_commands_and_learns_its_peers() {
         vec![NodeId::new(1), NodeId::new(2)]
     );
     assert_eq!(keys(&machine).kv().len(), Ok(3), "three keys");
-}
-
-#[test]
-fn the_keys_of_spans_handed_over_are_the_ones_held_inside() {
-    let replica = Replica::new(Keys::InMemory);
-    let machine = filled(&replica, 4);
-    let spans = Spans::from(&Span::new([1], End::Before(vec![3])).unwrap());
-    let found = machine.follow(Following::Keys, |state, _| {
-        super::keys_in(state, &spans, Following::Keys)
-    });
-    assert_eq!(found.unwrap(), [[1], [2]]);
-}
-
-#[test]
-fn the_keys_that_tell_of_words_are_looked_for_past_the_others() {
-    let beside = |vgp: u8, rest: &[u8]| [&[0xFF, 0xFE, 0, 0, 0, vgp], rest].concat();
-    let words = |vgp: u8, node: u8| beside(vgp, &[b'W', node]);
-    let told = [words(1, 1), words(1, 2), words(1, 3), words(4, 1)];
-    let others = [
-        vec![7],
-        vec![0xFF, 0, 1, b'a'],
-        beside(1, b"R"),
-        beside(2, b"X"),
-    ];
-    let replica = Replica::new(Keys::InMemory);
-    let mut machine = replica.open();
-    for (index, key) in (1..).zip(told.iter().chain(&others)) {
-        assert!(machine.apply(Index::new(index), &put(key)).is_ok());
-    }
-    let all = Looked {
-        keys: told.to_vec(),
-        next: None,
-    };
-    assert_eq!(machine.words_in(&Span::FULL).unwrap(), all);
-    let between = Span::new(words(1, 2), End::Before(words(4, 1))).unwrap();
-    let [_, second, third, _] = told.clone();
-    let within = vec![second, third];
-    assert_eq!(machine.words_in(&between).unwrap().keys, within);
-    let spans = Spans::from(&between);
-    let handed = |state: &_| super::keys_in(state, &spans, Following::Words);
-    assert_eq!(machine.read(handed).unwrap(), within);
-    let one = machine.read(|state: &_| super::words_in(state, &Span::FULL, 1).unwrap());
-    let begun = beside(1, b"W");
-    assert_eq!((one.keys, one.next), (Vec::new(), Some(begun)), "one look");
-    for most in 1..9 {
-        let (mut found, mut span) = (Vec::new(), Span::FULL);
-        for _ in 0..20 {
-            let look = |state: &_| super::words_in(state, &span, most).unwrap();
-            let Looked { keys, next } = machine.read(look);
-            assert!(keys.len() <= most, "{most} at a time");
-            found.extend(keys);
-            let Some(next) = next else { break };
-            span = Span::new(next, End::Unbounded).unwrap();
-        }
-        assert_eq!(found, told, "{most} at a time");
-    }
 }
 
 #[test]

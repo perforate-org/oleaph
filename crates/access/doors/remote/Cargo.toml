@@ -15,16 +15,22 @@ base64.workspace = true
 futures-util = { workspace = true, features = ["sink"] }
 http-body-util.workspace = true
 hyper.workspace = true
+oleaph-client = { workspace = true, features = ["bft"] }
 oleaph-codec.workspace = true
+oleaph-consensus.workspace = true
 oleaph-crypto.workspace = true
 oleaph-driver.workspace = true
+oleaph-doors.workspace = true
 oleaph-edge.workspace = true
+oleaph-letters.workspace = true
 oleaph-meta.workspace = true
+oleaph-net = { workspace = true, features = ["bft"] }
+oleaph-query.workspace = true
 oleaph-storage.workspace = true
 parking_lot.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tokio-tungstenite.workspace = true
 
 [lints]
