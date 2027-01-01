@@ -744,11 +744,11 @@ dca11c3dabea94ca crates/search/follow/tests/postgres.rs whichever_side_stops_the
 649d60b9ecd41016 crates/search/index/tests/index.rs embeddings_find_passages_that_share_no_word_with_the_query
 8eb963ab386737c8 crates/shard/watches/src/watches/tests.rs a_change_is_told_once_until_it_is_heard
 cb0427e663b8293f crates/storage/src/command/install/config.rs one_that_is_too_long_is_refused_and_does_not_decode
-d0f80488ce9e6122 crates/storage/src/command/install/daemons.rs a_space_lets_in_so_many
 3cf93df882ae1402 crates/storage/src/command/install/editions.rs those_it_ran_last_are_kept
 9606db5c91d267b4 crates/storage/src/command/install/editions.rs whatever_is_asked_keeps_few_and_none_twice
 1bc2b27ff6a52aae crates/storage/src/command/install/limits/pauses.rs one_ends_by_itself_and_of_two_about_the_same_the_last_counts
 e6089bacf31f2e74 crates/storage/src/command/install/limits/pauses.rs with_one_too_many_the_one_that_would_end_first_ends
+d0f80488ce9e6122 crates/storage/src/command/install/parties/daemons.rs a_space_lets_in_so_many
 b152b908dd123c9c crates/storage/src/command/install/parts/tests.rs a_part_packs_over_the_one_it_replaces
 1d5584ffb22c2a05 crates/storage/src/command/install/parts/tests.rs apps_of_one_engine_share_its_parts_wherever_it_lies
 602a06f4611854f0 crates/storage/src/command/kept/area/turns.rs a_turn_that_keeps_as_much_as_it_may_makes_no_more_calls
