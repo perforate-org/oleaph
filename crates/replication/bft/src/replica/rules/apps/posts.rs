@@ -1,101 +1,135 @@
-//! What the apps published and logged at a height: each member's node hands
-//! it to those who listen and keeps the logs, and the state keeps none of it.
+//! What the apps published and logged at a height, and what its transactions
+//! told: each member's node hands it to those who listen and keeps the logs,
+//! and the state keeps none of it.
 
+use std::collections::BTreeMap;
+
+use oleaph_codec::{Reader, put_bytes};
 use oleaph_shard::Shard;
 use oleaph_storage::{AppName, LogEntry, Prefix, Published};
 
 use crate::view::Height;
 
-/// A message an app of a shard published, as every member of the shard's
-/// committee tells it alike.
+/// Something said on a shard, as every member of the shard's committee tells
+/// it alike.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Posted {
     height: Height,
     place: u32,
-    /// The part of the shard whose app it is, if it is not the shard's own.
+    /// The part of the shard it was said on, if that is not all one space's.
     area: Option<Prefix>,
-    app: AppName,
-    published: Published,
+    posting: Posting,
+}
+
+/// Who said something on a shard, and what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a node hands each to those who listen for it, so a new one must fail to build until a node does"
+)]
+pub enum Posting {
+    /// An app published this message.
+    App(AppName, Published),
+    /// The transactions of a height [told](oleaph_storage::Telling) these
+    /// messages: one after another, in the order they committed, each
+    /// length prefixed.
+    Told(Vec<u8>),
+}
+
+impl Posting {
+    /// The messages that `told`, of [`Posting::Told`], is made of, in order.
+    pub fn messages(told: &[u8]) -> impl Iterator<Item = &[u8]> {
+        let mut reader = Reader::new(told);
+        // What is not whole ends it: no member made it.
+        std::iter::from_fn(move || reader.bytes().ok())
+    }
 }
 
 impl Posted {
-    /// The message `published` that `app` published, one of `area` if that is
-    /// a part of the shard, the `place`-th that was at `height`.
+    /// `posting`, said on `area` if that is a part of the shard, the
+    /// `place`-th that was at `height`.
     #[must_use]
-    pub fn new(
+    pub const fn new(
         (height, place): (Height, u32),
-        (area, app): (Option<Prefix>, AppName),
-        published: Published,
+        area: Option<Prefix>,
+        posting: Posting,
     ) -> Self {
         Self {
             height,
             place,
             area,
-            app,
-            published,
+            posting,
         }
     }
 
-    /// Where it comes among what the shard's apps publish: the height
-    /// it was published at, and its place among those published there.
-    /// Later ones come higher.
+    /// Where it comes among what is said on the shard: the height it was said
+    /// at, and its place among what was there. Later ones come higher.
     #[must_use]
     pub const fn order(&self) -> (Height, u32) {
         (self.height, self.place)
     }
 
-    /// The part of the shard whose app published it, if it is not the
-    /// shard's own.
+    /// The part of the shard it was said on, if that is not all one space's.
     #[must_use]
     pub const fn area(&self) -> Option<&Prefix> {
         self.area.as_ref()
     }
 
-    /// The app that published it.
+    /// Who said it, and what.
     #[must_use]
-    pub const fn app(&self) -> &AppName {
-        &self.app
-    }
-
-    /// The message.
-    #[must_use]
-    pub const fn published(&self) -> &Published {
-        &self.published
+    pub const fn posting(&self) -> &Posting {
+        &self.posting
     }
 }
 
-/// What was published at the height a ledger applies, until its member
-/// takes it.
+/// What was said at the height a ledger applies, until its member takes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Posts(Vec<Posted>);
+pub(super) struct Posts {
+    published: Vec<(Option<Prefix>, AppName, Published)>,
+    /// What transactions told, by the part of the shard: a height may take far
+    /// more of them than a node may have waiting for another, so that what
+    /// those of one space told goes as one.
+    told: BTreeMap<Option<Prefix>, Vec<u8>>,
+}
 
 impl Posts {
     /// None.
     pub(super) const fn new() -> Self {
-        Self(Vec::new())
+        Self {
+            published: Vec::new(),
+            told: BTreeMap::new(),
+        }
     }
 
-    /// Adds the message `published` that `app`, one of `area` if that is a
-    /// part of the shard, published at `height`, the one applied now.
-    pub(super) fn add(
-        &mut self,
-        height: Height,
-        (area, app): (Option<&Prefix>, &AppName),
-        published: &Published,
-    ) {
-        // No height's fuel publishes that many.
-        let place = u32::try_from(self.0.len()).unwrap_or(u32::MAX);
-        let posted = Posted::new(
-            (height, place),
-            (area.cloned(), app.clone()),
-            published.clone(),
-        );
-        self.0.push(posted);
+    /// Adds the message `published` that `app` published, one of `area` if
+    /// that is a part of the shard.
+    pub(super) fn add(&mut self, (area, app): (Option<&Prefix>, &AppName), published: &Published) {
+        let published = (area.cloned(), app.clone(), published.clone());
+        self.published.push(published);
     }
 
-    /// What was added, in order, which it forgets.
-    pub(super) fn take(&mut self) -> Vec<Posted> {
-        std::mem::take(&mut self.0)
+    /// Adds `message`, which a transaction told on `area`, if that is a part
+    /// of the shard.
+    pub(super) fn tell(&mut self, area: Option<&Prefix>, message: &[u8]) {
+        let told = self.told.entry(area.cloned()).or_default();
+        // None is as long as a length may say.
+        let _put = put_bytes(told, message);
+    }
+
+    /// What was added, in order, as said at `height`, which it forgets.
+    pub(super) fn take(&mut self, height: Height) -> Vec<Posted> {
+        let Self { published, told } = std::mem::take(self);
+        let published = published
+            .into_iter()
+            .map(|(area, app, published)| (area, Posting::App(app, published)));
+        let told = told
+            .into_iter()
+            .map(|(area, told)| (area, Posting::Told(told)));
+        // No height's fuel publishes as many as there are places.
+        let places = (0..u32::MAX).zip(published.chain(told));
+        places
+            .map(|(place, (area, posting))| Posted::new((height, place), area, posting))
+            .collect()
     }
 }
 
@@ -157,9 +191,9 @@ mod tests {
 
     use oleaph_crypto::Principal;
     use oleaph_shard::{ShardId, ShardState};
-    use oleaph_storage::{Command, Version, WriteBatch};
+    use oleaph_storage::{Command, Draft, Finished, Telling, Version, WriteBatch};
 
-    use super::Logs;
+    use super::{Logs, Posted, Posting};
     use crate::fixture::{caller, tick, vouchers};
     use crate::replica::ledger::Ledger;
     use crate::replica::rules::fixture::{called, install, installed, interpreting, said, shop};
@@ -171,10 +205,11 @@ mod tests {
     fn posted(ledger: &mut Ledger) -> Vec<(String, (Height, u32))> {
         let posted = ledger.take_posted();
         let told = posted.iter().map(|posted| {
-            assert_eq!(posted.app(), &shop());
-            assert_eq!(posted.published().channel(), "room");
-            let said = format!("{:?}", posted.published().said());
-            (said, posted.order())
+            let Posting::App(app, published) = posted.posting() else {
+                panic!("an app published it: {posted:?}");
+            };
+            assert_eq!((app, published.channel()), (&shop(), "room"));
+            (format!("{:?}", published.said()), posted.order())
         });
         told.collect()
     }
@@ -193,6 +228,34 @@ mod tests {
         ];
         assert_eq!(posted(&mut ledger), told);
         assert_eq!(posted(&mut ledger), [], "taken");
+    }
+
+    #[test]
+    fn a_ledger_tells_what_a_height_s_transactions_told_after_what_apps_published() {
+        let mut ledger = installed();
+        let telling = |message: &str| {
+            let mut draft = Draft::new(Version::ZERO);
+            draft.tell(Telling::new("home", message).unwrap());
+            match draft.finish() {
+                Finished::Writes(transaction) => Command::Txn(transaction),
+                Finished::Reads(reads) => panic!("it tells: {reads:?}"),
+            }
+        };
+        let calls = vec![telling("b"), called("post", "1"), telling("a")];
+        let _settled = ledger.apply(&tick(1, calls), &vouchers());
+        let posted = ledger.take_posted();
+        let places: Vec<_> = posted.iter().map(Posted::order).collect();
+        assert_eq!(places, [(ledger.height(), 0), (ledger.height(), 1)]);
+        let [app, told] = &posted[..] else {
+            panic!("two of them: {posted:?}");
+        };
+        assert!(matches!(app.posting(), Posting::App(..)));
+        let said = b"\x01\0\0\0b\x01\0\0\0a";
+        assert_eq!(told.posting(), &Posting::Told(said.to_vec()));
+        assert_eq!(told.area(), None);
+        assert!(Posting::messages(said).eq([b"b", b"a"]));
+        let _later = ledger.apply(&tick(4, Vec::new()), &vouchers());
+        assert_eq!(ledger.take_posted(), [], "of that height alone");
     }
 
     /// What was logged at the last height of `ledger`.

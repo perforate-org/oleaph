@@ -26,7 +26,9 @@ pub(crate) use self::pieces::{Larder, Portion, read_leaves, write_leaves};
 pub(crate) use self::rules::apps::{Arrival, Owed};
 pub(crate) use self::rules::apps::{Carried, Unbrought};
 pub use self::rules::apps::{Commission, Consignment, Delivered, Delivery, Pass, Sighting, Step};
-pub use self::rules::apps::{Due, Finding, Handler, Letter, Posted, Question, Report, Turn};
+pub use self::rules::apps::{
+    Due, Finding, Handler, Letter, Posted, Posting, Question, Report, Turn,
+};
 pub(crate) use self::rules::apps::{Logged, Sitting, given, statement};
 #[cfg(test)]
 pub(crate) use self::rules::fixture;

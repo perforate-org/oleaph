@@ -11,9 +11,9 @@ use leaph_gql::type_check::Type;
 use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Basis, Shards, Snapshot, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Edit, Explained, Fault, Found, Graph, Heeded, Lending, Lent, Mark,
-    Named, Parsed, Parted, Query, Refused, Room, Sequence, Shape, SubGraph, SystemQuery, Text,
-    Unfit, Value, Viewed, lending, tell,
+    Answer, Answered, Bulletin, Catalog, Edit, Explained, Fault, Found, Graph, Heeded, Lending,
+    Lent, Mark, Named, Notice, Parsed, Parted, Query, Refused, Room, Sequence, Shape, SubGraph,
+    SystemQuery, Text, Unfit, Value, Viewed, lending, tell,
 };
 use oleaph_grants::Grants;
 use oleaph_logs::RequestId;
@@ -34,12 +34,29 @@ use crate::sent::{self, Asked, Task};
 use crate::site::Live;
 use crate::unanswered::{Broken, Denial, Unanswered};
 
+/// Who tells those who listen to a space what its transactions have them told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "one operator keeps a space, or several do"
+)]
+pub enum Voice {
+    /// Whoever asked, of what is in the [answer](Answer::notices), once it is
+    /// done.
+    Asker,
+    /// The committee that keeps the space: it tells a [`Bulletin`] as it makes
+    /// the changes that it is of.
+    Committee,
+}
+
 /// The spaces on some shards, what is known of them, and who asks.
 #[derive(Debug)]
 pub(crate) struct Access<'shards, S> {
     shards: &'shards S,
     known: Arc<Known>,
     asking: Asking,
+    /// The process that others are told of something as.
+    process: u32,
     /// The number of the request that asks, if it has one.
     request: Option<RequestId>,
     /// What each query and transaction takes as much memory as.
@@ -53,6 +70,7 @@ impl<'shards, S: Shards> Access<'shards, S> {
             shards,
             known,
             asking: Asking::new(Asker::Trusted(Heeded::Nobody)),
+            process: 0,
             request: None,
             room: Room::default(),
         }
@@ -64,6 +82,7 @@ impl<'shards, S: Shards> Access<'shards, S> {
             shards: self.shards,
             known: Arc::clone(&self.known),
             asking,
+            process: self.process,
             request: self.request,
             room: self.room.clone(),
         }
@@ -100,11 +119,14 @@ impl<'shards, S: Shards> Access<'shards, S> {
     }
 
     /// The same, for whoever sees to it that others are told of what they are
-    /// to hear, if the space is open to them.
-    pub(super) fn heeded(self) -> Self {
+    /// to hear as by `process`, if the space is open to them.
+    pub(super) fn heeded(self, process: u32) -> Self {
         if self.is_trusted() {
             let heeded = Asking::new(Asker::Trusted(Heeded::Whoever));
-            self.of(heeded.within(self.asking.part()))
+            Self {
+                process,
+                ..self.of(heeded.within(self.asking.part()))
+            }
         } else {
             self
         }
@@ -172,26 +194,56 @@ impl<'shards, S: Shards> Access<'shards, S> {
         self.is_trusted() && self.asking.part().is_none()
     }
 
-    /// Nothing, unless one of `edits` over `space` tells others of something and
-    /// nobody sees to that, or it is not for whoever asks.
-    pub(crate) fn allow(&self, space: SpaceId, edits: &[Edit]) -> Result<(), Unanswered> {
+    /// Nothing, unless one of `edits` tells others of something and nobody sees
+    /// to that, or it is not for whoever asks.
+    pub(crate) fn allow(&self, edits: &[Edit]) -> Result<(), Unanswered> {
         if edits.iter().any(Edit::notifies) {
-            self.may_notify(space)?;
+            self.may_notify()?;
         }
         Ok(())
     }
 
-    /// Nothing, if a query of `space` may tell others of something, as
-    /// [`Queries::may_notify`] says.
+    /// Who tells those who listen to `space` of something, as
+    /// [`Queries::voice`] says.
     ///
-    /// [`Queries::may_notify`]: super::Queries::may_notify
-    pub(super) fn may_notify(&self, space: SpaceId) -> Result<(), Unanswered> {
+    /// [`Queries::voice`]: super::Queries::voice
+    pub(super) async fn voice(&self, space: SpaceId) -> Result<Voice, Unanswered> {
+        self.may_notify()?;
+        if self.shards.assurance(space).is_none() {
+            // Nobody here had to know it yet.
+            let _shards = self.shards.refresh().await;
+        }
+        Ok(self.voice_of(space))
+    }
+
+    /// The same of `space`, which something was read of before.
+    fn voice_of(&self, space: SpaceId) -> Voice {
+        match self.shards.assurance(space) {
+            Some(Assurance::Bft) => Voice::Committee,
+            _ => Voice::Asker,
+        }
+    }
+
+    /// Has the committee of the space of `basis`, if one keeps it, tell
+    /// `notices` once its changes are made.
+    pub(super) fn have_told(
+        &self,
+        basis: &Basis<'shards, S>,
+        notices: Vec<Notice>,
+    ) -> Result<(), Error> {
+        if self.voice_of(basis.space()) == Voice::Asker {
+            return Ok(());
+        }
+        if let Some(bulletin) = Bulletin::new(self.process, notices) {
+            basis.tell(&bulletin)?;
+        }
+        Ok(())
+    }
+
+    /// Nothing, if whoever asks may have others told of something.
+    fn may_notify(&self) -> Result<(), Unanswered> {
         match self.asker() {
-            Asker::Trusted(Heeded::Whoever)
-                if self.shards.assurance(space) != Some(Assurance::Bft) =>
-            {
-                Ok(())
-            }
+            Asker::Trusted(Heeded::Whoever) => Ok(()),
             Asker::Trusted(_) => Err(Broken::Unheard.into()),
             Asker::Caller(_) | Asker::Signed(..) => Err(Denial::Telling.into()),
         }

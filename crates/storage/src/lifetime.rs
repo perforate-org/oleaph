@@ -372,6 +372,18 @@ impl fmt::Debug for ParcelDigest {
     }
 }
 
+/// What [`KvState::expired`](crate::KvState::expired) found among the keys it looked at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Expired {
+    /// Those whose values have expired.
+    pub keys: Vec<Vec<u8>>,
+    /// The key to look on from; `None` past the last.
+    pub next: Option<Vec<u8>>,
+    /// When the first value of the others expires, if any does.
+    pub soonest: Option<Deadline>,
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;

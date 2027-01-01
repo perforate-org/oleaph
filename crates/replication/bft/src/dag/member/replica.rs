@@ -108,8 +108,8 @@ pub trait Host: Send + Sync {
     /// keep the replica alive.
     fn parting(&self) -> Parting;
 
-    /// Takes `posted`, what an app of `space` published, to hand to
-    /// those who listen: every member's node is given the same, in the
+    /// Takes `posted`, what an app of `space` published or its transactions
+    /// told, to hand to those who listen: every member's node is given the same, in the
     /// same order.
     fn post(&self, space: SpaceId, posted: &Posted);
 

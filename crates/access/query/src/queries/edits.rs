@@ -91,7 +91,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
             .unless(apart(|| self.edits(space, asked)))
             .await
             .flatten()?;
-        self.access.allow(space, &fitted.edits)?;
+        self.access.allow(&fitted.edits)?;
         // A committee's members take no node's word for what a query read.
         let mut is_sent = self.access.shards().assurance(space) == Some(Assurance::Cft);
         let mut tries = Tries::default();
@@ -390,6 +390,8 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
             let numbers = basis.number(&changes, tries).await?;
             let answers = placed(answers, &numbers);
             self.leave(&basis, &answers);
+            let notices = answers.iter().flat_map(Answer::notices);
+            self.access.have_told(&basis, notices.collect())?;
             let _numbers = basis.commit(&changes, tries).await?;
             Ok(answers)
         };

@@ -21,14 +21,15 @@ use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Moment, Shards, Tries, Unmade};
 use oleaph_crypto::Principal;
 use oleaph_gql::{
-    Answer, Catalog, Defining, Explained, Fault, IndexChange, Lent, Occasion, Pace, Parsed,
-    Permission, Permitting, Query, Remark, Room, Sequence, Shape, Statement, SubGraph, Tallied,
-    Text, USER, Unfit, Value, Verb, apart, numbered,
+    Answer, Catalog, Changes, Defining, Explained, Fault, IndexChange, Lent, Notice, Occasion,
+    Pace, Parsed, Permission, Permitting, Query, Remark, Room, Sequence, Shape, Statement,
+    SubGraph, Tallied, Text, USER, Unfit, Value, Verb, apart, numbered,
 };
 use oleaph_logs::RequestId;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Deadline, Delivery};
 
+pub use self::access::Voice;
 pub(crate) use self::access::{Access, Audience};
 pub(crate) use self::edits::{Editor, Fitted, unlearned};
 use self::explaining::explain;
@@ -83,26 +84,41 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         }
     }
 
-    /// They, for whoever sees to it that others are told of the
-    /// [notices](Answer::notices) of an answer. Without, a query that has any
-    /// is refused, for they would come to nobody.
+    /// They, for `process`, which sees to it that others are told of the
+    /// [notices](Answer::notices) of an answer, unless the
+    /// [committee](Voice::Committee) of the space does. Without, a query that
+    /// has any is refused, for they would come to nobody.
     #[must_use]
-    pub fn heeded(self) -> Self {
+    pub fn heeded(self, process: u32) -> Self {
         Self {
-            access: self.access.heeded(),
+            access: self.access.heeded(process),
         }
     }
 
-    /// Nothing, if a query of `space` may tell others of something, and whoever
-    /// asks may hear what others tell.
+    /// Who tells those who listen to `space` what its queries have them told, if
+    /// whoever asks may have others told of something and hear what others tell.
     ///
     /// # Errors
     ///
-    /// Nobody [sees to it](Self::heeded), or several operators keep the space:
-    /// what one node says of it is not to be believed. Or whoever asks does only
-    /// what they were [granted](Self::by), and no grant is of notices.
-    pub fn may_notify(&self, space: SpaceId) -> Result<(), Unanswered> {
-        self.access.may_notify(space)
+    /// Nobody [sees to it](Self::heeded). Or whoever asks does only what they
+    /// were [granted](Self::by), and no grant is of notices.
+    pub async fn voice(&self, space: SpaceId) -> Result<Voice, Unanswered> {
+        self.access.voice(space).await
+    }
+
+    /// Has the committee of `space`, if [that does](Voice), tell `notices`, which
+    /// are part of no transaction.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered`], when they are too many, or the committee does not answer.
+    pub async fn tell(&self, space: SpaceId, notices: Vec<Notice>) -> Result<(), Unanswered> {
+        let basis = self.access.basis(space);
+        let told = self.access.have_told(&basis, notices);
+        told.map_err(Broken::Unread)?;
+        let none = Changes::default();
+        let made = apart(|| basis.insist(&none, Tries::default())).await;
+        Ok(made?)
     }
 
     /// The same, asked by `caller`, who signed that they ask, or `None`, who did
@@ -597,6 +613,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             let made = async {
                 let asked = apart(|| transaction.ask(text.clone(), parameters));
                 let answer = stop.unless(asked).await.flatten()?;
+                transaction.tell(answer.notices().collect())?;
                 transaction.commit().await.map(|()| answer)
             };
             match Box::pin(made).await {

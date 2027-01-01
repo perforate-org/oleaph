@@ -968,3 +968,21 @@ fn a_query_that_was_outrun_runs_again_so_often() {
     assert_eq!(last, Err(crate::Unmade::Outrun(Error::Contended)));
     assert_eq!(shards.pauses.lock().len(), TRIES - 1, "after a pause each");
 }
+
+#[test]
+fn what_a_query_has_told_is_sent_though_it_changes_nothing() {
+    let shards = Scripted::default();
+    let (none, tries) = (oleaph_gql::Changes::default(), crate::Tries::default());
+    let basis = crate::Basis::now(&shards, SpaceId::DEFAULT);
+    let silent = basis.commit(&none, &tries).now_or_never().expect("ready");
+    assert_eq!(silent, Ok(BTreeMap::new()));
+    let insisted = basis.insist(&none, crate::Tries::default());
+    assert_eq!(insisted.now_or_never().expect("ready"), Ok(()));
+    assert_eq!(*shards.calls.lock(), [], "there is nothing to make");
+    let notice = oleaph_gql::Notice::new("a".to_owned(), "x".to_owned());
+    let bulletin = oleaph_gql::Bulletin::new(7, vec![notice.unwrap()]).unwrap();
+    basis.tell(&bulletin).unwrap();
+    let told = basis.commit(&none, &tries).now_or_never().expect("ready");
+    assert!(told.is_err(), "no shard answers: {told:?}");
+    assert!(!shards.calls.lock().is_empty());
+}
