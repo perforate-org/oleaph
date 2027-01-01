@@ -97,6 +97,13 @@ A member that starts again first catches up with the others, which takes some se
 Until then it counts as one that failed: of four members, stop the next only once it caught up. Its
 `--metrics` page says `oleaph_committee_member_behind{shard="<id>"} 0` from then on.
 
+A member that holds nothing of a shard, or was away for long, takes its data from the others, while
+the shard goes on. One that stops meanwhile goes on with what it has. A shard of 4 GiB took one to two
+minutes, and up to 1.3 GiB of memory, with four members on one machine of four cores.
+
+Leave room on the disk: a member has the data of a shard about twice, as it is and as of its last
+checkpoint, and up to three times for a while after a split.
+
 A member on a slower machine may fall behind under load as well. It then hands the writes it is given
 to the others, and the page says `1` until it caught up. If that lasts, move it to a faster machine.
 
@@ -221,7 +228,7 @@ same members only change their keys.
 - `<per region>` and `<per data center>` limit the seats in one place: a number, `any`, or `faults`
   for as many as the committee survives.
 - The next three say when a member counts as stopped or lagging (50, 8 and 3 unless given).
-- `<split above>` is the size at which shards split, such as `1GiB` (the default). A shard also splits
+- `<split above>` is the size at which shards split, such as `4GiB` (the default). A shard also splits
   once its graph alone takes more than 128 MiB, as each checkpoint reads the whole graph. While a
   member is away, a shard grows up to a quarter larger before it splits, as a member that took no part
   in the split has no vote in the new shard at first.

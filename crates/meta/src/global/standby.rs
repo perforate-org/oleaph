@@ -192,6 +192,6 @@ mod tests {
     #[test]
     fn a_registry_that_requires_nothing_yet_splits_bft_shards_above_the_default() {
         let standby = Standby::kept(&FieldedState::default()).unwrap();
-        assert_eq!(standby.ceiling(), Ok(Ceiling::BFT), "1 GiB");
+        assert_eq!(standby.ceiling(), Ok(Ceiling::BFT), "4 GiB");
     }
 }
