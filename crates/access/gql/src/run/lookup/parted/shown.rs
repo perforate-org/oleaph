@@ -198,7 +198,7 @@ mod tests {
     use oleaph_graph::GlobalVertexId;
     use oleaph_paths::parted::Seen as _;
 
-    use super::{Better, Shown};
+    use super::{Better, Known, Shown};
 
     fn vertex(id: u64) -> GlobalVertexId {
         GlobalVertexId::from_bits(id).unwrap()
@@ -225,6 +225,19 @@ mod tests {
         let texts = ["a", "b"].map(|text| Value::Text(text.into()));
         let [a, b] = texts;
         assert!(stands(Better::Less, a.clone(), b.clone()) && !stands(Better::Less, b, a));
+    }
+
+    #[test]
+    fn what_is_read_counts_with_what_tells_it_apart() {
+        let text = |long| Value::Text("x".repeat(long));
+        let bytes = |values: &[usize]| {
+            let values = values.iter().map(|long| (text(*long), Better::Neither));
+            Shown::of(vertex(1), values).bytes()
+        };
+        // The value, and its bytes as they are compared.
+        assert_eq!(bytes(&[3000]) - bytes(&[1000]), 2 * 2000);
+        assert_eq!(bytes(&[1000, 3000]), bytes(&[1000]) + bytes(&[3000]));
+        assert_eq!(Shown::itself(vertex(1)).bytes(), size_of::<Known>());
     }
 
     #[test]

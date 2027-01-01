@@ -47,12 +47,6 @@ type Steps = Vec<(Edge, GlobalVertexId)>;
 /// The steps that were found where a search asked.
 type Leads = HashMap<Place, Steps>;
 
-/// How many bytes the steps of `leads` take.
-fn bytes(leads: &Leads) -> usize {
-    let steps = leads.values().map(|steps| size_of_val(steps.as_slice()));
-    steps.fold(0, usize::saturating_add)
-}
-
 /// How much a search may ask.
 const READS: [Read; 2] = [Read::All, Read::Here];
 
@@ -95,17 +89,15 @@ pub(in crate::run) async fn search<G: Graph>(
             .iter()
             .map(Parted::held)
             .fold(Holds::default(), Holds::and);
-        let mut left = leads.values().map(bytes).fold(0, usize::saturating_add);
         for (of, one) in searches.iter_mut().enumerate() {
             let leads = leads.remove(&of).unwrap_or_default();
-            left = left.saturating_sub(bytes(&leads));
             held = held.without(one.held());
             one.found(leads, ends.remove(&of).unwrap_or_default());
             held = held.and(one.held());
             if !is_within_bounds(held.vertices()) {
                 return Err(Broken::TooMany);
             }
-            lease.hold(held.bytes().saturating_add(left))?;
+            lease.hold(held.bytes())?;
         }
     }
     let mut found = known.facts().gather();
