@@ -10,7 +10,7 @@ use std::sync::Arc;
 use oleaph_storage::{Deadline, Version};
 use parking_lot::{Condvar, Mutex};
 
-use crate::results::{Made, Origin};
+use super::{Made, Origin};
 use crate::room::Name;
 
 /// The results of a shard that are being worked out.

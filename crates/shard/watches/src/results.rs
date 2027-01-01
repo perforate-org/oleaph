@@ -11,6 +11,7 @@ use crate::reads::Recorded;
 use crate::room::{Name, Room};
 
 mod origin;
+pub(crate) mod underway;
 
 /// The bytes that the results of a shard take at most.
 const MOST_BYTES: usize = 67_108_864;

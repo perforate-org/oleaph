@@ -74,6 +74,9 @@ var (
 		{"crypto/internal/sysrand/rand_wasip1.go", "9e956227290cd25d9b9b0f155aafdd3ef28cd061f2ea361c0a09517116ae51b6", []edit{
 			before("	oleaphDraws()\n", "	return syscall.RandomGet(b)\n"),
 		}},
+		{"net/http/roundtrip.go", "a02501dcc615b6af4144655cd28f6a6901973267d2a188794e4552104dcf589a", []edit{
+			before("	if oleaphSend != nil {\n		return oleaphSend(req)\n	}\n", "	return t.roundTrip(req)\n"),
+		}},
 		{"encoding/json/v2/arshal.go", "3f5255a2bcca3089b92decab8cf530ab83bb07645223505dee5b5f50539393e9", []edit{
 			after("func Marshal(in any, opts ...Options) (out []byte, err error) {\n", "	if planned, ok := marshalPlanned(in, opts, endless); ok {\n		return planned, nil\n	}\n"),
 			after("func Unmarshal(in []byte, out any, opts ...Options) (err error) {\n", "	if unmarshalPlanned(in, out, opts) {\n		return nil\n	}\n"),
@@ -87,6 +90,7 @@ var (
 		}},
 	}
 	runtimeAdded = []added{
+		{"net/http/oleaph.go", "patches/http_oleaph.go.txt"},
 		{"encoding/json/internal/oleaph.go", "patches/jsoninternal_oleaph.go.txt"},
 		{"encoding/json/jsontext/oleaph.go", "patches/jsontext_oleaph.go.txt"},
 		{"encoding/json/v2/oleaph.go", "patches/json_oleaph.go.txt"},
