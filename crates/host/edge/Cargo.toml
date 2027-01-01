@@ -18,7 +18,7 @@ hyper-util.workspace = true
 oleaph-doors.workspace = true
 oleaph-tls.workspace = true
 sha1_smol.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tokio-tungstenite.workspace = true
 
 [dev-dependencies]

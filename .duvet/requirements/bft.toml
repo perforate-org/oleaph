@@ -62,6 +62,10 @@ target = "docs/bft.md#read-and-write"
 quote = "It then hands the writes it is given to the others, and the page says `1` until it caught up."
 
 [[spec]]
+target = "docs/bft.md#over-https"
+quote = "The node in between can change neither what is asked nor what is answered."
+
+[[spec]]
 target = "docs/bft.md#when-a-disk-fails"
 quote = "lets go of the key it voted with, and takes the shard from the others again"
 

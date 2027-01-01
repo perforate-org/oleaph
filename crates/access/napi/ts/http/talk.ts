@@ -4,19 +4,20 @@ import { Reader, Writer } from "@oleaph/data/wire";
 
 import type * as binding from "../binding.ts";
 import { type ErrorCode, OleaphError } from "../error.ts";
-import { type Door, failed, opened } from "./door.ts";
+import { failed, opened, timed } from "./door.ts";
+import type { Posted } from "./posted.ts";
 
 /** The tags of what is asked. */
-const VALUES = 0;
-const RANGE = 1;
-const QUERY = 2;
-const COMMIT = 3;
-const VERIFY = 4;
+export const VALUES = 0;
+export const RANGE = 1;
+export const QUERY = 2;
+export const COMMIT = 3;
+export const VERIFY = 4;
 
 const NOTHING = new Uint8Array();
 
 export class Transaction implements binding.Transaction {
-  readonly #door: Door;
+  readonly #door: Posted;
   readonly #socket: WebSocket;
   /** What is asked before the node listens. */
   #waiting: Uint8Array[] | undefined = [];
@@ -27,7 +28,7 @@ export class Transaction implements binding.Transaction {
   /** Why nothing more is answered. */
   #ended: { readonly code: ErrorCode; readonly why: string } | undefined;
 
-  constructor(door: Door, space: string) {
+  constructor(door: Posted, space: string) {
     this.#door = door;
     // Made at once, so that the connection opens while the client signs.
     const pass = door.pass();
@@ -41,7 +42,7 @@ export class Transaction implements binding.Transaction {
     });
   }
 
-  async #open(pass: ReturnType<Door["pass"]>): Promise<void> {
+  async #open(pass: ReturnType<Posted["pass"]>): Promise<void> {
     try {
       const shown = await pass;
       if (shown === undefined) {
@@ -75,8 +76,14 @@ export class Transaction implements binding.Transaction {
       }
       return;
     }
-    this.#calls.delete(new Reader(frame).unsigned());
-    this.#door.take(frame);
+    const id = new Reader(frame).unsigned();
+    const act = this.#calls.get(id);
+    this.#calls.delete(id);
+    if (act === QUERY) {
+      this.#door.settle(id, () => timed(Promise.resolve(frame)));
+    } else {
+      this.#door.take(frame);
+    }
   }
 
   #end(code: ErrorCode, why: string): void {

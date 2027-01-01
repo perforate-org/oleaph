@@ -63,11 +63,17 @@ pub enum Fault {
     #[error("TEXT_SCORE wants a text of the words to look for")]
     NoWords,
     /// Scores by an index that is still to be built where a vertex is.
-    #[error("the index of these words is still being built: ask again in a moment")]
+    #[error("the index is still being built: ask again in a moment")]
     Unscored,
     /// Scores where nobody keeps the words of texts.
-    #[error("TEXT_SCORE is neither for an app nor for a BFT space")]
+    #[error("TEXT_SCORE and SEARCH are neither for an app nor for a BFT space")]
     Unscorable,
+    /// A search for the meaning of what is no text.
+    #[error("SEARCH wants a text to look for in an index of texts")]
+    Meaningless,
+    /// A search for what no vector of an index can be compared with.
+    #[error("SEARCH wants a vector of {0} numbers to look for in this index, not all of them zero")]
+    Unlike(u16),
     /// Entries of what is no list.
     #[error("only a list has entries")]
     NotAList,

@@ -49,7 +49,7 @@ oleaph-support-pages.workspace = true
 oleaph-wasm.workspace = true
 openraft-rt-sim.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 wasm-encoder.workspace = true
 
 [[bench]]

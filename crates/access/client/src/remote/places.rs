@@ -18,7 +18,7 @@ pub use self::indexing::{Indexed, Indexing};
 pub use self::ranking::{Ask, Ranked, Ranking, Sorted, Standing};
 pub use self::slicing::{Known, Slice, Sliced, Slicing};
 pub use self::swept::Swept;
-pub use self::worded::{Fit, Wording};
+pub use self::worded::{Fit, Fits, ModelDigest, Wording};
 pub(super) use self::worded::{put_fits, read_fits};
 
 /// A read by place, or what it found, as it is sent after its tag.

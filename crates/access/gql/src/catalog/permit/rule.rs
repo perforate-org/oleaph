@@ -45,6 +45,21 @@ pub struct Fact {
 }
 
 impl Fact {
+    /// That what is under `property` compares so with one of `values`; `None` where
+    /// nothing has one of them.
+    pub(super) fn new(
+        property: PropertyId,
+        comparison: Comparison,
+        values: &[Value],
+    ) -> Option<Self> {
+        let any = values.iter().map(Kept::of).collect::<Option<_>>()?;
+        Some(Self {
+            property,
+            comparison,
+            any,
+        })
+    }
+
     /// What `test` asks; `None` when it is true of nothing.
     fn of(test: &Test, properties: &Numbers) -> Option<Self> {
         let (property, comparison, any) = test.wants()?;

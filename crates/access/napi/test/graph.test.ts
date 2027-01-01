@@ -21,7 +21,9 @@ let node: Node;
 let cluster: Cluster;
 /** The same over HTTP, whose space is one of its own. */
 let remote: Cluster;
-const spaces: Partial<Record<"plain" | "ledger" | "http", Space>> = {};
+/** The same, which checks itself what the node says. */
+let checking: Cluster;
+const spaces: Partial<Record<"plain" | "ledger" | "http" | "letters", Space>> = {};
 
 before(async () => {
   node = await Node.start();
@@ -31,12 +33,15 @@ before(async () => {
     cluster.space("ledger"),
   ]);
   remote = await node.web();
+  checking = await node.letters();
   spaces.http = await remote.space();
+  spaces.letters = await checking.space();
 });
 
 after(async () => {
   cluster?.close();
   remote?.close();
+  checking?.close();
   await node?.[Symbol.asyncDispose]();
 });
 
@@ -54,7 +59,7 @@ async function people(graph: Graph, count: number): Promise<NodeId[]> {
 
 const ascending = (nodes: readonly NodeId[]) => nodes.toSorted((a, b) => a - b);
 
-for (const kind of ["plain", "ledger", "http"] as const) {
+for (const kind of ["plain", "ledger", "http", "letters"] as const) {
   const here = () => spaces[kind] as Space;
 
   test(`${kind}: a node is what it was made`, async () => {

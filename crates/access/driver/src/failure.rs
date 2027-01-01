@@ -375,7 +375,9 @@ impl From<SdkError> for Failure {
 impl From<JoinError> for Failure {
     fn from(error: JoinError) -> Self {
         let code = match &error {
-            JoinError::Io(_) | JoinError::Net(_) => Code::Io,
+            JoinError::Io(_) => Code::Io,
+            #[cfg(not(target_arch = "wasm32"))]
+            JoinError::Net(_) => Code::Io,
             JoinError::Unreached(Unheard::Mismatched { why, .. }) => match why {
                 Mismatch::Release => Code::IncompatibleRelease,
                 Mismatch::Stranger | Mismatch::Impostor | _ => Code::Unauthenticated,

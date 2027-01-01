@@ -16,6 +16,7 @@ on:
       - about.toml
       - about.hbs
       - crates/access/*.sh
+      - crates/access/client/web/**
       - crates/access/data/js/package.json
       - crates/access/data/js/tsconfig*.json
       - crates/access/http/js/package.json
@@ -152,6 +153,40 @@ jobs:
           path: crates/access/python/wheels
           if-no-files-found: error
 
+  # One for every platform, as it is WebAssembly.
+  web:
+    name: build (WebAssembly)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+      - name: Tell which wasm-bindgen goes with the crate of its name
+        id: bindgen
+        run: |
+          version=$(cargo metadata --locked --format-version 1 | jq -r '.packages[] | select(.name == "wasm-bindgen").version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
+        with:
+          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
+        with:
+          tool: cargo-about@0.9.3
+      - working-directory: crates/access/napi
+        run: npm run build:web
+      - name: List the licenses of what is linked
+        run: cargo about generate --fail --locked -c crates/access/client/web/about.toml -m crates/access/client/web/Cargo.toml about.hbs -o crates/access/napi/web/THIRD-PARTY-LICENSES.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web
+          path: crates/access/napi/web
+          if-no-files-found: error
+
   # What the packages are tried against. Beside them, as macOS on x64 takes
   # too long for one after the other.
   node:
@@ -162,7 +197,7 @@ jobs:
 
   pack:
     name: pack for npm
-    needs: build
+    needs: [build, web]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -177,6 +212,10 @@ jobs:
           pattern: native-*
           path: crates/access/napi/native
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web
+          path: crates/access/napi/web
       - name: A tag names the version that is packed
         if: github.ref_type == 'tag'
         run: |

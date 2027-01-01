@@ -879,9 +879,43 @@ impl Proof {
     /// [`Unproved`] when the proof is not of that state, or does not show
     /// each of `keys` or its absence.
     pub fn newest(&self, root: Digest, keys: &BTreeSet<Vec<u8>>) -> Result<Keys, Unproved> {
+        Ok(match self.alive(root, keys)? {
+            Ok(live) => Keys::Read(
+                live.into_iter()
+                    .map(|(key, value, _)| (key, value))
+                    .collect(),
+            ),
+            Err(astray) => astray,
+        })
+    }
+
+    /// What `key` holds at the newest version, as the state whose attested
+    /// root is `root` stores it ([`Stored`]), if anything; or, as
+    /// [`Proof::newest`] says it, that the shard does not hold the key.
+    ///
+    /// # Errors
+    ///
+    /// As [`Proof::newest`].
+    pub fn stored_newest(
+        &self,
+        root: Digest,
+        key: &[u8],
+    ) -> Result<Result<Option<Vec<u8>>, Keys>, Unproved> {
+        let live = self.alive(root, &BTreeSet::from([key.to_vec()]))?;
+        let stored = |(_, value, lifetime): Kept| Stored::new(&value, lifetime).encode();
+        Ok(live.map(|mut live| live.pop().map(stored)))
+    }
+
+    /// What of `keys` is there at the newest version, in order, with how long
+    /// each lives; or that the shard does not hold them all.
+    fn alive(
+        &self,
+        root: Digest,
+        keys: &BTreeSet<Vec<u8>>,
+    ) -> Result<Result<Vec<Kept>, Keys>, Unproved> {
         let summary = self.state(root)?;
         if let Some(astray) = summary.lacks(keys) {
-            return Ok(astray);
+            return Ok(Err(astray));
         }
         let Shows::Newest(each, _) = &self.shows else {
             return Err(Unproved::Content);
@@ -894,11 +928,10 @@ impl Proof {
             for (label, content) in shown.leaves(self.roots.tree, range)? {
                 let kept =
                     summary.kept_in((&label, content), summary.version, &mut iter::empty())?;
-                let live = kept.filter(|(_, _, lifetime)| lifetime.lives_at(now));
-                read.extend(live.map(|(key, value, _)| (key, value)));
+                read.extend(kept.filter(|(_, _, lifetime)| lifetime.lives_at(now)));
             }
         }
-        Ok(Keys::Read(read))
+        Ok(Ok(read))
     }
 
     /// What `read` found, as the state whose attested
@@ -1380,6 +1413,16 @@ impl Vouched<'_> {
     /// As [`Proof::newest`].
     pub fn newest(&self, keys: &BTreeSet<Vec<u8>>) -> Result<Keys, Unproved> {
         self.proof.newest(self.root, keys)
+    }
+
+    /// What `key` holds at the newest version, as it is stored, as
+    /// [`Proof::stored_newest`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Proof::newest`].
+    pub fn stored_newest(&self, key: &[u8]) -> Result<Result<Option<Vec<u8>>, Keys>, Unproved> {
+        self.proof.stored_newest(self.root, key)
     }
 
     /// What the shard held at `at` of what `window` asks for, with what it

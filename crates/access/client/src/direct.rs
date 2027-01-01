@@ -22,22 +22,24 @@ use std::time::Duration;
 use lara_graph::NodeLabel;
 use oleaph_consensus::GivenUp;
 use oleaph_graph::{
-    Answer as GraphAnswer, Applied as GraphApplied, Ask, Change, EdgeIntents, Finding,
-    GlobalVertexId, Opening, Refusal,
+    Answer as GraphAnswer, Applied as GraphApplied, Ask, Change, EdgeIntents, GlobalVertexId,
+    Opening, Refusal,
 };
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Failure, Finished, Hit,
-    Interpreted, KeyValue, KvOp, Metered, Order, Outcome, Parcel, Quota, Reads, Script, Settling,
-    Shown, Span, Version, Window, WriteBatch,
+    Interpreted, KeyValue, KvOp, Metered, Op, Order, Outcome, Parcel, Quota, Reads, Script,
+    Settling, Shown, Span, Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
 use self::fast::{Finishing, Sent};
 pub use self::held::{Audited, Seats, Stake};
-use self::newest::{Newest, fitting, unfit, whole};
-use self::outcome::{called, committed, graphed, ran};
+use self::newest::{Lasting, Newest, fitting, unfit, whole};
+use self::outcome::{
+    answer_to, called, committed, graphed, misrouted, outrun, overlaps, ran, spans, strays,
+};
 use self::removing::{Heard, Removing};
 pub use self::snapshot::{Moment, Snapshot};
 pub use self::watched::Watched;
@@ -179,6 +181,57 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
         let mut values = self.newest().latest(space, &[key.to_vec()]).await?;
         Ok(values.pop().flatten())
+    }
+
+    /// The value of `key` of `space`, as [`Direct::get`] reads it, and how much
+    /// longer it is there: `None` if it lasts. One round trip.
+    ///
+    /// A crash fault tolerant shard's leader counts by its clock. The members of
+    /// a Byzantine fault tolerant one each have their own, so there it is this
+    /// client's; if no member proves the value, the shard orders the read as it
+    /// does a write, and counts by the clock it agrees on.
+    ///
+    /// # Errors
+    ///
+    /// As [`Direct::get`].
+    pub async fn get_expiring(
+        self,
+        space: SpaceId,
+        key: &[u8],
+    ) -> Result<Option<(Vec<u8>, Option<Duration>)>, Error> {
+        let (held, now) = if let Some([held]) = self.lasting(space, key).await? {
+            (held, self.shards.now())
+        } else {
+            let script = Script::new()
+                .get(key)
+                .then(Op::Lifetime { key: key.into() });
+            let answers = self.run(space, script).await?;
+            let [Answer::Value(value), Answer::Lifetime { lifetime, now }] = &answers[..] else {
+                return Err(Error::Failed("a value, and how long it lives".to_owned()));
+            };
+            (value.clone().zip(*lifetime), *now)
+        };
+        let held = held.filter(|(_, lifetime)| lifetime.lives_at(now));
+        Ok(held.map(|(value, lifetime)| {
+            let left = lifetime.deadline().map(|deadline| deadline.since(now));
+            (value, left)
+        }))
+    }
+
+    /// What `key` of `space` holds and how long that lives, as a member of a
+    /// Byzantine fault tolerant shard proves it: `None` if none does.
+    async fn lasting(
+        self,
+        space: SpaceId,
+        key: &[u8],
+    ) -> Result<Option<[Option<Lasting>; 1]>, Error> {
+        match self.shards.assurance(space) {
+            Some(Assurance::Cft) => Ok(None),
+            Some(Assurance::Bft | _) => {
+                Ok(self.newest().lasting(self.locate(space, key)?, key).await)
+            }
+            None => Err(Error::Unmapped(space)),
+        }
     }
 
     /// The values of `keys` of `space`, in their order. The keys that
@@ -1921,67 +1974,6 @@ enum Pause {
     None,
     /// It waits first.
     First,
-}
-
-/// Whether `error`, a misroute, says the keys `call` may touch lie on
-/// more than one shard: the shard it names holds `home`, but not every
-/// key the call may touch.
-fn spans(call: &oleaph_storage::Call, home: &[u8], error: &Error) -> bool {
-    matches!(error, Error::Misrouted(held) if overlaps(call, home, held))
-}
-
-/// Whether `held` holds `home`, but not every key `call` may touch.
-fn overlaps(call: &oleaph_storage::Call, home: &[u8], held: &Shard) -> bool {
-    held.keys().contains(home) && !call.fits(held.keys())
-}
-
-/// Whether `abort` says that `call` reached for a part of the graph on
-/// another shard than the one that ran it, or asked for what another is to
-/// handle, and may run across them.
-fn strays(call: &oleaph_storage::Call, abort: &Abort) -> bool {
-    *abort == Abort::Ungraphed && call.app_name().is_some()
-}
-
-/// `finding` as what `A` finds.
-///
-/// # Errors
-///
-/// [`Error::Failed`] when it answers another read than an `A`.
-fn answer_to<A: Ask>(finding: Finding) -> Result<Result<A::Found, Refusal>, Error> {
-    let another = || Error::Failed("an answer to the read".to_owned());
-    finding.map_or_else(
-        |refusal| Ok(Err(refusal)),
-        |found| A::found(found).ok_or_else(another).map(Ok),
-    )
-}
-
-/// `error`, if trying again could pass it: the shard split, and the
-/// client learned the shards afresh as it heard so.
-const fn misrouted(error: Error) -> Result<Error, Error> {
-    if matches!(error, Error::Misrouted(_)) {
-        Ok(error)
-    } else {
-        Err(error)
-    }
-}
-
-/// What `abort`, for which a shard refused its part of a call across
-/// shards, means once no try is left, if running the call again may pass
-/// it: something else changed what it read, or was in its way.
-fn outrun(abort: Abort) -> Result<Error, Error> {
-    match abort {
-        Abort::Conflict { .. }
-        | Abort::Unreadable(_)
-        | Abort::Unfounded(_)
-        | Abort::Reinstalled
-        | Abort::Redrawn
-        | Abort::Locked { .. }
-        | Abort::Held { .. }
-        | Abort::RolledBack(_)
-        | Abort::Fenced(_) => Ok(Error::Contended),
-        Abort::Crowded | Abort::Starting | Abort::Undrawn => Ok(Error::Refused(abort)),
-        Abort::Unlisted(_) | _ => Err(Error::Refused(abort)),
-    }
 }
 
 mod basis;

@@ -6,6 +6,9 @@ a user would. It runs by hand, on pull requests that change how packages are
 made, and on tags `clients-v<version>`. The version is the workspace's, in
 `Cargo.toml`.
 
+`@oleaph/client` holds the client once more as WebAssembly, which one job makes
+for all platforms and which pages and programs at the edge use.
+
 They run on Linux with glibc 2.28 or newer, on Alpine, and on macOS 11 or
 newer and on Windows, all on x64 and arm64.
 

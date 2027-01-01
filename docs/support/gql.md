@@ -6,12 +6,14 @@ What of GQL (ISO/IEC 39075) works, whichever way a query [comes in](../queries.m
 
 A test runs every example of this page on its own, after these statements and with `$age` at 30, on
 a simulated cluster of three nodes. So the page stays true: what it says works must not fail, and
-what it says does not must be refused.
+what it says does not must be refused. That cluster has no vector indexes, so for `SEARCH` the test
+only sees that one is asked; another runs it on a node.
 
 ```gql
 INSERT (a:Person {name: 'Ada', age: 36})-[:KNOWS {since: CAST('2020-01-01' AS DATE), weight: 2}]->(b:Person {name: 'Bo', age: 28})-[:KNOWS {weight: 3}]->(:Person {name: 'Cy'});
 INSERT (:Team {name: 'Math'});
 MATCH (p:Person), (t:Team) WHERE p.age > 30 INSERT (p)-[:IN]->(t);
+CREATE VECTOR INDEX likes FOR (p:Person) ON (p.likes) OPTIONS {dimensions: 2};
 ```
 
 ## Patterns
@@ -160,4 +162,6 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | `CREATE SCHEMA` | no | `CREATE SCHEMA /a` |
 | `SESSION SET` | no | `SESSION SET TIME ZONE 'UTC'` |
 | `START TRANSACTION` and `COMMIT` around one text | yes | `START TRANSACTION READ ONLY MATCH (n) RETURN n COMMIT` |
-| `SEARCH` inside a query | no | `MATCH (d:Person) SEARCH d IN (VECTOR INDEX idx FOR $age LIMIT 10) SCORE AS s RETURN d, s` |
+| `CREATE VECTOR INDEX` and `DROP VECTOR INDEX` (not in the standard) | yes | `CREATE VECTOR INDEX said FOR (p:Person) ON (p.says) WITH [p.age]` `DROP VECTOR INDEX likes` |
+| `SEARCH` by a vector index (not in the standard) | yes | `MATCH (p:Person) SEARCH p IN (VECTOR INDEX likes FOR [1, 0.5] WHERE p.age < $age LIMIT 10) SCORE AS s RETURN p, s` |
+| `SEARCH` with `TEXT INDEX`, `RERANK` or `EXPAND TO` | no | `MATCH (p:Person) SEARCH p IN (VECTOR INDEX likes FOR [1, 0], TEXT INDEX says FOR 'a' LIMIT 10) SCORE AS s RETURN p, s` |

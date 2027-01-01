@@ -38,4 +38,9 @@ def read_value[V](map: Map[Any, V], held: bytes | None) -> V | None:
 def entries[K, V](map: Map[K, V], read: Reader) -> Iterator[tuple[K, V]]:
     """The entries of ``map`` that ``read`` holds."""
     while read.more:
-        yield map.read_key(read.bytes()), map.value.decode(read.bytes())
+        yield entry(map, read)
+
+
+def entry[K, V](map: Map[K, V], read: Reader) -> tuple[K, V]:
+    """The entry of ``map`` that is next in ``read``."""
+    return map.read_key(read.bytes()), map.value.decode(read.bytes())

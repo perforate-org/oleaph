@@ -36,12 +36,24 @@
 //!
 //! `transact` is a `GET` that opens a `WebSocket` (`talk`).
 //!
-//! A Byzantine fault tolerant space is not reached so: its clients take no
-//! node's word, and here they would have to.
+//! A program does not reach a Byzantine fault tolerant space so: its clients
+//! take no node's word, and here they would have to. A page does, and changes
+//! nothing there, as no member believes the node that a user asked it. For
+//! programs there is
+//!
+//! ```text
+//! POST /_db/_/letters
+//! ```
+//!
+//! whose body is an [`oleaph_letters::Bag`], and whose answer is frame after
+//! frame, each an [`oleaph_letters::Carried`] (`post`). Who sends one shows no
+//! token, as they signed it: `401` says that the node does not know their key,
+//! and `409` that they are of another release.
 
-mod act;
 mod pass;
+mod post;
 mod talk;
+mod whose;
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -52,7 +64,7 @@ use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD as URL_SAFE_NO_PAD;
-use futures_util::stream;
+use futures_util::{StreamExt as _, stream};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Full, StreamBody};
 use hyper::body::{Bytes, Frame};
@@ -60,19 +72,30 @@ use hyper::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
 use hyper::http::request::Parts;
 use hyper::upgrade::OnUpgrade;
 use hyper::{HeaderMap, Method, Request, Response, StatusCode};
+use oleaph_client::Client;
 use oleaph_crypto::{ResistantKey, Trust};
-use oleaph_driver::{Answer, Cluster, Failure, Graph, Live, Transaction, put_answer};
+use oleaph_doors::Load;
+use oleaph_driver::acts::{Asked, Flow, Flowing, Question};
+use oleaph_driver::{
+    Answer, Cluster, Coming, Failure, Graph, Live, Space, Transaction, put_answer,
+};
 use oleaph_edge::{Arriving, Asker, Upgrading};
+use oleaph_letters::{BadBag, Bag};
 use oleaph_meta::SpaceName;
+use oleaph_net::{Wall, Way};
+use oleaph_query::{Known, Room};
 use oleaph_storage::{Bodies, Deadline};
 use tokio::time::timeout;
 
-use crate::act::{Asked, Coming, Flow, Flowing, Question, graph};
-use crate::pass::{Keeper, Shown, Who};
+use crate::pass::{Keeper, Shown, Unknown, Who};
+use crate::post::Postman;
 
 /// What the paths that are asked here begin with: no space's name begins with
 /// `_`.
 const PATH: &str = "/_db/";
+
+/// The path that letters are posted to: no space's name is `_`.
+const LETTERS: &str = "/_db/_/letters";
 
 /// The header that says for which user a program asks: a principal, or `nobody`.
 const USER: &str = "oleaph-user";
@@ -87,6 +110,9 @@ const KIND: HeaderValue = HeaderValue::from_static("application/x-oleaph");
 /// The most bytes that a request, or a message of a transaction, may hold.
 const MOST: usize = 32 << 20;
 
+/// The most questions that a page follows by one request, as over `/_live`.
+const FOLLOWED: usize = 100;
+
 /// How often a client is told that the node is there while nothing else comes.
 const ALIVE: Duration = Duration::from_secs(10);
 
@@ -100,21 +126,27 @@ pub struct Remote {
     keeper: Keeper,
     /// The spaces whose graphs anybody may ask.
     open: BTreeSet<SpaceName>,
+    postman: Arc<Postman>,
 }
 
 impl Remote {
-    /// One that asks `cluster`, for those who hold any of the keys `clients`, and
-    /// for users whose keys speak for them as `trust` checks.
+    /// One that asks through `client`, by the names that are `known`, for those
+    /// who hold any of the keys `clients`, and for users whose keys speak for
+    /// them as `trust` checks. What `clients` write themselves it takes to nodes
+    /// by `way`.
     #[must_use]
     pub fn new(
-        cluster: Cluster,
+        (client, way): (Arc<Client<Way, Wall>>, Way),
+        known: Known,
         clients: impl IntoIterator<Item = ResistantKey>,
         trust: Trust,
     ) -> Self {
+        let rooms = || Room::sharing(Load::from(None));
         Self {
-            cluster,
+            cluster: Cluster::beside(Arc::clone(&client), known, rooms),
             keeper: Keeper::of(clients, trust),
             open: BTreeSet::new(),
+            postman: Arc::new(Postman::new(way, client)),
         }
     }
 
@@ -130,6 +162,10 @@ impl Remote {
         self: &Arc<Self>,
         request: Request<Arriving>,
     ) -> ControlFlow<Told, Request<Arriving>> {
+        if request.uri().path() == LETTERS {
+            let (parts, arriving) = request.into_parts();
+            return ControlFlow::Break(self.post(&parts, arriving).await);
+        }
         let Some((space, act)) = named(request.uri().path()) else {
             return ControlFlow::Continue(request);
         };
@@ -150,17 +186,43 @@ impl Remote {
             .admit(shown, &host.to_ascii_lowercase(), now)
             .map_err(|unknown| {
                 // That a grant is asked for once more is nobody's fault.
-                if unknown != pass::Unknown::Ungranted {
+                if unknown != Unknown::Ungranted {
                     Asker::of(&parts.extensions).failed();
                 }
                 Failure::unauthenticated(&unknown)
             })
     }
 
+    /// Takes the letters of `body` to whom they are for.
+    async fn post(&self, parts: &Parts, body: Arriving) -> Told {
+        if parts.method != Method::POST {
+            return unposted();
+        }
+        let (body, load) = match body.whole(MOST).await {
+            Ok(whole) => whole,
+            Err(unread) => return refused(unread.status(), &Failure::invalid(&unread)),
+        };
+        let bag = match Bag::decode(&body) {
+            Ok(bag) => bag,
+            Err(bad @ BadBag::Release) => {
+                return refused(StatusCode::CONFLICT, &Failure::invalid(&bad));
+            }
+            Err(bad) => return refused(StatusCode::BAD_REQUEST, &Failure::invalid(&bad)),
+        };
+        if !bag.signer().is_some_and(|key| self.keeper.knows(key)) {
+            Asker::of(&parts.extensions).failed();
+            let failure = Failure::unauthenticated(&Unknown::Stranger);
+            return refused(StatusCode::UNAUTHORIZED, &failure);
+        }
+        let coming = Arc::clone(&self.postman).deliver(&bag);
+        // The letters take the memory of the request until all were answered.
+        let coming = coming.inspect(move |_| _ = &load);
+        told(StreamBody::new(coming).boxed_unsync())
+    }
+
     async fn asked(&self, (name, act): (String, Asked), parts: &Parts, body: Arriving) -> Told {
         if parts.method != Method::POST {
-            let failure = Failure::invalid(&"what is asked is posted");
-            return refused(StatusCode::METHOD_NOT_ALLOWED, &failure);
+            return unposted();
         }
         let shown = Shown::by(&parts.headers);
         let who = shown.map_or(Ok(Who::Nobody), |shown| self.admit(&shown, parts));
@@ -180,7 +242,7 @@ impl Remote {
             Err(unread) => return refused(unread.status(), &Failure::invalid(&unread)),
         };
         let found = self.asked_as(who, &name, &parts.headers).await;
-        let found = found.map(|graph| graph.sharing(load.another()));
+        let found = found.map(|graph| graph.sharing(Room::sharing(load.another())));
         let told = match (act, found) {
             (Asked::Flowing(_), Err(failure)) => ended(failure),
             (_, Err(failure)) => single(Err(failure)),
@@ -189,7 +251,7 @@ impl Remote {
                 Ok(flow) => flowing(flow, who),
                 Err(failure) => ended(failure),
             },
-            (Asked::Transact, Ok(_)) => single(Err(Failure::invalid(&"it is opened by a GET"))),
+            (_, Ok(_)) => single(Err(Failure::invalid(&"it is opened by a GET"))),
         };
         drop(load);
         told
@@ -206,14 +268,29 @@ impl Remote {
             return Ok(Flow::Rows(graph.stream(body)));
         }
         let live = Live::beside(graph);
-        let questions = Question::all(who, body)?;
+        let most = match who {
+            Who::Client => usize::MAX,
+            Who::User(..) | Who::Nobody => FOLLOWED,
+        };
+        let questions = Question::all(most, body)?;
         for question in questions {
             let (space, user) = question.whose();
             self.lets(who, space)?;
-            let one = act::graph(self.cluster.trusting(space).await?, who, user)?;
+            let one = whose::graph(self.space(who, space).await?, who, user)?;
             question.follow(&live, &one)?;
         }
         Ok(Flow::Live(live))
+    }
+
+    /// The space `name`, for `who`. A program is told to check itself what a
+    /// Byzantine fault tolerant one answers. Who looks at a page got the page
+    /// from a node too, and takes its word for what the members say alike, as
+    /// callers of apps do.
+    async fn space(&self, who: Who, name: &str) -> Result<Space, Failure> {
+        match who {
+            Who::Client => self.cluster.trusting(name).await,
+            Who::User(..) | Who::Nobody => self.cluster.space(Some(name.to_owned())).await,
+        }
     }
 
     /// Fails unless `who` may ask of the space `name`.
@@ -233,14 +310,14 @@ impl Remote {
     async fn asked_as(&self, who: Who, name: &str, headers: &HeaderMap) -> Result<Graph, Failure> {
         let of = headers.get(USER).map(HeaderValue::to_str).transpose();
         let of = of.map_err(|error| Failure::invalid(&error))?;
-        let graph = graph(self.cluster.trusting(name).await?, who, of)?;
+        let graph = whose::graph(self.space(who, name).await?, who, of)?;
         let (Who::User(user, _), Some(once)) = (who, headers.get(ONCE)) else {
             return Ok(graph);
         };
         let once = URL_SAFE_NO_PAD.decode(once.as_bytes());
         let once = once.map_err(|error| Failure::invalid(&error))?;
         let now = Deadline::of(SystemTime::now());
-        Ok(graph.once(act::once((user, name), &once, now)?))
+        Ok(graph.once(whose::once((user, name), &once, now)?))
     }
 
     /// Opens a transaction of `space`, if the request of `parts` opens a
@@ -270,7 +347,7 @@ impl Remote {
     ) -> Result<Transaction, Failure> {
         let who = self.admit(shown, parts)?;
         self.lets(who, space)?;
-        let graph = graph(self.cluster.trusting(space).await?, who, None)?;
+        let graph = whose::graph(self.space(who, space).await?, who, None)?;
         graph.whole()?.transact()
     }
 }
@@ -309,6 +386,12 @@ fn refused(status: StatusCode, failure: &Failure) -> Told {
     let mut response = single(Err(failure.clone()));
     *response.status_mut() = status;
     response
+}
+
+/// The answer to a request that is no `POST`.
+fn unposted() -> Told {
+    let failure = Failure::invalid(&"what is asked is posted");
+    refused(StatusCode::METHOD_NOT_ALLOWED, &failure)
 }
 
 /// `frame` after its length.

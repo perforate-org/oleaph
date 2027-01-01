@@ -18,7 +18,7 @@ use oleaph_client::{Moment, Shards};
 use oleaph_crypto::Principal;
 use oleaph_gql::{
     Allowed, Answer, Catalog, Explaining, Extent, Parsed, Permit, Query, ResultColumn, Right,
-    Selected, Statement, Value,
+    Selected, Statement, Tallied, Value,
 };
 use oleaph_grants::{Grants, principal};
 use oleaph_shard::SpaceId;
@@ -104,6 +104,9 @@ impl<S: Shards> Look<'_, '_, S> {
         let query = Query::new(query, sight.names(), parameters)?.in_room(self.access.room());
         let (space, moment) = self.at;
         let graph = Moment::at(self.access.shards(), space, moment);
+        // Nobody hears the tally. But so it is run by the same code as all queries
+        // are, of which there would be another copy for a bare `Moment`.
+        let graph = Tallied::new(&graph);
         let answer = Box::pin(self.access.run((space, &graph), &query, &sight)).await?;
         Ok(answer.ok_or(Broken::Unread(Contended))?)
     }

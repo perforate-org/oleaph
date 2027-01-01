@@ -40,6 +40,22 @@ async for result in db.live.gql("MATCH (n:Note) RETURN count(*) AS notes"):
     count(result.rows)
 ```
 
+Each turn has the whole answer, of which only the rows that changed are sent. A loop that wants to
+know which ones those are asks for the `changes` too, by the columns that tell one row from
+another:
+
+```ts
+for await (const { changes } of db.live.gql("MATCH (n:Note) RETURN n.id AS id, n.text AS text").changes("id")) {
+  changes.forEach(apply); // { type: "added" | "modified" | "removed", row }
+}
+```
+
+```python
+async for notes in db.live.gql("MATCH (n:Note) RETURN n.id AS id, n.text AS text").changes("id"):
+    for change in notes.changes:
+        apply(change)  # Added(row), Modified(row, before) or Removed(row)
+```
+
 A loop goes on until the program leaves it. What the rest of this page says of connections, limits
 and who asks is of pages. A program's answers fit together where it follows them as one, with
 `db.live.all`.
