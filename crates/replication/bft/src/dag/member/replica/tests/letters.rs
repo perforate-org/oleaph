@@ -15,7 +15,7 @@ use oleaph_storage::{
 
 use super::{Cluster, EXPIRY};
 use crate::committee::Weight;
-use crate::dag::Hears;
+use crate::dag::Hears as _;
 use crate::fixture::{caller, ingress, kept, vouchers};
 use crate::order::{Order, SignedBatch, SignedIngress};
 use crate::replica::fixture::{

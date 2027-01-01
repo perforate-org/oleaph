@@ -295,13 +295,11 @@ impl Words {
     /// Forgets those that ended by `now`.
     pub(super) fn advance(&mut self, now: Deadline) {
         let passed = |until| Deadline::from_nanos(until).has_passed(now);
-        loop {
-            let first = self.spaces.by_moment().next();
-            let due = first.filter(|(_, kept)| passed(kept.until()));
-            let Some(to) = due.map(|(to, _)| to) else {
-                return;
-            };
-            self.change(&to, |kept| kept.0.forget(passed, |_| {}));
+        let soonest = self.spaces.by_moment();
+        let due = soonest.take_while(|(_, kept)| passed(kept.until()));
+        let due: Vec<PlaceId> = due.map(|(to, _)| to).collect();
+        for to in &due {
+            self.change(to, |kept| kept.0.forget(passed, |_| {}));
         }
     }
 
