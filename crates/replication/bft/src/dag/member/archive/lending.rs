@@ -155,7 +155,7 @@ impl Lending {
     }
 
     /// Lets go of a state that nobody takes any more, at `now`.
-    pub(in crate::dag::member) fn look(&mut self, now: Time) {
+    fn look(&mut self, now: Time) {
         let _done = self.lent.take_if(|lent| !lent.is_taken(now));
     }
 
@@ -169,9 +169,15 @@ impl Lending {
         }
     }
 
-    /// The member saved the state at `height`, if it did: returns up to which
-    /// the blocks may go now, if any may that it did not say of before.
-    pub(in crate::dag::member) fn passes(&mut self, height: Option<Height>) -> Option<Height> {
+    /// The member saved the state at `height` by `now`, if it did: returns up to
+    /// which the blocks may go then, if any may that it did not say of before. A
+    /// state that nobody takes any more goes too.
+    pub(in crate::dag::member) fn passes(
+        &mut self,
+        height: Option<Height>,
+        now: Time,
+    ) -> Option<Height> {
+        self.look(now);
         self.saved = height.or(self.saved);
         if self.lent.as_ref().is_some_and(Lent::is_recent) {
             return None;

@@ -1239,7 +1239,7 @@ impl Member {
         let (leap, reached) = self.holding.leap(taken)?;
         self.lend(self.holding.offered());
         if let Leap::Stayed(saved) = leap {
-            let passed = self.lending.passes(saved);
+            let passed = self.lending.passes(saved, self.now);
             self.due.extend(passed.map(Event::Saved));
             return Ok(false);
         }
@@ -1315,8 +1315,8 @@ impl Member {
         }
         self.tick(now);
         self.journal.settle()?;
-        self.lending.look(now);
-        self.due.extend(self.lending.passes(None).map(Event::Saved));
+        self.due
+            .extend(self.lending.passes(None, now).map(Event::Saved));
         let stood = self.beaten.replace(now);
         if stood.is_some_and(|last| last.after(self.beat.saturating_mul(STILL)).lt(&now)) {
             // The next beat asks, however late it is.
@@ -1664,7 +1664,7 @@ impl Member {
                 };
                 events.push(Event::Applied(Attested::new(latest, self.pinned)));
             }
-            events.extend(self.lending.passes(saved).map(Event::Saved));
+            events.extend(self.lending.passes(saved, self.now).map(Event::Saved));
             let mut given = Vec::from_iter(urges);
             for tenure in renews {
                 let next = self.keyring.renewal(&self.config, tenure)?;

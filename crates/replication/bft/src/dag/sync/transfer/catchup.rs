@@ -26,7 +26,7 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::{Digest, Path, Twig};
 use oleaph_storage::{Fielded, StateLeaves};
 
-use super::spare::Spare;
+use super::spare::{Chunk, Spare};
 use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone, Part, Tips};
 use crate::replica::{Between, Haul, Load, Near, Owns, Paged, Placed, Portion, Spooled};
 
@@ -35,20 +35,12 @@ use crate::replica::{Between, Haul, Load, Near, Owns, Paged, Placed, Portion, Sp
 /// more bytes than one takes in at once.
 const WINDOW: usize = 24;
 
-/// How many leaves it tells apart together at most, of what it took for another
-/// state: few, so that it need not ask for much that it has when a state
-/// changed a little.
-pub(super) const RUN: usize = 16;
-
 /// How many bytes of leaves that came or were found together it keeps as one
 /// at most: each has an entry in memory for as long as it takes the state.
 const TOGETHER: usize = 1 << 20;
 
 /// How many newer states it lets pass at most while it takes one.
 const TERM: u32 = 64;
-
-/// A chunk that it took.
-pub(super) type Chunk = Spooled<Vec<u8>>;
 
 /// A subtree of the tree over the keys, found.
 #[derive(Debug)]
@@ -93,10 +85,21 @@ struct Keys {
 }
 
 impl Keys {
-    /// Wants all of the tree of hash `hash`.
-    fn start(&mut self, hash: Digest) {
-        let (at, near) = (None, None);
-        let _new = self.wanted.insert(Path::TOP, Wanted { hash, at, near });
+    /// Wants all of the tree over the keys of the state of `manifest`, and hands
+    /// over the chunks of that which it took before, by index.
+    fn start(&mut self, manifest: &Manifest) -> BTreeMap<u32, Chunk> {
+        let hash = manifest.keys();
+        // A tree of no keys has no subtree to ask for.
+        if Twig::root(&[]) != Some(hash) {
+            let (at, near) = (None, None);
+            let _new = self.wanted.insert(Path::TOP, Wanted { hash, at, near });
+        }
+        self.spare.chunks(manifest)
+    }
+
+    /// Has the chunk `bytes` of the name `name` wait where the leaves do.
+    fn wait_chunk(&mut self, name: ChunkHash, bytes: Vec<u8>) -> Chunk {
+        self.spare.wait_chunk(name, bytes)
     }
 
     /// Has the subtree `twig` at `way` as `own` does, or as what it took
@@ -151,7 +154,7 @@ impl Keys {
         let twigs: Vec<Twig> = taken.iter().map(|(twig, ..)| (*twig).clone()).collect();
         let whole = Twig::bundle(&twigs, 1).pop()?;
         let leaves: Vec<&Spooled> = taken.iter().map(|(_, leaves, _)| *leaves).collect();
-        let leaves = self.spare.spool().join(&whole, &leaves)?;
+        let leaves = self.spare.join(&whole, &leaves)?;
         let between = taken.iter().map(|(.., between)| *between).max()?;
         Some(Found::Taken(whole, leaves, between))
     }
@@ -240,7 +243,7 @@ impl Keys {
             };
             let found = if let Some(leaves) = leaves {
                 let between = between(&|label| names(&leaves, label));
-                let leaves = self.spare.spool().leaves(&twig, leaves);
+                let leaves = self.spare.wait(&twig, leaves);
                 Found::Taken(twig, leaves, between)
             } else if near.as_ref().is_some_and(|near| near.holds(&twig)) {
                 let between = between(&|label| label >= twig.first());
@@ -511,11 +514,7 @@ impl<C> Catchup<C> {
             && manifest.root() == self.state.root();
         if named {
             self.came(&Lacked::Manifest);
-            // A tree of no keys has no subtree to ask for.
-            if Twig::root(&[]) != Some(manifest.keys()) {
-                self.keys.start(manifest.keys());
-            }
-            self.chunks = self.keys.spare.chunks(&manifest);
+            self.chunks = self.keys.start(&manifest);
             self.manifest = Some(manifest);
         }
         named
@@ -540,7 +539,7 @@ impl<C> Catchup<C> {
         let name = manifest.and_then(|manifest| manifest.names().nth(at));
         if let Some(name) = name {
             self.came(&Lacked::Chunk(index));
-            let chunk = self.keys.spare.spool().chunk(name, bytes);
+            let chunk = self.keys.wait_chunk(name, bytes);
             drop(self.chunks.insert(index, chunk));
         }
         name.is_some()
@@ -607,7 +606,8 @@ mod tests {
     };
     use proptest::prelude::*;
 
-    use super::{Catchup, RUN, Spare, TERM, WINDOW};
+    use super::super::spare::RUN;
+    use super::{Catchup, Spare, TERM, WINDOW};
     use crate::checkpoint::{Framed, Height, Manifest, Milestone, Part};
     use crate::fixture::{Tick, ingress, order, vouchers};
     use crate::replica::{

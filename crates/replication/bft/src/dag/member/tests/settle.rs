@@ -389,10 +389,10 @@ fn a_state_someone_takes_stays_until_nobody_does() {
     assert!(hands(&mut table, fourth, at));
     // Once nobody asks for a while, it lets go of the one before.
     let later = at.after(Duration::from_secs(30));
-    table.members[0].lending.look(later);
+    assert_eq!(table.members[0].lending.passes(None, later), None);
     assert!(hands(&mut table, second, at), "just as long");
     let late = later.after(Duration::from_nanos(1));
-    table.members[0].lending.look(late);
+    let _passed = table.members[0].lending.passes(None, late);
     assert!(!hands(&mut table, second, at), "nobody takes it");
     assert!(hands(&mut table, fourth, at), "the one it settled on stays");
 }
@@ -456,11 +456,11 @@ fn the_blocks_after_a_state_someone_takes_go_after_so_many_others() {
     let (height, _) = another(&mut table);
     let mut lending = Lending::new(table.members[0].lending.offered().cloned());
     assert_eq!(
-        lending.passes(Some(height)),
+        lending.passes(Some(height), Time::ZERO),
         Some(height),
         "nobody takes it"
     );
-    assert_eq!(lending.passes(None), None, "it said so");
+    assert_eq!(lending.passes(None, Time::ZERO), None, "it said so");
     assert!(
         lending
             .part(NodeId::new(4), (height, Part::Manifest), Time::ZERO)
@@ -470,7 +470,7 @@ fn the_blocks_after_a_state_someone_takes_go_after_so_many_others() {
     let passed = loop {
         lending.settle(None, Time::ZERO);
         let next = Height::new(height.get() + kept + 1);
-        if let Some(passed) = lending.passes(Some(next)) {
+        if let Some(passed) = lending.passes(Some(next), Time::ZERO) {
             break passed;
         }
         kept += 1;
@@ -491,7 +491,7 @@ fn whoever_goes_on_with_the_blocks_after_the_last_state_takes_that() {
         }
         lending.goes_on(at(20));
         lending.settle(None, at(40));
-        lending.passes(Some(height)).is_none()
+        lending.passes(Some(height), at(40)).is_none()
     };
     assert!(keeps_blocks(true));
     assert!(!keeps_blocks(false), "nobody took the state");

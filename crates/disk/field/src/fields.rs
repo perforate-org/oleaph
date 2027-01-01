@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_codec::Order;
-use oleaph_crypto::merkle::{Digest, Plot};
+use oleaph_crypto::merkle::{Batch, Digest, Plot};
 use oleaph_hands::{most, split};
 
 use crate::bounds::Bounds;
@@ -107,6 +107,11 @@ impl Fields {
     #[must_use]
     pub const fn span(&self) -> &Bounds {
         &self.bounds
+    }
+
+    /// Takes out of the tree of `batch` all that it holds within their bounds.
+    pub(crate) fn uproot(&self, batch: &mut Batch<'_>) {
+        batch.clear(self.bounds.start(), self.bounds.end());
     }
 
     /// Those of the keys of all of them from `at` on.

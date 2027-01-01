@@ -5,10 +5,18 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 use oleaph_crypto::merkle::{Digest, Twig};
+use oleaph_storage::StateLeaves;
 
-use super::catchup::{Chunk, RUN};
 use crate::checkpoint::{ChunkHash, Manifest};
 use crate::replica::{Spool, Spooled, Waited};
+
+/// A chunk that it took.
+pub(super) type Chunk = Spooled<Vec<u8>>;
+
+/// How many leaves it tells apart together at most, of what it took for another
+/// state: few, so that it need not ask for much that it has when a state
+/// changed a little.
+pub(super) const RUN: usize = 16;
 
 /// How many bytes of subtrees it looks into at most to tell what it has of one
 /// that it asks for: of a larger one, what makes it is asked for first.
@@ -56,9 +64,19 @@ impl Spare {
         spare
     }
 
-    /// Where more waits.
-    pub(super) const fn spool(&mut self) -> &mut Spool {
-        &mut self.spool
+    /// Has the `leaves` of `twig`, which came, wait with the others.
+    pub(super) fn wait(&mut self, twig: &Twig, leaves: StateLeaves) -> Spooled {
+        self.spool.leaves(twig, leaves)
+    }
+
+    /// Has the chunk `bytes` of the name `name`, which came, wait likewise.
+    pub(super) fn wait_chunk(&mut self, name: ChunkHash, bytes: Vec<u8>) -> Chunk {
+        self.spool.chunk(name, bytes)
+    }
+
+    /// The leaves of `parts`, side by side, which make `twig`, as one.
+    pub(super) fn join(&mut self, twig: &Twig, parts: &[&Spooled]) -> Option<Spooled> {
+        self.spool.join(twig, parts)
     }
 
     /// Has the `leaves` of `twig` too: what shares some of its keys is of an
