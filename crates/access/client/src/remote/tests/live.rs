@@ -1,13 +1,14 @@
 //! What a node that keeps answers up to date and a leader say to each other.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
-use oleaph_consensus::{Replicated as _, Route};
+use oleaph_consensus::{Replicated, Route};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Access, Command, Deadline, Delivery, Draft, End, Interpreted, MessageId, Outcome, Prepare,
-    Primary, Span, TxnId, Version, WriteBatch,
+    Access, Command, Deadline, Delivery, Draft, End, Hit, Interpreted, MessageId, Outcome, Prepare,
+    Primary, Searched, Seek, Seeking, Span, TxnId, Version, WriteBatch,
 };
 use oleaph_watches::{Heard, Holder, Number, Placed, Reign, Word};
 use proptest::prelude::*;
@@ -17,7 +18,7 @@ use super::{Fake, NOW, ask, with_app};
 use crate::fixture::call;
 use crate::remote::{
     Applied, AsOf, Call, Changes, Findings, Heed, Kept, Live, MOST_LEFT, Read, Reply, Request,
-    Told, Until, What,
+    Told, Until, What, answer_indexed,
 };
 
 fn moment() -> impl Strategy<Value = Deadline> {
@@ -157,6 +158,70 @@ fn only_a_read_by_an_app_runs_one() {
     assert!(!runs(Live::heed(HOLDER, heed)));
 }
 
+/// Has `replica` note that its next version changes `key`.
+fn notes(replica: &Fake, key: &[u8]) {
+    let next = Version::new(super::applied(replica).get().saturating_add(1));
+    let mut noting = { replica.watches.as_ref() }
+        .and_then(|watches| watches.noting(next))
+        .unwrap();
+    noting.key(key);
+    noting.done(Replicated::moment(replica));
+}
+
+#[test]
+fn a_result_is_kept_for_calls_that_only_read_where_something_is_watched() {
+    let has = |replica: &Fake, access| {
+        let asked = call("kept", &["app/shop/a"]).with_access(access);
+        let reply = ask(replica, Call::Propose(Command::Call(asked)));
+        let Reply::Applied(Outcome::Called { reply, .. }) = reply else {
+            panic!("{reply:?}");
+        };
+        String::from_utf8(reply.into_bytes()).unwrap()
+    };
+    let shop = || {
+        let replica = with_app(Fake::whole(Route::Here), b"shop");
+        let _wrote = replica.apply(Command::Call(call("put", &["app/shop/a"])));
+        replica
+    };
+    let watching = shop().watching();
+    assert_eq!(has(&watching, Access::Read), "made 1");
+    assert_eq!(has(&watching, Access::Write), "nowhere 1");
+    assert_eq!(has(&watching, Access::Read), "kept 1");
+    notes(&watching, b"app/shop/a");
+    let _wrote = watching.apply(Command::Call(call("put", &["app/shop/a"])));
+    assert_eq!(has(&watching, Access::Read), "made 1", "read what changed");
+    let none = shop();
+    assert_eq!([(); 2].map(|()| has(&none, Access::Read)), ["nowhere 1"; 2]);
+    let of_state = shop().watching().without_copies();
+    assert_eq!(has(&of_state, Access::Read), "nowhere 1");
+}
+
+/// An index that finds what it is asked for.
+#[derive(Debug)]
+struct Echo;
+
+impl Seeking for Echo {
+    fn seek(&self, seek: &Seek) -> Option<Vec<Hit>> {
+        Some(vec![Hit::new(Vec::new(), 0, seek.query().to_owned(), 1)])
+    }
+}
+
+#[test]
+fn a_call_that_only_reads_searches_the_index_of_the_node() {
+    let replica = with_app(Fake::whole(Route::Here), b"shop");
+    let found = |index| {
+        let asked = call("find", &["tea"]).with_access(Access::Read);
+        let asked = Call::Propose(Command::Call(asked));
+        let reply = answer_indexed(&replica, index, asked).now_or_never();
+        let Some(Reply::Applied(Outcome::Called { reply, .. })) = reply else {
+            panic!("{reply:?}");
+        };
+        String::from_utf8(reply.into_bytes()).unwrap()
+    };
+    assert_eq!(found(Arc::new(Echo).into()), "tea");
+    assert_eq!(found(Searched::NONE), "no index");
+}
+
 #[test]
 fn an_app_reads_as_of_a_moment_that_the_shard_may_not_have_come_to() {
     let replica = with_app(Fake::whole(Route::Here), b"shop").watching();
@@ -181,6 +246,12 @@ fn an_app_reads_as_of_a_moment_that_the_shard_may_not_have_come_to() {
         let expected = format!("{value}@{millis}").into_bytes();
         assert_eq!(reply, Interpreted::Replied(expected));
     }
+    let watches = replica.watches.as_ref().unwrap();
+    let now = Replicated::moment(&replica);
+    let reign = watches.hold(HOLDER, now);
+    notes(&replica, b"app/shop/a");
+    let told = watches.words(HOLDER, (reign, Heard::new(0)), now);
+    assert_eq!(told.words.len(), 1, "the later one read what changes");
     let late = ask(&replica, asked(NOW + 200));
     assert!(matches!(late, Reply::Unsettled(_)), "{late:?}");
 

@@ -82,3 +82,11 @@ quote = "`appendMany` (`extend` in Rust, `Append` of them all in Go) is much fas
 target = "docs/app-data.md#journal"
 quote = "`appendMany` (`extend` in Rust, `Append` of them all in Go) is much faster than `append` for each."
 reason = "It was measured by hand, and no benchmark that runs again does."
+
+[[spec]]
+target = "docs/app-data.md#cache"
+quote = "it is never older than what the function would return now"
+
+[[spec]]
+target = "docs/app-data.md#cache"
+quote = "it fails if it asks for the time, for who called or for something random."

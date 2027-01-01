@@ -11,7 +11,8 @@
 
 use std::borrow::Cow;
 
-use crate::key::{Key, KeyPart as _, KeyReader, put_escaped};
+use crate::error::Malformed;
+use crate::key::{Key, KeyPart, KeyReader, put_escaped};
 use crate::map::{Map, PLOT};
 use crate::value::Value;
 
@@ -160,6 +161,24 @@ impl Path {
         self.bytes.push(step.tag());
         put_escaped(named, &mut self.bytes);
         self
+    }
+}
+
+/// A path is part of a key too: of what is kept for the structure that lies
+/// there.
+impl KeyPart for Path {
+    fn put(&self, out: &mut Vec<u8>) {
+        put_escaped(&self.bytes, out);
+    }
+
+    fn read(reader: &mut KeyReader<'_>) -> Result<Self, Malformed> {
+        let bytes = Vec::<u8>::read(reader)?;
+        let outside = in_a_plot(&bytes).map_or(bytes.as_slice(), |(_, rest)| rest);
+        if outside.first() == Some(&SCOPE) {
+            Ok(Self { bytes })
+        } else {
+            Err(Malformed::Outside)
+        }
     }
 }
 
@@ -353,6 +372,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Located, Path, ScopePart, Standard};
+    use crate::error::Malformed;
+    use crate::key::Key as _;
     use crate::map::Map;
 
     proptest! {
@@ -385,6 +406,20 @@ mod tests {
             prop_assert_eq!(located.key(), laid.as_slice());
             prop_assert!(located.parts().is_empty());
         }
+    }
+
+    #[test]
+    fn a_path_is_a_key_itself() {
+        let game = Path::named("game").of("lobby");
+        for path in [game.clone(), game.in_plot(&7_u8).name("scores")] {
+            let mut laid = Vec::new();
+            path.encode(&mut laid);
+            assert!(!laid.is_empty());
+            assert_eq!(Path::decode(&laid), Ok(path));
+        }
+        let mut elsewhere = Vec::new();
+        b"elsewhere".to_vec().encode(&mut elsewhere);
+        assert_eq!(Path::decode(&elsewhere), Err(Malformed::Outside));
     }
 
     #[test]

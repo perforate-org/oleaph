@@ -4,6 +4,7 @@
 mod copies;
 mod once;
 mod tidings;
+mod worked;
 
 use std::num::NonZeroUsize;
 use std::pin::pin;

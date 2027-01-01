@@ -68,7 +68,7 @@ impl Leaving {
     }
 
     /// Whether it leaves nothing.
-    const fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         !self.stays_home() && self.sent.is_empty()
     }
 

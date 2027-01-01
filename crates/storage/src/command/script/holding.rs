@@ -6,6 +6,7 @@ use std::ops::Bound;
 
 use oleaph_codec::Order;
 
+use super::worked::Recalled;
 use crate::command::txn::KeyRange;
 use crate::lifetime::Lifetime;
 use crate::span::Window;
@@ -53,6 +54,16 @@ pub trait Holding {
     /// When the keys cannot be read.
     fn beside(&mut self, keys: &[Vec<u8>]) -> Result<Vec<Option<Held>>, Self::Error> {
         keys.iter().map(|key| self.held(key)).collect()
+    }
+
+    /// The result for `question` that the call may use where its keys are held
+    /// away from their shards, or that it does without.
+    ///
+    /// # Errors
+    ///
+    /// When it is not known yet which.
+    fn result(&mut self, _question: &[u8]) -> Result<Recalled, Self::Error> {
+        Ok(Recalled::Nowhere)
     }
 
     /// The entries that each of `windows` asks for, in its order: keys as

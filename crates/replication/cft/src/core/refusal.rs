@@ -97,4 +97,8 @@ pub enum CompactError {
     /// log must say so.
     #[error("the members left the replica out by there")]
     Left,
+    /// There lies among the writes on the fast path that a leader took back,
+    /// before its blank entry: no log ends between them.
+    #[error("a leader took back more writes right after there")]
+    Opening,
 }

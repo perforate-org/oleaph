@@ -1335,7 +1335,9 @@ fn the_time_and_the_user_are_given() {
     }
     for (text, asks) in [
         ("RETURN current_Date AS a", true),
-        ("RETURN 1 AS now", true),
+        ("RETURN 1 AS now", false),
+        ("SELECT now()", true),
+        ("SELECT clock_timestamp()", true),
         ("RETURN 1 AS a", false),
         ("INSERT (:Person)", true),
     ] {

@@ -25,7 +25,7 @@ use self::charges::Charges;
 pub use self::lanes::Notes;
 use self::rewriting::Turn;
 use self::setup::Mark;
-pub use self::trial::{Trials, Tried};
+pub use self::trial::{Left, Trials, Tried};
 use super::medium::leading;
 use super::standing::{Fate, Lock, Sought};
 use super::{Keys, KvStateOn, Medium, Noted, View};
@@ -1072,6 +1072,13 @@ impl<M: Medium> KvStateOn<M> {
         }
         let awaited = self.first_of(asks.requests(), Asks::MOST, |entry| asks.request(entry))?;
         Ok(awaited.len().saturating_add(more) <= Asks::MOST)
+    }
+
+    /// Whether nothing would be [in the way](KvStateOn::contends) of a call that
+    /// only reads, whatever it read.
+    #[must_use]
+    pub fn is_clear(&self) -> bool {
+        self.locks.is_clear()
     }
 
     /// What is in the way of `call`, which only read, `ran` so, and `touched`

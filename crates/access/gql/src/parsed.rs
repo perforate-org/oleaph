@@ -344,12 +344,31 @@ impl Parsed {
         parameters: &'a BTreeMap<String, Value>,
         now: impl FnOnce() -> Duration,
     ) -> Cow<'a, BTreeMap<String, Value>> {
-        if !self.may_ask_the_time() {
-            return Cow::Borrowed(parameters);
+        if self.may_ask_the_time() {
+            told_the_time(parameters, now)
+        } else {
+            Cow::Borrowed(parameters)
         }
-        let mut timed = parameters.clone();
-        let _own = timed.insert(NOW.to_owned(), time(now()));
-        Cow::Owned(timed)
+    }
+
+    /// The same where the views are those of `catalog`: one that reads tables
+    /// alone, or views that do not ask, is told no time.
+    #[must_use]
+    pub fn timed_by<'a>(
+        &self,
+        catalog: &Catalog,
+        parameters: &'a BTreeMap<String, Value>,
+        now: impl FnOnce() -> Duration,
+    ) -> Cow<'a, BTreeMap<String, Value>> {
+        let by_view = match &self.read.body {
+            Body::Planned(..) | Body::Keyed(..) => false,
+            Body::Sql(sql) => views::ask_the_time(&self.read.text, &sql.parsed, catalog),
+        };
+        if self.is_edit() || by_view || said::asks_the_time(self.read.text.as_str()) {
+            told_the_time(parameters, now)
+        } else {
+            Cow::Borrowed(parameters)
+        }
     }
 
     /// Its plan by the names in `catalog`, if it asks the system beside what that
@@ -725,6 +744,16 @@ fn listed(
             )))
         }
     }
+}
+
+/// `parameters`, and what time it is, which `now` says.
+fn told_the_time(
+    parameters: &BTreeMap<String, Value>,
+    now: impl FnOnce() -> Duration,
+) -> Cow<'_, BTreeMap<String, Value>> {
+    let mut timed = parameters.clone();
+    let _own = timed.insert(NOW.to_owned(), time(now()));
+    Cow::Owned(timed)
 }
 
 #[cfg(test)]

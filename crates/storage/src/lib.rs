@@ -73,7 +73,8 @@ pub use command::kept::area::mails::Posting;
 pub use command::kept::area::requests::Inquiry;
 pub use command::kept::area::timers::{Letter, Timer};
 pub use command::kept::modules::{
-    Held as HeldModules, Modules, body as module, fetch_modules_with, keep as keep_module,
+    Held as HeldModules, Modules, body as module, fetch_modules_with, found as found_module,
+    keep as keep_module,
 };
 pub use command::kept::rewriting::{Rewriting, Snag, Stopped};
 pub use command::kept::running::keeping::{
@@ -83,7 +84,7 @@ pub use command::kept::running::leaving::Leaving;
 pub use command::kept::running::log::{Scribe, log, log_with, place_of};
 pub use command::kept::running::{
     Awaited, Body, Calling, Face, Interpret, Kept, Readiness, Unadmitted, Uncatalogued,
-    Unregistered, admit, catalog, face, formats, interpret_with, limits, prepare, readiness,
+    Unregistered, admit, built, catalog, face, formats, interpret_with, limits, prepare, readiness,
     register,
 };
 pub use command::kept::shadow::{Shadowing, Trying};
@@ -129,6 +130,7 @@ pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Metered, Outcome, Stale, Unhanded};
 
 pub use command::script::seek::{Hit, MOST_HITS, Searched, Seek, Seeking};
+pub use command::script::worked::{Recalled, Recalling, Worked, Working};
 pub use lifetime::{Ends, Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;
 pub use oleaph_cow::Packed as KeyRow;
@@ -138,11 +140,11 @@ pub use state::{
     Adopted, AnyMedium, AnyRange, Belongings, Budget, Checkpoints, Chunk, Chunks, Cut, Depth,
     Earlier, Entry, Expired, Export, Fate, Fielded, FieldedRange, FieldedState, Folded, Folding,
     Footprint, Forgotten, Freezing, Gathered, Gathering, Gathers, Held, History, Housing, Keeping,
-    KeyLeaf, Keys, KvState, KvStateOn, Laid, Lanes, Layering, Lock, Medium, Memory, MemoryRange,
-    Mend, Mending, Merged, Merging, Moving, Named, Naming, Noted, Notes, Older, Outgrown, Paged,
-    PagedCheckpoint, PagedError, PagedRange, PagedState, Parted, Parting, Past, Record, Refresh,
-    Refreshed, Restrata, Room, Shelf, Shelved, Shelving, Sought, Stage, Standing, StateLeaves,
-    Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile, Trailing, Trials, Tried, Uncut,
-    Unlisted, Unshown, Versions, View, Witness, Written, fits_in_area,
+    KeyLeaf, Keys, KvState, KvStateOn, Laid, Lanes, Layering, Left, Lock, Medium, Memory,
+    MemoryRange, Mend, Mending, Merged, Merging, Moving, Named, Naming, Noted, Notes, Older,
+    Outgrown, Paged, PagedCheckpoint, PagedError, PagedRange, PagedState, Parted, Parting, Past,
+    Record, Refresh, Refreshed, Restrata, Room, Shelf, Shelved, Shelving, Sought, Stage, Standing,
+    StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile, Trailing, Trials,
+    Tried, Uncut, Unlisted, Unshown, Versions, View, Witness, Written, fits_in_area,
 };
 pub use version::{HistoryLimit, Retention, Unreadable, Unsettled, Version};

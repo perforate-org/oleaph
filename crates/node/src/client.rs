@@ -352,9 +352,14 @@ impl Web {
         let apps = Arc::new(Apps::new(Arc::clone(&client), serving));
         let live = {
             let known = move || Known::counting(Arc::clone(&statements));
-            let apps = Arc::clone(&apps);
-            Live::of(client, known, move |space, call| apps.reads(space, call))?
+            // They hold what it keeps.
+            let apps = Arc::downgrade(&apps);
+            Live::of(client, known, move |space, call| {
+                let apps = apps.upgrade();
+                apps.map_or_else(Reads::default, |apps| apps.reads(space, call))
+            })?
         };
+        let _first = apps.results.set(live.results());
         let (origin, door) = (doors.origin()?, doors.door()?);
         let (entrance, changing) = doors.opened(&apps)?;
         let looks = Arc::clone(&apps);
@@ -516,7 +521,7 @@ impl Serving {
     pub fn programs(
         mut self,
         client: Client<oleaph_net::Way, Wall>,
-        clients: &[oleaph_crypto::VerifyingKey],
+        clients: &[oleaph_crypto::ResistantKey],
     ) -> Self {
         let open = self.open.iter();
         let open = open.filter(|(door, _)| *door == Door::Queries);
@@ -546,6 +551,8 @@ struct Apps {
     told: Lately<Faced>,
     /// Which version of an app some people get first.
     first: Lately<Option<Candidate>>,
+    /// What keeps the results of theirs that rest on several shards.
+    results: OnceLock<Arc<dyn oleaph_client::Results>>,
 }
 
 /// Runs the queries that clients send this node, near the shards it leads.
@@ -594,6 +601,7 @@ impl Apps {
             faces: Mutex::new(BTreeMap::new()),
             told: Lately::default(),
             first: Lately::default(),
+            results: OnceLock::new(),
         }
     }
 
@@ -820,6 +828,7 @@ impl oleaph_http::Apps for Apps {
     ) -> Result<oleaph_storage::Metered, oleaph_client::Error> {
         let reads = self.reads(space, &call);
         Direct::new(&self.client)
+            .keeping(self.results.get())
             .run_metered(space, &call, reads)
             .await
     }
@@ -1454,9 +1463,7 @@ mod tests {
     #[test]
     fn a_queue_stays_while_its_node_is_reached_the_same_way() {
         let peer = |seed: u8, port: u16| {
-            let key =
-                oleaph_crypto::SigningKey::from_seed(oleaph_crypto::Algorithm::Ed25519, [seed; 32])
-                    .verifying_key();
+            let key = oleaph_crypto::NodeSecret::from_seed([seed; 32]).transport_key();
             oleaph_consensus::Peer::new(SocketAddr::from(([127, 0, 0, 1], port)), key)
         };
         let here = peer(1, 7001);
@@ -1479,7 +1486,7 @@ mod tests {
         let (sender, mut receiver) = mpsc::channel(1);
         let peer = oleaph_consensus::Peer::new(
             SocketAddr::from(([127, 0, 0, 1], 7001)),
-            secret.public_key(oleaph_crypto::KeyPurpose::Transport),
+            secret.transport_key(),
         );
         let _queued = spread
             .queues
@@ -1535,7 +1542,7 @@ mod tests {
         let peer = |port: u16| {
             oleaph_consensus::Peer::new(
                 SocketAddr::from(([127, 0, 0, 1], port)),
-                secret.public_key(oleaph_crypto::KeyPurpose::Transport),
+                secret.transport_key(),
             )
         };
         broadcasting.aim(

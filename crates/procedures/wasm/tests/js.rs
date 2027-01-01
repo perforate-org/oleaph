@@ -1156,6 +1156,35 @@ fn a_js_app_asks_gql_of_the_engine_it_carries() {
 }
 
 #[test]
+fn a_js_app_works_its_results_out_apart() {
+    let mut state = granted();
+    let call = Call::app(js(), "cached".into(), Vec::new(), Vec::new());
+    let wanted = concat!(
+        r#"{"fans":["another","bigint",["ann"]],"lists":[0,1],"caller":"who called","#,
+        r#""times":["the time","something random","something random","the time"],"#,
+        r#""writes":"read-only"}"#,
+    );
+    let said = replied(&mut state, 3, Access::Write, call);
+    assert_eq!(said, Interpreted::Replied(wanted.as_bytes().to_vec()));
+}
+
+#[test]
+fn a_js_app_asks_for_answers_that_may_be_kept() {
+    let mut state = granted();
+    let asked = |state: &mut ShardState, version, query: &str| {
+        let args = vec![query.as_bytes().to_vec()];
+        let call = Call::app(js(), "kept".into(), Vec::new(), args);
+        replied(state, version, Access::Read, call)
+    };
+    let told = |said: &str| Interpreted::Replied(said.as_bytes().to_vec());
+    let people = "MATCH (p:Person) RETURN COUNT(*) AS n";
+    let none = told(r#"[[{"n":"0n"}],[{"n":"0n"}],[{"n":"0n"}]]"#);
+    assert_eq!(asked(&mut state, 3, people), none);
+    let insert = "INSERT (:Person {name: 'ann'})";
+    assert_eq!(asked(&mut state, 4, insert), told(r#""rejected""#));
+}
+
+#[test]
 fn a_js_app_keeps_objects_and_vouches_for_them() {
     let mut state = granted_to("write:objects/");
     let id = Secret::from_bytes(&[7; 16]).unwrap().id();

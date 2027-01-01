@@ -75,11 +75,8 @@ impl TestDb {
 /// What `run` answers as the one call of an instance of a component over
 /// `held`, and what that then holds: an instance knows no page at first, and
 /// what it knows ends with it.
-fn instance<T>(held: Held, run: impl FnOnce() -> T) -> (T, Held) {
-    pages::forget();
-    let ran = held.run(run);
-    pages::forget();
-    ran
+pub(crate) fn instance<T>(held: Held, run: impl FnOnce() -> T) -> (T, Held) {
+    pages::apart(|| held.run(run))
 }
 
 #[cfg(test)]

@@ -292,6 +292,26 @@ fn a_query_asks_what_its_views_may_ask() {
 }
 
 #[test]
+fn what_reads_a_view_that_asks_for_the_time_is_told_it() {
+    let mut asked = there();
+    asked.does("CREATE VIEW late AS SELECT id, now() AS at FROM team");
+    asked.does("CREATE VIEW later AS SELECT id FROM late");
+    let (catalog, none) = (asked.held().catalog(), BTreeMap::new());
+    for (text, wanted) in [
+        ("SELECT id FROM team", false),
+        ("SELECT id FROM grown", false),
+        ("SELECT id FROM late", true),
+        ("SELECT id FROM later", true),
+        ("SELECT now()", true),
+        ("INSERT INTO team VALUES (1, 'a')", true),
+    ] {
+        let parsed = Parsed::of(&Text::sql(text)).unwrap();
+        let timed = parsed.timed_by(catalog, &none, || Duration::from_secs(1));
+        assert_eq!(timed.contains_key(NOW), wanted, "{text}");
+    }
+}
+
+#[test]
 fn what_may_ask_for_the_time_is_told_it() {
     let given = BTreeMap::new();
     let is_told = |text: &Text| {

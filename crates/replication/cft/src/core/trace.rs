@@ -33,7 +33,7 @@ use super::{
 };
 use crate::log::{Base, Entry, Payload};
 use crate::members::Members;
-use crate::message::{Answer, Append, Ask, Disk, Message, Plea, Verdict, Voice};
+use crate::message::{Answer, Append, Ask, Disk, Message, Plea, Reach, Verdict, Voice};
 use crate::position::{Incarnation, Index, Position, Term};
 
 /// The model's name for no replica.
@@ -385,7 +385,12 @@ fn message(step: ItfStep<'_>) -> Result<(NodeId, NodeId, Message), Fault> {
                 Index::new(body.field("commit")?.nat()?),
             )
             .stamped(Time::from_millis(body.field("stamp")?.nat()?))
-            .addressed(incarnation(body.field("incarnation")?)?);
+            .addressed(incarnation(body.field("incarnation")?)?)
+            .reaching(if body.field("whole")?.boolean()? {
+                Reach::End
+            } else {
+                Reach::Short
+            });
             (from, id(body.field("to")?.text()?), Message::Append(append))
         }
         "Ack" => {
@@ -1005,7 +1010,7 @@ fn replay(path: &Path) -> Result<(), Fault> {
             // compared below check what they rest on.
             // The code's clock is its own, which the replayer moves on only
             // when a model's replica stops waiting, past any deadline.
-            "sendAppend" | "sendSnapshot" | "ack" | "inquire" | "pass" => {}
+            "sendAppend" | "sendPiece" | "sendSnapshot" | "ack" | "inquire" | "pass" => {}
             "advanceCommit" => {
                 // `progress` commits as far as it may, without a choice
                 // to record: what the model commits is its new commit.

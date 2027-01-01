@@ -25,11 +25,8 @@ impl Swept {
 
     /// The part of `span`, which was read in `order`, that the entries are
     /// all of, they, and the rest. `None` when it is no answer to that.
-    pub(crate) fn of(
-        self,
-        span: Span,
-        order: Order,
-    ) -> Option<(Span, Vec<KeyValue>, Option<Span>)> {
+    #[must_use]
+    pub fn of(self, span: Span, order: Order) -> Option<(Span, Vec<KeyValue>, Option<Span>)> {
         let is_within = self.held.iter().all(|(key, _)| span.contains(key));
         let (read, rest) = match (self.next, order) {
             (None, _) => (Some(span), None),

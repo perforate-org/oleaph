@@ -199,7 +199,7 @@ impl Draft {
                 let (Some(node), Some(public)) = (id.parse().ok(), key(public)) else {
                     return Err(Problem::Unreadable);
                 };
-                match self.voters.insert(node, public) {
+                match self.voters.insert(node, public.into_key()) {
                     Some(_) => Err(Problem::SameNode(node)),
                     None => Ok(()),
                 }

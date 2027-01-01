@@ -70,6 +70,7 @@ structure Snap (n : Nat) where
   who : Option (Fin n)
   peer : Option (Fin n)
   prev : Option Nat
+  upto : Option Nat
   was : Option String
   mail : Option (Mail n)
   voter : Option (Fin n)
@@ -147,7 +148,7 @@ def mail (j : Json) : Read (Mail n) := do
       term := ← number "term", to := ← who "to", prev := ← number "prev"
       prevTerm := ← number "prevTerm", entries := ← entries n (← m.getObjVal? "entries")
       commit := ← number "commit", name := ← natural (← m.getObjVal? "incarnation")
-      whole := true }
+      whole := ← (← m.getObjVal? "whole").getBool? }
   | "Ack" => return .ack (← number "term") (← who "to")
   | "Snapshot" => return .snapshot {
       term := ← number "term", to := ← who "to", state := ← entries n (← m.getObjVal? "state") }
@@ -186,6 +187,7 @@ def snap (state : Json) : Read (Snap n) := do
     who := ← pick state "r" (member n)
     peer := ← pick state "peer" (member n)
     prev := ← pick state "prev" nat
+    upto := ← pick state "upto" nat
     was := ← pick state "was" fun j => return (← variant j).1
     mail := ← pick state "m" (mail n)
     voter := ← pick state "voter" (member n) }
@@ -259,7 +261,7 @@ def moves (v : Fin n) (old new : Said n) (before state : Snap n) : Follow initia
     let some e := new.log.getLast? | throw "no entry"
     act (.extend v e) "appends"
   | "inquire", _ => act (.ask v) "asks"
-  | "sendAppend", _ => do
+  | "sendAppend", _ | "sendPiece", _ => do
     let some peer := state.peer | throw "no peer"
     let some prev := state.prev | throw "no index"
     let name ← match old.since.lookup peer, old.incarnations.lookup peer with
@@ -272,7 +274,12 @@ def moves (v : Fin n) (old new : Said n) (before state : Snap n) : Follow initia
           pure (some inc)
         else pure none
       | some _, none => throw "no incarnation"
-    act (.send v peer prev (← rep v).log.length true old.commit name) "sends"
+    let long := (← rep v).log.length
+    let upto ← match state.action, state.upto with
+      | "sendAppend", _ => pure long
+      | _, some upto => pure upto
+      | _, none => throw "no end"
+    act (.send v peer prev upto (upto == long) old.commit name) "sends"
   | "sendSnapshot", _ => do
     let some peer := state.peer | throw "no peer"
     act (.snap v peer old.base) "sends a snapshot"

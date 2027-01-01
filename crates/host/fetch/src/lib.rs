@@ -79,7 +79,8 @@ impl Authorities {
         Ok(self)
     }
 
-    /// How the servers they vouch for are spoken with over TLS.
+    /// How the servers they vouch for are spoken with over TLS: with a key
+    /// exchange that stands against a quantum computer where they take one.
     ///
     /// # Errors
     ///
@@ -241,6 +242,7 @@ mod tests {
     use tokio::runtime::Builder;
 
     use super::{Authorities, BadAuthorities, Fetcher, causes, patience};
+    use rustls::NamedGroup;
 
     /// A server that answers one request after the other with `answers`, each
     /// on a connection of its own.
@@ -272,6 +274,22 @@ mod tests {
                 .body(Bytes::new())
                 .map_err(io::Error::other)
         })
+    }
+
+    #[test]
+    fn a_post_quantum_key_exchange_is_offered_first() {
+        let config = Authorities::default().tls().unwrap();
+        let offered: Vec<_> = config
+            .crypto_provider()
+            .kx_groups
+            .iter()
+            .map(|group| group.name())
+            .collect();
+        assert_eq!(
+            offered.first(),
+            Some(&NamedGroup::X25519MLKEM768),
+            "{offered:?}"
+        );
     }
 
     #[test]
