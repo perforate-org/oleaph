@@ -38,7 +38,7 @@ use crate::plan::access::ranked::first_of;
 use crate::plan::expr::{Expr, Order};
 use crate::plan::lower::narrow::live_after;
 use crate::plan::{Listed, Reach, Repeats, Slot, Step};
-use crate::row::{Held, Row};
+use crate::row::{Held, Part, Row};
 use crate::run::facts::gathered::is_within_bounds;
 use crate::run::facts::gathered::weight::Weigh;
 
@@ -440,9 +440,9 @@ impl Times {
     fn at(&self, place: usize) -> u64 {
         let times = match self.0.as_deref() {
             Some(Column::Counts(counts)) => counts.get(place).copied(),
-            Some(Column::Mixed(held)) => held.get(place).and_then(|held| match held {
-                Held::Value(Value::Uint64(times)) => Some(*times),
-                Held::Value(_) | Held::Element(_) => None,
+            Some(Column::Mixed(held)) => held.get(place).and_then(|held| match held.part() {
+                Part::Value(Value::Uint64(times)) => Some(*times),
+                Part::Value(_) | Part::Element(_) => None,
             }),
             Some(Column::Nodes(_) | Column::Edges(_) | Column::Beside(_)) | None => None,
         };

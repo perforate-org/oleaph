@@ -23,7 +23,7 @@ type Values = Vec<Held>;
 /// The value that is kept as `bytes`.
 fn read(bytes: &[u8]) -> Result<Held, Fault> {
     // No value that is kept is a part of the graph.
-    Ok(Held::Value(Value::from_binary_bytes(bytes)?))
+    Ok(Value::from_binary_bytes(bytes)?.into())
 }
 
 /// What each of `vertices`, which ascend, has under each of `properties`,

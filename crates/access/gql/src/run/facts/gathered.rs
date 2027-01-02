@@ -55,7 +55,7 @@ impl<T: Weigh> Gathered<T> {
 
     /// Adds `row`, if there is room for it.
     pub(crate) fn push(&mut self, row: T) -> Result<(), Excess> {
-        self.lease.add(row.weight())?;
+        self.lease.add(row.weight_after(self.rows.last()))?;
         self.rows.push(row);
         if is_within_bounds(self.rows.len()) {
             Ok(())

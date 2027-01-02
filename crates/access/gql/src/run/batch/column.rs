@@ -11,7 +11,7 @@ use super::alike::picked;
 use super::nodes::{Distinct, Nodes};
 use crate::plan::Slot;
 use crate::row::element::{Edge, Element};
-use crate::row::{Held, Row};
+use crate::row::{Held, Part, Row};
 use crate::run::facts::gathered::weight::Weigh;
 
 /// What rows hold in one place, in their order.
@@ -58,13 +58,13 @@ fn all<T>(held: &[Held], of: impl Fn(&Held) -> Option<T>) -> Option<Vec<T>> {
 impl Column {
     /// `held` as it is kept best.
     pub(super) fn of(held: Vec<Held>) -> Self {
-        let edge = |one: &Held| match one {
-            Held::Element(Element::Edge(edge)) => Some(*edge),
-            Held::Element(_) | Held::Value(_) => None,
+        let edge = |one: &Held| match one.part() {
+            Part::Element(Element::Edge(edge)) => Some(*edge),
+            Part::Element(_) | Part::Value(_) => None,
         };
-        let count = |one: &Held| match one {
-            Held::Value(Value::Uint64(count)) => Some(*count),
-            Held::Element(_) | Held::Value(_) => None,
+        let count = |one: &Held| match one.part() {
+            Part::Value(Value::Uint64(count)) => Some(*count),
+            Part::Element(_) | Part::Value(_) => None,
         };
         if let Some(nodes) = all(&held, Held::vertex) {
             return Self::Nodes(nodes.into());

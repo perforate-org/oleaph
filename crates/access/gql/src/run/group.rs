@@ -20,7 +20,7 @@ use super::eval::function::{comparable, known};
 use super::fault::Fault;
 use crate::plan::expr::{Expr, Fold};
 use crate::plan::{Repeats, Sets, Slot};
-use crate::row::{Held, Row};
+use crate::row::{Held, Part, Row};
 use crate::run::facts::gathered::weight::Weigh;
 
 /// The very values that a row holds, of which one row can stand for all with
@@ -33,9 +33,9 @@ impl Eq for Key {}
 impl Hash for Key {
     fn hash<H: Hasher>(&self, state: &mut H) {
         for held in &self.0 {
-            match held {
-                Held::Element(element) => element.hash(state),
-                Held::Value(value) => hash_value_for_join(value, state),
+            match held.part() {
+                Part::Element(element) => element.hash(state),
+                Part::Value(value) => hash_value_for_join(value, state),
             }
         }
     }

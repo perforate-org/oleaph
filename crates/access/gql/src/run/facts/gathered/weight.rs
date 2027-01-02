@@ -16,8 +16,21 @@ pub(crate) trait Weigh {
     where
         Self: Sized + 'w,
     {
-        let weights = these.into_iter().map(Self::weight);
-        weights.fold(0, usize::saturating_add)
+        let mut before = None;
+        these.into_iter().fold(0, |all, one| {
+            let weight = one.weight_after(before.replace(one));
+            all.saturating_add(weight)
+        })
+    }
+
+    /// What it adds to what `before` takes, which lies right before it and is there as long as
+    /// this: what both hold in one place is weighed once.
+    fn weight_after(&self, before: Option<&Self>) -> usize
+    where
+        Self: Sized,
+    {
+        let _nothing_in_common = before;
+        self.weight()
     }
 }
 
@@ -60,6 +73,7 @@ impl Weigh for Held {
             Self::Element(Element::Walk(walk)) => walk.weight(),
             Self::Element(_) => 0,
             Self::Value(value) => value.weight().saturating_sub(size_of::<Value>()),
+            Self::Shared(value) => value.weight(),
         };
         held.saturating_add(size_of::<Self>())
     }
@@ -81,7 +95,19 @@ impl Weigh for Walk {
 
 impl Weigh for Row {
     fn weight(&self) -> usize {
-        Weigh::weigh_all(self).saturating_add(size_of::<Self>())
+        self.weight_after(None)
+    }
+
+    fn weight_after(&self, before: Option<&Self>) -> usize {
+        let held = self.into_iter().enumerate().map(|(place, held)| {
+            let is_there = before.is_some_and(|before| before.shares(place, held));
+            if is_there {
+                size_of::<Held>()
+            } else {
+                held.weight()
+            }
+        });
+        held.fold(size_of::<Self>(), usize::saturating_add)
     }
 }
 

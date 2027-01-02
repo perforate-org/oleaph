@@ -28,7 +28,7 @@ use super::fault::Fault;
 use crate::plan::Slot;
 use crate::plan::expr::{Expr, Function, Labels, Property, Turns, is_in_place};
 use crate::row::element::{Edge, Element, Owner};
-use crate::row::{Held, Row};
+use crate::row::{Held, Part, Row};
 use crate::run::facts::gathered::weight::Weigh;
 use oleaph_shares::{Full, Lease};
 
@@ -266,7 +266,7 @@ impl<'f> Sight<'f> {
         else {
             return Ok(None);
         };
-        let Held::Value(Value::List(entries)) = row.held(*slot) else {
+        let Part::Value(Value::List(entries)) = row.held(*slot).part() else {
             return Ok(None);
         };
         let place = self.eval(place, row)?;
@@ -502,21 +502,21 @@ impl<'f> Sight<'f> {
 
     /// The `property` of `of`.
     fn property(&self, of: &Expr, property: &Property, row: &Row) -> Result<Value, Fault> {
-        match &*self.part(of, row)? {
-            Held::Element(element) => {
+        match self.part(of, row)?.part() {
+            Part::Element(element) => {
                 let owner = element.owner().ok_or(Fault::NoProperties)?;
                 self.kept(owner, property)
             }
-            Held::Value(Value::Null) => Ok(Value::Null),
-            Held::Value(Value::Record(fields)) => {
+            Part::Value(Value::Null) => Ok(Value::Null),
+            Part::Value(Value::Record(fields)) => {
                 let named = fields.iter().find(|(name, _)| **name == *property.name);
                 Ok(named.map_or(Value::Null, |(_, value)| value.clone()))
             }
-            Held::Value(Value::Json(whole)) => {
+            Part::Value(Value::Json(whole)) => {
                 let field = whole.root().field(&property.name);
                 Ok(field.map_or(Value::Null, |field| Value::Json(field.to_json())))
             }
-            Held::Value(value) => {
+            Part::Value(value) => {
                 part_of(value, &property.name).map_or(Err(Fault::NoProperties), |part| Ok(part?))
             }
         }
@@ -537,15 +537,15 @@ impl<'f> Sight<'f> {
 
     /// Whether `of` has `labels`.
     fn labeled(&self, of: &Expr, labels: &Labels, row: &Row) -> Result<Value, Fault> {
-        match &*self.part(of, row)? {
-            Held::Value(Value::Null) => Ok(Value::Null),
-            Held::Element(Element::Node(vertex)) => {
+        match self.part(of, row)?.part() {
+            Part::Value(Value::Null) => Ok(Value::Null),
+            Part::Element(Element::Node(vertex)) => {
                 Ok(Value::Bool(labels.fit_node(self.labels(*vertex)?)))
             }
-            Held::Element(Element::Edge(edge)) => {
+            Part::Element(Element::Edge(edge)) => {
                 Ok(Value::Bool(labels.fit_edge(self.label(*edge)?)))
             }
-            Held::Element(_) | Held::Value(_) => Err(Fault::NoLabels),
+            Part::Element(_) | Part::Value(_) => Err(Fault::NoLabels),
         }
     }
 }

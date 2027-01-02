@@ -41,7 +41,7 @@ fn steps_give_one_row_after_another() {
              END LOOP; RETURN NEXT -1; END",
         ),
         (
-            "both(last INT) RETURNS TABLE (a INT, b INT)",
+            "pairs(last INT) RETURNS TABLE (a INT, b INT)",
             "BEGIN FOR a IN 1..last LOOP FOR b IN 1..a LOOP RETURN NEXT; END LOOP; \
              RETURN QUERY SELECT 0, a; END LOOP; END",
         ),
@@ -72,10 +72,10 @@ fn steps_give_one_row_after_another() {
         ("SELECT * FROM counted(9)", "1 ; 3 ; 4 ; -1"),
         ("SELECT * FROM counted(0)", "-1"),
         (
-            "SELECT * FROM both(2)",
+            "SELECT * FROM pairs(2)",
             "1 | 1 ; 0 | 1 ; 2 | 1 ; 2 | 2 ; 0 | 2",
         ),
-        ("SELECT * FROM both(0)", ""),
+        ("SELECT * FROM pairs(0)", ""),
         ("SELECT * FROM kept(1)", "2 | NULL | b1 ; 3 | 2 | c1"),
         ("SELECT * FROM asking(2)", "a1 ; b1 ; c1 ; b2 ; c2"),
         ("SELECT * FROM asking(0)", ""),
@@ -102,7 +102,7 @@ fn a_function_may_give_one_row_of_a_table() {
 
 #[test]
 fn what_is_raised_comes_before_any_row() {
-    let mut asked = there(&[
+    let asked = there(&[
         (
             "late(a INT) RETURNS SETOF INT",
             "BEGIN RETURN NEXT 1; IF a > 1 THEN RAISE EXCEPTION 'no %', a; END IF; END",
