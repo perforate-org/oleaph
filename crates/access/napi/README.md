@@ -518,9 +518,9 @@ and has no span.
   `publicKey({ keyDir })` is its public half.
   A node that was not given it turns the client away, and `connect` fails with
   `"unauthenticated"`.
-- A client talks to nodes of the same release: the first two numbers of the
-  version are the same, and so is all of a trial version such as
-  `0.1.0-alpha.1`. With others, `connect` fails with `"incompatible-release"`.
+- A client talks to nodes of other releases too, as long as they know the
+  version of what it says. One of a trial version such as `0.1.0-alpha.1`
+  talks only to nodes of the very same. With others, `connect` fails with `"incompatible-release"`.
 - `charters` names the charter files of Byzantine fault tolerant spaces. The
   client follows their committees as they change. Only one with a `keyDir`
   remembers that between runs; others start from the charter each time.
