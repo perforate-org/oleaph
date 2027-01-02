@@ -243,6 +243,8 @@ test("an operator asks the graph of a space, and follows its edges", async () =>
   await app.waitFor("text:32");
   await app.press("label:Expand");
   await app.press("text:KNOWS");
+  // The menu covers what is under it until it is closed.
+  await app.waitFor("text:All edges", { state: "gone" });
   await app.waitFor("label:Person Cleo");
   await app.waitFor("text:2 rows · 3 nodes");
   await app.press("text:SQL");
