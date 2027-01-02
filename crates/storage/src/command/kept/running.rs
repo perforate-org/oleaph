@@ -35,6 +35,7 @@ use crate::span::{Spans, Window};
 pub(crate) mod keeping;
 pub(crate) mod leaving;
 pub(crate) mod log;
+mod scripts;
 mod touches;
 
 use self::log::{Logged, Logging};
@@ -592,7 +593,7 @@ impl Kept {
         let mut keeps = None;
         match (call.body(), beside) {
             (Some(body), true) => keeps = Some(body.into()),
-            (Some(body), false) => writes = writes.put(call.body_key(), body.to_vec()),
+            (Some(body), false) => writes = scripts::keep(writes, (call, digest, body), holding)?,
             (None, _) => {}
         }
         Ok(Ok(Ran {

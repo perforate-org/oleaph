@@ -54,8 +54,8 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         Call::Get { at, key } => get(replica, at, &key).await,
         // Here the leader looks once; a node that serves clients keeps
         // the caller waiting, and looks again as the shard is written.
-        Call::Latest(keys, quota) => latest(replica, &keys, quota).await,
-        Call::Await { keys, .. } => latest(replica, &keys, Quota::MOST).await,
+        Call::Latest(keys, quota) => latest(replica, &keys, Telling::Values(quota)).await,
+        Call::Await { keys, .. } => latest(replica, &keys, Telling::Presence).await,
         Call::LatestRange(window) => latest_range(replica, &window).await,
         Call::LatestRanking(ranking) => latest_ranking(replica, &ranking).await,
         Call::LatestSlice(span, slicing) => latest_slice(replica, &span, &slicing).await,
@@ -274,9 +274,34 @@ fn unwritten<M: Medium>(
     })
 }
 
+/// What is told of the values that are there.
+#[derive(Clone, Copy)]
+enum Telling {
+    /// Them, up to so many bytes.
+    Values(Quota),
+    /// That they are there, as empty ones.
+    Presence,
+}
+
+impl Telling {
+    const fn quota(self) -> Quota {
+        match self {
+            Self::Values(quota) => quota,
+            Self::Presence => Quota::MOST,
+        }
+    }
+
+    const fn of(self, value: &[u8]) -> &[u8] {
+        match self {
+            Self::Values(_) => value,
+            Self::Presence => &[],
+        }
+    }
+}
+
 /// The answer to [`Call::Latest`] of `keys`: the newest version the
 /// replica applied, and what each key holds at it.
-async fn latest(replica: &impl Replicated, keys: &[Vec<u8>], quota: Quota) -> Reply {
+async fn latest(replica: &impl Replicated, keys: &[Vec<u8>], telling: Telling) -> Reply {
     let holds = |held: &Spans| keys.iter().all(|key| held.contains(key));
     glanced(
         replica,
@@ -290,10 +315,10 @@ async fn latest(replica: &impl Replicated, keys: &[Vec<u8>], quota: Quota) -> Re
             // The leader's clock: nothing applied since the newest
             // version, so the read may judge deadlines by it.
             let latest = kv.latest_by(replica.moment());
-            let mut values = quota.gather();
+            let mut values = telling.quota().gather();
             for key in keys {
                 let value = latest.get(key)?;
-                let value = value.as_deref();
+                let value = value.as_deref().map(|value| telling.of(value));
                 values.add(value.map_or(0, <[u8]>::len), || value.map(<[u8]>::to_vec));
             }
             Ok(Ok::<_, Unreadable>((kv.version(), values.all())))

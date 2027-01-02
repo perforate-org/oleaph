@@ -28,6 +28,9 @@ const LONGEST_CHANNEL: usize = 63;
 /// say where.
 const LONGEST_PAYLOAD: usize = 7999;
 
+/// What each of some records holds: nothing where there is none.
+pub type Records = Vec<Option<Vec<u8>>>;
+
 /// What `pg_notify` has those told who listen on a channel, once the change
 /// that it is a part of is made.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -382,7 +385,18 @@ pub trait Graph: Sync {
     fn records(
         &self,
         records: &[RecordOf],
-    ) -> impl Future<Output = Result<Vec<Option<Vec<u8>>>, Self::Error>> + Send;
+    ) -> impl Future<Output = Result<Records, Self::Error>> + Send;
+
+    /// The same, unless it comes to more than about `most` bytes: then it is `None`,
+    /// before all of it is read. Whoever has it from elsewhere or wraps another graph is
+    /// to say how: this reads all.
+    fn records_within(
+        &self,
+        records: &[RecordOf],
+        _most: usize,
+    ) -> impl Future<Output = Result<Option<Records>, Self::Error>> + Send {
+        async move { Ok(Some(self.records(records).await?)) }
+    }
 
     /// The vertices, ascending: those that carry `label`, or all of them
     /// without one.

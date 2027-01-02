@@ -1,6 +1,7 @@
 //! Changes that a leader's node runs for whoever asks for them.
 
 use std::collections::BTreeMap;
+use std::future::{pending, ready};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -134,7 +135,7 @@ impl<'cluster> Led<'cluster> {
     async fn ran(&self, queries: &[u8]) -> Vec<u8> {
         let known = Arc::clone(&self.known);
         Queries::knowing(self.cluster, known)
-            .run_sent(queries)
+            .run_sent(queries, pending())
             .await
     }
 }
@@ -297,7 +298,7 @@ fn a_change_is_made_once_whatever_becomes_of_the_answer() {
             }
             // They come after all, and find that they were given up on.
             for queries in led.late.into_inner().unwrap() {
-                let _report = Queries::new(&cluster).run_sent(&queries).await;
+                let _report = Queries::new(&cluster).run_sent(&queries, pending()).await;
             }
             assert_eq!(count(&cluster).await, made + 2, "{way:?}");
         }
@@ -324,7 +325,7 @@ fn what_is_signed_is_done_once_and_told_whatever_becomes_of_the_answer() {
             let refused = written::ask(&nobody, &made).await;
             assert!(matches!(refused, Err(Unanswered::Broken(_))), "{refused:?}");
             for queries in led.late.into_inner().unwrap() {
-                let _report = Queries::new(&cluster).run_sent(&queries).await;
+                let _report = Queries::new(&cluster).run_sent(&queries, pending()).await;
             }
             assert_eq!(count(&cluster).await, made_before + 1, "{way:?}");
         }
@@ -612,13 +613,39 @@ fn a_query_that_cannot_be_carried_out_says_why() {
             );
         }
         assert_eq!(count(&cluster).await, 2);
-        let garbled = Queries::new(&cluster).run_sent(b"no query").await;
+        let garbled = Queries::new(&cluster)
+            .run_sent(b"no query", pending())
+            .await;
         let read_nothing = [0; 4];
         assert_eq!(
             garbled.split_first(),
             Some((&3, &read_nothing[..])),
             "declined"
         );
+    });
+}
+
+//= docs/protection.md#memory-for-requests
+//# A query that only reads stops when the client that asked closes its connection, on every node that reads for it. One that changes something goes on.
+#[test]
+fn what_only_reads_is_run_no_further_once_nobody_waits_for_it() {
+    SimRuntime::with_seed(94).block_on(async {
+        let cluster = cluster(94).await;
+        let led = Led::new(&cluster, Way::Long);
+        let queries = Queries::new(&cluster);
+        let declined = queries.run_sent(b"no query", pending()).await;
+        for (text, is_read) in [
+            ("MATCH (n:Person) RETURN count(*) AS n", true),
+            ("INSERT (:Person)", false),
+        ] {
+            let _asked = led.gql(text).await;
+            let sent = std::mem::take(&mut *led.late.lock().unwrap());
+            let sent = sent.first().expect("one was sent");
+            let waited_for = queries.run_sent(sent, pending()).await;
+            let left = queries.run_sent(sent, ready(())).await;
+            assert_ne!(waited_for, declined, "{text}");
+            assert_eq!(left == declined, is_read, "{text}");
+        }
     });
 }
 

@@ -7,7 +7,9 @@ use futures_util::future::{join, join_all};
 use oleaph_client::Direct;
 use oleaph_data::{Worded, WordedAs};
 use oleaph_graph::{GlobalVertexId, Vgp};
-use oleaph_query::{Broken, Catalogs, Error, Known, Queries, Text, Unanswered, Unindexed, Value};
+use oleaph_query::{
+    Broken, Catalogs, Error, Known, Queries, Room, Text, Unanswered, Unindexed, Value,
+};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use oleaph_storage::{End, Span};
@@ -214,6 +216,34 @@ fn an_index_holds_what_was_there_and_what_comes() {
         assert_eq!(entries(&cluster).await, []);
         let catalog = Catalogs::new(&cluster).read(HERE).await.unwrap();
         assert_eq!(catalog.indexes().iter().count(), 0);
+    });
+}
+
+//= docs/protection.md#memory-for-requests
+//# What there is room for goes on at once, and the rest after it.
+#[test]
+fn large_rows_are_gone_through_with_as_many_at_once_as_there_is_room_for() {
+    SimRuntime::with_seed(91).block_on(async {
+        let cluster = cluster(91).await;
+        let none = BTreeMap::new();
+        let long = Value::Text("x".repeat(100_000));
+        let long = BTreeMap::from([("long".to_owned(), long)]);
+        let within = async |room: usize, text: &str| {
+            let queries = Queries::new(&cluster).in_room(Room::for_most(room));
+            queries.ask(HERE, Text::sql(text), &none).await.map(drop)
+        };
+        within(1 << 20, "CREATE TABLE big (k INT PRIMARY KEY, long TEXT)").await.unwrap();
+        for first in [1, 21] {
+            let text = format!("INSERT INTO big SELECT i, $long FROM generate_series({first}, {first} + 19) AS t(i)");
+            let _made = Queries::new(&cluster).ask(HERE, Text::sql(&text), &long).await.unwrap();
+        }
+        // Not two of these rows fit beside each other.
+        let column = "ALTER TABLE big ADD COLUMN new INT NOT NULL DEFAULT 7";
+        within(1 << 16, column).await.unwrap();
+        within(1 << 16, "CREATE INDEX news ON big (new)").await.unwrap();
+        let count = "SELECT count(*) AS all FROM big WHERE new = 7";
+        let count = Queries::new(&cluster).ask(HERE, Text::sql(count), &none).await;
+        assert_eq!(count.unwrap().rows(), [[Value::Int64(40)]], "each of them");
     });
 }
 

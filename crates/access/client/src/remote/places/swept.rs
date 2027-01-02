@@ -5,7 +5,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Order, Reader};
 use oleaph_storage::{End, KeyValue, Span};
 
-use crate::remote::{put_pairs, put_value, read_pairs, read_value};
+use super::pairs::{put_pairs, put_value, read_pairs, read_value};
 
 /// How far a [`Look::Sweep`](crate::remote::Look::Sweep) came.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -374,11 +374,15 @@ impl Read {
     /// unless it is so near that one look is worth waiting for if it may save
     /// another. What is found anywhere is what there is, so that marks are only
     /// looked at for what is not.
-    pub(crate) async fn of<G: Graph>(
+    ///
+    /// It is `None` when it comes to more than about `most` bytes, all of which are
+    /// not read then.
+    pub(crate) async fn within<G: Graph>(
         graph: &G,
         missing: BTreeSet<Want>,
         known: &Properties,
-    ) -> Result<Self, Broken<G::Error>> {
+        most: usize,
+    ) -> Result<Option<Self>, Broken<G::Error>> {
         let mut read = Self::default();
         let asked = read.sorted(missing);
         let asks: Vec<_> = read.looks(&asked, known).map(AnyRead::new).collect();
@@ -393,11 +397,14 @@ impl Read {
         let records: Vec<_> = vertices.map(RecordOf::vertex).chain(edges).collect();
         let (found, records, marks) = try_join3(
             graph.read(&asks),
-            graph.records(&records),
+            graph.records_within(&records, most),
             graph.paged(&pages),
         )
         .await
         .map_err(Broken::Unread)?;
+        let Some(records) = records else {
+            return Ok(None);
+        };
 
         read.marked(&pages, marks);
         for (ask, finding) in asks.into_iter().zip(found) {
@@ -410,10 +417,11 @@ impl Read {
         let linked = asked.edges.into_iter().map(|(edge, _)| Owner::Edge(edge));
         read.wholes.extend(linked.zip(records));
 
-        if matches!(G::DISTANCE, Distance::Near) {
-            read.rest(graph, known).await?;
-        }
-        Ok(read)
+        let rest = match G::DISTANCE {
+            Distance::Near => read.rest(graph, known, most).await?,
+            Distance::Far => Some(()),
+        };
+        Ok(rest.map(|()| read))
     }
 
     /// `missing` by how it is read, but for what this is to say apart.
@@ -479,11 +487,15 @@ impl Read {
         &mut self,
         graph: &G,
         known: &Properties,
-    ) -> Result<(), Broken<G::Error>> {
+        most: usize,
+    ) -> Result<Option<()>, Broken<G::Error>> {
         let rests = self.unread(known);
         if !rests.is_empty() {
             let records: Vec<_> = rests.iter().copied().map(RecordOf::vertex).collect();
-            let held = graph.records(&records).await.map_err(Broken::Unread)?;
+            let held = graph.records_within(&records, most).await;
+            let Some(held) = held.map_err(Broken::Unread)? else {
+                return Ok(None);
+            };
             self.add_rests(rests, held)?;
         }
         let absent = self.absent(known).into_iter();
@@ -492,7 +504,7 @@ impl Read {
             let marks = graph.paged(&pages).await.map_err(Broken::Unread)?;
             self.marked(&pages, marks);
         }
-        Ok(())
+        Ok(Some(()))
     }
 
     /// The records of `vertices`, whatever they have in columns, are `held`.

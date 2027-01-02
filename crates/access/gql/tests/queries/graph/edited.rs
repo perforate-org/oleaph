@@ -32,6 +32,7 @@ impl Clone for Held {
             sent: AtomicUsize::new(self.sent()),
             turns: self.turns,
             fetched: AtomicUsize::new(self.fetched()),
+            largest: AtomicUsize::new(self.largest()),
             mark: self.mark,
             looks: AtomicUsize::new(self.looks()),
             found: AtomicUsize::new(self.looked_at()),

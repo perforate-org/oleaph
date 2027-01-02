@@ -11,7 +11,7 @@ use oleaph_gql::{
 };
 use oleaph_graph::Vgp;
 use oleaph_shard::SpaceId;
-use oleaph_storage::{End, KeyValue, Span};
+use oleaph_storage::{Abort, End, Failure, KeyValue, Span};
 
 use super::rows::Halves;
 use super::{Reply, Scripted};
@@ -254,15 +254,21 @@ fn a_query_that_adds_vertices_asks_what_room_there_is_for_them() {
 #[test]
 fn values_are_read_in_the_order_of_their_keys_wherever_they_lie() {
     let halves = Halves::cut(b"b".to_vec());
+    let long = |key: &[u8]| key.repeat(200);
     for key in [b"a", b"c"] {
-        halves.put(key.to_vec(), [key, &b"!"[..]].concat());
+        halves.put(key.to_vec(), long(key));
     }
     halves.pass();
     let basis = Basis::now(&halves, SpaceId::DEFAULT);
     let keys = [b"c", b"b", b"a"].map(|key| key.to_vec());
     let read = basis.values(keys.to_vec()).now_or_never().unwrap();
-    let held = [Some(b"c!".to_vec()), None, Some(b"a!".to_vec())];
+    let held = [Some(long(b"c")), None, Some(long(b"a"))];
     assert_eq!(read, Ok(held.to_vec()));
+    let snapshot = Snapshot::now(&halves, SpaceId::DEFAULT);
+    for (most, found) in [(400, Some(held.to_vec())), (399, None), (199, None)] {
+        let within = snapshot.values_within(keys.to_vec(), most);
+        assert_eq!(within.now_or_never(), Some(Ok(found)), "{most}");
+    }
     let one = |key: &[u8]| basis.value(key).now_or_never().unwrap();
     assert_eq!([one(b"b"), one(b"c")], [Ok(None), Ok(held[0].clone())]);
 }
@@ -279,5 +285,20 @@ fn nothing_is_asked_for_a_page_that_has_nothing() {
             most,
         };
         assert_eq!(Sweeping::paged(&[page]).looks().len(), asked);
+    }
+}
+
+#[test]
+fn what_a_shard_finds_too_much_is_no_error_while_fewer_may_be_asked_for() {
+    let much = || Abort::Failed(Failure::TooMuch(9));
+    let read = |most| {
+        let shards = Scripted::new([Reply::Refused(much())]);
+        let snapshot = Snapshot::now(&shards, SpaceId::DEFAULT);
+        let keys = vec![b"a".to_vec()];
+        snapshot.values_within(keys, most).now_or_never().unwrap()
+    };
+    assert_eq!(read(8), Ok(None));
+    for all in [1 << 30, usize::MAX] {
+        assert_eq!(read(all), Err(Error::Refused(much())));
     }
 }

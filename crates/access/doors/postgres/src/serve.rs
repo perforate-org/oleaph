@@ -5,6 +5,8 @@
 //! together: a statement and the values of its parameters are one trip
 //! between the client and here.
 
+use std::convert::Infallible;
+use std::future::pending;
 use std::io;
 use std::net::IpAddr;
 use std::pin::pin;
@@ -19,7 +21,7 @@ use oleaph_query::Known;
 use oleaph_shard::SpaceId;
 use tokio::net::TcpListener;
 
-use crate::cancel::Running;
+use crate::cancel::{Leaving, Running};
 use crate::connection::{After, Channels, Connection};
 use crate::frame::{First, Key};
 use crate::guard::{Guard, no_database};
@@ -229,35 +231,42 @@ async fn serve_one<S: Shards>(line: Line, mut connection: Connection<'_, S>) -> 
 async fn answer<S: Shards>(line: Line, connection: &mut Connection<'_, S>) -> io::Result<Replies> {
     let (mut line, mut replies) = line.parted();
     loop {
-        let mut coming = pin!(line.messages());
-        let mut tires = Box::pin(connection.tires());
-        let came = loop {
-            tokio::select! {
-                came = &mut coming => break came?,
-                heard = connection.hear() => {
-                    replies.told(&heard);
-                    if let Err(lost) = connection.check() {
-                        replies.refused(&lost);
-                        return Ok(replies);
+        let came = {
+            let mut coming = pin!(line.messages());
+            let mut tires = Box::pin(connection.tires());
+            loop {
+                tokio::select! {
+                    came = &mut coming => break came?,
+                    heard = connection.hear() => {
+                        replies.told(&heard);
+                        if let Err(lost) = connection.check() {
+                            replies.refused(&lost);
+                            return Ok(replies);
+                        }
+                    }
+                    why = &mut tires => {
+                        // What it waits for is of a type too deep for this one.
+                        let told: BoxFuture<'_, After> = Box::pin(connection.tire(why, &mut replies));
+                        if told.await == After::Close {
+                            return Ok(replies);
+                        }
+                        tires = Box::pin(connection.tires());
                     }
                 }
-                why = &mut tires => {
-                    // What it waits for is of a type too deep for this one.
-                    let told: BoxFuture<'_, After> = Box::pin(connection.tire(why, &mut replies));
-                    if told.await == After::Close {
-                        return Ok(replies);
-                    }
-                    tires = Box::pin(connection.tires());
-                }
+                replies.send().await?;
             }
-            replies.send().await?;
         };
         let Came { messages, broken } = came;
         if let Err(lost) = connection.check() {
             replies.refused(&lost);
             return Ok(replies);
         }
-        let after = connection.heed(messages, &mut replies).await;
+        let leaving = connection.leaving();
+        let after = tokio::select! {
+            biased;
+            after = connection.heed(messages, &mut replies) => after,
+            never = gone(&mut line, leaving) => match never {},
+        };
         match (after, broken) {
             (After::Open, None) => replies.send().await?,
             (After::Open, Some(broken)) => {
@@ -267,6 +276,13 @@ async fn answer<S: Shards>(line: Line, connection: &mut Connection<'_, S>) -> io
             (After::Close, _) => return Ok(replies),
         }
     }
+}
+
+/// Has `leaving` told once the client on `line` left.
+async fn gone(line: &mut Line, leaving: Leaving) -> Infallible {
+    line.left().await;
+    leaving.tell();
+    pending().await
 }
 
 /// The number of a connection, of `random`. Clients take it for one with a sign, and

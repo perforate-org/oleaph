@@ -456,6 +456,51 @@ fn a_call_keeps_its_body_and_later_calls_need_none() {
     assert_eq!(apply(&mut state, 3, call(&["k"], None)), called(3, "1"));
 }
 
+//= docs/protection.md#memory-for-requests
+//# A shard keeps the newest of each slot, up to 1 MiB.
+#[test]
+fn a_slot_keeps_its_newest_bodies() {
+    interpreting();
+    let mut state = KvState::default();
+    let named = |of: u8| Call::new(digest(of), vec![b"k".to_vec()], Vec::new());
+    let elsewhere = Call::new(digest(1), vec![b"other".to_vec()], Vec::new());
+    let body = format!("recall {}", "x".repeat(400_000)).into_bytes();
+    let sent = |call: &Call| call.clone().with_body(body.clone());
+    let gone = "the shard holds no script of that digest";
+    let calls = [
+        (sent(&elsewhere), "none"),
+        (sent(&named(1)), "none"),
+        (sent(&named(2)), "none"),
+        // It is there already, and stays the oldest.
+        (sent(&named(1)), "none"),
+        (named(1), "none"),
+        (sent(&named(3)), "none"),
+        (named(1), gone),
+        (named(2), "none"),
+        (named(3), "none"),
+        (elsewhere, "none"),
+        (sent(&named(1)), "none"),
+        (named(1), "none"),
+        (named(2), gone),
+    ];
+    for (at, (call, came)) in (1..).zip(calls) {
+        let outcome = match apply(&mut state, at, call) {
+            Outcome::Called { reply, .. } => match reply {
+                Interpreted::Replied(reply) => String::from_utf8(reply).unwrap(),
+                Interpreted::Failed(_) => "failed".to_owned(),
+            },
+            Outcome::Aborted(why) => why.to_string(),
+            Outcome::Committed(_)
+            | Outcome::Prepared { .. }
+            | Outcome::Decided(_)
+            | Outcome::Ran { .. }
+            | Outcome::Graphed { .. }
+            | Outcome::Pledged { .. } => "no call".to_owned(),
+        };
+        assert_eq!(outcome, came, "call {at}");
+    }
+}
+
 #[test]
 fn a_failed_call_writes_its_body_and_nothing_else() {
     interpreting();
@@ -787,8 +832,19 @@ fn a_call_reads_only_within_the_keys_of_a_name_it_declares() {
 #[test]
 fn a_call_reads_its_names_and_its_body_and_fits_where_they_lie() {
     let declaring = call(&["a", "b"], None);
+    let slot = Slot::of(b"a");
     let reads = declaring.reads();
     assert!(reads.keys().contains(&declaring.body_key()), "its body");
+    let list = declaring.bodies_key();
+    assert!(!reads.keys().contains(&list));
+    let body = declaring.body_key();
+    assert!(
+        body.starts_with(&list) && body != list,
+        "right before the bodies"
+    );
+    assert!(list.starts_with(&slot.start()), "in the slot");
+    let carrying = declaring.clone().with_body(b"get a".to_vec());
+    assert!(carrying.reads().keys().contains(&list), "what it lets go");
     assert_eq!(reads.ranges().len(), 2, "each name");
     assert!(
         reads
@@ -796,7 +852,6 @@ fn a_call_reads_its_names_and_its_body_and_fits_where_they_lie() {
             .iter()
             .any(|range| range.contains(&group::key(b"b", b"x")))
     );
-    let slot = Slot::of(b"a");
     let with_body = Span::new(slot.start(), End::Before(group::end(b"a"))).unwrap();
     assert!(with_body.contains(&declaring.body_key()));
     assert!(!declaring.fits(&Spans::from(&with_body)), "b lies outside");

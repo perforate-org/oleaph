@@ -114,6 +114,14 @@ impl<G: Graph> Graph for Tallied<'_, G> {
         self.graph.records(records).await
     }
 
+    async fn records_within(
+        &self,
+        records: &[RecordOf],
+        most: usize,
+    ) -> Result<Option<Vec<Option<Vec<u8>>>>, G::Error> {
+        self.graph.records_within(records, most).await
+    }
+
     async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, G::Error> {
         let listed = self.graph.vertices(label).await?;
         self.found(std::iter::once(listed.len()));

@@ -456,6 +456,12 @@ impl Met {
     }
 }
 
+/// The vertices that `records` are of.
+fn of_nodes(records: &[RecordOf]) -> BTreeSet<GlobalVertexId> {
+    let of_nodes = records.iter().filter(|of| of.edge_label().is_none());
+    of_nodes.map(RecordOf::beside).collect()
+}
+
 /// The vertices whose labels say whether what `read` found is seen.
 fn others(found: &Found) -> Vec<GlobalVertexId> {
     if let Found::Neighbors(vertices) = found {
@@ -1107,6 +1113,15 @@ impl<'v, G: Graph> Viewed<'v, G> {
         )
     }
 
+    /// What is to be read of each of `records`, which the graph keeps as `kept`.
+    fn shown(&self, records: &[RecordOf], kept: Vec<Option<Vec<u8>>>) -> Vec<Option<Vec<u8>>> {
+        self.met(|met| {
+            let each = records.iter().zip(kept);
+            let each = each.map(|(of, record)| self.record(met, *of, record?));
+            each.collect()
+        })
+    }
+
     /// What is to be read of `record`, which the graph keeps as `kept`.
     fn record(&self, met: &Met, record: RecordOf, kept: Vec<u8>) -> Option<Vec<u8>> {
         // What is no record is told by whoever reads it, and has nothing in it
@@ -1169,15 +1184,19 @@ impl<G: Graph> Graph for Viewed<'_, G> {
     }
 
     async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, G::Error> {
-        let of_nodes = records.iter().filter(|of| of.edge_label().is_none());
-        let of_nodes = of_nodes.map(RecordOf::beside).collect();
-        let (kept, ()) = try_join(self.graph.records(records), self.look(of_nodes)).await?;
-        let shown = |met: &mut Met| {
-            let each = records.iter().zip(kept);
-            let each = each.map(|(of, record)| self.record(met, *of, record?));
-            each.collect()
-        };
-        Ok(self.met(shown))
+        let kept = self.graph.records(records);
+        let (kept, ()) = try_join(kept, self.look(of_nodes(records))).await?;
+        Ok(self.shown(records, kept))
+    }
+
+    async fn records_within(
+        &self,
+        records: &[RecordOf],
+        most: usize,
+    ) -> Result<Option<Vec<Option<Vec<u8>>>>, G::Error> {
+        let kept = self.graph.records_within(records, most);
+        let (kept, ()) = try_join(kept, self.look(of_nodes(records))).await?;
+        Ok(kept.map(|kept| self.shown(records, kept)))
     }
 
     async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, G::Error> {

@@ -119,7 +119,7 @@ pub use query::answer::json;
 pub use query::answer::pages::Pages;
 pub use query::answer::{Answer, Answered, Unplaced};
 pub use query::cause::Cause;
-pub use query::draft::{Draft, Edited, Staying, Written};
+pub use query::draft::{Draft, Edited, Written};
 pub use query::edit::Edit;
 pub use query::recalled::{Memory, Recalled, Whose};
 pub use query::statement::explained::{Explained, Telling};
@@ -134,12 +134,14 @@ pub use run::change::fill::{fill, fill_edges, numbered_edges, places};
 pub use run::change::outline::Outline;
 pub use run::change::settled::{Carrying, Held, Indexed, Newcomers, Numbers, Settled, Unkept};
 pub use run::change::within::Whereabouts;
+pub use run::facts::Staying;
 pub use run::facts::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
 pub use run::facts::claims::Claimed;
 pub use run::facts::gathered::weight::weight;
 pub use run::fault::{Bounding, Fault};
 pub use run::graph::{
-    Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf, Untellable,
+    Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf, Records,
+    Untellable,
 };
 pub use run::{Broken, apart};
 pub use spread::Parted;

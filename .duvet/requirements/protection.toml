@@ -55,6 +55,22 @@ quote = "**Clients that stand still are let go.**"
 
 [[spec]]
 target = "docs/protection.md#memory-for-requests"
+quote = "What a query reads next comes to 64 MiB at most, unless one row alone is larger."
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
+quote = "What there is room for goes on at once, and the rest after it."
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
+quote = "A shard keeps the newest of each slot, up to 1 MiB."
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
+quote = "A query that only reads stops when the client that asked closes its connection, on every node that reads for it. One that changes something goes on."
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
 quote = "**Who holds much leaves as much again.** Those from one address or network hold at most half of what is left"
 
 [[spec]]

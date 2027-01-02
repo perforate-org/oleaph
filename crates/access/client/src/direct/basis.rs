@@ -482,6 +482,19 @@ impl<S: Shards> Graph for Basis<'_, S> {
         self.graph.values(keys).await
     }
 
+    async fn records_within(
+        &self,
+        records: &[RecordOf],
+        most: usize,
+    ) -> Result<Option<Vec<Option<Vec<u8>>>>, Error> {
+        let keys: Vec<_> = records.iter().map(RecordOf::key).collect();
+        let found = self.graph.values_within(keys, most).await?;
+        if found.is_some() {
+            self.noted.lock().records(records)?;
+        }
+        Ok(found)
+    }
+
     async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Error> {
         let pages: Vec<(Roster, Vec<GlobalVertexId>)> = self.graph.pages(label).await?;
         self.noted.lock().lists(&pages)?;

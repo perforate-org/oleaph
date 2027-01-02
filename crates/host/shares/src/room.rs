@@ -146,6 +146,12 @@ impl Lease {
         Ok(())
     }
 
+    /// What it takes its memory of.
+    #[must_use]
+    pub fn room(&self) -> Room {
+        self.room.clone()
+    }
+
     /// Nothing yet, in the same room.
     #[must_use]
     pub fn beside(&self) -> Self {
@@ -289,6 +295,7 @@ mod tests {
         assert_eq!(other.add(2 * PIECE), Err(Full));
         drop(one);
         assert_eq!(room.taken(), PIECE);
+        assert_eq!(other.room().taken(), room.taken(), "of the same room");
     }
 
     #[test]

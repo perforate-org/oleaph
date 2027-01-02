@@ -9,6 +9,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader};
 
 mod indexing;
+pub(super) mod pairs;
 mod ranking;
 mod slicing;
 mod swept;

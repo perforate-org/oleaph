@@ -5,6 +5,7 @@ pub(crate) mod socket;
 pub(crate) mod way;
 
 use std::collections::BTreeMap;
+use std::future::pending;
 use std::io;
 use std::net::SocketAddr;
 #[cfg(feature = "bft")]
@@ -36,13 +37,14 @@ use crate::connection::losses::Tolerant;
 use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
 use crate::given::{
-    Asker, Holding, Judges, Logging, Offer, Routing, Running, Scoring, Searching, Telling, Told,
-    Unsearched, logged, ran, shared,
+    Asker, Gone, Holding, Judges, Logging, Offer, Routing, Running, Scoring, Searching, Telling,
+    Told, Unsearched, logged, ran, shared,
 };
 use crate::publish::{self, Hearing, Plane};
 use crate::roster::{Caller, Members, Roster, Strangers};
 use crate::steer::{Founding, Steer, Steered, leading};
 use crate::tls::{Identity, agreed, peer_key};
+use crate::wall::while_there;
 use knocks::{Knock, Knocks};
 use socket::Cramped;
 
@@ -415,7 +417,8 @@ impl Near {
     async fn apart(&self, request: Request) -> io::Result<Reply> {
         let serving = self.serving.clone();
         let mut task = JoinSet::new();
-        let _handle = task.spawn(async move { answered(request, &serving).await });
+        let _handle =
+            task.spawn(async move { answered(request, &serving, Box::pin(pending())).await });
         let unasked = || Err(io::Error::other("nothing was asked"));
         let reply = task.join_next().await;
         reply.map_or_else(unasked, |reply| reply.map_err(io::Error::other))
@@ -432,7 +435,12 @@ impl Reach for Near {
                 return self.apart(request.clone()).await;
             }
             // Boxed: answering may reach other nodes in turn.
-            Ok(Box::pin(answered(request.clone(), &self.serving)).await)
+            Ok(Box::pin(answered(
+                request.clone(),
+                &self.serving,
+                Box::pin(pending()),
+            ))
+            .await)
         } else {
             self.serving.quic.reach(node, peer, request).await
         }
@@ -721,7 +729,7 @@ async fn stream(
         #[cfg(feature = "bft")]
         (Some((Channel::Introduced, bytes)), _) => {
             let request = guests::introduced(bytes).map(|(_, request)| request);
-            client(request.unwrap_or_default(), &serving).await
+            client(request.unwrap_or_default(), &serving, send.stopped()).await
         }
         // Whoever passes it on, it is its writer who asks.
         #[cfg(feature = "bft")]
@@ -732,7 +740,7 @@ async fn stream(
         (Some((Channel::Meta, call)), Caller::Node(_)) => meta(call, &serving.inbox).await,
         (Some((Channel::Steer, steer)), Caller::Node(_)) => steered(steer, &serving).await,
         (Some((Channel::Copy, shard)), Caller::Node(_)) => copied(shard, &serving.inbox).await,
-        (Some((Channel::Client, request)), _) => client(request, &serving).await,
+        (Some((Channel::Client, request)), _) => client(request, &serving, send.stopped()).await,
         (Some((Channel::Logs, question)), Caller::Node(_)) => {
             let logging = serving.logging.get().cloned();
             logged(logging, question, |_| Asker::Node).await
@@ -887,18 +895,32 @@ async fn steered(bytes: &[u8], serving: &Serving) -> Vec<u8> {
     steered.encode().unwrap_or_default()
 }
 
-/// Answers the client request `bytes` from this node's replicas, and
-/// encodes the reply. A reply too long to encode is none.
-async fn client(bytes: &[u8], serving: &Serving) -> Vec<u8> {
+/// Runs the client request `bytes` on this node, and encodes the reply. An
+/// answer too long to encode is none, and so is one to what only reads once whoever
+/// asked is `gone`: it is worked on no further.
+async fn client(bytes: &[u8], serving: &Serving, gone: impl Future + Send + 'static) -> Vec<u8> {
     let reply = match Request::decode(bytes) {
-        Ok(request) => answered(request, serving).await,
+        Ok(request) => {
+            let gone: Gone = Box::pin(async move {
+                let _gone = gone.await;
+            });
+            if request.only_reads() {
+                let answered = Box::pin(answered(request, serving, Box::pin(pending())));
+                while_there(answered, gone)
+                    .await
+                    .unwrap_or(Reply::NoReplica)
+            } else {
+                Box::pin(answered(request, serving, gone)).await
+            }
+        }
         Err(error) => Reply::Failed(format!("the request does not decode: {error}")),
     };
     reply.encode().unwrap_or_default()
 }
 
-/// Answers the client `request` from this node's replicas.
-async fn answered(request: Request, serving: &Serving) -> Reply {
+/// Answers the client `request` from this node's replicas. Queries that it asks to run
+/// know once whoever asked is `gone`.
+async fn answered(request: Request, serving: &Serving, gone: Gone) -> Reply {
     match request {
         Request::Map => map(serving).await,
         Request::Judge(judging) => match serving.judges.get() {
@@ -940,7 +962,7 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
                 return Reply::NoReplica;
             };
             let running = serving.running.get().and_then(Weak::upgrade);
-            ran(&replica, running, queries).await
+            ran(&replica, running, (queries, gone)).await
         }
         Request::Shard(shard, call) => match serving.inbox.replica(shard) {
             Some(replica) => {

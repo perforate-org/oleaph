@@ -17,7 +17,7 @@ use oleaph_gql::{Posed, Room, Stage};
 use oleaph_graph::Found;
 use oleaph_shard::{Reading, SpaceId};
 use oleaph_shares::{Portion, Store};
-use oleaph_storage::{Abort, Deadline, Keys, Unsettled, Witness};
+use oleaph_storage::{Abort, Deadline, Failure, Keys, Quota, Unsettled, Witness};
 use oleaph_turns::Whose;
 use oleaph_watches::Recorder;
 
@@ -58,6 +58,8 @@ enum Blind<E> {
     Unsettled(Unsettled),
     /// It is no look at all.
     Unfit(String),
+    /// What it asks for comes to so many bytes by now, more than it has room for.
+    TooMuch(u64),
     /// The medium failed.
     Medium(E),
 }
@@ -114,16 +116,21 @@ struct Sights<'a> {
     /// What has not gone as far as it may.
     way: Option<Way<'a>>,
     seen: Vec<Sight>,
+    /// What values may come to between them, and what they did so far.
+    quota: Quota,
+    bytes: u64,
     /// The memory for each of them.
     room: Room,
 }
 
 impl<'a> Sights<'a> {
-    fn new(looks: &'a [Look], room: Room) -> Self {
+    fn new(asked: &'a AsOf, room: Room) -> Self {
         Self {
-            ahead: looks.iter(),
+            ahead: asked.looks().iter(),
             way: None,
             seen: Vec::new(),
+            quota: asked.quota(),
+            bytes: 0,
             room,
         }
     }
@@ -131,6 +138,18 @@ impl<'a> Sights<'a> {
     /// Notes that the look it was at sees this.
     fn see(&mut self, sight: Sight) {
         self.seen.push(sight);
+    }
+
+    /// Counts the value that `sight` is, if it is one.
+    fn count<E>(&mut self, sight: &Sight) -> Result<(), Blind<E>> {
+        if let Sight::Value(value) = sight {
+            let bytes = Quota::weigh(value.as_ref().map_or(0, Vec::len));
+            self.bytes = self.bytes.saturating_add(bytes);
+            if self.bytes > self.quota.bytes() {
+                return Err(Blind::TooMuch(self.bytes));
+            }
+        }
+        Ok(())
     }
 
     /// Looks on in `part`.
@@ -159,7 +178,11 @@ impl<'a> Sights<'a> {
                         Begun::Long(posed) => return Ok(Seen::Long(posed)),
                     }
                 }
-                Some(look) => self.seen.push(see(look, part)?),
+                Some(look) => {
+                    let sight = see(look, part)?;
+                    self.count(&sight)?;
+                    self.seen.push(sight);
+                }
                 None => return Ok(Seen::All(take(&mut self.seen))),
             }
         }
@@ -265,7 +288,7 @@ async fn answer<R: Replicated>(
     (pledged, recorder): (Deadline, Option<&Arc<Recorder>>),
 ) -> Reply {
     let moment = asked.moment();
-    let mut sights = Sights::new(asked.looks(), room(replica.shard().space()));
+    let mut sights = Sights::new(asked, room(replica.shard().space()));
     loop {
         let turn = replica.read(|state| {
             let state = noted(state.pledged(pledged), recorder);
@@ -330,6 +353,7 @@ fn told<M: Keys, T>(
         Blind::Elsewhere => Reply::Misrouted(state.shard().clone()),
         Blind::Unsettled(unsettled) => waiting(state, moment, unsettled),
         Blind::Unfit(why) => Reply::Failed(why),
+        Blind::TooMuch(bytes) => Reply::Refused(Abort::Failed(Failure::TooMuch(bytes))),
         Blind::Medium(error) => return Err(error),
     }))
 }

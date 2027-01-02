@@ -30,10 +30,11 @@ use oleaph_graph::{
     found,
 };
 use oleaph_shard::Shard;
-use oleaph_storage::{Deadline, Lifetime, Span, Unsettled, Version, Window};
+use oleaph_storage::{Deadline, Lifetime, Quota, Span, Unsettled, Version, Window};
 
 use super::places::Swept;
-use super::{AS_OF, MOST_LATEST, THEN, UNSETTLED, put_bytes, put_count, put_value, read_value};
+use super::places::pairs::{put_value, read_value};
+use super::{AS_OF, MOST_LATEST, THEN, UNSETTLED, put_bytes, put_count};
 
 const VERTEX: u8 = 1;
 const VERTICES: u8 = 2;
@@ -420,19 +421,38 @@ impl Sight {
 pub struct AsOf {
     moment: Deadline,
     looks: Vec<Look>,
+    quota: Quota,
 }
 
 impl AsOf {
     /// `looks` as of `moment`; at most [`MOST_LATEST`] of them.
     #[must_use]
     pub const fn new(moment: Deadline, looks: Vec<Look>) -> Self {
-        Self { moment, looks }
+        Self {
+            moment,
+            looks,
+            quota: Quota::MOST,
+        }
+    }
+
+    /// The same, whose values are to fit `quota`: when they come to more, the
+    /// shard refuses it ([`TooMuch`](oleaph_storage::Failure::TooMuch)) as soon as
+    /// they do.
+    #[must_use]
+    pub fn within(self, quota: Quota) -> Self {
+        Self { quota, ..self }
+    }
+
+    /// How much its values may come to.
+    pub(super) const fn quota(&self) -> Quota {
+        self.quota
     }
 
     /// Appends the reads, tagged.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(AS_OF);
         out.extend_from_slice(&self.moment.nanos().to_le_bytes());
+        out.extend_from_slice(&self.quota.bytes().to_le_bytes());
         put_count(out, self.looks.len())?;
         self.looks.iter().try_for_each(|look| look.encode(out))
     }
@@ -440,6 +460,7 @@ impl AsOf {
     /// Reads what [`AsOf::encode`] wrote past its tag.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let moment = Deadline::from_nanos(reader.read()?);
+        let quota = Quota::of(reader.read()?);
         let count = reader.read::<u32>()?;
         if usize::try_from(count).map_or(true, |count| count > MOST_LATEST) {
             return Err(DecodeError::Invalid);
@@ -447,7 +468,11 @@ impl AsOf {
         let looks = (0..count)
             .map(|_| Look::decode(reader))
             .collect::<Result<_, _>>()?;
-        Ok(Self { moment, looks })
+        Ok(Self {
+            moment,
+            looks,
+            quota,
+        })
     }
 
     /// The moment the shard is read as of.

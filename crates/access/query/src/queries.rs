@@ -417,9 +417,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// for a node to run near the shards that it leads.
     ///
     /// Once it is begun, it is to come to its end: nobody waits for the
-    /// shards it changes meanwhile.
-    pub async fn run_sent(&self, queries: &[u8]) -> Vec<u8> {
-        let ran = self.ran(queries).await;
+    /// shards it changes meanwhile. What only reads ends once the client is
+    /// `gone`.
+    pub async fn run_sent(&self, queries: &[u8], gone: impl Future<Output = ()> + Send) -> Vec<u8> {
+        let ran = self.ran(queries, gone).await;
         let ran = ran.unwrap_or_else(|| Report::Declined.into());
         // What is too large to tell may be asked for.
         ran.encode()
@@ -427,7 +428,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     }
 
     /// What becomes of `queries`; `None` when they cannot run here.
-    async fn ran(&self, queries: &[u8]) -> Option<Ran> {
+    async fn ran(&self, queries: &[u8], gone: impl Future<Output = ()> + Send) -> Option<Ran> {
         let (task, whose, texts) = sent::decode(queries).ok()?;
         match task {
             Task::Change(errand) => {
@@ -435,7 +436,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 let report: BoxFuture<'_, _> = apart(|| editor.report(&errand, whose, &texts));
                 report.await
             }
-            Task::Read(space, moment) => self.report((space, moment), whose, &texts).await,
+            Task::Read(space, moment) => self.report(gone, (space, moment), whose, &texts).await,
         }
     }
 

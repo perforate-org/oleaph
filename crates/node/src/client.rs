@@ -49,7 +49,8 @@ use oleaph_logs::RequestId;
 use oleaph_meta::{Assurance, SpaceName};
 use oleaph_meta::{Gateway as Served, HostName};
 use oleaph_net::{
-    Hearing, Inbox, Near, Notice, Plane, Posts, Publisher, Quic, Running, Verdict, Vouching, Wall,
+    Gone, Hearing, Inbox, Near, Notice, Plane, Posts, Publisher, Quic, Running, Verdict, Vouching,
+    Wall,
 };
 use oleaph_objects::Keys;
 use oleaph_objects::s3::{Access, Gate, Keyring};
@@ -627,10 +628,14 @@ impl Runs {
 }
 
 impl Running for Runs {
-    fn run(self: Arc<Self>, queries: Vec<u8>) -> Pin<Box<dyn Future<Output = Vec<u8>> + Send>> {
+    fn run(
+        self: Arc<Self>,
+        queries: Vec<u8>,
+        gone: Gone,
+    ) -> Pin<Box<dyn Future<Output = Vec<u8>> + Send>> {
         Box::pin(async move {
             // Whoever asks is unknown here, so they share with this machine.
-            self.queries().run_sent(&queries).await
+            self.queries().run_sent(&queries, gone).await
         })
     }
 }

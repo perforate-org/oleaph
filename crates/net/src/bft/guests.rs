@@ -13,6 +13,7 @@
 //! after.
 
 use std::collections::BTreeMap;
+use std::future::pending;
 use std::net::IpAddr;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Weak};
@@ -35,6 +36,7 @@ use crate::Wall;
 use crate::bft::Replicas;
 use crate::connection::Channel;
 use crate::given::{Asker, Logging, logged};
+use crate::wall::while_there;
 
 /// How many bytes a guest may have sent on a connection that the node did
 /// not read yet. Everyone's connection starts so, until the node knows whose
@@ -296,7 +298,8 @@ impl Guest {
     ) -> Option<()> {
         self.visit.count(Act::Request);
         let asked = self.request(recv).await?;
-        let reply = self.answer(speech, &asked.bytes, hosting).await?;
+        let gone = send.stopped();
+        let reply = self.answer(speech, (&asked.bytes, gone), hosting).await?;
         drop(asked);
         let _told = self.visit.room_now(reply.len())?;
         send.write_chunk(reply.into()).await.ok()?;
@@ -327,8 +330,13 @@ impl Guest {
     }
 
     /// The answer to the request of `bytes`, as it encodes: none to what is
-    /// no request.
-    async fn answer(&self, speech: Speech, bytes: &[u8], hosting: &Hosting) -> Option<Vec<u8>> {
+    /// no request, nor to what only reads once the guest is `gone`.
+    async fn answer(
+        &self,
+        speech: Speech,
+        (bytes, gone): (&[u8], impl Future),
+        hosting: &Hosting,
+    ) -> Option<Vec<u8>> {
         let turn = Arc::clone(&self.visit.guests.turns).acquire_owned();
         let turn = turn.await.ok()?;
         let request = match Channel::split(speech, bytes)? {
@@ -346,7 +354,7 @@ impl Guest {
             }
             _ => return None,
         };
-        self.told(request, turn, hosting).await
+        self.told(request, turn, hosting, gone).await
     }
 
     /// What is answered to the letter in which the guest asks `request`.
@@ -355,17 +363,20 @@ impl Guest {
         let answer = async {
             let _asked = self.visit.room(request.len()).await?;
             let turn = Arc::clone(&self.visit.guests.turns).acquire_owned();
-            self.told(request, turn.await.ok()?, &hosting).await
+            self.told(request, turn.await.ok()?, &hosting, pending::<()>())
+                .await
         };
         timeout(PATIENCE, answer).await.ok().flatten()
     }
 
-    /// The reply to `request`, as it encodes, which is worked on by `turn`.
+    /// The reply to `request`, as it encodes, which is worked on by `turn`:
+    /// none to what only reads once the guest is `gone`.
     async fn told(
         &self,
         request: &[u8],
         turn: OwnedSemaphorePermit,
         hosting: &Hosting,
+        gone: impl Future,
     ) -> Option<Vec<u8>> {
         let Request::Shard(shard, call) = Request::decode(request).ok()? else {
             return Reply::Refused(Abort::Barred(Barred::Unallowed))
@@ -377,11 +388,11 @@ impl Guest {
         let reply = match hosting.committees.admit(shard, chain.as_deref(), call) {
             Ok((replica, Admitted::Waits(call))) => {
                 drop(turn);
-                oleaph_client::answer_bft(&replica, call, &Wall).await
+                Box::pin(oleaph_client::answer_bft(&replica, call, &Wall)).await
             }
             Ok((replica, Admitted::Reads(call))) => {
-                let reply = oleaph_client::answer_bft(&replica, call, &Wall).await;
-                let encoded = reply.encode().ok();
+                let reply = Box::pin(oleaph_client::answer_bft(&replica, call, &Wall));
+                let encoded = while_there(reply, gone).await?.encode().ok();
                 drop(turn);
                 return encoded;
             }
