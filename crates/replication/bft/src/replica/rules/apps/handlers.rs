@@ -42,6 +42,7 @@ use std::io;
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_levels::Release;
 use oleaph_shard::Shard;
 use oleaph_storage::{
     Abort, Call, Cause, Deadline, FieldedState, MessageId, OutcallId, Outcalled, Outcome, Pledge,
@@ -208,9 +209,15 @@ impl Word {
             }
             MESSAGE => {
                 let sent = OutcallId::new(Version::new(reader.read()?), reader.read()?);
-                Ok(Self::Message(sent, Box::new(read_sent(reader.rest())?)))
+                Ok(Self::Message(
+                    sent,
+                    Box::new(read_sent(Release::OURS.newest(), reader.rest())?),
+                ))
             }
-            PLEDGE => Ok(Self::Pledge(Box::new(read_sent(reader.rest())?))),
+            PLEDGE => Ok(Self::Pledge(Box::new(read_sent(
+                Release::OURS.newest(),
+                reader.rest(),
+            )?))),
             other => Err(DecodeError::Tag(other)),
         }
     }

@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use oleaph_beacon::Value;
 use oleaph_feed::Done;
+use oleaph_levels::Heading;
 use oleaph_shard::{FieldedShard, Shard};
 use oleaph_storage::Version;
 
@@ -17,12 +18,12 @@ use super::archive::{Archive, Offered, Word};
 use super::consents::Consents;
 use super::{Config, Ran, Settling};
 use crate::checkpoint::Height;
-use crate::committee::{Change, ChangeCertificate, Tenure, Vouchers};
+use crate::committee::{Change, Tenure, Vouchers};
 use crate::dag::sync::Taken;
 use crate::dag::{Base, Message};
 use crate::order::callers::Callers;
 use crate::order::{Docket, Drew, Order, chances};
-use crate::rejection::{Fault, Rejection};
+use crate::rejection::Fault;
 #[cfg(test)]
 use crate::replica::Depot;
 use crate::replica::{self, Coming, Ledger, Outline, Parted, Rehearsed, Settled, Tries};
@@ -263,6 +264,7 @@ pub(super) struct Reached {
     version: Version,
     shard: Shard,
     callers: Callers,
+    heading: Heading,
     name: Option<Arc<str>>,
 }
 
@@ -275,6 +277,7 @@ impl Reached {
             version: ledger.kv().version(),
             shard: ledger.shard().clone(),
             callers: ledger.callers().clone(),
+            heading: ledger.terms().heading(),
             name: ledger.space_name(),
         }
     }
@@ -308,6 +311,11 @@ impl Reached {
     /// The chains of keys its writers sent lately.
     pub(super) const fn callers(&self) -> &Callers {
         &self.callers
+    }
+
+    /// Which level the shard does commands by, and how that goes on.
+    pub(super) const fn heading(&self) -> Heading {
+        self.heading
     }
 }
 
@@ -524,7 +532,7 @@ impl Runner {
         let burned = self.ledger.burned();
         // Only now, as what ran ahead holds for the ledger as it was then.
         let mut saved = self.archive.learn(due.word.take(), &mut self.ledger)?;
-        let ended = self.end(&due, &mut settled);
+        let ended = self.ledger.take_ended();
         due.load.dockets().for_each(Docket::forget);
         for (command, became) in due.load.commands.iter().zip(&settled) {
             if *became == Settled::Endorsed {
@@ -588,39 +596,6 @@ impl Runner {
         })
     }
 
-    /// The first change among the commands of `due`, which `settled` so, that
-    /// the committee can make: it ends the epoch. Each other is refused.
-    fn end(&self, due: &Due, settled: &mut [Settled]) -> Option<Change> {
-        let mut ended = None;
-        let changes = due.load.commands.iter().zip(settled);
-        for (command, became) in changes.filter(|(_, became)| matches!(became, Settled::Change(_)))
-        {
-            let Ok(Order::Change(change)) = Order::decode(command.as_bytes()) else {
-                *became = Settled::Garbled;
-                continue;
-            };
-            match self.made(&change, ended.as_ref()) {
-                Ok(made) => ended = Some(made),
-                Err(rejection) => *became = Settled::Refused(rejection),
-            }
-        }
-        ended
-    }
-
-    /// The change that `change` certifies, if the committee can make it
-    /// and no other `ended` the epoch before it.
-    pub(super) fn made(
-        &self,
-        change: &ChangeCertificate,
-        ended: Option<&Change>,
-    ) -> Result<Change, Rejection> {
-        if ended.is_some() {
-            return Err(Rejection::Ended(self.config.epoch()));
-        }
-        self.consents.of(&self.config).admits(change)?;
-        Ok(change.change().clone())
-    }
-
     /// Keeps the state at the height the ledger reached, from which the
     /// consensus starts again at `base`, and returns the height of a state
     /// the member settled on now: the one before, if it did, for this one is
@@ -677,11 +652,13 @@ impl Runner {
     ///
     /// # Errors
     ///
-    /// When the state cannot be written.
+    /// When the state cannot be written, or is on a level that the member's
+    /// release does not know.
     pub(super) fn leap(&mut self, taken: &Taken) -> io::Result<Leap> {
         let before = self.archive.saved(&mut self.ledger)?;
-        let Ok(snapshot) = self.ledger.leap(taken.state(), taken.haul()) else {
-            return Ok(Leap::Stayed(before));
+        let snapshot = match self.ledger.leap(taken.state(), taken.haul()) {
+            Ok(snapshot) => snapshot,
+            Err(error) => return Fault::passed_over(error).map(|()| Leap::Stayed(before)),
         };
         let shown = Some(taken.shown());
         self.archive.take(snapshot, shown, &mut self.ledger)?;

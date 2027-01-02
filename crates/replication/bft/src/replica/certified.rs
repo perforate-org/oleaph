@@ -63,6 +63,7 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Invalid, Witness};
 use oleaph_graph::{Finding, GraphRead, Paged, Unpaged};
+use oleaph_levels::{Level, Release};
 use oleaph_shard::{FieldedShard, Shard, ShardId};
 use oleaph_storage::{
     Call, Command, DaemonName, Deadline, Dispatch, End, Fielded, FieldedState, KeyLeaf, Lifetime,
@@ -79,7 +80,6 @@ use self::outgoing::{mail_labels, read_mail};
 pub(crate) use self::tree::{StateTree, Touched};
 use super::imports::{ImportId, moment};
 use super::terms::Terms;
-use crate::LEVEL;
 use crate::checkpoint::Milestone;
 use crate::committee::{Vouchers, Weight};
 use crate::order::Conveyance;
@@ -187,13 +187,13 @@ pub(crate) fn call_content(call: Call) -> Vec<u8> {
     encoded.map_or_else(Vec::new, |encoded| encoded.payload().to_vec())
 }
 
-/// The call [`call_content`] wrote.
+/// The call [`call_content`] wrote, where commands are done by `level`.
 ///
 /// # Errors
 ///
 /// When `content` is no call.
-pub(crate) fn read_sent(content: &[u8]) -> Result<Call, DecodeError> {
-    if let Command::Call(call) = Command::decode(LEVEL, content)? {
+pub(crate) fn read_sent(level: Level, content: &[u8]) -> Result<Call, DecodeError> {
+    if let Command::Call(call) = Command::decode(level, content)? {
         Ok(call)
     } else {
         Err(DecodeError::Invalid)
@@ -1009,8 +1009,12 @@ impl Proof {
     /// # Errors
     ///
     /// [`Unproved`] when the proof is not of that state.
-    pub fn sent(&self, root: Digest, id: OutcallId) -> Result<Option<Call>, Unproved> {
-        self.each(root, &sent_label(id), read_sent)
+    pub fn sent(
+        &self,
+        (root, level): (Digest, Level),
+        id: OutcallId,
+    ) -> Result<Option<Call>, Unproved> {
+        self.each(root, &sent_label(id), |content| read_sent(level, content))
     }
 
     /// What message `id` came to on the shard, as the state whose attested
@@ -1343,7 +1347,10 @@ impl Certified {
     /// checked its certificate.
     pub(crate) fn claims_sent(&self, id: OutcallId) -> bool {
         let root = self.certificate.applied().root();
-        matches!(self.proof.sent(root, id), Ok(Some(_)))
+        matches!(
+            self.proof.sent((root, Release::OURS.newest()), id),
+            Ok(Some(_))
+        )
     }
 
     /// Whether it says what message `id` came to, before anything checked
@@ -1497,8 +1504,8 @@ impl Vouched<'_> {
     /// # Errors
     ///
     /// As [`Proof::sent`].
-    pub fn sent(&self, id: OutcallId) -> Result<Option<Call>, Unproved> {
-        self.proof.sent(self.root, id)
+    pub fn sent(&self, id: OutcallId, level: Level) -> Result<Option<Call>, Unproved> {
+        self.proof.sent((self.root, level), id)
     }
 
     /// The first mails to `daemon` past `after`, as [`Proof::mails`].

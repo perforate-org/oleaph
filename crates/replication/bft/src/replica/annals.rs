@@ -184,8 +184,13 @@ impl Annals {
     /// The key `member` posted for `tenure`, if it did.
     #[must_use]
     pub fn next(&self, member: NodeId, tenure: Tenure) -> Option<&VerifyingKey> {
+        self.posted(member, tenure).map(NextKey::key)
+    }
+
+    /// What `member` posted its key for `tenure` with, if it did.
+    pub(crate) fn posted(&self, member: NodeId, tenure: Tenure) -> Option<&NextKey> {
         let theirs = |next: &&NextKey| next.member() == member && next.tenure() == tenure;
-        self.next.values().find(theirs).map(NextKey::key)
+        self.next.values().find(theirs)
     }
 
     /// Whether any member posted its key for `tenure`.
@@ -423,6 +428,7 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
     use oleaph_crypto::SigningKey;
+    use oleaph_levels::Release;
     use oleaph_shard::{Shard, ShardId};
     use oleaph_storage::{Deadline, End, SpaceId, Span};
 
@@ -782,7 +788,12 @@ mod tests {
     /// Node `node`'s key for `tenure`, `next`, signed with node `signer`'s,
     /// as a block orders it.
     fn post(node: u64, signer: u64, tenure: Tenure, next: &SigningKey) -> Vec<u8> {
-        let next = NextKey::sign(&key(signer), DOMAIN, NodeId::new(node), (tenure, next));
+        let next = NextKey::sign(
+            &key(signer),
+            DOMAIN,
+            (NodeId::new(node), Release::OURS),
+            (tenure, next),
+        );
         Order::Next(next).encode()
     }
 

@@ -14,7 +14,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_codec::DecodeError;
 use oleaph_crypto::{Chain, Principal, Trust};
+use oleaph_levels::Level;
 use oleaph_storage::{
     Abort, Barred, Call, Collect, Command, Deadline, FieldedState, Hand, Outcome, Part, Prefix,
     Span,
@@ -63,6 +65,36 @@ pub enum Sight {
     Apart,
 }
 
+/// A command as its sender signed it, for a shard's [`Rules`] to read.
+#[derive(Debug, Clone, Copy)]
+pub struct Payload<'c> {
+    level: Level,
+    bytes: &'c [u8],
+}
+
+impl<'c> Payload<'c> {
+    /// `bytes`, sent to a shard that does commands by `level`.
+    #[must_use]
+    pub const fn new(level: Level, bytes: &'c [u8]) -> Self {
+        Self { level, bytes }
+    }
+
+    /// The bytes.
+    #[must_use]
+    pub const fn bytes(self) -> &'c [u8] {
+        self.bytes
+    }
+
+    /// The command of the key-value model that the bytes encode.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Command::decode`]: of a form that a later level brought, too.
+    pub fn command(self) -> Result<Command, DecodeError> {
+        Command::decode(self.level, self.bytes)
+    }
+}
+
 /// How a shard reads the commands its senders sign into changes to its
 /// key-value state.
 ///
@@ -83,7 +115,7 @@ pub trait Rules: fmt::Debug + Send + Sync {
         &self,
         kv: &FieldedState,
         signed: (Principal, Deadline),
-        command: &[u8],
+        command: Payload<'_>,
     ) -> Result<Command, Undone<Disallowed>>;
 
     /// What `command`, which came with `proofs` of what other shards hold,
@@ -321,11 +353,14 @@ impl Commands {
         }
     }
 
-    /// What `ingress`, which asks `asked`, wants, as far as it says so itself.
-    pub(crate) fn wanted(&self, ingress: &Ingress, asked: &Asked) -> Wanted {
+    /// What `ingress`, which asks `asked` of a shard that does commands by
+    /// `level`, wants, as far as it says so itself.
+    pub(crate) fn wanted(&self, (ingress, level): (&Ingress, Level), asked: &Asked) -> Wanted {
         match self {
             Self::KeyValue => asked.command().map_or(Wanted::Garbled, Wanted::Own),
-            Self::Ruled(rules) => Wanted::Ruled(Arc::clone(rules), ingress.command().to_vec()),
+            Self::Ruled(rules) => {
+                Wanted::Ruled(Arc::clone(rules), (level, ingress.command().to_vec()))
+            }
         }
     }
 }
@@ -334,8 +369,9 @@ impl Commands {
 pub(crate) enum Wanted {
     /// This command of the key-value model.
     Own(Command),
-    /// What these rules read these bytes as.
-    Ruled(Arc<dyn Rules>, Vec<u8>),
+    /// What these rules read these bytes as, where commands are done by the
+    /// level.
+    Ruled(Arc<dyn Rules>, (Level, Vec<u8>)),
     /// Nothing: it is not a command.
     Garbled,
 }
@@ -345,7 +381,7 @@ impl Wanted {
     /// what its commands use.
     pub(crate) fn metered(&self) -> Option<(Quota, usize)> {
         match self {
-            Self::Ruled(rules, command) => Some((rules.quota()?, command.len())),
+            Self::Ruled(rules, (_, command)) => Some((rules.quota()?, command.len())),
             Self::Own(_) | Self::Garbled => None,
         }
     }
@@ -360,15 +396,17 @@ impl Wanted {
         signed: (Principal, Deadline),
         grounds: &Grounds,
     ) -> Self {
-        let Self::Ruled(rules, command) = self else {
+        let Self::Ruled(rules, (level, command)) = self else {
             return self;
         };
         let read = match rules.sight(&command) {
-            Sight::Apart if grounds.proofs().is_empty() => rules.read(kv, signed, &command).ok(),
+            Sight::Apart if grounds.proofs().is_empty() => {
+                rules.read(kv, signed, Payload::new(level, &command)).ok()
+            }
             Sight::Apart | Sight::Whole => None,
         };
         let own = read.filter(Command::is_of_keys);
-        own.map_or_else(|| Self::Ruled(rules, command), Self::Own)
+        own.map_or_else(|| Self::Ruled(rules, (level, command)), Self::Own)
     }
 
     /// What it does to `kv` at `now`, signed by `asker`,
@@ -385,9 +423,9 @@ impl Wanted {
         let vouched = |call: &Call| credence.takes(kv, call, signed);
         let wanted = match self {
             Self::Garbled => return Err(Unread::Garbled),
-            Self::Ruled(rules, command) => {
+            Self::Ruled(rules, (level, command)) => {
                 let read = if proofs.is_empty() {
-                    rules.read(kv, signed, &command)
+                    rules.read(kv, signed, Payload::new(level, &command))
                 } else {
                     rules.shown(kv, proofs, &command)
                 };
@@ -483,6 +521,7 @@ impl Eq for Commands {}
 #[cfg(test)]
 mod tests {
     use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey, Trust};
+    use oleaph_levels::Level;
     use oleaph_storage::{
         Collect, Command, Contents, Deadline, Digest, Draft, End, FieldedState, Hand, Handing,
         Install, OutcallId, Outcalled, Outline, Part, Passage, Prepare, Primary, SpaceId, Span,
@@ -513,7 +552,7 @@ mod tests {
             &self,
             _kv: &FieldedState,
             _signed: (Principal, Deadline),
-            _command: &[u8],
+            _command: super::Payload<'_>,
         ) -> Result<Command, Undone<Disallowed>> {
             Ok(Command::Kv(WriteBatch::new()))
         }
@@ -546,7 +585,7 @@ mod tests {
         let kv = FieldedState::default();
         let trust = Trust::keys_only();
         let asking = ingress(1, 1, bytes);
-        let asked = Asked::of(&asking);
+        let asked = Asked::of(&asking, Level::FIRST);
         let (shard, apps) = (
             oleaph_shard::ShardState::default().shard().clone(),
             super::apps::Apps::new(),
@@ -555,7 +594,7 @@ mod tests {
         let seen = (&kv, None, credence);
         let grounds = Grounds::default();
         let proofs = Proofs::new((ShardId::new(1), terms, Deadline::ZERO), &grounds);
-        let wanted = Commands::KeyValue.wanted(&asking, &asked);
+        let wanted = Commands::KeyValue.wanted((&asking, Level::FIRST), &asked);
         match wanted.read(seen, signed, &proofs) {
             Ok(read) => {
                 assert_eq!(&read, command, "as it is");

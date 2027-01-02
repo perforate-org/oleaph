@@ -29,6 +29,11 @@ impl Begun {
         Self::Came(Applied::Data(Outcome::Aborted(abort)))
     }
 
+    /// What was `told` to the apps, if the shard had a version for it.
+    pub(in crate::replica::ledger) fn told(told: Option<Outcome>) -> Self {
+        told.map_or(Self::Exhausted, |told| Self::Came(Applied::Data(told)))
+    }
+
     /// What comes of `halted` when it cannot wait.
     fn unkept(halted: &Halted) -> Self {
         if halted.goes_again() {

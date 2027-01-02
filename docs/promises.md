@@ -299,6 +299,12 @@ below are covered so far.
 | No more members than the faults it survives may keep their old vote key. | Test: [`a_change_lets_no_more_seats_keep_their_key_than_may_be_faulty`](../crates/replication/bft/src/committee.rs) |
 | A new member starts with the same charter and catches up from the others. | Model: [`helped`](../specs/settle/settle.qnt) |
 | Shards that [believe this one](commands.md#committees) learn of the change by themselves. | Test: [`a_shard_without_a_registry_believes_whom_its_peers_committees_handed_them_to`](../crates/replication/bft/src/replica/listing.rs) |
+| Once every member told that it knows the next one, `renew` prints `level raise` | Test: [`a_committee_whose_members_all_know_the_next_level_goes_on_to_it`](../crates/replication/bft/src/dag/member/replica/tests/renew/levels.rs) |
+| a member whose release does not know the level stops, and goes on once its release does. | Test: [`a_member_that_does_not_know_the_level_stops_until_its_release_does`](../crates/replication/bft/src/dag/member/tests/levels.rs) |
+| It never does a command otherwise than the others. | Model: [`alike`](../specs/levels/epochs.qnt) |
+| `level lower` also holds the level, until `level resume` or `level raise`. | Test: [`a_level_that_went_back_stays_until_told`](../crates/codec/levels/src/heading.rs) |
+| A node can go back to the release before once its disk holds the shard as it is since. | Test: [`a_member_goes_back_to_the_release_before_once_the_level_did`](../crates/replication/bft/src/dag/member/tests/levels.rs) |
+| A new shard starts on level 1. | Test: [`a_charter_may_start_its_shard_on_a_later_level`](../crates/access/charter/src/lib.rs) |
 | It checks each record it reads by one member's proof, or by `f + 1` members that agree. | Model: [`clientsBelieveOnlyTheTruth`](../specs/attest/attest.qnt); Test: [`a_lying_member_is_outvoted`](../crates/access/client/src/client/tests.rs); Test: [`one_member_s_proof_answers_a_read`](../crates/access/client/src/client/tests.rs) |
 | A record with a serial replaces the last one only if its serial is higher. | Model: [`advancing`](../specs/registry/registry.qnt); Test: [`an_operator_says_where_its_node_listens`](../crates/meta/tests/global.rs) |
 | Only recorded nodes can sit on a committee, one for each operator. | Model: [`chained`](../specs/registry/registry.qnt); Test: [`a_committee_seats_recorded_nodes_of_operators_apart`](../crates/meta/tests/global.rs) |

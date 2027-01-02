@@ -15,9 +15,13 @@ use std::io;
 
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Signature;
+use oleaph_levels::{Heading, Pace, Release, Step, Turn};
 use oleaph_shard::{Epoch as SpanEpoch, Shard, ShardId};
 
-use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Tenure};
+use crate::committee::Running;
+use crate::committee::{
+    Change, ChangeCertificate, Committee, Domain, Endorsement, NextKey, Tenure,
+};
 use crate::dag::{Config, Given};
 use crate::order::Order;
 use crate::order::{Consented, Division, Founding, Reshaping};
@@ -63,11 +67,17 @@ impl Consents {
         ledger.checkpoint_from(&self.annals, start)
     }
 
-    /// What the member of `config` consents to, and what they hold of
-    /// its committee's consent.
-    pub(super) const fn of<'member>(&'member self, config: &'member Config) -> Consent<'member> {
+    /// What the member of `config`, which runs `running`, consents to, and what
+    /// they hold of its committee's consent, where the shard is on `heading`.
+    pub(super) const fn of<'member>(
+        &'member self,
+        config: &'member Config,
+        (heading, running): (Heading, Running),
+    ) -> Consent<'member> {
         Consent {
             config,
+            heading,
+            running,
             annals: &self.annals,
         }
     }
@@ -119,6 +129,8 @@ impl Consents {
 #[derive(Debug, Clone, Copy)]
 pub struct Consent<'member> {
     config: &'member Config,
+    heading: Heading,
+    running: Running,
     annals: &'member Annals,
 }
 
@@ -152,12 +164,22 @@ impl Consent<'_> {
     ///
     /// As [`Change::renews`]; [`Rejection::Unposted`] when the change
     /// names more members of the committee than may be faulty by a key
-    /// they did not post in the heights; and [`Rejection::Stranger`] when
+    /// they did not post in the heights; [`Rejection::OffCourse`] and
+    /// [`Rejection::Unknown`] when the level cannot go on as it says, or to one
+    /// that the member's release does not know; and [`Rejection::Stranger`] when
     /// the committee does not hold the member.
     pub fn endorse(&self, change: &Change) -> Result<Endorsement, Rejection> {
         let endorsement = self.sign(|domain| change.signed(domain))?;
         let committee = self.config.vouchers().committee();
         change.renews(committee, self.config.epoch())?;
+        if let Some(turn) = change.turn() {
+            let after = self.heading.turned(turn);
+            let after = after.ok_or(Rejection::OffCourse(self.heading))?;
+            let level = after.course().level();
+            if !self.running.release().knows(level) {
+                return Err(Rejection::Unknown(level));
+            }
+        }
         let mut unposted = change.committee().members().filter(|member| {
             let named = change.committee().key(*member);
             committee.key(*member).is_some() && named != self.annals.next(*member, Tenure::Next)
@@ -175,10 +197,41 @@ impl Consent<'_> {
     /// `change` names each of the others by the key it votes with, or by
     /// one it said elsewhere: a member that lost its key posts none, as
     /// its blocks do not count.
+    ///
+    /// Unless `change` says how the level goes on, it goes up once every member
+    /// of the next committee said along with its key that it knows the next one,
+    /// so that none of them is left behind, unless the level is held.
     #[must_use]
     pub fn renewed(&self, change: &Change) -> Option<Change> {
         let next = self.renews(change.committee(), Tenure::Next)?;
-        Change::new(change.epoch(), next, change.peers().clone())
+        let turn = change.turn().or_else(|| self.raises(&next));
+        let renewed = Change::new(change.epoch(), next, change.peers().clone())?;
+        Some(match turn {
+            Some(turn) => renewed.turning(turn),
+            None => renewed,
+        })
+    }
+
+    /// The turn to the next level, if that goes up by itself and every member of
+    /// `next` said that it knows it.
+    fn raises(&self, next: &Committee) -> Option<Turn> {
+        let raise = Turn::Step(Step::Raise);
+        let raised = self.heading.turned(raise)?;
+        let level = raised.course().level();
+        let knows = |member| {
+            let posted = self.annals.posted(member, Tenure::Next);
+            posted.is_some_and(|posted| posted.release().knows(level))
+        };
+        (self.heading.pace() == Pace::ByItself && next.members().all(knows)).then_some(raise)
+    }
+
+    /// The release that `member` said it runs, along with its key for the epoch
+    /// after, if it posted one.
+    #[must_use]
+    pub fn runs(&self, member: NodeId) -> Option<Release> {
+        self.annals
+            .posted(member, Tenure::Next)
+            .map(NextKey::release)
     }
 
     /// `next` with each member of the committee of now that posted a key in

@@ -33,6 +33,14 @@ impl Release {
         self.newest
     }
 
+    /// The release before it, as far as levels tell: itself, if it brought the
+    /// first.
+    #[must_use]
+    pub fn before(self) -> Self {
+        let earlier = Level::new(self.newest.get().saturating_sub(1));
+        earlier.map_or(self, Self::of)
+    }
+
     /// Whether it does commands by `level`.
     #[must_use]
     pub fn knows(self, level: Level) -> bool {
@@ -99,6 +107,12 @@ impl Course {
         }
     }
 
+    /// That of a shard which starts on `level`: settled.
+    #[must_use]
+    pub const fn settled_on(level: Level) -> Self {
+        Self::first(Release::of(level))
+    }
+
     /// How many came before.
     #[must_use]
     pub const fn turn(self) -> u64 {
@@ -112,6 +126,13 @@ impl Course {
             Stage::Settled => self.settled,
             Stage::Trying => self.settled.next(),
         }
+    }
+
+    /// The last level that was settled: whatever the shards hold, a release that
+    /// knows it reads.
+    #[must_use]
+    pub const fn settled(self) -> Level {
+        self.settled
     }
 
     /// Whether the shards may still go back to the level before.
@@ -236,6 +257,11 @@ mod tests {
     #[test]
     fn a_release_follows_what_it_knows_and_what_the_shards_may_go_back_to() {
         let first = Course::first(FIRST);
+        assert_eq!(Course::settled_on(SECOND.newest()), Course::first(SECOND));
+        assert_eq!(
+            [FIRST, SECOND, THIRD].map(Release::before),
+            [FIRST, FIRST, SECOND]
+        );
         let raised = first.then(Step::Raise).unwrap();
         let follows = |course| [FIRST, SECOND, THIRD].map(|release| release.follow(course).is_ok());
         assert_eq!(follows(first), [true, true, false]);

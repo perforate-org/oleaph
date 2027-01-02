@@ -250,7 +250,7 @@ impl Carried {
             Self::Words(..) | Self::Own(_) | Self::Farewell(..) => Vec::new(),
             Self::Sent(ids, _) => {
                 let sent = ids.iter().filter_map(|id| {
-                    let call = vouched.sent(*id).ok().flatten()?;
+                    let call = vouched.sent(*id, terms.course().level()).ok().flatten()?;
                     Some(Shown::Message(Incoming::of(*id, &call)?, Box::new(call)))
                 });
                 sent.collect()

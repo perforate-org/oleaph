@@ -1,5 +1,8 @@
 # `levels`: from one release to the next, and back
 
+[`levels.qnt`](levels.qnt) is about `cft` shards, whose registry decides on the level, and
+[`epochs.qnt`](epochs.qnt) about `bft` shards, [whose committees do](#bft-shards).
+
 The nodes of a `cft` shard change to a new release of Oleaph one after the other, while the shard
 goes on. Do replicas of two releases do each command alike, and can every node go back until the
 operator settles the new release?
@@ -56,4 +59,40 @@ otherwise.
   level only once all took the last one. What they say to each other while their levels differ.
 - How long the registry waits before it raises, and that nodes change one at a time so that a
   majority stays up.
-- `bft` shards, which raise the level at the start of an epoch.
+
+## `bft` shards
+
+No registry decides for the committee of a `bft` shard, and some members may lie. Do the honest ones
+do each command alike, and is none of them left behind on a level that its release does not know?
+
+The model is [`epochs.qnt`](epochs.qnt). In the code, the change that ends an epoch carries a `Turn`,
+the shard's `Terms` in `oleaph-bft` hold the `Heading`, and `Consent` is what a member consents to.
+
+- **The change that ends an epoch moves the level** (`End`). A quorum signed it, and every member
+  takes it at the same place in the log. All commands of an epoch are done by one level.
+- **Each member says once in an epoch which release it runs** (`Say`), along with its next key. It
+  says the one before its own while its operator may still go back.
+- **Members consent to raise the level** once all said one that knows the next, or as their operators
+  have them. A liar can keep the level from going up by itself, and that is all it can do.
+- **A member whose release does not know the level** stops before the next epoch, and takes no state
+  of it. Once its release does, it goes on.
+- **After `lower` the level is held.** Nobody says then that it knows a later one, and the level does
+  not go up by itself. `resume`, or a raise by hand, ends that.
+- **A node goes back to the release before** if it did not say a later one since the epoch that its
+  disk is in (`mayRun`).
+
+`alike` and `settledStays` mean what they do above. `goesOn` has each honest member get through the
+log if operators go by the rules, in `ruled`. In `unruled` they start nodes with any release at any
+time, and agree on a raise without one another.
+
+The design takes three things from it:
+
+- Words hold for one epoch. With those of an earlier one, the level would go up over a node that went
+  back since.
+- Without `held`, the members raise the level again right after they lowered it, as all still know it.
+- A node must not go back with a disk from an epoch in which it said that it knows the later level:
+  that epoch may end with the raise. Once its disk holds the shard as it is since the level went
+  back, it may.
+
+It leaves out that there is one log and that a quorum signed each change ([`dag`](../dag/README.md)),
+and that the members change. One that joins said nothing yet, so the level waits for its word.

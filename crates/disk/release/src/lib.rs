@@ -7,6 +7,7 @@
 //! ```
 
 use std::io;
+use std::time::SystemTime;
 
 use oleaph_vault::{Excerpt, Vault};
 
@@ -115,6 +116,18 @@ pub fn check(files: &dyn Vault) -> Result<(), Foreign> {
     other.map_or(Ok(()), |by| Err(Foreign::Other { at: at(), by }))
 }
 
+/// When this release first named itself in `files`, if it did and they can
+/// tell.
+///
+/// # Errors
+///
+/// When they cannot be read.
+pub fn since(files: &dyn Vault) -> io::Result<Option<SystemTime>> {
+    let named = files.dated(FOLDER)?;
+    let ours = named.into_iter().find(|(release, _)| release == RELEASE);
+    Ok(ours.map(|(_, since)| since))
+}
+
 /// Adds what names the release of `files` to `excerpt`, which is of that
 /// release too.
 ///
@@ -149,6 +162,18 @@ mod tests {
         check(&files).unwrap();
         assert_eq!(files.names(FOLDER).unwrap(), [RELEASE]);
         claim(&files, || panic!("they are named")).unwrap();
+    }
+
+    #[test]
+    fn files_tell_since_when_they_are_of_this_release() {
+        let (_root, files) = files();
+        assert_eq!(since(&files).unwrap(), None, "of none yet");
+        files.put(FOLDER, "7.7.0-alpha.1", b"").unwrap();
+        assert_eq!(since(&files).unwrap(), None, "of another");
+        files.put(FOLDER, RELEASE, RELEASE.as_bytes()).unwrap();
+        let named = files.dated(FOLDER).unwrap();
+        let ours = named.iter().find(|(release, _)| release == RELEASE);
+        assert_eq!(since(&files).unwrap(), ours.map(|(_, since)| *since));
     }
 
     #[test]

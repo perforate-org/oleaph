@@ -15,6 +15,7 @@ use std::time::Duration;
 use std::{io, mem};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_levels::Release;
 use oleaph_shard::Shard;
 use oleaph_storage::{
     Abort, Answers as Heard, AppName, Call, Claims, Deadline, Delivery, Kept, LogEntry, MessageId,
@@ -480,7 +481,7 @@ impl Halted {
             }
             other => return Err(DecodeError::Tag(other)),
         };
-        let call = read_sent(reader.bytes()?)?;
+        let call = read_sent(Release::OURS.newest(), reader.bytes()?)?;
         reader.finish()?;
         Ok(Self {
             origin,

@@ -65,7 +65,7 @@ impl Calls for Ledger {
             return Left::default();
         }
         let gists = dockets.iter().filter_map(|docket| {
-            let gist = docket.read(&self.callers).ok()?;
+            let gist = docket.read(self.legend()).ok()?;
             matches!(**gist, Order::Command(_) | Order::Batch(_)).then_some(gist)
         });
         let gists: Vec<_> = gists.collect();

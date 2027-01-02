@@ -29,6 +29,11 @@
 //! its archive: the one that is gone proves nothing of that, so that a quorum of
 //! the directory's own committee says it.
 //!
+//! Terms say which level the shard does commands by, too ([`Course`]): a part
+//! of its state like the rest, so that members of two releases do each command
+//! alike. No amendment changes that. The change that ends an epoch does, so
+//! that it holds from the first height of the next.
+//!
 //! Terms may follow a registry instead (`Setting::Follow`): from then
 //! on, the peers, spaces and feeds are what the registry lists for
 //! the shard, at the latest version its proofs show
@@ -45,6 +50,7 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::SigningKey;
 use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Principal, Signature};
+use oleaph_levels::{Course, Heading, Level, Turn};
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{Deadline, SpaceId, Span};
 
@@ -250,7 +256,7 @@ impl Heir {
 }
 
 /// What a shard decides its parts of transactions across shards on.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Terms {
     /// How many amendments made them.
     serial: u64,
@@ -263,6 +269,7 @@ pub struct Terms {
     conveyance: Option<Conveyance>,
     /// The shard that goes on in place of each that is gone.
     heirs: BTreeMap<ShardId, Heir>,
+    heading: Heading,
 }
 
 /// The registry a shard's terms follow, and the version of it they hold.
@@ -281,9 +288,16 @@ pub(crate) enum Taking<'terms> {
     Proven(&'terms Peers),
 }
 
+impl Default for Terms {
+    fn default() -> Self {
+        Self::first()
+    }
+}
+
 impl Terms {
     /// The terms a shard starts with: on word, with no peers, mixed with
-    /// no space, its apps controlled by no one.
+    /// no space, its apps controlled by no one, and its commands done by the
+    /// first level.
     #[must_use]
     pub const fn first() -> Self {
         Self {
@@ -296,7 +310,48 @@ impl Terms {
             controllers: BTreeSet::new(),
             conveyance: None,
             heirs: BTreeMap::new(),
+            heading: Heading::new(Course::settled_on(Level::FIRST)),
         }
+    }
+
+    /// The same terms, where the shard is on `heading`: a charter says so of the
+    /// level that the shard starts on, and a shard that goes on from others
+    /// stays on theirs.
+    #[must_use]
+    pub fn on(self, heading: Heading) -> Self {
+        Self { heading, ..self }
+    }
+
+    /// Which level the shard does commands by, and whether that is settled. Only
+    /// a [`Change`](crate::Change) of its committee moves it on.
+    #[must_use]
+    pub const fn course(&self) -> Course {
+        self.heading.course()
+    }
+
+    /// The same, and whether the level goes up by itself.
+    #[must_use]
+    pub const fn heading(&self) -> Heading {
+        self.heading
+    }
+
+    /// The same terms, for a shard that goes on from the state of one on
+    /// `others`: on a level that is settled, and no earlier than theirs was, as
+    /// the state may hold what that brought.
+    pub(crate) fn since(self, others: &Self) -> Self {
+        let settled = others.course().settled();
+        if settled <= self.course().settled() {
+            return self;
+        }
+        self.on(Heading::new(Course::settled_on(settled)))
+    }
+
+    /// Goes on by `turn`, as the change that ended an epoch says: from the next
+    /// one on the shard does commands by the level that is on. One that the
+    /// heading cannot take, which no member that follows the rules endorses,
+    /// changes nothing.
+    pub(crate) fn go_on(&mut self, turn: Turn) {
+        self.heading = self.heading.turned(turn).unwrap_or(self.heading);
     }
 
     /// The shard that goes on in place of `shard`, if one does.
@@ -510,13 +565,13 @@ impl Terms {
     /// Writes `serial u64 | proving u8 | peers | mixed u32 | space
     /// u32* | following u8 [registry u64 | version u64] | feeds | count u32 |
     /// controller* | conveying u8 [conveyance] | count u32 | (shard u64 |
-    /// heir)*`: proving
+    /// heir)* | heading`: proving
     /// 0 on word, 1 proven; peers as [`Peers`] encodes them; the
     /// spaces in order; following 0 none, 1 the registry and its
     /// version; the feeds as [`Feeds`] encodes them; each controller, in
     /// order, as [`put_principal`] writes it; conveying 0 nothing, 1 the
     /// [`Conveyance`]; the shards others go on in place of, in id order, each
-    /// with its [`Heir`].
+    /// with its [`Heir`]; and the [`Heading`] as it encodes.
     ///
     /// # Errors
     ///
@@ -556,7 +611,10 @@ impl Terms {
         self.heirs.iter().try_for_each(|(shard, heir)| {
             out.write_all(&shard.get().to_le_bytes())?;
             heir.encode(out)
-        })
+        })?;
+        let mut heading = Vec::new();
+        self.heading.encode(&mut heading);
+        out.write_all(&heading)
     }
 
     /// Reads what [`Terms::encode`] wrote.
@@ -619,6 +677,7 @@ impl Terms {
             controllers,
             conveyance,
             heirs,
+            heading: Heading::decode(reader)?,
         })
     }
 }
@@ -1323,10 +1382,16 @@ mod tests {
             .with(peer(2));
         let bytes = encoded(&terms);
         assert_eq!(decoded(&bytes), Ok(terms), "round trip");
+        // The heading at the end.
+        let on = {
+            let mut heading = Vec::new();
+            Terms::first().heading().encode(&mut heading);
+            heading.len()
+        };
         // The spaces, then one byte, following none, four each, no
         // feeds and no controllers, one, no conveyance, and four, no heirs.
-        let mixed_at = bytes.len().checked_sub(22).unwrap();
-        let mixed_end = bytes.len().checked_sub(14).unwrap();
+        let mixed_at = bytes.len().checked_sub(on + 22).unwrap();
+        let mixed_end = bytes.len().checked_sub(on + 14).unwrap();
         let mut swapped = bytes.clone();
         swapped[mixed_at..mixed_end].copy_from_slice(&[2, 0, 0, 0, 1, 0, 0, 0]);
         assert_eq!(decoded(&swapped), Err(DecodeError::Invalid), "spaces");
@@ -1341,14 +1406,14 @@ mod tests {
         out_of_order[at] = 3;
         assert_eq!(decoded(&out_of_order), Err(DecodeError::Invalid), "peers");
         let mut following = encoded(&Terms::first());
-        let flag = following.len().checked_sub(14).unwrap();
+        let flag = following.len().checked_sub(on + 14).unwrap();
         following[flag] = 2;
         assert_eq!(decoded(&following), Err(DecodeError::Tag(2)), "following");
         let one = encoded(&Terms::first().with(Setting::Control(operator())));
         // The count of controllers, then one byte, no conveyance, and four, no
         // heirs.
-        let start = encoded(&Terms::first()).len().checked_sub(9).unwrap();
-        let (named, end) = one[start + 4..].split_at(one.len() - start - 9);
+        let start = encoded(&Terms::first()).len().checked_sub(on + 9).unwrap();
+        let (named, end) = one[start + 4..].split_at(one.len() - start - on - 9);
         let doubled = [&one[..start], &[2, 0, 0, 0], named, named, end].concat();
         assert_eq!(
             decoded(&doubled),
@@ -1356,7 +1421,7 @@ mod tests {
             "a controller twice"
         );
         let mut conveying = encoded(&Terms::first());
-        let conveys = conveying.len().checked_sub(5).unwrap();
+        let conveys = conveying.len().checked_sub(on + 5).unwrap();
         conveying[conveys] = 2;
         assert_eq!(decoded(&conveying), Err(DecodeError::Tag(2)), "conveying");
     }

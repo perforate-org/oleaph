@@ -15,12 +15,13 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use oleaph_crypto::Trust;
+use oleaph_levels::Level;
 use oleaph_shard::Shard;
 
 use crate::committee::Vouchers;
 use crate::dag::{BlockId, Lane, Member, Message};
 use crate::order::callers::Callers;
-use crate::order::{Addressee, Asked, Docket, Drawing, Gist, Ingress, Order};
+use crate::order::{Addressee, Asked, Docket, Drawing, Gist, Ingress, Legend, Order};
 use crate::replica::moment;
 use crate::vertex::{Block, Lean, Parcel};
 use crate::view::Time;
@@ -33,6 +34,8 @@ pub(super) struct Foresight {
     shard: Shard,
     trust: Trust,
     callers: Callers,
+    /// The level by which it does commands.
+    level: Level,
     /// The name of the shard's space, if it has one.
     name: Option<Arc<str>>,
     /// The apps that lately drew random values.
@@ -52,9 +55,20 @@ impl Foresight {
             shard: member.shard(),
             trust: member.trust().clone(),
             callers,
+            level: member.level(),
             name: member.name().cloned(),
             drawing: member.drawing.clone(),
         }
+    }
+
+    /// What it reads dockets by.
+    const fn legend(&self) -> Legend<'_> {
+        Legend::new(&self.callers, self.level)
+    }
+
+    /// The level by which the shard does commands.
+    pub(super) const fn level(&self) -> Level {
+        self.level
     }
 
     /// Whom this node signs an ingress of its own for.
@@ -144,7 +158,7 @@ impl Foresight {
     /// What `ingress`, which this node is to sign at `now`, asks, with the
     /// request it carries, if any, checked.
     pub(super) fn asked(&self, ingress: &Ingress, now: Time) -> Asked {
-        let asked = Asked::of(ingress);
+        let asked = Asked::of(ingress, self.level);
         let when = (moment(now), &self.trust);
         let name = self.name.as_deref();
         let _good = name.is_some_and(|name| asked.foretells(name, when));
@@ -156,7 +170,7 @@ impl Foresight {
     pub(super) fn carried(&self, docket: &Docket, time: Time) -> Vec<Due<'static>> {
         // What names a caller this member is yet to learn of is checked as
         // its height applies it.
-        let gist = docket.read(&self.callers);
+        let gist = docket.read(self.legend());
         gist.map_or_else(|_| Vec::new(), |gist| Due::of(&gist, time))
     }
 
@@ -168,7 +182,7 @@ impl Foresight {
     /// of the apps it calls lately drew any.
     pub(super) fn abridge(&self, gist: Gist, bytes: Vec<u8>, now: Time) -> Docket {
         let docket = Docket::abridged(gist, bytes, &self.callers);
-        match docket.read(&self.callers) {
+        match docket.read(self.legend()) {
             // One that fills a parcel cannot carry more.
             Ok(read) if docket.as_bytes().len() < Parcel::LIMIT => {
                 self.drawing.asking(docket, &read, now)
@@ -196,8 +210,8 @@ impl Foresight {
             return (Docket::new(bytes), Lane::Strangers, None);
         };
         let until = order.expiry();
-        let docket = self.abridge(Gist::of(order), bytes, time);
-        let gist = docket.read(&self.callers);
+        let docket = self.abridge(Gist::of(order, self.level), bytes, time);
+        let gist = docket.read(self.legend());
         let lane = gist.map_or(Lane::Strangers, |gist| lane(&gist));
         let _good = self.check(self.carried(&docket, time));
         (docket, lane, until)
@@ -251,6 +265,7 @@ mod tests {
     use futures_channel::oneshot;
     use oleaph_consensus::NodeId;
     use oleaph_crypto::{Chain, SigningKey, Trust};
+    use oleaph_levels::Level;
     use oleaph_shard::ShardState;
     use oleaph_storage::{
         Ahead, Call, Claim, Command, Deadline, Digest, Face, Primary, RequestHead, Scout, SpaceId,
@@ -283,6 +298,7 @@ mod tests {
             trust: Trust::keys_only(),
             callers,
             name: Some("games".into()),
+            level: Level::FIRST,
             drawing: Drawing::default(),
         }
     }
@@ -375,7 +391,7 @@ mod tests {
             let order = SignedIngress::sign(&caller(), &whom(), ingress(1, 1, command));
             let order = Order::Command(order);
             let bytes = order.encode();
-            foresight.abridge(Gist::of(order), bytes, START)
+            foresight.abridge(Gist::of(order, Level::FIRST), bytes, START)
         };
         let asks = |size| chances::asks([&filled(size)]);
         assert!(asks(1));
@@ -395,7 +411,7 @@ mod tests {
         let mut foresight = foresight();
         let asked = |seen: &Foresight| {
             let ingress = asking(&key(1), 100);
-            seen.length(&ingress, &Asked::of(&ingress))
+            seen.length(&ingress, &Asked::of(&ingress, Level::FIRST))
         };
         let whole = asked(&foresight);
         let user = asking(&key(1), 100);
@@ -406,7 +422,7 @@ mod tests {
             let desk = Desk::default();
             for _ in 0..count {
                 let ingress = asking(&key(1), 100);
-                let wants = Asked::of(&ingress);
+                let wants = Asked::of(&ingress, Level::FIRST);
                 let _charge = desk.put((ingress, wants), Listener::alone(oneshot::channel().0));
             }
             desk.sign((&caller(), START), seen).len()

@@ -1,3 +1,4 @@
+use oleaph_levels::Level;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroU64;
@@ -678,7 +679,7 @@ fn a_command_longer_than_a_batch_waits_for_no_other_to_sign() {
     let replica = cluster.replica(3);
     let (sender, _waits) = oneshot::channel();
     let draft = replica.draft(write("a", b"1"));
-    let asked = Asked::of(&draft);
+    let asked = Asked::of(&draft, Level::FIRST);
     assert_eq!(
         replica.desk.put((draft, asked), Listener::alone(sender)),
         Charge::First
@@ -894,7 +895,11 @@ fn a_number_that_stands_for_no_keys_makes_no_order() {
     cluster.run(1, put(1, "a", b"1"));
     let order = put(2, "b", b"1");
     let bytes = Order::Command(order.clone()).encode();
-    let short = Docket::abridged(Gist::of(Order::Command(order)), bytes, &cluster.callers(1));
+    let short = Docket::abridged(
+        Gist::of(Order::Command(order), Level::FIRST),
+        bytes,
+        &cluster.callers(1),
+    );
     let mut short = short.as_bytes().to_vec();
     // The number follows the tag, the count and the place.
     short[9] = 9;

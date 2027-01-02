@@ -1,3 +1,4 @@
+use oleaph_levels::Level;
 use std::collections::BTreeSet;
 
 use oleaph_consensus::NodeId;
@@ -405,7 +406,12 @@ fn a_message_and_its_reply_are_proved_at_the_heights_that_held_them() {
         empty(ledger, Deadline::from_millis(1));
     }
     let proof = here.prove_back(sending.0, &send).unwrap().unwrap();
-    assert!(proof.sent(sending.1, letter.id()).unwrap().is_some());
+    assert!(
+        proof
+            .sent((sending.1, Level::FIRST), letter.id())
+            .unwrap()
+            .is_some()
+    );
     for ((height, root), held) in [(taking, true), (untaken, false)] {
         let back = there.prove_back(height, &take).unwrap().unwrap();
         let came = back.taken(root, letter.message()).unwrap();
@@ -415,7 +421,7 @@ fn a_message_and_its_reply_are_proved_at_the_heights_that_held_them() {
     let reply = taken(&there, 2, letter.message());
     assert_eq!(carry(&mut here, &reply), Settled::Carried);
     let since = here.prove_back(sending.0, &send).unwrap().unwrap();
-    let shows = since.sent(sending.1, letter.id()).unwrap();
+    let shows = since.sent((sending.1, Level::FIRST), letter.id()).unwrap();
     assert_eq!(shows, None, "answered since");
 }
 
@@ -588,8 +594,18 @@ fn messages_are_proved_back_without_those_answered_since() {
     assert_eq!(carry(&mut here, &reply), Settled::Carried);
     let claim = Claim::Sent(both.iter().map(Letter::id).collect());
     let proof = here.prove_back(height, &claim).unwrap().unwrap();
-    assert!(proof.sent(root, second.id()).unwrap().is_some(), "awaited");
-    assert_eq!(proof.sent(root, first.id()).unwrap(), None, "answered");
+    assert!(
+        proof
+            .sent((root, Level::FIRST), second.id())
+            .unwrap()
+            .is_some(),
+        "awaited"
+    );
+    assert_eq!(
+        proof.sent((root, Level::FIRST), first.id()).unwrap(),
+        None,
+        "answered"
+    );
 }
 
 #[test]

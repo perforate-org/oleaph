@@ -69,13 +69,14 @@ impl Parted {
     }
 
     /// The same, for the shard `shard`, which holds every key of its
-    /// space, on `terms`: `None` unless this one does too.
+    /// space, on `terms`: `None` unless this one does too. Its level is no
+    /// earlier than the last that this one settled.
     #[must_use]
     pub fn renamed(self, shard: Shard, terms: Terms) -> Option<Self> {
         let state = self.state.renamed(shard)?;
         Some(Self {
             state,
-            terms,
+            terms: terms.since(&self.terms),
             ..self
         })
     }
