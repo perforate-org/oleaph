@@ -12,6 +12,7 @@ use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 use super::{
     Adopted, InMemory, Layering, Refresh, Refreshed, Restrata, Strata, StrataRange, Stratified,
 };
+use super::{Entered, Returning, Stretch};
 use crate::state::medium::{
     Checkpoints, Depth, DueKey, Keeping, Keys, Laid, Medium, Memory, MemoryRange, Record,
     Sure as _, Swept,
@@ -221,6 +222,20 @@ impl Medium for AnyMedium {
         }
     }
 
+    fn set_all(
+        &mut self,
+        newest: Version,
+        run: impl Iterator<Item = (Vec<u8>, Versions)>,
+    ) -> Result<(), PagedError> {
+        match self {
+            Self::Memory(memory) => {
+                memory.set_all(newest, run).sure();
+                Ok(())
+            }
+            Self::Strata(paged) => paged.set_all(newest, run),
+        }
+    }
+
     fn overlay(
         &mut self,
         key: &[u8],
@@ -353,6 +368,20 @@ impl Stratified for AnyMedium {
                 }
                 Err(stays) => Ok(stays),
             },
+        }
+    }
+
+    fn returning(&mut self, layering: Layering<'_>, newest: Version) -> Option<Returning> {
+        match self {
+            Self::Memory(_) => None,
+            Self::Strata(strata) => strata.returning(layering, newest),
+        }
+    }
+
+    fn enter(&mut self, stretch: Stretch) -> Entered {
+        match self {
+            Self::Memory(_) => Entered::Stale,
+            Self::Strata(strata) => strata.enter(stretch),
         }
     }
 

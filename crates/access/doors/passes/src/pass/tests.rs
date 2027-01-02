@@ -25,7 +25,8 @@ fn made(algorithm: Algorithm, expiry: Deadline) -> Pass {
 }
 
 fn holder(pass: &Pass, database: &str) -> Result<Principal, Invalid> {
-    pass.holder(database, (NOW, &Trust::keys_only()))
+    let found = pass.holder([database], (NOW, &Trust::keys_only()));
+    found.map(|(who, _)| who)
 }
 
 //= docs/postgresql.md#say-who-may-connect

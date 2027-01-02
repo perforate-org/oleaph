@@ -1,8 +1,9 @@
-//! Where the clients of a node's servers for HTTP and `PostgreSQL` come in,
+//! Where the clients of a node's servers for HTTP, `PostgreSQL` and Redis come in,
 //! and what it shows them that it is who they mean.
 
 mod certified;
 mod engine;
+mod guarding;
 mod names;
 mod sealed;
 mod sql;
@@ -28,6 +29,7 @@ use crate::args::{Entrances, Identity, Issued, Kept};
 
 use self::certified::Certified;
 pub use self::engine::{Engine, Indexed};
+pub(super) use self::guarding::guarded;
 pub(super) use self::names::Names;
 pub(super) use self::sealed::Sealed;
 pub use self::sql::Sql;

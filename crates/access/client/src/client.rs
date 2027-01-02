@@ -1274,7 +1274,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             .spaces
             .extend(heard.iter().map(|(name, space)| ((*name).clone(), **space)));
         known.mixes = registry.mixed().copied().collect();
-        known.gateways = registry.gateways().copied().collect();
+        known.gateways = registry.gateways().cloned().collect();
         known.judges = registry.judges().map(JudgeNode::node).collect();
         known.searchable = registry
             .spaces()

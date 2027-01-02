@@ -4,8 +4,8 @@
 use std::path::Path;
 
 use super::{
-    AnyMedium, Footprint, Gathered, Gathering, Gathers, Housing, InMemory, KvStateOn, Layering,
-    PagedError, Restrata, Shelf, Shelved, Shelving, Stratified,
+    AnyMedium, Entered, Footprint, Gathered, Gathering, Gathers, Housing, InMemory, KvStateOn,
+    Layering, PagedError, Restrata, Returning, Shelf, Shelved, Shelving, Stratified, Stretch,
 };
 
 impl KvStateOn<AnyMedium> {
@@ -63,6 +63,18 @@ impl<M: Stratified> KvStateOn<M> {
     /// When the medium fails; the keys then read as they did.
     pub fn restrata(&mut self, layering: Layering<'_>) -> Result<Restrata, M::Error> {
         self.keys.restrata(layering, self.version)
+    }
+
+    /// The keys that memory is to hold next by `layering`, to read without a
+    /// lock on the state; see [`Stratified::returning`].
+    pub fn returning(&mut self, layering: Layering<'_>) -> Option<Returning> {
+        self.keys.returning(layering, self.version)
+    }
+
+    /// Has memory hold what was read of the keys [returning](Self::returning). What the state
+    /// holds and how it reads do not change.
+    pub fn enter(&mut self, stretch: Stretch) -> Entered {
+        self.keys.enter(stretch)
     }
 }
 

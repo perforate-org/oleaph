@@ -46,15 +46,22 @@ pub(crate) fn a_program_lives_as_long_as_its_runner(dir: &str, peer: &str) {
     let hook = hook.canonicalize().unwrap();
     assert!(options.contains(hook.to_str().unwrap()), "{options}");
 
-    let redis = line();
-    let mut redis = TcpStream::connect(redis.strip_prefix("redis://").unwrap()).unwrap();
+    let url = line();
+    let (password, server) = url
+        .strip_prefix("redis://:")
+        .and_then(|rest| rest.split_once('@'))
+        .unwrap();
+    let mut redis = TcpStream::connect(server).unwrap();
+    let shows = format!("AUTH {password}");
     for (command, expected) in [
+        ("INCR total", "-NOAUTH"),
+        (&shows, "+OK"),
         ("INCR total", ":1"),
         ("INCR total", ":2"),
         ("EVAL return(redis.call('GET',KEYS[1])..'!') 1 total", "$2"),
     ] {
         writeln!(redis, "{command}\r").unwrap();
-        let mut reply = [0; 8];
+        let mut reply = [0; 64];
         let length = redis.read(&mut reply).unwrap();
         let reply = String::from_utf8_lossy(reply.get(..length).unwrap_or_default());
         assert!(reply.starts_with(expected), "{command}: {reply}");

@@ -11,26 +11,24 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-base64.workspace = true
 futures-util.workspace = true
 leaph-gql.workspace = true
 leaph-gql-eval.workspace = true
 getrandom.workspace = true
 leaph-sql.workspace = true
 oleaph-client.workspace = true
-oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
 oleaph-doors.workspace = true
 oleaph-gql = { workspace = true, features = ["json"] }
 oleaph-graph.workspace = true
 oleaph-meta.workspace = true
+oleaph-passes.workspace = true
 oleaph-query = { workspace = true, features = ["json"] }
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 oleaph-system.workspace = true
 oleaph-tls.workspace = true
 parking_lot.workspace = true
-thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
 [dev-dependencies]

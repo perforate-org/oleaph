@@ -270,7 +270,7 @@ proptest! {
 fn maps_of_the_same_keys_with_other_values_differ() {
     // One value packs and the other does not, or both do.
     for (one, other) in [(3, 4), (3, 6), (4, 5)] {
-        let map = |value| CowMap::build(vec![(b"a".to_vec(), value)]);
+        let map = |value| CowMap::build([(b"a".to_vec(), value)]);
         assert_ne!(map(one), map(other), "{one} and {other}");
         assert_eq!(map(one), map(one));
     }
@@ -387,7 +387,7 @@ fn a_leaf_splits_after_the_last_key_of_its_kind() {
 fn a_node_merges_once_it_holds_fewer_than_the_fewest() {
     // Two leaves of `FILL` under the root.
     let key = |n: usize| n.to_be_bytes().to_vec();
-    let mut map = CowMap::build((0..FILL << 1).map(|n| (key(n), 0_u32)).collect());
+    let mut map = CowMap::build((0..FILL << 1).map(|n| (key(n), 0_u32)));
     assert_eq!(depth(&map), 2);
     for n in FEWEST..FILL {
         let _gone = map.remove(&key(n));
@@ -401,7 +401,7 @@ fn a_node_merges_once_it_holds_fewer_than_the_fewest() {
 #[test]
 fn a_retain_leaves_no_empty_node() {
     let key = |n: usize| n.to_be_bytes().to_vec();
-    let mut map = CowMap::build((0..MOST * MOST).map(|n| (key(n), 0_u32)).collect());
+    let mut map = CowMap::build((0..MOST * MOST).map(|n| (key(n), 0_u32)));
     // Empties every other leaf, and more.
     map.retain(|kept, _| kept.last().is_some_and(|last| last % 32 < 4));
     assert_eq!(map.len(), (MOST * MOST) >> 3);
@@ -477,8 +477,7 @@ fn shaped(
 #[test]
 fn parts_joined_again_leave_no_node_small() {
     let key = |at: u32| at.to_be_bytes().to_vec();
-    let build =
-        |keys: std::ops::Range<u32>| CowMap::<u32>::build(keys.map(|at| (key(at), at)).collect());
+    let build = |keys: std::ops::Range<u32>| CowMap::<u32>::build(keys.map(|at| (key(at), at)));
     for size in [1, 5, 40, 700, 5_000] {
         let whole = build(0..size);
         for at in (0..=size).step_by(usize::try_from(size.div_ceil(13)).unwrap()) {
@@ -621,7 +620,7 @@ fn widest(node: &super::Node<u32>) -> usize {
 #[test]
 fn a_write_to_a_shared_leaf_shares_the_values_it_leaves() {
     let key = |n: usize| n.to_be_bytes().to_vec();
-    let mut map = CowMap::build((0..FILL).map(|n| (key(n), 1_u32)).collect());
+    let mut map = CowMap::build((0..FILL).map(|n| (key(n), 1_u32)));
     let clone = map.clone();
     map.update(&key(0), |kept| *kept = 2);
     let (super::Node::Leaf(now), super::Node::Leaf(was)) = (&*map.root, &*clone.root) else {

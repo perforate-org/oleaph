@@ -1,7 +1,6 @@
 //! Where a medium is to keep its keys, and how it is told.
 
-use std::num::NonZeroUsize;
-
+use super::{Budget, Entered, Returning, Stretch};
 use crate::span::Spans;
 use crate::state::Version;
 use crate::state::medium::{Medium, Paged};
@@ -130,32 +129,6 @@ impl<'a> Layering<'a> {
     }
 }
 
-/// How many keys a step of [`Stratified::restrata`] moves at most: one at
-/// least.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Budget(NonZeroUsize);
-
-impl Budget {
-    /// A step's budget fit to be taken under the lock that entries apply
-    /// under: some milliseconds of keys.
-    pub const STEP: Self = match NonZeroUsize::new(1024) {
-        Some(keys) => Self(keys),
-        None => Self(NonZeroUsize::MIN),
-    };
-
-    /// `keys` keys a step.
-    #[must_use]
-    pub const fn new(keys: NonZeroUsize) -> Self {
-        Self(keys)
-    }
-
-    /// How many keys.
-    #[must_use]
-    pub const fn get(self) -> usize {
-        self.0.get()
-    }
-}
-
 /// What a step of [`Stratified::restrata`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -189,6 +162,14 @@ pub trait Stratified: Medium {
         layering: Layering<'_>,
         newest: Version,
     ) -> Result<Restrata, Self::Error>;
+
+    /// A span of keys that memory is to hold by `layering` and does not, to be
+    /// read while these go on changing; none when it holds all of them.
+    fn returning(&mut self, layering: Layering<'_>, newest: Version) -> Option<Returning>;
+
+    /// Has memory hold some keys that were [returning](Self::returning), as
+    /// [`Self::restrata`] has those that it reads itself.
+    fn enter(&mut self, stretch: Stretch) -> Entered;
 
     /// What it holds in memory.
     fn in_memory(&self) -> InMemory;

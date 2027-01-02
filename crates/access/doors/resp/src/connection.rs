@@ -13,9 +13,13 @@ mod listen;
 mod local;
 mod plan;
 mod run;
+mod standing;
 mod tracking;
 
 pub use self::local::Local;
+pub(crate) use self::standing::Standing;
+use self::standing::{Before, allowed};
+pub use self::standing::{Guests, Known};
 use oleaph_client::{Error, Watched};
 use oleaph_doors::Load;
 use oleaph_doors::listening::Relay;
@@ -29,7 +33,8 @@ pub(crate) use self::run::Answered;
 use self::run::{Fetch, Job, Row, Runner};
 use self::tracking::{Tracking, Tracks};
 use crate::command::{
-    Catalog, Channel, Command, Control, Eval, List, Many, Multi, Taking, Told, Tracked,
+    Access, Catalog, Channel, Command, Control, Credentials, Eval, List, Many, Multi, Taking, Told,
+    Tracked,
 };
 use crate::keyspace::Keyspace;
 use crate::part;
@@ -75,15 +80,15 @@ impl Server {
         }
     }
 
-    /// Runs `eval`, a command about Lua scripts, on the keys of `fetch`, once
-    /// `routed` finds a script's keys on one shard.
+    /// Runs `eval`, a command about Lua scripts, on the keys of `fetch`, those
+    /// of database `number`, once `routed` finds a script's keys on one shard.
     async fn eval(
         &self,
-        fetch: &mut Fetch<'_, impl Keyspace>,
+        (fetch, number): (&mut Fetch<'_, impl Keyspace>, u32),
         eval: Eval,
         routed: impl Fn(&[Vec<u8>]) -> Result<(), Refusal>,
     ) -> Result<Reply, Refusal> {
-        self.scripts.eval(fetch, eval, routed).await
+        self.scripts.eval((fetch, number), eval, routed).await
     }
 
     /// Hands `message`, published on `channel` at another server, to the
@@ -208,6 +213,8 @@ pub struct Connection<'server, K> {
     database: u32,
     /// The databases it may select.
     selectable: Selectable<'server, K>,
+    /// What it may do there.
+    standing: Standing<'server>,
     server: &'server Server,
     id: u64,
     protocol: Protocol,
@@ -256,6 +263,11 @@ impl Asked {
             copied: Vec::new(),
             next: None,
         }
+    }
+
+    /// Whether all of them were answered.
+    fn is_empty(&self) -> bool {
+        self.commands.is_empty() && self.row.is_empty() && self.next.is_none()
     }
 }
 
@@ -518,6 +530,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             keyspace,
             database: 0,
             selectable,
+            standing: Standing::Trusted,
             server,
             id,
             protocol: Protocol::Resp2,
@@ -538,14 +551,30 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         self
     }
 
+    /// Does no more than `standing` lets it, which is everything otherwise.
+    #[must_use]
+    pub(crate) fn standing(mut self, standing: Standing<'server>) -> Self {
+        self.standing = standing;
+        self
+    }
+
+    /// Whether its client is still to show who it is.
+    pub(crate) const fn is_awaited(&self) -> bool {
+        self.standing.is_awaited()
+    }
+
     /// Waits until the connection hears something on a channel it
     /// listens on, which is never while it listens on none, then appends
     /// what it heard, and what else waits, as pushes. Whether it goes
-    /// on: it closes when it fell too far behind.
+    /// on: it closes when it fell too far behind, or its client may listen no
+    /// more.
     pub async fn heard(&mut self, out: &mut Vec<u8>) -> After {
         let Some(first) = self.listens.heard().await else {
             return After::Close;
         };
+        if self.standing.is_over() {
+            return After::Close;
+        }
         first.encode(self.protocol, out);
         while out.len() < MOST_HEARD {
             match self.listens.ready() {
@@ -612,6 +641,11 @@ impl<'server, K: Keyspace> Connection<'server, K> {
     /// It gives them back as soon as they are [`ENOUGH`] to be sent, for what
     /// the rest reads may need the room.
     pub(crate) async fn answer(&mut self, asked: &mut Asked) -> Vec<Answered> {
+        if self.standing.is_over() && !asked.is_empty() {
+            *asked = Asked::new(Vec::new());
+            let over = Refusal::Unauthenticated.into();
+            return vec![Answered::plain(over, After::Close)];
+        }
         let mut answered = Vec::new();
         let mut weight = 0_usize;
         while weight < ENOUGH {
@@ -677,6 +711,9 @@ impl<'server, K: Keyspace> Connection<'server, K> {
     /// How `command` runs. Only one that runs on its own changes how those
     /// after it do.
     fn due(&mut self, command: Result<Command, Refusal>) -> Due {
+        if self.is_awaited() && command.as_ref().is_ok_and(|command| !command.introduces()) {
+            return Due::Answered(Refusal::Unauthenticated.into());
+        }
         if self.queued.is_some() {
             return Due::Queued(command);
         }
@@ -721,7 +758,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
     /// Has the client told once any of `names`, which it is about to read
     /// and keep, changes.
     async fn mind(&mut self, names: Vec<Vec<u8>>) {
-        if names.is_empty() {
+        if names.is_empty() || self.standing.access(self.database).is_none() {
             return;
         }
         let has_room = self.keep(weighed(&names)).is_ok();
@@ -762,8 +799,9 @@ impl<'server, K: Keyspace> Connection<'server, K> {
     }
 
     /// Runs commands on the keys, counted for the client.
-    const fn runner(&self) -> Runner<'_, K> {
-        Runner::new(self.keyspace, &self.kept)
+    fn runner(&self) -> Runner<'_, K> {
+        let access = self.standing.access(self.database);
+        Runner::new((self.keyspace, access), &self.kept)
     }
 
     /// About how many bytes it keeps from one request to the next.
@@ -911,7 +949,10 @@ impl<'server, K: Keyspace> Connection<'server, K> {
     async fn alone(&mut self, alone: Alone) -> Answered {
         let reply = match alone {
             Alone::Control(Control::Quit) => return Answered::plain(Reply::OK, After::Close),
-            Alone::Control(control) => Ok(self.control(control)),
+            Alone::Control(control) => {
+                let reply = self.control(control);
+                return Answered::plain(reply, self.standing.goes_on());
+            }
             Alone::Multi(multi) => self.multi(multi).await,
             Alone::Channel(channel) => self.channel(channel),
             reading @ (Alone::Scan { .. }
@@ -930,8 +971,18 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         Answered::plain(reply.unwrap_or_else(Reply::from), After::Open)
     }
 
-    /// Runs `channel`, a command about channels.
+    /// Runs `channel`, a command about channels. All databases share those, as
+    /// in Redis, and they go by the rights to the first.
     fn channel(&mut self, channel: Channel) -> Result<Reply, Refusal> {
+        let access = self.standing.access(0);
+        match &channel {
+            Channel::Unsubscribe(..) => {}
+            Channel::Publish(..) => allowed(access, Access::Write)?,
+            Channel::Subscribe(..)
+            | Channel::Channels(_)
+            | Channel::NumSub(_)
+            | Channel::NumPat => allowed(access, Access::Read)?,
+        }
         if let Channel::Subscribe(_, names) = &channel {
             self.keep(weighed(names))?;
         }
@@ -965,7 +1016,10 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 ]))
             }
             Alone::Keys(pattern) => run::keys(fetch, &pattern).await,
-            Alone::Eval(asked) => self.server.eval(fetch, asked, routed).await,
+            Alone::Eval(asked) => {
+                let fetch = (fetch, self.database);
+                self.server.eval(fetch, asked, routed).await
+            }
             Alone::Blocking(blocking) => {
                 let tries = Tries::of(blocking.taking);
                 routed(&tries.sources)?;
@@ -1025,13 +1079,37 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         Ok(())
     }
 
+    /// Goes by `credentials` from now on, if they are good. What it was told of
+    /// for who its client was before, it is told of no more.
+    fn show(&mut self, credentials: &Credentials) -> Result<(), Refusal> {
+        let now = self.keyspace.time();
+        let now = Deadline::from_nanos(u64::try_from(now.as_nanos()).unwrap_or(u64::MAX));
+        if self.standing.show(credentials, now)? == Before::Other {
+            self.untrack();
+            self.server.quiet(&mut self.listens, self.id);
+        }
+        Ok(())
+    }
+
     /// Runs a command about the connection or the server, which touches
     /// no key.
     fn control(&mut self, control: Control) -> Reply {
         match control {
             Control::Ping(None) => Reply::Status(Cow::Borrowed("PONG")),
             Control::Ping(Some(message)) | Control::Echo(message) => Reply::Bulk(message),
-            Control::Hello { protocol, name } => {
+            Control::Hello {
+                protocol,
+                name,
+                credentials,
+            } => {
+                let shown = match credentials {
+                    Some(credentials) => self.show(&credentials),
+                    None if self.is_awaited() => Err(Refusal::HelloFirst),
+                    None => Ok(()),
+                };
+                if let Err(refusal) = shown {
+                    return refusal.into();
+                }
                 if let Some(protocol) = protocol {
                     self.speak(protocol);
                 }
@@ -1040,7 +1118,9 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 }
                 self.hello()
             }
-            Control::Auth => Refusal::Password.into(),
+            Control::Auth(credentials) => self
+                .show(&credentials)
+                .map_or_else(Reply::from, |()| Reply::OK),
             Control::Select(number) => self.select(number).map_or_else(Reply::from, |()| Reply::OK),
             Control::SetInfo | Control::Quit | Control::Routing => Reply::OK,
             Control::Tracking(None) => {
@@ -1071,6 +1151,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                     self.keyspace = first;
                     self.database = 0;
                 }
+                self.standing.forget();
                 self.protocol = Protocol::Resp2;
                 self.name = None;
                 self.queued = None;

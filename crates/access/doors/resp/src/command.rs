@@ -7,6 +7,8 @@ pub use oleaph_storage::{Beat, Bounds, Ends, Lives, Renew, Score, Side, When};
 
 pub use oleaph_storage::Access;
 
+use oleaph_passes::Password;
+
 use crate::pattern::Pattern;
 use crate::reply::Protocol;
 use std::time::Duration;
@@ -65,6 +67,16 @@ pub enum Multi {
     Unwatch,
 }
 
+/// What a client shows to say who it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_structs, reason = "`AUTH` takes these two")]
+pub struct Credentials {
+    /// The name of the user, unless only a password is given.
+    pub user: Option<Vec<u8>>,
+    /// A password, or a pass.
+    pub password: Password,
+}
+
 /// A command about the connection or the server, which touches no key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -79,9 +91,11 @@ pub enum Control {
         protocol: Option<Protocol>,
         /// The connection's new name, if given.
         name: Option<Vec<u8>>,
+        /// What shows who the client is, if given.
+        credentials: Option<Credentials>,
     },
-    /// `AUTH ...`, which this server refuses: it takes no passwords.
-    Auth,
+    /// `AUTH [username] password`.
+    Auth(Credentials),
     /// `SELECT index`.
     Select(i64),
     /// `QUIT`: answer, then close.
@@ -123,6 +137,16 @@ pub enum Control {
 }
 
 impl Command {
+    /// Whether a client may ask it before it showed who it is, as in Redis.
+    pub(crate) const fn introduces(&self) -> bool {
+        matches!(
+            self,
+            Self::Control(
+                Control::Auth(_) | Control::Hello { .. } | Control::Quit | Control::Reset
+            )
+        )
+    }
+
     /// Whether what `CLIENT CACHING` said before it holds for the command
     /// after it.
     pub(crate) const fn leaves_caching(&self) -> bool {
