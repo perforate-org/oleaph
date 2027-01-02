@@ -46,6 +46,15 @@ impl<S: Shards> Graph for Moment<'_, S> {
         self.0.values(keys).await
     }
 
+    async fn records_within(
+        &self,
+        records: &[RecordOf],
+        most: usize,
+    ) -> Result<Option<Vec<Option<Vec<u8>>>>, Error> {
+        let keys: Vec<_> = records.iter().map(RecordOf::key).collect();
+        self.0.values_within(keys, most).await
+    }
+
     async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Error> {
         self.0.vertices(label).await
     }

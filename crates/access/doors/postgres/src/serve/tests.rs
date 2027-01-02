@@ -16,12 +16,20 @@ mod prepared;
 mod schemas;
 mod tables;
 
+use std::future::pending;
+use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_doors::{Amid, Load, Store};
 use oleaph_raft::rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 
 use self::client::{Asks, Client, over};
+use super::gone;
+use crate::cancel::Running;
+use crate::frame::Key;
+use crate::line::Line;
+use crate::refusal::Refusal;
 
 #[test]
 fn the_number_of_a_connection_is_never_below_zero() {
@@ -1164,6 +1172,28 @@ fn what_takes_too_long_is_stopped_by_another_connection() {
         late.cancel(client.key()).await;
         let told = client.sql("SELECT count(*) AS c FROM t").await;
         assert_eq!(told, "gives [c:20], (2), SELECT 1, idle");
+    });
+}
+
+#[test]
+fn what_a_client_that_left_asked_for_is_read_no_further() {
+    SimRuntime::with_seed(12).block_on(async {
+        let (near, far) = tokio::io::duplex(1 << 10);
+        let load = Load::within(&Store::of(1 << 20), None);
+        let mut line = Line::new(near, (load, Amid::default()));
+        let running = Arc::new(Running::default());
+        let key = Key {
+            process: 1,
+            secret: 1,
+        };
+        let entry = running.enter(key);
+        let endless = entry.unless_stopped(pending::<Result<(), Refusal>>());
+        drop(far);
+        let ended = tokio::select! {
+            ended = endless => ended,
+            never = gone(&mut line, entry.leaving()) => match never {},
+        };
+        assert!(ended.is_err(), "{ended:?}");
     });
 }
 

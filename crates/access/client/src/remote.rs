@@ -109,6 +109,7 @@ pub use self::chunk::share::{NotAPart, Part, Piece, Share, Sharing};
 pub use self::chunk::{Chunk, ChunkName, MOST_CHUNK, NotAChunkName};
 pub use self::moving::{Moved, Moving};
 use self::places::Body;
+use self::places::pairs::{put_keys, put_pairs, put_value, read_keys, read_pairs, read_value};
 pub use self::places::{
     Ask, Indexed, Indexing, Known, MOST_RANKED, Place, Ranked, Ranking, Slice, Sliced, Slicing,
     Sorted, Standing,
@@ -368,8 +369,9 @@ pub enum Call {
     /// here are to change: a [`Reply::Locked`]. Any replica answers it, and
     /// proves nothing.
     Locked(Vec<Span>),
-    /// What [`Call::Latest`] reads of `keys`, once one of them holds a
-    /// value, or once `within` passed: a [`Reply::Values`]. The leader
+    /// Which of `keys` hold a value, once one of them does, or once
+    /// `within` passed: a [`Reply::Values`] with an empty value for each
+    /// that does, however large it is, as many may wait for it. The leader
     /// keeps the caller waiting outside the shard's history, so a new
     /// leader knows nothing of it, and the caller asks again. A crash
     /// fault tolerant shard's leader answers it.
@@ -773,6 +775,16 @@ impl Request {
         Ok(out)
     }
 
+    /// Whether it is a call that [`only_reads`](Call::only_reads).
+    #[must_use]
+    pub fn only_reads(&self) -> bool {
+        if let Self::Shard(_, call) = self {
+            call.only_reads()
+        } else {
+            false
+        }
+    }
+
     /// Decodes what [`Request::encode`] wrote, all of `bytes`.
     ///
     /// # Errors
@@ -920,6 +932,39 @@ impl Call {
         } else {
             !matches!(self, Self::Run(_))
         }
+    }
+
+    /// Whether it only reads, so that its answer is of use to whoever asked alone: once
+    /// nobody waits for it any more, it may be given up midway.
+    #[must_use]
+    pub fn only_reads(&self) -> bool {
+        if let Self::Certified(call) = self {
+            return call.only_reads();
+        }
+        matches!(
+            self,
+            Self::Get { .. }
+                | Self::Latest(..)
+                | Self::Stored(_)
+                | Self::Await { .. }
+                | Self::LatestRange(_)
+                | Self::LatestRanking(_)
+                | Self::LatestSlice(..)
+                | Self::LatestIndexing(_)
+                | Self::LatestGraph(_)
+                | Self::AsOf(_)
+                | Self::History(_)
+                | Self::Scan { .. }
+                | Self::Parcel { .. }
+                | Self::Digests { .. }
+                | Self::Search(_)
+                | Self::Words(_)
+                | Self::Route(_)
+                | Self::Query(_)
+                | Self::Live(_)
+                | Self::Rehearse(_)
+                | Self::Watch { .. }
+        )
     }
 
     /// What it has the shard's log take, if it is to take a command as it is.
@@ -1830,48 +1875,6 @@ fn put_values(out: &mut Vec<u8>, at: Version, values: &[Option<Vec<u8>>]) -> io:
         .try_for_each(|value| put_value(out, value.as_deref()))
 }
 
-/// Writes a value that may be absent.
-fn put_value(out: &mut Vec<u8>, value: Option<&[u8]>) -> io::Result<()> {
-    match value {
-        None => out.push(NONE),
-        Some(value) => {
-            out.push(SOME);
-            put_bytes(out, value)?;
-        }
-    }
-    Ok(())
-}
-
-/// Writes `tag`, then `keys`, at most [`MOST_LATEST`] of them, as
-/// [`read_keys`] reads them.
-fn put_keys(out: &mut Vec<u8>, tag: u8, keys: &[Vec<u8>]) -> io::Result<()> {
-    out.push(tag);
-    put_count(out, keys.len())?;
-    keys.iter().try_for_each(|key| put_bytes(out, key))
-}
-
-/// Reads keys [`put_keys`] wrote, refusing more than [`MOST_LATEST`].
-fn read_keys(reader: &mut Reader<'_>) -> Result<Vec<Vec<u8>>, DecodeError> {
-    let count = reader.read::<u32>()?;
-    if usize::try_from(count).map_or(true, |count| count > MOST_LATEST) {
-        return Err(DecodeError::Invalid);
-    }
-    let mut keys = Vec::new();
-    for _ in 0..count {
-        keys.push(reader.bytes()?.to_vec());
-    }
-    Ok(keys)
-}
-
-/// Reads a value that may be absent.
-fn read_value(reader: &mut Reader<'_>) -> Result<Option<Vec<u8>>, DecodeError> {
-    match reader.read::<u8>()? {
-        NONE => Ok(None),
-        SOME => Ok(Some(reader.bytes()?.to_vec())),
-        other => Err(DecodeError::Tag(other)),
-    }
-}
-
 fn put_node(out: &mut Vec<u8>, tag: u8, node: Option<NodeId>) {
     out.push(tag);
     match node {
@@ -1925,24 +1928,6 @@ fn put_span(out: &mut Vec<u8>, tag: u8, span: &Span) -> io::Result<()> {
 fn put_entries(out: &mut Vec<u8>, entries: &[KeyValue]) -> io::Result<()> {
     out.push(ENTRIES);
     put_pairs(out, entries)
-}
-
-/// Appends `entries` as [`read_pairs`] reads them.
-fn put_pairs(out: &mut Vec<u8>, entries: &[KeyValue]) -> io::Result<()> {
-    put_count(out, entries.len())?;
-    entries.iter().try_for_each(|(key, value)| {
-        put_bytes(out, key)?;
-        put_bytes(out, value)
-    })
-}
-
-/// Reads entries: `count u32 (bytes(key) bytes(value))*`.
-fn read_pairs(reader: &mut Reader<'_>) -> Result<Vec<KeyValue>, DecodeError> {
-    let mut entries = Vec::new();
-    for _ in 0..reader.read::<u32>()? {
-        entries.push((reader.bytes()?.to_vec(), reader.bytes()?.to_vec()));
-    }
-    Ok(entries)
 }
 
 /// The keys at the ends of `span`.

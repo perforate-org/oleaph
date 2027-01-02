@@ -3,7 +3,8 @@
 //!
 //! The log holds the script's digest, never its body: the body lies in a
 //! key of the slot of the script's first key ([`group::reserved`]), which
-//! a call writes the first time it carries the body. A call that names a
+//! a call writes the first time it carries the body. A slot keeps its newest
+//! bodies, up to a bound. A call that names a
 //! body its slot does not hold aborts ([`Abort::Unscripted`]), and its
 //! gateway sends it again with the body.
 //!
@@ -931,12 +932,24 @@ impl Call {
     /// The key its slot keeps its body in.
     #[must_use]
     pub fn body_key(&self) -> Vec<u8> {
-        let mut rest = BODY.to_vec();
-        rest.extend_from_slice(match &self.target {
+        self.key_of(match &self.target {
             Target::Digest(digest) => digest.bytes(),
             Target::App(app) => app.as_str().as_bytes(),
-        });
-        group::reserved(self.slot(), &rest)
+        })
+    }
+
+    /// The key its slot keeps the body of `digest` in, another script's.
+    pub(super) fn key_of_body(&self, digest: Digest) -> Vec<u8> {
+        self.key_of(digest.bytes())
+    }
+
+    /// The key that lists the bodies its slot keeps, right before them.
+    pub(super) fn bodies_key(&self) -> Vec<u8> {
+        self.key_of(&[])
+    }
+
+    fn key_of(&self, body: &[u8]) -> Vec<u8> {
+        group::reserved(self.slot(), &[BODY, body].concat())
     }
 
     /// The keys of each name or prefix it declares, from the first to
@@ -1037,6 +1050,9 @@ impl Call {
         }
         if !self.is_beside() {
             reads.add_key(&self.body_key());
+            if self.body.is_some() {
+                reads.add_key(&self.bodies_key());
+            }
         }
         for (start, end) in self.groups() {
             reads.add_range(KeyRange::new(Bound::Included(&start), end.bound()));

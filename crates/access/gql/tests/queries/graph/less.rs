@@ -48,6 +48,30 @@ fn pages_need_less_room_than_an_answer() {
     }
 }
 
+//= docs/protection.md#memory-for-requests
+//# What a query reads next comes to 64 MiB at most, unless one row alone is larger.
+#[test]
+fn large_rows_are_read_a_few_at_a_time() {
+    let (mut held, _known) = people();
+    let all = Value::List((0..70).map(Value::Int64).collect());
+    let long = Value::Text("x".repeat(1 << 20));
+    let given = BTreeMap::from([("all".to_owned(), all), ("long".to_owned(), long)]);
+    let made = held.edit("FOR i IN $all INSERT (:Long {at: i, long: $long})", &given);
+    let _made = made.unwrap();
+    let text = "MATCH (n:Long) WHERE CHAR_LENGTH(n.long) > 9 RETURN n.at, 1";
+    let kept = (0..70).map(|at| [at, 1]);
+    for rows in held.in_room(text, &BTreeMap::new(), &Room::for_most(300 << 20)) {
+        let mut rows: Vec<_> = rows.unwrap().iter().map(|row| numbers(row)).collect();
+        rows.sort_unstable();
+        assert!(rows.into_iter().eq(kept.clone()));
+    }
+    // Each row is changed where all of them are.
+    let changed = held.edit("MATCH (n:Long) SET n.at = n.at + 1", &BTreeMap::new());
+    let _changed = changed.unwrap();
+    let largest = held.largest();
+    assert!((30 << 20..=64 << 20).contains(&largest), "{largest}");
+}
+
 /// The two numbers of a `row`.
 fn numbers(row: &[Value]) -> [i64; 2] {
     match row {

@@ -22,13 +22,13 @@ use crate::run::change::clear;
 use crate::run::change::reckon::Reckoner;
 use crate::run::change::refer;
 use crate::run::change::within::{self, Whereabouts};
-use crate::run::facts::Facts;
 use crate::run::facts::changed::Changes;
 use crate::run::facts::claims::Claimed;
+use crate::run::facts::{Facts, Staying};
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 use crate::run::{Broken, Run};
-use oleaph_shares::{Lease, Room};
+use oleaph_shares::Room;
 
 /// A graph and what edits, one after another, would change of it: each sees
 /// what those before it did.
@@ -231,9 +231,7 @@ impl<'q, G: Graph> Draft<'q, G> {
     /// The memory that it takes, which stays taken until that is dropped: hold it
     /// while what it [comes to](Self::conclude) is being changed.
     pub fn staying(&mut self) -> Staying {
-        Staying {
-            _lease: self.run.known().facts_mut().staying(),
-        }
+        self.run.known().facts_mut().staying()
     }
 
     /// What is to be changed by all the edits, which are over: rows name others
@@ -261,13 +259,6 @@ impl<'q, G: Graph> Draft<'q, G> {
     }
 }
 
-/// The memory that edits took.
-#[derive(Debug)]
-#[must_use]
-pub struct Staying {
-    _lease: Lease,
-}
-
 /// What edits read of a graph and would change of it, apart from the graph:
 /// it is kept while nobody asks anything.
 #[derive(Debug, Clone)]
@@ -277,6 +268,12 @@ pub struct Written {
 }
 
 impl Written {
+    /// What it takes its memory of.
+    #[must_use]
+    pub fn room(&self) -> Room {
+        self.facts.room()
+    }
+
     /// What is to be changed by all the edits so far, some of which may still
     /// lack something: [`Draft::conclude`] tells.
     ///

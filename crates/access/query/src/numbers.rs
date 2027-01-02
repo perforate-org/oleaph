@@ -455,6 +455,14 @@ impl<S: Shards> Graph for Numbering<'_, '_, S> {
         self.graph.records(records).await
     }
 
+    async fn records_within(
+        &self,
+        records: &[RecordOf],
+        most: usize,
+    ) -> Result<Option<Vec<Option<Vec<u8>>>>, Error> {
+        self.graph.records_within(records, most).await
+    }
+
     async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Error> {
         self.graph.vertices(label).await
     }
@@ -560,6 +568,14 @@ impl<G: Graph + Sync> Graph for Looked<'_, G> {
 
     async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, G::Error> {
         self.graph.records(records).await
+    }
+
+    async fn records_within(
+        &self,
+        records: &[RecordOf],
+        most: usize,
+    ) -> Result<Option<Vec<Option<Vec<u8>>>>, G::Error> {
+        self.graph.records_within(records, most).await
     }
 
     async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, G::Error> {

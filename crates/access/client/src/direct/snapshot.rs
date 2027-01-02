@@ -27,7 +27,10 @@ use oleaph_graph::{
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group;
-use oleaph_storage::{Deadline, End, KeyValue, Lifetime, Limit, Span, Unsettled, Version, Window};
+use oleaph_storage::{
+    Abort, Deadline, End, Failure, KeyValue, Lifetime, Limit, Quota, Span, Unsettled, Version,
+    Window,
+};
 
 use self::swept::{Entries, Piece, Sweeping};
 use super::{Direct, answer_to, misrouted};
@@ -165,6 +168,15 @@ fn unfit() -> Error {
     Error::Failed("an answer for each read".to_owned())
 }
 
+/// The value that `sight` is of.
+fn value_of(sight: Sight) -> Result<Option<Vec<u8>>, Error> {
+    if let Sight::Value(value) = sight {
+        Ok(value)
+    } else {
+        Err(unfit())
+    }
+}
+
 impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// `count` new ones of `uuids`, which nobody else has.
     pub(super) fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Error> {
@@ -247,7 +259,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
             let parts = self.holders(&unread)?;
             let is_alone = parts.len() == 1 && !is_begun;
             let along = if is_alone { steps } else { first };
-            let round = self.round(walks(parts, along)).await?;
+            let round = self.round(walks(parts, along), Quota::MOST).await?;
             for (_, sight) in round.found {
                 let (found, left) = walked(sight, along)?;
                 match found {
@@ -310,7 +322,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
                 };
             }
             let round = self
-                .round(vec![(shard, vec![((), Look::Common(common))])])
+                .round(vec![(shard, vec![((), Look::Common(common))])], Quota::MOST)
                 .await?;
             match round.found.into_iter().next() {
                 Some(((), Sight::Vertex(found))) => return answer_to::<Neighbors>(found),
@@ -400,13 +412,27 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         keys: impl IntoIterator<Item = Vec<u8>> + Send,
     ) -> Result<Vec<Option<Vec<u8>>>, Error> {
         let looks = keys.into_iter().map(Look::Value).collect();
-        let found = self.look(looks).await?.into_iter().map(|sight| {
-            let Sight::Value(value) = sight else {
-                return Err(unfit());
-            };
-            Ok(value)
-        });
-        found.collect()
+        self.look(looks).await?.into_iter().map(value_of).collect()
+    }
+
+    /// The same, unless it comes to more than about `most` bytes: then it is `None`,
+    /// and no shard tells of more than that.
+    pub(super) async fn values_within(
+        &self,
+        keys: Vec<Vec<u8>>,
+        most: usize,
+    ) -> Result<Option<Vec<Option<Vec<u8>>>>, Error> {
+        let quota = Quota::of(u64::try_from(most).unwrap_or(u64::MAX));
+        let looks = keys.into_iter().map(Look::Value).collect();
+        let sights = match self.look_within(looks, quota).await {
+            Err(Error::Refused(Abort::Failed(Failure::TooMuch(_)))) if quota < Quota::MOST => {
+                return Ok(None);
+            }
+            sights => sights?,
+        };
+        let values: Vec<_> = sights.into_iter().map(value_of).collect::<Result<_, _>>()?;
+        let bytes: usize = values.iter().flatten().map(Vec::len).sum();
+        Ok((bytes <= most).then_some(values))
     }
 
     /// How long what each of `keys` held is there, in their order; `None` for
@@ -454,7 +480,9 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         let mut unread = vec![Self::roster(label)];
         let mut pauses = pauses();
         while !unread.is_empty() {
-            let round = self.round(self.rosters(&unread, Look::Count)?).await?;
+            let round = self
+                .round(self.rosters(&unread, Look::Count)?, Quota::MOST)
+                .await?;
             for (_, sight) in round.found {
                 count = count.saturating_add(counted(&sight)?);
             }
@@ -519,7 +547,9 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         let mut unread = rosters.to_vec();
         let mut pauses = pauses();
         while !unread.is_empty() {
-            let round = self.round(self.rosters(&unread, look)?).await?;
+            let round = self
+                .round(self.rosters(&unread, look)?, Quota::MOST)
+                .await?;
             for (roster, sight) in round.found {
                 let page = page(sight)?;
                 rest.extend(roster.rest(&page));
@@ -544,7 +574,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         let mut unread = vec![fragment];
         let mut pauses = pauses();
         while !unread.is_empty() {
-            let round = self.round(self.fragments(unread)?).await?;
+            let round = self.round(self.fragments(unread)?, Quota::MOST).await?;
             for (_, sight) in round.found {
                 carried.push(rows(&sight)?);
             }
@@ -569,7 +599,9 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         let mut pauses = pauses();
         while let Some(shard) = self.alone() {
             let look = Look::Query(bytes.clone());
-            let round = self.round(vec![(shard, vec![((), look)])]).await?;
+            let round = self
+                .round(vec![(shard, vec![((), look)])], Quota::MOST)
+                .await?;
             if let Some(((), sight)) = round.found.first() {
                 return rows(sight).map(Some);
             }
@@ -880,11 +912,16 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
 
     /// What each of `looks` finds, in their order.
     async fn look(&self, looks: Vec<Look>) -> Result<Vec<Sight>, Error> {
+        self.look_within(looks, Quota::MOST).await
+    }
+
+    /// The same, where no call may tell of values that come to more than `quota`.
+    async fn look_within(&self, looks: Vec<Look>, quota: Quota) -> Result<Vec<Sight>, Error> {
         let mut found: BTreeMap<usize, Sight> = BTreeMap::new();
         let mut unread: Vec<_> = looks.iter().enumerate().collect();
         let mut pauses = pauses();
         loop {
-            let round = self.round(self.by_shard(&unread)?).await?;
+            let round = self.round(self.by_shard(&unread)?, quota).await?;
             found.extend(round.found);
             let Some(error) = round.waits else {
                 return Ok(found.into_values().collect());
@@ -901,9 +938,15 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         Ok(())
     }
 
-    /// Makes `calls` at once.
-    async fn round<K: Send>(&self, calls: Vec<(ShardId, Part<K>)>) -> Result<Round<K>, Error> {
-        let asked = calls.into_iter().map(|(shard, part)| self.ask(shard, part));
+    /// Makes `calls` at once, the values that each is told of within `quota`.
+    async fn round<K: Send>(
+        &self,
+        calls: Vec<(ShardId, Part<K>)>,
+        quota: Quota,
+    ) -> Result<Round<K>, Error> {
+        let asked = calls
+            .into_iter()
+            .map(|(shard, part)| self.ask(shard, part, quota));
         let mut round = Round {
             found: Vec::new(),
             unread: Vec::new(),
@@ -990,9 +1033,9 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
 
     /// What `part` finds on `shard`; the inner error when asking again
     /// may do, with what to ask for.
-    async fn ask<K>(&self, shard: ShardId, part: Part<K>) -> Result<Asked<K>, Error> {
+    async fn ask<K>(&self, shard: ShardId, part: Part<K>, quota: Quota) -> Result<Asked<K>, Error> {
         let (keys, looks): (Vec<_>, Vec<_>) = part.into_iter().unzip();
-        let call = Call::AsOf(AsOf::new(self.moment, looks));
+        let call = Call::AsOf(AsOf::new(self.moment, looks).within(quota));
         let reply = self.direct().call(shard, call).await?;
         if let Reply::AsOf(found) = reply {
             return if found.len() == keys.len() {

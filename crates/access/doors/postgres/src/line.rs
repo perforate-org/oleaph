@@ -1,5 +1,6 @@
 //! The bytes between the server and a client.
 
+use std::future::pending;
 use std::io::{self, Cursor};
 use std::num::NonZeroUsize;
 
@@ -256,14 +257,33 @@ impl Line {
         self.load.hold(held).map_err(|_| Broken::Crowded)
     }
 
-    /// Reads what comes next.
+    /// Comes once the client left, also where it did not say so, which is looked at
+    /// while what it sent is worked on. What else it sends is kept for later, as much as
+    /// one read takes, past which nobody looks.
+    pub(crate) async fn left(&mut self) {
+        while self.rest().len() < READ_SIZE {
+            match self.read().await {
+                Ok(More::Some) => {}
+                Ok(More::Over) | Err(_) => return,
+                Ok(More::Crowded) => break,
+            }
+        }
+        pending::<()>().await;
+    }
+
+    /// Reads what comes next, which the client is to go on with if it began a message.
     async fn more(&mut self) -> io::Result<More> {
+        if !self.rest().is_empty() {
+            self.amid.begin(self.whole.saturating_add(1));
+        }
+        self.read().await
+    }
+
+    /// Reads what comes next.
+    async fn read(&mut self) -> io::Result<More> {
         drop(self.arrived.drain(..self.taken.min(self.arrived.len())));
         self.taken = 0;
         let (length, room) = (self.arrived.len(), self.arrived.capacity());
-        if length > 0 {
-            self.amid.begin(self.whole.saturating_add(1));
-        }
         let least = length.saturating_add(READ_SIZE);
         if room < least {
             // Twice as many, so that a long message moves seldom, but not
@@ -294,6 +314,7 @@ mod tests {
     use tokio::time::timeout;
 
     use super::{Broken, FREE, Line, READ_SIZE};
+    use crate::frame::Message;
 
     /// A line whose client may take half of `room`, what tells where the
     /// client is, and the client.
@@ -312,6 +333,39 @@ mod tests {
         message[5..].fill(b' ');
         *message.last_mut().unwrap() = 0;
         message
+    }
+
+    #[tokio::test]
+    async fn a_client_that_leaves_is_noticed_and_what_it_sent_is_kept() {
+        let (mut line, amid, mut far) = line(1 << 20);
+        let waits = Duration::from_millis(20);
+        let between = format!("{amid:?}");
+        for part in [&message(50)[..], &message(60)[..30]] {
+            far.write_all(part).await.unwrap();
+            assert!(timeout(waits, line.left()).await.is_err(), "it is there");
+        }
+        // It is not it that takes its time while nobody reads.
+        assert_eq!(format!("{amid:?}"), between);
+        drop(far);
+        line.left().await;
+        line.left().await;
+        let came = line.messages().await.unwrap().messages;
+        assert_eq!(came.len(), 1, "{came:?}");
+        let over = line.messages().await.unwrap().messages;
+        assert!(matches!(over[..], [Message::Terminate]), "{over:?}");
+    }
+
+    #[tokio::test]
+    async fn no_more_is_read_ahead_than_one_read_takes() {
+        for reads in [1, 8] {
+            let (mut line, _amid, mut far) = line(1 << 20);
+            far.write_all(&message(READ_SIZE * reads)).await.unwrap();
+            drop(far);
+            let waits = Duration::from_millis(20);
+            assert!(timeout(waits, line.left()).await.is_err());
+            assert_eq!(line.arrived.len(), READ_SIZE);
+            assert_eq!(line.messages().await.unwrap().messages.len(), 1);
+        }
     }
 
     #[tokio::test]

@@ -44,6 +44,14 @@ PostgreSQL clients share 512 MiB for that; change it with `--unanswered <MiB>`.
   room fails with `53200` over PostgreSQL and `503` over HTTP, and the others go on. What a node
   works out for the queries of other nodes has 512 MiB of its own, and one space takes at most half
   of it.
+- **Large rows are read a few at a time.** What a query reads next comes to 64 MiB at most, unless
+  one row alone is larger.
+- **So it is as an index is made of what is there**, a column is added or a table is dropped. What
+  there is room for goes on at once, and the rest after it.
+- **Scripts of Redis clients do not pile up.** A shard keeps the newest of each slot, up to 1 MiB. An
+  older one works as before: it is sent there again when it is called.
+- **Nobody works for a client that is gone.** A query that only reads stops when the client that
+  asked closes its connection, on every node that reads for it. One that changes something goes on.
 - **To read a query takes memory as well**: 512 bytes for each word and sign, and 12 KiB more for
   each query within it. One that finds no room for that is refused in the same way, before it is
   read. An `INSERT` of a hundred thousand values fits; send more in several, or with `COPY`.

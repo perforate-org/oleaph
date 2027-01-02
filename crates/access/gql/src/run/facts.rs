@@ -67,6 +67,22 @@ use crate::run::facts::naming::{Party, Same, Through, Waiting};
 use crate::run::facts::witnessed::{Event, Witnessed};
 use oleaph_shares::{Full, Lease, Room};
 
+/// What is being read of the graph, a part after another.
+pub(crate) struct Begun {
+    /// What the last part was, unless it was too much at once.
+    read: Option<Read>,
+    /// What is still to be read, and how much of it at once.
+    missing: BTreeSet<Want>,
+    part: Part,
+}
+
+/// The memory that edits took.
+#[derive(Debug)]
+#[must_use]
+pub struct Staying {
+    _lease: Lease,
+}
+
 /// What is known of the graph: of the vertices what was read or written, and
 /// how the rest differs from what a read finds.
 #[derive(Debug, Clone, Default)]
@@ -187,6 +203,11 @@ impl Facts {
         Arc::clone(&self.reactions)
     }
 
+    /// What it takes its memory of.
+    pub(crate) fn room(&self) -> Room {
+        self.lease.room()
+    }
+
     /// These, for a query that takes its memory of `room`.
     pub(crate) fn in_room(self, room: &Room) -> Self {
         let mut lease = room.keep();
@@ -201,9 +222,11 @@ impl Facts {
     }
 
     /// What these take so far, which stays taken as long as that is held.
-    pub(crate) fn staying(&mut self) -> Lease {
+    pub(crate) fn staying(&mut self) -> Staying {
         let next = self.lease();
-        mem::replace(&mut self.lease, next)
+        Staying {
+            _lease: mem::replace(&mut self.lease, next),
+        }
     }
 
     /// Nothing yet, of the memory for the query.
@@ -1091,32 +1114,75 @@ impl Facts {
         self.properties.record(owner)
     }
 
-    /// Reads `missing` from `graph`, for this to [`learn`](Self::learn) it.
-    pub(super) async fn look<G: Graph>(
-        &self,
-        graph: &G,
-        missing: BTreeSet<Want>,
-    ) -> Result<Read, Broken<G::Error>> {
-        Read::of(graph, missing, &self.properties).await
-    }
-
     /// Knows what is `missing`, as `graph` has it: a part of it after another
     /// where that is much, for there to be room for each before it is read.
     pub(super) async fn find<G: Graph>(
         &mut self,
         graph: &G,
-        mut missing: BTreeSet<Want>,
+        missing: BTreeSet<Want>,
     ) -> Result<(), Broken<G::Error>> {
-        let mut part = Part::default();
-        while !missing.is_empty() {
-            let last = missing.iter().nth(part.most().get()).copied();
-            let later = last.map(|next| missing.split_off(&next));
-            let read = self.look(graph, missing).await?;
-            part = part.after(read.weight());
-            self.learn(read)?;
-            missing = later.unwrap_or_default();
+        let begun = self.first(graph, missing).await?;
+        self.go_on(graph, begun).await
+    }
+
+    /// Reads the first part of what is `missing` from `graph`, for this to
+    /// [`go_on`](Self::go_on) from there.
+    pub(super) async fn first<G: Graph>(
+        &self,
+        graph: &G,
+        missing: BTreeSet<Want>,
+    ) -> Result<Begun, Broken<G::Error>> {
+        let part = Part::default();
+        self.part(graph, missing, part).await
+    }
+
+    /// Knows what was `begun` to be read from `graph`, and the rest of it.
+    pub(super) async fn go_on<G: Graph>(
+        &mut self,
+        graph: &G,
+        mut begun: Begun,
+    ) -> Result<(), Broken<G::Error>> {
+        loop {
+            if let Some(read) = begun.read {
+                self.learn(read)?;
+            }
+            if begun.missing.is_empty() {
+                return Ok(());
+            }
+            begun = self.part(graph, begun.missing, begun.part).await?;
         }
-        Ok(())
+    }
+
+    /// Reads `part` of what is `missing` from `graph`, unless it is too much at once.
+    async fn part<G: Graph>(
+        &self,
+        graph: &G,
+        mut missing: BTreeSet<Want>,
+        part: Part,
+    ) -> Result<Begun, Broken<G::Error>> {
+        if missing.is_empty() {
+            return Ok(Begun {
+                read: None,
+                missing,
+                part,
+            });
+        }
+        let last = missing.iter().nth(part.most().get()).copied();
+        let later = last.map(|next| missing.split_off(&next));
+        let mut later = later.unwrap_or_default();
+        let wants = missing.clone();
+        let read = Read::within(graph, wants, &self.properties, part.bytes()).await?;
+        if read.is_none() {
+            later.append(&mut missing);
+        }
+        let part = read
+            .as_ref()
+            .map_or_else(|| part.less(), |read| part.after(read.weight()));
+        Ok(Begun {
+            read,
+            missing: later,
+            part,
+        })
     }
 
     /// Knows what was `read`.

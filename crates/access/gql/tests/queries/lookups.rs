@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::FutureExt as _;
 use oleaph_gql::{
-    Answer, Broken, Carriers, Edit, End, Fault, Graph as _, Mark, Name, Parsed, Query, Sharing,
-    Value, fill, fill_edges, numbered_edges,
+    Answer, Broken, Carriers, Edit, End, Fault, Graph as _, Mark, Name, Parsed, Query, Room,
+    Sharing, Value, fill, fill_edges, numbered_edges,
 };
 use oleaph_graph::Vgp;
 
@@ -310,7 +310,8 @@ fn an_index_is_filled_with_an_entry_of_each_node_that_has_the_property() {
     for (called, many) in [("Person_age", 3), ("Person_name", 4)] {
         let (id, _index) = catalog.indexes().named(&called.parse().unwrap()).unwrap();
         let building = catalog.building(id).unwrap().unwrap();
-        let filled = fill(&held, (catalog, building), held.nodes()).now_or_never();
+        let filled =
+            fill((&held, &Room::default()), (catalog, building), held.nodes()).now_or_never();
         let changes = filled.unwrap().unwrap();
         let entries = changes.moved.iter().flat_map(|moved| {
             let places = moved.upkeep.gained.iter();
@@ -331,8 +332,9 @@ fn an_index_is_filled_with_an_entry_of_each_edge_that_has_the_property() {
         let (id, index) = catalog.indexes().named(&called.parse().unwrap()).unwrap();
         let building = catalog.building(id).unwrap().unwrap();
         let filled = async {
-            let edges = numbered_edges(&held, index.carriers(), held.nodes()).await?;
-            fill_edges(&held, (catalog, building), &edges).await
+            let edges =
+                numbered_edges((&held, &Room::default()), index.carriers(), held.nodes()).await?;
+            fill_edges((&held, &Room::default()), (catalog, building), &edges).await
         };
         let changes = filled.now_or_never().unwrap().unwrap();
         let entries = changes.entered.iter();
@@ -351,7 +353,8 @@ fn an_index_of_each_vertex_is_filled_with_edges_that_lack_the_property_too() {
         .catalog()
         .edge_label(&"KNOWS".parse().unwrap())
         .unwrap();
-    let edges = numbered_edges(&held, Carriers::Edges(label), held.nodes());
+    let room = Room::default();
+    let edges = numbered_edges((&held, &room), Carriers::Edges(label), held.nodes());
     let edges = edges.now_or_never().unwrap().unwrap();
     for text in [
         "MATCH (:Person {name: 'Ada'})-[e:KNOWS]->(:Person {name: 'Bob'}) REMOVE e.age",
@@ -363,7 +366,7 @@ fn an_index_of_each_vertex_is_filled_with_edges_that_lack_the_property_too() {
     let catalog = held.catalog();
     let named = catalog.indexes().named(&"KNOWS_age_From".parse().unwrap());
     let building = catalog.building(named.unwrap().0).unwrap().unwrap();
-    let filled = fill_edges(&held, (catalog, building), &edges).now_or_never();
+    let filled = fill_edges((&held, &Room::default()), (catalog, building), &edges).now_or_never();
     let changes = filled.unwrap().unwrap();
     let entries = changes.entered.iter();
     let entries = entries.map(|(edge, place)| place.edge_entry(*edge));

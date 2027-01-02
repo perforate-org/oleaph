@@ -181,6 +181,31 @@ fn a_node_answers_the_clients_of_postgresql_itself() {
 }
 
 #[test]
+fn whichever_node_is_asked_the_one_that_leads_runs_it() {
+    let dirs = std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    let options = ["--postgres", "127.0.0.1:0", "--postgres-anyone"];
+    let [mut first, second] = super::redis::cluster(&dirs, &options);
+    let nodes = [&first, &second].map(served);
+    let of = |node: usize, sql: &str| anyone("default", sql).of(&nodes[node]);
+    until(&mut first, "CREATE TABLE\0", || {
+        of(0, "CREATE TABLE pet (name TEXT)")
+    });
+    let names = ["Rex", "Tom"];
+    for (node, name) in names.iter().enumerate() {
+        let added = of(node, &format!("INSERT INTO pet VALUES ('{name}')"));
+        assert!(added.contains("INSERT 0 1\0"), "node {node}: {added}");
+    }
+    for node in 0..nodes.len() {
+        let found = of(node, "SELECT name FROM pet");
+        let has_both = names.iter().all(|name| found.contains(name));
+        assert!(has_both, "node {node}: {found}");
+    }
+    for console in [first, second] {
+        drop(console.quit());
+    }
+}
+
+#[test]
 fn what_is_notified_at_one_node_is_heard_at_the_others() {
     let dirs = std::array::from_fn(|_| tempfile::tempdir().unwrap());
     let options = ["--postgres", "127.0.0.1:0", "--postgres-anyone"];

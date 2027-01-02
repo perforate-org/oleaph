@@ -176,6 +176,14 @@ impl<M: Keys> Graph for Whole<'_, '_, M> {
         self.part.records(records).await
     }
 
+    async fn records_within(
+        &self,
+        records: &[RecordOf],
+        most: usize,
+    ) -> Result<Option<Vec<Option<Vec<u8>>>>, Self::Error> {
+        self.part.records_within(records, most).await
+    }
+
     async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Self::Error> {
         let listed = roster(label).whole(self.most, |roster| self.part.list(roster))?;
         Ok(listed.ok_or(Unread::TooMuch)?)
@@ -291,7 +299,13 @@ mod tests {
             .records(&vertices.map(RecordOf::vertex))
             .now_or_never();
         let record = Some(b"record".to_vec());
-        assert_eq!(records.unwrap().unwrap(), [None, None, record]);
+        let found = vec![None, None, record];
+        assert_eq!(records.unwrap().unwrap(), found);
+        for (most, within) in [(5, None), (6, Some(found))] {
+            let asked = vertices.map(RecordOf::vertex);
+            let told = whole.records_within(&asked, most).now_or_never();
+            assert_eq!(told.unwrap().unwrap(), within, "{most}");
+        }
     }
 
     #[test]

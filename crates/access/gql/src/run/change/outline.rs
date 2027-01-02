@@ -206,8 +206,7 @@ impl Outline {
             let _vertex = added.ok_or(Broken::TooMany)?;
         }
         let edges = self.edges();
-        let read = known.facts().look(graph, self.wants()).await?;
-        known.facts_mut().learn(read)?;
+        known.facts_mut().find(graph, self.wants()).await?;
         let between = edges.iter().map(|edge| {
             let ends = edge.ends();
             Ends::new(ends.from(), edge.label(), ends.to())

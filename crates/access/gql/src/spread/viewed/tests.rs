@@ -8,6 +8,7 @@ use lara_graph::{Direction, EdgeLabel, NodeId, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
+use oleaph_data::{PropertyId, Record, Value as _};
 use oleaph_graph::{
     AnyProperty, AnyRead, Ask, Ends, FIRST_NAMED, Failure, Found, GlobalVertexId, GraphRead,
     Neighbors, PropertyValue, Refusal, Vgp,
@@ -157,8 +158,14 @@ const COLUMNS: [AnyProperty; 4] = [
     AnyProperty::new(FIRST_NAMED + 2),
 ];
 
+/// The properties of a record, the first of which has a name.
+const NAMED: [PropertyId; 2] = [
+    PropertyId::new(FIRST_NAMED),
+    PropertyId::new(FIRST_NAMED + 1),
+];
+
 /// A person, 1, who knows another, 2, and a spy, 3, who knows them too. All
-/// have 7 in each of [`COLUMNS`].
+/// have 7 in each of [`COLUMNS`] and of what is [`NAMED`].
 #[derive(Debug)]
 struct Ring {
     spy: NodeLabel,
@@ -212,7 +219,8 @@ impl Graph for Ring {
     }
 
     async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Infallible> {
-        Ok(vec![None; records.len()])
+        let record = Record::of(NAMED.map(|property| (property, vec![7]))).unwrap();
+        Ok(vec![Some(record.to_bytes()); records.len()])
     }
 
     async fn vertices(&self, _: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Infallible> {
@@ -276,7 +284,10 @@ fn every_read_leaves_out_what_is_hidden() {
     let see = |of| Permit::new(of, Right::See);
     let permits = [
         see(Selected::Nodes(person.clone())),
-        Permit::new(Selected::Nodes(person), Right::Read(Extent::Property(name))),
+        Permit::new(
+            Selected::Nodes(person),
+            Right::Read(Extent::Property(name.clone())),
+        ),
         see(Selected::Edges(knows)),
     ];
     let view = View::new(&permits.into_iter().collect(), &catalog);
@@ -332,6 +343,15 @@ fn every_read_leaves_out_what_is_hidden() {
     ] {
         assert_eq!(find(read), Err(gone), "{read:?}");
     }
+
+    let [readable, _] = NAMED;
+    assert_eq!(catalog.property(&name), Some(readable));
+    let shown = Record::of([(readable, vec![7])]).unwrap().to_bytes();
+    let asked = [one, three].map(RecordOf::vertex);
+    let records = viewed.records(&asked).now_or_never().unwrap();
+    assert_eq!(records, Ok(vec![Some(shown), None]));
+    let within = viewed.records_within(&asked, 99).now_or_never().unwrap();
+    assert_eq!(within.map(Option::unwrap), records);
 }
 
 #[test]

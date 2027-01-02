@@ -191,6 +191,7 @@ d5a889c77b14c3c5 crates/access/gql/tests/queries/declared/views.rs a_view_that_l
 d7d8a3e9b11ad12f crates/access/gql/tests/queries/declared/views.rs what_a_view_reads_stays_as_long_as_it_does
 aa984edb96fa8d34 crates/access/gql/tests/queries/edits.rs a_value_that_has_no_place_in_an_index_is_not_kept
 2fcf731cee1ae189 crates/access/gql/tests/queries/graph/crowded.rs edges_that_are_read_count
+3bdc92a53bce566c crates/access/gql/tests/queries/graph/less.rs large_rows_are_read_a_few_at_a_time
 84ef14e546a57226 crates/access/gql/tests/queries/lookups.rs edges_of_a_value_are_found_in_their_index_with_both_ends
 3c079b4e94ee0389 crates/access/gql/tests/queries/lookups/beside.rs a_few_edges_of_a_node_are_read_and_no_others
 d9e8b1a179865a1f crates/access/gql/tests/queries/made_up/cheapest.rs made_up_cheapest_paths_are_the_cheapest_there_are
@@ -279,6 +280,7 @@ cd748cd95bc9e780 crates/access/query/tests/queries/declared/renames.rs a_large_t
 3cd510892fabb908 crates/access/query/tests/queries/declared/together/stopped.rs a_change_that_is_stopped_is_made_whole_or_not_at_all
 e220fef355d2a80a crates/access/query/tests/queries/edits.rs what_queries_at_once_insert_conflicts_with_what_the_others_did
 6800d4c01b9134c6 crates/access/query/tests/queries/edits/led.rs only_an_app_changes_what_a_committee_keeps_for_someone
+acf4bb88898e94df crates/access/query/tests/queries/edits/led.rs what_only_reads_is_run_no_further_once_nobody_waits_for_it
 10248866e500d790 crates/access/query/tests/queries/granted.rs nobody_reads_a_secret_that_was_written_once_they_may_not
 48e1b18cc25a6793 crates/access/query/tests/queries/granted.rs one_is_answered_as_if_there_were_what_they_may_see
 8e58a295cf70e1f8 crates/access/query/tests/queries/granted.rs the_system_tells_of_a_sequence_with_the_column_that_has_its_numbers
@@ -296,6 +298,7 @@ c09d4f33e8a5b060 crates/access/query/tests/queries/granted/sub_graph.rs the_rest
 56df1ddd579c279e crates/access/query/tests/queries/granted/written.rs who_was_granted_nothing_of_the_kind_changes_nothing
 4cb73ccab241df34 crates/access/query/tests/queries/indexes.rs a_value_that_only_one_may_have_is_given_once
 b32ad454fb19c6c6 crates/access/query/tests/queries/indexes.rs an_index_is_made_and_dropped_while_others_write
+552ceecc4a7ed169 crates/access/query/tests/queries/indexes.rs large_rows_are_gone_through_with_as_many_at_once_as_there_is_room_for
 4be49fdca3f8af57 crates/access/query/tests/queries/moved.rs an_answer_is_of_one_moment_while_partitions_move
 9331ffa0f1199d7e crates/access/query/tests/queries/statements.rs a_node_with_too_many_edges_becomes_another_too
 d6d3be26faae526c crates/access/query/tests/queries/statements.rs a_query_adds_no_edge_where_there_is_a_way_back
@@ -874,6 +877,7 @@ b152b908dd123c9c crates/storage/src/command/install/parts/tests.rs a_part_packs_
 1d5584ffb22c2a05 crates/storage/src/command/install/parts/tests.rs apps_of_one_engine_share_its_parts_wherever_it_lies
 602a06f4611854f0 crates/storage/src/command/kept/area/turns.rs a_turn_that_keeps_as_much_as_it_may_makes_no_more_calls
 10f04f5b5830aafe crates/storage/src/command/kept/outbox.rs there_is_room_for_so_many_mails_and_bytes
+7eb638b8f2769508 crates/storage/src/command/kept/running/tests.rs a_slot_keeps_its_newest_bodies
 c45db34b0ae4bd18 crates/storage/src/command/kept/running/tests/ahead.rs a_shard_refuses_a_claim_its_keys_do_not_bear_out
 7e1272c015e6495e crates/storage/src/command/kept/running/tests/apps.rs a_daemon_s_call_runs_once_until_its_next_turn
 5087da368e4f5b62 crates/storage/src/command/kept/running/tests/apps.rs a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number

@@ -4,6 +4,8 @@
 //! Each step may be taken again: who makes or drops something that someone
 //! left half made or half dropped goes on with it.
 
+mod halves;
+
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -14,13 +16,14 @@ use oleaph_client::{Basis, Direct, Moment, Shards, Snapshot, Tries, Unmade};
 use oleaph_codec::Order;
 use oleaph_gql::{
     Carriers, Catalog, Changes, Dependents, Draft, Fault, Graph as _, IndexId, Mark, Numbered,
-    Page, Paged, Part, Phase, Refused, Rows, Sequence, Stretch, Undeclared, Unfit, Unindexed,
-    Written, adapt, apart, clear, ends_at, ends_from, fill, fill_edges, numbered_edges,
+    Page, Paged, Part, Phase, Refused, Room, Rows, Sequence, Staying, Stretch, Undeclared, Unfit,
+    Unindexed, Written, adapt, apart, clear, ends_at, ends_from, fill, fill_edges, numbered_edges,
 };
 use oleaph_graph::{Ends, GlobalVertexId, Roster, Vgp};
 use oleaph_shard::SpaceId;
 use oleaph_storage::WriteBatch;
 
+use self::halves::{done, taken};
 use super::{Greatest, Left, Pass, Site, Whole};
 use crate::catalogs::{Catalogs, Error};
 use crate::numbers::{self, Numbering, Numbers, Onward};
@@ -81,6 +84,15 @@ impl<'w> Work<'w> {
     }
 }
 
+/// Which edges of some vertices are cleared away.
+#[derive(Debug, Clone, Copy)]
+enum Lost {
+    /// Those that go with vertices that do.
+    WithVertices,
+    /// Those of a table that leave them.
+    Of(Rows),
+}
+
 /// How much of what is left of tables and indexes is cleared away in one call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Clearing {
@@ -135,6 +147,8 @@ enum Cleared {
 pub(crate) struct Live<'shards, S> {
     shards: &'shards S,
     space: SpaceId,
+    /// What all that is under way at once takes its memory of.
+    room: Room,
 }
 
 impl<S: Shards> Site for Live<'_, S> {
@@ -189,24 +203,14 @@ impl<S: Shards> Site for Live<'_, S> {
         while !left.is_empty() {
             let (pages, rest) = self.page(&left, Whom::All).await?;
             let vertices: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
-            let ends = match rows {
-                Rows::Nodes(_) => Vec::new(),
-                Rows::Edges(_) => self.ends(rows, &vertices).await?,
-            };
-            let parts: Vec<_> = match rows {
-                Rows::Nodes(_) => vertices.chunks(EACH).map(Part::Nodes).collect(),
-                Rows::Edges(_) => ends.chunks(EACH).map(Part::Edges).collect(),
-            };
-            let done = match pass {
-                Pass::Look => self.look(rows, catalog, &parts).await,
-                Pass::Adapt => {
-                    let work = parts.into_iter().map(|part| Work::Adapt(rows, part));
-                    self.carry_out(&work.collect::<Vec<_>>(), catalog)
-                        .await
-                        .map(|()| Vec::new())
+            let found = match rows {
+                Rows::Nodes(_) => {
+                    let parts: Vec<_> = vertices.chunks(EACH).map(Part::Nodes).collect();
+                    self.pass(rows, catalog, (pass, &parts)).await
                 }
+                Rows::Edges(_) => self.pass_edges(rows, catalog, (pass, &vertices)).await,
             };
-            for (sequence, number) in done.map_err(|error| error.told(catalog))? {
+            for (sequence, number) in found.map_err(|error| error.told(catalog))? {
                 let most = greatest.entry(sequence).or_insert(number);
                 *most = sequence
                     .last_of([number, *most].into_iter())
@@ -230,14 +234,14 @@ impl<S: Shards> Site for Live<'_, S> {
         while !left.is_empty() {
             let (pages, rest) = self.page(&left, Whom::All).await?;
             let vertices: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
-            for some in vertices.chunks(IN_A_GO) {
-                let edges = self.edges(carriers, some).await?;
-                let enter = |each| Work::Enter(id, each);
-                let work = match carriers {
-                    Carriers::Nodes(_) => Work::each(some, |each| Work::Fill(id, each)),
-                    Carriers::Edges(_) | Carriers::EdgesAt(..) => Work::each(&edges, enter),
-                };
-                self.carry_out(&work, catalog).await?;
+            match carriers {
+                Carriers::Nodes(_) => {
+                    let work = Work::each(&vertices, |each| Work::Fill(id, each));
+                    self.carry_out(&work, catalog).await?;
+                }
+                Carriers::Edges(_) | Carriers::EdgesAt(..) => {
+                    self.enter((id, carriers), &vertices, catalog).await?;
+                }
             }
             left = rest;
         }
@@ -259,9 +263,13 @@ impl<S: Shards> Site for Live<'_, S> {
 }
 
 impl<'shards, S: Shards> Live<'shards, S> {
-    /// `space` on `shards`.
-    pub(crate) const fn new(shards: &'shards S, space: SpaceId) -> Self {
-        Self { shards, space }
+    /// `space` on `shards`, where a change takes its memory of `room`.
+    pub(crate) const fn new(shards: &'shards S, space: SpaceId, room: Room) -> Self {
+        Self {
+            shards,
+            space,
+            room,
+        }
     }
 
     /// Has index `id` go: another may be called as it was at once, and it is gone for
@@ -412,7 +420,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
             loop {
                 let graph = Moment::now(self.shards, self.space);
                 let mut draft = written.map_or_else(
-                    || Draft::of(&graph, of.0),
+                    || Draft::of(&graph, of.0).in_room(&self.room),
                     |written| Draft::resumed(&graph, written.clone()).by(of.0),
                 );
                 match apart(|| draft.part_with(of, &vertices)).await {
@@ -505,22 +513,121 @@ impl<'shards, S: Shards> Live<'shards, S> {
         edges: Option<&[Rows]>,
         catalog: &Arc<Catalog>,
     ) -> Result<usize, Unanswered> {
+        let all = [vertices];
+        let clear_edges = |from: Lost| {
+            done(&all, move |some| {
+                apart(|| self.clear_edges(some, from, catalog))
+            })
+        };
+        let mut gone = Vec::new();
         let Some(edges) = edges else {
-            let ends = self.ends_at(vertices, catalog).await?;
-            let beside = Work::each(&ends, |each| Work::Clear(Part::Edges(each)));
-            self.carry_out(&beside, catalog).await?;
+            gone.extend(clear_edges(Lost::WithVertices).await?);
             let work = Work::each(vertices, |each| Work::Clear(Part::Nodes(each)));
             self.carry_out(&work, catalog).await?;
-            return Ok(ends.len().saturating_add(vertices.len()));
+            gone.push(vertices.len());
+            return Ok(gone.iter().sum());
         };
-        let mut gone = 0_usize;
         for rows in edges {
-            let ends = self.ends(*rows, vertices).await?;
-            let work = Work::each(&ends, |each| Work::Clear(Part::Edges(each)));
-            self.carry_out(&work, catalog).await?;
-            gone = gone.saturating_add(ends.len());
+            gone.extend(clear_edges(Lost::Of(*rows)).await?);
         }
-        Ok(gone)
+        Ok(gone.iter().sum())
+    }
+
+    /// Clears away the edges of `vertices` that are `lost`: how many.
+    async fn clear_edges(
+        &self,
+        vertices: &[GlobalVertexId],
+        lost: Lost,
+        catalog: &Arc<Catalog>,
+    ) -> Result<usize, Unanswered> {
+        let ends = match lost {
+            Lost::WithVertices => self.ends_at(vertices, catalog).await?,
+            Lost::Of(rows) => self.ends(rows, vertices).await?,
+        };
+        let _lease = taken(&self.room, &ends)?;
+        let work = Work::each(&ends, |each| Work::Clear(Part::Edges(each)));
+        self.carry_out(&work, catalog).await?;
+        Ok(ends.len())
+    }
+
+    /// Adds the edges that leave `vertices` and are of `carriers` to index `id`, which is
+    /// being built in `catalog`.
+    async fn enter(
+        &self,
+        (id, carriers): (IndexId, Carriers),
+        vertices: &[GlobalVertexId],
+        catalog: &Arc<Catalog>,
+    ) -> Result<(), Unanswered> {
+        for go in vertices.chunks(IN_A_GO) {
+            let all = [go];
+            let entered = done(&all, |some| {
+                apart(|| self.enter_at_once((id, carriers), some, catalog))
+            });
+            let _entered: Vec<()> = entered.await?;
+        }
+        Ok(())
+    }
+
+    /// As [`Self::enter`], of as many vertices as there is memory for.
+    async fn enter_at_once(
+        &self,
+        (id, carriers): (IndexId, Carriers),
+        vertices: &[GlobalVertexId],
+        catalog: &Arc<Catalog>,
+    ) -> Result<(), Unanswered> {
+        let edges = self.edges(carriers, vertices).await?;
+        let _lease = taken(&self.room, &edges)?;
+        let work = Work::each(&edges, |each| Work::Enter(id, each));
+        self.carry_out(&work, catalog).await
+    }
+
+    /// Goes through each of `parts`, of the table of `rows` in `catalog`, as `pass`
+    /// says: the greatest numbers in each, where it looks at those.
+    async fn pass(
+        &self,
+        rows: Rows,
+        catalog: &Arc<Catalog>,
+        (pass, parts): (Pass, &[Part<'_>]),
+    ) -> Result<Vec<(Sequence, i64)>, Unanswered> {
+        match pass {
+            Pass::Look => self.look(rows, catalog, parts).await,
+            Pass::Adapt => {
+                let work = parts.iter().map(|part| Work::Adapt(rows, *part));
+                self.carry_out(&work.collect::<Vec<_>>(), catalog).await?;
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    /// As [`Self::pass`], of the edges of the table that leave `vertices`.
+    async fn pass_edges(
+        &self,
+        rows: Rows,
+        catalog: &Arc<Catalog>,
+        (pass, vertices): (Pass, &[GlobalVertexId]),
+    ) -> Result<Vec<(Sequence, i64)>, Unanswered> {
+        let mut found = Vec::new();
+        for go in vertices.chunks(IN_A_GO) {
+            let all = [go];
+            let passed = done(&all, |some| {
+                apart(|| self.pass_edges_at_once(rows, catalog, (pass, some)))
+            });
+            found.extend(passed.await?.into_iter().flatten());
+        }
+        Ok(found)
+    }
+
+    /// As [`Self::pass_edges`], of as many vertices as there is memory for.
+    async fn pass_edges_at_once(
+        &self,
+        rows: Rows,
+        catalog: &Arc<Catalog>,
+        (pass, vertices): (Pass, &[GlobalVertexId]),
+    ) -> Result<Vec<(Sequence, i64)>, Unanswered> {
+        let ends = self.ends(rows, vertices).await?;
+        let _lease = taken(&self.room, &ends)?;
+        let parts: Vec<_> = ends.chunks(EACH).map(Part::Edges).collect();
+        self.pass(rows, catalog, (pass, &parts)).await
     }
 
     /// The ends of all edges that go with those of `vertices` which are to be
@@ -533,7 +640,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
         let mut tries = Tries::default();
         loop {
             let graph = Moment::now(self.shards, self.space);
-            match ends_at(&graph, catalog, vertices).await {
+            match ends_at((&graph, &self.room), catalog, vertices).await {
                 Ok(ends) => return Ok(ends.into_iter().collect()),
                 Err(Broken::Unread(error)) => tries.again(self.shards, error.into()).await?,
                 Err(other) => return Err(other.into()),
@@ -571,7 +678,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
         let mut tries = Tries::default();
         loop {
             let graph = Moment::now(self.shards, self.space);
-            match numbered_edges(&graph, carriers, vertices).await {
+            match numbered_edges((&graph, &self.room), carriers, vertices).await {
                 Ok(edges) => return Ok(edges),
                 Err(Broken::Unread(error)) => tries.again(self.shards, error.into()).await?,
                 Err(other) => return Err(other.into()),
@@ -584,10 +691,10 @@ impl<'shards, S: Shards> Live<'shards, S> {
         for some in work.chunks(AT_ONCE) {
             // Of a type that does not say what is within: to look through all of it
             // for whether it may be sent goes deeper than the compiler does.
-            let done = some
-                .iter()
-                .map(|one| -> BoxFuture<'_, _> { apart(|| self.transact(*one, catalog)) });
-            let _done: Vec<()> = try_join_all(done).await?;
+            let all = done(some, |one| -> BoxFuture<'_, _> {
+                apart(|| self.transact(one, catalog))
+            });
+            let _done: Vec<()> = all.await?;
         }
         Ok(())
     }
@@ -599,11 +706,13 @@ impl<'shards, S: Shards> Live<'shards, S> {
         loop {
             let basis = Basis::now(self.shards, self.space);
             let graph = Numbering::new(self.shards, &basis, &numbers);
-            let unmade = match changes(work, &graph, &trial.catalog).await {
-                Ok(changes) => match apart(|| basis.commit(&changes, &trial.tries)).await {
-                    Ok(_numbers) => return Ok(()),
-                    Err(unmade) => unmade,
-                },
+            let unmade = match changes(work, (&graph, &self.room), &trial.catalog).await {
+                Ok((changes, _staying)) => {
+                    match apart(|| basis.commit(&changes, &trial.tries)).await {
+                        Ok(_numbers) => return Ok(()),
+                        Err(unmade) => unmade,
+                    }
+                }
                 Err(Unanswered::Broken(broken)) => unmade(broken)?,
                 Err(other) => return Err(other),
             };
@@ -621,8 +730,10 @@ impl<'shards, S: Shards> Live<'shards, S> {
     ) -> Result<Vec<(Sequence, i64)>, Unanswered> {
         let mut greatest = Vec::new();
         for some in parts.chunks(AT_ONCE) {
-            let looked = some.iter().map(|part| self.look_at(rows, catalog, *part));
-            greatest.extend(try_join_all(looked).await?.into_iter().flatten());
+            let looked = done(some, |part| -> BoxFuture<'_, _> {
+                apart(|| self.look_at(rows, catalog, part))
+            });
+            greatest.extend(looked.await?.into_iter().flatten());
         }
         Ok(greatest)
     }
@@ -639,7 +750,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
         let mut trial = Trial::by(catalog);
         loop {
             let graph = Moment::now(self.shards, self.space);
-            let unmade = match adapt(&graph, (&trial.catalog, rows), part).await {
+            let unmade = match adapt((&graph, &self.room), (&trial.catalog, rows), part).await {
                 Ok(adapted) => return Ok(adapted.greatest().clone()),
                 Err(broken) => unmade(broken)?,
             };
@@ -655,7 +766,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
         let mut tries = Tries::default();
         loop {
             let graph = Moment::now(self.shards, self.space);
-            match ends_from(&graph, label, vertices).await {
+            match ends_from((&graph, &self.room), label, vertices).await {
                 Ok(ends) => return Ok(ends.into_iter().collect()),
                 Err(Broken::Unread(error)) => tries.again(self.shards, error.into()).await?,
                 Err(other) => return Err(other.into()),
@@ -717,27 +828,30 @@ const fn roster<S: Shards>(rows: Rows) -> Roster {
     })
 }
 
-/// What `work` changes in `graph`, by `catalog`.
+/// What `work` changes in `graph`, by `catalog`, and the memory that this takes of
+/// `room` until it is changed.
 async fn changes<S: Shards>(
     work: Work<'_>,
-    graph: &Numbering<'_, '_, S>,
+    (graph, room): (&Numbering<'_, '_, S>, &Room),
     catalog: &Catalog,
-) -> Result<Changes, Unanswered> {
-    match work {
-        Work::Mark(partitions) => Ok(Changes::marking(catalog.mark(), partitions.iter().copied())),
+) -> Result<(Changes, Option<Staying>), Unanswered> {
+    let changes = match work {
+        Work::Mark(partitions) => Changes::marking(catalog.mark(), partitions.iter().copied()),
         Work::Adapt(rows, part) => {
-            let adapted = adapt(graph, (catalog, rows), part).await?;
-            Ok(adapted.into_changes())
+            let adapted = adapt((graph, room), (catalog, rows), part).await?;
+            let (changes, staying) = adapted.into_changes();
+            return Ok((changes, Some(staying)));
         }
-        Work::Clear(part) => Ok(clear(graph, catalog, part).await?),
+        Work::Clear(part) => clear((graph, room), catalog, part).await?,
         Work::Fill(id, vertices) => match catalog.building(id)? {
-            Some(building) => Ok(fill(graph, (catalog, building), vertices).await?),
+            Some(building) => fill((graph, room), (catalog, building), vertices).await?,
             // Someone else built it as well.
-            None => Ok(Changes::default()),
+            None => Changes::default(),
         },
         Work::Enter(id, edges) => match catalog.building(id)? {
-            Some(building) => Ok(fill_edges(graph, (catalog, building), edges).await?),
-            None => Ok(Changes::default()),
+            Some(building) => fill_edges((graph, room), (catalog, building), edges).await?,
+            None => Changes::default(),
         },
-    }
+    };
+    Ok((changes, None))
 }
