@@ -14,6 +14,7 @@ mod nearest;
 mod newest;
 mod tables;
 mod told;
+mod turning;
 mod walking;
 mod window;
 
@@ -59,8 +60,8 @@ use crate::plan::early::early;
 use crate::plan::expr::{Expr, Function, Labels};
 use crate::plan::lower::tables::Told;
 use crate::plan::{
-    Along, Aside, Branch, Fixpoint, Hop, Landing, Listed, Plan, Reach, Repeats, Sets, Slot, Step,
-    Taken, Unmatched, Unnested,
+    Along, Aside, Branch, Fixpoint, Grown, Hop, Landing, Listed, Plan, Reach, Repeats, Sets, Slot,
+    Step, Taken, Unmatched, Unnested,
 };
 
 /// Why a query is not one this crate answers.
@@ -871,9 +872,10 @@ impl<'q> Lower<'q> {
         kept: FixpointRows,
         scope: &mut Scope,
     ) -> Result<Step, Refused> {
+        let mark = (kept == FixpointRows::Last).then(|| scope.fresh());
         let outer = scope.apart();
         let mut began = outer.clone();
-        let first = self.steps(first.ops(), &mut began)?;
+        let mut first = self.steps(first.ops(), &mut began)?;
         let mut around = outer.beside(&began);
         let slot = around.bind(newest);
         let around = around.apart();
@@ -893,16 +895,20 @@ impl<'q> Lower<'q> {
             Ok((name, [from, to]))
         });
         let columns = columns.collect::<Result<_, Refused>>()?;
+        let kept = match kept {
+            FixpointRows::Every => Grown::Every,
+            FixpointRows::Distinct => Grown::Distinct,
+            FixpointRows::Last => {
+                Grown::Last(mark.and_then(|mark| marked([&mut first, &mut step], mark)))
+            }
+        };
         let _filled = scope.join(&within, &outer)?;
         Ok(Step::Fixpoint(Box::new(Fixpoint {
             first,
             newest: slot,
             step,
             columns,
-            repeats: match kept {
-                FixpointRows::Every => Repeats::Kept,
-                FixpointRows::Distinct => Repeats::Dropped,
-            },
+            kept,
         })))
     }
 
@@ -1073,6 +1079,20 @@ fn refused(op: &PlanOp) -> Refused {
         | PlanOp::DeleteEdge { .. } => "a change",
         _ => "this way to read the graph",
     })
+}
+
+/// Has each row that comes of one of `lists` have what the one that it comes of has in `mark`, if
+/// that is one alone.
+fn marked(lists: [&mut Vec<Step>; 2], mark: Slot) -> Option<Slot> {
+    if !lists.iter().all(|steps| steps.iter().all(Step::is_by_row)) {
+        return None;
+    }
+    for step in lists.into_iter().flatten() {
+        if let Step::Project(columns, _) = step {
+            columns.push((mark, Expr::Bound(mark)));
+        }
+    }
+    Some(mark)
 }
 
 #[cfg(test)]

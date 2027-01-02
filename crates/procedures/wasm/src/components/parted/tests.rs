@@ -140,8 +140,7 @@ fn read(made: Made) -> CodeSection {
         .instruction(&Instruction::I32Load(wasm_encoder::MemArg {
             offset: 0,
             align: 2,
-            target: wasm_encoder::MemArgTarget::Memory(0),
-            ordering: None,
+            memory_index: 0,
         }))
         .instruction(&Instruction::End);
     let mut code = CodeSection::new();
@@ -281,9 +280,7 @@ fn modules(component: &[u8]) -> Vec<Vec<u8>> {
                 unchecked_range, ..
             } = payload.unwrap()
             {
-                let start = usize::try_from(unchecked_range.start).unwrap();
-                let end = usize::try_from(unchecked_range.end).unwrap();
-                Some(component[start..end].to_vec())
+                Some(component[unchecked_range].to_vec())
             } else {
                 None
             }
