@@ -11,9 +11,9 @@ use std::mem;
 
 use oleaph_storage::Notes as _;
 
-use super::bearing::Bearing;
-use super::group::{Tries, Trying as _};
-use super::{Brink, Ledger, Settled, Spaces, StateTree, Touched};
+use super::super::bearing::Bearing;
+use super::super::{Brink, Ledger, Settled, Spaces, StateTree, Touched};
+use super::{Tries, Trying as _};
 use crate::checkpoint::Height;
 use crate::committee::Vouchers;
 use crate::order::Docket;
@@ -23,11 +23,11 @@ use crate::view::Time;
 /// How many times something but a height changed what a ledger holds, or how
 /// it keeps it: its files were written, or it moved on to another state.
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct Upkeep(u64);
+pub(in crate::replica::ledger) struct Upkeep(u64);
 
 impl Upkeep {
     /// Counts one more.
-    pub(super) const fn count(&mut self) {
+    pub(in crate::replica::ledger) const fn count(&mut self) {
         self.0 = self.0.wrapping_add(1);
     }
 

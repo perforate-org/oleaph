@@ -3,10 +3,10 @@ use std::net::SocketAddr;
 use oleaph_storage::group::{Slot, Slots};
 use oleaph_storage::{End, Span};
 
-use super::{Cluster, Topology};
+use super::{Cluster, Endpoint, Topology};
 use crate::command::Asked;
 use crate::refusal::Refusal;
-use crate::reply::Reply;
+use crate::reply::{Protocol, Reply};
 
 fn addr(port: u16) -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], port))
@@ -46,20 +46,20 @@ fn a_gateway_sends_a_client_to_the_slot_s_leader() {
         cluster.moved(slot(5461)),
         Some(Refusal::Moved {
             slot: slot(5461),
-            addr: addr(6380)
+            at: addr(6380).into()
         })
     );
     assert_eq!(
         cluster.moved(slot(16383)),
         Some(Refusal::Moved {
             slot: slot(16383),
-            addr: addr(6381)
+            at: addr(6381).into()
         })
     );
     assert_eq!(
         Refusal::Moved {
             slot: slot(12182),
-            addr: addr(6381)
+            at: addr(6381).into()
         }
         .to_string(),
         "MOVED 12182 127.0.0.1:6381"
@@ -152,6 +152,41 @@ fn cluster_slots_names_each_run_s_gateway() {
                 Reply::text(&format!("{:040x}", 2)),
             ]),
         ]))
+    );
+}
+
+//= docs/redis.md#encrypt-the-connections
+//# it is sent to the name that each node has in `--redis-cluster-name`
+#[test]
+fn a_gateway_with_a_name_is_reached_by_it() {
+    let named = Endpoint::named(addr(6380), "n2.db.example".to_owned());
+    let cluster = Cluster::new(1, addr(6379))
+        .gateway(2, named)
+        .led(slots(100, None), 2);
+    let moved = cluster.moved(slot(100)).unwrap();
+    assert_eq!(moved.to_string(), "MOVED 100 n2.db.example:6380");
+    let told = |asked| {
+        let mut out = Vec::new();
+        cluster.answer(&asked).encode(Protocol::Resp3, &mut out);
+        String::from_utf8(out).unwrap().replace("\r\n", " ")
+    };
+    let slots = told(Asked::Slots);
+    let second = "$13 n2.db.example :6380 $40 0000000000000000000000000000000000000002 *2 $2 ip $9 127.0.0.1 ";
+    assert!(slots.ends_with(second), "{slots}");
+    assert!(slots.contains("*3 $9 127.0.0.1 :6379 "), "{slots}");
+    let shards = told(Asked::Shards);
+    for field in [
+        "ip $9 127.0.0.1",
+        "endpoint $13 n2.db.example",
+        "hostname $13 n2.db.example",
+    ] {
+        assert!(shards.contains(field), "{field}: {shards}");
+    }
+    assert_eq!(shards.matches("hostname").count(), 1, "{shards}");
+    let nodes = told(Asked::Nodes);
+    assert!(
+        nodes.contains(" 127.0.0.1:6380@16380,n2.db.example master"),
+        "{nodes}"
     );
 }
 

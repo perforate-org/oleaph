@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 
 use oleaph_client::Error;
+use oleaph_passes::Invalid;
 use oleaph_statements::Ended;
 use oleaph_storage::{Abort, Failure};
 
@@ -99,6 +100,31 @@ pub enum Refusal {
         "ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?"
     )]
     Password,
+    /// A command of a client that is yet to show who it is.
+    #[error("NOAUTH Authentication required.")]
+    Unauthenticated,
+    /// `HELLO` of a client that is yet to show who it is, and does not.
+    #[error(
+        "NOAUTH HELLO must be called with the client already authenticated, otherwise the HELLO <proto> AUTH <user> <pass> option can be used to authenticate the client and select the RESP protocol version at the same time"
+    )]
+    HelloFirst,
+    /// A password that is none of those this server takes, or of another
+    /// user than was said.
+    #[error("WRONGPASS invalid username-password pair or user is disabled.")]
+    WrongPassword,
+    /// A pass that is not good.
+    #[error("WRONGPASS {0}")]
+    WrongPass(Invalid),
+    /// A command on a database that is not open to who asks it.
+    #[error("NOPERM this user has no rights to this database")]
+    Closed,
+    /// A command that changes something, of who may only read there.
+    #[error("NOPERM this user may only read this database")]
+    OnlyReads,
+    /// Anything from a client whom others on the way can read, where that is
+    /// not allowed.
+    #[error("ERR this server is reached over TLS alone: connect with rediss://")]
+    Unencrypted,
     /// An expiry that is not a time: not positive where it must be, or
     /// past what milliseconds since the Unix epoch can count.
     #[error("ERR invalid expire time in '{0}' command")]
@@ -170,13 +196,13 @@ pub enum Refusal {
     #[error("WRONGTYPE Operation against a key holding the wrong kind of value")]
     WrongType,
     /// The key's slot belongs to another gateway: the client should ask
-    /// it, at `addr`.
-    #[error("MOVED {slot} {addr}")]
+    /// it, `at` there.
+    #[error("MOVED {slot} {at}")]
     Moved {
         /// The slot.
         slot: oleaph_storage::group::Slot,
         /// Where the gateway that owns it serves Redis clients.
-        addr: std::net::SocketAddr,
+        at: crate::keyspace::Endpoint,
     },
     /// `CLUSTER` of a gateway that serves its keys as one Redis server.
     #[error("ERR This instance has cluster support disabled")]
@@ -257,10 +283,14 @@ impl Refusal {
                 | Self::Malformed(_)
                 | Self::Moved { .. }
                 | Self::NoScript
+                | Self::Unauthenticated
+                | Self::HelloFirst
         ) {
             return Ended::Refused;
         }
-        Ended::Failed(if let Self::Scripted(error) = self {
+        Ended::Failed(if let Self::WrongPass(invalid) = self {
+            format!("WRONGPASS {}", invalid.gist()).into()
+        } else if let Self::Scripted(error) = self {
             let code = error.split(' ').next().unwrap_or_default();
             let is_code = !code.is_empty() && code.bytes().all(|byte| byte.is_ascii_uppercase());
             let code = if is_code { code } else { "ERR" };

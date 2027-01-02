@@ -17,6 +17,9 @@ The keys of a call may lie on several shards, whose leaders know nothing of each
 the node that the call came to asks each leader to hold its share, and tells them when to let go.
 That is [`spread.qnt`](spread.qnt), and `crates/access/client/src/across/paying.rs`.
 
+No member of a Byzantine fault tolerant shard may be trusted to lead, so there the ledger keeps the
+call and its keys, and every member comes to the same. That is [`ledger.qnt`](ledger.qnt).
+
 ## What it checks
 
 | Invariant | Meaning |
@@ -26,7 +29,8 @@ That is [`spread.qnt`](spread.qnt), and `crates/access/client/src/across/paying.
 | `waitsWithNothing` | one that paid nothing holds nothing while it waits, on any shard |
 | `waitsUnprepared` | no shard keeps a part prepared of a call that waits |
 
-The last two are of `spread.qnt` alone.
+`waitsWithNothing` and `waitsUnprepared` are of `spread.qnt` alone. In `ledger.qnt` no hold is ever
+lost, and it checks besides that no call is handed what only faulty members say was answered.
 
 | Instance | Shows |
 | --- | --- |
@@ -37,6 +41,9 @@ The last two are of `spread.qnt` alone.
 | `trips` | two book a seat and a room, on a shard each: neither keeps half while it waits |
 | `turned` | two want two keys on two shards, the other way about: the later yields |
 | `shaken` | the leader of a shard changes as two book |
+| `kept` | as `claims`, on a ledger of four members, one of whom may lie |
+| `opposed` | as `crossed`, on a ledger |
+| `heedless` | as `unclaimed`, on a ledger |
 
 ## What it leaves out
 

@@ -7,6 +7,7 @@ use oleaph_client::Shards as _;
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
 use oleaph_doors::senders::{Act, Senders};
 use oleaph_logs::{Limits, Logs, Owner, Place, Query};
+use oleaph_passes::Pass;
 use oleaph_shard::SpaceId;
 use oleaph_statements::Statements;
 use oleaph_tls::{Spoken, Tls};
@@ -18,7 +19,7 @@ use super::super::Databases as _;
 use super::client::{Asks, Client, Server, over, over_known};
 use crate::guard::Guard;
 use crate::guests::{Guests, Known};
-use crate::pass::Pass;
+
 use crate::privacy::Privacy;
 use crate::refusal::{Refusal, State};
 

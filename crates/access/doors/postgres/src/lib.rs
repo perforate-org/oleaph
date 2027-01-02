@@ -13,8 +13,8 @@
 //!   one transaction, which its `block` keeps.
 //! - [`Channels`] hand what `NOTIFY` tells to those who `LISTEN`.
 //! - [`serve`] takes clients over TCP, or over TLS on it (`line`, [`oleaph_tls::Tls`]),
-//!   once a [`Guard`] let them in: [`Guests`] says whom, and a [`Pass`] who
-//!   someone is.
+//!   once a [`Guard`] let them in: [`Guests`] says whom, and a pass
+//!   ([`oleaph_passes::Pass`]) who someone is.
 //!
 //! A transaction is serializable. One that others came before is refused
 //! with `40001`, as `PostgreSQL` does, and is to be tried again; a
@@ -27,7 +27,6 @@ mod guard;
 mod guests;
 mod kind;
 mod line;
-mod pass;
 mod privacy;
 mod refusal;
 mod reply;
@@ -38,5 +37,4 @@ mod value;
 pub use connection::Channels;
 pub use guard::Guard;
 pub use guests::{Guests, Known};
-pub use pass::{MOST_AHEAD, Pass};
 pub use serve::{Databases, serve};

@@ -22,7 +22,7 @@ mod cluster;
 #[cfg(test)]
 pub(crate) mod memory;
 
-pub use self::cluster::{Cluster, Topology};
+pub use self::cluster::{Cluster, Endpoint, Topology};
 
 /// How commands are told of in the logs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

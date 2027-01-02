@@ -52,6 +52,7 @@ mod hash;
 mod list;
 mod select;
 mod sorted;
+mod standing;
 mod tracking;
 mod unsorted;
 

@@ -1376,7 +1376,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             && call.access() == Access::Read
             && is_told(call)
         {
-            return Ok((self.query(space, call, reads).await?, None));
+            match self.query(space, call, reads).await {
+                // Its members send a request only for a call that they agreed on.
+                Err(Error::Refused(Abort::Wanting)) => {}
+                told => return Ok((told?, None)),
+            }
         }
         let mut pauses = pauses();
         loop {

@@ -28,6 +28,7 @@ use oleaph_codec::put_bytes;
 use oleaph_crypto::Principal;
 use oleaph_meta::{Answer, Ask, Call};
 use oleaph_raft::{Connection, Failure, Message, NodeId, Peer, Response, Said, Transport};
+use oleaph_release::Speech;
 use oleaph_shard::ShardId;
 use parking_lot::Mutex;
 use quinn::TransportErrorCode;
@@ -97,8 +98,23 @@ impl Channel {
         }
     }
 
-    /// The channel a stream's `bytes` are on, and the rest of them.
-    pub(crate) fn split(bytes: &[u8]) -> Option<(Self, &[u8])> {
+    /// Who says what is on it.
+    const fn speech(self) -> Speech {
+        match self {
+            Self::Client | Self::Introduced | Self::Letter => Speech::Clients,
+            Self::Raft
+            | Self::Meta
+            | Self::Bft
+            | Self::Steer
+            | Self::Publish
+            | Self::Copy
+            | Self::Logs => Speech::Nodes,
+        }
+    }
+
+    /// The channel that the `bytes` of a stream are on, and the rest of them,
+    /// where the two ends talk as `speech`, which has no other channels.
+    pub(crate) fn split(speech: Speech, bytes: &[u8]) -> Option<(Self, &[u8])> {
         let (tag, rest) = bytes.split_first()?;
         let channel = match *tag {
             Self::RAFT => Self::Raft,
@@ -113,7 +129,7 @@ impl Channel {
             Self::LETTER => Self::Letter,
             _ => return None,
         };
-        Some((channel, rest))
+        (channel.speech() == speech).then_some((channel, rest))
     }
 }
 
@@ -374,7 +390,7 @@ impl Quic {
     /// A link to `node`, reached as `peer`, over the connection kept for
     /// a client's requests to it, if one is kept and still open.
     fn reaching(&self, node: NodeId, peer: &Peer) -> QuicLink {
-        let mut link = self.connect(node, peer);
+        let mut link = self.link(node, peer, Speech::Clients);
         let reached = self.reached.lock();
         let open = reached
             .get(&node)
@@ -499,8 +515,22 @@ impl Quic {
         reply
     }
 
-    fn client_config(&self, peer: &Peer) -> io::Result<quinn::ClientConfig> {
-        self.configured(self.identity.client(peer.key()))
+    fn client_config(&self, peer: &Peer, speech: Speech) -> io::Result<quinn::ClientConfig> {
+        self.configured(self.identity.client(peer.key(), speech))
+    }
+
+    /// A link to `target`, reached as `peer`, which talks to it as `speech`.
+    fn link(&self, target: NodeId, peer: &Peer, speech: Speech) -> QuicLink {
+        QuicLink {
+            target,
+            quic: self.clone(),
+            peer: peer.clone(),
+            speech,
+            connection: None,
+            posting: None,
+            broke: None,
+            met: Met::NotYet,
+        }
     }
 
     fn configured(
@@ -519,15 +549,7 @@ impl Transport for Quic {
     type Connection = QuicLink;
 
     fn connect(&self, target: NodeId, peer: &Peer) -> QuicLink {
-        QuicLink {
-            target,
-            quic: self.clone(),
-            peer: peer.clone(),
-            connection: None,
-            posting: None,
-            broke: None,
-            met: Met::NotYet,
-        }
+        self.link(target, peer, Speech::Nodes)
     }
 }
 
@@ -541,6 +563,8 @@ pub struct QuicLink {
     /// over a kept connection never shakes hands, so it makes the
     /// configuration for one only when it opens a connection.
     peer: Peer,
+    /// As whom it talks to the peer.
+    speech: Speech,
     connection: Option<quinn::Connection>,
     /// The stream it posts on, in order, over `connection`.
     posting: Option<Posting>,
@@ -593,7 +617,7 @@ impl QuicLink {
         {
             return Ok(open.clone());
         }
-        let config = self.quic.client_config(&self.peer)?;
+        let config = self.quic.client_config(&self.peer, self.speech)?;
         let connecting = self
             .quic
             .endpoint

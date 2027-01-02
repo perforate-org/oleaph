@@ -101,7 +101,7 @@ fn served(console: &Console) -> String {
 
 /// Has the client of `asks` ask until it is told `sign`, which it is once the
 /// cluster has a leader and names the space.
-fn until(console: &mut Console, sign: &str, asks: impl Fn() -> String) {
+pub(super) fn until(console: &mut Console, sign: &str, asks: impl Fn() -> String) {
     let mut answer = String::new();
     assert!(
         console.rounds_until("keep", |_| {
@@ -390,7 +390,7 @@ pub(super) fn encrypted(addr: &str, config: &ClientConfig) -> Option<impl Read +
 }
 
 /// What `oleaph` shows as `line` tells it to, about the key in `dir`.
-fn told(line: &str, dir: &Path) -> String {
+pub(super) fn told(line: &str, dir: &Path) -> String {
     let mut oleaph = Command::new(env!("CARGO_BIN_EXE_oleaph"));
     for word in line.split(' ') {
         let _command = match word {

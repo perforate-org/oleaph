@@ -24,7 +24,7 @@ use oleaph_logs::Entry;
 use crate::across::Deadline;
 use crate::command::body::Chance;
 use crate::command::call::Call;
-use crate::command::kept::running::{Kept, Ran};
+use crate::command::kept::running::{Kept, Ran, Tracing};
 use crate::command::script::graphing::{Graphing, Graphless};
 use crate::command::script::{Held, Holding};
 use crate::command::txn::{KvOp, WriteBatch};
@@ -119,6 +119,13 @@ impl Tried {
         self.ran.burned()
     }
 
+    /// What it came to where it ran: what it touched too, if the calls there
+    /// were [traced](Trials::tracing).
+    #[must_use]
+    pub const fn ran(&self) -> &Ran {
+        &self.ran
+    }
+
     /// What `call` comes to at `now` with `kept` on `holding`, of a shard
     /// whose keys are `held`, as far as is known there, if that is the call
     /// that was tried, and it would find what it found: `None` when it is to
@@ -154,7 +161,7 @@ impl Tried {
     pub(super) fn is_of_keys(&self, call: &Call, chance: Chance) -> bool {
         let is_plain = call.place().is_none() && call.cause().is_none() && call.duty().is_none();
         let is_plain = is_plain && call.draw().is_none();
-        let draws_so = self.chance() == call.chance().unwrap_or(chance);
+        let draws_so = self.chance() == call.chance_or(chance);
         is_plain && draws_so && self.held.is_none() && self.ran.is_of_keys() && self.call == *call
     }
 
@@ -229,6 +236,7 @@ pub struct Trials<H> {
     before: Left,
     /// What the calls wrote, last.
     written: Written,
+    tracing: Tracing,
 }
 
 /// What calls that ran before their turn wrote, each key's last, for those
@@ -266,7 +274,15 @@ impl<H: Holding + Copy + Send> Trials<H> {
             chance,
             before,
             written: RwLock::new(BTreeMap::new()),
+            tracing: Tracing::Untold,
         }
+    }
+
+    /// The same, where each call tells what it touched.
+    #[must_use]
+    pub fn tracing(self) -> Self {
+        let tracing = Tracing::Told;
+        Self { tracing, ..self }
     }
 
     /// Where the calls run on.
@@ -356,7 +372,11 @@ where
         }
         let state = self.holding();
         let kept = state.resolve(call, state.now()).ok()?.ok()?;
-        let kept = kept.drawing_from(self.chance);
+        let kept = kept.drawing_from(call.chance_or(self.chance));
+        let kept = match self.tracing {
+            Tracing::Told => kept.tracing(),
+            Tracing::Untold => kept,
+        };
         let opened = state.opened(call, held).into_owned();
         self.run((opened, kept), held)
     }

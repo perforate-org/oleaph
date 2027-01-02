@@ -1,9 +1,11 @@
 //! Redis clients served from inside a node: commands, databases, a
 //! Redis Cluster's routing, and messages published across nodes.
 
-use std::io::Write as _;
+use std::fs;
+use std::io::{Read, Write};
 use std::time::Duration;
 
+use super::postgres::{certified, encrypted, told, until};
 use super::{ANSWER_TIMEOUT, Console, ask_for, key_of, own_addr};
 
 /// Sends `asked` to the Redis server at `addr`, and checks that it answers
@@ -36,7 +38,7 @@ impl Talking {
         let mut answered = Vec::new();
         let mut buffer = [0_u8; 64];
         while !is_all(&answered) {
-            let length = std::io::Read::read(&mut self.0, &mut buffer).unwrap();
+            let length = self.0.read(&mut buffer).unwrap();
             assert!(length > 0, "closed early: {answered:?}");
             answered.extend_from_slice(buffer.get(..length).unwrap());
         }
@@ -51,7 +53,8 @@ impl Talking {
 }
 
 /// Waits until the meta shard records that node 1 serves Redis clients
-/// at `addr`, as the node's beats tell it.
+/// at `addr`, with its name behind it if it has one, as the node's beats tell
+/// it.
 fn announced(console: &mut Console, addr: &str) {
     let expected = format!("n1 {addr}");
     let mut gateways = String::new();
@@ -214,6 +217,8 @@ fn a_node_serves_redis_clients_as_a_node_of_a_redis_cluster() {
             "127.0.0.1:0",
             "--redis-cluster",
             "127.0.0.1:0",
+            "--redis-cluster-name",
+            "n1.db",
             "--found",
         ],
         dir.path(),
@@ -224,11 +229,11 @@ fn a_node_serves_redis_clients_as_a_node_of_a_redis_cluster() {
         .unwrap_or_else(|| panic!("serving: {serving:?}"))
         .to_owned();
     let addr = addr.as_str();
-    announced(&mut console, addr);
+    announced(&mut console, &format!("{addr} n1.db"));
     // `foo` and `bar` fall in different slots; the node owns them all.
     let port: u32 = addr.rsplit(':').next().unwrap().parse().unwrap();
     let nodes = format!(
-        "{:040x} {addr}@{} myself,master - 0 0 1 connected 0-16383\n",
+        "{:040x} {addr}@{},n1.db myself,master - 0 0 1 connected 0-16383\n",
         1,
         port + 10_000
     );
@@ -274,7 +279,7 @@ fn subscribed(addr: &str, channel: &str) -> std::net::TcpStream {
         channel.len()
     );
     let mut read = vec![0_u8; confirmed.len()];
-    std::io::Read::read_exact(&mut stream, &mut read).unwrap();
+    Read::read_exact(&mut stream, &mut read).unwrap();
     assert_eq!(String::from_utf8(read).unwrap(), confirmed, "subscribed");
     stream
 }
@@ -331,10 +336,10 @@ fn a_message_published_at_one_node_reaches_listeners_at_the_others() {
         first.rounds_until("beat", |_| {
             publisher.write_all(b"PUBLISH news hi\r\n").unwrap();
             let mut replied = [0_u8; 4];
-            std::io::Read::read_exact(&mut publisher, &mut replied).unwrap();
+            Read::read_exact(&mut publisher, &mut replied).unwrap();
             assert_eq!(&replied, b":0\r\n", "none listens at the second");
             let mut buffer = [0_u8; 256];
-            if let Ok(length) = std::io::Read::read(&mut listener, &mut buffer) {
+            if let Ok(length) = Read::read(&mut listener, &mut buffer) {
                 heard.extend_from_slice(buffer.get(..length).unwrap());
             }
             String::from_utf8_lossy(&heard).contains(message)
@@ -382,8 +387,82 @@ fn a_blocked_pop_wakes_as_soon_as_another_client_pushes() {
     talk(&addr, "RPUSH jobs one\r\n", ":1\r\n");
     let expected = "*2\r\n$4\r\njobs\r\n$3\r\none\r\n";
     let mut read = vec![0_u8; expected.len()];
-    std::io::Read::read_exact(&mut blocked, &mut read).unwrap();
+    Read::read_exact(&mut blocked, &mut read).unwrap();
     assert_eq!(String::from_utf8(read).unwrap(), expected, "popped");
     talk(&addr, "LLEN jobs\r\n", ":0\r\n");
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// What a server answers on `stream` to one who shows `password` and then
+/// asks `command`, until it closes.
+fn shown(mut stream: impl Read + Write, password: &str, command: &str) -> String {
+    let asked = format!("AUTH {password}\r\n{command}\r\nQUIT\r\n");
+    stream.write_all(asked.as_bytes()).unwrap();
+    let mut answered = Vec::new();
+    // It may close without a word of TLS.
+    let _length = stream.read_to_end(&mut answered);
+    String::from_utf8(answered).unwrap()
+}
+
+//= docs/redis.md#say-who-may-connect
+//# A file with a mistake in it changes nothing
+#[test]
+fn a_node_lets_in_who_gives_a_password_of_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path();
+    let trusts = certified(files);
+    let [list, chain, key] = ["list", "cert.pem", "key.pem"].map(|name| files.join(name));
+    let writer = told("key DIR --caller", &files.join("me"));
+    let made = [
+        "shop default write",
+        "report default read",
+        "new default read",
+    ]
+    .map(|who| told(&format!("redis-password {who}"), files));
+    let [shop, report, new] = made.each_ref().map(|made| made.split_once('\n').unwrap());
+    fs::write(&list, [shop.1, report.1].join("\n")).unwrap();
+    let node = dir.path().join("node");
+    let mut console = Console::start(
+        &[
+            ["--id", "1"],
+            ["--listen", "127.0.0.1:0"],
+            ["--redis", "127.0.0.1:0"],
+            ["--redis-passwords", list.to_str().unwrap()],
+            ["--redis-writer", &writer],
+            ["--redis-cert", chain.to_str().unwrap()],
+            ["--redis-key", key.to_str().unwrap()],
+        ]
+        .concat()
+        .into_iter()
+        .chain(["--found"])
+        .collect::<Vec<_>>(),
+        &node,
+    );
+    let addr = serving(&console);
+    let asks = |(password, _): (&str, &str), command: &str| {
+        shown(encrypted(&addr, &trusts).unwrap(), password, command)
+    };
+    until(&mut console, "+OK\r\n+OK\r\n+OK\r\n", || {
+        asks(shop, "SET k v")
+    });
+    assert_eq!(asks(report, "GET k"), "+OK\r\n$1\r\nv\r\n+OK\r\n");
+    let refused = asks(report, "SET k w");
+    assert!(refused.contains("-NOPERM"), "{refused}");
+    let unknown = asks(new, "GET k");
+    assert!(
+        unknown.contains("-WRONGPASS") && unknown.contains("-NOAUTH"),
+        "{unknown}"
+    );
+    // A pass opens it too, and this machine needs no encryption.
+    let pass = told("pass DIR default", &files.join("me"));
+    let plain = std::net::TcpStream::connect(&addr).unwrap();
+    assert_eq!(shown(plain, &pass, "GET k"), "+OK\r\n$1\r\nv\r\n+OK\r\n");
+
+    // What the file says later holds by itself, unless it says nothing.
+    fs::write(&list, format!("{}\n{}", report.1, new.1)).unwrap();
+    until(&mut console, "$1\r\nv\r\n", || asks(new, "GET k"));
+    assert!(asks(shop, "GET k").contains("-WRONGPASS"), "it is gone");
+    fs::write(&list, "shop default all").unwrap();
+    assert_eq!(asks(report, "GET k"), "+OK\r\n$1\r\nv\r\n+OK\r\n");
+    drop(console.quit());
 }

@@ -6,6 +6,62 @@ target = "docs/redis.md#redis-clients"
 quote = "`--redis-db <n>=<name>` adds other spaces, for `SELECT <n>`"
 
 [[spec]]
+target = "docs/redis.md#redis-clients"
+quote = "A server that other machines reach does not start until you say who may connect."
+
+[[spec]]
+target = "docs/redis.md#say-who-may-connect"
+quote = "Each line opens one space"
+
+[[spec]]
+target = "docs/redis.md#say-who-may-connect"
+quote = "`read` lets it read, and change nothing."
+
+[[spec]]
+target = "docs/redis.md#say-who-may-connect"
+quote = "The file holds no password"
+
+[[spec]]
+target = "docs/redis.md#say-who-may-connect"
+quote = "Take a line out, and the connections that gave its password close at their next command."
+
+[[spec]]
+target = "docs/redis.md#say-who-may-connect"
+quote = "A file with a mistake in it changes nothing"
+
+[[spec]]
+target = "docs/redis.md#say-who-may-connect"
+quote = "A client that has not shown one is told `NOAUTH` to everything."
+
+[[spec]]
+target = "docs/redis.md#say-who-may-connect"
+quote = "It has a minute to show one"
+
+[[spec]]
+target = "docs/redis.md#say-who-may-connect"
+quote = "and may send no more than 32 KiB at once until then"
+
+[[spec]]
+target = "docs/redis.md#say-who-may-connect"
+quote = "After three in a row that are not good, its connection closes."
+
+[[spec]]
+target = "docs/redis.md#passes"
+quote = "A pass opens the one space that it was signed for"
+
+[[spec]]
+target = "docs/redis.md#encrypt-the-connections"
+quote = "The same port takes both"
+
+[[spec]]
+target = "docs/redis.md#encrypt-the-connections"
+quote = "from another machine, one that is not encrypted is refused"
+
+[[spec]]
+target = "docs/redis.md#encrypt-the-connections"
+quote = "it is sent to the name that each node has in `--redis-cluster-name`"
+
+[[spec]]
 target = "docs/redis.md#commands"
 quote = "no other write comes between"
 

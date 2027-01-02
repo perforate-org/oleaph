@@ -1138,7 +1138,11 @@ async fn gateways(store: &Store, ask: &Quic) -> String {
         Ok(registry) => {
             let lines: Vec<String> = registry
                 .gateways()
-                .map(|gateway| format!("{} {}", gateway.node(), gateway.addr()))
+                .map(|gateway| {
+                    let host = gateway.host().map(|host| format!(" {host}"));
+                    let host = host.unwrap_or_default();
+                    format!("{} {}{host}", gateway.node(), gateway.addr())
+                })
                 .collect();
             if lines.is_empty() {
                 "(none)".to_owned()

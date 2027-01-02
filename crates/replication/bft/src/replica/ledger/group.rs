@@ -4,7 +4,8 @@
 //! becomes of it shows only in keys and in its receipt. So such commands
 //! gather, and apply in several threads at once, before the first that could
 //! see what they did, or at the height's end. Calls of apps that ran beside each
-//! other ahead of their turn wait in [`Tries`] for it, and gather too.
+//! other ahead of their turn wait in [`Tries`] for it, and gather too, and a
+//! whole height may run ahead of its decision: see [`rehearsal`].
 
 use std::collections::BTreeSet;
 use std::mem;
@@ -23,6 +24,7 @@ use crate::order::IngressId;
 use crate::replica::rules::calls::of_call;
 use crate::view::Time;
 
+pub(super) mod rehearsal;
 mod running;
 mod tries;
 mod trying;

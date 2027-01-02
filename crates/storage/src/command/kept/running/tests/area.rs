@@ -760,22 +760,21 @@ fn a_message_within_an_area_is_a_key_of_it_until_it_is_delivered() {
     let hour = Duration::from_secs(3600);
     let (call, letter) = timer.clone().into_command(sent.after(hour)).unwrap();
     assert_eq!(named(&call), ("told".to_owned(), Vec::new()));
-    let reply = Ok(Interpreted::Replied(b"yes".to_vec()));
-    let answer = letter.clone().unwrap().answered(reply.clone());
+    let letter = letter.unwrap();
+    let came = letter.outcalled(Ok(Interpreted::Replied(b"yes".to_vec())));
+    let answer = letter.clone().handed(&came);
     let (handler, args) = named(&answer);
     assert_eq!(handler, "rang");
     assert!(args.contains(&b"yes".to_vec()), "{args:?}");
 
     // Its handler may have to wait for that.
     let mut waiting = state.clone();
-    let gone = waiting.apply(Version::new(3), Command::Kv(timer.gone()));
-    assert!(gone.is_ok());
-    let later = letter.unwrap().told_later(reply, sent.next()).unwrap();
-    let kept = waiting.apply(Version::new(4), Command::Kv(later));
-    assert!(kept.is_ok());
+    let value = letter.come_to(&came).unwrap();
+    let held = WriteBatch::new().put(timer.key().to_vec(), value);
+    assert!(waiting.apply(Version::new(3), Command::Kv(held)).is_ok());
     let again = waiting.timers(&area, 9).unwrap().remove(0);
-    assert_eq!(again.due(), sent.next());
-    assert_eq!(again.into_command(sent.next()), Some((answer, None)));
+    assert_eq!(again.key(), timer.key());
+    assert_eq!(again.into_command(sent), Some((answer, None)));
 
     let late = sent.after(hour).next();
     let (told, unsent) = timer.into_command(late).unwrap();

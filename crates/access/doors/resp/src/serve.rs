@@ -8,18 +8,22 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_doors::{Door, Guest, Load, Patience};
+use oleaph_doors::{Door, Guest, Load, Network, Patience};
 use oleaph_statements::{Ended, Times};
-use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpListener;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep_until, timeout};
 
-use crate::connection::{After, Answered, Asked, Connection, Databases, Server};
+mod guard;
+
+pub use self::guard::Guard;
+use self::guard::Over;
+use crate::connection::{After, Answered, Asked, Connection, Databases, Guests, Server, Standing};
 use crate::frame::{Malformed, Reader, Request};
 use crate::grammar::named;
 use crate::keyspace::{Keyspace, Telling};
 use crate::refusal::Refusal;
-use crate::reply::{Reply, Writing};
+use crate::reply::{Protocol, Reply, Writing};
 
 /// How much a connection reads at once, at most.
 const READ_SIZE: usize = 16 << 10;
@@ -27,15 +31,24 @@ const READ_SIZE: usize = 16 << 10;
 /// How much of its replies are written at once, about.
 const PIECE: usize = 65_536;
 
-/// Answers each client that connects to `listener` with the keys of
-/// `databases`, as a connection of `server`, until the task that runs it
-/// is dropped.
+/// How long a client has to show who it is: those who did not yet would take
+/// the room of others.
+const INTRODUCING: Duration = Duration::from_secs(60);
+
+/// How much of a request a client may send that is yet to show who it is: more
+/// than any pass takes.
+const INTRODUCTION: usize = 32 << 10;
+
+/// Answers each client that connects to `listener` and that `guard` lets in
+/// with the keys of `databases`, as a connection of `server`, until the task
+/// that runs it is dropped.
 pub async fn serve<K: Keyspace + Send + 'static>(
     listener: TcpListener,
     databases: Arc<Databases<K>>,
-    server: Arc<Server>,
+    (server, guard): (Arc<Server>, Guard),
 ) {
     let mut last = 0_u64;
+    let guard = Arc::new(guard);
     let door = Door::new(listener);
     loop {
         let stream = door.next().await;
@@ -43,33 +56,86 @@ pub async fn serve<K: Keyspace + Send + 'static>(
         let id = last;
         let databases = Arc::clone(&databases);
         let server = Arc::clone(&server);
+        let guard = Arc::clone(&guard);
         drop(tokio::spawn(async move {
+            let from = Origin {
+                network: stream.network(),
+                load: Load::from(stream.network()),
+                id,
+            };
             // A client that goes away is no fault of the server's.
-            let load = Load::from(stream.network());
-            let _gone: io::Result<()> = answer((stream, load), &databases, &server, id).await;
+            let _gone: io::Result<()> = meet((stream, from), &databases, (&server, &guard)).await;
         }));
     }
 }
 
-/// Answers the client on `stream`, connection `id`, until it closes, while
-/// `load` counts what it sent that is not answered.
-async fn answer<K: Keyspace>(
-    (mut stream, mut load): (Guest, Load),
-    databases: &Databases<K>,
-    server: &Server,
+/// Where a connection comes from.
+#[derive(Debug)]
+struct Origin {
+    network: Option<Network>,
+    /// Counts what it sent that is not answered.
+    load: Load,
+    /// Its number.
     id: u64,
+}
+
+/// Answers the client on `stream`, over what `guard` says.
+async fn meet<K: Keyspace>(
+    (mut stream, from): (Guest, Origin),
+    databases: &Databases<K>,
+    (server, guard): (&Server, &Guard),
 ) -> io::Result<()> {
-    let mut connection = databases.connect(server, id).counted_by(&load);
+    let guests = guard.guests();
+    match guard.over(&stream).await? {
+        Over::Plain => answer((stream, from), databases, (server, guests)).await,
+        Over::Tls(tls) => {
+            let stream = timeout(INTRODUCING, tls.over(stream)).await??;
+            answer((stream, from), databases, (server, guests)).await
+        }
+        Over::Nothing => {
+            let mut refused = Vec::new();
+            Reply::from(Refusal::Unencrypted).encode(Protocol::Resp2, &mut refused);
+            stream.write_all(&refused).await?;
+            stream.shutdown().await
+        }
+    }
+}
+
+/// Answers the client on `stream` that comes `from` there until it closes, as
+/// one of `guests`.
+async fn answer<K: Keyspace>(
+    (mut stream, from): (impl AsyncRead + AsyncWrite + Unpin, Origin),
+    databases: &Databases<K>,
+    (server, guests): (&Server, &Guests),
+) -> io::Result<()> {
+    let Origin {
+        network,
+        mut load,
+        id,
+    } = from;
+    let connection = databases.connect(server, id).counted_by(&load);
+    let mut connection = connection.standing(Standing::of(guests, network));
+    let mut introduced = Instant::now();
     let mut arrived = Reader::default();
     let mut read = [0_u8; READ_SIZE];
     let mut heard = Vec::new();
     let mut patience = Patience::default();
     loop {
+        if !connection.is_awaited() {
+            introduced = Instant::now();
+        }
         let ran = run(&mut connection, &mut arrived, &mut stream, &mut patience).await?;
         // Whole requests count until they are answered.
-        let after = if load.hold(arrived.held()).is_err() {
+        let sent = arrived.held();
+        let is_long = connection.is_awaited() && sent > INTRODUCTION;
+        let after = if is_long || load.hold(sent).is_err() {
             let mut refused = Vec::new();
-            Reply::from(Refusal::Crowded).encode(connection.protocol(), &mut refused);
+            let why = if is_long {
+                Refusal::Unauthenticated
+            } else {
+                Refusal::Crowded
+            };
+            Reply::from(why).encode(connection.protocol(), &mut refused);
             stream.write_all(&refused).await?;
             After::Close
         } else {
@@ -82,12 +148,15 @@ async fn answer<K: Keyspace>(
         }
         let since = Instant::now();
         let over = since.checked_add(patience.left()).unwrap_or(since);
+        let late = introduced.checked_add(INTRODUCING).unwrap_or(introduced);
         let length = loop {
             tokio::select! {
                 length = stream.read(&mut read) => break length?,
                 () = sleep_until(over), if arrived.is_amid() => return Ok(()),
+                () = sleep_until(late), if connection.is_awaited() => return Ok(()),
                 goes_on = connection.heard(&mut heard) => {
                     stream.write_all(&heard).await?;
+                    stream.flush().await?;
                     heard.clear();
                     if goes_on == After::Close {
                         return Ok(());
@@ -171,6 +240,8 @@ async fn run<K: Keyspace>(
         stream.write_all(&out).await?;
         after = After::Close;
     }
+    // What is encrypted may wait to go out with more.
+    stream.flush().await?;
     Ok(after)
 }
 

@@ -5,7 +5,7 @@
 //! oleaph key <dir> [--secret | --url <host>:<port> | --enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--unanswered <MiB>] [--proxies <address>,...] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--memory <MiB>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--unanswered <MiB>] [--proxies <address>,...] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--memory <MiB>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [(--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr> [--redis-cluster-name <host>]) [(--redis-anyone | [--redis-passwords <file>] [--redis-writer <principal>]...) [--redis-cert <pem> --redis-key <pem>]]] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
@@ -24,7 +24,8 @@
 //! oleaph forward <places> [<app>]... [--once] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph statements [--values <time>|off] [--since <15m|2h|7d|moment>] [--by total|count|mean|longest|failed] [--most <n>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name> | restore <name> (--at <moment> | --cancel))
-//! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>]
+//! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>] [(--redis-anyone | [--redis-passwords <file>] [--redis-writer <principal>]...) [--redis-cert <pem> --redis-key <pem>]]
+//! oleaph redis-password <name> <space> read|write
 //! oleaph mcp --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph operator (key <file> | sign <file> <statement>)
 //! oleaph keep <bucket> [at <place>]... [nowhere] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
@@ -279,7 +280,9 @@
 //! another such node leads is sent there with `MOVED`. With `--redis`,
 //! each `--redis-db` names the space a client reaches once it selects
 //! database `n`, from 1 on: database 0 is the default space, and the
-//! only one a node of a Redis Cluster serves, as in Redis Cluster.
+//! only one a node of a Redis Cluster serves, as in Redis Cluster. Where
+//! others than this machine reach it, whom it lets in is to be said, and
+//! what they show is encrypted ([`Guarding`]).
 //!
 //! `--http` answers HTTP requests that call the apps spaces
 //! installed, from inside the node: see [`oleaph_http`]. A request that
@@ -497,8 +500,8 @@ pub mod upkeep;
 
 use doors::Databases;
 pub use doors::{
-    Answering, Certificate, Entrances, Http, Identity, Issued, Numbered, Pages, Passing, Postgres,
-    Redis,
+    Answering, Certificate, Entrances, Guarding, Http, Identity, Issued, LetIn, Listing, Numbered,
+    Pages, Passing, Postgres, Redis, Served,
 };
 pub(crate) use doors::{Held, Kept};
 pub use inviting::Inviting;
@@ -529,6 +532,8 @@ pub enum Invocation {
     /// Sign a pass that lets a client of `PostgreSQL` in as the principal of
     /// a directory, whose secret is created if there is none.
     Pass(Passing),
+    /// Make a password for Redis clients.
+    RedisPassword(Listing),
     /// Create an operator's secret in a file, if there is none, and print
     /// the pair of keys it signs registrations with.
     Operator(PathBuf),
@@ -849,6 +854,7 @@ pub enum Lodges {
 pub struct Gateway {
     joining: Joining,
     listen: SocketAddr,
+    guarding: Guarding,
 }
 
 impl Gateway {
@@ -861,6 +867,12 @@ impl Gateway {
     #[must_use]
     pub const fn joining(&self) -> &Joining {
         &self.joining
+    }
+
+    /// Whom it lets in.
+    #[must_use]
+    pub const fn guarding(&self) -> &Guarding {
+        &self.guarding
     }
 
     /// Where it takes Redis clients.
@@ -1277,7 +1289,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `--version`, `key <dir> [--secret | --url <host>:<port> | --enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name> | restore <name> (--at <moment> | --cancel))`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token <file> | --slack-tokens <file> | --telegram-token <file> | --twitch-credentials <file> | --serve) -- <program>`"
+        "expected `--version`, `key <dir> [--secret | --url <host>:<port> | --enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name> | restore <name> (--at <moment> | --cancel))`, `redis --dir <dir> --peer ... [--listen <addr>] [--redis-passwords <file>]`, `redis-password <name> <space> read|write` or `daemon <daemon> --dir <dir> --peer ... (--discord-token <file> | --slack-tokens <file> | --telegram-token <file> | --twitch-credentials <file> | --serve) -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -1300,6 +1312,12 @@ pub enum UsageError {
         "--listen {0}: without --admin-key it asks nobody who they are, so it listens on this machine alone, such as at 127.0.0.1:7700"
     )]
     Exposed(SocketAddr),
+    /// A server that others than this machine reach, and that does not say who
+    /// may.
+    #[error(
+        "{0} {1}: others than this machine reach it, so say who may: --redis-passwords, --redis-writer or --redis-anyone"
+    )]
+    Open(&'static str, SocketAddr),
     /// A value that does not parse.
     #[error("{option}: cannot read {value:?}")]
     Value {
@@ -1393,7 +1411,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("forward") => Forwarding::parse(args).map(Invocation::Forward),
         Some("statements") => Counting::parse(args).map(Invocation::Statements),
         Some("space") => lodger(args).map(Invocation::Space),
-        Some("redis") => redis(args).map(Invocation::Redis),
+        Some("redis-password") => Listing::parse(args).map(Invocation::RedisPassword),
+        Some("redis") => doors::gateway(args).map(Invocation::Redis),
         Some("mcp") => mcp(args).map(Invocation::Mcp),
         Some("keep") => Assigning::parse(args).map(Invocation::Keep),
         Some("keeper") => Rounds::parse(args).map(Invocation::Keeper),
@@ -1451,7 +1470,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             }
             "--lost-after" | "--keep-free" | "--memory" => upkeep.note(&arg, value)?,
             "--metrics" | "--console" => shown.note(&arg, value)?,
-            "--redis" | "--redis-cluster" | "--redis-db" => databases.note(&arg, value)?,
+            option if option.starts_with("--redis") => databases.note(option, value)?,
             option if option.starts_with("--http") => http.note(option, value)?,
             option if option.starts_with("--postgres") => postgres.note(option, value)?,
             "--s3" => s3 = Some(read("--s3", &value("--s3")?, addr)?),
@@ -1714,27 +1733,6 @@ fn lodger(mut args: impl Iterator<Item = String>) -> Result<Lodger, UsageError> 
             "space (open | open-for | move | reserve | pay | balance | erase | restore)",
         ))?,
         joining: joins.joining()?,
-    })
-}
-
-fn redis(mut args: impl Iterator<Item = String>) -> Result<Gateway, UsageError> {
-    let mut joins = Joins::default();
-    let mut listen = Gateway::DEFAULT_LISTEN;
-    while let Some(arg) = args.next() {
-        if joins.take(&arg, &mut args)? == Taken::Taken {
-            continue;
-        }
-        match arg.as_str() {
-            "--listen" => {
-                let text = args.next().ok_or(UsageError::Missing("--listen"))?;
-                listen = read("--listen", &text, addr)?;
-            }
-            _ => return Err(UsageError::Option(arg)),
-        }
-    }
-    Ok(Gateway {
-        joining: joins.joining()?,
-        listen,
     })
 }
 

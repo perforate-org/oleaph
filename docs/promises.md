@@ -190,13 +190,15 @@ below are covered so far.
 | A name that resolves to a private address is refused; to call one, list the address itself. | Test: [`only_places_named_are_called_and_a_name_may_not_lead_inside`](../crates/access/http/src/calls/outcall/tests.rs) |
 | Each request carries an `Idempotency-Key`. | Test: [`an_outcall_brings_back_the_answer_and_names_itself`](../crates/access/http/src/calls/outcall/tests.rs) |
 | Nothing that it writes applies before it is done. | Test: [`a_call_that_awaits_an_answer_writes_nothing_and_runs_again_with_it`](../crates/storage/src/command/kept/running/tests/awaiting.rs) |
-| no other call writes a key that this one read or wrote, and none that may write reads a key that this one wrote | Test: [`of_two_that_want_seats_on_two_shards_one_pays`](../crates/access/client/src/direct/tests/ahead/paying.rs); Test: [`who_wants_what_one_pays_for_waits_until_it_is_written`](../crates/access/client/src/remote/tests/paying.rs); Test: [`a_timer_waits_for_who_pays`](../crates/node/tests/console/apps/paying.rs) |
+| no other call writes a key that this one read or wrote, and none that may write reads a key that this one wrote | Test: [`of_two_that_want_seats_on_two_shards_one_pays`](../crates/access/client/src/direct/tests/ahead/paying.rs); Test: [`who_wants_what_one_pays_for_waits_until_it_is_written`](../crates/access/client/src/remote/tests/paying.rs); Test: [`a_timer_waits_for_who_pays`](../crates/node/tests/console/apps/paying.rs); Test: [`of_those_that_want_one_seat_one_pays`](../crates/replication/bft/src/replica/ledger/tests/finishing.rs) |
 | So of all who want the same seat above, one pays. | Test: [`of_all_who_want_a_seat_only_one_pays`](../crates/node/tests/console/apps/paying.rs) |
-| It works only while the app answers an HTTP request, in a `cft` space. | Test: [`a_call_carries_answers_only_where_they_are_sent_for`](../crates/access/client/src/direct/tests/fetching.rs); Test: [`an_app_on_a_bft_space_is_told_to_ask_for_a_reply_instead`](../crates/node/tests/console/apps/paying.rs) |
-| A call sends at most 16 requests, and waits at most 30 seconds in all. | Test: [`a_call_sends_no_more_requests_than_it_may`](../crates/access/client/src/direct/tests/fetching.rs); Test: [`a_request_waits_no_longer_than_its_call_may_take`](../crates/access/client/src/direct/tests/fetching.rs) |
+| In a `cft` space it works only while the app answers an HTTP request. | Test: [`a_call_carries_answers_only_where_they_are_sent_for`](../crates/access/client/src/direct/tests/fetching.rs) |
+| In a `bft` space a task, a message and the answer to another request can wait too, but only as long as the call keeps to the keys of one shard. | Test: [`what_gets_a_message_may_pay_and_so_may_what_hears_the_reply`](../crates/replication/bft/src/replica/ledger/tests/finishing.rs); Test: [`what_hears_of_a_timer_may_pay`](../crates/replication/bft/src/replica/ledger/tests/finishing.rs); Test: [`what_hears_of_an_answer_may_ask_more`](../crates/replication/bft/src/replica/ledger/tests/finishing.rs) |
+| In a `bft` space the members of the committee send the request, each with the same `Idempotency-Key`, and the app gets the response that `f + 1` of them agree on | Test: [`of_all_who_want_a_seat_on_a_bft_space_only_one_pays`](../crates/node/tests/console/apps/paying.rs) |
+| A call sends at most 16 requests, and waits at most 30 seconds in all. | Test: [`a_call_sends_no_more_requests_than_it_may`](../crates/access/client/src/direct/tests/fetching.rs); Test: [`a_request_waits_no_longer_than_its_call_may_take`](../crates/access/client/src/direct/tests/fetching.rs); Test: [`a_call_takes_no_longer_than_half_a_minute`](../crates/replication/bft/src/replica/ledger/tests/finishing.rs) |
 | All runs of a call share the fuel of one. | Test: [`the_runs_of_a_call_share_its_fuel`](../crates/storage/src/command/kept/running/tests/awaiting.rs) |
-| the app gets the response that `f + 1` of them agree on | Test: [`an_app_is_told_what_one_more_than_the_faults_say_alike`](../crates/replication/bft/src/replica/rules/apps/answers/tests.rs) |
-| or `Disagreed` after 30 seconds | Test: [`an_app_waits_for_the_silent_only_so_long`](../crates/replication/bft/src/replica/rules/apps/answers/tests.rs) |
+| the app gets the response that `f + 1` of them agree on | Test: [`an_app_is_told_what_one_more_than_the_faults_say_alike`](../crates/replication/bft/src/replica/rules/apps/answers.rs) |
+| or `Disagreed` after 30 seconds | Test: [`an_app_waits_for_the_silent_only_so_long`](../crates/replication/bft/src/replica/rules/apps/answers.rs) |
 | Only the status, the body and `content-type` are compared | Test: [`a_plain_response_keeps_the_kind_of_its_body_and_no_other_header`](../crates/node/src/chores/outcall/shared.rs) |
 | The program handles each request once, and the handler runs once, whatever machine dies meanwhile. | Model: [`once`](../specs/mailbox/mailbox.qnt); Test: [`another_leader_goes_on_wherever_one_stopped`](../crates/access/lenticel/tests/plot/courier.rs) |
 | A request waits for four days, or as many milliseconds as `within` says, and then the handler gets `expired`. | Test: [`a_mail_no_daemon_answers_in_time_is_given_up`](../crates/access/lenticel/tests/plot/courier.rs) |
@@ -494,7 +496,9 @@ below are covered so far.
 
 | Promise | Backed by |
 | --- | --- |
-| Nodes talk to each other, and clients to nodes, only if the first two numbers of their versions are the same. A trial version, such as `0.1.0-alpha.1`, talks only to the very same one. | Test: [`releases_go_together_by_two_numbers_and_trials_only_with_themselves`](../crates/disk/release/src/lib.rs); Test: [`a_client_is_told_that_a_node_is_of_another_release`](../crates/net/src/connection/tests.rs) |
+| Nodes talk to each other only if the first two numbers of their versions are the same. | Test: [`releases_go_together_by_two_numbers_and_trials_only_with_themselves`](../crates/disk/release/src/lib.rs); Test: [`nodes_talk_as_both_their_releases_do`](../crates/net/src/connection/tests.rs) |
+| Clients have a version of their own for what they say, and talk to every node that knows it, whatever the version of the node. | Test: [`a_client_is_told_that_a_node_is_of_another_release`](../crates/net/src/connection/tests.rs) |
+| A trial version, such as `0.1.0-alpha.1`, talks only to the very same one. | Test: [`the_clients_of_a_trial_speak_as_no_others_do`](../crates/disk/release/src/speech.rs) |
 | Otherwise a client fails with `incompatible-release`. | Test: [`what_joining_says_names_its_kind`](../crates/access/driver/src/failure.rs) |
 | A node refuses a directory, a backup or an archive that another version wrote, unless the two go together in this way. | Test: [`a_node_refuses_the_data_of_another_release`](../crates/node/tests/console.rs); Test: [`a_backup_of_another_release_is_refused`](../crates/replication/raft/src/backup.rs); Test: [`an_archive_of_another_release_is_refused`](../crates/replication/raft/src/replica/cft/store/tests/archive.rs) |
 
@@ -523,8 +527,8 @@ below are covered so far.
 
 | Promise | Backed by |
 | --- | --- |
-| a text that your key signed, for one database and for a time | Test: [`a_pass_is_changed_by_nobody_on_the_way`](../crates/access/doors/postgres/src/pass/tests.rs); Test: [`a_pass_lets_its_signer_into_its_database_for_its_time`](../crates/access/doors/postgres/src/pass/tests.rs) |
-| Only post-quantum keys are taken. | Test: [`a_key_that_a_quantum_computer_breaks_lets_nobody_in`](../crates/access/doors/postgres/src/pass/tests.rs) |
+| a text that your key signed, for one database and for a time | Test: [`a_pass_is_changed_by_nobody_on_the_way`](../crates/access/doors/passes/src/pass/tests.rs); Test: [`a_pass_lets_its_signer_into_its_database_for_its_time`](../crates/access/doors/passes/src/pass/tests.rs) |
+| Only post-quantum keys are taken. | Test: [`a_key_that_a_quantum_computer_breaks_lets_nobody_in`](../crates/access/doors/passes/src/pass/tests.rs) |
 | What was not granted fails with `42501`. | Test: [`a_reader_changes_nothing`](../crates/access/doors/postgres/src/serve/tests/guarded.rs) |
 | Hidden tables and columns are missing from `pg_catalog` too. | Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
 | Passes are taken over TLS or from the same machine only. | Test: [`a_pass_is_taken_over_what_is_encrypted`](../crates/access/doors/postgres/src/serve/tests/guarded.rs); Test: [`who_looks_after_a_database_learns_of_those_who_were_not_let_in`](../crates/access/doors/postgres/src/serve/tests/guarded.rs); Test: [`who_shows_nobody_is_told_nothing`](../crates/access/doors/postgres/src/serve/tests/guarded.rs) |
@@ -692,6 +696,20 @@ below are covered so far.
 | Promise | Backed by |
 | --- | --- |
 | `--redis-db <n>=<name>` adds other spaces, for `SELECT <n>` | Test: [`a_redis_client_selects_a_space_by_its_number`](../crates/node/tests/console/doors/redis.rs) |
+| A server that other machines reach does not start until you say who may connect. | Test: [`whom_it_lets_in_is_said_where_others_reach_it`](../crates/node/src/args/doors/redis/tests.rs) |
+| Each line opens one space | Test: [`a_password_opens_the_databases_of_its_lines_alone`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| `read` lets it read, and change nothing. | Test: [`a_reader_reads_everything_and_changes_nothing`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| The file holds no password | Test: [`each_opens_the_spaces_of_its_lines_and_no_other`](../crates/access/doors/passes/src/passwords.rs) |
+| Take a line out, and the connections that gave its password close at their next command. | Test: [`who_is_taken_off_the_list_is_left`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| A file with a mistake in it changes nothing | Test: [`a_node_lets_in_who_gives_a_password_of_its_file`](../crates/node/tests/console/doors/redis.rs) |
+| A client that has not shown one is told `NOAUTH` to everything. | Test: [`a_client_does_nothing_until_it_shows_who_it_is`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| It has a minute to show one | Test: [`who_shows_nothing_is_let_go_after_a_while`](../crates/access/doors/resp/src/serve/tests/guarded.rs) |
+| and may send no more than 32 KiB at once until then | Test: [`who_shows_nothing_may_send_little`](../crates/access/doors/resp/src/serve/tests/guarded.rs) |
+| After three in a row that are not good, its connection closes. | Test: [`who_shows_what_is_not_good_three_times_is_left`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| A pass opens the one space that it was signed for | Test: [`a_pass_lets_a_writer_into_its_space_while_it_is_good`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| The same port takes both | Test: [`one_port_speaks_tls_and_not_with_who_is_on_the_machine`](../crates/access/doors/resp/src/serve/tests/guarded.rs) |
+| from another machine, one that is not encrypted is refused | Test: [`who_can_be_overheard_is_told_so_before_it_shows_anything`](../crates/access/doors/resp/src/serve/tests/guarded.rs) |
+| it is sent to the name that each node has in `--redis-cluster-name` | Test: [`a_gateway_with_a_name_is_reached_by_it`](../crates/access/doors/resp/src/keyspace/cluster/tests.rs) |
 | no other write comes between | Test: [`concurrent_increments_apply_once_each`](../crates/checks/sim/tests/sim/direct.rs) |
 | An `MSET` over several shards commits all of its keys or none. | Model: [`atomic`](../specs/txn/txn.qnt); Test: [`an_mset_over_two_shards_sets_all_or_none`](../crates/checks/sim/tests/sim/direct.rs) |
 | A `DEL` over several shards removes each key on its own. | Test: [`del_removes_keys_on_several_shards_one_by_one`](../crates/access/doors/resp/src/connection/tests.rs) |

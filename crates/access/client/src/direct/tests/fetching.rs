@@ -190,7 +190,7 @@ fn a_request_waits_no_longer_than_its_call_may_take() {
 }
 
 //= docs/apps.md#await-the-answer
-//# It works only while the app answers an HTTP request, in a `cft` space.
+//# In a `cft` space it works only while the app answers an HTTP request.
 #[test]
 fn a_call_carries_answers_only_where_they_are_sent_for() {
     let shards = Scripted::new([replied()]);

@@ -134,7 +134,7 @@ impl<S: Shards + Send + Sync + 'static> OleaphApp<S> {
         let Abroad { reached, name, key } = abroad;
         Self::called(reached.clone(), app, calling, |app| {
             let chain = Chain::direct(key.verifying_key());
-            // An app there cannot await an answer.
+            // The members of its committee send what it awaits.
             (app.signing(name, Signer::new(chain, key.clone())), None)
         })
     }

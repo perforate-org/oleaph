@@ -24,8 +24,8 @@ use crate::apps::data::stand_ins::Leaving;
 use crate::apps::{Apps, Day, publications, revision_key};
 
 use crate::nodes::absence::{Absence, Absences};
-use crate::nodes::announcement::{GATEWAYS, GATEWAYS_END, Gateway};
 use crate::nodes::announcement::{JUDGES, JUDGES_END, JudgeNode};
+use crate::nodes::gateways::{GATEWAYS, GATEWAYS_END, Gateway};
 use crate::nodes::keepers::layout::Layout;
 use crate::nodes::keepers::{self, Keeper, LAYOUTS, Layouts};
 use crate::nodes::levels::{self, COURSE, Known, Lacking, Levels, Ready};
@@ -739,7 +739,7 @@ impl Registry {
         let gateway_count = u32::try_from(self.gateways.len()).map_err(io::Error::other)?;
         out.extend_from_slice(&gateway_count.to_le_bytes());
         for gateway in self.gateways.values() {
-            gateway.encode(out);
+            gateway.encode(out)?;
         }
         let judge_count = u32::try_from(self.judges.len()).map_err(io::Error::other)?;
         out.extend_from_slice(&judge_count.to_le_bytes());
@@ -908,8 +908,8 @@ mod tests {
         COURSE, Known, Lacking, NEXT, Registry, next_space, revision_key, shard_key, space_key,
     };
     use crate::Unread;
-    use crate::nodes::announcement::Gateway;
     use crate::nodes::announcement::{JudgeNode, Model, judge_key};
+    use crate::nodes::gateways::Gateway;
     use crate::nodes::placement::Placement;
     use crate::space::durability::{Durability, Period};
     use crate::space::mix::Mix;
@@ -1337,8 +1337,8 @@ mod tests {
         let mut state = KvState::default();
         let two = Gateway::new(NodeId::new(2), "127.0.0.1:6380".parse().unwrap());
         let one = Gateway::new(NodeId::new(1), "[::1]:6379".parse().unwrap());
-        record(&mut state, 1, two.key(), two.value());
-        record(&mut state, 2, one.key(), one.value());
+        record(&mut state, 1, two.key(), two.value().unwrap());
+        record(&mut state, 2, one.key(), one.value().unwrap());
         let registry = Registry::read(&state).unwrap();
         assert_eq!(registry.gateway(NodeId::new(2)), Some(&two));
         assert_eq!(registry.gateway(NodeId::new(3)), None, "no record");
@@ -1355,7 +1355,7 @@ mod tests {
             "roundtrip"
         );
         let mut bad = state.clone();
-        record(&mut bad, 3, b"gateway/\x01".to_vec(), one.value());
+        record(&mut bad, 3, b"gateway/\x01".to_vec(), one.value().unwrap());
         assert!(Registry::read(&bad).is_err(), "a short key");
         let listed = |gateways: &[Gateway]| {
             let mut listed = wire(&[]);
@@ -1363,18 +1363,22 @@ mod tests {
             listed.truncate(at);
             listed.extend_from_slice(&u32::try_from(gateways.len()).unwrap().to_le_bytes());
             for gateway in gateways {
-                gateway.encode(&mut listed);
+                gateway.encode(&mut listed).unwrap();
             }
             listed.extend_from_slice(&[0; 31]);
             Registry::decode(&mut Reader::new(&listed))
         };
-        assert!(listed(&[one, two]).is_ok(), "in order");
+        assert!(listed(&[one.clone(), two.clone()]).is_ok(), "in order");
         assert_eq!(
-            listed(&[two, one]),
+            listed(&[two, one.clone()]),
             Err(DecodeError::Invalid),
             "out of order"
         );
-        assert_eq!(listed(&[one, one]), Err(DecodeError::Invalid), "twice");
+        assert_eq!(
+            listed(&[one.clone(), one]),
+            Err(DecodeError::Invalid),
+            "twice"
+        );
     }
 
     #[test]

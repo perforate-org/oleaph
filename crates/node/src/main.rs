@@ -50,7 +50,7 @@ fn main() -> ExitCode {
 /// Does what the arguments ask: what to show of it, if anything, or why not.
 async fn asked() -> Result<Option<String>, String> {
     match args::parse(std::env::args().skip(1)) {
-        Ok(invocation) => Box::pin(done(invocation))
+        Ok(invocation) => apart(|| done(invocation))
             .await
             .map_err(|error| error.to_string()),
         Err(usage) => Err(usage.to_string()),
@@ -67,6 +67,7 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
         Invocation::Vote(dir, seating) => oleaph_node::vote(&dir, seating)?.to_string(),
         Invocation::Principal(dir, purpose) => oleaph_node::principal(&dir, purpose)?.to_string(),
         Invocation::Pass(passing) => passing.sign()?,
+        Invocation::RedisPassword(listing) => listing.made()?,
         Invocation::Operator(path) => {
             let key = oleaph_node::operator_key(&path)?;
             format!("{key}\n{}", key.principal())

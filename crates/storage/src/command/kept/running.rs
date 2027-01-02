@@ -39,7 +39,7 @@ mod touches;
 
 use self::log::{Logged, Logging};
 use self::touches::Reading;
-pub use self::touches::Touches;
+pub use self::touches::{Claims, Touches};
 use crate::command::body::Chance;
 pub use crate::command::outcall::awaited::UNSENT;
 use crate::command::outcall::awaited::{Answers, Wanted};
@@ -180,7 +180,7 @@ pub struct Kept {
 
 /// Whether what a call touches is noted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tracing {
+pub(crate) enum Tracing {
     Untold,
     Told,
 }
@@ -342,10 +342,32 @@ impl Kept {
         Self { tracing, ..self }
     }
 
+    /// What is to be logged of `call`, which runs with this at `now`, if it wrote
+    /// a key that it had only read when it sent a request that cannot be taken
+    /// back, by when it had touched `held`.
+    #[must_use]
+    pub fn late(
+        &self,
+        (call, now): (&Call, Deadline),
+        (touches, held): (&Touches, &Touches),
+    ) -> Option<Entry> {
+        let key = touches.unclaimed(held).next()?;
+        let key = call
+            .area()
+            .and_then(|area| key.strip_prefix(area.as_slice()))
+            .unwrap_or(key);
+        let warning = format!(
+            "{} was written only after a request that cannot be taken back was sent. Two calls at \
+             once may both send theirs. Write it before the request, and the second waits for the \
+             first",
+            key.escape_ascii()
+        );
+        self.warning((call, now), &warning)
+    }
+
     /// What is to be logged of `call` of an app that runs with this at `now`, to
     /// warn whoever wrote it of `text`.
-    #[must_use]
-    pub fn warning(&self, (call, now): (&Call, Deadline), text: &str) -> Option<Entry> {
+    fn warning(&self, (call, now): (&Call, Deadline), text: &str) -> Option<Entry> {
         let logging = Logging::begun(self.digest()?, now)?;
         let (trigger, asked) = call.asked();
         let mut lines = Lines::NONE;
@@ -542,7 +564,7 @@ impl Kept {
             let drawn = call.draws(now).unwrap_or_default();
             let touches = Touches::of(read, &batch);
             return Ok(Ok(Ran::stopped_for(
-                wanted.of((drawn, now), burned),
+                wanted.of((drawn, self.chance, now), burned),
                 touches,
             )));
         }
