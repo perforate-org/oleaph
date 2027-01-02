@@ -47,7 +47,9 @@ use crate::command::kept::running::{Kept, Ran};
 use crate::command::script::Holding;
 use crate::command::script::graphing::{Graphing, MOST_LISTED};
 use crate::command::script::scout::{Missing, Scout, Settling, put_len};
-use crate::command::two_phase::{ClaimDigest, MAX_PARTS, Outline, OutlineDigest, Part, Prepare};
+use crate::command::two_phase::{
+    ClaimDigest, Claimed, Course, Halting, MAX_PARTS, Outline, OutlineDigest, Part, Prepare,
+};
 use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::Result;
 use crate::group::{holds_partition, holds_reached, roster};
@@ -254,7 +256,7 @@ where
         ..
     } = afar;
     let changed = match &ran {
-        Ok(Ok(ran)) if ran.is_done() => apart,
+        Ok(Ok(ran)) if ran.is_done() || ran.wanted().is_some() => apart,
         // It changes nothing, but read what it did.
         _ => Apart::default(),
     };
@@ -288,6 +290,8 @@ pub struct Claim {
     /// The shards it touched, in the order of their first keys, each as the
     /// keys it held and the version it was read at.
     shards: Vec<(Spans, Version)>,
+    /// How often its transaction was claimed before.
+    turn: u32,
 }
 
 impl Claim {
@@ -321,7 +325,15 @@ impl Claim {
             chance,
             read,
             shards,
+            turn: 0,
         })
+    }
+
+    /// The same, which takes the place of those before it, of the same
+    /// transaction: that stopped for answers, or came too late.
+    #[must_use]
+    pub fn at_turn(self, turn: u32) -> Self {
+        Self { turn, ..self }
     }
 
     /// The same, of a call that drew of `chance`, as far as its coordinator
@@ -348,12 +360,13 @@ impl Claim {
 
     /// The parts of the transaction the call makes when it wrote `writes`,
     /// did `drawn` in the graph and leaves `left`, one for each shard, or
-    /// `None` when it read or wrote what none of them holds, or none is there
+    /// what it did and leaves until it stopped, as `halting` says; `None` when it read or wrote what none of them holds, or none is there
     /// to keep some of what it leaves.
     fn parts(
         &self,
         (writes, drawn): (&WriteBatch, &EdgeIntents),
         left: &Leaving,
+        halting: Option<&Halting>,
     ) -> Result<Option<Vec<Part>>> {
         let Some(app) = self.call.app_name() else {
             return Ok(None);
@@ -366,12 +379,24 @@ impl Claim {
             return Ok(None);
         }
         let claim = self.claimed()?;
+        let home = halting.map(|_| self.call.home());
+        if home.as_ref().is_some_and(|home| !all.contains(home)) {
+            return Ok(None);
+        }
+        let course = |keys: &Spans| match halting {
+            None => Course::Ended,
+            Some(halting) if home.as_ref().is_some_and(|home| keys.contains(home)) => {
+                Course::HaltsHere(Box::new(halting.clone()))
+            }
+            Some(_) => Course::Halts,
+        };
         let part = |(keys, at): &(Spans, Version)| {
+            let claimed = Claimed::new(claim, self.turn, course(keys));
             let reads = self.read.within(keys).reads();
             let transaction = Transaction::new(*at, reads, writes.within(keys));
             Part::new(self.space, transaction)
                 .changing(drawn.share(|vgp| holds_partition(keys, vgp)))
-                .claimed(app.clone(), self.release, claim)
+                .claimed(app.clone(), self.release, claimed)
                 .leaving(left.within(keys))
         };
         Ok(Some(self.shards.iter().map(part).collect()))
@@ -384,8 +409,8 @@ impl Claim {
         Ok(ClaimDigest::of(&encoded))
     }
 
-    /// Appends `space u32 | call | release | now u64 | chance | read | count u32
-    /// | (keys | version u64)*`, the keys as [`Spans::encode`] writes them.
+    /// Appends `space u32 | call | release | now u64 | chance | read | turn u32 |
+    /// count u32 | (keys | version u64)*`, the keys as [`Spans::encode`] writes them.
     fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(&self.space.get().to_le_bytes());
         self.call.encode(out)?;
@@ -393,6 +418,7 @@ impl Claim {
         self.now.encode(out);
         self.chance.encode(out);
         self.read.encode(out)?;
+        out.extend_from_slice(&self.turn.to_le_bytes());
         put_len(out, self.shards.len())?;
         for (keys, at) in &self.shards {
             keys.encode(out).map_err(crate::error::Error::too_large)?;
@@ -409,13 +435,15 @@ impl Claim {
         let now = Deadline::decode(reader)?;
         let chance = Chance::decode(reader)?;
         let read = Scout::decode(reader)?;
+        let turn = reader.read()?;
         let mut shards = Vec::new();
         for _ in 0..reader.read::<u32>()? {
             let keys = Spans::decode(reader)?;
             shards.push((keys, Version::new(reader.read()?)));
         }
         let claim = Self::new((space, call), (release, now), read, shards);
-        Ok(claim.ok_or(DecodeError::Invalid)?.drawing_from(chance))
+        let claim = claim.ok_or(DecodeError::Invalid)?;
+        Ok(claim.drawing_from(chance).at_turn(turn))
     }
 }
 
@@ -489,6 +517,18 @@ impl Ahead {
         self.deadline
     }
 
+    /// What goes by a part of the same transaction here: where it is decided, by
+    /// when, and which turn of it this is.
+    pub(crate) const fn stands(&self) -> (&Primary, Deadline, u32) {
+        (&self.primary, self.deadline, self.claim.turn)
+    }
+
+    /// Which turn of its transaction it is for.
+    #[must_use]
+    pub const fn turn(&self) -> u32 {
+        self.claim.turn
+    }
+
     /// The call.
     #[must_use]
     pub const fn call(&self) -> &Call {
@@ -507,8 +547,8 @@ impl Ahead {
         self.claim.space == space && keys.is_some_and(|own| own.without(held).is_empty())
     }
 
-    /// Runs the call on what the claim says it read, on a shard whose clock
-    /// says `clock` and that has the app `resolve` finds: the one the
+    /// Runs the call on what the claim says it read, until it stops for answers
+    /// that it has not, on a shard whose clock says `clock` and that has the app `resolve` finds: the one the
     /// coordinator ran, or none.
     pub(crate) fn run(
         self,
@@ -530,8 +570,9 @@ impl Ahead {
         // All it read, its claim tells.
         let nowhere = &mut |_read: &GraphRead| Err(Abort::Ungraphed);
         let claim = &self.claim;
-        let ran = run_apart(&claim.call, claim.now, (&mut read, nowhere), &kept);
-        let (ran, drawn) = match ran {
+        let call = claim.call.clone().awaiting();
+        let ran = run_apart(&call, claim.now, (&mut read, nowhere), &kept);
+        let (mut ran, drawn) = match ran {
             Ok(Ok(ran)) => ran,
             Ok(Err(abort)) => return Founded::refused(0, abort),
             // What it burned until then is not told: it counts as all it
@@ -541,12 +582,16 @@ impl Ahead {
         let burned = ran.burned();
         // One shard tells of it.
         let logged = (self.place == 0).then(|| ran.logged().cloned()).flatten();
+        let halted = ran.take_halted();
         let (reply, writes, asked, stopped) = ran.into_parts();
-        if let Some(abort) = stopped {
-            return Founded::refused(burned, abort);
-        }
-        let left = Leaving::of(&self.claim.call, &reply, asked);
-        let part = self.prepared((&writes, &drawn), &left);
+        let (writes, wanted) = match (halted, stopped) {
+            (Some((wanted, held)), _) => (held, Some(wanted)),
+            (None, Some(abort)) => return Founded::refused(burned, abort),
+            (None, None) => (writes, None),
+        };
+        let left = Leaving::of(&call, &reply, asked);
+        let halting = wanted.map(|wanted| Halting::new(call, wanted));
+        let part = self.prepared((&writes, &drawn), &left, halting.as_ref());
         let part = part.ok_or(unfounded);
         Founded {
             burned,
@@ -556,14 +601,22 @@ impl Ahead {
     }
 
     /// The part of the shard it is for when the call wrote `writes`, did
-    /// `drawn` in the graph and leaves `left`, and what the claim says of the shard's keys, unless the claim does not hold
+    /// `drawn` in the graph and leaves `left`, if it stopped as `halting` says, and what the claim says of the shard's keys, unless the claim does not hold
     /// together.
     fn prepared(
         self,
         did: (&WriteBatch, &EdgeIntents),
         left: &Leaving,
+        halting: Option<&Halting>,
     ) -> Option<(Prepare, Scout)> {
-        let parts = self.claim.parts(did, left).ok()??;
+        // The shard that has its requests sent is the one that decides, and that
+        // knows which turn is the last.
+        let home = || Primary::new(self.claim.space, self.claim.call.home());
+        let goes_on = halting.is_some() || self.claim.turn > 0;
+        if goes_on && self.primary != home() {
+            return None;
+        }
+        let parts = self.claim.parts(did, left, halting).ok()??;
         let digests = parts.iter().map(Part::digest);
         let outline = Outline::of(digests.collect::<Result<Vec<_>>>().ok()?)?;
         if self.shown.is_some_and(|shown| shown != outline.digest()) {
@@ -778,7 +831,7 @@ mod tests {
             );
             let left = Leaving::of(made, &Interpreted::Replied(Vec::new()), Asked::default());
             let parts = claim.unwrap();
-            let parts = parts.parts((&writes, &links.collect()), &left);
+            let parts = parts.parts((&writes, &links.collect()), &left, None);
             parts.unwrap().map(|parts| parts.len())
         };
         let parts = |read, written, linked| parts_of(&call, (read, written, linked));

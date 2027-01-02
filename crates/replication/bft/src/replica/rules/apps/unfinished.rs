@@ -19,7 +19,7 @@ use oleaph_levels::Release;
 use oleaph_shard::Shard;
 use oleaph_storage::{
     Abort, Answers as Heard, AppName, Call, Claims, Deadline, Delivery, Kept, LogEntry, MessageId,
-    OutcallId, Outcalled, Prefix, Request, Span, Touches, Unanswered, Version, Wanted,
+    OutcallId, Outcalled, Prefix, Request, Span, Touches, TxnId, Unanswered, Version, Wanted,
 };
 
 use super::answers::{Answers, Question};
@@ -44,6 +44,9 @@ const SPARE: Duration = Duration::from_secs(5);
 pub(crate) enum Origin {
     /// This ingress, which expires then.
     Ingress(IngressId, Time),
+    /// The same, which has the call's requests sent for a call across shards, of
+    /// this transaction if that holds its keys meanwhile. It does not run here.
+    Apart(IngressId, Time, Option<TxnId>),
     /// What this outcall came to, which the call hands to its handler.
     Answer(OutcallId),
     /// This outcall, a message that the call delivers.
@@ -61,19 +64,20 @@ const ANSWER: u8 = 1;
 const MESSAGE: u8 = 2;
 const BROUGHT: u8 = 3;
 const TIMER: u8 = 4;
+const APART: u8 = 5;
 
 impl Origin {
     /// Whether the shard, or another, keeps what had the call made until it is
     /// told what that came to.
     const fn stays(&self) -> bool {
-        !matches!(self, Self::Ingress(..))
+        !matches!(self, Self::Ingress(..) | Self::Apart(..))
     }
 
     /// Until when `call`, made for it at `now`, may take. Nobody asks for what
     /// came of one that an ingress did not bring, so that one has its time from
     /// its first request on.
     fn until(&self, call: &Call, now: Deadline) -> Deadline {
-        if let Self::Ingress(_, expiry) = self {
+        if let Self::Ingress(_, expiry) | Self::Apart(_, expiry, _) = self {
             let spare = u64::try_from(SPARE.as_nanos()).unwrap_or(u64::MAX);
             let expiry = Deadline::from_nanos(expiry.get().saturating_sub(spare));
             return now.after(LASTS).min(expiry);
@@ -82,14 +86,22 @@ impl Origin {
         delivery.map_or(Deadline::MAX, Delivery::until)
     }
 
-    /// Appends its tag, and then `id [32] | expiry u64` of an ingress, `version
-    /// u64 | index u32` of an outcall, or the key of a timer, length prefixed.
+    /// Appends its tag, and then `id [32] | expiry u64` of an ingress, and
+    /// `0`, or `1 | id u128` of a transaction that is for one, `version u64 | index
+    /// u32` of an outcall, or the key of a timer, length prefixed.
     fn encode(&self, out: &mut Vec<u8>) {
         let (tag, id) = match self {
             Self::Ingress(id, expiry) => {
                 out.push(INGRESS);
                 out.extend_from_slice(id.as_bytes());
                 out.extend_from_slice(&expiry.get().to_le_bytes());
+                return;
+            }
+            Self::Apart(id, expiry, txn) => {
+                out.push(APART);
+                out.extend_from_slice(id.as_bytes());
+                out.extend_from_slice(&expiry.get().to_le_bytes());
+                put_txn(out, *txn);
                 return;
             }
             Self::Timer(key) => {
@@ -116,12 +128,34 @@ impl Origin {
         };
         Ok(match reader.read::<u8>()? {
             INGRESS => Self::Ingress(IngressId::new(reader.read()?), Time::new(reader.read()?)),
+            APART => Self::Apart(
+                IngressId::new(reader.read()?),
+                Time::new(reader.read()?),
+                read_txn(reader)?,
+            ),
             ANSWER => Self::Answer(outcall(reader)?),
             MESSAGE => Self::Message(outcall(reader)?),
             BROUGHT => Self::Brought(outcall(reader)?),
             TIMER => Self::Timer(reader.bytes()?.to_vec()),
             other => return Err(DecodeError::Tag(other)),
         })
+    }
+}
+
+/// Appends `0`, or `1 | id u128` of `txn`.
+pub(super) fn put_txn(out: &mut Vec<u8>, txn: Option<TxnId>) {
+    out.push(u8::from(txn.is_some()));
+    if let Some(txn) = txn {
+        out.extend_from_slice(&txn.get().to_le_bytes());
+    }
+}
+
+/// Reads what [`put_txn`] wrote off `reader`.
+pub(super) fn read_txn(reader: &mut Reader<'_>) -> Result<Option<TxnId>, DecodeError> {
+    match reader.read::<u8>()? {
+        0 => Ok(None),
+        1 => Ok(Some(TxnId::new(reader.read()?))),
+        other => Err(DecodeError::Tag(other)),
     }
 }
 
@@ -176,7 +210,7 @@ impl Halted {
     /// The ingress it was made for, and when that expires, if it is of one.
     pub(crate) const fn ingress(&self) -> Option<(IngressId, Time)> {
         match self.origin {
-            Origin::Ingress(id, expiry) => Some((id, expiry)),
+            Origin::Ingress(id, expiry) | Origin::Apart(id, expiry, _) => Some((id, expiry)),
             Origin::Answer(_) | Origin::Message(_) | Origin::Brought(_) | Origin::Timer(_) => None,
         }
     }
@@ -186,7 +220,7 @@ impl Halted {
     const fn outcall(&self) -> Option<OutcallId> {
         match self.origin {
             Origin::Answer(id) | Origin::Message(id) => Some(id),
-            Origin::Ingress(..) | Origin::Brought(_) | Origin::Timer(_) => None,
+            Origin::Ingress(..) | Origin::Apart(..) | Origin::Brought(_) | Origin::Timer(_) => None,
         }
     }
 
@@ -231,9 +265,36 @@ impl Halted {
         self.area() == Some(area)
     }
 
-    /// Whether `here` holds all the keys it may touch.
+    /// Whether `here` holds all the keys it may touch, or the first of one that
+    /// runs across shards.
     fn fits(&self, here: &Shard) -> bool {
-        self.call.fits(here.keys())
+        if self.is_apart() {
+            here.keys().contains(&self.call.home())
+        } else {
+            self.call.fits(here.keys())
+        }
+    }
+
+    /// The same, which is to take no longer than `until`, if its call began
+    /// before.
+    pub(crate) fn lasting(self, until: Option<Deadline>) -> Self {
+        let until = until.map_or(self.until, |until| until.min(self.until));
+        Self { until, ..self }
+    }
+
+    /// Until when it may take.
+    pub(crate) const fn until(&self) -> Deadline {
+        self.until
+    }
+
+    /// Whether it runs across shards, and has its requests sent here.
+    const fn is_apart(&self) -> bool {
+        matches!(self.origin, Origin::Apart(..))
+    }
+
+    /// Whether it is of `txn`, which holds its keys.
+    fn is_of_txn(&self, txn: TxnId) -> bool {
+        matches!(self.origin, Origin::Apart(_, _, Some(own)) if own == txn)
     }
 
     /// Whether it may touch a key of `span`.
@@ -334,7 +395,8 @@ impl Halted {
         };
         let answers = self.call.answers().cloned().unwrap_or_default();
         let answers = answers.after(&wanted)?;
-        let held = if wanted.only_reads() {
+        // A part that is prepared holds the keys of one across shards.
+        let held = if wanted.only_reads() || self.is_apart() {
             self.held
         } else {
             Some(touched)
@@ -580,6 +642,17 @@ impl Unfinished {
     pub(super) fn fires(&self, timer: (&Prefix, &[u8])) -> bool {
         let mut calls = self.calls.values();
         calls.any(|halted| halted.is_of_timer(timer))
+    }
+
+    /// Whether one of them is a call across shards that `is_it` says so of.
+    pub(super) fn asks_apart(&self, is_it: impl Fn(&Call) -> bool) -> bool {
+        let mut apart = self.calls.values().filter(|halted| halted.is_apart());
+        apart.any(|halted| is_it(&halted.call))
+    }
+
+    /// Whether one of them is of `txn`, which holds its keys.
+    pub(super) fn is_of_txn(&self, txn: TxnId) -> bool {
+        self.calls.values().any(|halted| halted.is_of_txn(txn))
     }
 
     /// How many of them are of a space whose area is `area`.

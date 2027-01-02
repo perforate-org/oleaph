@@ -49,6 +49,9 @@ pub enum Stage {
         outline: OutlineDigest,
         /// The digest the outline names the part by.
         part: PartDigest,
+        /// Which turn of the transaction it is of: a later one may take its
+        /// place.
+        turn: u32,
         /// The moments the transaction may commit at, for this part.
         moments: Moments,
     },
@@ -105,19 +108,25 @@ impl Standing {
                 outline: theirs,
                 part: held,
                 moments,
+                ..
             } if self.primary == *primary && theirs == outline && held == part => Some(moments),
             Stage::Prepared { .. } | Stage::Decided { .. } => None,
         }
     }
 
-    /// How a part prepared to be decided at `primary` with `outline` is
-    /// decided, by this standing at the primary: committed when the
+    /// How a part prepared to be decided at `primary` with `outline`, for that
+    /// `turn` of its transaction, is decided, by this standing at the primary: committed when the
     /// primary committed with that outline, aborted when it aborted, or
     /// holds the transaction with another outline, which never commits a
-    /// part of this one. `None` while the part may still commit, or when
-    /// this standing is of a transaction decided elsewhere.
+    /// part of this one. `None` while the part may still commit, or a later one
+    /// of the same transaction is to take its place, or when this standing is of
+    /// a transaction decided elsewhere.
     #[must_use]
-    pub fn decides(&self, primary: &Primary, outline: OutlineDigest) -> Option<Decision> {
+    pub fn decides(
+        &self,
+        primary: &Primary,
+        (outline, turn): (OutlineDigest, u32),
+    ) -> Option<Decision> {
         if self.primary != *primary {
             return None;
         }
@@ -127,15 +136,17 @@ impl Standing {
                 decided: Decided::Committed(at),
             } if theirs == outline => Some(Decision::Committed(at.moment())),
             Stage::Prepared {
-                outline: theirs, ..
-            } if theirs == outline => None,
+                outline: theirs,
+                turn: later,
+                ..
+            } if theirs == outline || later > turn => None,
             Stage::Decided { .. } | Stage::Prepared { .. } => Some(Decision::Abort),
         }
     }
 
     /// Appends `primary | deadline u64 | stage`, the primary as
     /// [`Primary`] encodes it; a stage is tag 1 prepared, its outline, its
-    /// part and its moments, first and end, `u64` each, 2 committed, its version `u64` and its
+    /// part, its turn `u32` and its moments, first and end, `u64` each, 2 committed, its version `u64` and its
     /// moment `u64`, 3 aborted, either decision then tag 0 without an outline or 1 with one. An outline
     /// and a part are 32 bytes each.
     ///
@@ -168,11 +179,13 @@ impl Stage {
             Self::Prepared {
                 outline,
                 part,
+                turn,
                 moments,
             } => {
                 out.push(PREPARED);
                 out.extend_from_slice(outline.as_bytes());
                 out.extend_from_slice(part.as_bytes());
+                out.extend_from_slice(&turn.to_le_bytes());
                 moments.encode(out);
                 return;
             }
@@ -207,10 +220,12 @@ impl Stage {
             PREPARED => {
                 let outline = OutlineDigest::new(reader.read()?);
                 let part = PartDigest::new(reader.read()?);
+                let turn = reader.read()?;
                 let moments = Moments::decode(reader)?;
                 return Ok(Self::Prepared {
                     outline,
                     part,
+                    turn,
                     moments,
                 });
             }
@@ -444,10 +459,11 @@ mod tests {
             Just(Decided::Aborted),
         ];
         prop_oneof![
-            (outline(), part, any::<u64>(), any::<u64>()).prop_map(
-                |(outline, part, first, end)| Stage::Prepared {
+            (outline(), part, any::<u32>(), any::<u64>(), any::<u64>()).prop_map(
+                |(outline, part, turn, first, end)| Stage::Prepared {
                     outline,
                     part,
+                    turn,
                     moments: Moments::since(Deadline::from_millis(first))
                         .until(Deadline::from_millis(end)),
                 }
@@ -606,6 +622,7 @@ mod tests {
         let stage = Stage::Prepared {
             outline: OutlineDigest::new([1; 32]),
             part: PartDigest::new([2; 32]),
+            turn: 4,
             moments: Moments::past(Deadline::from_millis(5)),
         };
         let standing = Standing::new(primary.clone(), Deadline::from_millis(7), stage);
@@ -621,10 +638,11 @@ mod tests {
         let at = |stage| Standing::new(primary.clone(), Deadline::from_millis(1), stage);
         let decided = |outline, decided| at(Stage::Decided { outline, decided });
         let committed = Decided::Committed(Stamp::new(Version::new(3), Deadline::from_millis(9)));
-        let prepared = |outline| {
+        let prepared = |outline, turn| {
             at(Stage::Prepared {
                 outline,
                 part: PartDigest::new([3; 32]),
+                turn,
                 moments: Moments::past(Deadline::from_millis(5)),
             })
         };
@@ -649,14 +667,19 @@ mod tests {
                 Some(Decision::Abort),
                 "aborted, unprepared",
             ),
-            (prepared(ours), None, "prepared alike"),
-            (prepared(theirs), Some(Decision::Abort), "prepared another"),
+            (prepared(ours, 1), None, "prepared alike"),
+            (
+                prepared(theirs, 1),
+                Some(Decision::Abort),
+                "prepared another",
+            ),
+            (prepared(theirs, 2), None, "prepared a later one"),
         ] {
-            assert_eq!(standing.decides(&primary, ours), decision, "{what}");
+            assert_eq!(standing.decides(&primary, (ours, 1)), decision, "{what}");
         }
         let elsewhere = Primary::new(SpaceId::DEFAULT, "q");
         assert_eq!(
-            decided(Some(ours), committed).decides(&elsewhere, ours),
+            decided(Some(ours), committed).decides(&elsewhere, (ours, 1)),
             None,
             "of another transaction"
         );
@@ -673,6 +696,7 @@ mod tests {
             Stage::Prepared {
                 outline,
                 part,
+                turn: 0,
                 moments: Moments::past(Deadline::from_millis(5)),
             },
         );

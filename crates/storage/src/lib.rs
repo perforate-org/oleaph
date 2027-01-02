@@ -115,8 +115,8 @@ pub use command::script::{
     Within, integer,
 };
 pub use command::two_phase::{
-    Author, Collect, Contents, Decide, Decided, Decision, Decisions, Handing, MAX_PARTS, Outline,
-    OutlineDigest, Part, PartDigest, Prepare, Way, Whole,
+    Author, Collect, Contents, Decide, Decided, Decision, Decisions, Halting, Handing, MAX_PARTS,
+    Outline, OutlineDigest, Part, PartDigest, Prepare, Way, Whole,
 };
 pub use command::txn::{KvOp, ReadOnly, Transaction, WriteBatch};
 pub use command::{Command, Encoded};

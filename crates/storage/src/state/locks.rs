@@ -44,7 +44,7 @@ pub(super) struct Locks {
 /// it by, the moment it was prepared at, and that from which a value it read
 /// alive has expired.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Held {
+pub(super) struct Held {
     prepare: Prepare,
     part: PartDigest,
     at: Deadline,
@@ -71,6 +71,7 @@ impl Held {
         let stage = Stage::Prepared {
             outline: self.prepare.outline().digest(),
             part: self.part,
+            turn: self.prepare.turn(),
             moments: self.moments(),
         };
         Standing::new(
@@ -491,6 +492,30 @@ impl Locks {
             until,
         };
         drop(self.prepared.insert(held.prepare.id(), Arc::new(held)));
+    }
+
+    /// Lets go of the part of `id` held for an earlier turn than `turn` of the
+    /// same transaction, decided at `primary` by `deadline`, if one is: for what is
+    /// to take its place, or for [`Locks::restore`].
+    ///
+    /// Whoever lets a later turn in knows by then that the primary holds that
+    /// too, and so commits none before it.
+    pub(super) fn lift(
+        &mut self,
+        id: TxnId,
+        (primary, deadline, turn): (&Primary, Deadline, u32),
+    ) -> Option<Arc<Held>> {
+        let held = &self.prepared.get(&id)?.prepare;
+        let same = held.primary() == primary && held.deadline() == deadline;
+        if !same || held.turn() >= turn {
+            return None;
+        }
+        self.prepared.remove(&id)
+    }
+
+    /// Holds `lifted` again, as nothing took its place.
+    pub(super) fn restore(&mut self, lifted: Arc<Held>) {
+        drop(self.prepared.insert(lifted.prepare.id(), lifted));
     }
 
     /// Holds the span of the handover `id` still no more.

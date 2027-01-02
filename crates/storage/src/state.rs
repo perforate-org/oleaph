@@ -744,6 +744,11 @@ impl<M: Keys> KvStateOn<M> {
             return Err(outcome);
         }
         let held = self.locks.moments(id);
+        // A call that stopped for answers changes nothing.
+        let halts = self.locks.prepared(id).is_some_and(Prepare::halts);
+        if halts && decide.decision() != Decision::Abort {
+            return Err(Outcome::Aborted(Abort::Wanting));
+        }
         if held.is_none() && self.locks.is_forgotten(decide.deadline()) {
             return Err(Outcome::Aborted(Abort::Fenced(id)));
         }

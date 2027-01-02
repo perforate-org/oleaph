@@ -778,7 +778,7 @@ impl Replay {
         let outline = outline_of(self.shards[s].standing(id).as_ref()).unwrap_or(NO_OUTLINE);
         self.shards[p]
             .standing(id)?
-            .decides(&self.instance.primary(t), outline)
+            .decides(&self.instance.primary(t), (outline, 0))
     }
 
     /// Takes `action`, the step that led to the next state.

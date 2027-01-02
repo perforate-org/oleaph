@@ -92,6 +92,11 @@ use crate::group::{holds_reached, meets};
 use crate::span::{SpaceId, Span, Spans};
 use crate::version::Version;
 
+pub use self::course::Halting;
+pub(crate) use self::course::{Claimed, Course};
+
+mod course;
+
 /// The first phase on one shard: its part of the transaction, to check and
 /// lock, with the outline of the whole transaction, which must name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,6 +169,27 @@ impl Prepare {
     #[must_use]
     pub const fn part(&self) -> &Part {
         &self.part
+    }
+
+    /// Which turn of its transaction this is: the first, unless the call that
+    /// wrote it was made again with answers that it had stopped for.
+    #[must_use]
+    pub fn turn(&self) -> u32 {
+        self.part.claim().map_or(0, Claimed::turn)
+    }
+
+    /// Whether the call that wrote it stopped for answers: then it is never to
+    /// commit.
+    #[must_use]
+    pub fn halts(&self) -> bool {
+        self.part.claim().is_some_and(Claimed::halts)
+    }
+
+    /// The call that stopped for answers, if this shard is to have its requests
+    /// sent.
+    #[must_use]
+    pub fn halting(&self) -> Option<&Halting> {
+        self.part.claim()?.halting()
     }
 
     /// What this shard's part reads and writes.
@@ -443,7 +469,7 @@ impl Part {
     /// The part as [`Part::by`] says, as a shard found it running the call
     /// on what `claim` says.
     #[must_use]
-    pub(crate) fn claimed(self, app: AppName, release: Release, claim: ClaimDigest) -> Self {
+    pub(crate) fn claimed(self, app: AppName, release: Release, claim: Claimed) -> Self {
         self.written_by(Author {
             app,
             release,
@@ -495,6 +521,10 @@ impl Part {
         self.by.as_deref()
     }
 
+    fn claim(&self) -> Option<&Claimed> {
+        self.writer()?.claim.as_ref()
+    }
+
     /// The space its keys are keys of.
     #[must_use]
     pub const fn space(&self) -> SpaceId {
@@ -534,7 +564,7 @@ impl Part {
     /// Appends `space u32 | transaction | by | edges | handing`, the
     /// transaction as [`Transaction`] encodes it, `by` a 0 for no app, or
     /// a 1, the app's name length prefixed and its release, or a 2, the same
-    /// and the digest of the claim the shard found it from, each followed
+    /// and the claim the shard found it from, as `Claimed::encode` does, each followed
     /// by what it leaves, as `Leaving::encode` writes it,
     /// the edges as [`EdgeIntents::encode`] writes them, and `handing` a 0
     /// for none, or as `Handing::encode` writes it.
@@ -556,8 +586,8 @@ impl Part {
                 out.push(if claim.is_some() { 2 } else { 1 });
                 app.encode(out)?;
                 release.encode(out);
-                if let Some(ClaimDigest(claim)) = claim {
-                    out.extend_from_slice(claim);
+                if let Some(claim) = claim {
+                    claim.encode(out)?;
                 }
                 left.encode(out)?;
             }
@@ -589,7 +619,7 @@ impl Part {
             2 => {
                 let app = AppName::decode(reader)?;
                 let release = Release::decode(reader)?;
-                part.claimed(app, release, ClaimDigest(reader.read()?))
+                part.claimed(app, release, Claimed::decode(reader)?)
                     .leaving(Leaving::decode(reader)?)
             }
             _ => return Err(DecodeError::Invalid),
@@ -608,7 +638,7 @@ impl Part {
 pub struct Author {
     app: AppName,
     release: Release,
-    claim: Option<ClaimDigest>,
+    claim: Option<Claimed>,
     left: Leaving,
 }
 

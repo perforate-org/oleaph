@@ -8,10 +8,12 @@
 //!
 //! [`Halted`]: crate::replica::rules::apps::Halted
 
-pub(super) use self::beginning::{Begins, Begun, awaiting};
+pub(super) use self::apart::AsksApart;
+pub(super) use self::beginning::{Begins, Begun};
 pub(super) use self::finishing::Finishes;
 pub(super) use self::handing::{Received, Tells, first_timer};
 
+mod apart;
 mod beginning;
 mod finishing;
 mod handing;

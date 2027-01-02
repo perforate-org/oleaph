@@ -1,9 +1,7 @@
 //! Running a call until it is done, or waits.
 
 use oleaph_shard::Applied;
-use oleaph_storage::{
-    Abort, Answers, Call, Command, Deadline, LogEntry, Outcome, Touches, Tried, Wanted,
-};
+use oleaph_storage::{Abort, Call, Command, Deadline, LogEntry, Outcome, Touches, Tried, Wanted};
 
 use crate::rejection::Fault;
 use crate::replica::imports::moment;
@@ -42,11 +40,6 @@ impl Begun {
             Self::aborted(halted.refusal())
         }
     }
-}
-
-/// `call`, which may await answers: the members send its requests.
-pub(in crate::replica::ledger) fn awaiting(call: Call) -> Call {
-    call.hearing(Answers::default())
 }
 
 /// What runs a call until it is done, or has it wait.
@@ -107,9 +100,13 @@ impl Begins for Ledger {
         origin: Origin,
         (command, tried): (Command, Option<Tried>),
     ) -> Result<Begun, Fault> {
-        let call = match command {
+        let (call, tried) = match command {
             // One that asks for a random value does not run.
-            Command::Call(call) if !call.awaits_draw() => awaiting(call),
+            Command::Call(call) if !call.awaits_draw() => {
+                // What ran it before did so with no answers.
+                let recalled = self.apps.recalled(self.state.kv(), &call);
+                recalled.map_or_else(|| (call.awaiting(), tried), |call| (call, None))
+            }
             other @ (Command::Tick | _) => {
                 let applied = self.write(other)?;
                 return Ok(applied.map_or(Begun::Exhausted, Begun::Came));
@@ -124,7 +121,8 @@ impl Begins for Ledger {
             }
         }
         let now = moment(self.receipts.now());
-        self.run_halted(Halted::new(origin, call, now))
+        let until = self.apps.asks_until(&call);
+        self.run_halted(Halted::new(origin, call, now).lasting(until))
     }
 
     fn run_halted(&mut self, halted: Halted) -> Result<Begun, Fault> {

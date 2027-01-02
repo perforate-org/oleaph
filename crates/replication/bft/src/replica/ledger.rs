@@ -19,8 +19,8 @@ use oleaph_levels::Heading;
 
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, Footprint, KvState, Lacked,
-    MessageId, Noted, Packed, Prefix, Request, SpaceId, Span, Tried, Version, WriteBatch,
+    AppName, Call, Command, Deadline, Fielded, FieldedState, Footprint, KvState, Lacked, MessageId,
+    Noted, Packed, Prefix, Request, SpaceId, Span, Tried, Version, WriteBatch,
 };
 
 use oleaph_crypto::merkle::Digest;
@@ -38,7 +38,7 @@ use self::group::{Becomes, Group, Trying as _, Writing as _};
 pub(crate) use self::haul::{Haul, Load, Owns, Paged, Placed, Spool, Spooled, Waited, in_memory};
 use self::parted::issued;
 pub use self::parted::{Parted, Unwhole, reunite};
-use self::runs::{Begins as _, Begun, Finishes as _, Received, Tells as _};
+use self::runs::{AsksApart as _, Begins as _, Begun, Finishes as _, Received, Tells as _};
 pub use self::settled::Settled;
 use super::annals::Annals;
 use super::certified::{Before, Claim, Eve, Outline, Proof, StateTree, Summary, Touched};
@@ -1640,9 +1640,7 @@ impl Ledger {
             }
         };
         let mailed = Apps::of_mail(self.state.kv(), &whole);
-        let held_back = self
-            .unheard(&whole)
-            .or_else(|| self.apps.holds_back(&whole));
+        let held_back = self.held_back(&whole);
         let tried = self.tries.take(id);
         if is_shown {
             match self.apps.moved(&whole) {
@@ -1657,6 +1655,8 @@ impl Ledger {
             Begun::aborted(abort)
         } else if let Some(mailed) = mailed {
             Begun::told(self.tell_mailed(mailed)?)
+        } else if let Some(asked) = self.ask_apart((id, expiry), &whole)? {
+            asked
         } else {
             self.begin(Origin::Ingress(id, expiry), (whole, tried))?
         };
@@ -1776,14 +1776,6 @@ impl Ledger {
         };
         let prepared = self.state.kv().prepared(decide.id());
         grounds::check(self.state.shard(), &self.terms, prepared, decide, grounds)
-    }
-
-    /// Why the shard prepares no part of a transaction across shards for
-    /// `command`: it could never tell how the transaction ended.
-    fn unheard(&self, command: &Command) -> Option<Abort> {
-        let here = self.state.shard();
-        let decides = command.decided_elsewhere(here.space(), here.keys())?;
-        (!grounds::hears(&self.terms, decides)).then_some(Abort::Unheard(decides))
     }
 
     /// What becomes of the step of an import `ingress` carries, on

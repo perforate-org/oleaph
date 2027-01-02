@@ -779,6 +779,7 @@ fn a_proof_shows_how_far_a_transaction_came() {
         Stage::Prepared {
             outline,
             part: digest,
+            turn: 0,
             moments: Moments::past(Deadline::from_nanos(3)),
         },
     );

@@ -206,7 +206,11 @@ impl Answers {
     /// Appends `0` for a call that has none, or `1`, then `0` or `1 | began`,
     /// then `burned u64`, then `0` or `1 | chance`,
     /// then `count u32 | (digest | nth u32 | at | fetched)*`.
-    pub(crate) fn put(answers: Option<&Self>, out: &mut Vec<u8>) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// When one is too long for its prefix.
+    pub fn put(answers: Option<&Self>, out: &mut Vec<u8>) -> Result<()> {
         let Some(told) = answers else {
             out.push(0);
             return Ok(());
@@ -227,7 +231,11 @@ impl Answers {
     }
 
     /// Reads what [`Answers::put`] wrote off the front of `reader`.
-    pub(crate) fn read(reader: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
+    ///
+    /// # Errors
+    ///
+    /// When the input is none.
+    pub fn read(reader: &mut Reader<'_>) -> Result<Option<Self>, DecodeError> {
         if !is_there(reader)? {
             return Ok(None);
         }

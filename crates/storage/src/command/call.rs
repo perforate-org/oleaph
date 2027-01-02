@@ -485,6 +485,28 @@ impl Call {
         self
     }
 
+    /// The same call, made where somebody sends the requests that it awaits the
+    /// answers to: with no answers yet, unless it has some.
+    #[must_use]
+    pub fn awaiting(self) -> Self {
+        if self.answers().is_some() {
+            self
+        } else {
+            self.hearing(Answers::default())
+        }
+    }
+
+    /// The same call, as whoever makes it does: nothing came back of any request
+    /// yet.
+    #[must_use]
+    pub fn unanswered(mut self) -> Self {
+        if let Some(beyond) = &mut self.beyond {
+            beyond.answers = None;
+        }
+        self.trim();
+        self
+    }
+
     /// What came back of the requests that it awaits, if somebody sends them.
     #[must_use]
     pub fn answers(&self) -> Option<&Answers> {
