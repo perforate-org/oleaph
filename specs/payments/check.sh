@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The checks of payments.qnt and spread.qnt, the keys held for a call that awaits the answer to a
-# payment, on one shard and on several.
+# The checks of payments.qnt, spread.qnt and ledger.qnt, the keys held for a call that awaits the
+# answer to a payment: on one shard, on several, and on a Byzantine fault tolerant one.
 # Run through specs/check.sh, which runs every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -8,6 +8,7 @@ cd "$(dirname "$0")"
 . ../common.sh
 spec=payments.qnt
 spread=spread.qnt
+ledger=ledger.qnt
 
 if runs mutants; then
   # The scenarios leave next to nothing to chance.
@@ -15,6 +16,7 @@ if runs mutants; then
   step "typecheck"
   quint typecheck "$spec"
   quint typecheck "$spread"
+  quint typecheck "$ledger"
 
   for main in claims crossed troubled unclaimed; do
     step "scenarios of $main"
@@ -46,16 +48,33 @@ if runs mutants; then
     "a shard prepares what another holds|s/val others = if \(hasPaid\(call\)\) Set\(\) else inTheWay\(call, shard\)/val others: Set[int] = Set()/"
   )
   check_mutants "$spread" trips turned
+
+  for main in kept opposed heedless; do
+    step "scenarios of $main"
+    quint test "${backend[@]}" --max-samples "$scenario_samples" --main "$main" "$ledger"
+  done
+
+  mutants=(
+    "nobody waits|s/before\(call\).forall\(other => passes\(call, other\)\)/true/"
+    "one that reads alone waits|s/holds\(call\) or touches\(call\).writes == Set\(\)/holds(call)/"
+    "one that holds waits for one that waits|s/def passes\(call: str, other: str\): bool = .*/def passes(call: str, other: str): bool = false/"
+    "one may lie|s/size\(\) > faults/size() >= faults/"
+    "nothing is let go|s/held' = held.set\(call, Nothing\)/held' = held/"
+  )
+  check_mutants "$ledger" kept opposed heedless
 fi
 
 if runs simulate; then
   simulate "$spec" claims crossed troubled unclaimed
   simulate "$spread" trips turned shaken
+  simulate "$ledger" kept opposed heedless
 
   # Witnesses: each state worth checking is reached at random.
   for witnessed in "$spec claims allDone" "$spec crossed oneGoesOn" \
     "$spec troubled onePaysForNothing" "$spec unclaimed onePaysForNothing" \
-    "$spread trips allDone" "$spread turned oneGoesOn" "$spread shaken onePaysForNothing"; do
+    "$spread trips allDone" "$spread turned oneGoesOn" "$spread shaken onePaysForNothing" \
+    "$ledger kept allDone" "$ledger kept oneLies" "$ledger opposed oneGoesOn" \
+    "$ledger heedless onePaysForNothing"; do
     read -r model main witness <<< "$witnessed"
     step "simulation of $main reaches: not $witness"
     if quint run "${backend[@]}" --main "$main" --invariant "$witness" \

@@ -20,10 +20,10 @@ use oleaph_rates::Rules;
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Glance, Reading};
 use oleaph_storage::{
-    Abort, Access, Allowance, AppName, Bodies, Body, Caller, Chance, Command, Deadline, Digest,
-    Editions, Face, Graphing, KvStateOn, Language, Medium, Outcome, Pauses, Prefix, Readiness,
-    Reads, Searched, Shown, Stamp, Touches, Uncatalogued, Unreadable, Unsettled, Version, View,
-    Worked,
+    Abort, Access, Allowance, Answers, AppName, Bodies, Body, Caller, Chance, Command, Deadline,
+    Digest, Editions, Face, Graphing, KvStateOn, Language, Medium, Outcome, Pauses, Prefix,
+    Readiness, Reads, Searched, Shown, Stamp, Touches, Uncatalogued, Unreadable, Unsettled,
+    Version, View, Worked,
 };
 
 use super::as_of::waiting;
@@ -294,7 +294,10 @@ impl Query {
             replied,
             move |state| {
                 let opened = state.kv().opened(&query.call, state.shard().keys());
-                query.run(state, &beside, &opened)
+                // Where it awaits an answer it stops, for the members to have
+                // it: a query has nobody who sends the request.
+                let hearing = opened.into_owned().hearing(Answers::default());
+                query.run(state, &beside, &hearing)
             },
         )
         .await

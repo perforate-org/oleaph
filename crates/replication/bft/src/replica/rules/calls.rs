@@ -21,6 +21,11 @@ use super::Disallowed;
 /// second.
 pub(crate) const HEIGHT_FUEL: u64 = 1_000_000_000;
 
+/// The most fuel that burns before the calls of a height that waited since one
+/// before it stop running ahead of those it holds: the rest of the
+/// [half](Burned::is_half) is for what apps asked for.
+pub(crate) const WAITED_FUEL: u64 = HEIGHT_FUEL >> 2;
+
 /// The largest body of a request a controller may let the shard's apps
 /// take, 3 MiB: the request travels in one order, which holds 4 MiB with
 /// all that is signed with it.

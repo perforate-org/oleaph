@@ -1,25 +1,27 @@
 use oleaph_levels::Level;
 use std::collections::BTreeSet;
 
+use oleaph_consensus::NodeId;
 use oleaph_shard::{Applied, ShardId, ShardState};
 use oleaph_storage::{
     Abort, Call, Command, Contents, Deadline, Delivery, Draft, End, Hand, Handing, MessageId,
-    OutcallId, Outcome, Passage, Prepare, Primary, SpaceId, Span, Unhanded, Version, Way,
+    OutcallId, Outcome, Passage, Prepare, Primary, Response, SpaceId, Span, Unhanded, Version, Way,
 };
 
 use super::{Carried, Incoming, Letter, Letters, Unbrought, replied, run};
-use crate::fixture::{Tick, committee, vouchers};
+use crate::committee::Endorsement;
+use crate::fixture::{DOMAIN, Tick, committee, key, vouchers};
 use crate::order::Conveyance;
 use crate::order::Order;
-use crate::replica::Parted;
 use crate::replica::certified::{Certified, Claim};
 use crate::replica::ledger::{Ledger, Settled, reunite};
 use crate::replica::rules::apps::Turn;
 use crate::replica::rules::fixture::{
-    apply, controlling, peer, proving, seated, shop, side, sided, signed_for, vouched,
+    apply, awaited_for, controlling, peer, proving, seated, shop, side, sided, signed_for, vouched,
 };
 use crate::replica::terms::Feeds;
 use crate::replica::terms::{Granted, Peers, Setting, Terms};
+use crate::replica::{Parted, given, statement};
 use crate::view::Time;
 
 /// Where shard 2 starts: past what the app notes.
@@ -250,6 +252,25 @@ fn keys_a_message_came_for_are_not_given_away() {
         let message = sent(&there, 2, letter(&there).id());
         let (mut here, [_, prepare]) = giving(&span);
         assert_eq!(carry(&mut here, &message), Settled::Carried);
+        let settled = commands(&mut here, 1, &prepare, 2);
+        let Settled::Applied(Applied::Data(Outcome::Aborted(abort))) = settled else {
+            panic!("{settled:?}");
+        };
+        assert_eq!(abort == busy, is_busy, "{abort:?}");
+    }
+}
+
+#[test]
+fn keys_of_a_call_that_awaits_an_answer_are_not_given_away() {
+    let busy = Abort::Unhanded(Unhanded::Busy);
+    for (span, is_busy) in spans().into_iter().zip([true, false]) {
+        let (mut here, [_, prepare]) = giving(&span);
+        let args = vec![b"look".to_vec()];
+        let keys = vec![b"a".to_vec()];
+        let call = Call::app(shop(), b"steps".to_vec(), keys, args);
+        let call = awaited_for(&side(HALF, 1), &Command::Call(call), 3);
+        let waits = apply(&mut here, Order::Command(call).encode());
+        assert_eq!(waits, Settled::Awaiting);
         let settled = commands(&mut here, 1, &prepare, 2);
         let Settled::Applied(Applied::Data(Outcome::Aborted(abort))) = settled else {
             panic!("{settled:?}");
@@ -609,4 +630,93 @@ fn a_proof_names_what_it_shows_in_order_and_not_too_many() {
     let mut twice = bytes(2);
     twice.copy_within(5..17, 17);
     assert!(Carried::decode(&twice).is_err(), "twice");
+}
+
+/// Has enough members say that the one thing `ledger` awaits was answered, and the
+/// next height go by that.
+fn answered(ledger: &mut Ledger) {
+    let asked = (1..=4).flat_map(|node| seated(node, |sitting| ledger.requests(sitting)));
+    let question = asked.map(|(question, _, _)| question).next().unwrap();
+    let answer = given(&question, Ok(Response::new(200, Vec::new(), Vec::new())));
+    for node in [1, 2] {
+        let signature = key(node).sign(&statement(&answer, DOMAIN));
+        let by = Endorsement::new(NodeId::new(node), signature);
+        let order = Order::Answer(answer.clone(), by).encode();
+        assert_eq!(apply(ledger, order), Settled::Answered);
+    }
+    empty(ledger, ledger.kv().now());
+}
+
+#[test]
+fn a_message_from_another_shard_may_wait_for_an_answer() {
+    let (mut here, mut there) = (ledger(1), ledger(2));
+    let prefixes = NOTES.map(|prefix| prefix.as_bytes().to_vec()).to_vec();
+    let args = vec![b"message|write x, pay|write said|x".to_vec()];
+    let call = Call::app(shop(), b"sets".to_vec(), prefixes, args);
+    let _sent = commands(&mut here, 1, &Command::Call(call), 2);
+    let letter = letter(&here);
+    let message = sent(&here, 1, letter.id());
+    assert_eq!(carry(&mut there, &message), Settled::Carried);
+    assert_eq!(carry(&mut there, &message), Settled::Carried, "again");
+    let came = shown(&there, 2, &Claim::Taken([letter.message()].into()));
+    assert!(!came.claims_taken(letter.message()), "it is not done");
+    let wrote = |ledger: &Ledger, key: &[u8]| ledger.kv().get(key).unwrap().is_some();
+    assert!(!wrote(&there, b"app/shop/x"), "it came to nothing yet");
+    answered(&mut there);
+    assert!(wrote(&there, b"app/shop/x"));
+    assert_eq!(there.attested(), there.afresh());
+    let reply = taken(&there, 2, letter.message());
+    assert_eq!(carry(&mut here, &reply), Settled::Carried);
+    assert!(wrote(&here, b"app/shop/said"));
+    assert_eq!(letters(&here), []);
+}
+
+/// How many requests the members of the shard of `ledger` are to send.
+fn awaits(ledger: &Ledger) -> usize {
+    seated(1, |sitting| ledger.requests(sitting)).len()
+}
+
+#[test]
+fn a_message_is_heard_while_another_awaits_an_answer() {
+    let (mut here, mut there) = (ledger(1), ledger(2));
+    let prefixes = NOTES.map(|prefix| prefix.as_bytes().to_vec()).to_vec();
+    let args = vec![b"message|look, write x|write said|x".to_vec()];
+    let call = Call::app(shop(), b"sets".to_vec(), prefixes, args);
+    for nonce in [2, 3] {
+        let _sent = commands(&mut here, 1, &Command::Call(call.clone()), nonce);
+    }
+    let sent: Vec<_> = letters(&here)
+        .iter()
+        .map(|one| sent(&here, 1, one.id()))
+        .collect();
+    for (message, awaited) in sent.iter().zip(1..) {
+        assert_eq!(carry(&mut there, message), Settled::Carried);
+        assert_eq!(awaits(&there), awaited);
+    }
+    assert_eq!(sent.len(), 2);
+}
+
+#[test]
+fn what_is_brought_again_meanwhile_is_not_heard_twice() {
+    let (mut here, mut there) = (ledger(1), ledger(2));
+    let prefixes = NOTES.map(|prefix| prefix.as_bytes().to_vec()).to_vec();
+    let args = vec![b"message|look, write x|look, write said|x".to_vec()];
+    let call = Call::app(shop(), b"sets".to_vec(), prefixes, args);
+    let _sent = commands(&mut here, 1, &Command::Call(call), 2);
+    let letter = letter(&here);
+    let message = sent(&here, 1, letter.id());
+    for _again in 0..2 {
+        assert_eq!(carry(&mut there, &message), Settled::Carried);
+        assert_eq!(awaits(&there), 1);
+    }
+    answered(&mut there);
+    let reply = taken(&there, 2, letter.message());
+    for _again in 0..2 {
+        assert_eq!(carry(&mut here, &reply), Settled::Carried);
+        assert_eq!(awaits(&here), 1);
+        assert_eq!(letters(&here), [], "it has its reply");
+    }
+    answered(&mut here);
+    let said = here.kv().get(b"app/shop/said").unwrap();
+    assert!(said.is_some());
 }

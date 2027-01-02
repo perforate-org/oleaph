@@ -59,7 +59,7 @@ enum Task {
     Rewrite(Command),
     /// What an app sent, to itself for later or to another.
     Hand(Letter),
-    /// The answer to what an app sent, which its handler is to be told.
+    /// What came of what an app sent, which its handler is to be told.
     Tell(Letter, Outcalled),
 }
 
@@ -70,17 +70,15 @@ impl Task {
         let mut reader = Reader::new(value);
         let sent = Sent::decode(&mut reader)?;
         let unanswered = match (sent.outcall().request(), sent.outcall().mail()) {
-            (Some(_web), _) => Unanswered::TimedOut,
-            (None, Some(_mail)) => Unanswered::Unknown,
-            (None, None) if reader.remaining() == 0 => return Ok(Self::Hand(letter(sent))),
-            // A message, whose reply its handler could not be told at once.
-            (None, None) => Unanswered::Unknown,
+            (Some(_web), _) => Some(Unanswered::TimedOut),
+            (None, Some(_mail)) => Some(Unanswered::Unknown),
+            (None, None) => None,
         };
         let letter = letter(sent);
-        let outcalled = if reader.remaining() == 0 {
-            Outcalled::new(letter.id, Err(unanswered))
-        } else {
-            Outcalled::decode(&mut reader)?
+        let outcalled = match unanswered {
+            _ if reader.remaining() != 0 => Outcalled::decode(&mut reader)?,
+            Some(unanswered) => Outcalled::new(letter.id, Err(unanswered)),
+            None => return Ok(Self::Hand(letter)),
         };
         Ok(Self::Tell(letter, outcalled))
     }
@@ -96,28 +94,34 @@ pub struct Letter {
 
 impl Letter {
     /// The call of its handler, told that it came to `outcalled`.
-    fn handed(self, outcalled: &Outcalled) -> Command {
+    #[must_use]
+    pub fn handed(self, outcalled: &Outcalled) -> Command {
         Command::Call(Call::handed(outcalled, &self.sent).within(self.area))
     }
 
-    /// What has the shard tell its handler at `at` that the app it went to
-    /// replied `reply`, as it could not yet.
+    /// The call of its handler, told that the app it went to replied `reply`.
+    fn answered(self, reply: Replied) -> Command {
+        let outcalled = self.outcalled(reply);
+        self.handed(&outcalled)
+    }
+
+    /// What the app it went to replied, `reply`, for its handler.
+    #[must_use]
+    pub fn outcalled(&self, reply: Replied) -> Outcalled {
+        Outcalled::replied(self.id, reply)
+    }
+
+    /// What the timer of it holds once it came to `outcalled`: it then has the
+    /// shard tell its handler that.
     ///
     /// # Errors
     ///
-    /// When the two are too long to write down.
-    pub fn told_later(self, reply: Replied, at: Deadline) -> Result<WriteBatch> {
+    /// When a part is longer than its prefix counts.
+    pub fn come_to(&self, outcalled: &Outcalled) -> Result<Vec<u8>> {
         let mut value = Vec::new();
         self.sent.encode(&mut value)?;
-        Outcalled::replied(self.id, reply).encode(&mut value)?;
-        Ok(WriteBatch::new().put(Timers::of(&self.area).key(at, self.id), value))
-    }
-
-    /// The call of its handler, told that the app it went to replied `reply`.
-    #[must_use]
-    pub fn answered(self, reply: Replied) -> Command {
-        let outcalled = Outcalled::replied(self.id, reply);
-        self.handed(&outcalled)
+        outcalled.encode(&mut value)?;
+        Ok(value)
     }
 }
 
@@ -174,6 +178,15 @@ impl Timer {
         match &self.mail {
             Some(mail) => gone.delete(mail.as_slice()),
             None => gone,
+        }
+    }
+
+    /// The message that it has the shard deliver, if it does.
+    #[must_use]
+    pub fn into_letter(self) -> Option<Letter> {
+        match self.task? {
+            Task::Hand(letter) => Call::messaged(&letter.sent).is_some().then_some(letter),
+            Task::Rewrite(_) | Task::Tell(..) => None,
         }
     }
 

@@ -148,6 +148,12 @@ impl Logged {
         let on = (shard.space(), shard.id().get());
         oleaph_storage::log(on, (self.area.as_ref(), &self.app), self.entry.clone());
     }
+
+    /// What was logged.
+    #[cfg(test)]
+    pub(crate) const fn entry(&self) -> &LogEntry {
+        &self.entry
+    }
 }
 
 /// What the apps logged at the height a ledger applies, until its member

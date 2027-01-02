@@ -436,7 +436,8 @@ impl Call {
 
     /// The call as it applies at `version`, at the moment `now`,
     /// [told apart](Call::told_apart) by them.
-    pub(crate) fn placed(self, version: Version, now: Deadline) -> Self {
+    #[must_use]
+    pub fn placed(self, version: Version, now: Deadline) -> Self {
         if !self.is_like_another() {
             return self;
         }
@@ -1176,6 +1177,13 @@ impl Call {
     pub(crate) fn chance(&self) -> Option<Chance> {
         let of_all_runs = || self.answers().and_then(Answers::chance);
         self.given().or_else(of_all_runs)
+    }
+
+    /// What it draws of where it runs, and those that settled nothing draw of
+    /// `chance`.
+    #[must_use]
+    pub fn chance_or(&self, chance: Chance) -> Chance {
+        self.chance().unwrap_or(chance)
     }
 
     /// What it draws of, if a shard gave it that.

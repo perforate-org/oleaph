@@ -4,6 +4,7 @@
 //! fuel they burned and what they published at the height it applies.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::io;
 use std::mem;
 
@@ -16,15 +17,16 @@ use oleaph_shard::{Applied, FieldedShard, Shard};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Digest, Editions, FieldedState, Install, Installed,
     KvOp, Lacked, LogEntry, MessageId, OutcallId, Outcalled, Outcome, Packed, Prefix, Published,
-    Request, Steer, Unhanded, Version, Way, WriteBatch,
+    Request, Steer, Touches, Unhanded, Version, Wanted, Way, WriteBatch,
 };
 
 use super::Disallowed;
 use super::calls::Burned;
 use super::makeup::Makeup;
 use super::roster::Roster;
-use super::shared::{Remade, Tenant, lasts, timetable};
+use super::shared::{Remade, Residence, Tenant, lasts, timetable};
 use crate::committee::Committee;
+use crate::order::IngressId;
 use crate::rejection::{Fault, Faulty as _, Undone};
 use crate::replica::imports::moment;
 use crate::replica::pieces::Piece;
@@ -47,6 +49,8 @@ pub(crate) use self::posts::Logged;
 use self::posts::{Logs, Posts};
 pub use self::posts::{Posted, Posting};
 pub(crate) use self::sitting::Sitting;
+use self::unfinished::{Crowded, Unfinished};
+pub(crate) use self::unfinished::{Halted, Origin};
 use self::versions::{Act, Telling, history};
 pub(crate) use self::versions::{Arrival, Lineups, Publishing, Putting, Rollouts, housed};
 pub use self::versions::{
@@ -62,6 +66,7 @@ mod handlers;
 mod letters;
 mod posts;
 mod sitting;
+mod unfinished;
 mod versions;
 mod words;
 
@@ -83,6 +88,7 @@ pub(crate) struct Apps {
     answers: Answers,
     letters: Letters,
     handlers: Handlers,
+    unfinished: Box<Unfinished>,
     burned: Burned,
     posts: Posts,
     logs: Logs,
@@ -113,6 +119,7 @@ impl Apps {
             answers: Answers::new(),
             letters: Letters::new(),
             handlers: Handlers::new(),
+            unfinished: Box::new(Unfinished::new()),
             burned: Burned::new(),
             posts: Posts::new(),
             logs: Logs::new(),
@@ -161,7 +168,8 @@ impl Apps {
     ) -> Vec<MessageId> {
         self.bodies.advance(now);
         self.publishing.advance(now, theirs);
-        self.answers.clear_but(kv);
+        let calls = |question: &Question| self.unfinished.asks(question);
+        self.answers.clear_but(kv, calls);
         self.handlers.clear_but((here, kv), moment(now));
         self.burned = Burned::new();
         self.posts = Posts::new();
@@ -206,7 +214,7 @@ impl Apps {
             }
         }
         let brought = self.letters.read(shown, (here, kv))?;
-        // The handler of one it holds runs across shards.
+        // The handler of one it holds runs across shards, or waits.
         let due = match &brought {
             Brought::Reply(reply) => Some(Due::Answer(reply.id())),
             Brought::Message(_, call) => {
@@ -214,7 +222,15 @@ impl Apps {
             }
             Brought::Known | Brought::Word(_) => None,
         };
-        let is_held = due.is_some_and(|due| self.handlers.until(due).is_some());
+        let is_held = due.is_some_and(|due| {
+            let waits = match due {
+                Due::Answer(id) => self.unfinished.is_of(id),
+                Due::Message(id) => self.unfinished.delivers(id),
+                // Its daemon makes that itself.
+                Due::Daemon(_) => false,
+            };
+            waits || self.handlers.until(due).is_some()
+        });
         Ok(if is_held { Brought::Known } else { brought })
     }
 
@@ -407,17 +423,24 @@ impl Apps {
     }
 
     /// Why `command` is not for now, if it is not: the calls before it
-    /// burned all this height may, or it gives away keys the shard still
-    /// keeps what a message came to for ([`Letters::is_for`]).
+    /// burned all this height may, or it is a part of a call across shards for keys
+    /// that one which awaits an answer holds, or it gives away keys the shard
+    /// still keeps what a message came to for ([`Letters::is_for`]), or that a
+    /// call which is not done may touch.
     pub(crate) fn holds_back(&self, command: &Command) -> Option<Abort> {
         if self.burned.holds_back(command) {
             return Some(Abort::Crowded);
+        }
+        if let Command::Ahead(ahead) = command {
+            let reaches = |key: &[u8]| ahead.call().declares(key);
+            return self.unfinished.holds_any(reaches).then_some(Abort::Crowded);
         }
         let Command::Prepare(prepare) = command else {
             return None;
         };
         let handing = prepare.part().hands()?;
-        let gives = handing.way() == Way::Give && self.letters.is_for(handing.span());
+        let gives = handing.way() == Way::Give
+            && (self.letters.is_for(handing.span()) || self.unfinished.is_for(handing.span()));
         gives.then(|| Unhanded::Busy.into())
     }
 
@@ -445,7 +468,8 @@ impl Apps {
     /// What a daemon is told that brought what came of the mail of `id`, once
     /// that was handed over: its app has it, or it is to try again.
     pub(crate) fn mailed(&self, kv: &FieldedState, id: OutcallId) -> Outcome {
-        let has_answer = self.handlers.until(Due::Answer(id)).is_some();
+        let has_answer =
+            self.handlers.until(Due::Answer(id)).is_some() || self.unfinished.is_of(id);
         if kv.awaited(id).is_some() && !has_answer {
             Outcome::Aborted(Abort::Crowded)
         } else {
@@ -461,7 +485,9 @@ impl Apps {
         committee: &Committee,
         height: (Version, Deadline),
     ) -> Errands {
-        let due = errands::due(state, (&self.answers, &self.handlers, committee), height);
+        let waiting = self.unfinished.outcalls();
+        let kept = (&self.answers, &self.handlers, committee);
+        let due = errands::due(state, kept, (height, &waiting));
         due.clearing(self.publishing.leaving(height.1))
     }
 
@@ -472,11 +498,14 @@ impl Apps {
         state: (&Shard, &Terms, &FieldedState),
         committee: &Committee,
     ) -> Option<Deadline> {
-        let asked = errands::next(state, (&self.answers, &self.handlers, committee));
+        let waiting = self.unfinished.outcalls();
+        let kept = (&self.answers, &self.handlers, committee);
+        let asked = errands::next(state, kept, &waiting);
         let rolls = self.rollouts.due(committee);
         let leaves = self.publishing.leaves();
         let lands = self.answers.landing(committee);
-        let others = [rolls, leaves, lands];
+        let halted = self.unfinished.due();
+        let others = [rolls, leaves, lands, halted];
         asked.into_iter().chain(others.into_iter().flatten()).min()
     }
 
@@ -487,12 +516,16 @@ impl Apps {
         sitting: Sitting<'_>,
     ) -> Vec<Letter> {
         let mut letters = letters::letters(kv, (shard, terms), sitting);
-        letters.retain(|letter| self.handlers.until(Due::Answer(letter.id())).is_none());
+        letters.retain(|letter| {
+            let id = letter.id();
+            self.handlers.until(Due::Answer(id)).is_none() && !self.unfinished.is_of(id)
+        });
         letters
     }
 
-    /// The requests to the web the member `sitting` is to send for them, and
-    /// for those of the spaces that share the shard, and when.
+    /// The requests to the web the member `sitting` is to send for them, for
+    /// those of the spaces that share the shard, and for the calls that are not
+    /// done, and when.
     pub(crate) fn requests(
         &self,
         kv: &FieldedState,
@@ -512,6 +545,7 @@ impl Apps {
             Some((Question::of_space(&inquiry), request))
         });
         own.chain(theirs)
+            .chain(self.unfinished.questions())
             .filter_map(|(question, request)| {
                 let turn = self.answers.turn(&question, sitting)?;
                 Some((question, request, turn))
@@ -1001,6 +1035,82 @@ impl Apps {
         self.publishing.forget(stand_in);
     }
 
+    /// Whether any call is not done: then one that is to run may have to wait
+    /// too.
+    pub(crate) fn has_unfinished(&self) -> bool {
+        !self.unfinished.is_empty()
+    }
+
+    /// The calls that are not done.
+    #[cfg(test)]
+    pub(crate) const fn unfinished(&self) -> &Unfinished {
+        &self.unfinished
+    }
+
+    /// Whether the call of ingress `id` is not done.
+    pub(crate) fn is_unfinished(&self, id: IngressId) -> bool {
+        self.unfinished.has(id)
+    }
+
+    /// Whether a call that is not done hands what came of the outcall `id` to its
+    /// handler, or delivers it.
+    pub(crate) fn is_handling(&self, id: OutcallId) -> bool {
+        self.unfinished.is_of(id)
+    }
+
+    /// Whether a call that is not done is for the timer under this key, of the
+    /// space of this area.
+    pub(crate) fn is_firing(&self, timer: (&Prefix, &[u8])) -> bool {
+        self.unfinished.fires(timer)
+    }
+
+    /// How many calls of the space of `area` are not done.
+    pub(crate) fn unfinished_of(&self, area: &Prefix) -> usize {
+        self.unfinished.of_area(area)
+    }
+
+    /// As [`Unfinished::holds_up`].
+    pub(crate) fn holds_up(&self, halted: &Halted, ran: (&Touches, Option<&Wanted>)) -> bool {
+        self.unfinished.holds_up(halted, ran)
+    }
+
+    /// As [`Unfinished::add`].
+    ///
+    /// # Errors
+    ///
+    /// As there.
+    pub(crate) fn keep_halted(&mut self, halted: Halted) -> Result<(), Crowded> {
+        self.unfinished.add(halted)
+    }
+
+    /// As [`Unfinished::next`].
+    pub(crate) fn next_halted(&mut self, now: Deadline) -> Option<Halted> {
+        self.unfinished.next(now)
+    }
+
+    /// Takes out the calls that are not done whose keys `here` does not hold any
+    /// more, or whose space left it, as `kv` has it.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(crate) fn astray(&mut self, kv: &FieldedState, here: &Shard) -> Result<Vec<Halted>, Fault> {
+        let mut left = BTreeSet::new();
+        for tenant in self.unfinished.tenants() {
+            let tenancy = Undone::apart(Residence::tenancy(kv, tenant))?;
+            if !matches!(tenancy, Ok(Some(_))) {
+                let _new = left.insert(tenant);
+            }
+        }
+        Ok(self.unfinished.astray(here, &left))
+    }
+
+    /// Has the calls that the members of `committee` answered by `now` run again
+    /// with that.
+    pub(crate) fn hear_answers(&mut self, committee: &Committee, now: Deadline) {
+        self.unfinished.hear(&self.answers, committee, now);
+    }
+
     /// As [`Answers::land`].
     pub(crate) fn land(
         &mut self,
@@ -1018,10 +1128,13 @@ impl Apps {
     /// As [`Answers::take`].
     pub(crate) fn answered(
         &mut self,
-        on: (&FieldedState, Deadline),
+        (kv, now): (&FieldedState, Deadline),
         member: NodeId,
         answer: &[u8],
     ) -> Result<Option<Tenant>, Disallowed> {
+        let on = (kv, now, |question: &Question| {
+            self.unfinished.asks(question)
+        });
         let tenant = self.answers.take(on, member, answer)?;
         if let Some(tenant) = tenant {
             self.burned.answer(&tenant.prefix(), answer.len());
@@ -1031,7 +1144,8 @@ impl Apps {
 
     /// Writes them as [`Bodies::cut`], [`Rollouts::encode`],
     /// [`Answers::cut`], [`Letters::cut`], [`Handlers::cut`],
-    /// [`Publishing::encode`] and [`Words::encode`] do, one after the other.
+    /// [`Unfinished::cut`], [`Publishing::encode`] and [`Words::encode`] do, one
+    /// after the other.
     ///
     /// # Errors
     ///
@@ -1042,6 +1156,7 @@ impl Apps {
         pieces.extend(self.answers.cut(out)?);
         pieces.extend(self.letters.cut(out)?);
         pieces.extend(self.handlers.cut(out)?);
+        pieces.extend(self.unfinished.cut(out)?);
         self.publishing.encode(out)?;
         self.words.encode(out)?;
         Ok(pieces)
@@ -1052,8 +1167,8 @@ impl Apps {
     /// # Errors
     ///
     /// As [`Bodies::decode`], [`Rollouts::decode`], [`Answers::decode`],
-    /// [`Letters::decode`], [`Handlers::decode`], [`Publishing::decode`] and
-    /// [`Words::decode`].
+    /// [`Letters::decode`], [`Handlers::decode`], [`Unfinished::decode`],
+    /// [`Publishing::decode`] and [`Words::decode`].
     pub(crate) fn decode<'c>(
         reader: &mut Reader<'_>,
         chunks: &mut impl Iterator<Item = &'c [u8]>,
@@ -1065,6 +1180,7 @@ impl Apps {
             answers: Answers::decode(reader, chunks)?,
             letters: Letters::decode(reader, chunks)?,
             handlers: Handlers::decode(reader, chunks)?,
+            unfinished: Box::new(Unfinished::decode(reader, chunks)?),
             publishing: Publishing::decode(reader)?,
             words: Words::decode(reader)?,
             burned: Burned::new(),

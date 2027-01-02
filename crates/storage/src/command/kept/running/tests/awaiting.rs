@@ -182,7 +182,7 @@ fn the_runs_of_a_call_share_its_fuel() {
         said.split(' ').next().unwrap().parse::<u64>().unwrap()
     };
     let whole = fuel(call());
-    let wanted = |burned| Wanted::new(Vec::new()).of(([0; 32], NOW), burned);
+    let wanted = |burned| Wanted::new(Vec::new()).of(([0; 32], Chance::Call, NOW), burned);
     let after = |burned| call().hearing(Answers::default().after(&wanted(burned)).unwrap());
     assert_eq!(fuel(after(70)), whole.checked_sub(70).unwrap());
     assert_eq!(fuel(after(u64::MAX)), 0, "it burned all");
@@ -221,7 +221,7 @@ fn each_request_of_each_call_has_a_name_of_its_own() {
     let request = Request::new(Method::Put, "a", 3);
     let wants = [0, 1].map(|nth| (Want::of(&request, nth).unwrap(), request.clone()));
     let names = |draws| {
-        let wanted = Wanted::new(wants.to_vec()).of(([draws; 32], NOW), 0);
+        let wanted = Wanted::new(wants.to_vec()).of(([draws; 32], Chance::Call, NOW), 0);
         let named = wanted.requests().map(|(_, name, _)| name);
         named.collect::<Vec<_>>()
     };
@@ -246,9 +246,9 @@ fn requests() -> impl Strategy<Value = Vec<(Want, Request)>> {
 proptest! {
     #[test]
     fn what_a_call_wants_reads_back(
-        requests in requests(), draws: [u8; 32], at in deadlines(), burned: u64,
+        requests in requests(), draws: [u8; 32], drawn: [u8; 32], at in deadlines(), burned: u64,
     ) {
-        let wanted = Wanted::new(requests).of((draws, at), burned);
+        let wanted = Wanted::new(requests).of((draws, Chance::Drawn(drawn), at), burned);
         let mut bytes = Vec::new();
         wanted.encode(&mut bytes).unwrap();
         let mut reader = Reader::new(&bytes);
@@ -260,7 +260,7 @@ proptest! {
     fn a_call_reads_back_with_its_answers(
         requests in requests(), at in deadlines(), burned: u64, came: bool,
     ) {
-        let wanted = Wanted::new(requests).of(([0; 32], at), burned);
+        let wanted = Wanted::new(requests).of(([0; 32], Chance::Call, at), burned);
         let mut answers = if came { Answers::default().after(&wanted).unwrap() } else { Answers::default() };
         for (nth, (want, _, _)) in wanted.requests().enumerate() {
             let response = Response::new(204, Vec::new(), b"x".to_vec());
