@@ -114,21 +114,24 @@ mutate() {
 # The mutants, one a line, that did not build for another reason than their
 # change, in the output of `cargo mutants` in DIRECTORY. `rustc` shows the code
 # it refuses, `--> file:line`. A compiler that was killed, or never ran, shows
-# none, and one that kept its work from the mutant before may give up on a type
-# it takes otherwise (E0275). What the compiler said goes to the log.
+# none, and one that `kept` its work from the mutant before may give up on a type
+# it takes otherwise (E0275). From `nothing`, it gives up for the change: what a
+# function calls decides in which order the types are looked at, and how deep.
+# What the compiler said goes to the log.
 #
-# Usage: unjudged DIRECTORY
+# Usage: unjudged kept|nothing DIRECTORY
 unjudged() {
-  local outcomes log mutant
+  local from="$1" outcomes log mutant
+  shift
   # With no mutant to test, `cargo mutants` writes no outcomes.
   [ -s "$1/mutants.out/unviable.txt" ] || return 0
   outcomes="$(jq -r '.outcomes[] | select(.summary == "Unviable")
     | [.log_path, .scenario.Mutant.name] | @tsv' "$1/mutants.out/outcomes.json")" || return
   while IFS=$'\t' read -r log mutant; do
     [ -n "$log" ] || continue
-    awk '
+    awk -v from="$from" '
       { gsub(/\033\[[0-9;]*m/, "") }
-      /^error\[E0275\]/ { gave_up = 1 }
+      from == "kept" && /^error\[E0275\]/ { gave_up = 1 }
       /^error/ { error = 1 }
       /^$/ { error = 0 }
       error && /^ *--> / { refused = 1 }
@@ -180,7 +183,7 @@ for crate in "$own"/*; do
   # A shard may have got no part.
   [ -d "$crate" ] || continue
   cat "$crate"/mutants.out/{missed,timeout}.txt >> "$left"
-  unjudged "$crate" >> "$left"
+  unjudged kept "$crate" >> "$left"
 done
 count="$(wc -l < "$left")"
 if [ "$count" -eq 0 ]; then
@@ -225,7 +228,7 @@ KACHE_PRESERVE_INCREMENTAL=1 whole_workspace "$all" "$left" -j 2 || status=$?
 # taken for one that cannot. (One that cannot may well be left for this pass:
 # behind a feature that its crate leaves off on its own, the first never
 # compiled it.)
-unjudged "$all" > "$all/unjudged.txt"
+unjudged kept "$all" > "$all/unjudged.txt"
 ends=("$all")
 if [ -s "$all/unjudged.txt" ]; then
   # Six of five thousand in a run (January 2027), none of which its author could
@@ -234,7 +237,7 @@ if [ -s "$all/unjudged.txt" ]; then
   echo "== again, and from nothing, as these did not build, though not for their change:"
   cat "$all/unjudged.txt"
   CARGO_INCREMENTAL=0 whole_workspace "$clean" "$all/unjudged.txt" -j 1 || status=$?
-  unjudged "$clean" > "$clean/unjudged.txt"
+  unjudged nothing "$clean" > "$clean/unjudged.txt"
   ends+=("$clean")
 fi
 {
