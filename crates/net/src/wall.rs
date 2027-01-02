@@ -1,5 +1,5 @@
 //! The runtime a client runs on over QUIC: the wall clock and Tokio's
-//! timers.
+//! timers, and how long it waits for what nobody may need any more.
 
 use std::future::Future;
 use std::time::{Duration, SystemTime};
@@ -42,6 +42,18 @@ impl Time for Wall {
         };
         drop(runtime.spawn(task));
         Ok(())
+    }
+}
+
+/// What `answering` comes to, unless whoever asked is `gone` before.
+pub(crate) async fn while_there<T>(
+    answering: impl Future<Output = T>,
+    gone: impl Future,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        answer = answering => Some(answer),
+        _ = gone => None,
     }
 }
 

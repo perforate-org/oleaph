@@ -278,8 +278,10 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
 }
 
 pub(super) fn looking() -> impl Strategy<Value = AsOf> {
-    (any::<u64>(), proptest::collection::vec(look(), 0..4))
-        .prop_map(|(moment, looks)| AsOf::new(Deadline::from_millis(moment), looks))
+    let quota = any::<u64>().prop_map(Quota::of);
+    (any::<u64>(), proptest::collection::vec(look(), 0..4), quota).prop_map(
+        |(moment, looks, quota)| AsOf::new(Deadline::from_millis(moment), looks).within(quota),
+    )
 }
 
 /// Reads of keys by their places.

@@ -8,7 +8,7 @@ use oleaph_gql::{
     Alteration, Binds, By, Carriers, Catalog, Changes, Column, Condition, Definition, Dependents,
     Draft, Finds, IndexChange, IndexExtent, IndexId, IndexKey, IndexPart, Key, Labeled, Mark, More,
     Name, Named, Occasion, Otherwise, Parsed, Part, Phase, Recounting, Reference, Relabelling,
-    Renaming, Rows, Table, TableChange, Text, Undeclared, Unfit, Unindexed, Value, Wanted,
+    Renaming, Room, Rows, Table, TableChange, Text, Undeclared, Unfit, Unindexed, Value, Wanted,
     Whereabouts, adapt, adopted, ends_from, fill, fill_edges, numbered_edges, taught, triggered,
     unenumerated, untaught, untriggered,
 };
@@ -399,14 +399,23 @@ fn settle(held: &mut Held, rows: Rows, keys: &[Key]) -> Result<(), Failed> {
     serve(held)?;
     let catalog = &held.catalog;
     let adapted = match rows {
-        Rows::Nodes(_) => now(adapt(&*held, (catalog, rows), Part::Nodes(&held.nodes))),
+        Rows::Nodes(_) => now(adapt(
+            (&*held, &Room::default()),
+            (catalog, rows),
+            Part::Nodes(&held.nodes),
+        )),
         Rows::Edges(label) => {
-            let ends = now(ends_from(&*held, label, &held.nodes))?;
+            let ends = now(ends_from((&*held, &Room::default()), label, &held.nodes))?;
             let ends: Vec<_> = ends.into_iter().collect();
-            now(adapt(&*held, (catalog, rows), Part::Edges(&ends)))
+            now(adapt(
+                (&*held, &Room::default()),
+                (catalog, rows),
+                Part::Edges(&ends),
+            ))
         }
     };
-    make_true(held, &adapted?.into_changes())?;
+    let (changes, _staying) = adapted?.into_changes();
+    make_true(held, &changes)?;
     held.catalog = held.catalog.settle(rows, since(&held.catalog, rows))?;
     held.mark = held.catalog.mark();
     Ok(())
@@ -443,10 +452,22 @@ fn build(held: &mut Held, of: Carriers, (catalog, id): (&Catalog, IndexId)) -> R
         return Ok(());
     };
     let changes = match of {
-        Carriers::Nodes(_) => now(fill(&*held, (catalog, building), &held.nodes))?,
+        Carriers::Nodes(_) => now(fill(
+            (&*held, &Room::default()),
+            (catalog, building),
+            &held.nodes,
+        ))?,
         carriers @ (Carriers::Edges(_) | Carriers::EdgesAt(..)) => {
-            let edges = now(numbered_edges(&*held, carriers, &held.nodes))?;
-            now(fill_edges(&*held, (&held.catalog, building), &edges))?
+            let edges = now(numbered_edges(
+                (&*held, &Room::default()),
+                carriers,
+                &held.nodes,
+            ))?;
+            now(fill_edges(
+                (&*held, &Room::default()),
+                (&held.catalog, building),
+                &edges,
+            ))?
         }
     };
     make_true(held, &changes)?;

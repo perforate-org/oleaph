@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use lara_graph::EdgeLabel;
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{Ends, GlobalVertexId};
+use oleaph_shares::Room;
 
 use super::kept;
 use super::meet::meet;
@@ -25,9 +26,9 @@ use crate::run::Broken;
 use crate::run::change::reckon::Reckoner;
 use crate::run::eval::known::Known;
 use crate::run::eval::{Sight, constant};
-use crate::run::facts::Facts;
 use crate::run::facts::changed::Changes;
 use crate::run::facts::held::Want;
+use crate::run::facts::{Facts, Staying};
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 
@@ -56,18 +57,19 @@ struct Mints {
 }
 
 /// What it takes to have some of a graph keep to a table.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub struct Adapted {
     changes: Changes,
     greatest: Greatest,
+    staying: Staying,
 }
 
 impl Adapted {
-    /// What is to change.
-    #[must_use]
-    pub fn into_changes(self) -> Changes {
-        self.changes
+    /// What is to change, and the memory for that: hold it while that is being
+    /// changed.
+    pub fn into_changes(self) -> (Changes, Staying) {
+        (self.changes, self.staying)
     }
 
     /// The greatest number that a row has already where the table numbers
@@ -79,7 +81,7 @@ impl Adapted {
 }
 
 /// What has each in `part` that is a row of the table of `rows`
-/// in `catalog` keep to it, by what `graph` has.
+/// in `catalog` keep to it, by what `graph` has, which takes its memory of `room`.
 ///
 /// Its values become ones of the types of the columns, and it gets the
 /// defaults where it has nothing. There are none when the table is not there
@@ -89,16 +91,15 @@ impl Adapted {
 ///
 /// [`Broken`]: with [`Fault::Breach`] when one cannot keep to it.
 pub async fn adapt<G: Graph>(
-    graph: &G,
+    (graph, room): (&G, &Room),
     (catalog, rows): (&Catalog, Rows),
     part: Part<'_>,
 ) -> Result<Adapted, Broken<G::Error>> {
-    let mut known = Known::with(graph, Facts::keeping(catalog));
+    let mut known = Known::with(graph, Facts::keeping(catalog).in_room(room));
     let owners = match part {
         Part::Nodes(vertices) => {
             let wants = vertices.iter().map(|vertex| Want::Vertex(*vertex));
-            let read = known.facts().look(graph, wants.collect()).await?;
-            known.facts_mut().learn(read)?;
+            known.facts_mut().find(graph, wants.collect()).await?;
             let owners = vertices.iter().copied().map(Owner::Node);
             owners.collect::<BTreeSet<_>>()
         }
@@ -113,6 +114,7 @@ pub async fn adapt<G: Graph>(
     Ok(Adapted {
         changes: known.facts().changes(&Reckoner::default())?,
         greatest,
+        staying: known.facts_mut().staying(),
     })
 }
 
@@ -177,19 +179,19 @@ pub(super) async fn work_all<G: Graph>(
 }
 
 /// The two ends of each edge of `label` that leaves one of `vertices`, by
-/// what `graph` has.
+/// what `graph` has, which takes its memory of `room` as it is read.
 ///
 /// # Errors
 ///
 /// [`Broken`].
 pub async fn ends_from<G: Graph>(
-    graph: &G,
+    (graph, room): (&G, &Room),
     label: EdgeLabel,
     vertices: &[GlobalVertexId],
 ) -> Result<BTreeSet<Ends>, Broken<G::Error>> {
     let vertices = vertices.iter().copied().collect();
     let taken = Taken::Of(label);
-    let facts = Facts::default();
+    let facts = Facts::default().in_room(room);
     let edges = facts.edges(graph, &vertices, Along::Out, &taken).await?;
     let (edges, _lease) = edges.all();
     let ends = edges.map(|edge| Ends::new(edge.from(), label, edge.to()));

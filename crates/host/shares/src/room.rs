@@ -146,6 +146,12 @@ impl Lease {
         Ok(())
     }
 
+    /// What it takes its memory of.
+    #[must_use]
+    pub fn room(&self) -> Room {
+        self.room.clone()
+    }
+
     /// Nothing yet, in the same room.
     #[must_use]
     pub fn beside(&self) -> Self {

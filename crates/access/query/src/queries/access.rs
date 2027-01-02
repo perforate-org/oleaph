@@ -263,8 +263,8 @@ impl<'shards, S: Shards> Access<'shards, S> {
     }
 
     /// `space`, whose tables and indexes are changed as it goes on.
-    pub(crate) const fn live(&self, space: SpaceId) -> Live<'shards, S> {
-        Live::new(self.shards, space)
+    pub(crate) fn live(&self, space: SpaceId) -> Live<'shards, S> {
+        Live::new(self.shards, space, self.room())
     }
 
     /// The graph of `space` as it is now, for changes to be made to it.

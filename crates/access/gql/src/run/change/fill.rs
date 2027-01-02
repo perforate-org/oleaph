@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use oleaph_graph::GlobalVertexId;
+use oleaph_shares::Room;
 
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::{Place, Seen};
@@ -29,8 +30,9 @@ pub fn places(indexes: &Indexes, seen: Seen<'_>) -> Result<Vec<Place>, Fault> {
 }
 
 /// The changes that give each of `vertices` the entry that it is to have in
-/// the index that is `building` by `catalog`, by what `graph` has. One that is not there any
-/// more gets none.
+/// the index that is `building` by `catalog`, by what `graph` has.
+///
+/// What is read takes its memory of `room`. One that is not there any more gets no entry.
 ///
 /// # Errors
 ///
@@ -38,7 +40,7 @@ pub fn places(indexes: &Indexes, seen: Seen<'_>) -> Result<Vec<Place>, Fault> {
 /// index cannot tell of, and with [`Fault::Taken`] when two of them have one
 /// that only one may.
 pub async fn fill<G: Graph>(
-    graph: &G,
+    (graph, room): (&G, &Room),
     (catalog, building): (&Catalog, Building<'_>),
     vertices: &[GlobalVertexId],
 ) -> Result<Changes, Broken<G::Error>> {
@@ -47,7 +49,7 @@ pub async fn fill<G: Graph>(
         [Want::Vertex(*vertex), record]
     });
     let wants: BTreeSet<_> = wants.collect();
-    let mut facts = Facts::laid(catalog.layouts());
+    let mut facts = Facts::laid(catalog.layouts()).in_room(room);
     facts.find(graph, wants).await?;
     let reckoner = Reckoner::default();
     let mut gained = Vec::new();
@@ -70,13 +72,13 @@ pub async fn fill<G: Graph>(
 ///
 /// As [`fill`].
 pub async fn fill_edges<G: Graph>(
-    graph: &G,
+    (graph, room): (&G, &Room),
     (catalog, building): (&Catalog, Building<'_>),
     edges: &[Numbered],
 ) -> Result<Changes, Broken<G::Error>> {
     let owner = |edge: &Numbered| Edge::new(edge.ends, edge.number);
     let wants = edges.iter().map(owner).map(Owner::Edge).map(Want::Record);
-    let mut facts = Facts::laid(catalog.layouts());
+    let mut facts = Facts::laid(catalog.layouts()).in_room(room);
     facts.find(graph, wants.collect()).await?;
     let keeps = |edge: &Edge| {
         let record = facts.record(Owner::Edge(*edge));
@@ -106,13 +108,13 @@ pub async fn fill_edges<G: Graph>(
 }
 
 /// The edges with properties that are of `carriers` and leave `vertices`, by
-/// what `graph` has.
+/// what `graph` has, which takes its memory of `room` as it is read.
 ///
 /// # Errors
 ///
 /// [`Broken`].
 pub async fn numbered_edges<G: Graph>(
-    graph: &G,
+    (graph, room): (&G, &Room),
     carriers: Carriers,
     vertices: &[GlobalVertexId],
 ) -> Result<Vec<Numbered>, Broken<G::Error>> {
@@ -122,6 +124,7 @@ pub async fn numbered_edges<G: Graph>(
     let vertices = vertices.iter().copied().collect();
     let taken = Taken::Of(label);
     let edges = Facts::default()
+        .in_room(room)
         .edges(graph, &vertices, Along::Out, &taken)
         .await?;
     let (edges, _lease) = edges.all();

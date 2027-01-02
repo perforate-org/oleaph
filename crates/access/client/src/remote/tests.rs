@@ -13,8 +13,8 @@ use oleaph_feed::History;
 use oleaph_graph::Partitions;
 use oleaph_shard::{Applied, Epoch, Manifest, Missing, Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{
-    Abort, Command, Deadline, End, KeyValue, KvState, Limit, Order, Outcome, Quota, Span, Stamp,
-    Unreadable, Unsettled, Version, Window, WriteBatch,
+    Abort, Command, Deadline, End, Failure, KeyValue, KvState, Limit, Order, Outcome, Quota, Span,
+    Stamp, Unreadable, Unsettled, Version, Window, WriteBatch,
 };
 use oleaph_watches::Watches;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -704,6 +704,27 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
         Reply::Misrouted(left()),
         "nor the vertex"
     );
+}
+
+#[test]
+fn a_shard_tells_of_no_more_values_than_it_is_to() {
+    let replica = Fake::whole(Route::Here);
+    replica.tick(10);
+    let _put = replica.apply(Command::Kv(WriteBatch::new().put("k", "four")));
+    replica.tick(20);
+    let weight = Quota::weigh(4);
+    let asked = |bytes| {
+        let looks = vec![Look::Value("k".into()); 3];
+        let quota = Quota::of(bytes);
+        Call::AsOf(AsOf::new(Deadline::from_millis(15), looks).within(quota))
+    };
+    let all = weight.strict_mul(3);
+    let told = Reply::AsOf(vec![Sight::Value(Some("four".into())); 3]);
+    assert_eq!(ask(&replica, asked(all)), told);
+    for (bytes, came) in [(all - 1, all), (weight * 2 - 1, weight * 2), (0, weight)] {
+        let refused = Reply::Refused(Abort::Failed(Failure::TooMuch(came)));
+        assert_eq!(ask(&replica, asked(bytes)), refused, "{bytes}");
+    }
 }
 
 #[test]

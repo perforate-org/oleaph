@@ -305,7 +305,8 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
             return Ok(());
         }
         // Nobody has to look again: an edge that comes until the end goes too.
-        let live = Live::new(self.graph.home().0, self.graph.home().1);
+        let (shards, space) = self.graph.home();
+        let live = Live::new(shards, space, self.written.room());
         let latest = Arc::clone(&self.own.latest);
         live.part_with((&latest, going), Some(&self.written)).await
     }

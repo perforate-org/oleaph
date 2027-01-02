@@ -551,12 +551,12 @@ impl Doomed {
         let vertices: BTreeSet<_> = detached.union(&bare).copied().collect();
         let going = vertices.iter().copied().map(Owner::Node);
         let (graph, facts) = known.parts();
-        let (beside, read) = try_join(
+        let (beside, begun) = try_join(
             facts.edges(graph, &vertices, Along::Either, &every),
-            facts.look(graph, facts.unindexed(going)),
+            facts.first(graph, facts.unindexed(going)),
         )
         .await?;
-        known.facts_mut().learn(read)?;
+        known.facts_mut().go_on(graph, begun).await?;
         let of = |vertex| beside.get(vertex).iter().copied();
         edges.extend(detached.iter().flat_map(of));
         let goes_too = |edge: &Edge| known.facts().orphans(edge.label()) == Orphan::Goes;
@@ -628,8 +628,8 @@ async fn know<G: Graph>(
     owners: impl IntoIterator<Item = Owner>,
 ) -> Result<(), Broken<G::Error>> {
     let (graph, facts) = known.parts();
-    let read = facts.look(graph, facts.unindexed(owners)).await?;
-    known.facts_mut().learn(read)
+    let wants = facts.unindexed(owners);
+    known.facts_mut().find(graph, wants).await
 }
 
 impl Outcome {

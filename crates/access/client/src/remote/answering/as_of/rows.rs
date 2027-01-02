@@ -44,12 +44,28 @@ impl<M: Keys> Graph for Part<'_, M> {
     }
 
     async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Self::Error> {
+        let held = self.records_within(records, usize::MAX).await?;
+        // There is always room for as much as there can be.
+        Ok(held.unwrap_or_default())
+    }
+
+    async fn records_within(
+        &self,
+        records: &[RecordOf],
+        most: usize,
+    ) -> Result<Option<Vec<Option<Vec<u8>>>>, Self::Error> {
+        let mut left = most;
         let mut held = Vec::with_capacity(records.len());
         for record in records {
             self.apart(record.vgp())?;
-            held.push(self.value(&record.key())?);
+            let value = self.value(&record.key())?;
+            let Some(rest) = left.checked_sub(value.as_ref().map_or(0, Vec::len)) else {
+                return Ok(None);
+            };
+            left = rest;
+            held.push(value);
         }
-        Ok(held)
+        Ok(Some(held))
     }
 
     async fn vertices(

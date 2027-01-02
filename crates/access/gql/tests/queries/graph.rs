@@ -114,6 +114,8 @@ pub(crate) struct Held {
     turns: usize,
     /// How many vertices and records were read from outside of their shard.
     fetched: AtomicUsize,
+    /// How many bytes of records were read at once, at most.
+    largest: AtomicUsize,
     /// What it says of its indexes.
     mark: Mark,
     /// How many stretches of indexes were looked at.
@@ -160,6 +162,7 @@ impl Held {
             sent: AtomicUsize::new(0),
             turns: TURNS,
             fetched: AtomicUsize::new(0),
+            largest: AtomicUsize::new(0),
             mark: Mark::default(),
             looks: AtomicUsize::new(0),
             found: AtomicUsize::new(0),
@@ -359,6 +362,19 @@ impl Held {
     fn kept(&self, records: &[RecordOf]) -> Vec<Option<Vec<u8>>> {
         let held = |record: &RecordOf| self.records.get(record).cloned();
         records.iter().map(held).collect()
+    }
+
+    /// The same, where they come to no more than `most` bytes.
+    fn kept_within(&self, records: &[RecordOf], most: usize) -> Option<Vec<Option<Vec<u8>>>> {
+        let kept = self.kept(records);
+        let bytes = kept.iter().flatten().map(Vec::len).sum();
+        let _before = (bytes <= most).then(|| self.largest.fetch_max(bytes, Ordering::Relaxed))?;
+        Some(kept)
+    }
+
+    /// How many bytes of records were read at once, at most.
+    pub(crate) fn largest(&self) -> usize {
+        self.largest.load(Ordering::Relaxed)
     }
 
     /// How many records there are of edges.
@@ -951,6 +967,15 @@ impl Graph for Half<'_> {
         Ok(self.held.kept(records))
     }
 
+    async fn records_within(
+        &self,
+        records: &[RecordOf],
+        most: usize,
+    ) -> Result<Option<Vec<Option<Vec<u8>>>>, Apart<Infallible>> {
+        self.holds(records.iter().map(RecordOf::vgp))?;
+        Ok(self.held.kept_within(records, most))
+    }
+
     async fn vertices(
         &self,
         _label: Option<NodeLabel>,
@@ -1019,6 +1044,17 @@ impl Graph for Held {
     async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Infallible> {
         let _before = self.fetched.fetch_add(records.len(), Ordering::Relaxed);
         Ok(self.kept(records))
+    }
+
+    async fn records_within(
+        &self,
+        records: &[RecordOf],
+        most: usize,
+    ) -> Result<Option<Vec<Option<Vec<u8>>>>, Infallible> {
+        let kept = self.kept_within(records, most);
+        let read = kept.as_ref().map_or(0, Vec::len);
+        let _before = self.fetched.fetch_add(read, Ordering::Relaxed);
+        Ok(kept)
     }
 
     async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Infallible> {

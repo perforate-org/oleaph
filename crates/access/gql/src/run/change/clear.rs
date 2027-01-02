@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use lara_graph::NodeLabel;
 use oleaph_graph::{Ends, GlobalVertexId};
+use oleaph_shares::Room;
 
 use super::adapt::Part;
 use super::{Doomed, Triggers, know};
@@ -55,8 +56,7 @@ async fn labeled<G: Graph>(
     let unknown = vertices.iter().copied();
     let unknown = unknown.filter(|vertex| facts.labels(*vertex).is_none());
     let wants = unknown.map(Want::Vertex).collect();
-    let read = facts.look(graph, wants).await?;
-    known.facts_mut().learn(read)
+    known.facts_mut().find(graph, wants).await
 }
 
 /// Whether an edge would be left behind by one of `vertices`, or of those that are
@@ -93,17 +93,18 @@ pub(crate) async fn is_tied<G: Graph>(
 }
 
 /// The two ends of each edge of those of `vertices` which [`clear`] takes away by
-/// `catalog`, whatever its label, by what `graph` has.
+/// `catalog`, whatever its label, by what `graph` has, which takes its memory of `room`
+/// as it is read.
 ///
 /// # Errors
 ///
 /// [`Broken`].
 pub async fn ends_at<G: Graph>(
-    graph: &G,
+    (graph, room): (&G, &Room),
     catalog: &Catalog,
     vertices: &[GlobalVertexId],
 ) -> Result<BTreeSet<Ends>, Broken<G::Error>> {
-    let mut known = Known::with(graph, Facts::keeping(catalog));
+    let mut known = Known::with(graph, Facts::keeping(catalog).in_room(room));
     labeled(&mut known, vertices).await?;
     let lost = lost(&known, &discarded(catalog), vertices).collect();
     let every = Taken::Fitting(Labels::Any);
@@ -116,7 +117,7 @@ pub async fn ends_at<G: Graph>(
 }
 
 /// What takes away each in `part` that is there for nothing but a label which is
-/// discarded in `catalog`, by what `graph` has.
+/// discarded in `catalog`, by what `graph` has, which takes its memory of `room`.
 ///
 /// That is all of the edges, and each vertex, with the edges it has, unless it has
 /// another label. Then it loses those alone.
@@ -125,11 +126,11 @@ pub async fn ends_at<G: Graph>(
 ///
 /// [`Broken`].
 pub async fn clear<G: Graph>(
-    graph: &G,
+    (graph, room): (&G, &Room),
     catalog: &Catalog,
     part: Part<'_>,
 ) -> Result<Changes, Broken<G::Error>> {
-    let mut known = Known::with(graph, Facts::keeping(catalog));
+    let mut known = Known::with(graph, Facts::keeping(catalog).in_room(room));
     match part {
         Part::Nodes(vertices) => {
             labeled(&mut known, vertices).await?;

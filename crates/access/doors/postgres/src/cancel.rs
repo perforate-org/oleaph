@@ -23,6 +23,22 @@ struct Stop {
     /// It runs longer than it may, and this is said of it.
     late: Notify,
     why: Mutex<Option<Refusal>>,
+    /// The client left, and once it has.
+    leaves: Notify,
+    left: OnceLock<()>,
+}
+
+/// What tells a connection that its client left.
+#[derive(Debug)]
+pub(crate) struct Leaving(Arc<Stop>);
+
+impl Leaving {
+    /// Stops what the connection runs, now and from here on, where nobody is there to
+    /// read what it comes to, and it changes nothing.
+    pub(crate) fn tell(self) {
+        let _first = self.0.left.set(());
+        self.0.leaves.notify_waiters();
+    }
 }
 
 /// One of them, for as long as it is kept.
@@ -82,7 +98,21 @@ impl Entry {
         tokio::select! {
             done = work => Ok(done?),
             why = self.stopped() => Err(why),
+            () = self.left() => Err(Refusal::new(State::Canceled, "the client is gone")),
         }
+    }
+
+    /// Comes once the client left.
+    async fn left(&self) {
+        let leaves = self.stop.leaves.notified();
+        if self.stop.left.get().is_none() {
+            leaves.await;
+        }
+    }
+
+    /// What is to tell it that the client left.
+    pub(crate) fn leaving(&self) -> Leaving {
+        Leaving(Arc::clone(&self.stop))
     }
 
     /// Comes once someone stops it after this was called, also between two
@@ -213,6 +243,15 @@ mod tests {
         let looked = one.timer().during(ready(why()), looks);
         assert_eq!(looked.now_or_never(), Some(true));
         assert!(one.stopped().now_or_never().is_none());
+        // Nothing that only reads runs for a client that left, and it is known for good.
+        let mut reads = Box::pin(one.unless_stopped(pending::<Result<(), Refusal>>()));
+        assert!(reads.as_mut().now_or_never().is_none());
+        one.leaving().tell();
+        assert!(matches!(reads.as_mut().now_or_never(), Some(Err(_))));
+        drop(reads);
+        let another = one.unless_stopped(pending::<Result<(), Refusal>>());
+        assert!(matches!(another.now_or_never(), Some(Err(_))));
+        assert!(one.stopped().now_or_never().is_none(), "a change goes on");
         drop((one, two));
         assert!(running.0.lock().is_empty());
     }

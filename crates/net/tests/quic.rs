@@ -764,6 +764,7 @@ impl oleaph_net::Running for Backwards {
     fn run(
         self: Arc<Self>,
         mut queries: Vec<u8>,
+        _gone: oleaph_net::Gone,
     ) -> std::pin::Pin<Box<dyn Future<Output = Vec<u8>> + Send>> {
         Box::pin(async move {
             assert!(!queries.is_empty(), "nothing to run");
@@ -859,6 +860,35 @@ impl oleaph_net::Holding for Kept {
         let given = self.give(space, name, part)?;
         Ok(given.map(|share| share.chunk()))
     }
+}
+
+/// A node works on a read no longer than someone waits for it: on one that waits for
+/// a key to be written, for far less than it may wait.
+async fn a_read_ends_with_its_asker(
+    (client, nodes): (&Quic, &BTreeMap<u64, Node>),
+    peers: &BTreeMap<NodeId, Peer>,
+) {
+    let long = Duration::from_secs(10);
+    let waits = ClientCall::Await {
+        keys: vec![b"never".to_vec()],
+        within: long,
+    };
+    let first = NodeId::new(1);
+    let replica = nodes[&1].first().unwrap();
+    let idle = Arc::strong_count(&replica);
+    let holds = async |check: fn(&usize, &usize) -> bool| {
+        while !check(&Arc::strong_count(&replica), &idle) {
+            tokio::task::yield_now().await;
+        }
+    };
+    let request = ClientRequest::Shard(ShardId::FIRST, waits);
+    let asking = client.reach(first, &peers[&first], &request);
+    tokio::select! {
+        answer = asking => panic!("answered before it waited: {answer:?}"),
+        () = holds(usize::gt) => {}
+    }
+    let ended = tokio::time::timeout(long.div_f32(2.0), holds(usize::le)).await;
+    assert!(ended.is_ok(), "still worked on, with no one to answer");
 }
 
 /// A client asks the meta shard who controls a space, but nothing a
@@ -1174,6 +1204,7 @@ async fn client_requests() {
     a_kept_connection_serves_one_peer(&client, &nodes).await;
     a_node_reaches_itself_without_the_network(&nodes).await;
 
+    a_read_ends_with_its_asker((&client, &nodes), &peers).await;
     a_client_makes_no_call_of_a_node(&client, &nodes).await;
     a_node_tells_of_the_halves_it_split(&client, &nodes).await;
 

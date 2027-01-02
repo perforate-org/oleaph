@@ -38,7 +38,7 @@ use self::portal::{Outcome, Portal, Turned};
 use self::prepared::{Asked, Data, Giver, Prepared, unkept};
 use self::settings::{Presence, Settings, Span};
 use self::weight::{Statements, keep, of_answer};
-use crate::cancel::{Entry, Timer};
+use crate::cancel::{Entry, Leaving, Timer};
 use crate::frame::{Formats, Kept, Message};
 use crate::guests::Rights;
 use crate::refusal::{Refusal, State};
@@ -394,6 +394,11 @@ impl<'a, S: Shards> Connection<'a, S> {
             | Message::Terminate => {}
         }
         Ok(())
+    }
+
+    /// What is to tell it that its client left.
+    pub(crate) fn leaving(&self) -> Leaving {
+        self.entry.leaving()
     }
 
     /// Says that it is there while it holds locks, for good.

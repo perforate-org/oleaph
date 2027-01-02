@@ -109,9 +109,10 @@ impl<S: Shards> Queries<'_, S> {
     }
 
     /// What becomes of `texts`, which are to be answered as of `moment`; `None`
-    /// when whoever sent them is to run them.
+    /// when whoever sent them is to run them, or is `gone`.
     pub(super) async fn report(
         &self,
+        gone: impl Future<Output = ()> + Send,
         (space, moment): (SpaceId, Deadline),
         (asking, counting): (Asking, Counting),
         texts: &[Written],
@@ -138,10 +139,10 @@ impl<S: Shards> Queries<'_, S> {
             answer.ok()
         };
         // Whoever sent it does not wait for longer.
-        let late = self.access.shards().pause(PATIENCE);
-        let answer = match select(pin!(answered), pin!(late)).await {
-            Either::Left((answer, _)) => answer,
-            Either::Right(_) => None,
+        let (gone, late) = (pin!(gone), pin!(self.access.shards().pause(PATIENCE)));
+        let answer = match select(select(gone, late), pin!(answered)).await {
+            Either::Left(_) => None,
+            Either::Right((answer, _)) => answer,
         };
         let Some(answer) = answer else {
             // It runs again, where it was asked.

@@ -81,8 +81,8 @@ pub use endpoint::socket::Cramped;
 pub use endpoint::way::Way;
 pub use endpoint::{Endpoint, Near, NetError, Server, found};
 pub use given::{
-    Asker, Holding, Judges, Logging, Offer, Routing, Running, Scoring, Searching, Telling, Told,
-    Unsearched,
+    Asker, Gone, Holding, Judges, Logging, Offer, Routing, Running, Scoring, Searching, Telling,
+    Told, Unsearched,
 };
 pub use publish::{Hearing, Plane, Publisher};
 pub use steer::{Change, Founding, Leading, Steer, Steered, leading};

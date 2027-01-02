@@ -4,6 +4,8 @@ use std::num::NonZeroUsize;
 
 /// The bytes that are read at once, about.
 const BYTES: usize = 33_554_432;
+/// The most bytes of records that are read at once, unless one alone has more.
+const MOST: usize = 2 * BYTES;
 /// How many vertices and edges are read first, when nothing says how much each has.
 const FIRST: NonZeroUsize = NonZeroUsize::new(1024).unwrap();
 /// How many times as many are read next, at most: those to come may have more.
@@ -23,6 +25,20 @@ impl Default for Part {
 impl Part {
     pub(super) const fn most(self) -> NonZeroUsize {
         self.0
+    }
+
+    /// How many bytes it may come to.
+    pub(super) const fn bytes(self) -> usize {
+        if self.0.get() == 1 { usize::MAX } else { MOST }
+    }
+
+    /// It anew, as it came to more than that.
+    pub(super) fn less(self) -> Self {
+        let less = self.0.get().checked_div(FASTER.get());
+        Self(
+            less.and_then(NonZeroUsize::new)
+                .unwrap_or(NonZeroUsize::MIN),
+        )
     }
 
     /// The next one, after this took so many `bytes`.
@@ -50,10 +66,14 @@ mod tests {
         assert_eq!(first.after(BYTES), first);
         assert_eq!(after(2 * BYTES), 512);
         assert_eq!(after(BYTES.div_euclid(4)), 4096);
+        assert_eq!((first.bytes(), first.less().most().get()), (2 * BYTES, 64));
         // Never many more at once, and never none.
         assert_eq!(after(1), 16_384);
         assert_eq!(after(0), 16_384);
         let one = Part(NonZeroUsize::MIN);
         assert_eq!(one.after(4 * BYTES), one);
+        let few = Part(NonZeroUsize::new(15).unwrap());
+        assert_eq!((few.less(), one.less()), (one, one));
+        assert_eq!(one.bytes(), usize::MAX, "one is read whatever it has");
     }
 }

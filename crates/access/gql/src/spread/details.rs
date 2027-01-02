@@ -31,6 +31,9 @@ use crate::spread::shown::Shows;
 /// next to what it brings.
 const MOST: usize = 1 << 12;
 const MOST_BYTES: usize = 1 << 20;
+/// The most bytes of records that a part of the graph reads for it: where there are
+/// more, nothing is told of them.
+const MOST_READ: usize = 1 << 24;
 
 /// The labels of some vertices, and the records of some vertices and edges.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -87,8 +90,10 @@ impl Details {
         G: Graph<Error = Apart<E>>,
     {
         // Whoever asks the graph itself hears why it refused.
-        match Read::of(graph, wants, known).await {
-            Ok(read) => {
+        match Read::within(graph, wants, known, MOST_READ).await {
+            // What does not fit is not told.
+            Ok(None) => return Ok(MOST_READ),
+            Ok(Some(read)) => {
                 let (labels, records) = read.plain(known);
                 self.extend(Self { labels, records });
             }
