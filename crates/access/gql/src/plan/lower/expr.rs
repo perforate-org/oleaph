@@ -960,7 +960,11 @@ impl<'q> Terms<'q> {
         );
         // What is attempted goes by them itself.
         let is_attempt = function == Function::Postgres(PostgresFunction::Attempt);
-        Ok(if is_by_clocks && !is_attempt { self.local(made) } else { made })
+        Ok(if is_by_clocks && !is_attempt {
+            self.local(made)
+        } else {
+            made
+        })
     }
 
     /// The `property` of `of`.

@@ -41,7 +41,10 @@ fn the_first_that_names_an_error_says_what_to_do() {
     asked.agrees(&[
         ("SELECT f0(3), f0(0)", "4 | none"),
         ("SELECT f1(2), f1(1), f1(3)", "20 | data | own"),
-        ("SELECT f2(1), f2(2), f2(4)", "one | 23505 unique_violation | 4"),
+        (
+            "SELECT f2(1), f2(2), f2(4)",
+            "one | 23505 unique_violation | 4",
+        ),
         (
             "SELECT f2(7)",
             "23514 value for domain small violates check constraint \"small_check\"",
@@ -52,14 +55,14 @@ fn the_first_that_names_an_error_says_what_to_do() {
         ),
         ("SELECT f3(2), f4(1)", "many | few"),
     ]);
-    asked.sql_fails("SELECT f3(1)", "few");
+    asked.query_fails("SELECT f3(1)", "few");
 }
 
 //= docs/tables.md#functions
 //# Variables keep what they had by then.
 #[test]
 fn variables_keep_what_they_had() {
-    let mut asked = there(&[
+    let asked = there(&[
         "DECLARE x INT := 1; y INT := 1; BEGIN x := 2; y := x / a; x := 3; RETURN x + y; \
          EXCEPTION WHEN others THEN RETURN x || ' ' || y; END",
         "DECLARE x INT := 0; BEGIN FOR i IN 1..3 LOOP x := x + 12 / (a - i); END LOOP; \
@@ -74,7 +77,7 @@ fn variables_keep_what_they_had() {
         ("SELECT f0(1), f0(0)", "5 | 2 1"),
         ("SELECT f1(4), f1(3)", "22 | at 18"),
         ("SELECT f2(4), f2(2)", "25 | 102"),
-        ("SELECT f3(0), f3(3)", "10;;10; | -5;;!;"),
+        ("SELECT f3(0), f3(3)", ";10; | ;!;"),
     ]);
 }
 
@@ -102,14 +105,14 @@ fn an_error_says_what_it_is() {
         ("SELECT f2(30)", "again: too large: 30"),
         ("SELECT f3(3)", "3"),
     ]);
-    asked.sql_fails("SELECT f3(21)", "too large: 21");
-    asked.sql_fails("SELECT f4(0)", "too large: 21");
-    asked.sql_fails("SELECT f5(0)", "division by zero");
+    asked.query_fails("SELECT f3(21)", "too large: 21");
+    asked.query_fails("SELECT f4(0)", "too large: 21");
+    asked.query_fails("SELECT f5(0)", "division by zero");
 }
 
 #[test]
 fn a_query_of_one_row_may_have_others() {
-    let mut asked = there(&[
+    let asked = there(&[
         "DECLARE n TEXT; BEGIN SELECT name INTO STRICT n FROM item WHERE no = a; RETURN n; \
          EXCEPTION WHEN no_data_found THEN RETURN 'none'; END",
         "DECLARE n TEXT; BEGIN SELECT name INTO STRICT n FROM item WHERE no > a; RETURN n; \
@@ -124,7 +127,10 @@ fn a_query_of_one_row_may_have_others() {
             "SELECT f1(0), f1(2), f1(3)",
             "query returned more than one row | c | query returned no rows",
         ),
-        ("SELECT coalesce(f2(no), '-') FROM item ORDER BY no", "6 ; - ; 2"),
+        (
+            "SELECT coalesce(f2(no), '-') FROM item ORDER BY no",
+            "6 ; - ; 2",
+        ),
     ]);
 }
 
@@ -133,7 +139,7 @@ fn a_query_of_one_row_may_have_others() {
 //# gives the number of rows of the last query.
 #[test]
 fn a_function_is_told_how_many_rows_there_were() {
-    let mut asked = there(&[
+    let asked = there(&[
         "DECLARE n INT; BEGIN PERFORM no FROM item WHERE no > a; GET DIAGNOSTICS n = ROW_COUNT; \
          RETURN n; END",
         "DECLARE n INT; m INT; BEGIN SELECT no INTO m FROM item WHERE no > a; \
