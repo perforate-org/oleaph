@@ -205,8 +205,8 @@ Limit
     );
 }
 
-#[test]
-fn an_index_is_asked_once_for_a_few_of_many() {
+/// Those of [`items`], and many more that are ever farther.
+fn many() -> Asked {
     let mut asked = items(&BY);
     for id in 10..90 {
         let (owner, no) = if id < 50 { (1, 7) } else { (2, id % 2) };
@@ -214,6 +214,12 @@ fn an_index_is_asked_once_for_a_few_of_many() {
             "INSERT INTO item VALUES ({id}, {owner}, {no}, '[{id},{id}]')"
         ));
     }
+    asked
+}
+
+#[test]
+fn an_index_is_asked_once_for_a_few_of_many() {
+    let asked = many();
     for (query, wanted) in [
         (
             "SELECT id FROM item ORDER BY v <-> '[1,1]', id LIMIT 2",
@@ -229,6 +235,32 @@ fn an_index_is_asked_once_for_a_few_of_many() {
         assert_eq!(told(&asked, query), wanted, "{query}");
         // It is read once whole, and once a part at a time.
         assert_eq!(asked.held().best() - before, 2, "{query}");
+    }
+}
+
+#[test]
+fn an_index_is_asked_for_more_as_long_as_it_has_more() {
+    let asked = many();
+    for (query, wanted, looks) in [
+        // Of 10, 40 and 160 at most, asked of it whole and a part at a time.
+        (
+            "SELECT id FROM item WHERE no = 1 ORDER BY v <-> '[1,1]', id LIMIT 2",
+            "51 ; 53",
+            [6, 0],
+        ),
+        // Once it has told of all that it has, the others are looked at.
+        (
+            "SELECT id FROM item WHERE no = 9 ORDER BY v <-> '[1,1]', id LIMIT 2",
+            "",
+            [6, 2],
+        ),
+    ] {
+        let counts = || [asked.held().best(), asked.held().scans()];
+        let before = counts();
+        assert_eq!(told(&asked, query), wanted, "{query}");
+        let after = counts();
+        let looked = [0, 1].map(|at| after[at] - before[at]);
+        assert_eq!(looked, looks, "{query}");
     }
 }
 

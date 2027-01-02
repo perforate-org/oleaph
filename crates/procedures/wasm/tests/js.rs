@@ -1357,6 +1357,34 @@ fn an_app_calls_other_servers_with_fetch() {
 }
 
 #[test]
+fn a_timer_fires_in_its_turn_among_the_answers() {
+    let mut state = installed_as(js_fetch());
+    for (version, most, said) in [
+        (2, 200, "AbortError 200"),
+        (3, 300, "answered 250"),
+        (4, 600_000, "answered 250"),
+    ] {
+        let target = format!("/within?at=http://s&most={most}");
+        let came = fetched((&mut state, version), (Method::Get, &target), echoed);
+        assert_eq!(came.said(), (200, said.to_owned()));
+    }
+    let again = (Method::Get, "/again?at=http://s");
+    let busy = |request: &Request| {
+        let status = if request.url() == "http://s/3" {
+            200
+        } else {
+            503
+        };
+        Ok(Response::new(status, Vec::new(), Vec::new()))
+    };
+    let came = fetched((&mut state, 5), again, busy);
+    assert_eq!(
+        (came.counts(), came.said()),
+        (vec![1; 3], (200, "3 2250".to_owned()))
+    );
+}
+
+#[test]
 fn what_an_app_wrote_before_it_paid_is_there_once_it_has() {
     let mut state = installed_as(js_fetch());
     let claim = (Method::Post, "/claim/a1?by=ann&at=http://s");
