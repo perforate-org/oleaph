@@ -13,6 +13,7 @@ use std::{io, iter};
 use oleaph_hands::give_way;
 use parking_lot::Mutex;
 
+use super::backlog::Backlog;
 use super::graph::Lasts;
 use super::{Snapshot, States, Written};
 use crate::view::Height;
@@ -50,7 +51,7 @@ struct Thread {
 }
 
 impl Thread {
-    fn start(states: States, lasts: Lasts) -> io::Result<Self> {
+    fn start(states: States, lasts: Lasts, backlog: Backlog) -> io::Result<Self> {
         let (jobs, told) = channel();
         let (does, done) = channel();
         let work = move || {
@@ -58,7 +59,7 @@ impl Thread {
             let mut lasts = lasts;
             // What comes after one that failed goes by it: that is not done.
             let _ended = told.into_iter().try_for_each(|job| {
-                let did = run(&states, job, &mut lasts);
+                let did = run((&states, &backlog), job, &mut lasts);
                 let is_done = did.is_ok();
                 let is_told = does.send(did).is_ok();
                 (is_done && is_told).then_some(())
@@ -119,10 +120,11 @@ impl Drop for Thread {
     }
 }
 
-fn run(states: &States, job: Job, lasts: &mut Lasts) -> io::Result<Done> {
+fn run((states, backlog): (&States, &Backlog), job: Job, lasts: &mut Lasts) -> io::Result<Done> {
     match job {
         Job::Write(snapshot) => {
             let written = states.keep(*snapshot, lasts)?;
+            backlog.wrote();
             Ok(Done::Wrote(Box::new(written)))
         }
         Job::Retain { kept, until } => {
@@ -143,6 +145,8 @@ pub(super) struct Scribe {
     thread: Option<Thread>,
     /// How many states it is still to write.
     writes: usize,
+    /// Those, as others learn of them.
+    backlog: Backlog,
     /// Those written that nobody took yet, the earliest first.
     written: VecDeque<Written>,
     /// How many times it was told to let states go.
@@ -153,12 +157,13 @@ pub(super) struct Scribe {
 
 impl Scribe {
     /// One that writes into `states`, after the state that `lasts` is of.
-    pub(super) const fn new(states: States, lasts: Lasts) -> Self {
+    pub(super) fn new(states: States, lasts: Lasts) -> Self {
         Self {
             states,
             lasts,
             thread: None,
             writes: 0,
+            backlog: Backlog::default(),
             written: VecDeque::new(),
             retains: 0,
             retained: 0,
@@ -171,6 +176,7 @@ impl Scribe {
     ///
     /// When one before could not be written, or the thread not be started.
     pub(super) fn write(&mut self, snapshot: Snapshot) -> io::Result<()> {
+        self.backlog.tell();
         self.tell(Job::Write(Box::new(snapshot)))?;
         self.writes = self.writes.saturating_add(1);
         Ok(())
@@ -206,6 +212,11 @@ impl Scribe {
         Ok(self.written.pop_front())
     }
 
+    /// How far it is behind.
+    pub(super) fn backlog(&self) -> Backlog {
+        self.backlog.clone()
+    }
+
     /// How many times it let the states go that it was told to.
     ///
     /// # Errors
@@ -230,9 +241,11 @@ impl Scribe {
     }
 
     fn tell(&mut self, job: Job) -> io::Result<()> {
-        let thread = match self.thread.take() {
-            Some(thread) => thread,
-            None => Thread::start(self.states.clone(), std::mem::take(&mut self.lasts))?,
+        let thread = if let Some(thread) = self.thread.take() {
+            thread
+        } else {
+            let lasts = std::mem::take(&mut self.lasts);
+            Thread::start(self.states.clone(), lasts, self.backlog.clone())?
         };
         let told = self.thread.insert(thread).tell(job);
         if told.is_err() {

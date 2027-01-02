@@ -25,6 +25,7 @@ use std::thread::{self, JoinHandle};
 use oleaph_consensus::NodeId;
 
 use self::ahead::{Ahead, Foretold, Warmth};
+use self::pace::{Hurry, Pace};
 use self::room::Room;
 use super::holding::Holding;
 use super::runner::{By, Due, Executed, Load, Runner};
@@ -34,6 +35,7 @@ use crate::dag::{BlockId, Making, Slot, Standing, Subdag};
 use crate::replica::{Fate, Parted};
 
 mod ahead;
+mod pace;
 pub(super) mod pouring;
 mod room;
 
@@ -412,6 +414,7 @@ struct Worker {
     done: Receiver<io::Result<Executed>>,
     /// Whether it called for the member to be told, which was not yet.
     called: Arc<AtomicBool>,
+    hurry: Hurry,
     thread: Option<JoinHandle<()>>,
     /// The one that runs heights ahead, if it could start.
     forerunner: Option<JoinHandle<()>>,
@@ -428,11 +431,14 @@ impl Worker {
         let calling = Arc::clone(&called);
         let (ahead, holding) = (stage.ahead.clone(), stage.holding.clone());
         let taken = room.clone();
+        let hurry = Hurry::default();
+        let backlog = holding.look(|runner| runner.archive().backlog());
+        let pace = Pace::new(backlog, hurry.clone());
         let work = move || {
             let _cleared = taken.until_dropped();
             let calls = || !calling.swap(true, Ordering::AcqRel);
             let call = || calls().then(&wake).unwrap_or_default();
-            work(&stage, (&heights, &taken), &tell, call);
+            work(&stage, (&heights, &taken, pace), &tell, call);
         };
         let name = format!("oleaph-apply-{}", node.get());
         let thread = thread::Builder::new().name(name).spawn(work)?;
@@ -446,6 +452,7 @@ impl Worker {
             room,
             done,
             called,
+            hurry,
             thread: Some(thread),
             forerunner,
         })
@@ -483,6 +490,7 @@ impl Drop for Worker {
     fn drop(&mut self) {
         // With no more to come, the thread ends after those it holds.
         drop(self.queue.take());
+        self.hurry.up();
         if let Some(thread) = self.thread.take() {
             let _ended = thread.join();
         }
@@ -492,18 +500,23 @@ impl Drop for Worker {
     }
 }
 
-/// Applies each of the `heights` on `stage`, gives back the `room` it took,
-/// tells what became of it, and calls: until no more come, none hears, or
+/// Applies each of the `heights` on `stage`, as soon as `pace` lets it, gives
+/// back the `room` it took, tells what became of it, and calls: until no more come, none hears, or
 /// one fails, after which the ledger is not to be moved on.
 fn work(
     stage: &Stage,
-    (heights, room): (&Receiver<Due>, &Room),
+    (heights, room, mut pace): (&Receiver<Due>, &Room, Pace),
     tell: &Sender<io::Result<Executed>>,
     call: impl Fn(),
 ) {
     while let Ok(due) = oleaph_idle::next(heights) {
         let size = due.load().size();
+        let keeps_state = due.keeps_state();
+        pace.next();
         let executed = stage.apply(due);
+        if keeps_state {
+            pace.kept();
+        }
         room.give(size);
         let settling = executed.as_ref().ok().map(Executed::settling);
         let ran = settling.map(Settling::all_ran);
