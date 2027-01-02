@@ -79,7 +79,6 @@ mod search;
 pub use self::answering::as_of::history::Since;
 use self::answering::as_of::history::{put_history, read_history};
 pub use self::answering::as_of::unsettled;
-pub(crate) use self::answering::calling::late;
 pub use self::answering::hearing::Hearing;
 #[cfg(feature = "bft")]
 pub(crate) use self::answering::live::Ground;

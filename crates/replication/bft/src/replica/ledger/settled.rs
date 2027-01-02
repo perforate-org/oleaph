@@ -16,6 +16,10 @@ pub enum Settled {
     /// It applied to the shard, or the shard refused it, as
     /// [`ShardState::apply`](oleaph_shard::ShardState::apply) decided.
     Applied(Applied),
+    /// A call of an app that is not done: it awaits the answer to a request to
+    /// the web, or waits for another that does. Its receipt says what it comes to
+    /// once it is.
+    Awaiting,
     /// It is not a command: a faulty leader proposed bytes that decode to
     /// nothing. Every replica skips it alike, and it takes no version.
     Garbled,

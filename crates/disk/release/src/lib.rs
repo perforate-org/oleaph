@@ -1,15 +1,19 @@
 //! The release that files are of: those of one release are not read by
-//! another that does not go together with it, by the rule that nodes follow when
-//! they talk to each other ([`TOGETHER`]).
+//! another that does not go together with it ([`TOGETHER`]). And how a release
+//! talks to nodes ([`Speech`]).
 //!
 //! ```text
 //! <files>/release/<release>    a release that put files there
 //! ```
 
+mod speech;
+
 use std::io;
 use std::time::SystemTime;
 
 use oleaph_vault::{Excerpt, Vault};
+
+pub use self::speech::Speech;
 
 /// This release.
 pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
@@ -236,9 +240,8 @@ mod tests {
     }
 
     //= docs/install.md#which-versions-go-together
-    //# Nodes talk to each other, and clients to nodes, only if the first two
-    //# numbers of their versions are the same. A trial version, such as
-    //# `0.1.0-alpha.1`, talks only to the very same one.
+    //# Nodes talk to each other only if the first two numbers of their versions are
+    //# the same.
     #[test]
     fn releases_go_together_by_two_numbers_and_trials_only_with_themselves() {
         let common = |release| common(release).unwrap();

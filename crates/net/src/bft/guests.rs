@@ -24,6 +24,7 @@ use oleaph_codec::Reader;
 use oleaph_crypto::{Chain, VerifyingKey};
 use oleaph_doors::Network;
 use oleaph_doors::senders::{Act, Senders};
+use oleaph_release::Speech;
 use oleaph_storage::{Abort, Barred};
 use parking_lot::Mutex;
 use quinn::VarInt;
@@ -280,22 +281,22 @@ impl Guest {
     /// not answered.
     pub(crate) async fn host(
         self: Arc<Self>,
-        send: quinn::SendStream,
-        recv: quinn::RecvStream,
+        streams: (quinn::SendStream, quinn::RecvStream),
+        speech: Speech,
         hosting: Hosting,
     ) {
-        let _late = timeout(PATIENCE, self.hosted(send, recv, &hosting)).await;
+        let _late = timeout(PATIENCE, self.hosted(streams, speech, &hosting)).await;
     }
 
     async fn hosted(
         &self,
-        mut send: quinn::SendStream,
-        recv: quinn::RecvStream,
+        (mut send, recv): (quinn::SendStream, quinn::RecvStream),
+        speech: Speech,
         hosting: &Hosting,
     ) -> Option<()> {
         self.visit.count(Act::Request);
         let asked = self.request(recv).await?;
-        let reply = self.answer(&asked.bytes, hosting).await?;
+        let reply = self.answer(speech, &asked.bytes, hosting).await?;
         drop(asked);
         let _told = self.visit.room_now(reply.len())?;
         send.write_chunk(reply.into()).await.ok()?;
@@ -327,10 +328,10 @@ impl Guest {
 
     /// The answer to the request of `bytes`, as it encodes: none to what is
     /// no request.
-    async fn answer(&self, bytes: &[u8], hosting: &Hosting) -> Option<Vec<u8>> {
+    async fn answer(&self, speech: Speech, bytes: &[u8], hosting: &Hosting) -> Option<Vec<u8>> {
         let turn = Arc::clone(&self.visit.guests.turns).acquire_owned();
         let turn = turn.await.ok()?;
-        let request = match Channel::split(bytes)? {
+        let request = match Channel::split(speech, bytes)? {
             (Channel::Introduced, bytes) => {
                 let (introduction, request) = introduced(bytes)?;
                 self.meet(introduction);

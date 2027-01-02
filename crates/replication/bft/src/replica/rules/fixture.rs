@@ -9,12 +9,13 @@ use oleaph_beacon::Value;
 use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
 use oleaph_data::{BadFormats, Formats, marked, unmarked};
+use oleaph_graph::Change;
 use oleaph_shard::{Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Abort, AppName, Body, Call, Calling, Chance, Command, Deadline, Digest, Duty, End, Install,
-    Interpret, Interpreted, KvState, Language, Level, Library, Lines, LogEntry, Mail, Message,
-    Outcall, Place, Published, Readiness, Recipient, Request, Said, Scribe, SpaceId, Span,
-    WriteBatch,
+    Abort, AppName, Asking, Body, Call, Calling, Chance, Command, Deadline, Digest, Duty, End,
+    Install, Interpret, Interpreted, KvState, Language, Level, Library, Lines, LogEntry, Mail,
+    Message, Method, Outcall, Place, Published, Readiness, Recipient, Request, Said, Scribe,
+    SpaceId, Span, WriteBatch,
 };
 
 use crate::committee::{Domain, Vouchers};
@@ -40,7 +41,13 @@ use crate::view::Time;
 /// and `post` publishes as many messages as its argument says, each its
 /// number, on the channel `room`, and prints how many. Told `far`, `hear` sets a timer instead,
 /// whose handler may touch what starts with `said`. `adds` burns its first
-/// argument and makes the value of each key its others name one longer.
+/// argument and makes the value of each key its others name one longer. `steps`
+/// does what its argument says, step after step, as [`step_of`] has it. `sets`
+/// has that done once something came: after `timer|` or `web|` by what hears of
+/// it, and after `message|` first by what gets the message, then, after another
+/// `|`, by what hears the reply, and after one more is what the former may
+/// touch. What `steps` ends with is `done`, and
+/// replies `done`.
 ///
 /// Its setup keeps what it is told as `config`, and fails if that is `fails`.
 /// That of the body `thirsty` burns ten million.
@@ -128,6 +135,99 @@ fn adds(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
     Interpreted::Replied(reply.into_bytes())
 }
 
+/// What one `step` of `call` comes to, if the call ends there: `read`, `write`
+/// and `free` a key, which ends it if somebody has that, `bet` and `deal`, which
+/// pay what `chance` and the number of the call say, or `pay`, `tip` and `look`, of which the last may be sent
+/// twice: it ends with why there was no answer.
+fn step_of(
+    (call, chance): (&Call, Chance),
+    session: &mut Calling<'_, '_>,
+    step: &str,
+) -> Option<Interpreted> {
+    let (what, name) = step.split_once(' ').unwrap_or((step, ""));
+    let key = own(call, name.as_bytes());
+    let method = match what {
+        "read" => {
+            let _read = session.value(&key).ok()?;
+            return None;
+        }
+        "free" => {
+            let taken = session.value(&key).ok()?;
+            return taken.map(|_| Interpreted::Replied(b"taken".to_vec()));
+        }
+        "write" => {
+            session.write(WriteBatch::new().put(key, "x"));
+            return None;
+        }
+        "draw" => {
+            let place = session.place(&[]).ok()?;
+            let labels = Vec::new();
+            let _drawn = session
+                .change_graph(Change::PlaceNode { place, labels })
+                .ok()?;
+            return None;
+        }
+        "bet" => match chance {
+            Chance::Drawn([first, ..]) => {
+                let pays = format!("pay {name}{first}");
+                return step_of((call, chance), session, &pays);
+            }
+            Chance::Missing => {
+                let _unread = session.stop(Abort::Undrawn);
+                return Some(Interpreted::Failed(b"undrawn".to_vec()));
+            }
+            other @ (Chance::Call | Chance::Given(_) | _) => panic!("{other:?}"),
+        },
+        "deal" => {
+            let pays = format!("pay {name}{:?}", call.request());
+            return step_of((call, chance), session, &pays);
+        }
+        "pay" => Method::Post,
+        "tip" => Method::Put,
+        _ => Method::Get,
+    };
+    let mut asking = Asking::new(call.answers().cloned());
+    let request = Request::new(method, &format!("https://example.com/{name}"), 100);
+    let said = match asking.ask(request).unwrap() {
+        Some((_at, Ok(_))) => return None,
+        Some((_at, Err(unanswered))) => {
+            Interpreted::Replied(format!("{unanswered:?}").into_bytes())
+        }
+        None => Interpreted::Failed(session.want(asking.wanted()?)),
+    };
+    Some(said)
+}
+
+/// Does what `text` says, step after step.
+fn steps(call: (&Call, Chance), session: &mut Calling<'_, '_>, text: &str) -> Interpreted {
+    let mut steps = text.split(", ");
+    let ended = steps.find_map(|step| step_of(call, session, step));
+    ended.unwrap_or_else(|| Interpreted::Replied(b"done".to_vec()))
+}
+
+/// What `sets` asks for that is told `text`, and the steps of what hears of it.
+fn sets(text: &str) -> (Recipient, Vec<u8>) {
+    let mut words = text.split('|').map(|word| word.as_bytes().to_vec());
+    let what = words.next().unwrap_or_default();
+    let mut next = || words.next().unwrap_or_default();
+    let does = next();
+    match what.as_slice() {
+        b"timer" => (Recipient::Later(Deadline::ZERO), does),
+        b"mail" => (mail("bot 60000").0, does),
+        b"web" => {
+            let request = Request::new(Method::Get, "https://example.com/", 100);
+            (Recipient::Web(request), does)
+        }
+        _ => {
+            let (then, reached) = (next(), next());
+            let reached = Some(reached).filter(|reached| !reached.is_empty());
+            let reached = reached.into_iter().collect();
+            let message = Message::new(shop(), b"steps", reached, vec![does]);
+            (Recipient::App(message), then)
+        }
+    }
+}
+
 /// Runs any procedure of [`DRAWS`].
 fn draws(body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
     let name = call.procedure_name().unwrap_or_default();
@@ -146,10 +246,25 @@ fn draws(body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpre
     Interpreted::Replied(drawn)
 }
 
+/// What `text` has sent to a daemon, for as many milliseconds as it says, with as
+/// many bytes, and the keys it is handled among: those that start with the rest.
+fn mail(text: &str) -> (Recipient, Vec<Vec<u8>>) {
+    let mut words = text.split(' ');
+    let daemon = words.next().unwrap();
+    let millis = words.next().map_or(0, |millis| millis.parse().unwrap());
+    let bytes = words.next().map_or(0, |bytes| bytes.parse().unwrap());
+    let request = Request::new(Method::Get, "/", 100);
+    let request = request.with_body(vec![b'.'; bytes]);
+    let life = Duration::from_millis(millis);
+    let mail = Mail::new(daemon.parse().unwrap(), request).within(life);
+    let given = words.map(|prefix| prefix.as_bytes().to_vec()).collect();
+    (Recipient::Daemon(mail), given)
+}
+
 impl Interpret for Shop {
     fn interpret(&self, body: Body<'_>, call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
-        let sets = call.procedure_name() == Some(b"later");
-        if body.bytes() == DRAWS && !sets {
+        let is_later = call.procedure_name() == Some(b"later");
+        if body.bytes() == DRAWS && !is_later {
             return draws(body, call, session);
         }
         let arg = call.args().first().cloned().unwrap_or_default();
@@ -173,24 +288,15 @@ impl Interpret for Shop {
                 Recipient::App(Message::new(app, b"hear", reached, args))
             }
             Some(b"fetch") => {
-                let method = oleaph_storage::Method::Get;
+                let method = Method::Get;
                 Recipient::Web(Request::new(method, "https://example.com/", 100))
             }
-            // To a daemon, for as many milliseconds as it is told, with as
-            // many bytes, and handled among the keys that start with the rest.
             Some(b"mail") => {
-                let mut words = text.split(' ');
-                let daemon = words.next().unwrap();
-                let millis = words.next().map_or(0, |millis| millis.parse().unwrap());
-                let bytes = words.next().map_or(0, |bytes| bytes.parse().unwrap());
-                let given: Vec<Vec<u8>> = words.map(|prefix| prefix.as_bytes().to_vec()).collect();
+                let (mail, given) = mail(&text);
                 if !given.is_empty() {
                     prefixes = given;
                 }
-                let request = Request::new(oleaph_storage::Method::Get, "/", 100);
-                let request = request.with_body(vec![b'.'; bytes]);
-                let life = Duration::from_millis(millis);
-                Recipient::Daemon(Mail::new(daemon.parse().unwrap(), request).within(life))
+                mail
             }
             Some(b"tells") => {
                 session.ran(text.parse().unwrap_or(0), Lines::NONE);
@@ -198,6 +304,13 @@ impl Interpret for Shop {
                 return Interpreted::Replied(format!("{:?}", call.caller()).into_bytes());
             }
             Some(b"adds") => return adds(call, session),
+            Some(b"steps") => return steps((call, body.chance()), session, &text),
+            Some(b"sets") => {
+                let (to, then) = sets(&text);
+                let outcall = Outcall::to(to, b"steps").with_context(then);
+                session.call_out(outcall.with_prefixes(prefixes));
+                return Interpreted::Replied(Vec::new());
+            }
             // Keeps the second under the first.
             Some(b"keeps") => {
                 if let [key, value] = call.args() {
@@ -429,8 +542,22 @@ pub(crate) fn seated<T>(node: u64, does: impl FnOnce(Sitting<'_>) -> T) -> T {
 
 /// `command` for `shard`, signed by the tests' client under `nonce`.
 pub(crate) fn signed_for(shard: &Shard, command: &Command, nonce: u8) -> SignedIngress {
+    signed_until(shard, (command, nonce), 100)
+}
+
+/// The same, with time enough to await an answer.
+pub(crate) fn awaited_for(shard: &Shard, command: &Command, nonce: u8) -> SignedIngress {
+    signed_until(
+        shard,
+        (command, nonce),
+        Deadline::from_millis(60_000).nanos(),
+    )
+}
+
+/// As [`signed_for`], of an ingress that expires at `expiry`.
+fn signed_until(shard: &Shard, (command, nonce): (&Command, u8), expiry: u64) -> SignedIngress {
     let payload = command.clone().encode().unwrap().payload().to_vec();
-    SignedIngress::sign(&caller(), &kept(shard), ingress(100, nonce, payload))
+    SignedIngress::sign(&caller(), &kept(shard), ingress(expiry, nonce, payload))
 }
 
 /// What became of `order` alone in the next block of `ledger`.

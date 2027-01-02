@@ -874,7 +874,7 @@ impl<M: Medium> KvStateOn<M> {
         let now = self.clock.now();
         let call = &call.placed(version, now);
         let kept = match self.procedures.resolve(call, now) {
-            Ok(resolved) => resolved.drawing_from(call.chance().unwrap_or(self.chance)),
+            Ok(resolved) => resolved.drawing_from(call.chance_or(self.chance)),
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
         let mut holding = &*self;
@@ -1067,6 +1067,16 @@ impl<M: Medium> KvStateOn<M> {
         timers.sort_by_key(Timer::due);
         timers.truncate(most);
         Ok(timers)
+    }
+
+    /// The one of those that `key`, one of the shard's, is of.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails.
+    pub fn timer(&self, area: &Prefix, key: &[u8]) -> Result<Option<Timer>, M::Error> {
+        let held = self.get(key)?;
+        Ok(held.and_then(|value| Asks::of(area).timer((key, &value))))
     }
 
     /// The first `most` requests to the web that the apps of `area` await

@@ -460,9 +460,9 @@ and has no span.
   `oleaph.public_key(key_dir=...)` is its public half.
   A node that was not given it turns the client away, which raises an
   `errors.UnauthenticatedError`.
-- A client talks to nodes of the same release: the first two numbers of the
-  version are the same, and so is all of a trial version such as
-  `0.1.0-alpha.1`. Others raise an `errors.IncompatibleReleaseError`.
+- A client talks to nodes of other releases too, as long as they know the
+  version of what it says. One of a trial version such as `0.1.0-alpha.1`
+  talks only to nodes of the very same. Others raise an `errors.IncompatibleReleaseError`.
 - `charters` names the charter files of Byzantine fault tolerant spaces. The
   client follows their committees as they change. Only one with a `key_dir`
   remembers that between runs; others start from the charter each time.

@@ -37,6 +37,8 @@ const SHOP: Tenant = Tenant::new(7);
 const GAME: Tenant = Tenant::new(8);
 /// A second, on a ledger's clock.
 const SECOND: u64 = 1_000_000_000;
+/// How long the ingress of the tests' commands lasts.
+const LASTS: u64 = 60 * SECOND;
 /// The fuel of a unit.
 const UNIT: u64 = 100_000;
 
@@ -85,7 +87,7 @@ fn both() -> Ledger {
 fn settled(ledger: &mut Ledger, second: u64, payloads: Vec<(Vec<u8>, Grounds)>) -> Vec<Settled> {
     let height = u8::try_from(ledger.height().get()).unwrap();
     let start = SECOND.saturating_mul(second);
-    let expiry = start.saturating_add(100);
+    let expiry = start.saturating_add(LASTS);
     let nonces = height.saturating_mul(16)..;
     let orders = nonces.zip(payloads).map(|(nonce, (payload, grounds))| {
         let ingress = ingress(expiry, nonce, payload);

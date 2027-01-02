@@ -69,7 +69,7 @@ use self::listing::listed_at;
 use self::pieces::{Entries, Valued, entries_at, value_at};
 use self::resolve::{clear, decide, decision, grounded, proving};
 use self::telling::{Telling, caught_up, caught_up_on};
-use crate::remote::{Asked, Call, Grasp, Holding, MOST_LATEST, Progress, Reply, bounds, late};
+use crate::remote::{Asked, Call, Grasp, Holding, MOST_LATEST, Progress, Reply, bounds};
 use crate::shards::results::Finds;
 use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
@@ -986,7 +986,7 @@ impl<S: Shards> Across<'_, S> {
                 return Ok(Err(Abort::Wanting));
             }
             let paid_for = self.turn.as_ref().and_then(|turn| turn.paid_for.as_ref());
-            let late = paid_for.and_then(|held| late(call, (kept, now), ran.touches(), held));
+            let late = paid_for.and_then(|held| kept.late((call, now), (ran.touches(), held)));
             self.logged = ran.logged().cloned().into_iter().chain(late).collect();
             let burned = ran.burned();
             let (reply, writes, asked, stopped) = ran.into_parts();

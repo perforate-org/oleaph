@@ -3,7 +3,15 @@
 
 [[spec]]
 target = "docs/install.md#which-versions-go-together"
-quote = "Nodes talk to each other, and clients to nodes, only if the first two numbers of their versions are the same. A trial version, such as `0.1.0-alpha.1`, talks only to the very same one."
+quote = "Nodes talk to each other only if the first two numbers of their versions are the same."
+
+[[spec]]
+target = "docs/install.md#which-versions-go-together"
+quote = "Clients have a version of their own for what they say, and talk to every node that knows it, whatever the version of the node."
+
+[[spec]]
+target = "docs/install.md#which-versions-go-together"
+quote = "A trial version, such as `0.1.0-alpha.1`, talks only to the very same one."
 
 [[spec]]
 target = "docs/install.md#which-versions-go-together"

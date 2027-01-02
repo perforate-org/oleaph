@@ -838,6 +838,15 @@ impl Outcalled {
         self.id
     }
 
+    /// What an HTTP request came to, if it answers one.
+    fn into_fetched(self) -> Option<Fetched> {
+        match self.answer {
+            Ok(Returned::Response(response)) => Some(Ok(response)),
+            Ok(Returned::Reply(_) | Returned::Fired) => None,
+            Err(unanswered) => Some(Err(unanswered)),
+        }
+    }
+
     /// What a call of the handler that `sent` names is: of the app that sent it,
     /// on the prefixes it declares, with the arguments of the `answer`, or with
     /// none.
