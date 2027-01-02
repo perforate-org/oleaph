@@ -369,10 +369,11 @@ module apart {
 
   val safety: bool = and { genuine, once, held, noneForNothing, atomic, apart_ }
 
-  // Witnesses: a simulation finds a state where each is false.
+  // Witnesses: a simulation finds a state where the last is false, and a scenario
+  // of `entwined` one where the others are, which are too rare to wait for.
   val nonePaysAgain: bool = Calls.forall(call => payments.get(call) <= 1)
-  val noneDone: bool = Calls.forall(call => commits.get(call) == 0)
   val allDone: bool = Calls.exists(call => commits.get(call) == 0)
+  val noneDone: bool = Calls.forall(call => commits.get(call) == 0)
 }
 
 /// Two that book the same seat and room, on a shard each, with the home of each on
@@ -492,5 +493,10 @@ module entwined {
     .then(follow(("ann", 0), "B"))
     .then(all { assert(safety), prepare(("bob", 1), "B", reads(0, false, 1)) })
     .then(ask(("bob", 1)))
-    .then(all { assert(payments.get("bob") == 2), assert(safety), answer("bob") })
+    .then(all { assert(not(nonePaysAgain)), assert(safety), answer("bob") })
+    .then(prepare(("bob", 1), "B", reads(1, true, 1)))
+    .then(prepare(("bob", 1), "A", reads(1, true, 1)))
+    .then(commit(("bob", 1)))
+    .then(follow(("bob", 1), "A"))
+    .then(all { assert(safety and not(allDone)), lapse("bob") })
 }

@@ -94,8 +94,7 @@ if runs simulate; then
     "$spec troubled onePaysForNothing" "$spec unclaimed onePaysForNothing" \
     "$spread trips allDone" "$spread turned oneGoesOn" "$spread shaken onePaysForNothing" \
     "$ledger kept allDone" "$ledger kept oneLies" "$ledger opposed oneGoesOn" \
-    "$ledger heedless onePaysForNothing" "$apart booked noneDone" "$apart entwined allDone" \
-    "$apart entwined nonePaysAgain"; do
+    "$ledger heedless onePaysForNothing" "$apart booked noneDone"; do
     read -r model main witness <<< "$witnessed"
     step "simulation of $main reaches: not $witness"
     if quint run "${backend[@]}" --main "$main" --invariant "$witness" \
