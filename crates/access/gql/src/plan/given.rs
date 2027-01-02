@@ -46,6 +46,13 @@ pub const INTERVALS: &str = "session.intervals";
 /// The parameter that says who asks, a text.
 pub const USER: &str = "session.user";
 
+/// Those of `given` that say when, where and by whom something is asked.
+pub(crate) fn of_session(given: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    let all = [NOW, ZONE, INTERVALS, USER].into_iter();
+    let all = all.filter_map(|name| Some((name.to_owned(), given.get(name)?.clone())));
+    all.collect()
+}
+
 /// The time `since` the Unix epoch, as [`NOW`] says it.
 #[must_use]
 pub fn time(since: Duration) -> Value {

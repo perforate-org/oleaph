@@ -3,12 +3,12 @@
 use std::io;
 
 use oleaph_crypto::{Principal, Trust};
+use oleaph_passes::Pass;
 use oleaph_storage::Deadline;
 use oleaph_tls::Tls;
 
 use crate::guests::{Guests, PUBLIC, Rights, User};
 use crate::line::{Broken, Line};
-use crate::pass::Pass;
 use crate::privacy::Privacy;
 use crate::refusal::{Refusal, State};
 use crate::reply::Replies;
@@ -125,8 +125,8 @@ fn holder(
         }
     })?;
     let trust = Trust::keys_only();
-    let who = Pass::read(&password)
-        .and_then(|pass| pass.holder(&startup.database, (now, &trust)))
+    let (who, _database) = Pass::read(&password)
+        .and_then(|pass| pass.holder([startup.database.as_str()], (now, &trust)))
         .map_err(|invalid| TurnedAway {
             refusal: Refusal::new(State::BadPassword, invalid.to_string()),
             why: invalid.gist(),

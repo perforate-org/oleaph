@@ -286,6 +286,11 @@ ael.Component("id") {
     statement = "An app that signs people in for the apps of other spaces. Each space knows a person by a number of its own, by which no two tell that they share a visitor. What a browser remembers signs in and lets no other device in: that takes a passkey, or a recovery code, which itself signs in to nothing. The window says which page asks by what the browser and the server say, never by what the page does."
 }
 
+ael.Component("passes") {
+    title = "Passes and passwords"
+    statement = "What a client shows that can only hand over a password: a pass that a key signed for one space and a while, which any node checks and none keeps, or a password of which a server keeps the digest alone."
+}
+
 ael.Component("postgres") {
     title = "PostgreSQL entry point"
     statement = "PostgreSQL's clients ask SQL of a space as a database, one statement in the round trips that it takes and several as one serializable transaction. A pass that a principal signed for one database and a while says who asks, over TLS or from the same machine alone; whoever is no writer reads what they were granted, and changes nothing."
@@ -550,6 +555,7 @@ ael.Decision("crypto_agility") {
 impl.Bind(ref.component("entries")) { owns = [impl.glob("crates/access/doors/**")] }
 impl.Bind(ref.component("id")) { owns = [impl.glob("apps/id/**")] }
 impl.Bind(ref.component("console")) { owns = [impl.glob("crates/host/console/**")] }
+impl.Bind(ref.component("passes")) { owns = [impl.glob("crates/access/doors/passes/**")] }
 impl.Bind(ref.component("postgres")) { owns = [impl.glob("crates/access/doors/postgres/**")] }
 impl.Bind(ref.component("disk")) { owns = [impl.glob("crates/disk/**")] }
 impl.Bind(ref.component("replication")) { owns = [impl.glob("crates/replication/**")] }

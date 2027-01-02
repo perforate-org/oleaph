@@ -41,6 +41,10 @@ const ANSWERS: &[(&str, &str)] = &[
         "SELECT city.id, bit_or(since) AS all_of FROM lives JOIN city ON dst = city.id GROUP BY city.id HAVING bit_and(since) > 2000 ORDER BY city.id",
         "10 | 2001 ; 20 | 2003 ; 30 | 2004",
     ),
+    (
+        "SELECT v.n, l.c, l.m FROM (VALUES (1), (2)) v(n), LATERAL (SELECT count(*), v.n + 1 FROM person WHERE false) l(c, m) ORDER BY v.n",
+        "1 | 0 | 2 ; 2 | 0 | 3",
+    ),
 ];
 
 #[test]

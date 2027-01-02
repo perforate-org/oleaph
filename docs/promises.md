@@ -496,7 +496,9 @@ below are covered so far.
 
 | Promise | Backed by |
 | --- | --- |
-| Nodes talk to each other, and clients to nodes, only if the first two numbers of their versions are the same. A trial version, such as `0.1.0-alpha.1`, talks only to the very same one. | Test: [`releases_go_together_by_two_numbers_and_trials_only_with_themselves`](../crates/disk/release/src/lib.rs); Test: [`a_client_is_told_that_a_node_is_of_another_release`](../crates/net/src/connection/tests.rs) |
+| Nodes talk to each other only if the first two numbers of their versions are the same. | Test: [`releases_go_together_by_two_numbers_and_trials_only_with_themselves`](../crates/disk/release/src/lib.rs); Test: [`nodes_talk_as_both_their_releases_do`](../crates/net/src/connection/tests.rs) |
+| Clients have a version of their own for what they say, and talk to every node that knows it, whatever the version of the node. | Test: [`a_client_is_told_that_a_node_is_of_another_release`](../crates/net/src/connection/tests.rs) |
+| A trial version, such as `0.1.0-alpha.1`, talks only to the very same one. | Test: [`the_clients_of_a_trial_speak_as_no_others_do`](../crates/disk/release/src/speech.rs) |
 | Otherwise a client fails with `incompatible-release`. | Test: [`what_joining_says_names_its_kind`](../crates/access/driver/src/failure.rs) |
 | A node refuses a directory, a backup or an archive that another version wrote, unless the two go together in this way. | Test: [`a_node_refuses_the_data_of_another_release`](../crates/node/tests/console.rs); Test: [`a_backup_of_another_release_is_refused`](../crates/replication/raft/src/backup.rs); Test: [`an_archive_of_another_release_is_refused`](../crates/replication/raft/src/replica/cft/store/tests/archive.rs) |
 
@@ -525,8 +527,8 @@ below are covered so far.
 
 | Promise | Backed by |
 | --- | --- |
-| a text that your key signed, for one database and for a time | Test: [`a_pass_is_changed_by_nobody_on_the_way`](../crates/access/doors/postgres/src/pass/tests.rs); Test: [`a_pass_lets_its_signer_into_its_database_for_its_time`](../crates/access/doors/postgres/src/pass/tests.rs) |
-| Only post-quantum keys are taken. | Test: [`a_key_that_a_quantum_computer_breaks_lets_nobody_in`](../crates/access/doors/postgres/src/pass/tests.rs) |
+| a text that your key signed, for one database and for a time | Test: [`a_pass_is_changed_by_nobody_on_the_way`](../crates/access/doors/passes/src/pass/tests.rs); Test: [`a_pass_lets_its_signer_into_its_database_for_its_time`](../crates/access/doors/passes/src/pass/tests.rs) |
+| Only post-quantum keys are taken. | Test: [`a_key_that_a_quantum_computer_breaks_lets_nobody_in`](../crates/access/doors/passes/src/pass/tests.rs) |
 | What was not granted fails with `42501`. | Test: [`a_reader_changes_nothing`](../crates/access/doors/postgres/src/serve/tests/guarded.rs) |
 | Hidden tables and columns are missing from `pg_catalog` too. | Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
 | Passes are taken over TLS or from the same machine only. | Test: [`a_pass_is_taken_over_what_is_encrypted`](../crates/access/doors/postgres/src/serve/tests/guarded.rs); Test: [`who_looks_after_a_database_learns_of_those_who_were_not_let_in`](../crates/access/doors/postgres/src/serve/tests/guarded.rs); Test: [`who_shows_nobody_is_told_nothing`](../crates/access/doors/postgres/src/serve/tests/guarded.rs) |
@@ -694,6 +696,20 @@ below are covered so far.
 | Promise | Backed by |
 | --- | --- |
 | `--redis-db <n>=<name>` adds other spaces, for `SELECT <n>` | Test: [`a_redis_client_selects_a_space_by_its_number`](../crates/node/tests/console/doors/redis.rs) |
+| A server that other machines reach does not start until you say who may connect. | Test: [`whom_it_lets_in_is_said_where_others_reach_it`](../crates/node/src/args/doors/redis/tests.rs) |
+| Each line opens one space | Test: [`a_password_opens_the_databases_of_its_lines_alone`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| `read` lets it read, and change nothing. | Test: [`a_reader_reads_everything_and_changes_nothing`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| The file holds no password | Test: [`each_opens_the_spaces_of_its_lines_and_no_other`](../crates/access/doors/passes/src/passwords.rs) |
+| Take a line out, and the connections that gave its password close at their next command. | Test: [`who_is_taken_off_the_list_is_left`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| A file with a mistake in it changes nothing | Test: [`a_node_lets_in_who_gives_a_password_of_its_file`](../crates/node/tests/console/doors/redis.rs) |
+| A client that has not shown one is told `NOAUTH` to everything. | Test: [`a_client_does_nothing_until_it_shows_who_it_is`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| It has a minute to show one | Test: [`who_shows_nothing_is_let_go_after_a_while`](../crates/access/doors/resp/src/serve/tests/guarded.rs) |
+| and may send no more than 32 KiB at once until then | Test: [`who_shows_nothing_may_send_little`](../crates/access/doors/resp/src/serve/tests/guarded.rs) |
+| After three in a row that are not good, its connection closes. | Test: [`who_shows_what_is_not_good_three_times_is_left`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| A pass opens the one space that it was signed for | Test: [`a_pass_lets_a_writer_into_its_space_while_it_is_good`](../crates/access/doors/resp/src/connection/tests/standing.rs) |
+| The same port takes both | Test: [`one_port_speaks_tls_and_not_with_who_is_on_the_machine`](../crates/access/doors/resp/src/serve/tests/guarded.rs) |
+| from another machine, one that is not encrypted is refused | Test: [`who_can_be_overheard_is_told_so_before_it_shows_anything`](../crates/access/doors/resp/src/serve/tests/guarded.rs) |
+| it is sent to the name that each node has in `--redis-cluster-name` | Test: [`a_gateway_with_a_name_is_reached_by_it`](../crates/access/doors/resp/src/keyspace/cluster/tests.rs) |
 | no other write comes between | Test: [`concurrent_increments_apply_once_each`](../crates/checks/sim/tests/sim/direct.rs) |
 | An `MSET` over several shards commits all of its keys or none. | Model: [`atomic`](../specs/txn/txn.qnt); Test: [`an_mset_over_two_shards_sets_all_or_none`](../crates/checks/sim/tests/sim/direct.rs) |
 | A `DEL` over several shards removes each key on its own. | Test: [`del_removes_keys_on_several_shards_one_by_one`](../crates/access/doors/resp/src/connection/tests.rs) |
@@ -905,6 +921,13 @@ below are covered so far.
 | Nothing is done to a row of which one returns `NULL`. | Test: [`a_row_is_left_out_where_a_trigger_returns_nothing`](../crates/access/gql/tests/queries/declared/functions/triggers.rs) |
 | The triggers of a table see it in the order of their names, each as the one before left it. | Test: [`triggers_see_a_row_in_the_order_of_their_names`](../crates/access/gql/tests/queries/declared/functions/triggers.rs) |
 | Whether a row is there already goes by what the triggers make of the new one. | Test: [`a_row_is_there_already_by_what_its_triggers_make_of_it`](../crates/access/gql/tests/queries/declared/functions/triggers.rs) |
+| A trigger `AFTER` a statement is called once all of its rows are written, for each of them or, with `FOR EACH STATEMENT`, once. | Test: [`triggers_are_called_once_rows_are_written`](../crates/access/gql/tests/queries/declared/functions/after.rs) |
+| `REFERENCING` names tables of all the rows as they were and as they are. | Test: [`a_trigger_reads_all_rows_that_were_written`](../crates/access/gql/tests/queries/declared/functions/after.rs) |
+| Where a trigger fails, nothing of the statement is done. | Test: [`a_trigger_keeps_rows_from_being_written`](../crates/access/gql/tests/queries/declared/functions/after.rs) |
+| `RETURNING` has the rows as the statement wrote them. | Test: [`what_a_statement_returns_is_what_it_wrote`](../crates/access/gql/tests/queries/declared/functions/after.rs) |
+| What one writes has the triggers of that table called in turn, before its next statement. | Test: [`triggers_have_others_called`](../crates/access/gql/tests/queries/declared/functions/after.rs) |
+| Triggers that have one another called without an end are stopped. | Test: [`triggers_without_an_end_are_stopped`](../crates/access/gql/tests/queries/declared/functions/after.rs) |
+| A trigger does what it does for whoever wrote the rows, who has to be allowed that as well. | Test: [`a_trigger_does_what_someone_may_do`](../crates/access/gql/tests/queries/declared/functions/after.rs) |
 | show it to those who may see what it is on | Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
 | Values outside are kept apart, as are those of a second edge that has the same ends and the same value. | Test: [`what_does_not_fit_is_kept_apart`](../crates/access/gql/tests/queries/declared/columns/inline.rs) |
 | Rows written at the same time neither repeat nor fail. | Test: [`what_queries_at_once_insert_conflicts_with_what_the_others_did`](../crates/access/query/tests/queries/edits.rs) |

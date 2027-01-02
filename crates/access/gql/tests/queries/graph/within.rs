@@ -82,7 +82,7 @@ impl Within<'_> {
             }
             edit => edit,
         }?;
-        let mut edited = now(edit.run(self.draft()))?;
+        let mut edited = now(self.draft().run(&edit))?;
         let answer = match now(edited.answer(&self.catalog))? {
             Answered::Named(answer) => answer.placed(&BTreeMap::new()),
             Answered::Numbered(_) => return Err(Failed::Nameless),

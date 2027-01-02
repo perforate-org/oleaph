@@ -13,6 +13,7 @@ pub(crate) mod held;
 pub(super) mod naming;
 mod part;
 pub(super) mod together;
+pub(crate) mod witnessed;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
@@ -22,6 +23,7 @@ use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::ast::{CmpOp, Expr as Said};
 use leaph_gql::postgres::CatalogFunction;
+use leaph_sql::schema::Version;
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{
     Bounds, Degree, EdgeValue, EdgesBetween, Ends, GlobalVertexId, Incident, PropertiesOf,
@@ -62,6 +64,7 @@ use crate::row::element::{Edge, Owner};
 use crate::run::facts::gathered::Gathered;
 use crate::run::facts::gathered::weight::Weigh;
 use crate::run::facts::naming::{Party, Same, Through, Waiting};
+use crate::run::facts::witnessed::{Event, Witnessed};
 use oleaph_shares::{Full, Lease, Room};
 
 /// What is known of the graph: of the vertices what was read or written, and
@@ -107,6 +110,8 @@ pub(crate) struct Facts {
     afar: Arc<Afar>,
     /// What the query did.
     deeds: Deeds,
+    /// What was done that triggers do something about afterwards.
+    witnessed: Witnessed,
 }
 
 /// What a vertex is: its labels, and what it keeps.
@@ -852,6 +857,53 @@ impl Facts {
     pub(super) fn remove_edge(&mut self, edge: Edge) {
         self.lease.owe(of_one(&Record::default()));
         self.changed.remove_edge(edge);
+    }
+
+    /// What `owner` keeps in each table that it is in, of those whose triggers do something about
+    /// their rows afterwards.
+    pub(super) fn followed(&self, owner: Owner) -> BTreeMap<Rows, Record> {
+        if !self.reactions.follow() {
+            return BTreeMap::new();
+        }
+        let Some((_, now)) = self.shift(owner) else {
+            return BTreeMap::new();
+        };
+        let (labels, edges) = match now {
+            Seen::Node(labels, _) => (labels, None),
+            Seen::Edge(label, _) => (&[][..], Some(Rows::Edges(label))),
+        };
+        let all = labels.iter().copied().map(Rows::Nodes).chain(edges);
+        let followed = all.filter(|rows| self.reactions.follow_on(*rows));
+        let kept = followed.map(|rows| (rows, now.record().clone()));
+        kept.collect()
+    }
+
+    /// Has triggers know afterwards that `owner`, which kept what was `followed` before, is what it
+    /// is now by having `written`.
+    pub(super) fn witness(
+        &mut self,
+        owner: Owner,
+        before: BTreeMap<Rows, Record>,
+        written: &BTreeSet<PropertyId>,
+    ) {
+        if self.reactions.follow() {
+            let now = self.followed(owner);
+            let records = before.values().chain(now.values());
+            self.lease
+                .owe(records.map(of_one).fold(0, usize::saturating_add));
+            self.witnessed.add([before, now], written);
+        }
+    }
+
+    /// What was done since this was last asked that triggers do something about.
+    pub(crate) fn witnessed(&mut self) -> Vec<Event> {
+        let events = self.witnessed.take();
+        let records = events
+            .iter()
+            .flat_map(|event| Version::ALL.map(|one| event.record(one)));
+        let bytes = records.flatten().map(of_one);
+        self.lease.spare(bytes.fold(0, usize::saturating_add));
+        events
     }
 
     /// Forgets what was added and is gone, some of it later than now: whoever

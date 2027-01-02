@@ -9,6 +9,7 @@
 //! it does outside a cluster.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -23,33 +24,73 @@ use crate::reply::Reply;
 /// Redis: the bus is not served, but clients read it.
 const BUS_OFFSET: u32 = 10_000;
 
+/// Where clients reach a gateway: its address, and the name that they are to
+/// use instead if it has one, as its certificate may be of that alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    addr: SocketAddr,
+    host: Option<String>,
+}
+
+impl From<SocketAddr> for Endpoint {
+    fn from(addr: SocketAddr) -> Self {
+        Self { addr, host: None }
+    }
+}
+
+impl fmt::Display for Endpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.host {
+            Some(host) => write!(f, "{host}:{}", self.addr.port()),
+            None => self.addr.fmt(f),
+        }
+    }
+}
+
+impl Endpoint {
+    /// `addr`, which clients are to reach by the name `host`.
+    #[must_use]
+    pub const fn named(addr: SocketAddr, host: String) -> Self {
+        Self {
+            addr,
+            host: Some(host),
+        }
+    }
+
+    /// Its host, as clients are to reach it.
+    fn host(&self) -> String {
+        let ip = || self.addr.ip().to_string();
+        self.host.clone().unwrap_or_else(ip)
+    }
+}
+
 /// The gateways of a cluster, as one of them, `me`, last saw them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cluster {
     me: u64,
     /// Where each gateway serves Redis clients, by its node's id.
-    gateways: BTreeMap<u64, SocketAddr>,
+    gateways: BTreeMap<u64, Endpoint>,
     /// The slots of each shard and the node that leads it, by first slot.
     owners: BTreeMap<Slot, (Slot, u64)>,
 }
 
 impl Cluster {
-    /// The cluster as node `me`, which serves Redis clients at `addr`,
+    /// The cluster as node `me`, which serves Redis clients `at` there,
     /// sees it before it learns of any other gateway or shard: every slot
     /// is its own.
     #[must_use]
-    pub fn new(me: u64, addr: SocketAddr) -> Self {
+    pub fn new(me: u64, at: impl Into<Endpoint>) -> Self {
         Self {
             me,
-            gateways: BTreeMap::from([(me, addr)]),
+            gateways: BTreeMap::from([(me, at.into())]),
             owners: BTreeMap::new(),
         }
     }
 
-    /// The cluster, with node `node` serving Redis clients at `addr`.
+    /// The cluster, with node `node` serving Redis clients `at` there.
     #[must_use]
-    pub fn gateway(mut self, node: u64, addr: SocketAddr) -> Self {
-        let _before = self.gateways.insert(node, addr);
+    pub fn gateway(mut self, node: u64, at: impl Into<Endpoint>) -> Self {
+        let _before = self.gateways.insert(node, at.into());
         self
     }
 
@@ -73,8 +114,8 @@ impl Cluster {
         if owner == self.me {
             return None;
         }
-        let addr = *self.gateways.get(&owner)?;
-        Some(Refusal::Moved { slot, addr })
+        let at = self.gateways.get(&owner)?.clone();
+        Some(Refusal::Moved { slot, at })
     }
 
     /// The node `slot` belongs to.
@@ -121,15 +162,20 @@ impl Cluster {
     /// `CLUSTER SLOTS`: each run of slots, and the gateway that owns it.
     fn slots(&self) -> Reply {
         let runs = self.runs().into_iter().filter_map(|(first, last, node)| {
-            let addr = self.gateways.get(&node)?;
+            let at = self.gateways.get(&node)?;
+            let mut gateway = vec![
+                Reply::text(&at.host()),
+                Reply::Integer(at.addr.port().into()),
+                Reply::text(&id(node)),
+            ];
+            if at.host.is_some() {
+                let ip = Reply::text(&at.addr.ip().to_string());
+                gateway.push(Reply::Array(vec![Reply::text("ip"), ip]));
+            }
             Some(Reply::Array(vec![
                 Reply::Integer(first.get().into()),
                 Reply::Integer(last.get().into()),
-                Reply::Array(vec![
-                    Reply::text(&addr.ip().to_string()),
-                    Reply::Integer(addr.port().into()),
-                    Reply::text(&id(node)),
-                ]),
+                Reply::Array(gateway),
             ]))
         });
         Reply::Array(runs.collect())
@@ -139,25 +185,27 @@ impl Cluster {
     /// slots it owns.
     fn shards(&self) -> Reply {
         let runs = self.runs();
-        let shards = self.gateways.iter().map(|(&node, addr)| {
+        let shards = self.gateways.iter().map(|(&node, at)| {
             let slots = runs
                 .iter()
                 .filter(|(_, _, owner)| *owner == node)
                 .flat_map(|(first, last, _)| [first, last])
                 .map(|slot| Reply::Integer(slot.get().into()));
-            let ip = addr.ip().to_string();
-            let member = Reply::Map(vec![
+            let mut member = vec![
                 (Reply::text("id"), Reply::text(&id(node))),
-                (Reply::text("port"), Reply::Integer(addr.port().into())),
-                (Reply::text("ip"), Reply::text(&ip)),
-                (Reply::text("endpoint"), Reply::text(&ip)),
+                (Reply::text("port"), Reply::Integer(at.addr.port().into())),
+                (Reply::text("ip"), Reply::text(&at.addr.ip().to_string())),
+                (Reply::text("endpoint"), Reply::text(&at.host())),
                 (Reply::text("role"), Reply::text("master")),
                 (Reply::text("replication-offset"), Reply::Integer(0)),
                 (Reply::text("health"), Reply::text("online")),
-            ]);
+            ];
+            if let Some(host) = &at.host {
+                member.push((Reply::text("hostname"), Reply::text(host)));
+            }
             Reply::Map(vec![
                 (Reply::text("slots"), Reply::Array(slots.collect())),
-                (Reply::text("nodes"), Reply::Array(vec![member])),
+                (Reply::text("nodes"), Reply::Array(vec![Reply::Map(member)])),
             ])
         });
         Reply::Array(shards.collect())
@@ -167,15 +215,17 @@ impl Cluster {
     fn nodes(&self) -> String {
         let runs = self.runs();
         let mut lines = String::new();
-        for (&node, addr) in &self.gateways {
+        for (&node, Endpoint { addr, host }) in &self.gateways {
             let flags = if node == self.me {
                 "myself,master"
             } else {
                 "master"
             };
             let bus = u32::from(addr.port()).saturating_add(BUS_OFFSET);
+            let named = host.iter().map(|host| format!(",{host}"));
+            let named: String = named.collect();
             let mut line = format!(
-                "{} {}:{}@{bus} {flags} - 0 0 1 connected",
+                "{} {}:{}@{bus}{named} {flags} - 0 0 1 connected",
                 id(node),
                 addr.ip(),
                 addr.port()

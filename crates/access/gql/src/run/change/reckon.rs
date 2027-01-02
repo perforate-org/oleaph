@@ -1,11 +1,11 @@
 //! What the clauses of a catalog come to for a row.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use leaph_gql::Value;
+use leaph_gql::{Value, ast};
 use leaph_sql::schema::{TriggerEvent, Version};
 use oleaph_data::{PropertyId, Record};
 
@@ -284,8 +284,33 @@ fn event(
     }
 }
 
+/// What is known by these names.
+pub(crate) type Fields = BTreeMap<String, Value>;
+
+/// What `says`, which is one expression of the fields that it `reads`, comes to for each of
+/// `records`, by what the query that `facts` are for was given. A field that one lacks is NULL.
+pub(crate) fn reckoned<'r>(
+    facts: &Facts,
+    (says, reads): (&ast::Expr, &BTreeSet<String>),
+    records: impl Iterator<Item = &'r Fields>,
+) -> Result<Vec<Value>, Fault> {
+    let names = reads.iter().map(String::as_str);
+    let (says, slots) =
+        lower::reaction(says, names, facts.all_given()).map_err(|_| Fault::NotKept)?;
+    let sight = Sight::new(facts);
+    let values = records.map(|record| {
+        let fields = reads.iter().zip(&slots);
+        let fields = fields.map(|(name, slot)| {
+            let field = record.get(name).cloned();
+            (*slot, field.unwrap_or(Value::Null))
+        });
+        sight.eval(&says, &Row::of(fields))
+    });
+    values.collect()
+}
+
 /// What `record` has under `property`; NULL where there is none of that.
-fn value_of(record: Option<&Record>, property: PropertyId) -> Result<Value, Fault> {
+pub(crate) fn value_of(record: Option<&Record>, property: PropertyId) -> Result<Value, Fault> {
     let value = record.and_then(|record| record.get(property));
     Ok(value.map_or(Ok(Value::Null), Value::from_binary_bytes)?)
 }

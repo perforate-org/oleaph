@@ -3,10 +3,12 @@
 //! snapshot's entry, as [`ShardStateOn::cut`] does.
 
 use std::path::Path;
+use std::sync::mpsc::SyncSender;
 
 use oleaph_shard::{Shard, ShardId, ShardState, ShardStateOn, SpaceId};
 use oleaph_storage::{
-    AnyMedium, Budget, HistoryLimit, KvState, Layering, Paged, Restrata, Room, Spans,
+    AnyMedium, Budget, Entered, HistoryLimit, KvState, Layering, Paged, PagedError, Restrata,
+    Returning, Room, Spans, Stretch,
 };
 
 use crate::error::{Error, Result};
@@ -33,6 +35,42 @@ pub(crate) fn restrata(
     let dir = home.fresh_pages()?;
     let given = layering().with_pages(Paged::open(&dir).map_err(Error::Medium)?);
     state.restrata(given).map_err(Error::Medium)
+}
+
+/// The keys of `state` that memory is to hold next, to read without a lock on
+/// it: see [`restrata`], which reads them under one.
+pub(crate) fn returning(
+    state: &mut ShardStateOn<AnyMedium>,
+    (paged, room): (&Spans, Room),
+) -> Option<Returning> {
+    let clipped = paged.within(state.shard().keys());
+    state.returning(Layering::new(&clipped, Budget::APART).within(room))
+}
+
+/// Some keys on their way into memory, or why they could not be read.
+pub(crate) type ReadOut = std::result::Result<Stretch, PagedError>;
+
+/// Hands on all of `returning` to `reads`, until they fail or nobody takes
+/// them.
+pub(crate) fn read_out(mut returning: Returning, reads: &SyncSender<ReadOut>) {
+    while let Some(stretch) = returning.read(Budget::APART).transpose() {
+        if reads.send(stretch).is_err() {
+            break;
+        }
+    }
+}
+
+/// Has the memory of `state` hold `stretches`, until one is stale.
+pub(crate) fn enter(
+    state: &mut ShardStateOn<AnyMedium>,
+    stretches: impl IntoIterator<Item = ReadOut>,
+) -> Result<Entered> {
+    for stretch in stretches {
+        if state.enter(stretch.map_err(Error::Medium)?) == Entered::Stale {
+            return Ok(Entered::Stale);
+        }
+    }
+    Ok(Entered::Taken)
 }
 
 /// The whole of `shard`, empty: the state a replica starts from when it

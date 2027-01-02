@@ -45,16 +45,8 @@ impl Certified {
 
     /// Looks at the files every [`LOOK_AT_FILES_EVERY`], for good.
     pub(super) async fn renew(mut self) {
-        let mut every = tokio::time::interval(LOOK_AT_FILES_EVERY);
-        loop {
-            let _at = every.tick().await;
-            if let Err(error) = self.look() {
-                let whose = self.whose;
-                let said = format!("the certificate for {whose} stays as it was: {error}");
-                // Nothing is left to tell when the node cannot write either.
-                drop(complain(&said).await);
-            }
-        }
+        let stays = format!("the certificate for {} stays as it was", self.whose);
+        looking(|| self.look(), &stays).await;
     }
 
     /// Goes by what the files hold now, if that is new. That it is of no use
@@ -68,6 +60,19 @@ impl Certified {
         let renewed = held.renew(&self.tls);
         self.held = held;
         renewed
+    }
+}
+
+/// Takes what is new in files as `look` does, every [`LOOK_AT_FILES_EVERY`] and
+/// for good. When that is of no use, it tells the operator what then `stays`.
+pub(super) async fn looking(mut look: impl FnMut() -> io::Result<()>, stays: &str) {
+    let mut every = tokio::time::interval(LOOK_AT_FILES_EVERY);
+    loop {
+        let _at = every.tick().await;
+        if let Err(error) = look() {
+            // Nothing is left to tell when the node cannot write either.
+            drop(complain(&format!("{stays}: {error}")).await);
+        }
     }
 }
 

@@ -979,6 +979,9 @@ impl Cluster {
         for (id, replica) in replicas {
             let last = (0..RESTRATA_STEPS)
                 .try_fold(Restrata::Going, |last, _| match last {
+                    Restrata::Going if replica.bring_back(paged, room)? == Restrata::Going => {
+                        Ok(Restrata::Going)
+                    }
                     Restrata::Going => replica.restrata(paged, room),
                     settled @ (Restrata::Settled | Restrata::Unpaged | Restrata::Unsettled | _) => {
                         Ok(settled)

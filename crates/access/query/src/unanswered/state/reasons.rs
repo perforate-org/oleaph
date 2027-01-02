@@ -197,9 +197,10 @@ impl From<&SqlError> for State {
 impl From<&Misroutine> for State {
     fn from(why: &Misroutine) -> Self {
         match why {
-            Misroutine::Twice | Misroutine::NoVariable(_) | Misroutine::Redeclared(_) => {
-                Self::Syntax
-            }
+            Misroutine::Twice
+            | Misroutine::NoDestination
+            | Misroutine::NoVariable(_)
+            | Misroutine::Redeclared(_) => Self::Syntax,
             Misroutine::Constant(_) => Self::Constant,
             Misroutine::Unset(_) => Self::NoValue,
             Misroutine::Language(_) => Self::NoSetting,
@@ -217,7 +218,10 @@ impl From<&Mistrigger> for State {
     fn from(why: &Mistrigger) -> Self {
         match why {
             Mistrigger::Twice => Self::Syntax,
-            Mistrigger::Called => Self::Unsupported,
+            Mistrigger::Called
+            | Mistrigger::NoRowNamed
+            | Mistrigger::TableOfSeveral
+            | Mistrigger::TableOfColumns => Self::Unsupported,
             Mistrigger::OnView(_) => Self::WrongObject,
             Mistrigger::Query | Mistrigger::Takes => Self::InvalidFunction,
             Mistrigger::NoField { .. } => Self::UndefinedColumn,
@@ -330,6 +334,7 @@ impl From<&Fault> for State {
             | Fault::Untellable(_) => Self::BadSetting,
             Fault::HasEdges | Fault::NoEnd | Fault::NoRow => Self::ForeignKey,
             Fault::Crowded => Self::OutOfMemory,
+            Fault::TooDeep => Self::TooDeep,
             Fault::Taken(_) => Self::Unique,
             Fault::Shared => Self::Depended,
             Fault::Forbidden(_) | Fault::Unwitting => Self::Forbidden,
@@ -985,6 +990,7 @@ mod tests {
             ),
             (routine(Misroutine::Twice), State::Syntax),
             (routine(Misroutine::NoVariable(some())), State::Syntax),
+            (routine(Misroutine::NoDestination), State::Syntax),
             (routine(Misroutine::Redeclared(some())), State::Syntax),
             (routine(Misroutine::Constant(some())), State::Constant),
             (routine(Misroutine::Unset(some())), State::NoValue),
@@ -1027,6 +1033,10 @@ mod tests {
         all([
             (trigger(Mistrigger::Twice), State::Syntax),
             (trigger(Mistrigger::Called), State::Unsupported),
+            (trigger(Mistrigger::NoRowNamed), State::Unsupported),
+            (trigger(Mistrigger::TableOfSeveral), State::Unsupported),
+            (trigger(Mistrigger::TableOfColumns), State::Unsupported),
+            (trigger(Mistrigger::TablesAlike), State::InvalidObject),
             (trigger(Mistrigger::OnView(some())), State::WrongObject),
             (trigger(Mistrigger::Query), State::InvalidFunction),
             (trigger(Mistrigger::Takes), State::InvalidFunction),
@@ -1132,6 +1142,7 @@ mod tests {
             (Fault::NoRow, State::ForeignKey),
             (Fault::Taken(None), State::Unique),
             (Fault::Crowded, State::OutOfMemory),
+            (Fault::TooDeep, State::TooDeep),
             (Fault::Shared, State::Depended),
             (Fault::Unwitting, State::Forbidden),
             (Fault::Unfitting, State::Unfitting),

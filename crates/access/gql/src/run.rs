@@ -17,6 +17,7 @@ mod lookup;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -265,6 +266,12 @@ impl<'run, G: Graph> Run<'run, G> {
     pub(crate) async fn conclude(mut self) -> Result<Changes, Broken<G::Error>> {
         change::refer::conclude(&mut self.known).await?;
         Ok(self.known.facts().changes(&Reckoner::default())?)
+    }
+
+    /// It, where another of the same graph that knows nothing is in its place.
+    pub(crate) fn taken(&mut self) -> Self {
+        let nothing = Self::resumed(self.graph(), Facts::default());
+        mem::replace(self, nothing)
     }
 
     /// The graph that it reads.
@@ -626,7 +633,7 @@ impl<'run, G: Graph> Run<'run, G> {
         }
         let mut others = joined.others();
         for alike in others.values_mut() {
-            let these = std::mem::take(alike);
+            let these = mem::take(alike);
             *alike = within.steps(self, 1, &beside.then, these).await?;
         }
         Ok(joined.to(&others).all(self.gather(), beside)?)

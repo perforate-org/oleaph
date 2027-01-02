@@ -412,6 +412,15 @@ impl Medium for Paged {
         Ok(())
     }
 
+    fn set_all(
+        &mut self,
+        _newest: Version,
+        run: impl Iterator<Item = (Vec<u8>, Versions)>,
+    ) -> Result<(), PagedError> {
+        self.tree
+            .update_all(run.map(|(key, versions)| Ok((key, whole(&versions)?))))
+    }
+
     fn overlay(
         &mut self,
         key: &[u8],

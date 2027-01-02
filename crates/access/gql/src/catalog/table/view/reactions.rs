@@ -1,11 +1,12 @@
-//! What the triggers of a catalog come to, as one expression each.
+//! What the triggers of a catalog that are called before a row is written come to, as one
+//! expression each, and which tables have others.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use leaph_gql::ast::Expr;
 use leaph_sql::SqlError;
-use leaph_sql::schema::{Firing, Reaction as Says, TriggerEvent, Version};
+use leaph_sql::schema::{Does as Done, Firing, Reaction as Says, Timing, TriggerEvent, Version};
 use oleaph_data::PropertyId;
 
 use super::trigger::Trigger;
@@ -30,6 +31,11 @@ impl PartialEq for Misfired {
 }
 
 impl Misfired {
+    /// That of `trigger`, for `why`.
+    pub(crate) const fn new(trigger: Name, why: Arc<SqlError>) -> Self {
+        Self { trigger, why }
+    }
+
     /// What the trigger is called.
     #[must_use]
     pub const fn trigger(&self) -> &Name {
@@ -83,27 +89,31 @@ impl Does {
 }
 
 impl Reaction {
-    /// What `firing` is of a row of `table`, whose columns `named` says the names of.
+    /// What `firing` is of a row of `table`, whose columns `named` says the names of, if it makes
+    /// something of one before it is written.
     pub(crate) fn new(
         firing: &Firing,
         table: &Table,
         named: impl Fn(PropertyId) -> String,
-    ) -> Self {
+    ) -> Option<Self> {
+        let Done::Row(says) = firing.does() else {
+            return None;
+        };
         let columns = table.columns().iter().map(Column::property);
         let columns: BTreeMap<_, _> = columns.map(|column| (named(column), column)).collect();
         let column = |name: &String| columns.get(name).copied();
-        let reads = firing.does().reads().iter().filter_map(|(version, name)| {
+        let reads = says.reads().iter().filter_map(|(version, name)| {
             Some((Says::variable(*version, name), *version, column(name)?))
         });
-        Self {
+        Some(Self {
             event: firing.event(),
             of: firing.columns().iter().filter_map(column).collect(),
             does: Ok(Arc::new(Does {
-                value: firing.does().value().clone(),
+                value: says.value().clone(),
                 reads: reads.collect(),
                 columns,
             })),
-        }
+        })
     }
 
     /// What `trigger` does on `event`, which is nothing for `why`.
@@ -159,19 +169,34 @@ impl Reaction {
     }
 }
 
-/// What all the triggers of a catalog do, in the order in which they see a row, by the rows that
-/// they are for.
+/// What all the triggers of a catalog do.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Reactions(BTreeMap<Rows, Vec<Reaction>>);
+pub(crate) struct Reactions {
+    /// Before a row is written, in the order in which they see it, by the rows that they are for.
+    before: BTreeMap<Rows, Vec<Reaction>>,
+    /// The rows that some do something about afterwards.
+    after: BTreeSet<Rows>,
+}
 
 impl Reactions {
     /// Whether there are none.
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.before.is_empty() && self.after.is_empty()
+    }
+
+    /// Whether some of any table do something afterwards.
+    pub(crate) fn follow(&self) -> bool {
+        !self.after.is_empty()
+    }
+
+    /// Whether some do something about `rows` afterwards.
+    pub(crate) fn follow_on(&self, rows: Rows) -> bool {
+        self.after.contains(&rows)
     }
 
     /// Those of someone who sees of a table what `shows` says: one that reads what is hidden is
-    /// not theirs, and nobody tells them of a hidden column that it sets.
+    /// not theirs, and nobody tells them of a hidden column that it sets. What is done afterwards
+    /// is so once all is known.
     pub(crate) fn seen(&self, shows: impl Fn(Rows, PropertyId) -> bool) -> Self {
         let told = self.iter().map(|(rows, all)| {
             let theirs = all
@@ -180,19 +205,24 @@ impl Reactions {
             let theirs = theirs.map(|one| one.without(|of| !shows(rows, of)));
             (rows, theirs.collect())
         });
-        Self(told.collect())
+        Self {
+            before: told.collect(),
+            after: BTreeSet::new(),
+        }
     }
 
     /// Whether one of the table of `rows` reads a column that is none of those that `shows`
     /// says are seen.
     pub(crate) fn read_hidden(&self, rows: Rows, shows: impl Fn(PropertyId) -> bool) -> bool {
-        let mut all = self.0.get(&rows).into_iter().flatten();
+        let mut all = self.before.get(&rows).into_iter().flatten();
         all.any(|one| one.reads_hidden(&shows))
     }
 
-    /// Those for each rows.
+    /// Those for each rows before these are written.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (Rows, &[Reaction])> {
-        self.0.iter().map(|(rows, all)| (*rows, all.as_slice()))
+        self.before
+            .iter()
+            .map(|(rows, all)| (*rows, all.as_slice()))
     }
 }
 
@@ -270,7 +300,12 @@ pub(crate) fn reactions(
         schemas: Arc::clone(&catalog.schemas),
     };
     catalog.made.of(basis, || {
+        let is_after = |trigger: &Trigger| trigger.timing() == Timing::After;
         let all = tables().map(|(rows, table)| (rows, of(rows, table)));
-        Reactions(all.collect())
+        let after = tables().filter(|(_, table)| table.triggers().iter().any(is_after));
+        Reactions {
+            before: all.filter(|(_, all)| !all.is_empty()).collect(),
+            after: after.map(|(rows, _)| rows).collect(),
+        }
     })
 }

@@ -77,7 +77,7 @@ pub(crate) async fn answered(
 pub enum Mismatch {
     /// They are of releases that do not talk to one another.
     #[error(
-        "is of another release than this client, {}: use the same release of both",
+        "is of a release that does not talk to this one, {}: use the same of both",
         env!("CARGO_PKG_VERSION")
     )]
     Release,

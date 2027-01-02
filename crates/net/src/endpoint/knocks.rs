@@ -170,7 +170,9 @@ mod tests {
             let roster = Roster::new(BTreeMap::new(), memberships, None, known);
             let tls = QuicServerConfig::try_from(identity.server(Arc::new(roster)).unwrap());
             let serves = quinn::ServerConfig::with_crypto(Arc::new(tls.unwrap()));
-            let trusting = identity.client(&identity.key().unwrap()).unwrap();
+            let trusting = identity
+                .client(&identity.key().unwrap(), oleaph_release::Speech::Nodes)
+                .unwrap();
             let trusting = QuicClientConfig::try_from(trusting).unwrap();
             Self {
                 door: quinn::Endpoint::server(serves, here()).unwrap(),

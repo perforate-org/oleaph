@@ -1,4 +1,4 @@
-//! The pass that a key's holder hands to a client of `PostgreSQL`.
+//! The pass that a key's holder hands to a client of `PostgreSQL` or Redis.
 
 use std::io;
 use std::path::PathBuf;
@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use oleaph_crypto::{Chain, KeyPurpose};
 use oleaph_join::secret::SecretFile;
 use oleaph_meta::SpaceName;
-use oleaph_postgres::{MOST_AHEAD, Pass};
+use oleaph_passes::{MOST_AHEAD, Pass};
 use oleaph_storage::Deadline;
 
 use crate::args::{UsageError, read};
