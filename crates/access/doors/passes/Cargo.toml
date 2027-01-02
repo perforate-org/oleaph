@@ -1,0 +1,26 @@
+[package]
+name = "oleaph-passes"
+description = "What the clients of Oleaph DB that can only hand over a password show to say who they are: passes that a key signed, and passwords of which a server keeps the digests alone"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+base64.workspace = true
+getrandom.workspace = true
+oleaph-codec.workspace = true
+oleaph-crypto.workspace = true
+oleaph-storage.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

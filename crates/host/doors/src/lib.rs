@@ -249,6 +249,18 @@ impl Guest {
         self.hearing.amid()
     }
 
+    /// The first byte that waits to be read, once there is one: `None` when
+    /// the client left without.
+    ///
+    /// # Errors
+    ///
+    /// When the connection broke.
+    pub async fn first(&self) -> io::Result<Option<u8>> {
+        let mut first = [0; 1];
+        let length = self.stream.peek(&mut first).await?;
+        Ok(first.first().copied().filter(|_| length > 0))
+    }
+
     /// The addresses that it came from and to: `None` once it is gone.
     #[must_use]
     pub fn ends(&self) -> Option<Ends> {

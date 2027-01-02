@@ -57,7 +57,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::args::seating::Seating;
-use crate::args::{Http, Numbered, Redis, Settings, Start};
+use crate::args::{Http, Numbered, Served, Settings, Start};
 use crate::charter::bodies;
 use crate::charter::founding::{self, Unfounded};
 use crate::charter::lineage::{self, Born, Cradles, Lineage, Nursery, Told};
@@ -1120,8 +1120,10 @@ impl Serving {
 /// it serves Redis clients, if it does, whether it runs a judge, whether
 /// it keeps pieces of chunks, and which levels it knows.
 fn announcements(settings: &Settings, server: &Serving) -> VecDeque<Announcement> {
+    let host = settings.redis().and_then(|redis| redis.served().host());
     let gateway = server.redis().map(|redis| {
-        Announcement::Gateway(Gateway::serving(settings.id(), redis, settings.listen()))
+        let gateway = Gateway::serving(settings.id(), redis, settings.listen());
+        Announcement::Gateway(gateway.called(host.cloned()))
     });
     let judge = settings.judge().map_or_else(
         || Announcement::NoJudge(settings.id()),
@@ -1225,11 +1227,12 @@ async fn redis(
         return Ok(None);
     };
     let listener = TcpListener::bind(redis.addr()).await?;
-    let (clustering, numbered) = match redis {
-        Redis::Alone(_, numbered) => (None, numbered.clone()),
-        Redis::Cluster(_) => {
+    let (clustering, numbered) = match redis.served() {
+        Served::Alone(_, numbered) => (None, numbered.clone()),
+        Served::Cluster(_, host) => {
             let gateway =
                 Gateway::serving(settings.id(), listener.local_addr()?, settings.listen());
+            let gateway = gateway.called(host.clone());
             let clustering = client::Clustering::new(gateway, store.inbox());
             (Some(clustering), Numbered::default())
         }
@@ -1240,7 +1243,7 @@ async fn redis(
         listener,
         (client, Arc::clone(statements)),
         clustering,
-        numbered,
+        (numbered, redis.guarding()),
         publishing,
     )?))
 }

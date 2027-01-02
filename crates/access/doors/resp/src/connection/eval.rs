@@ -12,11 +12,11 @@ mod function;
 use std::sync::Arc;
 
 use oleaph_client::Error;
-use oleaph_storage::{Abort, Call, Digest};
+use oleaph_storage::{Abort, Access, Call, Digest};
 use parking_lot::Mutex;
 
 use self::bodies::Bodies;
-use super::run::Fetch;
+use super::run::{Fetch, Miss};
 use super::unexpected;
 use crate::command::Eval;
 use crate::keyspace::Keyspace;
@@ -44,11 +44,11 @@ impl Scripts {
         self.bodies.lock().get(digest)
     }
 
-    /// Runs `eval` on the keys of `fetch`, once `routed` finds the keys of a
-    /// script's names on one shard.
+    /// Runs `eval` on the keys of `fetch`, those of database `number`, once
+    /// `routed` finds the keys of a script's names on one shard.
     pub(super) async fn eval(
         &self,
-        fetch: &mut Fetch<'_, impl Keyspace>,
+        (fetch, number): (&mut Fetch<'_, impl Keyspace>, u32),
         eval: Eval,
         routed: impl Fn(&[Vec<u8>]) -> Result<(), Refusal>,
     ) -> Result<Reply, Refusal> {
@@ -86,10 +86,12 @@ impl Scripts {
                     .collect(),
             )),
             Eval::Flush => {
+                // Those of others go too.
+                fetch.may(Access::Write)?;
                 *self.bodies.lock() = Bodies::default();
                 Ok(Reply::OK)
             }
-            Eval::Function(function) => self.libraries.run(fetch, function, routed).await,
+            Eval::Function(function) => self.libraries.run((fetch, number), function, routed).await,
         }
     }
 }
@@ -102,7 +104,7 @@ async fn call(
     body: Option<Arc<[u8]>>,
 ) -> Result<Reply, Refusal> {
     let replied = match fetch.call(call.clone()).await {
-        Err(Error::Refused(Abort::Unscripted)) => {
+        Err(Miss::Failed(Error::Refused(Abort::Unscripted))) => {
             let body = body.ok_or(Refusal::NoScript)?;
             fetch.call(call.with_body(body.to_vec())).await
         }
@@ -110,10 +112,12 @@ async fn call(
     };
     match replied {
         Ok(reply) => Reply::decode(&reply).ok_or_else(|| unexpected(None)),
-        Err(Error::Refused(Abort::Unscripted)) => Err(Refusal::NoScript),
-        Err(Error::Refused(Abort::Undeclared(_))) => Err(Refusal::Undeclared),
-        Err(Error::Refused(Abort::Uninterpreted)) => Err(Refusal::NoLua),
-        Err(error) => Err(error.into()),
+        Err(Miss::Failed(Error::Refused(Abort::Unscripted))) => Err(Refusal::NoScript),
+        Err(Miss::Failed(Error::Refused(Abort::Undeclared(_)))) => Err(Refusal::Undeclared),
+        Err(Miss::Failed(Error::Refused(Abort::Uninterpreted))) => Err(Refusal::NoLua),
+        // Keys on several shards are no more than another error here.
+        Err(Miss::Failed(error)) => Err(error.into()),
+        Err(miss) => Err(miss.into()),
     }
 }
 

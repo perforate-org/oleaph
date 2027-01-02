@@ -12,6 +12,7 @@ use lenticel_core::{
     TurnOrigin, TurnTrigger,
 };
 use oleaph_lenticel::OleaphPlot;
+use oleaph_passes::Password;
 use oleaph_resp::frame::Request;
 use oleaph_resp::{Local, Protocol, Reply};
 use oleaph_storage::{Deadline, KvOp, Language, Lifetime, Session, group, interpret_with};
@@ -82,6 +83,9 @@ fn request(command: &[&str]) -> Request {
     )
 }
 
+/// What the program shows.
+const PASSWORD: &[u8] = b"a-password";
+
 /// A daemon whose turns a test begins and ends.
 struct Daemon {
     plot: OleaphPlot<OneShard>,
@@ -94,7 +98,9 @@ impl Daemon {
     fn new(cluster: &Cluster) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let mut plot = cluster.plot("bot").with_redis(listener);
+        let mut plot = cluster
+            .plot("bot")
+            .with_redis(listener, &Password::from(PASSWORD.to_vec()));
         let generation = plot.claim().unwrap().generation();
         Self {
             plot,
@@ -110,7 +116,12 @@ impl Daemon {
     }
 
     fn client(&self) -> Client {
-        Client::new(self.addr)
+        let mut client = Client::new(self.addr);
+        let unknown = client.ask("PING");
+        assert_eq!(unknown, "-NOAUTH Authentication required.\r\n", "before");
+        client.send(&["AUTH", "a-password"]);
+        assert_eq!(client.reply(), b"+OK\r\n", "after");
+        client
     }
 
     /// The runner died and another took its place.
