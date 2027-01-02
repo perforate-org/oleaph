@@ -1,9 +1,9 @@
 //! Resident programs that `oleaph daemon` runs.
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Lines, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::mpsc::channel;
 
 use super::apps::{GUEST, committee_of_one, http, http_until, on_ledger, peer_of};
@@ -131,6 +131,54 @@ impl Clerk {
             Some(principal.to_owned())
         });
         (clerk, principal.unwrap())
+    }
+}
+
+/// Buys a seat of the app `web` twice, and says what came of each.
+const BUYS: &str = r#"
+import os, time, urllib.error, urllib.request
+for _ in range(2):
+    call = urllib.request.Request("http://web.oleaph.internal/buy/1", method="POST",
+                                  data=os.environ["PAY"].encode())
+    try:
+        reply = urllib.request.urlopen(call)
+    except urllib.error.HTTPError as refused:
+        reply = refused
+    print(reply.status, reply.read().decode(), flush=True)
+time.sleep(600)
+"#;
+
+/// A daemon called `buyer` that buys a seat, until this is dropped.
+pub(super) struct Buyer(Child, Lines<BufReader<ChildStdout>>);
+
+impl Drop for Buyer {
+    fn drop(&mut self) {
+        // It tells its program to end too.
+        let told = Command::new("kill").arg(self.0.id().to_string()).status();
+        let _ended = told.and_then(|_| self.0.wait());
+    }
+}
+
+impl Buyer {
+    /// Starts it with the client key in `dir`, by `peer`. It has the app pay at
+    /// `url`.
+    pub(super) fn start(dir: &Path, peer: &str, url: &str) -> Self {
+        let mut runner = Command::new(OLEAPH)
+            .args(["daemon", "buyer", "--dir", dir.to_str().unwrap()])
+            .args(["--peer", peer, "--app", "web", "--serve"])
+            .args(["--", "python3", "-c", BUYS])
+            .env("PAY", url)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let said = BufReader::new(runner.stdout.take().unwrap()).lines();
+        Self(runner, said)
+    }
+
+    /// What its program says next.
+    pub(super) fn said(&mut self) -> String {
+        self.1.next().unwrap().unwrap()
     }
 }
 

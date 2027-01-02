@@ -225,7 +225,7 @@ pub(crate) mod tests {
     pub(crate) fn gateways() -> impl Strategy<Value = Gateway> {
         // An address as a node listens at: no IPv6 scope or flow.
         let addr = (any::<IpAddr>(), any::<u16>()).prop_map(SocketAddr::from);
-        let host = proptest::option::of("[a-z0-9]{1,9}(\\.[a-z-]{1,9}[a-z]){0,3}");
+        let host = proptest::option::of("[a-z0-9]{1,9}(\\.[a-z][a-z-]{0,8}[a-z]){0,3}");
         (any::<u64>(), addr, host).prop_map(|(node, addr, host)| {
             let host = host.map(|host| host.parse().unwrap());
             Gateway::new(NodeId::new(node), addr).called(host)

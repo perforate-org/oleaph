@@ -36,6 +36,26 @@ async fn a_guest_has_the_addresses_of_both_ends() {
     assert_eq!(ends.server, visitor.peer_addr().unwrap());
 }
 
+#[tokio::test]
+async fn the_first_byte_of_a_guest_is_seen_and_left_to_be_read() {
+    let room = Room::of(2);
+    let door = door(&room).await;
+    let mut talker = visitor(&door).await;
+    let mut guest_of_talker = guest(&door).await;
+    talker.write_all(b"hello").await.unwrap();
+    let first = timeout(SOON, guest_of_talker.first()).await.unwrap();
+    assert_eq!(first.unwrap(), Some(b'h'));
+    let mut heard = [0; 5];
+    hear(&mut guest_of_talker, &mut heard).await;
+    assert_eq!(&heard, b"hello");
+
+    let mut leaver = visitor(&door).await;
+    let guest_that_left = guest(&door).await;
+    leaver.shutdown().await.unwrap();
+    let none = timeout(SOON, guest_that_left.first()).await.unwrap();
+    assert_eq!(none.unwrap(), None);
+}
+
 /// Reads as many bytes as `heard` holds from `from`.
 async fn hear(from: &mut (impl AsyncRead + Unpin), heard: &mut [u8]) {
     let read = timeout(SOON, from.read_exact(heard)).await;

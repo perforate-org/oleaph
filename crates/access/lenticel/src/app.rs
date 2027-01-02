@@ -10,7 +10,7 @@ use lenticel_core::{FailureKind, RecordedOutcome, RecordedResponse};
 use lenticel_http::{RequestNumber, Service, Serving};
 use oleaph_client::{Direct, Error, Shards};
 use oleaph_crypto::{Chain, SigningKey};
-use oleaph_http::{Inside, Signer};
+use oleaph_http::{Inside, Outside, Signer};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Access, AppName, Call, DaemonCall, DaemonName, DaemonTurn, Interpreted};
 use parking_lot::Mutex;
@@ -70,6 +70,8 @@ impl<S: Shards + Send + Sync + 'static> Abroad<S> {
 /// What the tasks that make the calls share.
 #[derive(Debug)]
 struct Called<S> {
+    /// What sends the requests that the app awaits, if anything does.
+    outside: Option<Arc<Outside>>,
     shards: Arc<S>,
     space: SpaceId,
     app: Inside<S>,
@@ -121,9 +123,10 @@ impl<S: Shards + Send + Sync + 'static> Calling<S> {
 }
 
 impl<S: Shards + Send + Sync + 'static> OleaphApp<S> {
-    /// `app` of the daemon's own space, as `calling` calls it.
-    pub(crate) fn new(calling: Calling<S>, app: AppName) -> Self {
-        Self::called(calling.plot.clone(), app, calling, |app| app)
+    /// `app` of the daemon's own space, as `calling` calls it. `outside` sends
+    /// the requests that the app awaits.
+    pub(crate) fn new(calling: Calling<S>, app: AppName, outside: Option<Arc<Outside>>) -> Self {
+        Self::called(calling.plot.clone(), app, calling, |app| (app, outside))
     }
 
     /// `app` of `abroad`, as `calling` calls it.
@@ -131,7 +134,8 @@ impl<S: Shards + Send + Sync + 'static> OleaphApp<S> {
         let Abroad { reached, name, key } = abroad;
         Self::called(reached.clone(), app, calling, |app| {
             let chain = Chain::direct(key.verifying_key());
-            app.signing(name, Signer::new(chain, key.clone()))
+            // An app there cannot await an answer.
+            (app.signing(name, Signer::new(chain, key.clone())), None)
         })
     }
 
@@ -139,11 +143,12 @@ impl<S: Shards + Send + Sync + 'static> OleaphApp<S> {
         reached: Reached<S>,
         app: AppName,
         calling: Calling<S>,
-        asked: impl FnOnce(Inside<S>) -> Inside<S>,
+        asked: impl FnOnce(Inside<S>) -> (Inside<S>, Option<Arc<Outside>>),
     ) -> Self {
         let (shards, space, runtime) = reached.into_parts();
-        let app = asked(Inside::new(Arc::clone(&shards), space, app));
+        let (app, outside) = asked(Inside::new(Arc::clone(&shards), space, app));
         let called = Called {
+            outside,
             shards,
             space,
             app,
@@ -190,6 +195,19 @@ impl<S: Shards + Send + Sync + 'static> Called<S> {
         RecordedResponse::new(parts.status.as_u16(), headers.collect(), body.into())
     }
 
+    /// Runs `call`.
+    async fn once(&self, call: Call) -> Result<Interpreted, Error> {
+        let Some(outside) = &self.outside else {
+            return Direct::new(&*self.shards).run_call(self.space, &call).await;
+        };
+        let (shards, space) = (Arc::clone(&self.shards), self.space);
+        let calling = outside.calling(|sending| async move {
+            let direct = Direct::new(&*shards).fetching(Some(&sending));
+            direct.run_call(space, &call).await
+        });
+        calling.await
+    }
+
     /// Runs `call`, again while no shard tells how it ended, if it then does
     /// no more than once. A call of a `turn` goes once that is sure to have
     /// begun.
@@ -202,7 +220,7 @@ impl<S: Shards + Send + Sync + 'static> Called<S> {
                 None => Ok(()),
             };
             let ran = match ready {
-                Ok(()) => Direct::new(&*self.shards).run_call(self.space, &call).await,
+                Ok(()) => self.once(call.clone()).await,
                 Err(error) => Err(error),
             };
             let untold = matches!(

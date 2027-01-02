@@ -301,7 +301,8 @@ impl Transaction {
 
     /// Whether it does nothing: it neither writes, nor tells, nor checks a
     /// read.
-    pub(crate) fn is_empty(&self) -> bool {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
         self.writes.is_empty() && self.reads.is_empty() && self.telling.is_none()
     }
 

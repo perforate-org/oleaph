@@ -391,7 +391,7 @@ quote = "So of all who want the same seat above, one pays."
 
 [[spec]]
 target = "docs/apps.md#await-the-answer"
-quote = "It works only while the app answers an HTTP request, on one shard of a `cft` space."
+quote = "It works only while the app answers an HTTP request, in a `cft` space."
 
 [[spec]]
 target = "docs/apps.md#await-the-answer"
