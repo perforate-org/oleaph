@@ -1,5 +1,6 @@
 //! The tree: finding, adding and removing keys.
 
+use std::borrow::Cow;
 use std::mem;
 use std::ops::Bound;
 
@@ -7,7 +8,7 @@ use oleaph_codec::{DecodeError, Order};
 use oleaph_pages::{PageId, Pages, PagesError};
 
 use crate::node::{
-    Added, Branch, Child, DEPTH, Entry, Fit, Keep, Kept, Node, Step, find, leads, leaf_tally,
+    Added, Branch, Child, DEPTH, Entry, Fit, Keep, Kept, Node, Room, Step, find, leads, leaf_tally,
     load_branch, split_entries,
 };
 use crate::nodes::Nodes;
@@ -342,10 +343,7 @@ impl Tree {
                 Ok(Stored::Replaced)
             }
             Err(index) => {
-                let ((_, value), standing) = change(None)?.into_parts();
-                let stored = Payload::store(&mut self.space, &value, Cut::Value)?;
-                let key = Payload::store(&mut self.space, key, Cut::Key)?;
-                let entry = Entry::new(key, stored, standing);
+                let entry = self.entry(key, change(None)?)?;
                 self.recount(&path, Count::Added(entry.tally()))?;
                 let added = if index >= entries.len() {
                     Added::Last
@@ -357,6 +355,100 @@ impl Tree {
                 Ok(Stored::Added)
             }
         }
+    }
+
+    /// Sets each key of `run` to what its change makes of its value, or of
+    /// none. The keys may come in any order, but where they come in their
+    /// own, and the tree holds none between them, those of a leaf are written
+    /// at once.
+    ///
+    /// # Errors
+    ///
+    /// As [`Tree::insert`], or what `run` fails with: the keys before are
+    /// set.
+    pub fn update_all<E: From<TreeError>>(
+        &mut self,
+        run: impl IntoIterator<Item = Result<(Vec<u8>, Change), E>>,
+    ) -> Result<(), E> {
+        let mut run = run.into_iter();
+        let mut next = run.next().transpose()?;
+        while let Some(first) = next {
+            next = self.fill(first, &mut run)?;
+        }
+        Ok(())
+    }
+
+    /// Sets the key of `first`, and those after it in `run` that belong in
+    /// the same gap between two keys of the same leaf, until that is full.
+    /// Hands back the first that is left.
+    fn fill<E: From<TreeError>>(
+        &mut self,
+        (key, change): (Vec<u8>, Change),
+        run: &mut impl Iterator<Item = Result<(Vec<u8>, Change), E>>,
+    ) -> Result<Option<(Vec<u8>, Change)>, E> {
+        let mut path = Vec::new();
+        let (leaf, mut entries) = self.descend(&key, &mut path)?;
+        let Err(index) = find(&self.space, &entries, &key)? else {
+            self.nodes.keep(leaf, Node::Leaf(entries));
+            let _replaced = self.update(&key, |_| Ok::<_, E>(change))?;
+            return run.next().transpose();
+        };
+        let above = entries.split_off(index.min(entries.len()));
+        let end = match above.first() {
+            Some(entry) => Some(entry.key().load(&self.space)?.into_owned()),
+            None => self.end(&path)?,
+        };
+        let mut room = Room::beside([&entries, &above]);
+        let mut came = Tally::ZERO;
+        let (mut last, mut change) = (key, change);
+        let left = loop {
+            let entry = self.entry(&last, change)?;
+            came = came.plus(entry.tally());
+            let fits = room.take(&entry);
+            entries.push(entry);
+            match run.next() {
+                Some(Ok((after, next)))
+                    if fits == Fit::Stored
+                        && after > last
+                        && end.as_ref().is_none_or(|end| after < *end) =>
+                {
+                    (last, change) = (after, next);
+                }
+                left => break left,
+            }
+        };
+        let added = if above.is_empty() {
+            Added::Last
+        } else {
+            Added::Among
+        };
+        entries.extend(above);
+        self.recount(&path, Count::Added(came))?;
+        self.place_leaf(leaf, entries, added, path)?;
+        left.transpose()
+    }
+
+    /// The entry that sets `key`, which had no value, to what `change` makes.
+    fn entry(&mut self, key: &[u8], change: Change) -> Result<Entry, TreeError> {
+        let ((_, value), standing) = change.into_parts();
+        let stored = Payload::store(&mut self.space, &value, Cut::Value)?;
+        let key = Payload::store(&mut self.space, key, Cut::Key)?;
+        Ok(Entry::new(key, stored, standing))
+    }
+
+    /// The key that every key of the leaf that `path` leads to is below, if
+    /// it is not the last leaf.
+    fn end(&mut self, path: &[Step]) -> Result<Option<Vec<u8>>, TreeError> {
+        for &(id, slot) in path.iter().rev() {
+            let branch = self.branch(id)?;
+            let end = branch.end(slot);
+            let end = end.map(|key| key.load(&self.space).map(Cow::into_owned));
+            self.nodes.keep(id, Node::Branch(branch));
+            if let Some(end) = end {
+                return end.map(Some);
+            }
+        }
+        Ok(None)
     }
 
     /// Removes `key` and its value.

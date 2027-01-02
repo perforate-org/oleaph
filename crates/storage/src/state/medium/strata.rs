@@ -10,13 +10,15 @@ use oleaph_pages::PAGE;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
 pub use self::any::{AnyMedium, AnyRange};
+pub use self::budget::Budget;
 use self::cache::Cache;
 use self::changed::{Changed, Held};
-pub use self::layering::{Budget, InMemory, Layering, Restrata, Room, Stratified};
+pub use self::layering::{InMemory, Layering, Restrata, Room, Stratified};
 pub use self::range::StrataRange;
 use self::range::{Piece, bounds, pieces};
 use self::refresh::Ticket;
 pub use self::refresh::{Adopted, Outgrown, Refresh, Refreshed, Trailing};
+pub use self::returning::{Entered, Returning, Stretch};
 use self::touches::Seen;
 use super::{
     Checkpoints, Depth, DueKey, Footprint, History, Keeping, Keys, Laid, Measure, Medium, Memory,
@@ -26,11 +28,13 @@ use crate::command::txn::is_ordered;
 use crate::span::{End, Span, Spans};
 
 mod any;
+mod budget;
 mod cache;
 mod changed;
 mod layering;
 mod range;
 mod refresh;
+mod returning;
 mod tally;
 mod touches;
 
@@ -61,6 +65,9 @@ pub struct Strata {
     /// The [`Refresh`] whose pages these are to become: until then no key
     /// goes into them.
     awaited: Option<Ticket>,
+    /// Which [`Returning`] read these pages as they are: until one of them
+    /// changes.
+    returning: Option<Ticket>,
     /// The spans of which memory holds every key there is.
     resident: Spans,
     /// The spans whose keys lie in pages alone once they are settled: all
@@ -110,6 +117,7 @@ impl From<Paged> for Strata {
             memory: Memory::default(),
             changed: Changed::default(),
             awaited: None,
+            returning: None,
             resident: Spans::default(),
             paged: Spans::from(Span::FULL),
             cache: Cache::default(),
@@ -153,6 +161,7 @@ impl Strata {
             changed: Changed::all(&memory),
             memory,
             awaited: None,
+            returning: None,
             resident: Spans::from(Span::FULL),
             paged: Spans::default(),
             cache: Cache::default(),
@@ -168,6 +177,7 @@ impl Strata {
             memory: self.memory.clone(),
             changed: self.changed.clone(),
             awaited: None,
+            returning: None,
             resident: self.resident.clone(),
             paged: self.paged.clone(),
             cache: self.cache.clone(),
@@ -247,6 +257,7 @@ impl Strata {
         if !self.changed.is_kept(key) {
             let versions = self.memory.versions(key, IN_MEMORY).sure();
             let versions = versions.map(History::into_versions);
+            self.returning = None;
             self.pages.set(key, versions.as_deref())?;
         }
         self.changed.settled(key);
@@ -303,28 +314,51 @@ impl Strata {
         Ok(())
     }
 
-    /// Reads at most `budget` keys of `span`, which is not resident, into
-    /// memory.
-    fn load(&mut self, span: &Span, budget: usize, newest: Version) -> Result<(), PagedError> {
-        let (start, end) = bounds(span);
-        let loading: Vec<(Vec<u8>, Versions)> = self
-            .pages
-            .range(start, end, Depth::whole(newest))
-            .take(budget)
-            .map(|record| record.map(|(key, versions)| (key.into_owned(), versions.into_owned())))
-            .collect::<Result<_, _>>()?;
-        let last = loading.last().filter(|_| loading.len() >= budget);
-        let region = reached(span, last.map(|(key, _)| key.as_slice()));
-        for (key, versions) in loading {
-            if !self.changed.has(&key) {
-                self.memory.keep(&key, versions);
-            }
+    /// The pages, to change what they hold: what was read of them before is
+    /// stale then.
+    fn pages_mut(&mut self) -> &mut Paged {
+        self.returning = None;
+        &mut self.pages
+    }
+
+    /// The first span that memory is to hold by `layering` and does not.
+    fn entering(&self, layering: &Layering<'_>) -> Option<Span> {
+        if layering.room() != Room::All {
+            return None;
         }
+        let everywhere = Spans::from(Span::FULL).without(layering.paged());
+        everywhere.without(&self.resident).iter().next()
+    }
+
+    /// The keys of `span`, which is not resident, to read apart.
+    fn returning_from(&mut self, span: Span, newest: Version) -> Returning {
+        let ticket = self.returning.get_or_insert_default().clone();
+        Returning::new(self.pages.share(), span, newest, ticket)
+    }
+
+    /// Memory holds the keys of `stretch`, if the pages did not change since
+    /// it was begun.
+    fn take_in(&mut self, stretch: Stretch) -> Entered {
+        let Some((mut read, region)) = stretch.of(self.returning.as_ref()) else {
+            return Entered::Stale;
+        };
+        // Those that changed are in memory as they are now, or nowhere.
+        for (key, _) in self.changed.walk(Order::Ascending, bounds(&region)) {
+            let _as_it_was = read.take(key);
+        }
+        if let Some(from) = self.changed.from() {
+            drop(read.part_off(from));
+        }
+        let end = match region.end() {
+            End::Before(end) => Some(end.as_slice()),
+            End::Unbounded => None,
+        };
+        self.memory.lay_under((region.start(), end), read);
         for key in self.cache.first(bounds(&region), usize::MAX) {
             let _copy = self.cache.take(&key);
         }
         self.resident.insert(&region);
-        Ok(())
+        Entered::Taken
     }
 
     /// Drops the keys of a stretch of `budget` keys in memory that pages
@@ -613,7 +647,7 @@ impl Medium for Strata {
             return Ok(Laid::Not);
         }
         let before = self.pages.count();
-        let laid = self.pages.overlay(key, row, told)?;
+        let laid = self.pages_mut().overlay(key, row, told)?;
         let came = self.pages.count().saturating_sub(before);
         self.count = self.count.saturating_add(came);
         Ok(laid)
@@ -626,6 +660,7 @@ impl Medium for Strata {
     ) -> Result<(), PagedError> {
         // The pages first: what changed is told apart as it was.
         self.awaited = None;
+        self.returning = None;
         let mut copies = Vec::new();
         let (resident, changed, cache) = (&self.resident, &self.changed, &self.cache);
         let before = self.pages.count();
@@ -723,7 +758,7 @@ impl Medium for Strata {
 
     /// Memory takes them as they are; the pages, once they settle.
     fn refill(&mut self, keys: Memory, newest: Version) -> Result<(), PagedError> {
-        self.pages.sweep(newest, |_, _| Swept::Gone)?;
+        self.pages_mut().sweep(newest, |_, _| Swept::Gone)?;
         self.count = keys.count();
         self.changed = Changed::all(&keys);
         self.memory = keys;
@@ -738,7 +773,7 @@ impl Medium for Strata {
     /// that changed are settled by each half later.
     fn split_off(&mut self, at: &[u8], into: Self, newest: Version) -> Result<Self, PagedError> {
         let all = self.count;
-        let pages = self.pages.split_off(at, into.pages, newest)?;
+        let pages = self.pages_mut().split_off(at, into.pages, newest)?;
         let memory = self.memory.split_off(at, into.memory, newest).sure();
         let changed = self.changed.split_off(at);
         self.awaited = None;
@@ -749,6 +784,7 @@ impl Medium for Strata {
             memory,
             changed,
             awaited: None,
+            returning: None,
             resident: self.resident.clone(),
             paged: self.paged.clone(),
             cache: self.cache.split_off(at),
@@ -778,7 +814,7 @@ impl Medium for Strata {
             return Ok(Adopted::Behind(refreshed.trails(self.changed.since())));
         }
         let (pages, took) = refreshed.into_parts();
-        let pages = self.pages.take_over(pages)?;
+        let pages = self.pages_mut().take_over(pages)?;
         self.awaited = None;
         Ok(Adopted::Taken(Outgrown::new(
             pages,
@@ -834,18 +870,27 @@ impl Stratified for Strata {
         if !layering.room().holds(self.in_memory().total()) {
             return Ok(self.shed(budget));
         }
-        if layering.room() == Room::All {
-            let everywhere = Spans::from(Span::FULL).without(layering.paged());
-            if let Some(entering) = everywhere.without(&self.resident).iter().next() {
-                self.load(&entering, budget, newest)?;
-                return Ok(Restrata::Going);
+        if let Some(entering) = self.entering(&layering) {
+            let mut returning = self.returning_from(entering, newest);
+            if let Some(stretch) = returning.read(layering.budget())? {
+                let _taken = self.take_in(stretch);
             }
+            return Ok(Restrata::Going);
         }
         let promoted = self.promote(budget, newest)?;
         if promoted == Restrata::Settled {
             return Ok(self.rest());
         }
         Ok(promoted)
+    }
+
+    fn returning(&mut self, layering: Layering<'_>, newest: Version) -> Option<Returning> {
+        let entering = self.entering(&layering)?;
+        Some(self.returning_from(entering, newest))
+    }
+
+    fn enter(&mut self, stretch: Stretch) -> Entered {
+        self.take_in(stretch)
     }
 
     fn in_memory(&self) -> InMemory {

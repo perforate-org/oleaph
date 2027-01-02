@@ -12,9 +12,9 @@ use crate::command::Command;
 use crate::command::txn::WriteBatch;
 use crate::span::{End, Limit, Span, Window};
 use crate::state::{
-    Adopted, AnyMedium, Budget, Depth, Entry, Keys as _, KvState, KvStateOn, Laid, Layering,
-    Medium, Memory, Paged, Refreshed, Restrata, Room, Spans, Stratified as _, Sure as _, Swept,
-    Versions,
+    Adopted, AnyMedium, Budget, Depth, Entered, Entry, Keys as _, KvState, KvStateOn, Laid,
+    Layering, Medium, Memory, Paged, Refreshed, Restrata, Returning, Room, Spans, Stratified as _,
+    Stretch, Sure as _, Swept, Versions,
 };
 use crate::version::{Retention, Version};
 
@@ -107,6 +107,10 @@ enum Step {
     Refresh,
     /// Checkpoints the pages of the last such copy, unless they are stale.
     Adopt,
+    /// Reads this many keys that memory is to hold next.
+    ReadAhead(usize),
+    /// Has memory hold what was read so last, unless it is stale.
+    Enter,
     /// Loses what is in memory, and opens the state from its checkpoint.
     Lose,
     /// Checkpoints the pages.
@@ -128,6 +132,8 @@ fn steps() -> impl Strategy<Value = Step> {
             .prop_map(|(keys, times)| Step::Read(keys, times)),
         2 => Just(Step::Refresh),
         2 => Just(Step::Adopt),
+        2 => (1..6_usize).prop_map(Step::ReadAhead),
+        2 => Just(Step::Enter),
         1 => Just(Step::Lose),
         1 => Just(Step::Checkpoint),
         1 => Just(Step::Reopen),
@@ -177,6 +183,10 @@ struct Moving {
     /// Pages refreshed and not taken over yet, and what the state held as
     /// that began.
     refreshed: Option<((Refreshed, Vec<u8>), KvState)>,
+    /// Keys read to be held in memory, and not held yet.
+    returning: Option<Returning>,
+    /// The last of them read, and not held yet.
+    stretch: Option<Stretch>,
     /// What its checkpoint holds.
     durable: Option<KvState>,
 }
@@ -189,6 +199,8 @@ impl Moving {
             paged: Spans::default(),
             room: Room::All,
             refreshed: None,
+            returning: None,
+            stretch: None,
             durable: None,
         }
     }
@@ -295,6 +307,21 @@ proptest! {
                     moving.refreshed = refreshed.map(|pages| (pages, memory.clone()));
                 }
                 Step::Adopt => moving.adopt(),
+                Step::ReadAhead(keys) => {
+                    let layering = Layering::new(&moving.paged, budget(keys)).within(moving.room);
+                    let begun = moving.returning.take();
+                    let begun = begun.or_else(|| moving.state.returning(layering));
+                    moving.stretch = begun.and_then(|mut returning| {
+                        let stretch = returning.read(budget(keys)).unwrap()?;
+                        moving.returning = Some(returning);
+                        Some(stretch)
+                    });
+                }
+                Step::Enter => {
+                    if let Some(stretch) = moving.stretch.take() {
+                        let _taken = moving.state.enter(stretch);
+                    }
+                }
                 Step::Lose => {
                     moving.reopen();
                     if let Some(durable) = &moving.durable {
@@ -939,4 +966,74 @@ fn memory_takes_pages_as_it_grows() {
     }
     let step = any.restrata(Layering::new(&none, budget(1)), NEWEST);
     assert_eq!(step.unwrap(), Restrata::Settled, "few, unless told");
+}
+
+/// The parts of the keys that return to memory hold all of them, whatever the
+/// order in which they do.
+#[test]
+fn keys_return_to_memory_in_parts() {
+    let mut moving = Moving::new(1);
+    let writes: Vec<_> = (0..40).map(|key| (key, Some(key))).collect();
+    let command = Command::Kv(batch(&writes));
+    let _outcome = moving.state.apply(Version::new(1), command).unwrap();
+    let all = everything(&moving.state);
+    moving.paged = Spans::from(Span::FULL);
+    while moving.step(4) != Restrata::Settled {
+        checkpoint(&mut moving.state);
+    }
+    let none = Spans::default();
+    let whole = moving.state.returning(Layering::new(&none, budget(1)));
+    let parts = whole.unwrap().parts(NonZeroUsize::new(3).unwrap()).unwrap();
+    assert_eq!(parts.len(), 3, "as many as asked for");
+    let mut counts = Vec::new();
+    for mut part in parts.into_iter().rev() {
+        let mut count = 0_usize;
+        while let Some(stretch) = part.read(budget(3)).unwrap() {
+            assert_eq!(moving.state.enter(stretch), Entered::Taken);
+            count += 1;
+        }
+        counts.push(count);
+    }
+    assert!(
+        counts.iter().all(|count| *count > 2),
+        "about even: {counts:?}"
+    );
+    let left = moving.state.returning(Layering::new(&none, budget(1)));
+    assert!(left.is_none(), "memory holds them all");
+    assert_eq!(everything(&moving.state), all);
+}
+
+/// Keys read on their way to memory are taken as the pages held them, and
+/// not once those changed: a key that changed meanwhile reads as it is now.
+#[test]
+fn keys_read_apart_enter_memory_unless_the_pages_changed() {
+    let mut moving = Moving::new(1);
+    let write = |writes: &[(u8, Option<u8>)]| Command::Kv(batch(writes));
+    let paged_out = |some: &mut Moving| {
+        some.paged = Spans::from(Span::FULL);
+        while some.step(4) != Restrata::Settled {
+            checkpoint(&mut some.state);
+        }
+        some.paged = Spans::default();
+    };
+    let read = |some: &mut Moving| {
+        let layering = Layering::new(&some.paged, budget(4));
+        let mut returning = some.state.returning(layering)?;
+        returning.read(budget(4)).unwrap()
+    };
+    let first = write(&[(1, Some(1)), (9, Some(2))]);
+    let _outcome = moving.state.apply(Version::new(1), first).unwrap();
+    paged_out(&mut moving);
+    let (early, late) = (read(&mut moving).unwrap(), read(&mut moving).unwrap());
+    let second = write(&[(1, Some(3))]);
+    let _replaced = moving.state.apply(Version::new(2), second).unwrap();
+    let now = everything(&moving.state);
+    assert_eq!(moving.state.enter(early), Entered::Taken);
+    assert!(moving.state.in_memory().keys() > 0, "both of them");
+    assert!(read(&mut moving).is_none(), "no more to read");
+    assert_eq!(everything(&moving.state), now);
+    paged_out(&mut moving);
+    assert_eq!(moving.state.enter(late), Entered::Stale);
+    assert_eq!(moving.state.in_memory().keys(), 0, "none of them");
+    assert_eq!(everything(&moving.state), now);
 }

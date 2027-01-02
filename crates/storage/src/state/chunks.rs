@@ -438,25 +438,21 @@ pub(super) fn clear<M: Medium>(
     }
 }
 
-/// Adds `key` with `history` past `last`, the last key added, to `medium`, as a
-/// state being read back does, none of whose versions is newer than `newest`.
+/// The `record` read after that of `last`, whose key `last` is from then on.
 ///
 /// # Errors
 ///
-/// The outer error when the medium fails; the inner one,
-/// [`DecodeError::Invalid`], when `key` is not past `last`.
-pub(super) fn append<M: Medium>(
-    medium: &mut M,
-    newest: Version,
+/// [`DecodeError::Invalid`], when its key is not past `last`.
+pub(super) fn past(
     last: &mut Option<Vec<u8>>,
-    (key, history): (Vec<u8>, Versions),
-) -> Result<Result<(), DecodeError>, M::Error> {
-    if last.as_ref().is_some_and(|last| *last >= key) {
-        return Ok(Err(DecodeError::Invalid));
+    record: (Vec<u8>, Versions),
+) -> Result<(Vec<u8>, Versions), DecodeError> {
+    let (key, _) = &record;
+    if last.as_ref().is_some_and(|last| *last >= *key) {
+        return Err(DecodeError::Invalid);
     }
-    medium.write(&key, newest, |versions| *versions = history)?;
-    *last = Some(key);
-    Ok(Ok(()))
+    *last = Some(key.clone());
+    Ok(record)
 }
 
 /// Writes one key's record as [`KvState::encode`](crate::KvState::encode) writes it: the length
