@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The checks of payments.qnt, spread.qnt and ledger.qnt, the keys held for a call that awaits the
-# answer to a payment: on one shard, on several, and on a Byzantine fault tolerant one.
+# The checks of payments.qnt, spread.qnt, ledger.qnt and apart.qnt, the keys held for a call that
+# awaits the answer to a payment: on one shard, on several, on a Byzantine fault tolerant one, and
+# on several of those.
 # Run through specs/check.sh, which runs every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -9,6 +10,7 @@ cd "$(dirname "$0")"
 spec=payments.qnt
 spread=spread.qnt
 ledger=ledger.qnt
+apart=apart.qnt
 
 if runs mutants; then
   # The scenarios leave next to nothing to chance.
@@ -17,6 +19,7 @@ if runs mutants; then
   quint typecheck "$spec"
   quint typecheck "$spread"
   quint typecheck "$ledger"
+  quint typecheck "$apart"
 
   for main in claims crossed troubled unclaimed; do
     step "scenarios of $main"
@@ -62,19 +65,37 @@ if runs mutants; then
     "nothing is let go|s/held' = held.set\(call, Nothing\)/held' = held/"
   )
   check_mutants "$ledger" kept opposed heedless
+
+  for main in booked entwined; do
+    step "scenarios of $main"
+    quint test "${backend[@]}" --max-samples "$scenario_samples" --main "$main" "$apart"
+  done
+
+  mutants=(
+    "a shard takes a claim that is wrong about its own keys|s/own.forall\(key => claim.saw.get\(key\) == store.get\(key\)\)/true/"
+    "a shard prepares what another holds|s/not\(isHeld\(txn, shard, claim\)\),/true,/"
+    "a payment goes before all hold their part|s/      isWhole\(txn\),\n      not\(claim.answered\)/      isPrepared(txn, homeOf(txn)),\n      not(claim.answered)/"
+    "the home takes an answer made up|s/    claim.answered == isAnswered\(txn._1, claim\),//"
+    "the home lets go at once|s/payments.get\(txn._1\) == 0 or late.contains\(txn._1\),/true,/"
+    "a shard lets go as the home goes on|s/one.standing.stage == Committed or one.standing.stage == Aborted/one.standing.stage != Prepared or one.standing.claim != claim/"
+    "an earlier claim takes the place of a later|s/claim.turn > before.claim.turn,/true,/"
+  )
+  check_mutants "$apart" booked entwined
 fi
 
 if runs simulate; then
   simulate "$spec" claims crossed troubled unclaimed
   simulate "$spread" trips turned shaken
   simulate "$ledger" kept opposed heedless
+  simulate "$apart" booked entwined
 
   # Witnesses: each state worth checking is reached at random.
   for witnessed in "$spec claims allDone" "$spec crossed oneGoesOn" \
     "$spec troubled onePaysForNothing" "$spec unclaimed onePaysForNothing" \
     "$spread trips allDone" "$spread turned oneGoesOn" "$spread shaken onePaysForNothing" \
     "$ledger kept allDone" "$ledger kept oneLies" "$ledger opposed oneGoesOn" \
-    "$ledger heedless onePaysForNothing"; do
+    "$ledger heedless onePaysForNothing" "$apart booked noneDone" "$apart entwined allDone" \
+    "$apart entwined nonePaysAgain"; do
     read -r model main witness <<< "$witnessed"
     step "simulation of $main reaches: not $witness"
     if quint run "${backend[@]}" --main "$main" --invariant "$witness" \

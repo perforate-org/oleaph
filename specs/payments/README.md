@@ -20,6 +20,10 @@ That is [`spread.qnt`](spread.qnt), and `crates/access/client/src/across/paying.
 No member of a Byzantine fault tolerant shard may be trusted to lead, so there the ledger keeps the
 call and its keys, and every member comes to the same. That is [`ledger.qnt`](ledger.qnt).
 
+When the keys lie on several such shards, each prepares its part of the call, as of one that is to
+commit, and holds it until the answer came. The shard of the call's first key has the payment sent
+once it is shown that all did. That is [`apart.qnt`](apart.qnt).
+
 ## What it checks
 
 | Invariant | Meaning |
@@ -31,6 +35,17 @@ call and its keys, and every member comes to the same. That is [`ledger.qnt`](le
 
 `waitsWithNothing` and `waitsUnprepared` are of `spread.qnt` alone. In `ledger.qnt` no hold is ever
 lost, and it checks besides that no call is handed what only faulty members say was answered.
+
+In `apart.qnt` whoever makes the call may tell each shard anything about the others. It checks:
+
+| Invariant | Meaning |
+| --- | --- |
+| `genuine` | no payment is sent, and no call commits, for what the shards did not hold |
+| `once` | a call commits once at most |
+| `held` | what a call read before it paid stays so until the home lets go of it |
+| `noneForNothing` | a call pays again only after that |
+| `atomic` | no shard drops what the home committed |
+| `apart_` | no two calls hold what only one may |
 
 | Instance | Shows |
 | --- | --- |
@@ -44,6 +59,8 @@ lost, and it checks besides that no call is handed what only faulty members say 
 | `kept` | as `claims`, on a ledger of four members, one of whom may lie |
 | `opposed` | as `crossed`, on a ledger |
 | `heedless` | as `unclaimed`, on a ledger |
+| `booked` | two book a seat and a room, on a Byzantine fault tolerant shard each |
+| `entwined` | two paid, and each wants what the other holds: one lets go, and keeps its answer |
 
 ## What it leaves out
 
