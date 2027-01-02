@@ -6,6 +6,7 @@ use oleaph_cow::Id as _;
 use oleaph_levels::Level;
 use proptest::prelude::*;
 
+use super::awaited::Asking;
 use super::mail::{Dispatch, Mail, MailId, Mailed, Posted};
 use super::message::Message;
 use super::{
@@ -361,4 +362,19 @@ fn an_app_is_told_no_body_longer_than_it_takes() {
         let mailed = Mailed::new(MailId::from([1; MailId::LEN]), Vec::new(), came);
         assert_eq!(mailed.outcalled(id, &mail), Outcalled::new(id, told));
     }
+}
+
+#[test]
+fn a_call_asks_models_if_any_of_its_requests_is_for_one() {
+    let asks = |urls: &[&str]| {
+        let mut asking = Asking::new(None);
+        for url in urls {
+            let request = Request::new(Method::Post, url, 1);
+            assert_eq!(asking.ask(request).unwrap(), None);
+        }
+        asking.wanted().unwrap().asks_models()
+    };
+    let (web, model) = ("https://example.com/", "http://models.internal/v1/messages");
+    assert!(!asks(&[web]));
+    assert!(asks(&[web, model]));
 }

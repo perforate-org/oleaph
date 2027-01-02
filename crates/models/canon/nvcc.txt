@@ -1,0 +1,12 @@
+# CUDA's compiler, to check that the crate builds for NVIDIA GPUs: where there is a GPU, its
+# own toolkit does as well.
+nvidia-cuda-cccl==13.3.5.0.6 \
+    --hash=sha256:d5230098fa2df5021e1a00c0c4eee41797671a91119d31e892463e5ccf3ee326
+nvidia-cuda-crt==13.5.79 \
+    --hash=sha256:3f0bb34086652b99925eba59087b095fd10d5f9569c25bcb73e666ba4ebebb94
+nvidia-cuda-nvcc==13.5.79.post1 \
+    --hash=sha256:f798d20ae5a3684b4dd08b4d38e72c284023d21c2c99fee5917d02268e81fd6d
+nvidia-cuda-runtime==13.5.76 \
+    --hash=sha256:9b23c3a1cfd00e47ab730c5f74c5ae75521feb803bf4e65b7870e8b6bbff5f13
+nvidia-nvvm==13.5.79 \
+    --hash=sha256:6344a46b0d656b8a895ccce0e6e8d0d367b323dccaa6d8c3b0018d6d06c7caa9

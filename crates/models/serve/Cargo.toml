@@ -1,0 +1,38 @@
+[package]
+name = "oleaph-models"
+description = "A server of language models for Oleaph: it speaks the API of OpenAI, and gives the same answer, to the bit, on every machine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+# Computes on an NVIDIA GPU, if `--on nvidia` says so. Building it takes `nvcc`.
+nvidia = ["oleaph-canon/nvidia"]
+
+[dependencies]
+data-encoding.workspace = true
+getrandom.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+minijinja.workspace = true
+minijinja-contrib.workspace = true
+oleaph-canon.workspace = true
+oleaph-edge.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2.workspace = true
+thiserror.workspace = true
+tokenizers.workspace = true
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "sync"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "time"] }
+
+[lints]
+workspace = true

@@ -1371,9 +1371,10 @@ qwen3-8b http://10.0.0.5:8000/v1
 claude-sonnet-5-6 https://api.anthropic.com/v1 sk-ant-…
 ```
 
-That may be a server of your own, such as vLLM or llama.cpp, or a service on the web. Call the model
-what its server calls it. Give every node that answers HTTP or holds the space the same file, and
-then let the space ask with the console's `outcalls <name> models.internal`.
+That may be a server of your own, such as [`oleaph-models`](models.md), vLLM or llama.cpp, or a
+service on the web. Call the model what its server calls it. Give every node that answers HTTP or
+holds the space the same file, and then let the space ask with the console's `outcalls <name>
+models.internal`.
 
 The node finds the server by the `model` in the body, and sends it its key in place of the app's.
 One server is asked once, by one node, and all replicas keep what the app makes of the answer.
