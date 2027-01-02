@@ -200,7 +200,12 @@ impl From<&Misroutine> for State {
             Misroutine::Twice
             | Misroutine::NoDestination
             | Misroutine::NoVariable(_)
-            | Misroutine::Redeclared(_) => Self::Syntax,
+            | Misroutine::Redeclared(_)
+            | Misroutine::NoLoop(_)
+            | Misroutine::NoRow
+            | Misroutine::NoLabel(_)
+            | Misroutine::NoTurns(_)
+            | Misroutine::EndLabel { .. } => Self::Syntax,
             Misroutine::Constant(_) => Self::Constant,
             Misroutine::Unset(_) => Self::NoValue,
             Misroutine::Language(_) => Self::NoSetting,
@@ -335,6 +340,7 @@ impl From<&Fault> for State {
             Fault::HasEdges | Fault::NoEnd | Fault::NoRow => Self::ForeignKey,
             Fault::Crowded => Self::OutOfMemory,
             Fault::TooDeep => Self::TooDeep,
+            Fault::Endless(_) => Self::TooLarge,
             Fault::Taken(_) => Self::Unique,
             Fault::Shared => Self::Depended,
             Fault::Forbidden(_) | Fault::Unwitting => Self::Forbidden,
@@ -992,6 +998,17 @@ mod tests {
             (routine(Misroutine::NoVariable(some())), State::Syntax),
             (routine(Misroutine::NoDestination), State::Syntax),
             (routine(Misroutine::Redeclared(some())), State::Syntax),
+            (routine(Misroutine::NoLoop("exit")), State::Syntax),
+            (routine(Misroutine::NoRow), State::Syntax),
+            (routine(Misroutine::NoLabel(some())), State::Syntax),
+            (routine(Misroutine::NoTurns(some())), State::Syntax),
+            (
+                routine(Misroutine::EndLabel {
+                    label: None,
+                    said: some(),
+                }),
+                State::Syntax,
+            ),
             (routine(Misroutine::Constant(some())), State::Constant),
             (routine(Misroutine::Unset(some())), State::NoValue),
             (routine(Misroutine::Inline), State::InvalidFunction),
@@ -1143,6 +1160,7 @@ mod tests {
             (Fault::Taken(None), State::Unique),
             (Fault::Crowded, State::OutOfMemory),
             (Fault::TooDeep, State::TooDeep),
+            (Fault::Endless(1), State::TooLarge),
             (Fault::Shared, State::Depended),
             (Fault::Unwitting, State::Forbidden),
             (Fault::Unfitting, State::Unfitting),

@@ -4,7 +4,7 @@ pub(crate) mod element;
 
 use std::borrow::Cow;
 use std::io;
-use std::iter::successors;
+use std::mem;
 
 use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
@@ -100,6 +100,15 @@ impl IntoIterator for Row {
     }
 }
 
+impl<'r> IntoIterator for &'r Row {
+    type Item = &'r Held;
+    type IntoIter = std::slice::Iter<'r, Held>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
 impl Row {
     /// A row of `values` and nothing else.
     pub(crate) fn of<T: Into<Held>>(values: impl IntoIterator<Item = (Slot, T)>) -> Self {
@@ -111,18 +120,6 @@ impl Row {
         self.0.get(slot.get()).unwrap_or(&Held::NOTHING)
     }
 
-    /// The places that hold something, in order, and what each does.
-    pub(crate) fn filled(&self) -> impl Iterator<Item = (Slot, &Held)> {
-        let places = successors(Some(Slot::FIRST), |place| Some(place.next()));
-        let held = places.zip(&self.0);
-        held.filter(|(_, held)| **held != Held::NOTHING)
-    }
-
-    /// What each of its places holds, in order.
-    pub(crate) fn places(&self) -> impl Iterator<Item = &Held> {
-        self.0.iter()
-    }
-
     /// Puts `value` in `slot`.
     pub(crate) fn put(&mut self, slot: Slot, value: impl Into<Held>) {
         let length = self.0.len().max(slot.next().get());
@@ -132,6 +129,12 @@ impl Row {
         if let Some(held) = self.0.get_mut(slot.get()) {
             *held = value.into();
         }
+    }
+
+    /// What `slot` holds, which holds nothing from then on.
+    pub(crate) fn take(&mut self, slot: Slot) -> Held {
+        let held = self.0.get_mut(slot.get());
+        held.map_or(Held::NOTHING, |held| mem::replace(held, Held::NOTHING))
     }
 
     /// The row and each of `values` in its place.
@@ -194,7 +197,7 @@ mod tests {
         let [one, two] = vertices.map(|vertex| Element::Node(vertex).into_value());
         let values = [Value::Null, one, Value::List(vec![Value::Null, two])];
         let row = Row(values.map(Held::from).into());
-        let elements = row.filled().flat_map(|(_, held)| held.elements());
+        let elements = (&row).into_iter().flat_map(Held::elements);
         let found: Vec<_> = elements.filter_map(Element::vertex).collect();
         assert_eq!(found, vertices);
     }
@@ -211,11 +214,12 @@ mod tests {
     }
 
     #[test]
-    fn a_row_tells_which_places_hold_something() {
-        let [one, two] = [Slot::FIRST.next(), Slot::FIRST.next().next()];
-        let row = Row::of([(one, Value::Int64(1)), (two, Value::Null)]);
-        let held = Held::from(Value::Int64(1));
-        assert_eq!(row.filled().collect::<Vec<_>>(), [(one, &held)]);
+    fn what_is_taken_from_a_row_is_there_no_more() {
+        let second = Slot::FIRST.next();
+        let mut row = Row::of([(second, Value::Int64(1))]);
+        assert_eq!(row.take(second), Held::from(Value::Int64(1)));
+        assert_eq!(row.take(second), Held::NOTHING);
+        assert_eq!(row.take(second.next()), Held::NOTHING);
     }
 
     proptest! {

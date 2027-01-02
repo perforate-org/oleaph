@@ -30,9 +30,9 @@ use crate::plan::lower::{Purpose, Refused};
 use crate::plan::searched::Search;
 use crate::plan::window::Window;
 use crate::plan::{
-    Along, Around, Aside, Beside, Branch, Chosen, Fixpoint, Hop, Landing, Leading, Listed, Measure,
-    Once, Plan, Reach, Repeats, Score, Sets, Slot, Step, SystemQuery, Taken, Unmatched, Walks,
-    Worded,
+    Along, Around, Aside, Beside, Branch, Chosen, Fixpoint, Grown, Hop, Landing, Leading, Listed,
+    Measure, Once, Plan, Reach, Repeats, Score, Sets, Slot, Step, SystemQuery, Taken, Unmatched,
+    Walks, Worded,
 };
 
 /// What stands for the rows that a change beside a query came to.
@@ -912,7 +912,11 @@ impl Telltale<'_> {
                 self.0.hold(*slot, name.clone());
             }
         }
-        Explained::over("Recursive Union", [first, step])
+        let kind = match fixpoint.kept {
+            Grown::Every | Grown::Distinct => "Recursive Union",
+            Grown::Last(_) => "Loop",
+        };
+        Explained::over(kind, [first, step])
     }
 
     /// The groups of the rows of `from` that are alike `by` something, and what

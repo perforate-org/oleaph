@@ -88,6 +88,13 @@ pub(crate) enum Step {
     Reckon(Reckoning),
     /// The graph is asked or changed.
     Ask(Box<Asking>),
+    /// A loop begins for all that is known.
+    Begin,
+    /// Another turn of it begins with the next step for what has this field true. Once there is
+    /// none, the loop is over, and the step of this place is next.
+    Turn(String, usize),
+    /// The step of this place is next, which begins another turn.
+    Again(usize),
 }
 
 /// A statement for a list of records.
@@ -204,11 +211,8 @@ fn ready(trigger: Name, series: &Series, (rows, catalog): (Rows, &Catalog)) -> R
         Some((Reaction::variable(*version, name), *version, *property))
     });
     let tables = series.tables().iter();
-    let steps = series.stages().iter().map(|stage| match stage {
-        Stage::Reckon(reckoning) => Ok(Step::Reckon(reckoning.clone())),
-        Stage::Ask(ask) => Ok(Step::Ask(Box::new(asking(ask, catalog)?))),
-    });
-    let steps = steps.collect::<Result<Vec<_>, Unfit>>()?;
+    let mut steps = Vec::new();
+    add(&mut steps, series.stages(), catalog)?;
     let mut looks_at: BTreeSet<_> = series
         .looks_at()
         .iter()
@@ -231,6 +235,28 @@ fn ready(trigger: Name, series: &Series, (rows, catalog): (Rows, &Catalog)) -> R
         steps,
         looks_at,
     })
+}
+
+/// Adds what `stages` do to `steps`.
+fn add(steps: &mut Vec<Step>, stages: &[Stage], catalog: &Catalog) -> Result<(), Unfit> {
+    for stage in stages {
+        match stage {
+            Stage::Reckon(reckoning) => steps.push(Step::Reckon(reckoning.clone())),
+            Stage::Ask(ask) => steps.push(Step::Ask(Box::new(asking(ask, catalog)?))),
+            Stage::Loop(turns) => {
+                steps.push(Step::Begin);
+                let turn = steps.len();
+                steps.push(Step::Turn(turns.again().to_owned(), turn));
+                add(steps, turns.stages(), catalog)?;
+                steps.push(Step::Again(turn));
+                let after = steps.len();
+                if let Some(Step::Turn(_, end)) = steps.get_mut(turn) {
+                    *end = after;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The table that SQL has as `name`.
