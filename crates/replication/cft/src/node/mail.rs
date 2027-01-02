@@ -10,6 +10,7 @@ use crate::log::Entry;
 use crate::message::Message;
 
 use super::likeness::Likeness;
+use super::machine::Strain;
 
 /// Carries messages to the other replicas of the shard.
 ///
@@ -26,7 +27,7 @@ pub trait Link: Send + 'static {
 }
 
 /// What replicas send each other: a core's message, or part of an
-/// image, or how alike their states are.
+/// image, or how alike their states are, or how strained one is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Mail {
@@ -36,6 +37,8 @@ pub enum Mail {
     Image(Transfer),
     /// For the comparison of the machines' states.
     Likeness(Likeness),
+    /// For the leader: how far the disk of whoever sends it is behind.
+    Strain(Strain),
 }
 
 impl Mail {
@@ -48,7 +51,7 @@ impl Mail {
                 let bytes = append.entries().iter().map(Entry::weight);
                 bytes.fold(0, usize::saturating_add)
             }
-            Self::Core(_) | Self::Likeness(_) => 0,
+            Self::Core(_) | Self::Likeness(_) | Self::Strain(_) => 0,
             Self::Image(transfer) => transfer.weight(),
         }
     }
@@ -67,6 +70,10 @@ impl Mail {
                 likeness.encode(out);
                 Ok(())
             }
+            Self::Strain(strain) => {
+                strain.encode(out);
+                Ok(())
+            }
         }
     }
 
@@ -79,6 +86,7 @@ impl Mail {
         match bytes.first() {
             Some(&tag) if Transfer::tags(tag) => Transfer::decode(bytes).map(Self::Image),
             Some(&tag) if Likeness::tags(tag) => Likeness::decode(bytes).map(Self::Likeness),
+            Some(&tag) if Strain::tags(tag) => Strain::decode(bytes).map(Self::Strain),
             _ => Message::decode(bytes).map(Self::Core),
         }
     }

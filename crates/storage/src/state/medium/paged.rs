@@ -615,6 +615,19 @@ mod tests {
     }
 
     #[test]
+    fn pages_are_behind_once_their_keys_or_their_graph_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pages = Paged::open(dir.path()).unwrap();
+        let mut checkpoints = pages.checkpoints().unwrap();
+        for _ in 0..36 {
+            let freezing = checkpoints.freeze(Vec::new(), &Partitions::default());
+            let written = freezing.unwrap().unwrap().write().unwrap();
+            checkpoints.install(written).unwrap();
+        }
+        assert_eq!(checkpoints.strain(), 500, "36 files, where 24 are many");
+    }
+
+    #[test]
     fn keys_that_are_filled_in_are_not_folded_meanwhile() {
         assert!(folds(Paged::open));
         assert!(!folds(Paged::fill));

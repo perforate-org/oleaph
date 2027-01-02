@@ -20,7 +20,8 @@ use std::sync::mpsc::{Receiver, sync_channel};
 use std::thread;
 
 use oleaph_cft::{
-    Base, Fast, FastId, Footprint, Imaged, Imaging, Index, Machine, Members, Position, Sprout, Term,
+    Base, Fast, FastId, Footprint, Imaged, Imaging, Index, Machine, Members, Position, Sprout,
+    Strain, Term, Upkeep,
 };
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_feed::{Acts, Age, Done, Followed, Followers, Following, History, Recorder};
@@ -53,6 +54,7 @@ pub use self::imprint::Footing;
 pub(crate) use self::imprint::Imprint;
 use self::nursery::{InPages, Start};
 use self::steps::Steps;
+use self::upkeep::Merge;
 use super::order::Logged;
 use super::pledge::Pledge;
 
@@ -64,6 +66,7 @@ mod imprint;
 mod nursery;
 mod staging;
 mod steps;
+mod upkeep;
 
 /// What a replica's state holds besides its keys: how far it holds the
 /// log and who the members were there, where they are reached and, for the
@@ -1309,7 +1312,30 @@ impl Machine for ShardMachine {
         }
     }
 
+    fn upkeep(&mut self) -> Option<Box<dyn Upkeep>> {
+        let mut inner = self.0.write();
+        // Elsewhere, they are moved before long.
+        let at_home = inner.lies == Lies::AtHome;
+        let merging = at_home.then(|| inner.state.merging()).flatten();
+        drop(inner);
+        let of = self.clone();
+        let install = move |merged| {
+            // No checkpoint is written, nor the directory another's, meanwhile.
+            let checkpointing = Arc::clone(&of.0.read().checkpointing);
+            let _held = checkpointing.lock();
+            ShardStateOn::merged(|| of.0.write(), merged)
+        };
+        merging.map(|merging| -> Box<dyn Upkeep> { Box::new(Merge::new(merging, install)) })
+    }
+
+    fn strain(&mut self) -> Strain {
+        Strain::new(self.0.write().state.strain())
+    }
+
     fn restore(&mut self, stage: ShardStage, at: Index) -> io::Result<()> {
+        // What is written of the pages it holds goes in its place first.
+        let checkpointing = Arc::clone(&self.0.read().checkpointing);
+        let _held = checkpointing.lock();
         let (held, taking) = stage.into_parts();
         let held = held
             .filter(|held| held.applied == at)

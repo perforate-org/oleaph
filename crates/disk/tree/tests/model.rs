@@ -839,3 +839,16 @@ fn a_store_whose_directory_moved_is_checkpointed_where_it_is_now() {
         Some(&b"value"[..])
     );
 }
+
+#[test]
+fn a_store_tells_how_far_its_merges_are_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
+    for at in 0..36_u8 {
+        let _stored = tree.insert(&[at], &[at]).unwrap();
+        let mut checkpoints = tree.checkpoints();
+        let frozen = checkpoints.freeze(Vec::new()).unwrap().unwrap();
+        checkpoints.install(frozen.write().unwrap()).unwrap();
+    }
+    assert_eq!(tree.checkpoints().strain(), 500, "36, where 24 are many");
+}

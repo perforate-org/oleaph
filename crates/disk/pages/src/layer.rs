@@ -66,6 +66,11 @@ pub(crate) struct Base {
 }
 
 impl Base {
+    /// The same, put in its place at `path` since it was opened.
+    pub(crate) fn placed(self, path: PathBuf) -> Self {
+        Self { path, ..self }
+    }
+
     /// Opens the base at `path`.
     pub(crate) fn open(path: &Path) -> Result<Self, PagesError> {
         let file = Apart::open(path)?;
@@ -233,6 +238,11 @@ pub(crate) struct Overlay {
 }
 
 impl Overlay {
+    /// The same, put in its place at `path` since it was opened.
+    pub(crate) fn placed(self, path: PathBuf) -> Self {
+        Self { path, ..self }
+    }
+
     /// Opens the overlay at `path`.
     pub(crate) fn open(path: &Path) -> Result<Self, PagesError> {
         let file = Apart::open(path)?;

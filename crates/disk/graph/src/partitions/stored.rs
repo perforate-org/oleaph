@@ -312,6 +312,12 @@ impl Stored {
         self.pages.merging()
     }
 
+    /// How far merges are behind; see [`Pages::strain`].
+    #[must_use]
+    pub fn strain(&self) -> u32 {
+        self.pages.strain()
+    }
+
     /// Installs a merge; see [`Pages::installing`].
     ///
     /// # Errors

@@ -42,6 +42,7 @@ mod page;
 mod space;
 
 pub use error::PagesError;
+pub use oleaph_wal::disk::GoesOn;
 pub use page::{PAGE, Page, PageId};
 pub use space::{
     Checkpoint, Freezing, Install, Listed, Listing, Merged, Merging, Pages, Pinned, Replaced,

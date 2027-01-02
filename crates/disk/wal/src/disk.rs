@@ -35,7 +35,7 @@ mod sheet;
 pub use self::pile::{Pile, Piled};
 pub use self::room::Room;
 pub use self::scratch::Scratch;
-pub use self::sheet::Sheet;
+pub use self::sheet::{GoesOn, Sheet};
 
 /// What a store does to a file, recorded when the `power-loss` feature
 /// is on and a watched directory holds the file.
@@ -197,7 +197,7 @@ where
         .create_new(true)
         .open(path)?;
     note(Event::CreatedFile(path))?;
-    write(&mut Sheet::new(&mut file, path))?;
+    write(&mut Sheet::new(&mut file, path, &|| Ok(())))?;
     sync(&file, path, Reach::All)?;
     note(Event::Synced(path, file.metadata()?.len()))?;
     Ok(file)
@@ -351,14 +351,36 @@ impl Draft {
     where
         F: FnOnce(&mut Sheet<'_>) -> io::Result<()>,
     {
+        Self::write_while(&|| Ok(()), (dir, prefix), write)
+    }
+
+    /// As [`Draft::write`], but only while it `goes_on`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::write`], and that of `goes_on`.
+    pub fn write_while<F>(
+        goes_on: GoesOn<'_>,
+        (dir, prefix): (&Path, &str),
+        write: F,
+    ) -> io::Result<Self>
+    where
+        F: FnOnce(&mut Sheet<'_>) -> io::Result<()>,
+    {
         let mut temp = tempfile::Builder::new().prefix(prefix).tempfile_in(dir)?;
         note(Event::CreatedFile(temp.path()))?;
         let path = temp.path().to_path_buf();
-        write(&mut Sheet::new(temp.as_file_mut(), &path))?;
+        write(&mut Sheet::new(temp.as_file_mut(), &path, goes_on))?;
         let file = temp.as_file();
         sync(file, temp.path(), Reach::All)?;
         note(Event::Synced(temp.path(), file.metadata()?.len()))?;
         Ok(Self(temp))
+    }
+
+    /// Where it is until it is put in its place.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        self.0.path()
     }
 
     /// Renames it to `path`, over any file there, which is durable once its

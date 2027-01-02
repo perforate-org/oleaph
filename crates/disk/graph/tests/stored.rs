@@ -282,3 +282,19 @@ fn the_files_of_many_checkpoints_are_merged_into_few() {
     drop(stored);
     assert_eq!(reopened(dir.path(), last), partitions);
 }
+
+#[test]
+fn a_graph_tells_how_far_the_merges_of_its_files_are_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut stored = Stored::open(dir.path()).unwrap();
+    let mut partitions = Partitions::default();
+    partitions.cover(Vec::new());
+    for _ in 0..36 {
+        let _more = add(&mut partitions, 1);
+        let _seq = checkpoint(&mut stored, &partitions);
+        let settling = stored.settling().unwrap().unwrap();
+        let listed = stored.listed(settling.write().unwrap()).unwrap();
+        listed.remove().unwrap();
+    }
+    assert_eq!(stored.strain(), 500, "36 files, where 24 are many");
+}
