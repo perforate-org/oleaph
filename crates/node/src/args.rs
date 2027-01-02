@@ -480,12 +480,11 @@ use crate::args::keeping::forwarding::Forwarding;
 use crate::args::keeping::tending::{Carrying, Checking, Pruning};
 use crate::args::keeping::{Assigning, Bringing, Offer, Rounds, Showing};
 use crate::args::looking::{Counting, Looking, Tracing};
-use crate::args::platform::Work;
-pub use crate::args::platform::{BadCallee, Callee};
 use crate::args::project::deploying::Deploying;
 use crate::args::project::following::Following;
 use crate::args::project::linking::Linking;
 use crate::args::project::radicle::Radicle;
+pub use crate::args::resident::{BadCallee, Callee};
 use crate::args::seating::Seating;
 use crate::args::upkeep::Upkeep;
 
@@ -495,9 +494,8 @@ pub mod installation;
 mod inviting;
 pub mod keeping;
 pub mod looking;
-pub mod platform;
 pub mod project;
-mod resident;
+pub mod resident;
 pub mod seating;
 pub mod upkeep;
 

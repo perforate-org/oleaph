@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use crate::args::archival::{Archival, Place};
 use crate::args::installation::{Inquiry, Installation};
-use crate::args::platform::{Askers, Platform, Work};
 use crate::args::project::deploying::{Deploying, Going, OlderGo, Way};
 use crate::args::project::job::{Doing, Job};
 use crate::args::project::keyed::Keyed;
 use crate::args::project::linking::Linking;
+use crate::args::resident::{Askers, Platform, Work};
 use crate::args::seating::Seating;
 use crate::args::{Callee, Joining};
 use oleaph_bft::Credits;

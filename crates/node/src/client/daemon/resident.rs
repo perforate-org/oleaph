@@ -24,7 +24,7 @@ use tracing_subscriber::filter::LevelFilter;
 
 use crate::NodeError;
 use crate::args::Resident;
-use crate::args::platform::{self, Askers, Platform as Named, Work};
+use crate::args::resident::{self, Askers, Platform as Named, Work};
 use crate::client::daemon::elsewhere::{Elsewhere, Joined};
 use crate::client::look;
 
@@ -158,7 +158,7 @@ fn connected(named: &Named, board: impl Board + Send + 'static) -> io::Result<Pl
     })
 }
 
-fn discord(named: &platform::Discord) -> io::Result<Discord> {
+fn discord(named: &resident::Discord) -> io::Result<Discord> {
     let bot = Discord::new(std::fs::read_to_string(named.token())?.trim());
     Ok(match named.at() {
         Some((gateway, api)) => bot.at(gateway, api),
@@ -166,7 +166,7 @@ fn discord(named: &platform::Discord) -> io::Result<Discord> {
     })
 }
 
-fn telegram(named: &platform::Telegram) -> io::Result<Telegram> {
+fn telegram(named: &resident::Telegram) -> io::Result<Telegram> {
     let bot = Telegram::new(std::fs::read_to_string(named.token())?.trim());
     Ok(match named.at() {
         Some(url) => bot.at(url),
@@ -174,7 +174,7 @@ fn telegram(named: &platform::Telegram) -> io::Result<Telegram> {
     })
 }
 
-fn twitch(named: &platform::Twitch) -> io::Result<Twitch> {
+fn twitch(named: &resident::Twitch) -> io::Result<Twitch> {
     let text = std::fs::read_to_string(named.credentials())?;
     let mut words = text.split_whitespace();
     let (Some(id), Some(secret), Some(token), None) =
@@ -192,7 +192,7 @@ fn twitch(named: &platform::Twitch) -> io::Result<Twitch> {
     })
 }
 
-fn slack(named: &platform::Slack) -> io::Result<Slack> {
+fn slack(named: &resident::Slack) -> io::Result<Slack> {
     let text = std::fs::read_to_string(named.tokens())?;
     let mut tokens = text.split_whitespace();
     let (Some(app), Some(bot), None) = (tokens.next(), tokens.next(), tokens.next()) else {

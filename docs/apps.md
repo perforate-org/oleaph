@@ -1379,7 +1379,7 @@ The node finds the server by the `model` in the body, and sends it its key in pl
 One server is asked once, by one node, and all replicas keep what the app makes of the answer.
 
 - It works in a `cft` space, and both ways of [calling out](#call-out-over-http) do. In a `bft` space
-  the handler gets `Forbidden`.
+  the handler gets `Forbidden`. A request that is awaited there fails.
 - Apps ask for `/chat/completions`, `/responses`, `/completions`, `/embeddings` and `/messages`, and
   `GET /models` lists the names. Nothing else of the server is open to them.
 - A call that asks a model waits at most 5 minutes in all, and nothing else waits for it meanwhile.
