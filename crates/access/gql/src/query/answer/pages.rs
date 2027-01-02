@@ -162,8 +162,8 @@ impl Pages {
                 fitted => fitted?,
             };
             self.stations = stations;
-            let lease = run.take(Weigh::weigh_all(&rows))?;
-            let (page, rest) = level.made(next.len(), (rows, lease), steps.len());
+            let held = run.take(Weigh::weigh_all(&rows))?;
+            let (page, rest) = level.made(next.len(), (rows, held), steps.len());
             self.levels.extend(rest);
             let lease = run.take(Weigh::weigh_all(&page))?;
             return Ok(Found::came(query, run, page, lease));
