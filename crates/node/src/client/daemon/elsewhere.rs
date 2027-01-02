@@ -15,7 +15,7 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::runtime::Handle;
 
 use crate::NodeError;
-use crate::args::platform::Askers;
+use crate::args::resident::Askers;
 use crate::args::{Callee, Resident};
 
 /// How a runner reaches the cluster.

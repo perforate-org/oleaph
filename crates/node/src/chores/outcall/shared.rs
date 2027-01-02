@@ -30,7 +30,7 @@ use oleaph_consensus::Replicated as _;
 use oleaph_http::{Allowed, Sender};
 use oleaph_net::{BftReplica, Near, Wall};
 use oleaph_shard::{ShardId, SpaceId};
-use oleaph_storage::{Call, Deadline, Interpreted, Request, Response};
+use oleaph_storage::{Addressee, Call, Deadline, Interpreted, Request, Response, Unanswered};
 
 use super::{Flight, Work};
 
@@ -102,7 +102,11 @@ pub(super) async fn fetch(
         None => Allowed::by_host(places),
     };
     let name = question.name(replica.shard().id());
-    let fetched = sender.send(&name, &request, &allowed).await;
+    let fetched = match request.addressee() {
+        // No two members need get the same of a model that they ask so.
+        Addressee::Model => Err(Unanswered::Forbidden),
+        Addressee::Web | _ => sender.send(&name, &request, &allowed).await,
+    };
     // An answer the shard did not take is fetched again on a later look, if
     // the app awaits it still.
     drop(replica.answer(&question, fetched.map(plain)).await);

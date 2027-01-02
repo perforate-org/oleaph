@@ -200,6 +200,13 @@ below are covered so far.
 | the app gets the response that `f + 1` of them agree on | Test: [`an_app_is_told_what_one_more_than_the_faults_say_alike`](../crates/replication/bft/src/replica/rules/apps/answers.rs) |
 | or `Disagreed` after 30 seconds | Test: [`an_app_waits_for_the_silent_only_so_long`](../crates/replication/bft/src/replica/rules/apps/answers.rs) |
 | Only the status, the body and `content-type` are compared | Test: [`a_plain_response_keeps_the_kind_of_its_body_and_no_other_header`](../crates/node/src/chores/outcall/shared.rs) |
+| An app asks the models that its nodes reach at `http://models.internal/v1` | Test: [`an_app_asks_a_model_wherever_its_server_lies`](../crates/access/http/src/calls/outcall/tests.rs) |
+| The node finds the server by the `model` in the body, and sends it its key in place of the app's. | Test: [`a_model_is_asked_at_its_server_with_the_key_of_the_node`](../crates/access/http/src/calls/outcall/models/tests.rs) |
+| One server is asked once, by one node, and all replicas keep what the app makes of the answer. | Test: [`nobody_waits_for_who_asks_a_model`](../crates/node/tests/console/apps/paying.rs) |
+| In a `bft` space the handler gets `Forbidden`. | Test: [`an_app_on_a_bft_space_asks_no_model_yet`](../crates/node/tests/console/apps/paying.rs) |
+| Nothing else of the server is open to them. | Test: [`what_no_server_is_asked_is_answered_as_the_apis_do`](../crates/access/http/src/calls/outcall/models/tests.rs) |
+| A call that asks a model waits at most 5 minutes in all, and nothing else waits for it meanwhile. | Test: [`a_call_that_asks_a_model_may_take_longer_until_others_wait_for_it`](../crates/access/client/src/direct/tests/fetching.rs); Test: [`nobody_waits_for_who_asks_a_model`](../crates/node/tests/console/apps/paying.rs) |
+| once it has sent another server a `POST` it waits at most 30 seconds more. | Test: [`a_call_that_asks_a_model_may_take_longer_until_others_wait_for_it`](../crates/access/client/src/direct/tests/fetching.rs) |
 | The program handles each request once, and the handler runs once, whatever machine dies meanwhile. | Model: [`once`](../specs/mailbox/mailbox.qnt); Test: [`another_leader_goes_on_wherever_one_stopped`](../crates/access/lenticel/tests/plot/courier.rs) |
 | A request waits for four days, or as many milliseconds as `within` says, and then the handler gets `expired`. | Test: [`a_mail_no_daemon_answers_in_time_is_given_up`](../crates/access/lenticel/tests/plot/courier.rs) |
 | A request may take 128 KiB with its headers, and a response 1 MiB. | **Nothing yet.** Only trials that are run by hand sent some of this size. |
@@ -455,7 +462,7 @@ below are covered so far.
 | When that machine dies, another continues from the same point within seconds. | **Nothing yet.** A trial that is run by hand measures how long it takes (crates/access/lenticel/trials/discord), and no test does. |
 | another continues from the same point | Test: [`only_the_holder_of_the_lease_claims`](../crates/access/lenticel/tests/plot/main.rs) |
 | What it writes while it handles one message is stored once, when it is done, so a counter does not count twice after a crash. | Test: [`a_turn_reaches_the_shard_as_it_ends`](../crates/access/lenticel/tests/plot/redis.rs); Test: [`a_turn_that_runs_again_gets_the_same_replies`](../crates/access/lenticel/tests/plot/redis.rs) |
-| The address is `http://`, the app's name, then `.oleaph.internal`. | Test: [`an_app_is_at_a_host_of_its_own`](../crates/node/src/args/platform.rs) |
+| The address is `http://`, the app's name, then `.oleaph.internal`. | Test: [`an_app_is_at_a_host_of_its_own`](../crates/node/src/args/resident.rs) |
 | The app sees which daemon called | Test: [`a_request_reaches_an_app_as_over_http`](../crates/access/lenticel/tests/plot/apps.rs); Test: [`a_hono_app_reads_who_called_and_the_calls_moment`](../crates/procedures/wasm/tests/js.rs) |
 | The app does not run it a second time: the program gets the first reply. | Test: [`a_call_whose_reply_the_runner_took_with_it_runs_once`](../crates/access/lenticel/tests/plot/apps.rs); Test: [`a_daemon_s_call_runs_once_until_its_next_turn`](../crates/storage/src/command/kept/running/tests/apps.rs) |
 | A call that only reads is not kept, and reads again. | Test: [`a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number`](../crates/storage/src/command/kept/running/tests/apps.rs) |

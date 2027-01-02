@@ -40,8 +40,9 @@ npx oleaph-js build app.ts app.wasm
   a JS app, a Rust app and a client read each other's maps. `t` holds the
   types of keys and values, such as `t.json()` for objects.
 - The app runs on every replica alike: `Date.now()` reads the call's
-  moment and stands still, and a timer waits forever (set one with
-  `db.schedule`).
+  moment and stands still while the app works. A timer, as of `setTimeout`,
+  keeps nobody waiting: once the app does nothing else, its clock moves on
+  to it. For something to run later, use `db.schedule`.
 - No two calls draw the same random values. Draw what nobody may know
   ahead, such as the winner of a lottery or a secret, with `crypto`:
   `crypto.randomUUID()`, `crypto.getRandomValues()`, or `randomInt(6)` of
