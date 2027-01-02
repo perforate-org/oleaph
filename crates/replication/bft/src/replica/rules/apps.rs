@@ -15,9 +15,9 @@ use oleaph_crypto::{Callers, Principal, Trust, Word};
 use oleaph_jobs::{Issuer, ServiceKey};
 use oleaph_shard::{Applied, FieldedShard, Shard};
 use oleaph_storage::{
-    Abort, AppName, Call, Command, Deadline, Digest, Editions, FieldedState, Install, Installed,
-    KvOp, Lacked, LogEntry, MessageId, OutcallId, Outcalled, Outcome, Packed, Prefix, Published,
-    Request, Steer, Touches, Unhanded, Version, Wanted, Way, WriteBatch,
+    Abort, AppName, Call, Command, Deadline, Digest, Editions, FieldedState, Halting, Install,
+    Installed, KvOp, Lacked, LogEntry, MessageId, OutcallId, Outcalled, Outcome, Packed, Prefix,
+    Published, Request, Steer, Touches, TxnId, Unhanded, Version, Wanted, Way, WriteBatch,
 };
 
 use super::Disallowed;
@@ -341,7 +341,87 @@ impl Apps {
         on: (&FieldedState, Deadline),
         sitting: Sitting<'_>,
     ) -> Vec<Handler> {
-        self.handlers.turns(on, sitting)
+        let asks = |due| self.asks_apart(due);
+        self.handlers.turns(on, sitting, asks)
+    }
+
+    /// Whether the call across shards that takes `due` awaits an answer.
+    fn asks_apart(&self, due: Due) -> bool {
+        self.unfinished
+            .asks_apart(|call| Due::of(call) == Some(due))
+    }
+
+    /// Whether `call` awaits an answer, as a call across shards.
+    pub(crate) fn asks(&self, call: &Call) -> bool {
+        Due::of(call).is_some_and(|due| self.asks_apart(due))
+    }
+
+    /// As [`Handlers::mishears`].
+    pub(crate) fn mishears(&self, call: &Call) -> bool {
+        self.handlers.mishears(call)
+    }
+
+    /// As [`Handlers::asks_until`].
+    pub(crate) fn asks_until(&self, call: &Call) -> Option<Deadline> {
+        self.handlers.asks_until(call)
+    }
+
+    /// As [`Handlers::recalled`].
+    pub(crate) fn recalled(&self, kv: &FieldedState, call: &Call) -> Option<Call> {
+        self.handlers.recalled(kv, call)
+    }
+
+    /// As [`Handlers::holder`].
+    pub(crate) fn holder(&self, call: &Call) -> Option<(TxnId, Deadline)> {
+        self.handlers.holder(call)
+    }
+
+    /// As [`Handlers::goes_on`].
+    pub(crate) fn goes_on(&self, call: &Call, txn: TxnId) -> bool {
+        self.handlers.goes_on(call, txn)
+    }
+
+    /// Whether `txn` holds the keys of a call at `now` that awaits an answer, or
+    /// that had one a short while ago.
+    pub(crate) fn holds(&self, txn: TxnId, now: Deadline) -> bool {
+        self.unfinished.is_of_txn(txn) || self.handlers.holds(txn, now)
+    }
+
+    /// Has the members send what `halting`, a call across shards, stopped for at
+    /// the version `at`, at the moment `now`, which `origin` says so of. Once that
+    /// is answered, it is [told](Apps::hear_apart).
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Crowded`] when the shard has too much to do yet, and
+    /// [`Abort::Wanting`] when the call may not ask for that, now or later.
+    pub(crate) fn ask_apart(
+        &mut self,
+        halting: &Halting,
+        (origin, at, now): (Origin, Version, Deadline),
+    ) -> Result<(), Abort> {
+        let call = halting.call();
+        let due = Due::of(call).ok_or(Abort::Wanting)?;
+        if self.asks_apart(due) || !self.handlers.may_hear(call) {
+            return Err(Abort::Crowded);
+        }
+        let halted = Halted::new(origin, call.clone(), now);
+        let halted = halted.lasting(self.handlers.asks_until(call));
+        let wanted = halting.wanted().clone();
+        let asking = halted.asking(((at, now), wanted), Touches::default());
+        let asking = asking.filter(|asking| !asking.is_over(now));
+        let asking = asking.ok_or(Abort::Wanting)?;
+        self.keep_halted(asking).map_err(|Crowded| Abort::Crowded)
+    }
+
+    /// As [`Handlers::hear`].
+    pub(crate) fn hear_apart(
+        &mut self,
+        call: Call,
+        until: (Deadline, Deadline),
+        txn: Option<TxnId>,
+    ) {
+        self.handlers.hear(call, until, txn);
     }
 
     /// As [`Letters::keep`].

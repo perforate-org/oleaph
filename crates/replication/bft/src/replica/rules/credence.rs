@@ -11,7 +11,7 @@ use oleaph_web::{Unproven, vouched};
 
 use super::Disallowed;
 use super::apps::Apps;
-use super::calls::NOT_LET_IN;
+use super::calls::{NOT_LET_IN, UNHEARD};
 use super::shared::Tenant;
 use crate::order::Asked;
 
@@ -76,7 +76,7 @@ impl<'ledger> Credence<'ledger> {
         let elsewhere = self
             .owing
             .is_some_and(|(here, _)| !here.keys().contains(&call.home()));
-        if elsewhere && call.is_by_shard() {
+        if elsewhere && (call.is_by_shard() || call.answers().is_some()) {
             return Ok(());
         }
         self.takes(kv, call, signed)
@@ -109,12 +109,17 @@ impl<'ledger> Credence<'ledger> {
     /// Whether `call` is as it may be made where a shard gives random values:
     /// `None` when that is for what brought it to say.
     ///
-    /// One that says it has a value is the one that the shard owes, whoever makes
+    /// One that says what it was answered is the one that the shard had asked for
+    /// that, and owes it. One that says it has a value is the one that the shard owes, whoever makes
     /// it: the shard has it run. Once it ran, whoever may make it, or knows the
     /// value, is told what it came to. And one that the same brought runs with
     /// that value or not at all, or its caller would have a choice.
     fn as_given(self, kv: &FieldedState, call: &Call) -> Option<Result<(), Disallowed>> {
         let (_, apps) = self.owing?;
+        if call.answers().is_some() {
+            let owed = apps.owes(kv, call);
+            return Some(owed.then_some(()).ok_or_else(|| Disallowed::new(UNHEARD)));
+        }
         let is_given = matches!(call.draw(), Some(Random::Given(_)));
         if is_given && apps.owes(kv, call) {
             return Some(Ok(()));

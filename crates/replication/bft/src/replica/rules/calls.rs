@@ -328,7 +328,8 @@ pub(crate) fn may(
 /// The first phase of a call across shards, if `sender` may ask it of the
 /// shard: a call it may ask of one shard alone, as [`call`] says. What it
 /// writes, and that it takes the message it delivers or the answer it hands
-/// on, the shard finds itself.
+/// on, the shard finds itself. One that says what other servers answered it is
+/// for `vouched` too, which knows what the shard itself heard.
 pub(super) fn ahead(
     ahead: Box<Ahead>,
     sender: Principal,
@@ -336,9 +337,7 @@ pub(super) fn ahead(
 ) -> Result<Command, Disallowed> {
     if !ahead.call().is_its_to_tell() {
         Err(Disallowed::new(NOT_OWNED))
-    } else if ahead.call().answers().is_some() {
-        Err(Disallowed::new(UNHEARD))
-    } else if claims(ahead.call()) {
+    } else if claims(ahead.call()) || ahead.call().answers().is_some() {
         vouched(ahead.call()).map(|()| Command::Ahead(ahead))
     } else if is_made_by(ahead.call(), sender) {
         Ok(Command::Ahead(ahead))
@@ -356,7 +355,7 @@ const NOT_OWNED: &str = "only its owner speaks on a WebSocket";
 
 /// Why a call that brings what other servers answered is refused: its sender
 /// may have made that up.
-const UNHEARD: &str = "a call does not say what others answered it";
+pub(super) const UNHEARD: &str = "a call does not say what others answered it";
 
 /// Whether `call` says more of who makes it than that its sender does, or no
 /// one: who signed the request it carries, what brought it, or the daemon; or

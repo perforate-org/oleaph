@@ -83,6 +83,7 @@ use oleaph_graph::EdgeIntents;
 use crate::across::{Deadline, Moments, Primary, Stamp, TxnId};
 use crate::command::app::AppName;
 use crate::command::body::Release;
+use crate::command::kept::running::course::{Claimed, Halting};
 use crate::command::kept::running::leaving::Leaving;
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::message::Delivery;
@@ -164,6 +165,27 @@ impl Prepare {
     #[must_use]
     pub const fn part(&self) -> &Part {
         &self.part
+    }
+
+    /// Which turn of its transaction this is: the first, unless the call that
+    /// wrote it was made again with answers that it had stopped for.
+    #[must_use]
+    pub fn turn(&self) -> u32 {
+        self.part.claim().map_or(0, Claimed::turn)
+    }
+
+    /// Whether the call that wrote it stopped for answers: then it is never to
+    /// commit.
+    #[must_use]
+    pub fn halts(&self) -> bool {
+        self.part.claim().is_some_and(Claimed::halts)
+    }
+
+    /// The call that stopped for answers, if this shard is to have its requests
+    /// sent.
+    #[must_use]
+    pub fn halting(&self) -> Option<&Halting> {
+        self.part.claim()?.halting()
     }
 
     /// What this shard's part reads and writes.
@@ -335,9 +357,6 @@ const PART: &str = "oleaph 2026-11 transaction part";
 /// The context of an outline's digest.
 const OUTLINE: &str = "oleaph 2026-11 transaction outline";
 
-/// The context the digests of claims are derived in.
-const CLAIM: &str = "oleaph 2026-12 call claim";
-
 /// The most parts an outline names: far more shards than one transaction
 /// should touch, and few enough to decode without fear.
 pub const MAX_PARTS: usize = 1024;
@@ -443,7 +462,7 @@ impl Part {
     /// The part as [`Part::by`] says, as a shard found it running the call
     /// on what `claim` says.
     #[must_use]
-    pub(crate) fn claimed(self, app: AppName, release: Release, claim: ClaimDigest) -> Self {
+    pub(crate) fn claimed(self, app: AppName, release: Release, claim: Claimed) -> Self {
         self.written_by(Author {
             app,
             release,
@@ -495,6 +514,10 @@ impl Part {
         self.by.as_deref()
     }
 
+    fn claim(&self) -> Option<&Claimed> {
+        self.writer()?.claim.as_ref()
+    }
+
     /// The space its keys are keys of.
     #[must_use]
     pub const fn space(&self) -> SpaceId {
@@ -534,7 +557,7 @@ impl Part {
     /// Appends `space u32 | transaction | by | edges | handing`, the
     /// transaction as [`Transaction`] encodes it, `by` a 0 for no app, or
     /// a 1, the app's name length prefixed and its release, or a 2, the same
-    /// and the digest of the claim the shard found it from, each followed
+    /// and the claim the shard found it from, as `Claimed::encode` does, each followed
     /// by what it leaves, as `Leaving::encode` writes it,
     /// the edges as [`EdgeIntents::encode`] writes them, and `handing` a 0
     /// for none, or as `Handing::encode` writes it.
@@ -556,8 +579,8 @@ impl Part {
                 out.push(if claim.is_some() { 2 } else { 1 });
                 app.encode(out)?;
                 release.encode(out);
-                if let Some(ClaimDigest(claim)) = claim {
-                    out.extend_from_slice(claim);
+                if let Some(claim) = claim {
+                    claim.encode(out)?;
                 }
                 left.encode(out)?;
             }
@@ -589,7 +612,7 @@ impl Part {
             2 => {
                 let app = AppName::decode(reader)?;
                 let release = Release::decode(reader)?;
-                part.claimed(app, release, ClaimDigest(reader.read()?))
+                part.claimed(app, release, Claimed::decode(reader)?)
                     .leaving(Leaving::decode(reader)?)
             }
             _ => return Err(DecodeError::Invalid),
@@ -608,7 +631,7 @@ impl Part {
 pub struct Author {
     app: AppName,
     release: Release,
-    claim: Option<ClaimDigest>,
+    claim: Option<Claimed>,
     left: Leaving,
 }
 
@@ -628,18 +651,6 @@ impl Author {
     /// What its call leaves on the shard besides what the part writes.
     pub(crate) const fn leaves(&self) -> &Leaving {
         &self.left
-    }
-}
-
-/// What names a [`Claim`](crate::Claim) in the parts it makes: the hash of
-/// its encoding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ClaimDigest([u8; 32]);
-
-impl ClaimDigest {
-    /// The digest of the claim that encodes as `encoded`.
-    pub(crate) fn of(encoded: &[u8]) -> Self {
-        Self(hash(CLAIM, encoded))
     }
 }
 

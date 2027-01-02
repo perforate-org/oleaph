@@ -67,7 +67,7 @@ use self::ahead::too_many;
 use self::glance::glance;
 use self::listing::listed_at;
 use self::pieces::{Entries, Valued, entries_at, value_at};
-use self::resolve::{clear, decide, decision, grounded, proving};
+use self::resolve::{clear, decide, decision, grounded, proving, told};
 use self::telling::{Telling, caught_up, caught_up_on};
 use crate::remote::{Asked, Call, Grasp, Holding, MOST_LATEST, Progress, Reply, bounds};
 use crate::shards::results::Finds;
@@ -128,6 +128,14 @@ pub(crate) enum Ending {
     /// It wrote nothing, as on this shard something is held for this call,
     /// which awaits an answer.
     InTheWay(ShardId, RequestId),
+}
+
+impl Ending {
+    /// This, unless nothing came of the transaction for what was in its way.
+    fn gone_through(self) -> Option<Self> {
+        let is_gone = matches!(self, Self::Out(Transacted::Aborted) | Self::Refused(_));
+        (!is_gone).then_some(self)
+    }
 }
 
 /// Leave for one transaction to span two spaces of different
@@ -252,6 +260,7 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
             shard,
             primary,
             caller: None,
+            turn: 0,
         }
     }
 
@@ -310,6 +319,17 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         (first, prepares): (ShardId, Vec<Outgoing>),
         changed: Changed,
     ) -> Ending {
+        let answers = self.prepare_after(&plan, (first, prepares)).await;
+        self.conclude(plan, answers, changed).await
+    }
+
+    /// What each of `prepares` came to, of a turn of `plan`: the shard `first`
+    /// prepares before the others, which are shown that it did.
+    async fn prepare_after(
+        self,
+        plan: &Plan,
+        (first, prepares): (ShardId, Vec<Outgoing>),
+    ) -> Vec<(ShardId, Prepared)> {
         let (leads, follow): (Vec<_>, Vec<_>) = prepares
             .into_iter()
             .partition(|(shard, ..)| *shard == first);
@@ -318,12 +338,12 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
         if answers.iter().all(is_held) {
             let shown = follow.into_iter().map(|(shard, prepare)| async move {
                 let told = (shard, prepare, &[first][..]);
-                let reply = grounded(self.shards, told, (plan.id, Progress::Prepared)).await;
+                let reply = grounded(self.shards, told, (plan.id, plan.progress())).await;
                 (shard, prepared(reply))
             });
             answers.extend(join_all(shown).await);
         }
-        self.conclude(plan, answers, changed).await
+        answers
     }
 
     /// What each of `prepares`, sent at once, came to.
@@ -384,7 +404,8 @@ impl<'shards, S: Shards> Coordinator<'shards, S> {
                 Decision::Abort => &[],
                 Decision::Commit(_) | Decision::Committed(_) | _ => proving(assurance, &others),
             };
-            let decided = decide(self.shards, plan.shard, proposal, shown).await;
+            let asked = (plan.shard, proposal, shown);
+            let decided = told(self.shards, asked, plan.progress()).await;
             let decided = (plan.shard, decided?);
             let txn = (id, primary_key, deadline);
             Some(self.end(decided, txn, (others, changed)).await)
@@ -435,6 +456,8 @@ struct Plan {
     primary: Primary,
     /// The call that wrote it, if it waits for others.
     caller: Option<Caller>,
+    /// Which of its [turns](oleaph_storage::Claim::at_turn) is prepared.
+    turn: u32,
 }
 
 /// A call of an app that waits for what is held for others, and whether it
@@ -462,6 +485,11 @@ impl Plan {
     /// What each prepare of it says: its id, its primary and its deadline.
     fn txn(&self) -> (TxnId, Primary, Deadline) {
         (self.id, self.primary.clone(), self.deadline)
+    }
+
+    /// How far a shard came that prepared its part of this turn.
+    const fn progress(&self) -> Progress {
+        Progress::Turn(self.turn)
     }
 }
 
@@ -1345,6 +1373,7 @@ impl<S: Shards> Across<'_, S> {
         let deciding = self.part(primary.space(), primary.key()).await?;
         let shard = deciding.shard.id();
         let plan = Plan {
+            turn: 0,
             id: lock.id(),
             deadline: lock.deadline(),
             shard,

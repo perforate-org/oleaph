@@ -31,6 +31,8 @@ use crate::span::{End, SpaceId, Span, Spans};
 use crate::state::{KvState, Noted};
 use crate::version::Version;
 
+mod halting;
+
 /// Reads a key of each shard and all of the area, and writes one of each.
 const SUMS: &str =
     "read app/shop/a\nread app/shop/z\nall\nput app/shop/b 1\nput app/shop/y 1\nburn 7";
@@ -68,9 +70,14 @@ fn shards(body: &str) -> [KvState; 2] {
 /// Has another transaction of the app, which ran [`SUMS`], write `value` to
 /// `key`, at versions 3 and 4.
 fn write(state: &mut KvState, key: &str, value: &str) {
+    write_by(state, SUMS, (key, value));
+}
+
+/// [`write`], by a transaction that ran `body`.
+fn write_by(state: &mut KvState, body: &str, (key, value): (&str, &str)) {
     let batch = WriteBatch::new().put(key, value);
-    let sums = Digest::component(SUMS.as_bytes());
-    assert_eq!(prepare(state, 3, batch, Some(sums)), prepared());
+    let ran = Digest::component(body.as_bytes());
+    assert_eq!(prepare(state, 3, batch, Some(ran)), prepared());
     let primary = Primary::new(SpaceId::DEFAULT, key);
     let commit = Decision::Commit(Moments::since(Deadline::ZERO));
     let decide = Decide::new(TxnId::new(3), primary, Deadline::from_millis(100), commit);
@@ -94,12 +101,17 @@ fn within(states: &[KvState; 2], span: &Span) -> Vec<(Vec<u8>, Vec<u8>)> {
 /// Everything the app of `body` reads on `states`, as a coordinator finds
 /// it.
 fn read(states: &[KvState; 2], body: &str) -> Scout {
+    read_for(states, body, &call())
+}
+
+/// [`read`], of `call`.
+fn read_for(states: &[KvState; 2], body: &str, call: &Call) -> Scout {
     let digest = Digest::component(body.as_bytes());
     let kept = Kept::installed(states[0].procedure(digest), states[0].allowance(), digest);
     let mut scout = Scout::default();
     // Each run reads one key or span more than the one before.
     for _ in 0..64 {
-        match kept.run(&call(), Deadline::ZERO, &mut scout) {
+        match kept.run(call, Deadline::ZERO, &mut scout) {
             Ok(ran) => {
                 assert!(ran.is_ok());
                 return scout;

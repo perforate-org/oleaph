@@ -79,6 +79,7 @@ pub use command::kept::modules::{
     keep as keep_module,
 };
 pub use command::kept::rewriting::{Rewriting, Snag, Stopped};
+pub use command::kept::running::course::Halting;
 pub use command::kept::running::keeping::{
     CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, KEPT_WHILE_READ, drawn_by,
 };

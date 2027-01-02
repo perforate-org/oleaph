@@ -581,7 +581,7 @@ df61a79290ad5757 crates/node/tests/console/apps/paying.rs a_timer_waits_for_who_
 5babb966af57e4fe crates/node/tests/console/apps/paying.rs an_app_that_a_daemon_calls_pays_too
 7b5ff34ce7ffac93 crates/node/tests/console/apps/paying.rs nobody_waits_for_who_asks_a_model
 6ef7e939515f4557 crates/node/tests/console/apps/paying.rs of_all_who_want_a_seat_on_a_bft_space_only_one_pays
-c01efdd0fd66fe64 crates/node/tests/console/apps/paying.rs of_all_who_want_a_seat_only_one_pays
+b991583ffa2de60c crates/node/tests/console/apps/paying.rs of_all_who_want_a_seat_only_one_pays
 c6dab65db347a889 crates/node/tests/console/apps/rollout.rs a_version_goes_on_and_back_by_itself_in_a_space_that_shares_a_shard
 acf827d863bb8fd5 crates/node/tests/console/archive.rs a_bft_space_starts_again_as_a_new_one_as_of_a_moment
 c2e8eb2a7fbf163b crates/node/tests/console/archive.rs a_node_archives_a_bft_shard_no_longer_than_its_charter_lets_it

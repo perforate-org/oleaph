@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_storage::{Command, Deadline, MAX_PARTS, MessageId, Window};
+use oleaph_storage::{Command, Deadline, MAX_PARTS, MessageId, Stage, Window};
 
 use crate::remote::{ASKED, DELIVER, GROUNDED, LIST, MAX_WINDOWS, put_count};
 
@@ -92,4 +92,58 @@ pub(in crate::remote) fn read_listed(
         windows.push(Window::decode(reader)?);
     }
     Ok((windows, since))
+}
+
+/// How far a transaction across shards is to have come on a shard: see
+/// [`Call::Txn`](crate::remote::Call::Txn).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Progress {
+    /// Its part is prepared there, or decided already.
+    Prepared,
+    /// Its part for this turn of it, or a later one, is prepared there, or it is
+    /// decided already ([`Claim::at_turn`](oleaph_storage::Claim::at_turn)).
+    Turn(u32),
+    /// It is decided there.
+    Decided,
+    /// It came as far as it did, if it began there at all: the proof is of
+    /// where the shard stands.
+    Any,
+}
+
+impl Progress {
+    /// Whether a transaction at `stage`, or none, came this far.
+    #[must_use]
+    pub const fn is_reached_at(self, stage: Option<Stage>) -> bool {
+        match (self, stage) {
+            (Self::Turn(sought), Some(Stage::Prepared { turn, .. })) => turn >= sought,
+            (Self::Prepared | Self::Turn(_), stage) => stage.is_some(),
+            (Self::Decided, stage) => matches!(stage, Some(Stage::Decided { .. })),
+            (Self::Any, _) => true,
+        }
+    }
+
+    /// Appends `1`, `2` or `3`, or `4 | turn u32`.
+    pub(in crate::remote) fn encode(self, out: &mut Vec<u8>) {
+        match self {
+            Self::Prepared => out.push(1),
+            Self::Decided => out.push(2),
+            Self::Any => out.push(3),
+            Self::Turn(turn) => {
+                out.push(4);
+                out.extend_from_slice(&turn.to_le_bytes());
+            }
+        }
+    }
+
+    /// Reads what [`Progress::encode`] wrote.
+    pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            1 => Ok(Self::Prepared),
+            2 => Ok(Self::Decided),
+            3 => Ok(Self::Any),
+            4 => Ok(Self::Turn(reader.read()?)),
+            _ => Err(DecodeError::Invalid),
+        }
+    }
 }

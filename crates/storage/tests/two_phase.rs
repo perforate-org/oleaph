@@ -725,6 +725,7 @@ fn a_shard_shows_where_each_transaction_stands() {
         Stage::Prepared {
             outline,
             part,
+            turn: 0,
             moments: Moments::past(START),
         },
     );

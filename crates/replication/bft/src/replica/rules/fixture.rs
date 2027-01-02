@@ -136,7 +136,8 @@ fn adds(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
 }
 
 /// What one `step` of `call` comes to, if the call ends there: `read`, `write`
-/// and `free` a key, which ends it if somebody has that, `bet` and `deal`, which
+/// and `free` a key, which ends it if somebody has that, `far`, which sets a timer
+/// whose handler may touch what starts with a name, `bet` and `deal`, which
 /// pay what `chance` and the number of the call say, or `pay`, `tip` and `look`, of which the last may be sent
 /// twice: it ends with why there was no answer.
 fn step_of(
@@ -157,6 +158,11 @@ fn step_of(
         }
         "write" => {
             session.write(WriteBatch::new().put(key, "x"));
+            return None;
+        }
+        "far" => {
+            let far = Outcall::to(Recipient::Later(Deadline::ZERO), b"note");
+            session.call_out(far.with_prefixes(vec![name.as_bytes().to_vec()]));
             return None;
         }
         "draw" => {

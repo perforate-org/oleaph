@@ -395,7 +395,7 @@ quote = "In a `cft` space it works only while the app answers an HTTP request."
 
 [[spec]]
 target = "docs/apps.md#await-the-answer"
-quote = "In a `bft` space a task, a message and the answer to another request can wait too, but only as long as the call keeps to the keys of one shard."
+quote = "In a `bft` space a task, a message and the answer to another request can wait too."
 
 [[spec]]
 target = "docs/apps.md#await-the-answer"

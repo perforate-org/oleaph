@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use super::super::{ANSWER_TIMEOUT, Console, daemon, key_of};
 use super::{
-    Four, GUEST, WEB_GUEST, ask_for, committee_of_one, http, on_ledger, peer_of, principal_of, took,
+    Four, GUEST, WEB_GUEST, ask_for, committee_of_one, http, on_ledger, peer_of, principal_of,
+    registered_committee_with, split_ledger, took,
 };
 
 /// A request for a payment, which waits for its answer.
@@ -103,7 +104,7 @@ fn of_all_who_want_a_seat_only_one_pays() {
     let dir = tempfile::tempdir().unwrap();
     let (port, asked) = till();
     let (console, addr) = selling(dir.path(), port);
-    one_pays(&addr, (port, &asked));
+    one_pays((&addr, "default"), (port, &asked));
     assert!(console.quit().is_empty(), "nothing more");
 }
 
@@ -114,15 +115,15 @@ fn of_all_who_want_a_seat_on_another_shard_only_one_pays() {
     let (port, asked) = till();
     let (mut console, addr) = selling(dir.path(), port);
     drop(ask_for(&mut console, "split app/web/m", 1, "ok"));
-    one_pays(&addr, (port, &asked));
+    one_pays((&addr, "default"), (port, &asked));
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// Asserts that of many who want to buy a few seats at `addr`, one pays for
+/// Asserts that of many who want to buy a few seats of `space` at `addr`, one pays for
 /// each, as the server at `port` is `asked`.
-fn one_pays(addr: &str, (port, asked): (u16, &Receiver<Order>)) {
+fn one_pays((addr, space): (&str, &str), (port, asked): (u16, &Receiver<Order>)) {
     let url = format!("http://127.0.0.1:{port}/pay");
-    let buys = |seat: u32| http(addr, "POST", &format!("/default/web/buy/{seat}"), &url);
+    let buys = |seat: u32| http(addr, "POST", &format!("/{space}/web/buy/{seat}"), &url);
     let came: Vec<(u32, String)> = thread::scope(|all| {
         let (buys, mut buyers) = (&buys, Vec::new());
         for buyer in 0..12 {
@@ -154,12 +155,22 @@ fn one_pays(addr: &str, (port, asked): (u16, &Receiver<Order>)) {
 
     // Both are asked before either answers.
     let urls = format!("{url}\n{url}2");
+    let asks = format!("/{space}/web/both");
     let both = thread::scope(|all| {
-        let both = all.spawn(|| http(addr, "POST", "/default/web/both", &urls));
+        let both = all.spawn(|| http(addr, "POST", &asks, &urls));
         orders(asked, 2).into_iter().for_each(Order::pay);
         both.join().unwrap()
     });
     assert!(both.ends_with("\r\n\r\npaid paid"), "{both}");
+
+    // One that only reads asks too.
+    let price = format!("/{space}/web/price/{port}");
+    let told = thread::scope(|all| {
+        let reader = all.spawn(|| http(addr, "GET", &price, ""));
+        orders(asked, 1).into_iter().for_each(Order::pay);
+        reader.join().unwrap()
+    });
+    assert!(told.ends_with("\r\n\r\npaid"), "{told}");
 }
 
 #[test]
@@ -365,6 +376,64 @@ fn key(order: &Order) -> String {
     let asked = order.asked.to_ascii_lowercase();
     let key = asked.split_once("idempotency-key: ").unwrap().1;
     key.split_once("\r\n").unwrap().0.to_owned()
+}
+
+/// A node that is the committee of the space `ledger` on two shards, which has the
+/// handler as the app `web`, which may ask the server at `port`: where it serves
+/// HTTP, and the charter of its registry.
+///
+/// The count is on the first shard, and all seats but the first on the second.
+fn selling_across(
+    (dir, client): (&std::path::Path, &std::path::Path),
+    port: u16,
+) -> (Console, String, String) {
+    let (mut console, addr, [registry, file]) =
+        registered_committee_with((dir, client), &["--found"]);
+    let ledger = |rest: &[&str]| on_ledger(("apps", client, &registry), rest).0;
+    assert!(ledger(&["install", "web", WEB_GUEST]), "installs");
+    assert!(ledger(&["outcalls", &format!("127.0.0.1:{port}")]), "pays");
+    for path in ["/ledger/web/count", "/ledger/web/notes/0/1"] {
+        let set = http(&addr, "POST", path, "1");
+        assert!(set.starts_with("HTTP/1.1 200 "), "{set}");
+    }
+    let half = "app/web/notes\0\u{1}\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\u{1}";
+    split_ledger(&mut console, dir, (&file, half));
+    (console, addr, registry)
+}
+
+#[test]
+fn of_all_who_want_a_seat_on_another_shard_of_a_bft_space_only_one_pays() {
+    let (dir, client) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (port, asked) = till();
+    let (console, addr, _registry) = selling_across((dir.path(), client.path()), port);
+    one_pays((&addr, "ledger"), (port, &asked));
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// The daemon makes the call across the shards itself, and the members go on with it
+/// once the daemon is gone.
+#[test]
+fn what_a_daemon_paid_for_on_two_shards_is_done_without_it() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (ours, (port, asked)) = (afar.path(), till());
+    let (mut console, addr, registry) = selling_across((dir.path(), ours), port);
+    let peer = peer_of(&mut console, &key_of(dir.path()));
+    let ledger = |rest: &[&str]| on_ledger(("apps", ours, &registry), rest).0;
+    let url = format!("http://127.0.0.1:{port}/pay");
+    let joining = ["--peer", &peer, "--charter", &registry];
+    let (buyer, principal) = daemon::Buyer::start_signing(ours, &joining, ("web.ledger", &url));
+    assert!(ledger(&["daemons", &format!("buyer={principal}")]), "in");
+    let order = orders(&asked, 1);
+    drop(buyer);
+    order.into_iter().for_each(Order::pay);
+    let mut read = String::new();
+    let is_written = console.rounds_until("send", |_| {
+        read = http(&addr, "POST", "/ledger/web/buy/1", &url);
+        read.starts_with("HTTP/1.1 409 ")
+    });
+    assert!(is_written, "{read}");
+    assert_eq!(asked.try_iter().count(), 0, "nobody else paid");
+    assert!(console.quit().is_empty(), "nothing more");
 }
 
 /// More than one member sends each payment, all with the same key.

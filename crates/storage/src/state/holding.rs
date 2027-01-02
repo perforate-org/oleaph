@@ -1225,8 +1225,29 @@ impl<M: Medium> KvStateOn<M> {
     /// Runs the call of `ahead` on what its coordinator says it read, at
     /// `version`, and prepares this shard's part of what it wrote, as
     /// [`Prepare`](crate::Prepare) would, if the shard's keys hold what the
-    /// coordinator says of them.
+    /// coordinator says of them. It takes the place of the part held for an
+    /// earlier turn of its transaction, which is held on if this one is not
+    /// prepared.
     pub(super) fn run_ahead(
+        &mut self,
+        version: Version,
+        ahead: Ahead,
+        graph: &mut (dyn Graphing + Send),
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error> {
+        let id = ahead.id();
+        let before = self.locks.lift(id, ahead.stands());
+        let outcome = self.prepare_ahead(version, ahead, graph, noted);
+        if let Some(before) = before
+            && !matches!(outcome, Ok(Outcome::Prepared { .. }))
+        {
+            self.locks.restore(before);
+        }
+        outcome
+    }
+
+    /// [`Self::run_ahead`], where no part is held for an earlier turn.
+    fn prepare_ahead(
         &mut self,
         version: Version,
         ahead: Ahead,

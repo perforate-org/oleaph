@@ -12,8 +12,9 @@
 //! ```text
 //! rehearse  = u64(at) u64(now) bytes(command) scout
 //! rehearsed = 0 bytes(key) | 1 span
-//!           | 2 release outcome scout u32(count) bytes(key)*
+//!           | 2 release came scout u32(count) bytes(key)* answers
 //!           | 3 u32(count) (graph read)*    at least one
+//! came      = 0 outcome | 1 | 2
 //! ```
 
 use std::collections::BTreeSet;
@@ -26,9 +27,9 @@ use oleaph_graph::{Finding, GraphRead, Roster, Vgp, found};
 use oleaph_shard::Look;
 use oleaph_storage::group::beside;
 use oleaph_storage::{
-    Abort, Chance, Command, Deadline, Graphing as _, Holding, KvOp, KvStateOn, Leaving, Lifetime,
-    Limit, Medium, Metered, Missing, Outcome, Release, Scout, Scouting, Spans, Stamp, Version,
-    View, Window, run_apart,
+    Abort, Answers, Chance, Command, Deadline, Graphing as _, Holding, KvOp, KvStateOn, Leaving,
+    Lifetime, Limit, Medium, Metered, Missing, Outcome, Release, Scout, Scouting, Spans, Stamp,
+    Version, View, Wanted, Window, run_apart,
 };
 
 use super::held_apart;
@@ -90,6 +91,19 @@ impl Rehearse {
     pub fn drawing_from(self, chance: Chance) -> Self {
         let chance = self.call.chance_of(chance);
         Self { chance, ..self }
+    }
+
+    /// The call.
+    #[cfg(feature = "bft")]
+    pub(crate) const fn call(&self) -> &oleaph_storage::Call {
+        &self.call
+    }
+
+    /// The same of `call`, which is this one with what it was answered.
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub(crate) fn recalling(self, call: oleaph_storage::Call) -> Self {
+        Self { call, ..self }
     }
 
     /// Appends it, tagged.
@@ -167,8 +181,11 @@ impl Rehearse {
         let Some(release) = kept.release() else {
             return Ok(aborted(Abort::Uninstalled));
         };
+        // Where it awaits an answer, it stops, for the shards to hold what it
+        // touched.
+        let call = self.call.clone().awaiting();
         let ran = run_apart(
-            &self.call,
+            &call,
             self.now,
             (&mut home, &mut |read| near.find(read)),
             &kept,
@@ -181,7 +198,7 @@ impl Rehearse {
         if near.left.is_none() {
             return Ok(too_much(MOST_DRAWN, " of the graph"));
         }
-        let (ran, drawn) = match ran {
+        let (mut ran, drawn) = match ran {
             Ok(Ok(ran)) => ran,
             Ok(Err(abort)) => return Ok(aborted(abort)),
             Err(Stopped::Lacks(missing)) => {
@@ -190,28 +207,28 @@ impl Rehearse {
             Err(Stopped::Full) => return Ok(too_much(MOST_READ, "")),
             Err(Stopped::Medium(error)) => return Err(error),
         };
-        let burned = ran.burned();
-        let (reply, writes, asked, stopped) = ran.into_parts();
+        let (burned, halted) = (ran.burned(), ran.take_halted());
+        let (reply, wrote, asked, stopped) = ran.into_parts();
+        let (came, writes) = match (halted, stopped) {
+            (Some((wanted, so_far)), _) => (Rehearsal::awaits(&wanted), so_far),
+            (None, Some(abort)) => return Ok(aborted(abort)),
+            (None, None) => (Came::Ended(Metered::new(reply.clone(), burned)), wrote),
+        };
         // The partitions it changed, by the keys they go with.
         let drawn: BTreeSet<Vgp> = drawn.vgps().collect();
         let drawn = drawn.into_iter().map(beside);
         let left = Leaving::of(&self.call, &reply, asked);
-        Ok(match stopped {
-            Some(abort) => aborted(abort),
-            None => Reply::Rehearsed(Box::new(Rehearsed::Ran(Rehearsal {
+        let written = writes.ops().iter().map(KvOp::key).map(<[u8]>::to_vec);
+        let written = written.chain(drawn.map(Vec::from)).chain(left.homes());
+        Ok(Reply::Rehearsed(Box::new(Rehearsed::Ran(Box::new(
+            Rehearsal {
                 release,
-                came: Metered::new(reply, burned),
+                came,
                 read: home.read,
-                written: writes
-                    .ops()
-                    .iter()
-                    .map(KvOp::key)
-                    .map(<[u8]>::to_vec)
-                    .chain(drawn.map(Vec::from))
-                    .chain(left.homes())
-                    .collect(),
-            }))),
-        })
+                written: written.collect(),
+                answers: self.call.answers().cloned(),
+            },
+        )))))
     }
 }
 
@@ -225,17 +242,35 @@ pub enum Rehearsed {
     /// It stopped at what another shard holds, for its client to read and
     /// send along the next time.
     Lacks(Missing),
-    /// It ran to its end.
-    Ran(Rehearsal),
+    /// It ran to its end, or until it awaits an answer.
+    Ran(Box<Rehearsal>),
 }
 
-/// A call run ahead to its end.
+/// What a call run ahead came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "a call ends, or awaits an answer; its client handles both"
+)]
+pub enum Came {
+    /// It ran to its end, and came to this.
+    Ended(Metered),
+    /// It awaits the answers to requests, which can be sent again. So nothing
+    /// holds what it touched meanwhile.
+    Looks,
+    /// It awaits the answers to requests, one of which cannot be taken back:
+    /// what it touched is held until it is done.
+    Pays,
+}
+
+/// A call run ahead, to its end or until it awaits an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rehearsal {
     release: Release,
-    came: Metered,
+    came: Came,
     read: Scout,
     written: Vec<Vec<u8>>,
+    answers: Option<Answers>,
 }
 
 impl Rehearsal {
@@ -245,13 +280,42 @@ impl Rehearsal {
     /// else it leaves on a shard, the key that goes with
     /// ([`Leaving::homes`]).
     #[must_use]
-    pub const fn new(release: Release, came: Metered, read: Scout, written: Vec<Vec<u8>>) -> Self {
+    pub const fn new(release: Release, came: Came, read: Scout, written: Vec<Vec<u8>>) -> Self {
         Self {
             release,
             came,
             read,
             written,
+            answers: None,
         }
+    }
+
+    /// The same, of a call that ran with the `answers` that came before, as the
+    /// shard tells.
+    #[must_use]
+    pub fn with_answers(self, answers: Option<Answers>) -> Self {
+        Self { answers, ..self }
+    }
+
+    /// What a call came to that stopped for the answers to `wanted`.
+    fn awaits(wanted: &Wanted) -> Came {
+        if wanted.only_reads() {
+            Came::Looks
+        } else {
+            Came::Pays
+        }
+    }
+
+    /// What it came to.
+    #[must_use]
+    pub const fn came(&self) -> &Came {
+        &self.came
+    }
+
+    /// What it was answered before it ran, as the shard tells.
+    #[must_use]
+    pub const fn answers(&self) -> Option<&Answers> {
+        self.answers.as_ref()
     }
 
     /// The keys it wrote, in the order it wrote them, and then those of the
@@ -268,8 +332,42 @@ impl Rehearsal {
 
     /// The version of the app that ran, what it came to, and all it read.
     #[must_use]
-    pub fn into_parts(self) -> (Release, Metered, Scout) {
+    pub fn into_parts(self) -> (Release, Came, Scout) {
         (self.release, self.came, self.read)
+    }
+}
+
+impl Came {
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        let (tag, ended) = match self {
+            Self::Ended(ended) => (0, Some(ended)),
+            Self::Looks => (1, None),
+            Self::Pays => (2, None),
+        };
+        out.push(tag);
+        let Some(ended) = ended else {
+            return Ok(());
+        };
+        let called = Outcome::Called {
+            at: Stamp::new(Version::ZERO, Deadline::ZERO),
+            reply: ended.clone().into_reply(),
+            burned: ended.burned(),
+        };
+        called.encode(out)
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            0 => match Outcome::decode(reader)? {
+                Outcome::Called { reply, burned, .. } => {
+                    Ok(Self::Ended(Metered::new(reply, burned)))
+                }
+                Outcome::Aborted(_) | _ => Err(DecodeError::Invalid),
+            },
+            1 => Ok(Self::Looks),
+            2 => Ok(Self::Pays),
+            _ => Err(DecodeError::Invalid),
+        }
     }
 }
 
@@ -307,18 +405,14 @@ impl Rehearsed {
             Self::Ran(rehearsal) => {
                 out.push(RAN);
                 rehearsal.release.encode(out);
-                let called = Outcome::Called {
-                    at: Stamp::new(Version::ZERO, Deadline::ZERO),
-                    reply: rehearsal.came.clone().into_reply(),
-                    burned: rehearsal.came.burned(),
-                };
-                called.encode(out)?;
+                rehearsal.came.encode(out)?;
                 rehearsal.read.encode(out).map_err(io::Error::other)?;
                 put_count(out, rehearsal.written.len())?;
                 rehearsal
                     .written
                     .iter()
-                    .try_for_each(|key| put_bytes(out, key))
+                    .try_for_each(|key| put_bytes(out, key))?;
+                Answers::put(rehearsal.answers(), out).map_err(io::Error::other)
             }
         }
     }
@@ -359,20 +453,14 @@ impl Rehearsed {
             LACKS_LISTED => Self::Lacks(Missing::Listed(Roster::decode(reader)?)),
             RAN => {
                 let release = Release::decode(reader)?;
-                let Outcome::Called { reply, burned, .. } = Outcome::decode(reader)? else {
-                    return Err(DecodeError::Invalid);
-                };
+                let came = Came::decode(reader)?;
                 let read = Scout::decode(reader)?;
                 let mut written = Vec::new();
                 for _ in 0..reader.read::<u32>()? {
                     written.push(reader.bytes()?.to_vec());
                 }
-                Self::Ran(Rehearsal::new(
-                    release,
-                    Metered::new(reply, burned),
-                    read,
-                    written,
-                ))
+                let ran = Rehearsal::new(release, came, read, written);
+                Self::Ran(Box::new(ran.with_answers(Answers::read(reader)?)))
             }
             other => return Err(DecodeError::Tag(other)),
         })
@@ -596,7 +684,7 @@ mod tests {
     use oleaph_codec::Order;
     use oleaph_graph::{Answer, Applied, Change, Found, GraphRead, Vgp, found};
 
-    use super::{Home, MOST_READ, Near, Rehearsal, Rehearse, Rehearsed, Stopped};
+    use super::{Came, Home, MOST_READ, Near, Rehearsal, Rehearse, Rehearsed, Stopped};
     use crate::fixture::call;
     use crate::remote::Reply;
     use crate::remote::tests::{Fake, NOW, applied, with_app};
@@ -635,8 +723,9 @@ mod tests {
     fn ran((reply, burned): (&str, u64), read: Scout, written: &[&str]) -> Reply {
         let written = written.iter().map(|key| key.as_bytes().to_vec()).collect();
         let reply = Metered::new(Interpreted::Replied(reply.as_bytes().to_vec()), burned);
-        let ran = Rehearsal::new(Digest::component(b"shop").into(), reply, read, written);
-        Reply::Rehearsed(Box::new(Rehearsed::Ran(ran)))
+        let came = Came::Ended(reply);
+        let ran = Rehearsal::new(Digest::component(b"shop").into(), came, read, written);
+        Reply::Rehearsed(Box::new(Rehearsed::Ran(Box::new(ran))))
     }
 
     #[test]

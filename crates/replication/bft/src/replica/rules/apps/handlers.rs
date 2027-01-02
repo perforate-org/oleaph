@@ -36,6 +36,14 @@
 //! A handler that draws is given its value the same way. Neither the shard nor,
 //! as they need its proof, any other prepares a part of it with another
 //! (`specs/ahead/ahead.qnt`).
+//!
+//! # Answers
+//!
+//! A call across shards that comes to a request to the web which it awaits the
+//! answer to has it sent by the shard of its first key, once that is shown that
+//! every other holds its part. The shard owes the call what was answered then
+//! ([`Handlers::hear`]), takes it with that alone, and holds its keys for a while
+//! (`specs/payments/apart.qnt`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -46,15 +54,18 @@ use oleaph_levels::Release;
 use oleaph_shard::Shard;
 use oleaph_storage::{
     Abort, Call, Cause, Deadline, FieldedState, MessageId, OutcallId, Outcalled, Outcome, Pledge,
-    Random, Version,
+    Random, TxnId, Version,
 };
 
+use self::hearing::Hearing;
 use super::Sitting;
 use super::answers::{Turn, whole};
 use super::letters::Incoming;
 use crate::replica::certified::{call_content, read_sent};
 use crate::replica::pieces::{Handed, Piece};
 use crate::wire::{put_count, read_count};
+
+mod hearing;
 
 /// How long members try to run a handler of an answer across shards: an
 /// hour, as long as another shard may be away.
@@ -89,7 +100,7 @@ pub enum Due {
 
 impl Due {
     /// What `call`, which runs once, takes.
-    fn of(call: &Call) -> Option<Self> {
+    pub(super) fn of(call: &Call) -> Option<Self> {
         Some(match call.cause()? {
             Cause::Answer(id) => Self::Answer(*id),
             Cause::Message(delivery) => Self::Message(delivery.id()),
@@ -231,14 +242,26 @@ struct Owed {
     word: Word,
     /// The random value its handler was given, if it asked for one.
     drawn: Option<[u8; 32]>,
+    /// What its call was answered, if it asked for anything.
+    heard: Option<Hearing>,
     /// How many bytes it takes, where those are counted.
     weight: usize,
     handed: Handed,
 }
 
 impl Owed {
-    /// The call that hands it to its handler, if one of `kv` takes it.
+    /// The call that hands it to its handler, if one of `kv` takes it, with what
+    /// that was answered.
     fn call(&self, kv: &FieldedState) -> Option<Call> {
+        let call = self.plain(kv)?;
+        Some(match &self.heard {
+            Some(heard) => call.hearing(heard.answers().clone()),
+            None => call,
+        })
+    }
+
+    /// The same, before it was answered anything.
+    fn plain(&self, kv: &FieldedState) -> Option<Call> {
         let call = self.word.call(kv)?;
         Some(match self.drawn {
             Some(value) => call.drawing(Some(Random::Given(value))),
@@ -301,6 +324,7 @@ impl Handlers {
             until,
             word,
             drawn: None,
+            heard: None,
             weight,
             handed: Handed::default(),
         };
@@ -331,24 +355,91 @@ impl Handlers {
             owed.drawn = Some(pledge.value());
             return Ok((pledge, 0));
         }
-        let until = match call.cause() {
-            None => now.after(PLEDGED),
-            Some(Cause::Message(delivery)) => delivery.until(),
-            Some(_) => now.after(TRIES),
-        };
+        let until = lasts(&call, now);
         let word = Word::Pledge(Box::new(call.pledged(&pledge)));
         let weight = word.content().len();
-        let pledged = self.0.values().map(|owed| owed.weight);
-        let (count, bytes) = pledged
-            .filter(|each| *each > 0)
-            .fold((0_usize, weight), |(count, bytes), each| {
-                (count.saturating_add(1), bytes.saturating_add(each))
-            });
-        if count >= MOST_PLEDGED || bytes > MOST_PLEDGED_BYTES {
+        if !self.has_room(weight) {
             return Err(Abort::Crowded);
         }
         self.keep(until, word);
         Ok((pledge, weight))
+    }
+
+    /// Whether the shard may owe a call more that takes `weight` bytes.
+    fn has_room(&self, weight: usize) -> bool {
+        let weights = self.0.values().map(|owed| owed.weight);
+        let (count, bytes) = weights
+            .filter(|each| *each > 0)
+            .fold((0_usize, weight), |(count, bytes), each| {
+                (count.saturating_add(1), bytes.saturating_add(each))
+            });
+        count < MOST_PLEDGED && bytes <= MOST_PLEDGED_BYTES
+    }
+
+    /// Whether `call`, which has its requests sent here, may be owed what comes
+    /// back.
+    pub(super) fn may_hear(&self, call: &Call) -> bool {
+        let Some(due) = Due::of(call) else {
+            return false;
+        };
+        self.0.contains_key(&due) || self.has_room(call_content(call.clone()).len())
+    }
+
+    /// Owes `call`, which asked for something across shards, what it was answered
+    /// by `now`, until it ran with that or may run no more. It has until `until` for
+    /// whatever it asks for yet, and `txn` holds its keys, if it is of one: until
+    /// [a while](hearing::GRACE) after `now`, whatever anyone says.
+    pub(super) fn hear(
+        &mut self,
+        call: Call,
+        (until, now): (Deadline, Deadline),
+        txn: Option<TxnId>,
+    ) {
+        let (Some(due), Some(answers)) = (Due::of(&call), call.answers().cloned()) else {
+            return;
+        };
+        if !self.0.contains_key(&due) {
+            self.keep(lasts(&call, now), Word::Pledge(Box::new(call.unanswered())));
+        }
+        if let Some(owed) = self.0.get_mut(&due) {
+            let heard = Hearing::new(answers, (until, now), txn);
+            owed.weight = owed.word.content().len().saturating_add(heard.size());
+            owed.heard = Some(heard);
+        }
+    }
+
+    /// What `call`, or another that the same brought, was answered so far.
+    fn heard(&self, call: &Call) -> Option<&Hearing> {
+        self.0.get(&Due::of(call)?)?.heard.as_ref()
+    }
+
+    /// Until when `call` may ask for anything, if it did before.
+    pub(super) fn asks_until(&self, call: &Call) -> Option<Deadline> {
+        self.heard(call).map(Hearing::until)
+    }
+
+    /// Whether `call` was answered something that it does not tell of, or tells of
+    /// what it was not.
+    pub(super) fn mishears(&self, call: &Call) -> bool {
+        self.heard(call).map(Hearing::answers) != call.answers()
+    }
+
+    /// Whether `txn` is the one that held the keys of `call` as it was answered.
+    pub(super) fn goes_on(&self, call: &Call, txn: TxnId) -> bool {
+        self.heard(call).is_some_and(|heard| heard.is_of(txn))
+    }
+
+    /// The transaction that held the keys of `call` as it was answered, if one did,
+    /// and until when nobody lets go of them.
+    pub(super) fn holder(&self, call: &Call) -> Option<(TxnId, Deadline)> {
+        self.heard(call)?.holder()
+    }
+
+    /// Whether `txn` holds the keys of a call at `now` that was answered a short
+    /// while ago.
+    pub(super) fn holds(&self, txn: TxnId, now: Deadline) -> bool {
+        let mut heard = self.0.values().filter_map(|owed| owed.heard.as_ref());
+        heard.any(|heard| heard.is_of(txn) && heard.holds_at(now))
     }
 
     /// The random value that the shard gave `call`, or another that the same
@@ -357,9 +448,9 @@ impl Handlers {
         let owed = self.0.get(&Due::of(call)?)?;
         match &owed.word {
             Word::Answer(_) | Word::Message(..) => owed.drawn,
-            Word::Pledge(pledged) => match pledged.draw()? {
-                Random::Given(value) => Some(value),
-                Random::Wanted => None,
+            Word::Pledge(pledged) => match pledged.draw() {
+                Some(Random::Given(value)) => Some(value),
+                Some(Random::Wanted) | None => owed.drawn,
             },
         }
     }
@@ -435,24 +526,35 @@ impl Handlers {
     /// Whether `call` is what hands one of them, of an app of `kv`, what it is
     /// owed, or asks for the random value to do so with.
     pub(super) fn owes(&self, kv: &FieldedState, call: &Call) -> bool {
-        let owed = Due::of(call).and_then(|due| self.0.get(&due));
-        owed.and_then(|owed| owed.call(kv)).is_some_and(|owed| {
-            if call.awaits_draw() {
-                owed.drawing(call.draw()) == *call
-            } else {
-                owed == *call
-            }
-        })
+        let Some(owed) = Due::of(call).and_then(|due| self.0.get(&due)) else {
+            return false;
+        };
+        if call.awaits_draw() {
+            let plain = owed.plain(kv);
+            plain.is_some_and(|plain| plain.drawing(call.draw()) == *call)
+        } else {
+            owed.call(kv).is_some_and(|owed| owed == *call)
+        }
+    }
+
+    /// `call` as the shard owes it, if it is one of those but for what it was
+    /// answered.
+    pub(super) fn recalled(&self, kv: &FieldedState, call: &Call) -> Option<Call> {
+        let owed = self.0.get(&Due::of(call)?)?;
+        let _heard = owed.heard.as_ref()?;
+        (owed.plain(kv)? == call.clone().unanswered()).then(|| owed.call(kv))?
     }
 
     /// The handlers of apps of `kv` for the member `sitting` to run at
-    /// `now`.
+    /// `now`, but for those that `asks` says await an answer.
     pub(super) fn turns(
         &self,
         (kv, now): (&FieldedState, Deadline),
         sitting: Sitting<'_>,
+        asks: impl Fn(Due) -> bool,
     ) -> Vec<Handler> {
-        let trying = self.0.iter().filter(|(_, owed)| owed.is_tried(now));
+        let trying = self.0.iter();
+        let trying = trying.filter(|(due, owed)| owed.is_tried(now) && !asks(**due));
         let turns = trying.filter_map(|(due, owed)| {
             let ahead = match owed.word {
                 Word::Answer(_) | Word::Message(..) => 0,
@@ -469,8 +571,9 @@ impl Handlers {
         turns.collect()
     }
 
-    /// Writes `count u32 | (until u64 | 0 | 1 value [u8; 32])*`. What they are
-    /// owed goes apart, a chunk each.
+    /// Writes `count u32 | (until u64 | 0 | 1 value [u8; 32] | 0 | 1)*`. What they
+    /// are owed goes apart, a chunk each, and after a last `1` what they were
+    /// answered, another.
     ///
     /// # Errors
     ///
@@ -481,10 +584,15 @@ impl Handlers {
             out.extend_from_slice(&owed.until.nanos().to_le_bytes());
             out.push(u8::from(owed.drawn.is_some()));
             out.extend(owed.drawn.iter().flatten());
+            out.push(u8::from(owed.heard.is_some()));
         }
         let owed = self.0.values_mut();
         Ok(owed
-            .map(|owed| owed.handed.cut(|| owed.word.content()))
+            .flat_map(|owed| {
+                let word = owed.handed.cut(|| owed.word.content());
+                let heard = owed.heard.as_mut().map(Hearing::cut);
+                [Some(word), heard].into_iter().flatten()
+            })
             .collect())
     }
 
@@ -507,7 +615,14 @@ impl Handlers {
                 1 => Some(reader.read()?),
                 other => return Err(DecodeError::Tag(other)),
             };
-            let word = Word::read(chunks.next().ok_or(DecodeError::Truncated)?)?;
+            let is_heard = match reader.read::<u8>()? {
+                0 => false,
+                1 => true,
+                other => return Err(DecodeError::Tag(other)),
+            };
+            let mut chunk = || chunks.next().ok_or(DecodeError::Truncated);
+            let word = Word::read(chunk()?)?;
+            let heard = is_heard.then(|| Hearing::read(chunk()?)).transpose()?;
             let due = word.due().ok_or(DecodeError::Invalid)?;
             let last = handlers.0.last_key_value();
             if last.is_some_and(|(last, _)| *last >= due) {
@@ -516,9 +631,21 @@ impl Handlers {
             handlers.keep(until, word);
             if let Some(owed) = handlers.0.get_mut(&due) {
                 owed.drawn = drawn;
+                let heavier = heard.as_ref().map_or(0, Hearing::size);
+                owed.weight = owed.weight.saturating_add(heavier);
+                owed.heard = heard;
             }
         }
         Ok(handlers)
+    }
+}
+
+/// Until when the shard owes `call`, which it gave something at `now`.
+fn lasts(call: &Call, now: Deadline) -> Deadline {
+    match call.cause() {
+        None => now.after(PLEDGED),
+        Some(Cause::Message(delivery)) => delivery.until(),
+        Some(_) => now.after(TRIES),
     }
 }
 

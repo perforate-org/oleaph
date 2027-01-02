@@ -237,7 +237,9 @@ pub(crate) fn heard(
 /// message another was brought, that one, which holds the handler's first
 /// key, alone knows what the handler takes: `here`
 /// prepares a part only once `grounds` show that one's prepared, and only
-/// with the same outline. A shard whose terms take a coordinator's word
+/// with the same outline. So it is of a call that says what it was answered, and
+/// of one that is to take the place of a part prepared before, as the shard that
+/// decides never commits that from then on. A shard whose terms take a coordinator's word
 /// prepares none: that word is not enough for what an app is told.
 ///
 /// # Errors
@@ -248,7 +250,8 @@ fn prepares(
     ahead: Ahead,
     grounds: &Grounds,
 ) -> Result<Ahead, Ungrounded> {
-    if !ahead.call().is_by_shard() {
+    let call = ahead.call();
+    if !call.is_by_shard() && call.answers().is_none() && ahead.turn() == 0 {
         return Ok(ahead);
     }
     let first = Primary::new(here.space(), ahead.call().home());
@@ -286,6 +289,7 @@ fn prove(
     let decision = decide.decision();
     let outline = prepared.outline();
     let digest = outline.digest();
+    let mine = (digest, prepared.turn());
     let shown = grounds.shown(prepared.id(), peers);
     if holds(here, primary) {
         let moments = match decision {
@@ -308,7 +312,7 @@ fn prove(
         return Ok(());
     }
     let grounded = shown.iter().any(|(shard, standing)| {
-        holds(shard, primary) && standing.decides(primary, digest) == Some(decision)
+        holds(shard, primary) && standing.decides(primary, mine) == Some(decision)
     });
     if grounded {
         Ok(())

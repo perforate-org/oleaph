@@ -2,12 +2,12 @@
 
 use std::io;
 
-use oleaph_consensus::Error;
+use oleaph_consensus::{Error, Result};
 use oleaph_shard::Shard;
 use oleaph_storage::PagedError;
 
 use crate::rejection::{Fault, Rejection};
-use crate::replica::Settled;
+use crate::replica::{Lookup, Settled};
 
 /// The failure a rejection is.
 pub(super) fn refused(rejection: Rejection) -> Error {
@@ -38,6 +38,16 @@ pub(super) fn failed(settled: &Settled) -> Error {
         format!("the order settled as {settled:?}")
     };
     Error::Failed(why.into())
+}
+
+/// What came of an ingress that was waited for until `lookup`, if that tells.
+pub(super) fn told(lookup: Lookup) -> Result<Settled> {
+    match lookup {
+        Lookup::Settled(receipt) => Ok(Settled::Repeated(receipt)),
+        Lookup::Pending | Lookup::Expired | Lookup::Forgotten => Err(Error::Failed(
+            "the outcome is unknown: the replica went on without the blocks that tell".into(),
+        )),
+    }
 }
 
 /// The failure of a read of keys the replica could not read.

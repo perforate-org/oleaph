@@ -32,6 +32,7 @@ use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{Spans, Window};
 
+pub(crate) mod course;
 pub(crate) mod keeping;
 pub(crate) mod leaving;
 pub(crate) mod log;
@@ -563,10 +564,8 @@ impl Kept {
             read.add(&by_graph.into_read());
             let drawn = call.draws(now).unwrap_or_default();
             let touches = Touches::of(read, &batch);
-            return Ok(Ok(Ran::stopped_for(
-                wanted.of((drawn, self.chance, now), burned),
-                touches,
-            )));
+            let wanted = wanted.of((drawn, self.chance, now), burned);
+            return Ok(Ok(Ran::stopped_for((wanted, batch), touches)));
         }
         let (outcome, (interpreted, effect)) =
             came.noted(self, (digest, now, || call.number(now)), &printed);
@@ -635,13 +634,15 @@ pub struct Ran {
     /// What is to be logged of it.
     logged: Logged,
     touches: Touches,
-    /// The requests whose answers it stopped for.
-    wanted: Option<Wanted>,
+    /// The requests whose answers it stopped for, and what it would have written
+    /// until then.
+    wanted: Option<(Wanted, WriteBatch)>,
 }
 
 impl Ran {
-    /// One that stopped for the answers to `wanted` and had touched `touches`.
-    fn stopped_for(wanted: Wanted, touches: Touches) -> Self {
+    /// One that stopped for the answers to `wanted`, and had touched `touches` and
+    /// would have written `held`.
+    fn stopped_for((wanted, held): (Wanted, WriteBatch), touches: Touches) -> Self {
         Self {
             reply: Interpreted::Failed(UNSENT.to_vec()),
             writes: WriteBatch::new(),
@@ -652,15 +653,22 @@ impl Ran {
             read: ReadSet::default(),
             logged: Logged::default(),
             touches,
-            wanted: Some(wanted),
+            wanted: Some((wanted, held)),
         }
     }
 
     /// The requests whose answers it stopped for, if it did: then it
     /// [came to](Ran::into_parts) [`Abort::Wanting`].
     #[must_use]
-    pub const fn wanted(&self) -> Option<&Wanted> {
-        self.wanted.as_ref()
+    pub fn wanted(&self) -> Option<&Wanted> {
+        self.wanted.as_ref().map(|(wanted, _)| wanted)
+    }
+
+    /// The same, with what it would have written until it stopped: for whoever
+    /// holds that for it.
+    #[must_use]
+    pub const fn take_halted(&mut self) -> Option<(Wanted, WriteBatch)> {
+        self.wanted.take()
     }
 
     /// The keys it touched, also where it stopped for answers: none unless it

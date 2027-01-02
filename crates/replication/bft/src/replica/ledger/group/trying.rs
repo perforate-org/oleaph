@@ -10,7 +10,6 @@ use super::{Hurry, Tries};
 use crate::order::{Asked, Docket, Ingress, Order};
 use crate::replica::imports::moment;
 use crate::replica::ledger::Ledger;
-use crate::replica::ledger::runs::awaiting;
 use crate::replica::rules::Commands;
 use crate::replica::rules::calls::may;
 use crate::replica::rules::writers::Admit;
@@ -86,7 +85,7 @@ impl Calls for Ledger {
         run_calls(&calls, (self.hands, hurry), board, |place| {
             let (ingress, asked, call) = asks.get(place)?;
             let open = self.is_open_to((ingress, asked), (call, now));
-            open.then(|| self.state.try_call(&trials, &awaiting(Call::clone(call))))?
+            open.then(|| self.state.try_call(&trials, &Call::clone(call).awaiting()))?
         });
         trials.into_left()
     }

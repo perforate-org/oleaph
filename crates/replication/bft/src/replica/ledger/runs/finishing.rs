@@ -1,8 +1,9 @@
 //! Going on with the calls that waited, and what those that are done come to.
 
 use oleaph_shard::Applied;
-use oleaph_storage::{Abort, Call, Command, Outcalled, Outcome, Unanswered, WriteBatch};
+use oleaph_storage::{Abort, Call, Command, Deadline, Outcalled, Outcome, Unanswered, WriteBatch};
 
+use super::apart::AsksApart as _;
 use super::beginning::{Begins as _, Begun};
 use super::handing::{Replies as _, Tells as _};
 use crate::committee::Committee;
@@ -41,6 +42,11 @@ trait Hears {
     /// made comes again by itself.
     fn put_back(&mut self, origin: &Origin, tenant: Option<Tenant>) -> Result<(), Fault>;
 
+    /// Has `call`, which was answered something and then reached keys that are not
+    /// here, go on across shards: whoever made it for `origin` is told so, if it was
+    /// a client, and members make any other. It comes to nothing where it cannot.
+    fn told_beyond(&mut self, origin: Origin, call: &Call, until: Deadline) -> Result<(), Fault>;
+
     /// Has whoever `origin` says told what `call`, which waited, came to, as
     /// `applied` says.
     fn told(&mut self, origin: Origin, call: &Call, applied: Applied) -> Result<(), Fault>;
@@ -56,9 +62,12 @@ impl Finishes for Ledger {
         while self.apps.burned() < most
             && let Some(halted) = self.apps.next_halted(now)
         {
+            let Some(halted) = self.told_apart(halted) else {
+                continue;
+            };
             let tenant = halted.tenant();
             let (origin, call) = (halted.origin(), halted.call());
-            let goes_again = halted.goes_again();
+            let (goes_again, until) = (halted.goes_again(), halted.until());
             let begun = self.run_halted(halted)?;
             if let Some(tenant) = tenant {
                 self.burn(tenant)?;
@@ -68,6 +77,9 @@ impl Finishes for Ledger {
                     if goes_again && is_elsewhere(&why) =>
                 {
                     self.put_back(&origin, tenant)?;
+                }
+                Begun::Came(Applied::Data(Outcome::Aborted(Abort::Ungraphed))) => {
+                    self.told_beyond(origin, &call, until)?;
                 }
                 Begun::Came(applied) => self.told(origin, &call, applied)?,
                 Begun::Full => self.put_back(&origin, tenant)?,
@@ -109,9 +121,33 @@ impl Hears for Ledger {
         put_off(self, (tenant, later), WriteBatch::new())
     }
 
+    fn told_beyond(&mut self, origin: Origin, call: &Call, until: Deadline) -> Result<(), Fault> {
+        let goes_on = self.proves() && self.leaves_apart(&origin, call, until);
+        match origin {
+            Origin::Ingress(..) if goes_on => {
+                let beyond = Applied::Data(Outcome::Aborted(Abort::Ungraphed));
+                self.told(origin, call, beyond)
+            }
+            Origin::Message(_) | Origin::Brought(_) | Origin::Answer(_) if goes_on => Ok(()),
+            // Made again, it would ask for the same again.
+            Origin::Ingress(..)
+            | Origin::Apart(..)
+            | Origin::Answer(_)
+            | Origin::Message(_)
+            | Origin::Brought(_)
+            | Origin::Timer(_) => self.told(
+                origin,
+                call,
+                Applied::Data(Outcome::Aborted(Abort::Wanting)),
+            ),
+        }
+    }
+
     fn told(&mut self, origin: Origin, call: &Call, applied: Applied) -> Result<(), Fault> {
         match origin {
-            Origin::Ingress(id, expiry) => self.keep(id, expiry, &Receipt::of(&applied)),
+            Origin::Ingress(id, expiry) | Origin::Apart(id, expiry, _) => {
+                self.keep(id, expiry, &Receipt::of(&applied));
+            }
             Origin::Answer(id) => {
                 if matches!(applied, Applied::Data(Outcome::Aborted(_))) {
                     let refused = Outcalled::replied(id, Err(Unanswered::Refused));

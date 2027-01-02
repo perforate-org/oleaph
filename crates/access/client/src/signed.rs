@@ -418,6 +418,13 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
         Call::Reshaped => reshaped(replica),
         Call::Grounded(command, proofs) => decide(replica, *command, &proofs).await,
+        Call::Rehearse(asked) => {
+            let asked = match replica.recalled(asked.call()) {
+                Some(answered) => asked.recalling(answered),
+                None => *asked,
+            };
+            Box::pin(asked.answer(replica, replica.moment())).await
+        }
         Call::Rollout(app) => rolled(replica, (None, &app)),
         Call::Within(area, asked) => match *asked {
             Call::Publish(asked) => publishing::within(replica, &area, asked).await,
@@ -457,7 +464,6 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::Editions(_)
         | Call::Readiness(_)
         | Call::Run(_)
-        | Call::Rehearse(_)
         | Call::Share(_)
         | Call::Hold(_)
         | Call::Await { .. }

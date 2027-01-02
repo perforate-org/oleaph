@@ -26,8 +26,8 @@ use super::super::STATUSED;
 use super::super::moving::MAX_DIGESTS;
 use super::super::{AsOf, Look, Mind, Sight, Swept};
 use super::super::{
-    Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Rehearsal, Rehearse,
-    Rehearsed, Reply, Request, Status,
+    Ask, Call, Came, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Rehearsal,
+    Rehearse, Rehearsed, Reply, Request, Status,
 };
 use super::super::{Chunk, ChunkName, Part, Proof, Share, Sharing};
 use super::super::{Depth, Hit, Search};
@@ -175,7 +175,8 @@ fn txn() -> impl Strategy<Value = Call> {
     let progress = prop_oneof![
         Just(Progress::Prepared),
         Just(Progress::Decided),
-        Just(Progress::Any)
+        Just(Progress::Any),
+        any::<u32>().prop_map(Progress::Turn)
     ];
     (any::<u128>(), progress)
         .prop_map(|(id, progress)| Call::Txn(oleaph_storage::TxnId::new(id), progress))
@@ -240,18 +241,20 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
         bytes(),
         scout(),
         proptest::collection::vec(bytes(), 0..3),
-        any::<bool>(),
+        0..4_u8,
         any::<u64>(),
     )
-        .prop_map(|(told, read, written, failed, burned)| {
+        .prop_map(|(told, read, written, came, burned)| {
             let digest = Digest::component(&told);
-            let reply = if failed {
-                oleaph_storage::Interpreted::Failed(told)
-            } else {
-                oleaph_storage::Interpreted::Replied(told)
+            let ended = |reply| Came::Ended(oleaph_storage::Metered::new(reply, burned));
+            let (came, answers) = match came {
+                0 => (ended(oleaph_storage::Interpreted::Failed(told)), None),
+                1 => (ended(oleaph_storage::Interpreted::Replied(told)), None),
+                2 => (Came::Looks, Some(Answers::default())),
+                _ => (Came::Pays, None),
             };
-            let came = oleaph_storage::Metered::new(reply, burned);
-            Rehearsed::Ran(Rehearsal::new(digest.into(), came, read, written))
+            let ran = Rehearsal::new(digest.into(), came, read, written);
+            Rehearsed::Ran(Box::new(ran.with_answers(answers)))
         });
     prop_oneof![
         ran,
@@ -776,6 +779,37 @@ fn a_query_and_a_run_ahead_run_an_app() {
 }
 
 #[test]
+fn what_a_call_run_ahead_came_to_reads_back() {
+    let said = oleaph_storage::Interpreted::Replied(b"done".to_vec());
+    let ended = Came::Ended(oleaph_storage::Metered::new(said, 7));
+    for came in [ended, Came::Looks, Came::Pays] {
+        for answers in [None, Some(Answers::default())] {
+            let release = Digest::component(b"shop").into();
+            let ran = Rehearsal::new(release, came.clone(), Scout::default(), Vec::new());
+            let ran = ran.with_answers(answers.clone());
+            assert_eq!((ran.came(), ran.answers()), (&came, answers.as_ref()));
+            let reply = Reply::Rehearsed(Box::new(Rehearsed::Ran(Box::new(ran))));
+            assert_eq!(Reply::decode(&reply.encode().unwrap()), Ok(reply));
+        }
+    }
+}
+
+#[test]
+fn a_later_turn_shows_that_an_earlier_one_is_prepared() {
+    let digest = [1; 32];
+    let moments = Moments::since(Deadline::ZERO);
+    let prepared = oleaph_storage::Stage::Prepared {
+        outline: oleaph_storage::OutlineDigest::new(digest),
+        part: oleaph_storage::PartDigest::new(digest),
+        turn: 2,
+        moments,
+    };
+    let reaches = |turn| Progress::Turn(turn).is_reached_at(Some(prepared));
+    assert_eq!([1, 2, 3].map(reaches), [true, true, false]);
+    assert!(!Progress::Turn(0).is_reached_at(None));
+}
+
+#[test]
 fn a_reply_lists_at_most_so_many_digests() {
     let digest = ParcelDigest::new([7; 32]);
     let most = Reply::Digests(vec![digest; MAX_DIGESTS]);
@@ -1033,8 +1067,14 @@ fn how_far_a_walk_was_taken_reads_back() {
 
 #[test]
 fn how_far_a_transaction_is_to_have_come_reads_back() {
-    for progress in [Progress::Prepared, Progress::Decided, Progress::Any] {
-        assert_eq!(Progress::of(progress.tag()), Ok(progress));
+    let turn = Progress::Turn(7);
+    for progress in [Progress::Prepared, Progress::Decided, Progress::Any, turn] {
+        let mut bytes = Vec::new();
+        progress.encode(&mut bytes);
+        assert_eq!(
+            Progress::decode(&mut oleaph_codec::Reader::new(&bytes)),
+            Ok(progress)
+        );
     }
 }
 

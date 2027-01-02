@@ -2,7 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use oleaph_storage::{Chance, OutcallId, Outcalled, Pledge, Random, Version};
+use oleaph_storage::{
+    Answers, Asking, Chance, Method, OutcallId, Outcalled, Pledge, Random, Request, Response,
+    Version,
+};
 
 use super::{
     Abort, Applied, Call, Command, Deadline, Due, Handler, Handlers, Ledger, Order, Outcome,
@@ -276,4 +279,42 @@ fn a_shard_keeps_only_so_many_bytes_of_calls_it_gave_values() {
         Ok(room),
         "just so many"
     );
+}
+
+/// `call` as it was answered with so many `bytes`.
+fn answered(call: Call, bytes: usize) -> Call {
+    let mut asking = Asking::new(None);
+    let request = Request::new(Method::Post, "https://example.com/", 100);
+    assert!(asking.ask(request).unwrap().is_none());
+    let wanted = asking.wanted().unwrap();
+    let mut answers = Answers::default().after(&wanted).unwrap();
+    let came = || Ok(Response::new(200, Vec::new(), vec![0; bytes]));
+    let wants = wanted.requests();
+    answers.extend(wants.map(|(want, _, _)| (want, Deadline::ZERO, came())));
+    call.hearing(answers)
+}
+
+#[test]
+fn a_shard_hears_of_a_call_only_while_it_may_owe_it() {
+    let mut handlers = Handlers::new();
+    let given = |number: u8| {
+        let pledge = Pledge::new([number; 32], Some(Deadline::from_millis(9)));
+        numbered(number.into(), Vec::new()).pledged(&pledge)
+    };
+    let first = given(1);
+    assert!(handlers.may_hear(&first));
+    let unnumbered = Call::app(shop(), b"hear".to_vec(), Vec::new(), Vec::new());
+    assert!(
+        !handlers.may_hear(&unnumbered),
+        "nobody would know it again"
+    );
+
+    // What it was answered counts, as the shard keeps that as well.
+    let most = super::super::MOST_PLEDGED_BYTES;
+    let now = (Deadline::from_millis(9), Deadline::ZERO);
+    handlers.hear(answered(first.clone(), most), now, None);
+    assert_eq!(handlers.asks_until(&first), Some(now.0));
+    let another = given(2);
+    assert!(!handlers.may_hear(&another), "no room");
+    assert!(handlers.may_hear(&first), "it is owed already");
 }

@@ -60,7 +60,7 @@ use oleaph_rollout::Rollout;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock, MessageId,
-    Outcome, Parcel, ParcelDigest, Prefix, Quota, Readiness, Shown, Span, Stage, TxnId, Unsettled,
+    Outcome, Parcel, ParcelDigest, Prefix, Quota, Readiness, Shown, Span, TxnId, Unsettled,
     Version, Window, WriteBatch,
 };
 use oleaph_turns::Sender;
@@ -92,8 +92,9 @@ pub use self::answering::publishing::{Noted, Publishing};
 use self::answering::query;
 pub(crate) use self::answering::query::is_told;
 pub use self::answering::query::{Faced, Query};
-pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
+pub use self::answering::rehearse::{Came, Rehearsal, Rehearse, Rehearsed};
 use self::answering::shown;
+pub use self::answering::shown::Progress;
 pub use self::answering::status::Status;
 pub(crate) use self::answering::tried::holding::Asked;
 pub use self::answering::tried::holding::{Grasp, Holding};
@@ -792,49 +793,6 @@ impl Request {
     }
 }
 
-/// How far a transaction across shards is to have come on a shard: see
-/// [`Call::Txn`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Progress {
-    /// Its part is prepared there, or decided already.
-    Prepared,
-    /// It is decided there.
-    Decided,
-    /// It came as far as it did, if it began there at all: the proof is of
-    /// where the shard stands.
-    Any,
-}
-
-impl Progress {
-    /// Whether a transaction at `stage`, or none, came this far.
-    #[must_use]
-    pub const fn is_reached_at(self, stage: Option<Stage>) -> bool {
-        match self {
-            Self::Prepared => stage.is_some(),
-            Self::Decided => matches!(stage, Some(Stage::Decided { .. })),
-            Self::Any => true,
-        }
-    }
-
-    const fn tag(self) -> u8 {
-        match self {
-            Self::Prepared => 1,
-            Self::Decided => 2,
-            Self::Any => 3,
-        }
-    }
-
-    const fn of(tag: u8) -> Result<Self, DecodeError> {
-        match tag {
-            1 => Ok(Self::Prepared),
-            2 => Ok(Self::Decided),
-            3 => Ok(Self::Any),
-            _ => Err(DecodeError::Invalid),
-        }
-    }
-}
-
 impl Call {
     /// Whether the node asked runs an app to answer it, which takes it far
     /// longer than to look something up: milliseconds, for one in JS.
@@ -1015,7 +973,7 @@ impl Call {
             Self::Txn(id, progress) => {
                 out.push(TXN);
                 out.extend_from_slice(&id.get().to_le_bytes());
-                out.push(progress.tag());
+                progress.encode(out);
             }
             Self::Deliver(ids, proof) => shown::put_delivered(out, ids, proof)?,
             Self::Grounded(command, proofs) => shown::put_grounded(out, command, proofs)?,
@@ -1605,7 +1563,7 @@ fn read_latest_slice(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
 /// A [`Call::Txn`], after its tag.
 fn read_txn(reader: &mut Reader<'_>) -> Result<Call, DecodeError> {
     let id = TxnId::new(reader.read()?);
-    Ok(Call::Txn(id, Progress::of(reader.read()?)?))
+    Ok(Call::Txn(id, Progress::decode(reader)?))
 }
 
 /// Writes a [`Call::Watch`] of `ingresses`, tagged.

@@ -36,6 +36,7 @@
 
 use std::fmt;
 use std::io;
+use std::iter;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_data::Format;
@@ -129,6 +130,8 @@ const OVERPOSTED: u8 = 41;
 const PAUSED: u8 = 43;
 /// The tag of [`Abort::Undrawn`].
 const UNDRAWN: u8 = 45;
+/// The tag of [`Abort::Answered`].
+const ANSWERED: u8 = 46;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -597,6 +600,10 @@ pub enum Abort {
     /// with the answer may succeed.
     #[error("the call awaits the answer to an HTTP request")]
     Wanting,
+    /// The shard has the answers that a call across shards stopped for: it is to
+    /// be made again with them, as the shard of its first key tells it.
+    #[error("the call has the answers it awaited, and is to go on")]
+    Answered,
     /// A transaction across shards commits at a moment too far past the
     /// shard's clock to move it there: the shard keeps the part prepared.
     /// Deciding it again once the clock is closer may succeed.
@@ -768,6 +775,7 @@ impl Abort {
             | Self::Delivered
             | Self::Unheard(_)
             | Self::Wanting
+            | Self::Answered
             | Self::Skewed(_)
             | Self::Crowded
             | Self::Starting
@@ -871,9 +879,9 @@ impl Abort {
                 why.encode(out);
             }
             Self::Wanting => out.push(WANTING),
+            Self::Answered => out.push(ANSWERED),
             Self::Unheard(space) => {
-                out.push(UNHEARD);
-                out.extend_from_slice(&space.get().to_le_bytes());
+                out.extend(iter::once(UNHEARD).chain(space.get().to_le_bytes()));
             }
             Self::Undeclared(key) => put_told(out, UNDECLARED, key)?,
             Self::Unreadable(unreadable) => {
@@ -946,6 +954,7 @@ impl Abort {
             DELIVERED => Self::Delivered,
             BARRED => Self::Barred(Barred::decode(reader)?),
             WANTING => Self::Wanting,
+            ANSWERED => Self::Answered,
             UNHEARD => Self::Unheard(SpaceId::new(reader.read()?)),
             UNDECLARED => Self::Undeclared(reader.bytes()?.to_vec()),
             HELD => Self::Held {
@@ -1491,6 +1500,7 @@ mod tests {
             Just(Abort::Barred(Barred::Unpaid)),
             Just(Abort::Barred(Barred::Unheard)),
             Just(Abort::Wanting),
+            Just(Abort::Answered),
             any::<u32>().prop_map(|id| Abort::Unheard(SpaceId::new(id))),
         ]
     }
