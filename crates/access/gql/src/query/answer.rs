@@ -202,6 +202,11 @@ impl Unplaced {
         Self(Answer::counting(count))
     }
 
+    /// Its rows: a new vertex is known by what it goes by until then.
+    pub(crate) fn into_rows(self) -> Vec<Vec<Value>> {
+        self.0.rows
+    }
+
     /// It, where the query added nothing.
     pub(crate) fn whole(self) -> Answer {
         self.0

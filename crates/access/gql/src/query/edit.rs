@@ -1,12 +1,15 @@
 //! A query that changes the graph, on its way from its text to what it
 //! changes.
 
+pub(super) mod afterwards;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
+use self::afterwards::{Afterwards, Doer, Everyone};
 use super::Found;
 use super::answer::{Answered, Unplaced};
 use super::heading::heading;
@@ -18,6 +21,7 @@ use crate::catalog::table::Rows;
 use crate::catalog::table::alteration::{Alteration, Moving};
 use crate::catalog::table::constraint::timing::Timed;
 use crate::catalog::table::sequence::Sequence;
+use crate::parsed::defining::views::series::done;
 use crate::parsed::defining::views::triggers::reacted;
 use crate::parsed::indexing::Dependents;
 use crate::parsed::prepared::Prepared;
@@ -34,7 +38,7 @@ use crate::run::facts::changed::Changes;
 use crate::run::facts::claims::Claimed;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::{Broken, Run};
+use crate::run::{Broken, Run, apart};
 use oleaph_shares::{Lease, Room};
 
 /// A query that may change the graph and can run.
@@ -43,6 +47,7 @@ use oleaph_shares::{Lease, Room};
 /// its own changes on top of that, and says in the end what they come to.
 #[derive(Debug)]
 pub struct Edit {
+    parsed: Parsed,
     prepared: Arc<Prepared>,
     given: Given,
 }
@@ -64,7 +69,12 @@ impl Edit {
         let purpose = Purpose::Change(parsed.ending());
         let prepared = parsed.prepared_for(purpose, catalog, parameters)?;
         let given = Given::new(parameters.clone());
-        Ok(Self { prepared, given })
+        let parsed = parsed.clone();
+        Ok(Self {
+            parsed,
+            prepared,
+            given,
+        })
     }
 
     /// The names that it looks for and the catalog has no number for.
@@ -138,9 +148,30 @@ impl Edit {
         &'q self,
         draft: Draft<'run, G>,
     ) -> Result<Edited<'q, 'run, G>, Broken<G::Error>> {
-        let mut found = self.found(draft.run).await?;
+        let Draft { mut run, catalog } = draft;
+        // What was done to rows with no statement is nothing for triggers.
+        let _before = run.known().facts_mut().witnessed();
+        let mut found = self.found(run).await?;
         found.conform().await?;
-        Ok(Edited { found })
+        self.follow(found.run(), (&Everyone(&catalog), &catalog))
+            .await?;
+        Ok(Edited { found, catalog })
+    }
+
+    /// Has triggers do what they do after it, which is over and left the graph as `run` has it,
+    /// by the names in `catalog`, each of their statements as `doer` does it.
+    pub(super) async fn follow<G: Graph>(
+        &self,
+        run: &mut Run<'_, G>,
+        (doer, catalog): (&impl Doer, &Catalog),
+    ) -> Result<(), Broken<G::Error>> {
+        if run.known().facts().reactions().follow() {
+            let doings = done(&self.parsed, catalog);
+            let mut after = Afterwards::new(doer, catalog, self.given.all());
+            apart(|| after.follow(run, &doings)).await?;
+            *run = run.taken().given(self.given.clone());
+        }
+        Ok(())
     }
 
     /// What it finds in the graph as `run` knows it, which it changes there.
@@ -158,6 +189,8 @@ impl Edit {
 #[derive(Debug)]
 pub struct Draft<'q, G> {
     run: Run<'q, G>,
+    /// What the edits go by.
+    catalog: Catalog,
 }
 
 impl<'q, G: Graph> Draft<'q, G> {
@@ -168,6 +201,7 @@ impl<'q, G: Graph> Draft<'q, G> {
     pub fn of(graph: &'q G, catalog: &Catalog) -> Self {
         Self {
             run: Run::changing(graph, catalog, reacted(catalog)),
+            catalog: catalog.clone(),
         }
     }
 
@@ -176,6 +210,7 @@ impl<'q, G: Graph> Draft<'q, G> {
     pub fn resumed(graph: &'q G, written: Written) -> Self {
         Self {
             run: Run::resumed(graph, written.facts),
+            catalog: written.catalog,
         }
     }
 
@@ -184,17 +219,18 @@ impl<'q, G: Graph> Draft<'q, G> {
     pub fn in_room(self, room: &Room) -> Self {
         Self {
             run: self.run.in_room(room),
+            ..self
         }
     }
 
-    /// The graph as `run` left it.
-    pub(crate) const fn from_run(run: Run<'q, G>) -> Self {
-        Self { run }
+    /// The graph as `run` left it, for edits by `catalog`.
+    pub(crate) const fn from_run(run: Run<'q, G>, catalog: Catalog) -> Self {
+        Self { run, catalog }
     }
 
-    /// The graph as it leaves it.
-    pub(crate) fn into_run(self) -> Run<'q, G> {
-        self.run
+    /// The graph as it leaves it, and what its edits go by.
+    pub(crate) fn into_run(self) -> (Run<'q, G>, Catalog) {
+        (self.run, self.catalog)
     }
 
     /// It from here on by `catalog`, a newer one than it went by.
@@ -203,6 +239,7 @@ impl<'q, G: Graph> Draft<'q, G> {
         let facts = self.run.known().facts_mut();
         facts.go_by(catalog);
         *facts = std::mem::take(facts).reacting(reacted(catalog));
+        self.catalog = catalog.clone();
         self
     }
 
@@ -259,6 +296,7 @@ impl<'q, G: Graph> Draft<'q, G> {
         catalog: &Catalog,
         moving: Option<(Moving, Whereabouts)>,
     ) -> Result<(), Broken<G::Error>> {
+        self.catalog = catalog.clone();
         within::recalled(self.run.known(), catalog, moving).await
     }
 
@@ -350,7 +388,10 @@ impl<'q, G: Graph> Draft<'q, G> {
     pub fn into_written(self) -> Written {
         let mut facts = self.run.into_facts();
         facts.forget();
-        Written { facts }
+        Written {
+            facts,
+            catalog: self.catalog,
+        }
     }
 }
 
@@ -366,6 +407,7 @@ pub struct Staying {
 #[derive(Debug, Clone)]
 pub struct Written {
     facts: Facts,
+    catalog: Catalog,
 }
 
 impl Written {
@@ -412,6 +454,7 @@ impl Written {
 #[derive(Debug)]
 pub struct Edited<'q, 'run, G> {
     found: Found<'q, 'run, G>,
+    catalog: Catalog,
 }
 
 impl<'run, G: Graph> Edited<'_, 'run, G> {
@@ -439,6 +482,7 @@ impl<'run, G: Graph> Edited<'_, 'run, G> {
     pub fn into_draft(self) -> Draft<'run, G> {
         Draft {
             run: self.found.into_run(),
+            catalog: self.catalog,
         }
     }
 }

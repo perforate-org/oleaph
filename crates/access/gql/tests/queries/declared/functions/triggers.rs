@@ -349,6 +349,14 @@ fn triggers_are_what_their_bytes_say() {
         "CREATE TRIGGER named BEFORE UPDATE OF name ON item FOR EACH ROW \
          WHEN (new.size > 3) EXECUTE FUNCTION no_more('a', 2)",
     );
+    asked.does(
+        "CREATE FUNCTION after_all() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN RETURN NULL; END $$",
+    );
+    asked.does(
+        "CREATE TRIGGER after_all AFTER UPDATE ON item REFERENCING OLD TABLE AS a NEW TABLE AS b \
+         FOR EACH STATEMENT EXECUTE FUNCTION after_all()",
+    );
     let catalog = asked.held().catalog();
     let bytes = catalog.encode().unwrap();
     assert_eq!(Catalog::decode(&bytes).as_ref(), Ok(catalog));

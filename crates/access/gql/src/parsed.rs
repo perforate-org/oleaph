@@ -142,18 +142,28 @@ enum Body {
     /// GQL, which is planned without knowing the names, and how it ends.
     Planned(Box<Planned>),
     /// GQL that says what comes of what is there already by a unique property,
-    /// and how it ends. Which properties are unique is for a catalog to say,
-    /// and only then is there a plan. It changes the graph.
+    /// or what a trigger does, and how it ends. Which properties are unique is for
+    /// a catalog to say, and only then is there a plan. It may change the graph.
     Keyed(Box<Keyed>),
     /// SQL. Whether a table's rows are vertices or edges is for a catalog
     /// to say, and only then is there a plan.
     Sql(Box<Sql>),
 }
 
-/// GQL that has a plan by what is unique.
+/// What the planner of GQL is told of the tables that there are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Knowing {
+    /// What is unique.
+    Keys,
+    /// All that it is told for SQL: that is what the query was made of.
+    Tables,
+}
+
+/// GQL that has a plan by what is declared.
 #[derive(Debug)]
 struct Keyed {
     speech: Speech,
+    knowing: Knowing,
     block: StatementBlock,
     ending: Ending,
     plans: Plans<PhysicalPlan>,
@@ -169,8 +179,9 @@ struct Sql {
 impl Keyed {
     /// Its plan by the names in `catalog`.
     fn planned(&self, catalog: &Catalog) -> Result<Arc<PhysicalPlan>, PlannerError> {
-        self.plans
-            .by(catalog, || tables::keyed(&self.block, catalog))
+        self.plans.by(catalog, || {
+            tables::keyed((&self.block, self.knowing), catalog)
+        })
     }
 }
 
@@ -520,7 +531,10 @@ impl Parsed {
             }
             Body::Keyed(gql) => {
                 let plan = gql.planned(catalog)?;
-                let lowered = lower::lower(&plan, (purpose, gql.speech), catalog, parameters)?;
+                let mut lowered = lower::lower(&plan, (purpose, gql.speech), catalog, parameters)?;
+                if gql.knowing == Knowing::Tables {
+                    lowered.plan = lowered.plan.enlisting();
+                }
                 let scales = Scales::of(&gql.block, catalog, parameters);
                 let columns = scales.columns(&lowered.plan);
                 (lowered, columns)
@@ -638,6 +652,7 @@ impl Body {
         let planned = if is_keyed(&block) {
             Self::Keyed(Box::new(Keyed {
                 speech,
+                knowing: Knowing::Keys,
                 block,
                 ending,
                 plans: Plans::default(),

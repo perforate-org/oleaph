@@ -228,6 +228,11 @@ impl<'q, 'run, G: Graph> Found<'q, 'run, G> {
         }
     }
 
+    /// The same, for more to be done to it.
+    pub(crate) const fn run(&mut self) -> &mut Run<'run, G> {
+        &mut self.run
+    }
+
     /// The graph as it is known now.
     pub(crate) fn into_run(self) -> Run<'run, G> {
         self.run

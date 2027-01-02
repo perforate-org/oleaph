@@ -25,6 +25,7 @@ use leaph_gql::Value;
 
 use self::permits::Wants;
 use self::wrote::Wrote;
+use crate::catalog::name::Name;
 use crate::catalog::permit::Allowed;
 use crate::catalog::permit::visible::Visible;
 use crate::catalog::permit::writable::{Act, Writable};
@@ -33,6 +34,7 @@ use crate::catalog::{Catalog, Named};
 use crate::plan::given::Given;
 use crate::plan::lower::unseen_presets;
 use crate::query::answer::{Answered, Unplaced};
+use crate::query::edit::afterwards::{Acting, Doer};
 use crate::query::edit::{Draft, Edit};
 use crate::run::change::replay::replay;
 use crate::run::facts::Facts;
@@ -141,13 +143,32 @@ impl Writer {
         (edit, parameters): (&Edit, &BTreeMap<String, Value>),
         draft: Draft<'run, G>,
     ) -> Result<Ran<'run, G>, Broken<G::Error>> {
-        let (graph, facts) = draft.into_run().into_parts();
+        let (mut run, catalog) = draft.into_run();
+        // What was done to rows with no statement is nothing for triggers.
+        let _before = run.known().facts_mut().witnessed();
+        let answer = self.step((edit, parameters), &mut run).await?;
+        let followed = edit.follow(&mut run, (self, &catalog)).await;
+        followed.map_err(|broken| self.heard(broken))?;
+        Ok(Ran {
+            answer,
+            draft: Draft::from_run(run, catalog),
+        })
+    }
+
+    /// What `edit`, which was given `parameters`, comes to after what `run` did, before any
+    /// trigger does something about that.
+    async fn step<G: Graph>(
+        &self,
+        (edit, parameters): (&Edit, &BTreeMap<String, Value>),
+        run: &mut Run<'_, G>,
+    ) -> Result<Answered<Unplaced>, Broken<G::Error>> {
+        let (graph, facts) = run.taken().into_parts();
         let done = Box::pin(self.done(edit, (graph, &facts))).await?;
-        let mut run = Run::resumed(graph, facts);
+        *run = Run::resumed(graph, facts);
         if !done.deeds.is_empty() {
             let unseen = unseen_presets((&self.whole, self.catalog()), parameters);
             let unseen = unseen.map_err(|_| Fault::NotKept)?;
-            run = run.given(Given::new(parameters.clone()));
+            *run = run.taken().given(Given::new(parameters.clone()));
             let replayed = Box::pin(replay(run.known(), &done.deeds, &unseen)).await;
             replayed.map_err(|broken| self.heard(broken))?;
             let after = run.known().facts();
@@ -156,10 +177,7 @@ impl Writer {
             permitted.map_err(|broken| self.heard(broken))?;
             run.conform().await.map_err(|broken| self.heard(broken))?;
         }
-        Ok(Ran {
-            answer: done.answer,
-            draft: Draft::from_run(run),
-        })
+        Ok(done.answer)
     }
 
     /// What `edit` does to what they see of `graph`, of which `facts` are known
@@ -258,6 +276,34 @@ impl Writer {
         };
         let mut columns = table.columns().iter().map(Column::property);
         is_seen(visible, &self.whole, rows) && columns.all(|column| rows.are_shown(visible, column))
+    }
+}
+
+impl Doer for Writer {
+    fn names(&self) -> &Catalog {
+        self.catalog()
+    }
+
+    fn knows(&self, edit: &Edit) -> bool {
+        // What has no number for anyone is a column of the rows of the trigger, or not there.
+        let is_hidden = |name: &Name| {
+            self.whole.property(name).is_some()
+                || self.whole.node_label(name).is_some()
+                || self.whole.edge_label(name).is_some()
+        };
+        let mut unknown = edit
+            .unknown()
+            .iter()
+            .filter_map(|name| Name::new(name).ok());
+        !unknown.any(|name| is_hidden(&name))
+    }
+
+    fn act<'a, G: Graph>(
+        &'a self,
+        edit: (&'a Edit, &'a BTreeMap<String, Value>),
+        run: &'a mut Run<'_, G>,
+    ) -> Acting<'a, G> {
+        Box::pin(self.step(edit, run))
     }
 }
 
