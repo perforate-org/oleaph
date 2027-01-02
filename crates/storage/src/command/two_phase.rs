@@ -83,6 +83,7 @@ use oleaph_graph::EdgeIntents;
 use crate::across::{Deadline, Moments, Primary, Stamp, TxnId};
 use crate::command::app::AppName;
 use crate::command::body::Release;
+use crate::command::kept::running::course::{Claimed, Halting};
 use crate::command::kept::running::leaving::Leaving;
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::message::Delivery;
@@ -91,11 +92,6 @@ use crate::error::{Error, Result};
 use crate::group::{holds_reached, meets};
 use crate::span::{SpaceId, Span, Spans};
 use crate::version::Version;
-
-pub use self::course::Halting;
-pub(crate) use self::course::{Claimed, Course};
-
-mod course;
 
 /// The first phase on one shard: its part of the transaction, to check and
 /// lock, with the outline of the whole transaction, which must name it.
@@ -360,9 +356,6 @@ impl Whole {
 const PART: &str = "oleaph 2026-11 transaction part";
 /// The context of an outline's digest.
 const OUTLINE: &str = "oleaph 2026-11 transaction outline";
-
-/// The context the digests of claims are derived in.
-const CLAIM: &str = "oleaph 2026-12 call claim";
 
 /// The most parts an outline names: far more shards than one transaction
 /// should touch, and few enough to decode without fear.
@@ -658,18 +651,6 @@ impl Author {
     /// What its call leaves on the shard besides what the part writes.
     pub(crate) const fn leaves(&self) -> &Leaving {
         &self.left
-    }
-}
-
-/// What names a [`Claim`](crate::Claim) in the parts it makes: the hash of
-/// its encoding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ClaimDigest([u8; 32]);
-
-impl ClaimDigest {
-    /// The digest of the claim that encodes as `encoded`.
-    pub(crate) fn of(encoded: &[u8]) -> Self {
-        Self(hash(CLAIM, encoded))
     }
 }
 

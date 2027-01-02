@@ -208,11 +208,11 @@ impl Rehearse {
             Err(Stopped::Medium(error)) => return Err(error),
         };
         let (burned, halted) = (ran.burned(), ran.take_halted());
-        let (reply, written, asked, stopped) = ran.into_parts();
+        let (reply, wrote, asked, stopped) = ran.into_parts();
         let (came, writes) = match (halted, stopped) {
-            (Some((wanted, written)), _) => (Rehearsal::awaits(&wanted), written),
+            (Some((wanted, so_far)), _) => (Rehearsal::awaits(&wanted), so_far),
             (None, Some(abort)) => return Ok(aborted(abort)),
-            (None, None) => (Came::Ended(Metered::new(reply.clone(), burned)), written),
+            (None, None) => (Came::Ended(Metered::new(reply.clone(), burned)), wrote),
         };
         // The partitions it changed, by the keys they go with.
         let drawn: BTreeSet<Vgp> = drawn.vgps().collect();
@@ -220,13 +220,15 @@ impl Rehearse {
         let left = Leaving::of(&self.call, &reply, asked);
         let written = writes.ops().iter().map(KvOp::key).map(<[u8]>::to_vec);
         let written = written.chain(drawn.map(Vec::from)).chain(left.homes());
-        Ok(Reply::Rehearsed(Box::new(Rehearsed::Ran(Rehearsal {
-            release,
-            came,
-            read: home.read,
-            written: written.collect(),
-            answers: self.call.answers().cloned(),
-        }))))
+        Ok(Reply::Rehearsed(Box::new(Rehearsed::Ran(Box::new(
+            Rehearsal {
+                release,
+                came,
+                read: home.read,
+                written: written.collect(),
+                answers: self.call.answers().cloned(),
+            },
+        )))))
     }
 }
 
@@ -241,7 +243,7 @@ pub enum Rehearsed {
     /// send along the next time.
     Lacks(Missing),
     /// It ran to its end, or until it awaits an answer.
-    Ran(Rehearsal),
+    Ran(Box<Rehearsal>),
 }
 
 /// What a call run ahead came to.
@@ -337,12 +339,15 @@ impl Rehearsal {
 
 impl Came {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        let ended = match self {
-            Self::Ended(ended) => ended,
-            Self::Looks => return Ok(out.push(1)),
-            Self::Pays => return Ok(out.push(2)),
+        let (tag, ended) = match self {
+            Self::Ended(ended) => (0, Some(ended)),
+            Self::Looks => (1, None),
+            Self::Pays => (2, None),
         };
-        out.push(0);
+        out.push(tag);
+        let Some(ended) = ended else {
+            return Ok(());
+        };
         let called = Outcome::Called {
             at: Stamp::new(Version::ZERO, Deadline::ZERO),
             reply: ended.clone().into_reply(),
@@ -455,7 +460,7 @@ impl Rehearsed {
                     written.push(reader.bytes()?.to_vec());
                 }
                 let ran = Rehearsal::new(release, came, read, written);
-                Self::Ran(ran.with_answers(Answers::read(reader)?))
+                Self::Ran(Box::new(ran.with_answers(Answers::read(reader)?)))
             }
             other => return Err(DecodeError::Tag(other)),
         })
@@ -720,7 +725,7 @@ mod tests {
         let reply = Metered::new(Interpreted::Replied(reply.as_bytes().to_vec()), burned);
         let came = Came::Ended(reply);
         let ran = Rehearsal::new(Digest::component(b"shop").into(), came, read, written);
-        Reply::Rehearsed(Box::new(Rehearsed::Ran(ran)))
+        Reply::Rehearsed(Box::new(Rehearsed::Ran(Box::new(ran))))
     }
 
     #[test]

@@ -36,6 +36,7 @@
 
 use std::fmt;
 use std::io;
+use std::iter;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_data::Format;
@@ -880,8 +881,7 @@ impl Abort {
             Self::Wanting => out.push(WANTING),
             Self::Answered => out.push(ANSWERED),
             Self::Unheard(space) => {
-                out.push(UNHEARD);
-                out.extend_from_slice(&space.get().to_le_bytes());
+                out.extend(iter::once(UNHEARD).chain(space.get().to_le_bytes()));
             }
             Self::Undeclared(key) => put_told(out, UNDECLARED, key)?,
             Self::Unreadable(unreadable) => {

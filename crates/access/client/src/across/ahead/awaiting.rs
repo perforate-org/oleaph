@@ -42,7 +42,7 @@ struct Awaiting<'call, 'shards, S> {
     /// The transaction that holds what it touched, if one does.
     held: Option<Held>,
     /// What it had been answered as it last asked for something.
-    asked_with: Option<Option<Answers>>,
+    asked_with: Option<Answers>,
 }
 
 /// A transaction that holds what a call touched.
@@ -71,7 +71,7 @@ enum Next {
 pub(super) async fn go_on<S: Shards>(
     coordinator: Coordinator<'_, S>,
     asked: Asked<'_>,
-    mut ran: Ran,
+    first: Ran,
 ) -> Result<Result<Came, Abort>, Error> {
     let shards = coordinator.shards;
     let until = shards.now().after(LASTS);
@@ -82,6 +82,7 @@ pub(super) async fn go_on<S: Shards>(
         asked_with: None,
     };
     let mut waits = pauses();
+    let mut ran = first;
     loop {
         let (came, next) = awaiting.step(&ran).await;
         match next {
@@ -89,20 +90,19 @@ pub(super) async fn go_on<S: Shards>(
             Next::Done(ending) => return Ok(Ok(Came::Ended(came, ending))),
             Next::Pause(ending) => {
                 if shards.now() >= until {
+                    let ended = awaiting.let_go(ending).await;
                     // To begin anew would take as long again.
-                    return match awaiting.let_go(ending).await {
-                        Ending::Out(Transacted::Aborted) | Ending::Refused(_) => {
-                            Err(Error::Contended)
-                        }
-                        ending => Ok(Ok(Came::Ended(came, ending))),
-                    };
+                    return ended
+                        .gone_through()
+                        .map(|out| Ok(Came::Ended(came, out)))
+                        .ok_or(Error::Contended);
                 }
                 shards.pause(waits.next().unwrap_or(MOST_PAUSE)).await;
             }
         }
         let own = awaiting.held.as_ref().map(|held| held.plan.id);
         ran = match passing(coordinator, asked, own).await? {
-            Ok(ran) => ran,
+            Ok(again) => again,
             Err(abort) => return Ok(Err(abort)),
         };
     }
@@ -120,7 +120,7 @@ impl<S: Shards> Awaiting<'_, '_, S> {
                 (Metered::new(none, 0), at.clone())
             }
         };
-        let answers = ran.rehearsal.answers().cloned();
+        let answers = ran.rehearsal.answers().cloned().unwrap_or_default();
         if !matches!(at, At::Ended(_)) && self.asked_with.as_ref() == Some(&answers) {
             let untold = self.held.take_if(|held| held.untold.is_some());
             if let Some(Held {
@@ -153,11 +153,11 @@ impl<S: Shards> Awaiting<'_, '_, S> {
         let Some((plan, held)) = plan else {
             return (came, Next::Done(Ending::Out(Transacted::Aborted)));
         };
-        let Some(prepares) = ran.prepares(self.asked, &plan) else {
+        let Some(parts) = ran.prepares(self.asked, &plan) else {
             return (came, Next::Done(Ending::Out(Transacted::Rejected)));
         };
-        let prepares = (plan.shard, prepares);
-        let prepared = self.coordinator.prepare_after(&plan, prepares).await;
+        let parts = (plan.shard, parts);
+        let prepared = self.coordinator.prepare_after(&plan, parts).await;
         let decision = proposed(prepared.iter().map(|(_, prepared)| prepared));
         let next = match (decision, at) {
             (Decision::Commit(_), At::Ended(_)) => {
@@ -182,14 +182,14 @@ impl<S: Shards> Awaiting<'_, '_, S> {
     async fn ask(
         &mut self,
         (plan, decision): (Plan, Decision),
-        (all, answers): (Vec<ShardId>, Option<Answers>),
+        (all, answers): (Vec<ShardId>, Answers),
         at: &At,
     ) -> Next {
         let shards = self.coordinator.shards;
         let others = all.iter().copied().filter(|shard| *shard != plan.shard);
         let others: Vec<_> = others.collect();
         let (id, primary, deadline) = plan.txn();
-        let decide = |decision| Decide::new(id, primary.clone(), deadline, decision);
+        let decide = |come_to| Decide::new(id, primary.clone(), deadline, come_to);
         let shown = proving(shards.assurance(plan.primary.space()), &others);
         let asked = (plan.shard, Command::Decide(decide(decision)), shown);
         let asking = pin!(grounded(shards, asked, (id, plan.progress())));
@@ -199,12 +199,11 @@ impl<S: Shards> Awaiting<'_, '_, S> {
             let aborted = (plan.shard, decide(Decision::Abort));
             let telling = Telling::new(aborted, others.clone(), Changed::default());
             match select(asking, pin!(telling.tell(shards))).await {
-                Either::Left((reply, telling)) => {
-                    if is_answered(reply.as_ref()) {
-                        telling.await;
-                    }
+                Either::Left((reply, telling)) if is_answered(reply.as_ref()) => {
+                    telling.await;
                     reply
                 }
+                Either::Left((reply, _telling)) => reply,
                 Either::Right(((), asking)) => asking.await,
             }
         } else {
@@ -221,14 +220,16 @@ impl<S: Shards> Awaiting<'_, '_, S> {
             });
             return Next::Again;
         }
-        let why = match reply {
-            Some(Reply::Applied(Outcome::Aborted(abort))) => Some(abort),
-            _ => None,
+        let why = if let Some(Reply::Applied(Outcome::Aborted(abort))) = reply {
+            Some(abort)
+        } else {
+            None
         };
         if let Some(abort) = why.clone().filter(|abort| *abort != Abort::Crowded) {
-            let ending = match abort {
-                Abort::RolledBack(_) => Ending::Out(Transacted::Aborted),
-                abort => Ending::Refused(abort),
+            let ending = if matches!(abort, Abort::RolledBack(_)) {
+                Ending::Out(Transacted::Aborted)
+            } else {
+                Ending::Refused(abort)
             };
             return Next::Done(self.release((plan, all), ending).await);
         }
@@ -255,10 +256,11 @@ impl<S: Shards> Awaiting<'_, '_, S> {
         let Some((holders, until)) = held else {
             let none = Changed::default();
             let ending = self.coordinator.conclude(plan, prepared, none).await;
-            return match ending {
-                // Somebody else makes the same call, and awaits its answer.
-                Ending::Refused(Abort::Crowded) => Next::Pause(ending),
-                ending => Next::Done(ending),
+            // Somebody else makes the same call, and awaits its answer.
+            return if matches!(ending, Ending::Refused(Abort::Crowded)) {
+                Next::Pause(ending)
+            } else {
+                Next::Done(ending)
             };
         };
         let refusal = prepared
@@ -320,15 +322,17 @@ impl<S: Shards> Awaiting<'_, '_, S> {
         let holders = holders.into_iter();
         let prepared = holders.map(|shard| (shard, Prepared::Unknown)).collect();
         let none = Changed::default();
-        match self.coordinator.conclude(plan, prepared, none).await {
-            Ending::Out(Transacted::Aborted) => ending,
-            other => other,
+        let other = self.coordinator.conclude(plan, prepared, none).await;
+        if matches!(other, Ending::Out(Transacted::Aborted)) {
+            ending
+        } else {
+            other
         }
     }
 }
 
 /// Whether `reply` says that the requests of a call were answered.
-fn is_answered(reply: Option<&Reply>) -> bool {
+const fn is_answered(reply: Option<&Reply>) -> bool {
     matches!(
         reply,
         Some(Reply::Applied(Outcome::Aborted(Abort::Answered)))

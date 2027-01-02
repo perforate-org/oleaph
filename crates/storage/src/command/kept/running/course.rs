@@ -8,10 +8,13 @@
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::ClaimDigest;
 use crate::command::call::Call;
 use crate::command::outcall::awaited::Wanted;
 use crate::error::Result;
+use crate::span::Spans;
+
+/// The context the digests of claims are derived in.
+const CLAIM: &str = "oleaph 2026-12 call claim";
 
 const ENDED: u8 = 0;
 const HALTS: u8 = 1;
@@ -31,6 +34,12 @@ impl Halting {
         Self { call, wanted }
     }
 
+    /// Whether the shard that holds `keys` has the requests sent: that of the
+    /// call's first key.
+    fn is_sent_from(&self, keys: &Spans) -> bool {
+        keys.contains(&self.call.home())
+    }
+
     /// The call, with the answers it had.
     #[must_use]
     pub const fn call(&self) -> &Call {
@@ -46,7 +55,7 @@ impl Halting {
 
 /// How far a call ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Course {
+enum Course {
     /// To its end.
     Ended,
     /// It stopped for answers.
@@ -54,6 +63,11 @@ pub(crate) enum Course {
     /// The same, in the part of the shard that has the requests sent.
     HaltsHere(Box<Halting>),
 }
+
+/// What names a [`Claim`](crate::Claim) in the parts it makes: the hash of
+/// its encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ClaimDigest([u8; 32]);
 
 /// The claim that a shard found a part from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,27 +78,40 @@ pub(crate) struct Claimed {
 }
 
 impl Claimed {
-    /// `claim`, of the `turn` of its transaction, whose call ran so far.
-    pub(crate) const fn new(claim: ClaimDigest, turn: u32, course: Course) -> Self {
+    /// The claim that encodes as `encoded`, of the `turn` of its transaction, whose
+    /// call stopped as `halting` says, or ran to its end.
+    pub(crate) fn of(encoded: &[u8], turn: u32, halting: Option<Halting>) -> Self {
         Self {
-            claim,
+            claim: ClaimDigest(blake3::derive_key(CLAIM, encoded)),
             turn,
-            course,
+            course: halting.map_or(Course::Ended, |here| Course::HaltsHere(Box::new(here))),
         }
     }
 
+    /// The same for the part of the shard that holds `keys`.
+    pub(crate) fn within(&self, keys: &Spans) -> Self {
+        let course = match &self.course {
+            Course::HaltsHere(halting) if halting.is_sent_from(keys) => {
+                Course::HaltsHere(halting.clone())
+            }
+            Course::HaltsHere(_) | Course::Halts => Course::Halts,
+            Course::Ended => Course::Ended,
+        };
+        Self { course, ..*self }
+    }
+
     /// Which turn of its transaction it is of.
-    pub(super) const fn turn(&self) -> u32 {
+    pub(crate) const fn turn(&self) -> u32 {
         self.turn
     }
 
     /// Whether the call stopped for answers.
-    pub(super) const fn halts(&self) -> bool {
+    pub(crate) const fn halts(&self) -> bool {
         !matches!(self.course, Course::Ended)
     }
 
     /// What is kept of the call here, if it stopped.
-    pub(super) fn halting(&self) -> Option<&Halting> {
+    pub(crate) fn halting(&self) -> Option<&Halting> {
         match &self.course {
             Course::HaltsHere(halting) => Some(halting),
             Course::Ended | Course::Halts => None,
@@ -93,7 +120,7 @@ impl Claimed {
 
     /// Appends `claim [32] | turn u32 | 0`, or in place of that 0 a `1` where the
     /// call stopped, or `2 | call | wanted` where that is kept.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         let ClaimDigest(claim) = &self.claim;
         out.extend_from_slice(claim);
         out.extend_from_slice(&self.turn.to_le_bytes());
@@ -110,7 +137,7 @@ impl Claimed {
     }
 
     /// Reads what [`Claimed::encode`] wrote off the front of `reader`.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let claim = ClaimDigest(reader.read()?);
         let turn = reader.read()?;
         let course = match reader.read::<u8>()? {
@@ -122,6 +149,10 @@ impl Claimed {
             }
             other => return Err(DecodeError::Tag(other)),
         };
-        Ok(Self::new(claim, turn, course))
+        Ok(Self {
+            claim,
+            turn,
+            course,
+        })
     }
 }

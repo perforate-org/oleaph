@@ -66,8 +66,8 @@ impl Pair {
         let order = pair.order(0, &Command::Call(asks), &[]);
         let tick = Tick::at(Time::at(pair.now()), vec![order]);
         let _pledged = with_value(&mut pair.sides[0], &tick, 9);
-        let call = handler(&pair.sides[0]).into_call();
-        (pair, call)
+        let pledged = handler(&pair.sides[0]).into_call();
+        (pair, pledged)
     }
 
     const fn now(&self) -> Deadline {
@@ -229,7 +229,7 @@ fn in_the_way() -> Settled {
 }
 
 #[test]
-fn a_call_across_shards_pays_once_both_hold_it_and_commits_with_the_answer() {
+fn a_call_across_shards_pays_only_once_both_hold_it() {
     let (mut pair, call) = Pair::of(PAYS);
     let first = pair.part(0, &call, (TXN, 0));
     let _prepared = pair.tells(0, &first, &[]);
@@ -245,9 +245,13 @@ fn a_call_across_shards_pays_once_both_hold_it_and_commits_with_the_answer() {
     let second = pair.part(1, &call, (TXN, 0));
     let shown = pair.standing(0, TXN);
     assert!(
-        !super::is_prepared(&pair.tells(1, &second, &[shown.clone()])),
+        !super::is_prepared(&pair.tells(1, &second, &[shown])),
         "as it ran at another moment"
     );
+}
+
+#[test]
+fn a_call_across_shards_commits_with_the_answer() {
     let (mut pair, call) = Pair::of(PAYS);
     pair.prepares(&call, (TXN, 0));
     assert_eq!(pair.commits(TXN), Settled::Awaiting);
@@ -349,18 +353,17 @@ fn nobody_makes_up_an_answer_or_a_turn() {
     let prefixes = vec![b"count".to_vec(), b"said".to_vec()];
     let args = vec![b"write count".to_vec()];
     let call = Call::app(shop(), b"steps".to_vec(), prefixes, args);
-    let part = pair.part(0, &call, (TXN, 1));
-    let unfounded = aborted(Abort::Unfounded(TXN));
-    assert_eq!(pair.tells(0, &part, &[]), unfounded);
-    let part = pair.part(0, &answered, (other, 1));
-    let unfounded = aborted(Abort::Unfounded(other));
-    assert_eq!(pair.tells(0, &part, &[]), unfounded, "of no such turn");
+    for (made, txn) in [(&call, TXN), (&answered, other)] {
+        let part = pair.part(0, made, (txn, 1));
+        let unfounded = aborted(Abort::Unfounded(txn));
+        assert_eq!(pair.tells(0, &part, &[]), unfounded, "of no such turn");
+    }
 
     // The other shard takes a turn only as the first shows that it did.
     let unheard = Settled::Ungrounded(Ungrounded::Unheard);
     let holds = pair.sides[1].kv().prepared(TXN).cloned();
-    for call in [&call, &answered] {
-        let part = pair.part(1, call, (TXN, 1));
+    for made in [&call, &answered] {
+        let part = pair.part(1, made, (TXN, 1));
         assert_eq!(pair.tells(1, &part, &[]), unheard);
         let shown = pair.standing(0, TXN);
         assert_eq!(

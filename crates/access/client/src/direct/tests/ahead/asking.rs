@@ -24,7 +24,7 @@ pub(super) struct Asks {
     /// What each call, by what brought it, was answered.
     asked: Mutex<BTreeMap<String, Asked>>,
     /// How many requests that cannot be taken back were sent.
-    paid: Mutex<usize>,
+    payments: AtomicUsize,
     /// How often it says that it has no room.
     full: AtomicUsize,
     /// What it says of every request, if it sends none.
@@ -45,8 +45,8 @@ fn name(call: &oleaph_storage::Call) -> String {
     format!("{:?}", call.cause().unwrap())
 }
 
-fn aborted(abort: Abort) -> Option<Reply> {
-    Some(Reply::Applied(Outcome::Aborted(abort)))
+const fn aborted(abort: Abort) -> Reply {
+    Reply::Applied(Outcome::Aborted(abort))
 }
 
 fn answered(had: Option<&Answers>, wanted: &Wanted, at: Deadline) -> Answers {
@@ -82,71 +82,78 @@ impl Asks {
         if shard != ShardId::FIRST {
             return None;
         }
-        match command {
-            Command::Ahead(ahead) => {
-                let call = ahead.call();
-                let _cause = call.cause()?;
-                let all = self.asked.lock();
-                let heard = all.get(&name(call))?;
-                let is_heard = heard.at <= pair.now() && call.answers() == Some(&heard.answers);
-                (!is_heard).then(|| aborted(Abort::Crowded))
-            }
-            Command::Decide(decide) if decide.decision() == Decision::Abort => {
-                let all = self.asked.lock();
-                let mut all = all.values();
-                let held = all.find(|heard| heard.holder == Some(decide.id()))?;
-                let is_over = held.at.after(GRACE) <= pair.now();
-                (!is_over).then(|| {
-                    aborted(Abort::Held {
-                        by: decide.id(),
-                        primary: decide.primary().clone(),
-                        deadline: decide.deadline(),
-                    })
-                })
-            }
-            Command::Decide(decide) => {
-                let id = decide.id();
-                let halting = |state: oleaph_shard::Reading<'_, _>| {
-                    state.kv().prepared(id)?.halting().cloned()
-                };
-                let halting = pair.shards[0].read(halting).await.unwrap()?;
-                Some(self.ask(pair, (decide, halting)).await)
-            }
-            _ => None,
+        if let Command::Ahead(ahead) = command {
+            return self.unheard(ahead.call(), pair.now()).map(Some);
         }
+        let Command::Decide(decide) = command else {
+            return None;
+        };
+        if decide.decision() == Decision::Abort {
+            return self.held(decide, pair.now()).map(Some);
+        }
+        let id = decide.id();
+        let halting =
+            |state: oleaph_shard::Reading<'_, _>| state.kv().prepared(id)?.halting().cloned();
+        let halting = pair.shards[0].read(halting).await.unwrap()?;
+        Some(self.ask(pair, (decide, halting)).await)
+    }
+
+    /// Why `call` is not prepared `now`: it was answered, or is yet to be, and was
+    /// made without that.
+    fn unheard(&self, call: &oleaph_storage::Call, now: Deadline) -> Option<Reply> {
+        let _cause = call.cause()?;
+        let hears = |heard: &Asked| heard.at <= now && call.answers() == Some(&heard.answers);
+        let is_heard = self.asked.lock().get(&name(call)).map(hears)?;
+        (!is_heard).then(|| aborted(Abort::Crowded))
+    }
+
+    /// Why what `decide` is of is not let go of `now`.
+    fn held(&self, decide: &Decide, now: Deadline) -> Option<Reply> {
+        let is_its = |heard: &&Asked| heard.holder == Some(decide.id());
+        let asked = self.asked.lock();
+        let at = asked.values().find(is_its).map(|heard| heard.at);
+        drop(asked);
+        (at?.after(GRACE) > now).then(|| {
+            aborted(Abort::Held {
+                by: decide.id(),
+                primary: decide.primary().clone(),
+                deadline: decide.deadline(),
+            })
+        })
+    }
+
+    /// Why the shard sends nothing for `call` `now`.
+    fn refused(&self, call: &oleaph_storage::Call, now: Deadline) -> Option<Abort> {
+        let refused = self.refuses.lock().clone();
+        let less = |full: usize| full.checked_sub(1);
+        let is_full = || self.full.fetch_update(SeqCst, SeqCst, less).is_ok();
+        let why_not = |heard: &Asked| {
+            if heard.at > now {
+                Some(Abort::Crowded)
+            } else {
+                (call.answers() != Some(&heard.answers)).then_some(Abort::Answered)
+            }
+        };
+        refused
+            .or_else(|| is_full().then_some(Abort::Crowded))
+            .or_else(|| self.asked.lock().get(&name(call)).and_then(why_not))
     }
 
     async fn ask(&self, pair: &Pair, (decide, halting): (&Decide, Halting)) -> Option<Reply> {
         let (call, wanted) = (halting.call(), halting.wanted());
-        if let Some(refused) = self.refuses.lock().clone() {
-            return aborted(refused);
-        }
-        let less = |full: usize| full.checked_sub(1);
-        if self.full.fetch_update(SeqCst, SeqCst, less).is_ok() {
-            return aborted(Abort::Crowded);
+        if let Some(refused) = self.refused(call, pair.now()) {
+            return Some(aborted(refused));
         }
         let at = pair.now().after(TAKES);
-        {
-            let mut all = self.asked.lock();
-            if let Some(heard) = all.get(&name(call)) {
-                if heard.at > pair.now() {
-                    return aborted(Abort::Crowded);
-                }
-                if call.answers() != Some(&heard.answers) {
-                    return aborted(Abort::Answered);
-                }
-            }
-            let pays = !wanted.only_reads();
-            let asked = Asked {
-                answers: answered(call.answers(), wanted, at),
-                at,
-                holder: pays.then(|| decide.id()),
-            };
-            let _before = all.insert(name(call), asked);
-            if pays {
-                let mut paid = self.paid.lock();
-                *paid = paid.checked_add(1).unwrap();
-            }
+        let pays = !wanted.only_reads();
+        let asked = Asked {
+            answers: answered(call.answers(), wanted, at),
+            at,
+            holder: pays.then(|| decide.id()),
+        };
+        let _before = self.asked.lock().insert(name(call), asked);
+        if pays {
+            let _payments = self.payments.fetch_add(1, SeqCst);
         }
         if wanted.only_reads() {
             let primary = decide.primary().clone();
@@ -157,11 +164,11 @@ impl Asks {
             return None;
         }
         passes(TAKES).await;
-        aborted(Abort::Answered)
+        Some(aborted(Abort::Answered))
     }
 
     fn paid(&self) -> usize {
-        *self.paid.lock()
+        self.payments.load(SeqCst)
     }
 }
 
@@ -185,14 +192,14 @@ async fn tried(pair: &Pair, number: u64, steps: &[&str]) -> (Result<String, Erro
     (said, pair.began.unwrap().elapsed())
 }
 
-fn done() -> Result<String, Error> {
-    Ok("done".to_owned())
-}
+/// What a call says that did all its steps.
+const DONE: &str = "done";
 
 /// Whether no transaction holds anything on either shard.
 async fn is_free(pair: &Pair) -> bool {
+    let last = *pair.next.lock();
     for replica in &pair.shards {
-        for id in 1..=pair.next.lock().to_owned() {
+        for id in 1..=last {
             let holds =
                 |state: oleaph_shard::Reading<'_, _>| state.kv().prepared(TxnId::new(id)).is_some();
             if replica.read(holds).await.unwrap() {
@@ -222,13 +229,20 @@ async fn each_answer_is_a_turn_of_the_same_transaction() {
     let pair = pair();
     let steps = ["write b1", "write z1", "pay", "write z2", "tip", "write b3"];
     let (said, at) = tried(&pair, 1, &steps).await;
-    assert_eq!((said, at), (done(), TAKES * 2), "it waits for nothing else");
+    assert_eq!(
+        (said, at),
+        (Ok(DONE.to_owned()), TAKES * 2),
+        "it waits for nothing else"
+    );
     assert_eq!(pair.asks.paid(), 2);
     assert_eq!([pair.value("z2"), pair.value("b3")], [b"x", b"x"]);
     let sent = pair.sent.lock().clone();
-    let turns = sent.iter().filter_map(|(shard, command)| match command {
-        Command::Ahead(ahead) if *shard == ShardId::FIRST => Some((ahead.id(), ahead.turn())),
-        _ => None,
+    let home = sent.iter().filter(|(shard, _)| *shard == ShardId::FIRST);
+    let turns = home.filter_map(|(_, command)| {
+        let Command::Ahead(ahead) = command else {
+            return None;
+        };
+        Some((ahead.id(), ahead.turn()))
     });
     let turns: Vec<_> = turns.collect();
     let (first, _) = *turns.first().unwrap();
@@ -246,7 +260,7 @@ async fn who_does_not_hear_of_an_answer_asks_once_more_and_pays_once() {
     let asked = pair.asks.full.load(SeqCst);
     assert_eq!(asked, 0);
     let (said, at) = tried(&pair, 1, &steps).await;
-    assert_eq!((said, pair.asks.paid()), (done(), 1));
+    assert_eq!((said, pair.asks.paid()), (Ok(DONE.to_owned()), 1));
     assert!(at < Duration::from_secs(5), "{at:?}");
     assert!(is_free(&pair).await);
 }
@@ -257,7 +271,10 @@ async fn one_that_finds_no_room_asks_again() {
         let pair = pair();
         pair.asks.full.store(3, SeqCst);
         let (said, at) = tried(&pair, 1, &["write b1", "write z1", step]).await;
-        assert_eq!((said, pair.asks.full.load(SeqCst)), (done(), 0));
+        assert_eq!(
+            (said, pair.asks.full.load(SeqCst)),
+            (Ok(DONE.to_owned()), 0)
+        );
         assert!(at < Duration::from_secs(5), "{at:?}");
         assert!(is_free(&pair).await);
     }
@@ -298,8 +315,8 @@ async fn a_request_that_only_reads_holds_nothing_on_two_shards() {
         tried(&pair, 2, &["write b1", "write z1"]).await
     })
     .await;
-    assert_eq!(ann, (done(), TAKES));
-    assert_eq!(bob, (done(), TAKES / 2));
+    assert_eq!(ann, (Ok(DONE.to_owned()), TAKES));
+    assert_eq!(bob, (Ok(DONE.to_owned()), TAKES / 2));
     assert!(is_free(&pair).await);
 }
 
@@ -312,7 +329,7 @@ async fn of_two_that_paid_and_want_what_the_other_holds_both_go_on_in_the_end() 
         tried(&pair, 2, &["write z1", "write b9", "pay", "write b1"]),
     )
     .await;
-    assert_eq!((ann.0, bob.0), (done(), done()));
+    assert_eq!((ann.0, bob.0), (Ok(DONE.to_owned()), Ok(DONE.to_owned())));
     assert_eq!(pair.asks.paid(), 2, "neither pays again");
     let last = ann.1.max(bob.1);
     assert!(last >= GRACE && last < GRACE * 2, "{last:?}");

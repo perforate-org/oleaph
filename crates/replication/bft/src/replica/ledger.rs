@@ -1660,8 +1660,8 @@ impl Ledger {
             Begun::aborted(abort)
         } else if let Some(mailed) = mailed {
             Begun::told(self.tell_mailed(mailed)?)
-        } else if let Some(asked) = self.ask_apart((id, expiry), &whole)? {
-            asked
+        } else if let Some(begun) = self.ask_apart((id, expiry), &whole)? {
+            begun
         } else {
             self.begin(Origin::Ingress(id, expiry), (whole, tried))?
         };

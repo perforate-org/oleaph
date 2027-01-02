@@ -214,9 +214,10 @@ impl Ran {
             .iter()
             .map(|(_, part)| (part.shard.keys().clone(), part.draft.read_at()))
             .collect();
-        let call = match self.rehearsal.answers() {
-            Some(answers) => asked.call.clone().hearing(answers.clone()),
-            None => asked.call.clone().unanswered(),
+        let call = asked.call.clone();
+        let call = match self.rehearsal.answers().cloned() {
+            Some(answers) => call.hearing(answers),
+            None => call.unanswered(),
         };
         let (release, _came, read) = self.rehearsal.clone().into_parts();
         let claim = Claim::new((asked.space, call), (release, self.now), read, shards)?;
@@ -256,8 +257,8 @@ async fn passing<S: Shards>(
     let locks = Box::pin(locked(shards, space, asked.call.spans().collect()));
     let (ran, mut locks) = join(rehearsed(coordinator, asked), locks).await;
     locks.retain(|(_, key, lock)| {
-        let touches = ran.as_ref().ok().and_then(|ran| ran.as_ref().ok());
-        Some(lock.id()) != own && touches.is_none_or(|ran| ran.touches(key))
+        let touched = ran.as_ref().ok().and_then(|came| came.as_ref().ok());
+        Some(lock.id()) != own && touched.is_none_or(|all| all.touches(key))
     });
     if locks.is_empty() {
         return ran;
@@ -312,7 +313,7 @@ async fn rehearse<S: Shards>(
             Rehearsed::Lacks(missing) => txn.supply(space, (&mut read, missing)).await?,
             Rehearsed::Ran(rehearsal) => {
                 touch(txn, space, rehearsal.written()).await?;
-                return Ok(Ok(rehearsal));
+                return Ok(Ok(*rehearsal));
             }
         }
     }

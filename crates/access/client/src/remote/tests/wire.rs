@@ -254,7 +254,7 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
                 _ => (Came::Pays, None),
             };
             let ran = Rehearsal::new(digest.into(), came, read, written);
-            Rehearsed::Ran(ran.with_answers(answers))
+            Rehearsed::Ran(Box::new(ran.with_answers(answers)))
         });
     prop_oneof![
         ran,

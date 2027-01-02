@@ -67,7 +67,7 @@ trait Holds {
 
     /// Why `decide` lets go of nothing now: the keys are of a call that is to go
     /// on.
-    fn keeps(&self, decide: &Decide) -> Option<Abort>;
+    fn held_on(&self, decide: &Decide) -> Option<Abort>;
 
     /// What the part of `txn` stopped for, if it did and the shard is shown what
     /// the others hold before it decides.
@@ -76,11 +76,16 @@ trait Holds {
 
 impl AsksApart for Ledger {
     fn held_back(&self, command: &Command) -> Option<Abort> {
-        let of_apart = || match command {
-            Command::Ahead(ahead) => self.unowed(ahead),
-            Command::Decide(decide) => self.keeps(decide),
-            Command::Call(call) => self.apps.asks(call).then_some(Abort::Crowded),
-            _ => None,
+        let of_apart = || {
+            if let Command::Ahead(ahead) = command {
+                self.unowed(ahead)
+            } else if let Command::Decide(decide) = command {
+                self.held_on(decide)
+            } else if let Command::Call(call) = command {
+                self.apps.asks(call).then_some(Abort::Crowded)
+            } else {
+                None
+            }
         };
         self.unheard(command)
             .or_else(|| self.apps.holds_back(command))
@@ -177,7 +182,7 @@ impl Holds for Ledger {
         (txn != ahead.id()).then(|| held(prepared, until))
     }
 
-    fn keeps(&self, decide: &Decide) -> Option<Abort> {
+    fn held_on(&self, decide: &Decide) -> Option<Abort> {
         let prepared = self.state.kv().prepared(decide.id())?;
         let now = moment(self.receipts.now());
         let lets_go = decide.decision() == Decision::Abort;

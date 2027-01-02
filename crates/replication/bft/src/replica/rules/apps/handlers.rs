@@ -631,9 +631,8 @@ impl Handlers {
             handlers.keep(until, word);
             if let Some(owed) = handlers.0.get_mut(&due) {
                 owed.drawn = drawn;
-                if let Some(heard) = &heard {
-                    owed.weight = owed.word.content().len().saturating_add(heard.size());
-                }
+                let heavier = heard.as_ref().map_or(0, Hearing::size);
+                owed.weight = owed.weight.saturating_add(heavier);
                 owed.heard = heard;
             }
         }

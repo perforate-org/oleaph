@@ -130,6 +130,14 @@ pub(crate) enum Ending {
     InTheWay(ShardId, RequestId),
 }
 
+impl Ending {
+    /// This, unless nothing came of the transaction for what was in its way.
+    fn gone_through(self) -> Option<Self> {
+        let is_gone = matches!(self, Self::Out(Transacted::Aborted) | Self::Refused(_));
+        (!is_gone).then_some(self)
+    }
+}
+
 /// Leave for one transaction to span two spaces of different
 /// assurances, as the registry gives it: see [`Across::admit`]. A client
 /// hands one out as [`Client::mixed`](crate::Client::mixed).

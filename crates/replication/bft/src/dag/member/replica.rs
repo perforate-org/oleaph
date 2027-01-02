@@ -35,7 +35,7 @@ use oleaph_watches::Watches;
 use parking_lot::{Mutex, MutexGuard, RwLock};
 
 use self::desk::Desk;
-use self::failures::{failed, misrouted, refused, untaken, unwritten};
+use self::failures::{failed, misrouted, refused, told, untaken, unwritten};
 pub use self::foreseen::Foreseen;
 use self::foreseen::Sighted;
 use self::foresight::Foresight;
@@ -1348,12 +1348,7 @@ impl<H: Host> Replica<H> {
         if settled != Settled::Awaiting {
             return Ok(settled);
         }
-        match self.watch(id, expiry).await {
-            Lookup::Settled(receipt) => Ok(Settled::Repeated(receipt)),
-            Lookup::Pending | Lookup::Expired | Lookup::Forgotten => Err(Error::Failed(
-                "the outcome is unknown: the replica went on without the blocks that tell".into(),
-            )),
-        }
+        told(self.watch(id, expiry).await)
     }
 
     /// Issues `ingress`, and waits until a height ran it.

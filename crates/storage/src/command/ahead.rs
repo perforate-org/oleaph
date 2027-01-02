@@ -42,14 +42,13 @@ use crate::across::{Deadline, Primary, TxnId};
 use crate::command::body::Chance;
 use crate::command::body::Release;
 use crate::command::call::Call;
+use crate::command::kept::running::course::{Claimed, Halting};
 use crate::command::kept::running::leaving::Leaving;
 use crate::command::kept::running::{Kept, Ran};
 use crate::command::script::Holding;
 use crate::command::script::graphing::{Graphing, MOST_LISTED};
 use crate::command::script::scout::{Missing, Scout, Settling, put_len};
-use crate::command::two_phase::{
-    ClaimDigest, Claimed, Course, Halting, MAX_PARTS, Outline, OutlineDigest, Part, Prepare,
-};
+use crate::command::two_phase::{MAX_PARTS, Outline, OutlineDigest, Part, Prepare};
 use crate::command::txn::{Transaction, WriteBatch};
 use crate::error::Result;
 use crate::group::{holds_partition, holds_reached, roster};
@@ -360,8 +359,9 @@ impl Claim {
 
     /// The parts of the transaction the call makes when it wrote `writes`,
     /// did `drawn` in the graph and leaves `left`, one for each shard, or
-    /// what it did and leaves until it stopped, as `halting` says; `None` when it read or wrote what none of them holds, or none is there
-    /// to keep some of what it leaves.
+    /// what it did and leaves until it stopped, as `halting` says; `None` when it
+    /// read or wrote what none of them holds, or none is there to keep some of what
+    /// it leaves.
     fn parts(
         &self,
         (writes, drawn): (&WriteBatch, &EdgeIntents),
@@ -378,35 +378,26 @@ impl Claim {
         if !read || !writes.fits(&all) || !reaches || !left.fits(&all) {
             return Ok(None);
         }
-        let claim = self.claimed()?;
-        let home = halting.map(|_| self.call.home());
-        if home.as_ref().is_some_and(|home| !all.contains(home)) {
+        if halting.is_some() && !all.contains(&self.call.home()) {
             return Ok(None);
         }
-        let course = |keys: &Spans| match halting {
-            None => Course::Ended,
-            Some(halting) if home.as_ref().is_some_and(|home| keys.contains(home)) => {
-                Course::HaltsHere(Box::new(halting.clone()))
-            }
-            Some(_) => Course::Halts,
-        };
+        let claimed = self.claimed(halting)?;
         let part = |(keys, at): &(Spans, Version)| {
-            let claimed = Claimed::new(claim, self.turn, course(keys));
             let reads = self.read.within(keys).reads();
             let transaction = Transaction::new(*at, reads, writes.within(keys));
             Part::new(self.space, transaction)
                 .changing(drawn.share(|vgp| holds_partition(keys, vgp)))
-                .claimed(app.clone(), self.release, claimed)
+                .claimed(app.clone(), self.release, claimed.within(keys))
                 .leaving(left.within(keys))
         };
         Ok(Some(self.shards.iter().map(part).collect()))
     }
 
-    /// What names it in the parts it makes.
-    fn claimed(&self) -> Result<ClaimDigest> {
+    /// What it is in the parts it makes, if its call stopped as `halting` says.
+    fn claimed(&self, halting: Option<&Halting>) -> Result<Claimed> {
         let mut encoded = Vec::new();
         self.encode(&mut encoded)?;
-        Ok(ClaimDigest::of(&encoded))
+        Ok(Claimed::of(&encoded, self.turn, halting.cloned()))
     }
 
     /// Appends `space u32 | call | release | now u64 | chance | read | turn u32 |

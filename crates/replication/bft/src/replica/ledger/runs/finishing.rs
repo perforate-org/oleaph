@@ -128,9 +128,14 @@ impl Hears for Ledger {
                 let beyond = Applied::Data(Outcome::Aborted(Abort::Ungraphed));
                 self.told(origin, call, beyond)
             }
-            _ if goes_on => Ok(()),
+            Origin::Message(_) | Origin::Brought(_) | Origin::Answer(_) if goes_on => Ok(()),
             // Made again, it would ask for the same again.
-            _ => self.told(
+            Origin::Ingress(..)
+            | Origin::Apart(..)
+            | Origin::Answer(_)
+            | Origin::Message(_)
+            | Origin::Brought(_)
+            | Origin::Timer(_) => self.told(
                 origin,
                 call,
                 Applied::Data(Outcome::Aborted(Abort::Wanting)),

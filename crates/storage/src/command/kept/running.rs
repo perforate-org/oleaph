@@ -32,6 +32,7 @@ use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{Spans, Window};
 
+pub(crate) mod course;
 pub(crate) mod keeping;
 pub(crate) mod leaving;
 pub(crate) mod log;

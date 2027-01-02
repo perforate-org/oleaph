@@ -292,6 +292,11 @@ impl Halted {
         matches!(self.origin, Origin::Apart(..))
     }
 
+    /// Whether it does, and is a call that `is_it` says so of.
+    fn is_apart_of(&self, is_it: impl Fn(&Call) -> bool) -> bool {
+        self.is_apart() && is_it(&self.call)
+    }
+
     /// Whether it is of `txn`, which holds its keys.
     fn is_of_txn(&self, txn: TxnId) -> bool {
         matches!(self.origin, Origin::Apart(_, _, Some(own)) if own == txn)
@@ -646,8 +651,8 @@ impl Unfinished {
 
     /// Whether one of them is a call across shards that `is_it` says so of.
     pub(super) fn asks_apart(&self, is_it: impl Fn(&Call) -> bool) -> bool {
-        let mut apart = self.calls.values().filter(|halted| halted.is_apart());
-        apart.any(|halted| is_it(&halted.call))
+        let mut calls = self.calls.values();
+        calls.any(|halted| halted.is_apart_of(&is_it))
     }
 
     /// Whether one of them is of `txn`, which holds its keys.

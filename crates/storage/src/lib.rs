@@ -79,6 +79,7 @@ pub use command::kept::modules::{
     keep as keep_module,
 };
 pub use command::kept::rewriting::{Rewriting, Snag, Stopped};
+pub use command::kept::running::course::Halting;
 pub use command::kept::running::keeping::{
     CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, KEPT_WHILE_READ, drawn_by,
 };
@@ -115,8 +116,8 @@ pub use command::script::{
     Within, integer,
 };
 pub use command::two_phase::{
-    Author, Collect, Contents, Decide, Decided, Decision, Decisions, Halting, Handing, MAX_PARTS,
-    Outline, OutlineDigest, Part, PartDigest, Prepare, Way, Whole,
+    Author, Collect, Contents, Decide, Decided, Decision, Decisions, Handing, MAX_PARTS, Outline,
+    OutlineDigest, Part, PartDigest, Prepare, Way, Whole,
 };
 pub use command::txn::{KvOp, ReadOnly, Transaction, WriteBatch};
 pub use command::{Command, Encoded};

@@ -8,9 +8,10 @@ use crate::command::Command;
 use crate::command::ahead::{Ahead, Claim};
 use crate::command::body::Digest;
 use crate::command::call::Call;
+use crate::command::kept::running::course::Halting;
 use crate::command::outcall::Response;
 use crate::command::outcall::awaited::Answers;
-use crate::command::two_phase::{Decide, Decision, Halting, Prepare};
+use crate::command::two_phase::{Decide, Decision, Prepare};
 use crate::command::txn::WriteBatch;
 use crate::outcome::{Abort, Outcome};
 use crate::span::SpaceId;
@@ -35,7 +36,7 @@ fn turn(
     (primary, place): (&str, usize),
 ) -> Command {
     let read = read_for(states, BUYS, call);
-    let claim: Claim = claim_of(call.clone(), BUYS, read).at_turn(turn);
+    let claim = claim_of(call.clone(), BUYS, read).at_turn(turn);
     let primary = Primary::new(SpaceId::DEFAULT, primary);
     let ahead = Ahead::new((ID, primary, DEADLINE), claim, place).unwrap();
     Command::Ahead(Box::new(ahead))
@@ -88,20 +89,20 @@ fn a_call_that_stops_is_held_on_each_shard_as_far_as_it_came() {
     assert_eq!(writes(left), WriteBatch::new().put("app/shop/b", "1"));
     assert_eq!(writes(right), WriteBatch::new(), "it has not come to that");
 
-    let mut right = states[1].clone();
+    let mut held = states[1].clone();
     let late = WriteBatch::new().put("app/shop/z", "9");
     let buys = Digest::component(BUYS.as_bytes());
     assert!(
         matches!(
-            prepare(&mut right, 4, late, Some(buys)),
+            prepare(&mut held, 4, late, Some(buys)),
             Outcome::Aborted(Abort::Locked { by: ID, .. })
         ),
         "what it read stays"
     );
     for state in states.iter().map(part) {
-        let sent = Command::Prepare(state.clone());
-        let payload = sent.clone().encode().unwrap();
-        assert_eq!(Command::decode(Level::FIRST, payload.payload()), Ok(sent));
+        let whole = Command::Prepare(state.clone());
+        let payload = whole.clone().encode().unwrap();
+        assert_eq!(Command::decode(Level::FIRST, payload.payload()), Ok(whole));
     }
 }
 
@@ -172,7 +173,7 @@ fn a_part_is_held_on_when_none_takes_its_place() {
     assert_eq!(prepare(&mut state, 4, late, Some(buys)), prepared());
     let held = part(&state).clone();
     let sent = turn(&before, (&call, 1), ("app/shop/", 1));
-    let refused = command(&mut state, 5, sent.clone());
+    let refused = command(&mut state, 5, sent);
     assert!(
         matches!(&refused, Outcome::Aborted(Abort::Locked { by, .. }) if *by == TxnId::new(4)),
         "{refused:?}"
