@@ -31,6 +31,7 @@ use oleaph_graph::{GlobalVertexId, Refusal};
 use self::branch::Marked;
 use self::eval::Sight;
 use self::eval::known::{Known, kept};
+use self::eval::turning::Toil;
 use self::facts::Facts;
 use self::facts::afar::{Afar, Side};
 use self::facts::changed::Changes;
@@ -49,8 +50,8 @@ use crate::plan::expr::{Expr, Fold, Order};
 use crate::plan::given::Given;
 use crate::plan::looking::{self, Lookup};
 use crate::plan::{
-    Around, Aside, Beside, Branch, Fixpoint, Hop, Landing, Leading, Listed, Repeats, Sets, Slot,
-    Step, Unmatched, Unnested,
+    Around, Aside, Beside, Branch, Fixpoint, Grown, Hop, Landing, Leading, Listed, Repeats, Sets,
+    Slot, Step, Unmatched, Unnested,
 };
 use crate::row::element::{Element, Walk};
 use crate::row::{Held, Row};
@@ -64,6 +65,48 @@ use oleaph_shares::{Full, Lease, Room};
 
 /// The most rows for which a query within another is asked at once.
 const MOST_AROUND: usize = 4096;
+
+/// The columns of `found`, one of the first rows of `fixpoint`, where the later ones have them.
+fn begun(fixpoint: &Fixpoint, found: &Row) -> Row {
+    let columns = fixpoint.columns.iter();
+    Row::of(columns.map(|(_, [from, to])| (*to, found.held(*from).clone())))
+}
+
+/// Rows for which something is done, several at once.
+struct Several<'r> {
+    left: &'r [Row],
+    most: usize,
+}
+
+impl<'r> Several<'r> {
+    /// `rows`, `most` at once.
+    const fn of(rows: &'r [Row], most: usize) -> Self {
+        Self { left: rows, most }
+    }
+
+    /// The next ones; `None` once it is done for all.
+    fn now(&self) -> Option<&'r [Row]> {
+        let now = self.left.chunks(self.most.max(1));
+        now.into_iter().next()
+    }
+
+    /// What was `made` for the next ones; `None` if that was too much, and it is to be done for
+    /// fewer of them, which come to less.
+    fn went<T, E>(&mut self, made: Result<T, Broken<E>>) -> Result<Option<T>, Broken<E>> {
+        let now = self.most.min(self.left.len());
+        match made {
+            Err(broken @ (Broken::TooMany | Broken::Fault(Fault::Crowded))) => {
+                let fewer = NonZeroUsize::new(now.div_euclid(2));
+                self.most = fewer.ok_or(broken)?.get();
+                Ok(None)
+            }
+            made => {
+                self.left = self.left.get(now..).unwrap_or_default();
+                made.map(Some)
+            }
+        }
+    }
+}
 
 /// What `make` makes, in a place of its own.
 ///
@@ -594,22 +637,12 @@ impl<'run, G: Graph> Run<'run, G> {
             return self.beside_all(within, beside, (rows, began)).await;
         };
         let mut out = self.gather();
-        let mut left = rows.as_slice();
-        let mut most = MOST_AROUND;
-        while !left.is_empty() {
-            let (now, later) = left.split_at(most.min(left.len()));
+        let mut ahead = Several::of(&rows, MOST_AROUND);
+        while let Some(now) = ahead.now() {
             let marked = branch::mark(slot, now);
             let made = self.beside_all(within, beside, (marked.clone(), marked));
-            match made.await {
-                Err(broken @ (Broken::TooMany | Broken::Fault(Fault::Crowded))) => {
-                    // Fewer find less together.
-                    let fewer = NonZeroUsize::new(now.len().div_euclid(2));
-                    most = fewer.ok_or(broken)?.get();
-                }
-                made => {
-                    out.add(made?)?;
-                    left = later;
-                }
+            if let Some(made) = ahead.went(made.await)? {
+                out.add(made)?;
             }
         }
         Ok(out.done())
@@ -670,6 +703,16 @@ impl<'run, G: Graph> Run<'run, G> {
             .map(|(_, [_, slot])| *slot)
             .collect();
         let mut out = self.gather();
+        if let Grown::Last(mark) = fixpoint.kept {
+            let mut ahead = Several::of(&rows, mark.map_or(1, |_| MOST_AROUND));
+            while let Some(now) = ahead.now() {
+                let made = self.turned(within, (fixpoint, mark), (&slots, now));
+                if let Some(made) = ahead.went(made.await)? {
+                    out.add(made)?;
+                }
+            }
+            return Ok(out.done());
+        }
         for row in rows {
             out.add(self.grown(within, fixpoint, (&slots, &row)).await?)?;
         }
@@ -706,16 +749,13 @@ impl<'run, G: Graph> Run<'run, G> {
         (slots, row): (&[Slot], &Row),
     ) -> Result<Vec<Row>, Broken<G::Error>> {
         let mut seen = Seen::default();
-        let mut kept = |found| match fixpoint.repeats {
-            Repeats::Kept => found,
-            Repeats::Dropped => seen.only_new(slots, found),
+        let mut kept = |found| match fixpoint.kept {
+            Grown::Every | Grown::Last(_) => found,
+            Grown::Distinct => seen.only_new(slots, found),
         };
         let first = within.steps(self, 0, &fixpoint.first, vec![row.clone()]);
-        let first = first.await?.into_iter().map(|found| {
-            let columns = fixpoint.columns.iter();
-            Row::of(columns.map(|(_, [from, to])| (*to, found.held(*from).clone())))
-        });
-        let mut newest = kept(first.collect());
+        let first = first.await?;
+        let mut newest = kept(first.iter().map(|found| begun(fixpoint, found)).collect());
         let mut out = self.gather();
         loop {
             if newest.is_empty() {
@@ -728,6 +768,58 @@ impl<'run, G: Graph> Run<'run, G> {
             let began = vec![row.with([(fixpoint.newest, list)])];
             newest = kept(within.steps(self, 1, &fixpoint.step, began).await?);
         }
+    }
+
+    /// `rows`, each with the last of those that `fixpoint` makes of it, whose columns lie in
+    /// `slots`. The steps are for all of them at once, each told by its place among them in `mark`;
+    /// without one there is one row.
+    async fn turned(
+        &mut self,
+        within: &impl Within<G>,
+        (fixpoint, mark): (&Fixpoint, Option<Slot>),
+        (slots, rows): (&[Slot], &[Row]),
+    ) -> Result<Vec<Row>, Broken<G::Error>> {
+        let began = mark.map_or_else(|| rows.to_vec(), |mark| branch::mark(mark, rows));
+        let first = within.steps(self, 0, &fixpoint.first, began.clone());
+        let first = branch::each(mark, first.await?, rows.len());
+        let first = first.into_iter().map(|found| {
+            let begun = found.iter().map(|found| begun(fixpoint, found));
+            begun.collect::<Vec<_>>()
+        });
+        let mut last: Vec<_> = first.collect();
+        let mut going: Vec<_> = (0..rows.len()).collect();
+        let toil = Toil::default();
+        let mut taken = self.lease();
+        loop {
+            let columns = fixpoint.columns.iter();
+            let columns = columns.map(|(name, [_, slot])| (name, *slot));
+            let newest = going.iter().filter_map(|at| {
+                let (row, newest) = (began.get(*at)?, last.get(*at)?);
+                let list = branch::listed(&columns, newest);
+                (!newest.is_empty()).then(|| row.with([(fixpoint.newest, list)]))
+            });
+            let newest: Vec<_> = newest.collect();
+            taken.hold(Row::weigh_all(&newest))?;
+            if newest.is_empty() {
+                break;
+            }
+            toil.turn()?;
+            let found = within.steps(self, 1, &fixpoint.step, newest).await?;
+            let mut found = branch::each(mark, found, rows.len());
+            going.retain(|at| {
+                let found = found.get_mut(*at).filter(|found| !found.is_empty());
+                let last = last.get_mut(*at);
+                found
+                    .zip(last)
+                    .map(|(found, last)| mem::swap(found, last))
+                    .is_some()
+            });
+        }
+        let mut out = self.gather();
+        for (row, last) in rows.iter().zip(&last) {
+            out.add(last.iter().map(|found| branch::filled(row, slots, found)))?;
+        }
+        Ok(out.done())
     }
 
     /// The first few of what becomes of `rows` and those that come after them.

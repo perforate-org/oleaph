@@ -606,8 +606,20 @@ pub(crate) struct Fixpoint {
     /// The name of each column, and its place after the first and after the
     /// step.
     pub columns: Vec<(String, [Slot; 2])>,
-    /// Which rows are kept, and made more rows of.
-    pub repeats: Repeats,
+    /// Which rows come of it.
+    pub kept: Grown,
+}
+
+/// Which of the rows that are made of the rows before them are kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Grown {
+    /// All of them.
+    Every,
+    /// Each once, and more rows are made of it once.
+    Distinct,
+    /// The last ones, of which no more come. Where there is a place for a mark that the steps
+    /// leave in their rows, these are made for several rows at once.
+    Last(Option<Slot>),
 }
 
 /// What steps for rows around them begin with.
@@ -1167,7 +1179,11 @@ impl Step {
             }
             Self::Fixpoint(fixpoint) => {
                 let columns = fixpoint.columns.iter().flat_map(|(_, places)| *places);
-                columns.chain([fixpoint.newest]).collect()
+                let mark = match fixpoint.kept {
+                    Grown::Last(mark) => mark,
+                    Grown::Every | Grown::Distinct => None,
+                };
+                columns.chain([fixpoint.newest]).chain(mark).collect()
             }
             Self::Leading(leading) => vec![leading.rest],
             Self::Fold {

@@ -5,6 +5,7 @@ pub(crate) mod element;
 use std::borrow::Cow;
 use std::io;
 use std::iter::successors;
+use std::mem;
 
 use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
@@ -132,6 +133,12 @@ impl Row {
         if let Some(held) = self.0.get_mut(slot.get()) {
             *held = value.into();
         }
+    }
+
+    /// What `slot` holds, which holds nothing from then on.
+    pub(crate) fn take(&mut self, slot: Slot) -> Held {
+        let held = self.0.get_mut(slot.get());
+        held.map_or(Held::NOTHING, |held| mem::replace(held, Held::NOTHING))
     }
 
     /// The row and each of `values` in its place.

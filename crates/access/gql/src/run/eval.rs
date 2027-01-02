@@ -4,6 +4,7 @@ pub(crate) mod function;
 pub(crate) mod known;
 pub(crate) mod named;
 mod shown;
+pub(crate) mod turning;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -18,6 +19,7 @@ use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::GlobalVertexId;
 
+use self::turning::Toil;
 use super::facts::Facts;
 use super::facts::held::Want;
 use super::fault::Fault;
@@ -37,6 +39,8 @@ pub(crate) struct Sight<'f> {
     missing: RefCell<BTreeSet<Want>>,
     /// What is made with it and stays.
     made: RefCell<Lease>,
+    /// The turns that were made.
+    toil: Toil,
 }
 
 /// What `expr`, which says nothing of any row or graph, comes to.
@@ -51,6 +55,7 @@ impl<'f> Sight<'f> {
             facts,
             missing: RefCell::new(BTreeSet::new()),
             made: RefCell::new(facts.lease()),
+            toil: Toil::default(),
         }
     }
 
@@ -69,6 +74,11 @@ impl<'f> Sight<'f> {
     /// Nothing, if there is room for so many `bytes` that stay as long.
     pub(crate) fn making(&self, bytes: usize) -> Result<(), Full> {
         self.made.borrow_mut().add(bytes)
+    }
+
+    /// Whether something was looked for and is not known.
+    fn is_short(&self) -> bool {
+        !self.missing.borrow().is_empty()
     }
 
     /// `known`, and a note of `want`, when it is not.
@@ -190,6 +200,7 @@ impl<'f> Sight<'f> {
             Expr::Each(quantifier, slot, parts) => self.so_many(*quantifier, *slot, parts, row),
             Expr::Every(slot, parts) => self.every(*slot, parts, row),
             Expr::Reduced(slots, parts) => self.reduced(*slots, parts, row),
+            Expr::Iterated(turns) => self.iterated(turns, row),
         }
     }
 
@@ -213,6 +224,9 @@ impl<'f> Sight<'f> {
 
     /// `function` of `arguments`.
     fn applied(&self, function: Function, arguments: &[Expr], row: &Row) -> Result<Value, Fault> {
+        if let Some(entry) = self.of_array(function, arguments, row)? {
+            return Ok(entry);
+        }
         let arguments = self.each(arguments, row)?;
         if let Function::System(function) = function {
             return Ok(self.facts.tell(function, &arguments)?);
@@ -225,6 +239,28 @@ impl<'f> Sight<'f> {
             }
             _ => value,
         })
+    }
+
+    /// What `function` of `arguments` is, if that is an entry of an array that `row` has, or how
+    /// many there are: these are not copied for it.
+    fn of_array(
+        &self,
+        function: Function,
+        arguments: &[Expr],
+        row: &Row,
+    ) -> Result<Option<Value>, Fault> {
+        let (Function::Postgres(function), [Expr::Bound(slot), place]) = (function, arguments)
+        else {
+            return Ok(None);
+        };
+        let Held::Value(Value::List(entries)) = row.held(*slot) else {
+            return Ok(None);
+        };
+        let place = self.eval(place, row)?;
+        let Some(place) = place.as_i128() else {
+            return Ok(None);
+        };
+        Ok(function::of_array(function, entries, place))
     }
 
     /// `of` as a `target`.
@@ -241,6 +277,9 @@ impl<'f> Sight<'f> {
         match expr {
             Expr::Cast(of, target) => Ok(zone.cast(self.eval(of, row)?, target)?),
             Expr::Apply(function, arguments) => {
+                if let Some(entry) = self.of_array(*function, arguments, row)? {
+                    return Ok(entry);
+                }
                 function::local(zone, *function, self.each(arguments, row)?)
             }
             other => self.eval(other, row),

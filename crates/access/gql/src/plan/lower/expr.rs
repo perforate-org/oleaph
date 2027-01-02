@@ -27,6 +27,7 @@ use oleaph_data::PropertyId;
 
 use super::names::Scope;
 use super::told::{Call, SAID};
+use super::turning::turns;
 use super::{Refused, Speech, each_step};
 use crate::catalog::name::{Name, Path};
 use crate::catalog::source::Clause;
@@ -654,6 +655,12 @@ impl<'q> Terms<'q> {
                 list,
                 step,
             } => self.reduced((accumulator, init), (variable, list), step, scope),
+            ExprKind::Iterate {
+                variable,
+                init,
+                condition,
+                step,
+            } => self.iterated((variable, init), [condition, step], scope),
             ExprKind::LetIn { bindings, expr: of } => self.let_in(bindings, of, scope),
             ExprKind::Aggregate { .. } => self.aggregate(expr, scope),
             ExprKind::IsLabeled { .. }
@@ -841,6 +848,29 @@ impl<'q> Terms<'q> {
         let step = self.expr(step, &mut within)?;
         within.owes_none("reduce")?;
         Ok(Expr::Reduced(slots, Box::new([first, list, step])))
+    }
+
+    /// What `step` comes to, turn after turn while `condition` is true, where `before` is what it
+    /// came to before, at first `first`.
+    fn iterated(
+        &mut self,
+        (before, first): (&str, &ast::Expr),
+        [condition, step]: [&ast::Expr; 2],
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let first = self.expr(first, scope)?;
+        let mut within = scope.within();
+        let whole = within.bind(before);
+        let fields = if let Expr::Record(fields) = &first {
+            fields.iter().map(|_| within.fresh()).collect()
+        } else {
+            Vec::new()
+        };
+        let goes_on = self.expr(condition, &mut within)?;
+        let step = self.expr(step, &mut within)?;
+        within.owes_none("iterate")?;
+        let made = turns((whole, fields), first, [goes_on, step]);
+        Ok(Expr::Iterated(Box::new(made)))
     }
 
     /// `what` of `of`, by the names that the catalog has for it now.

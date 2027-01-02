@@ -11,6 +11,7 @@ mod enums;
 mod explained;
 mod functions {
     mod after;
+    mod loops;
     mod rows;
     mod steps;
     mod triggers;
