@@ -397,12 +397,8 @@ impl<C: Config> Replica<C> {
     /// many bytes: its disk may be behind, or a quorum's. What others wait for
     /// does not wait.
     async fn admitted(&self, proposal: Proposal) -> Proposal {
-        let load = proposal.load().filter(|_| !proposal.releases());
-        let bytes = load.map_or(0, |(bytes, _)| bytes);
-        let now = self.counting.elapsed();
-        let allowed = self.handle.allowed().filter(|_| bytes > 0);
-        let wait = self.admitting.wait(now, bytes, allowed);
-        if !wait.is_zero() {
+        let (now, allowed) = (self.counting.elapsed(), self.handle.allowed());
+        if let Some(wait) = self.admitting.wait(now, &proposal, allowed) {
             C::Runtime::sleep(wait).await;
         }
         self.counted(proposal)
