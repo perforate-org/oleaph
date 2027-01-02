@@ -365,7 +365,11 @@ impl Holding {
     /// heights it applied in its epoch hold of the committee's consent.
     pub fn consent<R>(&self, consider: impl FnOnce(Consent<'_>) -> R) -> R {
         let runner = self.applied();
-        consider(runner.consents().of(runner.config()))
+        consider(
+            runner
+                .consents()
+                .of(runner.config(), runner.ledger().bearing()),
+        )
     }
 
     /// The first moment a height would do something the shard's apps asked

@@ -50,7 +50,9 @@ fn main() -> ExitCode {
 /// Does what the arguments ask: what to show of it, if anything, or why not.
 async fn asked() -> Result<Option<String>, String> {
     match args::parse(std::env::args().skip(1)) {
-        Ok(invocation) => done(invocation).await.map_err(|error| error.to_string()),
+        Ok(invocation) => Box::pin(done(invocation))
+            .await
+            .map_err(|error| error.to_string()),
         Err(usage) => Err(usage.to_string()),
     }
 }

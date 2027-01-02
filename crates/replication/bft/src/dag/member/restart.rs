@@ -262,6 +262,7 @@ impl Restart {
             reach.heard(&core, block.header().author(), block);
         }
         let (course, reached) = (ledger.course(), Reached::by(&ledger));
+        let (_, running) = ledger.bearing();
         let (trust, keeping) = (ledger.trusted().clone(), ledger.keeping());
         let archive = Archive::new(depot, shown);
         let lending = Lending::new(archive.offered().cloned());
@@ -305,6 +306,7 @@ impl Restart {
             staying: Staying::default(),
             posts: Posts::default(),
             keyring,
+            running,
             dir,
             lost,
             eras,

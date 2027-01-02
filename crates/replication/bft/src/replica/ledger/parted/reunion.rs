@@ -71,6 +71,7 @@ pub fn reunite(ledgers: impl IntoIterator<Item = Ledger>) -> Result<Parted, Unwh
     .map_err(Fault::from)?;
     let mut reunion = Reunion {
         held: Spans::EMPTY,
+        terms: Terms::first(),
         whole: None,
     };
     for part in parts {
@@ -84,14 +85,17 @@ pub fn reunite(ledgers: impl IntoIterator<Item = Ledger>) -> Result<Parted, Unwh
 struct Reunion {
     /// The keys of those taken in.
     held: Spans,
+    /// Terms of its own, on the latest level that any of them settled.
+    terms: Terms,
     whole: Option<(FieldedShard, Apps)>,
 }
 
 impl Reunion {
-    /// Takes in the shard of `state` and `apps`, which reached `height`.
+    /// Takes in the shard of `state` and `apps`, which reached `height` on
+    /// `terms`.
     fn take(
         &mut self,
-        (height, mut state, apps): (Height, FieldedShard, Apps),
+        ((height, terms), mut state, apps): ((Height, Terms), FieldedShard, Apps),
     ) -> Result<(), Unwhole> {
         let shard = state.shard();
         if !shard.keys().within(&self.held).is_empty() {
@@ -102,6 +106,7 @@ impl Reunion {
         }
         shard.keys().iter().for_each(|span| self.held.insert(&span));
         state.abandon().map_err(Fault::from)?;
+        self.terms = std::mem::take(&mut self.terms).since(&terms);
         if let Some((joined, kept)) = &mut self.whole {
             joined.join(&state)?;
             kept.join(&apps);
@@ -116,7 +121,7 @@ impl Reunion {
         let missing = Spans::from(Span::FULL).without(&self.held);
         match self.whole {
             Some((state, apps)) if missing.is_empty() => {
-                Ok(Parted::new(state, Terms::first()).with(apps))
+                Ok(Parted::new(state, self.terms).with(apps))
             }
             Some(_) | None => Err(Unwhole::Missing(missing)),
         }

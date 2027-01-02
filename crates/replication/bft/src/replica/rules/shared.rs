@@ -46,8 +46,7 @@ use oleaph_storage::{
 
 #[cfg(doc)]
 use super::makeup::Makeup;
-use super::{Disallowed, Proofs, Reaps, Rules, Sight, calls};
-use crate::LEVEL;
+use super::{Disallowed, Payload, Proofs, Reaps, Rules, Sight, calls};
 use crate::rejection::{Faulty as _, Undone};
 use crate::view::Time;
 use crate::wire::{put_count, put_principal, read_count, read_principal};
@@ -408,18 +407,19 @@ impl Rules for Shared {
         &self,
         kv: &FieldedState,
         (sender, now): (Principal, Deadline),
-        command: &[u8],
+        command: Payload<'_>,
     ) -> Result<Command, Undone<Disallowed>> {
-        if let Some(deposit) = Deposit::from_bytes(command) {
+        if let Some(deposit) = Deposit::from_bytes(command.bytes()) {
             return self.deposit(kv, (sender, now), deposit);
         }
-        if let Some(due) = Overdue::from_bytes(command) {
+        if let Some(due) = Overdue::from_bytes(command.bytes()) {
             let till = self
                 .till
                 .ok_or_else(|| Disallowed::new("the shard's spaces do not pay for it"))?;
             return due.read(kv, till, now);
         }
-        let command = Command::decode(LEVEL, command)
+        let command = command
+            .command()
             .map_err(|error| Disallowed::new(format_args!("no command: {error}")))?;
         if let Some(tenants) = Tenant::reaped(&command) {
             // One on its way holds what it did until it is there.
@@ -468,7 +468,7 @@ impl Rules for Shared {
                 return residence::recall(kv, proofs, &testimony);
             }
             if let Ok(Command::Install(Install::Within { area, install })) =
-                Command::decode(LEVEL, command)
+                Command::decode(proofs.level(), command)
                 && let Install::Part(packed) = *install
             {
                 return residence::part(kv, proofs, (area, packed));
@@ -580,6 +580,8 @@ fn reads(
 
 #[cfg(test)]
 mod tests {
+    use crate::replica::Payload;
+    use oleaph_levels::Level;
     use std::sync::Arc;
 
     use oleaph_codec::Reader;
@@ -645,7 +647,11 @@ mod tests {
     fn refusal(kv: &FieldedState, name: &str, key: Vec<u8>) -> String {
         let command = Command::Kv(WriteBatch::new().put(key, "v"));
         let bytes = command.clone().encode().unwrap().payload().to_vec();
-        match RULES.read(kv, (principal(name), Deadline::ZERO), &bytes) {
+        match RULES.read(
+            kv,
+            (principal(name), Deadline::ZERO),
+            Payload::new(Level::FIRST, &bytes),
+        ) {
             Ok(read) => {
                 assert_eq!(read, command, "as it is");
                 String::new()
@@ -774,13 +780,21 @@ mod tests {
         let tick = Command::Tick.encode().unwrap().payload().to_vec();
         assert!(
             RULES
-                .read(&kv, (principal("ann"), Deadline::ZERO), &tick)
+                .read(
+                    &kv,
+                    (principal("ann"), Deadline::ZERO),
+                    Payload::new(Level::FIRST, &tick)
+                )
                 .is_err(),
             "tick"
         );
         assert!(
             RULES
-                .read(&kv, (principal("ann"), Deadline::ZERO), b"?")
+                .read(
+                    &kv,
+                    (principal("ann"), Deadline::ZERO),
+                    Payload::new(Level::FIRST, b"?")
+                )
                 .is_err(),
             "garbled"
         );

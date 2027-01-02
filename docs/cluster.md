@@ -142,9 +142,10 @@ So far there is one release and one level. This is how it goes up once there are
 After `level lower`, a node can go back to the release before once its disk holds the shards as they
 are since. `level` names the shards that it does not hold so yet.
 
-`level` is about `cft` shards, and the nodes that hold them. A node whose release does not know the
-level of a shard stops its replica there, and goes on with it once its release does. It never does a
-command otherwise than the others.
+`level` is about `cft` shards, and the nodes that hold them. The committee of a `bft` shard
+[decides on its level](bft.md#levels). A node whose release does not know the level of a shard stops
+its replica there, and goes on with it once its release does. It never does a command otherwise than
+the others.
 
 ## When a node or a disk fails
 

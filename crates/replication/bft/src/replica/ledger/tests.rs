@@ -1,6 +1,7 @@
 //! The ledger applying what a committee decided.
 
 mod filed;
+mod levels;
 mod outage;
 pub(super) mod rehearsals;
 mod replays;
@@ -341,8 +342,9 @@ impl crate::replica::Rules for Claims {
         &self,
         kv: &oleaph_storage::FieldedState,
         (sender, _now): (Principal, Deadline),
-        command: &[u8],
+        command: crate::replica::Payload<'_>,
     ) -> Result<Command, crate::Undone<crate::replica::Disallowed>> {
+        let command = command.bytes();
         if kv.get(command).faulty()?.is_some() {
             return Err(crate::replica::Disallowed::new("already claimed").into());
         }

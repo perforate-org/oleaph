@@ -1,6 +1,6 @@
 //! The records of the meta shard, and the registry they make.
 
-use oleaph_levels::Course;
+use oleaph_levels::{Course, Heading};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
@@ -28,7 +28,7 @@ use crate::nodes::announcement::{GATEWAYS, GATEWAYS_END, Gateway};
 use crate::nodes::announcement::{JUDGES, JUDGES_END, JudgeNode};
 use crate::nodes::keepers::layout::Layout;
 use crate::nodes::keepers::{self, Keeper, LAYOUTS, Layouts};
-use crate::nodes::levels::{COURSE, Heading, Known, Lacking, Levels, Ready};
+use crate::nodes::levels::{self, COURSE, Known, Lacking, Levels, Ready};
 use crate::nodes::placement::Placement;
 use crate::space::durability::{DURABILITIES, DURABILITIES_END, Durability};
 use crate::space::mix::{MIXES, MIXES_END, Mix};
@@ -275,7 +275,7 @@ impl Registry {
         if let Some(course) = courses.max_by_key(|course| course.turn())
             && recorded.is_some_and(|turn| turn < course.turn())
         {
-            batch = batch.put(COURSE, Heading::new(course).record());
+            batch = batch.put(COURSE, levels::record(Heading::new(course)));
         }
         let after = kept.last().map_or(0, |id| id.get().saturating_add(1));
         let next = self.next().get().max(after);
@@ -894,7 +894,7 @@ pub(crate) fn recorded(
 
 #[cfg(test)]
 mod tests {
-    use oleaph_levels::{Course, Release, Step};
+    use oleaph_levels::{Course, Heading, Release, Step};
     use std::collections::{BTreeMap, BTreeSet};
 
     use oleaph_codec::DecodeError;
@@ -905,8 +905,7 @@ mod tests {
     use oleaph_codec::{Reader, put_bytes};
 
     use super::{
-        COURSE, Heading, Known, Lacking, NEXT, Registry, next_space, revision_key, shard_key,
-        space_key,
+        COURSE, Known, Lacking, NEXT, Registry, next_space, revision_key, shard_key, space_key,
     };
     use crate::Unread;
     use crate::nodes::announcement::Gateway;
@@ -1548,7 +1547,12 @@ mod tests {
         let raised = Heading::new(first).then(Step::Raise).unwrap();
         let held = raised.then(Step::Lower).unwrap();
         let mut state = KvState::default();
-        record(&mut state, 1, COURSE.to_vec(), held.record());
+        record(
+            &mut state,
+            1,
+            COURSE.to_vec(),
+            crate::nodes::levels::record(held),
+        );
         let registry = Registry::read(&state).unwrap();
         let heading = |course| {
             let planted = [placed(&Shard::first()).on(course)];
@@ -1569,7 +1573,12 @@ mod tests {
         let next = Release::of(first.level().next());
         let known = |node| Known::new(NodeId::new(node), next, std::time::UNIX_EPOCH);
         let mut state = KvState::default();
-        record(&mut state, 1, COURSE.to_vec(), Heading::new(first).record());
+        record(
+            &mut state,
+            1,
+            COURSE.to_vec(),
+            crate::nodes::levels::record(Heading::new(first)),
+        );
         let on_one = encoded(&placed(&Shard::first()).on(first));
         record(&mut state, 2, shard_key(ShardId::FIRST), on_one);
         record(&mut state, 3, known(2).key(), known(2).value());

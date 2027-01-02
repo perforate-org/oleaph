@@ -12,7 +12,6 @@
 //! while the operator holds it.
 //!
 //! ```text
-//! heading = course | pace u8                  (1 by itself, 2 held)
 //! known   = node u64 | newest u32 | since u64 (ns since 1970)
 //! levels  = 0 | 1 heading, count u32 known*   (by node)
 //! ```
@@ -23,7 +22,7 @@ use std::time::{Duration, SystemTime};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
-use oleaph_levels::{Course, Level, Release, Step};
+use oleaph_levels::{Course, Heading, Level, Pace, Release, Step};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, KvStateOn, Medium};
 
@@ -40,115 +39,28 @@ const KNOWN_END: &[u8] = b"release0";
 /// that it knows the next one.
 pub const PATIENCE: Duration = Duration::from_secs(86_400);
 
-const BY_ITSELF: u8 = 1;
-const HELD: u8 = 2;
-
-/// Whether the meta shard raises the level by itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Pace {
-    /// Once it waited [`PATIENCE`].
-    ByItself,
-    /// Only as the operator says.
-    Held,
+/// Whether `heading` may be recorded in place of `record`, if there is one.
+pub(crate) fn replaces(heading: Heading, record: Option<&[u8]>) -> Result<bool, DecodeError> {
+    let last = recorded(record)?;
+    Ok(last.is_none_or(|last| heading.follows(last)))
 }
 
-/// The course the meta shard decided on last, and how it goes on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Heading {
-    course: Course,
-    pace: Pace,
+/// The value of the record of `heading`.
+pub(crate) fn record(heading: Heading) -> Vec<u8> {
+    let mut out = Vec::new();
+    heading.encode(&mut out);
+    out
 }
 
-impl Heading {
-    /// On `course`, and on from there by itself.
-    #[must_use]
-    pub const fn new(course: Course) -> Self {
-        Self {
-            course,
-            pace: Pace::ByItself,
-        }
-    }
-
-    /// The course all shards are to take.
-    #[must_use]
-    pub const fn course(&self) -> Course {
-        self.course
-    }
-
-    /// Whether the level goes up by itself.
-    #[must_use]
-    pub const fn pace(&self) -> Pace {
-        self.pace
-    }
-
-    /// The same course, at `pace`.
-    #[must_use]
-    pub const fn at(self, pace: Pace) -> Self {
-        Self { pace, ..self }
-    }
-
-    /// What comes after it by `step`, if it may go on by that. After it went
-    /// back, it stays there until the operator says otherwise.
-    #[must_use]
-    pub fn then(self, step: Step) -> Option<Self> {
-        let next = Self::new(self.course.then(step)?);
-        Some(match step {
-            Step::Lower => next.at(Pace::Held),
-            Step::Raise | Step::Settle | _ => next,
-        })
-    }
-
-    /// Whether it may be recorded in place of `record`, if there is one: as the
-    /// next course, or the same at another pace.
-    pub(crate) fn replaces(self, record: Option<&[u8]>) -> Result<bool, DecodeError> {
-        Ok(self.follows(Self::from_record(record)?))
-    }
-
-    fn follows(self, recorded: Option<Self>) -> bool {
-        recorded.is_none_or(|last| {
-            let steps = [Step::Raise, Step::Lower, Step::Settle];
-            let mut next = steps.into_iter().filter_map(|step| last.then(step));
-            let is_next = next.any(|next| next.course == self.course);
-            is_next || (last.course == self.course && last.pace != self.pace)
-        })
-    }
-
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
-        self.course.encode(out);
-        out.push(match self.pace {
-            Pace::ByItself => BY_ITSELF,
-            Pace::Held => HELD,
-        });
-    }
-
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let course = Course::decode(reader)?;
-        let pace = match reader.read::<u8>()? {
-            BY_ITSELF => Pace::ByItself,
-            HELD => Pace::Held,
-            other => return Err(DecodeError::Tag(other)),
-        };
-        Ok(Self { course, pace })
-    }
-
-    /// The value of its record.
-    pub(crate) fn record(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        self.encode(&mut out);
-        out
-    }
-
-    /// The one that the record `value` holds, if there is one.
-    fn from_record(value: Option<&[u8]>) -> Result<Option<Self>, DecodeError> {
-        let Some(value) = value else {
-            return Ok(None);
-        };
-        let mut reader = Reader::new(value);
-        let heading = Self::decode(&mut reader)?;
-        reader.finish()?;
-        Ok(Some(heading))
-    }
+/// The heading that the record `value` holds, if there is one.
+fn recorded(value: Option<&[u8]>) -> Result<Option<Heading>, DecodeError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let mut reader = Reader::new(value);
+    let heading = Heading::decode(&mut reader)?;
+    reader.finish()?;
+    Ok(Some(heading))
 }
 
 /// The release a node runs, by the newest level that it knows, and since when.
@@ -231,7 +143,7 @@ pub(crate) struct Levels {
 impl Levels {
     pub(crate) fn read<M: Medium>(kv: &KvStateOn<M>) -> Result<Self, Unread<M::Error>> {
         let heading = kv.get(COURSE).map_err(Unread::Medium)?;
-        let heading = Heading::from_record(heading.as_deref())?;
+        let heading = recorded(heading.as_deref())?;
         let mut known = BTreeMap::new();
         for entry in kv.range(Bound::Included(KNOWN), Bound::Excluded(KNOWN_END)) {
             let (key, value) = entry.map_err(Unread::Medium)?;
@@ -260,7 +172,7 @@ impl Levels {
         let Some(raised) = heading.then(Step::Raise) else {
             return Err(Lacking::Settling);
         };
-        let level = raised.course.level();
+        let level = raised.course().level();
         let knows = |node: &NodeId| {
             let known = self.known(*node);
             known.is_some_and(|known| known.release().knows(level))
@@ -269,7 +181,7 @@ impl Levels {
         if !behind.is_empty() {
             return Err(Lacking::Nodes(behind));
         }
-        let taken = Some(heading.course);
+        let taken = Some(heading.course());
         let others = shards.into_iter().filter(|(_, course)| *course != taken);
         let others: BTreeSet<_> = others.map(|(shard, _)| shard).collect();
         if !others.is_empty() {
@@ -278,7 +190,7 @@ impl Levels {
         let since = nodes.iter().filter_map(|node| self.known(*node));
         Ok(Ready {
             raised,
-            pace: heading.pace,
+            pace: heading.pace(),
             since: since
                 .map(|known| known.since)
                 .max()
@@ -432,8 +344,8 @@ pub(crate) mod tests {
                 prop_assert_eq!(Known::from_record(&node.key(), &node.value()), Ok(*node));
             }
             if let Some(heading) = heading {
-                let record = heading.record();
-                prop_assert_eq!(Heading::from_record(Some(&record)), Ok(Some(heading)));
+                let record = record(heading);
+                prop_assert_eq!(recorded(Some(&record)), Ok(Some(heading)));
             }
         }
     }
@@ -460,14 +372,14 @@ pub(crate) mod tests {
         let raised = first.then(Step::Raise).unwrap();
         let lowered = raised.then(Step::Lower).unwrap();
         let kept = raised.then(Step::Settle).unwrap();
-        assert!(first.follows(None));
-        assert!(raised.follows(Some(first)));
-        assert!(lowered.follows(Some(raised)));
-        assert!(kept.follows(Some(raised)));
-        assert!(!kept.follows(Some(first)), "it was never tried");
-        assert!(!raised.follows(Some(raised)), "recorded already");
-        assert!(!kept.follows(Some(lowered)), "it went back meanwhile");
-        assert!(first.at(Pace::Held).follows(Some(first)));
+        assert!(replaces(first, None).unwrap());
+        assert!(raised.follows(first));
+        assert!(lowered.follows(raised));
+        assert!(kept.follows(raised));
+        assert!(!kept.follows(first), "it was never tried");
+        assert!(!raised.follows(raised), "recorded already");
+        assert!(!kept.follows(lowered), "it went back meanwhile");
+        assert!(first.at(Pace::Held).follows(first));
         assert_eq!(lowered.pace(), Pace::Held, "it does not go up again alone");
     }
 
