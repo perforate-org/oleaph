@@ -1,9 +1,15 @@
 //! The keys that a call touched.
 
+mod claims;
+
 use std::collections::BTreeSet;
 use std::ops::Bound;
 
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+
+pub use self::claims::Claims;
 use crate::command::txn::{KeyRange, KvOp, ReadSet, Transaction, WriteBatch};
+use crate::error::{Error, Result};
 
 /// The keys that a call read and wrote, also where it stopped to await an
 /// answer. What it did in a graph is no part of them.
@@ -57,6 +63,52 @@ impl Touches {
     /// The keys that were written, or would be.
     pub fn written(&self) -> impl Iterator<Item = &[u8]> {
         self.written.iter().map(Vec::as_slice)
+    }
+
+    /// The keys that were read one by one.
+    fn read(&self) -> impl Iterator<Item = &[u8]> {
+        self.read.keys().iter().map(Vec::as_slice)
+    }
+
+    /// The ranges of keys that were read.
+    fn ranges(&self) -> impl Iterator<Item = &KeyRange> {
+        self.read.ranges().iter()
+    }
+
+    /// Whether nothing was written, or would be.
+    #[must_use]
+    pub fn only_reads(&self) -> bool {
+        self.written.is_empty()
+    }
+
+    /// Appends what was read as a [`Transaction`] encodes it, then
+    /// `count u32 | written key*`, each key length prefixed.
+    ///
+    /// # Errors
+    ///
+    /// When there is more than fits.
+    pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        self.read.encode(out)?;
+        let count = u32::try_from(self.written.len()).map_err(|_| Error::BatchTooLarge)?;
+        out.extend_from_slice(&count.to_le_bytes());
+        for key in &self.written {
+            put_bytes(out, key).map_err(Error::too_large)?;
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Touches::encode`] wrote off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When it does not decode.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let read = ReadSet::decode(reader)?;
+        let mut written = BTreeSet::new();
+        for _ in 0..reader.read::<u32>()? {
+            let _new = written.insert(reader.bytes()?.to_vec());
+        }
+        Ok(Self { read, written })
     }
 
     fn reads(&self, key: &[u8]) -> bool {

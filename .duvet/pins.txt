@@ -539,8 +539,8 @@ e46d7190e6256dfa crates/node/tests/console/apps/logs.rs a_controller_reads_what_
 763360dbf8436949 crates/node/tests/console/apps/logs.rs an_operator_reads_what_happened_to_the_node
 d804ff6654b73c7d crates/node/tests/console/apps/migrations.rs an_app_changes_its_data_while_it_runs_and_goes_back
 df61a79290ad5757 crates/node/tests/console/apps/paying.rs a_timer_waits_for_who_pays
-5ff946e3c77f2774 crates/node/tests/console/apps/paying.rs an_app_on_a_bft_space_is_told_to_ask_for_a_reply_instead
-7839b773bf82aa17 crates/node/tests/console/apps/paying.rs an_app_that_a_daemon_calls_pays_too
+5babb966af57e4fe crates/node/tests/console/apps/paying.rs an_app_that_a_daemon_calls_pays_too
+6ef7e939515f4557 crates/node/tests/console/apps/paying.rs of_all_who_want_a_seat_on_a_bft_space_only_one_pays
 c01efdd0fd66fe64 crates/node/tests/console/apps/paying.rs of_all_who_want_a_seat_only_one_pays
 c6dab65db347a889 crates/node/tests/console/apps/rollout.rs a_version_goes_on_and_back_by_itself_in_a_space_that_shares_a_shard
 acf827d863bb8fd5 crates/node/tests/console/archive.rs a_bft_space_starts_again_as_a_new_one_as_of_a_moment
@@ -686,10 +686,15 @@ f5ae09eda9ea6146 crates/replication/bft/src/dag/member/tests/change.rs a_change_
 d14ea7545cea2989 crates/replication/bft/src/dag/member/tests/settle.rs a_member_that_lags_takes_no_block_once_its_committee_went_on
 14078837ec1a281a crates/replication/bft/src/replica/ledger/tests.rs only_a_writer_writes_and_a_forgery_leaves_no_trace
 6e4fd284712718ab crates/replication/bft/src/replica/ledger/tests/filed.rs no_one_can_tell_where_a_ledger_keeps_its_keys
+b7322fa1993c0154 crates/replication/bft/src/replica/ledger/tests/finishing.rs a_call_takes_no_longer_than_half_a_minute
+2fcf924e11369391 crates/replication/bft/src/replica/ledger/tests/finishing.rs of_those_that_want_one_seat_one_pays
+edcb5d3bbf89d3e3 crates/replication/bft/src/replica/ledger/tests/finishing.rs what_gets_a_message_may_pay_and_so_may_what_hears_the_reply
+c95c6b27304eb804 crates/replication/bft/src/replica/ledger/tests/finishing.rs what_hears_of_a_timer_may_pay
+0de0936b6b7cd020 crates/replication/bft/src/replica/ledger/tests/finishing.rs what_hears_of_an_answer_may_ask_more
 6d95a074e5dc7aeb crates/replication/bft/src/replica/ledger/tests/replays.rs what_is_signed_for_one_cluster_applies_in_no_other
 c565e39fda4fd7cf crates/replication/bft/src/replica/listing.rs a_shard_without_a_registry_believes_whom_its_peers_committees_handed_them_to
-6237f40aa30786e1 crates/replication/bft/src/replica/rules/apps/answers/tests.rs an_app_is_told_what_one_more_than_the_faults_say_alike
-bc1a629925fdbc66 crates/replication/bft/src/replica/rules/apps/answers/tests.rs an_app_waits_for_the_silent_only_so_long
+6237f40aa30786e1 crates/replication/bft/src/replica/rules/apps/answers.rs an_app_is_told_what_one_more_than_the_faults_say_alike
+bc1a629925fdbc66 crates/replication/bft/src/replica/rules/apps/answers.rs an_app_waits_for_the_silent_only_so_long
 ec2940bf4d0ba024 crates/replication/bft/src/replica/rules/apps/bodies/tests.rs a_body_is_made_ready_before_it_is_put_together
 20f5148b1a444705 crates/replication/bft/src/replica/rules/apps/errands/tests.rs a_mail_that_nothing_is_brought_of_is_given_up_an_hour_after_its_moment
 38430da97bc2a091 crates/replication/bft/src/replica/rules/apps/errands/tests.rs a_mail_to_a_daemon_that_is_not_let_in_is_refused_at_once
@@ -826,7 +831,7 @@ c45db34b0ae4bd18 crates/storage/src/command/kept/running/tests/ahead.rs a_shard_
 0784cd502e3a7955 crates/storage/src/command/kept/running/tests/area.rs an_app_of_an_area_reaches_no_key_outside_its_own
 c8c9808fb96c8f59 crates/storage/src/command/kept/running/tests/area.rs an_area_awaits_so_many_answers_at_once
 91f401c4e094ca86 crates/storage/src/command/kept/running/tests/awaiting.rs a_call_that_awaits_an_answer_writes_nothing_and_runs_again_with_it
-25c37b92e6e8a935 crates/storage/src/command/kept/running/tests/awaiting.rs the_runs_of_a_call_share_its_fuel
+e2a87641d3938f97 crates/storage/src/command/kept/running/tests/awaiting.rs the_runs_of_a_call_share_its_fuel
 de94477dc2deab7f crates/storage/src/command/kept/running/tests/rewriting.rs a_change_does_nothing_where_the_first_key_of_the_app_is_not
 23308845b5d7a13c crates/storage/src/command/kept/running/tests/rewriting.rs a_value_that_the_app_cannot_read_stops_it_until_another_version_runs
 5ef959b5b3276b54 crates/storage/src/command/kept/running/tests/rewriting.rs a_version_that_lacks_a_format_kept_here_is_not_taken

@@ -25,9 +25,11 @@ use crate::replica::states::Grown;
 use crate::replica::states::leaves;
 use crate::view::Height;
 
+pub(crate) use self::course::Course;
 use self::spool::Waits as _;
 pub(crate) use self::spool::{Spool, Spooled, Waited};
 
+mod course;
 mod spool;
 
 /// About how many bytes a key in memory takes beside what

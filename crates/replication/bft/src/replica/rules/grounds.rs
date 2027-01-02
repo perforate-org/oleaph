@@ -337,7 +337,7 @@ mod tests {
     use crate::order::{Order, SignedIngress};
     use crate::replica::certified::Claim as Shown;
     use crate::replica::rules::fixture::{
-        apply, controlling, install, proving, shop, side, signed_for, vouched,
+        apply, awaited_for, controlling, install, proving, shop, side, signed_for, vouched,
     };
     use crate::replica::terms::{Peers, Setting, Terms};
     use crate::replica::{Certified, Ledger, Settled};
@@ -776,5 +776,24 @@ mod tests {
             assert_eq!(value(&there, b"app/shop/said"), commits);
         }
         assert!(!prepares(&mut with_app(1), 1, Some("..")), "its own count");
+    }
+
+    #[test]
+    fn a_call_across_shards_waits_for_one_that_awaits_an_answer() {
+        let awaiting = |steps: &str| {
+            let mut ledger = with_app(1);
+            let args = vec![steps.as_bytes().to_vec()];
+            let keys = vec![b"count".to_vec()];
+            let call = Command::Call(Call::app(shop(), b"steps".to_vec(), keys, args));
+            let signed = awaited_for(&shard(1), &call, 5);
+            let settled = apply(&mut ledger, Order::Command(signed).encode());
+            assert_eq!(settled, Settled::Awaiting);
+            ledger
+        };
+        let mut ledger = awaiting("write count, pay");
+        let settled = apply(&mut ledger, ordered(1, &ahead(1, None), 2, None));
+        let crowded = Settled::Applied(Applied::Data(Outcome::Aborted(Abort::Crowded)));
+        assert_eq!(settled, crowded);
+        assert!(prepares(&mut awaiting("write count, look"), 1, None));
     }
 }

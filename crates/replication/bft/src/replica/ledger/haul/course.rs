@@ -26,13 +26,13 @@ enum Origin {
 
 impl Course {
     /// That of a charter's shard.
-    pub(super) const CHARTERED: Self = Self::from(Origin::Chartered);
+    pub(in crate::replica::ledger) const CHARTERED: Self = Self::from(Origin::Chartered);
 
     /// That of a shard a split made, which holds what the split handed on.
-    pub(super) const PARTED: Self = Self::from(Origin::Parted);
+    pub(in crate::replica::ledger) const PARTED: Self = Self::from(Origin::Parted);
 
     /// That of a shard a split made, whose state is yet to be taken.
-    pub(super) const AWAITED: Self = Self::from(Origin::Awaited);
+    pub(in crate::replica::ledger) const AWAITED: Self = Self::from(Origin::Awaited);
 
     const fn from(origin: Origin) -> Self {
         Self {
@@ -42,12 +42,12 @@ impl Course {
     }
 
     /// The same, with a checkpoint every `interval` blocks.
-    pub(super) const fn every(self, interval: Interval) -> Self {
+    pub(in crate::replica::ledger) const fn every(self, interval: Interval) -> Self {
         Self { interval, ..self }
     }
 
     /// The same, once the replica took the state at a checkpoint.
-    pub(super) const fn taken(self) -> Self {
+    pub(in crate::replica::ledger) const fn taken(self) -> Self {
         let origin = match self.origin {
             Origin::Chartered => Origin::Chartered,
             Origin::Parted | Origin::Awaited => Origin::Parted,

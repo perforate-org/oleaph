@@ -13,16 +13,17 @@ use std::collections::BTreeMap;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::{Fetched, Request, put_fetched, read_fetched};
+use super::{Fetched, Outcalled, Request, put_fetched, read_fetched};
 use crate::across::Deadline;
 use crate::command::body::Chance;
 use crate::error::{Error, Result};
 
 /// What a call fails with that awaits the answer to an HTTP request where
 /// nobody sends it.
-pub const UNSENT: &[u8] = b"ERR an app cannot await the answer to an HTTP request here, only as \
-    it answers a request in a cft space: call out with \
-    NewReply instead, or db.callOut in JavaScript";
+pub const UNSENT: &[u8] = b"ERR an app cannot await the answer to an HTTP request here. In a \
+    cft space it can only as it answers a request, and in a bft one only with \
+    the keys of one shard: call out with NewReply instead, or db.callOut in \
+    JavaScript";
 
 /// What tells apart the requests of a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -55,6 +56,7 @@ impl Want {
 pub struct Wanted {
     requests: Vec<(Want, Request)>,
     draws: [u8; 32],
+    chance: Chance,
     at: Deadline,
     burned: u64,
 }
@@ -68,16 +70,18 @@ impl Wanted {
         Self {
             requests,
             draws: [0; 32],
+            chance: Chance::Missing,
             at: Deadline::ZERO,
             burned: 0,
         }
     }
 
     /// The same, of a call that ran at `at`, [draws](crate::Call::draws)
-    /// `draws` and burned `burned`.
-    pub(crate) fn of(self, (draws, at): ([u8; 32], Deadline), burned: u64) -> Self {
+    /// `draws`, and more of `chance`, and burned `burned`.
+    pub(crate) fn of(self, (draws, chance, at): ([u8; 32], Chance, Deadline), burned: u64) -> Self {
         Self {
             draws,
+            chance,
             at,
             burned,
             ..self
@@ -105,13 +109,14 @@ impl Wanted {
         requests.all(|(_, request)| request.method().only_reads())
     }
 
-    /// Appends `draws | at | burned u64 | count u32 | (nth u32 | request)*`.
+    /// Appends `draws | chance | at | burned u64 | count u32 | (nth u32 | request)*`.
     ///
     /// # Errors
     ///
     /// When a part is too long.
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(&self.draws);
+        self.chance.encode(out);
         self.at.encode(out);
         out.extend_from_slice(&self.burned.to_le_bytes());
         let count = u32::try_from(self.requests.len()).map_err(|_| Error::BatchTooLarge)?;
@@ -130,6 +135,7 @@ impl Wanted {
     /// When it does not decode.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let draws = reader.read()?;
+        let chance = Chance::decode(reader)?;
         let at = Deadline::decode(reader)?;
         let burned = reader.read()?;
         let mut requests = Vec::new();
@@ -139,7 +145,7 @@ impl Wanted {
             let want = Want::of(&request, nth).map_err(|_| DecodeError::Invalid)?;
             requests.push((want, request));
         }
-        Ok(Self::new(requests).of((draws, at), burned))
+        Ok(Self::new(requests).of((draws, chance, at), burned))
     }
 }
 
@@ -175,7 +181,7 @@ impl Answers {
     }
 
     /// The same, of a call that ran and wants `wanted`, unless that is more
-    /// than [a call may have](Wanted::MOST).
+    /// than [a call may have](Wanted::MOST). It draws of the same from then on.
     #[must_use]
     pub fn after(mut self, wanted: &Wanted) -> Option<Self> {
         let all = self.heard.len().saturating_add(wanted.requests().len());
@@ -183,6 +189,10 @@ impl Answers {
             return None;
         }
         let _began = self.began.get_or_insert(wanted.at);
+        // Where there was nothing to draw of, it drew nothing yet.
+        if self.chance.is_none() && wanted.chance != Chance::Missing {
+            self.chance = Some(wanted.chance);
+        }
         self.burned = self.burned.saturating_add(wanted.burned);
         Some(self)
     }
@@ -262,6 +272,18 @@ impl From<Chance> for Answers {
 impl Extend<(Want, Deadline, Fetched)> for Answers {
     fn extend<I: IntoIterator<Item = (Want, Deadline, Fetched)>>(&mut self, iter: I) {
         self.heard.extend(iter);
+    }
+}
+
+/// The same, as a shard counts its members' answers: what is no answer to an HTTP
+/// request is left out.
+impl Extend<(Want, Deadline, Outcalled)> for Answers {
+    fn extend<I: IntoIterator<Item = (Want, Deadline, Outcalled)>>(&mut self, iter: I) {
+        let heard = iter.into_iter().filter_map(|(want, at, outcalled)| {
+            let fetched = outcalled.into_fetched()?;
+            Some((want, at, fetched))
+        });
+        self.heard.extend(heard);
     }
 }
 

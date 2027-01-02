@@ -7,14 +7,15 @@
 //! touched is [held](Holds), if the request cannot be taken back. That is
 //! `specs/payments/payments.qnt`.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
 
-use oleaph_consensus::Replicated;
+use oleaph_consensus::{Reads, Replicated};
 use oleaph_logs::RequestId;
 use oleaph_shard::Reading;
 use oleaph_storage::{
-    Abort, Access, Call, Chance, Command, Deadline, Graphing, Interpreted, Kept, LogEntry, Medium,
+    Abort, Access, Answers, Call, Chance, Command, Deadline, Graphing, Interpreted, Medium,
     Outcome, Prepare, Stamp, Touches,
 };
 use oleaph_watches::{Claim, Flight, Holds, Patience};
@@ -49,7 +50,9 @@ pub(in crate::remote) enum Tracing {
 /// now is not what it came to when it ran.
 pub(super) async fn called(replica: &impl Replicated, beside: Beside, call: Call) -> Reply {
     let way = Way::of(&call);
-    let holds = replica.watches().filter(|_| call.app_name().is_some());
+    let sender = Sender::of(replica);
+    let holds = replica.watches();
+    let holds = holds.filter(|_| call.app_name().is_some() && sender == Sender::Proposer);
     let holds = holds.map(|watches| Arc::clone(watches.holds()));
     let leader = Leader { replica, beside };
     let Some(holds) = holds else {
@@ -76,6 +79,26 @@ pub(super) async fn called(replica: &impl Replicated, beside: Beside, call: Call
     match again.filter(|_| is_wanting(&reply)) {
         Some(again) => leader.held(again, turn).await,
         None => reply,
+    }
+}
+
+/// Who sends the requests whose answers a call awaits, and so holds what the
+/// call touched until it is done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sender {
+    /// Whoever proposed the call, and the leader holds.
+    Proposer,
+    /// The members of the committee, once they agreed that the call stops there,
+    /// and their ledger holds.
+    Committee,
+}
+
+impl Sender {
+    const fn of<R: Replicated>(_replica: &R) -> Self {
+        match R::READS {
+            Reads::Decided => Self::Committee,
+            Reads::Linearizable | _ => Self::Proposer,
+        }
     }
 }
 
@@ -257,6 +280,7 @@ impl<R: Replicated> Leader<'_, R> {
         let moment = (self.replica.moment(), chance);
         let whose = asked.whose(self.replica.shard().space().get());
         let beside = self.beside.clone();
+        let sender = Sender::of(self.replica);
         let read = self
             .replica
             .read_apart(whose, move |state| {
@@ -266,7 +290,12 @@ impl<R: Replicated> Leader<'_, R> {
                     return Ok((Tried::Came(came), asked));
                 }
                 let fits = asked.fits(held);
-                let opened = state.kv().opened(&asked, held);
+                let mut opened = state.kv().opened(&asked, held);
+                if sender == Sender::Committee {
+                    // As its members make it. Otherwise it fails where it
+                    // would stop.
+                    opened = Cow::Owned(opened.into_owned().hearing(Answers::default()));
+                }
                 unwritten_call(state, (&beside, &tracing), &opened, moment)
                     .map(|tried| (if fits { tried } else { tried.unfit() }, asked))
             })
@@ -304,28 +333,6 @@ const fn may_pass(outcome: &Outcome) -> bool {
                 | Abort::Held { .. }
         )
     )
-}
-
-/// What is to be logged of `call`, which runs with `kept` at `now`, if it wrote
-/// a key only after it sent a request that cannot be taken back, when it had
-/// touched no more than `held`.
-pub(crate) fn late(
-    call: &Call,
-    (kept, now): (&Kept, Deadline),
-    touches: &Touches,
-    held: &Touches,
-) -> Option<LogEntry> {
-    let key = touches.unclaimed(held).next()?;
-    let key = call
-        .area()
-        .and_then(|area| key.strip_prefix(area.as_slice()))
-        .unwrap_or(key);
-    let warning = format!(
-        "{} was written only after a request that cannot be taken back was sent. Two calls at once \
-         may both send theirs. Write it before the request, and the second waits for the first",
-        key.escape_ascii()
-    );
-    kept.warning((call, now), &warning)
 }
 
 /// What `call` comes to on the newest values of `state`, judged at `moment` or
@@ -393,7 +400,7 @@ pub(in crate::remote) fn unwritten_call<M: Medium>(
         }
         (_, _, _, None) => {
             if let Tracing::Told(Some(held)) = tracing {
-                logs(state, call, late(call, (&kept, moment), &touches, held));
+                logs(state, call, kept.late((call, moment), (&touches, held)));
             }
             Tried::Writes(touches)
         }

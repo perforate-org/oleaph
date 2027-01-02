@@ -1313,17 +1313,36 @@ impl<H: Host> Replica<H> {
 
     /// Signs `command` as an ingress of this node's caller, together with
     /// others that wait for the member's next block but one, offers it as
-    /// [`Replica::offer`] does, and waits for what became of it.
+    /// [`Replica::offer`] does, and waits for what became of it: of a call that
+    /// awaits an answer, until it is done.
     ///
     /// # Errors
     ///
     /// As [`Replica::offer`].
     pub async fn issue(&self, command: Vec<u8>) -> Result<Settled> {
-        if command.len() > SignedBatch::ROOM {
-            return self.offer(self.sign(command)).await;
-        }
-        let place = self.room.place(Lane::Node, command.len())?;
         let ingress = self.draft(command);
+        let (id, expiry) = (ingress.id(), ingress.expiry());
+        let settled = self.issue_drafted(ingress).await?;
+        if settled != Settled::Awaiting {
+            return Ok(settled);
+        }
+        match self.watch(id, expiry).await {
+            Lookup::Settled(receipt) => Ok(Settled::Repeated(receipt)),
+            Lookup::Pending | Lookup::Expired | Lookup::Forgotten => Err(Error::Failed(
+                "the outcome is unknown: the replica went on without the blocks that tell".into(),
+            )),
+        }
+    }
+
+    /// Issues `ingress`, and waits until a height ran it.
+    async fn issue_drafted(&self, ingress: Ingress) -> Result<Settled> {
+        if ingress.command().len() > SignedBatch::ROOM {
+            let whom = self.addressee();
+            return self
+                .offer(SignedIngress::sign(self.host.caller(), &whom, ingress))
+                .await;
+        }
+        let place = self.room.place(Lane::Node, ingress.command().len())?;
         // The ledger finds the request it may carry checked already.
         let asked = self.intake.foresight().asked(&ingress, self.host.now());
         let (sender, receiver) = oneshot::channel();

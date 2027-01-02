@@ -19,7 +19,7 @@ use oleaph_jobs::Issuer;
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, Footprint, KvState, Lacked,
-    MessageId, Noted, Outcome, Packed, Prefix, Request, SpaceId, Span, Tried, Version, WriteBatch,
+    MessageId, Noted, Packed, Prefix, Request, SpaceId, Span, Tried, Version, WriteBatch,
 };
 
 use oleaph_crypto::merkle::Digest;
@@ -29,15 +29,16 @@ use oleaph_storage::{
 };
 
 use self::brought::Shares as _;
-pub(crate) use self::course::Course;
 pub(crate) use self::group::Tries;
 use self::group::{Becomes, Group, Trying as _, Writing as _};
-pub(crate) use self::haul::{Haul, Load, Owns, Paged, Placed, Spool, Spooled, Waited, in_memory};
+pub(crate) use self::haul::{
+    Course, Haul, Load, Owns, Paged, Placed, Spool, Spooled, Waited, in_memory,
+};
 use self::parted::issued;
 pub use self::parted::{Parted, Unwhole, reunite};
 use self::rehearsal::Upkeep;
 pub(crate) use self::rehearsal::{Coming, Rehearsed, Rehearsing};
-use self::runs::{Received, Tells as _};
+use self::runs::{Begins as _, Begun, Finishes as _, Received, Tells as _};
 pub use self::settled::Settled;
 use super::annals::Annals;
 use super::certified::{Before, Claim, Eve, Outline, Proof, StateTree, Summary, Touched};
@@ -46,9 +47,10 @@ use super::listing::{self, Directing, Directory, Listed, Unlisted};
 use super::pieces::{Grain, Piece};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
-    Apps, Arrival, Brought, Handler, Incoming, Letter, Logged, Owed, Posted, Question, Rollouts,
-    Shown, Sitting, Turn, Unbrought,
+    Apps, Arrival, Brought, Handler, Incoming, Letter, Logged, Origin, Owed, Posted, Question,
+    Rollouts, Shown, Sitting, Turn, Unbrought,
 };
+use super::rules::calls::{HEIGHT_FUEL, WAITED_FUEL};
 use super::rules::grounds::{self, Grounds, Ungrounded};
 use super::rules::shared::timetable;
 use super::rules::shared::{Quota, Tenant};
@@ -68,7 +70,6 @@ use crate::rejection::{Fault, Rejection, Undone};
 use crate::view::{Epoch, Time};
 
 mod brought;
-mod course;
 mod group;
 mod haul;
 mod parted;
@@ -546,6 +547,7 @@ impl Ledger {
         self.roll(vouchers.committee())?;
         // Before the commands, so that they leave it fuel; and after, for
         // what they asked for or answered.
+        self.go_on(vouchers.committee(), WAITED_FUEL)?;
         self.run_errands(vouchers.committee(), began)?;
         if self.commands.quota().is_some() {
             timetable::fire(self, moment(self.receipts.now()))?;
@@ -573,6 +575,7 @@ impl Ledger {
         for landed in self.apps.land(self.state.kv(), vouchers.committee(), now) {
             self.record(landed)?;
         }
+        self.go_on(vouchers.committee(), HEIGHT_FUEL)?;
         self.record_used()?;
         let settled = self.group.settle(becoming);
         self.run_errands(vouchers.committee(), began)?;
@@ -616,7 +619,9 @@ impl Ledger {
     fn record_moved(&mut self) -> Result<(), Fault> {
         let on = (self.state.kv(), moment(self.receipts.now()));
         let batch = self.spaces.moved(on, self.commands.quota())?;
-        self.record(batch).map(|()| self.spaces.written())
+        self.record(batch)?;
+        self.spaces.written();
+        self.go_astray()
     }
 
     /// Writes `batch`, of what the shard keeps for its spaces, if it says
@@ -710,29 +715,6 @@ impl Ledger {
     fn proves(&self) -> bool {
         let space = self.state.shard().space();
         matches!(self.terms.taking(space), Taking::Proven(_))
-    }
-
-    /// Makes `call`, which delivers a message to an app whose first key is
-    /// here, unless only members can, across the shards it reaches. `None` when
-    /// the shard used every version there is.
-    ///
-    /// # Errors
-    ///
-    /// As [`Ledger::advance`].
-    fn receive(&mut self, call: &Call) -> Result<Option<Received>, Fault> {
-        if !call.fits(self.state.shard().keys()) {
-            let kv = self.state.kv();
-            let unmade = kv.resolve(call, kv.now())?.err();
-            let unmade = unmade.or_else(|| (!self.proves()).then_some(Abort::Ungraphed));
-            return Ok(Some(unmade.map_or(Received::Apart, Received::refused)));
-        }
-        let received = self.write(Command::Call(call.clone()))?.map(Received::Ran);
-        let beyond = received.as_ref().is_some_and(Received::is_beyond);
-        Ok(if beyond && self.proves() {
-            Some(Received::Apart)
-        } else {
-            received
-        })
     }
 
     /// What becomes of `call`, which asks for a random value to draw of, as
@@ -1294,6 +1276,7 @@ impl Ledger {
             parted.extend(issued(on, (imports, apps), (issue, born))?);
             Ok(())
         })?;
+        self.go_astray().map_err(Undone::Fault)?;
         Ok((version, parted))
     }
 
@@ -1463,6 +1446,9 @@ impl Ledger {
     /// of it.
     fn fresh(&self, ingress: &Ingress) -> Result<(), Box<Settled>> {
         let (id, expiry) = (ingress.id(), ingress.expiry());
+        if self.apps.is_unfinished(id) {
+            return Err(Box::new(Settled::Awaiting));
+        }
         match self.receipts.admit(id, expiry) {
             Admission::Fresh => Ok(()),
             Admission::Untimely => Err(Box::new(Settled::Untimely)),
@@ -1671,17 +1657,13 @@ impl Ledger {
                 }
             }
         }
-        let applied = if let Some(abort) = held_back {
-            Applied::Data(Outcome::Aborted(abort))
+        let begun = if let Some(abort) = held_back {
+            Begun::aborted(abort)
         } else if let Some(mailed) = mailed {
-            let Some(outcome) = self.tell_mailed(mailed)? else {
-                return Ok(Settled::Exhausted);
-            };
-            Applied::Data(outcome)
-        } else if let Some(applied) = self.write_tried(whole, tried)? {
-            applied
+            let told = self.tell_mailed(mailed)?;
+            told.map_or(Begun::Exhausted, |told| Begun::Came(Applied::Data(told)))
         } else {
-            return Ok(Settled::Exhausted);
+            self.begin(Origin::Ingress(id, expiry), (whole, tried))?
         };
         if is_shown {
             self.record_moved()?;
@@ -1690,6 +1672,11 @@ impl Ledger {
         if let Some(tenant) = tenant {
             self.burn(tenant)?;
         }
+        let applied = match begun {
+            Begun::Came(applied) => applied,
+            Begun::Halted => return Ok(Settled::Awaiting),
+            Begun::Full | Begun::Exhausted => return Ok(Settled::Exhausted),
+        };
         if let Some(putting) = putting {
             match tenant {
                 None => self.apps.installed(self.state.kv(), putting.as_ref()),
@@ -1738,25 +1725,40 @@ impl Ledger {
             }
             Brought::Message(sent, call) => (sent, call),
         };
-        let applied = match self.receive(&call)? {
+        let applied = match self.receive(Origin::Brought(sent), &call)? {
             None => return Ok(Settled::Exhausted),
             Some(Received::Apart) => {
                 self.apps.owe_message(sent, call);
                 return Ok(Settled::Carried);
             }
+            Some(Received::Halted) => return Ok(Settled::Carried),
+            Some(Received::Full) => {
+                let full = Disallowed::new("too many calls wait");
+                return Ok(Settled::Disallowed(full));
+            }
             Some(Received::Ran(applied)) => applied,
         };
-        let Some(incoming) = Incoming::of(sent, &call) else {
-            return Ok(Settled::Disallowed(Disallowed::new("no message")));
-        };
-        let message = incoming.message();
-        if self.apps.came(incoming, applied, now) {
-            self.touched.taken(message, self.apps.came_to(message));
-            Ok(Settled::Carried)
+        Ok(if self.came((sent, &call), applied) {
+            Settled::Carried
         } else {
             let held = Disallowed::new("a transaction holds its keys");
-            Ok(Settled::Disallowed(held))
+            Settled::Disallowed(held)
+        })
+    }
+
+    /// Keeps what `call`, which delivered the message another shard's app sent as
+    /// `sent`, came to, as `applied` says: whether it came to anything.
+    fn came(&mut self, (sent, call): (oleaph_storage::OutcallId, &Call), applied: Applied) -> bool {
+        let now = moment(self.receipts.now());
+        let Some(incoming) = Incoming::of(sent, call) else {
+            return false;
+        };
+        let message = incoming.message();
+        let came = self.apps.came(incoming, applied, now);
+        if came {
+            self.touched.taken(message, self.apps.came_to(message));
         }
+        came
     }
 
     /// What it may hand over to another shard now, or take: nothing while an

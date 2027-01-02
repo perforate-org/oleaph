@@ -85,9 +85,9 @@ pub use command::kept::running::keeping::{
 pub use command::kept::running::leaving::Leaving;
 pub use command::kept::running::log::{Scribe, log, log_with, place_of};
 pub use command::kept::running::{
-    Awaited, Body, Calling, Face, Interpret, Kept, Readiness, Touches, UNSENT, Unadmitted,
-    Uncatalogued, Unregistered, admit, built, catalog, face, formats, interpret_with, limits,
-    prepare, readiness, register,
+    Awaited, Body, Calling, Claims, Face, Interpret, Kept, Ran as CallRan, Readiness, Touches,
+    UNSENT, Unadmitted, Uncatalogued, Unregistered, admit, built, catalog, face, formats,
+    interpret_with, limits, prepare, readiness, register,
 };
 pub use command::kept::shadow::{Shadowing, Trying};
 pub use command::kept::usage::Spent;

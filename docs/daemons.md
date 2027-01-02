@@ -77,7 +77,8 @@ program gets the first reply. The app needs no idempotency key for this.
 - A call waits up to a minute for a shard that has no leader, and then answers as an app does over
   HTTP.
 - The app can [await an answer](apps.md#await-the-answer) of another server here too. The machine
-  that runs the daemon sends the request then, not a node.
+  that runs the daemon sends the request then, not a node. For an app of a `bft` space its committee
+  does.
 - WebSockets cannot be opened this way yet.
 
 ### Apps of a `bft` space

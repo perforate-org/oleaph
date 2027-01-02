@@ -1,6 +1,7 @@
 //! The ledger applying what a committee decided.
 
 mod filed;
+mod finishing;
 mod outage;
 pub(super) mod rehearsals;
 mod replays;
