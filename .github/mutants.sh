@@ -5,7 +5,8 @@
 # them in a few seconds, and the second the whole workspace's, for those
 # the first left. A mutant its own crate's tests catch, the whole
 # workspace's catch too, as long as each crate's tests pass on their own:
-# .github/crates-alone.sh checks that.
+# .github/crates-alone.sh checks that. The few that did not build, though not for
+# their change, have one more, with nothing kept from the one before.
 #
 # Usage: .github/mutants.sh K/N [OPTIONS OF `cargo mutants` THAT SELECT MUTANTS]
 #
@@ -26,15 +27,16 @@ shift
 # Under `target`, which the copies of the tree to mutate leave out.
 own=target/mutants/own
 all=target/mutants/all
+clean=target/mutants/clean
 result=target/mutants/left.tsv
-rm -rf "$own" "$all" "$result"
-mkdir -p "$own" "$all/mutants.out"
+rm -rf "$own" "$all" "$clean" "$result"
+mkdir -p "$own" "$all"
 
 # Without a baseline, as crates-alone.sh ran the same tests unmutated. Each
 # shard's baseline ran the tests of every crate with a mutant in it, under the
 # timeout of one mutant: a change to most crates ran out of it in all of its
 # shards, with no mutant tested.
-common=(-j 2 --baseline skip)
+common=(--baseline skip)
 
 # The first test a mutant fails may be among the last to run, so a timeout
 # near the length of the tests calls such mutants hung. The whole
@@ -112,26 +114,34 @@ mutate() {
 # The mutants, one a line, that did not build for another reason than their
 # change, in the output of `cargo mutants` in DIRECTORY. `rustc` shows the code
 # it refuses, `--> file:line`. A compiler that was killed, or never ran, shows
-# none, and one that kept its work from the mutant before may give up on a type
-# it takes otherwise (E0275).
+# none, and one that `kept` its work from the mutant before may give up on a type
+# it takes otherwise (E0275). From `nothing`, it gives up for the change: what a
+# function calls decides in which order the types are looked at, and how deep.
+# What the compiler said goes to the log.
 #
-# Usage: unjudged DIRECTORY
+# Usage: unjudged kept|nothing DIRECTORY
 unjudged() {
-  local outcomes log mutant
+  local from="$1" outcomes log mutant
+  shift
   # With no mutant to test, `cargo mutants` writes no outcomes.
   [ -s "$1/mutants.out/unviable.txt" ] || return 0
   outcomes="$(jq -r '.outcomes[] | select(.summary == "Unviable")
     | [.log_path, .scenario.Mutant.name] | @tsv' "$1/mutants.out/outcomes.json")" || return
   while IFS=$'\t' read -r log mutant; do
     [ -n "$log" ] || continue
-    awk '
+    awk -v from="$from" '
       { gsub(/\033\[[0-9;]*m/, "") }
-      /^error\[E0275\]/ { gave_up = 1 }
+      from == "kept" && /^error\[E0275\]/ { gave_up = 1 }
       /^error/ { error = 1 }
       /^$/ { error = 0 }
       error && /^ *--> / { refused = 1 }
       END { exit !(refused && !gave_up) }
-    ' "$1/mutants.out/$log" || echo "$mutant"
+    ' "$1/mutants.out/$log" && continue
+    echo "$mutant"
+    {
+      echo "$mutant did not build:"
+      sed 's/\x1b\[[0-9;]*m//g' "$1/mutants.out/$log" | grep -E -A 6 '^error' | head -n 24 | cut -c -300 || true
+    } >&2
   done <<< "$outcomes"
 }
 
@@ -164,7 +174,7 @@ while IFS=$'\t' read -r crate mutants; do
         [.packages[] | select(.name == $crate) | .targets[].name | gsub("-"; "_")]
         | unique | join(",")')" \
     mutate "$own/$crate" --package "$crate" --sharding round-robin --shard "$part" \
-    "${own_timeout[@]}" --test-workspace=false "$@" < /dev/null || true
+    -j 2 "${own_timeout[@]}" --test-workspace=false "$@" < /dev/null || true
 done <<< "$crates"
 
 left="$all/left.txt"
@@ -173,7 +183,7 @@ for crate in "$own"/*; do
   # A shard may have got no part.
   [ -d "$crate" ] || continue
   cat "$crate"/mutants.out/{missed,timeout}.txt >> "$left"
-  unjudged "$crate" >> "$left"
+  unjudged kept "$crate" >> "$left"
 done
 count="$(wc -l < "$left")"
 if [ "$count" -eq 0 ]; then
@@ -181,41 +191,65 @@ if [ "$count" -eq 0 ]; then
   exit 0
 fi
 
+# Runs the whole workspace's tests, with the output in the directory OUTPUT, for
+# the mutants that the file LEFT names, one a line.
+#
 # `--iterate` leaves out the mutants an earlier run caught: here, all but
 # those left. (`--re` would not do: it does not hold back the mutants that
 # delete a field.)
 #
 # CI colors what cargo prints, a list too, but never the files of mutants
 # left: in color, no line of the one is a line of the other.
-list=(--workspace --list --colors never)
-cargo mutants "${list[@]}" \
-  | { grep -Fxv -f "$left" || true; } > "$all/mutants.out/previously_caught.txt"
-selected="$(cargo mutants "${list[@]}" --iterate --output "$all" | wc -l)"
-if [ "$selected" -ne "$count" ]; then
-  echo "$count mutants are left, but $selected are selected"
-  exit 1
-fi
+#
+# Usage: whole_workspace OUTPUT LEFT ARG...
+whole_workspace() {
+  local output="$1" left="$2" count selected
+  local list=(--workspace --list --colors never)
+  shift 2
+  mkdir -p "$output/mutants.out"
+  cargo mutants "${list[@]}" \
+    | { grep -Fxv -f "$left" || true; } > "$output/mutants.out/previously_caught.txt"
+  count="$(wc -l < "$left")"
+  selected="$(cargo mutants "${list[@]}" --iterate --output "$output" | wc -l)"
+  if [ "$selected" -ne "$count" ]; then
+    echo "$count mutants are left, but $selected are selected"
+    exit 1
+  fi
+  mutate "$output" --workspace "${all_timeout[@]}" --iterate "$@"
+}
 
 echo "== the whole workspace's tests, for the $count left"
 # A mutant has most of the workspace compiled again, not its own crate alone,
 # and these few are spread over many crates, whose first changes kache would
 # each compile whole: 316 s for one in `oleaph-storage`, not 47.
-export KACHE_PRESERVE_INCREMENTAL=1
 status=0
-mutate "$all" --workspace "${all_timeout[@]}" --iterate || status=$?
+KACHE_PRESERVE_INCREMENTAL=1 whole_workspace "$all" "$left" -j 2 || status=$?
 # One that did not build in either pass was never tested, and none may be
 # taken for one that cannot. (One that cannot may well be left for this pass:
 # behind a feature that its crate leaves off on its own, the first never
 # compiled it.)
-unjudged="$(unjudged "$all")"
+unjudged kept "$all" > "$all/unjudged.txt"
+ends=("$all")
+if [ -s "$all/unjudged.txt" ]; then
+  # Six of five thousand in a run (January 2027), none of which its author could
+  # do anything about. So once more with nothing that rustc kept from the mutant
+  # before, over which it may give up, and no other build to take the memory.
+  echo "== again, and from nothing, as these did not build, though not for their change:"
+  cat "$all/unjudged.txt"
+  CARGO_INCREMENTAL=0 whole_workspace "$clean" "$all/unjudged.txt" -j 1 || status=$?
+  unjudged nothing "$clean" > "$clean/unjudged.txt"
+  ends+=("$clean")
+fi
 {
-  sed 's/^/missed\t/' "$all/mutants.out/missed.txt"
-  sed 's/^/timeout\t/' "$all/mutants.out/timeout.txt"
-  sed '/./s/^/unjudged\t/; /^$/d' <<< "$unjudged"
+  for end in "${ends[@]}"; do
+    sed 's/^/missed\t/' "$end/mutants.out/missed.txt"
+    sed 's/^/timeout\t/' "$end/mutants.out/timeout.txt"
+  done
+  sed 's/^/unjudged\t/' "${ends[-1]}/unjudged.txt"
 } > "$result"
-if [ -n "$unjudged" ]; then
+if [ -s "${ends[-1]}/unjudged.txt" ]; then
   echo "these mutants did not build, though not for their change:"
-  echo "$unjudged"
+  cat "${ends[-1]}/unjudged.txt"
   exit 1
 fi
 exit "$status"
