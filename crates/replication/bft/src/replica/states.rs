@@ -1255,6 +1255,7 @@ impl Depot {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
 
     use oleaph_crypto::merkle::{Path as Way, Twig};
     use oleaph_shard::{FieldedShard, ShardState};
@@ -1364,6 +1365,16 @@ mod tests {
             "{sizes:?}"
         );
         assert!(sizes.len() >= 8 && sizes.len() <= 32, "{sizes:?}");
+    }
+
+    #[test]
+    fn a_depot_tells_all_who_ask_of_one_backlog() {
+        let dir = tempfile::tempdir().unwrap();
+        let depot = Depot::open(dir.path().join("states")).unwrap();
+        let backlog = depot.backlog();
+        backlog.tell();
+        backlog.tell();
+        assert!(depot.backlog().apart() > Duration::ZERO);
     }
 
     /// Keys are written into files one gathering at a time.

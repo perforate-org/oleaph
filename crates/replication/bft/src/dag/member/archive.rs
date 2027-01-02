@@ -242,6 +242,8 @@ fn written(shown: &Message) -> io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use oleaph_shard::ShardState;
 
     use super::Archive;
@@ -250,6 +252,17 @@ mod tests {
     use crate::fixture::{Tick, vouchers};
     use crate::replica::{Annals, Depot, Ledger};
     use crate::view::Epoch;
+
+    #[test]
+    fn an_archive_tells_of_the_backlog_of_its_depot() {
+        let dir = tempfile::tempdir().unwrap();
+        let depot = Depot::open(dir.path().join("states")).unwrap();
+        let backlog = depot.backlog();
+        backlog.tell();
+        backlog.tell();
+        let archive = Archive::new(depot, None);
+        assert!(archive.backlog().apart() > Duration::ZERO);
+    }
 
     #[test]
     fn an_archive_hands_over_the_chunks_of_the_state_it_settled_on() {
