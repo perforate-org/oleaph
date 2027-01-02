@@ -5,7 +5,7 @@
 //! oleaph key <dir> [--secret | --url <host>:<port> | --enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--unanswered <MiB>] [--proxies <address>,...] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--memory <MiB>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [(--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr> [--redis-cluster-name <host>]) [(--redis-anyone | [--redis-passwords <file>] [--redis-writer <principal>]...) [--redis-cert <pem> --redis-key <pem>]]] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--unanswered <MiB>] [--proxies <address>,...] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--memory <MiB>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [(--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr> [--redis-cluster-name <host>]) [(--redis-anyone | [--redis-passwords <file>] [--redis-writer <principal>]...) [--redis-cert <pem> --redis-key <pem>]]] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--models <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
@@ -354,6 +354,10 @@
 //! access keys it takes, a key on each line, `<id> <space> <secret>`
 //! ([`oleaph_objects::s3::Keyring`]), read when the node starts.
 //!
+//! `--models` names the file of the models that the apps of CFT spaces may ask,
+//! a model on each line, `<name> <url>` or `<name> <url> <key>`
+//! ([`oleaph_http::Models`]), read when the node or the daemon starts.
+//!
 //! `--room` offers that many GiB of the node's disk for pieces of large
 //! objects, whichever shards they are of ([`oleaph_meta::keepers`]). With
 //! three nodes that do, or more, each piece of an object lies on another
@@ -449,7 +453,6 @@
 //! taken back alone, and `--shard` takes back one that was founded beside it,
 //! which has no charter, instead.
 
-use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
@@ -461,7 +464,6 @@ use oleaph_doors::Proxies;
 use oleaph_infer::ModelFile;
 use oleaph_join::{Entry, HostPort, peer};
 use oleaph_judge::Launch;
-use oleaph_lenticel::DaemonName;
 use oleaph_meta::SpaceName;
 use oleaph_meta::keepers::Keeper;
 use oleaph_raft::Rate;
@@ -478,12 +480,11 @@ use crate::args::keeping::forwarding::Forwarding;
 use crate::args::keeping::tending::{Carrying, Checking, Pruning};
 use crate::args::keeping::{Assigning, Bringing, Offer, Rounds, Showing};
 use crate::args::looking::{Counting, Looking, Tracing};
-use crate::args::platform::Work;
-pub use crate::args::platform::{BadCallee, Callee};
 use crate::args::project::deploying::Deploying;
 use crate::args::project::following::Following;
 use crate::args::project::linking::Linking;
 use crate::args::project::radicle::Radicle;
+pub use crate::args::resident::{BadCallee, Callee};
 use crate::args::seating::Seating;
 use crate::args::upkeep::Upkeep;
 
@@ -493,8 +494,8 @@ pub mod installation;
 mod inviting;
 pub mod keeping;
 pub mod looking;
-pub mod platform;
 pub mod project;
+pub mod resident;
 pub mod seating;
 pub mod upkeep;
 
@@ -505,6 +506,7 @@ pub use doors::{
 };
 pub(crate) use doors::{Held, Kept};
 pub use inviting::Inviting;
+pub use resident::Resident;
 
 /// What the process was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -882,57 +884,6 @@ impl Gateway {
     }
 }
 
-/// A resident program, such as a bot in a chat, and how it joins the cluster
-/// that keeps its state.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Resident {
-    joining: Joining,
-    daemon: DaemonName,
-    work: Work,
-    redis: Option<SocketAddr>,
-    apps: BTreeSet<Callee>,
-    program: String,
-    args: Vec<String>,
-}
-
-impl Resident {
-    /// How it joins its cluster, and the space that keeps its state.
-    #[must_use]
-    pub const fn joining(&self) -> &Joining {
-        &self.joining
-    }
-
-    /// The name its state is under.
-    #[must_use]
-    pub const fn daemon(&self) -> &DaemonName {
-        &self.daemon
-    }
-
-    /// What the program handles.
-    #[must_use]
-    pub const fn work(&self) -> &Work {
-        &self.work
-    }
-
-    /// Where the program finds a Redis server that keeps its data in the
-    /// cluster, if it is to have one.
-    #[must_use]
-    pub const fn redis(&self) -> Option<SocketAddr> {
-        self.redis
-    }
-
-    /// The apps that the program calls, each at a host of its own.
-    pub fn apps(&self) -> impl Iterator<Item = &Callee> {
-        self.apps.iter()
-    }
-
-    /// The program, and its arguments.
-    #[must_use]
-    pub fn program(&self) -> (&str, &[String]) {
-        (&self.program, &self.args)
-    }
-}
-
 /// One operation of a client's transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -969,6 +920,7 @@ pub struct Settings {
     keeper: Option<Keeper>,
     embedder: Option<ModelFile>,
     reranker: Option<ModelFile>,
+    models: Option<PathBuf>,
     judge: Option<Launch>,
     waiting: Waiting,
     archive: Option<Archival>,
@@ -1245,6 +1197,12 @@ impl Settings {
         self.reranker.as_ref()
     }
 
+    /// The file of the models that apps may ask, if any.
+    #[must_use]
+    pub fn models(&self) -> Option<&Path> {
+        self.models.as_deref()
+    }
+
     /// What the node offers to keep of large objects, if anything.
     #[must_use]
     pub const fn keeper(&self) -> Option<&Keeper> {
@@ -1421,7 +1379,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("carry") => Carrying::parse(args).map(Invocation::Carry),
         Some("check") => Checking::parse(args).map(Invocation::Check),
         Some("prune") => Pruning::parse(args).map(Invocation::Prune),
-        Some("daemon") => daemon(args).map(Invocation::Daemon),
+        Some("daemon") => resident::daemon(args).map(Invocation::Daemon),
         Some(_) | None => Err(UsageError::Command),
     }
 }
@@ -1446,6 +1404,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let (mut s3, mut s3_keys) = (None, None);
     let mut offer = Offer::default();
     let (mut embedder, mut reranker) = (None, None);
+    let mut models = None;
     let (mut judge, mut judge_server) = (None, None);
     let mut waiting = Waiting::Asleep;
     let mut upkeep = Upkeep::DEFAULT;
@@ -1479,6 +1438,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--place" => offer.stand(&value("--place")?)?,
             "--embedder" => embedder = Some(read("--embedder", &value("--embedder")?, model)?),
             "--reranker" => reranker = Some(read("--reranker", &value("--reranker")?, model)?),
+            "--models" => models = Some(PathBuf::from(value("--models")?)),
             "--judge" => judge = Some(read("--judge", &value("--judge")?, model)?),
             "--judge-server" => judge_server = Some(PathBuf::from(value("--judge-server")?)),
             "--awake" => waiting = read("--awake", &value("--awake")?, awake)?,
@@ -1515,6 +1475,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         keeper: offer.of(id)?,
         embedder,
         reranker,
+        models,
         judge: judged(judge, judge_server)?,
         waiting,
         archive: archive.archival(rewound(&start))?,
@@ -1744,44 +1705,6 @@ fn mcp(mut args: impl Iterator<Item = String>) -> Result<Joining, UsageError> {
         }
     }
     joins.joining()
-}
-
-fn daemon(mut args: impl Iterator<Item = String>) -> Result<Resident, UsageError> {
-    let name = args.next().ok_or(UsageError::Missing("daemon"))?;
-    let daemon = read("daemon", &name, |name| name.parse().ok())?;
-    let mut joins = Joins::default();
-    let mut given = platform::Given::default();
-    let mut redis = None;
-    let mut apps = BTreeSet::new();
-    while let Some(arg) = args.next() {
-        if joins.take(&arg, &mut args)? == Taken::Taken
-            || given.take(&arg, &mut args)? == Taken::Taken
-        {
-            continue;
-        }
-        let mut value = |option: &'static str| args.next().ok_or(UsageError::Missing(option));
-        match arg.as_str() {
-            "--redis" => {
-                let addr = value("--redis")?;
-                redis = Some(read("--redis", &addr, |addr| addr.parse().ok())?);
-            }
-            "--app" => {
-                let app = value("--app")?;
-                let _new = apps.insert(read("--app", &app, |app| app.parse().ok())?);
-            }
-            "--" => break,
-            _ => return Err(UsageError::Option(arg)),
-        }
-    }
-    Ok(Resident {
-        joining: joins.joining()?,
-        daemon,
-        work: given.work()?,
-        redis,
-        apps,
-        program: args.next().ok_or(UsageError::Missing("--"))?,
-        args: args.collect(),
-    })
 }
 
 /// A space's name, the value of `option`.

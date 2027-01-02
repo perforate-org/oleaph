@@ -19,6 +19,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cohort::Person;
 use oleaph_cow::Id;
 
+pub(crate) mod addressee;
 pub(crate) mod awaited;
 pub(crate) mod cause;
 pub(crate) mod daemon;
@@ -29,6 +30,7 @@ pub(crate) mod mail;
 pub(crate) mod message;
 pub(crate) mod signed;
 
+use self::addressee::Addressee;
 use self::mail::{Mail, MailId};
 use self::message::{Delivery, Message};
 use crate::across::Deadline;
@@ -216,6 +218,28 @@ impl Request {
     /// Whether whoever sent it takes `response`, whose body may be too long.
     pub(crate) fn takes(&self, response: &Response) -> bool {
         u32::try_from(response.body.len()).is_ok_and(|len| len <= self.limit)
+    }
+
+    /// Whom it is for.
+    #[must_use]
+    pub fn addressee(&self) -> Addressee {
+        if self.of_model().is_some() {
+            Addressee::Model
+        } else {
+            Addressee::Web
+        }
+    }
+
+    /// The path that it asks a model for, if it does, with what follows.
+    #[must_use]
+    pub fn of_model(&self) -> Option<&str> {
+        addressee::of_model(&self.url)
+    }
+
+    /// Whether it changes nothing, whoever it is for.
+    #[must_use]
+    pub fn only_reads(&self) -> bool {
+        self.method.only_reads() || self.addressee() == Addressee::Model
     }
 
     /// Appends `method u8 | url | count u32 | (name | value)* | body |

@@ -1875,7 +1875,10 @@ impl Catalog {
     ) -> Self {
         let numbered = self.tables.numbered_by(sequences);
         let of_numbered = numbered.iter().map(|rows| self.called(*rows));
-        let names: BTreeSet<_> = names.iter().cloned().chain(of_numbered).collect();
+        let views = self.views_read([sources, types.clone(), calls]);
+        // The rows of a table are of a type of its name.
+        let names = names.iter().chain(views.types()).chain(&types).cloned();
+        let names: BTreeSet<_> = names.chain(of_numbered).collect();
         let is_named = |rows| names.contains(&self.called(rows));
         let (ends, _) = self.tables.only(is_named).spoken();
         let is_end = |rows| matches!(rows, Rows::Nodes(label) if ends.contains(&label));
@@ -1884,7 +1887,6 @@ impl Catalog {
         let labels = labels.iter().map(|label| self.called(Rows::Nodes(*label)));
         let properties = properties.iter().map(|one| self.property_called(*one));
         let names = names.into_iter().chain(labels).chain(properties);
-        let views = self.views_read([sources, types.clone(), calls]);
         let tables = tables.naming(views.types().chain(&types), &self.tables);
         let tables = tables.with_sequences(sequences, &self.tables);
         Self {

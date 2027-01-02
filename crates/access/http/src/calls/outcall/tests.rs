@@ -1,12 +1,12 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use oleaph_storage::{Destinations, Method, Request, Response, Unanswered};
+use oleaph_storage::{Destinations, Fetched, Method, Request, Response, Unanswered};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use super::{Allowed, Secure, Sender, Verb, is_public, verb};
+use super::{Allowed, Models, Place, Secure, Sender, Verb, is_public, verb};
 
 /// A server on this machine that answers one request with `answer`, and
 /// hands back what it was sent; or, given no answer, never answers.
@@ -36,7 +36,9 @@ fn allowing(places: &str) -> Allowed {
 }
 
 fn sender() -> Sender {
-    Sender::new(Duration::from_millis(500)).unwrap()
+    Sender::new(Models::default())
+        .unwrap()
+        .within(Duration::from_millis(500))
 }
 
 //= docs/apps.md#call-out-over-http
@@ -86,7 +88,7 @@ async fn a_server_that_does_not_answer_times_out() {
     let (addr, _serving) = server(None).await;
     let outcall = Request::new(Method::Get, &format!("http://{addr}/"), 4);
     // It waits no longer than it was told to last.
-    let patient = Sender::new(Duration::from_secs(3_600)).unwrap();
+    let patient = sender().within(Duration::from_secs(3_600));
     let hurried = patient.within(Duration::from_millis(500));
     let fetched = hurried
         .send("7-5.1", &outcall, &allowing(&addr.ip().to_string()))
@@ -156,7 +158,7 @@ async fn a_guest_s_places_are_those_of_the_web_alone() {
     let vet = async |port| guest("8.8.8.8").vetted("8.8.8.8", port).await;
     for port in [80, 443, 1024, 8443] {
         let there = SocketAddr::from(([8, 8, 8, 8], port));
-        assert_eq!(vet(port).await, Ok(there), "{port}");
+        assert_eq!(vet(port).await, Ok(vec![there]), "{port}");
     }
     for port in [22, 25, 81, 442, 444, 1023] {
         assert_eq!(vet(port).await, Err(Unanswered::Forbidden), "{port}");
@@ -258,6 +260,69 @@ fn each_method_goes_as_its_own_verb() {
 
 #[test]
 fn a_sender_shows_how_long_it_waits() {
-    let shown = format!("{:?}", Sender::new(Duration::from_secs(10)).unwrap());
-    assert!(shown.starts_with("Sender { patience: 10s"), "{shown}");
+    let shown = format!("{:?}", sender());
+    assert!(shown.contains("patience: Some(500ms)"), "{shown}");
+}
+
+/// A name may have an address that nothing listens at, as `localhost` has
+/// `::1` where a server took only `127.0.0.1`.
+#[tokio::test]
+async fn a_server_is_found_at_any_of_its_addresses() {
+    let (addr, _serving) = server(Some("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi")).await;
+    // Nothing listens at it once the listener is dropped, here.
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr();
+    let closed = closed.unwrap();
+    let url = format!("http://localhost:{}/", addr.port());
+    let outcall = Request::new(Method::Get, &url, 4);
+    let place = Place::of(&outcall).unwrap();
+    let fetched = sender()
+        .ask("7-5.1", &outcall, (&place, &[closed, addr]))
+        .await;
+    assert_eq!(fetched.unwrap().into_parts().2, b"hi");
+}
+
+/// What the server of the model `tiny` is asked, and what comes back, for an
+/// app that `allowed` says where it may call out to.
+async fn asked_of_tiny(allowed: Allowed) -> (Fetched, Option<String>) {
+    let (addr, serving) = server(Some("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi")).await;
+    let models = format!("tiny http://localhost:{}/v1 secret", addr.port());
+    let sender = Sender::new(models.parse().unwrap()).unwrap();
+    let url = "http://models.internal/v1/chat/completions";
+    let outcall = Request::new(Method::Post, url, 4).with_body(br#"{"model":"tiny"}"#.to_vec());
+    let fetched = sender.send("7-5.1", &outcall, &allowed).await;
+    let asked = match &fetched {
+        Ok(_) => Some(serving.await.unwrap().to_ascii_lowercase()),
+        Err(_) => None,
+    };
+    (fetched, asked)
+}
+
+/// The server of a model may lie on this machine, or in a private network:
+/// who runs the node named it.
+//= docs/apps.md#ask-a-model
+//# An app asks the models that its nodes reach at `http://models.internal/v1`
+#[tokio::test]
+async fn an_app_asks_a_model_wherever_its_server_lies() {
+    let (fetched, asked) = asked_of_tiny(allowing("models.internal")).await;
+    let (status, _, body) = fetched.unwrap().into_parts();
+    assert_eq!((status, body.as_slice()), (200, b"hi".as_slice()));
+    let asked = asked.unwrap();
+    assert!(
+        asked.starts_with("post /v1/chat/completions http/1.1\r\nhost: localhost:"),
+        "{asked}"
+    );
+    assert!(
+        asked.contains("authorization: bearer secret\r\n"),
+        "{asked}"
+    );
+    assert!(asked.contains("idempotency-key: 7-5.1\r\n"), "{asked}");
+}
+
+#[tokio::test]
+async fn models_are_for_the_spaces_that_list_them_and_are_of_those_who_run_the_node() {
+    let guest = Allowed::by_guest("models.internal".parse().unwrap());
+    for allowed in [allowing("localhost"), allowing("models.internal:81"), guest] {
+        let (fetched, _) = asked_of_tiny(allowed).await;
+        assert_eq!(fetched, Err(Unanswered::Forbidden));
+    }
 }

@@ -6,7 +6,7 @@ use std::{io, iter};
 use leaph_gql::ast::{Enumeration, ValueType};
 use leaph_sql::catalog::{Namespace, tables};
 use leaph_sql::schema::Nullability;
-use leaph_sql::{Domain, Naming, Parsed, Place, Placed, Routine, SqlError, View, Views};
+use leaph_sql::{Domain, Knowledge, Naming, Parsed, Place, Placed, Routine, SqlError, View, Views};
 
 use super::said;
 use super::shape::Asks;
@@ -201,6 +201,10 @@ impl Views for Unknown<'_> {
     fn routines(&self, name: &str) -> Vec<Routine> {
         let known = self.known.filter(|known| known.name() == name);
         known.cloned().into_iter().collect()
+    }
+
+    fn knowledge(&self) -> Knowledge {
+        Knowledge::Nothing
     }
 
     fn placed(&self, schema: Option<&str>, name: &str, naming: Naming) -> Place {

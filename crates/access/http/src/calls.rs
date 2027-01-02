@@ -6,5 +6,5 @@ mod outcall;
 mod outside;
 
 pub use self::inside::{Inside, inside_host};
-pub use self::outcall::{Allowed, Sender, Unmade, is_public};
+pub use self::outcall::{Allowed, BadModels, Models, Sender, Unmade, is_public};
 pub use self::outside::{Calling, Outside, Sending};
