@@ -74,6 +74,34 @@ pub(in crate::run) fn apply(function: Function, arguments: Vec<Value>) -> Result
     }
 }
 
+/// What `function` makes of the array of `entries` and a number, `None` where that takes all of
+/// them or is for [`apply`] to say.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the functions not named here look at every entry"
+)]
+pub(super) fn of_array(
+    function: PostgresFunction,
+    entries: &[Value],
+    number: i128,
+) -> Option<Value> {
+    match function {
+        PostgresFunction::Element => {
+            let place = usize::try_from(number.checked_sub(1)?);
+            let entry = place.ok().and_then(|place| entries.get(place));
+            let entry = entry.unwrap_or(&Value::Null);
+            let is_plain = !matches!(entry, Value::List(_) | Value::Extension(_));
+            is_plain.then(|| entry.clone())
+        }
+        PostgresFunction::ArrayLength | PostgresFunction::ArrayUpper
+            if number == 1 && !entries.is_empty() =>
+        {
+            i32::try_from(entries.len()).ok().map(Value::Int32)
+        }
+        _ => None,
+    }
+}
+
 /// What `function` makes of `arguments` where the clocks are set to `zone`.
 #[expect(
     clippy::wildcard_enum_match_arm,
