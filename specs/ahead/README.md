@@ -16,6 +16,11 @@ An app may also receive the answer to something it asked for, or a timer. Such a
 signed by a user, and only the home knows which answer its members agreed on. So the other shards
 prepare their parts only after a proof that the home prepared its own.
 
+A call may draw random values, which nobody may know ahead, choose, or draw again. So it asks its home
+for one. The home gives it one, whoever asked sees it, and from then on the home has the request run
+with that value: its members do if nobody else does. The other shards prepare their parts only after
+a proof that the home prepared its own, and so with that value.
+
 The code is `Claim` and `KvState::run_ahead` in `crates/storage`, and `across/ahead.rs` in
 `crates/access/client`. The model is [`ahead.qnt`](ahead.qnt).
 
@@ -30,6 +35,8 @@ The code is `Claim` and `KvState::run_ahead` in `crates/storage`, and `across/ah
 | `answered` | a request sent again gets the reply of its one run |
 | `asksOnce` | what a call asks for, such as an HTTP request, is asked for once if it commits and never if it does not |
 | `unmoved` | an answer that somebody made up is never prepared |
+| `unchosen` | a request that draws runs with the one value that its home gave it |
+| `kept` | a request that was given a value is kept until it ran, whoever stops |
 
 ## What it leaves out
 
@@ -38,8 +45,8 @@ The code is `Claim` and `KvState::run_ahead` in `crates/storage`, and `across/ah
 - Clocks that differ, the version of the app, and the limit on how long a call may run.
 
 There are two shards that hold a number each, and the home, which holds none. `c2` has two calls of
-different requests, `r2` two calls of the same request, and `a2` a true and a made-up answer. Runs
-are not replayed against the code.
+different requests, `r2` two calls of the same request, `a2` a true and a made-up answer, and `d2`
+a request that draws, made twice. Runs are not replayed against the code.
 
 ## Related work
 

@@ -239,10 +239,10 @@ fn a_caller_that_is_no_principal_does_not_decode() {
     let mut out = Vec::new();
     of_shop().by(Caller::Shard).encode(&mut out).unwrap();
     // The caller's tag comes before the tag of the request's number, the
-    // proof's tag, the person's tag, the body's tag, the callee's tag, the
-    // procedure's name `p`, length prefixed, the access's tag, and the tag of
-    // the answers it has.
-    let at = out.len() - 1 - (1 + 1 + 1 + 1 + 1 + 4 + 1 + 1 + 1);
+    // proof's tag, the person's tag, the tag of what it draws of, the body's tag, the callee's tag,
+    // the procedure's name `p`, length prefixed, the access's tag, and the tag
+    // of the answers it has.
+    let at = out.len() - 1 - (1 + 1 + 1 + 1 + 1 + 1 + 4 + 1 + 1 + 1);
     assert_eq!(out.get(at), Some(&2), "the shard's tag");
     let mut unknown = out.clone();
     unknown[at] = 4;
@@ -266,8 +266,9 @@ fn a_call_of_an_app_that_is_no_procedure_does_not_decode() {
     let mut out = vec![1];
     shop().encode(&mut out).unwrap();
     // No keys, no arguments, no area, the version it runs, no shared prefixes, no delivery, no
-    // caller, no number of a request, no proof, no person, no body, a script, which may write.
-    out.extend_from_slice(&[0; 22]);
+    // caller, no number of a request, no proof, no person, nothing to draw of, no body, a
+    // script, which may write.
+    out.extend_from_slice(&[0; 23]);
     assert_eq!(
         Call::decode(&mut Reader::new(&out)),
         Err(oleaph_codec::DecodeError::Invalid)
@@ -759,6 +760,10 @@ fn a_daemon_s_call_runs_once_until_its_next_turn() {
     for half in [&mut left, &mut right] {
         let again = half.recalled(&Command::Call(of_bot(1, 1)));
         assert_eq!(again, Some(replied(2)));
+        assert_eq!(half.comes_to(&of_bot(1, 1)), Some(replied(2)));
+        assert!(half.has_run(&of_bot(1, 1)));
+        assert_eq!(half.comes_to(&of_bot(1, 2)), None, "it may run");
+        assert!(!half.has_run(&of_bot(1, 2)));
     }
 
     assert_eq!(call(&mut state, 5, of_bot(1, 2)), replied(5), "another");

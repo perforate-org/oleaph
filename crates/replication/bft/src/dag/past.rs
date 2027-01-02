@@ -30,6 +30,7 @@ pub use self::trail::Trailed;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
+use oleaph_beacon::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::checkpoint::{Height, Milestone, Succession};
@@ -48,6 +49,7 @@ pub struct Passed {
     epoch: Epoch,
     commands: Vec<Docket>,
     kept: Option<Milestone>,
+    value: Option<Value>,
 }
 
 impl Passed {
@@ -66,7 +68,14 @@ impl Passed {
             epoch,
             commands,
             kept,
+            value: None,
         }
+    }
+
+    /// The same, which had the random value `value`, if it did.
+    #[must_use]
+    pub(in crate::dag) fn drawing(self, value: Option<Value>) -> Self {
+        Self { value, ..self }
     }
 
     /// The height.
@@ -101,7 +110,8 @@ impl Passed {
     }
 
     /// Writes the height, its time and its epoch, `u64` each, then `0`, or
-    /// `1` and the state kept there, then the commands, each after its
+    /// `1` and the state kept there, then `0`, or `1` and its random value,
+    /// then the commands, each after its
     /// length, after their count, `u32`.
     ///
     /// # Errors
@@ -116,6 +126,13 @@ impl Passed {
             Some(kept) => {
                 out.write_all(&[1])?;
                 kept.encode(out)?;
+            }
+        }
+        match self.value {
+            None => out.write_all(&[0])?,
+            Some(value) => {
+                out.write_all(&[1])?;
+                out.write_all(value.as_bytes())?;
             }
         }
         put_count(out, self.commands.len())?;
@@ -140,10 +157,15 @@ impl Passed {
             1 => Some(Milestone::decode(reader)?),
             _ => return Err(DecodeError::Invalid),
         };
+        let value = match reader.read::<u8>()? {
+            0 => None,
+            1 => Some(Value::decode(reader)?),
+            _ => return Err(DecodeError::Invalid),
+        };
         let count = read_count(reader)?;
         let commands = (0..count).map(|_| Ok(Docket::from(reader.bytes()?)));
         let commands = commands.collect::<Result<_, DecodeError>>()?;
-        Ok(Self::new(place, commands, kept))
+        Ok(Self::new(place, commands, kept).drawing(value))
     }
 }
 

@@ -68,7 +68,7 @@ impl Usher {
             | Order::Report(..) => {
                 return Lane::Committee;
             }
-            Order::Tick => return Lane::Node,
+            Order::Tick | Order::Ask | Order::Deal(..) => return Lane::Node,
             Order::Command(_)
             | Order::Batch(_)
             | Order::Grounded(..)

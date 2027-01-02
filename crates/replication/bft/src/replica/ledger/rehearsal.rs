@@ -70,6 +70,7 @@ impl Rehearsing {
             imports: ledger.imports.clone(),
             apps: ledger.apps.clone(),
             callers: ledger.callers.clone(),
+            chances: ledger.chances.clone(),
             tree: StateTree::default(),
             height: ledger.height,
             course: ledger.course,
@@ -121,7 +122,7 @@ impl Rehearsing {
     ) -> Result<(Rehearsed, Tries), Fault> {
         let mut ledger = self.0;
         ledger.tries = foreseen;
-        let began = ledger.open((time, &dockets), vouchers)?;
+        let began = ledger.open((time, &dockets), vouchers, None)?;
         let beside = after.and_then(|(later, coming)| {
             let coming = coming.into_iter().cloned().collect();
             Some(Self::of(&ledger)?.0.foresee((later, coming), &ledger.tries))

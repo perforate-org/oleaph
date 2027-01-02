@@ -32,7 +32,7 @@ use oleaph_cft::{Entry, Fast, Index, Payload};
 use oleaph_codec::DecodeError;
 use oleaph_levels::{Course, Release};
 use oleaph_shard::{Applied, Shard, ShardId, ShardState, Split};
-use oleaph_storage::{Command, Deadline, Digest, Memory, Modules, Sure as _, Version};
+use oleaph_storage::{Chance, Command, Deadline, Digest, Memory, Modules, Sure as _, Version};
 
 use crate::backup::Backup;
 use crate::error::SnapshotDamage;
@@ -395,14 +395,18 @@ impl Track {
     /// applies it.
     fn fast(&mut self, to: Deadline, index: Index, fast: &Fast) -> Result<(), DecodeError> {
         if self.carried.gates_mut().pass(fast) == Passage::Applies {
-            let (moment, command) = match Logged::decode(self.carried.level(), fast.command())? {
-                Logged::Command(moment, command) => (moment, command),
-                Logged::Foreign => return Ok(()),
-                Logged::Split(..) | Logged::Meet(..) | Logged::Pledge(_) | Logged::Course(_) => {
-                    return Err(DecodeError::Invalid);
-                }
-            };
-            if let Some(applied) = self.command(to, index, (moment, command)) {
+            let (moment, chance, command) =
+                match Logged::decode(self.carried.level(), fast.command())? {
+                    Logged::Command(moment, chance, command) => (moment, chance, command),
+                    Logged::Foreign => return Ok(()),
+                    Logged::Split(..)
+                    | Logged::Meet(..)
+                    | Logged::Pledge(_)
+                    | Logged::Course(_) => {
+                        return Err(DecodeError::Invalid);
+                    }
+                };
+            if let Some(applied) = self.command(to, index, (moment, chance, command)) {
                 self.carried.gates_mut().passed(fast.id(), &applied);
             }
         }
@@ -418,8 +422,8 @@ impl Track {
         encoded: &[u8],
     ) -> Result<Option<Self>, DecodeError> {
         match Logged::decode(self.carried.level(), encoded)? {
-            Logged::Command(moment, command) => {
-                let _applied = self.command(to, index, (moment, command));
+            Logged::Command(moment, chance, command) => {
+                let _applied = self.command(to, index, (moment, chance, command));
                 Ok(None)
             }
             Logged::Split(moment, split, _) => Ok(self.split((index, moment), &split)),
@@ -441,7 +445,7 @@ impl Track {
         &mut self,
         to: Deadline,
         index: Index,
-        (moment, command): (Deadline, Command),
+        (moment, chance, command): (Deadline, Chance, Command),
     ) -> Option<Applied> {
         let moment = self.carried.pledge().applies_at(moment);
         if self.state.now_after(moment, &command) > to {
@@ -451,7 +455,7 @@ impl Track {
         let version = Version::new(index.get());
         Some(
             self.state
-                .apply_noting(version, moment, command, |_| {})
+                .apply_drawing((version, moment), (command, chance), |_| {})
                 .sure(),
         )
     }

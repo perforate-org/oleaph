@@ -5,6 +5,8 @@ mod kept;
 
 use std::mem;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering::SeqCst;
 
 use futures_util::FutureExt as _;
 use oleaph_consensus::{Replicated as _, Route};
@@ -15,7 +17,7 @@ use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Command, Deadline, Decide, Decision, Delivery, Digest,
     Draft, Editions, End, Install, Interpreted, MessageId, Outcalled, Outcome, Outline, Pauses,
-    Prepare, Primary, Quota, Span, TxnId, Version, WriteBatch,
+    Pledge, Prepare, Primary, Quota, Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -27,6 +29,9 @@ use crate::shards::{Error, Shards};
 
 /// Where the second shard starts.
 const HALF: &[u8] = b"app/shop/m";
+
+/// What the first shard pledges each call that asks for a value.
+const PLEDGE: Pledge = Pledge::new([5; 32], None);
 
 /// Two shards with the app installed, `a` at 1 on the first and `z` at 26
 /// on the second, which vouch for all they apply.
@@ -55,6 +60,11 @@ struct Pair {
     pauses: Mutex<usize>,
     /// What the client knows that nobody may ask the app.
     paused: Pauses,
+    /// How often the first shard still owes too many calls to give another a
+    /// value.
+    crowd: AtomicUsize,
+    /// Whether the shards take no part of a call that was given one.
+    bars: Mutex<bool>,
 }
 
 impl Pair {
@@ -98,7 +108,31 @@ impl Pair {
             ending: Mutex::new(None),
             pauses: Mutex::new(0),
             paused: Pauses::NONE,
+            crowd: AtomicUsize::new(0),
+            bars: Mutex::new(false),
         }
+    }
+
+    /// What the shard, which trusts no client, answers `command` that it gives a
+    /// value, if it is one: the replicas here have no ledger to do so.
+    fn gives(&self, command: &Command) -> Option<Reply> {
+        let _asks = command.call().filter(|call| call.awaits_draw())?;
+        let fewer = |left: usize| left.checked_sub(1);
+        let is_crowded = self.crowd.fetch_update(SeqCst, SeqCst, fewer).is_ok();
+        Some(Reply::Applied(if is_crowded {
+            Outcome::Aborted(Abort::Crowded)
+        } else {
+            Outcome::Pledged {
+                at: Version::ZERO,
+                pledge: PLEDGE,
+            }
+        }))
+    }
+
+    /// Whether it takes no part of the call of `command`.
+    fn bars(&self, command: &Command) -> bool {
+        let is_part = matches!(command, Command::Ahead(ahead) if ahead.call().draw().is_some());
+        is_part && *self.bars.lock()
     }
 
     fn replica(&self, id: ShardId) -> &Fake {
@@ -211,6 +245,12 @@ impl Shards for Pair {
             }
             Call::Propose(command) => {
                 self.sent.lock().push((shard, command.clone()));
+                if let Some(given) = self.gives(&command) {
+                    return Some(given);
+                }
+                if self.bars(&command) {
+                    return Some(Reply::Applied(Outcome::Aborted(Abort::Uninstalled)));
+                }
                 let ran = matches!(command, Command::Ahead(_) | Command::Prepare(_));
                 let late = ran.then(|| self.late.lock().take()).flatten();
                 if let Some(late) = late {
@@ -299,6 +339,71 @@ fn a_call_known_to_reach_past_one_shard_runs_across_them_at_once() {
         let sent = pair.sent.lock().clone();
         let alone = |(_, command): &(ShardId, Command)| matches!(command, Command::Call(_));
         assert!(!sent.iter().any(alone), "{assurance:?}: {sent:?}");
+    }
+}
+
+/// It runs nowhere but at its client where no member may lie, and at each
+/// member where some may: these take no client's word for what it writes.
+#[test]
+fn a_call_that_writes_across_shards_draws_what_nobody_knows_where_it_runs_once() {
+    for (assurance, drawn) in [(Assurance::Cft, "Drawn"), (Assurance::Bft, "Given")] {
+        let pair = Pair::halved(HALF, assurance);
+        let answer = pair.run("draw", &["app/shop/b", "app/shop/y"]);
+        assert_eq!(answer, Ok(replied(drawn)), "{assurance:?}");
+    }
+}
+
+/// The value that the shard of its first key gives is for the one call, which
+/// every shard prepares with it, the others once shown that the first did.
+#[test]
+fn a_call_that_draws_across_shards_asks_once_for_a_value_and_keeps_it() {
+    let pair = Pair::halved(HALF, Assurance::Bft);
+    let _ran = pair.run("draw", &["app/shop/b", "app/shop/y"]).unwrap();
+    let sent = pair.sent.lock().clone();
+    let asked = sent.iter().filter_map(|(shard, command)| {
+        let call = command.call().filter(|call| call.awaits_draw())?;
+        Some((*shard, call.clone()))
+    });
+    let asked: Vec<_> = asked.collect();
+    let [(ShardId::FIRST, asked)] = asked.as_slice() else {
+        panic!("{asked:?}");
+    };
+    let given = asked.clone().pledged(&PLEDGE);
+    let prepared = sent.iter().filter_map(|(_, command)| match command {
+        Command::Ahead(ahead) => Some(ahead.call()),
+        Command::Kv(_) | _ => None,
+    });
+    assert!(prepared.clone().count() > 0);
+    assert!(prepared.into_iter().all(|call| *call == given), "{sent:?}");
+    assert_eq!(*pair.shown.lock(), [ShardId::new(2)]);
+}
+
+/// The members run it, whatever becomes of this client's own try.
+#[test]
+fn a_call_that_was_given_a_value_is_uncertain_where_it_failed() {
+    for (crowd, came) in [
+        (1, Ok(replied("Given"))),
+        (usize::MAX, Err(Error::Refused(Abort::Crowded))),
+    ] {
+        let pair = Pair::halved(HALF, Assurance::Bft);
+        pair.crowd.store(crowd, SeqCst);
+        assert_eq!(pair.run("draw", &["app/shop/b", "app/shop/y"]), came);
+    }
+    let pair = Pair::halved(HALF, Assurance::Bft);
+    *pair.bars.lock() = true;
+    let answer = pair.run("draw", &["app/shop/b", "app/shop/y"]);
+    assert_eq!(answer, Err(Error::Uncertain));
+}
+
+//= docs/apps.md#draw-random-values
+//# the node that asks for it draws the value, and tells the members with the
+//# call
+#[test]
+fn a_call_that_only_reads_across_shards_draws_what_its_client_chose() {
+    for assurance in [Assurance::Cft, Assurance::Bft] {
+        let pair = Pair::halved(HALF, assurance);
+        let reads = crate::fixture::call("draw", &[]).with_access(Access::Read);
+        assert_eq!(pair.run_call(&reads), Ok(replied("Drawn")), "{assurance:?}");
     }
 }
 

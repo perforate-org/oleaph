@@ -4,9 +4,11 @@
 //! A height comes with all it takes of the consensus that committed it, so
 //! that the consensus goes on while it runs.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
+use oleaph_beacon::Value;
 use oleaph_feed::Done;
 use oleaph_shard::{FieldedShard, Shard};
 use oleaph_storage::Version;
@@ -19,7 +21,7 @@ use crate::committee::{Change, ChangeCertificate, Tenure, Vouchers};
 use crate::dag::sync::Taken;
 use crate::dag::{Base, Message};
 use crate::order::callers::Callers;
-use crate::order::{Docket, Order};
+use crate::order::{Docket, Drew, Order, chances};
 use crate::rejection::{Fault, Rejection};
 #[cfg(test)]
 use crate::replica::Depot;
@@ -67,12 +69,19 @@ impl Load {
         commands.any(|command| Order::names_change(command.as_bytes()))
     }
 
+    /// Whether it can run before the committee commits it: not with a random
+    /// value, which is known only then, nor after a change of who decides.
+    pub(super) fn runs_ahead(&self) -> bool {
+        !self.changes() && !chances::asks(self.dockets())
+    }
+
     /// It as a ledger takes it.
     fn coming(&self) -> Coming<'_> {
         (self.time, self.dockets().collect())
     }
 
-    fn dockets(&self) -> impl Iterator<Item = &Docket> {
+    /// The commands it runs.
+    pub(super) fn dockets(&self) -> impl Iterator<Item = &Docket> + Clone {
         self.commands.iter()
     }
 }
@@ -175,6 +184,8 @@ pub(super) struct Due {
     base: Option<Base>,
     naming: Naming,
     word: Option<Word>,
+    /// Its random value, if it has one.
+    value: Option<Value>,
 }
 
 impl Due {
@@ -186,7 +197,13 @@ impl Due {
             base: None,
             naming,
             word: None,
+            value: None,
         }
+    }
+
+    /// The same, with its random value, if it has one.
+    pub(super) fn drawing(self, value: Option<Value>) -> Self {
+        Self { value, ..self }
     }
 
     /// The same, with where the consensus starts again from it.
@@ -332,6 +349,8 @@ pub(super) struct Executed {
     went: Went,
     /// The fuel its calls burned.
     burned: u64,
+    /// Whoever drew a random value that the height did not have.
+    undrawn: BTreeSet<Drew>,
     /// Only a test asks.
     #[cfg_attr(not(test), expect(dead_code, reason = "seen in how soon it is done"))]
     by: By,
@@ -346,6 +365,11 @@ impl Executed {
     /// The fuel its calls burned.
     pub(super) const fn burned(&self) -> u64 {
         self.burned
+    }
+
+    /// Whoever drew a random value that the height did not have.
+    pub(super) fn take_undrawn(&mut self) -> BTreeSet<Drew> {
+        std::mem::take(&mut self.undrawn)
     }
 
     /// What ran it.
@@ -463,15 +487,19 @@ impl Runner {
         Ok(rehearsal.adopted_by(&mut self.ledger)?)
     }
 
-    /// Runs `load`, the ledger's next height, and returns what became of
+    /// Runs `due`, the ledger's next height, and returns what became of
     /// the commands.
     ///
     /// # Errors
     ///
     /// When a key cannot be read.
-    pub(super) fn pass(&mut self, load: &Load) -> io::Result<Vec<Settled>> {
+    pub(super) fn pass(&mut self, due: &Due) -> io::Result<Vec<Settled>> {
         let vouchers = self.config.vouchers();
-        Ok(self.ledger.run(load.time, load.dockets(), vouchers)?)
+        let load = &due.load;
+        let ran = self
+            .ledger
+            .run(load.time, load.dockets(), vouchers, due.value);
+        Ok(ran?)
     }
 
     /// Goes on from `due`, the height `by` just ran, whose commands
@@ -538,6 +566,7 @@ impl Runner {
             posted: self.ledger.take_posted(),
             logged: self.ledger.take_logged(),
             kept: self.ledger.keeping(),
+            value: due.value,
         };
         let went = ended.map_or_else(
             || Went::On {
@@ -554,6 +583,7 @@ impl Runner {
             offered,
             went,
             burned,
+            undrawn: self.ledger.take_undrawn(),
             by,
         })
     }

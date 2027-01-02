@@ -103,6 +103,15 @@ nft -f oleaph.nft       # sets it, in place of what it set before
 - Many hosting companies offer a firewall outside the machine too. Set the same ports there: what
   it drops takes nothing of the machine.
 
+**Keep the kernel up to date, and do not rely on these rules alone.** Linux kernels before the end
+of 2026 let crafted IPv6 fragments past a firewall's rules about ports
+([CVE-2026-157642](https://security-tracker.debian.org/tracker/CVE-2026-157642)). It is fixed in
+Linux 6.6.166, 6.12.123, 6.18.69, 7.3.10 and 7.4. Distributions bring the fix to kernels with other
+numbers, so look for the CVE in the notices of yours. We have not tested whether the rules above can
+be passed this way: take it that they can. On any kernel, have `--redis`, `--postgres`, `--s3`,
+`--console` and `--metrics` listen at `127.0.0.1` or at an address of a private network, never at a
+public one.
+
 ## An attack that fills the line
 
 No rule on the machine helps against this, since the packets have come over the line already. Two

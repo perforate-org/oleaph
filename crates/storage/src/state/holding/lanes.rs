@@ -32,6 +32,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use crate::across::Deadline;
+use crate::command::body::Chance;
 use crate::command::call::Call;
 use crate::command::install::Writers;
 use crate::command::kept::Procedures;
@@ -354,6 +355,8 @@ impl<M: Lanes> KvStateOn<M> {
             let Ok(kept) = self.procedures.resolve(tried.call(), now) else {
                 return Ok(Shared::Strays);
             };
+            // It drew of what it is to, or it would not apply beside others.
+            let kept = kept.drawing_from(tried.chance());
             let Some((call, ran)) = tried.ran_with(&kept, now) else {
                 return Ok(Shared::Strays);
             };
@@ -377,12 +380,12 @@ impl<M: Lanes> KvStateOn<M> {
 
     /// Whether `call`, which was `tried`, may apply
     /// [beside](KvStateOn::apply_tried_apart) others like it, whatever those
-    /// before it do. One of an app that is not to spend more would likely come
-    /// to nothing in its turn.
+    /// before it do, if calls are to draw of `chance` in their turn. One of an
+    /// app that is not to spend more would likely come to nothing in its turn.
     #[must_use]
-    pub fn may_apart(&self, call: &Call, tried: &Tried) -> bool {
+    pub fn may_apart(&self, call: &Call, (tried, chance): (&Tried, Chance)) -> bool {
         let is_curbed = |app| self.procedures.curbs_app(app);
-        tried.is_of_keys(call) && !call.app_name().is_some_and(is_curbed)
+        tried.is_of_keys(call, chance) && !call.app_name().is_some_and(is_curbed)
     }
 
     /// Forgets versions as [`KvState::forget_owed`](crate::state::KvState::forget_owed)
@@ -559,6 +562,7 @@ impl<M: Lanes> KvStateOn<M> {
                 held: self.held,
                 due: Due::none(),
                 charges,
+                chance: Chance::Call,
             })
             .collect()
     }

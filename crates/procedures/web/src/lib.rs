@@ -320,7 +320,8 @@ pub fn asks(call: &Call, space: &str, face: Face) -> Result<(), Unproven> {
             None => asked,
         }
     });
-    if asked.as_ref() == Ok(call) {
+    // Nor whether a shard gives it random values.
+    if asked.as_ref() == Ok(&call.clone().drawing(None)) {
         Ok(())
     } else {
         Err(Unproven::Another)

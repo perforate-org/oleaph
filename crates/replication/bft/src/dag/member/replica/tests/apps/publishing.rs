@@ -8,7 +8,7 @@ use oleaph_jobs::{
 };
 use oleaph_storage::{Digest, Manifest, Packed};
 
-use super::*;
+use super::super::*;
 use crate::{Commission, Delivered, Delivery, Pass};
 
 /// The jobs of a repository at GitHub, which may put candidates.

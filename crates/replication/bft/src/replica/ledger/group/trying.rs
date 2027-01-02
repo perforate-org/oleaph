@@ -75,11 +75,13 @@ impl Calls for Ledger {
         let asks: Vec<_> = spoken
             .flatten()
             .filter_map(|(ingress, asked)| Some((ingress, asked, asked.call()?)))
+            .filter(|(_, _, call)| !call.awaits_draw())
             .collect();
         let calls = asks.iter().map(|(ingress, _, call)| (ingress.id(), *call));
         let calls: Vec<_> = calls.collect();
         let now = moment(self.receipts.now().max(time));
-        let trials = self.state.kv().trials_after(now, before);
+        let at = (now, self.chances.chance());
+        let trials = self.state.kv().trials_after(at, before);
         run_calls(&calls, (self.hands, hurry), board, |place| {
             let (ingress, asked, call) = asks.get(place)?;
             let open = self.is_open_to((ingress, asked), (call, now));

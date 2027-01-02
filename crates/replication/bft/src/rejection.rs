@@ -67,20 +67,34 @@ pub enum Rejection {
 /// what this one would: the replica stops, where a refusal, which every
 /// member comes to alike, is an outcome.
 #[derive(Debug, Clone, thiserror::Error)]
-#[error("the shard's keys could not be read or kept: {0}")]
-pub struct Fault(#[source] Arc<PagedError>);
+#[non_exhaustive]
+pub enum Fault {
+    /// The shard's keys could not be read or kept.
+    #[error("the shard's keys could not be read or kept: {0}")]
+    Keys(#[source] Arc<PagedError>),
+    /// A height has a random value that whoever runs it did not bring.
+    #[error("the height has a random value, which is not known")]
+    Unopened,
+}
 
 impl Fault {
     /// Whether the disk lost what it held.
     pub(crate) fn is_loss(&self) -> bool {
-        self.0.is_loss()
+        match self {
+            Self::Keys(error) => error.is_loss(),
+            Self::Unopened => false,
+        }
     }
 }
 
 impl PartialEq for Fault {
     /// Whether both tell of the same failure.
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        match (self, other) {
+            (Self::Keys(one), Self::Keys(another)) => Arc::ptr_eq(one, another),
+            (Self::Unopened, Self::Unopened) => true,
+            (Self::Keys(_), Self::Unopened) | (Self::Unopened, Self::Keys(_)) => false,
+        }
     }
 }
 
@@ -88,7 +102,7 @@ impl Eq for Fault {}
 
 impl From<PagedError> for Fault {
     fn from(error: PagedError) -> Self {
-        Self(Arc::new(error))
+        Self::Keys(Arc::new(error))
     }
 }
 

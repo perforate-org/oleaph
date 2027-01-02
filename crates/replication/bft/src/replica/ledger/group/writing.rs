@@ -91,7 +91,7 @@ impl Writing for Ledger {
         };
         let now = moment(self.receipts.now());
         let credence = self.credence(asked).owing(self.state.shard(), &self.apps);
-        let may_wait = self.state.may_apart(&call, &tried)
+        let may_wait = self.state.may_apart(&call, (&tried, self.chances.chance()))
             && !self.apps.is_spent_after(self.group.burned())
             && may(&call, sender, |asks| {
                 credence.takes(self.state.kv(), asks, (sender, now))

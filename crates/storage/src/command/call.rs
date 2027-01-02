@@ -15,6 +15,7 @@
 //! [`Abort::Unscripted`]: crate::Abort::Unscripted
 //! [`Abort::Undeclared`]: crate::Abort::Undeclared
 
+use std::io;
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -25,13 +26,13 @@ use oleaph_data::Format;
 use oleaph_logs::{RequestId, Trigger};
 use oleaph_turns::{Sender, Whose};
 
-use super::body::{Access, Digest, Release};
+use super::body::{Access, Chance, Digest, Random, Release};
 use super::install::{Config, DaemonName, Edition, Editions, Pauses, Shown};
 use super::outcall::awaited::Answers;
 use super::outcall::cause::{Cause, Once};
 use super::outcall::daemon::DaemonCall;
-use super::outcall::inbound::Incoming;
-use super::outcall::message::Delivery;
+use super::outcall::inbound::{self, Incoming};
+use super::outcall::message::{Delivery, MessageId};
 use super::outcall::signed::SignedRequest;
 use super::outcall::{Header, Method, Outcalled, Response, Sent};
 use super::txn::{KeyRange, ReadSet};
@@ -39,7 +40,7 @@ use crate::across::Deadline;
 use crate::command::app::AppName;
 use crate::error::{Error, Result};
 use crate::group::{self, Slot};
-use crate::outcome::{Abort, Interpreted};
+use crate::outcome::{Abort, Interpreted, Pledge};
 use crate::span::{End, Prefix, Reach, Span, Spans};
 use crate::version::Version;
 
@@ -99,6 +100,9 @@ struct Beyond {
     /// the word of the node that made the call of it. Shared, as copies of
     /// a call are many and the keys and signatures in it are long.
     proof: Option<Arc<SignedRequest>>,
+    /// What a shard gave it to draw of, or that it is to, where it writes
+    /// across shards that trust no coordinator.
+    draw: Option<Random>,
     /// Where it comes from. It is no part of what the call does, and not
     /// written with it.
     from: Option<Sender>,
@@ -120,6 +124,9 @@ const DRAWN: &str = "oleaph 2027-01 what a call draws";
 
 /// What sets apart the hash that tells a call apart by where it applies.
 const PLACED: &str = "oleaph 2027-01 where a call applies";
+
+/// What a value is given to a call across shards as.
+const GIVEN: &str = "oleaph 2027-01 what a call is given to draw";
 
 impl Call {
     /// A call of the script of `digest`, which touches the keys of the
@@ -702,15 +709,27 @@ impl Call {
             .and_then(|beyond| beyond.cause.as_ref())
     }
 
-    /// Whether a shard makes it, of a message or an answer it holds: no
-    /// caller signed a request that tells another shard so.
+    /// What names the call of a daemon's program that it is among all that they
+    /// make: `None` of any other call.
+    #[must_use]
+    pub fn of_daemon(&self) -> Option<MessageId> {
+        match self.cause()? {
+            Cause::Daemon(call) => MessageId::try_from(call).ok(),
+            Cause::Message(_) | Cause::Answer(_) => None,
+        }
+    }
+
+    /// Whether a shard makes it, of a message or an answer it holds, or with a
+    /// random value that it gave it: no caller signed a request that tells
+    /// another shard so.
     #[must_use]
     pub fn is_by_shard(&self) -> bool {
         let of_what_it_holds = match self.cause() {
             Some(Cause::Message(_) | Cause::Answer(_)) => true,
             Some(Cause::Daemon(_)) | None => false,
         };
-        of_what_it_holds && self.proof().is_none()
+        let given = matches!(self.draw(), Some(Random::Given(_)));
+        given || (of_what_it_holds && self.proof().is_none())
     }
 
     /// That it ran and replied `reply`, if it is to run once.
@@ -1046,12 +1065,32 @@ impl Call {
             && Response::try_from(bytes.as_slice()).is_ok_and(|response| response.is_answer())
     }
 
+    /// The method of the request it hands an app's HTTP handler, if it calls
+    /// one, and the path and query that it asks for.
+    pub(crate) fn head(&self) -> Option<(Method, &str)> {
+        inbound::head(self.args.first().filter(|_| self.is_web())?)
+    }
+
+    /// What tells the code that it runs from the rest of its app's, in parts:
+    /// the name of a procedure, or the method of a request and each part of its
+    /// path. It has none otherwise.
+    #[must_use]
+    pub fn route(&self) -> Vec<Box<[u8]>> {
+        if let Some((method, target)) = self.head() {
+            let method = AsRef::<str>::as_ref(&method).as_bytes().into();
+            let parts = path_of(target)
+                .split('/')
+                .map(|part| part.as_bytes().into());
+            return std::iter::once(method).chain(parts).collect();
+        }
+        self.procedure_name().map(Box::from).into_iter().collect()
+    }
+
     /// What made the call, and what it was asked: the path of a request,
     /// without the query, where people put what is not to be kept.
     pub(crate) fn asked(&self) -> (Trigger, String) {
-        if let Some(incoming) = self.incoming() {
-            let path = incoming.target().split('?').next().unwrap_or_default();
-            return (Trigger::Http, path.to_owned());
+        if let Some((_, target)) = self.head() {
+            return (Trigger::Http, path_of(target).to_owned());
         }
         if let Some(duty) = self.duty() {
             let trigger = match duty {
@@ -1086,8 +1125,8 @@ impl Call {
         if self.is_by_shard() || self.duty().is_some() {
             return None;
         }
-        if let Some(incoming) = self.incoming() {
-            return pauses.until((incoming.method().as_ref(), incoming.target()), now);
+        if let Some((method, target)) = self.head() {
+            return pauses.until((method.as_ref(), target), now);
         }
         let method = match self.access {
             Access::Read => Method::Get,
@@ -1104,6 +1143,126 @@ impl Call {
         let mut out = Vec::new();
         self.encode(&mut out).ok()?;
         Some(out)
+    }
+
+    /// What it draws of where one that runs it alone answers it: what was
+    /// chosen for it, or a fresh chance, if it may draw any.
+    ///
+    /// # Errors
+    ///
+    /// As [`Chance::fresh`].
+    pub fn fresh_chance(&self) -> io::Result<Chance> {
+        match (self.chance(), self.language()) {
+            (Some(chance), _) => Ok(chance),
+            (None, Language::Wasm) => Chance::fresh(),
+            (None, Language::Lua) => Ok(Chance::Call),
+        }
+    }
+
+    /// What it draws of where whoever asks what it comes to chose `chance`: of
+    /// that, if it only reads, which changes nothing and is answered to them
+    /// alone. Of one that writes, they would choose what it writes: it draws of
+    /// what the shard of its first key gave it ([`Random`]), and of nothing before.
+    #[must_use]
+    pub fn chance_of(&self, chosen: Chance) -> Chance {
+        match self.access() {
+            Access::Read => chosen,
+            Access::Write => self.given().unwrap_or(Chance::Missing),
+        }
+    }
+
+    /// What it draws of wherever it runs, if that is settled: a shard gave it
+    /// that, or whoever makes it again with [`Answers`] chose it.
+    pub(crate) fn chance(&self) -> Option<Chance> {
+        let of_all_runs = || self.answers().and_then(Answers::chance);
+        self.given().or_else(of_all_runs)
+    }
+
+    /// What it draws of, if a shard gave it that.
+    pub(crate) fn given(&self) -> Option<Chance> {
+        match self.draw()? {
+            Random::Given(value) => Some(Chance::Given(value)),
+            Random::Wanted => None,
+        }
+    }
+
+    /// What it comes to, which replied `reply` and was stopped by `stopped`, if
+    /// it was. One that knows its random values, and that it runs, could reach
+    /// for what it may not where it dislikes them, and come to nothing: that is
+    /// a failure of its, as any other, and it ran.
+    pub(crate) fn settling(
+        &self,
+        reply: Interpreted,
+        stopped: Option<Abort>,
+    ) -> (Interpreted, Option<Abort>) {
+        match (self.given(), stopped) {
+            (
+                Some(_),
+                Some(abort @ (Abort::Undeclared(_) | Abort::Ungranted | Abort::Graph(_))),
+            ) => (Interpreted::Failed(format!("ERR {abort}").into()), None),
+            (_, stopped) => (reply, stopped),
+        }
+    }
+
+    /// What a shard gave it to draw of, or that it is to.
+    #[must_use]
+    pub fn draw(&self) -> Option<Random> {
+        self.beyond.as_ref().and_then(|beyond| beyond.draw)
+    }
+
+    /// The call of an app, which draws as `draw` says: one by digest is as it
+    /// was.
+    #[must_use]
+    pub fn drawing(mut self, draw: Option<Random>) -> Self {
+        if matches!(self.target, Target::App(_)) {
+            if draw.is_some() || self.beyond.is_some() {
+                self.beyond.get_or_insert_default().draw = draw;
+            }
+            self.trim();
+        }
+        self
+    }
+
+    /// Whether it asks the shard of its first key for what it draws of, rather
+    /// than to run.
+    #[must_use]
+    pub fn awaits_draw(&self) -> bool {
+        self.draw() == Some(Random::Wanted)
+    }
+
+    /// What a shard pledges it, that has the random value `drawn` at the height
+    /// where it asks: a value of its own, made of that and of all the call says.
+    /// Nobody who made the call knew it. It is known again until `until` by the
+    /// value, if nothing else tells it. `None` when it is too long to encode.
+    #[must_use]
+    pub fn pledging(&self, drawn: [u8; 32], until: Deadline) -> Option<Pledge> {
+        let mut asked = drawn.to_vec();
+        self.encode(&mut asked).ok()?;
+        let value = blake3::derive_key(GIVEN, &asked);
+        let is_told_by_it = self.cause().is_none();
+        Some(Pledge::new(value, is_told_by_it.then_some(until)))
+    }
+
+    /// Whether it was given a value, and nothing else tells it from others: who
+    /// knows that value was told it, or is of the shard that gave it.
+    #[must_use]
+    pub fn is_known_by_its_draw(&self) -> bool {
+        match (self.draw(), self.delivery()) {
+            (Some(Random::Given(value)), Some(delivery)) => {
+                delivery == Delivery::from((value, delivery.until()))
+            }
+            _ => false,
+        }
+    }
+
+    /// The call as the shard that gave `pledge` has it run.
+    #[must_use]
+    pub fn pledged(self, pledge: &Pledge) -> Self {
+        let call = self.drawing(Some(Random::Given(pledge.value())));
+        match pledge.until() {
+            Some(until) => call.delivering(Delivery::from((pledge.value(), until))),
+            None => call,
+        }
     }
 
     /// What the call and the moment `now` that it runs at draw: whoever runs
@@ -1126,7 +1285,8 @@ impl Call {
     /// or `1 | version` when it runs one that is not installed,
     /// `count u32 | shared prefix*`, what brought it as [`Cause`] puts it,
     /// the caller as [`Caller`] puts it, the request that proves them as
-    /// [`SignedRequest`] puts it, and whom it is of as [`Person::put`] does,
+    /// [`SignedRequest`] puts it, whom it is of as [`Person::put`] does, and
+    /// what it draws of as [`Random::put`] does,
     /// then `0`, or `1 | number` when the request it is made for has one,
     /// then `0`,
     /// or `1 | body` in place of that 0 when it carries its body, then
@@ -1177,6 +1337,7 @@ impl Call {
             self.caller().put(out)?;
             SignedRequest::put(self.proof(), out)?;
             Person::put(self.beyond.as_ref().and_then(|beyond| beyond.person), out);
+            Random::put(self.draw(), out);
         }
         put_request(self.beyond.as_ref().and_then(|beyond| beyond.request), out);
         match &self.body {
@@ -1240,6 +1401,7 @@ impl Call {
                 request: None,
                 proof: SignedRequest::read(reader)?.map(Arc::new),
                 person: Person::read(reader)?,
+                draw: Random::read(reader)?,
                 from: None,
                 answers: None,
             }
@@ -1517,6 +1679,11 @@ fn tells(caller: &Caller, headers: &[Header], body: &[u8]) -> bool {
             .filter(|(name, _)| name.eq_ignore_ascii_case(CONNECTION_ID))
             .filter_map(|(_, name)| owner(name))
             .all(|owner| *caller == Caller::Principal(owner))
+}
+
+/// The path in `target`, without its query.
+fn path_of(target: &str) -> &str {
+    target.split('?').next().unwrap_or_default()
 }
 
 #[cfg(test)]
