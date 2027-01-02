@@ -76,23 +76,33 @@ func main() {
 		}
 		fmt.Fprint(w, said)
 	})
-	http.HandleFunc("POST /claim/{seat}", func(w http.ResponseWriter, r *http.Request) {
-		seat := r.PathValue("seat")
-		if by, taken := seats.Get(seat); taken {
-			http.Error(w, "taken by "+by, http.StatusConflict)
-			return
+	// Several seats, with commas between them, are paid for together.
+	http.HandleFunc("POST /claim/{seats}", func(w http.ResponseWriter, r *http.Request) {
+		wanted := strings.Split(r.PathValue("seats"), ",")
+		for _, seat := range wanted {
+			if by, taken := seats.Get(seat); taken {
+				http.Error(w, "taken by "+by, http.StatusConflict)
+				return
+			}
 		}
-		seats.Put(seat, r.FormValue("by"))
-		order, _ := json.Marshal(map[string]string{"seat": seat, "order": rand.Text()})
+		for _, seat := range wanted {
+			seats.Put(seat, r.FormValue("by"))
+		}
+		free := func() {
+			for _, seat := range wanted {
+				seats.Delete(seat)
+			}
+		}
+		order, _ := json.Marshal(map[string]string{"seat": r.PathValue("seats"), "order": rand.Text()})
 		paid, err := client.Post(r.FormValue("at")+"/pay", "application/json", bytes.NewReader(order))
 		if err != nil {
-			seats.Delete(seat)
+			free()
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
 		defer paid.Body.Close()
 		if paid.StatusCode != http.StatusOK {
-			seats.Delete(seat)
+			free()
 			http.Error(w, "not paid", http.StatusPaymentRequired)
 			return
 		}

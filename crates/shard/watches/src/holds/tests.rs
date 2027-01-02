@@ -7,7 +7,7 @@ use oleaph_logs::RequestId;
 use oleaph_storage::Touches;
 use tokio::time::{Instant, advance};
 
-use super::{Claim, Holds, LASTS, Patience};
+use super::{Claim, Footing, Holds, LASTS, Patience};
 
 const ANN: RequestId = RequestId::hashed([1; 16]);
 const BOB: RequestId = RequestId::hashed([2; 16]);
@@ -26,7 +26,7 @@ async fn held(holds: &Holds, call: RequestId, of: &Touches) {
     let Claim::Settling(flying) = holds.hold(call, of) else {
         panic!("it is held already, or by another");
     };
-    holds.settle(call, &flying, late()).await;
+    assert!(holds.settle(call, &flying, late()).await);
     assert_eq!(holds.hold(call, of), Claim::Settled);
 }
 
@@ -90,7 +90,7 @@ async fn what_is_held_is_settled_once_what_was_on_its_way_applied() {
     tokio::task::yield_now().await;
     assert!(!settling.is_finished());
     drop(flight);
-    settling.await.unwrap();
+    assert!(settling.await.unwrap());
     assert_eq!(holds.hold(ANN, &seat), Claim::Settled);
     let more = touches(&["seat", "price"], &["seat"]);
     assert!(matches!(holds.hold(ANN, &more), Claim::Settling(_)));
@@ -196,4 +196,108 @@ async fn one_who_holds_something_goes_on_once_the_other_waits_itself() {
     assert_eq!(holds.hold(ANN, &both), Claim::InTheWay);
     waiting.await.unwrap();
     assert_eq!(Instant::now(), began, "told at once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_takes_more_beside_what_it_holds() {
+    let holds = Arc::new(Holds::default());
+    let (seat, purse) = (touches(&[], &["seat"]), touches(&["purse"], &[]));
+    for wants in [&seat, &purse] {
+        let flying = holds.take((ANN, Footing::New), wants).unwrap();
+        assert!(holds.settle(ANN, &flying, late()).await);
+    }
+    assert_eq!(holds.held(ANN), Some(touches(&["purse"], &["seat"])));
+    assert_eq!(holds.take((BOB, Footing::New), &seat), Err(ANN));
+    assert_eq!(
+        holds.take((BOB, Footing::New), &touches(&[], &["purse"])),
+        Err(ANN)
+    );
+    assert_eq!(holds.held(BOB), None, "one who is refused holds nothing");
+    assert_eq!(
+        holds.take((BOB, Footing::New), &purse),
+        Ok([].into()),
+        "two may read"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_a_call_takes_settles_as_the_writes_on_their_way_land() {
+    let holds = Arc::new(Holds::default());
+    let seat = touches(&[], &["seat"]);
+    let flight = holds.launch((BOB, Footing::New), &seat).unwrap();
+    let flying = holds.take((ANN, Footing::New), &seat).unwrap();
+    let soon = Patience::of(Duration::from_secs(1));
+    assert!(!holds.settle(ANN, &flying, soon).await);
+    drop(flight);
+    assert!(holds.settle(ANN, &flying, soon).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_one_that_paid_passes_one_that_yields() {
+    let holds = Arc::new(Holds::default());
+    let seat = touches(&[], &["seat"]);
+    let (paid, new) = ((CAT, Footing::Paid), (CAT, Footing::New));
+    assert_eq!(holds.take((BOB, Footing::Paid), &seat), Ok([].into()));
+    assert_eq!(holds.take(paid, &seat), Err(BOB));
+    assert_eq!(holds.launch(new, &seat).err(), Some(BOB));
+    assert!(
+        holds.launch(paid, &seat).is_ok(),
+        "one that paid does not wait to write"
+    );
+    holds.yields(BOB);
+    assert_eq!(holds.take(new, &seat), Err(BOB));
+    assert_eq!(holds.launch(new, &seat).err(), Some(BOB));
+    assert_eq!(holds.take(paid, &seat), Ok([].into()));
+    // It takes its keys again once it need not wait, and yields no longer.
+    holds.release(CAT);
+    assert_eq!(holds.take((BOB, Footing::Paid), &seat), Ok([].into()));
+    assert_eq!(holds.take(paid, &seat), Err(BOB));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_first_of_those_in_the_way_is_told() {
+    let holds = Arc::new(Holds::default());
+    let (seat, purse) = (touches(&[], &["seat"]), touches(&[], &["purse"]));
+    for (call, wants) in [(BOB, seat), (ANN, purse)] {
+        assert_eq!(holds.take((call, Footing::New), &wants), Ok([].into()));
+    }
+    let both = touches(&[], &["purse", "seat"]);
+    assert_eq!(holds.take((CAT, Footing::New), &both), Err(ANN));
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_outlasts_another_that_is_done_yields_or_runs_out() {
+    let seat = touches(&[], &["seat"]);
+    let ends: [fn(&Holds); 2] = [|holds| holds.release(ANN), |holds| holds.yields(ANN)];
+    for (footing, end, lasts) in [
+        (Footing::New, ends[0], Duration::ZERO),
+        (Footing::Paid, ends[1], Duration::ZERO),
+        (Footing::New, ends[1], LASTS),
+    ] {
+        let holds = Arc::new(Holds::default());
+        let _flying = holds.take((ANN, Footing::Paid), &seat).unwrap();
+        let began = Instant::now();
+        let waiting = tokio::spawn(outlasted(Arc::clone(&holds), footing));
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished());
+        end(&holds);
+        waiting.await.unwrap();
+        assert_eq!(Instant::now().duration_since(began), lasts);
+    }
+    let holds = Holds::default();
+    holds.outlast(Footing::New, ANN, late()).await;
+}
+
+/// Waits, as a call of this `footing`, for what is held for Ann.
+async fn outlasted(holds: Arc<Holds>, footing: Footing) {
+    holds.outlast(footing, ANN, late()).await;
+}
+
+#[test]
+fn no_two_strangers_are_the_same() {
+    let holds = Arc::new(Holds::default());
+    let first = holds.stranger();
+    assert_ne!(first, holds.stranger());
+    let _flight = holds.fly_unheld();
+    assert_ne!(first, holds.stranger());
 }

@@ -361,7 +361,7 @@ impl<S: Shards> Carrier<'_, S> {
         match prepared(self.shards.call(shard.id(), call).await) {
             Prepared::Locked(moments) => Ok(Step::Done(moments)),
             Prepared::Aborted(abort) => self.in_the_way(shard, abort).await.map(Step::Again),
-            Prepared::Refused => Err(Error::Contended),
+            Prepared::Refused | Prepared::Barred(_) => Err(Error::Contended),
             Prepared::TooLarge => Err(Error::TooLarge),
             Prepared::Unknown => Err(Error::Unanswered),
         }

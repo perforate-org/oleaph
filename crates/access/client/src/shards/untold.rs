@@ -127,6 +127,7 @@ impl Changed {
             | Call::Rehearse(_)
             | Call::Run(_)
             | Call::Share(_)
+            | Call::Hold(_)
             | Call::Digests(_)
             | Call::Witness { .. } => false,
         }

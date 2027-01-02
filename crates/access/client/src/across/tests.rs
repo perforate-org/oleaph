@@ -177,6 +177,7 @@ impl Shards for Two {
             | Call::Run(_)
             | Call::Rehearse(_)
             | Call::Share(_)
+            | Call::Hold(_)
             | Call::Await { .. }
             | Call::Scan { .. }
             | Call::Propose(_)
@@ -678,6 +679,7 @@ fn a_transaction_on_one_shard_commits_in_one_command() {
         let (came_out, refusal) = match ending.now_or_never().unwrap() {
             super::Ending::Out(transacted) => (Some(transacted), None),
             super::Ending::Refused(abort) => (None, Some(abort)),
+            super::Ending::InTheWay(..) => (None, None),
         };
         let asked = shards.asked.into_inner();
         assert_eq!((came_out, refusal), (out, why), "{asked:?}");
@@ -835,6 +837,7 @@ impl Shards for Spaces {
             | Call::Run(_)
             | Call::Rehearse(_)
             | Call::Share(_)
+            | Call::Hold(_)
             | Call::Await { .. }
             | Call::Propose(_)
             | Call::Txn(..)
