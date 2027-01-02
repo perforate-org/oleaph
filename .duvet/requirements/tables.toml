@@ -228,3 +228,15 @@ quote = "`RETURNING` has the rows as the statement wrote them."
 [[spec]]
 target = "docs/tables.md#triggers"
 quote = "A trigger does what it does for whoever wrote the rows, who has to be allowed that as well."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "The steps of a loop are taken again and again: those of `LOOP` until one of them says `EXIT`, those of `WHILE` as long as its condition is true, and those of `FOR` and `FOREACH` for each number, row or entry of an array."
+
+[[spec]]
+target = "docs/tables.md#functions"
+quote = "A loop may go through the rows of a query, and ask others in each of its turns."
+
+[[spec]]
+target = "docs/tables.md#triggers"
+quote = "What a trigger does in a loop is done for one row after another, if it writes anything."

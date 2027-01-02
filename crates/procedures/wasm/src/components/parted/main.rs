@@ -70,9 +70,7 @@ impl<'a> Main<'a> {
         for payload in Parser::new(0).parse_all(bytes) {
             let payload = payload.ok()?;
             if let Some((id, range)) = payload.as_section() {
-                let start = usize::try_from(range.start).ok()?;
-                let end = usize::try_from(range.end).ok()?;
-                reading.section(id, bytes.get(start..end)?);
+                reading.section(id, bytes.get(range)?);
             }
             reading.read(payload)?;
         }
