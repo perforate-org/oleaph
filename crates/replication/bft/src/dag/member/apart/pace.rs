@@ -96,6 +96,8 @@ mod tests {
         assert_eq!(each(Duration::ZERO, 4), Duration::ZERO);
     }
 
+    //= docs/cluster.md#when-disks-are-slower-than-writes
+    //# each member runs writes more slowly while its own disk is behind
     #[test]
     fn heights_wait_while_a_state_before_the_last_is_to_be_written() {
         let (backlog, hurry) = (Backlog::default(), Hurry::default());

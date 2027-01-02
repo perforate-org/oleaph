@@ -278,6 +278,9 @@ more slowly. Writes then wait a little longer each, and the memory of the nodes 
 So it does while its own disk is behind. Another slow disk among three slows nobody down: its
 replica takes less at a time, and catches up later.
 
+In a `bft` space each member runs writes more slowly while its own disk is behind, and takes fewer
+into its blocks. The others go on without it, as long as more than two thirds of them keep up.
+
 ## Disk
 
 A node compresses what it keeps on disk. Text and JSON take a fraction of their size there. Random

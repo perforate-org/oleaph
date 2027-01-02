@@ -702,6 +702,7 @@ d419f6d60c0a768c crates/procedures/wasm/tests/js.rs a_volume_is_read_and_written
 44861a91c7bc841c crates/procedures/wasm/tests/js.rs many_entries_are_put_and_got_at_once
 144a01cea7d188dd crates/procedures/web/src/tests.rs a_call_is_of_whom_the_covered_header_names
 94b346c53271880d crates/replication/bft/src/committee.rs a_change_lets_no_more_seats_keep_their_key_than_may_be_faulty
+6d6240a6dae20540 crates/replication/bft/src/dag/member/apart/pace.rs heights_wait_while_a_state_before_the_last_is_to_be_written
 59f6f8e66a733503 crates/replication/bft/src/dag/member/keyring.rs a_key_is_gone_once_its_epoch_is
 afc161899df4e597 crates/replication/bft/src/dag/member/replica/tests.rs a_replica_that_hears_late_is_behind_until_it_hears_in_time
 001aa5a0f26ece27 crates/replication/bft/src/dag/member/replica/tests/crowded.rs a_command_that_expired_as_it_waited_goes_with_no_block
