@@ -29,6 +29,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`settle`](settle/README.md) | Can a `bft` member that fell behind always get what it is missing? |
 | [`consent`](consent/README.md) | Does a change of a `bft` committee always complete, though some members lie and others are far away? |
 | [`beacon`](beacon/README.md) | Can the committee of a `bft` shard draw random values that nobody knows before the calls that use them have their place? |
+| [`recount`](recount/README.md) | Can an app of a `bft` shard believe what a model wrote, though some members lie? |
 
 ### Transactions and reads across shards
 
