@@ -33,6 +33,7 @@ use oleaph_allowance::Allowance;
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, ResistantKey, VerifyingKey};
 use oleaph_http::{Door, Views};
+use oleaph_levels::Release;
 use oleaph_logs::{Journal, Level};
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, Known, MetaError, Model};
@@ -1135,11 +1136,7 @@ fn announcements(settings: &Settings, server: &Serving) -> VecDeque<Announcement
         || Announcement::NoKeeper(settings.id()),
         |keeper| Announcement::Keeper(keeper.clone()),
     );
-    let known = Known::new(
-        settings.id(),
-        oleaph_levels::Release::OURS,
-        SystemTime::now(),
-    );
+    let known = Known::new(settings.id(), Release::OURS, SystemTime::now());
     let known = Announcement::Release(known);
     gateway.into_iter().chain([judge, keeper, known]).collect()
 }
@@ -1619,7 +1616,9 @@ fn hosting(
     (quic, tidings, allowance): (Quic, Tidings, Allowance),
 ) -> Hosting {
     let trail = settings.archive().and(NonZeroU64::new(archive::KEPT));
-    Hosting::new(credentials, quic, tidings, allowance).trailing(trail)
+    Hosting::new(credentials, quic, tidings, allowance)
+        .trailing(trail)
+        .running(levels::running(settings.dir()))
 }
 
 async fn open(

@@ -49,6 +49,7 @@ decides. If the committee changed meanwhile, the member follows it to the new on
 | --- | --- |
 | `keys files` | This node keeps the shard's keys in files from the start, with what changed lately in memory, instead of waiting until [memory](#memory) runs short. Members may differ, and may change it when they restart. |
 | `archive <days>` | A node that would keep its [archive](backup.md) longer than this does not start. Deleted data is then gone from the archives after that time and up to one more day. Each node checks only itself, and nothing cleans up after nodes that left or stopped archiving. |
+| `level <n>` | The [level](#levels) the shard starts on, 1 if no line says so. |
 | `controller <principal>` | Who may install [apps](apps.md). |
 | `writer <principal>` | Once there is such a line, only the principals these lines name may write. |
 
@@ -167,6 +168,33 @@ member starts with the same charter and catches up from the others.
 
 Shards that [believe this one](commands.md#committees) learn of the change by themselves. That takes
 some ten seconds, and transactions that span both wait until then.
+
+### Levels
+
+Nodes change to a later release as in [a cluster](cluster.md#levels), one after the other. Each `bft`
+shard has a level of its own, as no one decides for all committees. It changes along with the
+committee, by a line in the proposal after the one with `epoch`:
+
+| Line | What it does |
+| --- | --- |
+| `level raise` | tries the next level |
+| `level lower` | goes back to the level before. What was written since stays |
+| `level settle` | keeps the new level for good. Nothing does that by itself |
+| `level hold`, `level resume` | keeps the level from going up by itself, or lets it again |
+
+A node tells the others which level it knows along with its next vote key, a day after it first ran
+its release. Once every member told that it knows the next one, `renew` prints `level raise`, and a
+committee that [renews its keys by itself](#replacing-members-automatically) goes on to it. Write the
+line in yourself to go on sooner, once all operators agree: a member whose release does not know the
+level stops, and goes on once its release does. It never does a command otherwise than the others.
+
+`level lower` also holds the level, until `level resume` or `level raise`. A node can go back to the
+release before once its disk holds the shard as it is since. If it goes back earlier, its replica
+stops, and goes on once the node runs the later release again. `committees` shows each shard's level,
+and beside a member the newest level that it told it knows.
+
+A new shard starts on level 1. Where the release of its members does not know that any more, a line
+`level <n>` in the charter names the one to start on.
 
 ## The registry
 

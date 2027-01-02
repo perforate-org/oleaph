@@ -3240,6 +3240,7 @@ dependencies = [
  "oleaph-bft",
  "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-levels",
  "oleaph-meta",
  "oleaph-shard",
  "thiserror",

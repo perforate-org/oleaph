@@ -46,13 +46,10 @@ mod vertex;
 mod view;
 mod wire;
 
-/// The level by which every committee does commands.
-const LEVEL: oleaph_levels::Level = oleaph_levels::Level::FIRST;
-
 pub use checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone, StateRoot, Succession};
 pub use committee::{
-    Change, ChangeCertificate, Committee, Domain, Endorsement, InvalidDomain, NextKey, Signatures,
-    Tenure, Unfit, Vouchers,
+    Change, ChangeCertificate, Committee, Domain, Endorsement, InvalidDomain, NextKey, Running,
+    Signatures, Tenure, Unfit, Vouchers,
 };
 pub use dag::{Attesting, CHECKED_FOR, Onward, Presence};
 pub use order::{
@@ -79,8 +76,8 @@ pub use replica::{
 pub use replica::{Commission, Consignment, Delivered, Delivery, Pass, Sighting, Step};
 pub use replica::{Directory, Entries, Fate, Listed, Listing, Parted, Unlisted, Unwhole, reunite};
 pub use replica::{
-    Disallowed, Due, Finding, Handler, Hearsay, Letter, Makeup, Posted, Posting, Proofs, Question,
-    Reaps, Report, Rules, Sight, Turn,
+    Disallowed, Due, Finding, Handler, Hearsay, Letter, Makeup, Payload, Posted, Posting, Proofs,
+    Question, Reaps, Report, Rules, Sight, Turn,
 };
 pub use replica::{Enrolled, Publishers, Roster};
 pub use replica::{KeysIn, Slack};

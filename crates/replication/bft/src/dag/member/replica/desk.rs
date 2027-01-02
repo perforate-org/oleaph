@@ -16,6 +16,7 @@ use std::collections::VecDeque;
 use std::mem::take;
 
 use oleaph_crypto::SigningKey;
+use oleaph_levels::Level;
 use parking_lot::Mutex;
 
 use super::foresight::Foresight;
@@ -73,7 +74,7 @@ impl Desk {
             let lengths = each.map(|draft| foresight.length(&draft.ingress, &draft.asked));
             let count = SignedBatch::share(lengths);
             let others = drafts.drain(..count.saturating_sub(1));
-            let signed = signed(key, &whom, first, others);
+            let signed = signed((key, &whom), foresight.level(), first, others);
             handed.extend(signed.and_then(|(gist, waiter)| hand((gist, waiter), foresight, now)));
         }
         handed
@@ -81,16 +82,17 @@ impl Desk {
 }
 
 /// `first` and `others`, signed together for `whom`, or `first` alone when there are
-/// no others: a batch of one is longer than the ingress.
+/// no others: a batch of one is longer than the ingress. The shard does commands
+/// by `level`.
 fn signed(
-    key: &SigningKey,
-    whom: &Addressee,
+    (key, whom): (&SigningKey, &Addressee),
+    level: Level,
     first: Draft,
     others: impl ExactSizeIterator<Item = Draft>,
 ) -> Option<(Gist, Waiter)> {
     if others.len() == 0 {
         let order = Order::Command(SignedIngress::sign(key, whom, first.ingress));
-        let gist = Gist::known(order, vec![first.asked]);
+        let gist = Gist::known((order, level), vec![first.asked]);
         return Some((gist, Waiter::One(first.listener)));
     }
     let drafts = std::iter::once(first).chain(others);
@@ -98,7 +100,7 @@ fn signed(
         .map(|draft| (draft.ingress, (draft.asked, draft.listener)))
         .unzip();
     let batch = SignedBatch::sign(key, whom, ingresses)?;
-    let gist = Gist::known(Order::Batch(batch), asked);
+    let gist = Gist::known((Order::Batch(batch), level), asked);
     Some((gist, Waiter::Each(listeners)))
 }
 

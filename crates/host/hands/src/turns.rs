@@ -115,6 +115,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::Turns;
+    use crate::fixture::alone;
 
     fn hands(hands: usize) -> NonZeroUsize {
         NonZeroUsize::new(hands).unwrap()
@@ -122,6 +123,7 @@ mod tests {
 
     #[test]
     fn each_runs_once_those_it_waits_for_ran() {
+        let _alone = alone();
         for many in 1..5 {
             let mut turns = Turns::default();
             let earlier = |place: usize| [place.checked_sub(3), place.checked_sub(7)];
@@ -144,6 +146,7 @@ mod tests {
 
     #[test]
     fn those_that_wait_for_one_that_came_to_nothing_do_not_run() {
+        let _alone = alone();
         for many in 1..4 {
             let mut turns = Turns::default();
             // The third waits for both, the fourth for the third, the last for

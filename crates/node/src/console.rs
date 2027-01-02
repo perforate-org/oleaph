@@ -170,7 +170,8 @@
 //!                          knows, and whether it may stop now while every shard goes on
 //! level raise|settle|lower have them try the next level now, keep it for good, or go back to the one before
 //! level hold|resume        have the level stay until told otherwise, or go up by itself again
-//! committees               the epoch and committee of each BFT shard this node holds a replica of
+//! committees               the epoch, level and committee of each BFT shard this node holds a replica of,
+//!                          with the newest level that each member said it knows
 //! renew <id>               have the members of BFT shard <id> post the keys they vote with in the epoch after;
 //!                          prints a proposal under those posted so far, to put the operators in
 //! endorse <proposal>       sign the committee change the file proposes; prints a line to add to it
@@ -221,6 +222,7 @@ use oleaph_consensus::{Members, NodeId, Peer, Replicated as _};
 use oleaph_crypto::SigningKey;
 use oleaph_doors::senders::Senders;
 use oleaph_http::Views;
+use oleaph_levels::Release;
 use oleaph_meta::global::Found;
 use oleaph_meta::{
     Announcement, Assurance, Controllers, Controlling, Durability, Keeping, Meta, MetaError, Mix,
@@ -640,11 +642,7 @@ pub async fn execute(
         Command::Undrain(id) => nodes::undrain(store, ask, id).await,
         Command::Remove(id) => nodes::remove(store, ask, id).await,
         Command::Level(turn) => Box::pin(turn.run((store, ask, witness))).await,
-        Command::Committees => each_committee(committees, |shard, replica| {
-            let mute = replica.mute().map(|why| format!(", without a vote: {why}"));
-            let (epoch, mute) = (replica.epoch(), mute.unwrap_or_default());
-            format!("{shard} {epoch}{mute}{}", members(&replica.members()))
-        }),
+        Command::Committees => each_committee(committees, seated),
         Command::Turns => turns(committees),
         Command::Replacements(registry) => replacements(committees, registry).await,
         Command::Replace(shard) => replace(net, committees, shard).await,
@@ -678,6 +676,16 @@ pub async fn execute(
         Command::Quit => return Reply::Quit,
     };
     Reply::Show(shown)
+}
+
+/// The committee that this node has `replica` of `shard` in, with where its
+/// level goes.
+fn seated(shard: ShardId, replica: &BftReplica) -> String {
+    let mute = replica.mute().map(|why| format!(", without a vote: {why}"));
+    let (epoch, mute) = (replica.epoch(), mute.unwrap_or_default());
+    let level = replica.terms().heading();
+    let seats = seats(&replica.members(), |member| replica.runs(member));
+    format!("{shard} {epoch}, {level}{mute}{seats}")
 }
 
 /// Does what `inquiry` asks of the apps of `space`, and tells what came of it.
@@ -1390,6 +1398,12 @@ fn logged<T: std::fmt::Display>(result: oleaph_raft::Result<T>) -> String {
 /// One line per node, each after a line break: `voter` or `learner`, its
 /// id and its peer.
 fn members(members: &Members) -> String {
+    seats(members, |_| None)
+}
+
+/// The lines of [`members`], each with the newest level that the member knows
+/// where `runs` has which release it said it runs.
+fn seats(members: &Members, runs: impl Fn(NodeId) -> Option<Release>) -> String {
     let lines: Vec<String> = members
         .peers()
         .map(|(id, peer)| {
@@ -1398,7 +1412,8 @@ fn members(members: &Members) -> String {
             } else {
                 "learner"
             };
-            format!("\n{role} {} {peer}", id.get())
+            let knows = runs(id).map(|release| format!(", knows {}", release.newest()));
+            format!("\n{role} {} {peer}{}", id.get(), knows.unwrap_or_default())
         })
         .collect();
     lines.concat()
@@ -1414,7 +1429,9 @@ mod tests {
     use oleaph_meta::{Assurance, Mix, Space, SpaceName};
     use oleaph_shard::SpaceId;
 
-    use super::{Command, Inquiry, Key, Region, Slot, Turn, members};
+    use oleaph_levels::{Level, Release};
+
+    use super::{Command, Inquiry, Key, Region, Slot, Turn, members, seats};
 
     /// The line that changes this of the apps of a space.
     fn changes(name: SpaceName, installation: Installation) -> Command {
@@ -1824,6 +1841,17 @@ mod tests {
             members(&membership),
             format!("\nvoter 1 {}\nlearner 2 {}", peer(1), peer(2)),
             "listing"
+        );
+        let second = Level::FIRST.next();
+        let runs = |id: NodeId| (id == NodeId::new(1)).then(|| Release::of(second));
+        assert_eq!(
+            seats(&membership, runs),
+            format!(
+                "\nvoter 1 {}, knows level 2\nlearner 2 {}",
+                peer(1),
+                peer(2)
+            ),
+            "with what the first said"
         );
     }
 }

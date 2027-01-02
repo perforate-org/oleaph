@@ -190,9 +190,9 @@ below are covered so far.
 | A name that resolves to a private address is refused; to call one, list the address itself. | Test: [`only_places_named_are_called_and_a_name_may_not_lead_inside`](../crates/access/http/src/calls/outcall/tests.rs) |
 | Each request carries an `Idempotency-Key`. | Test: [`an_outcall_brings_back_the_answer_and_names_itself`](../crates/access/http/src/calls/outcall/tests.rs) |
 | Nothing that it writes applies before it is done. | Test: [`a_call_that_awaits_an_answer_writes_nothing_and_runs_again_with_it`](../crates/storage/src/command/kept/running/tests/awaiting.rs) |
-| no other call writes a key that this one read or wrote, and none that may write reads a key that this one wrote | Test: [`who_wants_what_one_pays_for_waits_until_it_is_written`](../crates/access/client/src/remote/tests/paying.rs) |
+| no other call writes a key that this one read or wrote, and none that may write reads a key that this one wrote | Test: [`of_two_that_want_seats_on_two_shards_one_pays`](../crates/access/client/src/direct/tests/ahead/paying.rs); Test: [`who_wants_what_one_pays_for_waits_until_it_is_written`](../crates/access/client/src/remote/tests/paying.rs); Test: [`a_timer_waits_for_who_pays`](../crates/node/tests/console/apps/paying.rs) |
 | So of all who want the same seat above, one pays. | Test: [`of_all_who_want_a_seat_only_one_pays`](../crates/node/tests/console/apps/paying.rs) |
-| It works only while the app answers an HTTP request, on one shard of a `cft` space. | Test: [`a_call_carries_answers_only_where_they_are_sent_for`](../crates/access/client/src/direct/tests/fetching.rs); Test: [`an_app_on_a_bft_space_is_told_to_ask_for_a_reply_instead`](../crates/node/tests/console/apps/paying.rs) |
+| It works only while the app answers an HTTP request, in a `cft` space. | Test: [`a_call_carries_answers_only_where_they_are_sent_for`](../crates/access/client/src/direct/tests/fetching.rs); Test: [`an_app_on_a_bft_space_is_told_to_ask_for_a_reply_instead`](../crates/node/tests/console/apps/paying.rs) |
 | A call sends at most 16 requests, and waits at most 30 seconds in all. | Test: [`a_call_sends_no_more_requests_than_it_may`](../crates/access/client/src/direct/tests/fetching.rs); Test: [`a_request_waits_no_longer_than_its_call_may_take`](../crates/access/client/src/direct/tests/fetching.rs) |
 | All runs of a call share the fuel of one. | Test: [`the_runs_of_a_call_share_its_fuel`](../crates/storage/src/command/kept/running/tests/awaiting.rs) |
 | the app gets the response that `f + 1` of them agree on | Test: [`an_app_is_told_what_one_more_than_the_faults_say_alike`](../crates/replication/bft/src/replica/rules/apps/answers/tests.rs) |
@@ -297,6 +297,12 @@ below are covered so far.
 | No more members than the faults it survives may keep their old vote key. | Test: [`a_change_lets_no_more_seats_keep_their_key_than_may_be_faulty`](../crates/replication/bft/src/committee.rs) |
 | A new member starts with the same charter and catches up from the others. | Model: [`helped`](../specs/settle/settle.qnt) |
 | Shards that [believe this one](commands.md#committees) learn of the change by themselves. | Test: [`a_shard_without_a_registry_believes_whom_its_peers_committees_handed_them_to`](../crates/replication/bft/src/replica/listing.rs) |
+| Once every member told that it knows the next one, `renew` prints `level raise` | Test: [`a_committee_whose_members_all_know_the_next_level_goes_on_to_it`](../crates/replication/bft/src/dag/member/replica/tests/renew/levels.rs) |
+| a member whose release does not know the level stops, and goes on once its release does. | Test: [`a_member_that_does_not_know_the_level_stops_until_its_release_does`](../crates/replication/bft/src/dag/member/tests/levels.rs) |
+| It never does a command otherwise than the others. | Model: [`alike`](../specs/levels/epochs.qnt) |
+| `level lower` also holds the level, until `level resume` or `level raise`. | Test: [`a_level_that_went_back_stays_until_told`](../crates/codec/levels/src/heading.rs) |
+| A node can go back to the release before once its disk holds the shard as it is since. | Test: [`a_member_goes_back_to_the_release_before_once_the_level_did`](../crates/replication/bft/src/dag/member/tests/levels.rs) |
+| A new shard starts on level 1. | Test: [`a_charter_may_start_its_shard_on_a_later_level`](../crates/access/charter/src/lib.rs) |
 | It checks each record it reads by one member's proof, or by `f + 1` members that agree. | Model: [`clientsBelieveOnlyTheTruth`](../specs/attest/attest.qnt); Test: [`a_lying_member_is_outvoted`](../crates/access/client/src/client/tests.rs); Test: [`one_member_s_proof_answers_a_read`](../crates/access/client/src/client/tests.rs) |
 | A record with a serial replaces the last one only if its serial is higher. | Model: [`advancing`](../specs/registry/registry.qnt); Test: [`an_operator_says_where_its_node_listens`](../crates/meta/tests/global.rs) |
 | Only recorded nodes can sit on a committee, one for each operator. | Model: [`chained`](../specs/registry/registry.qnt); Test: [`a_committee_seats_recorded_nodes_of_operators_apart`](../crates/meta/tests/global.rs) |
@@ -452,6 +458,7 @@ below are covered so far.
 | The app does not run it a second time: the program gets the first reply. | Test: [`a_call_whose_reply_the_runner_took_with_it_runs_once`](../crates/access/lenticel/tests/plot/apps.rs); Test: [`a_daemon_s_call_runs_once_until_its_next_turn`](../crates/storage/src/command/kept/running/tests/apps.rs) |
 | A call that only reads is not kept, and reads again. | Test: [`a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number`](../crates/storage/src/command/kept/running/tests/apps.rs) |
 | The replies of the calls that write may take 16 MiB for one message. | Test: [`a_turn_has_its_bytes`](../crates/storage/src/command/outcall/heard.rs) |
+| The app can [await an answer](apps.md#await-the-answer) of another server here too. | Test: [`an_app_that_a_daemon_calls_pays_too`](../crates/node/tests/console/apps/paying.rs) |
 | Every machine that runs the daemon signs as the same one | Test: [`a_daemon_signs_as_the_same_one_forever`](../crates/access/lenticel/src/secret.rs) |
 | Calls run once here too, and the app sees the daemon by its name. | Test: [`a_daemon_calls_once_where_its_principal_is_let_in`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
 | Until the daemon is let in, the app's space refuses its calls. | Test: [`no_one_else_calls_as_a_daemon`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |

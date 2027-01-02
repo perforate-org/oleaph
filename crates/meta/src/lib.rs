@@ -101,9 +101,10 @@ pub use nodes::absence::{Absence, Away};
 pub use nodes::announcement::{Announcement, Gateway, JudgeNode, Model};
 pub use nodes::image::ImageReport;
 pub use nodes::keepers;
-pub use nodes::levels::{Heading, Known, Lacking, PATIENCE, Pace, Ready};
+pub use nodes::levels::{Known, Lacking, PATIENCE, Ready};
 pub use nodes::place::{BadLabel, BadPlace, Label, Place};
 pub use nodes::placement::{Placement, Reported};
+pub use oleaph_levels::{Heading, Pace};
 pub use oleaph_wal::Protection;
 pub use registry::Registry;
 pub use remote::client::{

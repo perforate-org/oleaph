@@ -28,7 +28,7 @@ use crate::apps::rollouts::{self, Rolling, Steering};
 use crate::apps::{self, Installing};
 use crate::nodes::announcement::Announcement;
 use crate::nodes::keepers::{LAYOUTS, Layouts};
-use crate::nodes::levels::{COURSE, Heading};
+use crate::nodes::levels::{self, COURSE};
 use crate::nodes::placement::{Placement, Reported};
 use crate::registry::{
     NEXT, NEXT_SPACE, Registry, next_id, next_space, recorded, retried, shard_key, space_key,
@@ -38,6 +38,7 @@ use crate::space::mix::Mix;
 use crate::space::signing::{self, Protecting};
 use crate::space::{Assurance, Space, SpaceName};
 use crate::{MetaError, Result};
+use oleaph_levels::Heading;
 
 const FOUNDED: u8 = 1;
 const TAKEN: u8 = 2;
@@ -1124,10 +1125,10 @@ pub async fn head(meta: &impl Replicated, heading: Heading) -> Result<Reported> 
 
 async fn try_head(meta: &impl Replicated, heading: Heading) -> Result<Reported> {
     let mut txn = meta.begin().await?;
-    if !heading.replaces(txn.get(COURSE)?.as_deref())? {
+    if !levels::replaces(heading, txn.get(COURSE)?.as_deref())? {
         return Ok(Reported::Stale);
     }
-    txn.put(COURSE, heading.record());
+    txn.put(COURSE, levels::record(heading));
     let _version = txn.commit().await?;
     Ok(Reported::Recorded)
 }

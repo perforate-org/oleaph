@@ -25,6 +25,9 @@ pub use self::turns::Turns;
 
 use self::pools::{AHEAD, EYES, Pool, helpers};
 
+mod crew;
+#[cfg(test)]
+mod fixture;
 mod pools;
 mod turns;
 
@@ -49,6 +52,7 @@ pub fn most() -> NonZeroUsize {
 
 /// Runs each of `tasks`, in up to `hands` threads with this one, which take
 /// the next as they are done with one, and gives what they came to in order.
+/// They are fewer while others have the threads.
 ///
 /// # Errors
 ///
@@ -62,20 +66,13 @@ pub fn split<T: Send, R: Send, E: Send>(
 }
 
 /// Runs `one` in the thread that asks and `other` in another meanwhile, or
-/// after it where there is none, and gives what each came to.
-pub fn both<A, B: Send>(one: impl FnOnce() -> A, mut other: impl FnMut() -> B + Send) -> (A, B) {
-    let mut came = None;
-    let Some(pool) = helpers().as_ref() else {
-        return (one(), other());
-    };
-    let one = pool.in_place_scope(|scope| {
-        scope.spawn(|_| came = Some(other()));
-        one()
-    });
-    (one, came.unwrap_or_else(other))
+/// after it where none is free, and gives what each came to.
+pub fn both<A, B: Send>(one: impl FnOnce() -> A, other: impl FnMut() -> B + Send) -> (A, B) {
+    helpers().both(one, other)
 }
 
-/// Runs `job` in another thread, or at once where there is none.
+/// Runs `job` in another thread once one is free, or at once where there is
+/// none.
 ///
 /// It is as [`split`] and [`both`] run tasks, but in threads that whoever calls
 /// those does not wait for, whatever the jobs take.
@@ -84,10 +81,7 @@ pub fn both<A, B: Send>(one: impl FnOnce() -> A, mut other: impl FnMut() -> B + 
 pub fn start(job: impl FnOnce() + Send + 'static) {
     // A thread of these that panicked would end the process.
     let job = move || catch_unwind(AssertUnwindSafe(job)).unwrap_or_default();
-    match AHEAD.as_ref() {
-        Some(pool) => pool.spawn(job),
-        None => job(),
-    }
+    AHEAD.start(job);
 }
 
 /// Checks each of `signatures`, or whatever else a message brings that is to
@@ -114,14 +108,14 @@ fn shares(many: usize, share: NonZeroUsize) -> NonZeroUsize {
 
 /// Runs each of `tasks` as [`split`] does, with the threads of `pool`.
 fn spread<T: Send, R: Send, E: Send>(
-    pool: &Pool,
+    pool: &'static Pool,
     (tasks, hands): (Vec<T>, NonZeroUsize),
     run: impl Fn(T) -> Result<R, E> + Sync,
 ) -> Result<Vec<R>, E> {
-    let others = NonZeroUsize::new(hands.get().min(tasks.len()).saturating_sub(1));
-    let Some((others, pool)) = others.zip(pool.as_ref()) else {
+    let others = hands.get().min(tasks.len()).saturating_sub(1);
+    if others == 0 {
         return tasks.into_iter().map(run).collect();
-    };
+    }
     let done = Mutex::new(Vec::with_capacity(tasks.len()));
     let left = Mutex::new(tasks.into_iter().enumerate());
     let next = || lock(&left).next();
@@ -131,12 +125,7 @@ fn spread<T: Send, R: Send, E: Send>(
             lock(&done).push((at, came));
         }
     };
-    pool.in_place_scope(|scope| {
-        for _ in 0..others.get() {
-            scope.spawn(|_| work());
-        }
-        work();
-    });
+    pool.join(others, &work);
     let mut came = done.into_inner().unwrap_or_else(PoisonError::into_inner);
     came.sort_unstable_by_key(|(at, _)| *at);
     came.into_iter().map(|(_, came)| came).collect()
@@ -155,6 +144,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
+    use super::fixture::alone;
     use super::{both, check, cores, most, shares, split, start};
 
     fn hands(hands: usize) -> NonZeroUsize {
@@ -163,6 +153,7 @@ mod tests {
 
     #[test]
     fn one_runs_beside_the_thread_that_asks() {
+        let _alone = alone();
         let soon = Duration::from_secs(10);
         let meets = Barrier::new(2);
         let (ended, ends) = channel();
@@ -182,6 +173,7 @@ mod tests {
 
     #[test]
     fn a_job_runs_while_whoever_started_it_goes_on() {
+        let _alone = alone();
         let ((go, goes), (tell, told)) = (channel(), channel());
         start(move || {
             if comes(&goes) {
@@ -195,6 +187,7 @@ mod tests {
 
     #[test]
     fn a_job_that_panics_does_so_alone() {
+        let _alone = alone();
         let (held, let_go) = channel::<()>();
         start(move || {
             let _held = held;
@@ -206,6 +199,7 @@ mod tests {
 
     #[test]
     fn tasks_come_to_the_same_in_any_number_of_threads() {
+        let _alone = alone();
         for many in 1..6 {
             let doubled = split((0..50).collect(), hands(many), |task: u32| {
                 Ok::<_, ()>(task.saturating_mul(2))
@@ -219,6 +213,7 @@ mod tests {
 
     #[test]
     fn the_first_that_failed_is_told() {
+        let _alone = alone();
         let run = |task: u32| (task % 7 != 5).then_some(task).ok_or(task);
         for many in [1, 3] {
             let failed = split((0..20).collect(), hands(many), run);
@@ -228,6 +223,7 @@ mod tests {
 
     #[test]
     fn two_threads_run_at_once() {
+        let _alone = alone();
         // Each waits for word of the other: one after another, the first would
         // wait for nothing.
         let ((to_one, by_one), (to_other, by_other)) = (channel(), channel());
@@ -241,6 +237,7 @@ mod tests {
 
     #[test]
     fn both_of_two_tasks_give_what_they_come_to() {
+        let _alone = alone();
         // Each splits what it has among the same threads.
         let sum = |many: u32| {
             let same = split((0..many).collect(), hands(3), Ok::<u32, ()>);
@@ -256,6 +253,7 @@ mod tests {
 
     #[test]
     fn signatures_are_checked_while_a_shard_has_every_hand() {
+        let _alone = alone();
         let every = hands(cores().get().max(2));
         let (busy, begun) = channel();
         let (held, let_go): (Vec<_>, Vec<_>) = (0..every.get()).map(|_| channel()).unzip();
@@ -285,6 +283,7 @@ mod tests {
 
     #[test]
     fn a_height_is_split_while_jobs_have_all_their_threads() {
+        let _alone = alone();
         let every = cores().get().max(2);
         let (busy, begun) = channel();
         let (held, let_go): (Vec<_>, Vec<_>) = (0..every).map(|_| channel()).unzip();

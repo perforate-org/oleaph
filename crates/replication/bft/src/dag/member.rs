@@ -40,6 +40,7 @@ use oleaph_beacon::{Dealer, Value};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Trust;
 use oleaph_idle::Patience;
+use oleaph_levels::Level;
 use oleaph_shard::Shard;
 use oleaph_storage::Deadline;
 
@@ -54,12 +55,13 @@ use super::{
     Journal, Lane, Laned, Lean, Message, Presence, Reach, Reply, Round, Standing, Stay, Step,
     Subdag, Wait, Waits, Weight, Words, asks,
 };
-use crate::checkpoint::{ChunkHash, Height, Milestone, Succession};
-use crate::committee::{Change, Domain, Tenure, Vouchers};
+use crate::checkpoint::{Checkpoints, ChunkHash, Height, Milestone, Succession};
+use crate::committee::Running;
+use crate::committee::{Change, Domain, NextKey, Tenure, Vouchers};
 use crate::order::callers::Callers;
 use crate::order::{Addressee, Docket, Drawing, Order};
 use crate::rejection::Rejection;
-use crate::replica::{Course as Checkpoints, Ledger, Logged, Posted, Settled, moment, start};
+use crate::replica::{Ledger, Logged, Posted, Settled, moment, start};
 use crate::vertex::Section;
 use crate::view::{Epoch, Time};
 
@@ -400,6 +402,8 @@ pub struct Member {
     posts: Posts,
     /// The keys it votes with, now and next.
     keyring: Keyring,
+    /// The release it runs.
+    running: Running,
     /// Its directory.
     dir: PathBuf,
     /// What its disk lost before it started, if it did, until it votes again.
@@ -606,6 +610,11 @@ impl Member {
         self.reached.callers()
     }
 
+    /// The level by which the shard does the commands of its next height.
+    pub(super) const fn level(&self) -> Level {
+        self.reached.heading().course().level()
+    }
+
     /// The shard its ledger is of.
     #[must_use]
     pub fn shard(&self) -> Shard {
@@ -653,10 +662,17 @@ impl Member {
     /// When it cannot draw or keep the key. [`Rejection::Stranger`] when
     /// it does not vote in its epoch.
     pub fn renewal(&mut self, tenure: Tenure) -> io::Result<Result<Order, Rejection>> {
-        let next = self.keyring.renewal(&self.config, tenure)?;
-        Ok(next
+        Ok(self
+            .next_key(tenure)?
             .map(Order::Next)
             .ok_or_else(|| Rejection::Stranger(self.config.node())))
+    }
+
+    /// The key it votes with in `tenure`, with the release it says it runs, if
+    /// it votes in its epoch.
+    fn next_key(&mut self, tenure: Tenure) -> io::Result<Option<NextKey>> {
+        let release = self.running.told(self.now, self.reached.heading());
+        self.keyring.renewal((&self.config, release), tenure)
     }
 
     /// Whether the committee of the epoch it follows holds it, by a key it
@@ -1705,7 +1721,7 @@ impl Member {
             let mut given = Vec::from_iter(urges);
             given.extend(self.asks(undrawn, height));
             for tenure in renews {
-                let next = self.keyring.renewal(&self.config, tenure)?;
+                let next = self.next_key(tenure)?;
                 let order = next.map(|next| Order::Next(next).encode());
                 given.extend(order.and_then(|order| Given::new(order).ok()));
             }

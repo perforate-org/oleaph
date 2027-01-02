@@ -9,7 +9,7 @@ use oleaph_jobs::Issuer;
 use oleaph_shard::Applied;
 use oleaph_storage::{Command, Config, FieldedState, Install, Outcome};
 
-use super::{Ledger, Settled};
+use super::{IngressId, Ledger, Receipt, Settled};
 use crate::checkpoint::Succession;
 use crate::committee::{Committee, Endorsement, Vouchers};
 use crate::rejection::{Fault, Rejection, Undone};
@@ -219,6 +219,25 @@ pub(super) trait Shares: Puts {
 
     /// Counts what the apps of `tenant` burned.
     fn burn(&mut self, tenant: Tenant) -> Result<(), Fault>;
+
+    /// Counts `command`, which `ingress` carries until it expires, against the quota and by
+    /// the length in `metered`, if any, for the space of this shard that
+    /// it is of. What becomes of one past the quota is the inner error.
+    fn charge(
+        &mut self,
+        ingress: (IngressId, Time),
+        metered: Option<(Quota, usize)>,
+        command: &Command,
+    ) -> Result<Result<(), Settled>, Fault>;
+
+    /// Writes down what the spaces that share the shard used in the
+    /// height, and what they hold after it: once, after its commands, and
+    /// before each errand among them.
+    fn record_used(&mut self) -> Result<(), Fault>;
+
+    /// Writes down by how much what the shard holds for the spaces that
+    /// share it grew by what was shown to it.
+    fn record_moved(&mut self) -> Result<(), Fault>;
 }
 
 impl Shares for Ledger {
@@ -253,6 +272,35 @@ impl Shares for Ledger {
         };
         let on = (self.state.kv(), moment(self.receipts.now()));
         self.spaces.burn(on, quota, (tenant, fuel))
+    }
+
+    fn charge(
+        &mut self,
+        (id, expiry): (IngressId, Time),
+        metered: Option<(Quota, usize)>,
+        command: &Command,
+    ) -> Result<Result<(), Settled>, Fault> {
+        let Some(metered) = metered else {
+            return Ok(Ok(()));
+        };
+        let on = (self.state.kv(), moment(self.receipts.now()));
+        let counted = self.spaces.charge(on, metered, command)?;
+        Ok(counted.map_err(|disallowed| {
+            self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
+            Settled::Disallowed(disallowed)
+        }))
+    }
+
+    fn record_used(&mut self) -> Result<(), Fault> {
+        let on = (self.state.kv(), moment(self.receipts.now()));
+        let batch = self.spaces.used(on, self.commands.quota())?;
+        self.record(batch).map(|()| self.spaces.written())
+    }
+
+    fn record_moved(&mut self) -> Result<(), Fault> {
+        let on = (self.state.kv(), moment(self.receipts.now()));
+        let batch = self.spaces.moved(on, self.commands.quota())?;
+        self.record(batch).map(|()| self.spaces.written())
     }
 }
 

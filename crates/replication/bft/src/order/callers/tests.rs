@@ -1,5 +1,7 @@
 //! What an order looks like without its chains, and made whole again.
 
+use crate::order::Legend;
+use oleaph_levels::Level;
 use std::time::Duration;
 
 use oleaph_codec::Reader;
@@ -138,9 +140,13 @@ fn a_user_s_long_chain_is_not_kept() {
 /// `order` as a block carries it, abridged as `callers` let it be, once what
 /// is kept of it is found to be what is read of its bytes.
 fn abridged_by(callers: &Callers, order: &Order) -> Vec<u8> {
-    let docket = Docket::abridged(Gist::of(order.clone()), order.encode(), callers);
+    let docket = Docket::abridged(
+        Gist::of(order.clone(), Level::FIRST),
+        order.encode(),
+        callers,
+    );
     let read = |one: &Docket| {
-        let gist = one.read(callers).unwrap();
+        let gist = one.read(Legend::new(callers, Level::FIRST)).unwrap();
         assert_eq!(**gist, *order);
         one.lent()
     };

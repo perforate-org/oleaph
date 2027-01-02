@@ -157,10 +157,10 @@ fn a_ledger_whose_files_are_damaged_keeps_no_other_from_anything() {
     let mut console = Console::start(&args, dir.path());
     let shown = console.ask("committees", 4);
     assert!(
-        shown.starts_with("s40 epoch 0, without a vote: "),
+        shown.starts_with("s40 epoch 0, level 1, without a vote: "),
         "{shown}"
     );
-    assert!(shown.contains("\ns41 epoch 0\n"), "{shown}");
+    assert!(shown.contains("\ns41 epoch 0, level 1\n"), "{shown}");
     assert!(ledger.join("damaged").is_dir(), "kept for a look");
     let proposal = renewal(&mut console, 41);
     let file = dir.path().join("proposal");

@@ -1,6 +1,7 @@
 //! A ledger of a shard that spaces share, which applies their commands
 //! together, beside one that applies each as it comes.
 
+use oleaph_levels::Level;
 use std::sync::Arc;
 
 use oleaph_crypto::Principal;
@@ -54,7 +55,7 @@ fn put(tenant: Tenant, key: &[u8]) -> Command {
 fn a_spaces_commands_of_its_keys_gather() {
     let gathers = |command: &Command, grounds: &Grounds| {
         let ingress = ingress(1, command);
-        let becomes = ledger().take(&ingress, &Asked::of(&ingress), grounds);
+        let becomes = ledger().take(&ingress, &Asked::of(&ingress, Level::FIRST), grounds);
         matches!(becomes, Ok(Becomes::Gathered))
     };
     let none = Grounds::default();
@@ -161,7 +162,7 @@ fn commands_gather_only_under_rules_that_read_them_apart() {
             &self,
             _kv: &oleaph_storage::FieldedState,
             _signed: (Principal, Deadline),
-            _command: &[u8],
+            _command: crate::Payload<'_>,
         ) -> Result<Command, crate::Undone<crate::replica::Disallowed>> {
             Ok(put(SHOP, b"a"))
         }
@@ -169,6 +170,6 @@ fn commands_gather_only_under_rules_that_read_them_apart() {
     assert_eq!(Any.sight(b""), Sight::Whole);
     let mut ledger = Ledger::new(ShardState::default()).ruled(Arc::new(Any));
     let tick = ingress(1, &Command::Tick);
-    let becomes = ledger.take(&tick, &Asked::of(&tick), &Grounds::default());
+    let becomes = ledger.take(&tick, &Asked::of(&tick, Level::FIRST), &Grounds::default());
     assert!(matches!(becomes, Ok(Becomes::Known(Settled::Applied(_)))));
 }

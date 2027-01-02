@@ -11,6 +11,7 @@ use std::mem;
 
 use oleaph_storage::Notes as _;
 
+use super::bearing::Bearing;
 use super::group::{Tries, Trying as _};
 use super::{Brink, Ledger, Settled, Spaces, StateTree, Touched};
 use crate::checkpoint::Height;
@@ -92,6 +93,7 @@ impl Rehearsing {
             before: ledger.before,
             keeping: ledger.keeping,
             brink: Brink::Unasked,
+            bearing: Bearing::new(ledger.bearing.running()),
             upkeep: ledger.upkeep,
         };
         // Those the ledger hands out itself.

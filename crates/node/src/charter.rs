@@ -16,9 +16,10 @@ use std::sync::Arc;
 
 use oleaph_allowance::Allowance;
 use oleaph_bft::dag::{Cadence, Config, Member, Restart, Voter};
-use oleaph_bft::{Epoch, KeysIn, Ledger, Pace, Vouchers, Writers};
+use oleaph_bft::{Epoch, KeysIn, Ledger, Pace, Running, Vouchers, Writers};
 use oleaph_charter::{Charter, CharterError, Keeps, Problem};
 use oleaph_crypto::{Signature, Trust};
+use oleaph_levels::Release;
 use oleaph_meta::SpaceName;
 use oleaph_net::{BftReplica, Birth, Quic, Tidings, Wiring};
 use oleaph_raft::{NodeId, Peer};
@@ -56,6 +57,7 @@ pub struct Hosting {
     tidings: Tidings,
     trail: Option<NonZeroU64>,
     allowance: Allowance,
+    running: Running,
 }
 
 impl Hosting {
@@ -75,7 +77,15 @@ impl Hosting {
             tidings,
             trail: None,
             allowance,
+            running: Running::new(Release::OURS),
         }
+    }
+
+    /// The same, on a node that runs its release as `running` says, which its
+    /// replicas tell the others.
+    #[must_use]
+    pub fn running(self, running: Running) -> Self {
+        Self { running, ..self }
     }
 
     /// The same, whose replicas hold what they applied until the node has a
@@ -117,7 +127,7 @@ impl Hosting {
         let config = Config::follower(self.credentials.node(), vouchers.clone())
             .led_by_all()
             .paced(Cadence::default());
-        let ledger = ledger.within(self.allowance.share());
+        let ledger = ledger.within(self.allowance.share()).running(self.running);
         let member = open_member(dir, Voter::new(config, keyring), &ledger, pace)?;
         let member = trailing(member, self.trail);
         let (quic, tidings) = (self.quic.clone(), self.tidings.clone());

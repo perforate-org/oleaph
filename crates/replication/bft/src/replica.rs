@@ -17,7 +17,6 @@ pub(crate) use self::imports::moment;
 pub use self::imports::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
-pub(crate) use self::ledger::Course;
 pub(crate) use self::ledger::{Coming, Rehearsed, Rehearsing, Stood, Tries, take_done};
 pub(crate) use self::ledger::{Haul, Load, Owns, Paged, Placed, Spool, Spooled, Waited};
 pub use self::ledger::{Ledger, Parted, Settled, Unwhole, reunite};
@@ -42,7 +41,7 @@ pub use self::rules::shared::{
     Till, Trace, Usage, second_of,
 };
 pub use self::rules::writers::{Admit, Writers};
-pub use self::rules::{Disallowed, Proofs, Reaps, Rules, Sight};
+pub use self::rules::{Disallowed, Payload, Proofs, Reaps, Rules, Sight};
 pub use self::states::Fate;
 pub(crate) use self::states::{Birth, Birthmark, Births, Snapshot};
 pub(crate) use self::states::{Chunks, Depot, Whole, annals, is_loss, start};

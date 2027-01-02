@@ -4,6 +4,8 @@
 
 use super::*;
 
+mod levels;
+
 /// `next` with the members `named` under other keys.
 fn naming(next: &Change, named: &[(u64, SigningKey)]) -> Change {
     let mut keys: BTreeMap<_, _> = next

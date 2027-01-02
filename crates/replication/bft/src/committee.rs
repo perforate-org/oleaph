@@ -17,10 +17,11 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer, Tolerance};
 use oleaph_crypto::merkle::Digest;
 use oleaph_crypto::{Algorithm, ResistantKey, Signature, SigningKey, VerifyingKey};
+use oleaph_levels::{Heading, Level, Pace, Release, Turn};
 use oleaph_shard::ShardId;
 
 use crate::rejection::Rejection;
-use crate::view::Epoch;
+use crate::view::{Epoch, Time};
 use crate::wire::{
     put_count, put_key, put_node, put_signature, read_count, read_key, read_node, read_signature,
 };
@@ -427,13 +428,17 @@ impl Committee {
 /// What a signature on a change is over, after the domain.
 const CHANGE: &[u8] = b"oleaph-bft change";
 
-/// The committee that decides a shard from `epoch` on, and where its
-/// members are.
+/// That a change leaves the level as it is, or how the level goes on.
+const STAYS: u8 = 0;
+
+/// The committee that decides a shard from `epoch` on, where its members
+/// are, and whether the shard does commands by another level from then on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     epoch: Epoch,
     committee: Committee,
     peers: BTreeMap<NodeId, Peer>,
+    turn: Option<Turn>,
 }
 
 impl Change {
@@ -449,7 +454,24 @@ impl Change {
                 epoch,
                 committee,
                 peers,
+                turn: None,
             })
+    }
+
+    /// The same, from which on the level that the shard does commands by goes on
+    /// as `turn` says.
+    #[must_use]
+    pub fn turning(self, turn: Turn) -> Self {
+        Self {
+            turn: Some(turn),
+            ..self
+        }
+    }
+
+    /// How the level that the shard does commands by goes on, if it does.
+    #[must_use]
+    pub const fn turn(&self) -> Option<Turn> {
+        self.turn
     }
 
     /// The epoch it starts.
@@ -502,8 +524,9 @@ impl Change {
         [domain.as_bytes().as_slice(), CHANGE, &self.statement()].concat()
     }
 
-    /// Writes the epoch, `u64`, the committee, then each member's peer,
-    /// in the committee's order.
+    /// Writes the epoch, `u64`, the committee, each member's peer, in the
+    /// committee's order, and then how the level goes on, `u8`: 0 not at all, or
+    /// the number of the [`Turn`].
     ///
     /// # Errors
     ///
@@ -516,7 +539,8 @@ impl Change {
             let mut bytes = Vec::new();
             peer.encode(&mut bytes);
             out.write_all(&bytes)
-        })
+        })?;
+        out.write_all(&[self.turn.map_or(STAYS, Turn::number)])
     }
 
     /// Reads what [`Change::encode`] wrote.
@@ -531,10 +555,15 @@ impl Change {
             .members()
             .map(|node| Ok((node, Peer::decode(reader)?)))
             .collect::<Result<_, DecodeError>>()?;
+        let turn = match reader.read::<u8>()? {
+            STAYS => None,
+            number => Some(Turn::of_number(number).ok_or(DecodeError::Tag(number))?),
+        };
         Ok(Self {
             epoch,
             committee,
             peers,
+            turn,
         })
     }
 }
@@ -656,36 +685,93 @@ impl Tenure {
     }
 }
 
-/// A key a member is to vote with in another [`Tenure`] than its own, signed
-/// with the key it votes with now, and with itself, so that no
-/// member passes another's key off as its own.
+/// The release of Oleaph that a member runs.
 ///
-/// It posts it in the shard's blocks, with an
+/// It says so to the other members along with its next key. Once they all know
+/// the next level, the committee may go on to it, and from then on no member
+/// goes back to the release before alone. So a member may
+/// [wait](Self::told_from) until it ran a while.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Running {
+    release: Release,
+    from: Time,
+}
+
+impl Running {
+    /// `release`, which the member says at once.
+    #[must_use]
+    pub const fn new(release: Release) -> Self {
+        Self {
+            release,
+            from: Time::ZERO,
+        }
+    }
+
+    /// The same release, of which the member says nothing before `from`: until
+    /// then it says that it runs the one before.
+    #[must_use]
+    pub const fn told_from(self, from: Time) -> Self {
+        Self { from, ..self }
+    }
+
+    /// The release it runs.
+    #[must_use]
+    pub const fn release(self) -> Release {
+        self.release
+    }
+
+    /// The release that it says at `now` it runs, where the shard is on
+    /// `heading`. While the level is held, it says none that knows a later one,
+    /// so that after the shard went back, its node may too.
+    pub(crate) fn told(self, now: Time, heading: Heading) -> Release {
+        if heading.pace() != Pace::ByItself {
+            Release::of(heading.course().level())
+        } else if now < self.from {
+            self.release.before()
+        } else {
+            self.release
+        }
+    }
+}
+
+impl Default for Running {
+    fn default() -> Self {
+        Self::new(Release::OURS)
+    }
+}
+
+/// A key a member is to vote with in another [`Tenure`] than its own, and the
+/// release it runs.
+///
+/// It signs them with the key it votes with now, and with that one, so that no
+/// member passes another's key off as its own. It posts it in the shard's blocks, with an
 /// [`Order::Next`](crate::Order::Next), before the committee consents to
 /// the change, or the split, that names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NextKey {
     tenure: Tenure,
     key: VerifyingKey,
+    release: Release,
     posted: Endorsement,
     held: Signature,
 }
 
 impl NextKey {
-    /// `signer`, which votes with `now` in `domain`, votes with `next`
-    /// in `tenure`.
+    /// `signer`, which votes with `now` in `domain` and runs `release`, votes
+    /// with `next` in `tenure`.
     #[must_use]
     pub fn sign(
         now: &SigningKey,
         domain: Domain,
-        signer: NodeId,
+        (signer, release): (NodeId, Release),
         (tenure, next): (Tenure, &SigningKey),
     ) -> Self {
         let key = next.verifying_key();
-        let statement = Self::statement(domain, signer, tenure, &key);
+        let statement = Self::statement((domain, signer), tenure, (&key, release));
         Self {
             tenure,
             key,
+            release,
             posted: Endorsement::new(signer, now.sign(&statement)),
             held: next.sign(&statement),
         }
@@ -709,6 +795,12 @@ impl NextKey {
         &self.key
     }
 
+    /// The release its member says it runs.
+    #[must_use]
+    pub const fn release(&self) -> Release {
+        self.release
+    }
+
     /// Checks that a member of `committee` posted it, in `domain`, holds
     /// it, and that no member votes with it now.
     ///
@@ -722,7 +814,7 @@ impl NextKey {
         if committee.members().any(used) {
             return Err(Rejection::Unposted(member));
         }
-        let statement = Self::statement(domain, member, self.tenure, &self.key);
+        let statement = Self::statement((domain, member), self.tenure, (&self.key, self.release));
         committee.check(member, &statement, self.posted.signature())?;
         if self.key.verify(&statement, &self.held) {
             Ok(())
@@ -731,18 +823,25 @@ impl NextKey {
         }
     }
 
-    /// What `member` signs, in `domain`, to post `key` for `tenure`.
-    fn statement(domain: Domain, member: NodeId, tenure: Tenure, key: &VerifyingKey) -> Vec<u8> {
+    /// What `member`, which runs `release`, signs, in `domain`, to post `key`
+    /// for `tenure`.
+    fn statement(
+        (domain, member): (Domain, NodeId),
+        tenure: Tenure,
+        (key, release): (&VerifyingKey, Release),
+    ) -> Vec<u8> {
         let mut bytes = [domain.as_bytes().as_slice(), NEXT].concat();
         // Writing to a vector does not fail.
         let _member = put_node(&mut bytes, member);
         let _tenure = tenure.encode(&mut bytes);
         let _key = put_key(&mut bytes, key);
+        bytes.extend_from_slice(&release.newest().get().to_le_bytes());
         bytes
     }
 
-    /// Writes the tenure, the key, whose it is, and the signatures of the member's key
-    /// of now and of the key itself.
+    /// Writes the tenure, the key, the newest level its member's release knows,
+    /// `u32`, whose it is, and the signatures of the member's key of now and of
+    /// the key itself.
     ///
     /// # Errors
     ///
@@ -750,6 +849,7 @@ impl NextKey {
     pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         self.tenure.encode(out)?;
         put_key(out, &self.key)?;
+        out.write_all(&self.release.newest().get().to_le_bytes())?;
         self.posted.encode(out)?;
         put_signature(out, &self.held)
     }
@@ -762,11 +862,13 @@ impl NextKey {
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let tenure = Tenure::decode(reader)?;
         let key = read_key(reader)?;
+        let newest = Level::new(reader.read()?).ok_or(DecodeError::Invalid)?;
         let posted = Endorsement::decode(reader)?;
         let held = read_signature(reader)?;
         Ok(Self {
             tenure,
             key,
+            release: Release::of(newest),
             posted,
             held,
         })
@@ -957,6 +1059,7 @@ impl ChangeCertificate {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_levels::{Course, Heading, Level, Pace, Release};
     use std::collections::BTreeMap;
     use std::net::SocketAddr;
 
@@ -967,13 +1070,14 @@ mod tests {
 
     use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+    use super::Running;
     use super::{
         Change, ChangeCertificate, Committee, Domain, Endorsement, NextKey, Signatures, Tenure,
         Unfit, Vouchers,
     };
     use crate::fixture::{self, DOMAIN, change_to, key, key_in, keyed};
     use crate::rejection::Rejection;
-    use crate::view::Epoch;
+    use crate::view::{Epoch, Time};
     use crate::wire::{put_count, put_key, put_node};
 
     fn committee(size: u64) -> Committee {
@@ -985,6 +1089,19 @@ mod tests {
             })
             .collect::<BTreeMap<_, _>>();
         Committee::new(members).unwrap()
+    }
+
+    #[test]
+    fn a_member_tells_of_its_release_only_once_it_ran_a_while() {
+        let second = Release::of(Level::FIRST.next());
+        let running = Running::new(second).told_from(Time::new(5));
+        assert_eq!(running.release(), second);
+        let on = Heading::new(Course::settled_on(Level::FIRST));
+        assert_eq!(running.told(Time::new(4), on), Release::of(Level::FIRST));
+        assert_eq!(running.told(Time::new(5), on), second);
+        assert_eq!(Running::new(second).told(Time::new(0), on), second);
+        let held = running.told(Time::new(5), on.at(Pace::Held));
+        assert_eq!(held, Release::of(Level::FIRST), "its node may go back");
     }
 
     #[test]
@@ -1304,7 +1421,7 @@ mod tests {
         let four = fixture::committee();
         let (first, tenure) = (NodeId::new(1), Tenure::Next);
         let next = key_in(1, 1);
-        let posted = NextKey::sign(&key(1), DOMAIN, first, (tenure, &next));
+        let posted = NextKey::sign(&key(1), DOMAIN, (first, Release::OURS), (tenure, &next));
         assert_eq!(posted.verify(&four, DOMAIN), Ok(()), "its own");
         let forged = Err(Rejection::Forged(first));
         let elsewhere = Domain::new([7; 32]);
@@ -1316,7 +1433,12 @@ mod tests {
         other.key = key_in(2, 1).verifying_key();
         assert_eq!(other.verify(&four, DOMAIN), forged, "another key");
         // The second posts the first's key: it does not hold it.
-        let mut taken = NextKey::sign(&key(2), DOMAIN, NodeId::new(2), (tenure, &next));
+        let mut taken = NextKey::sign(
+            &key(2),
+            DOMAIN,
+            (NodeId::new(2), Release::OURS),
+            (tenure, &next),
+        );
         taken.held = posted.held;
         let refused = Err(Rejection::Forged(NodeId::new(2)));
         assert_eq!(taken.verify(&four, DOMAIN), refused, "another member's");

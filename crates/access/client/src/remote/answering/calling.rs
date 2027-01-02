@@ -9,7 +9,6 @@
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
 
 use oleaph_consensus::Replicated;
 use oleaph_logs::RequestId;
@@ -21,6 +20,7 @@ use oleaph_storage::{
 use oleaph_watches::{Claim, Flight, Holds, Patience};
 
 use super::beside::Beside;
+use super::tried::holding::WAITS;
 use super::tried::writers::Writers;
 use super::tried::{Tried, answering, logs};
 use super::{failed, propose, query};
@@ -29,10 +29,6 @@ use crate::remote::{Reply, Stopped};
 /// The scripts whose calls wrote when this process's leaders last tried
 /// them as reads.
 static WRITERS: LazyLock<Writers> = LazyLock::new(Writers::default);
-
-/// How long a leader has a call wait for what another holds, before whoever
-/// proposed it is to ask again: shorter than they wait for an answer.
-const WAITS: Duration = Duration::from_secs(1);
 
 /// Whether a try is to tell what the call touches.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,9 +52,11 @@ pub(super) async fn called(replica: &impl Replicated, beside: Beside, call: Call
     let holds = replica.watches().filter(|_| call.app_name().is_some());
     let holds = holds.map(|watches| Arc::clone(watches.holds()));
     let leader = Leader { replica, beside };
-    let (Some(holds), Some(number)) = (holds, call.request()) else {
+    let Some(holds) = holds else {
         return leader.unheld(call, way).await;
     };
+    // One that nobody numbered awaits nothing, but it waits for others.
+    let number = call.request().unwrap_or_else(|| holds.stranger());
     let turn = Turn {
         number,
         holds,
@@ -221,7 +219,7 @@ impl<R: Replicated> Leader<'_, R> {
                 Next::Trace => traces = true,
                 Next::Settle(flying) => {
                     let settling = turn.holds.settle(turn.number, &flying, turn.patience);
-                    settling.await;
+                    let _settled = settling.await;
                 }
                 Next::Wait(touches) => {
                     let clearing = turn.holds.clear(turn.number, &touches, turn.patience);
@@ -263,6 +261,10 @@ impl<R: Replicated> Leader<'_, R> {
             .replica
             .read_apart(whose, move |state| {
                 let held = state.shard().keys();
+                // What it paid for before is not paid for again.
+                if let Some(came) = state.kv().replied(&asked) {
+                    return Ok((Tried::Came(came), asked));
+                }
                 let fits = asked.fits(held);
                 let opened = state.kv().opened(&asked, held);
                 unwritten_call(state, (&beside, &tracing), &opened, moment)
@@ -307,7 +309,7 @@ const fn may_pass(outcome: &Outcome) -> bool {
 /// What is to be logged of `call`, which runs with `kept` at `now`, if it wrote
 /// a key only after it sent a request that cannot be taken back, when it had
 /// touched no more than `held`.
-fn late(
+pub(crate) fn late(
     call: &Call,
     (kept, now): (&Kept, Deadline),
     touches: &Touches,

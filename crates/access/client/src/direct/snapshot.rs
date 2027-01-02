@@ -38,9 +38,11 @@ use crate::shards::pauses::{Pauses, pauses};
 use crate::shards::{Error, Shards};
 
 pub use self::moment::Moment;
+pub use self::watched::Watched;
 
 mod moment;
 pub(super) mod swept;
+mod watched;
 
 /// The graph of a space as of one moment, whichever shards hold it.
 #[derive(Debug)]
