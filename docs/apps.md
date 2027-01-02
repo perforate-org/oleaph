@@ -1300,7 +1300,9 @@ for whoever asks again not to pay twice. A payment that must never be lost track
 
 - In a `cft` space it works only while the app answers an HTTP request. Elsewhere, as in a task, the
   call fails and says so. In a `bft` space a task, a message and the answer to another request can
-  wait too, but only as long as the call keeps to the keys of one shard.
+  wait too.
+- In a `bft` space a call that runs on one shard, and reaches data on another only after it paid,
+  fails if an HTTP request or a client made it. Read that data before the call pays.
 - In a `bft` space the members of the committee send the request, each with the same
   `Idempotency-Key`, and the app gets the response that `f + 1` of them agree on: its status, its
   body and its `content-type`. If they do not agree, the request fails. A server that ignores the

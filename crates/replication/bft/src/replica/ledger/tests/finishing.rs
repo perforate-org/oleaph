@@ -497,7 +497,7 @@ fn set(steps: &str) -> Till {
 
 //= docs/apps.md#await-the-answer
 //# In a `bft` space a task, a message and the answer to another request can
-//# wait too, but only as long as the call keeps to the keys of one shard.
+//# wait too.
 #[test]
 fn what_hears_of_a_timer_may_pay() {
     let mut till = set("timer|free seat, write seat, pay");
@@ -513,7 +513,7 @@ fn what_hears_of_a_timer_may_pay() {
 
 //= docs/apps.md#await-the-answer
 //# In a `bft` space a task, a message and the answer to another request can
-//# wait too, but only as long as the call keeps to the keys of one shard.
+//# wait too.
 #[test]
 fn what_hears_of_an_answer_may_ask_more() {
     let mut till = set("web|write seat, pay");
@@ -528,7 +528,7 @@ fn what_hears_of_an_answer_may_ask_more() {
 
 //= docs/apps.md#await-the-answer
 //# In a `bft` space a task, a message and the answer to another request can
-//# wait too, but only as long as the call keeps to the keys of one shard.
+//# wait too.
 #[test]
 fn what_gets_a_message_may_pay_and_so_may_what_hears_the_reply() {
     let mut till = set("message|write got, pay|write told, tip");

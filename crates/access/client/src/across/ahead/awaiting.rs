@@ -89,8 +89,13 @@ pub(super) async fn go_on<S: Shards>(
             Next::Done(ending) => return Ok(Ok(Came::Ended(came, ending))),
             Next::Pause(ending) => {
                 if shards.now() >= until {
-                    let ending = awaiting.let_go(ending).await;
-                    return Ok(Ok(Came::Ended(came, ending)));
+                    // To begin anew would take as long again.
+                    return match awaiting.let_go(ending).await {
+                        Ending::Out(Transacted::Aborted) | Ending::Refused(_) => {
+                            Err(Error::Contended)
+                        }
+                        ending => Ok(Ok(Came::Ended(came, ending))),
+                    };
                 }
                 shards.pause(waits.next().unwrap_or(MOST_PAUSE)).await;
             }
@@ -221,16 +226,11 @@ impl<S: Shards> Awaiting<'_, '_, S> {
             _ => None,
         };
         if let Some(abort) = why.clone().filter(|abort| *abort != Abort::Crowded) {
-            let holders = all.into_iter().map(|shard| (shard, Prepared::Unknown));
-            let none = Changed::default();
-            let ending = self.coordinator.conclude(plan, holders.collect(), none);
-            return Next::Done(match (ending.await, abort) {
-                (Ending::Out(Transacted::Aborted), Abort::RolledBack(_)) => {
-                    Ending::Out(Transacted::Aborted)
-                }
-                (Ending::Out(Transacted::Aborted), abort) => Ending::Refused(abort),
-                (ending, _) => ending,
-            });
+            let ending = match abort {
+                Abort::RolledBack(_) => Ending::Out(Transacted::Aborted),
+                abort => Ending::Refused(abort),
+            };
+            return Next::Done(self.release((plan, all), ending).await);
         }
         // It may have been sent, or be sent yet, so it is asked for once more.
         self.asked_with = Some(answers);
@@ -274,20 +274,20 @@ impl<S: Shards> Awaiting<'_, '_, S> {
         if let Some((_, Abort::Delivered)) = refusal {
             return Next::Done(Ending::Refused(Abort::Delivered));
         }
-        // One that was not asked holds what it did.
-        for holder in &holders {
-            if prepared.iter().all(|(shard, _)| shard != holder) {
-                prepared.push((*holder, Prepared::Unknown));
-            }
-        }
+        // One that refused holds what it did, and so does one that was not asked.
+        prepared.retain(|(shard, prepared)| !holders.contains(shard) && prepared.may_hold());
+        let newly = prepared.into_iter().map(|(shard, _)| shard);
+        let all: Vec<_> = holders.into_iter().chain(newly).collect();
         let is_over = refusal
             .as_ref()
             .is_some_and(|(_, abort)| matches!(abort, Abort::RolledBack(_) | Abort::Unfounded(_)));
         if is_over || shards.now() >= until {
-            let none = Changed::default();
-            return Next::Done(self.coordinator.conclude(plan, prepared, none).await);
+            let ending = match refusal {
+                Some((_, abort)) if !is_over => Ending::Refused(abort),
+                _ => Ending::Out(Transacted::Aborted),
+            };
+            return Next::Done(self.release((plan, all), ending).await);
         }
-        let all = prepared.iter().map(|(shard, _)| *shard).collect();
         self.held = Some(Held {
             plan,
             shards: all,
@@ -311,10 +311,16 @@ impl<S: Shards> Awaiting<'_, '_, S> {
         while shards.now() < held.until {
             shards.pause(MOST_PAUSE).await;
         }
-        let holders = held.shards.into_iter();
+        self.release((held.plan, held.shards), ending).await
+    }
+
+    /// Has the shards let go of what `holders` hold of `plan`, whose call came to
+    /// `ending`: that, unless the transaction came out otherwise.
+    async fn release(&self, (plan, holders): (Plan, Vec<ShardId>), ending: Ending) -> Ending {
+        let holders = holders.into_iter();
         let prepared = holders.map(|shard| (shard, Prepared::Unknown)).collect();
         let none = Changed::default();
-        match self.coordinator.conclude(held.plan, prepared, none).await {
+        match self.coordinator.conclude(plan, prepared, none).await {
             Ending::Out(Transacted::Aborted) => ending,
             other => other,
         }

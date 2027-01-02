@@ -21,9 +21,8 @@ use crate::error::{Error, Result};
 /// What a call fails with that awaits the answer to an HTTP request where
 /// nobody sends it.
 pub const UNSENT: &[u8] = b"ERR an app cannot await the answer to an HTTP request here. In a \
-    cft space it can only as it answers a request, and in a bft one only with \
-    the keys of one shard: call out with NewReply instead, or db.callOut in \
-    JavaScript";
+    cft space it can only as it answers a request: call out with NewReply \
+    instead, or db.callOut in JavaScript";
 
 /// What tells apart the requests of a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

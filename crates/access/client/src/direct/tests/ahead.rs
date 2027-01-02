@@ -1,6 +1,7 @@
 //! Calls of apps across two shards, which run them themselves if they are
 //! Byzantine fault tolerant, against replicas that apply what they are sent.
 
+mod asking;
 mod kept;
 mod paying;
 
@@ -80,6 +81,8 @@ struct Pair {
     scripted: Mutex<VecDeque<Reply>>,
     /// How many of the next writes apply, and nobody hears that they did.
     unheard: AtomicUsize,
+    /// What the first shard has its members ask for calls across both.
+    asks: asking::Asks,
 }
 
 impl Pair {
@@ -128,6 +131,7 @@ impl Pair {
             began: None,
             scripted: Mutex::default(),
             unheard: AtomicUsize::new(0),
+            asks: asking::Asks::default(),
         }
     }
 
@@ -266,6 +270,7 @@ impl Shards for Pair {
             }
             Call::Rehearse(asked) => {
                 self.count_rehearsal();
+                let asked = self.asks.recalled(self.now(), *asked);
                 asked.answer(replica, Deadline::from_millis(NOW)).await
             }
             Call::Propose(Command::Call(_)) if !self.scripted.lock().is_empty() => {
@@ -280,6 +285,9 @@ impl Shards for Pair {
                 if self.bars(&command) {
                     return Some(Reply::Applied(Outcome::Aborted(Abort::Uninstalled)));
                 }
+                if let Some(asked) = self.asks.answer(self, (shard, &command)).await {
+                    return asked;
+                }
                 let ran = matches!(command, Command::Ahead(_) | Command::Prepare(_));
                 let late = ran.then(|| self.late.lock().take()).flatten();
                 if let Some(late) = late {
@@ -293,6 +301,9 @@ impl Shards for Pair {
             Call::Grounded(command, proofs) => {
                 if matches!(*command, Command::Ahead(_)) {
                     self.shown.lock().push(shard);
+                }
+                if let Some(asked) = self.asks.answer(self, (shard, &command)).await {
+                    return asked;
                 }
                 answer(replica, Call::Grounded(command, proofs)).await
             }
