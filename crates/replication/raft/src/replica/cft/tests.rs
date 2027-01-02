@@ -32,6 +32,7 @@ use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
+use super::machine::herald::testing::{DRAWN, install, say};
 use super::machine::{Ground, Held, Heralds, Nursery, ShardMachine};
 use super::opening::{Planted, catch_up, founded, goes_with, opened};
 use super::{Directory, Effect, Loaded, Reach, Replica};
@@ -371,6 +372,40 @@ fn a_leader_reads_every_write_before_and_a_follower_points_at_it() {
             matches!(unwritten, Error::NotLeader { .. }),
             "{unwritten:?}"
         );
+    });
+}
+
+/// What the last `draw` of the app drew from, as `replica` holds it.
+fn drew(replica: &Replica<Test>) -> Vec<u8> {
+    replica.read_local(|state| {
+        let value = state.kv().get(DRAWN.as_bytes()).unwrap();
+        value.map(Cow::into_owned).unwrap()
+    })
+}
+
+//= docs/apps.md#draw-random-values
+//# the leader takes 32 bytes from its operating system for each call, and the
+//# log hands them to the other replicas.
+/// The leader draws once, and its log tells the others what.
+#[test]
+fn every_replica_gives_a_call_the_same_to_draw_from() {
+    SimRuntime::with_seed(31).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        let _started = [1, 2, 3].map(|node| cluster.start(node));
+        let leader = cluster.leader().await;
+        let _installed = leader.replicate(install()).await.unwrap();
+        let mut drawn = Vec::new();
+        for _ in 0..2 {
+            let (index, _) = leader.replicate(say("draw")).await.unwrap();
+            for node in [1, 2, 3] {
+                cluster.applied(node, index).await;
+            }
+            let held = [1, 2, 3].map(|node| drew(&cluster.replica(node)));
+            assert_eq!(held[0].len(), 32, "from the bytes of the log");
+            assert_eq!([&held[1], &held[2]], [&held[0]; 2]);
+            drawn.extend(held.into_iter().next());
+        }
+        assert_ne!(drawn[0], drawn[1], "each call from its own");
     });
 }
 

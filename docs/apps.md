@@ -1183,6 +1183,58 @@ about half the CPU time.
   replica of the shard, and for a client that asks the committee itself.
 - A `cft` space has no such choice: the leader of a shard answers its reads alone.
 
+## Draw random values
+
+Draw them with what your language has for secrets, for the winner of a lottery as for an id:
+
+| Language | Draw with |
+| --- | --- |
+| JavaScript | `crypto.randomUUID()`, `crypto.getRandomValues()`, or `randomInt(6)` of `node:crypto` |
+| Go | `crypto/rand` |
+| Rust | the crates `rand`, `getrandom` and `uuid` |
+
+```ts
+import { randomInt } from "node:crypto";
+
+const winner = players[randomInt(players.length)];
+```
+
+Every replica draws the same, no two calls do, and nobody knows a value ahead:
+
+- In a `cft` space, the leader takes 32 bytes from its operating system for each call, and the log
+  hands them to the other replicas. For an HTTP request, the node that took it does, as the app may
+  [run again](#await-the-answer) with the same.
+- In a `bft` space, a value is put together from what `f + 1` members keep to themselves until the
+  call has its place in the order. No `f` members can know it earlier, or choose it.
+
+That has a price in a `bft` space alone. A call that draws waits for one or two more messages between
+the members, however many values it draws. With 40 ms for a message, a call took 180 ms that took
+135 without. The members learn which procedures and paths draw, and the others do not wait, unless
+one that does is applied with them. The first call that draws runs twice.
+
+What `Math.random()` and `math/rand` give costs no wait, but whoever knows the call can work it out.
+
+A call that writes on more than one shard of a `bft` space is given its value before it commits, as no
+shard alone can have it run. The shard of the first key that it declares gives it one and keeps the
+call until it ran. Whoever asked sees the value then, but cannot get another for the call, or stop
+it: if they do not go on, the members of that shard run it. Giving the value takes one more order.
+
+A call that only reads waits for nobody in a `bft` space either: the node that asks for it draws the
+value, and tells the members with the call. It is new each time, but that node could ask until it
+likes the reply. What others are to trust, such as who won, a call that writes has to draw.
+
+Three things to mind:
+
+- **A call can fail once it has drawn**, and then nothing that it wrote is kept. If a player can make
+  that happen, they undo a draw that they lost. Take the stake in one call, and draw in another, such
+  as that of a timer.
+- **A call on several shards of a `bft` space runs a moment after its value is known.** Who asked for
+  it, and who runs a member, may change what the call reads before it does. Settle who takes part,
+  and with what, in a call before, and have the one that draws read only that. If it cannot run
+  within five minutes, it never does.
+- **What is drawn is no secret from who runs the nodes.** Every member of a `bft` space runs the call,
+  so do not make keys or passwords there.
+
 ## Call out over HTTP
 
 An app calls other servers in one of two ways. It [awaits the answer](#await-the-answer) as any

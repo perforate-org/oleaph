@@ -7,6 +7,7 @@
 //!         | 4 ran version u32(count) answer*
 //!         | 5 called stamp (1 bytes(reply) | 2 bytes(failure)) burned
 //!         | 6 graphed version graph-answer | 7 decided stamp
+//!         | 8 pledged version value [u8; 32] (0 | 1 deadline)
 //! answer  = 1 value (0 | 1 bytes) | 2 integer i64 | 3 lifetime lifetime u64(now)
 //! abort   = 1 conflict bytes(key) version
 //!         | 2 locked bytes(key) txn primary deadline
@@ -33,6 +34,7 @@
 //! `unhanded` and `barred` are a byte each, as [`Unhanded`] and
 //! [`Barred`] count from 1.
 
+use std::fmt;
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -51,12 +53,14 @@ const RAN: u8 = 4;
 const CALLED: u8 = 5;
 const GRAPHED: u8 = 6;
 const DECIDED: u8 = 7;
+const PLEDGED: u8 = 8;
 
 const VALUE: u8 = 1;
 const INTEGER: u8 = 2;
 const LIFETIME: u8 = 3;
 const VALUES: u8 = 4;
 const NONE: u8 = 0;
+const UNTIL: u8 = 1;
 const SOME: u8 = 1;
 
 const CONFLICT: u8 = 1;
@@ -123,6 +127,8 @@ const PARTING: u8 = 42;
 const OVERPOSTED: u8 = 41;
 /// The tag of [`Abort::Paused`].
 const PAUSED: u8 = 43;
+/// The tag of [`Abort::Undrawn`].
+const UNDRAWN: u8 = 45;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -192,6 +198,14 @@ pub enum Outcome {
         /// What the graph answered.
         answer: GraphAnswer,
     },
+    /// The shard gave a call across shards a random value to draw of, and has
+    /// it run with that ([`Random::Wanted`](crate::Random::Wanted)).
+    Pledged {
+        /// The newest version the shard then had.
+        at: Version,
+        /// The value, and until when the call runs.
+        pledge: Pledge,
+    },
 }
 
 impl Outcome {
@@ -206,7 +220,8 @@ impl Outcome {
             | Self::Decided(_)
             | Self::Ran { .. }
             | Self::Called { .. }
-            | Self::Graphed { .. } => Some(self),
+            | Self::Graphed { .. }
+            | Self::Pledged { .. } => Some(self),
         }
     }
 
@@ -219,7 +234,8 @@ impl Outcome {
             Self::Committed(at)
             | Self::Prepared { version: at, .. }
             | Self::Ran { at, .. }
-            | Self::Graphed { at, .. } => {
+            | Self::Graphed { at, .. }
+            | Self::Pledged { at, .. } => {
                 *at = newest.min(*at);
             }
             Self::Decided(at) | Self::Called { at, .. } => {
@@ -267,6 +283,10 @@ impl Outcome {
                 put_version(out, GRAPHED, *at);
                 answer.encode(out);
             }
+            Self::Pledged { at, pledge } => {
+                put_version(out, PLEDGED, *at);
+                pledge.encode(out);
+            }
         }
         Ok(())
     }
@@ -301,6 +321,10 @@ impl Outcome {
                 at: read_version(reader)?,
                 answer: GraphAnswer::decode(reader)?,
             }),
+            PLEDGED => Ok(Self::Pledged {
+                at: read_version(reader)?,
+                pledge: Pledge::decode(reader)?,
+            }),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -316,7 +340,8 @@ impl Outcome {
             Self::Committed(version)
             | Self::Prepared { version, .. }
             | Self::Ran { at: version, .. }
-            | Self::Graphed { at: version, .. } => Ok(version),
+            | Self::Graphed { at: version, .. }
+            | Self::Pledged { at: version, .. } => Ok(version),
             Self::Decided(at) | Self::Called { at, .. } => Ok(at.version()),
             Self::Aborted(abort) => Err(abort),
         }
@@ -585,6 +610,11 @@ pub enum Abort {
     /// Making it again soon may succeed.
     #[error("the app is not set up yet: try again soon")]
     Starting,
+    /// The call drew a random value that nobody may know ahead, and there was
+    /// none for it: its shard had yet to learn that it draws one, or to make
+    /// more. It wrote nothing. Making it again soon may succeed.
+    #[error("there was no random value for the call yet: try again soon")]
+    Undrawn,
     /// The operator or a controller of the space paused what the call asks of
     /// the app until this moment, unless they lift it before: nothing ran.
     #[error("the app is paused for this: try again later")]
@@ -683,6 +713,17 @@ impl Failure {
 }
 
 impl Abort {
+    /// Whether what the shard itself has an app do may come to something at a
+    /// later height, though nothing of the app's changed: a prepared transaction
+    /// was in the way, or the height had no random value to draw from.
+    #[must_use]
+    pub const fn is_passing(&self) -> bool {
+        matches!(
+            self,
+            Self::Held { .. } | Self::Locked { .. } | Self::Undrawn
+        )
+    }
+
     /// The same, as [`Outcome::known_in`] names it.
     #[must_use]
     pub fn known_in(mut self, area: &Prefix) -> Option<Self> {
@@ -730,6 +771,7 @@ impl Abort {
             | Self::Skewed(_)
             | Self::Crowded
             | Self::Starting
+            | Self::Undrawn
             | Self::Paused(_)
             | Self::Unstarted(_)
             | Self::Overcalled
@@ -782,6 +824,7 @@ impl Abort {
             Self::Skewed(id) => put_txn(out, SKEWED, *id),
             Self::Crowded => out.push(CROWDED),
             Self::Starting => out.push(STARTING),
+            Self::Undrawn => out.push(UNDRAWN),
             Self::Paused(until) => {
                 out.push(PAUSED);
                 until.encode(out);
@@ -873,6 +916,7 @@ impl Abort {
             SKEWED => Self::Skewed(TxnId::decode(reader)?),
             CROWDED => Self::Crowded,
             STARTING => Self::Starting,
+            UNDRAWN => Self::Undrawn,
             PAUSED => Self::Paused(Deadline::decode(reader)?),
             UNSTARTED => Self::Unstarted(reader.bytes()?.to_vec()),
             OUTDATED => Self::Outdated(Format::new(reader.read()?)),
@@ -1243,13 +1287,85 @@ impl Unhanded {
     }
 }
 
+/// That a shard gave a call across Byzantine fault tolerant shards a random
+/// value, which nobody may know before the call is sure to run, nor choose,
+/// nor back out of.
+///
+/// No shard alone can have such a call run as it gives it a place in its
+/// ledger, as it does for a call of its own. So the shard of the call's first
+/// key gives it a value there, and pledges that it runs: it keeps both until it
+/// did, whoever brings it about. Whoever asked for the call sees the value and
+/// may stop there, and the shard's members go on without them
+/// (`specs/ahead/ahead.qnt`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Pledge {
+    value: [u8; 32],
+    /// Until when the call runs, if nothing said so before.
+    until: Option<Deadline>,
+}
+
+/// Without the value, which whoever reads it could use before the call runs.
+impl fmt::Debug for Pledge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pledge")
+            .field("until", &self.until)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Pledge {
+    /// That of a call given `value`, which runs until `until`, if nothing that
+    /// brought it says until when.
+    #[must_use]
+    pub const fn new(value: [u8; 32], until: Option<Deadline>) -> Self {
+        Self { value, until }
+    }
+
+    /// The value.
+    #[must_use]
+    pub const fn value(&self) -> [u8; 32] {
+        self.value
+    }
+
+    /// Until when the call runs, if nothing said so before.
+    #[must_use]
+    pub const fn until(&self) -> Option<Deadline> {
+        self.until
+    }
+
+    /// Appends `value [u8; 32] | 0`, or `1 | deadline` in place of that 0.
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.value);
+        match self.until {
+            None => out.push(NONE),
+            Some(until) => {
+                out.push(UNTIL);
+                until.encode(out);
+            }
+        }
+    }
+
+    /// Reads what [`Pledge::encode`] wrote off the front of `reader`.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let value = reader.read()?;
+        let until = match reader.read::<u8>()? {
+            NONE => None,
+            UNTIL => Some(Deadline::decode(reader)?),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(Self { value, until })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_data::Format;
     use proptest::prelude::*;
 
-    use super::{Abort, Answer, Barred, Failure, Interpreted, Metered, Outcome, Stale, Unhanded};
+    use super::{
+        Abort, Answer, Barred, Failure, Interpreted, Metered, Outcome, Pledge, Stale, Unhanded,
+    };
     use crate::across::{Deadline, Moments, Primary, Stamp, TxnId};
     use crate::lifetime::Lifetime;
     use crate::span::SpaceId;
@@ -1275,6 +1391,14 @@ mod tests {
             version: Version::new(7),
         };
         assert_eq!(stale.to_string(), "`a` changed at v7");
+    }
+
+    #[test]
+    fn a_pledge_is_printed_without_its_value() {
+        let until = Some(Deadline::from_millis(7));
+        let printed = format!("{:?}", Pledge::new([213; 32], until));
+        assert!(printed.contains("until"), "{printed}");
+        assert!(!printed.contains("213"), "{printed}");
     }
 
     fn abort() -> impl Strategy<Value = Abort> {
@@ -1352,6 +1476,7 @@ mod tests {
             Just(Abort::Exhausted),
             Just(Abort::Crowded),
             Just(Abort::Starting),
+            Just(Abort::Undrawn),
             any::<u64>().prop_map(|until| Abort::Paused(Deadline::from_nanos(until))),
             proptest::collection::vec(any::<u8>(), 0..9).prop_map(Abort::Unstarted),
             any::<u32>().prop_map(|number| Abort::Outdated(Format::new(number))),
@@ -1392,6 +1517,12 @@ mod tests {
                     answers,
                 }
             }),
+            (any::<u64>(), any::<[u8; 32]>(), any::<Option<u64>>()).prop_map(
+                |(at, value, until)| Outcome::Pledged {
+                    at: Version::new(at),
+                    pledge: Pledge::new(value, until.map(Deadline::from_nanos)),
+                }
+            ),
             (
                 any::<u64>(),
                 any::<bool>(),

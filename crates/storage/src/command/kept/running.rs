@@ -40,6 +40,7 @@ mod touches;
 use self::log::{Logged, Logging};
 use self::touches::Reading;
 pub use self::touches::Touches;
+use crate::command::body::Chance;
 pub use crate::command::outcall::awaited::UNSENT;
 use crate::command::outcall::awaited::{Answers, Wanted};
 
@@ -52,6 +53,7 @@ pub struct Body<'body> {
     allowance: Allowance,
     awaited: Awaited,
     writing: Format,
+    chance: Chance,
 }
 
 /// Who waits for a call to end.
@@ -76,6 +78,7 @@ impl<'body> Body<'body> {
             allowance,
             awaited: Awaited::ByShard,
             writing: Format::FIRST,
+            chance: Chance::Call,
         }
     }
 
@@ -89,6 +92,18 @@ impl<'body> Body<'body> {
     #[must_use]
     pub const fn writing_in(self, writing: Format) -> Self {
         Self { writing, ..self }
+    }
+
+    /// The same, whose random values are made of `chance`.
+    #[must_use]
+    pub const fn drawing_from(self, chance: Chance) -> Self {
+        Self { chance, ..self }
+    }
+
+    /// What the random values it draws are made of.
+    #[must_use]
+    pub const fn chance(&self) -> Chance {
+        self.chance
     }
 
     /// The format that its app writes data in.
@@ -156,6 +171,8 @@ pub struct Kept {
     noting: Option<Noting>,
     /// The index of the shard to search.
     index: Searched,
+    /// What the random values it draws are made of.
+    chance: Chance,
     /// Where results of its calls are kept.
     worked: Worked,
     tracing: Tracing,
@@ -182,7 +199,10 @@ impl Kept {
             (None, None) => true,
             (Some(_), None) | (None, Some(_)) => false,
         };
-        let rest = |kept: &Self| (kept.allowance, kept.release, kept.graph, kept.awaited);
+        let rest = |kept: &Self| {
+            let may = (kept.allowance, kept.release, kept.graph, kept.awaited);
+            (may, kept.chance)
+        };
         let same_beside = self.index == other.index && self.worked == other.worked;
         same_body && rest(self) == rest(other) && same_beside
     }
@@ -198,9 +218,21 @@ impl Kept {
             awaited: Awaited::ByShard,
             noting: None,
             index: Searched::NONE,
+            chance: Chance::Call,
             worked: Worked::NOWHERE,
             tracing: Tracing::Untold,
         }
+    }
+
+    /// The same, for a call whose random values are made of `chance`.
+    #[must_use]
+    pub fn drawing_from(self, chance: Chance) -> Self {
+        Self { chance, ..self }
+    }
+
+    /// What the random values that the call draws are made of.
+    pub(crate) const fn chance(&self) -> Chance {
+        self.chance
     }
 
     /// The same, for a call that may reach the graph as `access` says.
@@ -383,6 +415,7 @@ impl Kept {
         Body::new(digest, bytes, self.allowance)
             .awaited_so(self.awaited)
             .writing_in(writing)
+            .drawing_from(self.chance)
     }
 
     /// The body, if kept.
@@ -520,14 +553,8 @@ impl Kept {
             let left = (outcome, printed, burned);
             logging.ended((trigger, &what), left, || call.number(now))
         });
-        // One it does declare is on another shard.
-        let barred = |key: Vec<u8>| {
-            if call.declares(&key) {
-                Abort::Ungraphed
-            } else {
-                Abort::Undeclared(key)
-            }
-        };
+        let stopped = astray.map(|key| barred(call, key)).or(stopped);
+        let (interpreted, stopped) = call.settling(interpreted, stopped);
         let mut writes = match (&interpreted, effect) {
             (Interpreted::Replied(_), Effect::Applied) => by_graph.written_with(batch),
             (Interpreted::Failed(_), _) | (_, Effect::Dropped) => {
@@ -550,7 +577,7 @@ impl Kept {
             reply: interpreted,
             writes,
             keeps,
-            stopped: astray.map(barred).or(stopped),
+            stopped,
             asked,
             burned,
             read,
@@ -558,6 +585,16 @@ impl Kept {
             touches,
             wanted: None,
         }))
+    }
+}
+
+/// Why `call` came to nothing, which reached for a `key` that it may not. One
+/// that it does declare is on another shard.
+fn barred(call: &Call, key: Vec<u8>) -> Abort {
+    if call.declares(&key) {
+        Abort::Ungraphed
+    } else {
+        Abort::Undeclared(key)
     }
 }
 
@@ -1094,14 +1131,13 @@ impl Came {
         if !call.is_web() {
             return Self::Ran(language.interpret(running, call, session));
         }
-        let Some(incoming) = call.incoming() else {
+        let (Some(incoming), Some((_, target))) = (call.incoming(), call.head()) else {
             let reason = b"ERR the call holds no HTTP request".to_vec();
             return Self::Ran(Interpreted::Failed(reason));
         };
-        let target = incoming.target().to_owned();
         let began = Instant::now();
         let visited = language.visit(running, call, incoming, session);
-        Self::Visited(target, began.elapsed(), visited)
+        Self::Visited(target.to_owned(), began.elapsed(), visited)
     }
 
     /// What it is logged as, and what is replied. An answer to an HTTP

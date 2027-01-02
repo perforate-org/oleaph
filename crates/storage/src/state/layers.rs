@@ -36,6 +36,7 @@ impl KvStateOn<AnyMedium> {
             clock: self.clock.clone(),
             locks: self.locks.clone(),
             procedures: self.procedures.clone(),
+            chance: self.chance,
             transit: self.transit.clone(),
             held: None,
             due: self.due.clone(),

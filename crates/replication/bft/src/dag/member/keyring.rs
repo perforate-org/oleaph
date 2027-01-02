@@ -194,6 +194,11 @@ impl Keyring {
         self.vault.next(&mut self.source).map(self.hands)
     }
 
+    /// Fills `bytes` at random, if there is any randomness.
+    pub(super) fn fill(&mut self, bytes: &mut [u8]) -> Option<()> {
+        (self.source)(bytes).ok()
+    }
+
     /// What the member asks others with next: drawn at random.
     ///
     /// # Errors

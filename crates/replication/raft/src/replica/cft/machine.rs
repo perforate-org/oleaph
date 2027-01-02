@@ -28,8 +28,8 @@ use oleaph_graph::Swap;
 use oleaph_levels::{Course, Release};
 use oleaph_shard::{Applied, Begun, Mark, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{
-    Abort, AnyMedium, Command, Deadline, Entered, Notes as _, Outcome, Restrata, Room, Spans,
-    Version,
+    Abort, AnyMedium, Chance, Command, Deadline, Entered, Notes as _, Outcome, Restrata, Room,
+    Spans, Version,
 };
 use oleaph_wal::{Flusher, disk};
 use oleaph_watches::{Noting, Watches};
@@ -560,7 +560,8 @@ impl ShardMachine {
             .map_err(Error::from)?;
         inner.state = state;
         inner.begin();
-        let _done = inner.noted(now, Command::Kv(wrote), (None, Version::ZERO))?;
+        let wrote = (Command::Kv(wrote), Chance::Missing);
+        let _done = inner.noted(now, wrote, (None, Version::ZERO))?;
         let applied = inner.held.applied;
         inner.end(applied);
         drop(inner);
@@ -937,7 +938,9 @@ impl Inner {
         let level = self.held.carried.level();
         let order = Logged::decode(level, order).map_err(unread)?;
         let applied = match order {
-            Logged::Command(moment, command) => self.command(index, moment, command)?,
+            Logged::Command(moment, chance, command) => {
+                self.command((index, moment), (command, chance))?
+            }
             Logged::Split(moment, split, members) => {
                 self.split((index, moment), &split, members)?
             }
@@ -960,8 +963,13 @@ impl Inner {
         Ok(applied)
     }
 
-    /// Applies `command` at `index`, which was logged at `moment`.
-    fn command(&mut self, index: Index, moment: Deadline, command: Command) -> Result<Applied> {
+    /// Applies `command`, which draws of its chance, at `index`: it was logged at
+    /// `moment`.
+    fn command(
+        &mut self,
+        (index, moment): (Index, Deadline),
+        command: (Command, Chance),
+    ) -> Result<Applied> {
         let (version, before) = (Version::new(index.get()), self.state.kv().version());
         let moment = self.held.carried.pledge().applies_at(moment);
         let watches = Arc::clone(&self.watches);
@@ -976,8 +984,8 @@ impl Inner {
     /// notes what it changes, if any of it is watched.
     fn noted(
         &mut self,
-        (version, moment): (Version, Deadline),
-        command: Command,
+        stamp: (Version, Deadline),
+        (command, chance): (Command, Chance),
         (mut noting, before): (Option<Noting<'_>>, Version),
     ) -> Result<Applied> {
         let is_install = matches!(command, Command::Install(_));
@@ -988,7 +996,7 @@ impl Inner {
         let steps = &mut self.steps;
         let applied = self
             .state
-            .apply_noting(version, moment, command, |noted| {
+            .apply_drawing(stamp, (command, chance), |noted| {
                 followers.noted(noted);
                 announcing.noted(noted);
                 steps.noted(noted);

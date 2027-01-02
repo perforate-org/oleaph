@@ -6,7 +6,7 @@ use oleaph_storage::{
     OutcallId, Outcome, Passage, Prepare, Primary, SpaceId, Span, Unhanded, Version, Way,
 };
 
-use super::{Carried, Incoming, Letter, Letters, Unbrought, run};
+use super::{Carried, Incoming, Letter, Letters, Unbrought, replied, run};
 use crate::fixture::{Tick, committee, vouchers};
 use crate::order::Conveyance;
 use crate::order::Order;
@@ -337,6 +337,13 @@ fn a_message_that_finds_no_fuel_is_brought_again() {
         "{settled:?}"
     );
     assert_eq!(apply(&mut there, next), Settled::Carried);
+}
+
+#[test]
+fn a_delivery_that_a_later_height_may_make_has_no_reply_yet() {
+    let aborted = |abort| replied(Applied::Data(Outcome::Aborted(abort)));
+    assert_eq!(aborted(Abort::Undrawn), None);
+    assert!(matches!(aborted(Abort::Expired), Some(Err(_))));
 }
 
 #[test]

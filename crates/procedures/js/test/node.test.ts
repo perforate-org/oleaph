@@ -111,16 +111,17 @@ test("the process has no environment and works at the root", () => {
   assert.throws(() => process.exit(0), /not available in Oleaph apps/);
 });
 
-test("the console says what happened and where, and in a call it is logged at its level", () => {
+test("in a call the console logs at its level, and what is random comes from the host", () => {
   // As the app's engine has it: `stack` is a getter that names the places alone,
   // and what is logged goes to the host.
   const run = `
     import { registerHooks } from "node:module";
     const said = [];
     globalThis.print = (level, text) => said.push([level, text]);
+    globalThis.getInsecureRandomU64 = () => 3n << 62n;
     registerHooks({
-      resolve: (name, context, next) => name.startsWith("oleaph:")
-        ? { url: "data:text/javascript,export const print = globalThis.print;", shortCircuit: true }
+      resolve: (name, context, next) => /^(oleaph|wasi):/.test(name)
+        ? { url: "data:text/javascript,export const { print, getInsecureRandomU64 } = globalThis;", shortCircuit: true }
         : next(name, context),
     });
     const places = "draw@app.js:1:2\\n@app.js:3:4\\n";
@@ -132,6 +133,7 @@ test("the console says what happened and where, and in a call it is logged at it
     console.error("so", error);
     for (const end of globalThis[Symbol.for("oleaph.building")]) end();
     for (const level of ["debug", "log", "info", "warn", "error"]) console[level](level, { at: 1 });
+    console.log(Math.random());
     // Where it is traced from is told as Node has it, which is this script.
     console.trace("here");
     said.push(said.pop().map((text) => text.split("\\n")[0]));
@@ -146,6 +148,7 @@ test("the console says what happened and where, and in a call it is logged at it
     ["info", 'info {"at":1}'],
     ["warn", 'warn {"at":1}'],
     ["error", 'error {"at":1}'],
+    ["info", "0.75"],
     ["debug", "here Error: trace"],
   ]);
 });

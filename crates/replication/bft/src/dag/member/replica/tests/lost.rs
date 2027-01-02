@@ -8,7 +8,7 @@ use super::renew::made;
 use super::*;
 
 /// The files in `dir` whose names end in `kind`, those written last at the end.
-fn files(dir: &Path, kind: &str) -> Vec<PathBuf> {
+pub(super) fn files(dir: &Path, kind: &str) -> Vec<PathBuf> {
     let entries = fs::read_dir(dir).unwrap();
     let paths = entries.map(|entry| entry.unwrap().path());
     let mut paths: Vec<_> = paths
@@ -19,7 +19,7 @@ fn files(dir: &Path, kind: &str) -> Vec<PathBuf> {
 }
 
 /// Changes a byte of the file at `path`, `at` bytes from its start.
-fn rot(path: &Path, at: usize) {
+pub(super) fn rot(path: &Path, at: usize) {
     let mut bytes = fs::read(path).unwrap();
     bytes[at] ^= 1;
     fs::write(path, bytes).unwrap();

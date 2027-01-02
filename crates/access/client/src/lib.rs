@@ -86,10 +86,10 @@ mod fixture {
     use oleaph_shard::ShardId;
     use oleaph_storage::group;
     use oleaph_storage::{
-        AppName, Asking, Body, Call, Calling, Deadline, Digest, End, Face, Hit, Interpret,
-        Interpreted, Language, Level, Library, Lines, LogEntry, Mail, Method, Outcall, Place,
-        Published, Readiness, Recalled, Recipient, Request, Said, Scribe, Seek, Span, Unread,
-        WriteBatch,
+        Abort, AppName, Asking, Body, Call, Calling, Chance, Deadline, Digest, End, Face, Hit,
+        Interpret, Interpreted, Language, Level, Library, Lines, LogEntry, Mail, Method, Outcall,
+        Place, Published, Readiness, Recalled, Recipient, Request, Said, Scribe, Seek, Span,
+        Unread, WriteBatch,
     };
     use parking_lot::Mutex;
 
@@ -110,9 +110,10 @@ mod fixture {
     /// `ok`; `mail` sends the daemon its argument names a mail; `both` sets one
     /// whose handler declares them all; `rang`, that handler, writes `rang` to each prefix it
     /// declares, and replies `ok`; `add` adds its argument to what a key of its area counts, and
-    /// `tell` replies that; `say` publishes, and replies `ok`; and `steps` does what its
-    /// arguments say: `read k`, `write k`, `pay`, `look`, or `free k`, which ends the call unless
-    /// nobody has `k`.
+    /// `tell` replies that; `draw` writes `1` to each key its arguments name, and replies what it may
+    /// draw random values from, or stops where that is nothing; `say` publishes, and replies `ok`;
+    /// and `steps` does what its arguments say: `read k`, `write k`, `pay`, `look`, or `free k`,
+    /// which ends the call unless nobody has `k`.
     struct Shop;
 
     impl Interpret for Shop {
@@ -200,6 +201,7 @@ mod fixture {
                 Some(b"kept") => return kept(call, session),
                 Some(b"find") => return find(call, session),
                 Some(b"given") => return Interpreted::Replied(given(&body)),
+                Some(b"draw") => return draw(call, &body, session),
                 Some(b"node") => return node(call, session),
                 Some(b"there") => return there(call, session),
                 Some(b"link") => return link(call, session),
@@ -236,6 +238,17 @@ mod fixture {
                 Face::Procedures
             }
         }
+    }
+
+    /// Replies what the values it draws are made of, and writes the keys it is
+    /// given.
+    fn draw(call: &Call, body: &Body<'_>, session: &mut Calling<'_, '_>) -> Interpreted {
+        if body.chance() == Chance::Missing {
+            let _unread = session.stop(Abort::Undrawn);
+        }
+        let put = |batch: WriteBatch, key: &Vec<u8>| batch.put(key.clone(), "1");
+        session.write(call.args().iter().fold(WriteBatch::new(), put));
+        Interpreted::Replied(format!("{:?}", body.chance()).into_bytes())
     }
 
     /// How much a call of `body` may burn, and who waits for it.

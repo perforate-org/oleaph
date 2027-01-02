@@ -41,13 +41,14 @@ use std::task::{Context, Poll, Waker};
 use oleaph_data::Formats;
 use oleaph_rates::Rules;
 use oleaph_storage::{
-    Body, Call, Caller, Calling, Card, Deadline, Digest, Duty, Face, Incoming, Interpret,
+    Abort, Body, Call, Caller, Calling, Card, Deadline, Digest, Duty, Face, Incoming, Interpret,
     Interpreted, Library, Readiness, Response, Sizes, UNSENT, Unadmitted, Wanted,
 };
 use wasmtime::{Engine, Store, Trap};
 
 use crate::components::depth::is_too_deep;
 use crate::components::{Components, Procedural};
+use crate::host::dice::{Seeds, Undrawn};
 use crate::host::results::{App as _, Question};
 use crate::host::{Host, ProceduresPre};
 use crate::mailbox::{Errand, Mailbox};
@@ -125,7 +126,7 @@ impl Wasm {
                 metered(self.store(host), fuel, |store| say(store, procedures))
             }
             Procedural::Visited(procedures) => {
-                let visitor = Visitor::new(host, [0; 32], None);
+                let visitor = Visitor::new(host, &Seeds::UNUSED, None);
                 metered(self.store_visited(visitor), fuel, |store| {
                     say(store, procedures)
                 })
@@ -148,14 +149,14 @@ impl Wasm {
             Host::new(mailbox.clone(), (session.now(), call.caller()), &body).of(linked.app());
         let fuel = body.fuel().get();
         let printed = host.printed().clone();
-        let seed = web::seed(call, session.now());
+        let seeds = Seeds::of(call, session.now(), body.chance());
         let errands = (&mailbox, &mut *session);
         let metered = match procedures {
             Procedural::Plain(procedures) => metered(self.store(host), fuel, |store| {
                 drive((store, None), (procedures, name, call), errands, fuel)
             }),
             Procedural::Visited(procedures) => {
-                let visitor = Visitor::new(host, seed, call.answers());
+                let visitor = Visitor::new(host, &seeds, call.answers());
                 let fetching = Some(visitor.fetching());
                 metered(self.store_visited(visitor), fuel, |store| {
                     drive((store, fetching), (procedures, name, call), errands, fuel)
@@ -193,7 +194,7 @@ impl Wasm {
         };
         let (answered, work) = match served((working, None), (&mailbox, session, call), fuel) {
             Ok(Ok(worked)) => worked,
-            Ok(Err(error)) => return Ran::Trapped(error),
+            Ok(Err(error)) => return stopped(error, session),
             Err(stopped) => return stopped,
         };
         session.ran(work.burned(), printed.take());
@@ -231,7 +232,8 @@ impl Wasm {
         let host =
             Host::new(mailbox.clone(), (session.now(), call.caller()), &body).of(linked.app());
         let printed = host.printed().clone();
-        let visitor = Visitor::new(host, web::seed(call, session.now()), call.answers());
+        let seeds = Seeds::of(call, session.now(), body.chance());
+        let visitor = Visitor::new(host, &seeds, call.answers());
         let errands = (&mailbox, call, &mut *session);
         let fuel = body.fuel().get();
         let (served, burned) = metered(self.store_visited(visitor), fuel, |store| {
@@ -309,6 +311,16 @@ fn say<T: Send + 'static>(
     }
 }
 
+/// What a call came to on `session` that stopped with `error`. One that drew a
+/// random value where its shard has none yet comes to nothing.
+fn stopped(error: wasmtime::Error, session: &mut Calling<'_, '_>) -> Ran {
+    if error.is::<Undrawn>() {
+        let _unread = session.stop(Abort::Undrawn);
+        return Ran::Refused(Refused::Undrawn);
+    }
+    Ran::Trapped(error)
+}
+
 /// Runs the procedure `name` of `procedures`, as `call` asks, in
 /// `store`, doing each errand the host leaves in `mailbox` on `session`
 /// while they are within `fuel`, where `fetching` has the HTTP requests that it
@@ -328,7 +340,7 @@ fn drive<T: Send + 'static>(
     match served((running, fetching), (mailbox, session, call), fuel) {
         Ok(Ok(Ok(reply))) => Ran::Replied(reply),
         Ok(Ok(Err(reason))) => Ran::Failed(reason),
-        Ok(Err(error)) => Ran::Trapped(error),
+        Ok(Err(error)) => stopped(error, session),
         Err(stopped) => stopped,
     }
 }
@@ -523,6 +535,9 @@ enum Refused {
     /// The call's argument is no HTTP request, or one the handler cannot
     /// be given.
     Unasked,
+    /// The call drew a random value, and its shard has none for it yet: it
+    /// comes to nothing, and nobody is told this.
+    Undrawn,
     /// The handler ended without a response, or with one it could not
     /// finish.
     Unanswered,
@@ -549,6 +564,7 @@ impl Refused {
             Self::NoProcedures => "ERR the component exports no procedures",
             Self::NoHandler => "ERR the component exports no HTTP handler",
             Self::Unasked => "ERR the call holds no HTTP request the handler can take",
+            Self::Undrawn => "ERR there is no random value for the call yet",
             Self::Unanswered => "ERR the handler gave no whole response",
             Self::TooLarge => "ERR the handler's response is too large",
             Self::Within => "ERR too many results are worked out within each other",

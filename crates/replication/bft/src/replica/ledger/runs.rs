@@ -77,7 +77,8 @@ impl Tells for Ledger {
             Some(Abort::Ungraphed)
         };
         match ran {
-            None | Some(Abort::Held { .. } | Abort::Locked { .. }) => Ok(Some(())),
+            None => Ok(Some(())),
+            Some(abort) if abort.is_passing() => Ok(Some(())),
             Some(Abort::Ungraphed) if self.proves() => {
                 self.apps.owe(outcalled, moment(self.receipts.now()));
                 Ok(Some(()))
@@ -190,12 +191,16 @@ impl Fires for Ledger {
         self.record(batch)
     }
 
-    fn call(&mut self, tenant: Tenant, call: Command) -> Result<Replied, Fault> {
+    fn call(&mut self, tenant: Tenant, call: Command) -> Result<Option<Replied>, Fault> {
         let applied = self.write(call)?;
         self.burn(tenant)?;
-        // No transaction prepares keys of a space that shares a shard, so
-        // nothing is in the way of a delivery that would pass.
+        if let Some(Applied::Data(Outcome::Aborted(abort))) = &applied
+            && abort.is_passing()
+        {
+            return Ok(None);
+        }
+        // What is no call, as a step of a rewriting is, replies nothing.
         let reply = applied.and_then(apps::replied);
-        Ok(reply.unwrap_or(Err(Unanswered::Refused)))
+        Ok(Some(reply.unwrap_or(Err(Unanswered::Refused))))
     }
 }

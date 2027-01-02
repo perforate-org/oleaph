@@ -174,6 +174,9 @@ mod fixture {
                 // What it asks others with, and no key.
                 asked = asked.wrapping_add(1);
                 bytes.fill(asked);
+                // Each member draws its own.
+                let first = bytes.first_mut().unwrap();
+                *first ^= u8::try_from(node).unwrap() << 4;
                 return Ok(());
             };
             let drawn = std::fs::read(&count).map_or(0, |count| count.len());
@@ -281,6 +284,23 @@ mod fixture {
             (NodeId::new(node), key)
         });
         Committee::new(keys.collect()).unwrap()
+    }
+
+    /// A deal among [`committee`], of bytes that `seed` picks: its root, and
+    /// whom each hand is for, in their order.
+    pub(crate) fn dealt(seed: u64) -> (oleaph_beacon::Root, Vec<oleaph_beacon::Hand>) {
+        let mut state = seed;
+        let deal = oleaph_beacon::Deal::draw(committee().tolerance(), |bytes| {
+            for byte in bytes {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                *byte = state.to_le_bytes()[7];
+            }
+            Some(())
+        });
+        let deal = deal.unwrap();
+        (deal.root(), deal.into_hands())
     }
 
     /// [`committee`], signing in [`DOMAIN`].

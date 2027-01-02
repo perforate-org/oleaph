@@ -1,6 +1,7 @@
 //! What a store holds for a call, and the host side of the `oleaph:db`
 //! world.
 
+pub(crate) mod dice;
 mod edit;
 mod engine;
 mod graph;

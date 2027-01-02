@@ -35,7 +35,7 @@ use oleaph_cow::{Lasting, Lasts};
 use oleaph_crypto::{Signature, Word};
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Abort, Call, Deadline, Delivery, FieldedState, Given, MessageId, OutcallId, Outcalled, Outcome,
+    Call, Deadline, Delivery, FieldedState, Given, MessageId, OutcallId, Outcalled, Outcome,
     Replied, Sent, Span, Unanswered, Version,
 };
 
@@ -673,12 +673,11 @@ impl Letters {
 }
 
 /// What a delivery that `applied` so tells its sender, or `None` when it
-/// is to be made again: only a prepared transaction's keys give way with
-/// time on the shard's own word.
+/// is to be made again ([`Abort::is_passing`]).
 pub(crate) fn replied(applied: Applied) -> Option<Replied> {
     match applied {
         Applied::Data(Outcome::Called { reply, .. }) => Some(Ok(reply)),
-        Applied::Data(Outcome::Aborted(Abort::Held { .. } | Abort::Locked { .. })) => None,
+        Applied::Data(Outcome::Aborted(abort)) if abort.is_passing() => None,
         Applied::Data(Outcome::Aborted(abort)) => Some(Err(
             Unanswered::of_delivery(&abort).unwrap_or(Unanswered::Refused)
         )),

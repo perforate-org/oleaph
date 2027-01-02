@@ -26,9 +26,9 @@ use oleaph_graph::{Finding, GraphRead, Roster, Vgp, found};
 use oleaph_shard::Look;
 use oleaph_storage::group::beside;
 use oleaph_storage::{
-    Abort, Command, Deadline, Graphing as _, Holding, KvOp, KvStateOn, Leaving, Lifetime, Limit,
-    Medium, Metered, Missing, Outcome, Release, Scout, Scouting, Spans, Stamp, Version, View,
-    Window, run_apart,
+    Abort, Chance, Command, Deadline, Graphing as _, Holding, KvOp, KvStateOn, Leaving, Lifetime,
+    Limit, Medium, Metered, Missing, Outcome, Release, Scout, Scouting, Spans, Stamp, Version,
+    View, Window, run_apart,
 };
 
 use super::held_apart;
@@ -56,6 +56,7 @@ const LACKS_LISTED: u8 = 4;
 pub struct Rehearse {
     at: Version,
     now: Deadline,
+    chance: Chance,
     call: oleaph_storage::Call,
     read: Scout,
 }
@@ -77,9 +78,18 @@ impl Rehearse {
         runs.then_some(Self {
             at,
             now,
+            chance: Chance::Call,
             call,
             read,
         })
+    }
+
+    /// The same, drawing of `chance`, as far as whoever asks it may choose that
+    /// ([`chance_of`](oleaph_storage::Call::chance_of)).
+    #[must_use]
+    pub fn drawing_from(self, chance: Chance) -> Self {
+        let chance = self.call.chance_of(chance);
+        Self { chance, ..self }
     }
 
     /// Appends it, tagged.
@@ -87,6 +97,7 @@ impl Rehearse {
         out.push(REHEARSE);
         out.extend_from_slice(&self.at.get().to_le_bytes());
         out.extend_from_slice(&self.now.nanos().to_le_bytes());
+        self.chance.encode(out);
         let encoded = Command::Call(self.call.clone())
             .encode()
             .map_err(io::Error::other)?;
@@ -99,11 +110,13 @@ impl Rehearse {
     pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let at = Version::new(reader.read()?);
         let now = Deadline::from_nanos(reader.read()?);
+        let chance = Chance::decode(reader)?;
         let Command::Call(call) = Command::decode(ASKED, reader.bytes()?)? else {
             return Err(DecodeError::Invalid);
         };
         let call = call.sent_from(read_sender(reader)?);
-        Self::new((at, now), call, Scout::decode(reader)?).ok_or(DecodeError::Invalid)
+        let asked = Self::new((at, now), call, Scout::decode(reader)?);
+        Ok(asked.ok_or(DecodeError::Invalid)?.drawing_from(chance))
     }
 
     /// The answer of `replica`, whose clock says `clock`.
@@ -148,7 +161,7 @@ impl Rehearse {
     {
         let aborted = |abort| Reply::Applied(Outcome::Aborted(abort));
         let kept = match kv.resolve(&self.call, self.now)? {
-            Ok(kept) => kept.aside(whose),
+            Ok(kept) => kept.aside(whose).drawing_from(self.chance),
             Err(abort) => return Ok(aborted(abort)),
         };
         let Some(release) = kept.release() else {

@@ -17,8 +17,8 @@ use oleaph_graph::{
 };
 use oleaph_storage::group::{beside, holds_partitions, partitions};
 use oleaph_storage::{
-    Abort, Adopted, AnyMedium, Call, Checkpoints, Coming, Command, Cut, Deadline, Entered, Fielded,
-    Footprint, Freezing, Gathered, Gathering, Gathers, Hand, Handing, Housing, InMemory,
+    Abort, Adopted, AnyMedium, Call, Chance, Checkpoints, Coming, Command, Cut, Deadline, Entered,
+    Fielded, Footprint, Freezing, Gathered, Gathering, Gathers, Hand, Handing, Housing, InMemory,
     Interpreted, Keys, KvStateOn, Lanes, Layering, Medium, Memory, Modules, Noted, Notes, Outcome,
     PagedCheckpoint, PagedError, PagesError, Passage, Piece, Refresh, Restrata, Returning, Shelf,
     Shelved, Shelving, Spans, Stratified, Stretch, Sure as _, TreeError, Trials, Tried, TxnId,
@@ -462,12 +462,30 @@ impl<M: Keys> ShardStateOn<M> {
         version: Version,
         moment: Deadline,
         command: Command,
+        noted: impl FnMut(Noted<'_>),
+    ) -> Result<Applied, M::Error>
+    where
+        M: Medium,
+    {
+        self.apply_drawing((version, moment), (command, Chance::Call), noted)
+    }
+
+    /// Applies `command` as [`ShardState::apply_noting`] does: the random values
+    /// that a call draws are made of `chance`.
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails, as [`KvStateOn::apply`] says.
+    pub fn apply_drawing(
+        &mut self,
+        stamp: (Version, Deadline),
+        (command, chance): (Command, Chance),
         mut noted: impl FnMut(Noted<'_>),
     ) -> Result<Applied, M::Error>
     where
         M: Medium,
     {
-        let applied = self.apply_owing((version, moment), command, &mut noted)?;
+        let applied = self.apply_tried(stamp, (command, None, chance), &mut noted)?;
         self.forget_owed(noted)?;
         Ok(applied)
     }
@@ -501,12 +519,13 @@ impl<M: Keys> ShardStateOn<M> {
     where
         M: Medium,
     {
-        self.apply_tried(stamp, (command, None), noted)
+        self.apply_tried(stamp, (command, None, Chance::Call), noted)
     }
 
     /// Applies `command` as [`ShardState::apply_owing`] does: a call that was
     /// `tried` ([`ShardState::try_call`]) does not run again if that still
-    /// tells what it comes to.
+    /// tells what it comes to, and the random values that a call draws are made
+    /// of `chance`.
     ///
     /// # Errors
     ///
@@ -514,7 +533,7 @@ impl<M: Keys> ShardStateOn<M> {
     pub fn apply_tried(
         &mut self,
         stamp: (Version, Deadline),
-        (command, tried): (Command, Option<Tried>),
+        (command, tried, chance): (Command, Option<Tried>, Chance),
         mut noted: impl FnMut(Noted<'_>),
     ) -> Result<Applied, M::Error>
     where
@@ -543,9 +562,9 @@ impl<M: Keys> ShardStateOn<M> {
         let (work, outcome) = if runs_apps(&command) {
             let promised = self.promised().copied().collect();
             let mut sketch = Sketch::new((self.shard.keys(), &self.graph), promised, version);
-            let ran = self
-                .kv
-                .apply_tried(stamp, (command, tried), &mut sketch, &mut noted)?;
+            let ran =
+                self.kv
+                    .apply_tried(stamp, (command, tried, chance), &mut sketch, &mut noted)?;
             (work.drafted(sketch.into_drafted()), ran)
         } else {
             let outcome = self.kv.apply_owing(stamp, command, &mut noted)?;
@@ -559,11 +578,11 @@ impl<M: Keys> ShardStateOn<M> {
         }
         let mut touched = |vgp| noted(Noted::Partition(vgp));
         Ok(Applied::Data(match (work, outcome) {
-            (Work::Change(change), Outcome::Committed(at)) => {
+            (Work::Change(asked), Outcome::Committed(at)) => {
                 // A change that failed took back what it made, but may have
                 // left a bare ghost: its partitions are noted either way.
-                change.vgps().for_each(&mut touched);
-                let answer = self.change(at, &change, &mut noted);
+                asked.vgps().for_each(&mut touched);
+                let answer = self.change(at, &asked, &mut noted);
                 Outcome::Graphed { at, answer }
             }
             (Work::Edges(edges), Outcome::Decided(at)) => {
@@ -680,8 +699,9 @@ impl<M: Keys> ShardStateOn<M> {
     }
 
     /// Whether `call`, which was `tried`, may apply beside others as
-    /// [`ShardState::apply_apart`] does, whatever those before it do.
-    pub fn may_apart(&self, call: &Call, tried: &Tried) -> bool
+    /// [`ShardState::apply_apart`] does, whatever those before it do, if calls
+    /// are to draw of the chance in their turn.
+    pub fn may_apart(&self, call: &Call, tried: (&Tried, Chance)) -> bool
     where
         M: Lanes,
     {
