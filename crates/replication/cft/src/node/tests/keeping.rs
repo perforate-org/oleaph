@@ -59,7 +59,8 @@ struct Breaking;
 
 impl Upkeep for Breaking {
     fn run(self: Box<Self>, _goes_on: &dyn Fn() -> io::Result<()>) -> io::Result<Kept> {
-        panic!("the upkeep breaks")
+        breaks();
+        Ok(Kept::Done)
     }
 }
 
@@ -93,7 +94,8 @@ impl Served<Image> for Serving {
     fn imaged(&self, imaged: io::Result<Imaged<Image>>) {
         assert!(imaged.is_ok(), "the image is taken");
         let _before = self.images.fetch_add(1, Ordering::SeqCst);
-        if let Some(ends) = self.ends.lock().unwrap().take() {
+        let ends = self.ends.lock().unwrap().take();
+        if let Some(ends) = ends {
             ends.send(()).unwrap();
         } else {
             self.stopped.store(true, Ordering::SeqCst);
@@ -233,7 +235,7 @@ fn what_a_follower_told_counts_for_a_while() {
     strain(&mut paced, 3, Strain::MOST);
     assert!(allowed(&paced).is_some());
     // n3 is gone: no quorum but that of n1 and n2 is left.
-    paced.away = Some(node(3));
+    paced.cut_off(3);
     for _ in 0..500 {
         paced.turn();
     }

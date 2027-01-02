@@ -137,6 +137,8 @@ fn tier(pages: u64, fanout: u8) -> u32 {
 }
 
 #[cfg(test)]
+mod piling;
+#[cfg(test)]
 mod tests {
     use proptest::prelude::*;
 
@@ -228,10 +230,10 @@ mod tests {
     #[test]
     fn a_space_is_strained_by_many_overlays_or_large_ones() {
         assert_eq!(strain(0, (MOST, 1)), 0, "as many as there may be");
-        assert_eq!(strain(0, (MOST + MOST / 2, 1)), 500, "half as many more");
+        assert_eq!(strain(0, (36, 1)), 500, "half as many more");
         assert_eq!(strain(0, (3 * MOST, 1)), STRAINED, "too many");
         assert_eq!(strain(0, (1, MUCH)), 0, "not much yet");
-        assert_eq!(strain(0, (1, MUCH + MUCH / 4)), 250, "over a small base");
+        assert_eq!(strain(0, (1, MUCH + (MUCH >> 2))), 250, "over a small base");
         assert_eq!(strain(4 * MUCH, (1, 5 * MUCH)), 250, "over a large one");
         assert_eq!(strain(MUCH, (1, u64::MAX)), STRAINED, "far too large");
     }
@@ -247,86 +249,11 @@ mod tests {
             Some(Plan::Squash(0..64)),
             "of a tier"
         );
-        let mut overlays = vec![100_u64; 63];
-        overlays.push(4096);
-        assert_eq!(plan_filling(&overlays), None, "the newest is larger");
-        overlays.extend([64; 64]);
-        assert_eq!(
-            plan_filling(&overlays),
-            Some(Plan::Squash(64..128)),
-            "again"
-        );
-    }
-
-    /// A merge under way: the overlays it is of, by name, and how many pages
-    /// are left to write.
-    struct Under {
-        names: Vec<u32>,
-        left: u64,
-        plan: Plan,
-    }
-
-    /// Checkpoints of `pages` each, one a step, on a disk that writes `most`
-    /// pages a step, an equal share to each merge under way: the most overlays
-    /// there were.
-    fn piled_up(pages: u64, most: u64, steps: u32) -> usize {
-        let (mut base, mut overlays) = (0_u64, Vec::<(u32, u64)>::new());
-        let (mut under, mut highest) = (Vec::<Under>::new(), 0);
-        for name in 0..steps {
-            overlays.push((name, pages));
-            loop {
-                let loads: Vec<Load> = overlays
-                    .iter()
-                    .map(|(name, pages)| {
-                        let claimed = under.iter().any(|merge| merge.names.contains(name));
-                        if claimed {
-                            Load::Claimed
-                        } else {
-                            Load::Free(*pages)
-                        }
-                    })
-                    .collect();
-                let Some(plan) = plan(base, &loads) else {
-                    break;
-                };
-                let (run, old) = match &plan {
-                    Plan::Fold(count) => (0..*count, base),
-                    Plan::Squash(run) => (run.clone(), 0),
-                };
-                let of = &overlays[run];
-                under.push(Under {
-                    names: of.iter().map(|(name, _)| *name).collect(),
-                    left: of.iter().map(|(_, pages)| *pages).sum::<u64>() + old,
-                    plan,
-                });
-            }
-            let share = most / u64::try_from(under.len()).unwrap().max(1);
-            for merge in &mut under {
-                merge.left = merge.left.saturating_sub(share);
-            }
-            let (done, rest) = under.into_iter().partition(|merge| merge.left == 0);
-            under = rest;
-            for Under { names, plan, .. } in Vec::<Under>::from(done) {
-                let at = overlays.iter().position(|(name, _)| *name == names[0]);
-                let at = at.unwrap();
-                let of = overlays.drain(at..at + names.len());
-                let sum: u64 = of.map(|(_, pages)| pages).sum();
-                if matches!(plan, Plan::Fold(_)) {
-                    base += sum;
-                } else {
-                    overlays.insert(at, (names[0], sum));
-                }
-            }
-            highest = highest.max(overlays.len());
-        }
-        highest
-    }
-
-    #[test]
-    fn overlays_stay_few_while_a_large_base_is_folded() {
-        // A disk that writes a dozen times what comes keeps up.
-        let highest = piled_up(100, 1200, 3000);
-        assert!(highest <= 2 * MOST, "{highest}");
+        let mut larger = vec![100_u64; 63];
+        larger.push(4096);
+        assert_eq!(plan_filling(&larger), None, "the newest is larger");
+        larger.extend([64; 64]);
+        assert_eq!(plan_filling(&larger), Some(Plan::Squash(64..128)), "again");
     }
 
     proptest! {

@@ -19,10 +19,10 @@ use oleaph_storage::group::{beside, holds_partitions, partitions};
 use oleaph_storage::{
     Abort, Adopted, AnyMedium, Call, Chance, Coming, Command, Cut, Deadline, Entered, Fielded,
     Footprint, Freezing, Gathered, Gathering, Gathers, Hand, Handing, Housing, InMemory,
-    Interpreted, Keys, KvStateOn, Lanes, Layering, Medium, Memory, Modules, Noted, Notes, Outcome,
-    PagedCheckpoint, PagedError, PagesError, Passage, Piece, Refresh, Restrata, Returning, Shelf,
-    Shelved, Shelving, Spans, Stratified, Stretch, Sure as _, TreeError, Trials, Tried, TxnId,
-    Uncut, Unhanded, Version, Way, WriteBatch, Writers,
+    Interpreted, Keys, KvStateOn, Lanes, Layering, Medium, Memory, Merged, Merging, Modules, Noted,
+    Notes, Outcome, PagedCheckpoint, PagedError, PagesError, Passage, Piece, Refresh, Restrata,
+    Returning, Shelf, Shelved, Shelving, Spans, Stratified, Stretch, Sure as _, TreeError, Trials,
+    Tried, TxnId, Uncut, Unhanded, Version, Way, WriteBatch, Writers,
 };
 
 /// How many pages of its graph a state lets go of while it is held: writing
@@ -1195,6 +1195,44 @@ impl<M: Keys> ShardStateOn<M> {
         .take(most)
     }
 
+    /// The next merge of the files of its pages, if enough piled up: it is
+    /// written on any thread, without a lock on the state, and then
+    /// [put in place](Self::merged). Several may be under way.
+    pub fn merging(&mut self) -> Option<Merging>
+    where
+        M: Medium,
+    {
+        self.kv.checkpoints()?.merging()
+    }
+
+    /// How far its merges are behind: see
+    /// [`Pages::strain`](oleaph_storage::Checkpoints::strain).
+    pub fn strain(&mut self) -> u32
+    where
+        M: Medium,
+    {
+        let checkpoints = self.kv.checkpoints();
+        checkpoints.map_or(0, |checkpoints| checkpoints.strain())
+    }
+
+    /// Puts what was `merged` in the place of the files it was merged of. No
+    /// checkpoint is taken meanwhile. The lock that `lock` takes is held for
+    /// what is told the state alone, and never while a file is written.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Stale`](oleaph_storage::PagesError::Stale) when those are not
+    /// the state's files any more; or when a file cannot be written, or its graph
+    /// does not open again.
+    pub fn merged<G>(lock: impl FnMut() -> G, merged: Merged) -> Result<(), Unheld>
+    where
+        M: Medium,
+        G: DerefMut,
+        G::Target: AsMut<Self>,
+    {
+        merges::merged(lock, merged)
+    }
+
     /// Takes the state as it is, to be sent while entries go on applying.
     ///
     /// When its keys are kept in pages, they are checkpointed, and the
@@ -1502,7 +1540,7 @@ impl<M: Keys> ShardStateOn<M> {
         let (head, mut graph) = beside.into_state();
         // Who reads the checkpoint reads each page once, from its files.
         resting.rest_alone(&mut graph)?;
-        Self::rest(lock, resting)?;
+        merges::rest(lock, resting)?;
         let mut checkpoint = ShardStateOn::reopen(&mut Reader::new(&head), keys)?;
         checkpoint.hold_graph(graph);
         Ok(checkpoint)
@@ -1524,12 +1562,12 @@ impl<M: Keys> ShardStateOn<M> {
         G::Target: AsMut<Self>,
     {
         let written = freezing.write()?;
-        let naming = Self::checkpoints(lock, |now| now.naming(written))?;
+        let naming = merges::checkpoints(lock, |now| now.naming(written))?;
         let named = naming.write()?;
-        let told = Self::checkpoints(lock, |now| Ok((now.named(named)?, now.resting())));
+        let told = merges::checkpoints(lock, |now| Ok((now.named(named)?, now.resting())));
         let (parting, resting) = told?;
         let parted = parting.write()?;
-        Self::checkpoints(lock, |now| now.parted(parted))?;
+        merges::checkpoints(lock, |now| now.parted(parted))?;
         let keys = lock().as_mut().kv.checkpointed_keys()?;
         Ok((keys.ok_or(PagesError::Stale)?, resting))
     }

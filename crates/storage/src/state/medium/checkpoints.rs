@@ -255,6 +255,7 @@ pub struct Parted(Option<Listed>);
 /// The list that puts a merged file in place: see [`Checkpoints::folding`].
 #[derive(Debug)]
 #[must_use = "a merge counts once its list is written and told back"]
+#[non_exhaustive]
 pub enum Folding {
     /// Of the keys.
     Keys(Listing),
@@ -279,6 +280,7 @@ impl Folding {
 /// Such a list written: see [`Checkpoints::folded`].
 #[derive(Debug)]
 #[must_use = "the store reads the files merged until it is told"]
+#[non_exhaustive]
 pub enum Folded {
     /// Of the keys.
     Keys(Listed),
@@ -348,6 +350,7 @@ pub struct Written {
 /// A merge of the files of keys, or of their graph.
 #[derive(Debug)]
 #[must_use]
+#[non_exhaustive]
 pub enum Merging {
     /// Of the keys.
     Keys(oleaph_pages::Merging),
@@ -381,6 +384,7 @@ impl Merging {
 /// A merge written, to be installed by [`Checkpoints::install_merge`].
 #[derive(Debug)]
 #[must_use]
+#[non_exhaustive]
 pub enum Merged {
     /// Of the keys.
     Keys(oleaph_pages::Merged),

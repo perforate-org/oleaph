@@ -109,6 +109,14 @@ pub(super) trait Served<I>: Sync {
     fn goes_on(&self) -> io::Result<()>;
 }
 
+/// Does `upkeep` for `replica`, and tells it.
+fn keep<I>(upkeep: Box<dyn Upkeep>, replica: &impl Served<I>) {
+    let run = || upkeep.run(&|| replica.goes_on());
+    let kept = panic::catch_unwind(AssertUnwindSafe(run));
+    let panicked = || io::Error::other("the machine's upkeep panicked");
+    replica.kept(kept.unwrap_or_else(|_| Err(panicked())));
+}
+
 /// The imager's thread: takes each image it is handed, has upkeep done on
 /// threads beside it, and tells `replica`, until the replica closes the way to
 /// it. It waits for the upkeep, which ends early once the replica stopped.
@@ -118,12 +126,7 @@ pub(super) fn serve<T: Imaging>(handed: &Receiver<Job<T>>, replica: &impl Served
             match job {
                 Job::Image(imaging) => replica.imaged(imaging.take()),
                 Job::Upkeep(upkeep) => {
-                    let _keeper = scope.spawn(move || {
-                        let run = || upkeep.run(&|| replica.goes_on());
-                        let panicked = || io::Error::other("the machine's upkeep panicked");
-                        let kept = panic::catch_unwind(AssertUnwindSafe(run));
-                        replica.kept(kept.unwrap_or_else(|_| Err(panicked())));
-                    });
+                    let _keeper = scope.spawn(move || keep(upkeep, replica));
                 }
             }
         }

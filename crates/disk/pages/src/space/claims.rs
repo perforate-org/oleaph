@@ -51,7 +51,7 @@ impl Claims {
     /// `overlays` are of a merge from now on.
     pub(super) fn claim(&mut self, overlays: &[Arc<Numbered<Overlay>>]) -> Arc<Run> {
         let run = Arc::new(Run(overlays.to_vec()));
-        self.0.retain(|run| run.strong_count() > 0);
+        self.0.retain(|other| other.strong_count() > 0);
         self.0.push(Arc::downgrade(&run));
         run
     }

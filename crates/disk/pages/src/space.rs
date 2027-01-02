@@ -681,7 +681,7 @@ impl Pages {
                 drop(files.overlays.splice(held, [overlay]));
             }
         }
-        let replaced = replaced.map(|held| base_name(held.number));
+        let replaced = replaced.map(|base| base_name(base.number));
         self.listing(files, Cause::Merged(Merger::new(run, replaced, place)))
     }
 

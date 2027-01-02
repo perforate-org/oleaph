@@ -11,7 +11,7 @@ use super::*;
 fn piled(replica: &Replica) -> (ShardMachine, Box<dyn Upkeep>) {
     let mut machine = filled(replica, 1);
     for key in 0..30 {
-        large(&mut machine, 100 + key * 3..103 + key * 3);
+        large(&mut machine, 100..103);
         imaged(&mut machine, key);
         if let Some(upkeep) = machine.upkeep() {
             return (machine, upkeep);
@@ -26,8 +26,9 @@ fn imaged(machine: &mut ShardMachine, key: u8) {
     assert!(machine.image(at).is_ok());
 }
 
-const fn goes_on() -> io::Result<()> {
-    Ok(())
+/// Does all of `upkeep`.
+fn kept(upkeep: Box<dyn Upkeep>) -> Kept {
+    upkeep.run(&|| Ok(())).unwrap()
 }
 
 /// What a machine that opens anew where `replica` was holds.
@@ -48,14 +49,14 @@ fn a_merge_goes_on_while_images_are_taken() {
     drop(others);
     // Each time it asks whether to go on, another image is taken.
     let taking = parking_lot::Mutex::new((machine.clone(), 200..u8::MAX));
-    let kept = upkeep.run(&|| {
+    let came = upkeep.run(&|| {
         let mut taking = taking.lock();
-        let (machine, keys) = &mut *taking;
-        keys.next().into_iter().for_each(|key| imaged(machine, key));
+        let (beside, keys) = &mut *taking;
+        keys.next().into_iter().for_each(|key| imaged(beside, key));
         drop(taking);
         Ok(())
     });
-    assert_eq!(kept.unwrap(), Kept::Done);
+    assert_eq!(came.unwrap(), Kept::Done);
     assert!(taking.into_inner().1.start > 200, "it asked");
     imaged(&mut machine, 199);
     let held = keys(&machine);
@@ -70,7 +71,7 @@ fn a_merge_of_pages_another_state_took_the_place_of_is_moot() {
     let leader = Replica::new(Keys::InPages);
     let mut ahead = filled(&leader, 200);
     send(&mut ahead, &mut machine);
-    assert_eq!(upkeep.run(&goes_on).unwrap(), Kept::Moot);
+    assert_eq!(kept(upkeep), Kept::Moot);
     assert_eq!(keys(&machine), keys(&ahead));
     let held = keys(&machine);
     assert_eq!(again(&replica, machine), held);
@@ -83,7 +84,7 @@ fn a_merge_ends_once_its_replica_stopped() {
     let stopped = || Err(io::Error::other("it stopped"));
     assert!(upkeep.run(&stopped).is_err());
     let next = machine.upkeep().expect("it is due again");
-    assert_eq!(next.run(&goes_on).unwrap(), Kept::Done);
+    assert_eq!(kept(next), Kept::Done);
 }
 
 #[test]

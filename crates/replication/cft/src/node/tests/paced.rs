@@ -50,7 +50,7 @@ pub(super) struct Paced {
     /// Every message delivered, in order.
     delivered: Vec<String>,
     /// Who no message comes from or gets to.
-    pub(super) away: Option<NodeId>,
+    away: Option<NodeId>,
     dir: tempfile::TempDir,
 }
 
@@ -95,6 +95,11 @@ impl Paced {
 
     pub(super) fn handle(&self, id: u64) -> Handle {
         self.nodes[&node(id)].0.handle()
+    }
+
+    /// No message comes from `id`, or gets to it, from now on.
+    pub(super) fn cut_off(&mut self, id: u64) {
+        self.away = Some(node(id));
     }
 
     pub(super) fn machine(&self, id: u64) -> &Record {
