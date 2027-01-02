@@ -7,6 +7,7 @@ pub(super) mod window;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::iter::successors;
 use std::num::NonZeroU64;
 use std::slice;
 
@@ -332,11 +333,12 @@ impl Alike {
 /// One of those of `rows` that are alike, with how many they are in `slot`.
 pub(super) fn counted(slot: Slot, rows: &[Row]) -> Vec<Row> {
     // Where none has anything, all are alike.
-    let mut of: BTreeSet<_> = rows
-        .iter()
-        .flat_map(Row::filled)
-        .map(|(place, _)| place)
-        .collect();
+    let held = rows.iter().flat_map(|row| {
+        let places = successors(Some(Slot::FIRST), |place| Some(place.next()));
+        places.zip(row)
+    });
+    let held = held.filter(|(_, held)| **held != Held::NOTHING);
+    let mut of: BTreeSet<_> = held.map(|(place, _)| place).collect();
     let _is_counted = of.remove(&slot);
     let of: Vec<_> = of.into_iter().collect();
     Alike::all(&of, Some(slot), rows)

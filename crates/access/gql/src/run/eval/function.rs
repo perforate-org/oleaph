@@ -89,10 +89,9 @@ pub(super) fn of_array(
         PostgresFunction::Element => {
             let place = usize::try_from(number.checked_sub(1)?);
             let entry = place.ok().and_then(|place| entries.get(place));
-            let is_plain = |entry: &&Value| !matches!(entry, Value::List(_) | Value::Extension(_));
-            entry.map_or(Some(Value::Null), |entry| {
-                Some(entry).filter(is_plain).cloned()
-            })
+            let entry = entry.unwrap_or(&Value::Null);
+            let is_plain = !matches!(entry, Value::List(_) | Value::Extension(_));
+            is_plain.then(|| entry.clone())
         }
         PostgresFunction::ArrayLength | PostgresFunction::ArrayUpper
             if number == 1 && !entries.is_empty() =>

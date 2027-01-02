@@ -48,8 +48,8 @@ fn apart(turns: &Turns, whole: Slot, fields: &[Slot]) -> Option<Turns> {
     else {
         return None;
     };
-    let names = |fields: &[(String, Expr)]| {
-        let names = fields.iter().map(|(name, _)| name.clone());
+    let names = |record: &[(String, Expr)]| {
+        let names = record.iter().map(|(name, _)| name.clone());
         names.collect::<Vec<_>>()
     };
     let known = names(first);
@@ -57,8 +57,8 @@ fn apart(turns: &Turns, whole: Slot, fields: &[Slot]) -> Option<Turns> {
         return None;
     }
     let places: Vec<_> = known.into_iter().zip(fields.iter().copied()).collect();
-    let values = |fields: &[(String, Expr)]| {
-        let values = fields.iter().map(|(_, value)| value.clone());
+    let values = |record: &[(String, Expr)]| {
+        let values = record.iter().map(|(_, value)| value.clone());
         values.collect::<Vec<_>>()
     };
     let others = turns.slots.iter().skip(1);

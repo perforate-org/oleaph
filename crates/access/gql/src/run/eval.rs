@@ -19,12 +19,12 @@ use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::GlobalVertexId;
 
-use self::turning::Toil;
+use self::turning::{After, Toil, turned};
 use super::facts::Facts;
 use super::facts::held::Want;
 use super::fault::Fault;
 use crate::plan::Slot;
-use crate::plan::expr::{Expr, Function, Labels, Property};
+use crate::plan::expr::{Expr, Function, Labels, Property, Turns};
 use crate::row::element::{Edge, Element, Owner};
 use crate::row::{Held, Row};
 use crate::run::facts::gathered::weight::Weigh;
@@ -289,12 +289,59 @@ impl<'f> Sight<'f> {
     /// The result of the first of `cases` whose condition is true, or what it
     /// is `otherwise`.
     fn case(&self, cases: &[(Expr, Expr)], otherwise: &Expr, row: &Row) -> Result<Value, Fault> {
-        for (condition, result) in cases {
-            if self.holds(condition, row)? == Some(true) {
-                return self.eval(result, row);
+        self.eval(self.chosen_of(cases, row)?.unwrap_or(otherwise), row)
+    }
+
+    /// What `turns` come to for `row`.
+    fn iterated(&self, turns: &Turns, row: &Row) -> Result<Value, Fault> {
+        let mut row = row.clone();
+        let mut lease = self.facts().lease();
+        let mut weights = Vec::with_capacity(turns.first.len());
+        for (slot, first) in turns.slots.iter().zip(&turns.first) {
+            let value = self.eval(first, &row)?;
+            weights.push(value.weight());
+            row.put(*slot, value);
+        }
+        let others = turns.slots.get(turns.first.len()..).unwrap_or_default();
+        while self.holds(&turns.goes_on, &row)? == Some(true) {
+            self.toil.turn()?;
+            for (slot, step) in others.iter().zip(&turns.steps) {
+                let value = self.eval(step, &row)?;
+                row.put(*slot, value);
+            }
+            let after = turns.slots.iter().zip(&turns.next);
+            let after = after.map(|(slot, next)| self.after(*slot, next, &row));
+            let after = after.collect::<Result<_, _>>()?;
+            turned(&turns.slots, after, &mut row, &mut weights);
+            lease.hold(weights.iter().copied().fold(0, usize::saturating_add))?;
+            // What is made of something that is not known may go on for good.
+            if self.is_short() {
+                return Ok(Value::Null);
             }
         }
-        self.eval(otherwise, row)
+        self.eval(&turns.made, &row)
+    }
+
+    /// What becomes of what lies in `slot` of `row` if `next` says it.
+    fn after(&self, slot: Slot, mut next: &Expr, row: &Row) -> Result<After, Fault> {
+        while let Expr::Case(cases, otherwise) = next {
+            next = self.chosen_of(cases, row)?.unwrap_or(otherwise);
+        }
+        After::of(slot, next).map_or_else(|| Ok(After::Made(self.eval(next, row)?)), Ok)
+    }
+
+    /// What goes with the first of `cases` whose condition is true.
+    fn chosen_of<'e>(
+        &self,
+        cases: &'e [(Expr, Expr)],
+        row: &Row,
+    ) -> Result<Option<&'e Expr>, Fault> {
+        for (condition, result) in cases {
+            if self.holds(condition, row)? == Some(true) {
+                return Ok(Some(result));
+            }
+        }
+        Ok(None)
     }
 
     /// The first of `exprs` that is not NULL.

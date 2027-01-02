@@ -1216,7 +1216,7 @@ mod tests {
     use super::change::Drawing;
 
     use super::{
-        Along, Around, Asked, Beside, Branch, Chosen, Expr, Fixpoint, Hop, Landing, Leading,
+        Along, Around, Asked, Beside, Branch, Chosen, Expr, Fixpoint, Grown, Hop, Landing, Leading,
         Listed, Measure, Misfit, Once, Reach, Repeats, Slot, Step, Taken, Told, Unmatched, Walks,
     };
 
@@ -1247,7 +1247,7 @@ mod tests {
                 newest: Slot(0),
                 step,
                 columns: Vec::new(),
-                repeats: Repeats::Kept,
+                kept: Grown::Every,
             }))
         },
         |[more, steps]| {

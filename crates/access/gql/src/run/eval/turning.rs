@@ -4,9 +4,8 @@ use std::cell::Cell;
 
 use leaph_gql::Value;
 
-use super::Sight;
 use crate::plan::Slot;
-use crate::plan::expr::{Expr, Turns};
+use crate::plan::expr::Expr;
 use crate::row::{Held, Row};
 use crate::run::facts::gathered::weight::Weigh as _;
 use crate::run::fault::Fault;
@@ -31,7 +30,7 @@ impl Toil {
 }
 
 /// What becomes of a value from one turn to the next.
-enum After {
+pub(super) enum After {
     /// It stays as it is.
     Same,
     /// It is what lies in this place.
@@ -40,69 +39,29 @@ enum After {
     Made(Value),
 }
 
-impl Sight<'_> {
-    /// What `turns` come to for `row`.
-    pub(super) fn iterated(&self, turns: &Turns, row: &Row) -> Result<Value, Fault> {
-        let mut row = row.clone();
-        let mut lease = self.facts().lease();
-        let mut weights = Vec::with_capacity(turns.first.len());
-        for (slot, first) in turns.slots.iter().zip(&turns.first) {
-            let value = self.eval(first, &row)?;
-            weights.push(value.weight());
-            row.put(*slot, value);
-        }
-        let others = turns.slots.get(turns.first.len()..).unwrap_or_default();
-        while self.holds(&turns.goes_on, &row)? == Some(true) {
-            self.toil.turn()?;
-            for (slot, step) in others.iter().zip(&turns.steps) {
-                let value = self.eval(step, &row)?;
-                row.put(*slot, value);
-            }
-            self.turned(turns, &mut row, &mut weights)?;
-            lease.hold(weights.iter().copied().fold(0, usize::saturating_add))?;
-            // What is made of something that is not known may go on for good.
-            if self.is_short() {
-                return Ok(Value::Null);
-            }
-        }
-        self.eval(&turns.made, &row)
+impl After {
+    /// What becomes of what lies in `slot` if `next` says it, if that is known without what
+    /// lies anywhere.
+    pub(super) fn of(slot: Slot, next: &Expr) -> Option<Self> {
+        let Expr::Bound(from) = next else {
+            return None;
+        };
+        Some(if *from == slot {
+            Self::Same
+        } else {
+            Self::Moved(*from)
+        })
     }
+}
 
-    /// Has the values in `row` that go from one of `turns` to the next, of these `weights`, be what
-    /// they are after this one.
-    fn turned(&self, turns: &Turns, row: &mut Row, weights: &mut [usize]) -> Result<(), Fault> {
-        let mut after = Vec::with_capacity(turns.next.len());
-        for (slot, next) in turns.slots.iter().zip(&turns.next) {
-            let next = self.chosen(next, row)?;
-            after.push(match next {
-                Expr::Bound(from) if from == slot => After::Same,
-                Expr::Bound(from) => After::Moved(*from),
-                other => After::Made(self.eval(other, row)?),
-            });
+/// Has what lies in `slots` of `row`, of these `weights`, be what it is `after` a turn.
+pub(super) fn turned(slots: &[Slot], after: Vec<After>, row: &mut Row, weights: &mut [usize]) {
+    let after = taken(slots, after, row);
+    for ((slot, weight), held) in slots.iter().zip(weights).zip(after) {
+        if let Some(held) = held {
+            *weight = held.weight();
+            row.put(*slot, held);
         }
-        let after = taken(&turns.slots, after, row);
-        let places = turns.slots.iter().zip(weights).zip(after);
-        for ((slot, weight), held) in places {
-            if let Some(held) = held {
-                *weight = held.weight();
-                row.put(*slot, held);
-            }
-        }
-        Ok(())
-    }
-
-    /// The part of `expr` that it is for `row`, where it is one of several.
-    fn chosen<'e>(&self, mut expr: &'e Expr, row: &Row) -> Result<&'e Expr, Fault> {
-        while let Expr::Case(cases, otherwise) = expr {
-            expr = otherwise;
-            for (condition, result) in cases {
-                if self.holds(condition, row)? == Some(true) {
-                    expr = result;
-                    break;
-                }
-            }
-        }
-        Ok(expr)
     }
 }
 
@@ -110,8 +69,8 @@ impl Sight<'_> {
 /// has in a place of the turn, and nothing else wants, is taken from there.
 fn taken(slots: &[Slot], after: Vec<After>, row: &mut Row) -> Vec<Option<Held>> {
     let mut wanted: Vec<Slot> = Vec::new();
-    for (slot, after) in slots.iter().zip(&after) {
-        match after {
+    for (slot, one) in slots.iter().zip(&after) {
+        match one {
             After::Same => wanted.push(*slot),
             After::Moved(from) => wanted.push(*from),
             After::Made(_) => {}
@@ -124,13 +83,12 @@ fn taken(slots: &[Slot], after: Vec<After>, row: &mut Row) -> Vec<Option<Held>> 
         }
         row.take(from)
     };
-    let after = after.into_iter();
-    let after = after.map(|after| match after {
+    let held = after.into_iter().map(|one| match one {
         After::Same => None,
         After::Moved(from) => Some(take(from)),
         After::Made(value) => Some(value.into()),
     });
-    after.collect()
+    held.collect()
 }
 
 #[cfg(test)]
@@ -184,12 +142,12 @@ mod tests {
         let [a, b, c] = [Slot::FIRST, Slot::FIRST.next(), Slot::FIRST.next().next()];
         let text = |text: &str| Held::from(Value::Text(text.to_owned()));
         let mut row = Row::of([(a, text("a")), (b, text("b")), (c, text("c"))]);
-        let after = vec![super::After::Moved(c), super::After::Moved(c)];
-        let held = super::taken(&[a, b, c], after, &mut row);
-        assert_eq!(held, [Some(text("c")), Some(text("c"))]);
-        let after = vec![super::After::Same, super::After::Moved(a)];
-        let held = super::taken(&[a, b, c], after, &mut row);
-        assert_eq!(held, [None, Some(text("a"))]);
+        let twice = vec![super::After::Moved(c), super::After::Moved(c)];
+        let both = super::taken(&[a, b, c], twice, &mut row);
+        assert_eq!(both, [Some(text("c")), Some(text("c"))]);
+        let copied = vec![super::After::Same, super::After::Moved(a)];
+        let second = super::taken(&[a, b, c], copied, &mut row);
+        assert_eq!(second, [None, Some(text("a"))]);
         assert_eq!(*row.held(a), text("a"));
         // What is not of the turn is there for the next one.
         let held = super::taken(&[a], vec![super::After::Moved(b)], &mut row);
