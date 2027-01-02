@@ -328,18 +328,37 @@ pub(crate) struct Turns {
     /// What has to be true for there to be another turn.
     pub goes_on: Expr,
     /// What a turn puts in the other places, one after another.
-    pub steps: Vec<Expr>,
+    pub steps: Vec<Turn>,
     /// What the values are after a turn, each by what they all were in it.
     pub next: Vec<Expr>,
     /// What all comes to once there is no other turn.
     pub made: Expr,
 }
 
+/// Something that is worked out in each turn.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Turn {
+    /// What it is.
+    pub value: Expr,
+    /// The place of an array that it is, maybe with something added, and that nothing reads any
+    /// more before there is another in it: that may be taken from there.
+    pub spends: Option<Slot>,
+}
+
+/// Whether `function` makes of an array another that has most of it.
+pub(crate) const fn is_in_place(function: PostgresFunction) -> bool {
+    matches!(
+        function,
+        PostgresFunction::Appended | PostgresFunction::Catenated | PostgresFunction::Assigned
+    )
+}
+
 impl Turns {
     /// The expressions it is made of.
     fn exprs(&mut self) -> Vec<&mut Expr> {
         let first = self.first.iter_mut().chain([&mut self.goes_on]);
-        let turn = self.steps.iter_mut().chain(&mut self.next);
+        let steps = self.steps.iter_mut().map(|step| &mut step.value);
+        let turn = steps.chain(&mut self.next);
         first.chain(turn).chain([&mut self.made]).collect()
     }
 }

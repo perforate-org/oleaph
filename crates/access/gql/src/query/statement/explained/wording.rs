@@ -167,12 +167,18 @@ impl<'c> Wording<'c> {
         for (slot, number) in turns.slots.iter().zip(1_usize..) {
             within.hold(*slot, format!("v{number}"));
         }
-        let list = |exprs: &[Expr], by: &Self| {
-            let told = exprs.iter().map(|expr| by.expr(expr));
+        let list = |exprs: &mut dyn Iterator<Item = &Expr>, by: &Self| {
+            let told = exprs.map(|expr| by.expr(expr));
             told.collect::<Vec<_>>().join(", ")
         };
-        let (first, goes_on) = (list(&turns.first, self), within.expr(&turns.goes_on));
-        let steps = [&turns.steps, &turns.next].map(|exprs| list(exprs, &within));
+        let (first, goes_on) = (
+            list(&mut turns.first.iter(), self),
+            within.expr(&turns.goes_on),
+        );
+        let steps = [
+            list(&mut turns.steps.iter().map(|step| &step.value), &within),
+            list(&mut turns.next.iter(), &within),
+        ];
         let steps: Vec<_> = steps.into_iter().filter(|told| !told.is_empty()).collect();
         let (steps, made) = (steps.join("; "), within.expr(&turns.made));
         format!("iterate({first} WHILE {goes_on} | {steps} | {made})")

@@ -16,17 +16,17 @@ use leaph_gql::ast::{ListQuantifier, ValueType};
 use leaph_gql::postgres::PostgresFunction;
 use leaph_gql_eval::attempt::attempted;
 use leaph_gql_eval::part::part_of;
-use leaph_gql_eval::postgres::SessionZone;
+use leaph_gql_eval::postgres::{SessionZone, remade};
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::GlobalVertexId;
 
-use self::turning::{After, Toil, turned};
+use self::turning::{After, Grown, Toil, lengthened, turned};
 use super::facts::Facts;
 use super::facts::held::Want;
 use super::fault::Fault;
 use crate::plan::Slot;
-use crate::plan::expr::{Expr, Function, Labels, Property, Turns};
+use crate::plan::expr::{Expr, Function, Labels, Property, Turns, is_in_place};
 use crate::row::element::{Edge, Element, Owner};
 use crate::row::{Held, Row};
 use crate::run::facts::gathered::weight::Weigh;
@@ -318,14 +318,25 @@ impl<'f> Sight<'f> {
         let others = turns.slots.get(turns.first.len()..).unwrap_or_default();
         while self.holds(&turns.goes_on, &row)? == Some(true) {
             self.toil.turn()?;
+            let mut grown = Grown::default();
             for (slot, step) in others.iter().zip(&turns.steps) {
-                let value = self.eval(step, &row)?;
+                let value = match step.spends {
+                    Some(from) => {
+                        let weight = turns.slots.iter().position(|slot| *slot == from);
+                        let weight = weight.and_then(|place| weights.get(place)).copied();
+                        let weight = grown.of(from).or(weight);
+                        let (value, weight) = self.spending((from, weight), &step.value, &mut row)?;
+                        grown.note(*slot, weight);
+                        value
+                    }
+                    None => self.eval(&step.value, &row)?.into(),
+                };
                 row.put(*slot, value);
             }
             let after = turns.slots.iter().zip(&turns.next);
             let after = after.map(|(slot, next)| self.after(*slot, next, &row));
             let after = after.collect::<Result<_, _>>()?;
-            turned(&turns.slots, after, &mut row, &mut weights);
+            turned((&turns.slots, &grown), after, &mut row, &mut weights);
             lease.hold(weights.iter().copied().fold(0, usize::saturating_add))?;
             // What is made of something that is not known may go on for good.
             if self.is_short() {
@@ -335,11 +346,43 @@ impl<'f> Sight<'f> {
         self.eval(&turns.made, &row)
     }
 
-    /// What becomes of what lies in `slot` of `row` if `next` says it.
-    fn after(&self, slot: Slot, mut next: &Expr, row: &Row) -> Result<After, Fault> {
+    /// What `step` comes to, which is the last that reads the array in the place `from` of `row`,
+    /// and what it weighs if that is known as `weight` of the array: where it is that array or
+    /// more of it, it is taken from there.
+    fn spending(
+        &self,
+        (from, weight): (Slot, Option<usize>),
+        step: &Expr,
+        row: &mut Row,
+    ) -> Result<(Held, Option<usize>), Fault> {
+        let step = self.leaf(step, row)?;
+        if *step == Expr::Bound(from) {
+            return Ok((row.take(from), weight));
+        }
+        if let Expr::Apply(Function::Postgres(function), arguments) = step
+            && is_in_place(*function)
+            && let Some((Expr::Bound(array), others)) = arguments.split_first()
+            && *array == from
+        {
+            let others = self.each(others, row)?;
+            let array = Value::from(row.take(from));
+            let weight = weight.and_then(|weight| lengthened(&array, *function, &others, weight));
+            return Ok((remade(*function, array, &others)?.into(), weight));
+        }
+        Ok((self.eval(step, row)?.into(), None))
+    }
+
+    /// What `next` comes to be for `row`, if that is one of several for what is true of it.
+    fn leaf<'e>(&self, mut next: &'e Expr, row: &Row) -> Result<&'e Expr, Fault> {
         while let Expr::Case(cases, otherwise) = next {
             next = self.chosen_of(cases, row)?.unwrap_or(otherwise);
         }
+        Ok(next)
+    }
+
+    /// What becomes of what lies in `slot` of `row` if `next` says it.
+    fn after(&self, slot: Slot, next: &Expr, row: &Row) -> Result<After, Fault> {
+        let next = self.leaf(next, row)?;
         After::of(slot, next).map_or_else(|| Ok(After::Made(self.eval(next, row)?)), Ok)
     }
 
