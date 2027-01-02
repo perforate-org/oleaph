@@ -222,8 +222,7 @@ fn keeping(kept: i64) -> Vec<u8> {
             Instruction::I64Store(wasm_encoder::MemArg {
                 offset: 0,
                 align: 3,
-                target: wasm_encoder::MemArgTarget::Memory(0),
-                ordering: None,
+                memory_index: 0,
             }),
         ]
     });
