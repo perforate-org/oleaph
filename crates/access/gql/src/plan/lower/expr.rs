@@ -27,6 +27,7 @@ use oleaph_data::PropertyId;
 
 use super::names::Scope;
 use super::told::{Call, SAID};
+use super::turning::turns;
 use super::{Refused, Speech, each_step};
 use crate::catalog::name::{Name, Path};
 use crate::catalog::source::Clause;
@@ -605,22 +606,7 @@ impl<'q> Terms<'q> {
             ExprKind::IsNotNull(of) => self.expr(of, scope).map(is_there),
             ExprKind::And(left, right) => self.pair(left, right, scope).map(Expr::And),
             ExprKind::Or(left, right) => self.pair(left, right, scope).map(Expr::Or),
-            ExprKind::Cast { expr: of, target } => {
-                let of = self.expr(of, scope)?;
-                let target = match (&of, self.speech) {
-                    (Expr::Constant(value), Speech::Sql | Speech::System) => {
-                        spelling::as_deep(target, value)
-                    }
-                    // It is a plan for values as deep as this one alone.
-                    (Expr::Given(name), Speech::Sql | Speech::System) => {
-                        spelling::as_deep(target, &*self.given(name)?)
-                    }
-                    (_, Speech::Gql | Speech::Cypher | Speech::Sql | Speech::System) => {
-                        target.clone()
-                    }
-                };
-                Ok(self.local(Expr::Cast(Box::new(of), target)))
-            }
+            ExprKind::Cast { expr: of, target } => self.cast(of, target, scope),
             ExprKind::ListSlice { list, from, to } => self.slice(list, (from, to), scope),
             ExprKind::Coalesce(of) => self.exprs(of, scope).map(Expr::Coalesce),
             ExprKind::CaseSimple {
@@ -654,6 +640,12 @@ impl<'q> Terms<'q> {
                 list,
                 step,
             } => self.reduced((accumulator, init), (variable, list), step, scope),
+            ExprKind::Iterate {
+                variable,
+                init,
+                condition,
+                step,
+            } => self.iterated((variable, init), [condition, step], scope),
             ExprKind::LetIn { bindings, expr: of } => self.let_in(bindings, of, scope),
             ExprKind::Aggregate { .. } => self.aggregate(expr, scope),
             ExprKind::IsLabeled { .. }
@@ -667,9 +659,7 @@ impl<'q> Terms<'q> {
             kind => match (called(kind), kind) {
                 (_, kind) if let Some((what, of)) = told(kind) => self.told(what, of, scope),
                 (_, ExprKind::ListIndex { list, index }) if self.is_by_name(list, index) => {
-                    let whole = self.told(Told::Whole, list, scope)?;
-                    let name = self.expr(index, scope)?;
-                    Ok(Expr::Apply(Function::Entry, vec![whole, name]))
+                    self.entry(list, index, scope)
                 }
                 (Some((function, arguments)), _) => self.apply(function, arguments, scope),
                 (None, ExprKind::FunctionCall { name, args, .. })
@@ -680,6 +670,39 @@ impl<'q> Terms<'q> {
                 (None, _) => self.leaf(kind, scope),
             },
         }
+    }
+
+    /// `of` as a `target`.
+    fn cast(
+        &mut self,
+        of: &ast::Expr,
+        target: &ValueType,
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let of = self.expr(of, scope)?;
+        let target = match (&of, self.speech) {
+            (Expr::Constant(value), Speech::Sql | Speech::System) => {
+                spelling::as_deep(target, value)
+            }
+            // It is a plan for values as deep as this one alone.
+            (Expr::Given(name), Speech::Sql | Speech::System) => {
+                spelling::as_deep(target, &*self.given(name)?)
+            }
+            (_, Speech::Gql | Speech::Cypher | Speech::Sql | Speech::System) => target.clone(),
+        };
+        Ok(self.local(Expr::Cast(Box::new(of), target)))
+    }
+
+    /// The entry of `of` that is called `name`.
+    fn entry(
+        &mut self,
+        of: &ast::Expr,
+        name: &ast::Expr,
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let whole = self.told(Told::Whole, of, scope)?;
+        let name = self.expr(name, scope)?;
+        Ok(Expr::Apply(Function::Entry, vec![whole, name]))
     }
 
     /// The entries of `list` from the first to before the second of `ends`, or
@@ -843,6 +866,29 @@ impl<'q> Terms<'q> {
         Ok(Expr::Reduced(slots, Box::new([first, list, step])))
     }
 
+    /// What `step` comes to, turn after turn while `condition` is true, where `before` is what it
+    /// came to before, at first `first`.
+    fn iterated(
+        &mut self,
+        (before, first): (&str, &ast::Expr),
+        [condition, step]: [&ast::Expr; 2],
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let first = self.expr(first, scope)?;
+        let mut within = scope.within();
+        let whole = within.bind(before);
+        let fields = if let Expr::Record(fields) = &first {
+            fields.iter().map(|_| within.fresh()).collect()
+        } else {
+            Vec::new()
+        };
+        let goes_on = self.expr(condition, &mut within)?;
+        let step = self.expr(step, &mut within)?;
+        within.owes_none("iterate")?;
+        let made = turns((whole, fields), first, [goes_on, step]);
+        Ok(Expr::Iterated(Box::new(made)))
+    }
+
     /// `what` of `of`, by the names that the catalog has for it now.
     fn told(&mut self, what: Told, of: &ast::Expr, scope: &mut Scope) -> Result<Expr, Refused> {
         let of = self.expr(of, scope)?;
@@ -976,48 +1022,35 @@ impl<'q> Terms<'q> {
     )]
     fn test(&mut self, kind: &ExprKind, scope: &mut Scope) -> Result<Expr, Refused> {
         use Function as F;
-        let (is, negated) = match kind {
+        let (function, of, negated) = match kind {
             ExprKind::IsLabeled {
                 expr: of,
                 label,
                 negated,
             } => {
-                let of = self.expr(of, scope)?;
-                let labels = self.labels(label);
-                (Expr::Labeled(Box::new(of), labels), negated)
+                let is = self.labeled(of, label, scope)?;
+                return Ok(if *negated { not(is) } else { is });
             }
             ExprKind::IsTruth {
                 expr: of,
                 value,
                 negated,
-            } => {
-                let is = self.apply(F::IsTruth(*value), vec![of], scope)?;
-                (is, negated)
-            }
+            } => (F::IsTruth(*value), vec![&**of], negated),
             ExprKind::IsSourceOf {
                 node,
                 edge,
                 negated,
-            } => {
-                let is = self.apply(F::IsSource, vec![node, edge], scope)?;
-                (is, negated)
-            }
+            } => (F::IsSource, vec![&**node, edge], negated),
             ExprKind::IsDestOf {
                 node,
                 edge,
                 negated,
-            } => {
-                let is = self.apply(F::IsDestination, vec![node, edge], scope)?;
-                (is, negated)
-            }
+            } => (F::IsDestination, vec![&**node, edge], negated),
             ExprKind::InList {
                 expr: of,
                 list,
                 negated,
-            } => {
-                let all = iter::once(&**of).chain(list).collect();
-                (self.apply(F::In, all, scope)?, negated)
-            }
+            } => (F::In, iter::once(&**of).chain(list).collect(), negated),
             ExprKind::StringPredicate {
                 expr: of,
                 kind,
@@ -1026,24 +1059,29 @@ impl<'q> Terms<'q> {
                 escape,
             } => {
                 let all = [&**of, pattern].into_iter().chain(escape.as_deref());
-                let is = self.apply(F::IsLike(*kind), all.collect(), scope)?;
-                (is, negated)
+                (F::IsLike(*kind), all.collect(), negated)
             }
             ExprKind::IsNormalized {
                 expr: of,
                 form,
                 negated,
-            } => {
-                let is = self.apply(F::IsNormalized(*form), vec![of], scope)?;
-                (is, negated)
-            }
-            ExprKind::IsDirected { expr: of, negated } => {
-                let is = self.apply(F::IsDirected, vec![of], scope)?;
-                (is, negated)
-            }
+            } => (F::IsNormalized(*form), vec![&**of], negated),
+            ExprKind::IsDirected { expr: of, negated } => (F::IsDirected, vec![&**of], negated),
             other => return Err(refused(other)),
         };
+        let is = self.apply(function, of, scope)?;
         Ok(if *negated { not(is) } else { is })
+    }
+
+    /// Whether `of` has the `label`.
+    fn labeled(
+        &mut self,
+        of: &ast::Expr,
+        label: &LabelExpr,
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let of = self.expr(of, scope)?;
+        Ok(Expr::Labeled(Box::new(of), self.labels(label)))
     }
 
     /// What the aggregate `expr` made of the group that the row stands for.
