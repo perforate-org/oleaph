@@ -5,7 +5,7 @@
 //! index: "OLFD" framed: start bytes | ended u8 | end bytes if it is 1 |
 //!        plots u32, then for each: first key bytes |
 //!        last key bytes | hash [32] | leaves u32 | page len u32 |
-//!        len of the long contents u64
+//!        len of the long contents u64 | len of both before they were packed u64
 //! then:  each plot, its page and its long contents, in the same order
 //! last:  the dates of its leaves, as `dates` writes them
 //! ```
@@ -25,7 +25,7 @@ use crate::FieldError;
 use crate::bounds::Bounds;
 use crate::dates::{self, Dated};
 use crate::naming::Naming;
-use crate::page::{Held, Long, Page, encode, find, long, plots};
+use crate::page::{Held, PAGE, Page, encode, find, is_long, plots, seal, unseal};
 
 const FIELD: Format = Format::new(*b"OLFD", 1);
 
@@ -74,9 +74,12 @@ pub type Leaf = (Vec<u8>, Vec<u8>);
 /// A plot as the index has it.
 struct Entry<'l> {
     stand: Stand<'l>,
-    /// How many bytes its page takes, and its long contents after that.
+    /// How many bytes its page takes in the file, and its long contents after
+    /// that.
     page: u32,
     long: u64,
+    /// How many bytes both took before they were packed.
+    plain: u64,
 }
 
 impl<'l> Entry<'l> {
@@ -88,6 +91,7 @@ impl<'l> Entry<'l> {
         out.extend_from_slice(&leaves.to_le_bytes());
         out.extend_from_slice(&self.page.to_le_bytes());
         out.extend_from_slice(&self.long.to_le_bytes());
+        out.extend_from_slice(&self.plain.to_le_bytes());
         Ok(())
     }
 
@@ -99,6 +103,7 @@ impl<'l> Entry<'l> {
             stand: Stand::known(ends, leaves, hash),
             page: reader.read()?,
             long: reader.read()?,
+            plain: reader.read()?,
         })
     }
 }
@@ -110,6 +115,8 @@ struct Spot {
     len: u32,
     /// Where its first key ends among the first keys of all.
     first: u32,
+    /// How many bytes all up to its plot's end took before they were packed.
+    plain: u64,
 }
 
 /// What a field knows of its file.
@@ -130,14 +137,17 @@ impl Index {
         let bounds = Bounds::read(&mut reader)?;
         let (mut spots, mut firsts, mut plots) = (Vec::new(), Vec::new(), Vec::new());
         let mut at = LEAD.saturating_add(size(framed.len()));
+        let mut plain = 0_u64;
         for plot in 0..reader.read::<u32>()? {
             let entry = Entry::read(&mut reader)?;
             plots.push(Plot::new(&entry.stand, id.place(plot)));
             firsts.extend_from_slice(entry.stand.first());
+            plain = plain.checked_add(entry.plain).ok_or(DecodeError::Invalid)?;
             spots.push(Spot {
                 at,
                 len: entry.page,
                 first: u32::try_from(firsts.len()).map_err(|_| DecodeError::Invalid)?,
+                plain,
             });
             let end = at.checked_add(u64::from(entry.page));
             at = end
@@ -238,14 +248,19 @@ impl Field {
         let count = u32::try_from(plots.len()).map_err(io::Error::other)?;
         index.extend_from_slice(&count.to_le_bytes());
         for plot in &plots {
-            let (page, stand) = encode(plot, naming)?;
+            let (page, long, stand) = encode(plot, naming)?;
+            let aside = plot.iter().map(|(_, content)| content.len());
+            let aside: usize = aside.filter(|len| is_long(*len)).sum();
+            let plain = size(page.len().saturating_add(aside));
+            let page = seal(&page);
             let entry = Entry {
                 stand,
                 page: u32::try_from(page.len()).map_err(io::Error::other)?,
-                long: long(plot).map(|content| size(content.len())).sum(),
+                long: long.iter().map(|content| size(content.len())).sum(),
+                plain,
             };
             entry.write(&mut index)?;
-            pages.push(page);
+            pages.push((page, long));
         }
         let index = FIELD.write(Vec::new(), |out| out.write_all(&index))?;
         let dates = dates::encode(&leaves, naming)?;
@@ -253,9 +268,9 @@ impl Field {
             let mut out = BufWriter::new(file);
             out.write_all(&size(index.len()).to_le_bytes())?;
             out.write_all(&index)?;
-            for (plot, page) in plots.iter().zip(&pages) {
+            for (page, long) in &pages {
                 out.write_all(page)?;
-                long(plot).try_for_each(|content| out.write_all(content))?;
+                long.iter().try_for_each(|content| out.write_all(content))?;
             }
             out.write_all(&dates)?;
             out.flush()
@@ -380,11 +395,8 @@ impl Field {
             let start = start.and_then(|start| usize::try_from(start).ok());
             let rest = start.and_then(|start| contents.get(start..));
             let content = rest.and_then(|rest| rest.get(..long.size()));
-            let content = content.filter(|content| self.is_named(&long, content));
-            content.map_or_else(
-                || Err(self.damaged(DecodeError::Checksum)),
-                |it| Ok(it.to_vec()),
-            )
+            let content = content.and_then(|content| long.open(content, self.naming));
+            content.ok_or_else(|| self.damaged(DecodeError::Checksum))
         };
         page.leaves()
             .map(|(key, held)| Ok((key.to_vec(), content(held)?)))
@@ -402,22 +414,15 @@ impl Field {
             .collect())
     }
 
-    /// Whether `content` is the one that `long` names.
-    fn is_named(&self, long: &Long, content: &[u8]) -> bool {
-        self.naming.digest(content) == Some(long.digest())
-    }
-
-    /// About how many bytes its plots `plots` take in the file, what long
-    /// contents of the last take aside.
+    /// About how many bytes its plots `plots` took before they were packed,
+    /// what long contents of the last took aside.
     pub(crate) fn extent(&self, plots: RangeInclusive<usize>) -> u64 {
-        let ends = self
-            .index
-            .spot(*plots.start())
-            .zip(self.index.spot(*plots.end()));
-        ends.map_or(0, |(from, to)| {
-            let end = to.at.saturating_add(u64::from(to.len));
-            end.saturating_sub(from.at)
-        })
+        let upto = |plot| self.index.spot(plot).map_or(0, |spot| spot.plain);
+        let before = |plot: &usize| plot.checked_sub(1).map_or(0, upto);
+        let last = before(plots.end());
+        let page = upto(*plots.end()).saturating_sub(last).min(size(PAGE));
+        last.saturating_add(page)
+            .saturating_sub(before(plots.start()))
     }
 
     /// The first key of its plot `plot`, counted from 0.
@@ -489,7 +494,7 @@ impl Field {
         error
     }
 
-    /// The bytes of the page of the plot at `place`, and where the file
+    /// The page of the plot at `place`, and where the file
     /// goes on after it.
     fn page(&self, place: u64) -> Result<(Vec<u8>, u64), FieldError> {
         let missing = || FieldError::Missing {
@@ -504,6 +509,7 @@ impl Field {
         let mut page = vec![0; usize::try_from(spot.len).map_err(io::Error::other)?];
         let read = self.file.get()?.read_exact_at(&mut page, spot.at);
         read.map_err(|error| self.unread(error))?;
+        let page = unseal(&page).map_err(|error| self.damaged(error))?;
         let after = spot.at.saturating_add(u64::from(spot.len));
         Ok((page, after))
     }
@@ -521,9 +527,8 @@ impl Field {
         let mut content = vec![0; long.size()];
         let read = self.file.get()?.read_exact_at(&mut content, long.at());
         read.map_err(|error| self.unread(error))?;
-        if !self.is_named(&long, &content) {
-            return Err(self.damaged(DecodeError::Checksum));
-        }
+        let content = long.open(&content, self.naming);
+        let content = content.ok_or_else(|| self.damaged(DecodeError::Checksum))?;
         Ok(Cow::Owned(content))
     }
 }

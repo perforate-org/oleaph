@@ -263,7 +263,7 @@ fn carried(error: PagesError) -> io::Error {
     match error {
         PagesError::Io(error) => error,
         other @ (PagesError::Current(_)
-        | PagesError::Header { .. }
+        | PagesError::Tail { .. }
         | PagesError::Damaged { .. }
         | PagesError::Stale
         | PagesError::Unmatched { .. }

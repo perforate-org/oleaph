@@ -20,11 +20,11 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::merkle::Digest;
+use oleaph_packed::{pack, unpack};
 
 use crate::order::Docket;
 use crate::wire::{put_count, read_count};
 
-use super::packed::{pack, unpack};
 use super::payload::{Carried, Payload};
 
 /// Derives the hash of a batch from those of its sections.

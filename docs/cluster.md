@@ -278,6 +278,15 @@ more slowly. Writes then wait a little longer each, and the memory of the nodes 
 So it does while its own disk is behind. Another slow disk among three slows nobody down: its
 replica takes less at a time, and catches up later.
 
+## Disk
+
+A node compresses what it keeps on disk. Text and JSON take a fraction of their size there. Random
+bytes, and files that are compressed already, take about what they are.
+
+Beside the keys, a shard keeps a log of the last writes, up to some hundred MiB while it is written
+to. A shard that nobody writes to gives back what its log does not need: a `cft` shard about ten
+seconds after the last write, and a `bft` shard within about a minute.
+
 ## Spaces
 
 A space is a separate set of keys. When you create one, you choose whom to trust with it. A

@@ -32,7 +32,7 @@ use self::blocks::Blocks;
 use self::firsts::Firsts;
 use self::freight::Freight;
 use self::laden::Laden;
-use self::rest::Drain;
+use self::rest::{Busy, Drain};
 use self::spread::Spread;
 use self::waiting::Waiting;
 use self::witnesses::Witnesses;
@@ -115,8 +115,9 @@ pub struct Cadence {
     /// goes with it, not with the block a round later.
     hold: Duration,
     /// How long it goes on making blocks after the last time it held a
-    /// command that did not commit, before it rests: a command given
-    /// meanwhile finds the committee awake.
+    /// command that did not commit, before it rests, if not for
+    /// [`LINGERS`](rest::LINGERS) rounds: a command given meanwhile finds
+    /// the committee awake.
     linger: Duration,
 }
 
@@ -145,7 +146,7 @@ impl Cadence {
 impl Default for Cadence {
     /// A quorum and a leader, then 3 ms for the other leaders; an empty
     /// block held back 1 ms; at rest half a second after the last
-    /// command.
+    /// command at most.
     fn default() -> Self {
         Self::new(
             Duration::from_millis(3),
@@ -700,8 +701,8 @@ pub struct Core {
     hurried: Round,
     /// How long it waits for a round's last leaders.
     spread: Spread,
-    /// The last time it held a command that did not commit.
-    busy: Time,
+    /// When it last held a command that did not commit.
+    busy: Busy,
     /// The first round with a slot it has not given the decision of,
     /// and how many of that round's slots it has given.
     open: (Round, usize),
@@ -766,7 +767,7 @@ impl Core {
             brief: BTreeSet::new(),
             hurried: Round::FIRST,
             spread: Spread::default(),
-            busy: Time::ZERO,
+            busy: Busy::at(Time::ZERO, Round::FIRST),
             open: (Round::new(1), 0),
             ledger,
             base: None,
@@ -1231,7 +1232,7 @@ impl Core {
         // What goes with a later block goes ahead of it.
         (step.sealed, step.late) = self.pending.seal();
         if !self.unladen() {
-            self.busy = self.now;
+            self.busy = Busy::at(self.now, self.round());
         }
         step.unshown = self.claims.values().copied().collect();
         step.lacking = self.freight.lacking().collect();
@@ -1610,9 +1611,10 @@ impl Core {
     fn idle(&self) -> bool {
         let said = self.said();
         let ledger = said.latest();
-        let rested = self.busy.after(self.config.cadence.linger);
         self.config.rest == Rest::Idle
-            && self.now >= rested
+            && self
+                .busy
+                .over(self.config.cadence.linger, self.now, self.round())
             && !self.ledger.opens()
             && self.pending.is_empty()
             && self.posts.is_empty()

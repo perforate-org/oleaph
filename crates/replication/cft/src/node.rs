@@ -1257,6 +1257,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
     fn tick(&mut self) -> Result<(), Stopped> {
         let now = self.now();
         self.step(Event::Tick(now))?;
+        self.compact_if_due()?;
         self.compare(now);
         if self.leads() {
             let own = (self.core.me(), self.core.grew());
@@ -1613,11 +1614,12 @@ impl<L: Link, M: Machine> Driver<L, M> {
         if waited { self.compact() } else { Ok(()) }
     }
 
-    /// Whether enough entries are applied for a snapshot, and no replica
-    /// is fetching the last.
-    fn due(&self) -> bool {
-        let base = self.core.snapshotted();
-        !self.puts_off() && self.backlog.due(base, self.applied, self.size())
+    /// Whether enough entries are applied for a snapshot, or none come any
+    /// more, and no replica is fetching the last.
+    fn due(&mut self) -> bool {
+        let (base, size) = (self.core.snapshotted(), self.size());
+        let rests = self.backlog.rests(self.clock.now(), size);
+        !self.puts_off() && (rests || self.backlog.due(base, self.applied, size))
     }
 
     /// The bytes of its image, none if it holds none.

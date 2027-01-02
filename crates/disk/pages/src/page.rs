@@ -81,8 +81,3 @@ impl Deref for Page<'_> {
         }
     }
 }
-
-/// A page's checksum: CRC-32C of its bytes.
-pub(crate) fn checksum(page: &Bytes) -> u32 {
-    crc32c::crc32c(page)
-}

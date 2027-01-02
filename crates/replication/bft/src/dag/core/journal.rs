@@ -203,7 +203,13 @@ pub struct Journal {
     since: BTreeMap<Round, Lsn>,
     /// Which record each block written is, of those not let go.
     written: BTreeMap<BlockId, Lsn>,
+    /// The next record as of the last beats, and how many they are.
+    idle: (Lsn, u32),
 }
+
+/// How many beats nothing is written before the journal gives back the disk
+/// space it holds for records to come.
+const IDLE: u32 = 100;
 
 impl Journal {
     /// Opens the journal in `dir`, creating it when it does not exist,
@@ -224,6 +230,7 @@ impl Journal {
             handover,
             since: BTreeMap::new(),
             written: BTreeMap::new(),
+            idle: (Lsn::ZERO, 0),
         };
         // A parcel comes just before the block that names it.
         for (block, at) in kept.blocks.held.iter().zip(&kept.blocks.at) {
@@ -269,6 +276,27 @@ impl Journal {
         } else {
             self.wal.append_batch(records)?
         };
+        Ok(())
+    }
+
+    /// Some time passed: after enough of it with nothing written, gives back
+    /// the disk space held for records to come.
+    ///
+    /// # Errors
+    ///
+    /// As [`Wal::rest`].
+    pub fn beat(&mut self) -> oleaph_wal::Result<()> {
+        let next = self.wal.next_lsn();
+        let (since, beats) = self.idle;
+        let beats = if since == next {
+            beats.saturating_add(1)
+        } else {
+            0
+        };
+        self.idle = (next, beats);
+        if beats == IDLE {
+            self.wal.rest()?;
+        }
         Ok(())
     }
 
@@ -400,6 +428,7 @@ impl Journal {
     /// Writes down `records`, the last a base that goes with what is
     /// written since `from`, syncs, and lets go of what is before.
     fn start(&mut self, from: Lsn, records: Vec<Record<'_>>) -> oleaph_wal::Result<()> {
+        self.wal.part()?;
         let _written = self.wal.append_batch(records)?;
         if let Some(before) = from.get().checked_sub(1) {
             let _purged = self.wal.purge_through(Lsn::new(before))?;

@@ -3250,6 +3250,7 @@ dependencies = [
  "oleaph-itf",
  "oleaph-jobs",
  "oleaph-levels",
+ "oleaph-packed",
  "oleaph-rollout",
  "oleaph-shard",
  "oleaph-shares",
@@ -3275,6 +3276,7 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-idle",
  "oleaph-itf",
+ "oleaph-packed",
  "oleaph-wal",
  "proptest",
  "tempfile",
@@ -3593,6 +3595,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-crypto",
  "oleaph-hands",
+ "oleaph-packed",
  "oleaph-wal",
  "proptest",
  "tempfile",
@@ -4298,12 +4301,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-packed"
+version = "0.0.1"
+dependencies = [
+ "lz4_flex",
+ "oleaph-codec",
+ "proptest",
+ "zstd",
+]
+
+[[package]]
 name = "oleaph-pages"
 version = "0.0.1"
 dependencies = [
  "crc32c",
  "oleaph-codec",
  "oleaph-cow",
+ "oleaph-packed",
  "oleaph-wal",
  "parking_lot",
  "proptest",
@@ -4506,6 +4520,7 @@ dependencies = [
  "oleaph-hands",
  "oleaph-levels",
  "oleaph-metrics",
+ "oleaph-packed",
  "oleaph-release",
  "oleaph-shard",
  "oleaph-storage",

@@ -42,6 +42,15 @@ impl Flusher {
     }
 }
 
+/// A segment is short while it holds less than this part of
+/// [`Options::segment_size`]: see [`Wal::part`]. To start one takes three
+/// syncs, so one is not started for each of a few records.
+const PARTS: u64 = 8;
+
+/// How much memory a log keeps for its next batch: what a longer one took
+/// beside that is given back once it is written.
+const KEPT: usize = 1 << 20;
+
 /// How a log is laid out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -786,10 +795,7 @@ impl Wal {
         if payloads.peek().is_none() {
             return Ok(None);
         }
-        if self.active_len >= self.segment_size {
-            let rolled = self.roll();
-            self.wrote(rolled)?;
-        }
+        self.roll_past(self.segment_size)?;
         self.buffer.clear();
         let mark = self.unsaid();
         if let Some(mark) = mark {
@@ -909,6 +915,35 @@ impl Wal {
         }
     }
 
+    /// Gives back the disk space it holds for records to come, for a log that
+    /// has none to write for a while: the spares, which [`Wal::tidy`] then
+    /// removes, and what the active segment has past its last record.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when a file cannot be renamed or cut.
+    pub fn rest(&mut self) -> Result<()> {
+        for spare in self.spares.kept.drain(..) {
+            self.purged.push_back(spare.purge()?);
+        }
+        if self.room() == Tidy::Untidy {
+            let cut = self.active.truncate(self.active_len);
+            self.wrote(cut)?;
+            self.synced = self.next;
+        }
+        Ok(())
+    }
+
+    /// Whether it holds disk space that [`Wal::rest`] gives back.
+    #[must_use]
+    pub const fn room(&self) -> Tidy {
+        if self.spares.kept.is_empty() && self.active.room() == 0 {
+            Tidy::Clean
+        } else {
+            Tidy::Untidy
+        }
+    }
+
     /// The position the next record will get.
     #[must_use]
     pub const fn next_lsn(&self) -> Lsn {
@@ -980,8 +1015,8 @@ impl Wal {
         Arc::clone(&self.syncs)
     }
 
-    /// Writes the buffer, which `mark` starts if the segment is to say
-    /// what is synced.
+    /// Writes the buffer and empties it, which `mark` starts if the segment is
+    /// to say what is synced.
     fn write_buffer(&mut self, mark: Option<SyncMark>) -> Result<()> {
         let written = self.active.write_marked(&mut self.buffer, &frame::END);
         self.wrote(written)?;
@@ -989,6 +1024,8 @@ impl Wal {
         if let Some(mark) = mark {
             self.told = mark.before();
         }
+        self.buffer.clear();
+        self.buffer.shrink_to(KEPT);
         Ok(())
     }
 
@@ -1011,6 +1048,31 @@ impl Wal {
         self.segments
             .last()
             .map_or_else(Salt::default, Segment::salt)
+    }
+
+    /// Has the next record start a new segment unless the active one is
+    /// short: for a caller whose next record stands for those before it. They
+    /// can be purged once it is durable, which they could not be while they
+    /// share a segment with it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the new segment cannot be made, after which every
+    /// call returns [`Error::Poisoned`].
+    pub fn part(&mut self) -> Result<()> {
+        if matches!(self.health, Health::Poisoned) {
+            return Err(Error::Poisoned);
+        }
+        self.roll_past(self.segment_size.div_ceil(PARTS))
+    }
+
+    /// Goes on in a new segment if the active one holds `len` bytes.
+    fn roll_past(&mut self, len: u64) -> Result<()> {
+        if self.active_len < len {
+            return Ok(());
+        }
+        let rolled = self.roll();
+        self.wrote(rolled)
     }
 
     /// Goes on in a new segment, in the chain's format, written over a
@@ -1431,7 +1493,7 @@ impl Reading<'_> {
 mod tests {
     use std::io::{self, Read};
 
-    use super::{Batch, Readable, read_through};
+    use super::{Batch, KEPT, Options, Readable, Start, Wal, read_through};
     use crate::frame::SyncMark;
     use crate::lsn::Lsn;
 
@@ -1469,5 +1531,18 @@ mod tests {
         assert_eq!(batch.synced_len, 20, "a record after it is not vouched for");
         batch.synced(SyncMark::new(Lsn::new(4)));
         assert_eq!(batch.synced_len, 90, "all of them are");
+    }
+
+    #[test]
+    fn a_log_keeps_no_more_memory_than_short_batches_take() {
+        let dir = tempfile::tempdir().unwrap();
+        let opened = Wal::open(dir.path(), Options::default(), Start::Oldest, |_, _| {
+            Ok::<(), String>(())
+        });
+        let (mut wal, _) = opened.unwrap();
+        let _long = wal.append_batch([vec![7; 5 * KEPT]]).unwrap();
+        assert!(wal.buffer.capacity() <= KEPT, "{}", wal.buffer.capacity());
+        let _short = wal.append_batch([vec![7; 9_000]]).unwrap();
+        assert!(wal.buffer.capacity() > 9_000, "kept for the next");
     }
 }

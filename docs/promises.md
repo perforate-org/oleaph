@@ -408,6 +408,7 @@ below are covered so far.
 | or all together once there is room for all. | Test: [`keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit`](../crates/node/src/chores/balance/space.rs) |
 | When the graph of a shard takes the most, the parts of it that were not used lately stay on disk alone. | Test: [`the_largest_lets_go_until_there_is_room_to_spare`](../crates/host/allowance/src/lib.rs) |
 | once the disks of most of its replicas are behind with that, its leader takes writes more slowly. | Test: [`a_leader_slows_down_while_a_quorum_is_behind`](../crates/replication/cft/src/node/tests/keeping.rs) |
+| A shard that nobody writes to gives back what its log does not need | Test: [`a_log_at_rest_holds_no_more_than_its_records`](../crates/disk/wal/tests/recycle.rs) |
 | The same key, such as `user/1`, is different data in another space. | Test: [`a_space_holds_its_own_keys_on_every_voter`](../crates/checks/sim/tests/sim/layout/spaces.rs) |
 | A shard keeps working while a majority of them run | Test: [`another_replica_leads_once_the_leader_stops`](../crates/replication/cft/src/node/tests.rs) |
 | the data stays correct even if fewer than a third of them fail or lie | Proof: [`agreement`](../lean/Dag/Theorems.lean); Proof: [`one_ledger`](../lean/Dag/Theorems.lean) |

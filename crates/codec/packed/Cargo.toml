@@ -1,0 +1,25 @@
+[package]
+name = "oleaph-packed"
+description = "Bytes packed by LZ4 or Zstandard, as Oleaph DB keeps and sends them where many are alike"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+lz4_flex.workspace = true
+oleaph-codec.workspace = true
+zstd = { workspace = true, optional = true }
+
+[dev-dependencies]
+proptest.workspace = true
+
+[features]
+close = ["dep:zstd"]
+
+[lints]
+workspace = true

@@ -17,6 +17,7 @@ members = [
     "crates/access/gql/paths",
     "crates/codec",
     "crates/codec/levels",
+    "crates/codec/packed",
     "crates/consensus",
     "crates/crypto",
     "crates/crypto/jobs",
@@ -66,6 +67,7 @@ oleaph-logs = { path = "crates/disk/logs" }
 oleaph-statements = { path = "crates/disk/statements" }
 oleaph-codec = { path = "crates/codec" }
 oleaph-levels = { path = "crates/codec/levels" }
+oleaph-packed = { path = "crates/codec/packed" }
 oleaph-metrics = { path = "crates/host/telemetry/metrics" }
 oleaph-seal = { path = "crates/disk/seal" }
 oleaph-changes = { path = "crates/procedures/changes" }
@@ -491,6 +493,7 @@ oleaph-cow.opt-level = 3
 oleaph-data.opt-level = 1
 oleaph-graph.opt-level = 1
 oleaph-meta.opt-level = 1
+oleaph-packed.opt-level = 1
 oleaph-pages.opt-level = 3
 oleaph-paths.opt-level = 1
 oleaph-raft.opt-level = 1

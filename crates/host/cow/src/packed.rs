@@ -1,11 +1,36 @@
 //! Byte strings kept back to back in one buffer.
 
-/// The buffer grows by an eighth more than it needs: two to this.
-const SPARE: u32 = 3;
+use std::ops::Range;
+
+/// How many sizes an allocator has from one power of two to the next: two to
+/// this. What is asked for between two of them takes as much as the larger.
+const SIZES: u32 = 2;
+
+/// Has `row` hold `len` items without growing again, and what the allocator
+/// gives with them, which is not lost so: many nodes hold few bytes each, so
+/// what each doubled would add up.
+fn make_room<T>(row: &mut Vec<T>, len: usize) {
+    if len <= row.capacity() {
+        return;
+    }
+    let size = size_of::<T>().max(1);
+    let bytes = len.saturating_mul(size);
+    let apart = (bytes.checked_next_power_of_two().unwrap_or(bytes) >> 1) >> SIZES;
+    let bytes = bytes
+        .checked_next_multiple_of(apart.max(size))
+        .unwrap_or(bytes);
+    let room = bytes.checked_div(size).unwrap_or(len);
+    row.reserve_exact(room.saturating_sub(row.len()));
+}
 
 /// `len` as a row keeps it.
 fn length(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+/// How many bytes `parts` take together.
+fn total(parts: &[&[u8]]) -> usize {
+    parts.iter().map(|part| part.len()).sum()
 }
 
 /// Byte strings in a row, kept back to back in one buffer with where each
@@ -59,39 +84,38 @@ impl Packed {
         self.bytes.get(self.start(at)..self.end(at)?)
     }
 
-    /// Makes room for `more` bytes, and little beside them: many nodes
-    /// hold few bytes each, so what each doubled would add up.
-    fn reserve(&mut self, more: usize) {
-        let needed = self.bytes.len().saturating_add(more);
-        if self.bytes.capacity().cmp(&needed).is_lt() {
-            let spare = self.bytes.len() >> SPARE;
-            self.bytes.reserve_exact(more.saturating_add(spare));
-        }
-    }
-
-    /// Has what lies from `start` to `end` in the buffer be `parts`, one
-    /// after another, and the ends from the one at `at` on follow.
-    fn splice(&mut self, at: usize, (start, end): (usize, usize), parts: &[&[u8]]) {
-        let new: usize = parts.iter().map(|part| part.len()).sum();
-        let old = end.saturating_sub(start);
-        let (len, mut to) = (self.bytes.len(), start);
+    /// Has those at `within` be `items`, each made of parts, one after
+    /// another.
+    pub(super) fn splice(&mut self, within: Range<usize>, items: &[&[&[u8]]]) {
+        let (start, end) = (self.start(within.start), self.start(within.end));
+        let new: usize = items.iter().map(|parts| total(parts)).sum();
+        let len = self.bytes.len();
         let moved = start.saturating_add(new);
-        let left = len.saturating_add(new).saturating_sub(old);
-        self.reserve(new.saturating_sub(old));
+        let left = len.saturating_sub(end).saturating_add(moved);
+        make_room(&mut self.bytes, left);
         self.bytes.resize(len.max(left), 0);
         self.bytes.copy_within(end..len, moved);
         self.bytes.truncate(left);
-        for part in parts {
+        for later in self.ends.get_mut(within.end..).unwrap_or_default() {
+            *later = later
+                .saturating_add(length(moved))
+                .saturating_sub(length(end));
+        }
+        let mut to = start;
+        for part in items.iter().copied().flatten() {
             let next = to.saturating_add(part.len());
             if let Some(place) = self.bytes.get_mut(to..next) {
                 place.copy_from_slice(part);
             }
             to = next;
         }
-        let (new, old) = (length(new), length(old));
-        for later in self.ends.get_mut(at..).unwrap_or_default() {
-            *later = later.saturating_add(new).saturating_sub(old);
-        }
+        let ends = items.iter().scan(start, |reached, parts| {
+            *reached = reached.saturating_add(total(parts));
+            Some(length(*reached))
+        });
+        let count = self.ends.len().saturating_add(items.len());
+        make_room(&mut self.ends, count.saturating_sub(within.len()));
+        drop(self.ends.splice(within, ends));
     }
 
     /// Them all, in order: each starts where the one before it ended.
@@ -108,30 +132,23 @@ impl Packed {
     /// last if `at` is past them.
     pub(super) fn insert(&mut self, at: usize, parts: &[&[u8]]) {
         let at = at.min(self.len());
-        let start = self.start(at);
-        self.ends.insert(at, length(start));
-        self.splice(at, (start, start), parts);
-    }
-
-    /// Has the one at `at`, if it holds one there, be one made of `parts`.
-    pub(super) fn replace(&mut self, at: usize, parts: &[&[u8]]) {
-        if let Some(end) = self.end(at) {
-            self.splice(at, (self.start(at), end), parts);
-        }
+        self.splice(at..at, &[parts]);
     }
 
     /// Puts `item` last.
     pub fn push(&mut self, item: &[u8]) {
-        self.reserve(item.len());
+        let len = self.bytes.len().saturating_add(item.len());
+        make_room(&mut self.bytes, len);
         self.bytes.extend_from_slice(item);
+        let count = self.len().saturating_add(1);
+        make_room(&mut self.ends, count);
         self.ends.push(length(self.bytes.len()));
     }
 
     /// Takes the one at `at` out, if it holds one there.
     pub(super) fn remove(&mut self, at: usize) -> Option<Vec<u8>> {
         let taken = self.get(at)?.to_vec();
-        self.replace(at, &[]);
-        let _end = self.ends.remove(at);
+        self.splice(at..at.saturating_add(1), &[]);
         Some(taken)
     }
 
@@ -153,8 +170,11 @@ impl Packed {
     /// Puts those of `more` after its own.
     pub(super) fn append(&mut self, more: &Self) {
         let base = length(self.bytes.len());
-        self.reserve(more.bytes.len());
+        let len = self.bytes.len().saturating_add(more.bytes.len());
+        make_room(&mut self.bytes, len);
         self.bytes.extend_from_slice(&more.bytes);
+        let count = self.len().saturating_add(more.len());
+        make_room(&mut self.ends, count);
         self.ends
             .extend(more.ends.iter().map(|end| end.saturating_add(base)));
     }
@@ -187,7 +207,7 @@ mod tests {
         for at in 0..64 {
             row.insert(at, &[&[7; 24]]);
             let (len, room) = (row.bytes.len(), row.bytes.capacity());
-            assert!(room <= len + (len >> 3), "{room} for {len}");
+            assert!(room <= len + (len >> 2), "{room} for {len}");
         }
         assert!(!row.is_empty() && Packed::new().is_empty());
     }
@@ -196,7 +216,7 @@ mod tests {
     #[derive(Debug, Clone)]
     enum Change {
         Insert(usize, Vec<u8>),
-        Replace(usize, Vec<u8>, Vec<u8>),
+        Splice(usize, usize, Vec<Vec<u8>>),
         Push(Vec<u8>),
         Remove(usize),
         SplitOff(usize),
@@ -207,8 +227,12 @@ mod tests {
         let item = || proptest::collection::vec(any::<u8>(), 0..6);
         prop_oneof![
             (0..12_usize, item()).prop_map(|(at, item)| Change::Insert(at, item)),
-            (0..12_usize, item(), item())
-                .prop_map(|(at, head, rest)| Change::Replace(at, head, rest)),
+            (
+                0..12_usize,
+                0..3_usize,
+                proptest::collection::vec(item(), 0..4)
+            )
+                .prop_map(|(at, len, items)| Change::Splice(at, len, items)),
             item().prop_map(Change::Push),
             (0..12_usize).prop_map(Change::Remove),
             (0..12_usize).prop_map(Change::SplitOff),
@@ -227,11 +251,14 @@ mod tests {
                         packed.insert(at, &[&item]);
                         model.insert(at.min(model.len()), item);
                     }
-                    Change::Replace(at, head, rest) => {
-                        packed.replace(at, &[&head, &rest]);
-                        if let Some(item) = model.get_mut(at) {
-                            *item = [head, rest].concat();
-                        }
+                    Change::Splice(at, len, items) => {
+                        let at = at.min(model.len());
+                        let within = at..at.saturating_add(len).min(model.len());
+                        let parts = items.iter().map(|item| item.split_at(item.len() >> 1).into());
+                        let parts: Vec<[&[u8]; 2]> = parts.collect();
+                        let parts: Vec<&[&[u8]]> = parts.iter().map(|parts| &parts[..]).collect();
+                        packed.splice(within.clone(), &parts);
+                        drop(model.splice(within, items));
                     }
                     Change::Push(item) => {
                         packed.push(&item);

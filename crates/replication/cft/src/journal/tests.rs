@@ -3,7 +3,7 @@ use oleaph_wal::{Lsn, Options, Start, Tidy, Wal};
 
 use std::collections::BTreeSet;
 
-use super::{Journal, JournalError, Left, Record, Recovered};
+use super::{Journal, JournalError, Left, Record, Recovered, Stretches};
 use crate::core::{Ballot, Hard, Keeping, Recall, Write, WriteId};
 use crate::log::{Base, Entry, Fast, FastId, Payload, Testimony};
 use crate::members::Members;
@@ -81,7 +81,7 @@ fn a_record_that_keeps_more_than_the_log_held_is_refused() {
 
 #[test]
 fn records_no_journal_writes_are_refused() {
-    for (record, tag) in [(vec![7_u8], 7_u8), (vec![0, 1, 0, 0, 0, 0, 0, 0, 0, 9], 9)] {
+    for (record, tag) in [(vec![8_u8], 8_u8), (vec![0, 1, 0, 0, 0, 0, 0, 0, 0, 9], 9)] {
         let dir = tempfile::tempdir().unwrap();
         let (mut wal, _) = Wal::open(dir.path(), Options::default(), Start::Oldest, |_, _| {
             Ok::<(), std::io::Error>(())
@@ -95,6 +95,122 @@ fn records_no_journal_writes_are_refused() {
             "{refused}"
         );
     }
+}
+
+/// A command of `len` bytes, all alike.
+fn long(len: usize) -> Entry {
+    Entry::new(Term::new(1), Payload::Command(vec![7; len].into()))
+}
+
+#[test]
+fn a_long_record_takes_less_than_it_holds_and_reads_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut journal, _) = Journal::open(dir.path(), Options::default()).unwrap();
+    let whole = write(0, vec![long(20_000), long(30_000)]);
+    let restart = Record::Restart {
+        hard: Hard::default(),
+        base: &Base::default(),
+        entries: whole.entries(),
+        testimony: &[],
+    };
+    let more = write(2, vec![long(9_000)]);
+    journal
+        .write([Record::Write(&whole), restart, Record::Write(&more)])
+        .unwrap();
+    journal.sync().unwrap();
+    for record in [Record::Write(&whole), restart] {
+        let mut put = Vec::new();
+        oleaph_wal::Payload::put(&record, &mut put).unwrap();
+        assert!(put.len() < 500, "{} bytes", put.len());
+    }
+    drop(journal);
+    assert_eq!(
+        reopen(dir.path()).entries,
+        [long(20_000), long(30_000), long(9_000)]
+    );
+}
+
+/// `len` bytes that do not get shorter.
+fn noise(len: usize) -> Vec<u8> {
+    let mut state = 1_u32;
+    let noise = std::iter::repeat_with(|| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        state.to_be_bytes()[0]
+    });
+    noise.take(len).collect()
+}
+
+#[test]
+fn a_record_is_packed_only_if_that_makes_it_shorter() {
+    let put = |bytes: Vec<u8>| {
+        let entry = Entry::new(Term::new(1), Payload::Command(bytes.into()));
+        let mut put = b"before".to_vec();
+        oleaph_wal::Payload::put(&Record::Write(&write(0, vec![entry])), &mut put).unwrap();
+        put.split_off(6)
+    };
+    assert_eq!(put(vec![7; 3]).first(), Some(&super::WRITES), "short");
+    assert_eq!(put(vec![7; 300]).first(), Some(&super::PACKED));
+    let noise = noise(300);
+    let kept = put(noise.clone());
+    assert_eq!(kept.first(), Some(&super::WRITES));
+    assert!(kept.ends_with(&noise), "nothing is lost");
+}
+
+#[test]
+fn a_stretch_is_packed_as_soon_as_it_is_whole() {
+    let mut out = vec![7; super::STRETCH];
+    Stretches::from(0).passed(&mut out).unwrap();
+    assert!(out.len() < super::STRETCH);
+}
+
+#[test]
+fn the_end_of_a_record_is_packed_if_that_saves_more_than_its_length_takes() {
+    let end = |mut out: Vec<u8>| {
+        let plain = out.clone();
+        Stretches::from(0).end(&mut out).unwrap();
+        out != plain
+    };
+    assert!(!end(vec![7; super::LEAST_PACKED - 1]));
+    assert!(end(vec![7; super::LEAST_PACKED]));
+    // Noise, then as many bytes alike as make up for how the rest grew.
+    let saves = |alike: usize| {
+        let mut out = noise(super::LEAST_PACKED);
+        out.resize(super::LEAST_PACKED + alike, 7);
+        let saved = out.len().checked_sub(oleaph_packed::pack(&out).len());
+        (saved, out)
+    };
+    let (_, even) = (0..100)
+        .map(saves)
+        .find(|(saved, _)| *saved == Some(size_of::<u32>()))
+        .unwrap();
+    assert!(!end(even));
+}
+
+#[test]
+fn a_long_restart_is_packed_a_stretch_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut journal, mut recovered) = Journal::open(dir.path(), Options::default()).unwrap();
+    let entry = |byte| {
+        let command = vec![byte; super::STRETCH.div_ceil(3)];
+        Entry::new(Term::new(1), Payload::Command(command.into()))
+    };
+    recovered.entries = (0..10).map(entry).collect();
+    let restart = Record::Restart {
+        hard: recovered.hard,
+        base: &recovered.base,
+        entries: &recovered.entries,
+        testimony: &[],
+    };
+    let mut put = Vec::new();
+    oleaph_wal::Payload::put(&restart, &mut put).unwrap();
+    assert!(put.capacity() < 3 * super::STRETCH, "{}", put.capacity());
+    let mut reader = oleaph_codec::Reader::new(&put[1..]);
+    let stretches = std::iter::from_fn(|| reader.bytes().ok()).count();
+    assert_eq!(stretches, 4, "three entries each, and the last");
+    journal.rewrite(&recovered).unwrap();
+    drop(journal);
+    let (_, again) = Journal::open(dir.path(), Options::default()).unwrap();
+    assert_eq!(again.entries, recovered.entries);
 }
 
 #[test]
@@ -307,6 +423,12 @@ fn a_synced_restart_lets_the_records_before_it_go() {
     while journal.tidy().unwrap() == Tidy::Untidy {}
     assert_eq!(journal.tidiness(), Tidy::Clean, "and went");
     assert!(files() < before, "the segments before the restart went");
+    assert_eq!(journal.room(), Tidy::Untidy, "one is kept to write over");
+    let kept = files();
+    journal.rest().unwrap();
+    assert_eq!(journal.room(), Tidy::Clean);
+    while journal.tidy().unwrap() == Tidy::Untidy {}
+    assert!(files() < kept, "until the journal rests");
     drop(journal);
     let recovered = Journal::open(dir.path(), options).unwrap().1;
     assert_eq!(recovered.base, snapshot, "the restart");

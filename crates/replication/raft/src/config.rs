@@ -91,11 +91,15 @@ const LONG_LOG: u64 = 128 << 20;
 /// commands, so 128 MiB of them took 20 s.
 const LONGEST_REPLAY: Duration = Duration::from_secs(3);
 
+/// How long a shard that is written to no more keeps the log of what its state
+/// holds already.
+const REST: Duration = Duration::from_secs(10);
+
 /// Heartbeats every 50 ms, elections after 150 to 300 ms without one, and
 /// a snapshot once 5000 entries, or some of 32 MiB, are applied past the last
 /// one and their commands take as many bytes as its image, or 128 MiB, or once
-/// they take 512 MiB or took 3 s to apply, however few they are; a task that
-/// awaits an answer sleeps until it comes ([`Waiting::Asleep`]).
+/// they take 512 MiB or took 3 s to apply, however few they are, or a mebibyte
+/// and none came for 10 s; a task that awaits an answer sleeps until it comes ([`Waiting::Asleep`]).
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -104,7 +108,8 @@ impl Default for Settings {
             compaction: Compaction::with_state(5000, LONG_LOG)
                 .enough(LARGE_LOG)
                 .within(LONGEST_LOG)
-                .applied_in(LONGEST_REPLAY),
+                .applied_in(LONGEST_REPLAY)
+                .at_rest(REST),
             waiting: Waiting::Asleep,
             trailing: None,
             release: Release::OURS,
@@ -295,7 +300,9 @@ mod tests {
         let bounded = entries.enough(33_554_432).within(536_870_912);
         assert_eq!(
             Settings::default().compaction(),
-            bounded.applied_in(Duration::from_secs(3))
+            bounded
+                .applied_in(Duration::from_secs(3))
+                .at_rest(Duration::from_secs(10))
         );
     }
 

@@ -52,14 +52,14 @@ fn inside<'a, V: Pack>(
     (keys, within): (&Packed, Range<usize>),
     see: &mut impl FnMut(usize, Option<Lent<'a, V>>),
 ) {
-    let mut kept = leaf.keys.iter().enumerate().peekable();
+    let mut kept = leaf.keys().enumerate().peekable();
     for place in within {
         let Some(key) = keys.get(place) else {
             return;
         };
         while kept.next_if(|(_, kept)| *kept < key).is_some() {}
         let there = kept.peek().filter(|(_, kept)| *kept == key);
-        see(place, there.and_then(|(at, _)| leaf.values.get(*at)));
+        see(place, there.and_then(|(at, _)| leaf.value(*at)));
     }
 }
 

@@ -462,6 +462,17 @@ impl Appender {
         })
     }
 
+    /// How many bytes the file holds past those it wrote, if they are more
+    /// than the zeros that go ahead of a write.
+    pub(crate) const fn room(&self) -> u64 {
+        let past = self.stale.saturating_sub(self.at);
+        if past > AHEAD.saturating_mul(2) {
+            past
+        } else {
+            0
+        }
+    }
+
     /// How long the file is.
     pub(crate) fn len(&self) -> io::Result<u64> {
         Ok(self.file.metadata()?.len())
@@ -593,6 +604,18 @@ mod tests {
             held.get().unwrap().read_exact_at(&mut read, 0).unwrap();
             assert_eq!(&read, b"held");
         }
+    }
+
+    #[test]
+    fn a_file_has_room_past_more_zeros_than_go_ahead_of_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        let room = |held: u64| {
+            std::fs::File::create(&path).unwrap().set_len(held).unwrap();
+            Appender::overwrite(&path).unwrap().room()
+        };
+        assert_eq!(room(2 * AHEAD), 0);
+        assert_eq!(room(2 * AHEAD + 1), 2 * AHEAD + 1);
     }
 
     #[test]

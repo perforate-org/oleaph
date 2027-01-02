@@ -383,8 +383,7 @@ fn a_damaged_page_is_told() {
     drop(pages);
     let overlay = dir.path().join("1.overlay");
     let mut bytes = std::fs::read(&overlay).unwrap();
-    let last = bytes.len() - 1;
-    bytes[last] ^= 1;
+    bytes[4] ^= 1;
     std::fs::write(&overlay, bytes).unwrap();
     let reopened = Pages::open(dir.path()).unwrap();
     assert!(
@@ -728,7 +727,7 @@ fn a_damaged_page_leaves_word_for_who_opens_the_space_next() {
     assert!(!spoilt(), "it reads");
     let overlay = dir.path().join("1.overlay");
     let mut bytes = std::fs::read(&overlay).unwrap();
-    *bytes.last_mut().unwrap() ^= 1;
+    bytes[4] ^= 1;
     std::fs::write(&overlay, bytes).unwrap();
     let reopened = Pages::open(dir.path()).unwrap();
     assert!(!spoilt(), "nobody read the page");
@@ -745,11 +744,11 @@ fn one_of(dir: &Path, extension: &str) -> Option<PathBuf> {
     })
 }
 
-/// Which file `pages` say that `page` is damaged in, once the last byte of
-/// `file` is.
+/// Which file `pages` say that `page`, the first of those in `file`, is damaged
+/// in, once the first byte of that is.
 fn damaged_in(pages: &Pages, page: u64, file: &Path) -> Option<PathBuf> {
     let mut bytes = std::fs::read(file).unwrap();
-    *bytes.last_mut().unwrap() ^= 1;
+    *bytes.first_mut().unwrap() ^= 1;
     std::fs::write(file, bytes).unwrap();
     match pages.read(PageId::new(page)) {
         Err(PagesError::Damaged { path, .. }) => Some(path),

@@ -10,11 +10,11 @@
 
 use oleaph_codec::DecodeError;
 use oleaph_crypto::merkle::Digest;
+use oleaph_packed::{pack, unpack};
 
 use super::batch::Command;
 use crate::order::Docket;
 
-use super::packed::{pack, unpack};
 use super::payload::{Carried, Payload};
 
 /// Derives the hash of a parcel from its bytes.

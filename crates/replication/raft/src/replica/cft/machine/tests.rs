@@ -578,11 +578,18 @@ enum Seeded {
     Never,
 }
 
-/// Writes `keys`, each with a value of its own of 1 MiB.
+/// Writes `keys`, each with a value of its own of 1 MiB, which takes as much on
+/// disk.
 fn large(machine: &mut ShardMachine, keys: std::ops::Range<u8>) {
     for key in keys {
         let at = machine.applied().next().unwrap();
-        let batch = WriteBatch::new().put(vec![key], vec![key; 1 << 20]);
+        let mut state = u32::from(key);
+        let noise = std::iter::repeat_with(|| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state.to_be_bytes()[0]
+        });
+        let value: Vec<u8> = noise.take(1 << 20).collect();
+        let batch = WriteBatch::new().put(vec![key], value);
         assert!(machine.apply(at, &order(Command::Kv(batch))).is_ok());
     }
 }

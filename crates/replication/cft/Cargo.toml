@@ -15,6 +15,7 @@ blake3.workspace = true
 oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
 oleaph-idle.workspace = true
+oleaph-packed.workspace = true
 oleaph-wal.workspace = true
 thiserror.workspace = true
 

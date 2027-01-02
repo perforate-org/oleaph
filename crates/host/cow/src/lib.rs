@@ -5,7 +5,7 @@
 //!
 //! A node copied for such a write costs a few allocations, not one for
 //! each key and value: a node keeps its keys packed in one buffer, and a
-//! leaf its small values in another. The other values are each behind a
+//! leaf its small values among them. The other values are each behind a
 //! reference count, so the copy shares those the write leaves alone.
 
 use std::fmt;
@@ -16,14 +16,15 @@ use std::sync::Arc;
 use oleaph_codec::{Cursor, Order};
 
 pub use self::lasting::{Lasting, Lasts};
+use self::leaf::Leaf;
 pub use self::mark::Mark;
 pub use self::packed::Packed;
 pub use self::sharing::{Id, Sharing};
-use self::values::Values;
 pub use self::values::{HEAD, Lent, Pack, Parts};
 
 mod each;
 mod lasting;
+mod leaf;
 mod mark;
 mod packed;
 mod sharing;
@@ -167,14 +168,6 @@ enum Node<V> {
     Branch(Branch<V>),
 }
 
-/// Entries in key order: the keys packed in one buffer, and their values
-/// beside them in the same order.
-#[derive(Clone)]
-struct Leaf<V> {
-    keys: Packed,
-    values: Values<V>,
-}
-
 /// Children in key order, each but the first after the key before it:
 /// the keys of child `i + 1` are at or past `lows[i]`, and those of
 /// child `i` before it.
@@ -204,11 +197,12 @@ struct Shift {
     now: Weight,
 }
 
-/// What a write did below a node.
-struct Wrote<V> {
+/// What a write did to a node, and the `N` it split off the right of it with
+/// its lowest key, if the node grew too large.
+struct Wrote<N> {
     added: Added,
     shift: Shift,
-    split: Option<Split<V>>,
+    split: Option<(Vec<u8>, N)>,
 }
 
 /// Whether a key stays after [`CowMap::prune`] changed it.
@@ -266,7 +260,7 @@ impl<V: Pack> CowMap<V> {
         loop {
             match node {
                 Node::Leaf(leaf) => {
-                    return leaf.values.get(leaf.find(key).ok()?);
+                    return leaf.value(leaf.find(key).ok()?);
                 }
                 Node::Branch(branch) => node = branch.children.get(branch.child_for(key))?,
             }
@@ -310,7 +304,7 @@ impl<V: Pack> CowMap<V> {
             match node {
                 Node::Leaf(leaf) => {
                     let at = leaf.find(key).ok()?;
-                    return leaf.values.apart_mut(at);
+                    return leaf.apart_mut(at);
                 }
                 Node::Branch(branch) => {
                     let at = branch.child_for(key);
@@ -581,12 +575,23 @@ impl<V: Pack> Node<V> {
         }
     }
 
-    fn update(&mut self, key: &[u8], change: impl FnOnce(&mut V)) -> Wrote<V>
+    fn update(&mut self, key: &[u8], change: impl FnOnce(&mut V)) -> Wrote<Arc<Self>>
     where
         V: Default,
     {
         match self {
-            Self::Leaf(leaf) => leaf.update(key, change),
+            Self::Leaf(leaf) => {
+                let Wrote {
+                    added,
+                    shift,
+                    split,
+                } = leaf.update(key, change);
+                Wrote {
+                    added,
+                    shift,
+                    split: split.map(Self::leaf),
+                }
+            }
             Self::Branch(branch) => {
                 let at = branch.child_for(key);
                 let Some(child) = branch.children.get_mut(at) else {
@@ -654,7 +659,7 @@ impl<V: Pack> Node<V> {
                 let Some(at) = leaf.find(key).ok() else {
                     return Ok(None);
                 };
-                if !leaf.values.get(at).is_some_and(|value| due(&value.whole())) {
+                if !leaf.value(at).is_some_and(|value| due(&value.whole())) {
                     return Ok(None);
                 }
                 Ok(leaf.prune(at, key, prune))
@@ -715,7 +720,7 @@ impl<V: Pack> Node<V> {
     fn cut(node: Arc<Self>, at: &[u8]) -> (Arc<Self>, Arc<Self>) {
         match Arc::unwrap_or_clone(node) {
             Self::Leaf(mut leaf) => {
-                let right = leaf.split_off(leaf.keys.count_while(|key| key < at));
+                let right = leaf.split_off(leaf.count_while(|key| key < at));
                 (Arc::new(Self::Leaf(leaf)), Arc::new(Self::Leaf(right)))
             }
             Self::Branch(branch) => {
@@ -760,6 +765,11 @@ impl<V: Pack> Node<V> {
         }
     }
 
+    /// What was split off a leaf, as a node.
+    fn leaf((low, leaf): (Vec<u8>, Leaf<V>)) -> Split<V> {
+        (low, Arc::new(Self::Leaf(leaf)))
+    }
+
     /// The branch over `left` and the node `split` off it, or `left` alone.
     fn over(left: Arc<Self>, split: Option<Split<V>>) -> Arc<Self> {
         let Some((low, right)) = split else {
@@ -798,7 +808,7 @@ impl<V: Pack> Node<V> {
             let mut node = Arc::unwrap_or_clone(left);
             node.absorb(&[], Arc::unwrap_or_clone(right));
             let split = match &mut node {
-                Self::Leaf(leaf) => leaf.split(leaf.len() >> 1),
+                Self::Leaf(leaf) => leaf.split(leaf.len() >> 1).map(Self::leaf),
                 Self::Branch(branch) => branch.split(),
             };
             return (Arc::new(node), split);
@@ -859,187 +869,6 @@ impl<V: Pack> Node<V> {
                     Self::drain(child, into);
                 }
             }
-        }
-    }
-}
-
-impl<V> Leaf<V> {
-    /// A leaf that holds nothing.
-    const fn new() -> Self {
-        Self {
-            keys: Packed::new(),
-            values: Values::new(),
-        }
-    }
-}
-
-impl<V: Pack> Leaf<V> {
-    /// The leaf of `entries`, which are in key order, each key once.
-    fn of(entries: impl IntoIterator<Item = (Vec<u8>, V)>) -> Self {
-        let mut leaf = Self::new();
-        for (key, value) in entries {
-            leaf.push(&key, value);
-        }
-        leaf
-    }
-
-    /// How many entries it holds.
-    const fn len(&self) -> usize {
-        self.values.len()
-    }
-
-    /// Puts an entry last.
-    fn push(&mut self, key: &[u8], value: V) {
-        self.keys.push(key);
-        self.values.insert(self.values.len(), value);
-    }
-
-    /// Its entries, in key order.
-    fn iter(&self) -> impl Iterator<Item = (&[u8], Lent<'_, V>)> {
-        let entries = self.keys.iter().enumerate();
-        entries.filter_map(|(at, key)| Some((key, self.values.get(at)?)))
-    }
-
-    /// Its keys, in order, each with what it weighs.
-    fn weights(&self) -> impl Iterator<Item = (&[u8], Weight)> {
-        let entries = self.keys.iter().enumerate();
-        entries.map(|(at, key)| (key, self.values.weight(at, key)))
-    }
-
-    /// Where `key` is among its keys, or where it would go: a scan from
-    /// the first, whose reads of the keys do not wait on each other as a
-    /// binary search's do, through keys that lie in order in memory.
-    fn find(&self, key: &[u8]) -> Result<usize, usize> {
-        let at = self.keys.count_while(|kept| kept < key);
-        match self.keys.get(at) {
-            Some(kept) if kept == key => Ok(at),
-            _ => Err(at),
-        }
-    }
-
-    /// Takes the entry at `at` out, and gives its value.
-    fn remove(&mut self, at: usize) -> Option<V> {
-        let value = self.values.remove(at)?;
-        let _key = self.keys.remove(at)?;
-        Some(value)
-    }
-
-    /// Changes the value at `at`, that of `key`, by `prune`, and takes the
-    /// entry out if it says so.
-    fn prune(
-        &mut self,
-        at: usize,
-        key: &[u8],
-        prune: impl FnOnce(&mut V) -> Keep,
-    ) -> Option<Pruned> {
-        let was = self.values.weight(at, key);
-        Some(match self.values.change(at, prune)? {
-            Keep::Kept => Pruned::Kept(Shift {
-                was,
-                now: self.values.weight(at, key),
-            }),
-            Keep::Dropped => {
-                drop(self.remove(at));
-                Pruned::Dropped(was)
-            }
-        })
-    }
-
-    /// Splits off its entries from `at` on.
-    fn split_off(&mut self, at: usize) -> Self {
-        let at = at.min(self.len());
-        Self {
-            keys: self.keys.split_off(at),
-            values: self.values.split_off(at),
-        }
-    }
-
-    /// Where it splits if the key added at `at` made it too large: in the
-    /// middle, or where the next key like that one comes last in what is
-    /// left of it.
-    ///
-    /// Keys of a kind often come in order, and those of another lie past
-    /// them. So the leaves they fill stay full, where halves would stay half
-    /// empty for good.
-    fn parting(&self, at: usize) -> usize {
-        let half = MOST >> 1;
-        let next = at.saturating_add(1);
-        let ends_kind = || {
-            let [first, key, after] = [0, at, next].map(|at| self.keys.get(at));
-            let (first, key, after) = (first?, key?, after?);
-            Some(alike(first, key) > alike(key, after))
-        };
-        if at < half {
-            half
-        } else if next > MOST {
-            MOST
-        } else if ends_kind() == Some(true) {
-            next
-        } else {
-            half
-        }
-    }
-
-    /// Splits off its entries from `at` on if it has too many.
-    fn split(&mut self, at: usize) -> Option<Split<V>> {
-        if self.len() <= MOST {
-            return None;
-        }
-        let right = self.split_off(at);
-        let low = right.keys.get(0)?.to_vec();
-        Some((low, Arc::new(Node::Leaf(right))))
-    }
-
-    /// Takes the entries of `more`, whose keys all come after its own.
-    fn append(&mut self, more: Self) {
-        self.keys.append(&more.keys);
-        self.values.append(more.values);
-    }
-
-    /// Keeps the entries `keep` says to, which may change their values.
-    fn retain(&mut self, keep: &mut impl FnMut(&[u8], &mut V) -> bool) {
-        let all = mem::replace(self, Self::new());
-        for (key, value) in all.iter() {
-            let mut value = value.whole().into_owned();
-            if keep(key, &mut value) {
-                self.push(key, value);
-            }
-        }
-    }
-}
-
-impl<V: Pack + Default> Leaf<V> {
-    /// Changes the value of `key`, as [`CowMap::update`] does, and splits
-    /// off part of it if it grew too large.
-    fn update(&mut self, key: &[u8], change: impl FnOnce(&mut V)) -> Wrote<V> {
-        let (at, now) = match self.find(key) {
-            Ok(at) => {
-                let was = self.values.weight(at, key);
-                let _changed = self.values.change(at, change);
-                let now = self.values.weight(at, key);
-                return Wrote {
-                    added: Added::Nothing,
-                    shift: Shift { was, now },
-                    split: None,
-                };
-            }
-            Err(at) => {
-                let mut value = V::default();
-                change(&mut value);
-                let now = value.weight(key);
-                self.keys.insert(at, &[key]);
-                self.values.insert(at, value);
-                (at, now)
-            }
-        };
-        let shift = Shift {
-            was: Weight::ZERO,
-            now,
-        };
-        Wrote {
-            added: Added::Key,
-            shift,
-            split: self.split(self.parting(at)),
         }
     }
 }
@@ -1188,11 +1017,6 @@ impl<V: Pack> Branch<V> {
     }
 }
 
-/// How many bytes `one` and `other` start with alike.
-fn alike(one: &[u8], other: &[u8]) -> usize {
-    one.iter().zip(other).take_while(|(a, b)| a == b).count()
-}
-
 /// A node that holds nothing.
 fn empty<V>() -> Arc<Node<V>> {
     Arc::new(Node::Leaf(Leaf::new()))
@@ -1248,10 +1072,10 @@ impl<'a, V: Pack> Range<'a, V> {
         match node {
             Node::Leaf(leaf) => {
                 let at = match self.order {
-                    Order::Ascending => leaf.keys.count_while(|key| before(key, first)),
-                    Order::Descending => leaf
-                        .keys
-                        .count_while(|key| !Order::Ascending.is_past(key, first)),
+                    Order::Ascending => leaf.count_while(|key| before(key, first)),
+                    Order::Descending => {
+                        leaf.count_while(|key| !Order::Ascending.is_past(key, first))
+                    }
                 };
                 self.leaf = Some((leaf, Cursor::at(self.order, at)));
                 None
@@ -1287,7 +1111,7 @@ impl<'a, V: Pack> Range<'a, V> {
         let (leaf, cursor) = self.leaf.as_mut()?;
         let leaf: &'a Leaf<V> = leaf;
         let at = cursor.next(leaf.len())?;
-        Some((leaf.keys.get(at)?, leaf.values.get(at)?))
+        Some((leaf.key(at)?, leaf.value(at)?))
     }
 }
 
