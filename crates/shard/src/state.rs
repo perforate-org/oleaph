@@ -17,8 +17,8 @@ use oleaph_graph::{
 };
 use oleaph_storage::group::{beside, holds_partitions, partitions};
 use oleaph_storage::{
-    Abort, Adopted, AnyMedium, Call, Chance, Coming, Command, Cut, Deadline, Entered, Fielded,
-    Footprint, Freezing, Gathered, Gathering, Gathers, Hand, Handing, Housing, InMemory,
+    Abort, Adopted, AnyMedium, Call, Chance, Checkpoints, Coming, Command, Cut, Deadline, Entered,
+    Fielded, Footprint, Freezing, Gathered, Gathering, Gathers, Hand, Handing, Housing, InMemory,
     Interpreted, Keys, KvStateOn, Lanes, Layering, Medium, Memory, Merged, Merging, Modules, Noted,
     Notes, Outcome, PagedCheckpoint, PagedError, PagesError, Passage, Piece, Refresh, Restrata,
     Returning, Shelf, Shelved, Shelving, Spans, Stratified, Stretch, Sure as _, TreeError, Trials,
@@ -58,6 +58,7 @@ pub use self::begun::{Begun, Unheld};
 use self::begun::{BesideKeys, PagedKeys, Start};
 use self::cursor::{Cursor, PAGES, paged};
 pub use self::mark::{Mark, Marked};
+use self::merges::Paged;
 use self::work::{Paging, Work};
 use crate::manifest::Manifest;
 use crate::reading::Reading;
@@ -273,6 +274,16 @@ impl ShardStateOn<AnyMedium> {
             graph: self.graph.clone(),
             past: self.past.clone(),
         }
+    }
+}
+
+impl<M: Medium> Paged for ShardStateOn<M> {
+    fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
+        self.kv.checkpoints()
+    }
+
+    fn keyed_pages(&mut self) -> &mut Partitions {
+        &mut self.graph
     }
 }
 
@@ -1230,7 +1241,7 @@ impl<M: Keys> ShardStateOn<M> {
         G: DerefMut,
         G::Target: AsMut<Self>,
     {
-        merges::merged(lock, merged)
+        merges::merged::<Self, _>(lock, merged)
     }
 
     /// Takes the state as it is, to be sent while entries go on applying.
@@ -1540,7 +1551,7 @@ impl<M: Keys> ShardStateOn<M> {
         let (head, mut graph) = beside.into_state();
         // Who reads the checkpoint reads each page once, from its files.
         resting.rest_alone(&mut graph)?;
-        merges::rest(lock, resting)?;
+        merges::rest::<Self, _>(lock, resting)?;
         let mut checkpoint = ShardStateOn::reopen(&mut Reader::new(&head), keys)?;
         checkpoint.hold_graph(graph);
         Ok(checkpoint)
@@ -1562,12 +1573,13 @@ impl<M: Keys> ShardStateOn<M> {
         G::Target: AsMut<Self>,
     {
         let written = freezing.write()?;
-        let naming = merges::checkpoints(lock, |now| now.naming(written))?;
+        let naming = merges::checkpoints::<Self, _, _>(lock, |now| now.naming(written))?;
         let named = naming.write()?;
-        let told = merges::checkpoints(lock, |now| Ok((now.named(named)?, now.resting())));
+        let told =
+            merges::checkpoints::<Self, _, _>(lock, |now| Ok((now.named(named)?, now.resting())));
         let (parting, resting) = told?;
         let parted = parting.write()?;
-        merges::checkpoints(lock, |now| now.parted(parted))?;
+        merges::checkpoints::<Self, _, _>(lock, |now| now.parted(parted))?;
         let keys = lock().as_mut().kv.checkpointed_keys()?;
         Ok((keys.ok_or(PagesError::Stale)?, resting))
     }

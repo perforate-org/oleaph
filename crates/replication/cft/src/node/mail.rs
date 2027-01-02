@@ -9,8 +9,8 @@ use crate::image::Transfer;
 use crate::log::Entry;
 use crate::message::Message;
 
-use super::flow::Strain;
 use super::likeness::Likeness;
+use super::machine::Strain;
 
 /// Carries messages to the other replicas of the shard.
 ///

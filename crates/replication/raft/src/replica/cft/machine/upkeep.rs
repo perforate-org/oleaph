@@ -2,32 +2,29 @@
 //! its checkpoints, since one of a large shard takes long.
 
 use std::io;
-use std::sync::Arc;
 
 use oleaph_cft::{Kept, Upkeep};
-use oleaph_shard::ShardStateOn;
-use oleaph_storage::{Merging, PagesError};
+use oleaph_shard::Unheld;
+use oleaph_storage::{Merged, Merging, PagesError};
 
-use super::ShardMachine;
 use crate::error::Error;
 
-/// A merge of some files of a machine's pages.
-#[derive(Debug)]
-pub(super) struct Merge {
-    of: ShardMachine,
+/// A merge of some files of a machine's pages, which `install` puts in their
+/// place.
+pub(super) struct Merge<I> {
     merging: Merging,
+    install: I,
 }
 
-impl Merge {
-    /// `merging`, which is of the pages of `of`.
-    pub(super) const fn new(of: ShardMachine, merging: Merging) -> Self {
-        Self { of, merging }
+impl<I> Merge<I> {
+    pub(super) const fn new(merging: Merging, install: I) -> Self {
+        Self { merging, install }
     }
 }
 
-impl Upkeep for Merge {
+impl<I: FnOnce(Merged) -> Result<(), Unheld> + Send> Upkeep for Merge<I> {
     fn run(self: Box<Self>, goes_on: &dyn Fn() -> io::Result<()>) -> io::Result<Kept> {
-        let Self { of, merging } = *self;
+        let Self { merging, install } = *self;
         let merged = match merging.write_while(goes_on) {
             Ok(merged) => merged,
             // A leader's state came with pages of its own: the files are still
@@ -37,10 +34,7 @@ impl Upkeep for Merge {
             }
             Err(error) => return Err(Error::from(error).into_io()),
         };
-        // No checkpoint is written, nor the directory another's, meanwhile.
-        let checkpointing = Arc::clone(&of.0.read().checkpointing);
-        let _held = checkpointing.lock();
-        match ShardStateOn::merged(|| of.0.write(), merged) {
+        match install(merged) {
             Ok(()) => Ok(Kept::Done),
             Err(error) if error.is_stale() => Ok(Kept::Moot),
             Err(error) => Err(Error::from(error).into_io()),

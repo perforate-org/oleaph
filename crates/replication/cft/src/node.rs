@@ -67,12 +67,11 @@ pub use self::compaction::Compaction;
 use self::compaction::{Backlog, Plan};
 pub use self::disk::Syncs;
 use self::disk::{Disk, Paces, Restart, Told};
-pub use self::flow::Strain;
 use self::flow::{Allowed, Flow};
 use self::imager::{Busy, Handed, Imager, Served};
 use self::likeness::Comparing;
 pub use self::likeness::Likeness;
-pub use self::machine::{Kept, Machine, Upkeep};
+pub use self::machine::{Kept, Machine, Strain, Upkeep};
 pub use self::mail::{Link, Mail};
 use self::reads::{Fence, Reads};
 use self::shelf::{Shelf, Shelved, Shelver};
@@ -916,7 +915,9 @@ impl<L: Link, M: Machine> Served<M::Image> for Shared<L, M> {
 
     fn kept(&self, kept: io::Result<Kept>) {
         match kept {
-            Ok(Kept::Done) => self.work(Driver::keep_up),
+            Ok(Kept::Done) => {
+                self.work(|driver| driver.flow.keep_up(&mut driver.machine, &driver.imager));
+            }
             // What is there now comes after an image.
             Ok(Kept::Moot) => {}
             Err(_) if self.stopped() => {}
@@ -1258,8 +1259,12 @@ impl<L: Link, M: Machine> Driver<L, M> {
         self.step(Event::Tick(now))?;
         self.compare(now);
         if self.leads() {
-            self.flow.leads(&self.core, now);
-        } else if let Some((leader, strain)) = self.flow.follows(&self.core) {
+            let own = (self.core.me(), self.core.grew());
+            let members = self.core.members().clone();
+            self.flow.leads(own, (&members, &self.core.abreast()), now);
+        } else if let Some(strain) = self.flow.follows(self.core.grew())
+            && let Some(leader) = self.core.leader()
+        {
             self.link.send(leader, Mail::Strain(strain));
         }
         Ok(())
@@ -1743,24 +1748,13 @@ impl<L: Link, M: Machine> Driver<L, M> {
         }
     }
 
-    /// Has the upkeep done that the machine has due.
-    fn keep_up(&mut self) -> Result<(), Stopped> {
-        while let Some(upkeep) = self.machine.upkeep() {
-            if self.imager.keep(upkeep)? == Some(Kept::Moot) {
-                break;
-            }
-        }
-        self.flow.keeps(self.machine.strain());
-        Ok(())
-    }
-
     /// Puts a snapshot in place of the entries `imaged` holds, if the
     /// core still lets it; or the image in place of the last snapshot's.
     fn imaged(&mut self, imaged: Imaged<M::Image>) -> Result<(), Stopped> {
         self.imager.done();
         self.flow.took(self.clock.now());
         self.free();
-        self.keep_up()?;
+        self.flow.keep_up(&mut self.machine, &self.imager)?;
         let Imaged::At(at, image) = imaged else {
             return Ok(());
         };

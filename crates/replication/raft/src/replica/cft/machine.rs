@@ -1319,7 +1319,13 @@ impl Machine for ShardMachine {
         let merging = at_home.then(|| inner.state.merging()).flatten();
         drop(inner);
         let of = self.clone();
-        merging.map(|merging| -> Box<dyn Upkeep> { Box::new(Merge::new(of, merging)) })
+        let install = move |merged| {
+            // No checkpoint is written, nor the directory another's, meanwhile.
+            let checkpointing = Arc::clone(&of.0.read().checkpointing);
+            let _held = checkpointing.lock();
+            ShardStateOn::merged(|| of.0.write(), merged)
+        };
+        merging.map(|merging| -> Box<dyn Upkeep> { Box::new(Merge::new(merging, install)) })
     }
 
     fn strain(&mut self) -> Strain {

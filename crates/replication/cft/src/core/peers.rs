@@ -244,6 +244,12 @@ impl Peers {
             .map_or(Index::ZERO, |progress| progress.matched)
     }
 
+    /// How far some quorum of `members` holds the log, with what `me`, the
+    /// leader, `held` of it.
+    pub(crate) fn agreed(&self, members: &Members, (me, held): (NodeId, Index)) -> Index {
+        members.agreed(|node| if node == me { held } else { self.matched(node) })
+    }
+
     /// The voters of `members` that acknowledged some of the log, and the
     /// latest incarnation in which each did: none it knows to be over.
     pub(crate) fn holding(&self, members: &Members) -> BTreeMap<NodeId, Incarnation> {

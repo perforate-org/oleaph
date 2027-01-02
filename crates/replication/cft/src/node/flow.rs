@@ -3,7 +3,7 @@
 //! What a replica logged since its last image is in its memory until the next
 //! holds it: in the log, and in what its machine made of it. A disk that takes
 //! images more slowly than commands come would let that grow without end, and
-//! so would one that the machine's [upkeep](super::Upkeep) is too much for. So
+//! so would one that the machine's [upkeep](crate::Upkeep) is too much for. So
 //! each replica knows its [`Strain`], the followers tell the leader theirs, and
 //! the leader names a rate at which it would have its proposers go on: some
 //! more than its disk takes as the strain begins, and ever less the larger it is.
@@ -18,13 +18,15 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 
-use crate::core::{Core, Time};
+use crate::core::Time;
+use crate::members::Members;
 use crate::position::Index;
 
-const STRAINED: u8 = 48;
+use super::Stopped;
+use super::imager::Imager;
+use super::machine::{Kept, Machine, Strain};
 
 /// How long what a follower told counts, in milliseconds: it tells again well
 /// before.
@@ -38,82 +40,6 @@ const SUPPOSED: u64 = 64 << 20;
 
 /// The fewest bytes a second a leader takes: what waits goes on.
 const LEAST: u64 = 1 << 20;
-
-/// How many times the rate halves from no strain to the most.
-const HALVINGS: u32 = 5;
-
-/// How far a replica's disk is behind what it is told, in thousandths of what
-/// it can bear.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub struct Strain(u32);
-
-impl Strain {
-    /// It keeps up.
-    pub const NONE: Self = Self(0);
-    /// It can bear no more.
-    pub const MOST: Self = Self(1000);
-
-    /// So many thousandths, at most [`Strain::MOST`].
-    #[must_use]
-    pub const fn new(thousandths: u32) -> Self {
-        if thousandths < Self::MOST.0 {
-            Self(thousandths)
-        } else {
-            Self::MOST
-        }
-    }
-
-    /// How far `held` is past `most`, where as much as `most` again is all it
-    /// can bear.
-    #[must_use]
-    pub fn past(held: u64, most: u64) -> Self {
-        let past = held
-            .saturating_sub(most)
-            .saturating_mul(Self::MOST.0.into());
-        let strain = past.checked_div(most).unwrap_or(0);
-        u32::try_from(strain).map_or(Self::MOST, Self::new)
-    }
-
-    /// What is left to bear, as an index for a quorum to agree on.
-    fn ease(self) -> Index {
-        Index::new(Self::MOST.0.saturating_sub(self.0).into())
-    }
-
-    /// The strain that leaves `ease`.
-    fn leaving(ease: Index) -> Self {
-        let ease = u32::try_from(ease.get()).unwrap_or(Self::MOST.0);
-        Self(Self::MOST.0.saturating_sub(ease))
-    }
-
-    /// `rate` under it: half as much for each fifth of it.
-    fn slows(self, rate: u64) -> u64 {
-        let halvings = self.0.saturating_mul(HALVINGS);
-        let whole = halvings.checked_div(Self::MOST.0).unwrap_or(0);
-        let part = halvings.checked_rem(Self::MOST.0).unwrap_or(0);
-        let halved = rate.checked_shr(whole).unwrap_or(0);
-        let more = (halved >> 1).saturating_mul(part.into());
-        halved.saturating_sub(more.checked_div(Self::MOST.0.into()).unwrap_or(0))
-    }
-
-    /// Whether `tag` starts one, as a follower tells it.
-    pub(super) const fn tags(tag: u8) -> bool {
-        tag == STRAINED
-    }
-
-    /// Appends its binary form to `out`: 48, thousandths u32.
-    pub(super) fn encode(self, out: &mut Vec<u8>) {
-        out.push(STRAINED);
-        out.extend_from_slice(&self.0.to_le_bytes());
-    }
-
-    /// Reads one that takes up all of `bytes`.
-    pub(super) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let mut reader = Reader::new(bytes);
-        let (_tag, thousandths) = (reader.read::<u8>()?, reader.read()?);
-        reader.finish()?;
-        Ok(Self::new(thousandths))
-    }
-}
 
 /// The bytes of commands a second that a leader would have its proposers keep
 /// to, for them to read without waiting for the replica.
@@ -188,9 +114,20 @@ impl Flow {
         }
     }
 
-    /// Its machine's strain is `strain` from now on.
-    pub(super) const fn keeps(&mut self, strain: Strain) {
-        self.machine = strain;
+    /// Has `imager` do the upkeep that is due of `machine`, and sees how far that
+    /// is behind.
+    pub(super) fn keep_up<M: Machine>(
+        &mut self,
+        machine: &mut M,
+        imager: &Imager<M::Imaging>,
+    ) -> Result<(), Stopped> {
+        while let Some(upkeep) = machine.upkeep() {
+            if imager.keep(upkeep)? == Some(Kept::Moot) {
+                break;
+            }
+        }
+        self.machine = machine.strain();
+        Ok(())
     }
 
     /// `from` told `now` that its strain is `strain`.
@@ -203,42 +140,49 @@ impl Flow {
         Strain::past(grew, self.room).max(self.machine)
     }
 
-    /// The follower of `core` looks at its strain: what to tell its leader of
-    /// it, if there is something.
-    pub(super) fn follows(&mut self, core: &Core) -> Option<(NodeId, Strain)> {
+    /// A follower, with `grew` bytes of commands past its image, looks at its
+    /// strain: what to tell its leader of it, if there is something.
+    pub(super) fn follows(&mut self, grew: u64) -> Option<Strain> {
         self.told.clear();
         self.allowed.set(None);
-        let strain = self.own(core.grew());
+        let strain = self.own(grew);
         let before = std::mem::replace(&mut self.said, strain);
-        let tells = strain > Strain::NONE || before > Strain::NONE;
-        core.leader()
-            .filter(|_| tells)
-            .map(|leader| (leader, strain))
+        (strain > Strain::NONE || before > Strain::NONE).then_some(strain)
     }
 
-    /// The leader, with `core`, says `now` what it allows.
-    pub(super) fn leads(&mut self, core: &Core, now: Time) {
+    /// The leader `me`, with `grew` bytes of commands past its image, says `now`
+    /// what it allows: `abreast` are those of `members` that take the log as it
+    /// comes.
+    pub(super) fn leads(
+        &mut self,
+        (me, grew): (NodeId, u64),
+        (members, abreast): (&Members, &BTreeSet<NodeId>),
+        now: Time,
+    ) {
         self.said = Strain::NONE;
         self.told.retain(|_, (at, _)| now < at.after(COUNTS));
-        let own = self.own(core.grew());
-        let strain = own.max(self.of_quorum(core, own));
+        let own = self.own(grew);
+        let strain = own.max(self.of_quorum((me, own), members, abreast));
         let rate = strain.slows(self.drain.saturating_add(self.drain >> 1));
         let bounded = strain > Strain::NONE;
         self.allowed
             .set(NonZeroU64::new(rate.max(LEAST)).filter(|_| bounded));
     }
 
-    /// The least strain that all of some quorum have at most, of those that
-    /// take the log as it comes. Where they are no quorum nothing commits, so it
-    /// is none.
-    fn of_quorum(&self, core: &Core, own: Strain) -> Strain {
-        let (me, abreast) = (core.me(), core.abreast());
-        let mut all: BTreeSet<NodeId> = abreast.clone();
+    /// The least strain that all of some quorum have at most, of those
+    /// `abreast`. Where they are no quorum nothing commits, so it is none.
+    fn of_quorum(
+        &self,
+        (me, own): (NodeId, Strain),
+        members: &Members,
+        abreast: &BTreeSet<NodeId>,
+    ) -> Strain {
+        let mut all = abreast.clone();
         let _me = all.insert(me);
-        if !core.members().quorum(&all) {
+        if !members.quorum(&all) {
             return Strain::NONE;
         }
-        let ease = core.members().agreed(|node| {
+        let ease = members.agreed(|node| {
             if node == me {
                 own.ease()
             } else if abreast.contains(&node) {
@@ -254,38 +198,8 @@ impl Flow {
 
 #[cfg(test)]
 mod tests {
-    use super::{Allowed, Flow, LEAST, SUPPOSED, Strain};
+    use super::{Allowed, Flow, LEAST, SUPPOSED};
     use crate::core::Time;
-    use oleaph_codec::DecodeError;
-
-    #[test]
-    fn a_strain_grows_with_what_is_held_past_enough() {
-        assert_eq!(Strain::past(100, 100), Strain::NONE);
-        assert_eq!(Strain::past(125, 100), Strain::new(250));
-        assert_eq!(Strain::past(200, 100), Strain::MOST);
-        assert_eq!(Strain::past(u64::MAX, 100), Strain::MOST);
-        assert_eq!(Strain::past(1, 0), Strain::NONE, "no bound at all");
-        assert_eq!(Strain::new(5000), Strain::MOST);
-        assert_eq!(Strain::leaving(Strain::new(300).ease()), Strain::new(300));
-    }
-
-    #[test]
-    fn a_rate_halves_with_each_fifth_of_the_strain() {
-        let slows = |strain| Strain::new(strain).slows(3200);
-        assert_eq!([0, 200, 400, 1000].map(slows), [3200, 1600, 800, 100]);
-        assert_eq!([100, 300].map(slows), [2400, 1200], "and evenly between");
-    }
-
-    #[test]
-    fn a_strain_is_read_as_it_was_told() {
-        let mut out = Vec::new();
-        Strain::new(7).encode(&mut out);
-        assert!(Strain::tags(out[0]) && !Strain::tags(0));
-        assert_eq!(Strain::decode(&out), Ok(Strain::new(7)));
-        assert_eq!(Strain::decode(&out[..4]), Err(DecodeError::Truncated));
-        out.push(0);
-        assert!(Strain::decode(&out).is_err(), "more than one");
-    }
 
     #[test]
     fn what_images_take_a_second_is_learned_from_large_ones() {

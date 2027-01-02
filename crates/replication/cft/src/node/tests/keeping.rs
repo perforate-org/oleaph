@@ -1,10 +1,10 @@
 //! A machine's upkeep beside its images, and how a leader slows down while a
 //! quorum's disks are behind.
 
-use super::imager::{self, Busy, Imager, Job, Served};
 use super::paced::Paced;
 use super::*;
 use crate::image::Imaged;
+use crate::node::imager::{self, Busy, Imager, Job, Served};
 use crate::node::{Kept, Strain, Upkeep};
 
 /// What a [`Record`]'s machine has to do on its disk, and how far it is behind.
@@ -160,10 +160,16 @@ fn a_replica_has_all_done_that_is_due_until_some_is_moot() {
     let mut driver = bare_driver();
     let chores = driver.machine.chores.clone();
     chores.due(&[Kept::Done; 3]);
-    driver.keep_up().unwrap();
+    driver
+        .flow
+        .keep_up(&mut driver.machine, &driver.imager)
+        .unwrap();
     assert_eq!(chores.left(), 0, "one after another");
     chores.due(&[Kept::Done, Kept::Moot, Kept::Done]);
-    driver.keep_up().unwrap();
+    driver
+        .flow
+        .keep_up(&mut driver.machine, &driver.imager)
+        .unwrap();
     assert_eq!(chores.left(), 1, "the machine took another state");
 }
 
