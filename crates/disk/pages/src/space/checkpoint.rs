@@ -52,6 +52,12 @@ impl Pinned {
         &self.0.checkpoint
     }
 
+    /// Has the system read the pages `ids` while the caller goes on, as
+    /// [`Pages::foretell`](crate::Pages::foretell) does.
+    pub fn foretell(&self, ids: impl IntoIterator<Item = PageId>) -> u64 {
+        self.0.foretell(ids.into_iter())
+    }
+
     /// Page `id` as the checkpoint holds it: zeros when it never wrote it.
     ///
     /// # Errors

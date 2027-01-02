@@ -81,17 +81,26 @@ impl<'c> Entry<'c> {
 
 /// A leaf, read in place.
 #[derive(Debug)]
-pub(crate) struct Leaf<'t>(Cells<'t>);
+pub(crate) struct Leaf<'t> {
+    cells: Cells<'t>,
+    /// How many of its values have overflow pages.
+    spilled: usize,
+}
 
 impl Leaf<'_> {
     /// How many entries it has.
     pub(crate) const fn len(&self) -> usize {
-        self.0.len()
+        self.cells.len()
     }
 
     /// The entry at `index`, if it has as many.
     pub(crate) fn entry(&self, index: usize) -> Result<Option<Entry<'_>>, TreeError> {
-        self.0.at(index, Entry::read)
+        self.cells.at(index, Entry::read)
+    }
+
+    /// Whether any of its values has overflow pages.
+    pub(crate) const fn spills(&self) -> bool {
+        self.spilled > 0
     }
 
     /// Where `key` is among its entries, or where it would go.
@@ -189,11 +198,14 @@ impl<'t> View<'t> {
         };
         match kind {
             Kind::Leaf => {
+                let mut spilled = 0_usize;
                 for _ in 0..count {
                     starts_with(reader.remaining())?;
-                    let _entry = Entry::read(&mut reader)?;
+                    let value = Entry::read(&mut reader)?.value();
+                    spilled = spilled.saturating_add(usize::from(value.spills()));
                 }
-                Ok(Self::Leaf(Leaf(Cells { id, page, starts })))
+                let cells = Cells { id, page, starts };
+                Ok(Self::Leaf(Leaf { cells, spilled }))
             }
             Kind::Branch => {
                 let last = Child::new(child(link)?, Tally::read(&mut reader)?);

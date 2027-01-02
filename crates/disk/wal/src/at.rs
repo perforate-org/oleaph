@@ -1,6 +1,7 @@
 //! Reads and writes at a place in a file, alike on every system.
 
 use std::io;
+use std::ops::Range;
 
 #[cfg(not(any(unix, windows)))]
 mod none;
@@ -33,6 +34,17 @@ pub trait At {
     ///
     /// When the file cannot be written.
     fn write_all_at(&self, bytes: &[u8], at: u64) -> io::Result<()>;
+
+    /// Has the system read what the file holds at `range` while the caller
+    /// goes on, where the system can: a read of it waits less then. A disk does
+    /// many reads at once in about the time of one.
+    ///
+    /// # Errors
+    ///
+    /// When the system cannot for this file, which a read of it may well.
+    fn foretell(&self, _range: Range<u64>) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -51,5 +63,19 @@ mod tests {
         assert_eq!(some.get(..2), Some(&b"89"[..]), "what is left");
         let error = file.read_exact_at(&mut some, 8).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof, "too much");
+    }
+
+    /// What is foretold is not read from where a file has no places.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_is_told_of_reads_to_come() {
+        let file = tempfile::tempfile().unwrap();
+        file.write_all_at(&vec![1; 300_000], 0).unwrap();
+        file.foretell(10..300_000).unwrap();
+        file.foretell(7..7).unwrap();
+        let (pipe, _write) = std::io::pipe().unwrap();
+        let pipe = std::fs::File::from(std::os::fd::OwnedFd::from(pipe));
+        let _seek = pipe.foretell(0..1).unwrap_err();
+        pipe.foretell(1..1).unwrap();
     }
 }

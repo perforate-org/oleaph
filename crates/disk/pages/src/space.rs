@@ -24,6 +24,7 @@
 use std::fs;
 use std::io;
 use std::mem;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,6 +38,7 @@ use crate::merge::{self, Plan};
 use crate::page::{Bytes, Page, ZEROS};
 use crate::{PAGE, PageId, PagesError};
 
+mod ahead;
 mod checkpoint;
 mod claims;
 mod listing;
@@ -146,6 +148,52 @@ impl Files {
             Some(base) => Ok(base.file.read(id)?.map(Arc::new)),
             None => Ok(None),
         }
+    }
+
+    /// Has the system read the pages `ids` while the caller goes on, and says
+    /// how many bytes of the files that takes.
+    fn foretell(&self, ids: impl Iterator<Item = PageId>) -> u64 {
+        let (mut blocks, mut below) = (Vec::new(), Vec::new());
+        for id in ids {
+            match self.overlaid(id) {
+                Some(block) => blocks.push(block),
+                None => below.push(id),
+            }
+        }
+        if let Some(base) = self.base.as_ref().map(|base| &base.file) {
+            // The base says where a page is in a place of its own.
+            let layer = self.overlays.len();
+            let of = |place: Range<u64>| (layer, place);
+            let groups = below.iter().filter_map(|id| base.group(*id).map(of));
+            let _ahead = self.read_ahead(groups.collect());
+            blocks.extend(below.iter().filter_map(|id| base.place(*id).map(of)));
+        }
+        self.read_ahead(blocks)
+    }
+
+    /// Where the newest overlay with page `id` holds it, if one does: which
+    /// that is, and the block there.
+    fn overlaid(&self, id: PageId) -> Option<(usize, Range<u64>)> {
+        let overlays = self.overlays.iter().enumerate().rev();
+        let mut places =
+            overlays.filter_map(|(layer, overlay)| Some((layer, overlay.file.place(id)?)));
+        places.next()
+    }
+
+    /// Has the system read `blocks`, each in an overlay or, one past the last
+    /// of those, in the base: how many bytes that takes.
+    fn read_ahead(&self, blocks: Vec<(usize, Range<u64>)>) -> u64 {
+        ahead::runs(blocks)
+            .map(|(layer, run)| {
+                let len = run.end.saturating_sub(run.start);
+                match (self.overlays.get(layer), &self.base) {
+                    (Some(overlay), _) => overlay.file.foretell(run),
+                    (None, Some(base)) => base.file.foretell(run),
+                    (None, None) => {}
+                }
+                len
+            })
+            .sum()
     }
 
     /// The list of them, as `CURRENT` holds it.
@@ -320,6 +368,17 @@ impl Pages {
         };
         self.cache.put(id, &page);
         Ok(Page::shared(page))
+    }
+
+    /// Has the system read the pages `ids` while the caller goes on, but for
+    /// those in memory, and says how many bytes of the files that takes. Who
+    /// reads them all after waits for the disk about once, not for each.
+    pub fn foretell(&self, ids: impl IntoIterator<Item = PageId>) -> u64 {
+        let away = |id: &PageId| {
+            let here = self.delta.get(id).is_some() || self.frozen.get(*id).is_some();
+            !here && !self.cache.holds(*id)
+        };
+        self.files.foretell(ids.into_iter().filter(away))
     }
 
     /// The newest checkpoint's pages, to read as they are while the space

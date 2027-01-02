@@ -100,6 +100,10 @@ pub(crate) trait Source: std::fmt::Debug {
     /// Page `id`'s bytes.
     fn page(&self, id: PageId) -> Result<Page<'_>, TreeError>;
 
+    /// Has the system read the pages `ids` while the caller goes on: it reads
+    /// them next.
+    fn foretell(&self, ids: &[PageId]);
+
     /// The root node.
     fn top(&self) -> PageId;
 }
@@ -107,6 +111,10 @@ pub(crate) trait Source: std::fmt::Debug {
 impl Source for Space {
     fn page(&self, id: PageId) -> Result<Page<'_>, TreeError> {
         self.read(id)
+    }
+
+    fn foretell(&self, ids: &[PageId]) {
+        let _bytes = self.pages.foretell(ids.iter().copied());
     }
 
     fn top(&self) -> PageId {
@@ -150,6 +158,10 @@ impl Held {
 impl Source for Held {
     fn page(&self, id: PageId) -> Result<Page<'_>, TreeError> {
         Ok(self.pinned.read(id)?)
+    }
+
+    fn foretell(&self, ids: &[PageId]) {
+        let _bytes = self.pinned.foretell(ids.iter().copied());
     }
 
     fn top(&self) -> PageId {

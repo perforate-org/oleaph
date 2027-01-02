@@ -132,6 +132,12 @@ impl Blocks {
         self.read(id, block, |bytes| block::unpack(id, bytes))
     }
 
+    /// Has the system read its blocks at `range` while the caller goes on. That
+    /// it cannot is for the read after to tell.
+    fn foretell(&self, range: Range<u64>) {
+        let _untold = self.file.get().and_then(|file| file.foretell(range));
+    }
+
     /// Has whoever opens the file next know that a read of it failed so.
     fn note<T>(&self, read: Result<T, PagesError>) -> Result<T, PagesError> {
         read.inspect_err(|error| error.note(&self.path))
@@ -185,17 +191,39 @@ impl Base {
 
     /// Page `id`, which the base holds.
     fn held(&self, id: PageId) -> Result<Bytes, PagesError> {
-        let (number, slot) = place(id.get()).ok_or_else(too_large)?;
-        let at = u64::try_from(GROUP)
-            .ok()
-            .and_then(|len| number.checked_mul(len));
-        let at = at.and_then(|at| self.groups.checked_add(at));
+        self.blocks.page(id, self.block(id)?)
+    }
+
+    /// Where the block of page `id` is, as [`Base::read`] finds it: `None`
+    /// when it holds none, or tells of none.
+    pub(crate) fn place(&self, id: PageId) -> Option<Range<u64>> {
+        let held = id.get() < self.count;
+        held.then(|| self.block(id).ok()).flatten().flatten()
+    }
+
+    /// Has the system read its blocks at `range` while the caller goes on.
+    pub(crate) fn foretell(&self, range: Range<u64>) {
+        self.blocks.foretell(range);
+    }
+
+    /// Where the block of page `id`, which the base holds, is: `None` when its
+    /// group does not say.
+    fn block(&self, id: PageId) -> Result<Option<Range<u64>>, PagesError> {
+        let (_, slot) = place(id.get()).ok_or_else(too_large)?;
         let mut bytes = [0; GROUP];
         let file = self.blocks.file.get()?;
-        file.read_exact_at(&mut bytes, at.ok_or_else(too_large)?)?;
+        let at = self.group(id).ok_or_else(too_large)?.start;
+        file.read_exact_at(&mut bytes, at)?;
         let group = Group::read(&bytes).ok();
-        self.blocks
-            .page(id, group.and_then(|group| group.block(slot)))
+        Ok(group.and_then(|group| group.block(slot)))
+    }
+
+    /// Where the group that tells of page `id` is, if it holds that.
+    pub(crate) fn group(&self, id: PageId) -> Option<Range<u64>> {
+        let (number, _) = place(id.get()).filter(|_| id.get() < self.count)?;
+        let len = u64::try_from(GROUP).ok()?;
+        let start = self.groups.checked_add(number.checked_mul(len)?)?;
+        Some(start..start.checked_add(len)?)
     }
 
     /// Its groups.
@@ -279,6 +307,16 @@ impl Overlay {
         };
         let page = self.blocks.page(id, self.block(position));
         self.blocks.note(page).map(Some)
+    }
+
+    /// Where the block of page `id` is, if it holds that.
+    pub(crate) fn place(&self, id: PageId) -> Option<Range<u64>> {
+        self.block(self.pages.binary_search(&id).ok()?)
+    }
+
+    /// Has the system read its blocks at `range` while the caller goes on.
+    pub(crate) fn foretell(&self, range: Range<u64>) {
+        self.blocks.foretell(range);
     }
 
     /// Where the block of the page at `position` among those it holds is.

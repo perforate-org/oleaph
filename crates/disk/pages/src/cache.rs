@@ -82,6 +82,11 @@ impl Cache {
         self.clock.lock().read(id)
     }
 
+    /// Whether it holds page `id`, which is not read for that.
+    pub(crate) fn holds(&self, id: PageId) -> bool {
+        self.clock.lock().holds(id)
+    }
+
     /// Keeps `page` as page `id`, evicting another when the cache is full.
     pub(crate) fn put(&self, id: PageId, page: &Arc<Bytes>) {
         self.clock.lock().keep(id, page);
@@ -107,6 +112,10 @@ impl Clock {
     /// How many bytes its pages take.
     fn bytes(&self) -> u64 {
         u64::try_from(self.slots.len().saturating_mul(PAGE)).unwrap_or(u64::MAX)
+    }
+
+    fn holds(&self, id: PageId) -> bool {
+        self.at.contains_key(&id)
     }
 
     /// Page `id`, marked read, if the clock holds it.

@@ -817,3 +817,32 @@ fn merges_under_way_are_of_files_of_their_own() {
     let overlay = one_of(dir.path(), "overlay");
     assert_eq!(damaged_in(&pages, 3, overlay.as_ref().unwrap()), overlay);
 }
+
+/// Pages that are not in memory are read from the files they are in, in few
+/// runs.
+#[test]
+fn pages_are_read_ahead_from_where_they_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = merged_alone(dir.path());
+    let one = [2].map(PageId::new);
+    let based = pages.foretell(one);
+    assert!(based > 0, "in the base");
+    assert_eq!(pages.pinned().foretell(one), based);
+    assert_eq!(pages.foretell([9].map(PageId::new)), 0, "never written");
+    let _read = pages.read(PageId::new(2)).unwrap();
+    assert_eq!(pages.foretell(one), 0, "in memory since");
+
+    pages.write(PageId::new(2)).unwrap().fill(4);
+    pages.write(PageId::new(3)).unwrap()[..6].copy_from_slice(b"longer");
+    assert_eq!(pages.foretell([3].map(PageId::new)), 0, "only in memory");
+    let freezing = pages.freeze(Vec::new()).unwrap();
+    assert_eq!(pages.foretell([3].map(PageId::new)), 0, "being written");
+    let written = Install::Checkpoint(freezing.write().unwrap());
+    pages.adopt(pages.installing(written).unwrap()).unwrap();
+    let pinned = pages.pinned();
+    let each = [2, 3].map(|id| pinned.foretell([PageId::new(id)]));
+    assert!(each.iter().all(|bytes| *bytes > 0));
+    assert_ne!(each[0], based, "where it was written last");
+    let both = pinned.foretell([3, 2].map(PageId::new));
+    assert_eq!(both, each.iter().sum::<u64>(), "one after the other");
+}

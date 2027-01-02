@@ -278,6 +278,11 @@ impl<'a> Held<'a> {
         u64::from(self.len)
     }
 
+    /// Whether it has overflow pages.
+    pub(crate) const fn spills(self) -> bool {
+        self.overflow.is_some()
+    }
+
     /// All of its bytes.
     pub(crate) fn load(self, space: &(impl Source + ?Sized)) -> Result<Cow<'a, [u8]>, TreeError> {
         if self.overflow.is_none() {
@@ -293,7 +298,18 @@ impl<'a> Held<'a> {
             bytes: self.inline.to_vec(),
             pages: Vec::new(),
             next: self.overflow,
+            foretold: Foretold::Next(0),
         }
+    }
+
+    /// The overflow pages its bytes likely lie in, those read first first, no
+    /// more than are read ahead at a time.
+    pub(crate) fn likely(self) -> impl Iterator<Item = PageId> {
+        let whole = usize::try_from(self.len).unwrap_or(usize::MAX);
+        let left = whole.saturating_sub(self.inline.len());
+        self.overflow
+            .into_iter()
+            .flat_map(move |first| likely(first, left))
     }
 
     /// How its bytes order against `key`: from the bytes in the node
@@ -314,6 +330,27 @@ impl<'a> Held<'a> {
     }
 }
 
+/// How many overflow pages are read ahead at a time.
+const AHEAD: usize = 32;
+
+/// The overflow pages, from `first` on, that the `left` bytes of a payload
+/// likely lie in: pages that were given out together follow one another down,
+/// as [`Payload::store`] writes the last of them first.
+fn likely(first: PageId, left: usize) -> impl Iterator<Item = PageId> {
+    let count = left.div_ceil(OVERFLOW).min(AHEAD);
+    let down = (1..=first.get()).rev().map(PageId::new);
+    down.take(count)
+}
+
+/// How far ahead the pages of a [`Chain`] were foretold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Foretold {
+    /// So many of the pages to come.
+    Next(usize),
+    /// None are any more: they do not lie where pages likely do.
+    Astray,
+}
+
 /// The bytes of a key or value, read as far as they were asked for.
 #[derive(Debug, Clone)]
 pub(crate) struct Chain {
@@ -325,6 +362,7 @@ pub(crate) struct Chain {
     pages: Vec<PageId>,
     /// The page the next of them lie in, if any are left.
     next: Option<PageId>,
+    foretold: Foretold,
 }
 
 impl Chain {
@@ -346,10 +384,25 @@ impl Chain {
 
     /// Reads pages until it has the first `count` bytes, or all.
     fn reach(&mut self, space: &(impl Source + ?Sized), count: usize) -> Result<(), TreeError> {
-        while self.bytes.len() < count.min(self.len) {
+        let count = count.min(self.len);
+        while self.bytes.len() < count {
+            self.foretell(space, count.saturating_sub(self.bytes.len()));
             self.step(space)?;
         }
         Ok(())
+    }
+
+    /// Has the pages that the next `left` bytes lie in read ahead, if they are
+    /// more than one and were not yet.
+    fn foretell(&mut self, space: &(impl Source + ?Sized), left: usize) {
+        let (Foretold::Next(0), Some(next)) = (self.foretold, self.next) else {
+            return;
+        };
+        let pages: Vec<PageId> = likely(next, left).collect();
+        if pages.len() > 1 {
+            space.foretell(&pages);
+        }
+        self.foretold = Foretold::Next(pages.len());
     }
 
     /// Reads one more page.
@@ -363,6 +416,10 @@ impl Chain {
         let (chunk, after) = overflow(&page[..]).map_err(TreeError::damaged(id))?;
         self.bytes.extend_from_slice(chunk);
         self.pages.push(id);
+        self.foretold = match self.foretold {
+            Foretold::Next(more) if follows(id, after) => Foretold::Next(more.saturating_sub(1)),
+            Foretold::Next(_) | Foretold::Astray => Foretold::Astray,
+        };
         self.next = after;
         // They end where the pages do: a longer chain may be a loop.
         if self.bytes.len() > self.len || (self.bytes.len() == self.len && after.is_some()) {
@@ -379,6 +436,12 @@ impl Chain {
         self.reach(space, self.len)?;
         Ok(self.bytes)
     }
+}
+
+/// Whether `after`, the overflow page after page `id`, is where it likely is, or
+/// there is none.
+fn follows(id: PageId, after: Option<PageId>) -> bool {
+    after.is_none_or(|after| after.get().checked_add(1) == Some(id.get()))
 }
 
 /// The overflow page after the one whose bytes `page` are, if any.

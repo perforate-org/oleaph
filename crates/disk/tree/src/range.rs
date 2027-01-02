@@ -30,7 +30,36 @@ pub struct Range<'t> {
     /// Where to stop.
     last: Bound<Vec<u8>>,
     passed: Passed,
+    ahead: Ahead,
     state: State,
+}
+
+/// The most pages of values a walk has read ahead at a time: 1 MiB.
+const AHEAD: usize = 256;
+
+/// How far ahead of a [`Range`] the values are read: twice as many the further
+/// it goes, so that one that stops soon reads little in vain.
+#[derive(Debug, Clone, Copy)]
+struct Ahead {
+    /// How many of the entries to come were foretold.
+    left: usize,
+    /// How many are the next time.
+    span: usize,
+}
+
+impl Ahead {
+    /// The walk comes to an entry: how many are to be foretold from there on, if
+    /// any are.
+    fn step(&mut self) -> Option<usize> {
+        let span = (self.left == 0).then_some(self.span);
+        if span.is_some() {
+            self.left = self.span;
+            self.span = self.span.saturating_mul(2).min(AHEAD);
+        }
+        self.left = self.left.saturating_sub(1);
+        // One is read at once.
+        span.filter(|span| *span > 1)
+    }
 }
 
 /// The entries a [`Range`] does not stop at.
@@ -78,6 +107,7 @@ impl<'t> Range<'t> {
             leaf: None,
             last: last.map(<[u8]>::to_vec),
             passed: Passed::None,
+            ahead: Ahead { left: 0, span: 1 },
             state: State::Start(first.map(<[u8]>::to_vec)),
         }
     }
@@ -114,6 +144,8 @@ impl<'t> Range<'t> {
         match View::read(self.space, id)? {
             View::Leaf(leaf) => {
                 let cursor = Cursor::start(self.order, leaf.len());
+                // What was foretold was of the leaf before.
+                self.ahead.left = 0;
                 self.leaf = Some((leaf, cursor));
             }
             View::Branch(branch) => {
@@ -137,6 +169,28 @@ impl<'t> Range<'t> {
             }
         }
         Ok(None)
+    }
+
+    /// Has the values from that of the entry at `index` on read ahead, as far as
+    /// it is time to.
+    fn foretell(&mut self, index: usize) -> Result<(), TreeError> {
+        let Some((leaf, cursor)) = self.leaf.as_ref().filter(|(leaf, _)| leaf.spills()) else {
+            return Ok(());
+        };
+        let Some(span) = self.ahead.step() else {
+            return Ok(());
+        };
+        let mut cursor = *cursor;
+        let mut pages = Vec::new();
+        let rest = std::iter::from_fn(|| cursor.next(leaf.len()));
+        for at in std::iter::once(index).chain(rest).take(span) {
+            let entry = leaf.entry(at)?;
+            let entry = entry.filter(|entry| self.passed.stops_at(entry.tally()));
+            pages.extend(entry.into_iter().flat_map(|entry| entry.value().likely()));
+        }
+        pages.truncate(AHEAD);
+        self.space.foretell(&pages);
+        Ok(())
     }
 
     /// Goes to the next leaf with an entry that the walk stops at, unless
@@ -204,6 +258,9 @@ impl<'t> Range<'t> {
             self.start(&first)?;
         }
         let next = self.advance()?;
+        if let Some(index) = next {
+            self.foretell(index)?;
+        }
         let leaf = self.leaf.as_ref().map(|(leaf, _)| leaf);
         let Some(entry) = next
             .zip(leaf)
@@ -250,5 +307,173 @@ impl<'t> Iterator for Values<'t> {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.0.step()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeSet;
+    use std::ops::Bound;
+
+    use oleaph_codec::Order;
+    use oleaph_pages::{Install, Page, PageId, Pages};
+
+    use super::Range;
+    use crate::space::{Held, Source};
+    use crate::value::Value;
+    use crate::view::lookup;
+    use crate::{Tree, TreeError};
+
+    /// A tree as its checkpoint holds it, and what was asked of its pages.
+    #[derive(Debug)]
+    struct Noting {
+        held: Held,
+        /// The pages foretold, each time some were.
+        told: RefCell<Vec<Vec<PageId>>>,
+        /// Those read.
+        read: RefCell<BTreeSet<PageId>>,
+        /// How many were read that had not been foretold.
+        waits: Cell<usize>,
+    }
+
+    impl Noting {
+        fn of(tree: Tree) -> Self {
+            let mut pages = tree.into_pages().unwrap();
+            let written = pages.freeze(Vec::new()).unwrap().write().unwrap();
+            let listing = pages.installing(Install::Checkpoint(written)).unwrap();
+            pages.adopt(listing).unwrap();
+            Self {
+                held: Held::open(pages.pinned()).unwrap().unwrap(),
+                told: RefCell::default(),
+                read: RefCell::default(),
+                waits: Cell::default(),
+            }
+        }
+
+        /// How many pages were foretold each time.
+        fn told(&self) -> Vec<usize> {
+            self.told.borrow().iter().map(Vec::len).collect()
+        }
+
+        /// How many were that were not read.
+        fn vain(&self) -> usize {
+            let (told, read) = (self.told.borrow(), self.read.borrow());
+            told.iter()
+                .flatten()
+                .filter(|id| !read.contains(id))
+                .count()
+        }
+    }
+
+    impl Source for Noting {
+        fn page(&self, id: PageId) -> Result<Page<'_>, TreeError> {
+            if !self.told.borrow().iter().flatten().any(|told| *told == id) {
+                self.waits.set(self.waits.get().saturating_add(1));
+            }
+            let _again = self.read.borrow_mut().insert(id);
+            self.held.page(id)
+        }
+
+        fn foretell(&self, ids: &[PageId]) {
+            self.told.borrow_mut().push(ids.to_vec());
+        }
+
+        fn top(&self) -> PageId {
+            self.held.top()
+        }
+    }
+
+    fn open(dir: &tempfile::TempDir) -> Tree {
+        Tree::open(Pages::open(dir.path()).unwrap()).unwrap()
+    }
+
+    /// 600 keys, each with a value in an overflow page of its own.
+    fn long_ones() -> Noting {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tree = open(&dir);
+        for key in 0..600_u32 {
+            let _stored = tree.insert(&key.to_be_bytes(), &[7; 4_000]).unwrap();
+        }
+        Noting::of(tree)
+    }
+
+    fn walk(space: &Noting, order: Order) -> Range<'_> {
+        Range::new(space, order, (Bound::Unbounded, Bound::Unbounded))
+    }
+
+    /// A walk of many waits for a few pages, and reads none in vain.
+    #[test]
+    fn a_walk_has_the_values_to_come_read_ahead() {
+        for order in [Order::Ascending, Order::Descending] {
+            let space = long_ones();
+            assert_eq!(walk(&space, order).map(Result::unwrap).count(), 600);
+            let waits = space.waits.get();
+            assert!(waits < 30, "{waits} waits");
+            assert!(space.told().len() < 30, "{:?}", space.told());
+            assert_eq!(space.vain(), 0);
+        }
+    }
+
+    #[test]
+    fn a_walk_that_stops_soon_reads_little_in_vain() {
+        let space = long_ones();
+        let mut all = walk(&space, Order::Ascending);
+        let mut told = |steps: usize| {
+            assert!(all.by_ref().take(steps).all(|read| read.is_ok()));
+            space.told()
+        };
+        assert_eq!(told(1), [0_usize; 0]);
+        assert_eq!(told(1), [2]);
+        assert_eq!(told(1), [2]);
+        assert_eq!(told(1), [2, 4]);
+        assert_eq!(told(4), [2, 4, 8]);
+    }
+
+    /// Short values lie with their keys.
+    #[test]
+    fn a_walk_of_short_values_foretells_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tree = open(&dir);
+        for key in 0..100_u32 {
+            let _stored = tree.insert(&key.to_be_bytes(), &[7; 900]).unwrap();
+        }
+        let space = Noting::of(tree);
+        assert_eq!(walk(&space, Order::Ascending).count(), 100);
+        assert_eq!(space.told(), [0_usize; 0]);
+    }
+
+    fn value(space: &Noting) -> Value<'_> {
+        Value::new(space, lookup(space, b"long").unwrap().unwrap())
+    }
+
+    #[test]
+    fn a_long_value_is_read_ahead_as_far_as_it_is_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tree = open(&dir);
+        let _stored = tree.insert(b"long", &vec![7; 400_000]).unwrap();
+        let space = Noting::of(tree);
+        assert_eq!(value(&space).front(4_000).unwrap(), [7; 4_000]);
+        assert_eq!(space.told(), [0_usize; 0]);
+        assert_eq!(value(&space).front(20_000).unwrap(), vec![7; 20_000]);
+        assert_eq!(space.told(), [5]);
+        assert_eq!(value(&space).into_bytes().unwrap(), vec![7; 400_000]);
+        assert_eq!(space.told(), [5, 32, 32, 32, 2]);
+        assert_eq!(space.vain(), 0);
+    }
+
+    /// The pages of one that took the place of another lie in two places.
+    #[test]
+    fn a_value_whose_pages_lie_elsewhere_is_read_ahead_no_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tree = open(&dir);
+        let _first = tree.insert(b"gone", &vec![1; 240_000]).unwrap();
+        let _after = tree.insert(b"stays", &[2; 4_000]).unwrap();
+        let _removed = tree.remove(b"gone").unwrap();
+        let _stored = tree.insert(b"long", &vec![7; 280_000]).unwrap();
+        let space = Noting::of(tree);
+        assert_eq!(value(&space).into_bytes().unwrap(), vec![7; 280_000]);
+        assert_eq!(space.told(), [32]);
+        assert!(space.vain() > 0, "what it likely was");
     }
 }
