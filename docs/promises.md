@@ -591,7 +591,10 @@ below are covered so far.
 | **To read a query takes memory as well**: 512 bytes for each word and sign, and 12 KiB more for each query within it. | Test: [`a_statement_that_there_is_no_room_to_read_is_refused`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
 | One that finds no room for that is refused in the same way, before it is read. | Test: [`a_statement_that_there_is_no_room_to_read_is_refused`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
 | One in SQL has at most 1,664 columns, and joins at most 256 tables. | Test: [`a_short_text_is_no_long_work`](../crates/access/query/tests/queries/statements.rs) |
+| One in GQL has at most 256 path patterns and `FOR` statements, at most 1,024 other statements, edge patterns and `LET` bindings, and at most 1,664 columns in a result. | Test: [`a_query_of_many_parts_is_refused_before_it_is_planned`](../crates/access/query/tests/queries/statements.rs) |
+| What one `INSERT` adds does not count. | Test: [`a_query_of_many_parts_is_refused_before_it_is_planned`](../crates/access/query/tests/queries/statements.rs) |
 | One whose queries within each other make more work than its length allows is refused with `54001` over PostgreSQL. | Test: [`a_short_text_is_no_long_work`](../crates/access/query/tests/queries/statements.rs) |
+| `EXPLAIN` tells of a query of at most 2,048 steps. | Test: [`a_query_of_many_parts_is_refused_before_it_is_planned`](../crates/access/query/tests/queries/statements.rs) |
 | It may stop for 60 seconds, and what comes buys time at the pace of 4 KiB a second. | Test: [`only_what_keeps_coming_is_waited_for`](../crates/host/doors/src/load.rs); Test: [`a_guest_that_stops_amid_something_is_let_go`](../crates/host/doors/src/tests.rs) |
 | Between requests a Redis or PostgreSQL client may say nothing for as long as it likes. | Test: [`a_guest_that_stops_amid_something_is_let_go`](../crates/host/doors/src/tests.rs) |
 | **What the head of an HTTP request shows to be in vain is refused without its body** | Test: [`a_body_that_would_be_read_in_vain_is_not_waited_for`](../crates/access/http/src/tests.rs) |
