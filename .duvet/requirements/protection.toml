@@ -107,6 +107,18 @@ quote = "One in SQL has at most 1,664 columns, and joins at most 256 tables."
 
 [[spec]]
 target = "docs/protection.md#memory-for-requests"
+quote = "One in GQL has at most 256 path patterns and `FOR` statements, at most 1,024 other statements, edge patterns and `LET` bindings, and at most 1,664 columns in a result."
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
+quote = "What one `INSERT` adds does not count."
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
+quote = "`EXPLAIN` tells of a query of at most 2,048 steps."
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
 quote = "One whose queries within each other make more work than its length allows is refused with `54001` over PostgreSQL."
 
 [[spec]]

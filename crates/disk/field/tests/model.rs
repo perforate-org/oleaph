@@ -172,14 +172,16 @@ proptest! {
     }
 }
 
-/// `count` keys of 16 bytes spread over the key space, with 30 bytes each.
+/// `count` keys of 16 bytes spread over the key space, with 30 bytes each
+/// that do not pack.
 fn spread(count: u64) -> Model {
-    let key = |at: u64| {
-        at.wrapping_mul(0x9e37_79b9_7f4a_7c15)
-            .to_be_bytes()
-            .repeat(2)
+    let leaf = |at: u64| {
+        let digest = Digest::of(&at.to_le_bytes());
+        let (key, rest) = digest.as_bytes().split_at(16);
+        let content = rest.iter().cycle().take(30).copied().collect();
+        (key.to_vec(), content)
     };
-    (0..count).map(|at| (key(at), vec![7; 30])).collect()
+    (0..count).map(leaf).collect()
 }
 
 #[test]

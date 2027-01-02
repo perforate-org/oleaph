@@ -30,6 +30,9 @@ pub(in crate::client) use self::takes::{Takes, takes};
 mod ends;
 mod takes;
 
+#[cfg(test)]
+mod tests;
+
 /// How many times at most a shard is told of one word for a call.
 const TRIES: usize = 8;
 

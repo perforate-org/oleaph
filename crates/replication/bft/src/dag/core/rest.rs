@@ -14,12 +14,41 @@
 //! each makes its block of every round it holds a block of.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Tolerance};
 
 use crate::checkpoint::Height;
 use crate::dag::{Applied, BlockHeader, Payload};
 use crate::dag::{BlockId, Depth, Round};
+use crate::view::Time;
+
+/// How many rounds after its last command a member makes at most before it
+/// rests. Each takes a block of every member to every disk, and between members
+/// near each other a hundred rounds and more pass in the time it may linger.
+pub(super) const LINGERS: u64 = 8;
+
+/// When a member last held a command that did not commit.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Busy {
+    now: Time,
+    /// The round of its last block then.
+    round: Round,
+}
+
+impl Busy {
+    /// At `now`, as its last block was of `round`.
+    pub(super) const fn at(now: Time, round: Round) -> Self {
+        Self { now, round }
+    }
+
+    /// Whether that is over for `linger`, or for [`LINGERS`] rounds, at `now`
+    /// as its last block is of `round`.
+    pub(super) fn over(self, linger: Duration, now: Time, round: Round) -> bool {
+        let rounds = round.get().saturating_sub(self.round.get());
+        rounds >= LINGERS || now >= self.now.after(linger)
+    }
+}
 
 /// What a member holds that keeps it from resting, or lets it.
 #[derive(Debug, Clone)]
@@ -116,11 +145,12 @@ impl Drain {
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeSet, VecDeque};
+    use std::time::Duration;
 
     use oleaph_consensus::NodeId;
     use oleaph_crypto::merkle::Digest;
 
-    use super::Drain;
+    use super::{Busy, Drain, LINGERS};
     use crate::checkpoint::Height;
     use crate::dag::{
         Applied, Attested, Batch, BlockHeader, BlockId, Claims, Command, Depth, Origin, Payload,
@@ -168,6 +198,16 @@ mod tests {
     /// it applied `latest`.
     fn bare(drain: &mut Drain, author: u64, round: u64, latest: Applied) {
         let _id = note(drain, &header(author, round, latest, Payload::Empty));
+    }
+
+    #[test]
+    fn a_member_is_busy_until_its_time_or_its_rounds_are_over() {
+        let linger = Duration::from_nanos(10);
+        let busy = Busy::at(Time::new(5), Round::new(3));
+        let over = |now, round| busy.over(linger, Time::new(now), Round::new(round));
+        assert!(!over(14, 3 + LINGERS - 1), "neither");
+        assert!(over(15, 3), "its time");
+        assert!(over(5, 3 + LINGERS), "its rounds");
     }
 
     #[test]

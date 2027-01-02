@@ -32,11 +32,17 @@ fn collect() {
     }
 }
 
+/// How much stack a thread has. A query goes deeper into it with each pattern and
+/// each query within it, and one that runs out of it ends the whole node. Only what
+/// is used of it takes memory.
+const STACK: usize = 8 << 20;
+
 fn main() -> ExitCode {
     oleaph_idle::collecting_by(collect);
     let mut runtime = runtime::Builder::new_multi_thread();
     let outcome = match runtime
         .enable_all()
+        .thread_stack_size(STACK)
         .thread_keep_alive(LINGER)
         .on_thread_park(oleaph_idle::tidy)
         .build()

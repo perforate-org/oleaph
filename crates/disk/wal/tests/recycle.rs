@@ -196,3 +196,78 @@ fn a_frame_left_from_before_inside_a_batch_cuts_the_batch_off() {
         "its signature is lost"
     );
 }
+
+//= docs/cluster.md#disk
+//# A shard that nobody writes to gives back what its log does not need
+#[test]
+fn a_log_at_rest_holds_no_more_than_its_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut large = options();
+    large.segment_size = 4 << 20;
+    let (mut wal, _, _) = open(dir.path(), large.clone(), 0).unwrap();
+    let mut written = Records::new();
+    append(&mut wal, &mut written, &[&vec![1; 4 << 20]]);
+    append(&mut wal, &mut written, &[b"over the first"]);
+    assert_eq!(wal.room(), Tidy::Clean, "zeros ahead of a write are few");
+    assert_eq!(wal.purge_through(Lsn::new(1)).unwrap(), 1);
+    assert_eq!(wal.room(), Tidy::Untidy, "a spare");
+    append(&mut wal, &mut written, &[&vec![2; 4 << 20]]);
+    append(&mut wal, &mut written, &[b"over the spare"]);
+    assert_eq!(wal.purge_through(Lsn::new(3)).unwrap(), 1);
+
+    wal.rest().unwrap();
+    assert_eq!(wal.room(), Tidy::Clean);
+    while wal.tidy().unwrap() == Tidy::Untidy {}
+    let held = fs::read_dir(dir.path()).unwrap();
+    let held: u64 = held
+        .map(|file| file.unwrap().metadata().unwrap().len())
+        .sum();
+    assert!(held < 100, "{held} bytes");
+    written.drain(..3).for_each(drop);
+    append(&mut wal, &mut written, &[b"and on"]);
+    drop(wal);
+    let (_, records, report) = open(dir.path(), large, 3).unwrap();
+    assert_eq!(records, written);
+    assert_eq!(report.truncated_tail, None);
+}
+
+#[test]
+fn a_record_that_stands_for_those_before_it_parts_from_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut long = options();
+    long.segment_size = 800;
+    let (mut wal, _, _) = open(dir.path(), long, 0).unwrap();
+    let mut written = Records::new();
+    wal.part().unwrap();
+    append(&mut wal, &mut written, &[b"a few"]);
+    wal.part().unwrap();
+    assert_eq!(files(dir.path(), "wal").len(), 1, "it is short");
+    append(&mut wal, &mut written, &[&[1; 100]]);
+    wal.part().unwrap();
+    append(&mut wal, &mut written, &[b"stands for them"]);
+    assert_eq!(files(dir.path(), "wal").len(), 2);
+    assert_eq!(wal.purge_through(Lsn::new(2)).unwrap(), 1, "all before it");
+}
+
+#[test]
+fn a_segment_an_eighth_full_is_parted_from() {
+    // Where the first record of the log ends, and how many segments it and
+    // the next lie in, if they part, where a segment takes `size` bytes.
+    let parted = |size| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut long = options();
+        long.segment_size = size;
+        let (mut wal, _, _) = open(dir.path(), long, 0).unwrap();
+        let mut written = Records::new();
+        append(&mut wal, &mut written, &[&[1; 100]]);
+        let bytes = fs::read(&files(dir.path(), "wal")[0]).unwrap();
+        let payload = bytes.windows(100).position(|held| held == [1; 100]);
+        wal.part().unwrap();
+        append(&mut wal, &mut written, &[b"next"]);
+        let end = u64::try_from(payload.unwrap() + 100).unwrap();
+        (end, files(dir.path(), "wal").len())
+    };
+    let (taken, _) = parted(400);
+    assert_eq!(parted(8 * taken).1, 2, "{taken} bytes");
+    assert_eq!(parted(8 * taken + 1).1, 1);
+}

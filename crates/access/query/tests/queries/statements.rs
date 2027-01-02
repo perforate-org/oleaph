@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::slice::from_ref;
+use std::thread;
 
 use oleaph_client::Snapshot;
 use oleaph_gql::{Catalog, Hop, Statement, Way};
@@ -637,6 +638,60 @@ fn a_short_text_is_no_long_work() {
             assert_eq!(refused.as_ref().map_err(State::code), Err(state));
         }
     });
+}
+
+//= docs/protection.md#memory-for-requests
+//= type=test
+//# One in GQL has at most 256 path patterns and `FOR` statements, at most 1,024 other
+//# statements, edge patterns and `LET` bindings, and at most 1,664 columns in a result.
+//= docs/protection.md#memory-for-requests
+//= type=test
+//# What one `INSERT` adds does not count.
+//= docs/protection.md#memory-for-requests
+//= type=test
+//# `EXPLAIN` tells of a query of at most 2,048 steps.
+#[test]
+fn a_query_of_many_parts_is_refused_before_it_is_planned() {
+    // Without optimization each of them takes many times the stack that it does with.
+    let apart = thread::Builder::new().stack_size(1 << 26);
+    let asking = apart.spawn(|| SimRuntime::with_seed(92).block_on(many_parts()));
+    asking.unwrap().join().unwrap();
+}
+
+async fn many_parts() {
+    let cluster = cluster(1).await;
+    let queries = Queries::new(&cluster);
+    let none = BTreeMap::new();
+    let many = |one: &str, count: usize| {
+        let parts = (0..count).map(|n| one.replace('#', &n.to_string()));
+        parts.collect::<Vec<_>>().join(" ")
+    };
+    for (part, most) in [
+        ("MATCH (a)", 256),
+        ("FOR x# IN [1]", 256),
+        ("FILTER TRUE", 1_023),
+        ("LET x# = 1", 511),
+    ] {
+        let of = |count| Text::gql(format!("{} RETURN 1", many(part, count)));
+        let answer = queries.explain(HERE, &of(most), &none).await;
+        assert!(answer.is_ok(), "{part}: {:?}", answer.err());
+        let refused = queries.explain(HERE, &of(most + 1), &none).await;
+        let why = refused.map(drop).map_err(|why| why.to_string());
+        let why = why.unwrap_err();
+        assert!(why.contains("a query has at most"), "{part}: {why}");
+    }
+    for (columns, is_fine) in [(1_664, true), (1_665, false)] {
+        let listed = vec!["1"; columns].join(", ");
+        let wide = Text::gql(format!("RETURN {listed}"));
+        let answer = queries.explain(HERE, &wide, &none).await;
+        assert_eq!(answer.is_ok(), is_fine, "{columns} columns");
+    }
+    let added = Text::gql(format!("INSERT {}()", "(), ".repeat(3_000)));
+    let told = queries.explain(HERE, &added, &none).await.map(drop);
+    let why = told.map_err(|why| why.to_string()).unwrap_err();
+    assert!(why.contains("at most 2048 steps"), "{why}");
+    let added = queries.ask(HERE, added, &none).await;
+    assert!(added.is_ok(), "{:?}", added.err());
 }
 
 #[test]

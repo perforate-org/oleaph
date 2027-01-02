@@ -5,6 +5,7 @@ pub(crate) mod element;
 use std::borrow::Cow;
 use std::io;
 use std::mem;
+use std::sync::Arc;
 
 use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
@@ -19,8 +20,19 @@ use crate::row::element::{Element, Elements};
 pub(crate) enum Held {
     /// A part of the graph.
     Element(Element),
-    /// Anything else, or a list or a record of anything.
+    /// Anything else that is no list and no record.
     Value(Value),
+    /// A list or a record of anything, of which the rows that are made of one have the same.
+    Shared(Arc<Value>),
+}
+
+/// What a place of a row holds, for who reads it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Part<'h> {
+    /// A part of the graph.
+    Element(&'h Element),
+    /// Anything else.
+    Value(&'h Value),
 }
 
 impl Held {
@@ -32,14 +44,29 @@ impl Held {
         match self {
             Self::Element(element) => Cow::Owned(element.clone().into_value()),
             Self::Value(value) => Cow::Borrowed(value),
+            Self::Shared(value) => Cow::Borrowed(value),
         }
+    }
+
+    /// It, as what it is.
+    pub(crate) fn part(&self) -> Part<'_> {
+        match self {
+            Self::Element(element) => Part::Element(element),
+            Self::Value(value) => Part::Value(value),
+            Self::Shared(value) => Part::Value(value),
+        }
+    }
+
+    /// Whether it is not only the same as `other`, but lies where that does.
+    fn is_shared_with(&self, other: &Self) -> bool {
+        matches!((self, other), (Self::Shared(one), Self::Shared(other)) if Arc::ptr_eq(one, other))
     }
 
     /// The parts of the graph that it is or lists.
     pub(crate) fn elements(&self) -> impl Iterator<Item = &Element> {
-        let entries = match self {
-            Self::Value(Value::List(entries)) => entries.as_slice(),
-            Self::Element(_) | Self::Value(_) => &[],
+        let entries = match self.part() {
+            Part::Value(Value::List(entries)) => entries.as_slice(),
+            Part::Element(_) | Part::Value(_) => &[],
         };
         self.element()
             .into_iter()
@@ -50,7 +77,7 @@ impl Held {
     pub(crate) const fn vertex(&self) -> Option<GlobalVertexId> {
         match self {
             Self::Element(element) => element.vertex(),
-            Self::Value(_) => None,
+            Self::Value(_) | Self::Shared(_) => None,
         }
     }
 
@@ -58,7 +85,7 @@ impl Held {
     const fn element(&self) -> Option<&Element> {
         match self {
             Self::Element(element) => Some(element),
-            Self::Value(_) => None,
+            Self::Value(_) | Self::Shared(_) => None,
         }
     }
 }
@@ -71,8 +98,13 @@ impl From<Element> for Held {
 
 impl From<Value> for Held {
     fn from(value: Value) -> Self {
-        let element = Element::of(&value).cloned();
-        element.map_or_else(|| Self::Value(value), Self::Element)
+        if let Some(element) = Element::of(&value) {
+            return Self::Element(element.clone());
+        }
+        if matches!(value, Value::List(_) | Value::Record(_)) {
+            return Self::Shared(Arc::new(value));
+        }
+        Self::Value(value)
     }
 }
 
@@ -86,6 +118,7 @@ impl From<Held> for Value {
         match held {
             Held::Element(element) => element.into_value(),
             Held::Value(value) => value,
+            Held::Shared(value) => Arc::unwrap_or_clone(value),
         }
     }
 }
@@ -129,6 +162,14 @@ impl Row {
         if let Some(held) = self.0.get_mut(slot.get()) {
             *held = value.into();
         }
+    }
+
+    /// Whether it holds at `place`, as the other that it may have been made of, what is not only
+    /// the same as `held` but lies where that does.
+    pub(crate) fn shares(&self, place: usize, held: &Held) -> bool {
+        self.0
+            .get(place)
+            .is_some_and(|own| own.is_shared_with(held))
     }
 
     /// What `slot` holds, which holds nothing from then on.
@@ -220,6 +261,24 @@ mod tests {
         assert_eq!(row.take(second), Held::from(Value::Int64(1)));
         assert_eq!(row.take(second), Held::NOTHING);
         assert_eq!(row.take(second.next()), Held::NOTHING);
+    }
+
+    #[test]
+    fn a_list_lies_in_one_place_for_the_rows_made_of_one() {
+        let second = Slot::FIRST.next();
+        let list = || Value::List(vec![Value::Int64(1)]);
+        let row = Row::of([(Slot::FIRST, list()), (second, Value::Int64(1))]);
+        let mut next = row.with([(second, list())]);
+        let shared = |one: &Row| [0, 1, 2].map(|place| row.shares(place, one.held(Slot::FIRST)));
+        assert_eq!(shared(&next), [true, false, false]);
+        let same = Row::of([(Slot::FIRST, list())]);
+        assert_eq!(shared(&same), [false; 3], "it is another that is like it");
+        assert_eq!(Value::from(next.take(Slot::FIRST)), list());
+        assert_eq!(
+            *row.held(Slot::FIRST).value(),
+            list(),
+            "the other has it still"
+        );
     }
 
     proptest! {

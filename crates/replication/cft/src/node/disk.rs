@@ -169,6 +169,12 @@ impl Queue {
         oleaph_idle::next(&self.jobs).map_err(|_| RecvTimeoutError::Disconnected)
     }
 
+    /// The next job, if one comes within `wait`.
+    fn recv_within(&self, wait: Duration) -> Result<Job, RecvTimeoutError> {
+        oleaph_idle::tidy();
+        self.jobs.recv_timeout(wait)
+    }
+
     fn try_iter(&self) -> mpsc::TryIter<'_, Job> {
         self.jobs.try_iter()
     }
@@ -554,6 +560,15 @@ pub(super) fn sync(
     served
 }
 
+/// How long nothing is written before the journal gives back the disk space
+/// it holds for records to come: a shard that rests would else take as much
+/// as one that is written to all the time.
+const IDLE: Duration = if cfg!(test) {
+    Duration::from_millis(20)
+} else {
+    Duration::from_secs(10)
+};
+
 /// How long the disk's thread keeps looking for a job before it sleeps,
 /// while jobs come one at a time.
 ///
@@ -644,7 +659,11 @@ fn serve(journal: &mut Journal, queue: &Queue, told: &dyn Told) -> Result<(), Jo
                 Ok(first) => Ok(first),
                 Err(TryRecvError::Empty) => {
                     journal.settle()?;
-                    queue.recv()
+                    if journal.room() == Tidy::Untidy {
+                        queue.recv_within(IDLE)
+                    } else {
+                        queue.recv()
+                    }
                 }
                 Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
             },
@@ -655,6 +674,8 @@ fn serve(journal: &mut Journal, queue: &Queue, told: &dyn Told) -> Result<(), Jo
                 if let Some((id, _)) = owed.take() {
                     journal.sync()?;
                     told.synced(id);
+                } else {
+                    journal.rest()?;
                 }
                 continue;
             }
@@ -765,14 +786,23 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use oleaph_wal::Options;
     use oleaph_wal::disk::power_loss;
+    use oleaph_wal::{Options, Tidy};
 
-    use super::{Disk, Load, TryRecvError, look_for_job, way};
-    use crate::core::{Hard, Until};
-    use crate::journal::Journal;
+    use super::{Disk, Load, Told, TryRecvError, look_for_job, sync, way};
+    use crate::core::{Hard, Until, WriteId};
+    use crate::journal::{Journal, Record};
     use crate::node::Syncs;
     use crate::position::Term;
+
+    /// A replica that is told nothing.
+    struct Nobody;
+
+    impl Told for Nobody {
+        fn synced(&self, _id: WriteId) {}
+
+        fn stop(&self) {}
+    }
 
     /// The term on a disk that syncs every hour after it took one that the
     /// replica waits for as `until` says, and a power loss.
@@ -800,6 +830,32 @@ mod tests {
     fn a_term_that_the_replica_waits_for_is_synced_however_seldom_the_disk_syncs() {
         assert_eq!(term_after_a_power_loss(Until::Durable), 3);
         assert_eq!(term_after_a_power_loss(Until::Queued), 0, "nobody waits");
+    }
+
+    #[test]
+    fn a_disk_that_no_job_comes_to_gives_back_what_its_journal_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut options = Options::default();
+        options.segment_size = 64;
+        let (mut journal, recovered) = Journal::open(dir.path(), options).unwrap();
+        for term in 0..8 {
+            let hard = Hard::new(Term::new(term), None);
+            journal.write([Record::Hard(hard)]).unwrap();
+        }
+        journal.rewrite(&recovered).unwrap();
+        journal.sync().unwrap();
+        while journal.tidy().unwrap() == Tidy::Untidy {}
+        assert_eq!(journal.room(), Tidy::Untidy);
+        let files = || std::fs::read_dir(dir.path()).unwrap().count();
+        let held = files();
+        let (_jobs, queue) = way();
+        let _thread = std::thread::spawn(move || sync(journal, queue, &Nobody));
+        let (_silent, silence) = mpsc::channel::<()>();
+        let gave = (0..1_000).any(|_| {
+            let _none = silence.recv_timeout(Duration::from_millis(10));
+            files() < held
+        });
+        assert!(gave, "{held} files");
     }
 
     #[test]

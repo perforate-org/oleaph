@@ -362,7 +362,7 @@ fn found(steps: &[Step], at: usize, key: &Expr) -> Option<Found> {
     let (before, rest) = steps.split_at_checked(at)?;
     let step = rest.first()?;
     if let Step::Worded(worded) = step {
-        let is_it = *key == Expr::Bound(worded.score.slot);
+        let is_it = key.is_bound(worded.score.slot);
         return is_it.then(|| Found {
             at,
             worded: (**worded).clone(),
@@ -370,7 +370,7 @@ fn found(steps: &[Step], at: usize, key: &Expr) -> Option<Found> {
         });
     }
     if let Step::Score(score) = step {
-        let is_it = *key == Expr::Bound(score.slot);
+        let is_it = key.is_bound(score.slot);
         return is_it.then(|| scanned(before, score)).flatten();
     }
     None
@@ -386,7 +386,7 @@ fn scanned(steps: &[Step], score: &Score) -> Option<Found> {
             return None;
         }
         if let Step::Scan(vertex, listed) = step
-            && score.of == Expr::Bound(*vertex)
+            && score.of.is_bound(*vertex)
         {
             let worded = Worded {
                 vertex: *vertex,

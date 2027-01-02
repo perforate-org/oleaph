@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{Console, ask_for, key_of, own_addr};
+use super::{Console, key_of, own_addr};
 
 #[test]
 fn a_node_whose_quorum_is_gone_answers_its_console_and_quits() {
@@ -16,7 +16,12 @@ fn a_node_whose_quorum_is_gone_answers_its_console_and_quits() {
     let of = |id, listen: &str, dir| format!("{id}={listen},{}", key_of(dir));
     let mut left = start("1", &first, one, of(2, &second, two), &["--found"]);
     let mut gone = start("2", &second, two, of(1, &first, one), &[]);
-    drop(ask_for(&mut left, "put a 1", 1, "ok at"));
+    // Either may be elected, and the one that stays is to lead.
+    let is_led = left.rounds_until("beat", |left| {
+        let _unless_it_follows = gone.ask("lead 1 1", 1);
+        left.ask("put a 1", 1).starts_with("ok at")
+    });
+    assert!(is_led, "the one that stays leads");
     // Killed, not asked to quit, so that it leads and logs a write that
     // nobody takes.
     gone.node.kill().unwrap();

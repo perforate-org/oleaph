@@ -4,7 +4,7 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::log::{Base, Entry, FastId, Testimony, put_u64s, too_long};
+use crate::log::{Base, Entry, FastId, Testimony, put_count, put_u64s};
 use crate::position::{Incarnation, Index, Position, Term, Time};
 
 const REQUEST_VOTE: u8 = 0;
@@ -305,9 +305,7 @@ impl Message {
             } => {
                 put_verdict(out, VOTE, *term, *verdict);
                 put_u64s(out, [asked.get()]);
-                let count =
-                    u32::try_from(testimony.len()).map_err(|_| too_long(testimony.len()))?;
-                out.extend_from_slice(&count.to_le_bytes());
+                put_count(out, testimony.len())?;
                 for record in testimony {
                     record.encode(out)?;
                 }
@@ -357,8 +355,7 @@ impl Message {
             Self::Unheard { term, writes } => {
                 out.push(UNHEARD);
                 put_u64s(out, [term.get()]);
-                let count = u32::try_from(writes.len()).map_err(|_| too_long(writes.len()))?;
-                out.extend_from_slice(&count.to_le_bytes());
+                put_count(out, writes.len())?;
                 for id in writes {
                     put_u64s(out, [id.gate(), id.seq()]);
                 }

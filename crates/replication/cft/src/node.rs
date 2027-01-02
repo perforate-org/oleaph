@@ -35,7 +35,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::ops::Bound;
+use std::num::NonZeroU64;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,7 +59,7 @@ use crate::members::{Edit, Members};
 use crate::message::Message;
 use crate::position::{Index, Position, Term};
 
-use self::answer::{Answer, Lookout};
+use self::answer::{Answer, Awaits, Lookout, Reply, lose};
 pub use self::answer::{Outcome, Stopped, Ticket, Waiting};
 use self::clock::Paced;
 pub use self::clock::{Clock, Pace, Wall};
@@ -67,10 +67,11 @@ pub use self::compaction::Compaction;
 use self::compaction::{Backlog, Plan};
 pub use self::disk::Syncs;
 use self::disk::{Disk, Paces, Restart, Told};
-use self::imager::{Busy, Handed, Imager};
+use self::flow::{Allowed, Flow};
+use self::imager::{Busy, Handed, Imager, Served};
 use self::likeness::Comparing;
 pub use self::likeness::Likeness;
-pub use self::machine::Machine;
+pub use self::machine::{Kept, Machine, Strain, Upkeep};
 pub use self::mail::{Link, Mail};
 use self::reads::{Fence, Reads};
 use self::shelf::{Shelf, Shelved, Shelver};
@@ -82,6 +83,7 @@ mod answer;
 mod clock;
 mod compaction;
 mod disk;
+mod flow;
 mod imager;
 mod likeness;
 mod machine;
@@ -361,39 +363,19 @@ impl<O> Handle<O> {
         self.0.broke()
     }
 
+    /// The bytes of commands a second that it asks its proposers to keep to, as
+    /// the leader, while its disk or a quorum's is behind: more would fill its
+    /// memory.
+    #[must_use]
+    pub fn allowed(&self) -> Option<NonZeroU64> {
+        self.0.allowed()
+    }
+
     /// Whether it still runs: unlike [`Handle::status`], this never waits
     /// for the core.
     #[must_use]
     pub fn runs(&self) -> bool {
         self.0.runs()
-    }
-}
-
-/// The way an outcome goes back to whoever waits for it.
-type Reply<O> = Answer<Outcome<O>>;
-
-/// How long a proposer waits for its answer.
-enum Awaits<O> {
-    /// Until the machine applied its command.
-    Applied(Reply<O>),
-    /// Until the machine applied its command, which is a fence.
-    Fence(Reply<O>),
-    /// Until the leader appended it, if the machine as it applied the
-    /// log up to this index tells what becomes of it.
-    Appended(Reply<O>, Index),
-    /// As [`Awaits::Appended`], until the leader's disk holds it too.
-    Held(Reply<O>, Index),
-}
-
-impl<O> Awaits<O> {
-    /// Its answer, however long it waits.
-    fn answer(self) -> Reply<O> {
-        match self {
-            Self::Applied(answer)
-            | Self::Fence(answer)
-            | Self::Appended(answer, _)
-            | Self::Held(answer, _) => answer,
-        }
     }
 }
 
@@ -419,6 +401,7 @@ trait Inbox<O>: Send + Sync {
     fn members(&self) -> Option<Arc<Members>>;
     /// How tasks that await its answers wait.
     fn lookout(&self) -> &Lookout;
+    fn allowed(&self) -> Option<NonZeroU64>;
     fn runs(&self) -> bool;
     fn dropped(&self) -> bool;
     fn astray(&self) -> bool;
@@ -563,7 +546,7 @@ impl<O: Send + 'static> Node<O> {
         };
         let imager = {
             let shared = Arc::clone(&shared);
-            thread::spawn(move || imager::serve(&handed, |imaged| shared.imaged(imaged)))
+            thread::spawn(move || imager::serve(&handed, &*shared))
         };
         let shelver = {
             let shared = Arc::clone(&shared);
@@ -701,6 +684,8 @@ struct Shared<L, M: Machine> {
     /// The core's members as it last let go of them, for those that must
     /// not wait for it.
     members: Published,
+    /// What it allows its proposers, for the same.
+    allowed: Allowed,
     lookout: Lookout,
     stopped: AtomicBool,
     failure: Mutex<Option<Stopped>>,
@@ -795,11 +780,13 @@ impl<L: Link, M: Machine> Shared<L, M> {
             trail,
             retained: (Index::ZERO, Index::ZERO),
             comparing,
+            flow: Flow::new(compaction.room()),
         };
         driver.apply(noted.min(driver.core.last().index()))?;
         driver.core.resume(driver.applied);
         driver.retain();
         let shared = Arc::new(Self {
+            allowed: driver.flow.allowed(),
             members: Published::new(driver.core.members().clone()),
             lookout: Lookout::new(waiting),
             driver: Mutex::new(driver),
@@ -820,15 +807,6 @@ impl<L: Link, M: Machine> Shared<L, M> {
             let _kept = first.get_or_insert(failure);
         }
         self.stop();
-    }
-
-    /// Tells the core what came of taking an image on the imager's
-    /// thread.
-    fn imaged(&self, imaged: io::Result<Imaged<M::Image>>) {
-        match imaged {
-            Ok(imaged) => self.work(|driver| driver.imaged(imaged)),
-            Err(error) => self.fail(Stopped::Machine(error)),
-        }
     }
 
     /// Tells the core what came of a job of the shelf's thread.
@@ -927,6 +905,32 @@ impl<L: Link, M: Machine> Shared<L, M> {
     }
 }
 
+impl<L: Link, M: Machine> Served<M::Image> for Shared<L, M> {
+    fn imaged(&self, imaged: io::Result<Imaged<M::Image>>) {
+        match imaged {
+            Ok(imaged) => self.work(|driver| driver.imaged(imaged)),
+            Err(error) => self.fail(Stopped::Machine(error)),
+        }
+    }
+
+    fn kept(&self, kept: io::Result<Kept>) {
+        match kept {
+            Ok(Kept::Done) => {
+                self.work(|driver| driver.flow.keep_up(&mut driver.machine, &driver.imager));
+            }
+            // What is there now comes after an image.
+            Ok(Kept::Moot) => {}
+            Err(_) if self.stopped() => {}
+            Err(error) => self.fail(Stopped::Machine(error)),
+        }
+    }
+
+    fn goes_on(&self) -> io::Result<()> {
+        let stopped = self.stopped().then(|| io::ErrorKind::Interrupted.into());
+        stopped.map_or(Ok(()), Err)
+    }
+}
+
 impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
     fn propose(&self, request: Request, awaits: Awaits<M::Output>) {
         if self.stopped() {
@@ -1019,6 +1023,11 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
             }
             Mail::Image(transfer) => self.work(|driver| driver.transfer(from, transfer)),
             Mail::Likeness(likeness) => self.work(|driver| driver.hears((from, likeness))),
+            Mail::Strain(strain) => self.work(|driver| {
+                let now = driver.now();
+                driver.flow.hears(from, strain, now);
+                Ok(())
+            }),
         }
     }
 
@@ -1037,6 +1046,10 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
         }
         let driver = lock(&self.driver)?;
         Some(driver.status())
+    }
+
+    fn allowed(&self) -> Option<NonZeroU64> {
+        self.allowed.rate()
     }
 
     fn runs(&self) -> bool {
@@ -1183,6 +1196,8 @@ struct Driver<L, M: Machine> {
     retained: (Index, Index),
     /// Its part in the comparison of the replicas' states.
     comparing: Comparing,
+    /// How far its disk is behind, and the others'.
+    flow: Flow,
 }
 
 impl<L: Link, M: Machine> Driver<L, M> {
@@ -1242,7 +1257,17 @@ impl<L: Link, M: Machine> Driver<L, M> {
     fn tick(&mut self) -> Result<(), Stopped> {
         let now = self.now();
         self.step(Event::Tick(now))?;
+        self.compact_if_due()?;
         self.compare(now);
+        if self.leads() {
+            let own = (self.core.me(), self.core.grew());
+            let members = self.core.members().clone();
+            self.flow.leads(own, (&members, &self.core.abreast()), now);
+        } else if let Some(strain) = self.flow.follows(self.core.grew())
+            && let Some(leader) = self.core.leader()
+        {
+            self.link.send(leader, Mail::Strain(strain));
+        }
         Ok(())
     }
 
@@ -1589,11 +1614,12 @@ impl<L: Link, M: Machine> Driver<L, M> {
         if waited { self.compact() } else { Ok(()) }
     }
 
-    /// Whether enough entries are applied for a snapshot, and no replica
-    /// is fetching the last.
-    fn due(&self) -> bool {
-        let base = self.core.snapshotted();
-        !self.puts_off() && self.backlog.due(base, self.applied, self.size())
+    /// Whether enough entries are applied for a snapshot, or none come any
+    /// more, and no replica is fetching the last.
+    fn due(&mut self) -> bool {
+        let (base, size) = (self.core.snapshotted(), self.size());
+        let rests = self.backlog.rests(self.clock.now(), size);
+        !self.puts_off() && (rests || self.backlog.due(base, self.applied, size))
     }
 
     /// The bytes of its image, none if it holds none.
@@ -1705,6 +1731,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         overtaken.map_err(Stopped::Machine)?;
         let imaging = self.machine.hold(self.applied).map_err(Stopped::Machine)?;
         self.backlog.imaging();
+        self.flow.takes(self.clock.now(), self.core.grew());
         self.plan.done();
         self.imaging = Some((self.applied, imaging));
         self.hand_image()
@@ -1727,7 +1754,9 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// core still lets it; or the image in place of the last snapshot's.
     fn imaged(&mut self, imaged: Imaged<M::Image>) -> Result<(), Stopped> {
         self.imager.done();
+        self.flow.took(self.clock.now());
         self.free();
+        self.flow.keep_up(&mut self.machine, &self.imager)?;
         let Imaged::At(at, image) = imaged else {
             return Ok(());
         };
@@ -1943,21 +1972,6 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 Outcome::Committed(index)
             };
             answer.send(outcome);
-        }
-    }
-}
-
-/// Tells the proposals of `proposals` that `write` takes out of the log
-/// that they are lost.
-fn lose<O>(proposals: &mut BTreeMap<Index, (Term, Reply<O>)>, write: &Write) {
-    let lost: Vec<Index> = proposals
-        .range((Bound::Excluded(write.keep()), Bound::Unbounded))
-        .filter(|&(&at, &(term, _))| write.term_at(at) != Some(term))
-        .map(|(&at, _)| at)
-        .collect();
-    for at in lost {
-        if let Some((_, answer)) = proposals.remove(&at) {
-            answer.send(Outcome::Lost);
         }
     }
 }

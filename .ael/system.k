@@ -22,6 +22,12 @@ ael.Component("levels") {
     statement = "How commands are read and what they do, which of that a release knows, and the numbered courses by which a shard goes from one to another and back."
 }
 
+ael.Component("packed") {
+    parent = ref.component("codec")
+    title = "Packed bytes"
+    statement = "Bytes packed by LZ4 or Zstandard, whichever whoever writes them has time for, and as they are where neither makes them shorter."
+}
+
 ael.Component("crypto") {
     title = "Signature keys"
     statement = "Signature keys and signatures, each tagged with the algorithm that made it."
@@ -574,6 +580,7 @@ impl.Bind(ref.component("outside")) { owns = [impl.glob("outside/**")] }
 impl.Bind(ref.component("site")) { owns = [impl.glob("site/**")] }
 impl.Bind(ref.component("promises")) { owns = [impl.glob(".duvet/**")] }
 impl.Bind(ref.component("levels")) { owns = [impl.glob("crates/codec/levels/**")] }
+impl.Bind(ref.component("packed")) { owns = [impl.glob("crates/codec/packed/**")] }
 impl.Bind(ref.component("codec")) { owns = [impl.glob("crates/codec/**")] }
 impl.Bind(ref.component("models")) { owns = [impl.glob("crates/models/serve/**")] }
 impl.Bind(ref.component("canon")) { owns = [impl.glob("crates/models/canon/**")] }

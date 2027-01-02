@@ -2,6 +2,8 @@
 
 use std::io;
 
+use oleaph_codec::{DecodeError, Reader};
+
 use crate::image::{Footprint, Image, Imaging, Stage};
 use crate::log::{Fast, FastId};
 use crate::members::Members;
@@ -144,4 +146,153 @@ pub trait Machine: Send + 'static {
     ///
     /// When it cannot, which stops the replica.
     fn restore(&mut self, stage: Self::Stage, at: Index) -> io::Result<()>;
+
+    /// The next work on what it keeps on its disk that is due and goes on
+    /// beside everything else, images too: it is asked after each image, and
+    /// again after each such work, until nothing is due.
+    fn upkeep(&mut self) -> Option<Box<dyn Upkeep>> {
+        None
+    }
+
+    /// How far such work is behind: whoever writes more waits for it.
+    fn strain(&mut self) -> Strain {
+        Strain::NONE
+    }
+}
+
+/// Work on what a machine keeps on its disk, see [`Machine::upkeep`]. It may
+/// take as long as all that is there takes to write.
+pub trait Upkeep: Send {
+    /// Does it, while it `goes_on`: asks that often, and ends with that error
+    /// otherwise, which is the replica's own and not one of the machine's.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot, which stops the replica.
+    fn run(self: Box<Self>, goes_on: &dyn Fn() -> io::Result<()>) -> io::Result<Kept>;
+}
+
+/// What came of an [`Upkeep`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Kept {
+    /// It is done, and more may be due.
+    Done,
+    /// The machine has something else in the place of what it was of.
+    Moot,
+}
+
+/// What a [`Strain`] starts with, as a follower tells it.
+const STRAINED: u8 = 48;
+
+/// How many times a rate halves from no strain to the most.
+const HALVINGS: u32 = 5;
+
+/// How far a replica's disk is behind what it is told, in thousandths of what
+/// it can bear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Strain(u32);
+
+impl Strain {
+    /// It keeps up.
+    pub const NONE: Self = Self(0);
+    /// It can bear no more.
+    pub const MOST: Self = Self(1000);
+
+    /// So many thousandths, at most [`Strain::MOST`].
+    #[must_use]
+    pub const fn new(thousandths: u32) -> Self {
+        if thousandths < Self::MOST.0 {
+            Self(thousandths)
+        } else {
+            Self::MOST
+        }
+    }
+
+    /// How far `held` is past `most`, where as much as `most` again is all it
+    /// can bear.
+    #[must_use]
+    pub fn past(held: u64, most: u64) -> Self {
+        let past = held
+            .saturating_sub(most)
+            .saturating_mul(Self::MOST.0.into());
+        let strain = past.checked_div(most).unwrap_or(0);
+        u32::try_from(strain).map_or(Self::MOST, Self::new)
+    }
+
+    /// What is left to bear, as an index for a quorum to agree on.
+    pub(super) fn ease(self) -> Index {
+        Index::new(Self::MOST.0.saturating_sub(self.0).into())
+    }
+
+    /// The strain that leaves `ease`.
+    pub(super) fn leaving(ease: Index) -> Self {
+        let ease = u32::try_from(ease.get()).unwrap_or(Self::MOST.0);
+        Self(Self::MOST.0.saturating_sub(ease))
+    }
+
+    /// `rate` under it: half as much for each fifth of it.
+    pub(super) fn slows(self, rate: u64) -> u64 {
+        let halvings = self.0.saturating_mul(HALVINGS);
+        let whole = halvings.checked_div(Self::MOST.0).unwrap_or(0);
+        let part = halvings.checked_rem(Self::MOST.0).unwrap_or(0);
+        let halved = rate.checked_shr(whole).unwrap_or(0);
+        let more = (halved >> 1).saturating_mul(part.into());
+        halved.saturating_sub(more.checked_div(Self::MOST.0.into()).unwrap_or(0))
+    }
+
+    /// Whether `tag` starts one, as a follower tells it.
+    pub(super) const fn tags(tag: u8) -> bool {
+        tag == STRAINED
+    }
+
+    /// Appends its binary form to `out`: 48, thousandths u32.
+    pub(super) fn encode(self, out: &mut Vec<u8>) {
+        out.push(STRAINED);
+        out.extend_from_slice(&self.0.to_le_bytes());
+    }
+
+    /// Reads one that takes up all of `bytes`.
+    pub(super) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let (_tag, thousandths) = (reader.read::<u8>()?, reader.read()?);
+        reader.finish()?;
+        Ok(Self::new(thousandths))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_codec::DecodeError;
+
+    use super::Strain;
+
+    #[test]
+    fn a_strain_grows_with_what_is_held_past_enough() {
+        assert_eq!(Strain::past(100, 100), Strain::NONE);
+        assert_eq!(Strain::past(125, 100), Strain::new(250));
+        assert_eq!(Strain::past(200, 100), Strain::MOST);
+        assert_eq!(Strain::past(u64::MAX, 100), Strain::MOST);
+        assert_eq!(Strain::past(1, 0), Strain::NONE, "no bound at all");
+        assert_eq!(Strain::new(5000), Strain::MOST);
+        assert_eq!(Strain::leaving(Strain::new(300).ease()), Strain::new(300));
+    }
+
+    #[test]
+    fn a_rate_halves_with_each_fifth_of_the_strain() {
+        let slows = |strain| Strain::new(strain).slows(3200);
+        assert_eq!([0, 200, 400, 1000].map(slows), [3200, 1600, 800, 100]);
+        assert_eq!([100, 300].map(slows), [2400, 1200], "and evenly between");
+    }
+
+    #[test]
+    fn a_strain_is_read_as_it_was_told() {
+        let mut out = Vec::new();
+        Strain::new(7).encode(&mut out);
+        assert!(Strain::tags(out[0]) && !Strain::tags(0));
+        assert_eq!(Strain::decode(&out), Ok(Strain::new(7)));
+        assert_eq!(Strain::decode(&out[..4]), Err(DecodeError::Truncated));
+        out.push(0);
+        assert!(Strain::decode(&out).is_err(), "more than one");
+    }
 }

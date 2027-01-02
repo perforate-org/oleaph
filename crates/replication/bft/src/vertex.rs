@@ -39,7 +39,6 @@ pub(crate) mod attest;
 mod batch;
 mod lanes;
 mod lean;
-mod packed;
 mod parcel;
 mod payload;
 mod posts;

@@ -186,11 +186,11 @@ const REFUSED: &[(&str, &str)] = &[
     ),
     (
         "UPDATE note SET tags[NULL] = 7 WHERE id = 1 RETURNING tags",
-        "invalid operand",
+        "array subscript in assignment must not be null",
     ),
     (
         "UPDATE note SET tags[2:4] = ARRAY[8] WHERE id = 1 RETURNING tags",
-        "invalid operand",
+        "source array too small",
     ),
     (
         "UPDATE note SET tags[2000000000] = 1 WHERE id = 1 RETURNING tags",

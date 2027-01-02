@@ -3,6 +3,7 @@
 use std::cell::Cell;
 
 use leaph_gql::Value;
+use leaph_gql::postgres::PostgresFunction;
 
 use crate::plan::Slot;
 use crate::plan::expr::Expr;
@@ -40,6 +41,14 @@ pub(super) enum After {
 }
 
 impl After {
+    /// What it weighs, if it has `grown`.
+    fn known(&self, grown: &Grown) -> Option<usize> {
+        match self {
+            Self::Moved(from) => grown.of(*from),
+            Self::Same | Self::Made(_) => None,
+        }
+    }
+
     /// What becomes of what lies in `slot` if `next` says it, if that is known without what
     /// lies anywhere.
     pub(super) fn of(slot: Slot, next: &Expr) -> Option<Self> {
@@ -54,12 +63,66 @@ impl After {
     }
 }
 
-/// Has what lies in `slots` of `row`, of these `weights`, be what it is `after` a turn.
-pub(super) fn turned(slots: &[Slot], after: Vec<After>, row: &mut Row, weights: &mut [usize]) {
+/// What the arrays weigh that a turn adds to where they are: they may be long, and are not gone
+/// through for that.
+#[derive(Debug, Default)]
+pub(super) struct Grown(Vec<(Slot, usize)>);
+
+impl Grown {
+    /// Notes that what lies in `slot` is of this `weight`, if that is known.
+    pub(super) fn note(&mut self, slot: Slot, weight: Option<usize>) {
+        self.0.extend(weight.map(|weight| (slot, weight)));
+    }
+
+    /// What weighs what lies in `slot`, if it is one of these.
+    pub(super) fn of(&self, slot: Slot) -> Option<usize> {
+        let known = self.0.iter().find(|(known, _)| *known == slot);
+        known.map(|(_, weight)| *weight)
+    }
+}
+
+/// What `array`, of this `weight`, weighs once `function` has changed it as `others` say; `None`
+/// if that is not known without looking at all of it.
+pub(super) fn lengthened(
+    array: &Value,
+    function: PostgresFunction,
+    others: &[Value],
+    weight: usize,
+) -> Option<usize> {
+    let entries: &[Value] = if let Value::List(entries) = array {
+        entries
+    } else {
+        &[]
+    };
+    let (more, less) = match (function, others) {
+        (PostgresFunction::Appended, [entry]) => (entry.weight(), 0),
+        // It has the entries of the other, or the other is one.
+        (PostgresFunction::Catenated, [other]) => (other.weight(), 0),
+        (PostgresFunction::Assigned, [place, entry]) => {
+            let place = usize::try_from(place.as_i128()?).ok()?.checked_sub(1)?;
+            let filled = place.saturating_sub(entries.len());
+            let more = filled.saturating_mul(size_of::<Value>());
+            let less = entries.get(place).map_or(0, Value::weight);
+            (more.saturating_add(entry.weight()), less)
+        }
+        _ => return None,
+    };
+    Some(weight.saturating_add(more).saturating_sub(less))
+}
+
+/// Has what lies in `slots` of `row`, of these `weights`, be what it is `after` a turn, where some
+/// have `grown`.
+pub(super) fn turned(
+    (slots, grown): (&[Slot], &Grown),
+    after: Vec<After>,
+    row: &mut Row,
+    weights: &mut [usize],
+) {
+    let grown: Vec<_> = after.iter().map(|one| one.known(grown)).collect();
     let after = taken(slots, after, row);
-    for ((slot, weight), held) in slots.iter().zip(weights).zip(after) {
+    for (((slot, weight), held), known) in slots.iter().zip(weights).zip(after).zip(grown) {
         if let Some(held) = held {
-            *weight = held.weight();
+            *weight = known.unwrap_or_else(|| held.weight());
             row.put(*slot, held);
         }
     }
@@ -98,7 +161,7 @@ mod tests {
 
     use super::Toil;
     use crate::plan::Slot;
-    use crate::plan::expr::{Expr, Function, Turns};
+    use crate::plan::expr::{Expr, Function, Turn, Turns};
     use crate::row::{Held, Row};
     use crate::run::eval::Sight;
     use crate::run::facts::Facts;
@@ -119,10 +182,13 @@ mod tests {
                 Function::Compare(CmpOp::Lt),
                 vec![Expr::Bound(n), number(most)],
             ),
-            steps: vec![Expr::Apply(
-                Function::Binary(BinaryOp::Add),
-                vec![Expr::Bound(n), number(1)],
-            )],
+            steps: vec![Turn {
+                value: Expr::Apply(
+                    Function::Binary(BinaryOp::Add),
+                    vec![Expr::Bound(n), number(1)],
+                ),
+                spends: None,
+            }],
             next: vec![Expr::Bound(b), Expr::Bound(a), Expr::Bound(more)],
             made: Expr::Apply(Function::List, [a, b, n].map(Expr::Bound).into()),
         };

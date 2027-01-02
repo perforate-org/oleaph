@@ -1,100 +1,172 @@
 //! The two kinds of checkpoint file, both written once and never again.
 //!
+//! Each starts with the [blocks](block) of its pages, one after another, and
+//! tells at its end [where they are](table).
+//!
 //! A base holds every page from 0 up to its count, dense:
 //!
 //! ```text
-//! page 0:      header, "OLPB" framed: count u64, zero padded
-//! pages 1..:   page 0, page 1, ... page count - 1
-//! after them:  crc32c u32 of each page, in the same order
+//! the blocks, zero padded to a whole group
+//! the groups
+//! tail: "OLPB" framed: count u64
+//! where the tail starts u64
 //! ```
 //!
 //! An overlay holds only the pages one checkpoint changed:
 //!
 //! ```text
-//! header: "OLPO" framed: count u64 | (page u64 | crc32c u32) * count,
-//!         pages ascending, zero padded to whole pages
-//! then:   the pages, in the same order
+//! the blocks
+//! tail: "OLPO" framed: count u64 | page u64 * count, ascending | the groups
+//! where the tail starts u64
 //! ```
 //!
-//! Both are read a page at a time at its offset, and each page read is
-//! checked against its checksum.
+//! Both are read a page at a time. An overlay is open with its tail in memory;
+//! a base, which may be as large as the disk, reads a group for each page.
 
-use std::collections::BTreeMap;
-use std::io::{self, BufWriter, Read as _, Seek as _, SeekFrom, Write};
+mod block;
+mod table;
+
+use std::io::{self, BufWriter, Read as _, Seek as _, SeekFrom, Write as _};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Format, Reader};
 use oleaph_wal::disk::Sheet;
 use oleaph_wal::{Apart, At as _};
 
-use crate::page::{Bytes, PAGE, ZEROS, checksum};
+use self::block::Packing;
+use self::table::{GROUP, Group, Table, place, table_len};
+use crate::page::{Bytes, ZEROS};
 use crate::{PageId, PagesError};
 
 const BASE: Format = Format::new(*b"OLPB", 1);
 const OVERLAY: Format = Format::new(*b"OLPO", 1);
 
-/// The page size as a file offset.
-const PAGE_BYTES: u64 = 4096;
-/// Magic, version and flags, then the count: what a header starts with.
-const LEAD: usize = 16;
-/// One entry of an overlay's index: the page and its checksum.
-const ENTRY: usize = 12;
-/// The checksum that ends a framed header.
-const TRAILER: usize = 4;
+/// What says where the tail starts.
+const START: u64 = 8;
+
+/// How much is gathered before it is written.
+const GATHERED: usize = 1 << 16;
 
 /// An offset past the end of what a file can hold.
 fn too_large() -> io::Error {
     io::Error::other("a checkpoint file would be larger than a file can be")
 }
 
-/// `pages` whole pages, as a file offset.
-fn pages(count: u64) -> io::Result<u64> {
-    count.checked_mul(PAGE_BYTES).ok_or_else(too_large)
+/// A checkpoint file, open.
+#[derive(Debug)]
+struct Blocks {
+    file: Apart,
+    path: PathBuf,
+    /// Where its blocks end, at the latest.
+    end: u64,
 }
 
-/// Rounds `len` up to whole pages.
-fn whole_pages(len: u64) -> io::Result<u64> {
-    pages(len.div_ceil(PAGE_BYTES))
+impl Blocks {
+    /// The same, put in its place at `path` since it was opened.
+    fn placed(self, path: PathBuf) -> Self {
+        Self { path, ..self }
+    }
+
+    /// Opens the file at `path`, and reads what its tail, of `format`, holds
+    /// with `read`, which is told where the tail starts.
+    fn open<T>(
+        path: &Path,
+        format: Format,
+        read: impl FnOnce(u64, Reader<'_>) -> Result<T, DecodeError>,
+    ) -> Result<(Self, T), PagesError> {
+        let file = Apart::open(path)?;
+        let undecoded = |error| PagesError::Tail {
+            path: path.to_path_buf(),
+            error,
+        };
+        let len = file.get()?.metadata()?.len();
+        let tail_end = len
+            .checked_sub(START)
+            .ok_or_else(|| undecoded(DecodeError::Truncated))?;
+        let mut start = [0; 8];
+        file.get()?.read_exact_at(&mut start, tail_end)?;
+        let start = u64::from_le_bytes(start);
+        let tail_len = tail_end
+            .checked_sub(start)
+            .ok_or_else(|| undecoded(DecodeError::Checksum))?;
+        let mut tail = vec![0; usize::try_from(tail_len).map_err(|_| too_large())?];
+        file.get()?.read_exact_at(&mut tail, start)?;
+        let reader = format.read(&tail).map_err(undecoded)?;
+        let held = read(start, reader).map_err(undecoded)?;
+        let blocks = Self {
+            file,
+            path: path.to_path_buf(),
+            end: start,
+        };
+        Ok((blocks, held))
+    }
+
+    /// The bytes of page `id`, which are where `block` says, as `take` takes
+    /// them: damaged if that, or `take`, is `None`.
+    fn read<T>(
+        &self,
+        id: PageId,
+        block: Option<Range<u64>>,
+        take: impl FnOnce(&[u8]) -> Option<T>,
+    ) -> Result<T, PagesError> {
+        let damaged = || PagesError::Damaged {
+            path: self.path.clone(),
+            page: id,
+        };
+        let block = block.filter(|block| block.end <= self.end);
+        let block = block.ok_or_else(damaged)?;
+        let mut bytes = [0; block::LONGEST];
+        let len = block.end.saturating_sub(block.start);
+        let len = usize::try_from(len).map_err(|_| damaged())?;
+        let bytes = bytes.get_mut(..len).ok_or_else(damaged)?;
+        self.file.get()?.read_exact_at(bytes, block.start)?;
+        take(bytes).ok_or_else(damaged)
+    }
+
+    /// Page `id`, whose block is where `block` says.
+    fn page(&self, id: PageId, block: Option<Range<u64>>) -> Result<Bytes, PagesError> {
+        if block.as_ref().is_some_and(Range::is_empty) {
+            return Ok(ZEROS);
+        }
+        self.read(id, block, |bytes| block::unpack(id, bytes))
+    }
+
+    /// Has whoever opens the file next know that a read of it failed so.
+    fn note<T>(&self, read: Result<T, PagesError>) -> Result<T, PagesError> {
+        read.inspect_err(|error| error.note(&self.path))
+    }
 }
 
 /// A base file: every page below its count.
 #[derive(Debug)]
 pub(crate) struct Base {
-    file: Apart,
-    path: PathBuf,
+    blocks: Blocks,
     count: u64,
+    /// Where its groups start.
+    groups: u64,
 }
 
 impl Base {
+    /// The same, put in its place at `path` since it was opened.
+    pub(crate) fn placed(self, path: PathBuf) -> Self {
+        let blocks = self.blocks.placed(path);
+        Self { blocks, ..self }
+    }
+
     /// Opens the base at `path`.
     pub(crate) fn open(path: &Path) -> Result<Self, PagesError> {
-        let file = Apart::open(path)?;
-        let mut header = vec![0; PAGE];
-        file.get()?.read_exact_at(&mut header, 0)?;
-        let count = header_lead(&header, path)?;
-        let framed_len = LEAD.saturating_add(TRAILER);
-        let framed = header.get(..framed_len).ok_or_else(|| PagesError::Header {
-            path: path.to_path_buf(),
-            error: DecodeError::Truncated,
-        })?;
-        let mut reader = BASE.read(framed).map_err(|error| PagesError::Header {
-            path: path.to_path_buf(),
-            error,
-        })?;
-        let read: u64 = reader.read().map_err(|error| PagesError::Header {
-            path: path.to_path_buf(),
-            error,
-        })?;
-        if read != count {
-            return Err(PagesError::Header {
-                path: path.to_path_buf(),
-                error: DecodeError::Invalid,
-            });
-        }
+        let read = |start: u64, mut reader: Reader<'_>| {
+            let count = reader.read()?;
+            reader.finish()?;
+            let groups = table_len(count).and_then(|len| start.checked_sub(len));
+            Ok((count, groups.ok_or(DecodeError::Invalid)?))
+        };
+        let (blocks, (count, groups)) = Blocks::open(path, BASE, read)?;
         Ok(Self {
-            file,
-            path: path.to_path_buf(),
+            blocks,
             count,
+            groups,
         })
     }
 
@@ -108,311 +180,506 @@ impl Base {
         if id.get() >= self.count {
             return Ok(None);
         }
-        let page = self.held(id).inspect_err(|error| error.note(&self.path))?;
-        Ok(Some(page))
+        self.blocks.note(self.held(id)).map(Some)
     }
 
     /// Page `id`, which the base holds.
     fn held(&self, id: PageId) -> Result<Bytes, PagesError> {
-        let mut page = [0; PAGE];
-        self.file
+        let (number, slot) = place(id.get()).ok_or_else(too_large)?;
+        let at = u64::try_from(GROUP)
+            .ok()
+            .and_then(|len| number.checked_mul(len));
+        let at = at.and_then(|at| self.groups.checked_add(at));
+        let mut bytes = [0; GROUP];
+        let file = self.blocks.file.get()?;
+        file.read_exact_at(&mut bytes, at.ok_or_else(too_large)?)?;
+        let group = Group::read(&bytes).ok();
+        self.blocks
+            .page(id, group.and_then(|group| group.block(slot)))
+    }
+
+    /// Its groups.
+    fn table(&self) -> Result<Table, PagesError> {
+        let len = self.blocks.end.saturating_sub(self.groups);
+        let mut groups = vec![0; usize::try_from(len).map_err(|_| too_large())?];
+        self.blocks
+            .file
             .get()?
-            .read_exact_at(&mut page, pages(id.get().saturating_add(1))?)?;
-        let mut crc = [0; 4];
-        let sums = pages(self.count.saturating_add(1))?;
-        let sum_at = sums
-            .checked_add(id.get().checked_mul(4).ok_or_else(too_large)?)
-            .ok_or_else(too_large)?;
-        self.file.get()?.read_exact_at(&mut crc, sum_at)?;
-        if checksum(&page) != u32::from_le_bytes(crc) {
-            return Err(PagesError::Damaged {
-                path: self.path.clone(),
-                page: id,
-            });
-        }
-        Ok(page)
+            .read_exact_at(&mut groups, self.groups)?;
+        Table::read(&groups).map_err(|error| PagesError::Tail {
+            path: self.blocks.path.clone(),
+            error,
+        })
     }
 
     /// Writes to `out` a base of the pages below `count` as `base` and
     /// `overlays` over it, oldest first, hold them. The runs of pages no
-    /// overlay holds are at the same offsets in both bases, and are
-    /// copied by the file system, which may share them rather than copy
-    /// them; their checksums are carried over.
+    /// overlay holds are copied by the file system, without a look at them.
     pub(crate) fn fold(
         out: &mut Sheet<'_>,
         count: u64,
         base: Option<&Self>,
         overlays: &[&Overlay],
     ) -> Result<(), PagesError> {
-        let newest = newest(overlays);
-        let header = BASE.write(Vec::new(), |body| body.write_all(&count.to_le_bytes()))?;
-        write_padded(out, &header)?;
-        let mut folding = Folding {
-            sums: match base {
-                Some(base) => base.sums()?,
-                None => Vec::new(),
-            },
-            base,
-            out,
-            folded: Vec::new(),
-        };
+        let mut file = Writing::new(out);
+        let base = base.map(|base| Ok::<_, PagesError>((base, base.table()?)));
+        let base = base.transpose()?;
         let mut next = 0_u64;
-        for (&page, &(layer, position)) in newest.range(..PageId::new(count)) {
-            folding.copy(next, page.get())?;
-            let overlay = overlays.get(layer).ok_or(PagesError::Stale)?;
-            let (bytes, crc) = overlay.at(position)?.ok_or(PagesError::Stale)?;
-            folding.out.write_all(&bytes)?;
-            folding.folded.extend_from_slice(&crc.to_le_bytes());
-            next = page.get().saturating_add(1);
+        for newest in Newest::of(overlays) {
+            let page = newest.id.get();
+            if page >= count {
+                break;
+            }
+            file.older(base.as_ref(), next..page)?;
+            let overlay = newest.overlay;
+            let held = overlay
+                .blocks
+                .page(newest.id, overlay.block(newest.position));
+            let held = overlay.blocks.note(held)?;
+            file.page(Packing::Close, newest.id, &held)?;
+            next = page.saturating_add(1);
         }
-        folding.copy(next, count)?;
-        folding.out.write_all(&folding.folded)?;
-        folding.out.flush()?;
-        Ok(())
-    }
-
-    /// The checksums of its pages, in order, as the file holds them.
-    fn sums(&self) -> Result<Vec<u8>, PagesError> {
-        let len = self.count.checked_mul(4).ok_or_else(too_large)?;
-        let mut sums = vec![0; usize::try_from(len).map_err(|_| too_large())?];
-        self.file
-            .get()?
-            .read_exact_at(&mut sums, pages(self.count.saturating_add(1))?)?;
-        Ok(sums)
-    }
-}
-
-/// A base being folded into a new one.
-struct Folding<'f, 's> {
-    out: &'f mut Sheet<'s>,
-    base: Option<&'f Base>,
-    /// The checksums of the base's pages.
-    sums: Vec<u8>,
-    /// The checksums of the pages written.
-    folded: Vec<u8>,
-}
-
-impl Folding<'_, '_> {
-    /// Writes the pages from `from` up to `to` as the base holds them,
-    /// copied by the file system, and zeros past its end, with their
-    /// checksums.
-    fn copy(&mut self, from: u64, to: u64) -> Result<(), PagesError> {
-        if from >= to {
-            return Ok(());
-        }
-        let held = self.base.map_or(from, |base| base.count.clamp(from, to));
-        if let Some(base) = self.base.filter(|_| held > from) {
-            let mut source = base.file.get()?;
-            let _at: u64 = source.seek(SeekFrom::Start(pages(from.saturating_add(1))?))?;
-            let len = pages(held.saturating_sub(from))?;
-            self.out.copy(source, len)?;
-            let start = usize::try_from(from.saturating_mul(4)).map_err(|_| too_large())?;
-            let end = usize::try_from(held.saturating_mul(4)).map_err(|_| too_large())?;
-            let sums = self.sums.get(start..end).ok_or(PagesError::Stale)?;
-            self.folded.extend_from_slice(sums);
-        }
-        let zeros = to.saturating_sub(held);
-        let _written: u64 = io::copy(&mut io::repeat(0).take(pages(zeros)?), self.out)?;
-        let zero_sum = checksum(&ZEROS).to_le_bytes();
-        for _ in 0..zeros {
-            self.folded.extend_from_slice(&zero_sum);
-        }
-        Ok(())
+        file.older(base.as_ref(), next..count)?;
+        file.groups()?;
+        file.finish(BASE, |tail| tail.write_all(&count.to_le_bytes()))
     }
 }
 
 /// An overlay file: the pages one checkpoint changed.
 #[derive(Debug)]
 pub(crate) struct Overlay {
-    file: Apart,
-    path: PathBuf,
-    /// Where its pages start.
-    start: u64,
-    /// Its pages, ascending, each with its checksum.
-    index: Vec<(PageId, u32)>,
+    blocks: Blocks,
+    /// Its pages, ascending.
+    pages: Vec<PageId>,
+    /// Where each is, in the same order.
+    table: Table,
 }
 
 impl Overlay {
+    /// The same, put in its place at `path` since it was opened.
+    pub(crate) fn placed(self, path: PathBuf) -> Self {
+        let blocks = self.blocks.placed(path);
+        Self { blocks, ..self }
+    }
+
     /// Opens the overlay at `path`.
     pub(crate) fn open(path: &Path) -> Result<Self, PagesError> {
-        let file = Apart::open(path)?;
-        let mut lead = [0; LEAD];
-        file.get()?.read_exact_at(&mut lead, 0)?;
-        let count = header_lead(&lead, path)?;
-        let framed_len = usize::try_from(count)
-            .ok()
-            .and_then(|count| count.checked_mul(ENTRY))
-            .and_then(|entries| entries.checked_add(TRAILER))
-            .and_then(|tail| tail.checked_add(LEAD))
-            .ok_or_else(too_large)?;
-        let mut framed = vec![0; framed_len];
-        file.get()?.read_exact_at(&mut framed, 0)?;
-        let header = |error| PagesError::Header {
-            path: path.to_path_buf(),
-            error,
-        };
-        let reader = OVERLAY.read(&framed).map_err(header)?;
-        let index = read_index(reader).map_err(header)?;
+        let (blocks, (pages, table)) = Blocks::open(path, OVERLAY, |_, reader| listed(reader))?;
         Ok(Self {
-            file,
-            path: path.to_path_buf(),
-            start: whole_pages(u64::try_from(framed_len).map_err(|_| too_large())?)?,
-            index,
+            blocks,
+            pages,
+            table,
         })
     }
 
     /// Page `id`, if the overlay holds it.
     pub(crate) fn read(&self, id: PageId) -> Result<Option<Bytes>, PagesError> {
-        let Ok(position) = self.index.binary_search_by_key(&id, |(page, _)| *page) else {
+        let Ok(position) = self.pages.binary_search(&id) else {
             return Ok(None);
         };
-        Ok(self.at(position)?.map(|(page, _)| page))
+        let page = self.blocks.page(id, self.block(position));
+        self.blocks.note(page).map(Some)
     }
 
-    /// The page at `position` among those it holds, ascending, with its
-    /// checksum, if it holds that many.
-    fn at(&self, position: usize) -> Result<Option<(Bytes, u32)>, PagesError> {
-        let Some(&(id, crc)) = self.index.get(position) else {
-            return Ok(None);
-        };
-        let read = self.held(position, (id, crc));
-        let page = read.inspect_err(|error| error.note(&self.path))?;
-        Ok(Some((page, crc)))
-    }
-
-    /// Page `id` at `position`, whose checksum is `crc`.
-    fn held(&self, position: usize, (id, crc): (PageId, u32)) -> Result<Bytes, PagesError> {
-        let mut page = [0; PAGE];
-        let at = self
-            .start
-            .checked_add(pages(u64::try_from(position).map_err(|_| too_large())?)?)
-            .ok_or_else(too_large)?;
-        self.file.get()?.read_exact_at(&mut page, at)?;
-        if checksum(&page) != crc {
-            return Err(PagesError::Damaged {
-                path: self.path.clone(),
-                page: id,
-            });
-        }
-        Ok(page)
+    /// Where the block of the page at `position` among those it holds is.
+    fn block(&self, position: usize) -> Option<Range<u64>> {
+        self.table.block(u64::try_from(position).ok()?)
     }
 
     /// One past the highest page it holds: 0 when it holds none.
     pub(crate) fn end(&self) -> u64 {
-        self.index
+        self.pages
             .last()
-            .map_or(0, |(page, _)| page.get().saturating_add(1))
+            .map_or(0, |page| page.get().saturating_add(1))
     }
 
     /// How many pages it holds.
     pub(crate) fn count(&self) -> u64 {
-        u64::try_from(self.index.len()).unwrap_or(u64::MAX)
+        u64::try_from(self.pages.len()).unwrap_or(u64::MAX)
     }
 
     /// Writes an overlay of `changed`, ascending, to `out`.
     pub(crate) fn write(
         out: &mut Sheet<'_>,
-        changed: impl Iterator<Item = (PageId, Bytes)> + Clone,
+        changed: impl Iterator<Item = (PageId, Bytes)>,
     ) -> Result<(), PagesError> {
-        let index: Vec<(PageId, u32)> = changed
-            .clone()
-            .map(|(page, bytes)| (page, checksum(&bytes)))
-            .collect();
-        write_overlay(out, &index, changed.map(|(_, bytes)| Ok(bytes)))
+        let mut file = Writing::new(out);
+        let mut pages = Vec::new();
+        for (id, page) in changed {
+            pages.push(id);
+            file.page(Packing::Quick, id, &page)?;
+        }
+        file.overlay(&pages)
     }
 
     /// Writes one overlay of `squashed`, oldest first, to `out`: each
     /// page as the newest of them that holds it holds it.
     pub(crate) fn squash(out: &mut Sheet<'_>, squashed: &[&Self]) -> Result<(), PagesError> {
-        let newest = newest(squashed);
-        let held = |&(layer, position): &(usize, usize)| {
-            squashed
-                .get(layer)
-                .and_then(|overlay| Some((*overlay, overlay.index.get(position)?)))
-        };
-        let index: Vec<(PageId, u32)> = newest
-            .values()
-            .filter_map(held)
-            .map(|(_, &entry)| entry)
-            .collect();
-        let pages = newest
-            .values()
-            .filter_map(held)
-            .map(|(overlay, &(page, _))| overlay.read(page)?.ok_or(PagesError::Stale));
-        write_overlay(out, &index, pages)
-    }
-}
-
-/// Where each page `overlays`, oldest first, hold is newest: by the
-/// overlay's position in them, and the page's in the overlay.
-fn newest(overlays: &[&Overlay]) -> BTreeMap<PageId, (usize, usize)> {
-    let mut newest = BTreeMap::new();
-    for (layer, overlay) in overlays.iter().enumerate() {
-        for (position, (page, _)) in overlay.index.iter().enumerate() {
-            let _older = newest.insert(*page, (layer, position));
+        let mut file = Writing::new(out);
+        let mut pages = Vec::new();
+        for newest in Newest::of(squashed) {
+            pages.push(newest.id);
+            file.take(&newest)?;
         }
+        file.overlay(&pages)
     }
-    newest
 }
 
-/// Writes an overlay to `out` of the pages `index` names, ascending, with
-/// their checksums, and then `pages`, in the same order.
-fn write_overlay(
-    out: &mut Sheet<'_>,
-    index: &[(PageId, u32)],
-    pages: impl Iterator<Item = Result<Bytes, PagesError>>,
-) -> Result<(), PagesError> {
-    let mut out = BufWriter::new(out);
-    let count = u64::try_from(index.len()).map_err(|_| too_large())?;
-    let header = OVERLAY.write(Vec::new(), |body| {
-        body.write_all(&count.to_le_bytes())?;
-        for (page, crc) in index {
-            body.write_all(&page.get().to_le_bytes())?;
-            body.write_all(&crc.to_le_bytes())?;
-        }
-        Ok(())
-    })?;
-    write_padded(&mut out, &header)?;
-    for page in pages {
-        out.write_all(&page?)?;
-    }
-    out.flush()?;
-    Ok(())
-}
-
-/// The count a header's first bytes name, after checking the magic and
-/// version are some checkpoint file's.
-fn header_lead(lead: &[u8], path: &Path) -> Result<u64, PagesError> {
-    let count = lead
-        .get(8..LEAD)
-        .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
-        .ok_or_else(|| PagesError::Header {
-            path: path.to_path_buf(),
-            error: DecodeError::Truncated,
-        })?;
-    Ok(u64::from_le_bytes(count))
-}
-
-/// An overlay's index, ascending.
-fn read_index(mut reader: Reader<'_>) -> Result<Vec<(PageId, u32)>, DecodeError> {
+/// What the tail of an overlay holds: its pages, ascending, and where they are.
+fn listed(mut reader: Reader<'_>) -> Result<(Vec<PageId>, Table), DecodeError> {
     let count: u64 = reader.read()?;
-    let mut index: Vec<(PageId, u32)> = Vec::new();
+    let mut pages: Vec<PageId> = Vec::new();
     for _ in 0..count {
         let page = PageId::new(reader.read()?);
-        if index.last().is_some_and(|(last, _)| *last >= page) {
+        if pages.last().is_some_and(|last| *last >= page) {
             return Err(DecodeError::Invalid);
         }
-        index.push((page, reader.read()?));
+        pages.push(page);
     }
-    reader.finish()?;
-    Ok(index)
+    pages.shrink_to_fit();
+    let table = Table::read(reader.rest())?;
+    Ok((pages, table))
 }
 
-/// Writes `header` and zeros up to the next whole page.
-fn write_padded(out: &mut impl Write, header: &[u8]) -> io::Result<()> {
-    out.write_all(header)?;
-    let len = u64::try_from(header.len()).map_err(|_| too_large())?;
-    let padding = whole_pages(len)?.saturating_sub(len);
-    let _padded: u64 = io::copy(&mut io::repeat(0).take(padding), out)?;
-    Ok(())
+/// The pages that overlays hold, ascending, each as the newest that holds it
+/// does.
+struct Newest<'o> {
+    /// Each overlay, oldest first, with the position of its next page.
+    left: Vec<(&'o Overlay, usize)>,
+}
+
+/// A page where it is newest.
+struct Held<'o> {
+    id: PageId,
+    overlay: &'o Overlay,
+    position: usize,
+}
+
+impl<'o> Newest<'o> {
+    fn of(overlays: &[&'o Overlay]) -> Self {
+        Self {
+            left: overlays.iter().map(|overlay| (*overlay, 0)).collect(),
+        }
+    }
+}
+
+impl<'o> Iterator for Newest<'o> {
+    type Item = Held<'o>;
+
+    fn next(&mut self) -> Option<Held<'o>> {
+        let next =
+            |(overlay, position): &(&'o Overlay, usize)| overlay.pages.get(*position).copied();
+        let id = self.left.iter().filter_map(next).min()?;
+        let mut newest = None;
+        for left in &mut self.left {
+            if next(left) == Some(id) {
+                let (overlay, position) = *left;
+                newest = Some(Held {
+                    id,
+                    overlay,
+                    position,
+                });
+                left.1 = position.saturating_add(1);
+            }
+        }
+        newest
+    }
+}
+
+/// A checkpoint file being written.
+struct Writing<'f, 's> {
+    out: BufWriter<&'f mut Sheet<'s>>,
+    table: Table,
+    /// How much is written.
+    len: u64,
+}
+
+impl<'f, 's> Writing<'f, 's> {
+    fn new(out: &'f mut Sheet<'s>) -> Self {
+        Self {
+            out: BufWriter::with_capacity(GATHERED, out),
+            table: Table::default(),
+            len: 0,
+        }
+    }
+
+    /// Writes the block of the next page: an empty one for zeros.
+    fn put(&mut self, block: &[u8]) -> io::Result<()> {
+        self.out.write_all(block)?;
+        self.follows(u64::try_from(block.len()).map_err(|_| too_large())?)
+    }
+
+    /// Writes the next page, `page`, which is numbered `id`.
+    fn page(&mut self, packing: Packing, id: PageId, page: &Bytes) -> io::Result<()> {
+        if *page == ZEROS {
+            self.put(&[])
+        } else {
+            self.put(&packing.pack(id, page))
+        }
+    }
+
+    /// Has the next page take the next `len` bytes.
+    fn follows(&mut self, len: u64) -> io::Result<()> {
+        self.len = self.len.checked_add(len).ok_or_else(too_large)?;
+        self.table.push(len).ok_or_else(too_large)
+    }
+
+    /// Writes the block of `held` as the overlay has it.
+    fn take(&mut self, held: &Held<'_>) -> Result<(), PagesError> {
+        let Held {
+            id,
+            overlay,
+            position,
+        } = *held;
+        let block = overlay.block(position);
+        if block.as_ref().is_some_and(Range::is_empty) {
+            return Ok(self.put(&[])?);
+        }
+        let blocks = &overlay.blocks;
+        let read = blocks.read(id, block, |bytes| {
+            block::is_whole(id, bytes).then(|| bytes.to_vec())
+        });
+        Ok(self.put(&blocks.note(read)?)?)
+    }
+
+    /// Writes the blocks of `pages` as `base`, with its groups, has them,
+    /// copied by the file system, and zeros past its end.
+    fn older(
+        &mut self,
+        base: Option<&(&Base, Table)>,
+        pages: Range<u64>,
+    ) -> Result<(), PagesError> {
+        let mut pages = pages;
+        if let Some((base, table)) = base {
+            let held = pages.start..pages.end.min(base.count);
+            self.copy((base, table), held.clone())?;
+            pages.start = pages.start.max(held.end);
+        }
+        for _ in pages {
+            self.put(&[])?;
+        }
+        Ok(())
+    }
+
+    /// Writes the blocks of `pages`, all of which `base` holds.
+    fn copy(
+        &mut self,
+        (base, table): (&Base, &Table),
+        pages: Range<u64>,
+    ) -> Result<(), PagesError> {
+        let mut run: Option<Range<u64>> = None;
+        for page in pages {
+            let block = table.block(page).filter(|block| {
+                let follows = run.as_ref().is_none_or(|run| run.end == block.start);
+                follows && block.end <= base.blocks.end
+            });
+            let block = block.ok_or_else(|| PagesError::Damaged {
+                path: base.blocks.path.clone(),
+                page: PageId::new(page),
+            })?;
+            self.follows(block.end.saturating_sub(block.start))?;
+            let start = run.map_or(block.start, |run| run.start);
+            run = Some(start..block.end);
+        }
+        let Some(run) = run else {
+            return Ok(());
+        };
+        self.out.flush()?;
+        let mut source = base.blocks.file.get()?;
+        let _at: u64 = source.seek(SeekFrom::Start(run.start))?;
+        self.out
+            .get_mut()
+            .copy(source, run.end.saturating_sub(run.start))?;
+        Ok(())
+    }
+
+    /// Writes the groups, from where the first may start on.
+    fn groups(&mut self) -> io::Result<()> {
+        let group = u64::try_from(GROUP).map_err(|_| too_large())?;
+        let padded = self
+            .len
+            .checked_next_multiple_of(group)
+            .ok_or_else(too_large)?;
+        let zeros = io::repeat(0).take(padded.saturating_sub(self.len));
+        let _padded: u64 = io::copy(&mut { zeros }, &mut self.out)?;
+        let groups = self.table.bytes();
+        self.out.write_all(&groups)?;
+        let len = u64::try_from(groups.len()).map_err(|_| too_large())?;
+        self.len = padded.checked_add(len).ok_or_else(too_large)?;
+        Ok(())
+    }
+
+    /// Ends the file with a tail of `format` that `body` writes.
+    fn finish(
+        mut self,
+        format: Format,
+        body: impl FnOnce(&mut dyn io::Write) -> io::Result<()>,
+    ) -> Result<(), PagesError> {
+        self.out.write_all(&format.write(Vec::new(), body)?)?;
+        self.out.write_all(&self.len.to_le_bytes())?;
+        self.out.flush()?;
+        Ok(())
+    }
+
+    /// Ends an overlay of `pages`.
+    fn overlay(self, pages: &[PageId]) -> Result<(), PagesError> {
+        let count = u64::try_from(pages.len()).map_err(|_| too_large())?;
+        let groups = self.table.bytes();
+        self.finish(OVERLAY, |tail| {
+            tail.write_all(&count.to_le_bytes())?;
+            for page in pages {
+                tail.write_all(&page.get().to_le_bytes())?;
+            }
+            tail.write_all(&groups)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use oleaph_codec::DecodeError;
+    use oleaph_wal::disk::{self, Sheet};
+
+    use super::table::GROUP;
+    use super::{Base, Overlay};
+    use crate::page::{Bytes, PAGE, ZEROS};
+    use crate::{PageId, PagesError};
+
+    /// A file in `dir` as `fill` writes it.
+    fn file(
+        dir: &Path,
+        name: &str,
+        fill: impl FnOnce(&mut Sheet<'_>) -> Result<(), PagesError>,
+    ) -> PathBuf {
+        let path = dir.join(name);
+        disk::replace(dir, &path, ".tmp-", |sheet| {
+            fill(sheet).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        path
+    }
+
+    /// The overlay `name` of the pages `ids`, each full of `byte`.
+    fn overlay(dir: &Path, name: &str, ids: &[u64], byte: u8) -> Overlay {
+        let pages = ids.iter().map(|id| (PageId::new(*id), [byte; PAGE]));
+        let path = file(dir, name, |sheet| Overlay::write(sheet, pages));
+        Overlay::open(&path).unwrap()
+    }
+
+    /// The path of the base of `count` pages that `base` and `overlays` make.
+    fn base(dir: &Path, count: u64, base: Option<&Base>, overlays: &[&Overlay]) -> PathBuf {
+        let name = format!("{count}");
+        file(dir, &name, |sheet| Base::fold(sheet, count, base, overlays))
+    }
+
+    /// Nothing is made of `base`, of 31 pages, which is damaged.
+    fn folds_no_more(dir: &Path, base: &Base) {
+        let _path = file(dir, "2", |sheet| {
+            let folded = Base::fold(sheet, 31, Some(base), &[]);
+            assert!(matches!(folded, Err(PagesError::Damaged { .. })));
+            Ok(())
+        });
+    }
+
+    fn page(base: &Base, id: u64) -> Option<Bytes> {
+        base.read(PageId::new(id)).unwrap()
+    }
+
+    #[test]
+    fn a_base_has_each_page_as_the_newest_does_and_zeros_between() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = overlay(dir.path(), "1", &[1, 2, 40, 90], 1);
+        let new = overlay(dir.path(), "2", &[2, 3], 2);
+        let first = Base::open(&base(dir.path(), 91, None, &[&old, &new])).unwrap();
+        let newest = overlay(dir.path(), "3", &[3, 100], 3);
+        let second = Base::open(&base(dir.path(), 102, Some(&first), &[&newest])).unwrap();
+        for (base, filled) in [
+            (&first, &[(1, 1), (2, 2), (3, 2), (40, 1), (90, 1)][..]),
+            (
+                &second,
+                &[(1, 1), (2, 2), (3, 3), (40, 1), (90, 1), (100, 3)],
+            ),
+        ] {
+            for id in 0..base.count() {
+                let byte = filled.iter().find(|(at, _)| *at == id);
+                let wanted = byte.map_or(ZEROS, |(_, byte)| [*byte; PAGE]);
+                assert_eq!(page(base, id), Some(wanted), "{id}");
+            }
+            assert_eq!(page(base, base.count()), None);
+        }
+    }
+
+    #[test]
+    fn pages_that_repeat_take_little_and_zeros_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let len = |path: &Path| std::fs::metadata(path).unwrap().len();
+        let empty = len(&base(dir.path(), 56, None, &[]));
+        assert!(empty < 200, "two groups and the tail: {empty}");
+        let filled = overlay(dir.path(), "1", &(0..56).collect::<Vec<_>>(), 7);
+        let filled = len(&base(dir.path(), 56, None, &[&filled]));
+        assert!(filled < 56 * 40, "{filled} for 56 pages");
+    }
+
+    #[test]
+    fn a_base_that_lost_a_group_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = overlay(dir.path(), "1", &[1, 30], 1);
+        let path = base(dir.path(), 31, None, &[&held]);
+        let whole = std::fs::read(&path).unwrap();
+        let groups = usize::try_from(Base::open(&path).unwrap().groups).unwrap();
+        let fails = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            let base = Base::open(&path).unwrap();
+            for id in [0, 1] {
+                let read = base.read(PageId::new(id));
+                assert!(matches!(read, Err(PagesError::Damaged { .. })), "{id}");
+            }
+            assert_eq!(page(&base, 30), Some([1; PAGE]), "in the other group");
+            folds_no_more(dir.path(), &base);
+        };
+        let mut lost = whole.clone();
+        lost[groups..groups + GROUP].fill(0);
+        fails(&lost);
+        // Page 1 lies past the blocks, and page 0, which is zeros, nowhere.
+        let mut past = whole.clone();
+        past[groups + 7] = 1;
+        std::fs::write(&path, &past).unwrap();
+        let base = Base::open(&path).unwrap();
+        let read = base.read(PageId::new(1));
+        assert!(matches!(read, Err(PagesError::Damaged { .. })));
+        folds_no_more(dir.path(), &base);
+        // Those of the second group lie where the first has its own.
+        let mut twice = whole;
+        twice[groups + GROUP..groups + GROUP + 8].fill(0);
+        std::fs::write(&path, &twice).unwrap();
+        folds_no_more(dir.path(), &Base::open(&path).unwrap());
+    }
+
+    #[test]
+    fn a_file_without_its_end_does_not_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = overlay(dir.path(), "1", &[1], 1);
+        let path = base(dir.path(), 2, None, &[&held]);
+        let whole = std::fs::read(&path).unwrap();
+        for len in [0, 7, whole.len() - 1] {
+            std::fs::write(&path, &whole[..len]).unwrap();
+            let opened = Base::open(&path).map(drop);
+            assert!(matches!(opened, Err(PagesError::Tail { .. })), "{len}");
+        }
+        std::fs::write(&path, &whole).unwrap();
+        let other = Overlay::open(&path).map(drop);
+        assert!(
+            matches!(
+                other,
+                Err(PagesError::Tail {
+                    error: DecodeError::Magic,
+                    ..
+                })
+            ),
+            "a base is no overlay"
+        );
+    }
 }

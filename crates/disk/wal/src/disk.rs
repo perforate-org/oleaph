@@ -35,7 +35,7 @@ mod sheet;
 pub use self::pile::{Pile, Piled};
 pub use self::room::Room;
 pub use self::scratch::Scratch;
-pub use self::sheet::Sheet;
+pub use self::sheet::{GoesOn, Sheet};
 
 /// What a store does to a file, recorded when the `power-loss` feature
 /// is on and a watched directory holds the file.
@@ -197,7 +197,7 @@ where
         .create_new(true)
         .open(path)?;
     note(Event::CreatedFile(path))?;
-    write(&mut Sheet::new(&mut file, path))?;
+    write(&mut Sheet::new(&mut file, path, &|| Ok(())))?;
     sync(&file, path, Reach::All)?;
     note(Event::Synced(path, file.metadata()?.len()))?;
     Ok(file)
@@ -351,14 +351,36 @@ impl Draft {
     where
         F: FnOnce(&mut Sheet<'_>) -> io::Result<()>,
     {
+        Self::write_while(&|| Ok(()), (dir, prefix), write)
+    }
+
+    /// As [`Draft::write`], but only while it `goes_on`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::write`], and that of `goes_on`.
+    pub fn write_while<F>(
+        goes_on: GoesOn<'_>,
+        (dir, prefix): (&Path, &str),
+        write: F,
+    ) -> io::Result<Self>
+    where
+        F: FnOnce(&mut Sheet<'_>) -> io::Result<()>,
+    {
         let mut temp = tempfile::Builder::new().prefix(prefix).tempfile_in(dir)?;
         note(Event::CreatedFile(temp.path()))?;
         let path = temp.path().to_path_buf();
-        write(&mut Sheet::new(temp.as_file_mut(), &path))?;
+        write(&mut Sheet::new(temp.as_file_mut(), &path, goes_on))?;
         let file = temp.as_file();
         sync(file, temp.path(), Reach::All)?;
         note(Event::Synced(temp.path(), file.metadata()?.len()))?;
         Ok(Self(temp))
+    }
+
+    /// Where it is until it is put in its place.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        self.0.path()
     }
 
     /// Renames it to `path`, over any file there, which is durable once its
@@ -438,6 +460,17 @@ impl Appender {
             at: 0,
             stale,
         })
+    }
+
+    /// How many bytes the file holds past those it wrote, if they are more
+    /// than the zeros that go ahead of a write.
+    pub(crate) const fn room(&self) -> u64 {
+        let past = self.stale.saturating_sub(self.at);
+        if past > AHEAD.saturating_mul(2) {
+            past
+        } else {
+            0
+        }
     }
 
     /// How long the file is.
@@ -571,6 +604,18 @@ mod tests {
             held.get().unwrap().read_exact_at(&mut read, 0).unwrap();
             assert_eq!(&read, b"held");
         }
+    }
+
+    #[test]
+    fn a_file_has_room_past_more_zeros_than_go_ahead_of_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        let room = |held: u64| {
+            std::fs::File::create(&path).unwrap().set_len(held).unwrap();
+            Appender::overwrite(&path).unwrap().room()
+        };
+        assert_eq!(room(2 * AHEAD), 0);
+        assert_eq!(room(2 * AHEAD + 1), 2 * AHEAD + 1);
     }
 
     #[test]

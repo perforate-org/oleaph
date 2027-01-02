@@ -157,6 +157,9 @@ c9524e9109e6bf9d crates/access/gql/tests/queries/declared/functions/errors.rs a_
 2894a54ac146f444 crates/access/gql/tests/queries/declared/functions/errors.rs an_error_says_what_it_is
 698e27852e13aeba crates/access/gql/tests/queries/declared/functions/errors.rs the_first_that_names_an_error_says_what_to_do
 3fe1b5fd9ea4a34e crates/access/gql/tests/queries/declared/functions/errors.rs variables_keep_what_they_had
+fdd0b5030fdb41bd crates/access/gql/tests/queries/declared/functions/given.rs a_part_of_a_variable_is_given_a_value
+25d2aa1cdb121c14 crates/access/gql/tests/queries/declared/functions/given.rs steps_give_one_row_after_another
+cd14a6ec56236bac crates/access/gql/tests/queries/declared/functions/given.rs what_is_raised_comes_before_any_row
 478a92c99e7ea249 crates/access/gql/tests/queries/declared/functions/loops.rs a_loop_goes_through_rows_and_asks_for_others
 6dd273e2918c2bfb crates/access/gql/tests/queries/declared/functions/loops.rs a_trigger_does_something_again_and_again
 9d20dbd479a845d2 crates/access/gql/tests/queries/declared/functions/loops.rs loops_go_on_until_they_are_told_to_end
@@ -296,6 +299,7 @@ b32ad454fb19c6c6 crates/access/query/tests/queries/indexes.rs an_index_is_made_a
 4be49fdca3f8af57 crates/access/query/tests/queries/moved.rs an_answer_is_of_one_moment_while_partitions_move
 9331ffa0f1199d7e crates/access/query/tests/queries/statements.rs a_node_with_too_many_edges_becomes_another_too
 d6d3be26faae526c crates/access/query/tests/queries/statements.rs a_query_adds_no_edge_where_there_is_a_way_back
+b54cdd7e6782dc88 crates/access/query/tests/queries/statements.rs a_query_of_many_parts_is_refused_before_it_is_planned
 2387bc8b7dd36ae3 crates/access/query/tests/queries/statements.rs a_short_text_is_no_long_work
 3b83c2c6831c9b9f crates/access/query/tests/queries/statements.rs edges_that_are_to_close_no_cycle_close_none
 742b6757687fe3d7 crates/access/query/tests/queries/tables.rs a_table_keeps_its_name_whatever_the_case_it_is_written_in
@@ -358,6 +362,7 @@ e53fa7aebd8627ef crates/disk/statements/src/remarks.rs those_that_fail_alike_are
 e6d4a03b035c4e7e crates/disk/statements/src/statements.rs those_past_the_room_are_counted_together_until_the_hour_ends
 1c0e09f390927d6c crates/disk/statements/src/statements.rs values_are_noted_while_somebody_asks_for_them
 04e9413a2b0baea5 crates/disk/statements/src/statements.rs what_waited_for_a_lock_for_long_is_noted_and_not_counted
+5711cc4ce828210e crates/disk/wal/tests/recycle.rs a_log_at_rest_holds_no_more_than_its_records
 656f229b5432e3b4 crates/host/acme/src/term.rs a_certificate_is_renewed_in_the_window_its_authority_says
 3d17bb4f3167bed6 crates/host/acme/src/term.rs a_certificate_is_renewed_once_a_third_of_its_time_is_left
 de35617afd20d22d crates/host/acme/src/tests.rs a_name_gets_a_certificate_as_the_first_client_asks_for_it
@@ -809,6 +814,7 @@ ebc8f8c3679d08d2 crates/replication/cft/src/core/tests/fast.rs random_runs_with_
 98726067a835f8af crates/replication/cft/src/core/tests/losing.rs random_runs_in_which_disks_lose_what_they_held_lose_nothing_written
 dccd96236c5399be crates/replication/cft/src/node/tests.rs a_machine_that_cannot_apply_an_entry_stops_the_replica_before_it
 b6008d378241fd0f crates/replication/cft/src/node/tests.rs another_replica_leads_once_the_leader_stops
+777d602eae4bab75 crates/replication/cft/src/node/tests/keeping.rs a_leader_slows_down_while_a_quorum_is_behind
 b68974aba329af97 crates/replication/keeper/src/keeper/archiving/tests.rs a_file_that_is_gone_or_damaged_fails_the_copy
 332ab9b87fd52826 crates/replication/keeper/src/keeper/archiving/tests.rs an_archive_comes_back_as_far_as_places_hold_it
 1a3fa98fc5344721 crates/replication/keeper/src/keeper/archiving/tests.rs an_archive_comes_back_from_its_places_alone
@@ -835,8 +841,8 @@ d60bb035f353b3bb crates/replication/raft/src/replica/cft/store/tests/archive.rs 
 9ff9d5502d4e2320 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_node_whose_disk_is_new_has_nobody_lose_what_was_written
 dd556b926869a786 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_that_does_not_open_keeps_no_other_from_it_and_opens_once_it_can
 0bad3d123d572bfa crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_that_finds_a_page_damaged_as_it_runs_takes_its_state_from_the_others
-5c19f93d3aa23657 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_whose_disk_lost_a_part_of_its_log_has_nobody_lose_what_was_written
-d46ab4d4eb70edaf crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_whose_state_does_not_read_takes_it_from_the_others
+ad99a9559f212f7c crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_whose_disk_lost_a_part_of_its_log_has_nobody_lose_what_was_written
+7c2ad24196894774 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_whose_state_does_not_read_takes_it_from_the_others
 c851b3b46eb7bb83 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_shard_that_lost_most_of_its_disks_goes_on_once_its_operator_gives_them_up
 712f6985c4bedd72 crates/replication/raft/src/replica/cft/tests.rs a_replica_whose_log_holds_what_it_cannot_read_says_what_broke_it
 4f6f17a83796026b crates/replication/raft/src/replica/cft/tests.rs every_replica_gives_a_call_the_same_to_draw_from

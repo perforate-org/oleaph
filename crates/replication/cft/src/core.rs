@@ -551,6 +551,12 @@ impl Core {
         peers.flat_map(Peers::awaited).collect()
     }
 
+    /// How many bytes the commands past its last snapshot take.
+    #[must_use]
+    pub const fn grew(&self) -> u64 {
+        self.log.grew()
+    }
+
     /// As the leader, those up now that hold its log past its last snapshot, and
     /// so take their images as it does.
     #[must_use]
@@ -1984,14 +1990,7 @@ impl Core {
         };
         let everywhere = peers.held().map(|(_, matched)| matched);
         self.log.spread(everywhere.fold(held, Index::min));
-        let me = self.config.me();
-        let quorum = self.members.agreed(|node| {
-            if node == me {
-                held
-            } else {
-                peers.matched(node)
-            }
-        });
+        let quorum = peers.agreed(&self.members, (self.config.me(), held));
         if self.log.term_at(quorum) == Some(self.hard.term()) {
             self.commit_to(quorum);
         }

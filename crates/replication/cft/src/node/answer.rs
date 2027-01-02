@@ -1,17 +1,19 @@
 //! One outcome from the replica to whoever waits for it: a thread that
 //! blocks, or a task that awaits.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
+use std::ops::Bound;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use crate::core::{ChangeError, FoundError, NotLeader, Witnesses};
+use crate::core::{ChangeError, FoundError, NotLeader, Witnesses, Write};
 use crate::journal::JournalError;
-use crate::position::{Index, Position};
+use crate::position::{Index, Position, Term};
 
 /// Why a replica stopped.
 #[derive(Debug, thiserror::Error)]
@@ -349,6 +351,49 @@ impl<T> Future for Ticket<T> {
             cx.waker().wake_by_ref();
         }
         Poll::Pending
+    }
+}
+
+/// The way an outcome goes back to whoever waits for it.
+pub(super) type Reply<O> = Answer<Outcome<O>>;
+
+/// How long a proposer waits for its answer.
+pub(super) enum Awaits<O> {
+    /// Until the machine applied its command.
+    Applied(Reply<O>),
+    /// Until the machine applied its command, which is a fence.
+    Fence(Reply<O>),
+    /// Until the leader appended it, if the machine as it applied the
+    /// log up to this index tells what becomes of it.
+    Appended(Reply<O>, Index),
+    /// As [`Awaits::Appended`], until the leader's disk holds it too.
+    Held(Reply<O>, Index),
+}
+
+impl<O> Awaits<O> {
+    /// Its answer, however long it waits.
+    pub(super) fn answer(self) -> Reply<O> {
+        match self {
+            Self::Applied(answer)
+            | Self::Fence(answer)
+            | Self::Appended(answer, _)
+            | Self::Held(answer, _) => answer,
+        }
+    }
+}
+
+/// Tells the proposals of `proposals` that `write` takes out of the log
+/// that they are lost.
+pub(super) fn lose<O>(proposals: &mut BTreeMap<Index, (Term, Reply<O>)>, write: &Write) {
+    let lost: Vec<Index> = proposals
+        .range((Bound::Excluded(write.keep()), Bound::Unbounded))
+        .filter(|&(&at, &(term, _))| write.term_at(at) != Some(term))
+        .map(|(&at, _)| at)
+        .collect();
+    for at in lost {
+        if let Some((_, answer)) = proposals.remove(&at) {
+            answer.send(Outcome::Lost);
+        }
     }
 }
 

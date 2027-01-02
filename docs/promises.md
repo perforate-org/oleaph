@@ -407,6 +407,8 @@ below are covered so far.
 | Past the limit, the shard that takes the most memory keeps on disk alone the keys that were not used lately. | Test: [`the_one_that_holds_the_most_lets_some_go`](../crates/host/allowance/src/lib.rs) |
 | or all together once there is room for all. | Test: [`keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit`](../crates/node/src/chores/balance/space.rs) |
 | When the graph of a shard takes the most, the parts of it that were not used lately stay on disk alone. | Test: [`the_largest_lets_go_until_there_is_room_to_spare`](../crates/host/allowance/src/lib.rs) |
+| once the disks of most of its replicas are behind with that, its leader takes writes more slowly. | Test: [`a_leader_slows_down_while_a_quorum_is_behind`](../crates/replication/cft/src/node/tests/keeping.rs) |
+| A shard that nobody writes to gives back what its log does not need | Test: [`a_log_at_rest_holds_no_more_than_its_records`](../crates/disk/wal/tests/recycle.rs) |
 | The same key, such as `user/1`, is different data in another space. | Test: [`a_space_holds_its_own_keys_on_every_voter`](../crates/checks/sim/tests/sim/layout/spaces.rs) |
 | A shard keeps working while a majority of them run | Test: [`another_replica_leads_once_the_leader_stops`](../crates/replication/cft/src/node/tests.rs) |
 | the data stays correct even if fewer than a third of them fail or lie | Proof: [`agreement`](../lean/Dag/Theorems.lean); Proof: [`one_ledger`](../lean/Dag/Theorems.lean) |
@@ -590,7 +592,10 @@ below are covered so far.
 | **To read a query takes memory as well**: 512 bytes for each word and sign, and 12 KiB more for each query within it. | Test: [`a_statement_that_there_is_no_room_to_read_is_refused`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
 | One that finds no room for that is refused in the same way, before it is read. | Test: [`a_statement_that_there_is_no_room_to_read_is_refused`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
 | One in SQL has at most 1,664 columns, and joins at most 256 tables. | Test: [`a_short_text_is_no_long_work`](../crates/access/query/tests/queries/statements.rs) |
+| One in GQL has at most 256 path patterns and `FOR` statements, at most 1,024 other statements, edge patterns and `LET` bindings, and at most 1,664 columns in a result. | Test: [`a_query_of_many_parts_is_refused_before_it_is_planned`](../crates/access/query/tests/queries/statements.rs) |
+| What one `INSERT` adds does not count. | Test: [`a_query_of_many_parts_is_refused_before_it_is_planned`](../crates/access/query/tests/queries/statements.rs) |
 | One whose queries within each other make more work than its length allows is refused with `54001` over PostgreSQL. | Test: [`a_short_text_is_no_long_work`](../crates/access/query/tests/queries/statements.rs) |
+| `EXPLAIN` tells of a query of at most 2,048 steps. | Test: [`a_query_of_many_parts_is_refused_before_it_is_planned`](../crates/access/query/tests/queries/statements.rs) |
 | It may stop for 60 seconds, and what comes buys time at the pace of 4 KiB a second. | Test: [`only_what_keeps_coming_is_waited_for`](../crates/host/doors/src/load.rs); Test: [`a_guest_that_stops_amid_something_is_let_go`](../crates/host/doors/src/tests.rs) |
 | Between requests a Redis or PostgreSQL client may say nothing for as long as it likes. | Test: [`a_guest_that_stops_amid_something_is_let_go`](../crates/host/doors/src/tests.rs) |
 | **What the head of an HTTP request shows to be in vain is refused without its body** | Test: [`a_body_that_would_be_read_in_vain_is_not_waited_for`](../crates/access/http/src/tests.rs) |
@@ -932,7 +937,10 @@ below are covered so far.
 | The error says what it is by `SQLSTATE`, `SQLERRM` and `GET STACKED DIAGNOSTICS`, and `RAISE` alone raises it again: | Test: [`an_error_says_what_it_is`](../crates/access/gql/tests/queries/declared/functions/errors.rs) |
 | `GET DIAGNOSTICS n = ROW_COUNT` gives the number of rows of the last query. | Test: [`a_function_is_told_how_many_rows_there_were`](../crates/access/gql/tests/queries/declared/functions/errors.rs) |
 | The steps of a loop are taken again and again: those of `LOOP` until one of them says `EXIT`, those of `WHILE` as long as its condition is true, and those of `FOR` and `FOREACH` for each number, row or entry of an array. | Test: [`loops_go_on_until_they_are_told_to_end`](../crates/access/gql/tests/queries/declared/functions/loops.rs) |
+| `a[2] := 5` changes an entry of an array or a field of a document, and `who.age := 5` a column of a row. | Test: [`a_part_of_a_variable_is_given_a_value`](../crates/access/gql/tests/queries/declared/functions/given.rs) |
 | A loop may go through the rows of a query, and ask others in each of its turns. | Test: [`a_loop_goes_through_rows_and_asks_for_others`](../crates/access/gql/tests/queries/declared/functions/loops.rs) |
+| `RETURN QUERY` gives the rows of a query and `RETURN NEXT` one row, each after those that the function gave before. | Test: [`steps_give_one_row_after_another`](../crates/access/gql/tests/queries/declared/functions/given.rs) |
+| Where the function raises an error, it gives no row before that. | Test: [`what_is_raised_comes_before_any_row`](../crates/access/gql/tests/queries/declared/functions/given.rs) |
 | A trigger sees each row before it is written, and what it makes of the row is what is written. | Test: [`a_row_is_what_its_triggers_make_of_it`](../crates/access/gql/tests/queries/declared/functions/triggers.rs) |
 | Nothing is done to a row of which one returns `NULL`. | Test: [`a_row_is_left_out_where_a_trigger_returns_nothing`](../crates/access/gql/tests/queries/declared/functions/triggers.rs) |
 | The triggers of a table see it in the order of their names, each as the one before left it. | Test: [`triggers_see_a_row_in_the_order_of_their_names`](../crates/access/gql/tests/queries/declared/functions/triggers.rs) |

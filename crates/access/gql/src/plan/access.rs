@@ -179,10 +179,10 @@ impl Clues<'_> {
     /// The score of the vertex in `slot`, which has `labels`, that is to be more
     /// than of a text without any of the words, if that can be known by then.
     fn worded(&self, slot: Slot, labels: impl Iterator<Item = NodeLabel>) -> Option<Score> {
-        let of = |score: &&&Score| score.of == Expr::Bound(slot) && self.is_held(&score.words);
+        let of = |score: &&&Score| score.of.is_bound(slot) && self.is_held(&score.words);
         let mut scores = self.scores.iter().filter(of);
         let score = scores.find(|score| {
-            let is_it = |expr: &Expr| (*expr == Expr::Bound(score.slot)).then_some(());
+            let is_it = |expr: &Expr| expr.is_bound(score.slot).then_some(());
             let compared = self.compared(is_it);
             compared.iter().any(|((), op, with)| is_more(*op, with))
         })?;
@@ -208,7 +208,7 @@ impl Clues<'_> {
         let mut labels = Vec::new();
         for fact in self.facts() {
             if let Expr::Labeled(of, wanted) = fact
-                && **of == Expr::Bound(slot)
+                && of.is_bound(slot)
             {
                 carried(wanted, &mut labels);
             }
@@ -544,7 +544,7 @@ fn is_id_of(expr: &Expr, slot: Slot) -> bool {
 /// The property of what is in `slot` that `expr` is.
 pub(super) fn property_of(expr: &Expr, slot: Slot) -> Option<PropertyId> {
     if let Expr::Property(of, property) = expr
-        && **of == Expr::Bound(slot)
+        && of.is_bound(slot)
     {
         property.number
     } else {

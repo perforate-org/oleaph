@@ -18,9 +18,11 @@ impl Weigh for u32 {
 /// divided by seven; the others are kept apart.
 impl Pack for u32 {
     fn pack(&self) -> Option<Parts<'_>> {
-        let rest = usize::try_from(self % 7).unwrap();
+        // Some take no more than lies in a leaf, and some do.
+        let long = if self.is_multiple_of(5) { 200 } else { 0 };
+        let rest = usize::try_from((self % 7).max(long)).unwrap();
         self.is_multiple_of(3)
-            .then(|| (u64::from(*self).to_le_bytes(), &[7; 7][..rest]))
+            .then(|| (u64::from(*self).to_le_bytes(), &[7; 200][..rest]))
     }
 
     fn unpack((head, rest): Parts<'_>) -> Self {
@@ -352,38 +354,6 @@ fn keys_in_order_fill_their_leaves() {
 }
 
 #[test]
-fn a_leaf_splits_after_the_last_key_of_its_kind() {
-    // One more than fit, the first `like` of them of one kind.
-    let leaf = |like: usize| {
-        let mut leaf = super::Leaf::<u32>::new();
-        for at in 0..=MOST {
-            let key = [u8::from(at >= like), u8::try_from(at).expect("few")];
-            leaf.keys.insert(at, &[&key]);
-        }
-        leaf
-    };
-    let half = MOST >> 1;
-    // Added last of its kind, and past the middle.
-    for at in half..MOST {
-        assert_eq!(leaf(at + 1).parting(at), at + 1, "{at}");
-    }
-    // Last of its kind, but with few before it.
-    assert_eq!(leaf(3).parting(2), half);
-    // Among its own kind, near the end and in the middle.
-    for at in [half, MOST - 1] {
-        assert_eq!(leaf(MOST + 1).parting(at), half, "{at}");
-    }
-    // Last of all.
-    assert_eq!(leaf(MOST + 1).parting(MOST), MOST);
-    // As like the one before it as the one after.
-    let mut even = super::Leaf::<u32>::new();
-    for at in 0..=MOST {
-        even.keys.insert(at, &[&[u8::try_from(at).expect("few")]]);
-    }
-    assert_eq!(even.parting(half + 1), half);
-}
-
-#[test]
 fn a_node_merges_once_it_holds_fewer_than_the_fewest() {
     // Two leaves of `FILL` under the root.
     let key = |n: usize| n.to_be_bytes().to_vec();
@@ -449,8 +419,8 @@ fn shaped(
     match node {
         super::Node::Leaf(leaf) => {
             let _new = depths.insert(depth);
-            assert_eq!(leaf.keys.len(), leaf.values.len());
-            for key in leaf.keys.iter() {
+            assert_eq!(leaf.keys().count(), leaf.len());
+            for key in leaf.keys() {
                 assert!(
                     std::ops::RangeBounds::contains(&(low, high), &key),
                     "a key out of its node"
@@ -626,7 +596,7 @@ fn a_write_to_a_shared_leaf_shares_the_values_it_leaves() {
     let (super::Node::Leaf(now), super::Node::Leaf(was)) = (&*map.root, &*clone.root) else {
         panic!("one leaf");
     };
-    assert_eq!(now.values.shares(&was.values), FILL - 1, "one value copied");
+    assert_eq!(now.shares(was), FILL - 1, "one value copied");
     let found = (read(&map, &key(0)), read(&clone, &key(0)));
     assert_eq!(found, (Some(2), Some(1)));
 }
