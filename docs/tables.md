@@ -285,8 +285,8 @@ one that reads a table that is not there is refused at once. Where a variable an
 query have the same name, the column is meant.
 
 Steps may declare variables and give them values, choose by `IF` and `CASE`, read a row with
-`SELECT … INTO`, and end with `RETURN` or `RAISE EXCEPTION`. Loops, `EXCEPTION` and statements that
-write are not supported in functions yet.
+`SELECT … INTO`, and end with `RETURN` or `RAISE EXCEPTION`. Loops and `EXCEPTION` are not supported
+yet, and only the functions of [triggers `AFTER` a statement](#triggers) may write.
 
 Functions in other languages, `OUT` parameters and procedures are not supported.
 
@@ -325,9 +325,40 @@ rows that a foreign key has go or change with others.
 - **The rows of `INSERT … ON CONFLICT` in GQL are looked for first.** There the triggers see a row
   once it is known to be new.
 
-`WHEN (…)`, `UPDATE OF …`, arguments and `TG_OP` and its like work as in PostgreSQL. Only triggers
-`BEFORE … FOR EACH ROW` are supported, whose functions do nothing but work out the row: one that asks
-or changes tables, or draws a number or a UUID, is refused.
+`WHEN (…)`, `UPDATE OF …`, arguments and `TG_OP` and its like work as in PostgreSQL. The functions of
+triggers `BEFORE … FOR EACH ROW` do nothing but work out the row: one that asks or changes tables, or
+draws a number or a UUID, is refused.
+
+Those of triggers `AFTER` may ask and change tables:
+
+```sql
+CREATE TABLE topic (id INT PRIMARY KEY, replies INT DEFAULT 0);
+CREATE TABLE reply (id INT PRIMARY KEY, topic INT REFERENCES topic (id));
+CREATE FUNCTION count_replies() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE topic SET replies = replies + made.n
+    FROM (SELECT topic, count(*) AS n FROM added GROUP BY topic) AS made
+    WHERE id = made.topic;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER count_replies AFTER INSERT ON reply
+  REFERENCING NEW TABLE AS added
+  FOR EACH STATEMENT EXECUTE FUNCTION count_replies();
+```
+
+A trigger `AFTER` a statement is called once all of its rows are written, for each of them or, with
+`FOR EACH STATEMENT`, once. `REFERENCING` names tables of all the rows as they were and as they are.
+One call for all of the rows asks the graph once, and a call for each row asks it for each.
+
+- **They are part of the statement.** Where a trigger fails, nothing of the statement is done.
+  `RETURNING` has the rows as the statement wrote them.
+- **Triggers may have others called.** What one writes has the triggers of that table called in turn,
+  before its next statement. Triggers that have one another called without an end are stopped.
+- **They may do what whoever wrote the rows may do.** A trigger does what it does for whoever wrote
+  the rows, who has to be allowed that as well.
+
+`INSTEAD OF`, `BEFORE … FOR EACH STATEMENT`, `CREATE CONSTRAINT TRIGGER` and triggers on `TRUNCATE`
+are not supported.
 
 ## Schemas
 

@@ -1,13 +1,12 @@
 //! A query on its way from its text to its answer.
 
 pub(crate) mod aftermath;
+mod afterwards;
 pub(crate) mod answer;
 pub(crate) mod cause;
+pub(crate) mod draft;
 pub(crate) mod edit;
-pub mod frame;
 mod heading;
-#[cfg(feature = "json")]
-pub mod json;
 pub(crate) mod recalled;
 pub(crate) mod statement;
 pub(crate) mod system;
@@ -226,6 +225,16 @@ impl<'q, 'run, G: Graph> Found<'q, 'run, G> {
             rows,
             _lease: lease,
         }
+    }
+
+    /// The graph as it is known now, which is to be [given back](Self::going_on).
+    pub(crate) fn taken(&mut self) -> Run<'run, G> {
+        self.run.taken()
+    }
+
+    /// The same of the graph as `run` knows it.
+    pub(crate) fn going_on(self, run: Run<'run, G>) -> Self {
+        Self { run, ..self }
     }
 
     /// The graph as it is known now.

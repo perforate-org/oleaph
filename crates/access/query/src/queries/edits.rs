@@ -497,7 +497,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
             return self.step_as(space, (edit, draft), (hand, writer)).await;
         }
         let (edit, _) = edit;
-        let mut edited = match Box::pin(edit.run(draft)).await {
+        let mut edited = match Box::pin(draft.run(edit)).await {
             Ok(edited) => edited,
             Err(Broken::Unread(error)) => return Ok(Err(error.into())),
             Err(broken) => return self.breached(space, broken, hand).await,

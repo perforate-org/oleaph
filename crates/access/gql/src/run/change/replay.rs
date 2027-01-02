@@ -57,6 +57,9 @@ pub(crate) async fn replay<G: Graph>(
                 if added != Some(*vertex) {
                     return Err(Broken::Lost);
                 }
+                known
+                    .facts_mut()
+                    .witness(Owner::Node(*vertex), BTreeMap::new(), &BTreeSet::new());
             }
             Deed::Edge {
                 edge,
@@ -73,6 +76,7 @@ pub(crate) async fn replay<G: Graph>(
                 if facts.add_edge(edge.ends(), record, *value) != *edge {
                     return Err(Broken::Lost);
                 }
+                facts.witness(Owner::Edge(*edge), BTreeMap::new(), &BTreeSet::new());
             }
             Deed::Rewrite(all) => rewrite(known, all, &mut stock).await?,
             Deed::Delete { vertices, edges } => {

@@ -1,9 +1,12 @@
 //! Triggers as statements declare them and drop them, and what each does by now.
 
+pub(crate) mod series;
+
 use std::sync::Arc;
 
 use leaph_sql::schema::{
-    CreateTrigger, DropTrigger, Firing, Reaction as Says, SchemaChange, recalled,
+    CreateTrigger, Does, DropTrigger, Firing, Reaction as Says, SchemaChange, Timing, Version,
+    recalled,
 };
 use leaph_sql::{Lowered, SqlError};
 use oleaph_data::PropertyId;
@@ -54,10 +57,18 @@ pub(in crate::parsed::defining) fn made(
     });
     let trigger = Trigger::new(called, (&events, columns), name(create.function())?);
     let arguments = create.arguments().iter().map(|told| told.as_str().into());
-    let trigger = trigger.meeting(when).telling(arguments);
+    let trigger = trigger.meeting(when).telling(arguments).called(
+        (create.timing(), create.level()),
+        Version::ALL.map(|version| create.table_of(version)),
+    );
     // It is read again whenever a row is written by what there is then.
     let again = told(&trigger, rows, catalog).map_err(Unfit::from)?;
-    for does in again.firings().iter().map(Firing::does) {
+    for firing in again.firings() {
+        let Does::Row(does) = firing.does() else {
+            let series = series::made(&trigger, firing, (rows, catalog));
+            let _told = series.transpose()?;
+            continue;
+        };
         let variables = does.reads().iter();
         let variables = variables.map(|(version, column)| Says::variable(*version, column));
         let variables: Vec<_> = variables.collect();
@@ -101,7 +112,11 @@ pub fn statement(trigger: &Trigger, rows: Rows, catalog: &Catalog) -> String {
 }
 
 /// What `trigger`, one of the table of `rows`, is by what there is in `catalog`.
-fn told(trigger: &Trigger, rows: Rows, catalog: &Catalog) -> Result<Box<CreateTrigger>, SqlError> {
+pub(super) fn told(
+    trigger: &Trigger,
+    rows: Rows,
+    catalog: &Catalog,
+) -> Result<Box<CreateTrigger>, SqlError> {
     let text = Text::sql(statement(trigger, rows, catalog));
     let lowered = by(&text, catalog)?.lower(&Schema::new(catalog))?;
     if let Lowered::Schema(SchemaChange::CreateTrigger(create)) = lowered {
@@ -111,13 +126,14 @@ fn told(trigger: &Trigger, rows: Rows, catalog: &Catalog) -> Result<Box<CreateTr
     }
 }
 
-/// What `trigger`, one of `table`, which is that of `rows`, does in `catalog`.
+/// What `trigger`, one of `table`, which is that of `rows`, does in `catalog` before a row is
+/// written.
 fn reacting(trigger: &Trigger, (rows, table): (Rows, &Table), catalog: &Catalog) -> Vec<Reaction> {
     match told(trigger, rows, catalog) {
         Ok(create) => {
             let firings = create.firings().iter();
             let named = |column: PropertyId| catalog.property_called(column).to_string();
-            let firings = firings.map(|firing| Reaction::new(firing, table, named));
+            let firings = firings.filter_map(|firing| Reaction::new(firing, table, named));
             firings.collect()
         }
         Err(why) => {
@@ -129,10 +145,11 @@ fn reacting(trigger: &Trigger, (rows, table): (Rows, &Table), catalog: &Catalog)
     }
 }
 
-/// What the triggers of `catalog` do.
+/// What the triggers of `catalog` do before rows are written, and which tables have others.
 pub(crate) fn reacted(catalog: &Catalog) -> Arc<Reactions> {
     reactions(catalog, |rows, table| {
         let triggers = table.triggers().iter();
+        let triggers = triggers.filter(|trigger| trigger.timing() == Timing::Before);
         let reactions = triggers.flat_map(|trigger| reacting(trigger, (rows, table), catalog));
         reactions.collect()
     })

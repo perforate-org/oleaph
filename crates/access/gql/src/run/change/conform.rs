@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use super::meet::meet;
-use super::{Owner, know};
+use super::{Owner, Triggers, know, remove};
 use crate::catalog::table::rules::{self, Breach};
 use crate::catalog::table::{Orphan, Tables};
 use crate::plan::expr::Labels;
@@ -35,7 +35,7 @@ pub(in crate::run) async fn conform<G: Graph>(
         let orphans = known.settle(|sight| orphans(sight, &beside)).await?;
         know(known, orphans.iter().copied().map(Owner::Edge)).await?;
         for edge in orphans {
-            known.facts_mut().remove_edge(edge);
+            remove(known.facts_mut(), Owner::Edge(edge), Triggers::Fire);
         }
     }
     known.facts().keep().map_err(Fault::from)?;

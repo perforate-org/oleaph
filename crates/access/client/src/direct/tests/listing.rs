@@ -240,7 +240,7 @@ fn a_query_that_adds_vertices_asks_what_room_there_is_for_them() {
     let edit = Edit::new(&parsed, &catalog, &BTreeMap::new()).unwrap();
     let shards = Scripted::default();
     let graph = Basis::now(&shards, SpaceId::DEFAULT);
-    let edited = edit.run(Draft::of(&graph, &catalog)).now_or_never();
+    let edited = Draft::of(&graph, &catalog).run(&edit).now_or_never();
     let draft = edited.unwrap().unwrap().into_draft();
     let changes = draft.conclude().now_or_never().unwrap().unwrap();
     assert_eq!(changes.added.len(), 2);

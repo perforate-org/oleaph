@@ -242,6 +242,9 @@ pub enum Fault {
     /// A label or a property by a number that is to have a name first.
     #[error("no name goes by the number of a label or a property")]
     Unnamed,
+    /// Triggers that have one another called for longer than they may.
+    #[error("stack depth limit exceeded: triggers call one another without an end")]
+    TooDeep,
     /// More than there is memory for.
     #[error("the query takes more memory than there is for it")]
     Crowded,

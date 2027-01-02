@@ -22,6 +22,7 @@ use leaph_gql_eval::construct::Constructor;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_gql_planner::plan::{AggregateSpec, TextMatch};
 use leaph_sql::Setting;
+use leaph_sql::schema::Timing;
 use oleaph_data::PropertyId;
 
 use super::names::Scope;
@@ -464,10 +465,11 @@ impl<'q> Terms<'q> {
         self.made.iter().find(|made| made.kept == slot).cloned()
     }
 
-    /// Whether the table of `rows` has triggers.
+    /// Whether the table of `rows` has triggers that may leave a row out.
     pub(super) fn has_triggers(&self, rows: Rows) -> bool {
         let table = self.catalog.table(rows);
-        table.is_some_and(|table| !table.triggers().is_empty())
+        let mut triggers = table.into_iter().flat_map(Table::triggers);
+        triggers.any(|trigger| trigger.timing() == Timing::Before)
     }
 
     /// The columns of the table of `rows` that have a default, with it.

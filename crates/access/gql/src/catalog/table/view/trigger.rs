@@ -1,14 +1,14 @@
-//! What is made of the rows of a table before they are written.
+//! What is made of the rows of a table before they are written, and done once they are.
 //!
-//! A trigger calls a function of steps, as SQL has it. What that comes to is one
-//! expression of what the row was and is to be ([`super::reactions`]), which goes by what the
-//! function and the columns are when a row is written: so the table keeps what was
-//! declared, and whoever writes makes the rest of it.
+//! A trigger calls a function of steps, as SQL has it. What that comes to goes by what the
+//! function and the columns are when a row is written: so the table keeps what was declared,
+//! and whoever writes makes the rest of it. Before, it is one expression of what the row was and
+//! is to be ([`super::reactions`]); afterwards, statements of their own.
 
 use std::fmt::Write as _;
 use std::io;
 
-use leaph_sql::schema::{TriggerEvent, recalled};
+use leaph_sql::schema::{Level, Timing, TriggerEvent, Version, recalled};
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_data::PropertyId;
 
@@ -46,10 +46,67 @@ impl When {
     }
 }
 
-/// A call of a function for each row that something is done to, before that is done.
+/// When a trigger calls its function, and for what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Calls {
+    timing: Timing,
+    level: Level,
+    /// What the function calls the tables of all the rows as they were and as they are.
+    tables: [Option<Box<str>>; 2],
+}
+
+impl Calls {
+    /// What declares them, but for the events, in the two places that SQL has for it.
+    fn written(&self, quoted: impl Fn(&str) -> String) -> [String; 2] {
+        let versions = Version::ALL.iter().zip(&self.tables);
+        let named = versions.filter_map(|(version, name)| {
+            let version = version.name().to_ascii_uppercase();
+            Some(format!(" {version} TABLE AS {}", quoted(name.as_deref()?)))
+        });
+        let named: String = named.collect();
+        let named = if named.is_empty() {
+            named
+        } else {
+            format!(" REFERENCING{named}")
+        };
+        let level = format!("{named} FOR EACH {}", self.level.name());
+        [self.timing.name().to_owned(), level]
+    }
+
+    /// Appends `timing u8 | level u8 | (is_named u8 name?)*`, the latter of both tables.
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.push(u8::from(self.timing == Timing::After));
+        out.push(u8::from(self.level == Level::Statement));
+        self.tables.iter().try_for_each(|name| {
+            out.push(u8::from(name.is_some()));
+            let name = name.iter();
+            let mut name = name.map(|name| name.as_bytes());
+            name.try_for_each(|name| put_bytes(out, name))
+        })
+    }
+
+    /// Takes what [`Self::encode`] appended off the front of `reader`.
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let timing = choice(reader, [Timing::Before, Timing::After])?;
+        let level = choice(reader, [Level::Row, Level::Statement])?;
+        let mut name = || {
+            let is_named = choice(reader, [false, true])?;
+            is_named.then(|| Ok(text(reader)?.into())).transpose()
+        };
+        Ok(Self {
+            timing,
+            level,
+            tables: [name()?, name()?],
+        })
+    }
+}
+
+/// A call of a function for each row that something is done to, or for all of them, before that
+/// is done or afterwards.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Trigger {
     name: Name,
+    calls: Calls,
     /// What is done to the rows, in the order of [`EVENTS`].
     events: Vec<TriggerEvent>,
     /// The columns of which an update is to say something, or any if these are none.
@@ -60,8 +117,8 @@ pub struct Trigger {
 }
 
 impl Trigger {
-    /// The one called `name` that calls `function`, for each row that one of `events` is
-    /// done to, or an update of the columns `of` alone, if there are any.
+    /// The one called `name` that calls `function` before each row is written that one of
+    /// `events` is done to, or an update of the columns `of` alone, if there are any.
     pub(crate) fn new(
         name: Name,
         (events, of): (&[TriggerEvent], Vec<PropertyId>),
@@ -70,12 +127,33 @@ impl Trigger {
         let events = EVENTS.into_iter().filter(|event| events.contains(event));
         Self {
             name,
+            calls: Calls {
+                timing: Timing::Before,
+                level: Level::Row,
+                tables: [None, None],
+            },
             events: events.collect(),
             of,
             when: None,
             function,
             arguments: Vec::new(),
         }
+    }
+
+    /// It, called as `timing` and `level` say, whose function calls the `tables` of all the rows
+    /// as they were and as they are so, if it has a name for them.
+    pub(crate) fn called(
+        self,
+        (timing, level): (Timing, Level),
+        tables: [Option<&str>; 2],
+    ) -> Self {
+        let tables = tables.map(|name| name.map(Into::into));
+        let calls = Calls {
+            timing,
+            level,
+            tables,
+        };
+        Self { calls, ..self }
     }
 
     /// It, for the rows alone that meet `when`, if there is such a condition.
@@ -93,6 +171,28 @@ impl Trigger {
     #[must_use]
     pub fn name(&self) -> Name {
         self.name.clone()
+    }
+
+    /// When it calls its function.
+    #[must_use]
+    pub const fn timing(&self) -> Timing {
+        self.calls.timing
+    }
+
+    /// What it calls its function for.
+    #[must_use]
+    pub const fn level(&self) -> Level {
+        self.calls.level
+    }
+
+    /// What its function calls the table of all the rows that are this `version`, if anything.
+    #[must_use]
+    pub fn table_of(&self, version: Version) -> Option<&str> {
+        let [old, new] = &self.calls.tables;
+        match version {
+            Version::Old => old.as_deref(),
+            Version::New => new.as_deref(),
+        }
     }
 
     /// What is done to the rows that it is for.
@@ -178,8 +278,8 @@ impl Trigger {
         });
         let events = events.collect::<Vec<_>>().join(" OR ");
         let name = quoted(self.name.as_str());
-        let mut statement =
-            format!("CREATE TRIGGER {name} BEFORE {events} ON {table} FOR EACH ROW");
+        let [timing, level] = self.calls.written(&quoted);
+        let mut statement = format!("CREATE TRIGGER {name} {timing} {events} ON {table}{level}");
         if let Some(when) = self.when() {
             let _always = write!(statement, " WHEN ({when})");
         }
@@ -191,10 +291,11 @@ impl Trigger {
         statement
     }
 
-    /// Appends `name | events u8 | of | is_when u8 (written | reads)? | function |
+    /// Appends `name | calls | events | of | is_when u8 (written | reads)? | function |
     /// arguments`, where each event is a bit and each of several begins with their count.
     pub(in crate::catalog::table) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         self.name.encode(out)?;
+        self.calls.encode(out)?;
         put_count(out, self.events.len())?;
         for event in &self.events {
             out.push(match event {
@@ -218,6 +319,7 @@ impl Trigger {
     /// Takes what [`Self::encode`] appended off the front of `reader`.
     pub(in crate::catalog::table) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let name = Name::decode(reader)?;
+        let calls = Calls::decode(reader)?;
         let events = (0..reader.read::<u32>()?).map(|_| choice(reader, EVENTS));
         let events = events.collect::<Result<_, _>>()?;
         let of = columns(reader)?;
@@ -229,6 +331,7 @@ impl Trigger {
         Ok(Self {
             arguments: arguments.collect::<Result<_, DecodeError>>()?,
             name,
+            calls,
             events,
             of,
             when,
