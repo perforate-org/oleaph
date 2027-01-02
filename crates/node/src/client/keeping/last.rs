@@ -3,6 +3,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use oleaph_program::Programs;
 use oleaph_raft::{Archive, Audit, Check, Deadline, Held};
 use oleaph_shard::ShardId;
 use oleaph_vault::Excerpt;
@@ -86,6 +87,7 @@ pub(super) fn last(archive: &Archive) -> Result<Option<Last>, Unrestored> {
     let since = since.into_iter().min().flatten().map(marked);
     Held::of(archive.clone()).named(since, &mut files)?;
     oleaph_release::add(archive.vault(), &mut files)?;
+    Programs::of(archive.vault()).add(&mut files)?;
     Ok(Some(Last {
         at: Moment::at(at),
         files,

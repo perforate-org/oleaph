@@ -84,6 +84,7 @@ the same. A trial version, such as `0.1.0-alpha.1`, talks only to the very same 
 client fails with `incompatible-release`.
 
 The same goes for what a node keeps. A node refuses a directory, a backup or an archive that another
-version wrote, unless the two go together in this way. Before 0.1.0 there is no way to take data from
-one trial version to the next: start the new version on an empty directory, with an archive of its
-own.
+version wrote, unless the two go together in this way. An archive [has the
+program](backup.md#restore-what-another-release-wrote) that does read it. Before 0.1.0 there is no
+way to take data from one trial version to the next: start the new version on an empty directory,
+with an archive of its own.

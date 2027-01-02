@@ -1,0 +1,23 @@
+[package]
+name = "oleaph-program"
+description = "The programs of Oleaph that wrote the files of a vault, kept beside them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+oleaph-release.workspace = true
+oleaph-vault.workspace = true
+sha2.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

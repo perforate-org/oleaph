@@ -4147,6 +4147,7 @@ dependencies = [
  "oleaph-objects",
  "oleaph-otlp",
  "oleaph-postgres",
+ "oleaph-program",
  "oleaph-publish",
  "oleaph-query",
  "oleaph-raft",
@@ -4321,6 +4322,17 @@ dependencies = [
  "tracing",
  "tracing-core",
  "wit-bindgen 0.64.1",
+]
+
+[[package]]
+name = "oleaph-program"
+version = "0.0.1"
+dependencies = [
+ "oleaph-release",
+ "oleaph-vault",
+ "sha2 0.11.2",
+ "tempfile",
+ "zstd",
 ]
 
 [[package]]

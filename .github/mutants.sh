@@ -48,7 +48,24 @@ all_timeout=(--timeout 1800)
 if [ "${GITHUB_ACTIONS:-}" = true ]; then
   .github/bound-memory.sh "$$"
   export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="choom -n 1000 --"
+  # What the image brings that no test starts, some 30 GB. The second pass
+  # keeps what rustc left of each crate for the next mutant: after ten of
+  # them its two copies of the tree took 70 GB, the disk was full, and it is
+  # likely how a shard lost its machine (January 2027).
+  sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift \
+    /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+  df -h . | tail -n 1
 fi
+
+# In megabytes. A build writes a few hundred between two looks.
+enough_disk=4096
+
+# The megabytes free on the disk that has the directory DIRECTORY.
+#
+# Usage: free_disk DIRECTORY
+free_disk() {
+  df --output=avail -BM "$1" | tail -n 1 | tr -dc 0-9
+}
 
 # Runs `cargo mutants ARG...`, whose output goes to the directory OUTPUT.
 # Its copies of the tree, and what tests that were killed left behind, go to
@@ -56,15 +73,30 @@ fi
 # filled the runner's disk.
 #
 # A mutant that does not build for want of disk would pass for one that
-# cannot: `unviable`, which nobody looks at.
+# cannot: `unviable`, which nobody looks at. And with none left for the runner,
+# the machine is lost, and its log with it: this stops before.
 #
 # Usage: mutate OUTPUT ARG...
 mutate() {
-  local output="$1" status=0 room
+  local output="$1" status=0 room testing free least
   shift
   room="$(mktemp -d)"
-  TMPDIR="$room" cargo mutants "${common[@]}" --output "$output" "$@" || status=$?
-  df -h "$room" | tail -n 1
+  TMPDIR="$room" cargo mutants "${common[@]}" --output "$output" "$@" &
+  testing="$!"
+  least="$(free_disk "$room")"
+  while kill -0 "$testing" 2> /dev/null; do
+    free="$(free_disk "$room")"
+    if [ "$free" -lt "$least" ]; then least="$free"; fi
+    if [ "$free" -lt "$enough_disk" ]; then
+      kill "$testing"
+      echo "the disk is nearly full, so the mutants left are not tested:"
+      du -xm "$room" 2> /dev/null | sort -rn | head -n 20
+      exit 1
+    fi
+    sleep 2
+  done
+  wait "$testing" || status=$?
+  echo "the disk had $least MB free at the least"
   rm -rf "$room"
   if grep -rlF "No space left on device" "$output/mutants.out/log"; then
     echo "the disk was full: what these logs' mutants came to does not count"
