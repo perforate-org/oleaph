@@ -8,6 +8,7 @@ members = [
     "crates/access/client/web",
     "crates/access/client/live",
     "crates/access/client/trail",
+    "crates/access/doors/passes",
     "crates/access/doors/postgres",
     "crates/access/doors/remote",
     "crates/access/doors/resp",
@@ -96,6 +97,7 @@ oleaph-net = { path = "crates/net" }
 oleaph-remote = { path = "crates/access/doors/remote" }
 oleaph-resp = { path = "crates/access/doors/resp" }
 oleaph-search = { path = "crates/access/doors/search" }
+oleaph-passes = { path = "crates/access/doors/passes" }
 oleaph-postgres = { path = "crates/access/doors/postgres" }
 oleaph-http = { path = "crates/access/http" }
 oleaph-console = { path = "crates/host/console" }

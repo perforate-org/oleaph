@@ -56,7 +56,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use crate::args::seating::Seating;
-use crate::args::{Http, Numbered, Redis, Settings, Start};
+use crate::args::{Http, Numbered, Served, Settings, Start};
 use crate::charter::bodies;
 use crate::charter::founding::{self, Unfounded};
 use crate::charter::lineage::{self, Born, Cradles, Lineage, Nursery, Told};
@@ -1228,9 +1228,9 @@ async fn redis(
         return Ok(None);
     };
     let listener = TcpListener::bind(redis.addr()).await?;
-    let (clustering, numbered) = match redis {
-        Redis::Alone(_, numbered) => (None, numbered.clone()),
-        Redis::Cluster(_) => {
+    let (clustering, numbered) = match redis.served() {
+        Served::Alone(_, numbered) => (None, numbered.clone()),
+        Served::Cluster(_) => {
             let gateway =
                 Gateway::serving(settings.id(), listener.local_addr()?, settings.listen());
             let clustering = client::Clustering::new(gateway, store.inbox());
@@ -1243,7 +1243,7 @@ async fn redis(
         listener,
         (client, Arc::clone(statements)),
         clustering,
-        numbered,
+        (numbered, redis.guarding()),
         publishing,
     )?))
 }

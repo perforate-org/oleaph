@@ -3,6 +3,7 @@
 //! on bytes that are no request.
 
 mod crowded;
+mod guarded;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,9 +14,8 @@ use oleaph_statements::{Ended, Times};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{answer, count, run, serve};
-use crate::connection::Databases;
-use crate::connection::{After, Connection, Server};
+use super::{Guard, Origin, answer, count, run, serve};
+use crate::connection::{After, Connection, Databases, Guests, Server};
 use crate::frame::Reader;
 use crate::keyspace::memory::Memory;
 use crate::refusal::Refusal;
@@ -220,6 +220,11 @@ async fn read_to(stream: &mut TcpStream, expected: &str) -> String {
     String::from_utf8(read).expect("text")
 }
 
+/// Lets in whoever comes.
+fn open() -> Guard {
+    Guard::new(Guests::Anyone, None)
+}
+
 #[test]
 fn clients_are_answered_over_tcp_until_they_quit() {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -235,7 +240,7 @@ fn clients_are_answered_over_tcp_until_they_quit() {
             let server = tokio::spawn(serve(
                 listener,
                 Arc::new(Databases::new(Memory::default())),
-                Arc::default(),
+                (Arc::default(), open()),
             ));
             let mut first = TcpStream::connect(addr).await.expect("connect");
             first
@@ -295,7 +300,7 @@ fn listeners_hear_what_is_published_as_it_is() {
             let server = tokio::spawn(serve(
                 listener,
                 Arc::new(Databases::new(Memory::default())),
-                Arc::default(),
+                (Arc::default(), open()),
             ));
             let mut hearer = TcpStream::connect(addr).await.expect("connect");
             hearer
@@ -338,7 +343,7 @@ async fn a_client_that_sends_half_a_request_is_let_go_and_a_quiet_one_is_not() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let databases = Arc::new(Databases::new(Memory::default()));
-    let _server = tokio::spawn(serve(listener, databases, Arc::default()));
+    let _server = tokio::spawn(serve(listener, databases, (Arc::default(), open())));
     let [mut half, mut quiet] = [
         TcpStream::connect(addr).await.expect("connect"),
         TcpStream::connect(addr).await.expect("connect"),
@@ -375,7 +380,12 @@ async fn a_client_that_sends_too_much_unanswered_is_refused() {
     let guest = Door::new(listener).next().await;
     let (databases, server) = (Databases::new(Memory::default()), Server::default());
     let store = Store::of(2000);
-    let answering = answer((guest, Load::within(&store, None)), &databases, &server, 1);
+    let from = Origin {
+        network: None,
+        load: Load::within(&store, None),
+        id: 1,
+    };
+    let answering = answer((guest, from), &databases, (&server, &Guests::Anyone));
     let sent = async move {
         let mut heard = String::new();
         client

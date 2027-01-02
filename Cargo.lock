@@ -3852,6 +3852,7 @@ dependencies = [
  "oleaph-http",
  "oleaph-lua",
  "oleaph-meta",
+ "oleaph-passes",
  "oleaph-resp",
  "oleaph-shard",
  "oleaph-storage",
@@ -4132,6 +4133,7 @@ dependencies = [
  "oleaph-net",
  "oleaph-objects",
  "oleaph-otlp",
+ "oleaph-passes",
  "oleaph-postgres",
  "oleaph-program",
  "oleaph-publish",
@@ -4234,6 +4236,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-passes"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.4.3",
+ "oleaph-codec",
+ "oleaph-crypto",
+ "oleaph-storage",
+ "proptest",
+ "sha2 0.11.2",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-paths"
 version = "0.0.1"
 dependencies = [
@@ -4255,7 +4271,6 @@ dependencies = [
 name = "oleaph-postgres"
 version = "0.0.1"
 dependencies = [
- "base64 0.22.1",
  "futures-util",
  "getrandom 0.4.3",
  "leaph-gql",
@@ -4270,6 +4285,7 @@ dependencies = [
  "oleaph-graph",
  "oleaph-logs",
  "oleaph-meta",
+ "oleaph-passes",
  "oleaph-query",
  "oleaph-raft",
  "oleaph-shard",
@@ -4483,19 +4499,24 @@ version = "0.0.1"
 dependencies = [
  "futures-util",
  "oleaph-client",
+ "oleaph-crypto",
  "oleaph-doors",
  "oleaph-live",
  "oleaph-logs",
  "oleaph-meta",
+ "oleaph-passes",
  "oleaph-shard",
  "oleaph-statements",
  "oleaph-storage",
  "oleaph-support-pages",
+ "oleaph-tls",
  "parking_lot",
  "proptest",
+ "rcgen",
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

@@ -14,7 +14,7 @@ ports that it needs:
 | `--listen` (UDP) | the other nodes, and clients that speak Oleaph's own protocol |
 | `--https`, and `--http` that sends on to it | the public, or your proxy alone |
 | `--s3`, `--postgres` | the programs that use them, best over a private network |
-| `--redis` | programs on a private network: it has no passwords and no encryption |
+| `--redis` | programs of yours, with [a password and TLS](redis.md#say-who-may-connect) |
 | `--console`, `--metrics` | whoever runs the node, over a private network |
 
 To have only the node's own machine reach a port, listen at `127.0.0.1`.

@@ -45,11 +45,11 @@ mod serve;
 
 pub use command::{
     Access, Added, Answer, Ask, Asked, Beat, Blocking, Bounds, Catalog, Channel, Combine, Command,
-    Control, Ends, Eval, Function, Gathered, Hash, Kept, List, Listed, Listened, Lives, Many,
-    Order, Place, Reading, Renew, Sample, Score, Seek, Shown, Side, Sorted, Taking, Tally, Told,
-    Unsorted, When, Whole,
+    Control, Credentials, Ends, Eval, Function, Gathered, Hash, Kept, List, Listed, Listened,
+    Lives, Many, Order, Place, Reading, Renew, Sample, Score, Seek, Shown, Side, Sorted, Taking,
+    Tally, Told, Unsorted, When, Whole,
 };
-pub use connection::{After, Connection, Databases, Local, Server};
+pub use connection::{After, Connection, Databases, Guests, Known, Local, Server};
 pub use grammar::read;
 pub use keyspace::{Cluster, Keyspace, Minding, OneSpace, Telling, Topology};
 pub use oleaph_doors::listening::Relay;
@@ -57,4 +57,4 @@ pub use part::Piece;
 pub use pattern::Pattern;
 pub use refusal::Refusal;
 pub use reply::{Protocol, Reply};
-pub use serve::serve;
+pub use serve::{Guard, serve};

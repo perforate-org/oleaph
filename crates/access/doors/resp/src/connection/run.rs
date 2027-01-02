@@ -13,7 +13,7 @@ use std::sync::Arc;
 use futures_util::future::join_all;
 use oleaph_client::{Error, Watched};
 use oleaph_doors::Load;
-use oleaph_storage::{Abort, Failure, Op, Script, group};
+use oleaph_storage::{Abort, Access, Failure, Op, Script, group};
 
 pub(super) use self::fetch::Fetch;
 pub(super) use self::fetch::Miss;
@@ -43,6 +43,8 @@ struct Narrower(usize);
 #[derive(Debug)]
 pub(super) struct Runner<'keys, K> {
     keyspace: &'keys K,
+    /// What who runs them may do, if anything.
+    access: Option<Access>,
     /// Whom what they read is counted for.
     whose: &'keys Load,
 }
@@ -56,10 +58,17 @@ impl<K> Clone for Runner<'_, K> {
 impl<K> Copy for Runner<'_, K> {}
 
 impl<'keys, K: Keyspace> Runner<'keys, K> {
-    /// Runs commands on `keyspace`, and counts what they read for the one
-    /// that `whose` counts for.
-    pub(super) const fn new(keyspace: &'keys K, whose: &'keys Load) -> Self {
-        Self { keyspace, whose }
+    /// Runs commands on `keyspace` of who has `access` to it, and counts what
+    /// they read for the one that `whose` counts for.
+    pub(super) const fn new(
+        (keyspace, access): (&'keys K, Option<Access>),
+        whose: &'keys Load,
+    ) -> Self {
+        Self {
+            keyspace,
+            access,
+            whose,
+        }
     }
 
     /// Reads for one command, which may find as much as there is room for.
@@ -68,7 +77,7 @@ impl<'keys, K: Keyspace> Runner<'keys, K> {
     }
 
     fn reaching(self, reach: Reach) -> Fetch<'keys, K> {
-        Fetch::new(self.keyspace, self.whose.another(), reach)
+        Fetch::new((self.keyspace, self.access), self.whose.another(), reach)
     }
 
     /// Runs some of `row`, and gives what was answered to the first of it: with
@@ -160,9 +169,10 @@ impl<'keys, K: Keyspace> Runner<'keys, K> {
                 Ok(replies) => replies,
                 Err(Miss::Crowded) => return Err(fewer),
                 // Nothing was written: each runs on its own.
-                Err(Miss::Failed(Error::Scattered | Error::Refused(Abort::Failed(_)))) => {
-                    return Err(Narrower(1));
-                }
+                Err(
+                    Miss::Barred(_)
+                    | Miss::Failed(Error::Scattered | Error::Refused(Abort::Failed(_))),
+                ) => return Err(Narrower(1)),
                 Err(Miss::Failed(error)) => plans
                     .iter()
                     .map(|_| Err(Refusal::from(error.clone())))

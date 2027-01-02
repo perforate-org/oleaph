@@ -15,9 +15,12 @@ futures-util.workspace = true
 oleaph-client.workspace = true
 oleaph-doors.workspace = true
 oleaph-live.workspace = true
+oleaph-crypto.workspace = true
+oleaph-passes.workspace = true
 oleaph-shard.workspace = true
 oleaph-statements.workspace = true
 oleaph-storage.workspace = true
+oleaph-tls.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
@@ -27,8 +30,10 @@ oleaph-logs.workspace = true
 oleaph-meta.workspace = true
 oleaph-support-pages.workspace = true
 proptest.workspace = true
+rcgen.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "io-util", "test-util", "time"] }
+tokio-rustls.workspace = true
 
 [lints]
 workspace = true

@@ -15,6 +15,77 @@ redis-cli set apple red
 redis-cli get apple
 ```
 
+At an address that only this machine reaches, such as `127.0.0.1`, anyone may read and change
+everything. A server that other machines reach does not start until you say who may connect.
+
+## Say who may connect
+
+```sh
+# Makes a password, and below it the line that lets it in.
+$ oleaph redis-password shop default write
+qHk0mSxq4cY0…
+shop default write 4b1f0c…
+
+# Put the line into a file, and the password where the program finds it.
+oleaph run … --redis 0.0.0.0:6379 --redis-passwords redis-passwords \
+  --redis-cert cert.pem --redis-key key.pem
+
+REDISCLI_AUTH=qHk0mSxq4cY0… redis-cli -h db.example --tls get apple
+```
+
+A program connects to `rediss://shop:<password>@db.example:6379`.
+
+- Each line opens one space: `<name> <space> read|write <SHA-256 of the password>`. Give a password
+  more lines to open more spaces. `read` lets it read, and change nothing. What it may not do
+  answers `NOPERM`.
+- The file holds no password, so whoever reads the file cannot connect. Make each password with
+  `oleaph redis-password`: one that you think of yourself can be guessed from the file.
+- The node looks at the file every ten seconds. Take a line out, and the connections that gave its
+  password close at their next command. A file with a mistake in it changes nothing, and the node
+  says so once.
+- To replace a password, add a line for the new one with the same name, change the program, and take
+  the old line out.
+- A client that has not shown one is told `NOAUTH` to everything. It has a minute to show one, and
+  may send no more than 32 KiB at once until then. After three in a row that are not good, its
+  connection closes.
+- Channels belong to no space. Who may read database 0 may listen to them, and who may write it may
+  publish.
+
+`--redis-anyone` lets anyone in instead, for a network that only your programs reach. All of these
+options work with `--redis-cluster` and `oleaph redis` too.
+
+### Passes
+
+For a person, or a program that can run a command, a **pass** is safer, since it stops working by
+itself. It is the same as [for PostgreSQL](postgresql.md#say-who-may-connect): a text that your key
+signed, for one space and for a time.
+
+```sh
+oleaph run … --redis 0.0.0.0:6379 --redis-writer <principal> \
+  --redis-cert cert.pem --redis-key key.pem
+
+REDISCLI_AUTH="$(oleaph pass ~/me default --for 1h)" redis-cli -h db.example --tls get apple
+```
+
+- `<principal>` is what `oleaph key ~/me --caller` shows. Name as many as you like, each with a
+  `--redis-writer` of its own.
+- A pass opens the one space that it was signed for, to read and write. To use several spaces, open a
+  connection for each.
+- A connection stays open after its pass expires. To connect again, the client needs a new one, so a
+  program that runs for long is better off with a password.
+
+## Encrypt the connections
+
+With `--redis-cert <pem>` and `--redis-key <pem>` clients can connect over TLS. The same port takes
+both, and the server tells them apart by what the client sends first. But from another machine, one
+that is not encrypted is refused, as anyone on the way could read its password.
+
+- The name that clients connect to has to be in the certificate. A client that knows Redis Cluster
+  is sent from node to node by address, so there the certificate has to name the addresses of the
+  nodes.
+- The node looks at the certificate files every ten seconds, so a renewed one needs no restart. The
+  key exchange is post-quantum if the client speaks X25519MLKEM768.
+
 ## Commands
 
 Strings, hashes, lists, sets and sorted sets work, and so do expiry, transactions, Lua scripts,

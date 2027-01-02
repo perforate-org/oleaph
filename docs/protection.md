@@ -157,8 +157,8 @@ This is for HTTP, HTTPS, S3, search and the console.
 
 ## Around the node
 
-- Do not open the Redis port to the internet: it has no passwords and no encryption. Clients that
-  come over a network should reach it by a private one.
+- Redis clients that come over a network should [show a password and encrypt](redis.md#say-who-may-connect)
+  what they send. Do not use `--redis-anyone` where strangers reach the port.
 - Keep the console on a private address.
 - An attack that fills the line itself has to be stopped before it reaches the node. [Put protection
   in front of a node](front.md) shows how: a firewall, a service that takes the visitors in the

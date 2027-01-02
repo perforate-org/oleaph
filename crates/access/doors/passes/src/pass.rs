@@ -1,8 +1,8 @@
 //! What a client shows to say who it is.
 //!
-//! The clients of `PostgreSQL` can hand over a password, and cannot sign. So
-//! whoever holds a key signs beforehand that they are to be let into one
-//! database until some moment, and the client hands that over as its
+//! The clients of `PostgreSQL` and Redis can hand over a password, and cannot
+//! sign. So whoever holds a key signs beforehand that they are to be let into
+//! one database until some moment, and the client hands that over as its
 //! password: a pass. Nothing about it is kept here, and any node checks it
 //! by itself.
 //!
@@ -38,22 +38,29 @@ pub struct Pass {
 
 /// Why a pass lets nobody in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum Invalid {
+#[non_exhaustive]
+pub enum Invalid {
+    /// It is none.
     #[error("the password is no pass")]
     Malformed,
+    /// It was good until a moment that is past.
     #[error("the pass has expired")]
     Expired,
+    /// It would be good for longer than [`MOST_AHEAD`].
     #[error("the pass expires more than seven days ahead")]
     Ahead,
+    /// Its key does not speak for whom it says.
     #[error("the pass does not speak for whom it is of: {0}")]
     Broken(Broken),
+    /// Nobody signed it, or for another database.
     #[error("the pass is not signed for this database")]
     Signature,
 }
 
 impl Invalid {
     /// What it comes to, without a word of what the client gave.
-    pub(crate) const fn gist(self) -> &'static str {
+    #[must_use]
+    pub const fn gist(self) -> &'static str {
         match self {
             Self::Malformed => "the password is no pass",
             Self::Expired => "the pass has expired",
@@ -98,7 +105,11 @@ impl Pass {
     }
 
     /// The one that `text` is.
-    pub(crate) fn read(text: &str) -> Result<Self, Invalid> {
+    ///
+    /// # Errors
+    ///
+    /// When it is none: [`Invalid::Malformed`].
+    pub fn read(text: &str) -> Result<Self, Invalid> {
         let bytes = URL_SAFE_NO_PAD.decode(text.trim());
         let bytes = bytes.map_err(|_| Invalid::Malformed)?;
         let mut reader = Reader::new(&bytes);
@@ -114,12 +125,17 @@ impl Pass {
         decoded().map_err(|_| Invalid::Malformed)
     }
 
-    /// Whom it lets into `database` when it is `now`, as `trust` checks.
-    pub(crate) fn holder(
+    /// Whom it lets into one of `databases` when it is `now`, as `trust`
+    /// checks, and into which.
+    ///
+    /// # Errors
+    ///
+    /// When it lets nobody into any of them.
+    pub fn holder<'database>(
         &self,
-        database: &str,
+        databases: impl IntoIterator<Item = &'database str>,
         (now, trust): (Deadline, &Trust),
-    ) -> Result<Principal, Invalid> {
+    ) -> Result<(Principal, &'database str), Invalid> {
         if self.expiry.has_passed(now) {
             return Err(Invalid::Expired);
         }
@@ -129,12 +145,12 @@ impl Pass {
         let session = self.chain.session(now.nanos(), trust);
         let session = session.map_err(Invalid::Broken)?;
         let sender = self.chain.sender();
-        let message = message(sender, database, self.expiry).map_err(|_| Invalid::Signature)?;
-        if session.verify(&message, &self.signature) {
-            Ok(sender)
-        } else {
-            Err(Invalid::Signature)
-        }
+        let is_for = |database: &&str| {
+            let message = message(sender, database, self.expiry);
+            message.is_ok_and(|message| session.verify(&message, &self.signature))
+        };
+        let database = databases.into_iter().find(is_for);
+        Ok((sender, database.ok_or(Invalid::Signature)?))
     }
 }
 

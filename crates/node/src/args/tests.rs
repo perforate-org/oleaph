@@ -30,8 +30,8 @@ use oleaph_storage::{Command, Keeping, Sure as _, Version, WriteBatch};
 use oleaph_storage::{End, Span};
 
 use super::{
-    Answering, Ceilings, Gateway, Heat, Invocation, Lodges, Numbered, Op, Redis, S3, Settings,
-    Start, UsageError, key, parse, span,
+    Answering, Ceilings, Gateway, Heat, Invocation, Lodges, Numbered, Op, Redis, S3, Served,
+    Settings, Start, UsageError, key, parse, span,
 };
 
 fn ceiling(bytes: u64) -> Ceiling {
@@ -106,7 +106,10 @@ fn a_node_serves_redis_clients_as_a_node_of_a_redis_cluster() {
         panic!("parses");
     };
     let redis = settings.redis().unwrap();
-    assert_eq!(redis, &Redis::Cluster("127.0.0.1:7000".parse().unwrap()));
+    assert_eq!(
+        redis.served(),
+        &Served::Cluster("127.0.0.1:7000".parse().unwrap())
+    );
     assert_eq!(redis.addr().port(), 7000);
     assert!(matches!(
         parse(args("run --id 4 --dir d --listen [::1]:1 --redis-cluster")),
@@ -314,7 +317,7 @@ fn a_node_serves_spaces_as_numbered_databases() {
     let Ok(Invocation::Run(settings)) = parse(args(whole)) else {
         panic!("parses");
     };
-    let Some(Redis::Alone(at, numbered)) = settings.redis() else {
+    let Some(Served::Alone(at, numbered)) = settings.redis().map(Redis::served) else {
         panic!("alone");
     };
     assert_eq!(at.port(), 7000);
@@ -433,8 +436,8 @@ fn a_run_line_parses() {
         "console"
     );
     assert_eq!(
-        settings.redis(),
-        Some(&Redis::Alone(
+        settings.redis().map(Redis::served),
+        Some(&Served::Alone(
             "127.0.0.1:6379".parse().unwrap(),
             Numbered::default()
         )),

@@ -21,7 +21,8 @@ the page that explains it. A test compares this page with the program.
 | `oleaph radicle <app>` | puts what [a Radicle node's CI broker](apps.md#publish-from-radicle) tells of in place |
 | `oleaph daemon` | runs [a program that stays up](daemons.md) |
 | `oleaph redis` | serves a space to [Redis clients](redis.md) from outside the nodes |
-| `oleaph pass <dir> <database>` | signs a password for [PostgreSQL clients](postgresql.md#say-who-may-connect) |
+| `oleaph redis-password <name> <space> read\|write` | makes a password for [Redis clients](redis.md#say-who-may-connect) |
+| `oleaph pass <dir> <database>` | signs a password for [PostgreSQL](postgresql.md#say-who-may-connect) and [Redis clients](redis.md#passes) |
 | `oleaph mcp` | serves a space to [AI assistants](assistants.md) |
 | `oleaph search` | runs [a search engine](search-engine.md) on this machine alone |
 | `oleaph console <dir>` | prints a link that opens the [console in a browser](browser.md) |
@@ -72,6 +73,10 @@ An option marked “repeat” may be given several times.
 | `--proxies <address>,…` | the proxies in front of it, as addresses or blocks such as `10.0.0.0/8`: it believes whom they say a request is from ([Protection](protection.md#behind-a-proxy)) |
 | `--redis <addr>` | serves [Redis clients](redis.md). `--redis-db <n>=<name>` adds a space (repeat) |
 | `--redis-cluster <addr>` | serves them as one node of a Redis Cluster, instead of `--redis` |
+| `--redis-passwords <file>` | lets in who gives a password that the file [lists](redis.md#say-who-may-connect) |
+| `--redis-writer <principal>` | lets in who shows a [pass](redis.md#passes) of theirs, to read and write its space (repeat) |
+| `--redis-anyone` | lets anyone in, to read and change everything, where other machines reach it too |
+| `--redis-cert <pem>`, `--redis-key <pem>` | its certificate and key |
 | `--postgres <addr>` | serves [PostgreSQL clients](postgresql.md) |
 | `--postgres-anyone` | lets anyone in, to read and change everything |
 | `--postgres-writer <principal>` | who reads and writes every space (repeat) |

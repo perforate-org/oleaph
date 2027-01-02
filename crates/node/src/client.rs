@@ -56,7 +56,7 @@ use oleaph_objects::s3::{Access, Gate, Keyring};
 use oleaph_publish::Intake;
 use oleaph_query::{Known, Queries, Room};
 use oleaph_raft::Herald;
-use oleaph_resp::{Cluster, Databases, OneSpace, Server, Topology, serve};
+use oleaph_resp::{Cluster, Databases, Guard, OneSpace, Server, Topology, serve};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_statements::Statements;
 use oleaph_storage::group::Slots;
@@ -72,7 +72,7 @@ use self::faces::{Lately, Named};
 use self::publishing::Records;
 use crate::NodeError;
 use crate::args::archival::moment::Moment;
-use crate::args::{Gateway, Joining, Lodger, Lodges, Numbered, Op, Session};
+use crate::args::{Gateway, Guarding, Joining, Lodger, Lodges, Numbered, Op, Session};
 use crate::chores::outcall::awaited::Outside;
 use crate::complaints::complain;
 
@@ -270,6 +270,8 @@ pub async fn redis(gateway: &Gateway) -> Result<(), NodeError> {
     let joining = gateway.joining();
     let (_endpoint, client) = joining.entry().join().await?;
     let space = resolve(&client, joining.space()).await?;
+    let named = (0, joining.space().to_string());
+    let (guard, renewing) = doors::guarded(gateway.guarding(), [named])?;
     let listener = TcpListener::bind(gateway.listen()).await?;
     let ready = format!(
         "serving {} to Redis clients at {}\n",
@@ -283,7 +285,8 @@ pub async fn redis(gateway: &Gateway) -> Result<(), NodeError> {
     let tidings = Arc::new(Tidings::new(Arc::clone(&client))?);
     let keys = OneSpace::new(client, space).told_by(Arc::clone(&tidings));
     tokio::select! {
-        () = serve(listener, Arc::new(Databases::new(keys)), Arc::default()) => {}
+        () = serve(listener, Arc::new(Databases::new(keys)), (Arc::default(), guard)) => {}
+        () = renewing.renew() => {}
         () = tidings.listen() => {}
     }
     Ok(())
@@ -313,23 +316,32 @@ impl Inside {
     /// through `client`, as one Redis server, or as a node of a Redis
     /// Cluster when `clustering` says how to see it, with what they
     /// publish spread as `publishing` says. Besides the default space,
-    /// database 0, they reach each `numbered` one by its number. What they
-    /// ask is counted in `statements`.
+    /// database 0, they reach each `numbered` one by its number, as far as
+    /// `guarding` lets them. What they ask is counted in `statements`.
     ///
     /// # Errors
     ///
-    /// When the listener has no address.
+    /// When the listener has no address, or the files that say whom it lets in
+    /// are of no use.
     pub fn start(
         listener: TcpListener,
         client: (Client<Near, Wall>, Arc<Statements>),
         clustering: Option<Clustering>,
-        numbered: Numbered,
+        (numbered, guarding): (Numbered, &Guarding),
         publishing: Publishing,
     ) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
+        let more = numbered.iter();
+        let more = more.map(|(number, name)| (number.get(), name.to_string()));
+        let named = std::iter::once((0, SpaceName::default_name().to_string())).chain(more);
+        let (guard, renewing) = doors::guarded(guarding, named)?;
         let task = tokio::spawn(async move {
-            let serving = inside(listener, client, clustering, numbered, publishing);
-            if let Err(error) = serving.await {
+            let serving = inside((listener, guard), client, clustering, numbered, publishing);
+            let served = tokio::select! {
+                served = serving => served,
+                () = renewing.renew() => Ok(()),
+            };
+            if let Err(error) = served {
                 // Nothing is left to tell when the node cannot write either.
                 drop(complain(&format!("not serving Redis clients: {error}")).await);
             }
@@ -1027,13 +1039,13 @@ impl Drop for Inside {
     }
 }
 
-/// Serves the default space to Redis clients of `listener` as
-/// database 0, and each `numbered` one as its number, through `client`,
+/// Serves the default space to Redis clients of `listener` that `guard` lets
+/// in, as database 0, and each `numbered` one as its number, through `client`,
 /// once the cluster names them, counted in `statements`, as a node of a Redis Cluster when
 /// `clustering` says how to see it, with what they publish spread as
 /// `publishing` says.
 async fn inside(
-    listener: TcpListener,
+    (listener, guard): (TcpListener, Guard),
     (client, statements): (Client<Near, Wall>, Arc<Statements>),
     clustering: Option<Clustering>,
     numbered: Numbered,
@@ -1080,7 +1092,7 @@ async fn inside(
         }
     };
     tokio::select! {
-        () = serve(listener, Arc::new(databases), server) => {}
+        () = serve(listener, Arc::new(databases), (server, guard)) => {}
         () = look => {}
         () = tidings.listen() => {}
     }
