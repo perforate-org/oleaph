@@ -3,7 +3,7 @@ use oleaph_wal::{Lsn, Options, Start, Tidy, Wal};
 
 use std::collections::BTreeSet;
 
-use super::{Journal, JournalError, Left, Record, Recovered};
+use super::{Journal, JournalError, Left, Record, Recovered, Stretches};
 use crate::core::{Ballot, Hard, Keeping, Recall, Write, WriteId};
 use crate::log::{Base, Entry, Fast, FastId, Payload, Testimony};
 use crate::members::Members;
@@ -130,6 +130,16 @@ fn a_long_record_takes_less_than_it_holds_and_reads_back() {
     );
 }
 
+/// `len` bytes that do not get shorter.
+fn noise(len: usize) -> Vec<u8> {
+    let mut state = 1_u32;
+    let noise = std::iter::repeat_with(|| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        state.to_be_bytes()[0]
+    });
+    noise.take(len).collect()
+}
+
 #[test]
 fn a_record_is_packed_only_if_that_makes_it_shorter() {
     let put = |bytes: Vec<u8>| {
@@ -140,15 +150,40 @@ fn a_record_is_packed_only_if_that_makes_it_shorter() {
     };
     assert_eq!(put(vec![7; 3]).first(), Some(&super::WRITES), "short");
     assert_eq!(put(vec![7; 300]).first(), Some(&super::PACKED));
-    let mut state = 1_u32;
-    let noise = std::iter::repeat_with(|| {
-        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        state.to_be_bytes()[0]
-    });
-    let noise: Vec<u8> = noise.take(300).collect();
+    let noise = noise(300);
     let kept = put(noise.clone());
     assert_eq!(kept.first(), Some(&super::WRITES));
     assert!(kept.ends_with(&noise), "nothing is lost");
+}
+
+#[test]
+fn a_stretch_is_packed_as_soon_as_it_is_whole() {
+    let mut out = vec![7; super::STRETCH];
+    Stretches::from(0).passed(&mut out).unwrap();
+    assert!(out.len() < super::STRETCH);
+}
+
+#[test]
+fn the_end_of_a_record_is_packed_if_that_saves_more_than_its_length_takes() {
+    let end = |mut out: Vec<u8>| {
+        let plain = out.len();
+        Stretches::from(0).end(&mut out).unwrap();
+        out.len() < plain
+    };
+    assert!(!end(vec![7; super::LEAST_PACKED - 1]));
+    assert!(end(vec![7; super::LEAST_PACKED]));
+    // Noise, then as many bytes alike as make up for how the rest grew.
+    let saves = |alike: usize| {
+        let mut out = noise(super::LEAST_PACKED);
+        out.resize(super::LEAST_PACKED + alike, 7);
+        let saved = out.len().checked_sub(oleaph_packed::pack(&out).len());
+        (saved, out)
+    };
+    let (_, even) = (0..100)
+        .map(saves)
+        .find(|(saved, _)| *saved == Some(size_of::<u32>()))
+        .unwrap();
+    assert!(!end(even));
 }
 
 #[test]
@@ -388,6 +423,12 @@ fn a_synced_restart_lets_the_records_before_it_go() {
     while journal.tidy().unwrap() == Tidy::Untidy {}
     assert_eq!(journal.tidiness(), Tidy::Clean, "and went");
     assert!(files() < before, "the segments before the restart went");
+    assert_eq!(journal.room(), Tidy::Untidy, "one is kept to write over");
+    let kept = files();
+    journal.rest().unwrap();
+    assert_eq!(journal.room(), Tidy::Clean);
+    while journal.tidy().unwrap() == Tidy::Untidy {}
+    assert!(files() < kept, "until the journal rests");
     drop(journal);
     let recovered = Journal::open(dir.path(), options).unwrap().1;
     assert_eq!(recovered.base, snapshot, "the restart");

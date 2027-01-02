@@ -248,3 +248,26 @@ fn a_record_that_stands_for_those_before_it_parts_from_them() {
     assert_eq!(files(dir.path(), "wal").len(), 2);
     assert_eq!(wal.purge_through(Lsn::new(2)).unwrap(), 1, "all before it");
 }
+
+#[test]
+fn a_segment_an_eighth_full_is_parted_from() {
+    // Where the first record of the log ends, and how many segments it and
+    // the next lie in, if they part, where a segment takes `size` bytes.
+    let parted = |size| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut long = options();
+        long.segment_size = size;
+        let (mut wal, _, _) = open(dir.path(), long, 0).unwrap();
+        let mut written = Records::new();
+        append(&mut wal, &mut written, &[&[1; 100]]);
+        let bytes = fs::read(&files(dir.path(), "wal")[0]).unwrap();
+        let payload = bytes.windows(100).position(|held| held == [1; 100]);
+        wal.part().unwrap();
+        append(&mut wal, &mut written, &[b"next"]);
+        let end = u64::try_from(payload.unwrap() + 100).unwrap();
+        (end, files(dir.path(), "wal").len())
+    };
+    let (taken, _) = parted(400);
+    assert_eq!(parted(8 * taken).1, 2, "{taken} bytes");
+    assert_eq!(parted(8 * taken + 1).1, 1);
+}
