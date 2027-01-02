@@ -199,6 +199,17 @@ mod tests {
     }
 
     #[test]
+    fn a_model_is_computed_on_what_is_named() {
+        for (name, on) in [
+            ("cpu", On::Cpu),
+            ("apple", On::Apple),
+            ("nvidia", On::Nvidia),
+        ] {
+            assert_eq!(On::of(name), Ok(on));
+        }
+    }
+
+    #[test]
     fn what_is_not_known_is_told() {
         for (args, why) in [
             ("", "the directory of a model is wanted"),
