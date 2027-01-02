@@ -10,7 +10,7 @@ use std::time::Duration;
 /// sends it.
 pub const MODELS: &str = "models.internal";
 
-/// Whom a [`Request`] is for.
+/// Whom a [`Request`](super::Request) is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Addressee {
