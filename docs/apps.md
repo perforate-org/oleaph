@@ -1223,7 +1223,7 @@ A call that only reads waits for nobody in a `bft` space either: the node that a
 value, and tells the members with the call. It is new each time, but that node could ask until it
 likes the reply. What others are to trust, such as who won, a call that writes has to draw.
 
-Three things to mind:
+Four things to mind:
 
 - **A call can fail once it has drawn**, and then nothing that it wrote is kept. If a player can make
   that happen, they undo a draw that they lost. Take the stake in one call, and draw in another, such
@@ -1232,6 +1232,9 @@ Three things to mind:
   it, and who runs a member, may change what the call reads before it does. Settle who takes part,
   and with what, in a call before, and have the one that draws read only that. If it cannot run
   within five minutes, it never does.
+- **A call that awaits an answer draws all of one value.** In a `bft` space that is known from when it
+  first asks, also what the call draws only after the answer. If others could still gain by knowing
+  it, draw in a call that awaits nothing.
 - **What is drawn is no secret from who runs the nodes.** Every member of a `bft` space runs the call,
   so do not make keys or passwords there.
 
@@ -1290,17 +1293,23 @@ The app can still find other data once it has paid, if the leader changed meanwh
 wait for each other, or if another client or the graph is what changed. What it reads in its last run
 is right, so check there, as the example does, and pay back if need be.
 
-If the node stops while it waits, the request may have been sent and the call wrote nothing. Set an
-`Idempotency-Key` of your own, such as the number of the order, for whoever asks again not to pay
-twice. A payment that must never be lost track of belongs in
+If the node that runs the call in a `cft` space stops while it waits, the request may have been sent
+and the call wrote nothing. Set an `Idempotency-Key` of your own, such as the number of the order,
+for whoever asks again not to pay twice. A payment that must never be lost track of belongs in
 [another call](#take-the-answer-in-another-call).
 
-- It works only while the app answers an HTTP request, in a `cft` space. Elsewhere, as in a task or
-  a `bft` space, the call fails and says so.
+- In a `cft` space it works only while the app answers an HTTP request. Elsewhere, as in a task, the
+  call fails and says so. In a `bft` space a task, a message and the answer to another request can
+  wait too, but only as long as the call keeps to the keys of one shard.
+- In a `bft` space the members of the committee send the request, each with the same
+  `Idempotency-Key`, and the app gets the response that `f + 1` of them agree on: its status, its
+  body and its `content-type`. If they do not agree, the request fails. A server that ignores the
+  key gets the request more than once, so pay only where the key is honoured. Every member sees the
+  request: put no secret in it. The call goes on when a member stops.
 - A call sends at most 16 requests, and waits at most 30 seconds in all. One that asks a
   [model](#ask-a-model) may wait longer. Those sent at once, by goroutines or `Promise.all`, are
   waited for at once.
-- A request and its response may have 2 MiB each.
+- A request and its response may have 2 MiB each, and in a `bft` space a response 1 MiB.
 - All runs of a call share the fuel of one.
 - The app's clock goes on to when each answer came. A timer, such as the timeout of a library, fires
   in its turn among the answers. Nobody waits for one: when the app does nothing else, the clock goes

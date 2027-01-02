@@ -42,7 +42,8 @@ arrive twice depends on the service.
 ## The program's own data
 
 With `--redis 127.0.0.1:0` the program's data lives in the space as well. The program connects
-to the Redis server that the environment variable `REDIS_URL` names. What it writes while it
+to the Redis server that the environment variable `REDIS_URL` names, with a
+password in it that is made anew each time. What it writes while it
 handles one message is stored once, when it is done, so a counter does not count twice after a
 crash. `oleaph redis` shows the data under names such as `{support-bot}:kv:<key>`.
 
@@ -77,7 +78,8 @@ program gets the first reply. The app needs no idempotency key for this.
 - A call waits up to a minute for a shard that has no leader, and then answers as an app does over
   HTTP.
 - The app can [await an answer](apps.md#await-the-answer) of another server here too. The machine
-  that runs the daemon sends the request then, not a node.
+  that runs the daemon sends the request then, not a node. For an app of a `bft` space its committee
+  does.
 - WebSockets cannot be opened this way yet.
 
 ### Apps of a `bft` space

@@ -2,19 +2,19 @@
 
 use std::sync::Arc;
 
+use oleaph_shard::Applied;
 use oleaph_storage::{
-    Abort, Barred, Command, Deadline, Install, Installed, Span, Window, WriteBatch,
+    Abort, Barred, Command, Deadline, Install, Installed, Outcome, Span, Window, WriteBatch,
 };
 
 use super::{
-    Credits, GAME, Grounds, Ledger, Prices, Quota, Residence, SHOP, ShardId, Shared, Tenancy,
-    Tenant, Till, UNIT, both, bytes, called, done, giver, holding, install, kept_by, landed, me,
-    proof, ran, settled, shown, told, within,
+    Credits, GAME, Grounds, Ledger, Prices, Quota, Residence, SHOP, Settled, ShardId, Shared,
+    Tenancy, Tenant, Till, UNIT, both, bytes, called, done, giver, holding, install, kept_by,
+    landed, me, proof, ran, settled, shown, told, within,
 };
 use crate::fixture::{Tick, committee, vouchers};
 use crate::order::Order;
-use crate::replica::Settled;
-use crate::replica::rules::fixture::{DRAWS, shop, with_value as valued};
+use crate::replica::rules::fixture::{DRAWS, seated, shop, with_value as valued};
 use crate::replica::rules::shared::{Deposit, Errand, Overdue};
 use crate::view::Time;
 
@@ -412,4 +412,76 @@ fn a_space_takes_its_timers_along() {
     let erase = (Vec::new(), proof(&giver, 2, &errand(1)));
     assert_eq!(told(&settled(&mut taker, 2, vec![erase])), [None]);
     assert_eq!((set(&taker, SHOP), next(&taker)), (0, None), "erased");
+}
+
+/// How many requests the shard of `ledger` awaits the answers to.
+fn awaited(ledger: &Ledger) -> usize {
+    seated(1, |sitting| ledger.requests(sitting)).len()
+}
+
+#[test]
+fn a_timer_is_heard_of_while_those_before_it_await_answers() {
+    let mut ledger = shops();
+    done(&mut ledger, vec![called(SHOP, "sets", "timer|look"); 5]);
+    for second in 1..=5 {
+        empty(&mut ledger, second);
+    }
+    assert_eq!((awaited(&ledger), set(&ledger, SHOP)), (5, 5));
+}
+
+#[test]
+fn a_space_has_only_so_many_calls_that_await_answers() {
+    let mut ledger = shops();
+    let looks = |tenant, count| vec![called(tenant, "steps", "look"); count];
+    let awaiting = |settled: &[Settled]| {
+        let those = settled.iter().filter(|one| **one == Settled::Awaiting);
+        those.count()
+    };
+    let crowded = Settled::Applied(Applied::Data(Outcome::Aborted(Abort::Crowded)));
+    // The nonces of one height are few.
+    for _height in 0..8 {
+        assert_eq!(awaiting(&ran(&mut ledger, 1, looks(SHOP, 16))), 16);
+    }
+    assert_eq!(ran(&mut ledger, 1, looks(SHOP, 1)), [crowded]);
+    assert_eq!(awaiting(&ran(&mut ledger, 1, looks(GAME, 2))), 2);
+}
+
+#[test]
+fn a_timer_that_finds_no_room_is_heard_of_later() {
+    let mut ledger = shops();
+    for _height in 0..8 {
+        let _looks = ran(&mut ledger, 1, vec![called(SHOP, "steps", "look"); 16]);
+    }
+    done(
+        &mut ledger,
+        vec![called(SHOP, "sets", "timer|look, write seat")],
+    );
+    empty(&mut ledger, 2);
+    assert_eq!((awaited(&ledger), set(&ledger, SHOP)), (128, 1));
+    // The others took too long by then.
+    empty(&mut ledger, 32);
+    empty(&mut ledger, 33);
+    assert_eq!((awaited(&ledger), set(&ledger, SHOP)), (1, 1));
+}
+
+#[test]
+fn a_timer_that_waited_for_another_and_drew_nothing_fires_later() {
+    let mut ledger = shops().dealt(&vouchers());
+    let _pays = ran(
+        &mut ledger,
+        1,
+        vec![called(SHOP, "steps", "write seat, pay")],
+    );
+    let steps = "timer|read seat, write other, bet a";
+    done(&mut ledger, vec![called(SHOP, "sets", steps)]);
+    with_value(&mut ledger, 2, 9);
+    assert_eq!((awaited(&ledger), set(&ledger, SHOP)), (1, 1), "it waits");
+    empty(&mut ledger, 3);
+    assert_eq!(next(&ledger), Some(31_000), "once the other took too long");
+    empty(&mut ledger, 32);
+    assert_eq!((awaited(&ledger), set(&ledger, SHOP)), (0, 1));
+    assert_eq!(ledger.take_undrawn().len(), 1);
+    assert_eq!(next(&ledger), Some(32_000), "at the next height");
+    with_value(&mut ledger, 33, 9);
+    assert_eq!((awaited(&ledger), set(&ledger, SHOP)), (1, 1));
 }

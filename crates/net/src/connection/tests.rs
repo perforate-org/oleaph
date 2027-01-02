@@ -6,6 +6,7 @@ use std::time::Duration;
 use oleaph_client::{Mismatch, Reach as _, Request};
 use oleaph_crypto::NodeSecret;
 use oleaph_raft::{Member, NodeId, Settings, Transport as _};
+use oleaph_release::Speech;
 use quinn::crypto::rustls::QuicServerConfig;
 
 use super::losses::Tolerant;
@@ -13,7 +14,7 @@ use super::{Channel, DIAL_TIMEOUT, Post, REDIAL, resting};
 use crate::Endpoint;
 use crate::Store;
 use crate::roster::{Roster, Strangers};
-use crate::tls::{ALPN, Identity};
+use crate::tls::{Identity, agreed};
 
 const LOOPBACK: &str = "127.0.0.1:0";
 
@@ -168,9 +169,9 @@ async fn a_client_is_told_that_a_key_is_wrong() {
     store.shutdown().unwrap();
 }
 
-/// A node of the release `alpn` names, which answers whoever asks what no
+/// A node that speaks what `names` are, the best first, which answers whoever asks what no
 /// client can read, and reads nothing itself.
-fn foreign(alpn: &[u8], store: &Store) -> oleaph_raft::Peer {
+fn foreign(names: &[&str], store: &Store) -> oleaph_raft::Peer {
     let known = vec![secret(9).transport_key()];
     let strangers = Strangers::TurnedAway;
     let memberships = store.inbox().memberships();
@@ -179,7 +180,7 @@ fn foreign(alpn: &[u8], store: &Store) -> oleaph_raft::Peer {
         .unwrap()
         .server(Arc::new(roster))
         .unwrap();
-    tls.alpn_protocols = vec![alpn.to_vec()];
+    tls.alpn_protocols = names.iter().map(|name| name.as_bytes().to_vec()).collect();
     let crypto = QuicServerConfig::try_from(tls).unwrap();
     let own = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(1), BTreeMap::new()).unwrap();
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
@@ -197,27 +198,74 @@ fn foreign(alpn: &[u8], store: &Store) -> oleaph_raft::Peer {
 }
 
 //= docs/install.md#which-versions-go-together
-//# Nodes talk to each other, and clients to nodes, only if the first two
-//# numbers of their versions are the same. A trial version, such as
-//# `0.1.0-alpha.1`, talks only to the very same one.
+//# Clients have a version of their own for what they say, and talk to every
+//# node that knows it, whatever the version of the node.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_client_is_told_that_a_node_is_of_another_release() {
     let (store, server, _peer, _dir) = alone();
     let release = Some(Mismatch::Release);
-    let other = foreign(b"oleaph/9999.0/", &store);
+    let other = foreign(&["oleaph/9999.0/", "oleaph-client/9999"], &store);
     let unsent = io::ErrorKind::NotConnected;
     assert_eq!(turned(&other).await, (release, unsent), "by its name");
-    let unread = foreign(ALPN, &store);
+    let nodes = foreign(Speech::Nodes.names(), &store);
+    assert_eq!(turned(&nodes).await, (release, unsent), "as nodes talk");
+    let newer = ["oleaph/9999.0/", "oleaph-client/9999"];
+    let unread = foreign(&[&newer, Speech::Clients.names()].concat(), &store);
     let sent = io::ErrorKind::InvalidData;
     assert_eq!(turned(&unread).await, (release, sent), "by its answer");
     drop(server);
     store.shutdown().unwrap();
 }
 
+//= docs/install.md#which-versions-go-together
+//# Nodes talk to each other only if the first two numbers of their versions are
+//# the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nodes_talk_as_both_their_releases_do() {
+    let (store, server, _peer, _dir) = alone();
+    let own = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(9), BTreeMap::new()).unwrap();
+    let meet = async |names: &[&str]| {
+        let peer = foreign(names, &store);
+        let mut link = own.transport().connect(NodeId::new(1), &peer);
+        let met = link.connection().await;
+        met.map(|open| agreed(&open))
+            .map_err(|error| Mismatch::of(&error))
+    };
+    let newer = "oleaph/9999.0/";
+    let both = [&[newer], Speech::Nodes.names()].concat();
+    assert_eq!(meet(&both).await, Ok(Some(Speech::Nodes)), "one after");
+    let apart = [&[newer], Speech::Clients.names()].concat();
+    assert_eq!(meet(&apart).await, Err(Some(Mismatch::Release)));
+    drop(server);
+    store.shutdown().unwrap();
+}
+
+#[test]
+fn what_nodes_say_is_not_said_as_a_client() {
+    for (channel, speech) in [
+        (Channel::Client, Speech::Clients),
+        (Channel::Introduced, Speech::Clients),
+        (Channel::Letter, Speech::Clients),
+        (Channel::Raft, Speech::Nodes),
+        (Channel::Meta, Speech::Nodes),
+        (Channel::Bft, Speech::Nodes),
+        (Channel::Steer, Speech::Nodes),
+        (Channel::Publish, Speech::Nodes),
+        (Channel::Copy, Speech::Nodes),
+        (Channel::Logs, Speech::Nodes),
+    ] {
+        let said = [channel.tag(), 7];
+        for heard in Speech::ALL {
+            let split = (heard == speech).then_some((channel, &said[1..]));
+            assert_eq!(Channel::split(heard, &said), split, "{channel:?}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_whole_burst_goes_out_before_its_peer_read_any_of_it() {
     let (store, server, _peer, _dir) = alone();
-    let peer = foreign(ALPN, &store);
+    let peer = foreign(Speech::Nodes.names(), &store);
     let known = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(9), BTreeMap::new()).unwrap();
     let mut link = known.transport().connect(NodeId::new(1), &peer);
     let connection = link.connection().await.unwrap();
@@ -236,7 +284,7 @@ async fn a_whole_burst_goes_out_before_its_peer_read_any_of_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_connection_sends_faster_as_all_of_it_comes() {
     let (store, server, _peer, _dir) = alone();
-    let peer = foreign(ALPN, &store);
+    let peer = foreign(Speech::Nodes.names(), &store);
     let known = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(9), BTreeMap::new()).unwrap();
     let mut quic = known.transport();
     let mut slow = quinn::TransportConfig::default();

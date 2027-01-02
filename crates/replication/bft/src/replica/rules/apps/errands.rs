@@ -57,15 +57,16 @@ fn rewriting(kv: &FieldedState) -> Option<&AppName> {
 
 /// The errands of `kv`, the keys `shard` holds, on its `terms`, at `now`, in
 /// the order they were asked for, by what the members of `committee` say in
-/// `answers`, but for the `handlers` members run across shards, in a height
-/// that `began` at this version.
+/// `answers`, but for the `handlers` members run across shards, and for the
+/// outcalls whose calls are `waiting`, in a height that `began` at this version.
 pub(super) fn due(
     (shard, terms, kv): (&Shard, &Terms, &FieldedState),
     (answers, handlers, committee): (&Answers, &Handlers, &Committee),
-    (began, now): (Version, Deadline),
+    ((began, now), waiting): ((Version, Deadline), &BTreeSet<OutcallId>),
 ) -> Errands {
     let refused = |id| Errand::Tell(Outcalled::replied(id, Err(Unanswered::Refused)));
-    let due = kv.outbox().filter_map(|(id, sent)| {
+    let outbox = kv.outbox().filter(|(id, _)| !waiting.contains(id));
+    let due = outbox.filter_map(|(id, sent)| {
         if let Some(until) = handlers.until(Due::Answer(id)) {
             let passed = until.has_passed(now).then(|| handlers.answer(id));
             return passed.flatten().cloned().map(Errand::Drop);
@@ -114,10 +115,12 @@ fn given_up(kv: &FieldedState, mail: &Mail) -> Option<Deadline> {
 
 /// The first moment `kv`, the keys `shard` holds, has an errand at on its
 /// `terms`, if it has any, by what the members of `committee` say in
-/// `answers`, and until when they run the `handlers`.
+/// `answers`, and until when they run the `handlers`, but for the outcalls whose
+/// calls are `waiting`.
 pub(super) fn next(
     (shard, terms, kv): (&Shard, &Terms, &FieldedState),
     (answers, handlers, committee): (&Answers, &Handlers, &Committee),
+    waiting: &BTreeSet<OutcallId>,
 ) -> Option<Deadline> {
     let awaited: BTreeSet<OutcallId> = answers::requests(kv).map(|(id, _)| id).collect();
     // One it keeps for members to run is no errand but once it lapses.
@@ -127,6 +130,7 @@ pub(super) fn next(
     };
     let asked = kv
         .outbox()
+        .filter(|(id, _)| !waiting.contains(id))
         .filter_map(|(id, sent)| {
             let carried = Call::delivered(sent);
             let until = handlers.until(Due::Answer(id));

@@ -67,6 +67,7 @@ oleaph-hands.workspace = true
 oleaph-http.workspace = true
 oleaph-objects.workspace = true
 oleaph-rollout.workspace = true
+oleaph-passes.workspace = true
 oleaph-postgres.workspace = true
 oleaph-publish.workspace = true
 oleaph-mcp.workspace = true

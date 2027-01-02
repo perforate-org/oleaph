@@ -3,8 +3,6 @@
 
 use std::time::Duration;
 
-use super::Request;
-
 /// The host at which apps find the models of their nodes, as the APIs of
 /// `OpenAI` and Anthropic have them, over plain HTTP.
 ///
@@ -34,38 +32,18 @@ impl Addressee {
     }
 }
 
-impl Request {
-    /// Whom it is for.
-    #[must_use]
-    pub fn addressee(&self) -> Addressee {
-        if self.of_model().is_some() {
-            Addressee::Model
-        } else {
-            Addressee::Web
-        }
-    }
-
-    /// The path that it asks a model for, if it does, with what follows.
-    #[must_use]
-    pub fn of_model(&self) -> Option<&str> {
-        let (host, path) = self
-            .url()
-            .strip_prefix("http://")?
-            .split_at_checked(MODELS.len())?;
-        (host == MODELS && path.starts_with('/')).then_some(path)
-    }
-
-    /// Whether it changes nothing, whoever it is for.
-    #[must_use]
-    pub fn only_reads(&self) -> bool {
-        self.method().only_reads() || self.addressee() == Addressee::Model
-    }
+/// The path that `url` asks a model for, if it does, with what follows.
+pub(super) fn of_model(url: &str) -> Option<&str> {
+    let (host, path) = url
+        .strip_prefix("http://")?
+        .split_at_checked(MODELS.len())?;
+    (host == MODELS && path.starts_with('/')).then_some(path)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Addressee, Request};
-    use crate::command::outcall::Method;
+    use super::Addressee;
+    use crate::command::outcall::{Method, Request};
 
     #[test]
     fn a_request_is_for_a_model_at_the_host_of_models_alone() {

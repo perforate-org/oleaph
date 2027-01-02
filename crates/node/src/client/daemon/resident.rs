@@ -1,5 +1,6 @@
 //! A resident program as a group of processes, which Unix ends whole.
 
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ use oleaph_client::Shards as _;
 use oleaph_join::resolve;
 use oleaph_lenticel::{Fetcher, OleaphBoard, OleaphLease, OleaphMailbox, OleaphPlot, Secret};
 use oleaph_meta::{Assurance, SpaceName};
+use oleaph_passes::Password;
 use tokio::runtime::Handle;
 use tokio::signal::ctrl_c;
 use tokio::signal::unix::{SignalKind, signal};
@@ -40,7 +42,7 @@ const LEASE: Duration = Duration::from_secs(6);
 pub async fn run(resident: &Resident) -> Result<(), NodeError> {
     tracing_subscriber::fmt()
         .with_max_level(LevelFilter::INFO)
-        .with_writer(std::io::stderr)
+        .with_writer(io::stderr)
         .init();
     let joining = resident.joining();
     let hooks = Hooks::unpack(&joining.entry().dir().join("lenticel"))?;
@@ -48,12 +50,14 @@ pub async fn run(resident: &Resident) -> Result<(), NodeError> {
     let mut program = args.iter().fold(Program::new(command), Program::arg);
     let redis = resident
         .redis()
-        .map(std::net::TcpListener::bind)
+        .map(|addr| io::Result::Ok((std::net::TcpListener::bind(addr)?, Password::random()?)))
         .transpose()?;
-    if let Some(listener) = &redis {
+    if let Some((listener, password)) = &redis {
         // Its scripts run here, on what the open turn wrote.
         crate::speak_lua();
-        program = program.env("REDIS_URL", format!("redis://{}", listener.local_addr()?));
+        // Others on the machine reach the address too.
+        let (password, at) = (password.text().unwrap_or_default(), listener.local_addr()?);
+        program = program.env("REDIS_URL", format!("redis://:{password}@{at}"));
     }
     let (endpoint, client) = joining.entry().join().await?;
     let space = resolve(&client, joining.space()).await?;
@@ -68,8 +72,8 @@ pub async fn run(resident: &Resident) -> Result<(), NodeError> {
     let mut plot = OleaphPlot::new(Arc::clone(&shards), space, name, runtime)
         .claimed_with(&lease)
         .sending(Arc::new(oleaph_http::Outside::new(sender)));
-    if let Some(listener) = redis {
-        plot = plot.with_redis(listener);
+    if let Some((listener, password)) = redis {
+        plot = plot.with_redis(listener, &password);
     }
     let others = Elsewhere::of(resident);
     let elsewhere = if others.is_empty() {
@@ -139,13 +143,13 @@ pub async fn run(resident: &Resident) -> Result<(), NodeError> {
 /// The secret of the daemon of `plot`, which is made if there is none.
 async fn secret(plot: &OleaphPlot<Joined>) -> Result<Secret, NodeError> {
     let mut drawn = [0; 32];
-    getrandom::fill(&mut drawn).map_err(std::io::Error::other)?;
+    getrandom::fill(&mut drawn).map_err(io::Error::other)?;
     Ok(plot.secret(drawn).await?)
 }
 
 /// `named` with the tokens in its file. Runners tell each other over `board`
 /// what a service sends only once.
-fn connected(named: &Named, board: impl Board + Send + 'static) -> std::io::Result<Platform> {
+fn connected(named: &Named, board: impl Board + Send + 'static) -> io::Result<Platform> {
     Ok(match named {
         Named::Discord(bot) => discord(bot)?.into(),
         Named::Slack(app) => slack(app)?.into(),
@@ -154,7 +158,7 @@ fn connected(named: &Named, board: impl Board + Send + 'static) -> std::io::Resu
     })
 }
 
-fn discord(named: &platform::Discord) -> std::io::Result<Discord> {
+fn discord(named: &platform::Discord) -> io::Result<Discord> {
     let bot = Discord::new(std::fs::read_to_string(named.token())?.trim());
     Ok(match named.at() {
         Some((gateway, api)) => bot.at(gateway, api),
@@ -162,7 +166,7 @@ fn discord(named: &platform::Discord) -> std::io::Result<Discord> {
     })
 }
 
-fn telegram(named: &platform::Telegram) -> std::io::Result<Telegram> {
+fn telegram(named: &platform::Telegram) -> io::Result<Telegram> {
     let bot = Telegram::new(std::fs::read_to_string(named.token())?.trim());
     Ok(match named.at() {
         Some(url) => bot.at(url),
@@ -170,13 +174,13 @@ fn telegram(named: &platform::Telegram) -> std::io::Result<Telegram> {
     })
 }
 
-fn twitch(named: &platform::Twitch) -> std::io::Result<Twitch> {
+fn twitch(named: &platform::Twitch) -> io::Result<Twitch> {
     let text = std::fs::read_to_string(named.credentials())?;
     let mut words = text.split_whitespace();
     let (Some(id), Some(secret), Some(token), None) =
         (words.next(), words.next(), words.next(), words.next())
     else {
-        return Err(std::io::Error::other(format!(
+        return Err(io::Error::other(format!(
             "{} needs the app's id, its secret and a refresh token",
             named.credentials().display()
         )));
@@ -188,11 +192,11 @@ fn twitch(named: &platform::Twitch) -> std::io::Result<Twitch> {
     })
 }
 
-fn slack(named: &platform::Slack) -> std::io::Result<Slack> {
+fn slack(named: &platform::Slack) -> io::Result<Slack> {
     let text = std::fs::read_to_string(named.tokens())?;
     let mut tokens = text.split_whitespace();
     let (Some(app), Some(bot), None) = (tokens.next(), tokens.next(), tokens.next()) else {
-        return Err(std::io::Error::other(format!(
+        return Err(io::Error::other(format!(
             "{} needs two tokens, the app's and the bot's",
             named.tokens().display()
         )));

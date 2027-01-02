@@ -144,28 +144,37 @@ impl Inner {
     /// `context` is woken once anything moved.
     fn answered(&mut self, number: u32, context: &Context<'_>) -> Poll<()> {
         let there = match self.sent.get(&number) {
-            Some(Sent::Writing(..) | Sent::Awaiting) => false,
-            Some(Sent::Answered(at, _)) => *at <= self.now(),
-            None => true,
+            Some(Sent::Writing(..) | Sent::Awaiting) => Poll::Pending,
+            Some(Sent::Answered(at, _)) => self.by_now(*at),
+            None => Poll::Ready(()),
         };
-        self.once(there, context)
+        self.told(there, context)
     }
 
     /// Whether `moment` came. If not, `context` is woken once anything moved.
     fn came(&mut self, moment: Option<u64>, context: &Context<'_>) -> Poll<()> {
-        let came = moment.is_some_and(|moment| moment <= self.now());
-        if !came {
+        let came = moment.map_or(Poll::Pending, |moment| self.by_now(moment));
+        if came.is_pending() {
             self.moments.extend(moment);
         }
-        self.once(came, context)
+        self.told(came, context)
     }
 
-    fn once(&mut self, there: bool, context: &Context<'_>) -> Poll<()> {
-        if there {
-            return Poll::Ready(());
+    /// Ready if the handler's clock reads `moment`, or later.
+    fn by_now(&self, moment: u64) -> Poll<()> {
+        if moment <= self.now() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
         }
-        self.waiting.push(context.waker().clone());
-        Poll::Pending
+    }
+
+    /// `there`, whose `context` is woken once anything moved if it waits.
+    fn told(&mut self, there: Poll<()>, context: &Context<'_>) -> Poll<()> {
+        if there.is_pending() {
+            self.waiting.push(context.waker().clone());
+        }
+        there
     }
 
     /// When the first answer came that the handler has not heard of yet.
@@ -173,7 +182,7 @@ impl Inner {
         let now = self.now();
         let came = self.sent.values().filter_map(|sent| match sent {
             Sent::Answered(at, _) if *at > now => Some(*at),
-            _ => None,
+            Sent::Answered(..) | Sent::Writing(_) | Sent::Awaiting => None,
         });
         came.min()
     }

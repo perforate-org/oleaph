@@ -380,23 +380,11 @@ impl Transaction {
         (self.writes, self.telling.map(|telling| *telling))
     }
 
-    /// Appends `read_at u64 | keys u32 | key* | ranges u32 | (start bound |
-    /// end bound)*`, then the writes as [`WriteBatch`] encodes them, and
-    /// what it tells as [`Telling::put`] does. A bound is tag 0 unbounded, 1
-    /// with an included key, 2 with an excluded one; keys are length prefixed.
+    /// Appends `read_at u64`, then the reads as [`ReadSet`] and the writes as
+    /// [`WriteBatch`] encodes them, and what it tells as [`Telling::put`] does.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         out.extend_from_slice(&self.read_at.get().to_le_bytes());
-        let keys = u32::try_from(self.reads.keys.len()).map_err(|_| Error::BatchTooLarge)?;
-        out.extend_from_slice(&keys.to_le_bytes());
-        for key in &self.reads.keys {
-            put_bytes(out, key).map_err(Error::too_large)?;
-        }
-        let ranges = u32::try_from(self.reads.ranges.len()).map_err(|_| Error::BatchTooLarge)?;
-        out.extend_from_slice(&ranges.to_le_bytes());
-        for range in &self.reads.ranges {
-            put_bound(out, range.start())?;
-            put_bound(out, range.end())?;
-        }
+        self.reads.encode(out)?;
         self.writes.encode(out)?;
         Telling::put(self.tells(), out)
     }
@@ -404,19 +392,10 @@ impl Transaction {
     /// Reads a transaction written by [`Transaction::encode`].
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let read_at = Version::new(reader.read()?);
-        let mut keys = BTreeSet::new();
-        for _ in 0..reader.read::<u32>()? {
-            let _new: bool = keys.insert(reader.bytes()?.to_vec());
-        }
-        let mut ranges = Vec::new();
-        for _ in 0..reader.read::<u32>()? {
-            let start = bound(reader)?;
-            let end = bound(reader)?;
-            ranges.push(KeyRange::new(start, end));
-        }
+        let reads = ReadSet::decode(reader)?;
         let writes = WriteBatch::decode(reader)?;
         let telling = Telling::read(reader)?;
-        Ok(Self::new(read_at, ReadSet::new(keys, ranges), writes).telling(telling))
+        Ok(Self::new(read_at, reads, writes).telling(telling))
     }
 }
 
@@ -509,6 +488,39 @@ impl ReadSet {
     pub(crate) fn add(&mut self, other: &Self) {
         self.keys.extend(other.keys.iter().cloned());
         self.ranges.extend_from_slice(&other.ranges);
+    }
+
+    /// Appends `keys u32 | key* | ranges u32 | (start bound | end bound)*`. A
+    /// bound is tag 0 unbounded, 1 with an included key, 2 with an excluded
+    /// one; keys are length prefixed.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+        let keys = u32::try_from(self.keys.len()).map_err(|_| Error::BatchTooLarge)?;
+        out.extend_from_slice(&keys.to_le_bytes());
+        for key in &self.keys {
+            put_bytes(out, key).map_err(Error::too_large)?;
+        }
+        let ranges = u32::try_from(self.ranges.len()).map_err(|_| Error::BatchTooLarge)?;
+        out.extend_from_slice(&ranges.to_le_bytes());
+        for range in &self.ranges {
+            put_bound(out, range.start())?;
+            put_bound(out, range.end())?;
+        }
+        Ok(())
+    }
+
+    /// Reads what [`ReadSet::encode`] wrote.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let mut keys = BTreeSet::new();
+        for _ in 0..reader.read::<u32>()? {
+            let _new: bool = keys.insert(reader.bytes()?.to_vec());
+        }
+        let mut ranges = Vec::new();
+        for _ in 0..reader.read::<u32>()? {
+            let start = bound(reader)?;
+            let end = bound(reader)?;
+            ranges.push(KeyRange::new(start, end));
+        }
+        Ok(Self::new(keys, ranges))
     }
 }
 

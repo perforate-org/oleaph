@@ -4,6 +4,7 @@
 
 pub(crate) mod absence;
 pub(crate) mod announcement;
+pub(crate) mod gateways;
 pub(crate) mod image;
 pub mod keepers;
 pub(crate) mod levels;

@@ -46,15 +46,22 @@ pub(crate) fn a_program_lives_as_long_as_its_runner(dir: &str, peer: &str) {
     let hook = hook.canonicalize().unwrap();
     assert!(options.contains(hook.to_str().unwrap()), "{options}");
 
-    let redis = line();
-    let mut redis = TcpStream::connect(redis.strip_prefix("redis://").unwrap()).unwrap();
+    let url = line();
+    let (password, server) = url
+        .strip_prefix("redis://:")
+        .and_then(|rest| rest.split_once('@'))
+        .unwrap();
+    let mut redis = TcpStream::connect(server).unwrap();
+    let shows = format!("AUTH {password}");
     for (command, expected) in [
+        ("INCR total", "-NOAUTH"),
+        (&shows, "+OK"),
         ("INCR total", ":1"),
         ("INCR total", ":2"),
         ("EVAL return(redis.call('GET',KEYS[1])..'!') 1 total", "$2"),
     ] {
         writeln!(redis, "{command}\r").unwrap();
-        let mut reply = [0; 8];
+        let mut reply = [0; 64];
         let length = redis.read(&mut reply).unwrap();
         let reply = String::from_utf8_lossy(reply.get(..length).unwrap_or_default());
         assert!(reply.starts_with(expected), "{command}: {reply}");
@@ -110,33 +117,41 @@ impl Clerk {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let said = BufReader::new(runner.stderr.take().unwrap()).lines();
-        let clerk = Self(runner);
-        let (tells, told) = channel();
-        // It goes on to say things, which are to go somewhere.
-        let _reading = std::thread::spawn(move || {
-            said.map_while(Result::ok)
-                .for_each(|line| drop(tells.send(line)));
-        });
-        let mut lines = std::iter::repeat_with(|| told.recv_timeout(ANSWER_TIMEOUT).unwrap());
-        let principal = lines.find_map(|line| {
-            let principal = line.strip_prefix("clerk signs as ")?;
-            Some(principal.to_owned())
-        });
-        (clerk, principal.unwrap())
+        let principal = principal_told(&mut runner, "clerk");
+        (Self(runner), principal)
     }
 }
 
-/// Buys a seat of the app `web` twice, and says what came of each.
+/// The principal that the daemon `name`, whose lines `runner` pipes, says that
+/// it signs as.
+fn principal_told(runner: &mut Child, name: &str) -> String {
+    let said = BufReader::new(runner.stderr.take().unwrap()).lines();
+    let (tells, told) = channel();
+    // It goes on to say things, which are to go somewhere.
+    let _reading = std::thread::spawn(move || {
+        said.map_while(Result::ok)
+            .for_each(|line| drop(tells.send(line)));
+    });
+    let signs = format!("{name} signs as ");
+    let mut lines = std::iter::repeat_with(|| told.recv_timeout(ANSWER_TIMEOUT).unwrap());
+    let principal = lines.find_map(|line| line.strip_prefix(&signs).map(str::to_owned));
+    principal.unwrap()
+}
+
+/// Buys a seat of an app twice, and says what came of each.
 const BUYS: &str = r#"
 import os, time, urllib.error, urllib.request
-for _ in range(2):
-    call = urllib.request.Request("http://web.oleaph.internal/buy/1", method="POST",
-                                  data=os.environ["PAY"].encode())
+def buy():
+    call = urllib.request.Request(f"http://{os.environ['APP']}.oleaph.internal/buy/1",
+                                  method="POST", data=os.environ["PAY"].encode())
     try:
-        reply = urllib.request.urlopen(call)
+        return urllib.request.urlopen(call)
     except urllib.error.HTTPError as refused:
-        reply = refused
+        return refused
+for _ in range(2):
+    # Until the space of the app lets it in, that refuses it.
+    while (reply := buy()).status not in (200, 409):
+        time.sleep(0.2)
     print(reply.status, reply.read().decode(), flush=True)
 time.sleep(600)
 "#;
@@ -153,20 +168,41 @@ impl Drop for Buyer {
 }
 
 impl Buyer {
-    /// Starts it with the client key in `dir`, by `peer`. It has the app pay at
+    /// Starts it with the client key in `dir`, by `joining`. It has `app` pay at
     /// `url`.
-    pub(super) fn start(dir: &Path, peer: &str, url: &str) -> Self {
-        let mut runner = Command::new(OLEAPH)
+    pub(super) fn start(dir: &Path, joining: &[&str], (app, url): (&str, &str)) -> Self {
+        Self::of(&mut Self::runner((dir, joining), (app, url)))
+    }
+
+    /// Starts one that calls an app of a BFT space, as [`Buyer::start`] does:
+    /// itself and the principal it signs as.
+    pub(super) fn start_signing(
+        dir: &Path,
+        joining: &[&str],
+        bought: (&str, &str),
+    ) -> (Self, String) {
+        let mut runner = Self::runner((dir, joining), bought);
+        let mut buyer = Self::of(runner.stderr(Stdio::piped()));
+        let principal = principal_told(&mut buyer.0, "buyer");
+        (buyer, principal)
+    }
+
+    fn runner((dir, joining): (&Path, &[&str]), (app, url): (&str, &str)) -> Command {
+        let mut runner = Command::new(OLEAPH);
+        let _runner = runner
             .args(["daemon", "buyer", "--dir", dir.to_str().unwrap()])
-            .args(["--peer", peer, "--app", "web", "--serve"])
+            .args(joining)
+            .args(["--app", app, "--serve"])
             .args(["--", "python3", "-c", BUYS])
-            .env("PAY", url)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap();
-        let said = BufReader::new(runner.stdout.take().unwrap()).lines();
-        Self(runner, said)
+            .envs([("PAY", url), ("APP", app)])
+            .stdout(Stdio::piped());
+        runner
+    }
+
+    fn of(runner: &mut Command) -> Self {
+        let mut running = runner.spawn().unwrap();
+        let said = BufReader::new(running.stdout.take().unwrap()).lines();
+        Self(running, said)
     }
 
     /// What its program says next.

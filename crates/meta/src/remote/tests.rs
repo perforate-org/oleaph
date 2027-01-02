@@ -34,7 +34,7 @@ use crate::moving::{
     Ordered, Unordered,
 };
 use crate::nodes::announcement::tests::announcements;
-use crate::nodes::announcement::tests::gateways;
+use crate::nodes::gateways::tests::gateways;
 use crate::nodes::placement::Reported;
 use crate::nodes::placement::tests::{placements, shards};
 use crate::registry::Registry;
@@ -75,7 +75,7 @@ fn registry(
     out.extend_from_slice(&[0; 92]);
     out.extend_from_slice(&u32::try_from(by_node.len()).unwrap().to_le_bytes());
     for gateway in by_node.values() {
-        gateway.encode(&mut out);
+        gateway.encode(&mut out).unwrap();
     }
     // No judges, no keepers, no layout ever, nobody away, and no levels.
     out.extend_from_slice(&[0; 27]);

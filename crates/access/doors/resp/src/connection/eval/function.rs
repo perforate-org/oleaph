@@ -15,6 +15,7 @@
 //! at once when a call names a function this server does not know.
 //! (Redis Cluster loads a library on one node alone.)
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use oleaph_storage::group::{self, Slot};
@@ -41,16 +42,17 @@ fn libraries_key() -> Vec<u8> {
     group::reserved(Slot::of(b"functions"), b"libraries")
 }
 
-/// The libraries a server read last, and when.
+/// The libraries a server read last of each database, and when. Those of one
+/// say nothing of another, which is another space's.
 #[derive(Debug, Default)]
-pub(super) struct Libraries(Mutex<Option<(Instant, Vec<Library>)>>);
+pub(super) struct Libraries(Mutex<BTreeMap<u32, (Instant, Vec<Library>)>>);
 
 impl Libraries {
-    /// Runs `function` on the keys of `fetch`, once `routed` finds the keys of a
-    /// call's names on one shard.
+    /// Runs `function` on the keys of `fetch`, those of database `number`, once
+    /// `routed` finds the keys of a call's names on one shard.
     pub(super) async fn run(
         &self,
-        fetch: &mut Fetch<'_, impl Keyspace>,
+        (fetch, number): (&mut Fetch<'_, impl Keyspace>, u32),
         function: Function,
         routed: impl Fn(&[Vec<u8>]) -> Result<(), Refusal>,
     ) -> Result<Reply, Refusal> {
@@ -62,7 +64,7 @@ impl Libraries {
                 access,
             } => {
                 routed(&keys)?;
-                let library = self.of(fetch, &name).await?;
+                let library = self.of((fetch, number), &name).await?;
                 let writes = library.function(&name).map(Registered::writes);
                 if access == Access::Read && writes != Some(Writes::Never) {
                     return Err(Refusal::WritingFunction);
@@ -87,17 +89,19 @@ impl Libraries {
                     Err(Unregistered::Uninterpreted | _) => return Err(Refusal::NoLua),
                 };
                 let name = library.name().to_vec();
-                self.change(fetch, |libraries| load(libraries, library.clone(), kept))
-                    .await?;
+                self.change((fetch, number), |libraries| {
+                    load(libraries, library.clone(), kept)
+                })
+                .await?;
                 Ok(Reply::Bulk(name))
             }
             Function::Delete(name) => {
-                self.change(fetch, |libraries| delete(libraries, &name))
+                self.change((fetch, number), |libraries| delete(libraries, &name))
                     .await?;
                 Ok(Reply::OK)
             }
             Function::List { matching, code } => {
-                let libraries = self.read(fetch).await?;
+                let libraries = self.read((fetch, number)).await?;
                 Ok(Reply::Array(
                     libraries
                         .iter()
@@ -111,7 +115,7 @@ impl Libraries {
                 ))
             }
             Function::Flush => {
-                self.change(fetch, |libraries| {
+                self.change((fetch, number), |libraries| {
                     libraries.clear();
                     Ok(())
                 })
@@ -126,7 +130,7 @@ impl Libraries {
     /// now.
     async fn of(
         &self,
-        fetch: &mut Fetch<'_, impl Keyspace>,
+        (fetch, number): (&mut Fetch<'_, impl Keyspace>, u32),
         name: &[u8],
     ) -> Result<Library, Refusal> {
         let registers = |libraries: &[Library]| {
@@ -135,28 +139,34 @@ impl Libraries {
                 .find(|library| library.function(name).is_some())
                 .cloned()
         };
-        if let Some((read, libraries)) = &*self.0.lock()
+        if let Some((read, libraries)) = self.0.lock().get(&number)
             && read.elapsed() < FRESH
             && let Some(library) = registers(libraries)
         {
             return Ok(library);
         }
-        registers(&self.read(fetch).await?).ok_or(Refusal::NoFunction)
+        registers(&self.read((fetch, number)).await?).ok_or(Refusal::NoFunction)
     }
 
     /// The libraries as the keys hold them now, which the server then
     /// keeps.
-    async fn read(&self, fetch: &mut Fetch<'_, impl Keyspace>) -> Result<Vec<Library>, Refusal> {
+    async fn read(
+        &self,
+        (fetch, number): (&mut Fetch<'_, impl Keyspace>, u32),
+    ) -> Result<Vec<Library>, Refusal> {
         let held = fetch.get(&libraries_key()).await?;
         let libraries = decode(held.as_deref())?;
-        *self.0.lock() = Some((Instant::now(), libraries.clone()));
+        let _before = self
+            .0
+            .lock()
+            .insert(number, (Instant::now(), libraries.clone()));
         Ok(libraries)
     }
 
     /// Changes the libraries as `change` says, as one with reading them.
     async fn change(
         &self,
-        fetch: &mut Fetch<'_, impl Keyspace>,
+        (fetch, number): (&mut Fetch<'_, impl Keyspace>, u32),
         mut change: impl FnMut(&mut Vec<Library>) -> Result<(), Refusal>,
     ) -> Result<(), Refusal> {
         let key = libraries_key();
@@ -167,7 +177,7 @@ impl Libraries {
             let script = Script::new().put(key.clone(), encode(&libraries)?, When::Always);
             match fetch.run_watching(script, watched).await {
                 Ok(_) => {
-                    *self.0.lock() = Some((Instant::now(), libraries));
+                    let _before = self.0.lock().insert(number, (Instant::now(), libraries));
                     return Ok(());
                 }
                 Err(Miss::Failed(error)) if error.is_outdated() => {}

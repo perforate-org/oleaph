@@ -12,9 +12,10 @@ use std::time::Duration;
 use oleaph_client::{Error, Indexed, Indexing, Page, Ranked, Ranking, Watched};
 use oleaph_doors::Load;
 use oleaph_storage::{
-    Abort, Answer as Said, Call, Failure, KeyValue, Quota, Script, Span, WriteBatch,
+    Abort, Access, Answer as Said, Call, Failure, KeyValue, Op, Quota, Script, Span, WriteBatch,
 };
 
+use crate::connection::standing::allowed;
 use crate::keyspace::Keyspace;
 use crate::refusal::Refusal;
 
@@ -48,6 +49,8 @@ pub(super) enum Reach {
 pub(in crate::connection) enum Miss {
     /// There is no room for what it would find.
     Crowded,
+    /// Who asks may not do that.
+    Barred(Refusal),
     /// The keyspace failed it.
     Failed(Error),
 }
@@ -56,26 +59,35 @@ impl From<Miss> for Refusal {
     fn from(miss: Miss) -> Self {
         match miss {
             Miss::Crowded => Self::Crowded,
+            Miss::Barred(why) => why,
             Miss::Failed(Error::Scattered) => Self::CrossSlot,
             Miss::Failed(error) => error.into(),
         }
     }
 }
 
-/// The keys as one command, or a few together, read them. What they found is
+/// The keys as one command, or a few together, read and change them, as far as
+/// who asks may: nothing of a connection reaches them but through here. What they found is
 /// held in the store until the [`Load`] this gives back is dropped.
 #[derive(Debug)]
 pub(in crate::connection) struct Fetch<'keys, K> {
     keyspace: &'keys K,
+    access: Option<Access>,
     load: Load,
     reach: Reach,
 }
 
 impl<'keys, K: Keyspace> Fetch<'keys, K> {
-    /// Reads of `keyspace` that `load` counts, which holds nothing yet.
-    pub(super) const fn new(keyspace: &'keys K, load: Load, reach: Reach) -> Self {
+    /// Reads of `keyspace` by who has `access` to it that `load` counts, which
+    /// holds nothing yet.
+    pub(super) const fn new(
+        (keyspace, access): (&'keys K, Option<Access>),
+        load: Load,
+        reach: Reach,
+    ) -> Self {
         Self {
             keyspace,
+            access,
             load,
             reach,
         }
@@ -84,6 +96,20 @@ impl<'keys, K: Keyspace> Fetch<'keys, K> {
     /// The keys.
     pub(super) const fn keyspace(&self) -> &'keys K {
         self.keyspace
+    }
+
+    /// Refuses who asks unless they may do what `needed` says.
+    pub(in crate::connection) fn may(&self, needed: Access) -> Result<(), Miss> {
+        allowed(self.access, needed).map_err(Miss::Barred)
+    }
+
+    /// Refuses who asks unless they may run `script`.
+    fn may_run(&self, script: &Script) -> Result<(), Miss> {
+        self.may(if script.ops().iter().all(Op::only_reads) {
+            Access::Read
+        } else {
+            Access::Write
+        })
     }
 
     /// What holds what was found.
@@ -130,6 +156,7 @@ impl<'keys, K: Keyspace> Fetch<'keys, K> {
 
     /// Runs `script`: what each operation answered.
     pub(super) async fn run(&mut self, script: Script) -> Result<Vec<Said>, Miss> {
+        self.may_run(&script)?;
         let keyspace = self.keyspace;
         let run = |quota| keyspace.run(script.clone(), quota);
         self.fetch(run, |answers| weighed(answers.iter().map(Said::carries)))
@@ -142,6 +169,7 @@ impl<'keys, K: Keyspace> Fetch<'keys, K> {
         script: Script,
         watched: Watched,
     ) -> Result<Vec<Said>, Miss> {
+        self.may_run(&script)?;
         let keyspace = self.keyspace;
         let run = |quota| keyspace.run_watching(script.clone(), watched.clone(), quota);
         self.fetch(run, |answers| weighed(answers.iter().map(Said::carries)))
@@ -205,18 +233,21 @@ impl<'keys, K: Keyspace> Fetch<'keys, K> {
 
     /// Applies `batch`, which answers nothing.
     pub(super) async fn write(&self, batch: WriteBatch) -> Result<(), Miss> {
+        self.may(Access::Write)?;
         self.keyspace.write(batch).await.map_err(Miss::Failed)
     }
 
     /// A page of the keys, itself no more than a little.
     pub(super) async fn page(&self, start: &[u8]) -> Result<Page, Miss> {
+        self.may(Access::Read)?;
         self.keyspace.page(start).await.map_err(Miss::Failed)
     }
 
     /// Runs `call`, whose reply its interpreter bounds. It ran, whatever it
     /// replied, so its reply is given also where there is no room for it.
-    pub(in crate::connection) async fn call(&mut self, call: Call) -> Result<Vec<u8>, Error> {
-        let replied = self.keyspace.call(call).await?;
+    pub(in crate::connection) async fn call(&mut self, call: Call) -> Result<Vec<u8>, Miss> {
+        self.may(call.access())?;
+        let replied = self.keyspace.call(call).await.map_err(Miss::Failed)?;
         let _uncounted = self.add(replied.len());
         Ok(replied)
     }
@@ -227,6 +258,7 @@ impl<'keys, K: Keyspace> Fetch<'keys, K> {
         keys: &[Vec<u8>],
         within: Duration,
     ) -> Result<(), Miss> {
+        self.may(Access::Read)?;
         let blocked = self.keyspace.blocked(keys, within).await;
         blocked.map_err(Miss::Failed)
     }
@@ -242,6 +274,7 @@ impl<'keys, K: Keyspace> Fetch<'keys, K> {
     where
         F: Future<Output = Result<T, Error>>,
     {
+        self.may(Access::Read)?;
         let before = self.held();
         let mut room = if self.add(FIRST).is_ok() {
             FIRST
@@ -287,7 +320,7 @@ pub(super) fn weighed(lengths: impl Iterator<Item = usize>) -> usize {
 mod tests {
     use futures_util::FutureExt as _;
     use oleaph_doors::{Load, Store};
-    use oleaph_storage::{Quota, WriteBatch};
+    use oleaph_storage::{Access, Quota, WriteBatch};
 
     use super::{FIRST, Fetch, Miss, NEAR, Reach, weighed};
     use crate::keyspace::Keyspace as _;
@@ -309,7 +342,7 @@ mod tests {
     fn what_is_found_is_held_beside_what_was() {
         for length in [10, 2 * FIRST] {
             let memory = holding(length);
-            let mut fetch = Fetch::new(&memory, load(), Reach::Far);
+            let mut fetch = Fetch::new((&memory, Some(Access::Write)), load(), Reach::Far);
             fetch.add(100).unwrap();
             let found = fetch.get(b"k").now_or_never().unwrap().unwrap();
             assert_eq!(found.map(|value| value.len()), Some(length));
@@ -331,7 +364,7 @@ mod tests {
             (NEAR - beside + 1, Reach::Far, true),
         ] {
             let memory = holding(length);
-            let mut fetch = Fetch::new(&memory, load(), reach);
+            let mut fetch = Fetch::new((&memory, Some(Access::Write)), load(), reach);
             let found = fetch.get(b"k").now_or_never().unwrap();
             let found = found.map(|value| value.map(|value| value.len()));
             let expected = if fits {

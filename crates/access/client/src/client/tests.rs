@@ -197,6 +197,8 @@ fn laid_with(
     out.extend_from_slice(&1_u32.to_le_bytes());
     out.extend_from_slice(&1_u64.to_le_bytes());
     put_addr(&mut out, REDIS.into());
+    // It has no name.
+    put_bytes(&mut out, b"").unwrap();
     // No node runs a judge, none keeps pieces of chunks, there was
     // never a layout of any, no node is away, and no level is recorded.
     out.extend_from_slice(&[0; 27]);

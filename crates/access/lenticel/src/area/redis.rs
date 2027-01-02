@@ -8,7 +8,8 @@ use std::thread::{Builder, JoinHandle};
 
 use lenticel_core::PlotError;
 use oleaph_client::Shards;
-use oleaph_resp::{Databases, serve};
+use oleaph_passes::{Password, Passwords};
+use oleaph_resp::{Databases, Guard, Guests, Known, serve};
 use tokio::runtime;
 use tokio::sync::oneshot;
 
@@ -19,18 +20,27 @@ use crate::claim::failed;
 /// unless it is told otherwise.
 const DATABASES: u32 = 16;
 
+/// What each of them is called where it is asked what the program may do.
+const DATA: &str = "data";
+
 /// A listener, and who answers there for now.
 #[derive(Debug)]
 pub(crate) struct Redis<S> {
     listener: TcpListener,
+    /// Lets the program in alone.
+    guard: Guard,
     /// The thread that answers, and with what.
     serving: Option<(Serving, Area<S>)>,
 }
 
 impl<S: Shards + Send + 'static> Redis<S> {
-    pub(crate) const fn new(listener: TcpListener) -> Self {
+    /// At `listener`, for whoever shows `password`.
+    pub(crate) fn new(listener: TcpListener, password: &Password) -> Self {
+        let known = Known::of((0..DATABASES).map(|number| (number, DATA.to_owned())));
+        known.renew(Passwords::of_program(password, DATA));
         Self {
             listener,
+            guard: Guard::new(Guests::Known(known), None),
             serving: None,
         }
     }
@@ -43,7 +53,8 @@ impl<S: Shards + Send + 'static> Redis<S> {
     /// Answers with what `area` holds from now on.
     pub(crate) fn start(&mut self, area: Area<S>) -> Result<(), PlotError> {
         self.stop();
-        let serving = Serving::start(&self.listener, &area).map_err(|error| failed(&error))?;
+        let serving = Serving::start(&self.listener, self.guard.clone(), &area)
+            .map_err(|error| failed(&error))?;
         self.serving = Some((serving, area));
         Ok(())
     }
@@ -68,6 +79,7 @@ struct Serving {
 impl Serving {
     fn start<S: Shards + Send + 'static>(
         listener: &TcpListener,
+        guard: Guard,
         area: &Area<S>,
     ) -> io::Result<Self> {
         let listener = listener.try_clone()?;
@@ -90,7 +102,7 @@ impl Serving {
                 // The connections are tasks of the runtime, which end with it.
                 runtime.block_on(async move {
                     tokio::select! {
-                        () = serve(listener, Arc::new(databases), Arc::default()) => {}
+                        () = serve(listener, Arc::new(databases), (Arc::default(), guard)) => {}
                         _ = stopped => {}
                     }
                 });

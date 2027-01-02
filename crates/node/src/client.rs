@@ -46,8 +46,8 @@ use oleaph_http::{Channels, Door, Handed, Live, Views};
 use oleaph_join::resolve;
 use oleaph_live::Tidings;
 use oleaph_logs::RequestId;
-use oleaph_meta::Gateway as Served;
 use oleaph_meta::{Assurance, SpaceName};
+use oleaph_meta::{Gateway as Served, HostName};
 use oleaph_net::{
     Hearing, Inbox, Near, Notice, Plane, Posts, Publisher, Quic, Running, Verdict, Vouching, Wall,
 };
@@ -56,7 +56,7 @@ use oleaph_objects::s3::{Access, Gate, Keyring};
 use oleaph_publish::Intake;
 use oleaph_query::{Known, Queries, Room};
 use oleaph_raft::Herald;
-use oleaph_resp::{Cluster, Databases, OneSpace, Server, Topology, serve};
+use oleaph_resp::{Cluster, Databases, Endpoint, Guard, OneSpace, Server, Topology, serve};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_statements::Statements;
 use oleaph_storage::group::Slots;
@@ -72,7 +72,7 @@ use self::faces::{Lately, Named};
 use self::publishing::Records;
 use crate::NodeError;
 use crate::args::archival::moment::Moment;
-use crate::args::{Gateway, Joining, Lodger, Lodges, Numbered, Op, Session};
+use crate::args::{Gateway, Guarding, Joining, Lodger, Lodges, Numbered, Op, Session};
 use crate::complaints::complain;
 
 /// Runs `session` as one transaction and says what it read and how it
@@ -269,6 +269,8 @@ pub async fn redis(gateway: &Gateway) -> Result<(), NodeError> {
     let joining = gateway.joining();
     let (_endpoint, client) = joining.entry().join().await?;
     let space = resolve(&client, joining.space()).await?;
+    let named = (0, joining.space().to_string());
+    let (guard, renewing) = doors::guarded(gateway.guarding(), [named])?;
     let listener = TcpListener::bind(gateway.listen()).await?;
     let ready = format!(
         "serving {} to Redis clients at {}\n",
@@ -282,7 +284,8 @@ pub async fn redis(gateway: &Gateway) -> Result<(), NodeError> {
     let tidings = Arc::new(Tidings::new(Arc::clone(&client))?);
     let keys = OneSpace::new(client, space).told_by(Arc::clone(&tidings));
     tokio::select! {
-        () = serve(listener, Arc::new(Databases::new(keys)), Arc::default()) => {}
+        () = serve(listener, Arc::new(Databases::new(keys)), (Arc::default(), guard)) => {}
+        () = renewing.renew() => {}
         () = tidings.listen() => {}
     }
     Ok(())
@@ -312,23 +315,32 @@ impl Inside {
     /// through `client`, as one Redis server, or as a node of a Redis
     /// Cluster when `clustering` says how to see it, with what they
     /// publish spread as `publishing` says. Besides the default space,
-    /// database 0, they reach each `numbered` one by its number. What they
-    /// ask is counted in `statements`.
+    /// database 0, they reach each `numbered` one by its number, as far as
+    /// `guarding` lets them. What they ask is counted in `statements`.
     ///
     /// # Errors
     ///
-    /// When the listener has no address.
+    /// When the listener has no address, or the files that say whom it lets in
+    /// are of no use.
     pub fn start(
         listener: TcpListener,
         client: (Client<Near, Wall>, Arc<Statements>),
         clustering: Option<Clustering>,
-        numbered: Numbered,
+        (numbered, guarding): (Numbered, &Guarding),
         publishing: Publishing,
     ) -> std::io::Result<Self> {
         let addr = listener.local_addr()?;
+        let more = numbered.iter();
+        let more = more.map(|(number, name)| (number.get(), name.to_string()));
+        let named = std::iter::once((0, SpaceName::default_name().to_string())).chain(more);
+        let (guard, renewing) = doors::guarded(guarding, named)?;
         let task = tokio::spawn(async move {
-            let serving = inside(listener, client, clustering, numbered, publishing);
-            if let Err(error) = serving.await {
+            let serving = inside((listener, guard), client, clustering, numbered, publishing);
+            let served = tokio::select! {
+                served = serving => served,
+                () = renewing.renew() => Ok(()),
+            };
+            if let Err(error) = served {
                 // Nothing is left to tell when the node cannot write either.
                 drop(complain(&format!("not serving Redis clients: {error}")).await);
             }
@@ -510,8 +522,8 @@ impl Serving {
     /// own origins under `hosting` if given, and at the domains that the name
     /// server at `domains` says are theirs, if given, and lets anyone read the
     /// spaces `open` as it says. The publishers of `records` put versions of
-    /// apps, by the keys that `services` fetches. How it answers the requests for the apps' pages it counts in
-    /// `views`.
+    /// apps, by the keys that `services` fetches, and `sender` sends the requests that
+    /// apps await. How it answers the requests for the apps' pages it counts in `views`.
     ///
     /// # Errors
     ///
@@ -521,9 +533,8 @@ impl Serving {
         trust: oleaph_crypto::Trust,
         (hosting, domains): (Option<oleaph_http::Hosting>, Option<SocketAddr>),
         open: BTreeSet<(Door, SpaceName)>,
-        (records, services): (Records, oleaph_publish::Web),
+        (records, services, sender): (Records, oleaph_publish::Web, oleaph_http::Sender),
         (views, statements): (Arc<Views>, Arc<Statements>),
-        sender: oleaph_http::Sender,
     ) -> std::io::Result<Self> {
         Ok(Self {
             trust,
@@ -988,23 +999,30 @@ impl Clustering {
             let replica = self.inbox.replica(shard)?;
             replica.status().leader()
         };
-        seen(self.me, &client.gateways(), client.shards(), space, leader)
+        seen(&self.me, &client.gateways(), client.shards(), space, leader)
     }
+}
+
+/// Where Redis clients reach `gateway`.
+fn endpoint(gateway: &Served) -> Endpoint {
+    let addr = gateway.addr();
+    let named = |host: &HostName| Endpoint::named(addr, host.to_string());
+    gateway.host().map_or_else(|| addr.into(), named)
 }
 
 /// The cluster as node `me` sees it, with `gateways` serving Redis clients:
 /// the slots of each of `shards` of `space`, led by the node `leader`
 /// names.
 fn seen(
-    me: Served,
+    me: &Served,
     gateways: &[Served],
     shards: Vec<Shard>,
     space: SpaceId,
     leader: impl Fn(ShardId) -> Option<NodeId>,
 ) -> Cluster {
-    let mut cluster = Cluster::new(me.node().get(), me.addr());
+    let mut cluster = Cluster::new(me.node().get(), endpoint(me));
     for gateway in gateways {
-        cluster = cluster.gateway(gateway.node().get(), gateway.addr());
+        cluster = cluster.gateway(gateway.node().get(), endpoint(gateway));
     }
     let shards = shards.into_iter().filter(|shard| shard.space() == space);
     for shard in shards {
@@ -1024,13 +1042,13 @@ impl Drop for Inside {
     }
 }
 
-/// Serves the default space to Redis clients of `listener` as
-/// database 0, and each `numbered` one as its number, through `client`,
+/// Serves the default space to Redis clients of `listener` that `guard` lets
+/// in, as database 0, and each `numbered` one as its number, through `client`,
 /// once the cluster names them, counted in `statements`, as a node of a Redis Cluster when
 /// `clustering` says how to see it, with what they publish spread as
 /// `publishing` says.
 async fn inside(
-    listener: TcpListener,
+    (listener, guard): (TcpListener, Guard),
     (client, statements): (Client<Near, Wall>, Arc<Statements>),
     clustering: Option<Clustering>,
     numbered: Numbered,
@@ -1077,7 +1095,7 @@ async fn inside(
         }
     };
     tokio::select! {
-        () = serve(listener, Arc::new(databases), server) => {}
+        () = serve(listener, Arc::new(databases), (server, guard)) => {}
         () = look => {}
         () = tidings.listen() => {}
     }
@@ -1754,9 +1772,12 @@ mod tests {
             Trust::keys_only(),
             (None, None),
             BTreeSet::new(),
-            (records, oleaph_publish::Web::new().unwrap()),
+            (
+                records,
+                oleaph_publish::Web::new().unwrap(),
+                crate::chores::outcall::sender(None).unwrap(),
+            ),
             (Arc::default(), statements),
-            crate::chores::outcall::sender(None).unwrap(),
         );
         let apps = Apps::new(client, serving.unwrap());
 
@@ -1815,7 +1836,7 @@ mod tests {
     fn a_gateway_sees_the_slots_of_its_space_s_shards_led_by_their_leaders() {
         let addr = |port: u16| SocketAddr::from(([127, 0, 0, 1], port));
         let one = Gateway::new(NodeId::new(1), addr(6391));
-        let two = Gateway::new(NodeId::new(2), addr(6392));
+        let two = Gateway::new(NodeId::new(2), addr(6392)).called(Some("db".parse().unwrap()));
         let middle = Slot::new(8000).unwrap().start().to_vec();
         let (ours, theirs) = (SpaceId::new(1), SpaceId::new(2));
         let left = Span::new(Vec::new(), End::Before(middle.clone())).unwrap();
@@ -1837,9 +1858,9 @@ mod tests {
             _ => None,
         };
         assert_eq!(
-            seen(one, &[one, two], shards, ours, leader),
+            seen(&one, &[one.clone(), two], shards, ours, leader),
             Cluster::new(1, addr(6391))
-                .gateway(2, addr(6392))
+                .gateway(2, oleaph_resp::Endpoint::named(addr(6392), "db".to_owned()))
                 .led(Slots::of(&left).unwrap(), 1)
                 .led(Slots::of(&right).unwrap(), 2)
         );

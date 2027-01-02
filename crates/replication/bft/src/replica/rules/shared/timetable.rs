@@ -31,14 +31,14 @@
 //! names those with a new version of an app on its way to everybody, for the
 //! members to look at how it fares.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ops::Bound;
 use std::time::Duration;
 
 use oleaph_jobs::Issuer;
 use oleaph_storage::{
-    Abort, Barred, Command, Deadline, End, FieldedState, Outcome, Prefix, Replied, Timer,
-    WriteBatch,
+    Abort, Barred, Command, Deadline, End, FieldedState, Letter, Outcome, Prefix, Timer, WriteBatch,
 };
 
 use super::{Residence, Standing, Tenant};
@@ -123,61 +123,53 @@ impl Appointment {
     /// looks again later.
     fn keep(self, ledger: &mut impl Fires, now: Deadline) -> Result<(), Fault> {
         let tenant = self.tenant;
-        let mut timers = ledger.held().timers(&tenant.prefix(), 2)?.into_iter();
+        let area = tenant.prefix();
+        let most = ledger.waiting(&area).saturating_add(2);
+        let timers = ledger.held().timers(&area, most)?;
+        let timers = timers.into_iter();
+        let mut timers = timers.filter(|timer| !ledger.waits((&area, timer.key())));
         let (first, second) = (timers.next(), timers.next());
+        drop(timers);
         let [due, then] = [&first, &second].map(|timer| timer.as_ref().map(Timer::due));
         let (at, gone) = match first.filter(|timer| timer.due() <= now) {
             None => (due, None),
             Some(timer) => {
                 let (fired, length) = (timer.gone(), timer.length());
-                let held = ledger.held().get(timer.key())?;
-                let held = held.map(|held| (timer.key().to_vec(), held.to_vec()));
+                let key = timer.key().to_vec();
                 let task = timer.into_command(now);
                 let admitted = match &task {
                     Some((call, _letter)) => ledger.admit(call, length)?,
                     None => Ok(()),
                 };
                 match admitted {
-                    Ok(()) => (then, Some((fired, held, task))),
+                    Ok(()) => (then, Some((fired, task.map(|task| (key, task))))),
                     Err(again) => (again, None),
                 }
             }
         };
-        let (batch, held, task) = match gone {
-            Some((fired, held, task)) => (fired, held, task),
-            None => (WriteBatch::new(), None, None),
+        let (batch, task) = match gone {
+            Some((fired, task)) => (fired, task),
+            None => (WriteBatch::new(), None),
         };
         let batch = meet(ledger.held(), (tenant, at), batch)?;
+        let fired = task.map(|(key, task)| {
+            let value = ledger.held().get(&key)?.map(Cow::into_owned);
+            Ok::<_, Fault>(Fired::new((key, value.unwrap_or_default()), task))
+        });
+        let fired = fired.transpose()?;
         ledger.write_down(batch)?;
-        let Some((call, letter)) = task else {
-            return Ok(());
-        };
-        let Some(reply) = ledger.call(tenant, call)? else {
-            let again = held.map(|(key, value)| WriteBatch::new().put(key, value));
-            return put_off(ledger, (tenant, now.next()), again);
-        };
-        let Some(letter) = letter else {
-            return Ok(());
-        };
-        let later = letter.clone().told_later(reply.clone(), now);
-        if ledger.call(tenant, letter.answered(reply))?.is_some() {
-            return Ok(());
-        }
-        // One too long to write down is dropped.
-        put_off(ledger, (tenant, now.next()), later.ok())
+        fired.map_or(Ok(()), |fired| ledger.call(tenant, fired))
     }
 }
 
-/// Has `ledger` hold the timer of `again`, which was gone, and look at those of
-/// the space once more at `at`, or before if it was to.
-fn put_off(
+/// Has `ledger` write `again`, which holds a timer of the space whose call is to
+/// be made again, and look at those of the space once more at `at`, or before if
+/// it was to.
+pub(crate) fn put_off(
     ledger: &mut impl Fires,
     (tenant, at): (Tenant, Deadline),
-    again: Option<WriteBatch>,
+    again: WriteBatch,
 ) -> Result<(), Fault> {
-    let Some(again) = again else {
-        return Ok(());
-    };
     let again = meet(ledger.held(), (tenant, Some(at)), again)?;
     ledger.write_down(again)
 }
@@ -185,6 +177,32 @@ fn put_off(
 /// The moment that `bytes` say.
 const fn moment(bytes: [u8; 8]) -> Deadline {
     Deadline::from_nanos(u64::from_be_bytes(bytes))
+}
+
+/// A key and the value that the shard held under it.
+type Held = (Vec<u8>, Vec<u8>);
+
+/// A call, and the message that it delivers if it does.
+type Makes = (Command, Option<Letter>);
+
+/// A timer that fires.
+#[derive(Debug)]
+pub(crate) struct Fired {
+    held: Held,
+    makes: Makes,
+}
+
+impl Fired {
+    /// The one that the shard held as `held`, a key and its value, which has it
+    /// make `call`, which delivers `letter` if it does.
+    pub(crate) const fn new(held: Held, makes: Makes) -> Self {
+        Self { held, makes }
+    }
+
+    /// The key and the value, then the call and the letter.
+    pub(crate) fn into_parts(self) -> (Held, Makes) {
+        (self.held, self.makes)
+    }
 }
 
 /// What fires the timers of a height, a ledger.
@@ -215,14 +233,20 @@ pub(crate) trait Fires {
     /// When this member failed.
     fn write_down(&mut self, batch: WriteBatch) -> Result<(), Fault>;
 
-    /// Makes `call`, of an app of `tenant`, counts what it burned, and returns
-    /// what to tell whoever sent it as a message: `None` when it is to be made
-    /// again.
+    /// How many calls of the space of `area` are not done yet.
+    fn waiting(&self, area: &Prefix) -> usize;
+
+    /// Whether one of them is for the timer of the area under this key.
+    fn waits(&self, timer: (&Prefix, &[u8])) -> bool;
+
+    /// Makes the call of `fired`, of an app of `tenant`, and counts what it
+    /// burned. Once it is done, the handler of the message that it delivers, if it
+    /// does, is told the reply. The shard holds the timer again until then.
     ///
     /// # Errors
     ///
     /// When this member failed.
-    fn call(&mut self, tenant: Tenant, call: Command) -> Result<Option<Replied>, Fault>;
+    fn call(&mut self, tenant: Tenant, fired: Fired) -> Result<(), Fault>;
 }
 
 /// Has `ledger` fire the timers that are due at `now`, the first first, as many

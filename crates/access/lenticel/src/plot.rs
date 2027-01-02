@@ -12,6 +12,7 @@ use lenticel_core::{
 };
 use oleaph_client::{Error, Shards};
 use oleaph_http::Outside;
+use oleaph_passes::Password;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
     Abort, Answer, AppName, Bounds, DaemonName, Deadline, Ends, Failure, Lives, Op, Script, When,
@@ -97,10 +98,11 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
     /// as Redis keys named `{<daemon>}:kv:<key>`, but if they write it, the
     /// program may overwrite what they wrote.
     ///
-    /// Whoever can connect to `listener` acts as the program.
+    /// Whoever shows `password` there acts as the program, and nobody else
+    /// does: others on the machine may reach `listener` too.
     #[must_use]
-    pub fn with_redis(mut self, listener: TcpListener) -> Self {
-        self.redis = Some(Redis::new(listener));
+    pub fn with_redis(mut self, listener: TcpListener, password: &Password) -> Self {
+        self.redis = Some(Redis::new(listener, password));
         self
     }
 

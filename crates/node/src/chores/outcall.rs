@@ -66,14 +66,14 @@ pub const EVERY: Duration = Duration::from_millis(100);
 /// When the file does not read, or TLS refuses its configuration.
 pub fn sender(models: Option<&Path>) -> Result<Sender, NodeError> {
     let read = |path: &Path| {
-        let models = std::fs::read_to_string(path)?;
-        models.parse().map_err(|error| NodeError::Models {
+        let list = std::fs::read_to_string(path)?;
+        list.parse().map_err(|error| NodeError::Models {
             path: path.to_path_buf(),
             error,
         })
     };
-    let models = models.map(read).transpose()?;
-    Ok(Sender::new(models.unwrap_or_default())?)
+    let reached = models.map(read).transpose()?;
+    Ok(Sender::new(reached.unwrap_or_default())?)
 }
 
 /// The outcalls this node is sending, and what sends them.

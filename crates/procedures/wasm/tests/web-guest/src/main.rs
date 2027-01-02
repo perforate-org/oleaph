@@ -255,6 +255,17 @@ async fn buys(seat: u64, url: String) -> Result<String, (StatusCode, String)> {
     posted(&url, order).await.map_err(failed)
 }
 
+/// What the server at `port` of this machine says a seat costs.
+async fn priced(port: u16) -> Result<String, StatusCode> {
+    let gone = |_| StatusCode::BAD_GATEWAY;
+    let request = wstd::http::Request::get(format!("http://127.0.0.1:{port}/price"))
+        .body(wstd::http::Body::empty())
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let answer = wstd::http::Client::new().send(request).await;
+    let mut body = answer.map_err(gone)?.into_body();
+    Ok(body.str_contents().await.map_err(gone)?.to_owned())
+}
+
 /// What the server at `url` answers to a body of `len` bytes, and when that came,
 /// by the clock that counts from when the call ran.
 async fn bulk(len: usize, url: String) -> Result<String, StatusCode> {
@@ -428,6 +439,10 @@ fn main() -> Router {
                     Err(_) => Err(StatusCode::BAD_GATEWAY),
                 }
             }),
+        )
+        .route(
+            "/price/{port}",
+            get(|Path(port): Path<u16>| async move { priced(port).await }),
         )
         .route(
             "/buy/{seat}",

@@ -61,20 +61,23 @@ fn here(request: &Request) -> (u16, Value) {
 //# app's.
 #[test]
 fn a_model_is_asked_at_its_server_with_the_key_of_the_node() {
-    let accept = ("Accept".to_owned(), "own".to_owned());
-    let (url, headers) = sent("/v1/chat/completions?beta=1", "qwen3-8b");
-    assert_eq!(url, "http://10.0.0.5:8000/v1/chat/completions");
-    assert_eq!(headers, [accept.clone()]);
-    for path in ["/responses", "/completions", "/embeddings"] {
-        let (url, headers) = sent(&format!("/v1{path}"), "claude");
-        assert_eq!(url, format!("https://api.example.com/v1{path}"));
-        let key = ("authorization".to_owned(), "Bearer secret".to_owned());
-        assert_eq!(headers, [accept.clone(), key]);
+    let asks = |path: &str, model, url: &str, key: Option<(&str, &str)>| {
+        let accept = Some(("Accept", "own"));
+        let headers = accept.into_iter().chain(key);
+        let headers = headers.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        assert_eq!(sent(path, model), (url.to_owned(), headers.collect()));
+    };
+    let own = "http://10.0.0.5:8000/v1/chat/completions";
+    asks("/v1/chat/completions?beta=1", "qwen3-8b", own, None);
+    for (path, key) in [
+        ("/responses", ("authorization", "Bearer secret")),
+        ("/completions", ("authorization", "Bearer secret")),
+        ("/embeddings", ("authorization", "Bearer secret")),
+        ("/messages", ("x-api-key", "secret")),
+    ] {
+        let url = format!("https://api.example.com/v1{path}");
+        asks(&format!("/v1{path}"), "claude", &url, Some(key));
     }
-    let (url, headers) = sent("/v1/messages", "claude");
-    assert_eq!(url, "https://api.example.com/v1/messages");
-    let key = ("x-api-key".to_owned(), "secret".to_owned());
-    assert_eq!(headers, [accept, key]);
     assert!(!format!("{:?}", models()).contains("secret"), "told nobody");
 }
 

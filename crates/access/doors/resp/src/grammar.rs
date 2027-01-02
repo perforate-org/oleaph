@@ -14,9 +14,9 @@ mod sorted;
 
 use self::sorted::By;
 use crate::command::{
-    Access, Added, Answer, Asked, Bounds, Caching, Catalog, Combine, Command, Control, Ends, Hash,
-    List, Listened, Lives, Many, Multi, Order, Renew, Side, Sorted, Told, Tracked, Unsorted, When,
-    Whole,
+    Access, Added, Answer, Asked, Bounds, Caching, Catalog, Combine, Command, Control, Credentials,
+    Ends, Hash, List, Listened, Lives, Many, Multi, Order, Renew, Side, Sorted, Told, Tracked,
+    Unsorted, When, Whole,
 };
 use crate::frame::Request;
 use crate::pattern::Pattern;
@@ -153,7 +153,7 @@ const COMMANDS: &[(&str, Reader)] = &[
         Ok(Command::Control(Control::Echo(words.last()?)))
     }),
     ("hello", hello),
-    ("auth", |_| Ok(Command::Control(Control::Auth))),
+    ("auth", auth),
     ("select", |words| {
         Ok(Command::Control(Control::Select(integer(&words.last()?)?)))
     }),
@@ -404,16 +404,18 @@ fn hello(mut words: Words) -> Result<Command, Refusal> {
         return Ok(Command::Control(Control::Hello {
             protocol: None,
             name: None,
+            credentials: None,
         }));
     };
     let number = integer(&version).map_err(|_| Refusal::Protocol)?;
     let protocol = Protocol::numbered(number).ok_or(Refusal::Protocol)?;
-    let mut name = None;
+    let (mut name, mut credentials) = (None, None);
     while let Some(option) = words.words.next() {
         if is(&option, "auth") {
-            let _user = words.next()?;
-            let _password = words.next()?;
-            return Err(Refusal::Password);
+            credentials = Some(Credentials {
+                user: Some(words.next()?),
+                password: words.next()?.into(),
+            });
         } else if is(&option, "setname") {
             name = Some(words.next()?);
         } else {
@@ -423,7 +425,22 @@ fn hello(mut words: Words) -> Result<Command, Refusal> {
     Ok(Command::Control(Control::Hello {
         protocol: Some(protocol),
         name,
+        credentials,
     }))
+}
+
+fn auth(mut words: Words) -> Result<Command, Refusal> {
+    let first = words.next()?;
+    let (user, password) = match words.words.next() {
+        None => (None, first),
+        Some(password) => (Some(first), password),
+    };
+    words.end()?;
+    let password = password.into();
+    Ok(Command::Control(Control::Auth(Credentials {
+        user,
+        password,
+    })))
 }
 
 fn client(mut words: Words) -> Result<Command, Refusal> {
@@ -749,7 +766,7 @@ mod tests {
     use oleaph_support_pages::{Page, Row, Works};
 
     use crate::command::{
-        Answer, Bounds, Catalog, Command, Control, Ends, Lives, Renew, Told, When,
+        Answer, Bounds, Catalog, Command, Control, Credentials, Ends, Lives, Renew, Told, When,
     };
     use crate::frame::Request;
     use crate::pattern::Pattern;
@@ -1048,6 +1065,27 @@ mod tests {
         );
     }
 
+    fn shown(user: Option<&str>, password: &str) -> Credentials {
+        Credentials {
+            user: user.map(bytes),
+            password: bytes(password).into(),
+        }
+    }
+
+    #[test]
+    fn auth_takes_a_password_and_whose_it_is() {
+        for (line, credentials) in [
+            ("AUTH b", shown(None, "b")),
+            ("AUTH a b", shown(Some("a"), "b")),
+        ] {
+            let auth = Command::Control(Control::Auth(credentials));
+            assert_eq!(read(line), Ok(auth), "{line}");
+        }
+        for line in ["AUTH", "AUTH a b c"] {
+            assert_eq!(read(line), Err(Refusal::Arity("auth")), "{line}");
+        }
+    }
+
     #[test]
     fn hello_names_a_version() {
         assert_eq!(
@@ -1055,12 +1093,22 @@ mod tests {
             Ok(Command::Control(Control::Hello {
                 protocol: Some(Protocol::Resp3),
                 name: Some(bytes("me")),
+                credentials: None,
             })),
             "3"
         );
         assert_eq!(read("HELLO 4"), Err(Refusal::Protocol), "4");
         assert_eq!(read("HELLO x"), Err(Refusal::Protocol), "x");
-        assert_eq!(read("HELLO 3 AUTH a b"), Err(Refusal::Password), "auth");
+        assert_eq!(
+            read("HELLO 2 AUTH a b SETNAME me"),
+            Ok(Command::Control(Control::Hello {
+                protocol: Some(Protocol::Resp2),
+                name: Some(bytes("me")),
+                credentials: Some(shown(Some("a"), "b")),
+            })),
+            "auth"
+        );
+        assert_eq!(read("HELLO 3 AUTH a"), Err(Refusal::Arity("hello")));
         assert_eq!(read("HELLO 3 WHAT"), Err(Refusal::Syntax), "what");
     }
 

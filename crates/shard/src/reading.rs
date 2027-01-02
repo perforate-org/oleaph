@@ -6,7 +6,8 @@ use oleaph_graph::{
     Roster, Spot, Spots, Step,
 };
 use oleaph_storage::{
-    Deadline, Footprint, Keys, KvStateOn, Medium, Unsettled, Version, View, Witness,
+    Call, CallRan, Chance, Deadline, Footprint, Graphing as _, Keys, KvStateOn, Medium, Unsettled,
+    Version, View, Witness,
 };
 
 use crate::shard::Shard;
@@ -144,6 +145,36 @@ impl<'s, M> Reading<'s, M> {
     {
         let graph = (self.shard.keys(), self.graph);
         Sketch::new(graph, Vec::new(), self.kv.version())
+    }
+
+    /// Runs `call` at `now` on it as it is, drawing of `chance` unless it has its
+    /// own, and nothing changes: what it came
+    /// to, with what it touched. `None` when it is not to run, or a transaction
+    /// prepared here is in its way.
+    ///
+    /// # Errors
+    ///
+    /// When the medium of its keys fails.
+    pub fn trace(
+        self,
+        call: &Call,
+        (now, chance): (Deadline, Chance),
+    ) -> Result<Option<CallRan>, M::Error>
+    where
+        M: Medium + Sync,
+        M::Error: Send,
+    {
+        let Ok(kept) = self.kv.resolve(call, now)? else {
+            return Ok(None);
+        };
+        let call = self.kv.opened(call, self.shard.keys());
+        let (mut held, mut graph) = (self.kv, self.sketch());
+        let ran = kept
+            .drawing_from(call.chance_or(chance))
+            .tracing()
+            .run_beside(&call, now, (&mut held, &mut graph))?;
+        let clear = |own: &CallRan| self.kv.contends(&call, own, graph.touched()).is_none();
+        Ok(ran.ok().filter(clear))
     }
 
     /// Its graph as of version `at`, for a call that only reads.

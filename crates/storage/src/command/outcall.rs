@@ -30,6 +30,7 @@ pub(crate) mod mail;
 pub(crate) mod message;
 pub(crate) mod signed;
 
+use self::addressee::Addressee;
 use self::mail::{Mail, MailId};
 use self::message::{Delivery, Message};
 use crate::across::Deadline;
@@ -217,6 +218,28 @@ impl Request {
     /// Whether whoever sent it takes `response`, whose body may be too long.
     pub(crate) fn takes(&self, response: &Response) -> bool {
         u32::try_from(response.body.len()).is_ok_and(|len| len <= self.limit)
+    }
+
+    /// Whom it is for.
+    #[must_use]
+    pub fn addressee(&self) -> Addressee {
+        if self.of_model().is_some() {
+            Addressee::Model
+        } else {
+            Addressee::Web
+        }
+    }
+
+    /// The path that it asks a model for, if it does, with what follows.
+    #[must_use]
+    pub fn of_model(&self) -> Option<&str> {
+        addressee::of_model(&self.url)
+    }
+
+    /// Whether it changes nothing, whoever it is for.
+    #[must_use]
+    pub fn only_reads(&self) -> bool {
+        self.method.only_reads() || self.addressee() == Addressee::Model
     }
 
     /// Appends `method u8 | url | count u32 | (name | value)* | body |
@@ -837,6 +860,15 @@ impl Outcalled {
     #[must_use]
     pub const fn id(&self) -> OutcallId {
         self.id
+    }
+
+    /// What an HTTP request came to, if it answers one.
+    fn into_fetched(self) -> Option<Fetched> {
+        match self.answer {
+            Ok(Returned::Response(response)) => Some(Ok(response)),
+            Ok(Returned::Reply(_) | Returned::Fired) => None,
+            Err(unanswered) => Some(Err(unanswered)),
+        }
     }
 
     /// What a call of the handler that `sent` names is: of the app that sent it,

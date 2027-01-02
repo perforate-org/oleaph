@@ -21,7 +21,8 @@ the page that explains it. A test compares this page with the program.
 | `oleaph radicle <app>` | puts what [a Radicle node's CI broker](apps.md#publish-from-radicle) tells of in place |
 | `oleaph daemon` | runs [a program that stays up](daemons.md) |
 | `oleaph redis` | serves a space to [Redis clients](redis.md) from outside the nodes |
-| `oleaph pass <dir> <database>` | signs a password for [PostgreSQL clients](postgresql.md#say-who-may-connect) |
+| `oleaph redis-password <name> <space> read\|write` | makes a password for [Redis clients](redis.md#say-who-may-connect) |
+| `oleaph pass <dir> <database>` | signs a password for [PostgreSQL](postgresql.md#say-who-may-connect) and [Redis clients](redis.md#passes) |
 | `oleaph mcp` | serves a space to [AI assistants](assistants.md) |
 | `oleaph search` | runs [a search engine](search-engine.md) on this machine alone |
 | `oleaph console <dir>` | prints a link that opens the [console in a browser](browser.md) |
@@ -72,6 +73,11 @@ An option marked “repeat” may be given several times.
 | `--proxies <address>,…` | the proxies in front of it, as addresses or blocks such as `10.0.0.0/8`: it believes whom they say a request is from ([Protection](protection.md#behind-a-proxy)) |
 | `--redis <addr>` | serves [Redis clients](redis.md). `--redis-db <n>=<name>` adds a space (repeat) |
 | `--redis-cluster <addr>` | serves them as one node of a Redis Cluster, instead of `--redis` |
+| `--redis-cluster-name <host>` | the name by which the others send clients to it, [where a certificate asks for one](redis.md#encrypt-the-connections) |
+| `--redis-passwords <file>` | lets in who gives a password that the file [lists](redis.md#say-who-may-connect) |
+| `--redis-writer <principal>` | lets in who shows a [pass](redis.md#passes) of theirs, to read and write its space (repeat) |
+| `--redis-anyone` | lets anyone in, to read and change everything, where other machines reach it too |
+| `--redis-cert <pem>`, `--redis-key <pem>` | its certificate and key |
 | `--postgres <addr>` | serves [PostgreSQL clients](postgresql.md) |
 | `--postgres-anyone` | lets anyone in, to read and change everything |
 | `--postgres-writer <principal>` | who reads and writes every space (repeat) |
@@ -163,7 +169,7 @@ shard. Ranges of keys are written `<start>..<end>`, or `<start>..` for all that 
 | `lead <shard> <id>` | has the leader of a shard, on this node, hand its lead to another voter |
 | `forfeit <shard>` | has the replica of a shard on this node [go on without what its disk lost](cluster.md#when-a-disk-loses-data) |
 | `senders` | lists [who asks too often](protection.md#who-asks-too-often) of this node |
-| `gateways` | lists where each node serves Redis clients |
+| `gateways` | lists where each node serves Redis clients, and its name if it has one |
 | `rooms`, `dismiss <id>` | show and give up the nodes that keep [pieces of files](storage.md) |
 | `backup <dir>` | writes every `cft` shard that this node holds, and its files, to a new directory, for `--restore` |
 | `after <chore>` | answers once the next round of a background task is done, for scripts and tests |

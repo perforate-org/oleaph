@@ -165,11 +165,13 @@ fn an_answer_is_to_a_request_that_the_space_awaits() {
     let asked_for = question(&ledger);
     let inquiry = ledger.kv().requests(&SHOP.prefix(), 1).unwrap().remove(0);
     let other = OutcallId::new(Version::new(99), 0);
-    // As it encodes, a key and the outcall: one that the key does not say, one of
+    // As it encodes, where the request is kept and the outcall: one that the key does not say, one of
     // the shard's own, and one whose key holds something else.
     let answer = |key: &[u8], id| {
-        let mut bytes = Vec::new();
-        put_bytes(&mut bytes, key).unwrap();
+        let mut bytes = vec![u8::from(!key.is_empty())];
+        if !key.is_empty() {
+            put_bytes(&mut bytes, key).unwrap();
+        }
         let none = Outcalled::new(id, Err(Unanswered::Failed));
         none.encode(&mut bytes).unwrap();
         bytes
@@ -271,4 +273,108 @@ fn a_height_writes_nothing_for_spaces_that_are_listed_as_they_are() {
     let both = [SHOP, GAME].into();
     let batch = timetable::list((ledger.kv(), rolls::are_open), &both, WriteBatch::new()).unwrap();
     assert_eq!(batch, WriteBatch::new());
+}
+
+/// Has enough members say in `second` that what `ledger` awaits was answered, and
+/// the next height go by that.
+fn answered(ledger: &mut Ledger, second: u64) {
+    let answer = says(&question(ledger), "");
+    for node in [1, 2] {
+        assert_eq!(answers(ledger, second, (node, &answer)), Settled::Answered);
+    }
+    empty(ledger, second);
+}
+
+/// What the shop of `SHOP` wrote of `names`, and whether the shard holds a timer of
+/// it.
+fn wrote<const N: usize>(ledger: &Ledger, names: [&str; N]) -> ([bool; N], bool) {
+    let wrote = names.map(|name| kept_by(ledger, SHOP, name.as_bytes()).is_some());
+    let timers = ledger.kv().timers(&SHOP.prefix(), 1).unwrap();
+    (wrote, !timers.is_empty())
+}
+
+/// A shard both spaces share whose `SHOP` was to do `steps` once something came,
+/// as the app's `sets` has it, and that came.
+fn set(steps: &str) -> Ledger {
+    let mut ledger = both();
+    let shops = [SHOP, GAME].map(|tenant| install(tenant, b"one"));
+    done(&mut ledger, shops.into());
+    done(&mut ledger, vec![called(SHOP, "sets", steps)]);
+    empty(&mut ledger, 0);
+    ledger
+}
+
+#[test]
+fn what_hears_of_a_timer_of_a_space_may_pay() {
+    let mut ledger = set("timer|write seat, pay");
+    let pays = question(&ledger);
+    assert_eq!(pays.tenant(), Some(SHOP));
+    assert_eq!(wrote(&ledger, ["seat"]), ([false], true));
+    empty(&mut ledger, 0);
+    assert_eq!(question(&ledger), pays, "it fires once");
+    assert_eq!(next(&ledger), Some(30_000), "until it is given up");
+    // Another timer does not wait for it.
+    done(&mut ledger, vec![called(SHOP, "later", "0")]);
+    empty(&mut ledger, 2);
+    assert!(told(&ledger, SHOP).is_some());
+    answered(&mut ledger, 2);
+    assert_eq!(wrote(&ledger, ["seat"]), ([true], false));
+    assert_eq!(next(&ledger), None);
+}
+
+#[test]
+fn what_gets_a_message_of_a_space_may_pay_and_so_may_what_hears_the_reply() {
+    let mut ledger = set("message|write got, pay|write told, tip");
+    let pays = question(&ledger);
+    answered(&mut ledger, 2);
+    assert_eq!(wrote(&ledger, ["got", "told"]), ([true, false], true));
+    let tips = question(&ledger);
+    assert_ne!(pays, tips);
+    empty(&mut ledger, 3);
+    assert_eq!(question(&ledger), tips, "the message came once");
+    answered(&mut ledger, 3);
+    assert_eq!(wrote(&ledger, ["got", "told"]), ([true, true], false));
+    assert_eq!(next(&ledger), None);
+}
+
+#[test]
+fn what_hears_of_an_answer_of_a_space_may_ask_more() {
+    let mut ledger = set("web|write seat, pay");
+    answered(&mut ledger, 2);
+    assert_eq!(wrote(&ledger, ["seat"]), ([false], true));
+    answered(&mut ledger, 3);
+    assert_eq!(wrote(&ledger, ["seat"]), ([true], false));
+}
+
+#[test]
+fn a_call_that_is_not_done_goes_on_where_its_space_went() {
+    let mut giver = giver();
+    let rules = Shared::new(ShardId::new(2)).on(Quota::new(1_000_000, 0));
+    let mut taker = holding(1, rules, WriteBatch::new());
+    done(&mut giver, vec![install(SHOP, b"one")]);
+    done(
+        &mut giver,
+        vec![called(SHOP, "sets", "message|write got|write told, tip")],
+    );
+    let errand = |place| Window::from(Span::only(&Errand::key(ShardId::new(1), place)));
+    let begin = (Vec::new(), proof(&giver, 2, &errand(0)));
+    assert_eq!(shown(&mut taker, begin), "");
+    assert_eq!(super::bring(&mut taker, &giver, b"one"), "");
+    assert_eq!(landed(&mut taker, &giver), "");
+    empty(&mut giver, 0);
+    assert_eq!(wrote(&giver, ["got", "told"]), ([true, false], true));
+    let asks = called(SHOP, "steps", "pay");
+    let _awaits = ran(&mut giver, 0, vec![asks]);
+
+    let record = Span::only(&SHOP.record()).into();
+    let near = (SHOP.landing(), proof(&taker, 1, &record));
+    assert_eq!(landed(&mut taker, &giver), "");
+    assert_eq!(shown(&mut giver, near), "", "it lets go");
+    assert!((1..=4).all(|node| asked(&giver, node).is_empty()));
+    assert_eq!(next(&giver), None);
+    assert_eq!(landed(&mut taker, &giver), "");
+    empty(&mut taker, 2);
+    assert_eq!(wrote(&taker, ["got", "told"]), ([true, false], true));
+    answered(&mut taker, 3);
+    assert_eq!(wrote(&taker, ["got", "told"]), ([true, true], false));
 }

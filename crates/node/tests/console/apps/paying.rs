@@ -1,6 +1,6 @@
 //! Apps that ask another server and await its answer before they reply.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{Receiver, channel};
@@ -8,7 +8,9 @@ use std::thread;
 use std::time::Duration;
 
 use super::super::{ANSWER_TIMEOUT, Console, daemon, key_of};
-use super::{GUEST, WEB_GUEST, ask_for, committee_of_one, http, on_ledger, peer_of, took};
+use super::{
+    Four, GUEST, WEB_GUEST, ask_for, committee_of_one, http, on_ledger, peer_of, principal_of, took,
+};
 
 /// A request for a payment, which waits for its answer.
 struct Order {
@@ -23,7 +25,7 @@ impl Order {
         let (mut asked, mut buffer) = (String::new(), [0; 1024]);
         while asked
             .split_once("\r\n\r\n")
-            .is_none_or(|(_, body)| body.is_empty())
+            .is_none_or(|(head, body)| body.is_empty() && !head.starts_with("GET "))
         {
             let read = stream.read(&mut buffer).unwrap();
             asked.push_str(std::str::from_utf8(buffer.get(..read).unwrap()).unwrap());
@@ -222,7 +224,7 @@ fn an_app_that_a_daemon_calls_pays_too() {
     let (mut console, _addr) = selling_to(dir.path(), port, &key_of(afar.path()));
     let peer = peer_of(&mut console, &key_of(dir.path()));
     let url = format!("http://127.0.0.1:{port}/pay");
-    let mut buyer = daemon::Buyer::start(afar.path(), &peer, &url);
+    let mut buyer = daemon::Buyer::start(afar.path(), &["--peer", &peer], ("web", &url));
     orders(&asked, 1).into_iter().for_each(Order::pay);
     assert_eq!(buyer.said(), "200 paid");
     assert_eq!(buyer.said(), "409 taken");
@@ -309,19 +311,127 @@ fn an_app_on_a_bft_space_asks_no_model_yet() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// What the members of a committee would each be answered may differ.
-//= docs/apps.md#await-the-answer
-//# It works only while the app answers an HTTP request, in a `cft` space.
+/// The committee of a `bft` space sends the request, not the machine of the
+/// daemon.
 #[test]
-fn an_app_on_a_bft_space_is_told_to_ask_for_a_reply_instead() {
-    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let keys = (client_dir.path(), client_dir.path());
-    let (console, addr, charter) = committee_of_one(dir.path(), keys);
-    let ours = ("apps", client_dir.path(), charter.as_str());
-    let installed = on_ledger(ours, &["install", "web", WEB_GUEST]);
-    assert_eq!(installed, took("web", WEB_GUEST));
-    let url = "http://127.0.0.1:1/pay";
-    let refused = http(&addr, "POST", "/ledger/web/buy/1", url);
-    assert!(refused.starts_with("HTTP/1.1 500 "), "{refused}");
+fn an_app_of_a_bft_space_that_a_daemon_calls_pays_too() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let ours = afar.path();
+    let (port, asked) = till();
+    let (mut console, _addr, charter) = committee_of_one(dir.path(), (ours, ours));
+    let peer = peer_of(&mut console, &key_of(dir.path()));
+    let ledger = |rest: &[&str]| on_ledger(("apps", ours, &charter), rest).0;
+    assert!(ledger(&["install", "web", WEB_GUEST]), "installs");
+    assert!(ledger(&["outcalls", &format!("127.0.0.1:{port}")]), "pays");
+    let url = format!("http://127.0.0.1:{port}/pay");
+    let joining = ["--peer", &peer, "--charter", &charter];
+    let (mut buyer, principal) = daemon::Buyer::start_signing(ours, &joining, ("web.ledger", &url));
+    assert!(ledger(&["daemons", &format!("buyer={principal}")]), "in");
+    orders(&asked, 1).into_iter().for_each(Order::pay);
+    assert_eq!(buyer.said(), "200 paid");
+    assert_eq!(buyer.said(), "409 taken");
+    assert_eq!(asked.try_iter().count(), 0, "it paid once");
+    drop(buyer);
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// Four nodes whose space `ledger` has the handler as the app `web`, which may ask
+/// the server at `port`, and where each serves HTTP.
+fn selling_together(four: &Four, port: u16) -> (Vec<Console>, Vec<String>) {
+    let keys = tempfile::tempdir().unwrap();
+    let controller = principal_of(keys.path());
+    let lines = format!("shard 40\nspace 7 ledger\ncontroller {controller}\n");
+    let more = std::array::from_fn(|_| vec!["--http", "127.0.0.1:0"]);
+    let consoles = four.start(&lines, &key_of(keys.path()), more);
+    let addrs = consoles.iter().map(|console| {
+        let calling = console.read(1);
+        let addr = calling.strip_prefix("calling apps over HTTP at http://");
+        let addr = addr.unwrap_or_else(|| panic!("calling: {calling:?}"));
+        addr.to_owned()
+    });
+    let addrs = addrs.collect();
+    let [charter, ..] = four.each("charter");
+    let ours = ("apps", keys.path(), charter.as_str());
+    let installed = on_ledger(ours, &["install", "web", WEB_GUEST]);
+    assert_eq!(installed, took("web", WEB_GUEST), "installs");
+    let place = format!("127.0.0.1:{port}");
+    let (done, said) = on_ledger(ours, &["outcalls", &place]);
+    assert!(done, "{said}");
+    (consoles, addrs)
+}
+
+/// What names the payment that `order` asks for.
+fn key(order: &Order) -> String {
+    let asked = order.asked.to_ascii_lowercase();
+    let key = asked.split_once("idempotency-key: ").unwrap().1;
+    key.split_once("\r\n").unwrap().0.to_owned()
+}
+
+/// More than one member sends each payment, all with the same key.
+//= docs/apps.md#await-the-answer
+//# In a `bft` space the members of the committee send the request, each with the same
+//# `Idempotency-Key`, and the app gets the response that `f + 1` of them agree on
+#[test]
+fn of_all_who_want_a_seat_on_a_bft_space_only_one_pays() {
+    let four = Four::new();
+    let (port, asked) = till();
+    let (mut consoles, addrs) = selling_together(&four, port);
+    let url = format!("http://127.0.0.1:{port}/pay");
+    let buy =
+        |(addr, seat): (&str, u32)| http(addr, "POST", &format!("/ledger/web/buy/{seat}"), &url);
+    let replies: Vec<String> = thread::scope(|all| {
+        let (mut buyers, buy) = (Vec::new(), &buy);
+        for seat in 0..3 {
+            for addr in &addrs {
+                buyers.push(all.spawn(move || buy((addr, seat))));
+            }
+        }
+        let first = orders(&asked, 6);
+        let more = asked.recv_timeout(Duration::from_millis(300));
+        assert!(more.is_err(), "nobody pays for what another is buying");
+        let keys: BTreeSet<_> = first.iter().map(key).collect();
+        assert_eq!(keys.len(), 3, "{keys:?}");
+        first.into_iter().for_each(Order::pay);
+        buyers
+            .into_iter()
+            .map(|buyer| buyer.join().unwrap())
+            .collect()
+    });
+    let paid = replies
+        .iter()
+        .filter(|reply| reply.ends_with("\r\n\r\npaid"));
+    let taken = replies
+        .iter()
+        .filter(|reply| reply.starts_with("HTTP/1.1 409 "));
+    assert_eq!((paid.count(), taken.count()), (3, 9), "{replies:?}");
+    assert_eq!(asked.try_iter().count(), 0, "nobody paid for nothing");
+
+    // A timer that fires while somebody buys waits for them.
+    let count = |addr: &str| http(addr, "GET", "/ledger/web/count", "");
+    thread::scope(|all| {
+        let buyer = all.spawn(|| buy((&addrs[0], 3)));
+        let pays = orders(&asked, 2);
+        let set = http(&addrs[1], "POST", "/ledger/web/later", "1");
+        assert!(set.starts_with("HTTP/1.1 200 "), "{set}");
+        pays.into_iter().for_each(Order::pay);
+        assert!(buyer.join().unwrap().ends_with("\r\n\r\npaid"));
+    });
+    let mut said = String::new();
+    let rang = consoles[0].rounds_until("send", |_| {
+        said = count(&addrs[2]);
+        said.ends_with("\r\n\r\n10")
+    });
+    assert!(rang, "it fires then: {said}");
+
+    // One that only reads asks too.
+    let price = format!("/ledger/web/price/{port}");
+    let told = thread::scope(|all| {
+        let reader = all.spawn(|| http(&addrs[3], "GET", &price, ""));
+        orders(&asked, 2).into_iter().for_each(Order::pay);
+        reader.join().unwrap()
+    });
+    assert!(told.ends_with("\r\n\r\npaid"), "{told}");
+    for console in consoles {
+        assert!(console.quit().is_empty(), "nothing more");
+    }
 }

@@ -8,7 +8,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_crypto::{
     Chain, KeyPurpose, NodeSecret, Principal, Signature, SigningKey, VerifyingKey,
 };
-use oleaph_release::TOGETHER;
+use oleaph_release::Speech;
 use oleaph_storage::Deadline;
 use sha2::{Digest as _, Sha256};
 
@@ -30,6 +30,8 @@ pub(crate) type Name = [u8; 32];
 /// What the letters that are signed together share.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Cover {
+    /// What the letters are written in, by its name.
+    spoken: &'static str,
     key: VerifyingKey,
     /// Drawn for them, so that no answer to others is one to these.
     drawn: [u8; 16],
@@ -74,11 +76,11 @@ impl Stamp {
     }
 }
 
-/// What a client signs: that it wrote the letters `names`, and the word
-/// `introduction` with them.
-fn statement(introduction: &[u8], names: &[Name]) -> Vec<u8> {
+/// What a client signs: that it wrote the letters `names` in what is `spoken`,
+/// and the word `introduction` with them.
+fn statement(spoken: &str, introduction: &[u8], names: &[Name]) -> Vec<u8> {
     let word: [u8; 32] = Sha256::digest(introduction).into();
-    [LETTERS, TOGETHER.as_bytes(), &word, names.as_flattened()].concat()
+    [LETTERS, spoken.as_bytes(), &word, names.as_flattened()].concat()
 }
 
 /// What a member signs: that it answers `told` to the letter `name`.
@@ -93,8 +95,10 @@ impl Cover {
         stamp: Stamp,
         (names, introduction): (Vec<Name>, Vec<u8>),
     ) -> Self {
-        let signature = key.sign(&statement(&introduction, &names));
+        let spoken = Speech::Clients.best();
+        let signature = key.sign(&statement(spoken, &introduction, &names));
         Self {
+            spoken,
             key: key.verifying_key(),
             drawn: stamp.drawn,
             until: stamp.until,
@@ -106,7 +110,7 @@ impl Cover {
 
     /// The key that signed it, if the one that it names did.
     pub(crate) fn signer(&self) -> Option<&VerifyingKey> {
-        let signed = statement(&self.introduction, &self.names);
+        let signed = statement(self.spoken, &self.introduction, &self.names);
         let is_signed = self.key.verify(&signed, &self.signature);
         is_signed.then_some(&self.key)
     }
@@ -132,9 +136,10 @@ impl Cover {
         })
     }
 
-    /// Begins with the release, which another reads if it reads no more.
+    /// Begins with what it is written in, which any release reads if it reads
+    /// no more.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        put_bytes(out, TOGETHER.as_bytes())?;
+        put_bytes(out, self.spoken.as_bytes())?;
         self.key.encode(out)?;
         out.extend(self.drawn);
         out.extend(self.until.nanos().to_le_bytes());
@@ -145,9 +150,8 @@ impl Cover {
     }
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, Unread> {
-        if reader.bytes()? != TOGETHER.as_bytes() {
-            return Err(Unread::Release);
-        }
+        let spoken = Speech::Clients.known(reader.bytes()?);
+        let spoken = spoken.ok_or(Unread::Release)?;
         let key = VerifyingKey::decode(reader)?;
         let drawn = reader.take(16)?;
         let drawn = drawn.try_into().map_err(|_| DecodeError::Invalid)?;
@@ -158,6 +162,7 @@ impl Cover {
         let (names, _none) = reader.take(length)?.as_chunks();
         let names = names.to_vec();
         Ok(Self {
+            spoken,
             key,
             drawn,
             until,
@@ -171,7 +176,7 @@ impl Cover {
 /// Why a cover does not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unread {
-    /// It is of a release that does not go together with this one.
+    /// It is written in what this release does not speak.
     Release,
     /// It is none.
     Malformed,

@@ -225,7 +225,7 @@ fn a_call_that_asks_a_model_may_take_longer_until_others_wait_for_it() {
 }
 
 //= docs/apps.md#await-the-answer
-//# It works only while the app answers an HTTP request, in a `cft` space.
+//# In a `cft` space it works only while the app answers an HTTP request.
 #[test]
 fn a_call_carries_answers_only_where_they_are_sent_for() {
     let shards = Scripted::new([replied()]);
