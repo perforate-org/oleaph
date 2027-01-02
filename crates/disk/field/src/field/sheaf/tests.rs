@@ -238,7 +238,7 @@ fn a_long_content_weighs_less_than_it_is() {
 
     let (field, ..) = Field::open(&path, id, Naming::WHOLE).unwrap();
     let laid = field.contents(0).unwrap();
-    let weights: Vec<usize> = laid.iter().map(|(_, held)| held.weight()).collect();
+    let weights: Vec<usize> = laid.iter().map(|(_, content)| content.weight()).collect();
     assert_eq!(weights, [100, 1_048]);
     assert_eq!(Content::Here(long.into()).weight(), 1_048);
 }
