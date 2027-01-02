@@ -369,8 +369,9 @@ pub enum Call {
     /// here are to change: a [`Reply::Locked`]. Any replica answers it, and
     /// proves nothing.
     Locked(Vec<Span>),
-    /// What [`Call::Latest`] reads of `keys`, once one of them holds a
-    /// value, or once `within` passed: a [`Reply::Values`]. The leader
+    /// Which of `keys` hold a value, once one of them does, or once
+    /// `within` passed: a [`Reply::Values`] with an empty value for each
+    /// that does, however large it is, as many may wait for it. The leader
     /// keeps the caller waiting outside the shard's history, so a new
     /// leader knows nothing of it, and the caller asks again. A crash
     /// fault tolerant shard's leader answers it.

@@ -19,6 +19,7 @@ use oleaph_storage::{
 use oleaph_watches::Watches;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use super::Chunk;
 use super::Search;
@@ -1608,6 +1609,25 @@ fn a_replica_alone_keeps_no_index_to_search() {
         Reply::NoReplica,
         "the node beside it searches"
     );
+}
+
+#[test]
+fn who_waits_for_a_value_is_told_that_it_is_there_and_no_more() {
+    let replica = Fake::whole(Route::Here);
+    let keys = vec![b"list".to_vec(), b"none".to_vec()];
+    let waits = Call::Await {
+        keys: keys.clone(),
+        within: Duration::ZERO,
+    };
+    let values = |call: &Call| match ask(&replica, call.clone()) {
+        Reply::Values(_, values) => values,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(values(&waits), [None, None]);
+    let _put = replica.apply(Command::Kv(WriteBatch::new().put("list", "long")));
+    assert_eq!(values(&waits), [Some(Vec::new()), None]);
+    let latest = Call::Latest(keys, Quota::MOST);
+    assert_eq!(values(&latest), [Some(b"long".to_vec()), None]);
 }
 
 #[test]

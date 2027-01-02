@@ -54,8 +54,8 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         Call::Get { at, key } => get(replica, at, &key).await,
         // Here the leader looks once; a node that serves clients keeps
         // the caller waiting, and looks again as the shard is written.
-        Call::Latest(keys, quota) => latest(replica, &keys, quota).await,
-        Call::Await { keys, .. } => latest(replica, &keys, Quota::MOST).await,
+        Call::Latest(keys, quota) => latest(replica, &keys, (quota, |value| value)).await,
+        Call::Await { keys, .. } => latest(replica, &keys, (Quota::MOST, |_| &[])).await,
         Call::LatestRange(window) => latest_range(replica, &window).await,
         Call::LatestRanking(ranking) => latest_ranking(replica, &ranking).await,
         Call::LatestSlice(span, slicing) => latest_slice(replica, &span, &slicing).await,
@@ -276,7 +276,11 @@ fn unwritten<M: Medium>(
 
 /// The answer to [`Call::Latest`] of `keys`: the newest version the
 /// replica applied, and what each key holds at it.
-async fn latest(replica: &impl Replicated, keys: &[Vec<u8>], quota: Quota) -> Reply {
+async fn latest(
+    replica: &impl Replicated,
+    keys: &[Vec<u8>],
+    (quota, of_each): (Quota, fn(&[u8]) -> &[u8]),
+) -> Reply {
     let holds = |held: &Spans| keys.iter().all(|key| held.contains(key));
     glanced(
         replica,
@@ -293,7 +297,7 @@ async fn latest(replica: &impl Replicated, keys: &[Vec<u8>], quota: Quota) -> Re
             let mut values = quota.gather();
             for key in keys {
                 let value = latest.get(key)?;
-                let value = value.as_deref();
+                let value = value.as_deref().map(of_each);
                 values.add(value.map_or(0, <[u8]>::len), || value.map(<[u8]>::to_vec));
             }
             Ok(Ok::<_, Unreadable>((kv.version(), values.all())))
