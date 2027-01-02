@@ -1291,6 +1291,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn steps_are_counted_with_those_within_them() {
+        let two = || {
+            vec![
+                Step::Draw(Slot(1), Drawing::Fraction),
+                Step::Draw(Slot(2), Drawing::Fraction),
+            ]
+        };
+        for of in PARTED {
+            assert_eq!(Step::count(&[of([two(), Vec::new()])]), 3);
+            let within = of([two(), vec![of([two(), two()])]]);
+            assert_eq!(Step::count(&[within, of([Vec::new(), two()])]), 11);
+        }
+    }
+
     fn walks(least: usize, chosen: Chosen) -> Walks {
         Walks {
             least,
