@@ -38,8 +38,8 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::Shard;
 use oleaph_storage::{
-    Ahead, Deadline, Decide, Decision, FieldedState, MAX_PARTS, PartDigest, Prepare, Primary,
-    SpaceId, Stage, Standing, TxnId,
+    Ahead, Command, Deadline, Decide, Decision, FieldedState, MAX_PARTS, PartDigest, Prepare,
+    Primary, SpaceId, Stage, Standing, TxnId,
 };
 
 use crate::committee::Weight;
@@ -214,6 +214,23 @@ pub enum Ungrounded {
     Elsewhere,
 }
 
+/// `command`, unless it is a part of a transaction that a shard which is
+/// `here`, on its `terms`, may not prepare ([`prepares`]).
+///
+/// # Errors
+///
+/// As [`prepares`].
+pub(crate) fn heard(
+    on: (&Shard, &Terms),
+    command: Command,
+    grounds: &Grounds,
+) -> Result<Command, Ungrounded> {
+    let Command::Ahead(ahead) = command else {
+        return Ok(command);
+    };
+    prepares(on, *ahead, grounds).map(|ahead| Command::Ahead(Box::new(ahead)))
+}
+
 /// `ahead`, if a shard that is `here`, on its `terms`, may prepare its part.
 ///
 /// When it is of a handler that takes an answer another shard awaits, or a
@@ -226,7 +243,7 @@ pub enum Ungrounded {
 /// # Errors
 ///
 /// [`Ungrounded::Unheard`] when nothing shows so.
-pub(crate) fn heard(
+fn prepares(
     (here, terms): (&Shard, &Terms),
     ahead: Ahead,
     grounds: &Grounds,

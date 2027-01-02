@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use oleaph_bft::Tenant;
 use oleaph_consensus::NodeId;
 use oleaph_shard::{ShardId, SpaceId};
-use oleaph_storage::{Access, Caller as By, Interpreted, Outcome, Prefix, Version};
+use oleaph_storage::{Access, Caller as By, Chance, Interpreted, Outcome, Prefix, Version};
 use oleaph_watches::{Heard, Holder, Number, Placed, Watches};
 
 use super::super::{
@@ -26,7 +26,7 @@ fn tell(caller: By) -> oleaph_storage::Call {
 }
 
 fn live(call: oleaph_storage::Call) -> Live {
-    let read = Read::app(ATTESTED.moment(), call).unwrap();
+    let read = Read::app((ATTESTED.moment(), Chance::Missing), call).unwrap();
     Live::read(NODE, Number::new(1), read)
 }
 

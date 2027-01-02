@@ -1,6 +1,6 @@
 //! What a state tells of what is done with it: what applying a command to it
-//! changed, and what a read of it looked at, whose answer stands until some of
-//! that changes.
+//! changed, what a read of it looked at, whose answer stands until some of
+//! that changes, and which keys of it have expired.
 
 use std::fmt;
 use std::ops::Bound;

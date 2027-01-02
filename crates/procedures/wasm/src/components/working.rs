@@ -4,6 +4,7 @@
 use wasmtime::{Engine, Store};
 
 use super::Procedural;
+use crate::host::dice::Seeds;
 use crate::host::results::{Answered, Work, Working};
 use crate::host::{Host, Hosting, ProceduresPre};
 use crate::web::Visitor;
@@ -27,7 +28,7 @@ impl Procedural {
             }
             Self::Visited(app) => {
                 // No result comes of what is drawn, so all draw alike.
-                let mut store = Store::new(engine, Visitor::new(host, [0; 32], None));
+                let mut store = Store::new(engine, Visitor::new(host, &Seeds::UNUSED, None));
                 store.limiter(Visitor::limits);
                 Box::pin(run(store, app, asked, fuel))
             }

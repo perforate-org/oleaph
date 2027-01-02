@@ -7,13 +7,13 @@ use futures_util::FutureExt as _;
 use oleaph_consensus::{Replicated, Route};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Access, Command, Deadline, Delivery, Draft, End, Hit, Interpreted, MessageId, Outcome, Prepare,
-    Primary, Searched, Seek, Seeking, Span, TxnId, Version, WriteBatch,
+    Access, Chance, Command, Deadline, Delivery, Draft, End, Hit, Interpreted, MessageId, Outcome,
+    Prepare, Primary, Searched, Seek, Seeking, Span, TxnId, Version, WriteBatch,
 };
 use oleaph_watches::{Heard, Holder, Number, Placed, Reign, Word};
 use proptest::prelude::*;
 
-use super::wire::{looking, sight};
+use super::wire::{chance, looking, sight};
 use super::{Fake, NOW, ask, with_app};
 use crate::fixture::call;
 use crate::remote::{
@@ -28,9 +28,9 @@ fn moment() -> impl Strategy<Value = Deadline> {
 fn read() -> impl Strategy<Value = Read> {
     prop_oneof![
         looking().prop_map(Read::Looks),
-        (moment(), "[a-z]{0,4}").prop_map(|(moment, key)| {
+        (moment(), chance(), "[a-z]{0,4}").prop_map(|(moment, chance, key)| {
             let call = call("get", &[&key]).with_access(Access::Read);
-            Read::app(moment, call).unwrap()
+            Read::app((moment, chance), call).unwrap()
         }),
     ]
 }
@@ -132,7 +132,7 @@ proptest! {
 
 #[test]
 fn only_a_call_that_reads_and_may_run_again_is_kept_up_to_date() {
-    let asked = |call| Read::app(Deadline::ZERO, call).is_some();
+    let asked = |call| Read::app((Deadline::ZERO, Chance::Missing), call).is_some();
     let reads = call("get", &["a"]).with_access(Access::Read);
     assert!(asked(reads.clone()));
     assert!(!asked(call("get", &["a"])), "it may write");
@@ -159,7 +159,7 @@ fn a_question_gives_so_many_watches_up_and_no_more() {
 /// A read as of `millis` by the app's procedure `get` of the key `a` it has.
 fn app_read(millis: u64) -> Read {
     let call = call("get", &["app/shop/a"]).with_access(Access::Read);
-    Read::app(Deadline::from_millis(millis), call).unwrap()
+    Read::app((Deadline::from_millis(millis), Chance::Missing), call).unwrap()
 }
 
 #[test]

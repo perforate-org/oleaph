@@ -66,6 +66,7 @@ pub(super) fn failed(ended: Outcome) -> Option<Abort> {
         Abort::Uninterpreted
             | Abort::Locked { .. }
             | Abort::Held { .. }
+            | Abort::Undrawn
             | Abort::Crowded
             | Abort::Exhausted
     );

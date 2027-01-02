@@ -1,6 +1,6 @@
 // node:crypto for an Oleaph app: unenv's, with the hashes and HMACs
 // middleware asks for (ETags, signed cookies) from @noble/hashes. Random
-// bytes come from Web Crypto, which the host seeds from the call.
+// bytes and numbers come from Web Crypto, whose values the host gives.
 import { md5, sha1 } from "@noble/hashes/legacy.js";
 import { sha256, sha384, sha512 } from "@noble/hashes/sha2.js";
 import { hmac } from "@noble/hashes/hmac.js";
@@ -69,4 +69,46 @@ export function randomBytes(size, done) {
 
 export const randomUUID = () => globalThis.crypto.randomUUID();
 
-export default { ...unenv.default, createHash, createHmac, timingSafeEqual, randomBytes, randomUUID };
+/** How many values six random bytes have, the most that Node takes a range of. */
+const SIX_BYTES = 2 ** 48;
+
+/** A random whole number from `min` up to, but not, `max`, each as likely. */
+function between(min, max) {
+  const range = max - min;
+  // Those past the last whole range would make its first numbers likelier.
+  const even = SIX_BYTES - (SIX_BYTES % range);
+  for (;;) {
+    const drawn = randomBytes(6).readUIntBE(0, 6);
+    if (drawn < even) return min + (drawn % range);
+  }
+}
+
+/** `randomInt([min, ]max[, callback])`, as Node's. */
+export function randomInt(...given) {
+  const done = typeof given.at(-1) === "function" ? given.pop() : undefined;
+  const [min, max] = given.length < 2 || given[1] === undefined ? [0, given[0]] : given;
+  for (const [name, value] of Object.entries({ min, max })) {
+    if (!Number.isSafeInteger(value)) {
+      const error = new TypeError(`The "${name}" argument must be a safe integer. Received ${String(value)}`);
+      throw Object.assign(error, { code: "ERR_INVALID_ARG_TYPE" });
+    }
+  }
+  if (max <= min || max - min >= SIX_BYTES) {
+    const error = new RangeError(`"max" must be greater than "min" (${min}) by less than 2 ** 48. Received ${max}`);
+    throw Object.assign(error, { code: "ERR_OUT_OF_RANGE" });
+  }
+  const drawn = between(min, max);
+  if (done === undefined) return drawn;
+  queueMicrotask(() => done(null, drawn));
+  return undefined;
+}
+
+export default {
+  ...unenv.default,
+  createHash,
+  createHmac,
+  timingSafeEqual,
+  randomBytes,
+  randomInt,
+  randomUUID,
+};

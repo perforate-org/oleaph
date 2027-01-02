@@ -7,8 +7,8 @@
 //! - its wall clock reads the moment the call runs at, from which its monotonic
 //!   one counts; both stand still, and a wait on the monotonic clock that has
 //!   not passed fails the call ([`Waited`]);
-//! - `wasi:random` is seeded from the call, the same on every replica,
-//!   so it is no source of secrets;
+//! - `wasi:random` draws the same on every replica, from the call and what its
+//!   shard says that it is made of ([`Seeds`]);
 //! - it may not send HTTP requests itself (it asks for them as outcalls),
 //!   has no files, sockets, environment or arguments, and what it prints
 //!   goes nowhere.
@@ -24,7 +24,7 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::{Body as _, Bytes, Frame};
-use oleaph_storage::{Answers, Bodies, Call, Calling, Deadline, Header, Incoming, Response};
+use oleaph_storage::{Answers, Bodies, Call, Calling, Header, Incoming, Response};
 use rand::rngs::StdRng;
 use rand::{SeedableRng as _, TryRng};
 use wasmtime::component::{HasData, HasSelf, Linker, Resource, ResourceTable};
@@ -34,6 +34,7 @@ use wasmtime_wasi::clocks::{
 };
 use wasmtime_wasi::p2::DynPollable;
 use wasmtime_wasi::p2::bindings::clocks::monotonic_clock;
+use wasmtime_wasi::p2::bindings::random::random;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::p2::bindings::ProxyPre;
 use wasmtime_wasi_http::p2::bindings::http::types::{ErrorCode, Scheme};
@@ -42,19 +43,17 @@ use wasmtime_wasi_http::{
     RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView,
 };
 
+use crate::host::dice::{Dice, MOST, Rolling, Seeds};
 use crate::host::printed::Stream;
 use crate::host::results;
 use crate::host::standing::{Own, Standing};
 use crate::host::{Host, Hosting, Procedures, charge_log};
 use crate::mailbox::Mailbox;
-use crate::{Ran, Refused, done};
+use crate::{Ran, Refused, done, stopped};
 
 pub(crate) use self::fetch::Fetching;
 
 mod fetch;
-
-/// The most bytes a handler may ask `wasi:random` for at once.
-const MOST_RANDOM: u64 = 1 << 16;
 
 /// How many times in a row a handler may wake itself without asking the
 /// host anything, as it yields to read its response's body: past them it
@@ -69,6 +68,7 @@ pub(crate) struct Visitor {
     http: WasiHttpCtx,
     table: ResourceTable,
     sealed: Sealed,
+    dice: Dice,
     fetching: Fetching,
 }
 
@@ -118,6 +118,7 @@ fn link(linker: &mut Linker<Visitor>) -> wasmtime::Result<()> {
     wasmtime_wasi_http::p2::add_only_http_to_linker_async(linker)?;
     let _shadowing = linker.allow_shadowing(true);
     monotonic_clock::add_to_linker::<Visitor, Still>(linker, |visitor| Halted(visitor.clocks()))?;
+    random::add_to_linker::<Visitor, Rolling>(linker, |visitor| &mut visitor.dice)?;
     linker
         .instance(OUTGOING)?
         .func_wrap("handle", fetch::handle)?;
@@ -271,29 +272,29 @@ impl WasiHttpHooks for Sealed {
 
 impl Visitor {
     /// A handler's store data for a call, its host's `host`: WASI that reads
-    /// the call's moment and draws randomness from `seed`, that of the call
-    /// ([`seed`]), and that writes what it prints where the host says.
-    pub(crate) fn new(host: Host, seed: [u8; 32], answers: Option<&Answers>) -> Self {
+    /// the call's moment and draws randomness from `seeds`, those of the
+    /// call, and that writes what it prints where the host says.
+    pub(crate) fn new(host: Host, seeds: &Seeds, answers: Option<&Answers>) -> Self {
         let began = answers.and_then(Answers::began);
         let began = began.unwrap_or_else(|| host.moment()).nanos();
         let now = Arc::new(AtomicU64::new(began));
         let fetching = Fetching::new(answers.cloned(), Arc::clone(&now));
+        let standing = host.standing().clone();
         let clock = Frozen {
             began,
             now,
-            standing: host.standing().clone(),
+            standing: standing.clone(),
         };
-        let drawn = |from| Drawn(StdRng::from_seed(from), host.standing().clone());
+        let drawn = |from| Drawn(StdRng::from_seed(from), standing.clone());
         let mut wasi = WasiCtx::builder();
         let _built = wasi
             .wall_clock(clock.clone())
             .monotonic_clock(clock)
-            .secure_random(drawn(seed))
-            .insecure_random(drawn(seed.map(|byte| !byte)))
+            .insecure_random(drawn(seeds.insecure()))
             .insecure_random_seed(u128::from_le_bytes(
-                seed.first_chunk().copied().unwrap_or_default(),
+                seeds.insecure().first_chunk().copied().unwrap_or_default(),
             ))
-            .max_random_size(MOST_RANDOM)
+            .max_random_size(MOST)
             .stdout(host.prints(Stream::Out))
             .stderr(host.prints(Stream::Err));
         Self {
@@ -302,6 +303,7 @@ impl Visitor {
             http: WasiHttpCtx::new(),
             table: ResourceTable::new(),
             sealed: Sealed,
+            dice: Dice::new(seeds, standing),
             fetching,
         }
     }
@@ -315,16 +317,6 @@ impl Visitor {
     pub(crate) fn limits(&mut self) -> &mut dyn ResourceLimiter {
         self.host.limits()
     }
-}
-
-/// What sets the seed of a call's randomness apart from its other draws.
-const SEEDED: &str = "oleaph 2026-12 randomness of a handler";
-
-/// The seed of the randomness of `call`, run at `now`: the same on every
-/// replica, and another for each call, as each has a number of its own, and
-/// for each moment.
-pub(crate) fn seed(call: &Call, now: Deadline) -> [u8; 32] {
-    blake3::derive_key(SEEDED, &call.draws(now).unwrap_or_default())
 }
 
 /// The request `incoming` asks a handler, as hyper has it: `None` when a
@@ -385,7 +377,7 @@ pub(crate) fn serve(
     loop {
         if !ended {
             match handling.as_mut().poll(&mut context) {
-                Poll::Ready(Err(error)) => return Err(Ran::Trapped(error)),
+                Poll::Ready(Err(error)) => return Err(stopped(error, session)),
                 Poll::Ready(Ok(())) => ended = true,
                 Poll::Pending => {}
             }
