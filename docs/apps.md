@@ -1248,7 +1248,7 @@ works where it cannot wait. Either way:
   is refused; to call one, list the address itself.
 - Each request carries an `Idempotency-Key`. A new leader sends again what the last one may have
   sent, so the receiver should drop repeats by that key.
-- A response has 10 seconds.
+- A response has 10 seconds, and that of a [model](#ask-a-model) 5 minutes.
 
 ### Await the answer
 
@@ -1308,11 +1308,14 @@ for whoever asks again not to pay twice. A payment that must never be lost track
   body and its `content-type`. If they do not agree, the request fails. A server that ignores the
   key gets the request more than once, so pay only where the key is honoured. Every member sees the
   request: put no secret in it. The call goes on when a member stops.
-- A call sends at most 16 requests, and waits at most 30 seconds in all. Those sent at once, by
-  goroutines or `Promise.all`, are waited for at once.
+- A call sends at most 16 requests, and waits at most 30 seconds in all. One that asks a
+  [model](#ask-a-model) may wait longer. Those sent at once, by goroutines or `Promise.all`, are
+  waited for at once.
 - A request and its response may have 2 MiB each, and in a `bft` space a response 1 MiB.
 - All runs of a call share the fuel of one.
-- The app's clock goes on to when each answer came.
+- The app's clock goes on to when each answer came. A timer, such as the timeout of a library, fires
+  in its turn among the answers. Nobody waits for one: when the app does nothing else, the clock goes
+  on to it at once.
 - A request that the app does not wait for is not sent.
 - `net/http` goes where a redirect sends it. `fetch` in JavaScript does not: the app gets the `302`
   and can send a request to its `location` itself.
@@ -1337,6 +1340,59 @@ paid.Send(req, id)
   app gets the response that `f + 1` of them agree on, or `Disagreed` after 30 seconds. Only the
   status, the body and `content-type` are compared, so a response that holds the time or a random
   number never agrees. It may have 1 MiB. Every member sees the request: put no secret in it.
+
+## Ask a model
+
+An app asks the models that its nodes reach at `http://models.internal/v1`, in the formats of OpenAI
+and Anthropic. So it can use any library that speaks them, or plain `fetch` and `net/http`.
+
+```ts
+import OpenAI from "openai";
+
+const models = new OpenAI({ baseURL: "http://models.internal/v1", apiKey: "none" });
+
+app.post("/tickets/:id/summary", async (c) => {
+  const ticket = db.get(tickets, c.req.param("id"));
+  if (ticket === undefined) return c.text("no such ticket", 404);
+  const answer = await models.chat.completions.create({
+    model: "qwen3-8b",
+    messages: [{ role: "user", content: `Summarize this in a sentence:\n${ticket.text}` }],
+  });
+  const summary = answer.choices[0]?.message.content ?? "";
+  db.put(tickets, c.req.param("id"), { ...ticket, summary });
+  return c.text(summary);
+});
+```
+
+Each node reads which models it reaches from the file that `--models <file>` names, one on each
+line, with the URL at which the API of its server begins, and the key that the server wants, if any:
+
+```text
+# <name> <url> [<key>]
+qwen3-8b http://10.0.0.5:8000/v1
+claude-sonnet-5-6 https://api.anthropic.com/v1 sk-ant-…
+```
+
+That may be a server of your own, such as vLLM or llama.cpp, or a service on the web. Call the model
+what its server calls it. Give every node that answers HTTP or holds the space the same file, and
+then let the space ask with the console's `outcalls <name> models.internal`.
+
+The node finds the server by the `model` in the body, and sends it its key in place of the app's.
+One server is asked once, by one node, and all replicas keep what the app makes of the answer.
+
+- It works in a `cft` space, and both ways of [calling out](#call-out-over-http) do. In a `bft` space
+  the handler gets `Forbidden`. A request that is awaited there fails.
+- Apps ask for `/chat/completions`, `/responses`, `/completions`, `/embeddings` and `/messages`, and
+  `GET /models` lists the names. Nothing else of the server is open to them.
+- A call that asks a model waits at most 5 minutes in all, and nothing else waits for it meanwhile.
+  If what it asks the model about changed when the answer comes, it asks again.
+- A call that also pays, as [above](#await-the-answer), holds others up from then on, so once it has
+  sent another server a `POST` it waits at most 30 seconds more.
+- The answer comes whole, also if the app asks for a stream.
+- The questions and answers go over the network as the URL says: use `https://` where others could
+  read them.
+
+A daemon that calls such an app with `--app` takes `--models <file>` too.
 
 ## Ask a daemon
 

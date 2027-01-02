@@ -34,6 +34,7 @@
 //! ([`Allowed::by_guest`]).
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -51,13 +52,29 @@ use oleaph_storage::{
     Recipient, Replied, Request, Sent, Unanswered,
 };
 
+use crate::NodeError;
 use crate::charter::Committees;
 
 /// How often a leader looks at its shards' outboxes.
 pub const EVERY: Duration = Duration::from_millis(100);
 
-/// How long a request may take before it counts as unanswered.
-pub const PATIENCE: Duration = Duration::from_secs(10);
+/// What sends the requests of apps, which reaches the models that the file
+/// `models` lists, if there is one.
+///
+/// # Errors
+///
+/// When the file does not read, or TLS refuses its configuration.
+pub fn sender(models: Option<&Path>) -> Result<Sender, NodeError> {
+    let read = |path: &Path| {
+        let list = std::fs::read_to_string(path)?;
+        list.parse().map_err(|error| NodeError::Models {
+            path: path.to_path_buf(),
+            error,
+        })
+    };
+    let reached = models.map(read).transpose()?;
+    Ok(Sender::new(reached.unwrap_or_default())?)
+}
 
 /// The outcalls this node is sending, and what sends them.
 #[derive(Debug)]
@@ -491,8 +508,8 @@ mod tests {
     use oleaph_storage::{Abort, Interpreted, Unanswered};
 
     use super::{
-        Deadline, Due, Flying, Handed, Outcome, Told, Turn, Work, begins, dropping, ran_across,
-        replied, sends, shared,
+        Deadline, Due, Flying, Handed, NodeError, Outcome, Told, Turn, Work, begins, dropping,
+        ran_across, replied, sends, shared,
     };
 
     #[test]
@@ -604,5 +621,19 @@ mod tests {
         assert!(other.is_some(), "another shard's");
         drop(first);
         assert!(flying.take_off(work(shard)).is_some(), "landed");
+    }
+
+    #[test]
+    fn a_file_of_models_that_does_not_read_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let lists = dir.path().join("lists");
+        assert!(matches!(super::sender(Some(&lists)), Err(NodeError::Io(_))));
+        std::fs::write(&lists, "tiny http://10.0.0.5:8000/v1\n").unwrap();
+        let shown = format!("{:?}", super::sender(Some(&lists)).unwrap());
+        assert!(shown.contains("tiny"), "{shown}");
+        std::fs::write(&lists, "tiny").unwrap();
+        let why = super::sender(Some(&lists)).unwrap_err().to_string();
+        let line = "lists: line 1 is not `<name> <url>` or `<name> <url> <key>`";
+        assert!(why.ends_with(line), "{why}");
     }
 }

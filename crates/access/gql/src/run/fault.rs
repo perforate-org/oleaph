@@ -5,6 +5,7 @@ use std::fmt;
 use leaph_gql::Value;
 use leaph_gql::value::ValueBinaryError;
 use leaph_gql_eval::aggregate::AggregateError;
+use leaph_gql_eval::attempt::Failed;
 use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::sort_order::Incomparable;
 use leaph_gql_eval::window::WindowError;
@@ -266,6 +267,28 @@ pub enum Fault {
     /// asked for it does not see enough of that to be told why.
     #[error("this does not go with something that you have no permit to see")]
     Unfitting,
+}
+
+impl Fault {
+    /// What a function that does something about errors is told of it.
+    ///
+    /// # Errors
+    ///
+    /// Itself, where it is not that a value cannot be computed: nobody goes on after running out
+    /// of memory, say.
+    pub(crate) fn failed(self) -> Result<Failed, Self> {
+        if let Self::Value(why) = &self {
+            return Ok(Failed::from(why));
+        }
+        let Self::Domain(_, value) = &self else {
+            return Err(self);
+        };
+        let why = match value {
+            None => ExprEvaluationError::NullInDomain,
+            Some(_) => ExprEvaluationError::OutsideDomain,
+        };
+        Ok(Failed::new(why.state(), self.to_string()))
+    }
 }
 
 impl From<Full> for Fault {

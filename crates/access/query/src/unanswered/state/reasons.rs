@@ -2,12 +2,9 @@
 
 use super::{Letters, State};
 use crate::{Bounding, Broken, Error as Uncataloged, Fault, Unanswered, Ungranted};
-use leaph_gql::value::vector::VectorError;
 use leaph_gql_eval::aggregate::AggregateError;
-use leaph_gql_eval::postgres::NotSearched;
 use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::window::WindowError;
-use leaph_gql_eval::wrong::{Misreading, Undefined, Unknown};
 use leaph_gql_planner::PlannerError;
 use leaph_sql::{Misroutine, Mistrigger, Miswindow, SqlError};
 use oleaph_client::Error as Failure;
@@ -208,7 +205,8 @@ impl From<&Misroutine> for State {
             | Misroutine::EndLabel { .. } => Self::Syntax,
             Misroutine::Constant(_) => Self::Constant,
             Misroutine::Unset(_) => Self::NoValue,
-            Misroutine::Language(_) => Self::NoSetting,
+            Misroutine::Language(_) | Misroutine::NoSuch(_) => Self::NoSetting,
+            Misroutine::NoField { .. } => Self::UndefinedColumn,
             Misroutine::Defaulted { .. } => Self::Mistyped,
             _ => Self::InvalidFunction,
         }
@@ -410,113 +408,15 @@ impl From<Why> for State {
 
 impl From<&ExprEvaluationError> for State {
     fn from(why: &ExprEvaluationError) -> Self {
-        match why {
-            ExprEvaluationError::DivisionByZero => Self::DivisionByZero,
-            ExprEvaluationError::MoreThanOne | ExprEvaluationError::Repeated => Self::Twice,
-            ExprEvaluationError::Beyond(why) if why.is_time() => Self::NoSuchTime,
-            ExprEvaluationError::NumericOverflow
-            | ExprEvaluationError::NumericPrecisionOverflow
-            | ExprEvaluationError::NonFiniteNumeric
-            | ExprEvaluationError::Beyond(_) => Self::OutOfRange,
-            ExprEvaluationError::OutsideDomain => Self::Check,
-            ExprEvaluationError::NullInDomain => Self::NullValue,
-            ExprEvaluationError::Search(why) => Self::from(*why),
-            ExprEvaluationError::Vector(why) => Self::from(*why),
-            ExprEvaluationError::Misspelt(why) => match why.how() {
-                Misreading::Malformed => Self::Unreadable,
-                Misreading::MalformedTime => Self::UnreadableTime,
-                Misreading::MalformedSearch => Self::Syntax,
-                Misreading::TooGreat => Self::OutOfRange,
-                Misreading::NoSuchTime => Self::NoSuchTime,
-                Misreading::TooLong => Self::TooLongInterval,
-            },
-            ExprEvaluationError::NoOperator(_) => Self::UndefinedFunction,
-            ExprEvaluationError::Uncastable(..) => Self::Uncastable,
-            ExprEvaluationError::Undefined(why) => Self::from(*why),
-            ExprEvaluationError::Unknown(why) => Self::from(&**why),
-            ExprEvaluationError::Raised(why) => {
-                Letters::new(why.state()).map_or(Self::Raised, Self::Said)
-            }
-            ExprEvaluationError::InvalidValue
-            | ExprEvaluationError::IncomparableValues
-            | ExprEvaluationError::UnsupportedNumericConversion => Self::Mistyped,
+        let code = why.state();
+        // Whoever raises something may say any letters, and means no more by them.
+        if matches!(why, ExprEvaluationError::Raised(_)) {
+            return Letters::new(code).map_or(Self::Raised, Self::Said);
         }
-    }
-}
-
-impl From<Undefined> for State {
-    fn from(why: Undefined) -> Self {
-        match why {
-            Undefined::NegativeRoot | Undefined::ComplexPower | Undefined::ZeroToNegative => {
-                Self::Power
-            }
-            Undefined::LogarithmOfZero | Undefined::LogarithmOfNegative => Self::Logarithm,
-            Undefined::NegativeFactorial | Undefined::OutsideDomain => Self::OutOfRange,
-            Undefined::EqualBounds
-            | Undefined::InfiniteBounds
-            | Undefined::NoNumber
-            | Undefined::NoBuckets => Self::Buckets,
-            Undefined::NegativeLength => Self::Part,
-            Undefined::RomanNumeral => Self::Unreadable,
-            Undefined::EscapeString => Self::Escape,
-            Undefined::NullLetter => Self::TooLarge,
-            Undefined::NullLength => Self::NoValue,
-            Undefined::PartZero
-            | Undefined::NegativeLetter
-            | Undefined::TooFewArguments
-            | Undefined::HalfByte
-            | Undefined::BrokenBase64 => Self::BadSetting,
-        }
-    }
-}
-
-impl From<&Unknown> for State {
-    fn from(why: &Unknown) -> Self {
-        match why {
-            Unknown::Unsupported(..) => Self::Unsupported,
-            Unknown::Pattern(_) => Self::Pattern,
-            Unknown::Letter(_) => Self::TooLarge,
-            Unknown::Day(_) | Unknown::Clock(_) | Unknown::Moment(_) | Unknown::Great(_) => {
-                Self::NoSuchTime
-            }
-            Unknown::Figure(..) | Unknown::Word(..) | Unknown::Hour(_) => Self::UnreadableTime,
-            Unknown::Label(..) => Self::Unreadable,
-            Unknown::Zone(_)
-            | Unknown::Unit(..)
-            | Unknown::Encoding(_)
-            | Unknown::Digit(_)
-            | Unknown::Placeholder(_)
-            | Unknown::Flag(_)
-            | Unknown::Global(_) => Self::BadSetting,
-        }
-    }
-}
-
-impl From<NotSearched> for State {
-    fn from(why: NotSearched) -> Self {
-        match why {
-            NotSearched::Configuration => Self::NoSetting,
-            NotSearched::TooLong => Self::TooLarge,
-            NotSearched::Word => Self::NoValue,
-            NotSearched::Letter | NotSearched::Weights | NotSearched::Option => Self::BadSetting,
-        }
-    }
-}
-
-impl From<VectorError> for State {
-    fn from(why: VectorError) -> Self {
-        match why {
-            VectorError::Malformed => Self::Unreadable,
-            VectorError::TooLong => Self::TooLarge,
-            VectorError::TooGreat => Self::OutOfRange,
-            VectorError::Null => Self::NoValue,
-            VectorError::Empty
-            | VectorError::NotANumber
-            | VectorError::Infinite
-            | VectorError::Unequal(..)
-            | VectorError::Unexpected { .. }
-            | _ => Self::Unusable,
-        }
+        let mut states = Self::OF_VALUES.into_iter();
+        states
+            .find(|state| state.code() == code)
+            .unwrap_or(Self::Internal)
     }
 }
 
@@ -527,7 +427,7 @@ impl From<NotStored> for State {
             NotStored::OutOfRange => Self::OutOfRange,
             NotStored::TooLong => Self::TooLong,
             NotStored::Mistyped => Self::Mistyped,
-            NotStored::Vector(why) => Self::from(why),
+            NotStored::Vector(why) => Self::from(&ExprEvaluationError::Vector(why)),
         }
     }
 }

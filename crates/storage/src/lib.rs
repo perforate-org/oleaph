@@ -93,6 +93,7 @@ pub use command::kept::running::{
 pub use command::kept::shadow::{Shadowing, Trying};
 pub use command::kept::usage::Spent;
 pub use command::kept::usage::charge::{Charge, ENTRIES, OBJECTS};
+pub use command::outcall::addressee::{Addressee, MODELS};
 pub use command::outcall::awaited::{Answers, Asking, Want, Wanted};
 pub use command::outcall::cause::Cause;
 pub use command::outcall::daemon::{DaemonCall, DaemonTurn};

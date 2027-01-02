@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use crate::args::archival::{Archival, Place};
 use crate::args::installation::{Inquiry, Installation};
-use crate::args::platform::{Askers, Platform, Work};
 use crate::args::project::deploying::{Deploying, Going, OlderGo, Way};
 use crate::args::project::job::{Doing, Job};
 use crate::args::project::keyed::Keyed;
 use crate::args::project::linking::Linking;
+use crate::args::resident::{Askers, Platform, Work};
 use crate::args::seating::Seating;
 use crate::args::{Callee, Joining};
 use oleaph_bft::Credits;
@@ -142,6 +142,26 @@ fn a_node_answers_s3_requests_with_the_keys_of_a_file() {
         parse(args("run --id 4 --dir d --listen [::1]:1 --s3-keys keys")),
         Err(UsageError::Without("--s3-keys", "--s3"))
     );
+}
+
+#[test]
+fn a_node_and_a_daemon_read_which_models_apps_ask_from_a_file() {
+    let run = "run --id 4 --dir d --listen [::1]:1";
+    let of_node = |line: &str| match parse(args(line)) {
+        Ok(Invocation::Run(settings)) => settings.models().map(Path::to_path_buf),
+        other => panic!("{other:?}"),
+    };
+    let lists = Some(PathBuf::from("lists"));
+    assert_eq!(of_node(&format!("{run} --models lists")), lists);
+    assert_eq!(of_node(run), None, "none unless asked");
+    let daemon = "daemon bot --dir c --charter r --discord-token t";
+    let of_daemon = |line: &str| match parse(args(line)) {
+        Ok(Invocation::Daemon(resident)) => resident.models().map(Path::to_path_buf),
+        other => panic!("{other:?}"),
+    };
+    let asks = format!("{daemon} --models lists -- node");
+    assert_eq!(of_daemon(&asks), lists);
+    assert_eq!(of_daemon(&format!("{daemon} -- node")), None);
 }
 
 #[test]
