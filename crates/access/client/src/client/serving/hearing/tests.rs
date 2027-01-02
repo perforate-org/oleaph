@@ -26,10 +26,6 @@ enum Came {
     Served,
 }
 
-const fn is_refused(came: &Came) -> bool {
-    matches!(came, Came::Refused)
-}
-
 /// Two members of each shard, which answer one after another what they are given to.
 #[derive(Debug, Default)]
 struct Members {
@@ -62,7 +58,7 @@ impl Members {
     ) -> (Option<Came>, usize) {
         let next: Mutex<VecDeque<Came>> = Mutex::new(next.into_iter().collect());
         let again = || async { next.lock().pop_front() };
-        let refused: fn(&Came) -> bool = is_refused;
+        let refused: fn(&Came) -> bool = |came| *came == Came::Refused;
         let word = word();
         let came = heard(self, (CALLED, &word), (first, refused), again);
         let came = came.now_or_never().unwrap();
@@ -170,8 +166,8 @@ fn another_member_is_told_after_one_that_did_not_take_it() {
     assert_ne!(one, other);
 
     let silent = Members::new([CALLED; TRIES + 1], []);
-    let came = silent.hear(Some(Came::Refused), [Came::Served]);
-    assert_eq!(came, (Some(Came::Refused), 1));
+    let refused = silent.hear(Some(Came::Refused), [Came::Served]);
+    assert_eq!(refused, (Some(Came::Refused), 1));
     assert_eq!(silent.asked.lock().len(), TRIES);
 }
 
